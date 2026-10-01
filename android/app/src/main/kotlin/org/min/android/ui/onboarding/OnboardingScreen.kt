@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.onboarding
 
+import org.min.android.ui.components.MinIcons
+import androidx.compose.material3.Icon
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -297,7 +299,13 @@ private fun StepBackup(phrase: String) {
         }
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("⚠️", style = MaterialTheme.typography.bodySmall)
+            // TASK-190: an icon, not an emoji; the text next to it says it all.
+            Icon(
+                MinIcons.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.minColors.warn,
+                modifier = Modifier.size(16.dp),
+            )
             Text(
                 stringResource(R.string.id_backup_warn),
                 color = MaterialTheme.minColors.text2,

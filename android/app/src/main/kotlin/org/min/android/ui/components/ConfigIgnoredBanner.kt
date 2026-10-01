@@ -2,7 +2,6 @@
 package org.min.android.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -88,12 +87,14 @@ fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier)
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = stringResource(R.string.cfg_ignored_detail),
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 13.sp,
-                modifier = Modifier.clickable { detailOpen = !detailOpen },
-            )
+            // TASK-190: a button (role, 48 dp target), not bare clickable text.
+            TextButton(onClick = { detailOpen = !detailOpen }) {
+                Text(
+                    text = stringResource(R.string.cfg_ignored_detail),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 13.sp,
+                )
+            }
             TextButton(onClick = { hidden = true }) {
                 Text(stringResource(R.string.cfg_ignored_dismiss), fontSize = 13.sp)
             }

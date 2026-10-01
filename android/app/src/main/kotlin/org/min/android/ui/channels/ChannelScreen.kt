@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.channels
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -210,12 +212,19 @@ fun CreateChannelDialog(
                     label = { Text(stringResource(R.string.channel_description)) },
                     modifier = Modifier.testTag(ChannelTags.CREATE_DESCRIPTION),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = isPrivate,
-                        onCheckedChange = { isPrivate = it },
-                        modifier = Modifier.testTag(ChannelTags.CREATE_PRIVATE),
-                    )
+                // TASK-190: the whole row is the checkbox, label included.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = isPrivate,
+                            role = Role.Checkbox,
+                            onValueChange = { isPrivate = it },
+                        )
+                        .testTag(ChannelTags.CREATE_PRIVATE),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = isPrivate, onCheckedChange = null)
                     Text(stringResource(R.string.channels_private))
                 }
             }

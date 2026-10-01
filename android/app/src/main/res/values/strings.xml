@@ -274,6 +274,14 @@
     <string name="chat_reply">Ответить</string>
     <string name="chat_reply_cancel">Отменить ответ</string>
     <string name="chat_reply_quoted">Цитируемое сообщение</string>
+    <string name="chat_msg_actions">Действия с сообщением</string>
+    <string name="chat_row_actions">Действия с чатом</string>
+    <plurals name="chat_unread_cd">
+        <item quantity="one">%1$d непрочитанное</item>
+        <item quantity="few">%1$d непрочитанных</item>
+        <item quantity="many">%1$d непрочитанных</item>
+        <item quantity="other">%1$d непрочитанного</item>
+    </plurals>
     <!-- MSGR-DELIVERY: состояния исходящего сообщения (озвучка значка + подпись). -->
     <string name="msg_status_pending">В пути</string>
     <string name="msg_status_delivered">Доставлено</string>

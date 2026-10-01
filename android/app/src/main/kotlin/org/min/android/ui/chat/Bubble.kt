@@ -122,6 +122,7 @@ fun Bubble(
     val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
     val time = remember(msg.timeMs) { hhmm(msg.timeMs) }
     val quotedDesc = stringResource(R.string.chat_reply_quoted)
+    val actionsLabel = stringResource(R.string.chat_msg_actions)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -140,10 +141,15 @@ fun Bubble(
                 // Retry lives in the menu, not on a bare tap: a tap on a
                 // failed message opens the menu so the action is still one
                 // tap away, and nothing resends by accident.
+                // TASK-190: any tap opens the menu (as in Telegram), so the
+                // tap TalkBack announces is never a no-op, and both gestures
+                // are named.
                 .combinedClickable(
                     enabled = hasMenu,
+                    onClickLabel = actionsLabel,
+                    onLongClickLabel = actionsLabel,
                     onLongClick = { menuOpen = true },
-                    onClick = { if (canRetry) menuOpen = true },
+                    onClick = { menuOpen = true },
                 )
                 .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
         ) {

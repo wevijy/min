@@ -272,6 +272,12 @@
     <string name="chat_reply">Reply</string>
     <string name="chat_reply_cancel">Cancel reply</string>
     <string name="chat_reply_quoted">Quoted message</string>
+    <string name="chat_msg_actions">Message actions</string>
+    <string name="chat_row_actions">Chat actions</string>
+    <plurals name="chat_unread_cd">
+        <item quantity="one">%1$d unread</item>
+        <item quantity="other">%1$d unread</item>
+    </plurals>
     <!-- MSGR-DELIVERY: outgoing message states (icon description + label). -->
     <string name="msg_status_pending">Pending</string>
     <string name="msg_status_delivered">Delivered</string>

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -531,6 +534,7 @@ internal fun DirectRow(
                 .fillMaxWidth()
                 .combinedClickable(
                     onClick = onOpen,
+                    onLongClickLabel = stringResource(R.string.chat_row_actions),
                     onLongClick = { menuOpen = true },
                 )
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -568,14 +572,17 @@ internal fun DirectRow(
                     )
                 }
                 if (item.unread > 0) {
+                    // TASK-190: capped, and read out as words, not a bare number.
+                    val unreadDesc = pluralStringResource(R.plurals.chat_unread_cd, item.unread, item.unread)
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                            .clearAndSetSemantics { contentDescription = unreadDesc },
                     ) {
                         Text(
-                            item.unread.toString(),
+                            unreadBadge(item.unread),
                             color = MaterialTheme.colorScheme.onPrimary,
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -649,6 +656,7 @@ private fun FeedRow(
                 .background(MaterialTheme.colorScheme.background)
                 .combinedClickable(
                     onClick = onClick,
+                    onLongClickLabel = stringResource(R.string.chat_row_actions),
                     onLongClick = { menuOpen = true },
                 )
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -891,3 +899,9 @@ private fun DirectRowPreview() {
  */
 internal fun chatListHasRows(feedSize: Int, pendingInvites: Int, refusedInvites: Long): Boolean =
     feedSize > 0 || pendingInvites > 0 || refusedInvites > 0L
+
+/** TASK-190: the unread badge stops growing at [UNREAD_BADGE_CAP]. */
+internal fun unreadBadge(count: Int): String =
+    if (count > UNREAD_BADGE_CAP) "$UNREAD_BADGE_CAP+" else count.toString()
+
+private const val UNREAD_BADGE_CAP = 99
