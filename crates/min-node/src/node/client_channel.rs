@@ -473,6 +473,14 @@ async fn start_sync<T: Transport>(
             },
         );
         push_own_bundle(link_id, node, transport, state).await;
+        state.bundle_relay.sync_link = Some(link_id);
+        super::bundle_relay::ask_storage_node(
+            tokio::time::Instant::now(),
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
     } else {
         state.sync_links.remove(&link_id);
         emit(

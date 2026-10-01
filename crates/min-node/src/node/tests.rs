@@ -8035,6 +8035,11 @@ mod pair_carry_direct_tests {
         )
         .await;
         assert_eq!(scene.assemble_at_b(link_id, b_key), vec![own.wire.clone()]);
+        assert_eq!(
+            scene.state.bundle_relay.sync_link,
+            Some(link_id),
+            "the node is asked on this Link"
+        );
 
         sync(&mut scene);
         super::client_channel::on_upgraded(
@@ -8987,6 +8992,7 @@ mod bundle_relay_node_tests {
         own_prekeys: OfflinePrekeyStore,
         state: NodeLoopState,
         out: Capture,
+        metrics: Arc<Metrics>,
         sink: Option<EventSink>,
         _events: mpsc::Receiver<NodeEvent>,
     }
@@ -9006,7 +9012,8 @@ mod bundle_relay_node_tests {
             let (me, dest) = identity();
             let mut config = crate::config::Config::default();
             config.propagation.enabled = propagation;
-            let (tx, events) = mpsc::channel::<NodeEvent>(64);
+            let (tx, events) = mpsc::channel::<NodeEvent>(256);
+            let metrics = Arc::new(Metrics::default());
             Self {
                 me: Arc::new(me),
                 state: minimal_state(dest.hash),
@@ -9014,7 +9021,8 @@ mod bundle_relay_node_tests {
                 config,
                 own_prekeys: OfflinePrekeyStore::new(now_s()),
                 out: Capture::default(),
-                sink: Some(EventSink::test(tx)),
+                sink: Some(EventSink::test(tx).with_metrics(Arc::clone(&metrics))),
+                metrics,
                 _events: events,
             }
         }
@@ -9025,6 +9033,22 @@ mod bundle_relay_node_tests {
             link_id: [u8; 16],
             target: crate::link_state::LinkTargetKind,
             peer: Option<(&PrivateIdentity, [u8; ADDRESS_LEN])>,
+        ) {
+            self.link_as(
+                link_id,
+                target,
+                peer,
+                crate::link_state::LinkRole::Responder,
+            );
+        }
+
+        /// A Link of this node in `role`.
+        fn link_as(
+            &mut self,
+            link_id: [u8; 16],
+            target: crate::link_state::LinkTargetKind,
+            peer: Option<(&PrivateIdentity, [u8; ADDRESS_LEN])>,
+            role: crate::link_state::LinkRole,
         ) {
             let mut pq = crate::link_state::LinkPq::default();
             if let Some((identity, address)) = peer {
@@ -9042,7 +9066,7 @@ mod bundle_relay_node_tests {
                 .insert(crate::link_state::LinkSession {
                     link_id,
                     derived_key: Zeroizing::new(KEY),
-                    role: crate::link_state::LinkRole::Responder,
+                    role,
                     target_kind: target,
                     state: crate::link_state::LinkState::Active,
                     activated_at: now,
@@ -9055,10 +9079,9 @@ mod bundle_relay_node_tests {
                     pq,
                 });
             assert!(evicted.is_none(), "scene: room for the Link");
-            self.state.resource_links.insert(
-                link_id,
-                ResourceLinkContext::new(KEY, link_id, crate::events::LinkRole::Responder),
-            );
+            self.state
+                .resource_links
+                .insert(link_id, ResourceLinkContext::new(KEY, link_id, role));
         }
 
         /// The far end of `link_id` and this node run Resource frames to
@@ -9150,6 +9173,95 @@ mod bundle_relay_node_tests {
                 ResourceLinkContext::new(KEY, ASK_LINK, crate::events::LinkRole::Initiator);
             self.pump(ASK_LINK, &mut far, Vec::new()).await
         }
+    }
+
+    impl Node {
+        /// This node takes `frame` if it is Data on `link_id`; whether it was.
+        async fn deliver(&mut self, link_id: [u8; 16], frame: &[u8]) -> bool {
+            let Ok(pkt) = DataPacket::from_bytes(frame) else {
+                return false;
+            };
+            if pkt.target != min_packet::DataTarget::Link(link_id) {
+                return false;
+            }
+            let gate = crate::propagation::PropagationGate::from_config(&self.config.propagation);
+            if is_resource_context(pkt.context) {
+                let (legacy_dk, _) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(
+                    &self.me.mlkem_derivation_seed(),
+                );
+                super::recv_resource::on_resource_data(
+                    pkt,
+                    link_id,
+                    Clock::real(),
+                    &self.config,
+                    &self.me,
+                    &None,
+                    &legacy_dk,
+                    &self.own_prekeys,
+                    &gate,
+                    &self.out,
+                    &self.sink,
+                    &mut self.state,
+                )
+                .await;
+            } else {
+                super::recv_data::on_link_data(
+                    pkt,
+                    TransportAddr::Tcp("127.0.0.1:1".parse().unwrap()),
+                    Clock::real(),
+                    &self.config,
+                    &self.me,
+                    &self.dest,
+                    &None,
+                    &mut self.own_prekeys,
+                    &gate,
+                    &self.out,
+                    &self.sink,
+                    &mut self.state,
+                )
+                .await;
+            }
+            true
+        }
+    }
+
+    impl Node {
+        /// The wait's tick at `now`.
+        async fn tick(&mut self, now: tokio::time::Instant) {
+            super::drive_bundle_wait(
+                &self.me,
+                &self.out,
+                &self.sink,
+                Clock::real().unix_ms_i64(),
+                now,
+                &mut self.state,
+            )
+            .await;
+        }
+    }
+
+    /// `a` and `b` run what they send each other on `link_id` to its end;
+    /// what either sent elsewhere.
+    async fn exchange(a: &mut Node, b: &mut Node, link_id: [u8; 16]) -> Vec<Vec<u8>> {
+        let mut elsewhere = Vec::new();
+        for _round in 0..256 {
+            let from_a = a.out.take();
+            let from_b = b.out.take();
+            if from_a.is_empty() && from_b.is_empty() {
+                break;
+            }
+            for frame in from_a {
+                if !b.deliver(link_id, &frame).await {
+                    elsewhere.push(frame);
+                }
+            }
+            for frame in from_b {
+                if !a.deliver(link_id, &frame).await {
+                    elsewhere.push(frame);
+                }
+            }
+        }
+        elsewhere
     }
 
     /// A client's own bundle, as its sync leg pushes it.
@@ -9254,5 +9366,176 @@ mod bundle_relay_node_tests {
         )
         .expect("scene: the table holds the client's push");
         assert!(node.ask(&client_dest.hash).await.is_empty());
+    }
+
+    fn message(from: &PrivateIdentity, to: &Destination) -> crate::pair_wait::WaitPayload {
+        let wire = min_lxmf::build(from, to.hash, Clock::real().unix_secs_f64(), b"hello");
+        crate::pair_wait::WaitPayload::Wire(Arc::from(wire))
+    }
+
+    /// §3.0 order item 2: a peer that waits for its bundle with no path is
+    /// asked of the storage node over the sync Link, and the answer binds it
+    /// and releases its wait. A peer with a path, whose direct pull runs,
+    /// is not asked, and the node is not asked twice within the window.
+    #[tokio::test]
+    async fn a_waiting_peer_without_a_path_is_asked_of_the_storage_node_and_released() {
+        let mut pn = Node::new(true);
+        let mut alice = Node::new(false);
+        let (bob, bob_dest) = identity();
+        let (carol, carol_dest) = identity();
+        crate::bundle_relay::take_client_push(
+            &own_bundle(&bob, &bob_dest),
+            &bob_dest.hash,
+            &pn.state.store,
+            now_s(),
+        )
+        .expect("scene: B pushed its bundle onto the node");
+        let alice_me = Arc::clone(&alice.me);
+        pn.link(
+            SYNC_LINK,
+            crate::link_state::LinkTargetKind::Propagation,
+            Some((&alice_me, alice.dest.hash)),
+        );
+        alice.link_as(
+            SYNC_LINK,
+            crate::link_state::LinkTargetKind::Propagation,
+            None,
+            crate::link_state::LinkRole::Initiator,
+        );
+        alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        alice.state.path_table.seed(
+            carol_dest.hash,
+            min_path::PathEntry {
+                public_identity: carol.public(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let now = tokio::time::Instant::now();
+        for to in [&bob_dest, &carol_dest] {
+            alice
+                .state
+                .pairs
+                .wait
+                .push(to.hash, message(&alice_me, to), now)
+                .expect("scene: the send waits");
+        }
+
+        alice.tick(now).await;
+        assert_eq!(alice.metrics.snapshot().bundle_cached_asked, 1, "B only");
+        exchange(&mut alice, &mut pn, SYNC_LINK).await;
+
+        let snap = alice.metrics.snapshot();
+        assert_eq!(snap.bundle_cached_bound, 1);
+        assert!(!alice.state.pairs.wait.holds(&bob_dest.hash), "B released");
+        assert!(alice.state.pairs.wait.holds(&carol_dest.hash));
+        let row = alice
+            .state
+            .store
+            .known_dest_get(bob_dest.hash)
+            .unwrap()
+            .expect("B is known");
+        assert!(row.is_pq_bound());
+        assert!(row.prekey.is_some());
+
+        alice.tick(now + std::time::Duration::from_secs(1)).await;
+        assert_eq!(
+            alice.metrics.snapshot().bundle_cached_asked,
+            1,
+            "nobody asked again within the window"
+        );
+    }
+
+    /// An answer binds only the question this node asked on that Link.
+    #[tokio::test]
+    async fn a_cache_answer_to_no_question_on_its_link_binds_nothing() {
+        let mut alice = Node::new(false);
+        let (bob, bob_dest) = identity();
+        alice.link(
+            SYNC_LINK,
+            crate::link_state::LinkTargetKind::Propagation,
+            None,
+        );
+        let alice_me = Arc::clone(&alice.me);
+        let now = tokio::time::Instant::now();
+        alice
+            .state
+            .pairs
+            .wait
+            .push(bob_dest.hash, message(&alice_me, &bob_dest), now)
+            .unwrap();
+        let answer = own_bundle(&bob, &bob_dest);
+        alice.take_push(&answer).await;
+        alice
+            .state
+            .bundle_relay
+            .note_asked(bob_dest.hash, ASK_LINK, [1; 10], now);
+        alice.take_push(&answer).await;
+        assert!(alice
+            .state
+            .store
+            .known_dest_get(bob_dest.hash)
+            .unwrap()
+            .is_none());
+        assert!(alice.state.pairs.wait.holds(&bob_dest.hash));
+        assert_eq!(alice.metrics.snapshot().bundle_cached_bound, 0);
+    }
+
+    /// §3.0: a part B refused past the future ceiling or as a rollback is
+    /// counted, whichever source brought it.
+    #[test]
+    fn a_refused_part_b_is_counted_by_its_reason() {
+        use crate::pq_bundle_session::BundleBindError;
+        let node = Node::new(false);
+        for refused in [
+            BundleBindError::Future {
+                valid_until: 2,
+                ceiling: 1,
+            },
+            BundleBindError::Rollback { held: 2, got: 1 },
+            BundleBindError::Store("x".into()),
+        ] {
+            super::bundle_relay::note_bind_refused(&node.sink, &refused);
+        }
+        let snap = node.metrics.snapshot();
+        assert_eq!(
+            (snap.bundle_part_b_future, snap.bundle_part_b_rollback),
+            (1, 1)
+        );
+    }
+
+    /// A storage node that holds nothing stays silent; the peer is asked
+    /// again only once the window has passed, not on every tick.
+    #[tokio::test]
+    async fn a_silent_storage_node_is_asked_again_only_after_the_window() {
+        let mut alice = Node::new(false);
+        let (_, bob_dest) = identity();
+        alice.link_as(
+            SYNC_LINK,
+            crate::link_state::LinkTargetKind::Propagation,
+            None,
+            crate::link_state::LinkRole::Initiator,
+        );
+        alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        let alice_me = Arc::clone(&alice.me);
+        let now = tokio::time::Instant::now();
+        alice
+            .state
+            .pairs
+            .wait
+            .push(bob_dest.hash, message(&alice_me, &bob_dest), now)
+            .unwrap();
+        let window = crate::bundle_relay::CACHED_ASK_WINDOW;
+        for (at, asked) in [
+            (now, 1),
+            (now + std::time::Duration::from_secs(1), 1),
+            (now + window, 2),
+        ] {
+            alice.tick(at).await;
+            assert_eq!(alice.metrics.snapshot().bundle_cached_asked, asked);
+        }
     }
 }

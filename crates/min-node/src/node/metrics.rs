@@ -379,6 +379,16 @@ pub struct Metrics {
     pub pair_carry_sent_node: AtomicU64,
     /// TASK-170 §3.1 at A: an envelope a leg lost (cap, no proof and no node, bad proof).
     pub pair_carry_lost: AtomicU64,
+    /// TASK-170 §3.0 at A: the storage node asked about a waiting peer.
+    pub bundle_cached_asked: AtomicU64,
+    /// TASK-170 §3.0 at A: a cache answer bound.
+    pub bundle_cached_bound: AtomicU64,
+    /// TASK-170 §3.0: part B refused past the future ceiling, any source.
+    pub bundle_part_b_future: AtomicU64,
+    /// TASK-170 §3.0: part B refused as older than the held one, any source.
+    pub bundle_part_b_rollback: AtomicU64,
+    /// TASK-170 §3.0 at the storage node: a client's push refused, the table full of recent clients.
+    pub bundle_cache_refused_full: AtomicU64,
     /// TASK-170 §7.1 at A: a send put to wait for its peer's bundle.
     pub needs_bundle_queued: AtomicU64,
     /// TASK-170 §7.1 at A: a waiting send released once its peer sealed.
@@ -926,6 +936,11 @@ impl Metrics {
             pair_carry_sent_direct: self.pair_carry_sent_direct.load(Ordering::Relaxed),
             pair_carry_sent_node: self.pair_carry_sent_node.load(Ordering::Relaxed),
             pair_carry_lost: self.pair_carry_lost.load(Ordering::Relaxed),
+            bundle_cached_asked: self.bundle_cached_asked.load(Ordering::Relaxed),
+            bundle_cached_bound: self.bundle_cached_bound.load(Ordering::Relaxed),
+            bundle_part_b_future: self.bundle_part_b_future.load(Ordering::Relaxed),
+            bundle_part_b_rollback: self.bundle_part_b_rollback.load(Ordering::Relaxed),
+            bundle_cache_refused_full: self.bundle_cache_refused_full.load(Ordering::Relaxed),
             needs_bundle_queued: self.needs_bundle_queued.load(Ordering::Relaxed),
             needs_bundle_released: self.needs_bundle_released.load(Ordering::Relaxed),
             needs_bundle_dropped_ttl: self.needs_bundle_dropped_ttl.load(Ordering::Relaxed),
@@ -1193,6 +1208,11 @@ pub struct MetricsSnapshot {
     pub pair_carry_sent_direct: u64,
     pub pair_carry_sent_node: u64,
     pub pair_carry_lost: u64,
+    pub bundle_cached_asked: u64,
+    pub bundle_cached_bound: u64,
+    pub bundle_part_b_future: u64,
+    pub bundle_part_b_rollback: u64,
+    pub bundle_cache_refused_full: u64,
     pub needs_bundle_queued: u64,
     pub needs_bundle_released: u64,
     pub needs_bundle_dropped_ttl: u64,

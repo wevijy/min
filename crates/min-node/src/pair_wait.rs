@@ -183,6 +183,11 @@ impl BundleWait {
         self.peers.keys()
     }
 
+    /// When `dest`'s queue started, or its pull last moved.
+    pub(crate) fn progress_at(&self, dest: &Address) -> Option<Instant> {
+        self.peers.get(dest).map(|peer| peer.progress_at)
+    }
+
     /// Whether `dest` holds messages.
     pub(crate) fn holds(&self, dest: &Address) -> bool {
         self.peers.contains_key(dest)

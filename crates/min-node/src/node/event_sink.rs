@@ -368,6 +368,20 @@ impl EventSink {
         field.fetch_add(by, Ordering::Relaxed);
     }
 
+    /// TASK-170 §3.0: one counter of the bundle relay.
+    pub fn note_bundle_relay(&self, counter: crate::bundle_relay::RelayCounter) {
+        use crate::bundle_relay::RelayCounter as C;
+        let m = &self.metrics;
+        let field = match counter {
+            C::CachedAsked => &m.bundle_cached_asked,
+            C::CachedBound => &m.bundle_cached_bound,
+            C::PartBFuture => &m.bundle_part_b_future,
+            C::PartBRollback => &m.bundle_part_b_rollback,
+            C::CacheRefusedFull => &m.bundle_cache_refused_full,
+        };
+        field.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn note_pq_bundle_pull_bound(&self) {
         self.metrics
             .pq_bundle_pull_bound

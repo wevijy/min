@@ -11787,6 +11787,7 @@ async fn drive_bundle_wait<T: Transport>(
         )
         .await;
     }
+    bundle_relay::ask_storage_node(now, transport, events_tx, state).await;
 }
 
 /// REFACTOR-2: best-effort opportunistic LXMF hint send. Encrypts the already

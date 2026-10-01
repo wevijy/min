@@ -12,17 +12,21 @@
 //! `crate::node::bundle_relay`.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_ratchet::pair_secret::prekey_fits_pair;
 use min_ratchet::pq_bundle::{
-    PqBundleCached, PqBundleError, PqBundlePartA, PqBundlePartB, PQ_BUNDLE_CACHED_PREFIX,
-    PQ_BUNDLE_CACHED_WIRE_LEN,
+    PqBundleCached, PqBundleError, PqBundlePartA, PqBundlePartB, FRESHNESS_LEN,
+    PQ_BUNDLE_CACHED_PREFIX, PQ_BUNDLE_CACHED_WIRE_LEN,
 };
 use min_ratchet::prekey_rotation::{OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS};
 use min_store::bundle_cache::{BundleCacheLimits, BundleCachePut, BundleSource, CachedBundle};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::time::Instant;
+
+use crate::pq_bundle_session::PQ_BUNDLE_PULL_TTL;
 
 /// Rows of the bundle cache on a phone (about 7 MB).
 pub const BUNDLE_CACHE_MAX_PHONE: usize = 1024;
@@ -168,6 +172,10 @@ pub struct RelayState {
     /// Per storage node, the digest of part B last pushed onto it. In
     /// memory: after a restart the client pushes again.
     pushed: HashMap<[u8; ADDRESS_LEN], [u8; 32]>,
+    /// The storage node's sync Link, the leg the node is asked on.
+    pub sync_link: Option<[u8; 16]>,
+    /// Questions to the storage node, by the address asked about.
+    asked: HashMap<[u8; ADDRESS_LEN], CachedAsk>,
 }
 
 impl RelayState {
@@ -183,6 +191,89 @@ impl RelayState {
     pub fn note_pushed(&mut self, node: [u8; ADDRESS_LEN], digest: [u8; 32]) {
         self.pushed.insert(node, digest);
     }
+
+    /// Whether the storage node may be asked about `peer` at `now`: never
+    /// asked, or asked [`CACHED_ASK_WINDOW`] ago or longer.
+    pub fn may_ask(&self, peer: &[u8; ADDRESS_LEN], now: Instant) -> bool {
+        self.asked
+            .get(peer)
+            .is_none_or(|ask| now.saturating_duration_since(ask.at) >= CACHED_ASK_WINDOW)
+    }
+
+    /// The storage node was asked about `peer` on `link_id` with `challenge`.
+    pub fn note_asked(
+        &mut self,
+        peer: [u8; ADDRESS_LEN],
+        link_id: [u8; 16],
+        challenge: [u8; FRESHNESS_LEN],
+        now: Instant,
+    ) {
+        self.asked
+            .retain(|_, ask| now.saturating_duration_since(ask.at) < CACHED_ASK_WINDOW);
+        self.asked.insert(
+            peer,
+            CachedAsk {
+                link_id,
+                challenge,
+                at: now,
+                answered: false,
+            },
+        );
+    }
+
+    /// The challenge of the question an answer about `peer` on `link_id`
+    /// closes, once: a second answer, or one on another Link, closes nothing.
+    /// The question stands for its window either way, so a refused answer
+    /// is not asked for again at once.
+    pub fn take_answer(
+        &mut self,
+        link_id: &[u8; 16],
+        peer: &[u8; ADDRESS_LEN],
+    ) -> Option<[u8; FRESHNESS_LEN]> {
+        let ask = self
+            .asked
+            .get_mut(peer)
+            .filter(|ask| ask.link_id == *link_id && !ask.answered)?;
+        ask.answered = true;
+        Some(ask.challenge)
+    }
+}
+
+/// How long a question to the storage node about one address stands,
+/// answered or not, before it may be asked again: a node that holds nothing
+/// stays silent, and the question would repeat on every tick.
+pub const CACHED_ASK_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// A question to the storage node about one address (§3.0, order item 2).
+#[derive(Debug)]
+struct CachedAsk {
+    link_id: [u8; 16],
+    challenge: [u8; FRESHNESS_LEN],
+    at: Instant,
+    answered: bool,
+}
+
+/// Whether a peer that waits for its bundle is asked of the storage node
+/// (§3.0 order): when no direct pull can reach it, without a path, or when
+/// the direct pull made no progress for [`PQ_BUNDLE_PULL_TTL`].
+pub fn wants_storage_node(has_path: bool, stalled: Duration) -> bool {
+    !has_path || stalled >= PQ_BUNDLE_PULL_TTL
+}
+
+/// A counter of the relay; each feeds one metric
+/// (`EventSink::note_bundle_relay`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayCounter {
+    /// The storage node asked about a waiting peer.
+    CachedAsked,
+    /// A cache answer bound.
+    CachedBound,
+    /// Part B refused past the future ceiling, any source.
+    PartBFuture,
+    /// Part B refused as older than the held one, any source.
+    PartBRollback,
+    /// A client's push refused: the table is full of recent clients.
+    CacheRefusedFull,
 }
 
 #[cfg(test)]
@@ -317,5 +408,42 @@ mod tests {
         assert!(own.is_stale(&c.own), "a new epoch");
         relay.own = Some(OwnCached::build(&c.me, &c.dest, &c.own));
         assert!(relay.push_for(&NODE).is_some(), "a new part B is pushed");
+    }
+
+    #[test]
+    fn a_waiting_peer_goes_to_the_storage_node_without_a_path_or_a_moving_pull() {
+        assert!(wants_storage_node(false, Duration::ZERO), "no path");
+        assert!(!wants_storage_node(
+            true,
+            PQ_BUNDLE_PULL_TTL - Duration::from_secs(1)
+        ));
+        assert!(
+            wants_storage_node(true, PQ_BUNDLE_PULL_TTL),
+            "the direct pull stalled"
+        );
+    }
+
+    #[test]
+    fn a_peer_is_asked_once_per_window_and_its_answer_taken_once() {
+        let mut relay = RelayState::default();
+        let peer = [0x31; ADDRESS_LEN];
+        let link = [0x41; 16];
+        let t0 = Instant::now();
+        assert!(relay.may_ask(&peer, t0));
+        relay.note_asked(peer, link, [7; FRESHNESS_LEN], t0);
+        assert!(!relay.may_ask(&peer, t0 + CACHED_ASK_WINDOW - Duration::from_secs(1)));
+        assert_eq!(relay.take_answer(&[0x42; 16], &peer), None, "another Link");
+        assert_eq!(
+            relay.take_answer(&link, &[0x32; ADDRESS_LEN]),
+            None,
+            "not asked"
+        );
+        assert_eq!(relay.take_answer(&link, &peer), Some([7; FRESHNESS_LEN]));
+        assert_eq!(relay.take_answer(&link, &peer), None, "answered");
+        assert!(
+            !relay.may_ask(&peer, t0 + Duration::from_secs(1)),
+            "an answered question stands its window"
+        );
+        assert!(relay.may_ask(&peer, t0 + CACHED_ASK_WINDOW));
     }
 }

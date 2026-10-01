@@ -169,17 +169,21 @@ pub(super) async fn on_resource_data<T: Transport>(
         }
         None => None,
     };
-    // TASK-170 §3.0 step 4в: a client's own bundle pushed onto this storage
-    // node. A cache answer we asked for comes on a bundle-pull Link instead.
+    // TASK-170 §3.0 step 4в: a cache answer to our question on the sync
+    // Link, or a client's own bundle pushed onto this storage node.
     let completed = match completed {
         Some(raw) if !is_bundle_link && crate::bundle_relay::is_cached_wire(&raw) => {
-            super::bundle_relay::take_push(
+            super::bundle_relay::take_cached(
                 link_id,
                 raw,
                 config.propagation.enabled,
-                clock.unix_ms() / 1000,
+                clock,
+                me,
+                transport,
+                events_tx,
                 state,
             )
+            .await
         }
         other => other,
     };
@@ -556,6 +560,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                         error = %e,
                         "A3b: PQ-bundle rejected"
                     );
+                    super::bundle_relay::note_bind_refused(events_tx, &e);
                     // ANNOUNCE-A6 S5
                     // (`ANNOUNCE-A5-COREONLY-TOFU`):
                     // бандл ПРИЕХАЛ и не сошёлся с

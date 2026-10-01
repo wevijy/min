@@ -1,19 +1,104 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-170 §3.0 step 4в: the storage node's side of the bundle relay — a
-//! client's push taken off its sync Link. The rules live in
+//! TASK-170 §3.0 step 4в: the node's side of the bundle relay — a client's
+//! push taken off its sync Link at the storage node, and at the asker the
+//! questions to its storage node and their answers. The rules live in
 //! [`crate::bundle_relay`]; here only what the Link proved is fed to them.
 
 use super::*;
+use crate::bundle_relay::RelayCounter;
 
-/// Take a completed Resource `raw` (a cache answer by shape) as the push of
-/// the client the Link proved. `Some(raw)` hands it back to the normal path:
-/// this node keeps no pushes, the Link is not a client's sync Link, or the
-/// bundle is not the proved client's.
-pub(super) fn take_push(
+/// A completed Resource `raw` with the shape of a cache answer: the answer
+/// to a question this node asked on `link_id`, or else a client's push.
+/// `Some(raw)` hands it back to the normal path.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn take_cached<T: Transport>(
+    link_id: [u8; 16],
+    raw: Vec<u8>,
+    propagation: bool,
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> Option<Vec<u8>> {
+    let raw = take_answer(link_id, raw, clock, me, transport, events_tx, state).await?;
+    take_push(
+        link_id,
+        raw,
+        propagation,
+        clock.unix_ms() / 1000,
+        events_tx,
+        state,
+    )
+}
+
+/// Bind `raw` if it answers a question this node asked on `link_id`;
+/// `Some(raw)` when it answers none.
+async fn take_answer<T: Transport>(
+    link_id: [u8; 16],
+    raw: Vec<u8>,
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> Option<Vec<u8>> {
+    let Some(peer) = min_ratchet::pq_bundle::PqBundleCached::from_bytes(&raw)
+        .and_then(|cached| cached.address())
+        .ok()
+    else {
+        return Some(raw);
+    };
+    let Some(challenge) = state.bundle_relay.take_answer(&link_id, &peer) else {
+        return Some(raw);
+    };
+    let now_ms = clock.unix_ms_i64();
+    match crate::pq_bundle_session::bind_verified_cached(
+        &raw,
+        peer,
+        &challenge,
+        &mut state.path_table,
+        &state.store,
+        now_ms,
+    ) {
+        Ok(from_owner) => {
+            if let Some(sink) = events_tx {
+                sink.note_bundle_relay(RelayCounter::CachedBound);
+            }
+            info!(
+                peer = %hex::encode(peer),
+                link_id = %hex::encode(link_id),
+                from_owner,
+                "TASK-170: bundle from the storage node bound"
+            );
+            emit(events_tx, NodeEvent::PqBundleBound { dest_hash: peer });
+            emit(events_tx, NodeEvent::PqPrekeyBound { dest_hash: peer });
+            if from_owner {
+                super::note_part_b_from_owner(peer, state);
+            }
+            super::release_bundle_wait(peer, me, transport, events_tx, now_ms, state).await;
+        }
+        Err(e) => {
+            note_bind_refused(events_tx, &e);
+            warn!(
+                peer = %hex::encode(peer),
+                error = %e,
+                "TASK-170: bundle from the storage node refused"
+            );
+        }
+    }
+    None
+}
+
+/// Take `raw` as the push of the client the Link proved. `Some(raw)` hands
+/// it back to the normal path: this node keeps no pushes, the Link is not a
+/// client's sync Link, or the bundle is not the proved client's.
+fn take_push(
     link_id: [u8; 16],
     raw: Vec<u8>,
     propagation: bool,
     now_s: u64,
+    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> Option<Vec<u8>> {
     let on_sync_link = state.link_registry.get(&link_id).map(|s| s.target_kind)
@@ -42,8 +127,99 @@ pub(super) fn take_push(
             | crate::bundle_relay::PushRefused::Verify(_),
         ) => Some(raw),
         Err(e) => {
+            if let (Some(sink), crate::bundle_relay::PushRefused::Full) = (events_tx, &e) {
+                sink.note_bundle_relay(RelayCounter::CacheRefusedFull);
+            }
             warn!(client = %hex::encode(client), error = %e, "TASK-170: client's bundle push refused");
             None
         }
+    }
+}
+
+/// §3.0 order item 2: ask the storage node, over its live sync Link, about
+/// each peer that waits for its bundle where no direct pull reaches —
+/// without a path, or with the direct pull stalled — once per
+/// [`crate::bundle_relay::CACHED_ASK_WINDOW`]. Without a live sync Link the
+/// node is asked at the next sync.
+pub(super) async fn ask_storage_node<T: Transport>(
+    now: tokio::time::Instant,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let Some(link_id) = state.bundle_relay.sync_link else {
+        return;
+    };
+    let (Some(role), Some(key)) = (
+        state.link_registry.get(&link_id).map(|s| s.role),
+        state.link_registry.derived_key(&link_id),
+    ) else {
+        state.bundle_relay.sync_link = None;
+        return;
+    };
+    let peers: Vec<[u8; ADDRESS_LEN]> = state
+        .pairs
+        .wait
+        .peers()
+        .copied()
+        .filter(|peer| {
+            let stalled = state
+                .pairs
+                .wait
+                .progress_at(peer)
+                .map_or(std::time::Duration::ZERO, |at| {
+                    now.saturating_duration_since(at)
+                });
+            state.bundle_relay.may_ask(peer, now)
+                && crate::bundle_relay::wants_storage_node(
+                    state.path_table.get(peer).is_some(),
+                    stalled,
+                )
+        })
+        .collect();
+    if peers.is_empty() {
+        return;
+    }
+    state
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+    for peer in peers {
+        let challenge = crate::pq_bundle_session::new_pull_challenge();
+        let req = seal_split_request(
+            &peer,
+            PqBundleWant::Cached,
+            &challenge,
+            &link_id,
+            role,
+            &key,
+        );
+        let pkt = DataPacket::new_for_link(link_id, req, min_packet::CONTEXT_PQ_BUNDLE_REQ);
+        transport.broadcast(pkt.to_bytes()).await;
+        state.bundle_relay.note_asked(peer, link_id, challenge, now);
+        if let Some(sink) = events_tx {
+            sink.note_bundle_relay(RelayCounter::CachedAsked);
+        }
+        info!(
+            peer = %hex::encode(peer),
+            link_id = %hex::encode(link_id),
+            "TASK-170: storage node asked for a waiting peer's bundle"
+        );
+    }
+}
+
+/// The counter of a refused part B, when its refusal has one.
+pub(super) fn note_bind_refused(
+    events_tx: &Option<EventSink>,
+    refused: &crate::pq_bundle_session::BundleBindError,
+) {
+    use crate::pq_bundle_session::BundleBindError as E;
+    let counter = match refused {
+        E::Future { .. } => RelayCounter::PartBFuture,
+        E::Rollback { .. } => RelayCounter::PartBRollback,
+        _ => return,
+    };
+    if let Some(sink) = events_tx {
+        sink.note_bundle_relay(counter);
     }
 }

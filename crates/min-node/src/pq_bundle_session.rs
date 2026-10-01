@@ -768,6 +768,33 @@ pub fn bind_verified_part_b(
     Ok(())
 }
 
+/// TASK-170 §3.0: bind a cache answer `raw` about `peer`, asked with
+/// `challenge`. The answer proves its identity by the address equation, so
+/// a peer known by nothing but its address is bound as well; its part B then
+/// takes the checks of [`bind_verified_part_b`]. `Ok(true)` when part B
+/// carries the challenge: the owner answered about itself.
+pub fn bind_verified_cached(
+    raw: &[u8],
+    peer: [u8; ADDRESS_LEN],
+    challenge: &[u8; FRESHNESS_LEN],
+    path_table: &mut PathTable,
+    store: &min_store::Store,
+    now_ms: i64,
+) -> Result<bool, BundleBindError> {
+    let cached = PqBundleCached::from_bytes(raw).map_err(BundleBindError::Parse)?;
+    let (bound, _) = cached.verify(&peer).map_err(BundleBindError::Verify)?;
+    bind_proved_identity(peer, &bound, path_table, store, now_ms)?;
+    bind_verified_part_b(
+        &cached.part_b.to_bytes(),
+        peer,
+        challenge,
+        path_table,
+        store,
+        now_ms,
+    )?;
+    Ok(cached.part_b.freshness == *challenge)
+}
+
 /// TASK-170 §3.0 future ceiling: the latest `valid_until` an honest part B
 /// has at `now_secs` — a slot is valid for `T` from its issue, and the
 /// owner's clock may run ahead by the skew.
@@ -1260,6 +1287,90 @@ mod tests {
             Some(stored(&newer)),
             "an equal valid_until changes nothing"
         );
+    }
+
+    fn cached_of(p: &Peer, spk: &PrekeyPublic, freshness: [u8; FRESHNESS_LEN]) -> Vec<u8> {
+        PqBundleCached {
+            core_pub: p.priv_id.public().to_bytes(),
+            part_a: PqBundlePartA::build(&p.priv_id, &p.dest),
+            part_b: PqBundlePartB::from_bytes(&part_b_of(p, spk, freshness)).unwrap(),
+        }
+        .to_bytes()
+    }
+
+    /// TASK-170 §3.0: a cache answer binds a peer this node knew only by
+    /// address — its identity with no path, and its prekey.
+    #[test]
+    fn a_cache_answer_binds_a_peer_known_by_address_alone() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let p = peer();
+        let from_owner = bind_verified_cached(
+            &cached_of(&p, &p.spk, [0x5A; FRESHNESS_LEN]),
+            p.dest.hash,
+            &NO_CHALLENGE,
+            &mut table,
+            &store,
+            NOW_MS,
+        )
+        .unwrap();
+        assert!(!from_owner, "a relayed answer");
+        let row = store.known_dest_get(p.dest.hash).unwrap().unwrap();
+        assert!(row.is_pq_bound());
+        assert_eq!(row.hops, NO_PATH_HOPS, "no path seeded from a cache");
+        assert_eq!(row.prekey, Some(stored(&p.spk)));
+
+        let other = peer();
+        let row_of = |store: &min_store::Store| {
+            store
+                .known_dest_get(p.dest.hash)
+                .unwrap()
+                .map(|r| (r.identity_pub, r.prekey))
+        };
+        let before = row_of(&store);
+        let err = bind_verified_cached(
+            &cached_of(&other, &other.spk, [0x5A; FRESHNESS_LEN]),
+            p.dest.hash,
+            &NO_CHALLENGE,
+            &mut table,
+            &store,
+            NOW_MS,
+        )
+        .unwrap_err();
+        assert!(matches!(err, BundleBindError::Verify(_)), "{err:?}");
+        assert!(store.known_dest_get(other.dest.hash).unwrap().is_none());
+        assert_eq!(
+            row_of(&store),
+            before,
+            "another address's answer leaves the peer's row as it was"
+        );
+    }
+
+    /// TASK-170 §3.0: a cache answer moves part B forward only, unless the
+    /// owner answered with the challenge.
+    #[test]
+    fn a_cache_answer_moves_part_b_forward_unless_the_owner_answers() {
+        let store = min_store::Store::open_in_memory().unwrap();
+        let mut table = PathTable::new();
+        let p = peer();
+        let newer = OfflinePrekeyStore::new(T0 + 3600).current();
+        let older = OfflinePrekeyStore::new(T0).current();
+        let challenge = [0x33; FRESHNESS_LEN];
+        let mut bind = |spk: &PrekeyPublic, freshness| {
+            bind_verified_cached(
+                &cached_of(&p, spk, freshness),
+                p.dest.hash,
+                &challenge,
+                &mut table,
+                &store,
+                NOW_MS,
+            )
+        };
+        assert!(!bind(&newer, [0x5A; FRESHNESS_LEN]).unwrap());
+        let err = bind(&older, [0x5A; FRESHNESS_LEN]).unwrap_err();
+        assert!(matches!(err, BundleBindError::Rollback { .. }), "{err:?}");
+        assert!(bind(&older, challenge).unwrap(), "the owner answered");
+        assert_eq!(held_prekey(&store, &p), Some(stored(&older)));
     }
 
     /// TASK-170 §3.0 exception: part B carrying the challenge of this pull
