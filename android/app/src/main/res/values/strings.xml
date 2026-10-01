@@ -495,7 +495,9 @@
     <string name="rosters_invite_accept">Принять</string>
     <string name="rosters_invite_decline">Отклонить</string>
     <string name="rosters_invite_sent">Приглашение отправлено. Контакт увидит его и сможет принять.</string>
-    <string name="rosters_invite_failed">Приглашение не отправлено: %1$s</string>
+    <string name="rosters_invite_failed">Приглашение не отправлено. Возможно, контакт не в сети или защищённая связь с ним ещё не установлена — попробуйте позже.</string>
+    <string name="rosters_err_member_remove">Не удалось удалить участника.</string>
+    <string name="rosters_err_member_block">Не удалось изменить блокировку.</string>
     <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: приглашение в группу без пина -->
     <string name="group_invite_offered_title">Приглашение в группу от %1$s</string>
     <string name="group_invite_offered_owner_unverified">Владелец не подтверждён: %1$s</string>
@@ -686,4 +688,8 @@
     <string name="chat_identity_verified">Идентичность подтверждена</string>
     <string name="err_service_connecting">Сервис подключается, повторите</string>
     <string name="err_wifi_iface_missing">Wi-Fi-интерфейс не найден — включите Wi-Fi</string>
+    <string name="err_node_connect">Не удалось подключиться к узлу. Проверьте адрес и сеть.</string>
+    <string name="err_send_failed">Сообщение не отправлено. Его можно отправить ещё раз из чата.</string>
+    <string name="err_saved_failed">Не удалось сохранить в Избранное.</string>
+    <string name="err_secure_session">Не удалось установить защищённую связь с контактом. Попробуйте позже.</string>
 </resources>

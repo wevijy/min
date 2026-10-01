@@ -311,16 +311,18 @@ fun RosterViewScreen(
     }
 
     // `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: how the invite sent from this
-    // screen ended. A refusal is shown with the core's reason, since the send
-    // itself returns before the node decides.
+    // screen ended; the send itself returns before the node decides.
+    // TASK-190: a refusal is shown in plain words, the core's reason is logged.
     state.rosterInviteNotice?.takeIf { it.rosterIdHex == rosterIdHex }?.let { notice ->
         MinDialog(
             onDismissRequest = { nodeVm.dismissRosterInviteNotice() },
             title = { Text(stringResource(R.string.rosters_invite_member)) },
             text = {
                 Text(
-                    notice.failedReason?.let { stringResource(R.string.rosters_invite_failed, it) }
-                        ?: stringResource(R.string.rosters_invite_sent),
+                    stringResource(
+                        if (notice.failedReason != null) R.string.rosters_invite_failed
+                        else R.string.rosters_invite_sent,
+                    ),
                 )
             },
             confirmButton = {
@@ -524,11 +526,17 @@ internal fun MembersDialog(
 ) {
     val scope = rememberCoroutineScope()
     var members by remember(rosterIdHex) { mutableStateOf<List<RosterMemberInfo>?>(null) }
-    var err by remember(rosterIdHex) { mutableStateOf<String?>(null) }
+    // TASK-190: a string resource; the technical cause goes to the log.
+    var err by remember(rosterIdHex) { mutableStateOf<Int?>(null) }
     var refreshTick by remember(rosterIdHex) { mutableStateOf(0) }
     var blocked by remember(rosterIdHex) { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(rosterIdHex, refreshTick) {
-        try { members = membersProvider() } catch (t: Throwable) { err = t.message }
+        try {
+            members = membersProvider()
+        } catch (t: Throwable) {
+            Timber.w(t, "roster members load failed")
+            err = R.string.rosters_err_load
+        }
     }
     LaunchedEffect(rosterIdHex) {
         if (canRemove) {
@@ -548,7 +556,8 @@ internal fun MembersDialog(
                     try {
                         onRemove(mem)
                     } catch (t: Throwable) {
-                        err = t.message
+                        Timber.w(t, "roster member remove failed")
+                        err = R.string.rosters_err_member_remove
                     }
                     refreshTick += 1
                 }
@@ -562,8 +571,9 @@ internal fun MembersDialog(
         title = { Text(stringResource(R.string.rosters_members_title)) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                val shownErr = err
                 when {
-                    err != null -> Text(err ?: "", color = MaterialTheme.colorScheme.error)
+                    shownErr != null -> Text(stringResource(shownErr), color = MaterialTheme.colorScheme.error)
                     members == null -> Text(stringResource(R.string.rosters_members_loading))
                     members!!.isEmpty() -> Text(stringResource(R.string.rosters_members_empty))
                     else -> members!!.forEach { mem ->
@@ -598,7 +608,8 @@ internal fun MembersDialog(
                                                 if (isBlocked) onUnblock(edHex) else onBlock(edHex)
                                                 blocked = blockedProvider().toSet()
                                             } catch (t: Throwable) {
-                                                err = t.message
+                                                Timber.w(t, "roster member block failed")
+                                                err = R.string.rosters_err_member_block
                                             }
                                         }
                                     }) {
