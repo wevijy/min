@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.onboarding
 
+import org.min.android.ui.components.MinIcons
+import androidx.compose.material3.Icon
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -78,6 +80,14 @@ fun OnboardingScreen(
     // TASK-190: the phrase step is mandatory. The account is already marked
     // onboarded, so Back here would leave without ever showing the phrase.
     BackHandler(enabled = step == 1) {}
+    // TASK-190: after process death the step is restored but the phrase is
+    // not; read it again, and leave if it cannot be read.
+    LaunchedEffect(step, ui.mnemonic) {
+        if (step == 1 && ui.mnemonic == null) vm.restorePhrase()
+    }
+    LaunchedEffect(ui.phraseLost) {
+        if (ui.phraseLost) onComplete()
+    }
 
     Column(
         modifier = Modifier
@@ -102,7 +112,8 @@ fun OnboardingScreen(
                     highSecurity = highSecurity,
                     onHighSecurity = { highSecurity = it },
                 )
-                else -> StepBackup(phrase = ui.mnemonic.orEmpty())
+                else -> ui.mnemonic?.let { StepBackup(phrase = it) }
+                    ?: CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
         }
         Column(
@@ -153,6 +164,7 @@ fun OnboardingScreen(
                             // cleared after a timeout.
                             SensitiveClipboard.copy(ctx, ui.mnemonic.orEmpty())
                         },
+                        enabled = ui.mnemonic != null,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
@@ -166,6 +178,7 @@ fun OnboardingScreen(
                         onClick = onComplete,
                         modifier = Modifier.fillMaxWidth(),
                         primary = true,
+                        enabled = ui.mnemonic != null,
                     )
                 }
             }
@@ -286,7 +299,13 @@ private fun StepBackup(phrase: String) {
         }
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("⚠️", style = MaterialTheme.typography.bodySmall)
+            // TASK-190: an icon, not an emoji; the text next to it says it all.
+            Icon(
+                MinIcons.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.minColors.warn,
+                modifier = Modifier.size(16.dp),
+            )
             Text(
                 stringResource(R.string.id_backup_warn),
                 color = MaterialTheme.minColors.text2,

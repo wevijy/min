@@ -272,6 +272,12 @@
     <string name="chat_reply">Reply</string>
     <string name="chat_reply_cancel">Cancel reply</string>
     <string name="chat_reply_quoted">Quoted message</string>
+    <string name="chat_msg_actions">Message actions</string>
+    <string name="chat_row_actions">Chat actions</string>
+    <plurals name="chat_unread_cd">
+        <item quantity="one">%1$d unread</item>
+        <item quantity="other">%1$d unread</item>
+    </plurals>
     <!-- MSGR-DELIVERY: outgoing message states (icon description + label). -->
     <string name="msg_status_pending">Pending</string>
     <string name="msg_status_delivered">Delivered</string>
@@ -310,7 +316,7 @@
     <string name="chat_delete_cancel">Cancel</string>
     <!-- A-S1-S4b: desync prompt (reset a desynchronized MLS session). -->
     <string name="desync_title">Session out of sync</string>
-    <string name="desync_body">The secure session with this contact got out of sync (epochs %1$d and %2$d). Reset it to continue secure messaging — your old messages stay intact.</string>
+    <string name="desync_body">The secure session with this contact got out of sync. Reset it to continue secure messaging — your old messages stay intact.</string>
     <string name="desync_reset">Reset</string>
     <string name="desync_dismiss">Later</string>
     <string name="chat_image_attachment">Image attachment</string>
@@ -493,7 +499,9 @@
     <string name="rosters_invite_accept">Accept</string>
     <string name="rosters_invite_decline">Decline</string>
     <string name="rosters_invite_sent">Invite sent. The contact will see it and can accept.</string>
-    <string name="rosters_invite_failed">Invite not sent: %1$s</string>
+    <string name="rosters_invite_failed">Invite not sent. The contact may be offline or not reachable over a secure connection yet; try again later.</string>
+    <string name="rosters_err_member_remove">Could not remove the member.</string>
+    <string name="rosters_err_member_block">Could not change the block.</string>
     <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: an unpinned group invitation -->
     <string name="group_invite_offered_title">Group invitation from %1$s</string>
     <string name="group_invite_offered_owner_unverified">Owner unverified: %1$s</string>
@@ -679,4 +687,8 @@
     <string name="chat_identity_verified">Identity verified</string>
     <string name="err_service_connecting">Service is connecting, try again</string>
     <string name="err_wifi_iface_missing">Wi-Fi interface not found — turn Wi-Fi on</string>
+    <string name="err_node_connect">Could not connect to the node. Check the address and the network.</string>
+    <string name="err_send_failed">Message not sent. You can send it again from the chat.</string>
+    <string name="err_saved_failed">Could not add to Saved.</string>
+    <string name="err_secure_session">Could not set up a secure connection with the contact. Try again later.</string>
 </resources>

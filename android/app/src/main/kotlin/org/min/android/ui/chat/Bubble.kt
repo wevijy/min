@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.components.rememberClockTime
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -120,8 +121,9 @@ fun Bubble(
     val bg = if (mine) MaterialTheme.minColors.bubbleMe else MaterialTheme.minColors.bubbleThem
     // TASK-190: secondary text on the mine bubble takes its own ink (AA there).
     val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
-    val time = remember(msg.timeMs) { hhmm(msg.timeMs) }
+    val time = rememberClockTime(msg.timeMs)
     val quotedDesc = stringResource(R.string.chat_reply_quoted)
+    val actionsLabel = stringResource(R.string.chat_msg_actions)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -140,10 +142,15 @@ fun Bubble(
                 // Retry lives in the menu, not on a bare tap: a tap on a
                 // failed message opens the menu so the action is still one
                 // tap away, and nothing resends by accident.
+                // TASK-190: any tap opens the menu (as in Telegram), so the
+                // tap TalkBack announces is never a no-op, and both gestures
+                // are named.
                 .combinedClickable(
                     enabled = hasMenu,
+                    onClickLabel = actionsLabel,
+                    onLongClickLabel = actionsLabel,
                     onLongClick = { menuOpen = true },
-                    onClick = { if (canRetry) menuOpen = true },
+                    onClick = { menuOpen = true },
                 )
                 .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
         ) {
@@ -536,11 +543,6 @@ private fun ReactionChip(emoji: String, isMine: Boolean) {
     }
 }
 
-
-private fun hhmm(ms: Long): String {
-    val d = java.util.Date(ms)
-    return java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(d)
-}
 
 // Fixed timestamp: 2026-09-29 12:34 UTC, so screenshots do not drift with the clock.
 private const val PREVIEW_TIME_MS = 1_790_685_240_000L

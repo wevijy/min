@@ -173,7 +173,8 @@ data class NodeUiState(
     // FFI node-loop запущен (≠ «есть подключённый пир»). Драйвит
     // Connect/Disconnect: пир может отвалиться при живом loop'е (B4).
     val nodeRunning: Boolean = false,
-    val error: String? = null,
+    /** TASK-190: a string resource; the technical cause goes to the log. */
+    @StringRes val error: Int? = null,
     /**
      * A-S4d: dest_hex'и пиров, с которыми сейчас Established PQXDH→MLS
      * secure session. UI рисует green shield для них; tap по серому shield
@@ -656,7 +657,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
-                binder.transportError.collect { msg -> _state.update { it.copy(error = msg) } }
+                binder.transportError.collect { msg ->
+                    Timber.w("transport start refused: %s", msg)
+                    _state.update { it.copy(error = R.string.err_node_connect) }
+                }
             }
         }
     }
@@ -1906,6 +1910,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // Delivered/Failed (Sending → progress продолжает
                 // прогрессировать через ResourceSendProgress events).
                 _state.update { NodeStateReducer.applySendReceiptProgress(it, ev) }
+                val status = ev.status
+                if (status is SendStatus.Failed && ev.sendId in state.value.rosterInviteSends) {
+                    Timber.w("roster invite not sent: %s", status.reason)
+                }
                 _state.update { NodeStateReducer.applyRosterInviteReceipt(it, ev) }
                 publish()
             }
@@ -1968,6 +1976,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.SecureSessionFailed -> {
+                Timber.w("secure session with %s failed: %s", ev.destHex.take(8), ev.reason)
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }
             is NodeEvent.EditApplied -> {
@@ -2789,7 +2798,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value
         if (binder == null) {
             markFailed(peerHashHex, sendId)
-            _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_service_connecting)) }
+            _state.update { it.copy(error = R.string.err_service_connecting) }
             return
         }
         // E1b-UI: per-chat TTL из sealed-prefs (contact.<hash>.ttl_s).
@@ -2823,8 +2832,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     if (e is FfiException.NotRunning) {
                         queueOffline(peerHashHex, sendId, content, ttlSecs, quote, img, fls)
                     } else {
+                        Timber.w(e, "sendLxmf failed")
                         markFailed(peerHashHex, sendId)
-                        _state.update { it.copy(error = e.message) }
+                        _state.update { it.copy(error = R.string.err_send_failed) }
                     }
                 }
         }
@@ -2864,7 +2874,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             .onFailure { e ->
                 Timber.w(e, "queueLxmfOffline failed")
                 markFailed(peerHashHex, sendId)
-                _state.update { it.copy(error = e.message) }
+                _state.update { it.copy(error = R.string.err_send_failed) }
             }
     }
 
@@ -2918,7 +2928,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 .onFailure { e ->
                     Timber.w(e, "savedAdd failed")
-                    _state.update { it.copy(error = e.message) }
+                    _state.update { it.copy(error = R.string.err_saved_failed) }
                 }
         }
     }
@@ -3004,7 +3014,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     fun establishSecure(peerHashHex: String) {
         val binder = AppContainer.binder.value
         if (binder == null) {
-            _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_service_connecting)) }
+            _state.update { it.copy(error = R.string.err_service_connecting) }
             return
         }
         if (state.value.secureSessions.contains(peerHashHex)) return
@@ -3014,10 +3024,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { binder.nodeRepository.establishSecureSession(peerHashHex) }
                 .onFailure { e ->
+                    Timber.w(e, "establishSecureSession failed")
                     _state.update {
                         it.copy(
                             securePending = it.securePending - peerHashHex,
-                            error = "Secure session: ${e.message}",
+                            error = R.string.err_secure_session,
                         )
                     }
                 }
@@ -3076,7 +3087,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value
         if (binder == null) {
             markFailed(peerHashHex, sendId)
-            _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_service_connecting)) }
+            _state.update { it.copy(error = R.string.err_service_connecting) }
             return
         }
         // E1b-UI: per-chat TTL из sealed-prefs (mirror `send`); secure-путь
@@ -3093,8 +3104,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
                 .onFailure { e ->
+                    Timber.w(e, "send failed")
                     markFailed(peerHashHex, sendId)
-                    _state.update { it.copy(error = e.message) }
+                    _state.update { it.copy(error = R.string.err_send_failed) }
                 }
         }
     }
@@ -3132,7 +3144,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val binder = AppContainer.binder.value
         if (binder == null) {
             markFailed(peerHashHex, sendId)
-            _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_service_connecting)) }
+            _state.update { it.copy(error = R.string.err_service_connecting) }
             return
         }
         viewModelScope.launch {
@@ -3140,8 +3152,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { binder.nodeRepository.outboxResend(sendId) }
             }
                 .onFailure { e ->
+                    Timber.w(e, "send failed")
                     markFailed(peerHashHex, sendId)
-                    _state.update { it.copy(error = e.message) }
+                    _state.update { it.copy(error = R.string.err_send_failed) }
                 }
         }
     }
@@ -3196,14 +3209,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<MinApp>()
         val identity = app.activeIdentity
         if (AppContainer.binder.value == null || identity == null) {
-            _state.update { it.copy(error = "service/identity not ready") }
+            _state.update { it.copy(error = R.string.err_service_connecting) }
             return
         }
         viewModelScope.launch {
             val device: String? =
                 if (wifi) withContext(Dispatchers.IO) { pickWifiInterface() } else null
             if (wifi && device == null) {
-                _state.update { it.copy(error = getApplication<Application>().getString(R.string.err_wifi_iface_missing)) }
+                _state.update { it.copy(error = R.string.err_wifi_iface_missing) }
                 return@launch
             }
             // MulticastLock держит MinService (FGS), не эта VM (FT-net2).

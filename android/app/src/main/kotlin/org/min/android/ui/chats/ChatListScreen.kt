@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
+import org.min.android.ui.components.searchKeys
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.platform.LocalContext
+import org.min.android.ui.components.rowStamp
+import org.min.android.ui.components.rememberClockFormat
+import org.min.android.ui.components.dateAndTime
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -42,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -301,8 +309,11 @@ fun ChatListScreen(
                 if (searchResults.isEmpty()) {
                     NoSearchResults(search.pending, Modifier.fillMaxSize().padding(32.dp))
                 } else {
+                    val keys = remember(searchResults) {
+                        searchKeys(searchResults) { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }
+                    }
                     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
-                        items(searchResults, key = { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }) { hit ->
+                        itemsIndexed(searchResults, key = { i, _ -> keys[i] }) { _, hit ->
                             SearchResultRow(
                                 hit = hit,
                                 onOpen = { onOpenChat(hit.peerHashHex, hit.peerName) },
@@ -531,6 +542,7 @@ internal fun DirectRow(
                 .fillMaxWidth()
                 .combinedClickable(
                     onClick = onOpen,
+                    onLongClickLabel = stringResource(R.string.chat_row_actions),
                     onLongClick = { menuOpen = true },
                 )
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -568,14 +580,17 @@ internal fun DirectRow(
                     )
                 }
                 if (item.unread > 0) {
+                    // TASK-190: capped, and read out as words, not a bare number.
+                    val unreadDesc = pluralStringResource(R.plurals.chat_unread_cd, item.unread, item.unread)
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                            .clearAndSetSemantics { contentDescription = unreadDesc },
                     ) {
                         Text(
-                            item.unread.toString(),
+                            unreadBadge(item.unread),
                             color = MaterialTheme.colorScheme.onPrimary,
                             style = MaterialTheme.typography.labelSmall,
                         )
@@ -649,6 +664,7 @@ private fun FeedRow(
                 .background(MaterialTheme.colorScheme.background)
                 .combinedClickable(
                     onClick = onClick,
+                    onLongClickLabel = stringResource(R.string.chat_row_actions),
                     onLongClick = { menuOpen = true },
                 )
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -783,8 +799,7 @@ private fun SearchResultRow(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Text(
-                    java.text.SimpleDateFormat("dd.MM HH:mm", LocalLocale.current.platformLocale)
-                        .format(java.util.Date(hit.timeMs)),
+                    dateAndTime(LocalContext.current, hit.timeMs, System.currentTimeMillis()),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.labelSmall,
                 )
@@ -838,18 +853,15 @@ private fun RenameContactDialog(
 
 /**
  * UI-REDESIGN M1: правый таймстамп строки чата (Telegram-style). Сегодня →
- * «HH:mm»; иначе → «dd.MM». «Вчера»/день недели — polish (позже). 0/неизвестно
- * → пусто (group/channel без активности).
+ * время, иначе → дата (TASK-190: по настройкам телефона, с годом, если он не
+ * текущий). 0/неизвестно → пусто (group/channel без активности).
  */
+@Composable
 private fun formatChatTime(ms: Long): String {
+    val context = LocalContext.current
+    val clock = rememberClockFormat()
     if (ms <= 0L) return ""
-    val now = java.util.Calendar.getInstance()
-    val then = java.util.Calendar.getInstance().apply { timeInMillis = ms }
-    val sameDay = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
-        now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)
-    val pattern = if (sameDay) "HH:mm" else "dd.MM"
-    return java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault())
-        .format(java.util.Date(ms))
+    return rowStamp(context, clock, ms, System.currentTimeMillis())
 }
 
 @MinPreviews
@@ -891,3 +903,9 @@ private fun DirectRowPreview() {
  */
 internal fun chatListHasRows(feedSize: Int, pendingInvites: Int, refusedInvites: Long): Boolean =
     feedSize > 0 || pendingInvites > 0 || refusedInvites > 0L
+
+/** TASK-190: the unread badge stops growing at [UNREAD_BADGE_CAP]. */
+internal fun unreadBadge(count: Int): String =
+    if (count > UNREAD_BADGE_CAP) "$UNREAD_BADGE_CAP+" else count.toString()
+
+private const val UNREAD_BADGE_CAP = 99

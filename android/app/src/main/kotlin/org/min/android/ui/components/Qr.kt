@@ -28,7 +28,7 @@ import org.min.android.R
  * результат до смены входа.
  */
 @Composable
-fun QrImage(content: String, sizePx: Int = 640, modifier: Modifier = Modifier) {
+fun QrImage(content: String, modifier: Modifier = Modifier, sizePx: Int = 640) {
     var bmp by remember(content, sizePx) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(content, sizePx) {
         bmp = withContext(Dispatchers.Default) {

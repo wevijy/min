@@ -28,7 +28,7 @@ fun DesyncDialog(nodeVm: NodeViewModel) {
         onDismissRequest = { nodeVm.dismissDesync() },
         title = { Text(stringResource(R.string.desync_title)) },
         text = {
-            Text(stringResource(R.string.desync_body, prompt.ownEpoch, prompt.peerEpoch))
+            Text(stringResource(R.string.desync_body))
         },
         confirmButton = {
             DialogPrimaryButton(onClick = { nodeVm.resetRatchet(prompt.peerCredentialPkHex) }) {

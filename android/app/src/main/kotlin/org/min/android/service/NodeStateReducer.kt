@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.ReactionSide
@@ -69,7 +70,8 @@ object NodeStateReducer {
             is NodeEvent.SecureSessionFailed ->
                 state.copy(
                     securePending = state.securePending - event.destHex,
-                    error = "Secure session: ${event.reason}",
+                    // TASK-190: plain words; the core's reason is logged by the VM.
+                    error = R.string.err_secure_session,
                 )
 
             is NodeEvent.ChannelPostReceived -> {

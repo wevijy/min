@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.ReactionSide
@@ -251,6 +252,18 @@ class NodeStateReducerTest {
         val twice = NodeStateReducer.applyRosterInviteReceived(once, ev)
         assertEquals(1, twice.pendingRosterInvites.size)
     }
+
+    // --- TASK-190: the core's reason stays out of the screen text ------------
+
+    @Test
+    fun failed_secure_session_shows_plain_words_not_the_core_reason() {
+        val start = NodeUiState(securePending = setOf(PEER))
+        val ev = NodeEvent.SecureSessionFailed(PEER, "prekey bundle: epoch 0")
+        val next = NodeStateReducer.reduce(start, ev, NOW)
+        assertEquals(R.string.err_secure_session, next.error)
+        assertFalse(PEER in next.securePending)
+    }
+
     // --- TASK-190: a failed group send stays visible ------------------------
 
     private fun groupMsg(id: String) = GroupMsg(id = id, mine = true, senderHex = "me", text = id, timeMs = 1L)
