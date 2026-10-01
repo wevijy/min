@@ -363,6 +363,7 @@ pub fn start_auto_interface(
         crate::ifac::IfacVerifyBudget::default(),
         data_tx,
         Arc::clone(&data_drops),
+        supervisor.confirmations,
     ));
 
     Ok(AutoInterfaceHandle {
