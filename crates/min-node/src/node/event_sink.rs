@@ -552,6 +552,7 @@ impl EventSink {
             C::ReackSentLink => &m.pair_reack_sent_link,
             C::CarryLinkRaised => &m.pair_carry_link_raised,
             C::CarrySentDirect => &m.pair_carry_sent_direct,
+            C::CarrySentNode => &m.pair_carry_sent_node,
             C::CarryLost => &m.pair_carry_lost,
             C::AckConfirmed => &m.pair_ack_confirmed,
             C::AckUnmatched => &m.pair_ack_unmatched,

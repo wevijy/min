@@ -142,6 +142,9 @@ pub(super) async fn on_upgraded<T: Transport>(
             state.delivery_retry.remove(&dest_hash);
             send_delivery(link_id, envelope, transient_id, dest_hash, transport, state).await
         }
+        ClientLeg::Carry { dest, envelopes } => {
+            send_carry(link_id, dest, envelopes, transport, events_tx, state).await
+        }
         ClientLeg::Ratchet { peer_dest, restore } => {
             start_chat(
                 link_id, peer_dest, restore, clock, transport, events_tx, state,
@@ -228,6 +231,16 @@ pub(super) fn note_failure(
                 .or_insert_with(DeliveryRetry::after_first_failure);
             state.delivery_backlog.insert(dest_hash);
         }
+        ClientLeg::Carry { dest, envelopes } => {
+            warn!(
+                link_id = %hex::encode(link_id),
+                ?reason,
+                dest = %hex::encode(dest),
+                envelopes = envelopes.len(),
+                "TASK-170: carry leg to the storage node closed without a post-quantum session"
+            );
+            note_carry_lost(events_tx, envelopes.len());
+        }
         ClientLeg::Ratchet { peer_dest, restore } => {
             warn!(
                 link_id = %hex::encode(link_id),
@@ -250,6 +263,52 @@ pub(super) fn note_failure(
                     reason: format!("PQ-апгрейд не состоялся: {reason:?}"),
                 },
             );
+        }
+    }
+}
+
+/// TASK-170 §3.1 after the upgrade: each carrying envelope rides the node's
+/// Link as a Resource, the way an upload does.
+async fn send_carry<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    dest: [u8; ADDRESS_LEN],
+    envelopes: Vec<Vec<u8>>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let mut push = super::MetaResourcePush::new(
+        &state.ratchet_registry,
+        &state.link_registry,
+        &mut state.resource_links,
+        &mut state.pairs,
+    );
+    for envelope in envelopes {
+        let counter = if super::push_resource_on_link(
+            transport,
+            &mut push,
+            link_id,
+            dest,
+            &envelope,
+            "pair-carry-node",
+        )
+        .await
+        {
+            crate::pair_intake::PairCounter::CarrySentNode
+        } else {
+            crate::pair_intake::PairCounter::CarryLost
+        };
+        if let Some(sink) = events_tx {
+            sink.note_pair(counter);
+        }
+    }
+}
+
+/// `lost` carrying envelopes went with a leg that never carried them.
+pub(super) fn note_carry_lost(events_tx: &Option<EventSink>, lost: usize) {
+    if let Some(sink) = events_tx {
+        for _ in 0..lost {
+            sink.note_pair(crate::pair_intake::PairCounter::CarryLost);
         }
     }
 }

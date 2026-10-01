@@ -7266,9 +7266,13 @@ mod pair_carry_direct_tests {
     }
 
     async fn path_retry(scene: &mut Scene) {
+        path_retry_with(scene, &Config::default()).await;
+    }
+
+    async fn path_retry_with(scene: &mut Scene, config: &Config) {
         super::ticks::on_path_retry(
             Clock::real(),
-            &Config::default(),
+            config,
             [0xA7; ADDRESS_LEN],
             &Arc::clone(&scene.alice),
             &scene.alice_dest,
@@ -7315,5 +7319,165 @@ mod pair_carry_direct_tests {
             None
         );
         assert_eq!(scene.metrics.snapshot().pair_carry_link_raised, 2);
+    }
+
+    /// A storage node Alice knows by its bound key, configured as hers.
+    fn storage_node(scene: &mut Scene) -> (Config, [u8; ADDRESS_LEN]) {
+        let node = PrivateIdentity::generate();
+        let node_dest = Destination::single_input(&node.public(), "lxmf", &["propagation"])
+            .unwrap()
+            .hash;
+        scene.state.path_table.record(
+            &min_packet::AnnouncePacket {
+                destination_hash: node_dest,
+                public_key: node.public().to_bytes(),
+                name_hash: [0u8; 10],
+                random_hash: [0u8; 10],
+                signature: [0u8; 64],
+                app_data: Vec::new(),
+                hops: 1,
+                transport_id: None,
+                is_path_response: false,
+            },
+            node.public(),
+        );
+        scene
+            .state
+            .store
+            .known_dest_upsert(&KnownDest {
+                dest_hash: node_dest,
+                identity_pub: node.public().hybrid_bytes().expect("hybrid"),
+                next_hop: None,
+                hops: 1,
+                last_seen_ms: 0,
+                prekey: None,
+            })
+            .expect("upsert");
+        let mut config = Config::default();
+        config.propagation.node_dest_hex = Some(hex::encode(node_dest));
+        config.propagation.stamp_cost = 0;
+        (config, node_dest)
+    }
+
+    /// A direct Link that got no proof hands its envelopes to the storage
+    /// node: one post-quantum client leg to the node holds them, each the
+    /// stamped body of the envelope sealed once, and B opens it.
+    #[tokio::test(start_paused = true)]
+    async fn without_a_proof_the_envelopes_go_to_the_storage_node() {
+        let mut scene = Scene::new();
+        let (config, node_dest) = storage_node(&mut scene);
+        let first = scene.message(b"first");
+        scene.send(&first).await;
+        let second = scene.message(b"second");
+        scene.send(&second).await;
+        scene.out.take();
+        tokio::time::advance(crate::pair_carry::CARRY_LINK_PROOF_WAIT).await;
+        path_retry_with(&mut scene, &config).await;
+
+        let [lr] = &scene.out.take()[..] else {
+            panic!("one LR, to the node")
+        };
+        let Some(IncomingPacket::LinkRequest(lr)) = try_parse_packet(lr) else {
+            panic!("an LR")
+        };
+        assert_eq!(lr.destination_hash, node_dest);
+        let [link_id] = &scene.state.client_legs.link_ids()[..] else {
+            panic!("one client leg")
+        };
+        let Some(crate::client_channel::ClientLeg::Carry { dest, envelopes }) =
+            scene.state.client_legs.take(link_id)
+        else {
+            panic!("a carry leg")
+        };
+        assert_eq!(dest, scene.bob_dest.hash);
+        assert_eq!(envelopes.len(), 2);
+        for (envelope, wire) in envelopes.iter().zip([&first, &second]) {
+            assert_eq!(
+                envelope[1],
+                min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_STAMPED
+            );
+            assert_eq!(&scene.open_at_b(envelope).0, wire);
+        }
+        assert_eq!(scene.metrics.snapshot().pair_carry_lost, 0);
+    }
+
+    /// Once the node's Link is up, the carry leg sends each envelope on it as
+    /// a Resource. B's end stands in for the node's.
+    #[tokio::test]
+    async fn an_upgraded_carry_leg_sends_its_envelopes() {
+        let mut scene = Scene::new();
+        let first = scene.message(b"first");
+        scene.send(&first).await;
+        let lr = scene.out.take();
+        let (link_id, b_key) = scene.prove_at_a(&lr).await;
+        assert_eq!(scene.assemble_at_b(link_id, b_key).len(), 1);
+
+        let second = scene.message(b"second");
+        scene.state.pairs.carry.forget_open(&scene.bob_dest.hash);
+        let envelope = {
+            let now = Clock::real().unix_ms() / 1000;
+            let prekey = scene
+                .state
+                .store
+                .known_dest_prekey(scene.bob_dest.hash)
+                .unwrap();
+            let target = crate::pair_send::SealTarget {
+                dest: scene.bob_dest.hash,
+                identity: &scene.bob.public(),
+                prekey: prekey.as_ref(),
+            };
+            match crate::pair_send::seal_for_peer(
+                &scene.alice,
+                &target,
+                &mut scene.state.pairs.registry,
+                &second,
+                now,
+            ) {
+                crate::pair_send::PeerSeal::Envelope(envelope) => envelope,
+                _ => panic!("a carrying envelope"),
+            }
+        };
+        scene.state.client_legs.hold(
+            link_id,
+            crate::client_channel::ClientLeg::Carry {
+                dest: scene.bob_dest.hash,
+                envelopes: vec![envelope],
+            },
+        );
+        super::client_channel::on_upgraded(
+            link_id,
+            Clock::real(),
+            &scene.out,
+            &scene.sink,
+            &mut scene.state,
+        )
+        .await;
+        let assembled = scene.assemble_at_b(link_id, b_key);
+        assert_eq!(assembled.len(), 1);
+        assert_eq!(scene.open_at_b(&assembled[0]).0, second);
+        assert_eq!(scene.metrics.snapshot().pair_carry_sent_node, 1);
+    }
+
+    /// A carry leg whose Link to the node never became post-quantum counts
+    /// its envelopes lost.
+    #[tokio::test]
+    async fn a_carry_leg_that_fails_its_upgrade_counts_its_envelopes_lost() {
+        let mut scene = Scene::new();
+        let link_id = [0x5C; 16];
+        scene.state.client_legs.hold(
+            link_id,
+            crate::client_channel::ClientLeg::Carry {
+                dest: scene.bob_dest.hash,
+                envelopes: vec![vec![1], vec![2]],
+            },
+        );
+        super::client_channel::note_failure(
+            link_id,
+            crate::link_pq::LinkPqFailure::Timeout,
+            &scene.sink,
+            &mut scene.state,
+        );
+        assert!(scene.state.client_legs.is_empty());
+        assert_eq!(scene.metrics.snapshot().pair_carry_lost, 2);
     }
 }

@@ -120,18 +120,19 @@ impl CarryLegs {
         self.open.retain(|_, link_id| live(link_id));
     }
 
-    /// Drop the Links that waited [`CARRY_LINK_PROOF_WAIT`] for their proof;
-    /// the number of envelopes lost with them.
-    pub(crate) fn expire(&mut self, now: Instant) -> usize {
-        let mut lost = 0;
-        self.pending.retain(|_, c| {
-            let live = now.saturating_duration_since(c.raised_at) < CARRY_LINK_PROOF_WAIT;
-            if !live {
-                lost += c.envelopes.len();
-            }
-            live
-        });
-        lost
+    /// Take out the Links that waited [`CARRY_LINK_PROOF_WAIT`] for their
+    /// proof, with the envelopes they hold.
+    pub(crate) fn expire(&mut self, now: Instant) -> Vec<PendingCarry> {
+        let expired: Vec<LinkId> = self
+            .pending
+            .iter()
+            .filter(|(_, c)| now.saturating_duration_since(c.raised_at) >= CARRY_LINK_PROOF_WAIT)
+            .map(|(link_id, _)| *link_id)
+            .collect();
+        expired
+            .iter()
+            .filter_map(|link_id| self.pending.remove(link_id))
+            .collect()
     }
 }
 
@@ -179,9 +180,15 @@ mod tests {
         let link_id = link.expected_link_id;
         assert!(legs.raise(DEST, link, vec![1], now));
         assert_eq!(legs.enqueue(DEST, vec![2]), Enqueued::Joined);
-        assert_eq!(legs.expire(now + CARRY_LINK_PROOF_WAIT / 2), 0);
+        assert!(legs.expire(now + CARRY_LINK_PROOF_WAIT / 2).is_empty());
         assert!(legs.awaiting(&link_id).is_some());
-        assert_eq!(legs.expire(now + CARRY_LINK_PROOF_WAIT), 2);
+        let [gone] = &legs.expire(now + CARRY_LINK_PROOF_WAIT)[..] else {
+            panic!("one Link expired")
+        };
+        assert_eq!(
+            (gone.dest, &gone.envelopes),
+            (DEST, &vec![vec![1], vec![2]])
+        );
         assert!(legs.awaiting(&link_id).is_none());
     }
 

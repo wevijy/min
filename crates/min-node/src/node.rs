@@ -7871,22 +7871,7 @@ fn offline_target_inner(
     store: &min_store::Store,
     propagation_cfg: &crate::config::PropagationConfig,
 ) -> Result<OfflineTarget, OfflineDecline> {
-    // Нода, совпавшая с адресатом, — не нода: сообщение уехало бы само себе.
-    let node_hash = propagation_cfg
-        .node_dest()
-        .filter(|h| *h != dest)
-        .ok_or(OfflineDecline::NoNode)?;
-    let node_entry = path_table
-        .get(&node_hash)
-        .ok_or(OfflineDecline::NodeUnreachable)?;
-    // `PKT-F10d` G6: узел мог объявить, что почту не хранит. Заливать в такой
-    // — тратить и эфир, и секунды PoW на заведомый отказ.
-    let node_pn = crate::pn_announce::decode(&node_entry.app_data);
-    if let Some(pn) = &node_pn {
-        if !pn.enabled {
-            return Err(OfflineDecline::NodeDeclines);
-        }
-    }
+    let (node_hash, node_stamp_cost) = propagation_node(dest, path_table, propagation_cfg)?;
     // PREKEY-ROTATION S2: the envelope no longer takes the identity X25519 key,
     // but a recipient we know nothing about stays its own decline, ahead of
     // "no prekey".
@@ -7920,8 +7905,34 @@ fn offline_target_inner(
     Ok(OfflineTarget {
         node_hash,
         recipient_prekey,
-        node_stamp_cost: node_pn.map(|pn| pn.stamp_cost),
+        node_stamp_cost,
     })
+}
+
+/// The storage node mail to `dest` is uploaded to, and the stamp cost it
+/// announced (`None` when its announce says nothing of it).
+fn propagation_node(
+    dest: [u8; ADDRESS_LEN],
+    path_table: &PathTable,
+    propagation_cfg: &crate::config::PropagationConfig,
+) -> Result<([u8; ADDRESS_LEN], Option<u32>), OfflineDecline> {
+    // Нода, совпавшая с адресатом, — не нода: сообщение уехало бы само себе.
+    let node_hash = propagation_cfg
+        .node_dest()
+        .filter(|h| *h != dest)
+        .ok_or(OfflineDecline::NoNode)?;
+    let node_entry = path_table
+        .get(&node_hash)
+        .ok_or(OfflineDecline::NodeUnreachable)?;
+    // `PKT-F10d` G6: узел мог объявить, что почту не хранит. Заливать в такой
+    // — тратить и эфир, и секунды PoW на заведомый отказ.
+    let node_pn = crate::pn_announce::decode(&node_entry.app_data);
+    if let Some(pn) = &node_pn {
+        if !pn.enabled {
+            return Err(OfflineDecline::NodeDeclines);
+        }
+    }
+    Ok((node_hash, node_pn.map(|pn| pn.stamp_cost)))
 }
 
 /// Что офлайн-плечу нужно от сообщения — **независимо от того, откуда оно
@@ -11067,6 +11078,105 @@ async fn carry_direct<T: Transport>(
     transport.broadcast(lr_wire).await;
     note(crate::pair_intake::PairCounter::CarryLinkRaised);
     true
+}
+
+/// TASK-170 §3.1: the envelopes of a direct leg whose Link got no proof go to
+/// the storage node, over the same post-quantum client leg as an upload. The
+/// envelope was sealed once; a node that charges a stamp gets its stamped
+/// body (`stamped_body_of`) with the work paid over it.
+async fn carry_via_node<T: Transport>(
+    carry: crate::pair_carry::PendingCarry,
+    clock: Clock,
+    propagation_cfg: &crate::config::PropagationConfig,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let dest = carry.dest;
+    let held = carry.envelopes.len();
+    let (node_hash, node_stamp_cost) =
+        match propagation_node(dest, &state.path_table, propagation_cfg) {
+            Ok(node) => node,
+            Err(why) => {
+                debug!(
+                    dest = %hex::encode(dest),
+                    envelopes = held,
+                    why = why.as_str(),
+                    "TASK-170: direct Link got no proof and no storage node takes the envelopes"
+                );
+                client_channel::note_carry_lost(events_tx, held);
+                return;
+            }
+        };
+    let stamped = propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp;
+    let cost = node_stamp_cost.unwrap_or(propagation_cfg.stamp_cost);
+    if stamped && cost > crate::config::MAX_ACCEPTED_STAMP_COST {
+        warn!(
+            announced = cost,
+            max = crate::config::MAX_ACCEPTED_STAMP_COST,
+            "TASK-170: the storage node asks a stamp above the cap, envelopes not carried"
+        );
+        client_channel::note_carry_lost(events_tx, held);
+        return;
+    }
+    let mut envelopes = Vec::with_capacity(held);
+    for envelope in carry.envelopes {
+        let envelope = if stamped {
+            let Some(mut body) = min_ratchet::offline_envelope::stamped_body_of(&envelope) else {
+                client_channel::note_carry_lost(events_tx, 1);
+                continue;
+            };
+            let material = crate::stamp::envelope_stamp_material(&body);
+            match tokio::task::spawn_blocking(move || {
+                crate::stamp::generate_envelope_stamp(&material, cost)
+            })
+            .await
+            {
+                Ok(stamp) => body.extend_from_slice(&stamp),
+                Err(e) => {
+                    warn!(error = %e, "TASK-170: carry stamp join failed");
+                    client_channel::note_carry_lost(events_tx, 1);
+                    continue;
+                }
+            }
+            body
+        } else {
+            envelope
+        };
+        envelopes.push(envelope);
+    }
+    if envelopes.is_empty() {
+        return;
+    }
+    let carried = envelopes.len();
+    let facts = pq_upgrade::responder_facts(
+        &node_hash,
+        crate::link_pq::PqLeg::Client,
+        &state.path_table,
+        &state.store,
+    );
+    let leg = crate::client_channel::ClientLeg::Carry { dest, envelopes };
+    if let Err(reason) = client_channel::open(
+        node_hash,
+        leg,
+        facts,
+        clock,
+        my_lxmf_dest,
+        transport,
+        events_tx,
+        state,
+    )
+    .await
+    {
+        info!(
+            dest = %hex::encode(dest),
+            node = %hex::encode(node_hash),
+            ?reason,
+            "TASK-170: no post-quantum Link to the storage node, envelopes not carried"
+        );
+        client_channel::note_carry_lost(events_tx, carried);
+    }
 }
 
 /// REFACTOR-2: best-effort opportunistic LXMF hint send. Encrypts the already

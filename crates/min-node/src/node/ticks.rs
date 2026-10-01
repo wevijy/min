@@ -983,13 +983,20 @@ pub(super) async fn on_path_retry<T: Transport>(
         }
     }
     super::channel::on_tick(now, clock.unix_ms() / 1000, transport, events_tx, state).await;
-    // TASK-170 §3.1: a Link raised to carry envelopes that got no proof in
-    // time takes them with it; a proved one that is gone is forgotten.
-    let lost = state.pairs.carry.expire(now);
-    if let Some(sink) = events_tx.as_ref() {
-        for _ in 0..lost {
-            sink.note_pair(crate::pair_intake::PairCounter::CarryLost);
-        }
+    // TASK-170 §3.1: the envelopes of a Link raised to carry them that got
+    // no proof in time go to the storage node; a proved one that is gone is
+    // forgotten.
+    for carry in state.pairs.carry.expire(now) {
+        super::carry_via_node(
+            carry,
+            clock,
+            &config.propagation,
+            my_lxmf_dest,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
     }
     let links = &state.link_registry;
     state

@@ -129,8 +129,11 @@ pub(crate) enum PairCounter {
     CarryLinkRaised,
     /// At A: an envelope sent as a Resource on a Link raised to carry it.
     CarrySentDirect,
-    /// At A: an envelope the direct leg lost — a cap, no proof in time, or
-    /// a proof that did not verify.
+    /// At A: an envelope sent as a Resource on the storage node's Link, the
+    /// direct one having got no proof.
+    CarrySentNode,
+    /// At A: an envelope a leg lost — a cap, no proof in time and no storage
+    /// node to take it, or a proof that did not verify.
     CarryLost,
     /// At A: an ack confirmed an outbound pair.
     AckConfirmed,

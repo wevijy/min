@@ -374,7 +374,10 @@ pub struct Metrics {
     pub pair_carry_link_raised: AtomicU64,
     /// TASK-170 §3.1 at A: an envelope sent on a Link raised to carry it.
     pub pair_carry_sent_direct: AtomicU64,
-    /// TASK-170 §3.1 at A: an envelope the direct leg lost (cap, no proof, bad proof).
+    /// TASK-170 §3.1 at A: an envelope sent on the storage node's Link after
+    /// the direct one got no proof.
+    pub pair_carry_sent_node: AtomicU64,
+    /// TASK-170 §3.1 at A: an envelope a leg lost (cap, no proof and no node, bad proof).
     pub pair_carry_lost: AtomicU64,
     /// TASK-170 §3.3 at A: an ack that confirmed an outbound pair.
     pub pair_ack_confirmed: AtomicU64,
@@ -887,6 +890,7 @@ impl Metrics {
             pair_reack_sent_link: self.pair_reack_sent_link.load(Ordering::Relaxed),
             pair_carry_link_raised: self.pair_carry_link_raised.load(Ordering::Relaxed),
             pair_carry_sent_direct: self.pair_carry_sent_direct.load(Ordering::Relaxed),
+            pair_carry_sent_node: self.pair_carry_sent_node.load(Ordering::Relaxed),
             pair_carry_lost: self.pair_carry_lost.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
@@ -1137,6 +1141,7 @@ pub struct MetricsSnapshot {
     pub pair_reack_sent_link: u64,
     pub pair_carry_link_raised: u64,
     pub pair_carry_sent_direct: u64,
+    pub pair_carry_sent_node: u64,
     pub pair_carry_lost: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,

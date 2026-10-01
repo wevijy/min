@@ -114,6 +114,23 @@ pub fn seal_offline_envelope_stamped_body(
     )
 }
 
+/// TASK-170 §3.1: the stamped body (`ver=4`) of an envelope already sealed
+/// as `ver=3`, so it can go to a storage node that charges a stamp without
+/// being sealed again. The version byte is outside the AEAD (the AAD is the
+/// ephemeral key and the ML-KEM ciphertext), so the recipient opens the
+/// result as it would the original. `None` for anything but a `ver=3`
+/// envelope.
+pub fn stamped_body_of(envelope: &[u8]) -> Option<Vec<u8>> {
+    if envelope.first() != Some(&PROPAGATION_ENVELOPE_PREFIX)
+        || envelope.get(1) != Some(&OFFLINE_ENVELOPE_VER)
+    {
+        return None;
+    }
+    let mut body = envelope.to_vec();
+    body[1] = OFFLINE_ENVELOPE_VER_STAMPED;
+    Some(body)
+}
+
 fn seal_with_version(
     version: u8,
     recipient_dest_hash: &[u8; DEST_HASH_LEN],
@@ -285,6 +302,26 @@ mod tests {
             assert_eq!(got_dh, dh);
             assert_eq!(plain, body);
         }
+    }
+
+    /// TASK-170 §3.1: an envelope sealed once for the direct leg goes to the
+    /// storage node as a stamped body without being sealed again; the stamp
+    /// is paid over the converted bytes and the recipient opens them.
+    #[test]
+    fn a_sealed_envelope_converts_to_a_stamped_body() {
+        let (id, dk, ek, x_pub, dh) = recipient();
+        let env = seal_offline_envelope(&dh, &x_pub, &ek, b"carried").expect("seal");
+        let mut stamped = stamped_body_of(&env).expect("a ver=3 envelope converts");
+        assert_eq!(stamped[1], OFFLINE_ENVELOPE_VER_STAMPED);
+        assert_eq!(stamped[2..], env[2..]);
+        stamped.extend_from_slice(&[0x77; ENVELOPE_STAMP_LEN]);
+        let (got_dh, plain) = open_offline_envelope(&id, &dk, &stamped).expect("open");
+        assert_eq!((got_dh, plain.as_slice()), (dh, b"carried".as_ref()));
+        assert!(
+            stamped_body_of(&stamped).is_none(),
+            "a stamped one does not"
+        );
+        assert!(stamped_body_of(&[PROPAGATION_ENVELOPE_PREFIX]).is_none());
     }
 
     #[test]

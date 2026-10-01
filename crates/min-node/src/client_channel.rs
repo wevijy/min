@@ -65,6 +65,13 @@ pub enum ClientLeg {
         transient_id: Vec<u8>,
         dest_hash: [u8; ADDRESS_LEN],
     },
+    /// TASK-170 §3.1: carrying envelopes to `dest` whose direct Link got no
+    /// proof, onto the storage node. Untracked: the end-to-end proof is the
+    /// pair's ack from `dest`, not the node's verdict.
+    Carry {
+        dest: [u8; ADDRESS_LEN],
+        envelopes: Vec<Vec<u8>>,
+    },
     /// §16.5 D5 and §16.6 D6: a chat's secure session with `peer_dest`, over
     /// the peer's `lxmf.delivery`. `None` starts the PQXDH→MLS handshake
     /// (the BUNDLE goes out); `Some` resumes the persisted session, which
@@ -90,6 +97,7 @@ impl ClientLeg {
             Self::Sync { .. } => "sync",
             Self::Upload { .. } => "upload",
             Self::Deliver { .. } => "deliver",
+            Self::Carry { .. } => "carry",
             Self::Ratchet { .. } => "ratchet",
         }
     }
@@ -99,7 +107,7 @@ impl ClientLeg {
     /// for a PN's delivery and a chat.
     pub fn pq_leg(&self) -> PqLeg {
         match self {
-            Self::Sync { .. } | Self::Upload { .. } => PqLeg::Client,
+            Self::Sync { .. } | Self::Upload { .. } | Self::Carry { .. } => PqLeg::Client,
             Self::Deliver { .. } | Self::Ratchet { .. } => PqLeg::Delivery,
         }
     }
