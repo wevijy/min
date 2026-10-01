@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -91,6 +93,14 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     var nodeToDelete by remember { mutableStateOf<String?>(null) }
     // Единица 10: «передавать чужие сообщения» (relay). Default OFF.
     var relay by remember { mutableStateOf(app.relayForwarding) }
+    // TASK-190: the chosen mail node is snapshot state, unsealed once off the
+    // main thread; it was unsealed per row on every recomposition, and a tap
+    // moved the mark only if something else happened to recompose the list.
+    var propagationNode by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        propagationNode = withContext(Dispatchers.IO) { app.propagationNodeHex }
+    }
+    val scope = rememberCoroutineScope()
 
     // Several nodes can be active at once. An active node shows
     // «Подключён» only while its TCP link is up; the node reports the peer as
@@ -135,10 +145,14 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     // потом рестарт узла — `start_combined` перечитывает файл.
                     // При выключенных транспортах узел стоит, рестарта нет, и
                     // настройка сама поднимется при следующем старте.
-                    app.relayForwarding = want
+                    // TASK-190: the file is written off the main thread, and
+                    // the restart still waits for it.
                     relay = want
-                    if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
-                        nodeVm.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
+                    scope.launch {
+                        withContext(Dispatchers.IO) { app.relayForwarding = want }
+                        if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
+                            nodeVm.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
+                        }
                     }
                 }
             }
@@ -189,14 +203,19 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     ui.propagationNodes.forEach { node ->
                         PropagationNodeRow(
                             node = node,
-                            active = app.propagationNodeHex
+                            active = propagationNode
                                 ?.equals(node.destinationHashHex, ignoreCase = true) == true,
                             onSelect = {
                                 // Применение выбора требует рестарта узла —
                                 // тот же путь, что у `RelayRow` выше.
-                                app.propagationNodeHex = node.destinationHashHex
-                                if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
-                                    nodeVm.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
+                                propagationNode = node.destinationHashHex
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        app.propagationNodeHex = node.destinationHashHex
+                                    }
+                                    if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
+                                        nodeVm.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
+                                    }
                                 }
                             },
                         )
