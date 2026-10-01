@@ -1390,23 +1390,32 @@ pub(super) async fn handle_command<T: Transport>(
             };
             let recipient_pub = path_entry.public_identity.clone();
             let timestamp = clock.unix_secs_f64();
-            match crate::sender::build_lxmf_roster_leave_datapacket(
+            let signed_lxmf =
+                min_lxmf::build_roster_leave(me, owner_hash, timestamp, &roster_id_hex);
+            let outcome = super::send_kept(
+                transport,
                 me,
-                &recipient_pub,
                 owner_hash,
-                timestamp,
-                &roster_id_hex,
-            ) {
-                Ok((wire, _)) => {
-                    transport.broadcast(wire).await;
-                    tracing::debug!(
-                        owner = %hex::encode(owner_hash),
-                        roster = %roster_id_hex,
-                        "SendRosterLeave: sent opportunistic",
-                    );
-                }
-                Err(e) => warn!(error = ?e, "SendRosterLeave builder failed"),
-            }
+                &recipient_pub,
+                signed_lxmf,
+                events_tx,
+                clock.unix_ms_i64(),
+                &mut state.store,
+                &mut state.blocked_sends,
+                &mut MetaResourcePush::new(
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
+                    &mut state.pairs,
+                ),
+            )
+            .await;
+            tracing::debug!(
+                owner = %hex::encode(owner_hash),
+                roster = %roster_id_hex,
+                ?outcome,
+                "SendRosterLeave: sent opportunistic",
+            );
         }
         NodeCommand::SendRosterJoin {
             roster_id_hex,

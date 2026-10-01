@@ -7592,6 +7592,35 @@ mod pair_carry_direct_tests {
             .await;
         }
 
+        /// A's path to B, so a send that reads B's key from it goes.
+        fn seed_bob_path(&mut self) {
+            self.state.path_table.seed(
+                self.bob_dest.hash,
+                min_path::PathEntry {
+                    public_identity: self.bob.public(),
+                    hops: 1,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+        }
+
+        async fn command(&mut self, cmd: NodeCommand) {
+            handle_command(
+                Clock::real(),
+                cmd,
+                &self.alice,
+                &self.alice_dest,
+                &self.out,
+                &self.sink,
+                &PathfinderConfig::default(),
+                &mut self.state,
+            )
+            .await;
+        }
+
         /// A group message to B under the confirmed pair, sent: the group.
         async fn group_message_under_the_pair(&mut self) -> Vec<u8> {
             let gid = self.group_with_bob();
@@ -8484,6 +8513,84 @@ mod pair_carry_direct_tests {
         scene.hold_prekey(HeldPrekey::None);
         let wire = scene.message(b"post");
         scene.relay(&wire).await;
+        assert!(scene.out.take().is_empty(), "nothing classic on the wire");
+        assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 1);
+    }
+
+    /// The one packet A sent under the pair: not the classic envelope, and
+    /// its message kept as a resend payload.
+    fn assert_one_kept_packet(scene: &Scene) {
+        let [frame] = &scene.out.take()[..] else {
+            panic!("one packet")
+        };
+        let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
+        assert!(
+            min_crypto::decrypt(&scene.bob, &token).is_err(),
+            "not the classic envelope"
+        );
+        assert_eq!(scene.state.pairs.proofs.unproven(&scene.bob_dest.hash), 1);
+        assert!(scene.state.pairs.proofs.bytes() > 0, "the resend payload");
+    }
+
+    /// TASK-170 §7.1: an edit goes under the pair and keeps its message.
+    #[tokio::test]
+    async fn an_edit_under_the_pair_keeps_its_wire() {
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        scene.seed_bob_path();
+        scene
+            .command(NodeCommand::SendEdit {
+                send_id: "edit".into(),
+                recipient_hash: scene.bob_dest.hash,
+                target_ts_f64: 1.0,
+                new_content: "fixed".into(),
+            })
+            .await;
+        assert_one_kept_packet(&scene);
+    }
+
+    /// TASK-170 §7.1: a delete to a peer with no part B waits for it.
+    #[tokio::test]
+    async fn a_delete_without_part_b_waits() {
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        scene.seed_bob_path();
+        scene
+            .command(NodeCommand::SendDelete {
+                send_id: "delete".into(),
+                recipient_hash: scene.bob_dest.hash,
+                target_ts_f64: 1.0,
+            })
+            .await;
+        assert!(scene.out.take().is_empty(), "nothing classic on the wire");
+        assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 1);
+    }
+
+    fn roster_leave(scene: &Scene) -> NodeCommand {
+        NodeCommand::SendRosterLeave {
+            owner_hash: scene.bob_dest.hash,
+            roster_id_hex: "11".repeat(16),
+        }
+    }
+
+    /// TASK-170 §7.1: a leave goes to the owner under the pair and keeps
+    /// its message.
+    #[tokio::test]
+    async fn a_roster_leave_under_the_pair_keeps_its_wire() {
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        scene.seed_bob_path();
+        scene.command(roster_leave(&scene)).await;
+        assert_one_kept_packet(&scene);
+    }
+
+    /// TASK-170 §7.1: a leave to an owner with no part B waits for it.
+    #[tokio::test]
+    async fn a_roster_leave_without_part_b_waits() {
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        scene.seed_bob_path();
+        scene.command(roster_leave(&scene)).await;
         assert!(scene.out.take().is_empty(), "nothing classic on the wire");
         assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 1);
     }

@@ -9581,26 +9581,58 @@ async fn send_relay_copies<T: Transport>(
     push: &mut MetaResourcePush<'_>,
 ) {
     for copy in copies {
-        send_opportunistic(
+        send_kept(
             transport,
             me,
             copy.dest,
             &copy.identity,
-            &copy.wire,
-            blocked,
+            copy.wire,
             events_tx,
-            store,
             now_ms,
-            Some(&mut *push),
+            store,
+            blocked,
+            push,
         )
         .await;
-        let key = min_identity::full_hash(&copy.wire);
-        let payload = crate::pair_wait::WaitPayload::Wire(Arc::from(copy.wire));
-        let recorded = push.pairs.proofs.attach_resend(&copy.dest, &key, payload);
-        if let Some(sink) = events_tx {
-            sink.note_unproven(&recorded, push.pairs.proofs.bytes());
-        }
     }
+}
+
+/// TASK-170 §7.1, §7.3: send one signed LXMF through the funnel and keep it
+/// as the resend payload of what went under the pair, so a dead pair sends
+/// it again.
+#[allow(clippy::too_many_arguments)]
+async fn send_kept<T: Transport>(
+    transport: &T,
+    me: &PrivateIdentity,
+    dest: [u8; ADDRESS_LEN],
+    identity: &PublicIdentity,
+    signed_lxmf: Vec<u8>,
+    events_tx: &Option<EventSink>,
+    now_ms: i64,
+    store: &mut min_store::Store,
+    blocked: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    push: &mut MetaResourcePush<'_>,
+) -> OpportunisticSend {
+    let outcome = send_opportunistic(
+        transport,
+        me,
+        dest,
+        identity,
+        &signed_lxmf,
+        blocked,
+        events_tx,
+        store,
+        now_ms,
+        Some(&mut *push),
+    )
+    .await;
+    let key = min_identity::full_hash(&signed_lxmf);
+    let payload = crate::pair_wait::WaitPayload::Wire(Arc::from(signed_lxmf));
+    let recorded = push.pairs.proofs.attach_resend(&dest, &key, payload);
+    if let Some(sink) = events_tx {
+        sink.note_unproven(&recorded, push.pairs.proofs.bytes());
+    }
+    outcome
 }
 
 /// MSGR-EDITDEL B4: общий обработчик SendEdit/SendDelete. `new_content=Some`
@@ -9655,48 +9687,47 @@ async fn handle_send_edit_or_delete<T: Transport>(
     let recipient_pub = path_entry.public_identity.clone();
     let timestamp = clock.unix_secs_f64();
 
-    let built = if let Some(text) = new_content.as_deref() {
-        crate::sender::build_lxmf_edit_datapacket(
-            me,
-            &recipient_pub,
-            recipient_hash,
-            timestamp,
-            target_ts_f64,
-            text,
-        )
+    let signed_lxmf = if let Some(text) = new_content.as_deref() {
+        min_lxmf::build_edit_message(me, recipient_hash, timestamp, target_ts_f64, text)
     } else {
-        crate::sender::build_lxmf_delete_datapacket(
-            me,
-            &recipient_pub,
-            recipient_hash,
-            timestamp,
-            target_ts_f64,
-        )
+        min_lxmf::build_delete_message(me, recipient_hash, timestamp, target_ts_f64)
     };
-
-    let (wire, _packet_hash) = match built {
-        Ok(t) => t,
-        Err(e) => {
-            warn!(error = ?e, "edit/delete builder failed");
-            emit(
-                events_tx,
-                NodeEvent::SendReceipt {
-                    send_id,
-                    status: SendStatus::Failed {
-                        reason: format!("{e:?}"),
-                    },
-                },
-            );
-            return;
-        }
-    };
-    let receivers = transport.broadcast(wire).await;
+    let outcome = send_kept(
+        transport,
+        me,
+        recipient_hash,
+        &recipient_pub,
+        signed_lxmf,
+        events_tx,
+        now_ms,
+        &mut state.store,
+        &mut state.blocked_sends,
+        &mut MetaResourcePush::new(
+            &state.ratchet_registry,
+            &state.link_registry,
+            &mut state.resource_links,
+            &mut state.pairs,
+        ),
+    )
+    .await;
     tracing::info!(
         send_id = %send_id,
-        receivers,
+        ?outcome,
         kind = if new_content.is_some() { "edit" } else { "delete" },
-        "edit/delete broadcast"
+        "edit/delete sent"
     );
+    if outcome == OpportunisticSend::Dropped {
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: "the bundle wait is full".into(),
+                },
+            },
+        );
+        return;
+    }
     emit(
         events_tx,
         NodeEvent::SendReceipt {
