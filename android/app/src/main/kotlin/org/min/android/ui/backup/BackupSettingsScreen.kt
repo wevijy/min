@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.backup
 
+import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -61,6 +63,7 @@ import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.BackupContent
 import java.io.File
+import timber.log.Timber
 
 /**
  * `BACKUP-IMPORT-CAP-EXCEEDS-DEVICE-MEMORY` — потолок на читаемый backup-файл
@@ -131,15 +134,22 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         if (bytes == null) {
             // TASK-190: the screen was recreated while the picker was open and
-            // the backup it held is gone; say so instead of leaving an empty
-            // file behind in silence.
+            // the backup it held is gone; say so, and remove the empty file
+            // the picker has already created.
+            discardDocument(ctx.contentResolver, uri)
             note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
             return@rememberLauncherForActivityResult
         }
         runCatching {
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                ?: error("no output stream")
         }.onSuccess { note = BackupNote(resources.getString(R.string.backup_exported), failed = false) }
-            .onFailure { note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true) }
+            .onFailure {
+                Timber.w(it, "backup export write failed")
+                // TASK-190: a half-written backup file is worse than none.
+                discardDocument(ctx.contentResolver, uri)
+                note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
+            }
     }
 
     // MSGR-IDEXPORT share-file: best-effort cleanup на выходе с экрана.
@@ -439,6 +449,16 @@ internal fun CoroutineScope.launchRestore(
         teardown()
         finish(apply())
     }
+}
+
+/**
+ * TASK-190: removes a document the save picker created but no backup was
+ * written to. Best effort: a provider that refuses leaves it, and the
+ * failure note already tells the user the save did not happen.
+ */
+private fun discardDocument(resolver: ContentResolver, uri: Uri) {
+    runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+        .onFailure { Timber.w(it, "could not remove the unwritten backup file") }
 }
 
 /** SAVE = SAF CreateDocument (на диск); SHARE = FileProvider + ACTION_SEND. */
