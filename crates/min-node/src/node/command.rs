@@ -502,46 +502,92 @@ pub(super) async fn handle_command<T: Transport>(
                 // (Resource-over-Link протокол доказан 2-node e2e,
                 // production node_loop-driving = carry R4b-integ; НЕ
                 // молча шлём обрезанное). Без вложений — путь не тронут.
-                let built = if is_channel_post {
-                    // G-S1: rel_from-aware billder если задан.
-                    let Some(cid) = channel_id_hex.as_deref() else {
-                        tracing::warn!(
-                            send_id = %send_id,
-                            "is_channel_post set but channel_id_hex is None; dropping send"
-                        );
-                        return;
-                    };
-                    if let Some(rf) = rel_from_hex.as_deref() {
-                        let lxmf_bytes = min_lxmf::build_channel_post_relayed(
+                // TASK-170 §7.1: the post goes through the funnel. Its row
+                // keeps the signed LXMF, so a replay seals it afresh.
+                if let (true, Some(cid)) = (is_channel_post, channel_id_hex.as_deref()) {
+                    let signed_lxmf = match rel_from_hex.as_deref() {
+                        Some(rf) => min_lxmf::build_channel_post_relayed(
                             me,
                             recipient_hash,
                             timestamp,
                             &content,
                             cid,
                             rf,
-                        );
-                        let envelope = min_crypto::encrypt(&recipient_pub, &lxmf_bytes);
-                        let packet = min_packet::DataPacket::new(
-                            recipient_hash,
-                            envelope,
-                            min_packet::CONTEXT_NONE,
-                        );
-                        let wire = packet.to_bytes();
-                        match min_packet::compute_packet_hash(&wire) {
-                            Some(h) => Ok((wire, h)),
-                            None => Err(crate::sender::SenderError::ShortBuffer),
-                        }
-                    } else {
-                        crate::sender::build_lxmf_channel_datapacket(
+                        ),
+                        None => min_lxmf::build_channel_post(
                             me,
-                            &recipient_pub,
                             recipient_hash,
-                            &content,
                             timestamp,
+                            &content,
                             cid,
-                        )
-                    }
-                } else if has_attach {
+                        ),
+                    };
+                    let row = min_store::outbox::OutboxInsertFull {
+                        send_id: &send_id,
+                        dest_hash: recipient_hash,
+                        payload: &signed_lxmf,
+                        payload_kind: min_store::outbox::PayloadKind::SignedLxmf,
+                        title: if title.is_empty() {
+                            None
+                        } else {
+                            Some(&title[..])
+                        },
+                        content: &content,
+                        now_ms,
+                        expires_at_ms: ttl_deadline(now_ms, ttl_secs),
+                        reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
+                        lxmf_timestamp_f64: Some(timestamp),
+                        image_bytes: None,
+                        image_type: None,
+                        file_name: None,
+                        file_bytes: None,
+                    };
+                    let outbox_id = match state.store.outbox_insert_full(row) {
+                        Ok(id) => id,
+                        Err(e) => {
+                            warn!(error = %e, send_id = %send_id, "post: outbox insert failed");
+                            emit(
+                                events_tx,
+                                NodeEvent::SendReceipt {
+                                    send_id,
+                                    status: SendStatus::Failed {
+                                        reason: format!("store: {e}"),
+                                    },
+                                },
+                            );
+                            return;
+                        }
+                    };
+                    emit(
+                        events_tx,
+                        NodeEvent::OutboxLxmfTimestampSet {
+                            send_id: send_id.clone(),
+                            ts_f64: timestamp,
+                        },
+                    );
+                    emit(
+                        events_tx,
+                        NodeEvent::SendReceipt {
+                            send_id: send_id.clone(),
+                            status: SendStatus::Queued,
+                        },
+                    );
+                    super::send_signed_row(
+                        send_id,
+                        outbox_id,
+                        recipient_hash,
+                        &recipient_pub,
+                        signed_lxmf,
+                        me,
+                        transport,
+                        events_tx,
+                        now_ms,
+                        state,
+                    )
+                    .await;
+                    return;
+                }
+                let built = if has_attach {
                     crate::sender::build_lxmf_datapacket_with_attachments(
                         me,
                         &recipient_pub,

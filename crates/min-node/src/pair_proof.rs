@@ -235,6 +235,17 @@ impl ProofWait {
         out
     }
 
+    /// The packets of `key` to `peer` not proved yet.
+    pub(crate) fn packets_of(&self, peer: &Address, key: &[u8; 32]) -> Vec<PacketHash> {
+        self.peers
+            .get(peer)
+            .into_iter()
+            .flatten()
+            .filter(|u| &u.key == key)
+            .flat_map(|u| u.packets.iter().copied())
+            .collect()
+    }
+
     /// The peer `hash` was sent to, so its proof can be checked against it.
     pub(crate) fn peer_of(&self, hash: &PacketHash) -> Option<Address> {
         self.by_packet.get(hash).copied()
@@ -579,6 +590,26 @@ mod tests {
         assert!(proofs.on_proof(&packet(1)));
         assert!(proofs.is_empty());
         assert!(!proofs.on_proof(&packet(1)), "once");
+    }
+
+    #[test]
+    fn the_packets_of_a_message_are_known_until_it_is_proved() {
+        let mut proofs = ProofWait::default();
+        proofs.record(PEER, key(1), vec![packet(1), packet(2)], 1, Instant::now());
+        assert_eq!(
+            proofs.packets_of(&PEER, &key(1)),
+            vec![packet(1), packet(2)]
+        );
+        assert!(
+            proofs.packets_of(&OTHER, &key(1)).is_empty(),
+            "another peer"
+        );
+        assert!(
+            proofs.packets_of(&PEER, &key(2)).is_empty(),
+            "another message"
+        );
+        assert!(proofs.on_proof(&packet(2)));
+        assert!(proofs.packets_of(&PEER, &key(1)).is_empty(), "proved");
     }
 
     /// A cut with parity is proved by `n_data` of its parts: a part the

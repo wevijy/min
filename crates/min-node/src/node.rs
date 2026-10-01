@@ -6387,6 +6387,18 @@ async fn delivery_tick<T: Transport>(
             continue;
         }
 
+        // TASK-170 §7.1: a post's row is sent and resent by the pair funnel
+        // and the proof registry; this tick only ages it. A session retry or
+        // the offline leg would send it as a 1-1 body and lose its channel
+        // (TASK-188), and a session to B is not what the post waits for.
+        if row.payload_kind == min_store::outbox::PayloadKind::SignedLxmf {
+            let next_at = now_ms.saturating_add(delivery_backoff_ms(row.attempts));
+            if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
+                warn!(error = %e, outbox_id = row.id, "TASK-170: post reschedule failed");
+            }
+            continue;
+        }
+
         // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: ACK не пришёл за отведённое
         // число повторов ⇒ отдаём сообщение ещё и офлайн-плечу.
         //
@@ -9635,6 +9647,110 @@ async fn send_kept<T: Transport>(
     outcome
 }
 
+/// TASK-170 §7.1: send the signed LXMF of outbox row `outbox_id` through the
+/// funnel. A packet under the pair is proved like a classic one — its hash
+/// goes to `proof_index` — and a send the bundle wait drops kills the row.
+#[allow(clippy::too_many_arguments)]
+async fn send_signed_row<T: Transport>(
+    send_id: String,
+    outbox_id: i64,
+    dest: [u8; ADDRESS_LEN],
+    identity: &PublicIdentity,
+    signed_lxmf: Vec<u8>,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    now_ms: i64,
+    state: &mut NodeLoopState,
+) {
+    match state.store.outbox_promote_to_in_flight(outbox_id) {
+        Ok(true) => {}
+        Ok(false) => {
+            debug!(outbox_id, "signed row: not pending — skipped");
+            return;
+        }
+        Err(e) => {
+            warn!(error = %e, outbox_id, "signed row: promote_to_in_flight failed");
+            return;
+        }
+    }
+    let key = min_identity::full_hash(&signed_lxmf);
+    let outcome = send_kept(
+        transport,
+        me,
+        dest,
+        identity,
+        signed_lxmf,
+        events_tx,
+        now_ms,
+        &mut state.store,
+        &mut state.blocked_sends,
+        &mut MetaResourcePush::new(
+            &state.ratchet_registry,
+            &state.link_registry,
+            &mut state.resource_links,
+            &mut state.pairs,
+        ),
+    )
+    .await;
+    for packet in state.pairs.proofs.packets_of(&dest, &key) {
+        record_outgoing_lxmf(outbox_id, dest, packet, &mut state.store, now_ms);
+    }
+    let status = match outcome {
+        OpportunisticSend::Sent => SendStatus::Sending,
+        // `Queued` went out with the row.
+        OpportunisticSend::Held => return,
+        OpportunisticSend::Dropped => {
+            if let Err(e) = state
+                .store
+                .outbox_mark_dead(outbox_id, "the bundle wait is full")
+            {
+                warn!(error = %e, outbox_id, "signed row: mark_dead failed");
+            }
+            SendStatus::Failed {
+                reason: "bundle-wait-full".into(),
+            }
+        }
+    };
+    emit(events_tx, NodeEvent::SendReceipt { send_id, status });
+}
+
+/// The outbox tick's half of [`OutboxRowStep::Seal`]: B's key from the path
+/// table or the store; without one the row stays `pending` for a later
+/// tick.
+async fn send_sealed_row<T: Transport>(
+    row: SealRow,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    now_ms: i64,
+    state: &mut NodeLoopState,
+) {
+    let Some(identity) =
+        crate::pq_bundle_session::bound_identity(&row.dest, &state.path_table, Some(&state.store))
+    else {
+        debug!(
+            outbox_id = row.outbox_id,
+            dest = %hex::encode(row.dest),
+            "signed row: no key for its peer yet — stays pending"
+        );
+        return;
+    };
+    send_signed_row(
+        row.send_id,
+        row.outbox_id,
+        row.dest,
+        &identity,
+        row.signed_lxmf,
+        me,
+        transport,
+        events_tx,
+        now_ms,
+        state,
+    )
+    .await;
+}
+
 /// MSGR-EDITDEL B4: общий обработчик SendEdit/SendDelete. `new_content=Some`
 /// ⇒ edit, `None` ⇒ delete. HIT-only first cut: при path-miss эмитим
 /// SendStatus::Failed(reason="no path"). Параллельно apply'им к нашему
@@ -9781,8 +9897,21 @@ enum OutboxRowStep {
         wire: Vec<u8>,
         packet_hash: [u8; 16],
     },
+    /// A signed LXMF the funnel seals: sent on the outbox tick, which holds
+    /// the node's pairs ([`send_sealed_row`]). The row stays `pending` until
+    /// then.
+    Seal(SealRow),
     /// The row was no longer `pending`, or its promote failed.
     Skip,
+}
+
+/// An outbox row of [`PayloadKind::SignedLxmf`](min_store::outbox::PayloadKind)
+/// due to go.
+pub(super) struct SealRow {
+    send_id: String,
+    outbox_id: i64,
+    dest: [u8; ADDRESS_LEN],
+    signed_lxmf: Vec<u8>,
 }
 
 /// Обработать одну outbox-строку по её `payload_kind` (`OUTBOX-PAYLOAD-KIND`):
@@ -9807,6 +9936,14 @@ fn prepare_outbox_row(
     // Match исчерпывающий намеренно: новый вид не соберётся, пока его не
     // разведут здесь.
     let dead = match entry.payload_kind {
+        PayloadKind::SignedLxmf => {
+            return OutboxRowStep::Seal(SealRow {
+                send_id,
+                outbox_id: entry.id,
+                dest: entry.dest_hash,
+                signed_lxmf: entry.payload,
+            })
+        }
         PayloadKind::DataPacket => None,
         PayloadKind::Empty => Some(("payload lost after restart", "lost-during-resolution")),
         // Сырой LXMF wire и propagation-конверт живут in_flight во время
@@ -9896,7 +10033,9 @@ async fn dispatch_outbox_row<T: Transport>(
             broadcast_recorded_lxmf(send_id, outbox_id, wire, packet_hash, transport, events_tx)
                 .await
         }
-        OutboxRowStep::Skip => {}
+        // The startup replay has no pairs at hand: the row waits, `pending`,
+        // for the first outbox tick.
+        OutboxRowStep::Seal(_) | OutboxRowStep::Skip => {}
     }
 }
 

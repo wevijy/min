@@ -8595,6 +8595,166 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 1);
     }
 
+    const CHANNEL: &str = "22222222222222222222222222222222";
+
+    fn post(scene: &Scene, send_id: &str) -> NodeCommand {
+        NodeCommand::SendLxmf {
+            send_id: send_id.into(),
+            recipient_hash: scene.bob_dest.hash,
+            title: Vec::new(),
+            content: b"post".to_vec(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            channel_id_hex: Some(CHANNEL.into()),
+            rel_from_hex: None,
+        }
+    }
+
+    fn post_row(scene: &Scene, send_id: &str) -> min_store::outbox::OutboxEntry {
+        scene
+            .state
+            .store
+            .outbox_get_by_send_id(send_id)
+            .expect("read")
+            .expect("the row")
+    }
+
+    /// B's proof of `frame`, signed by B.
+    fn bob_proves(scene: &mut Scene, frame: &[u8]) {
+        let bob = std::mem::replace(&mut scene.bob, PrivateIdentity::generate());
+        scene.prove(frame, &bob);
+        scene.bob = bob;
+    }
+
+    /// TASK-170 §7.1: the author's channel post goes under the pair, its row
+    /// keeps the signed LXMF, and B's proof of the pair packet marks it
+    /// delivered.
+    #[tokio::test]
+    async fn a_channel_post_under_the_pair_is_delivered_by_its_proof() {
+        use min_store::outbox::{PayloadKind, Status};
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        scene.seed_bob_path();
+        scene.command(post(&scene, "post")).await;
+        let [frame] = &scene.out.take()[..] else {
+            panic!("one packet")
+        };
+        let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
+        assert!(
+            min_crypto::decrypt(&scene.bob, &token).is_err(),
+            "not the classic envelope"
+        );
+        let row = post_row(&scene, "post");
+        assert_eq!(row.payload_kind, PayloadKind::SignedLxmf);
+        let lxmf = min_lxmf::parse(&row.payload).expect("the signed LXMF");
+        assert_eq!(lxmf.channel_id.as_deref(), Some(CHANNEL));
+        assert_eq!(row.status, Status::InFlight);
+        bob_proves(&mut scene, frame);
+        assert_eq!(post_row(&scene, "post").status, Status::DeliveredPacket);
+    }
+
+    /// TASK-170 §7.1: a post to a member with no part B waits for it; its
+    /// row stays in flight with the signed LXMF, so a restart sends it again.
+    #[tokio::test]
+    async fn a_channel_post_without_part_b_waits_and_keeps_its_row() {
+        use min_store::outbox::{PayloadKind, Status};
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        scene.seed_bob_path();
+        scene.command(post(&scene, "post")).await;
+        assert!(scene.out.take().is_empty(), "nothing classic on the wire");
+        assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 1);
+        let row = post_row(&scene, "post");
+        assert_eq!(row.payload_kind, PayloadKind::SignedLxmf);
+        assert_eq!(row.status, Status::InFlight);
+    }
+
+    /// TASK-170 §7.1: a post the bundle wait cannot take fails.
+    #[tokio::test]
+    async fn a_channel_post_the_bundle_wait_drops_fails() {
+        use min_store::outbox::Status;
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        scene.seed_bob_path();
+        for n in 0..crate::pair_wait::NEEDS_BUNDLE_PER_PEER_MSGS {
+            let wire = scene.message(format!("{n}").as_bytes());
+            assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
+        }
+        scene.command(post(&scene, "post")).await;
+        assert_eq!(post_row(&scene, "post").status, Status::Dead);
+    }
+
+    /// TASK-170 §7.1: after a restart the post's row goes through the funnel
+    /// again on the outbox tick — the startup replay leaves it pending, since
+    /// the pairs are not at hand there.
+    #[tokio::test]
+    async fn a_post_row_replays_through_the_funnel() {
+        use min_store::outbox::{OutboxInsertFull, PayloadKind, Status};
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        scene.seed_bob_path();
+        let now_ms = Clock::real().unix_ms_i64();
+        let signed = min_lxmf::build_channel_post(
+            &scene.alice,
+            scene.bob_dest.hash,
+            Clock::real().unix_secs_f64(),
+            b"post",
+            CHANNEL,
+        );
+        scene
+            .state
+            .store
+            .outbox_insert_full(OutboxInsertFull {
+                send_id: "post",
+                dest_hash: scene.bob_dest.hash,
+                payload: &signed,
+                payload_kind: PayloadKind::SignedLxmf,
+                title: None,
+                content: b"post",
+                now_ms,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: None,
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+            })
+            .expect("insert");
+        let mut steps = super::prepare_replay(&mut scene.state.store, now_ms);
+        let Some((_, step @ super::OutboxRowStep::Seal(_))) = steps.pop() else {
+            panic!("one row to seal")
+        };
+        assert!(steps.is_empty());
+        super::dispatch_outbox_row(step, &scene.out, &scene.sink).await;
+        assert!(
+            scene.out.take().is_empty(),
+            "the startup replay sends nothing"
+        );
+        assert_eq!(post_row(&scene, "post").status, Status::Pending);
+        let config = Config::default();
+        super::ticks::on_outbox_tick(
+            Clock::real(),
+            &config,
+            super::DeliveryPolicy::from_config(&config.outbox),
+            &Arc::clone(&scene.alice),
+            &scene.alice_dest,
+            &scene.out,
+            &scene.sink,
+            &mut scene.state,
+        )
+        .await;
+        let frames = scene.out.take();
+        let [frame] = &frames[..] else {
+            panic!("one packet, and no Link to B")
+        };
+        assert_eq!(post_row(&scene, "post").status, Status::InFlight);
+        bob_proves(&mut scene, frame);
+        assert_eq!(post_row(&scene, "post").status, Status::DeliveredPacket);
+    }
+
     #[tokio::test]
     async fn a_send_past_the_peer_cap_is_dropped() {
         let mut scene = Scene::new();

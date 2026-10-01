@@ -115,6 +115,8 @@ const PAYLOAD_KIND_DATA_PACKET: i64 = 1;
 const PAYLOAD_KIND_RAW_LXMF: i64 = 2;
 /// Stored value of [`PayloadKind::PropagationEnvelope`].
 const PAYLOAD_KIND_PROPAGATION_ENVELOPE: i64 = 3;
+/// Stored value of [`PayloadKind::SignedLxmf`].
+const PAYLOAD_KIND_SIGNED_LXMF: i64 = 4;
 
 /// `OUTBOX-PAYLOAD-KIND`: what the `payload` BLOB of an outbox row holds.
 ///
@@ -137,6 +139,11 @@ pub enum PayloadKind {
     RawLxmf,
     /// Propagation envelope uploaded to a propagation node as a Resource.
     PropagationEnvelope,
+    /// Signed LXMF wire the pair funnel seals on every send (TASK-170 §7.1),
+    /// a replay after a restart too: what goes on the wire depends on the
+    /// pair at the time of the send, so the row keeps the message, not a
+    /// packet.
+    SignedLxmf,
 }
 
 impl PayloadKind {
@@ -146,6 +153,7 @@ impl PayloadKind {
             PayloadKind::DataPacket => PAYLOAD_KIND_DATA_PACKET,
             PayloadKind::RawLxmf => PAYLOAD_KIND_RAW_LXMF,
             PayloadKind::PropagationEnvelope => PAYLOAD_KIND_PROPAGATION_ENVELOPE,
+            PayloadKind::SignedLxmf => PAYLOAD_KIND_SIGNED_LXMF,
         }
     }
 
@@ -155,6 +163,7 @@ impl PayloadKind {
             PAYLOAD_KIND_DATA_PACKET => Self::DataPacket,
             PAYLOAD_KIND_RAW_LXMF => Self::RawLxmf,
             PAYLOAD_KIND_PROPAGATION_ENVELOPE => Self::PropagationEnvelope,
+            PAYLOAD_KIND_SIGNED_LXMF => Self::SignedLxmf,
             _ => return None,
         })
     }
@@ -180,6 +189,9 @@ pub struct UnackedRow {
     /// `content`, то есть разблокированного DEK (после rotate сессии либо для
     /// строк, поставленных в очередь до установления сессии).
     pub has_retry_frame: bool,
+    /// What the row's `payload` holds: a [`PayloadKind::SignedLxmf`] row is
+    /// sent and resent by the pair funnel, not by the delivery tick.
+    pub payload_kind: PayloadKind,
 }
 
 #[derive(Debug, Clone)]
@@ -1078,7 +1090,8 @@ impl Store {
     /// `dead` по истечении TTL очереди.
     pub fn outbox_due_unacked(&self, now_ms: i64, limit: usize) -> Result<Vec<UnackedRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, dest_hash, attempts, created_at_ms, send_id, retry_frame IS NOT NULL \
+            "SELECT id, dest_hash, attempts, created_at_ms, send_id, retry_frame IS NOT NULL, \
+             payload_kind \
              FROM outbox \
              WHERE status = 'in_flight' AND next_attempt_at_ms <= ?1 \
              ORDER BY next_attempt_at_ms ASC, id ASC \
@@ -1101,6 +1114,7 @@ impl Store {
                     created_at_ms: row.get(3)?,
                     send_id: row.get(4)?,
                     has_retry_frame: row.get(5)?,
+                    payload_kind: payload_kind_at(row, 6)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2469,6 +2483,7 @@ mod tests {
             PayloadKind::DataPacket,
             PayloadKind::RawLxmf,
             PayloadKind::PropagationEnvelope,
+            PayloadKind::SignedLxmf,
         ] {
             assert_eq!(PayloadKind::from_i64(kind.as_i64()), Some(kind));
         }

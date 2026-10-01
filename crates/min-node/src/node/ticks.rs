@@ -402,7 +402,12 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     .await;
     state.store = store;
     for step in steps {
-        dispatch_outbox_row(step, transport, events_tx).await;
+        match step {
+            OutboxRowStep::Seal(row) => {
+                super::send_sealed_row(row, me, transport, events_tx, now_ms, state).await
+            }
+            step => dispatch_outbox_row(step, transport, events_tx).await,
+        }
     }
     // MSGR-DELIVERY (SIM-FIND-8): очередь secure 1-1 живёт в
     // `in_flight` (её строки opportunistic-путь трогать не
