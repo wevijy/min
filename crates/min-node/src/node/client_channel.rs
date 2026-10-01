@@ -109,11 +109,13 @@ pub(super) async fn on_upgraded<T: Transport>(
     match leg {
         ClientLeg::Sync {
             my_dest,
+            node,
             response_wait,
         } => {
             start_sync(
                 link_id,
                 my_dest,
+                node,
                 response_wait,
                 clock,
                 transport,
@@ -435,6 +437,7 @@ async fn start_chat<T: Transport>(
 async fn start_sync<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     my_dest: [u8; ADDRESS_LEN],
+    node: [u8; ADDRESS_LEN],
     response_wait: std::time::Duration,
     clock: Clock,
     transport: &T,
@@ -469,6 +472,7 @@ async fn start_sync<T: Transport>(
                 status: crate::events::PropagationSyncStatus::Requested,
             },
         );
+        push_own_bundle(link_id, node, transport, state).await;
     } else {
         state.sync_links.remove(&link_id);
         emit(
@@ -479,6 +483,54 @@ async fn start_sync<T: Transport>(
                 },
             },
         );
+    }
+}
+
+/// TASK-170 §3.0: this node's own bundle onto its storage node over the sync
+/// Link, unless the node holds this part B already. Untracked: the node
+/// gives no verdict on it. A push lost in transit is not pushed again until
+/// the next part B or a restart; the node serves its previous row meanwhile,
+/// while a sender would still take it.
+async fn push_own_bundle<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    node: [u8; ADDRESS_LEN],
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let Some(own) = state.bundle_relay.push_for(&node).cloned() else {
+        return;
+    };
+    let (Some(role), Some(key)) = (
+        state.link_registry.get(&link_id).map(|s| s.role),
+        state.link_registry.derived_key(&link_id),
+    ) else {
+        return;
+    };
+    let rctx = state
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+    rctx.set_rtt(state.link_registry.rtt(&link_id));
+    for attempt in 0..CLIENT_SEND_ATTEMPTS {
+        match rctx.start_send_untracked(&own.wire, &random4(), &random4()) {
+            Ok(adv) => {
+                if let Some((ctx, payload)) = adv {
+                    let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+                    transport.broadcast(pkt.to_bytes()).await;
+                }
+                state.bundle_relay.note_pushed(node, own.digest);
+                info!(
+                    node = %hex::encode(node),
+                    link_id = %hex::encode(link_id),
+                    "TASK-170: own bundle pushed onto the storage node"
+                );
+                return;
+            }
+            Err(e) if attempt + 1 < CLIENT_SEND_ATTEMPTS => {
+                warn!(error = %e, attempt, "TASK-170: bundle push start_send collision, retry")
+            }
+            Err(e) => warn!(error = %e, "TASK-170: bundle push start_send failed"),
+        }
     }
 }
 

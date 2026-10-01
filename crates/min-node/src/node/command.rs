@@ -3521,6 +3521,7 @@ mod role_change_fanout_retry_tests {
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            bundle_relay: Default::default(),
         };
 
         handle_command(

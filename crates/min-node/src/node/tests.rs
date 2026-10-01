@@ -174,6 +174,7 @@ mod queue1_blocked_send_drops {
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            bundle_relay: Default::default(),
         }
     }
 
@@ -742,6 +743,7 @@ mod node_helper_tests {
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            bundle_relay: Default::default(),
         }
     }
 
@@ -4169,6 +4171,7 @@ mod delivery_tick_establish_tests {
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            bundle_relay: Default::default(),
         }
     }
 
@@ -4517,6 +4520,7 @@ mod prekey_rotation_tick_tests {
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            bundle_relay: Default::default(),
         }
     }
 
@@ -4526,10 +4530,14 @@ mod prekey_rotation_tick_tests {
     #[tokio::test]
     async fn idle_node_still_rotates_on_the_tick_alone() {
         const T0: u64 = 1_700_000_000;
-        let my_dest = [0x11; ADDRESS_LEN];
-        let state = minimal_state(my_dest);
+        let me = min_identity::PrivateIdentity::generate();
+        let dest =
+            min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let mut state = minimal_state(dest.hash);
         let mut own_prekeys = OfflinePrekeyStore::new(T0);
         assert_eq!(own_prekeys.current().epoch, 1, "предусловие: эпоха 1");
+        let before = crate::bundle_relay::OwnCached::build(&me, &dest, &own_prekeys);
+        state.bundle_relay.own = Some(before.clone());
 
         // `on_prekey_rotation` only reads `clock.unix_ms()` — no timers to
         // drive, so the clock is built directly at the target wall-time
@@ -4537,12 +4545,16 @@ mod prekey_rotation_tick_tests {
         // runtime this test does not otherwise need).
         let clock = Clock::virtual_paused((T0 + PREKEY_ROTATION_PERIOD_SECS + 1) * 1000);
 
-        on_prekey_rotation(clock, &mut own_prekeys, &state);
+        on_prekey_rotation(clock, &me, &dest, &mut own_prekeys, &mut state);
         assert_eq!(
             own_prekeys.current().epoch,
             2,
             "тик обязан ротировать переждавшую срок эпоху без единого запроса части Б"
         );
+        // TASK-170 §3.0: the bundle for the storage node follows the epoch.
+        let after = state.bundle_relay.own.as_ref().expect("own bundle");
+        assert!(!after.is_stale(&own_prekeys), "carries epoch 2");
+        assert_ne!(after.digest, before.digest);
         // Sidecar persistence of a rotation is already covered end-to-end by
         // `boot_rotates_an_overdue_sidecar_and_persists_it` in
         // `pq_bundle_session.rs`; the in-memory store here has no path to
@@ -4556,16 +4568,26 @@ mod prekey_rotation_tick_tests {
     #[tokio::test]
     async fn a_fresh_epoch_is_not_rotated_early() {
         const T0: u64 = 1_700_000_000;
-        let my_dest = [0x22; ADDRESS_LEN];
-        let state = minimal_state(my_dest);
+        let me = min_identity::PrivateIdentity::generate();
+        let dest =
+            min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let mut state = minimal_state(dest.hash);
         let mut own_prekeys = OfflinePrekeyStore::new(T0);
+        let held = crate::bundle_relay::OwnCached::build(&me, &dest, &own_prekeys);
+        state.bundle_relay.own = Some(held.clone());
 
         let clock = Clock::virtual_paused((T0 + 1) * 1000);
-        on_prekey_rotation(clock, &mut own_prekeys, &state);
+        on_prekey_rotation(clock, &me, &dest, &mut own_prekeys, &mut state);
         assert_eq!(
             own_prekeys.current().epoch,
             1,
             "срок не наступил — тик обязан быть no-op"
+        );
+        // TASK-170 §3.0: the same epoch is not signed again, so the node it
+        // was pushed onto is not pushed again.
+        assert_eq!(
+            state.bundle_relay.own.as_ref().map(|own| own.digest),
+            Some(held.digest)
         );
     }
 }
@@ -4819,6 +4841,7 @@ mod queue_rebuild_refuses_multi_file {
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
+            bundle_relay: Default::default(),
         }
     }
 
@@ -7136,7 +7159,9 @@ mod pair_carry_direct_tests {
     use super::delivery_tick_establish_tests::minimal_state;
     use super::*;
     use crate::pair_intake::split_opened;
-    use min_ratchet::prekey_rotation::{LegacyEpochZero, OfflinePrekeyStore};
+    use min_ratchet::prekey_rotation::{
+        LegacyEpochZero, OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS,
+    };
     use min_store::known_dest::{KnownDest, PeerPrekey};
     use min_transport::{try_parse_packet, IncomingPacket};
     use std::sync::Mutex;
@@ -7970,6 +7995,75 @@ mod pair_carry_direct_tests {
         assert_eq!(assembled.len(), 1);
         assert_eq!(scene.open_at_b(&assembled[0]).0, second);
         assert_eq!(scene.metrics.snapshot().pair_carry_sent_node, 1);
+    }
+
+    /// TASK-170 §3.0: the sync leg pushes this node's own bundle onto the
+    /// storage node once per part B; the next sync to the same node pushes
+    /// nothing, a new part B goes again. B's end stands in for the node's.
+    #[tokio::test]
+    async fn a_sync_leg_pushes_the_own_bundle_once_per_part_b() {
+        let mut scene = Scene::new();
+        let first = scene.message(b"first");
+        scene.send(&first).await;
+        let lr = scene.out.take();
+        let (link_id, b_key) = scene.prove_at_a(&lr).await;
+        assert_eq!(scene.assemble_at_b(link_id, b_key).len(), 1, "the carry");
+
+        let mut own_prekeys = OfflinePrekeyStore::new(Clock::real().unix_ms() / 1000);
+        let own =
+            crate::bundle_relay::OwnCached::build(&scene.alice, &scene.alice_dest, &own_prekeys);
+        scene.state.bundle_relay.own = Some(own.clone());
+        let node = scene.bob_dest.hash;
+        let sync = |scene: &mut Scene| {
+            scene.state.sync_links.clear();
+            scene.state.client_legs.hold(
+                link_id,
+                crate::client_channel::ClientLeg::Sync {
+                    my_dest: scene.alice_dest.hash,
+                    node,
+                    response_wait: std::time::Duration::from_secs(30),
+                },
+            );
+        };
+        sync(&mut scene);
+        super::client_channel::on_upgraded(
+            link_id,
+            Clock::real(),
+            &scene.out,
+            &scene.sink,
+            &mut scene.state,
+        )
+        .await;
+        assert_eq!(scene.assemble_at_b(link_id, b_key), vec![own.wire.clone()]);
+
+        sync(&mut scene);
+        super::client_channel::on_upgraded(
+            link_id,
+            Clock::real(),
+            &scene.out,
+            &scene.sink,
+            &mut scene.state,
+        )
+        .await;
+        assert!(
+            scene.assemble_at_b(link_id, b_key).is_empty(),
+            "the node holds this part B"
+        );
+
+        own_prekeys.rotate_if_due(Clock::real().unix_ms() / 1000 + PREKEY_ROTATION_PERIOD_SECS);
+        let rotated =
+            crate::bundle_relay::OwnCached::build(&scene.alice, &scene.alice_dest, &own_prekeys);
+        scene.state.bundle_relay.own = Some(rotated.clone());
+        sync(&mut scene);
+        super::client_channel::on_upgraded(
+            link_id,
+            Clock::real(),
+            &scene.out,
+            &scene.sink,
+            &mut scene.state,
+        )
+        .await;
+        assert_eq!(scene.assemble_at_b(link_id, b_key), vec![rotated.wire]);
     }
 
     /// A carry leg whose Link to the node never became post-quantum counts
@@ -8845,5 +8939,320 @@ mod pair_carry_direct_tests {
         let wire = scene.message(b"one too many");
         assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Dropped);
         assert_eq!(scene.metrics.snapshot().needs_bundle_dropped_cap, 1);
+    }
+}
+
+/// TASK-170 §3.0 step 4в: a storage node takes its clients' own bundles off
+/// their sync Links and serves them from its cache to anyone with a Link.
+mod bundle_relay_node_tests {
+    use super::delivery_tick_establish_tests::minimal_state;
+    use super::*;
+    use crate::bundle_relay::OwnCached;
+    use min_ratchet::pq_bundle::{PqBundleCached, PqBundleWant};
+    use min_ratchet::prekey_rotation::OfflinePrekeyStore;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<Vec<u8>>>);
+    impl Capture {
+        fn take(&self) -> Vec<Vec<u8>> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+    impl Transport for Capture {
+        async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+            self.0.lock().unwrap().push(bytes);
+            1
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
+            self.broadcast(bytes).await
+        }
+        async fn send_to(&self, _a: TransportAddr, bytes: Vec<u8>) -> std::io::Result<()> {
+            self.broadcast(bytes).await;
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    const SYNC_LINK: [u8; 16] = [0x51; 16];
+    const ASK_LINK: [u8; 16] = [0x52; 16];
+    const KEY: [u8; 64] = [0x7E; 64];
+
+    struct Node {
+        me: Arc<PrivateIdentity>,
+        dest: Destination,
+        config: crate::config::Config,
+        own_prekeys: OfflinePrekeyStore,
+        state: NodeLoopState,
+        out: Capture,
+        sink: Option<EventSink>,
+        _events: mpsc::Receiver<NodeEvent>,
+    }
+
+    fn identity() -> (PrivateIdentity, Destination) {
+        let me = PrivateIdentity::generate();
+        let dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        (me, dest)
+    }
+
+    fn now_s() -> u64 {
+        Clock::real().unix_ms() / 1000
+    }
+
+    impl Node {
+        fn new(propagation: bool) -> Self {
+            let (me, dest) = identity();
+            let mut config = crate::config::Config::default();
+            config.propagation.enabled = propagation;
+            let (tx, events) = mpsc::channel::<NodeEvent>(64);
+            Self {
+                me: Arc::new(me),
+                state: minimal_state(dest.hash),
+                dest,
+                config,
+                own_prekeys: OfflinePrekeyStore::new(now_s()),
+                out: Capture::default(),
+                sink: Some(EventSink::test(tx)),
+                _events: events,
+            }
+        }
+
+        /// A Link to this node, of `target`, upgraded to `peer` or classic.
+        fn link(
+            &mut self,
+            link_id: [u8; 16],
+            target: crate::link_state::LinkTargetKind,
+            peer: Option<(&PrivateIdentity, [u8; ADDRESS_LEN])>,
+        ) {
+            let mut pq = crate::link_state::LinkPq::default();
+            if let Some((identity, address)) = peer {
+                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                    min_ratchet::link_upgrade::VerifiedPeer {
+                        address,
+                        identity: identity.public(),
+                    },
+                ));
+            }
+            let now = std::time::Instant::now();
+            let evicted = self
+                .state
+                .link_registry
+                .insert(crate::link_state::LinkSession {
+                    link_id,
+                    derived_key: Zeroizing::new(KEY),
+                    role: crate::link_state::LinkRole::Responder,
+                    target_kind: target,
+                    state: crate::link_state::LinkState::Active,
+                    activated_at: now,
+                    last_inbound: now,
+                    last_keepalive_sent: None,
+                    verified_identity: None,
+                    rtt: Some(0.05),
+                    responder_lp_wire: None,
+                    source: None,
+                    pq,
+                });
+            assert!(evicted.is_none(), "scene: room for the Link");
+            self.state.resource_links.insert(
+                link_id,
+                ResourceLinkContext::new(KEY, link_id, crate::events::LinkRole::Responder),
+            );
+        }
+
+        /// The far end of `link_id` and this node run Resource frames to
+        /// their end, starting with `to_node` and what this node already
+        /// sent; what the far end assembled.
+        async fn pump(
+            &mut self,
+            link_id: [u8; 16],
+            far: &mut ResourceLinkContext,
+            mut to_node: Vec<(u8, Vec<u8>)>,
+        ) -> Vec<Vec<u8>> {
+            let (legacy_dk, _) =
+                min_ratchet::pqxdh::derive_static_mlkem_from_seed(&self.me.mlkem_derivation_seed());
+            let gate = crate::propagation::PropagationGate::from_config(&self.config.propagation);
+            let mut assembled = Vec::new();
+            for _round in 0..256 {
+                for (ctx, payload) in to_node.drain(..) {
+                    super::recv_resource::on_resource_data(
+                        DataPacket::new_for_link(link_id, payload, ctx),
+                        link_id,
+                        Clock::real(),
+                        &self.config,
+                        &self.me,
+                        &None,
+                        &legacy_dk,
+                        &self.own_prekeys,
+                        &gate,
+                        &self.out,
+                        &self.sink,
+                        &mut self.state,
+                    )
+                    .await;
+                }
+                let to_far = self.out.take();
+                if to_far.is_empty() {
+                    break;
+                }
+                for frame in to_far {
+                    let pkt = DataPacket::from_bytes(&frame).expect("Data");
+                    let out = far.on_link_packet(pkt.context, &pkt.encrypted_token, 1.0);
+                    assembled.extend(out.completed_lxmf);
+                    to_node.extend(out.sends);
+                }
+            }
+            assembled
+        }
+
+        /// The far end of the sync Link pushes `wire` onto this node.
+        async fn take_push(&mut self, wire: &[u8]) {
+            let mut far =
+                ResourceLinkContext::new(KEY, SYNC_LINK, crate::events::LinkRole::Initiator);
+            let adv = far
+                .start_send_untracked(wire, &random4(), &random4())
+                .expect("start")
+                .expect("an ADV");
+            self.pump(SYNC_LINK, &mut far, vec![adv]).await;
+        }
+
+        /// A stranger asks this node for the cache answer about `wanted`;
+        /// what it assembled.
+        async fn ask(&mut self, wanted: &[u8; ADDRESS_LEN]) -> Vec<Vec<u8>> {
+            let request = crate::pq_bundle_session::seal_split_request(
+                wanted,
+                PqBundleWant::Cached,
+                &crate::pq_bundle_session::new_pull_challenge(),
+                &ASK_LINK,
+                crate::link_state::LinkRole::Initiator,
+                &KEY,
+            );
+            let data =
+                DataPacket::new_for_link(ASK_LINK, request, min_packet::CONTEXT_PQ_BUNDLE_REQ);
+            let gate = crate::propagation::PropagationGate::from_config(&self.config.propagation);
+            super::recv_data::on_link_data(
+                data,
+                TransportAddr::Tcp("127.0.0.1:1".parse().unwrap()),
+                Clock::real(),
+                &self.config,
+                &self.me,
+                &self.dest,
+                &None,
+                &mut self.own_prekeys,
+                &gate,
+                &self.out,
+                &self.sink,
+                &mut self.state,
+            )
+            .await;
+            let mut far =
+                ResourceLinkContext::new(KEY, ASK_LINK, crate::events::LinkRole::Initiator);
+            self.pump(ASK_LINK, &mut far, Vec::new()).await
+        }
+    }
+
+    /// A client's own bundle, as its sync leg pushes it.
+    fn own_bundle(me: &PrivateIdentity, dest: &Destination) -> Vec<u8> {
+        OwnCached::build(me, dest, &OfflinePrekeyStore::new(now_s())).wire
+    }
+
+    #[tokio::test]
+    async fn a_storage_node_keeps_its_clients_push_and_serves_it_to_a_stranger() {
+        let mut node = Node::new(true);
+        let (client, client_dest) = identity();
+        node.link(
+            SYNC_LINK,
+            crate::link_state::LinkTargetKind::Propagation,
+            Some((&client, client_dest.hash)),
+        );
+        node.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        let pushed = own_bundle(&client, &client_dest);
+        node.take_push(&pushed).await;
+        assert!(
+            node.state
+                .store
+                .bundle_cache_get_pushed(&client_dest.hash, now_s())
+                .unwrap()
+                .is_some(),
+            "the push is kept as the client's"
+        );
+
+        let served = node.ask(&client_dest.hash).await;
+        assert_eq!(served, vec![pushed], "the stranger gets the client's push");
+        PqBundleCached::from_bytes(&served[0])
+            .unwrap()
+            .verify(&client_dest.hash)
+            .expect("a bundle of the client");
+        let (_, stranger) = identity();
+        assert!(
+            node.ask(&stranger.hash).await.is_empty(),
+            "no answer about an address that pushed nothing"
+        );
+    }
+
+    /// The push is the bundle of the address the sync Link proved, and only
+    /// a sync Link carries one; otherwise nothing is kept.
+    #[tokio::test]
+    async fn a_push_not_of_the_proved_client_or_off_a_sync_link_is_not_kept() {
+        let (client, client_dest) = identity();
+        let (other, other_dest) = identity();
+        for (target, bundle_of, case) in [
+            (
+                crate::link_state::LinkTargetKind::Propagation,
+                (&other, &other_dest),
+                "another address's bundle",
+            ),
+            (
+                crate::link_state::LinkTargetKind::Delivery,
+                (&client, &client_dest),
+                "a delivery Link",
+            ),
+        ] {
+            let mut node = Node::new(true);
+            node.link(SYNC_LINK, target, Some((&client, client_dest.hash)));
+            node.take_push(&own_bundle(bundle_of.0, bundle_of.1)).await;
+            for dest in [client_dest.hash, other_dest.hash] {
+                assert!(
+                    node.state
+                        .store
+                        .bundle_cache_get(&dest, now_s())
+                        .unwrap()
+                        .is_none(),
+                    "{case}: nothing kept"
+                );
+            }
+        }
+    }
+
+    /// A node that stores nothing for others keeps no push and serves no
+    /// client's bundle, even one its table holds.
+    #[tokio::test]
+    async fn a_node_without_propagation_keeps_no_push_and_serves_no_client() {
+        let mut node = Node::new(false);
+        let (client, client_dest) = identity();
+        node.link(
+            SYNC_LINK,
+            crate::link_state::LinkTargetKind::Propagation,
+            Some((&client, client_dest.hash)),
+        );
+        node.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        let pushed = own_bundle(&client, &client_dest);
+        node.take_push(&pushed).await;
+        assert!(node
+            .state
+            .store
+            .bundle_cache_get(&client_dest.hash, now_s())
+            .unwrap()
+            .is_none());
+
+        crate::bundle_relay::take_client_push(
+            &pushed,
+            &client_dest.hash,
+            &node.state.store,
+            now_s(),
+        )
+        .expect("scene: the table holds the client's push");
+        assert!(node.ask(&client_dest.hash).await.is_empty());
     }
 }

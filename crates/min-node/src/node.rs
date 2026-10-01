@@ -50,6 +50,7 @@ use crate::sender::build_lxmf_datapacket;
 use min_packet::ProofKind;
 use min_ratchet::pq_bundle::PqBundleWant;
 
+mod bundle_relay;
 mod channel;
 mod client_channel;
 mod command;
@@ -3777,6 +3778,9 @@ struct NodeLoopState {
     channels: channel::Channels,
     /// TASK-170: pair secrets both ways and their deferred sidecar write.
     pairs: crate::pair_store::NodePairs,
+    /// TASK-170 §3.0 step 4в: this node's own bundle for the push onto its
+    /// storage node, and what each node was pushed.
+    bundle_relay: crate::bundle_relay::RelayState,
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
@@ -4439,7 +4443,13 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         client_legs: Default::default(),
         channels: Default::default(),
         pairs,
+        bundle_relay: Default::default(),
     };
+    state.bundle_relay.own = Some(crate::bundle_relay::OwnCached::build(
+        &me,
+        &my_lxmf_dest,
+        &own_prekeys,
+    ));
     channel::restore(&events_tx, &mut state);
 
     drain_awaiting_transport_at_startup(
@@ -4616,7 +4626,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         }
 
         _ = prekey_rotation_tick.tick() => {
-            on_prekey_rotation(clock, &mut own_prekeys, &state);
+            on_prekey_rotation(clock, &me, &my_lxmf_dest, &mut own_prekeys, &mut state);
             on_pair_prune(clock, &mut state);
         }
 
@@ -8665,6 +8675,7 @@ async fn begin_propagation_sync<T: Transport>(
     );
     let leg = crate::client_channel::ClientLeg::Sync {
         my_dest: my_lxmf_dest.hash,
+        node: node_dest,
         response_wait,
     };
     match client_channel::open(

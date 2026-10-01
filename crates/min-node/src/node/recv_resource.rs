@@ -169,6 +169,20 @@ pub(super) async fn on_resource_data<T: Transport>(
         }
         None => None,
     };
+    // TASK-170 §3.0 step 4в: a client's own bundle pushed onto this storage
+    // node. A cache answer we asked for comes on a bundle-pull Link instead.
+    let completed = match completed {
+        Some(raw) if !is_bundle_link && crate::bundle_relay::is_cached_wire(&raw) => {
+            super::bundle_relay::take_push(
+                link_id,
+                raw,
+                config.propagation.enabled,
+                clock.unix_ms() / 1000,
+                state,
+            )
+        }
+        other => other,
+    };
     if let Some(raw) = completed {
         // ANNOUNCE-A3b: ответ на наш запрос
         // PQ-бандла — не LXMF и не конверт.

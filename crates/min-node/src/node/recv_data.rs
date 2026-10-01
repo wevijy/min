@@ -125,11 +125,21 @@ pub(super) async fn on_link_data<T: Transport>(
             my_lxmf_dest,
             my_propagation_dest.as_ref(),
         );
-        if own_dest.is_none() {
+        // TASK-170 §3.0 step 4в: a storage node answers from its cache about
+        // the clients that pushed their bundle onto it, to anyone with a Link.
+        let answer = match own_dest {
+            Some(own_dest) => Some(BundleAnswer::Own(own_dest)),
+            None if want == PqBundleWant::Cached && config.propagation.enabled => {
+                crate::bundle_relay::client_answer(&state.store, &wanted, clock.unix_ms() / 1000)
+                    .map(BundleAnswer::Client)
+            }
+            None => None,
+        };
+        if answer.is_none() {
             tracing::debug!(
                 wanted = %hex::encode(wanted),
                 ?want,
-                "A3b: bundle of a foreign address, or part B of our propagation address — ignored"
+                "A3b: bundle of a foreign address and not a client's, or part B of our propagation address — ignored"
             );
         } else if !state
             .bundle_served
@@ -144,8 +154,7 @@ pub(super) async fn on_link_data<T: Transport>(
                 wanted = %hex::encode(wanted),
                 "A3b: этот бандл на этом Link'е уже отдан, дубль игнорируем"
             );
-        } else if let (Some(own_dest), Some(rctx)) =
-            (own_dest, state.resource_links.get_mut(&link_id))
+        } else if let (Some(answer), Some(rctx)) = (answer, state.resource_links.get_mut(&link_id))
         {
             // S4: какую часть отдать, говорит
             // запрос. Часть А идёт при первом
@@ -155,24 +164,31 @@ pub(super) async fn on_link_data<T: Transport>(
             // address carries the asker's
             // challenge as `freshness` — the proof
             // it was issued by us after the request.
-            let wire = match want {
-                PqBundleWant::Verify => build_own_part_a(me, own_dest),
-                PqBundleWant::Prekey => crate::pq_bundle_session::serve_own_part_b(
-                    me,
-                    own_dest,
-                    own_prekeys,
-                    &state.store,
-                    clock.unix_ms() / 1000,
-                    challenge,
-                ),
-                PqBundleWant::Cached => crate::pq_bundle_session::serve_own_cached(
-                    me,
-                    own_dest,
-                    own_prekeys,
-                    &state.store,
-                    clock.unix_ms() / 1000,
-                    challenge,
-                ),
+            let wire = match (answer, want) {
+                (BundleAnswer::Client(wire), _) => wire,
+                (BundleAnswer::Own(own_dest), PqBundleWant::Verify) => {
+                    build_own_part_a(me, own_dest)
+                }
+                (BundleAnswer::Own(own_dest), PqBundleWant::Prekey) => {
+                    crate::pq_bundle_session::serve_own_part_b(
+                        me,
+                        own_dest,
+                        own_prekeys,
+                        &state.store,
+                        clock.unix_ms() / 1000,
+                        challenge,
+                    )
+                }
+                (BundleAnswer::Own(own_dest), PqBundleWant::Cached) => {
+                    crate::pq_bundle_session::serve_own_cached(
+                        me,
+                        own_dest,
+                        own_prekeys,
+                        &state.store,
+                        clock.unix_ms() / 1000,
+                        challenge,
+                    )
+                }
             };
             // `PKT-F6b`: освежить RTT ДО
             // создания sender'а. LRRTT приезжает
@@ -769,4 +785,11 @@ pub(super) async fn on_ratchet_data<T: Transport>(
             "ratchet-data на Link без derived_key, игнор"
         );
     }
+}
+
+/// What a bundle request is answered with: our own address's bundle, built
+/// per request, or a client's cache answer as it was pushed.
+enum BundleAnswer<'a> {
+    Own(&'a Destination),
+    Client(Vec<u8>),
 }

@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-170 §3.0, step 4в: bundles a node holds for others.
+//!
+//! A client pushes its own bundle onto its storage node over the sync Link,
+//! and the node answers `want = Cached` about that client to anyone with a
+//! Link, so a first contact reaches a client that is offline. The bundle is
+//! self-verifying, so neither side trusts the other: the node keeps only what
+//! verifies for the address the Link proved, and an asker binds only what
+//! verifies for the address it asked about.
+//!
+//! Sans-io: the store comes in, bytes go out; the node half is
+//! `crate::node::bundle_relay`.
+
+use std::collections::HashMap;
+
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+use min_ratchet::pair_secret::prekey_fits_pair;
+use min_ratchet::pq_bundle::{
+    PqBundleCached, PqBundleError, PqBundlePartA, PqBundlePartB, PQ_BUNDLE_CACHED_PREFIX,
+    PQ_BUNDLE_CACHED_WIRE_LEN,
+};
+use min_ratchet::prekey_rotation::{OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS};
+use min_store::bundle_cache::{BundleCacheLimits, BundleCachePut, BundleSource, CachedBundle};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+/// Rows of the bundle cache on a phone (about 7 MB).
+pub const BUNDLE_CACHE_MAX_PHONE: usize = 1024;
+
+/// Rows of the bundle cache in the propagation role (about 57 MB).
+pub const BUNDLE_CACHE_MAX_NODE: usize = 8192;
+
+/// The bounds of a put at `now`. In the propagation role a client that
+/// pushed within the rotation period `T` keeps its row against pushes of
+/// others; a phone shields nothing.
+pub fn cache_limits(propagation: bool, now: u64) -> BundleCacheLimits {
+    if propagation {
+        BundleCacheLimits {
+            max_rows: BUNDLE_CACHE_MAX_NODE,
+            pushed_after: now.saturating_sub(PREKEY_ROTATION_PERIOD_SECS),
+        }
+    } else {
+        BundleCacheLimits {
+            max_rows: BUNDLE_CACHE_MAX_PHONE,
+            pushed_after: u64::MAX,
+        }
+    }
+}
+
+/// Whether `raw` has the shape of a cache answer (`0xC9`, exact length).
+/// Only a demux: what is kept is decided by [`take_client_push`].
+pub fn is_cached_wire(raw: &[u8]) -> bool {
+    raw.len() == PQ_BUNDLE_CACHED_WIRE_LEN && raw[0] == PQ_BUNDLE_CACHED_PREFIX
+}
+
+/// Why a client's push was not kept.
+#[derive(Debug, Error)]
+pub enum PushRefused {
+    #[error("push not parsed: {0}")]
+    Parse(PqBundleError),
+    /// Not a bundle of the address the Link proved.
+    #[error("push does not verify for the client's address: {0}")]
+    Verify(PqBundleError),
+    #[error("part B valid until {valid_until}, past the future ceiling {ceiling}")]
+    Future { valid_until: u64, ceiling: u64 },
+    /// The table is full of rows of clients that pushed within `T`.
+    #[error("bundle cache full of recent clients")]
+    Full,
+    #[error("store: {0}")]
+    Store(String),
+}
+
+/// Keep `raw` as the push of `client`, the address the sync Link proved, at
+/// `now` (Unix seconds). A push replaces the client's row whatever its
+/// `valid_until` (§3.0 exception), past the signature and the future ceiling.
+pub fn take_client_push(
+    raw: &[u8],
+    client: &[u8; ADDRESS_LEN],
+    store: &min_store::Store,
+    now: u64,
+) -> Result<BundleCachePut, PushRefused> {
+    let cached = PqBundleCached::from_bytes(raw).map_err(PushRefused::Parse)?;
+    let (_, prekey) = cached.verify(client).map_err(PushRefused::Verify)?;
+    let ceiling = crate::pq_bundle_session::part_b_ceiling(now);
+    if prekey.valid_until > ceiling {
+        return Err(PushRefused::Future {
+            valid_until: prekey.valid_until,
+            ceiling,
+        });
+    }
+    let row = CachedBundle {
+        dest_hash: *client,
+        core_pub: cached.core_pub,
+        part_a: cached.part_a.to_bytes(),
+        part_b: cached.part_b.to_bytes(),
+        valid_until: prekey.valid_until,
+    };
+    match store.bundle_cache_put(&row, BundleSource::ClientPush, now, cache_limits(true, now)) {
+        Ok(BundleCachePut::Full) => Err(PushRefused::Full),
+        Ok(put) => Ok(put),
+        Err(e) => Err(PushRefused::Store(e.to_string())),
+    }
+}
+
+/// The cache answer about `wanted`, a client of this node, at `now`: only
+/// while a sender would take its part B (§3.0, the §3.1 rule), so a cache
+/// hands out nothing a sender refuses and no loop of pulls follows.
+pub fn client_answer(
+    store: &min_store::Store,
+    wanted: &[u8; ADDRESS_LEN],
+    now: u64,
+) -> Option<Vec<u8>> {
+    let held = store.bundle_cache_get_pushed(wanted, now).ok().flatten()?;
+    if !prekey_fits_pair(held.valid_until, now) {
+        return None;
+    }
+    let answer = PqBundleCached {
+        core_pub: held.core_pub,
+        part_a: PqBundlePartA::from_bytes(&held.part_a).ok()?,
+        part_b: PqBundlePartB::from_bytes(&held.part_b).ok()?,
+    };
+    Some(answer.to_bytes())
+}
+
+/// This node's own bundle as a cache answer, signed once per epoch for the
+/// push onto its storage node.
+#[derive(Debug, Clone)]
+pub struct OwnCached {
+    pub wire: Vec<u8>,
+    /// SHA-256 of part B: what a node was last pushed is told by it.
+    pub digest: [u8; 32],
+    /// The SPK it carries; a new current epoch makes it stale.
+    spk_x25519: [u8; 32],
+}
+
+impl OwnCached {
+    /// Sign the current epoch of `own` for `my_dest`. The `freshness` is
+    /// random: a push answers no challenge.
+    pub fn build(me: &PrivateIdentity, my_dest: &Destination, own: &OfflinePrekeyStore) -> Self {
+        let spk = own.current();
+        let freshness = crate::pq_bundle_session::new_pull_challenge();
+        let part_b = PqBundlePartB::build(me, my_dest, &spk, freshness);
+        let digest = Sha256::digest(part_b.to_bytes()).into();
+        let wire = PqBundleCached {
+            core_pub: me.public().to_bytes(),
+            part_a: PqBundlePartA::build(me, my_dest),
+            part_b,
+        }
+        .to_bytes();
+        Self {
+            wire,
+            digest,
+            spk_x25519: spk.x25519_pub,
+        }
+    }
+
+    /// Whether `own` has moved to an epoch this answer does not carry.
+    pub fn is_stale(&self, own: &OfflinePrekeyStore) -> bool {
+        self.spk_x25519 != own.current().x25519_pub
+    }
+}
+
+/// The node's state of step 4в.
+#[derive(Debug, Default)]
+pub struct RelayState {
+    /// This node's own answer, rebuilt when its epoch moves.
+    pub own: Option<OwnCached>,
+    /// Per storage node, the digest of part B last pushed onto it. In
+    /// memory: after a restart the client pushes again.
+    pushed: HashMap<[u8; ADDRESS_LEN], [u8; 32]>,
+}
+
+impl RelayState {
+    /// The push owed to `node`: this node's answer, unless `node` already
+    /// holds its part B.
+    pub fn push_for(&self, node: &[u8; ADDRESS_LEN]) -> Option<&OwnCached> {
+        self.own
+            .as_ref()
+            .filter(|own| self.pushed.get(node) != Some(&own.digest))
+    }
+
+    /// `node` took the push of part B with `digest`.
+    pub fn note_pushed(&mut self, node: [u8; ADDRESS_LEN], digest: [u8; 32]) {
+        self.pushed.insert(node, digest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000;
+    const NODE: [u8; ADDRESS_LEN] = [0x77; ADDRESS_LEN];
+
+    struct Client {
+        me: PrivateIdentity,
+        dest: Destination,
+        own: OfflinePrekeyStore,
+    }
+
+    fn client() -> Client {
+        let me = PrivateIdentity::generate();
+        let dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        Client {
+            me,
+            dest,
+            own: OfflinePrekeyStore::new(NOW),
+        }
+    }
+
+    fn store() -> min_store::Store {
+        min_store::Store::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn a_push_for_the_address_the_link_proved_is_kept_and_served() {
+        let c = client();
+        let store = store();
+        let push = OwnCached::build(&c.me, &c.dest, &c.own);
+        assert!(is_cached_wire(&push.wire));
+        assert_eq!(
+            take_client_push(&push.wire, &c.dest.hash, &store, NOW).unwrap(),
+            BundleCachePut::Stored
+        );
+        let answer = client_answer(&store, &c.dest.hash, NOW).expect("a client's bundle");
+        assert_eq!(answer, push.wire, "served byte for byte");
+        let (_, prekey) = PqBundleCached::from_bytes(&answer)
+            .unwrap()
+            .verify(&c.dest.hash)
+            .expect("verifies for the client");
+        assert_eq!(prekey.x25519_pub, c.own.current().x25519_pub);
+    }
+
+    #[test]
+    fn a_push_for_another_address_is_refused_and_keeps_nothing() {
+        let c = client();
+        let other = client();
+        let store = store();
+        let push = OwnCached::build(&c.me, &c.dest, &c.own);
+        assert!(matches!(
+            take_client_push(&push.wire, &other.dest.hash, &store, NOW),
+            Err(PushRefused::Verify(_))
+        ));
+        assert_eq!(store.bundle_cache_len().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_push_from_beyond_the_future_ceiling_is_refused() {
+        let mut c = client();
+        // The client's clock runs past the ceiling of the node's.
+        c.own = OfflinePrekeyStore::new(NOW + PREKEY_ROTATION_PERIOD_SECS);
+        let push = OwnCached::build(&c.me, &c.dest, &c.own);
+        let store = store();
+        let early = NOW - min_ratchet::pair_secret::PAIR_CLOCK_SKEW_SECS - 1;
+        assert!(matches!(
+            take_client_push(&push.wire, &c.dest.hash, &store, early),
+            Err(PushRefused::Future { .. })
+        ));
+        assert_eq!(store.bundle_cache_len().unwrap(), 0);
+    }
+
+    #[test]
+    fn only_a_clients_bundle_a_sender_would_take_is_served() {
+        let c = client();
+        let store = store();
+        let push = OwnCached::build(&c.me, &c.dest, &c.own);
+        take_client_push(&push.wire, &c.dest.hash, &store, NOW).unwrap();
+        let valid_until = c.own.current().valid_until;
+        let last = (NOW..)
+            .step_by(3600)
+            .take_while(|now| prekey_fits_pair(valid_until, *now))
+            .last()
+            .unwrap();
+        assert!(client_answer(&store, &c.dest.hash, last).is_some());
+        assert_eq!(client_answer(&store, &c.dest.hash, last + 3600), None);
+
+        // A bundle this node only relayed is not a client's.
+        let stranger = client();
+        let relayed = PqBundleCached::from_bytes(
+            &OwnCached::build(&stranger.me, &stranger.dest, &stranger.own).wire,
+        )
+        .unwrap();
+        store
+            .bundle_cache_put(
+                &CachedBundle {
+                    dest_hash: stranger.dest.hash,
+                    core_pub: relayed.core_pub,
+                    part_a: relayed.part_a.to_bytes(),
+                    part_b: relayed.part_b.to_bytes(),
+                    valid_until: stranger.own.current().valid_until,
+                },
+                BundleSource::Relayed,
+                NOW,
+                cache_limits(true, NOW),
+            )
+            .unwrap();
+        assert_eq!(client_answer(&store, &stranger.dest.hash, NOW), None);
+    }
+
+    #[test]
+    fn a_node_is_pushed_once_per_part_b_and_again_after_rotation() {
+        let mut c = client();
+        let mut relay = RelayState::default();
+        assert!(relay.push_for(&NODE).is_none(), "nothing built yet");
+        relay.own = Some(OwnCached::build(&c.me, &c.dest, &c.own));
+        let digest = relay.push_for(&NODE).expect("first push").digest;
+        relay.note_pushed(NODE, digest);
+        assert!(relay.push_for(&NODE).is_none(), "the node holds it");
+        assert!(
+            relay.push_for(&[0x78; ADDRESS_LEN]).is_some(),
+            "another node"
+        );
+
+        let own = relay.own.as_ref().unwrap();
+        assert!(!own.is_stale(&c.own));
+        c.own.rotate_if_due(NOW + PREKEY_ROTATION_PERIOD_SECS);
+        assert!(own.is_stale(&c.own), "a new epoch");
+        relay.own = Some(OwnCached::build(&c.me, &c.dest, &c.own));
+        assert!(relay.push_for(&NODE).is_some(), "a new part B is pushed");
+    }
+}

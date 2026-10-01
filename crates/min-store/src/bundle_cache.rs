@@ -151,12 +151,32 @@ impl Store {
         dest_hash: &[u8; ADDRESS_LEN],
         now: u64,
     ) -> Result<Option<CachedBundle>> {
+        self.bundle_cache_select(dest_hash, now, false)
+    }
+
+    /// The bundle a client pushed for `dest_hash` — a row that a relayed
+    /// update has since moved forward stays the client's — marking it used
+    /// at `now`.
+    pub fn bundle_cache_get_pushed(
+        &self,
+        dest_hash: &[u8; ADDRESS_LEN],
+        now: u64,
+    ) -> Result<Option<CachedBundle>> {
+        self.bundle_cache_select(dest_hash, now, true)
+    }
+
+    fn bundle_cache_select(
+        &self,
+        dest_hash: &[u8; ADDRESS_LEN],
+        now: u64,
+        pushed_only: bool,
+    ) -> Result<Option<CachedBundle>> {
         let row = self
             .conn
             .query_row(
                 "SELECT core_pub, part_a, part_b, valid_until FROM pq_bundle_cache \
-                 WHERE dest_hash = ?1",
-                params![&dest_hash[..]],
+                 WHERE dest_hash = ?1 AND (?2 = 0 OR pushed_at IS NOT NULL)",
+                params![&dest_hash[..], pushed_only],
                 |row| {
                     Ok((
                         row.get::<_, Vec<u8>>(0)?,
@@ -383,6 +403,40 @@ mod tests {
             BundleCachePut::Stored
         );
         assert_eq!(store.bundle_cache_len().unwrap(), 2);
+    }
+
+    #[test]
+    fn only_a_pushed_row_is_a_clients_bundle() {
+        let store = store();
+        store
+            .bundle_cache_put(&bundle(1, NOW), BundleSource::Relayed, NOW, WIDE)
+            .unwrap();
+        store
+            .bundle_cache_put(&bundle(2, NOW), BundleSource::ClientPush, NOW, WIDE)
+            .unwrap();
+        assert_eq!(
+            store
+                .bundle_cache_get_pushed(&[1; ADDRESS_LEN], NOW)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .bundle_cache_get_pushed(&[2; ADDRESS_LEN], NOW + 3)
+                .unwrap(),
+            Some(bundle(2, NOW))
+        );
+        assert_eq!(last_used(&store, 2), (NOW + 3) as i64);
+        // A relayed update of a pushed row keeps it the client's.
+        store
+            .bundle_cache_put(&bundle(2, NOW + 1), BundleSource::Relayed, NOW, WIDE)
+            .unwrap();
+        assert_eq!(
+            store
+                .bundle_cache_get_pushed(&[2; ADDRESS_LEN], NOW)
+                .unwrap(),
+            Some(bundle(2, NOW + 1))
+        );
     }
 
     #[test]

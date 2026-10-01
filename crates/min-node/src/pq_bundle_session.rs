@@ -728,7 +728,7 @@ pub fn bind_verified_part_b(
         .map_err(BundleBindError::Verify)?;
 
     let now_secs = u64::try_from(now_ms / 1000).unwrap_or(0);
-    let ceiling = now_secs + PREKEY_ROTATION_PERIOD_SECS + PAIR_CLOCK_SKEW_SECS;
+    let ceiling = part_b_ceiling(now_secs);
     if prekey.valid_until > ceiling {
         return Err(BundleBindError::Future {
             valid_until: prekey.valid_until,
@@ -766,6 +766,13 @@ pub fn bind_verified_part_b(
         })
         .map_err(|e| BundleBindError::Store(e.to_string()))?;
     Ok(())
+}
+
+/// TASK-170 §3.0 future ceiling: the latest `valid_until` an honest part B
+/// has at `now_secs` — a slot is valid for `T` from its issue, and the
+/// owner's clock may run ahead by the skew.
+pub fn part_b_ceiling(now_secs: u64) -> u64 {
+    now_secs + PREKEY_ROTATION_PERIOD_SECS + PAIR_CLOCK_SKEW_SECS
 }
 
 #[derive(Debug, Error)]

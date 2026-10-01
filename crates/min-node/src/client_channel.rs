@@ -47,6 +47,9 @@ pub enum ClientLeg {
     /// state so the wait for an answer is the same one either way.
     Sync {
         my_dest: [u8; ADDRESS_LEN],
+        /// The storage node: TASK-170 §3.0, it is pushed this node's own
+        /// bundle on the same Link.
+        node: [u8; ADDRESS_LEN],
         response_wait: Duration,
     },
     /// `P3-C.2`: one version-3 envelope onto the storage node. The transfer
@@ -286,6 +289,7 @@ mod tests {
     fn sync() -> ClientLeg {
         ClientLeg::Sync {
             my_dest: [0x11; ADDRESS_LEN],
+            node: [0x22; ADDRESS_LEN],
             response_wait: Duration::from_secs(30),
         }
     }

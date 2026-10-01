@@ -43,10 +43,16 @@ pub(super) fn on_ephemeral(clock: Clock, state: &mut NodeLoopState) {
 /// ([`crate::pq_bundle_session::rotate_own_prekeys`]): that is by design, not
 /// a gap this tick needs to work around — see the S3 design note on the
 /// locked-DEK case on that function's doc comment.
+///
+/// TASK-170 §3.0: the bundle pushed onto the storage node follows the current
+/// epoch — asked of the epoch, not of this rotation, since serving part B
+/// rotates too.
 pub(super) fn on_prekey_rotation(
     clock: Clock,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
     own_prekeys: &mut min_ratchet::prekey_rotation::OfflinePrekeyStore,
-    state: &NodeLoopState,
+    state: &mut NodeLoopState,
 ) {
     let now_secs = clock.unix_ms() / 1000;
     let outcome = crate::pq_bundle_session::rotate_own_prekeys(own_prekeys, &state.store, now_secs);
@@ -56,6 +62,18 @@ pub(super) fn on_prekey_rotation(
             pruned = outcome.pruned.len(),
             "PREKEY-ROTATION: periodic tick rotated/pruned own offline prekey slots"
         );
+    }
+    let relay = &mut state.bundle_relay;
+    if relay
+        .own
+        .as_ref()
+        .is_none_or(|own| own.is_stale(own_prekeys))
+    {
+        relay.own = Some(crate::bundle_relay::OwnCached::build(
+            me,
+            my_lxmf_dest,
+            own_prekeys,
+        ));
     }
 }
 
