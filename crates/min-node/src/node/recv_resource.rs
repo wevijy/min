@@ -1001,7 +1001,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             );
                         }
                     } else {
-                        let relay_pkts = prepare_relay_packets(clock, &lxmf, &state.store, me);
+                        let relay_copies = prepare_relay_copies(clock, &lxmf, &state.store, me);
                         let consumed = handle_incoming_group_meta_pushing(
                             clock,
                             events_tx,
@@ -1043,7 +1043,22 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 );
                             }
                         }
-                        broadcast_relay_packets(relay_pkts, transport).await;
+                        send_relay_copies(
+                            relay_copies,
+                            me,
+                            transport,
+                            events_tx,
+                            clock.unix_ms_i64(),
+                            &mut state.store,
+                            &mut state.blocked_sends,
+                            &mut MetaResourcePush::new(
+                                &state.ratchet_registry,
+                                &state.link_registry,
+                                &mut state.resource_links,
+                                &mut state.pairs,
+                            ),
+                        )
+                        .await;
                     }
                 }
             }

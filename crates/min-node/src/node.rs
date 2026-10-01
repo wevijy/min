@@ -9345,7 +9345,7 @@ async fn ingest_secure_app_body<T: Transport>(
     if is_body && lxmf.verified && lxmf.delivery_ack.is_none() {
         pending_acks.push((peer_dest, msg_hash));
     }
-    let relay_pkts = prepare_relay_packets(clock, &lxmf, store, me);
+    let relay_copies = prepare_relay_copies(clock, &lxmf, store, me);
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
@@ -9380,7 +9380,17 @@ async fn ingest_secure_app_body<T: Transport>(
             emit_lxmf_or_apply_receipt(clock, events_tx, store, me, lxmf);
         }
     }
-    broadcast_relay_packets(relay_pkts, transport).await;
+    send_relay_copies(
+        relay_copies,
+        me,
+        transport,
+        events_tx,
+        clock.unix_ms_i64(),
+        store,
+        blocked_sends,
+        &mut push,
+    )
+    .await;
 }
 
 /// MSGR-GROUP G-S1: если incoming channel-post содержит `rel_from`, и
@@ -9393,15 +9403,14 @@ async fn ingest_secure_app_body<T: Transport>(
 /// подписавшего, а `rel_from` отправитель ставит сам
 /// (`min-lxmf/src/build.rs`), и функция их не сверяла — счёт `source_hash` в
 /// её теле был **0**. Сверка теперь здесь, и стоит она ДО fan-out'а.
-/// SYNC-фаза relay: подготовить список wire-bytes для broadcast. Store
+/// SYNC-фаза relay: подготовить копии для рассылки. Store
 /// `!Send`, поэтому всё, что требует ссылку на него, делается до .await.
-#[allow(clippy::type_complexity)]
-fn prepare_relay_packets(
+fn prepare_relay_copies(
     clock: Clock,
     lxmf: &crate::events::LxmfOutcome,
     store: &min_store::Store,
     me: &PrivateIdentity,
-) -> Vec<Vec<u8>> {
+) -> Vec<RelayCopy> {
     // Посылка сверки автора ниже: `source_hash` доказан подписью. У
     // непроверенного исхода `LxmfOutcome::from_parsed` обнуляет и
     // `channel_id`, и `relayed_from` (SEC-5), то есть сюда он сегодня не
@@ -9540,29 +9549,56 @@ fn prepare_relay_packets(
             roster_id_hex,
             rel_from_hex,
         );
-        let envelope = min_crypto::encrypt(&member_pub, &lxmf_bytes);
-        let packet = min_packet::DataPacket::new(dest.hash, envelope, min_packet::CONTEXT_NONE);
-        out.push(packet.to_bytes());
+        out.push(RelayCopy {
+            dest: dest.hash,
+            identity: member_pub,
+            wire: lxmf_bytes,
+        });
     }
     out
 }
 
-/// ASYNC-фаза: broadcast подготовленных пакетов. Не держит ссылку на Store.
-async fn broadcast_relay_packets<T: Transport>(packets: Vec<Vec<u8>>, transport: &T) {
-    for p in packets {
-        // Observability: relay-форвард к 0 пиров = dead-end. `QUEUE-2`: тот же
-        // класс и тот же различитель, что у оппортунистического хинта —
-        // «дальше некому» и «дальше не влезло» лечатся по-разному, а без
-        // дельты дропов выглядели одинаково.
-        let dropped_before = transport.dropped_frames();
-        let sent = transport.broadcast(p).await;
-        if sent == 0 {
-            let delta = transport.dropped_frames().saturating_sub(dropped_before);
-            tracing::debug!(
-                dropped = delta,
-                why = explain_zero_sent(delta),
-                "relay forward reached 0 peers (dead-end)"
-            );
+/// One member's copy of a relayed channel post: the owner-signed LXMF.
+struct RelayCopy {
+    dest: [u8; ADDRESS_LEN],
+    identity: PublicIdentity,
+    wire: Vec<u8>,
+}
+
+/// ASYNC-фаза: TASK-170 §7.1 — the relayed copies go through the funnel; a
+/// member with no prekey fit waits for its part B. A copy that went under a
+/// pair or on an SPK keeps its wire, which a dead pair or a stale SPK sends
+/// again (§7.3).
+#[allow(clippy::too_many_arguments)]
+async fn send_relay_copies<T: Transport>(
+    copies: Vec<RelayCopy>,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    now_ms: i64,
+    store: &mut min_store::Store,
+    blocked: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    push: &mut MetaResourcePush<'_>,
+) {
+    for copy in copies {
+        send_opportunistic(
+            transport,
+            me,
+            copy.dest,
+            &copy.identity,
+            &copy.wire,
+            blocked,
+            events_tx,
+            store,
+            now_ms,
+            Some(&mut *push),
+        )
+        .await;
+        let key = min_identity::full_hash(&copy.wire);
+        let payload = crate::pair_wait::WaitPayload::Wire(Arc::from(copy.wire));
+        let recorded = push.pairs.proofs.attach_resend(&copy.dest, &key, payload);
+        if let Some(sink) = events_tx {
+            sink.note_unproven(&recorded, push.pairs.proofs.bytes());
         }
     }
 }
@@ -10156,7 +10192,7 @@ async fn replay_held_inbound<T: Transport>(
             held_pairs = rest;
             released_pairs.extend(rode);
         }
-        let relay_pkts = prepare_relay_packets(clock, &lxmf, store, me);
+        let relay_copies = prepare_relay_copies(clock, &lxmf, store, me);
         let consumed = handle_incoming_group_meta_pushing(
             clock,
             events_tx,
@@ -10176,7 +10212,17 @@ async fn replay_held_inbound<T: Transport>(
         if !consumed {
             emit_lxmf_or_apply_receipt(clock, events_tx, store, me, lxmf);
         }
-        broadcast_relay_packets(relay_pkts, transport).await;
+        send_relay_copies(
+            relay_copies,
+            me,
+            transport,
+            events_tx,
+            clock.unix_ms_i64(),
+            store,
+            blocked_sends,
+            &mut push,
+        )
+        .await;
     }
     info!(
         peer = %hex::encode(peer),

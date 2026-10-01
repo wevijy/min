@@ -1067,30 +1067,33 @@ mod node_helper_tests {
         lxmf.relayed_from = Some(author_hex.clone());
 
         // No panic + re-fanout на остальных members (КРОМЕ owner и author).
-        let pkts = super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner);
+        let pkts = super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner);
         assert_eq!(
             pkts.len(),
             2,
             "owner re-fans на other1+other2 (исключая self+author)",
         );
 
-        // Атрибуция доезжает: каждый пакет расшифровывается одним из other-
-        // членов и несёт rel_from=author + content byte-exact + owner-подпись.
-        let mut decoded = 0;
-        for pkt_bytes in &pkts {
-            let pkt = min_packet::DataPacket::from_bytes(pkt_bytes).expect("DataPacket");
-            for recip in [&other1, &other2] {
-                if let Ok(plain) = min_crypto::decrypt(recip, &pkt.encrypted_token) {
-                    let parsed = min_lxmf::parse(&plain).expect("parse relayed");
-                    assert_eq!(parsed.relayed_from.as_deref(), Some(author_hex.as_str()));
-                    assert_eq!(parsed.channel_id.as_deref(), Some(rid_hex.as_str()));
-                    assert_eq!(parsed.content, b"relayed hello");
-                    min_lxmf::verify(&parsed, &owner.public(), &plain).expect("owner-signed");
-                    decoded += 1;
-                }
-            }
+        // Attribution rides along: each copy goes to one of the other members
+        // and carries rel_from=author, the content byte-exact and the owner's
+        // signature. TASK-170 §7.1: the funnel seals it at send.
+        let mut dests: Vec<_> = pkts.iter().map(|copy| copy.dest).collect();
+        dests.sort_unstable();
+        let mut want = [author_delivery_hash(&other1), author_delivery_hash(&other2)];
+        want.sort_unstable();
+        assert_eq!(dests, want, "one copy per other member");
+        for copy in &pkts {
+            assert_eq!(
+                copy.wire[..ADDRESS_LEN],
+                copy.dest,
+                "addressed to its member"
+            );
+            let parsed = min_lxmf::parse(&copy.wire).expect("parse relayed");
+            assert_eq!(parsed.relayed_from.as_deref(), Some(author_hex.as_str()));
+            assert_eq!(parsed.channel_id.as_deref(), Some(rid_hex.as_str()));
+            assert_eq!(parsed.content, b"relayed hello");
+            min_lxmf::verify(&parsed, &owner.public(), &copy.wire).expect("owner-signed");
         }
-        assert_eq!(decoded, 2, "оба relay-пакета расшифрованы и атрибутированы");
     }
 
     #[test]
@@ -1117,7 +1120,7 @@ mod node_helper_tests {
         let mut lxmf = fake_outcome_channel(author_delivery_hash(&outsider), &rid_hex, b"x");
         lxmf.relayed_from = Some(hex::encode(outsider.public().sign_pub_bytes()));
         assert!(
-            super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).is_empty(),
+            super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).is_empty(),
             "rel_from ∉ members ⇒ no relay (forge-protection)",
         );
     }
@@ -1157,7 +1160,7 @@ mod node_helper_tests {
             fake_outcome_channel(author_delivery_hash(&mallory), &rid_hex, b"post by mallory");
         honest.relayed_from = Some(hex::encode(mallory.public().sign_pub_bytes()));
         assert_eq!(
-            super::prepare_relay_packets(Clock::real(), &honest, &store, &owner).len(),
+            super::prepare_relay_copies(Clock::real(), &honest, &store, &owner).len(),
             2,
             "предусловие сцены: честный пост Mallory ретранслируется на bob+other",
         );
@@ -1166,7 +1169,7 @@ mod node_helper_tests {
         let mut forged = honest.clone();
         forged.relayed_from = Some(hex::encode(bob.public().sign_pub_bytes()));
         assert!(
-            super::prepare_relay_packets(Clock::real(), &forged, &store, &owner).is_empty(),
+            super::prepare_relay_copies(Clock::real(), &forged, &store, &owner).is_empty(),
             "член, назвавшийся другим членом, не ретранслируется",
         );
 
@@ -1176,7 +1179,7 @@ mod node_helper_tests {
             fake_outcome_channel(author_delivery_hash(&bob), &rid_hex, b"post by mallory");
         swapped.relayed_from = Some(hex::encode(mallory.public().sign_pub_bytes()));
         assert!(
-            super::prepare_relay_packets(Clock::real(), &swapped, &store, &owner).is_empty(),
+            super::prepare_relay_copies(Clock::real(), &swapped, &store, &owner).is_empty(),
             "перестановка отправителя и автора — та же подделка",
         );
 
@@ -1185,7 +1188,7 @@ mod node_helper_tests {
         let mut unverified = honest.clone();
         unverified.verified = false;
         assert!(
-            super::prepare_relay_packets(Clock::real(), &unverified, &store, &owner).is_empty(),
+            super::prepare_relay_copies(Clock::real(), &unverified, &store, &owner).is_empty(),
             "непроверенный пост не ретранслируется",
         );
     }
@@ -1221,7 +1224,7 @@ mod node_helper_tests {
 
         // Sanity: до блока пост ретранслируется на `other`.
         assert_eq!(
-            super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).len(),
+            super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).len(),
             1,
             "до блока — re-fanout на other",
         );
@@ -1229,14 +1232,14 @@ mod node_helper_tests {
         // Owner блокирует автора → re-fanout пуст (block-check ДО fan-out).
         store.roster_block_author(&rid, &author_ed, 100).unwrap();
         assert!(
-            super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).is_empty(),
+            super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).is_empty(),
             "заблокированный автор не ретранслируется (S3 owner-модерация)",
         );
 
         // Unblock → ретрансляция восстановлена.
         store.roster_unblock_author(&rid, &author_ed).unwrap();
         assert_eq!(
-            super::prepare_relay_packets(Clock::real(), &lxmf, &store, &owner).len(),
+            super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).len(),
             1,
             "после unblock — re-fanout снова на other",
         );
@@ -7564,6 +7567,31 @@ mod pair_carry_direct_tests {
             .await;
         }
 
+        /// A relays a channel post `wire` to B, as the roster owner does.
+        async fn relay(&mut self, wire: &[u8]) {
+            let state = &mut self.state;
+            super::send_relay_copies(
+                vec![super::RelayCopy {
+                    dest: self.bob_dest.hash,
+                    identity: self.bob.public(),
+                    wire: wire.to_vec(),
+                }],
+                &self.alice,
+                &self.out,
+                &self.sink,
+                Clock::real().unix_ms_i64(),
+                &mut state.store,
+                &mut state.blocked_sends,
+                &mut MetaResourcePush::new(
+                    &state.ratchet_registry,
+                    &state.link_registry,
+                    &mut state.resource_links,
+                    &mut state.pairs,
+                ),
+            )
+            .await;
+        }
+
         /// A group message to B under the confirmed pair, sent: the group.
         async fn group_message_under_the_pair(&mut self) -> Vec<u8> {
             let gid = self.group_with_bob();
@@ -8427,6 +8455,37 @@ mod pair_carry_direct_tests {
         let m = scene.metrics.snapshot();
         assert_eq!((m.pair_spk_stale, m.needs_bundle_queued), (0, 0));
         assert_eq!(scene.state.pairs.proofs.transfers(&bob), 3);
+    }
+
+    /// TASK-170 §7.1: the owner's relay of a channel post goes through the
+    /// funnel. Under the pair it keeps its wire to resend (§7.3).
+    #[tokio::test]
+    async fn a_relayed_post_under_the_pair_keeps_its_wire() {
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        let wire = scene.message(b"post");
+        scene.relay(&wire).await;
+        let [frame] = &scene.out.take()[..] else {
+            panic!("one packet")
+        };
+        let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
+        assert!(
+            min_crypto::decrypt(&scene.bob, &token).is_err(),
+            "not the classic envelope"
+        );
+        assert_eq!(scene.state.pairs.proofs.unproven(&scene.bob_dest.hash), 1);
+        assert_eq!(scene.state.pairs.proofs.bytes(), wire.len());
+    }
+
+    /// TASK-170 §7.1: a relayed post to a member with no part B waits for it.
+    #[tokio::test]
+    async fn a_relayed_post_without_part_b_waits() {
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        let wire = scene.message(b"post");
+        scene.relay(&wire).await;
+        assert!(scene.out.take().is_empty(), "nothing classic on the wire");
+        assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 1);
     }
 
     #[tokio::test]
