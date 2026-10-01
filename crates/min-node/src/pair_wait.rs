@@ -5,7 +5,10 @@
 //! Memory only: this traffic did not survive a restart before either.
 //!
 //! A payload is shared (`Arc`) and counts once against
-//! [`NEEDS_BUNDLE_BYTES_MAX`] however many peers wait for it.
+//! [`NEEDS_BUNDLE_BYTES_MAX`] however many peers wait for it. A group app
+//! message waits as plaintext and is released as a catch-up (§5 step 5): an
+//! MLS ciphertext that waited out a Commit or five newer messages of its
+//! sender would not open.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -44,10 +47,39 @@ pub(crate) enum WaitCounter {
     Released,
     DroppedTtl,
     DroppedCap,
+    /// A group message whose group is gone from this node at release.
+    DroppedGroup,
+    /// A group message to a peer no longer a member at release.
+    DroppedMember,
+    /// A catch-up the builder refused by name (over the field's cap).
+    CatchupTooLarge,
+}
+
+/// What waits.
+#[derive(Clone, Debug)]
+pub(crate) enum WaitPayload {
+    /// A signed LXMF, sent as is once the peer seals.
+    Wire(Arc<[u8]>),
+    /// A group app message, sent in a catch-up.
+    GroupApp {
+        group_id: Arc<[u8]>,
+        msg_ts_ms: i64,
+        body: Arc<[u8]>,
+    },
+}
+
+impl WaitPayload {
+    /// The bytes it holds, shared with other peers' copies.
+    fn shared(&self) -> &Arc<[u8]> {
+        match self {
+            Self::Wire(wire) => wire,
+            Self::GroupApp { body, .. } => body,
+        }
+    }
 }
 
 struct Waiting {
-    payload: Arc<[u8]>,
+    payload: WaitPayload,
     queued_at: Instant,
 }
 
@@ -71,7 +103,7 @@ impl BundleWait {
     pub(crate) fn push(
         &mut self,
         dest: Address,
-        payload: Arc<[u8]>,
+        payload: WaitPayload,
         now: Instant,
     ) -> Result<(), WaitDropped> {
         if self
@@ -81,14 +113,15 @@ impl BundleWait {
         {
             return Err(WaitDropped::Cap);
         }
-        let key = payload_key(&payload);
+        let shared = payload.shared();
+        let key = payload_key(shared);
         if !self.payloads.contains_key(&key) {
-            if self.bytes + payload.len() > NEEDS_BUNDLE_BYTES_MAX {
+            if self.bytes + shared.len() > NEEDS_BUNDLE_BYTES_MAX {
                 return Err(WaitDropped::Cap);
             }
-            self.bytes += payload.len();
+            self.bytes += shared.len();
         }
-        self.payloads.entry(key).or_insert((0, payload.len())).0 += 1;
+        self.payloads.entry(key).or_insert((0, shared.len())).0 += 1;
         self.peers
             .entry(dest)
             .or_insert_with(|| PeerWait {
@@ -125,14 +158,14 @@ impl BundleWait {
     }
 
     /// Take `dest`'s messages out, oldest first, to send them.
-    pub(crate) fn take(&mut self, dest: &Address) -> Vec<Arc<[u8]>> {
+    pub(crate) fn take(&mut self, dest: &Address) -> Vec<WaitPayload> {
         let Some(peer) = self.peers.remove(dest) else {
             return Vec::new();
         };
         peer.items
             .into_iter()
             .map(|w| {
-                self.release(&w.payload);
+                self.release(w.payload.shared());
                 w.payload
             })
             .collect()
@@ -156,7 +189,7 @@ impl BundleWait {
             !peer.items.is_empty()
         });
         for payload in &dropped {
-            self.release(payload);
+            self.release(payload.shared());
         }
         dropped.len()
     }
@@ -185,8 +218,8 @@ mod tests {
     const DEST: Address = [0xB0; ADDRESS_LEN];
     const OTHER: Address = [0xC0; ADDRESS_LEN];
 
-    fn payload(len: usize) -> Arc<[u8]> {
-        Arc::from(vec![0x5A; len])
+    fn payload(len: usize) -> WaitPayload {
+        WaitPayload::Wire(Arc::from(vec![0x5A; len]))
     }
 
     #[test]
@@ -197,13 +230,16 @@ mod tests {
             .map(|_| payload(1))
             .collect();
         for p in &sent {
-            assert_eq!(wait.push(DEST, Arc::clone(p), now), Ok(()));
+            assert_eq!(wait.push(DEST, p.clone(), now), Ok(()));
         }
         assert_eq!(wait.push(DEST, payload(1), now), Err(WaitDropped::Cap));
         assert_eq!(wait.push(OTHER, payload(1), now), Ok(()), "per peer");
         let taken = wait.take(&DEST);
         assert_eq!(taken.len(), NEEDS_BUNDLE_PER_PEER_MSGS);
-        assert!(taken.iter().zip(&sent).all(|(a, b)| Arc::ptr_eq(a, b)));
+        assert!(taken
+            .iter()
+            .zip(&sent)
+            .all(|(a, b)| Arc::ptr_eq(a.shared(), b.shared())));
         assert!(wait.take(&DEST).is_empty());
     }
 
@@ -212,8 +248,8 @@ mod tests {
         let mut wait = BundleWait::default();
         let now = Instant::now();
         let big = payload(NEEDS_BUNDLE_BYTES_MAX);
-        assert_eq!(wait.push(DEST, Arc::clone(&big), now), Ok(()));
-        assert_eq!(wait.push(OTHER, Arc::clone(&big), now), Ok(()), "shared");
+        assert_eq!(wait.push(DEST, big.clone(), now), Ok(()));
+        assert_eq!(wait.push(OTHER, big, now), Ok(()), "shared");
         assert_eq!(wait.push(OTHER, payload(1), now), Err(WaitDropped::Cap));
         wait.take(&DEST);
         assert_eq!(
@@ -223,6 +259,25 @@ mod tests {
         );
         wait.take(&OTHER);
         assert_eq!(wait.push(DEST, payload(1), now), Ok(()), "bytes freed");
+    }
+
+    #[test]
+    fn a_group_message_shares_its_body_across_peers() {
+        let mut wait = BundleWait::default();
+        let now = Instant::now();
+        let body: Arc<[u8]> = Arc::from(vec![0x6B; NEEDS_BUNDLE_BYTES_MAX]);
+        let group_app = |gid: u8| WaitPayload::GroupApp {
+            group_id: Arc::from(vec![gid; 4]),
+            msg_ts_ms: 1,
+            body: Arc::clone(&body),
+        };
+        assert_eq!(wait.push(DEST, group_app(1), now), Ok(()));
+        assert_eq!(wait.push(OTHER, group_app(1), now), Ok(()), "shared");
+        assert_eq!(wait.push(OTHER, payload(1), now), Err(WaitDropped::Cap));
+        let [WaitPayload::GroupApp { body: taken, .. }] = &wait.take(&DEST)[..] else {
+            panic!("one group message")
+        };
+        assert!(Arc::ptr_eq(taken, &body));
     }
 
     #[test]

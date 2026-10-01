@@ -5360,6 +5360,11 @@ impl GroupRegistry {
         expired
     }
 
+    /// The Session of `group_id`, if this node holds the group.
+    pub fn session(&self, group_id: &[u8]) -> Option<&Session> {
+        self.groups.get(group_id).map(|e| &e.session)
+    }
+
     /// Test/diagnostic: получить mutable Session для group_id (для encrypt/
     /// decrypt capability-check). Возвращает None если такой группы нет.
     pub fn session_mut(&mut self, group_id: &[u8]) -> Option<&mut Session> {

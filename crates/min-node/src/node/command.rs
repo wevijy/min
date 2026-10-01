@@ -1962,6 +1962,12 @@ pub(super) async fn handle_command<T: Transport>(
             // к получателю была полна. Считать их вместе с `held` значило бы
             // сказать пользователю «в очереди» про то, что уже уничтожено.
             let mut dropped: usize = 0;
+            // TASK-170 §5 step 5: a member who waits for its part B gets the
+            // plaintext, shared by all who wait, and a catch-up on release —
+            // the ciphertext would not open after a Commit or five newer
+            // messages of ours.
+            let waiting_group_id: Arc<[u8]> = Arc::from(group_id.as_slice());
+            let waiting_body: Arc<[u8]> = Arc::from(plaintext.as_slice());
             for cred in &recipients {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                     state.path_table.destinations().find_map(|(d, entry)| {
@@ -1976,26 +1982,45 @@ pub(super) async fn handle_command<T: Transport>(
                     );
                     continue;
                 };
-                let signed_lxmf =
-                    min_lxmf::build_mls_app_msg(me, dest_hash, now_f64, &group_id, &ciphertext);
-                let outcome = send_opportunistic(
-                    transport,
-                    me,
+                let outcome = if super::waits_for_bundle(
+                    &state.store,
+                    &state.pairs.registry,
                     dest_hash,
                     &recipient_pub,
-                    &signed_lxmf,
-                    &mut state.blocked_sends,
-                    events_tx,
-                    &mut state.store,
                     clock.unix_ms_i64(),
-                    Some(&mut MetaResourcePush::new(
-                        &state.ratchet_registry,
-                        &state.link_registry,
-                        &mut state.resource_links,
-                        &mut state.pairs,
-                    )),
-                )
-                .await;
+                ) {
+                    super::wait_for_bundle(
+                        &mut state.pairs.wait,
+                        events_tx,
+                        dest_hash,
+                        crate::pair_wait::WaitPayload::GroupApp {
+                            group_id: Arc::clone(&waiting_group_id),
+                            msg_ts_ms,
+                            body: Arc::clone(&waiting_body),
+                        },
+                    )
+                } else {
+                    let signed_lxmf =
+                        min_lxmf::build_mls_app_msg(me, dest_hash, now_f64, &group_id, &ciphertext);
+                    send_opportunistic(
+                        transport,
+                        me,
+                        dest_hash,
+                        &recipient_pub,
+                        &signed_lxmf,
+                        &mut state.blocked_sends,
+                        events_tx,
+                        &mut state.store,
+                        clock.unix_ms_i64(),
+                        Some(&mut MetaResourcePush::new(
+                            &state.ratchet_registry,
+                            &state.link_registry,
+                            &mut state.resource_links,
+                            &mut state.pairs,
+                        )),
+                    )
+                    .await
+                };
                 match outcome {
                     OpportunisticSend::Sent => wire_sent += 1,
                     OpportunisticSend::Held => held += 1,

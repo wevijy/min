@@ -5139,6 +5139,14 @@ mod group_meta_resource_push {
     /// Живая сессия Link'а под тем же ключом: из неё Resource-путь берёт
     /// ключ, роль и RTT.
     fn link_session(link_id: [u8; 16], link_key: [u8; 64]) -> LinkRegistry {
+        link_session_with(link_id, link_key, Default::default())
+    }
+
+    fn link_session_with(
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+        pq: crate::link_state::LinkPq,
+    ) -> LinkRegistry {
         let mut reg = LinkRegistry::new();
         let now = std::time::Instant::now();
         let evicted = reg.insert(crate::link_state::LinkSession {
@@ -5154,7 +5162,7 @@ mod group_meta_resource_push {
             rtt: Some(0.05),
             responder_lp_wire: None,
             source: None,
-            pq: Default::default(),
+            pq,
         });
         assert!(evicted.is_none(), "первая сессия никого не вытесняет");
         reg
@@ -5171,14 +5179,7 @@ mod group_meta_resource_push {
         // не пройдя многочастную ветку. Замер до правки: `frames=2`,
         // `max=285`. Генератор детерминированный: сцена обязана быть одной и
         // той же от прогона к прогону.
-        let commit: Vec<u8> = (0..3000u32)
-            .map(|i| {
-                let mut x = i.wrapping_mul(2_654_435_761);
-                x ^= x >> 13;
-                x = x.wrapping_mul(1_274_126_177);
-                (x >> 24) as u8
-            })
-            .collect();
+        let commit = incompressible(3000);
         assert!((commit.len() as u64) < min_lxmf::MAX_COMMIT_BYTES);
         let wire = min_lxmf::build_mls_commit(me, dest, 1.0, &commit).expect("fits the cap");
         let parsed = min_lxmf::parse(&wire).expect("собранная мета обязана парситься");
@@ -5187,6 +5188,93 @@ mod group_meta_resource_push {
             "предусловие сцены: без этого гейта не исполнится ни одна из двух веток"
         );
         wire
+    }
+
+    fn incompressible(len: u32) -> Vec<u8> {
+        (0..len)
+            .map(|i| {
+                let mut x = i.wrapping_mul(2_654_435_761);
+                x ^= x >> 13;
+                x = x.wrapping_mul(1_274_126_177);
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// TASK-170 §5 step 5: a catch-up carries group plaintext, so it rides a
+    /// Resource only on an upgraded Link; on a classical one it is cut.
+    #[tokio::test]
+    async fn a_catchup_rides_a_resource_only_on_an_upgraded_link() {
+        for upgraded in [false, true] {
+            let (alice_pid, alice_dest, alice_pub) = ident("lxmf");
+            let (bob_pid, bob_dest, bob_pub) = ident("lxmf");
+            let link_id = [0x3Cu8; 16];
+            let link_key = [0x7Eu8; 64];
+            let ratchet = established_sender(
+                &alice_pid, alice_dest, alice_pub, &bob_pid, bob_dest, bob_pub, link_id, link_key,
+            );
+            let mut pq = crate::link_state::LinkPq::default();
+            if upgraded {
+                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                    min_ratchet::link_upgrade::VerifiedPeer {
+                        address: bob_dest,
+                        identity: bob_pid.public(),
+                    },
+                ));
+            }
+            let links = link_session_with(link_id, link_key, pq);
+            let mut resource_links = HashMap::new();
+            let catchup = min_lxmf::GroupCatchup {
+                group_id: vec![0xE1; 32],
+                messages: vec![min_lxmf::CatchupMessage {
+                    msg_ts_ms: 1,
+                    body: incompressible(3000),
+                }],
+            };
+            let wire =
+                min_lxmf::build_group_catchup(&alice_pid, bob_dest, 1.0, &catchup).expect("build");
+            assert!(
+                wire.len() > min_packet::mtu::ORIGINATOR_WIRE_MAX,
+                "scene: oversize"
+            );
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let transport = TapTransport {
+                sent: Arc::clone(&sent),
+            };
+            let mut store = min_store::Store::open_in_memory().expect("store");
+            hold_epoch_zero_prekey(&store, &bob_pid, bob_dest);
+            let outcome = send_opportunistic(
+                &transport,
+                &alice_pid,
+                bob_dest,
+                &bob_pid.public(),
+                &wire,
+                &mut HashMap::new(),
+                &None,
+                &mut store,
+                0,
+                Some(&mut MetaResourcePush::new(
+                    &ratchet,
+                    &links,
+                    &mut resource_links,
+                    &mut Default::default(),
+                )),
+            )
+            .await;
+            assert_eq!(outcome, OpportunisticSend::Sent);
+            let frames = std::mem::take(&mut *sent.lock().expect("mutex"));
+            let on_link = frames
+                .iter()
+                .filter(|f| matches!(target_of(f), DataTarget::Link(_)))
+                .count();
+            let singles = frames.len() - on_link;
+            if upgraded {
+                assert_eq!((on_link, singles), (1, 0), "the Resource's advert");
+            } else {
+                assert_eq!(on_link, 0, "no Resource on a classical Link");
+                assert!(singles > 1, "cut: {singles}");
+            }
+        }
     }
 
     /// TASK-170 §5: a catch-up (up to 64 KiB) is cut like other group meta.
@@ -5716,8 +5804,10 @@ mod group_meta_resource_push {
             assert_eq!(outcome, OpportunisticSend::Held);
             assert!(frames.is_empty(), "nothing on the wire");
             let waiting = scene.pairs.wait.take(&scene.bob_dest);
-            assert_eq!(waiting.len(), 1);
-            assert_eq!(&*waiting[0], &wire[..]);
+            let [crate::pair_wait::WaitPayload::Wire(waiting)] = &waiting[..] else {
+                panic!("one signed LXMF")
+            };
+            assert_eq!(&waiting[..], &wire[..]);
         }
 
         /// With no Link, oversize meta is cut; under a confirmed pair every
@@ -7202,6 +7292,89 @@ mod pair_carry_direct_tests {
                 .expect("upsert");
         }
 
+        async fn release(&mut self) -> bool {
+            super::release_bundle_wait(
+                self.bob_dest.hash,
+                &self.alice,
+                &self.out,
+                &self.sink,
+                Clock::real().unix_ms_i64(),
+                &mut self.state,
+            )
+            .await
+        }
+
+        /// Alice's group, Bob in it, and a path to Bob: the group send
+        /// resolves members by it. The group id.
+        fn group_with_bob(&mut self) -> Vec<u8> {
+            let now = Clock::real().unix_ms_i64();
+            let gid = self.invite_bob();
+            let kp = crate::group_session::GroupRegistry::new()
+                .handle_kp_request(&self.bob, self.alice_dest.hash, now)
+                .expect("kp_req");
+            self.state
+                .group_registry
+                .handle_kp_response(self.bob_dest.hash, &kp, &mut self.state.store)
+                .expect("kp_resp")
+                .expect("pending invite matched");
+            self.state.path_table.seed(
+                self.bob_dest.hash,
+                min_path::PathEntry {
+                    public_identity: self.bob.public(),
+                    hops: 1,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+            gid
+        }
+
+        /// Alice's group with Bob invited, not joined. The group id.
+        fn invite_bob(&mut self) -> Vec<u8> {
+            self.state
+                .group_registry
+                .create_group(
+                    &self.alice,
+                    &[self.bob_dest.hash],
+                    &mut self.state.store,
+                    Clock::real().unix_ms_i64(),
+                )
+                .expect("create_group")
+        }
+
+        async fn send_group(&mut self, gid: &[u8], text: &[u8]) {
+            handle_command(
+                Clock::real(),
+                NodeCommand::SendGroupMessage {
+                    send_id: format!("s-{}", hex::encode(text)),
+                    group_id: gid.to_vec(),
+                    plaintext: text.to_vec(),
+                },
+                &self.alice,
+                &self.alice_dest,
+                &self.out,
+                &self.sink,
+                &PathfinderConfig::default(),
+                &mut self.state,
+            )
+            .await;
+        }
+
+        fn wait_group_app(&mut self, gid: &[u8], body: &[u8]) {
+            let payload = crate::pair_wait::WaitPayload::GroupApp {
+                group_id: Arc::from(gid),
+                msg_ts_ms: Clock::real().unix_ms_i64(),
+                body: Arc::from(body),
+            };
+            self.state
+                .pairs
+                .wait
+                .push(self.bob_dest.hash, payload, tokio::time::Instant::now())
+                .expect("queued");
+        }
+
         async fn drive_wait(&mut self, now: tokio::time::Instant) {
             super::drive_bundle_wait(
                 &self.alice,
@@ -7704,6 +7877,110 @@ mod pair_carry_direct_tests {
             "it moved"
         );
         assert_eq!(scene.metrics.snapshot().needs_bundle_dropped_ttl, 1);
+    }
+
+    /// §5 step 5: a member who waits for its part B gets the plaintext, not
+    /// the MLS ciphertext, and its messages go as one catch-up on release.
+    #[tokio::test]
+    async fn a_group_message_waits_as_plaintext_and_goes_as_a_catch_up() {
+        let mut scene = Scene::new();
+        let gid = scene.group_with_bob();
+        scene.hold_prekey(HeldPrekey::None);
+        scene.send_group(&gid, b"one").await;
+        scene.send_group(&gid, b"two").await;
+        assert!(scene.out.take().is_empty(), "nothing on the wire");
+        scene.hold_prekey(HeldPrekey::Live);
+        assert!(scene.release().await);
+        let lr = scene.out.take();
+        let (link_id, b_key) = scene.prove_at_a(&lr).await;
+        let [carried] = &scene.assemble_at_b(link_id, b_key)[..] else {
+            panic!("one catch-up")
+        };
+        let (wire, _) = scene.open_at_b(carried);
+        let parsed = min_lxmf::parse(&wire).expect("parse");
+        assert!(parsed.group_msg.is_none(), "no MLS ciphertext");
+        let catchup = parsed.group_catchup.expect("a catch-up");
+        assert_eq!(catchup.group_id, gid);
+        let bodies: Vec<&[u8]> = catchup.messages.iter().map(|m| &m.body[..]).collect();
+        assert_eq!(bodies, [&b"one"[..], &b"two"[..]]);
+        assert!(catchup.messages[0].msg_ts_ms <= catchup.messages[1].msg_ts_ms);
+        let m = scene.metrics.snapshot();
+        assert_eq!((m.needs_bundle_queued, m.needs_bundle_released), (2, 2));
+    }
+
+    /// §5 step 5 (UNCONFIRMED in the spec): a live message at the send's
+    /// cap — ciphertext of at most `MAX_GROUP_MSG_BYTES` — fits one catch-up.
+    #[tokio::test]
+    async fn a_live_message_at_the_cap_fits_one_catch_up() {
+        let mut scene = Scene::new();
+        let gid = scene.group_with_bob();
+        let session = scene.state.group_registry.session_mut(&gid).expect("group");
+        let mut encrypt = |len: usize| {
+            let framed = crate::group_app::frame_live(1, &vec![0x5A; len]);
+            session.encrypt(&framed).expect("encrypt").len()
+        };
+        let cap = min_lxmf::MAX_GROUP_MSG_BYTES as usize;
+        // The overhead grows with the length (varint prefixes): search.
+        let (mut fits, mut over) = (0, cap);
+        while over - fits > 1 {
+            let mid = (fits + over) / 2;
+            if encrypt(mid) <= cap {
+                fits = mid;
+            } else {
+                over = mid;
+            }
+        }
+        let longest = fits;
+        assert!(
+            longest > cap / 2,
+            "scene: the search found the cap, {longest}"
+        );
+        let catchup = min_lxmf::GroupCatchup {
+            group_id: gid.clone(),
+            messages: vec![min_lxmf::CatchupMessage {
+                msg_ts_ms: 1,
+                body: vec![0x5A; longest],
+            }],
+        };
+        assert_eq!(
+            crate::group_app::catchup_batches(gid.len(), &[longest]).len(),
+            1
+        );
+        min_lxmf::build_group_catchup(&scene.alice, scene.bob_dest.hash, 1.0, &catchup)
+            .expect("one catch-up holds it");
+    }
+
+    /// §5 step 5: Bob is not a leaf of Alice's tree at release ⇒ dropped by
+    /// name, nothing sent.
+    #[tokio::test]
+    async fn a_waiting_group_message_to_a_non_member_is_dropped() {
+        let mut scene = Scene::new();
+        let gid = scene.invite_bob();
+        scene.wait_group_app(&gid, b"late");
+        scene.hold_prekey(HeldPrekey::Live);
+        assert!(scene.release().await);
+        assert!(scene.out.take().is_empty(), "nothing sent");
+        let m = scene.metrics.snapshot();
+        assert_eq!(
+            (m.needs_bundle_dropped_member, m.needs_bundle_released),
+            (1, 0)
+        );
+        assert!(scene.state.pairs.wait.is_empty());
+    }
+
+    /// §5 step 5: the group is gone from Alice at release ⇒ dropped by name.
+    #[tokio::test]
+    async fn a_waiting_group_message_of_a_group_gone_is_dropped() {
+        let mut scene = Scene::new();
+        scene.wait_group_app(&[0xE1; 32], b"late");
+        scene.hold_prekey(HeldPrekey::Live);
+        assert!(scene.release().await);
+        assert!(scene.out.take().is_empty(), "nothing sent");
+        let m = scene.metrics.snapshot();
+        assert_eq!(
+            (m.needs_bundle_dropped_group, m.needs_bundle_released),
+            (1, 0)
+        );
     }
 
     #[tokio::test]

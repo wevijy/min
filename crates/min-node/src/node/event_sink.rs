@@ -572,6 +572,9 @@ impl EventSink {
             W::Released => &m.needs_bundle_released,
             W::DroppedTtl => &m.needs_bundle_dropped_ttl,
             W::DroppedCap => &m.needs_bundle_dropped_cap,
+            W::DroppedGroup => &m.needs_bundle_dropped_group,
+            W::DroppedMember => &m.needs_bundle_dropped_member,
+            W::CatchupTooLarge => &m.group_catchup_too_large,
         };
         field.fetch_add(count as u64, Ordering::Relaxed);
     }

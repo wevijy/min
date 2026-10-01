@@ -387,6 +387,12 @@ pub struct Metrics {
     pub needs_bundle_dropped_ttl: AtomicU64,
     /// TASK-170 §7.1 at A: a send refused by the peer's or the byte ceiling.
     pub needs_bundle_dropped_cap: AtomicU64,
+    /// TASK-170 §5 step 5 at A: a waiting group message whose group was gone at release.
+    pub needs_bundle_dropped_group: AtomicU64,
+    /// TASK-170 §5 step 5 at A: a waiting group message to a peer no longer a member.
+    pub needs_bundle_dropped_member: AtomicU64,
+    /// TASK-170 §5 step 5 at A: a catch-up the builder refused as too large.
+    pub group_catchup_too_large: AtomicU64,
     /// TASK-170 §3.3 at A: an ack that confirmed an outbound pair.
     pub pair_ack_confirmed: AtomicU64,
     /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
@@ -904,6 +910,9 @@ impl Metrics {
             needs_bundle_released: self.needs_bundle_released.load(Ordering::Relaxed),
             needs_bundle_dropped_ttl: self.needs_bundle_dropped_ttl.load(Ordering::Relaxed),
             needs_bundle_dropped_cap: self.needs_bundle_dropped_cap.load(Ordering::Relaxed),
+            needs_bundle_dropped_group: self.needs_bundle_dropped_group.load(Ordering::Relaxed),
+            needs_bundle_dropped_member: self.needs_bundle_dropped_member.load(Ordering::Relaxed),
+            group_catchup_too_large: self.group_catchup_too_large.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
             pair_envelope_opened: self.pair_envelope_opened.load(Ordering::Relaxed),
@@ -1159,6 +1168,9 @@ pub struct MetricsSnapshot {
     pub needs_bundle_released: u64,
     pub needs_bundle_dropped_ttl: u64,
     pub needs_bundle_dropped_cap: u64,
+    pub needs_bundle_dropped_group: u64,
+    pub needs_bundle_dropped_member: u64,
+    pub group_catchup_too_large: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,
     pub pair_envelope_opened: u64,

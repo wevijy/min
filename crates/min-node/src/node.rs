@@ -10751,6 +10751,16 @@ pub(crate) struct MetaResourcePush<'a> {
 }
 
 impl<'a> MetaResourcePush<'a> {
+    /// TASK-170 §5 step 5: the Link a push to `dest` takes is upgraded.
+    fn link_upgraded(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
+        self.ratchet
+            .established_link_id(dest)
+            .and_then(|link_id| self.links.security(&link_id))
+            .is_some_and(|security| {
+                matches!(security, crate::link_state::LinkSecurity::Upgraded(_))
+            })
+    }
+
     pub fn new(
         ratchet: &'a RatchetRegistry,
         links: &'a LinkRegistry,
@@ -11208,20 +11218,28 @@ async fn release_bundle_wait<T: Transport>(
         return false;
     }
     let waiting = state.pairs.wait.take(&peer);
-    let released = waiting.len();
+    let (wires, released) = wires_to_release(
+        me,
+        peer,
+        &identity,
+        waiting,
+        &state.group_registry,
+        events_tx,
+        now_ms,
+    );
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
         &mut state.pairs,
     );
-    for wire in waiting {
+    for wire in &wires {
         send_opportunistic(
             transport,
             me,
             peer,
             &identity,
-            &wire,
+            wire,
             &mut state.blocked_sends,
             events_tx,
             &mut state.store,
@@ -11239,6 +11257,165 @@ async fn release_bundle_wait<T: Transport>(
         "TASK-170: the peer seals now, waiting sends released"
     );
     true
+}
+
+/// TASK-170 §5 step 5, §7.1: what `peer` gets of its `waiting` sends — the
+/// signed LXMFs as they are, then its group messages as catch-ups, by group
+/// in the order they waited — and how many messages that carries. A group
+/// this node no longer holds, or one whose tree has no leaf signed by
+/// `identity`, drops its messages by name; so does a batch the builder
+/// refuses.
+fn wires_to_release(
+    me: &PrivateIdentity,
+    peer: [u8; ADDRESS_LEN],
+    identity: &PublicIdentity,
+    waiting: Vec<crate::pair_wait::WaitPayload>,
+    groups: &crate::group_session::GroupRegistry,
+    events_tx: &Option<EventSink>,
+    now_ms: i64,
+) -> (Vec<Arc<[u8]>>, usize) {
+    use crate::pair_wait::{WaitCounter, WaitPayload};
+    let note = |counter, count: usize| {
+        if let (Some(sink), true) = (events_tx, count > 0) {
+            sink.note_bundle_wait(counter, count);
+        }
+    };
+    let mut wires = Vec::new();
+    let mut by_group: Vec<(Arc<[u8]>, Vec<min_lxmf::CatchupMessage>)> = Vec::new();
+    for payload in waiting {
+        match payload {
+            WaitPayload::Wire(wire) => wires.push(wire),
+            WaitPayload::GroupApp {
+                group_id,
+                msg_ts_ms,
+                body,
+            } => {
+                let message = min_lxmf::CatchupMessage {
+                    msg_ts_ms,
+                    body: body.to_vec(),
+                };
+                match by_group.iter_mut().find(|(gid, _)| *gid == group_id) {
+                    Some((_, messages)) => messages.push(message),
+                    None => by_group.push((group_id, vec![message])),
+                }
+            }
+        }
+    }
+    let mut released = wires.len();
+    let sign_key = identity.sign_pub_bytes();
+    for (group_id, messages) in by_group {
+        let Some(session) = groups.session(&group_id) else {
+            note(WaitCounter::DroppedGroup, messages.len());
+            warn!(
+                dest = %hex::encode(peer),
+                group = %hex::encode(&group_id),
+                dropped = messages.len(),
+                "TASK-170: the group is gone, waiting messages dropped"
+            );
+            continue;
+        };
+        if !session.has_member_signature_key(&sign_key, None) {
+            note(WaitCounter::DroppedMember, messages.len());
+            warn!(
+                dest = %hex::encode(peer),
+                group = %hex::encode(&group_id),
+                dropped = messages.len(),
+                "TASK-170: the peer is no longer a member, waiting messages dropped"
+            );
+            continue;
+        }
+        let lens: Vec<usize> = messages.iter().map(|m| m.body.len()).collect();
+        let timestamp = now_ms as f64 / 1000.0;
+        for batch in crate::group_app::catchup_batches(group_id.len(), &lens) {
+            let count = batch.len();
+            let catchup = min_lxmf::GroupCatchup {
+                group_id: group_id.to_vec(),
+                messages: messages[batch].to_vec(),
+            };
+            match min_lxmf::build_group_catchup(me, peer, timestamp, &catchup) {
+                Ok(wire) => {
+                    wires.push(Arc::from(wire));
+                    released += count;
+                }
+                Err(e) => {
+                    note(WaitCounter::CatchupTooLarge, count);
+                    warn!(
+                        dest = %hex::encode(peer),
+                        error = %e,
+                        dropped = count,
+                        "TASK-170: catch-up refused by its builder"
+                    );
+                }
+            }
+        }
+    }
+    (wires, released)
+}
+
+/// TASK-170 §7.1: a peer that seals no message now holds `payload` until its
+/// part B comes. `Dropped` past the queue's caps, else `Held`.
+fn wait_for_bundle(
+    wait: &mut crate::pair_wait::BundleWait,
+    events_tx: &Option<EventSink>,
+    dest_hash: [u8; ADDRESS_LEN],
+    payload: crate::pair_wait::WaitPayload,
+) -> OpportunisticSend {
+    use crate::pair_wait::{WaitCounter, WaitDropped};
+    let counter = match wait.push(dest_hash, payload, tokio::time::Instant::now()) {
+        Ok(()) => WaitCounter::Queued,
+        Err(WaitDropped::Cap) => WaitCounter::DroppedCap,
+    };
+    if let Some(sink) = events_tx {
+        sink.note_bundle_wait(counter, 1);
+    }
+    if counter == WaitCounter::DroppedCap {
+        warn!(
+            dest_hash = %hex::encode(dest_hash),
+            "TASK-170: the bundle wait is full, send dropped"
+        );
+        return OpportunisticSend::Dropped;
+    }
+    debug!(
+        dest_hash = %hex::encode(dest_hash),
+        "TASK-170: no prekey fit to carry a pair, the send waits for part B"
+    );
+    OpportunisticSend::Held
+}
+
+/// TASK-170 §7.1: whether a send to `dest_hash` now would wait for its part
+/// B — the funnel's `NeedsBundle`, asked before the message is built, for a
+/// sender that queues something other than the wire (§5 step 5).
+fn waits_for_bundle(
+    store: &min_store::Store,
+    registry: &min_ratchet::pair_registry::PairRegistry,
+    dest_hash: [u8; ADDRESS_LEN],
+    identity: &PublicIdentity,
+    now_ms: i64,
+) -> bool {
+    if !identity.is_pq_bound() {
+        return false;
+    }
+    let prekey = store.known_dest_prekey(dest_hash).ok().flatten();
+    if is_epoch_zero_record(prekey.as_ref(), identity) {
+        return false;
+    }
+    let target = crate::pair_send::SealTarget {
+        dest: dest_hash,
+        identity,
+        prekey: prekey.as_ref(),
+    };
+    let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
+    !crate::pair_send::sealable(&target, registry, now_s)
+}
+
+/// Interim until step 6 (§7.1): a prekey record of epoch 0 — on the peer's
+/// identity key, an old record or one the simulator seeds — keeps the
+/// classic envelope rather than waiting for part B.
+fn is_epoch_zero_record(
+    prekey: Option<&min_store::known_dest::PeerPrekey>,
+    identity: &PublicIdentity,
+) -> bool {
+    prekey.is_some_and(|k| k.x25519_pub == identity.encryption_pub_bytes())
 }
 
 /// TASK-170 §7.1: the tick of the bundle wait. Drops what waited past its
@@ -11461,35 +11638,14 @@ async fn send_opportunistic<T: Transport>(
                 }
             }
             crate::pair_send::PeerSeal::NeedsBundle
-                if prekey
-                    .as_ref()
-                    .is_some_and(|k| k.x25519_pub == recipient_pub.encryption_pub_bytes()) => {}
+                if is_epoch_zero_record(prekey.as_ref(), recipient_pub) => {}
             crate::pair_send::PeerSeal::NeedsBundle => {
-                use crate::pair_wait::WaitCounter;
-                let queued = p.pairs.wait.push(
+                return wait_for_bundle(
+                    &mut p.pairs.wait,
+                    events_tx,
                     dest_hash,
-                    Arc::from(signed_lxmf),
-                    tokio::time::Instant::now(),
+                    crate::pair_wait::WaitPayload::Wire(Arc::from(signed_lxmf)),
                 );
-                let counter = match queued {
-                    Ok(()) => WaitCounter::Queued,
-                    Err(crate::pair_wait::WaitDropped::Cap) => WaitCounter::DroppedCap,
-                };
-                if let Some(sink) = events_tx {
-                    sink.note_bundle_wait(counter, 1);
-                }
-                if counter == WaitCounter::DroppedCap {
-                    warn!(
-                        dest_hash = %hex::encode(dest_hash),
-                        "TASK-170: the bundle wait is full, send dropped"
-                    );
-                    return OpportunisticSend::Dropped;
-                }
-                debug!(
-                    dest_hash = %hex::encode(dest_hash),
-                    "TASK-170: no prekey fit to carry a pair, the send waits for part B"
-                );
-                return OpportunisticSend::Held;
             }
         }
     }
@@ -11529,12 +11685,21 @@ async fn send_opportunistic<T: Transport>(
         // в `handle_incoming_group_meta`, то есть ровно тому диспетчеру, под
         // который написан перечень полей. Разъедься гейты — мета уехала бы
         // Resource'ом туда, где её никто не разберёт.
+        // TASK-170 §5 step 5: a catch-up carries group plaintext, so it rides
+        // a Resource only under an upgraded Link's key; a classical one would
+        // be the hole on the PQ axis, and the fragments go under the pair.
         if let Some(p) = push.as_mut() {
-            if min_lxmf::parse_carried(signed_lxmf)
-                .ok()
-                .is_some_and(|m| is_segmentable_group_meta(&m))
-                && push_group_meta_via_resource(transport, p, dest_hash, signed_lxmf, "group-meta")
-                    .await
+            if min_lxmf::parse_carried(signed_lxmf).ok().is_some_and(|m| {
+                is_segmentable_group_meta(&m)
+                    && (m.group_catchup.is_none() || p.link_upgraded(&dest_hash))
+            }) && push_group_meta_via_resource(
+                transport,
+                p,
+                dest_hash,
+                signed_lxmf,
+                "group-meta",
+            )
+            .await
             {
                 return OpportunisticSend::Sent;
             }
