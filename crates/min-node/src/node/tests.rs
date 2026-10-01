@@ -7416,6 +7416,166 @@ mod pair_carry_direct_tests {
             .await;
         }
 
+        /// §7.3: the proof registry's tick at `now`.
+        async fn judge(&mut self, now: tokio::time::Instant) {
+            super::drive_proof_wait(
+                &self.alice,
+                &self.out,
+                &self.sink,
+                Clock::real().unix_ms_i64(),
+                now,
+                &mut self.state,
+            )
+            .await;
+        }
+
+        /// A runs a single packet `data` addressed to it.
+        async fn take_single(&mut self, data: DataPacket) {
+            let from = TransportAddr::Tcp("127.0.0.1:1".parse().unwrap());
+            let gate = crate::propagation::PropagationGate::from_config(
+                &crate::config::PropagationConfig::default(),
+            );
+            let sink = Capture::default();
+            super::recv_data::on_nonlink_data(
+                data,
+                from,
+                Clock::real(),
+                &self.alice,
+                &self.alice_dest,
+                &None,
+                &gate,
+                &sink,
+                &self.sink,
+                &mut self.state,
+            )
+            .await;
+        }
+
+        /// B sends A a message, live, as a single packet.
+        async fn bob_says(&mut self, text: &[u8]) {
+            let now = Clock::real().unix_secs_f64();
+            let wire = min_lxmf::build(&self.bob, self.alice_dest.hash, now, text);
+            let token = min_crypto::encrypt(&self.alice.public(), &wire);
+            let data = DataPacket::new(self.alice_dest.hash, token, min_packet::CONTEXT_NONE);
+            self.take_single(data).await;
+        }
+
+        /// B acks the pair A holds pending to it.
+        async fn bob_acks(&mut self) {
+            let now = Clock::real().unix_ms() / 1000;
+            let seed = self
+                .state
+                .pairs
+                .registry
+                .outbound_pending(&self.bob_dest.hash, now)
+                .expect("a pending pair")
+                .seed
+                .clone();
+            let ack = min_crypto::pair_envelope::pair_ack(&seed);
+            let token = min_crypto::encrypt(&self.alice.public(), &ack);
+            let data = DataPacket::new(self.alice_dest.hash, token, min_packet::CONTEXT_PAIR_ACK);
+            self.take_single(data).await;
+        }
+
+        /// B's announce stamped `ago` seconds back, as A's receive path
+        /// takes it.
+        async fn bob_announces(&mut self, ago: u64, tag: u8) {
+            let secs = Clock::real().unix_ms() / 1000 - ago;
+            let mut random = [tag; 10];
+            random[5..].copy_from_slice(&secs.to_be_bytes()[3..]);
+            let announce =
+                min_packet::AnnouncePacket::build(&self.bob, &self.bob_dest, random, b"bob");
+            let config = crate::config::Config::default();
+            let from = TransportAddr::Tcp("127.0.0.1:1".parse().unwrap());
+            super::recv_announce::on_announce(
+                announce,
+                from,
+                Clock::real(),
+                &config,
+                DeliveryPolicy::from_config(&config.outbox),
+                &self.alice,
+                &self.alice_dest,
+                &self.out,
+                &self.sink,
+                &mut self.state,
+            )
+            .await;
+            assert_eq!(
+                self.state
+                    .path_table
+                    .emitted(&self.bob_dest.hash)
+                    .map(|s| s >= secs),
+                Some(true),
+                "scene: A took the announce"
+            );
+        }
+
+        /// B sends a frame on a Link of A's, upgraded to B or classic.
+        async fn bob_frame_on_link(&mut self, upgraded: bool) {
+            let link_id = [0x4C; 16];
+            let key = [0x7E; 64];
+            let mut pq = crate::link_state::LinkPq::default();
+            if upgraded {
+                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                    min_ratchet::link_upgrade::VerifiedPeer {
+                        address: self.bob_dest.hash,
+                        identity: self.bob.public(),
+                    },
+                ));
+            }
+            let now = std::time::Instant::now();
+            let evicted = self
+                .state
+                .link_registry
+                .insert(crate::link_state::LinkSession {
+                    link_id,
+                    derived_key: Zeroizing::new(key),
+                    role: crate::link_state::LinkRole::Initiator,
+                    target_kind: crate::link_state::LinkTargetKind::Delivery,
+                    state: crate::link_state::LinkState::Active,
+                    activated_at: now,
+                    last_inbound: now,
+                    last_keepalive_sent: None,
+                    verified_identity: None,
+                    rtt: Some(0.05),
+                    responder_lp_wire: None,
+                    source: None,
+                    pq,
+                });
+            assert!(evicted.is_none(), "scene: the only Link");
+            let dir = crate::link_state::LinkRole::Responder.tx_dir();
+            let sealed = min_crypto::seal_link(&key, &link_id, dir, 0, b"frame");
+            let data = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_NONE);
+            let config = crate::config::Config::default();
+            let gate = crate::propagation::PropagationGate::from_config(&config.propagation);
+            let mut own_prekeys = OfflinePrekeyStore::new(Clock::real().unix_ms() / 1000);
+            super::recv_data::on_link_data(
+                data,
+                TransportAddr::Tcp("127.0.0.1:1".parse().unwrap()),
+                Clock::real(),
+                &config,
+                &self.alice,
+                &self.alice_dest,
+                &None,
+                &mut own_prekeys,
+                &gate,
+                &self.out,
+                &self.sink,
+                &mut self.state,
+            )
+            .await;
+        }
+
+        /// A group message to B under the confirmed pair, sent: the group.
+        async fn group_message_under_the_pair(&mut self) -> Vec<u8> {
+            let gid = self.group_with_bob();
+            self.confirm_pair();
+            self.send_group(&gid, b"hi").await;
+            assert_eq!(self.out.take().len(), 1, "one packet");
+            assert_eq!(self.state.pairs.proofs.unproven(&self.bob_dest.hash), 1);
+            gid
+        }
+
         /// B answers the LR in `frames`; A takes B's proof. B's end of the
         /// Link: its id and key.
         async fn prove_at_a(&mut self, frames: &[Vec<u8>]) -> ([u8; 16], [u8; 64]) {
@@ -8069,6 +8229,140 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.state.pairs.proofs.unproven(&scene.bob_dest.hash), 1);
         assert_eq!(scene.state.pairs.proofs.bytes(), 2);
         assert_eq!(scene.metrics.snapshot().pair_unproven_bytes, 2);
+    }
+
+    /// §7.3, acceptance (б): B lost the pair and shows life — the message
+    /// goes unproven, the pair is dropped, and the group message goes again
+    /// as a catch-up under a new seed. B's ack starts the backoff over.
+    #[tokio::test]
+    async fn a_dead_pair_resends_a_group_message_as_a_catch_up() {
+        use crate::pair_proof::PAIR_PROOF_WAIT;
+        let mut scene = Scene::new();
+        let gid = scene.group_message_under_the_pair().await;
+        let bob = scene.bob_dest.hash;
+        let sent = tokio::time::Instant::now();
+        scene.bob_says(b"still here").await;
+        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        let m = scene.metrics.snapshot();
+        assert_eq!((m.pair_dead, m.pair_resent), (1, 1));
+        let now = Clock::real().unix_ms() / 1000;
+        assert!(
+            scene
+                .state
+                .pairs
+                .registry
+                .outbound_confirmed(&bob, now)
+                .is_none(),
+            "the dead pair is dropped"
+        );
+        let lr = scene.out.take();
+        let (link_id, b_key) = scene.prove_at_a(&lr).await;
+        let [carried] = &scene.assemble_at_b(link_id, b_key)[..] else {
+            panic!("one catch-up")
+        };
+        let (wire, id) = scene.open_at_b(carried);
+        assert_ne!(
+            id,
+            min_crypto::pair_envelope::pair_id(&[0x5E; 32]),
+            "a new seed"
+        );
+        let catchup = min_lxmf::parse(&wire)
+            .expect("parse")
+            .group_catchup
+            .expect("a catch-up");
+        assert_eq!(catchup.group_id, gid);
+        let bodies: Vec<&[u8]> = catchup.messages.iter().map(|m| &m.body[..]).collect();
+        assert_eq!(bodies, [&b"hi"[..]]);
+        assert!(scene.state.pairs.proofs.backs_off(&bob));
+        scene.bob_acks().await;
+        assert!(
+            !scene.state.pairs.proofs.backs_off(&bob),
+            "the ack resets it"
+        );
+    }
+
+    /// §7.3, acceptance (б′): B offline — no sign of life, no verdict; the
+    /// pair stays and so does the message.
+    #[tokio::test]
+    async fn an_offline_peer_keeps_its_pair() {
+        use crate::pair_proof::PAIR_PROOF_WAIT;
+        let mut scene = Scene::new();
+        scene.group_message_under_the_pair().await;
+        let bob = scene.bob_dest.hash;
+        scene
+            .judge(tokio::time::Instant::now() + PAIR_PROOF_WAIT * 4)
+            .await;
+        let m = scene.metrics.snapshot();
+        assert_eq!((m.pair_dead, m.pair_resent), (0, 0));
+        let now = Clock::real().unix_ms() / 1000;
+        assert!(scene
+            .state
+            .pairs
+            .registry
+            .outbound_confirmed(&bob, now)
+            .is_some());
+        assert_eq!(scene.state.pairs.proofs.unproven(&bob), 1);
+        assert!(scene.out.take().is_empty());
+    }
+
+    /// §7.3: an announce of B is life only with a stamp past those A saw
+    /// before the send; the one A saw already is not.
+    #[tokio::test]
+    async fn a_fresh_announce_is_life_and_a_seen_one_is_not() {
+        use crate::pair_proof::PAIR_PROOF_WAIT;
+        let mut scene = Scene::new();
+        scene.bob_announces(100, 0x01).await;
+        scene.group_message_under_the_pair().await;
+        let judged = tokio::time::Instant::now() + PAIR_PROOF_WAIT;
+        scene.bob_announces(100, 0x02).await;
+        scene.judge(judged).await;
+        assert_eq!(scene.metrics.snapshot().pair_dead, 0, "a stamp seen");
+        scene.bob_announces(50, 0x03).await;
+        scene.judge(judged).await;
+        assert_eq!(scene.metrics.snapshot().pair_dead, 1, "a fresh stamp");
+    }
+
+    /// §7.3: a frame on an upgraded Link that proved B is life; on a
+    /// classic Link nothing names B.
+    #[tokio::test]
+    async fn a_frame_on_b_s_upgraded_link_is_life() {
+        use crate::pair_proof::PAIR_PROOF_WAIT;
+        for upgraded in [false, true] {
+            let mut scene = Scene::new();
+            scene.group_message_under_the_pair().await;
+            let judged = tokio::time::Instant::now() + PAIR_PROOF_WAIT;
+            scene.bob_frame_on_link(upgraded).await;
+            scene.judge(judged).await;
+            assert_eq!(
+                scene.metrics.snapshot().pair_dead,
+                u64::from(upgraded),
+                "upgraded: {upgraded}"
+            );
+        }
+    }
+
+    /// §7.3: a resend for a group A no longer holds is dropped by name, and
+    /// counts apart from the bundle wait's drops.
+    #[tokio::test]
+    async fn a_resend_for_a_group_gone_is_dropped() {
+        use crate::pair_proof::PAIR_PROOF_WAIT;
+        let mut scene = Scene::new();
+        scene.group_message_under_the_pair().await;
+        let sent = tokio::time::Instant::now();
+        scene.bob_says(b"still here").await;
+        scene.state.group_registry = crate::group_session::GroupRegistry::new();
+        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        let m = scene.metrics.snapshot();
+        assert_eq!(
+            (
+                m.pair_dead,
+                m.pair_resent,
+                m.pair_resend_dropped_group,
+                m.needs_bundle_dropped_group
+            ),
+            (1, 0, 1, 0)
+        );
+        assert!(scene.out.take().is_empty(), "nothing sent");
     }
 
     #[tokio::test]

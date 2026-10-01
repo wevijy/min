@@ -577,6 +577,19 @@ impl EventSink {
         self.set_unproven_bytes(bytes);
     }
 
+    /// TASK-170 §7.3: `count` of one outcome of the dead-pair verdict.
+    pub(crate) fn note_resend(&self, counter: crate::pair_proof::ResendCounter, count: usize) {
+        use crate::pair_proof::ResendCounter as R;
+        let m = &self.metrics;
+        let field = match counter {
+            R::Dead => &m.pair_dead,
+            R::Resent => &m.pair_resent,
+            R::DroppedGroup => &m.pair_resend_dropped_group,
+            R::DroppedMember => &m.pair_resend_dropped_member,
+        };
+        field.fetch_add(count as u64, Ordering::Relaxed);
+    }
+
     /// TASK-170 §7.3: the unique resend bytes the proof registry holds.
     pub(crate) fn set_unproven_bytes(&self, bytes: usize) {
         self.metrics

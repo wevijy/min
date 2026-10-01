@@ -73,9 +73,17 @@ pub(super) async fn on_announce<T: Transport>(
             .path_table
             .get(&announce.destination_hash)
             .is_some_and(|entry| entry.announce_wire.is_some());
+    // TASK-170 §7.3: B's stamp before this announce, so a fresh one is told
+    // from one already seen.
+    let stamp_before = state.path_table.emitted(&announce.destination_hash);
     if let Some(outcome) =
         handle_incoming_announce(clock, &announce, &mut state.path_table, Some(&state.store))
     {
+        state.pairs.proofs.note_announce(
+            &outcome.destination_hash,
+            stamp_before,
+            state.path_table.emitted(&outcome.destination_hash),
+        );
         // PKT-F15: визитка этого адресата уже в эфире
         // — ответил сосед либо объявился он сам. Наш
         // отложенный ответ теперь лишний.

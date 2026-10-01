@@ -1443,6 +1443,8 @@ pub struct LinkDataOutcome {
     /// TASK-170 §3.3: a pair ack arrived on this Link; see
     /// [`crate::events::DataOutcome::pair_ack`].
     pub pair_ack: Option<Vec<u8>>,
+    /// TASK-170 §7.3: the Link a frame opened on — its peer was heard live.
+    pub opened: Option<[u8; 16]>,
 }
 
 /// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
@@ -1500,7 +1502,10 @@ pub fn handle_incoming_link_data(
     nonce_tracker.record(nonce_id, now_ms);
 
     let now = clock.now();
-    let mut outcome = LinkDataOutcome::default();
+    let mut outcome = LinkDataOutcome {
+        opened: Some(link_id),
+        ..LinkDataOutcome::default()
+    };
 
     // `LINK-PQ-UPGRADE` §3.2 item 2: anything but Link control and the
     // upgrade's own context is payload, and an `ANNOUNCE` is not admitted
@@ -3942,11 +3947,19 @@ mod link_context_tests {
             &no_stamp_gate(),
         );
 
-        assert_eq!(outcome, LinkDataOutcome::default(), "без echo на reply");
+        assert_eq!(outcome, opened_only(link_id), "без echo на reply");
         assert!(
             registry.get(&link_id).unwrap().last_inbound > inserted_inbound,
             "last_inbound освежён reply'ем"
         );
+    }
+
+    /// The outcome of a frame that opened and asked for nothing.
+    fn opened_only(link_id: [u8; 16]) -> LinkDataOutcome {
+        LinkDataOutcome {
+            opened: Some(link_id),
+            ..LinkDataOutcome::default()
+        }
     }
 
     #[test]
@@ -3981,7 +3994,7 @@ mod link_context_tests {
             &no_stamp_gate(),
         );
 
-        assert_eq!(outcome, LinkDataOutcome::default());
+        assert_eq!(outcome, opened_only(link_id));
         assert_eq!(
             registry.get(&link_id).unwrap().last_inbound,
             inserted_inbound,
@@ -4103,7 +4116,7 @@ mod link_context_tests {
             0,
             &no_stamp_gate(),
         );
-        assert_eq!(outcome, LinkDataOutcome::default());
+        assert_eq!(outcome, opened_only(link_id));
     }
 }
 

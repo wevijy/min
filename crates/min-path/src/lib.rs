@@ -378,6 +378,12 @@ impl PathTable {
         self.by_destination.get(destination_hash).map(|r| &r.entry)
     }
 
+    /// The emission stamp of the announce the path of `destination_hash` was
+    /// last accepted by: what a fresh announce of it has to exceed.
+    pub fn emitted(&self, destination_hash: &[u8; ADDRESS_LEN]) -> Option<u64> {
+        self.by_destination.get(destination_hash).map(|r| r.emitted)
+    }
+
     /// `NO-PATH-EXPIRY-NO-STATES`: пометить путь негодным. Reference RNS
     /// `Transport.mark_path_unresponsive` — вызывается тем, у кого доставка по
     /// этому пути не удалась. Следующая визитка после пометки принимается без
@@ -733,6 +739,7 @@ mod tests {
         assert!(t.record_at(&newer, alice.public(), t0));
         assert!(!t.record_at(&older, alice.public(), t0 + Duration::from_secs(1)));
         assert_eq!(t.get(&dest.hash).unwrap().app_data, b"new");
+        assert_eq!(t.emitted(&dest.hash), Some(2_000), "the accepted stamp");
     }
 
     /// TASK-205: one announce stamped a day ahead must not freeze the path

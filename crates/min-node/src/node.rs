@@ -11231,6 +11231,7 @@ async fn release_bundle_wait<T: Transport>(
         &state.group_registry,
         events_tx,
         now_ms,
+        Release::Bundle,
     );
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
@@ -11264,12 +11265,22 @@ async fn release_bundle_wait<T: Transport>(
     true
 }
 
+/// Why [`wires_to_release`] runs: the drops of a resend count apart (§7.3).
+#[derive(Clone, Copy)]
+enum Release {
+    /// Part B came (§7.1).
+    Bundle,
+    /// The pair died (§7.3).
+    Resend,
+}
+
 /// TASK-170 §5 step 5, §7.1: what `peer` gets of its `waiting` sends — the
 /// signed LXMFs as they are, then its group messages as catch-ups, by group
 /// in the order they waited — and how many messages that carries. A group
 /// this node no longer holds, or one whose tree has no leaf signed by
 /// `identity`, drops its messages by name; so does a batch the builder
 /// refuses.
+#[allow(clippy::too_many_arguments)]
 fn wires_to_release(
     me: &PrivateIdentity,
     peer: [u8; ADDRESS_LEN],
@@ -11278,11 +11289,22 @@ fn wires_to_release(
     groups: &crate::group_session::GroupRegistry,
     events_tx: &Option<EventSink>,
     now_ms: i64,
+    cause: Release,
 ) -> (Vec<Arc<[u8]>>, usize) {
+    use crate::pair_proof::ResendCounter;
     use crate::pair_wait::{WaitCounter, WaitPayload};
-    let note = |counter, count: usize| {
-        if let (Some(sink), true) = (events_tx, count > 0) {
-            sink.note_bundle_wait(counter, count);
+    let note = |counter: WaitCounter, count: usize| {
+        let Some(sink) = events_tx.as_ref().filter(|_| count > 0) else {
+            return;
+        };
+        match (cause, counter) {
+            (Release::Resend, WaitCounter::DroppedGroup) => {
+                sink.note_resend(ResendCounter::DroppedGroup, count)
+            }
+            (Release::Resend, WaitCounter::DroppedMember) => {
+                sink.note_resend(ResendCounter::DroppedMember, count)
+            }
+            _ => sink.note_bundle_wait(counter, count),
         }
     };
     let mut wires = Vec::new();
@@ -11780,26 +11802,105 @@ fn note_unproven(
 }
 
 /// TASK-170 §7.3: a proof of a packet that went under a pair, checked
-/// against the peer it went to. `true` when it proved its message.
+/// against the peer it went to.
 fn prove_unproven(
     proof: &min_packet::ProofPacket,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
-) -> bool {
+) {
     let Some(peer) = state.pairs.proofs.peer_of(&proof.packet_hash) else {
-        return false;
+        return;
     };
     let identity =
         crate::pq_bundle_session::bound_identity(&peer, &state.path_table, Some(&state.store));
     if !identity.is_some_and(|identity| proof.verify(&identity)) {
         debug!(peer = %hex::encode(peer), "TASK-170: a proof not by its peer — ignored");
-        return false;
+        return;
     }
-    let proved = state.pairs.proofs.on_proof(&proof.packet_hash);
+    state.pairs.proofs.on_proof(&proof.packet_hash);
     if let Some(sink) = events_tx {
         sink.set_unproven_bytes(state.pairs.proofs.bytes());
     }
-    proved
+}
+
+/// TASK-170 §7.3: the tick of the proof registry. Drops what is past the
+/// horizon; a pair found dead is dropped, so the next send to its peer
+/// carries a new seed, and what the classes of §5 step 5 keep goes again —
+/// group messages as catch-ups after the same membership check as a
+/// release. A 1-1 message resends from its outbox.
+async fn drive_proof_wait<T: Transport>(
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    now_ms: i64,
+    now: tokio::time::Instant,
+    state: &mut NodeLoopState,
+) {
+    use crate::pair_proof::ResendCounter;
+    if state.pairs.proofs.is_empty() {
+        return;
+    }
+    let expired = state.pairs.proofs.expire(now);
+    let dead = state.pairs.proofs.verdict(now);
+    if let (Some(sink), true) = (events_tx, expired > 0 || !dead.is_empty()) {
+        sink.set_unproven_bytes(state.pairs.proofs.bytes());
+    }
+    for dead in dead {
+        state.pairs.registry.drop_outbound(&dead.peer);
+        if let Some(sink) = events_tx {
+            sink.note_resend(ResendCounter::Dead, 1);
+        }
+        warn!(
+            dest = %hex::encode(dead.peer),
+            resend = dead.resend.len(),
+            lost = dead.lost,
+            "TASK-170: the pair is dead, dropped; its messages go again"
+        );
+        if dead.resend.is_empty() {
+            continue;
+        }
+        let Some(identity) = crate::pq_bundle_session::bound_identity(
+            &dead.peer,
+            &state.path_table,
+            Some(&state.store),
+        ) else {
+            continue;
+        };
+        let (wires, resent) = wires_to_release(
+            me,
+            dead.peer,
+            &identity,
+            dead.resend,
+            &state.group_registry,
+            events_tx,
+            now_ms,
+            Release::Resend,
+        );
+        let mut push = MetaResourcePush::new(
+            &state.ratchet_registry,
+            &state.link_registry,
+            &mut state.resource_links,
+            &mut state.pairs,
+        );
+        for wire in &wires {
+            send_opportunistic(
+                transport,
+                me,
+                dead.peer,
+                &identity,
+                wire,
+                &mut state.blocked_sends,
+                events_tx,
+                &mut state.store,
+                now_ms,
+                Some(&mut push),
+            )
+            .await;
+        }
+        if let Some(sink) = events_tx {
+            sink.note_resend(ResendCounter::Resent, resent);
+        }
+    }
 }
 
 /// What [`send_group_meta_segmented`] sent: its parts, and how many proofs

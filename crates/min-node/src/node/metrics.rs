@@ -401,6 +401,15 @@ pub struct Metrics {
     pub pair_unproven_overflow: AtomicU64,
     /// TASK-170 §7.3 at A, gauge: unique resend bytes the registry holds.
     pub pair_unproven_bytes: AtomicU64,
+    /// TASK-170 §7.3 at A: a pair found dead — unproven past the wait while
+    /// its peer showed life — and dropped.
+    pub pair_dead: AtomicU64,
+    /// TASK-170 §7.3 at A: a message sent again after its pair died.
+    pub pair_resent: AtomicU64,
+    /// TASK-170 §7.3 at A: a group message not resent, its group gone.
+    pub pair_resend_dropped_group: AtomicU64,
+    /// TASK-170 §7.3 at A: a group message not resent, its peer no member.
+    pub pair_resend_dropped_member: AtomicU64,
     /// TASK-170 §3.3 at A: an ack that confirmed an outbound pair.
     pub pair_ack_confirmed: AtomicU64,
     /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
@@ -925,6 +934,10 @@ impl Metrics {
             pair_unproven_evicted_bytes: self.pair_unproven_evicted_bytes.load(Ordering::Relaxed),
             pair_unproven_overflow: self.pair_unproven_overflow.load(Ordering::Relaxed),
             pair_unproven_bytes: self.pair_unproven_bytes.load(Ordering::Relaxed),
+            pair_dead: self.pair_dead.load(Ordering::Relaxed),
+            pair_resent: self.pair_resent.load(Ordering::Relaxed),
+            pair_resend_dropped_group: self.pair_resend_dropped_group.load(Ordering::Relaxed),
+            pair_resend_dropped_member: self.pair_resend_dropped_member.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
             pair_envelope_opened: self.pair_envelope_opened.load(Ordering::Relaxed),
@@ -1187,6 +1200,10 @@ pub struct MetricsSnapshot {
     pub pair_unproven_evicted_bytes: u64,
     pub pair_unproven_overflow: u64,
     pub pair_unproven_bytes: u64,
+    pub pair_dead: u64,
+    pub pair_resent: u64,
+    pub pair_resend_dropped_group: u64,
+    pub pair_resend_dropped_member: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,
     pub pair_envelope_opened: u64,

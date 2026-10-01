@@ -12,9 +12,9 @@ pub(super) fn on_proof(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    if super::prove_unproven(&proof, events_tx, state) {
-        return;
-    }
+    // TASK-170 §7.3: a send under a pair may also be an outbox row (1-1), so
+    // its proof goes on to the outbox match.
+    super::prove_unproven(&proof, events_tx, state);
     if let Some(outcome) = handle_incoming_proof(&proof, &state.store, &state.path_table) {
         if let Some(send_id) = outcome.send_id {
             emit(

@@ -41,6 +41,17 @@ pub(super) async fn on_link_data<T: Transport>(
     if let Some(ack) = &ld_outcome.pair_ack {
         take_pair_ack(ack, events_tx, state);
     }
+    // TASK-170 §7.3: a frame that opened on an upgraded Link of B is B's
+    // sign of life. A propagation node's Link proves the node, not B.
+    if let Some(peer) = ld_outcome
+        .opened
+        .and_then(|link_id| state.link_registry.verified_peer(&link_id))
+    {
+        state
+            .pairs
+            .proofs
+            .note_life(&peer.address, tokio::time::Instant::now());
+    }
     if let Some((link_id, pubkey64)) = ld_outcome.identified {
         // `LINK-PQ-UPGRADE` rule E (§5.4): decided once, when the core is
         // bound. The next packet of this Link is routed after this line.
@@ -402,7 +413,11 @@ pub(super) async fn on_link_data<T: Transport>(
 /// sent it — only the seed's holder can make its tag.
 fn take_pair_ack(ack: &[u8], events_tx: &Option<EventSink>, state: &mut NodeLoopState) {
     let counter = match state.pairs.registry.confirm_ack(ack) {
-        Some(_) => crate::pair_intake::PairCounter::AckConfirmed,
+        Some(peer) => {
+            // §7.3: the resend backoff starts over on an ack.
+            state.pairs.proofs.note_ack(&peer);
+            crate::pair_intake::PairCounter::AckConfirmed
+        }
         None => crate::pair_intake::PairCounter::AckUnmatched,
     };
     if let Some(sink) = events_tx {
@@ -541,6 +556,13 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         );
     }
     if let Some(lxmf) = outcome.lxmf {
+        // TASK-170 §7.3: a message B signed, heard live: B's sign of life.
+        if lxmf.verified {
+            state
+                .pairs
+                .proofs
+                .note_life(&lxmf.source_hash, tokio::time::Instant::now());
+        }
         let relay_pkts = prepare_relay_packets(clock, &lxmf, &state.store, me);
         let consumed = handle_incoming_group_meta_pushing(
             clock,
