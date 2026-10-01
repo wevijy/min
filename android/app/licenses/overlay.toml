@@ -1,0 +1,76 @@
+# Hand-maintained input of scripts/licenses.py: the part of the licence
+# inventory that crate and Maven metadata cannot describe. The generated
+# result is android/app/src/main/assets/licenses.json.
+#
+# Why a hand overlay at all: crate metadata licenses the crate, not the C
+# source it vendors. zstd-sys says "BSD-3-Clause" and says nothing about the
+# GPL-2.0 alternative of the libzstd it bundles; libsqlite3-sys says "MIT"
+# and ships SQLCipher under Zetetic's BSD licence. `scripts/licenses.py check`
+# turns red when a crate of the Android graph has a `links` key or a cc/cmake
+# build dependency and is named neither by a [[component]] nor in [no_native].
+
+# Native code statically linked into libmin_ffi.so, and generated code the
+# crate graph does not show. `crate` is where the licence files are read
+# from (paths in `files` are relative to that crate's source directory) and
+# whose version is shown; `covers` lists the graph crates this entry answers
+# for when the source lives in another crate. `spdx` takes canonical texts
+# from [spdx] instead of files.
+
+[[component]]
+name = "libzstd"
+crate = "zstd-sys"
+license = "BSD-3-Clause"
+files = ["zstd/LICENSE"]
+note = """Bundled by zstd-sys and statically linked. Meta dual-licenses \
+libzstd BSD-3-Clause OR GPL-2.0; Min takes the BSD-3-Clause option."""
+
+[[component]]
+name = "SQLCipher"
+crate = "libsqlite3-sys"
+license = "BSD-3-Clause AND blessing"
+files = ["sqlcipher/LICENSE"]
+note = """Bundled by libsqlite3-sys (feature bundled-sqlcipher) and \
+statically linked: the SQLite amalgamation, which is in the public domain, \
+plus Zetetic's encryption layer under the BSD-style licence below."""
+
+[[component]]
+name = "OpenSSL"
+crate = "openssl-src"
+covers = ["openssl-sys"]
+license = "Apache-2.0"
+files = ["openssl/LICENSE.txt"]
+note = """OpenSSL 3, vendored by openssl-src and statically linked on \
+Android, where SQLCipher uses it for its page cipher."""
+
+[[component]]
+name = "UniFFI Kotlin bindings"
+crate = "uniffi_bindgen"
+license = "MPL-2.0"
+spdx = ["MPL-2.0"]
+note = """The Kotlin glue between the app and libmin_ffi.so is generated \
+from uniffi_bindgen templates. Source code of UniFFI: \
+https://github.com/mozilla/uniffi-rs"""
+
+# Graph crates that trip the native-code trigger yet ship no native code.
+[no_native]
+rayon-core = "the links key only enforces a single copy of the crate in a build; no native code"
+
+# Canonical texts, used when a crate ships no licence file. Paths are
+# relative to the repository root.
+[spdx]
+"Apache-2.0" = "LICENSE"
+"MIT" = "android/app/licenses/spdx/MIT.txt"
+"MPL-2.0" = "android/app/licenses/spdx/MPL-2.0.txt"
+"CC0-1.0" = "android/app/licenses/spdx/CC0-1.0.txt"
+
+# Maven POM licence names and the SPDX id each one means.
+[maven.names]
+"The Apache Software License, Version 2.0" = "Apache-2.0"
+"The Apache License, Version 2.0" = "Apache-2.0"
+"Apache-2.0" = "Apache-2.0"
+
+# Dual-licensed Maven artifacts: the option Min takes.
+[maven.choice."net.java.dev.jna:jna"]
+license = "Apache-2.0"
+note = """Upstream dual-licenses JNA LGPL-2.1-or-later OR Apache-2.0; Min \
+takes the Apache-2.0 option."""

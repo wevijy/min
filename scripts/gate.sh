@@ -7,10 +7,11 @@
 #   scripts/gate.sh mods     every `mod X;` has a tracked file  (instant)
 #   scripts/gate.sh spdx     every published source has an SPDX header (~0.7s)
 #   scripts/gate.sh tasks    task files are consistent           (instant)
+#   scripts/gate.sh licenses in-app licence asset matches the APK graph (~0.6s)
 #   scripts/gate.sh temp     sweep test debris out of the temp dir (instant)
 #   scripts/gate.sh secrets  gitleaks over the staged diff      (~0.1s)
 #   scripts/gate.sh history  gitleaks over the whole history    (~30s)
-#   scripts/gate.sh fast     fmt + mods + spdx + tasks + secrets — compiles nothing, ~2.6s
+#   scripts/gate.sh fast     fmt + mods + spdx + tasks + licenses + secrets — compiles nothing, ~3.2s
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo nextest run --workspace + doctests
 #   scripts/gate.sh rust     all of the above, in that order   (default)
@@ -174,6 +175,12 @@ tasks_check() {
   step "check-tasks"          python3 "$TREE/scripts/check-tasks.py" "$TREE"
 }
 
+# The APK carries the licence texts of what it links (assets/licenses.json).
+# Red when a dependency change leaves the asset behind the crate graph or the
+# release classpath, or when a crate with native code appears that the hand
+# overlay does not name: crate metadata cannot see vendored C.
+licenses_check() { step "check-licenses" python3 "$TREE/scripts/licenses.py" check; }
+
 # Test runs leave their SQLite databases behind: the fleet builds paths out of
 # `std::env::temp_dir()` by hand, 57 call sites with no `TempDir` among them, so
 # nothing reclaims them. Measured 2026-09-18: one `gate.sh rust` left 150
@@ -270,21 +277,22 @@ case "$MODE" in
   mods)    rust_mods ;;
   spdx)    spdx_check ;;
   tasks)   tasks_check ;;
+  licenses) licenses_check ;;
   temp)    temp_sweep ;;
   secrets) secrets_staged ;;
   history) secrets_history ;;
-  fast)    rust_fmt_staged && rust_mods && spdx_check && tasks_check && secrets_staged ;;
+  fast)    rust_fmt_staged && rust_mods && spdx_check && tasks_check && licenses_check && secrets_staged ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
-  rust)    temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && secrets_staged && rust_clippy && rust_test ;;
+  rust)    temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && licenses_check && secrets_staged && rust_clippy && rust_test ;;
   android) android_gate ;;
   deny)    cargo_deny ;;
   maven)    maven_cve ;;
   coverage) sim_coverage ;;
   metrics)  metrics_asserted ;;
   supply)  cargo_deny && maven_cve ;;
-  all)     temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && secrets_staged && rust_clippy && rust_test && android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|temp|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all}" >&2; exit 2 ;;
+  all)     temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && licenses_check && secrets_staged && rust_clippy && rust_test && android_gate ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|licenses|temp|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all}" >&2; exit 2 ;;
 esac
 RC=$?
 
