@@ -454,6 +454,24 @@ pub(super) async fn on_command<T: Transport>(
     .await;
 }
 
+/// MSGR-CHANNEL: the signed LXMF of a channel post copy to `dest` —
+/// relayed (`G-S1`) when `rel_from_hex` is set.
+fn build_post(
+    me: &PrivateIdentity,
+    dest: [u8; ADDRESS_LEN],
+    timestamp: f64,
+    content: &[u8],
+    channel_id_hex: &str,
+    rel_from_hex: Option<&str>,
+) -> Vec<u8> {
+    match rel_from_hex {
+        Some(rf) => {
+            min_lxmf::build_channel_post_relayed(me, dest, timestamp, content, channel_id_hex, rf)
+        }
+        None => min_lxmf::build_channel_post(me, dest, timestamp, content, channel_id_hex),
+    }
+}
+
 /// Диспатч входящей команды от caller'а. Stage-4 Phase 3b: PathTable hit →
 /// собираем DataPacket и отправляем; PathTable miss → broadcast PathRequest,
 /// заводим/дополняем `PendingResolve` в `pending_path` (Phase 3d: несколько
@@ -505,23 +523,14 @@ pub(super) async fn handle_command<T: Transport>(
                 // TASK-170 §7.1: the post goes through the funnel. Its row
                 // keeps the signed LXMF, so a replay seals it afresh.
                 if let (true, Some(cid)) = (is_channel_post, channel_id_hex.as_deref()) {
-                    let signed_lxmf = match rel_from_hex.as_deref() {
-                        Some(rf) => min_lxmf::build_channel_post_relayed(
-                            me,
-                            recipient_hash,
-                            timestamp,
-                            &content,
-                            cid,
-                            rf,
-                        ),
-                        None => min_lxmf::build_channel_post(
-                            me,
-                            recipient_hash,
-                            timestamp,
-                            &content,
-                            cid,
-                        ),
-                    };
+                    let signed_lxmf = build_post(
+                        me,
+                        recipient_hash,
+                        timestamp,
+                        &content,
+                        cid,
+                        rel_from_hex.as_deref(),
+                    );
                     let row = min_store::outbox::OutboxInsertFull {
                         send_id: &send_id,
                         dest_hash: recipient_hash,
@@ -724,6 +733,22 @@ pub(super) async fn handle_command<T: Transport>(
             // соберётся на resume; ts тоже ставится позже на path-resolve, поэтому
             // lxmf_timestamp_f64=None). Вложение персистим уже на MISS-insert
             // (sender-баббл с картинкой переживёт рестарт во время path-ожидания).
+            // TASK-188, TASK-170 §7.1: a post is signed now, without B's key,
+            // so its row keeps the channel while the path resolves.
+            let timestamp = clock.unix_secs_f64();
+            let post = channel_id_hex
+                .as_deref()
+                .filter(|_| is_channel_post)
+                .map(|cid| {
+                    build_post(
+                        me,
+                        recipient_hash,
+                        timestamp,
+                        &content,
+                        cid,
+                        rel_from_hex.as_deref(),
+                    )
+                });
             let f0 = files.first();
             let outbox_id =
                 match state
@@ -731,8 +756,12 @@ pub(super) async fn handle_command<T: Transport>(
                     .outbox_insert_full(min_store::outbox::OutboxInsertFull {
                         send_id: &send_id,
                         dest_hash: recipient_hash,
-                        payload: &[],
-                        payload_kind: min_store::outbox::PayloadKind::Empty,
+                        payload: post.as_deref().unwrap_or_default(),
+                        payload_kind: if post.is_some() {
+                            min_store::outbox::PayloadKind::SignedLxmf
+                        } else {
+                            min_store::outbox::PayloadKind::Empty
+                        },
                         title: if title.is_empty() {
                             None
                         } else {
@@ -742,7 +771,7 @@ pub(super) async fn handle_command<T: Transport>(
                         now_ms,
                         expires_at_ms: ttl_deadline(now_ms, ttl_secs),
                         reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
-                        lxmf_timestamp_f64: None,
+                        lxmf_timestamp_f64: post.is_some().then_some(timestamp),
                         image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
                         image_type: image.as_ref().map(|(t, _)| t.as_str()),
                         file_name: f0.map(|(n, _)| n.as_bytes()),
@@ -764,6 +793,15 @@ pub(super) async fn handle_command<T: Transport>(
                         return;
                     }
                 };
+            if post.is_some() {
+                emit(
+                    events_tx,
+                    NodeEvent::OutboxLxmfTimestampSet {
+                        send_id: send_id.clone(),
+                        ts_f64: timestamp,
+                    },
+                );
+            }
             emit(
                 events_tx,
                 NodeEvent::SendReceipt {
@@ -781,6 +819,7 @@ pub(super) async fn handle_command<T: Transport>(
                 reply_quote,
                 image,
                 files,
+                post,
             };
             match state.pending_path.entry(recipient_hash) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {

@@ -105,6 +105,9 @@ struct PathWaiter {
     /// direct-Link initiator + Resource-over-Link (зеркало HIT-пути).
     image: Option<(String, Vec<u8>)>,
     files: Vec<(String, Vec<u8>)>,
+    /// TASK-188, TASK-170 §7.1: a channel post's signed LXMF, kept in its
+    /// row too; it goes through the funnel once the path resolves.
+    post: Option<Vec<u8>>,
 }
 
 /// PQ-BODY-1 P1b: 1-1 LXMF-сообщение, ждущее Established secure-MLS сессии
@@ -8248,6 +8251,28 @@ async fn resume_pending_send<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    if let Some(signed_lxmf) = waiter.post {
+        info!(
+            send_id = %waiter.send_id,
+            dest = %hex::encode(dest_hash),
+            attempts = attempt + 1,
+            "pathfinder resolved — resuming a channel post"
+        );
+        send_signed_row(
+            waiter.send_id,
+            waiter.outbox_id,
+            dest_hash,
+            recipient_pub,
+            signed_lxmf,
+            me,
+            transport,
+            events_tx,
+            clock.unix_ms_i64(),
+            state,
+        )
+        .await;
+        return;
+    }
     let store = &mut state.store;
     let timestamp = clock.unix_secs_f64();
 

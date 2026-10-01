@@ -8755,6 +8755,85 @@ mod pair_carry_direct_tests {
         assert_eq!(post_row(&scene, "post").status, Status::DeliveredPacket);
     }
 
+    /// TASK-188 path 3, TASK-170 §7.1: a post to a member with no path keeps
+    /// its channel while the path resolves, and then goes through the
+    /// funnel.
+    #[tokio::test]
+    async fn a_channel_post_to_a_peer_with_no_path_keeps_its_channel() {
+        use min_store::outbox::{PayloadKind, Status};
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        scene.command(post(&scene, "post")).await;
+        assert_eq!(scene.out.take().len(), 1, "the path request");
+        let row = post_row(&scene, "post");
+        assert_eq!(row.payload_kind, PayloadKind::SignedLxmf);
+        assert_eq!(row.status, Status::Pending);
+        let lxmf = min_lxmf::parse(&row.payload).expect("the signed LXMF");
+        assert_eq!(lxmf.channel_id.as_deref(), Some(CHANNEL));
+
+        scene.seed_bob_path();
+        let resolve = scene
+            .state
+            .pending_path
+            .remove(&scene.bob_dest.hash)
+            .expect("the post waits for its path");
+        for waiter in resolve.waiters {
+            super::resume_pending_send(
+                Clock::real(),
+                waiter,
+                resolve.attempt,
+                scene.bob_dest.hash,
+                &scene.bob.public(),
+                &scene.alice,
+                &scene.out,
+                &scene.sink,
+                &mut scene.state,
+            )
+            .await;
+        }
+        let [frame] = &scene.out.take()[..] else {
+            panic!("one packet")
+        };
+        let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
+        assert!(
+            min_crypto::decrypt(&scene.bob, &token).is_err(),
+            "not the classic envelope"
+        );
+        assert_eq!(
+            post_row(&scene, "post").payload,
+            row.payload,
+            "the same post"
+        );
+        bob_proves(&mut scene, frame);
+        assert_eq!(post_row(&scene, "post").status, Status::DeliveredPacket);
+    }
+
+    /// TASK-188 path 2: the delivery tick gives a post's row no offline leg,
+    /// which would send it as a 1-1 body without its channel.
+    #[tokio::test]
+    async fn the_delivery_tick_gives_a_post_no_offline_leg() {
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        scene.seed_bob_path();
+        scene.command(post(&scene, "post")).await;
+        assert_eq!(scene.out.take().len(), 1);
+        let mut config = Config::default();
+        config.outbox.offline_handoff_after_attempts = 0;
+        super::ticks::on_outbox_tick(
+            Clock::real(),
+            &config,
+            super::DeliveryPolicy::from_config(&config.outbox),
+            &Arc::clone(&scene.alice),
+            &scene.alice_dest,
+            &scene.out,
+            &scene.sink,
+            &mut scene.state,
+        )
+        .await;
+        assert!(scene.out.take().is_empty(), "nothing more on the wire");
+        assert_eq!(post_row(&scene, "post").waiting_peer_since_ms, None);
+    }
+
     #[tokio::test]
     async fn a_send_past_the_peer_cap_is_dropped() {
         let mut scene = Scene::new();
