@@ -320,7 +320,8 @@
     <string name="chat_delete_cancel">Отмена</string>
     <!-- A-S1-S4b: desync-prompt (сброс рассинхронизованной MLS-сессии). -->
     <string name="desync_title">Сессия рассинхронизирована</string>
-    <string name="desync_body">Защищённая сессия с этим контактом рассинхронизировалась (эпохи %1$d и %2$d). Сбросьте её, чтобы продолжить безопасную переписку — старые сообщения не пострадают.</string>
+    <string name="desync_body">Защищённая сессия с этим контактом рассинхронизировалась. Сбросьте её, чтобы продолжить безопасную переписку — старые сообщения не пострадают.</string>
+    <string name="nearby_section_count" translatable="false">· %1$d</string>
     <string name="desync_reset">Сбросить</string>
     <string name="desync_dismiss">Позже</string>
     <string name="chat_image_attachment">Изображение-вложение</string>

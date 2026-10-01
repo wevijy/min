@@ -316,7 +316,7 @@
     <string name="chat_delete_cancel">Cancel</string>
     <!-- A-S1-S4b: desync prompt (reset a desynchronized MLS session). -->
     <string name="desync_title">Session out of sync</string>
-    <string name="desync_body">The secure session with this contact got out of sync (epochs %1$d and %2$d). Reset it to continue secure messaging — your old messages stay intact.</string>
+    <string name="desync_body">The secure session with this contact got out of sync. Reset it to continue secure messaging — your old messages stay intact.</string>
     <string name="desync_reset">Reset</string>
     <string name="desync_dismiss">Later</string>
     <string name="chat_image_attachment">Image attachment</string>

@@ -318,7 +318,7 @@ private fun GroupHeader(dot: Color, label: String, count: Int) {
         )
         if (count >= 0) {
             Text(
-                "· $count",
+                stringResource(R.string.nearby_section_count, count),
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodySmall,
             )
