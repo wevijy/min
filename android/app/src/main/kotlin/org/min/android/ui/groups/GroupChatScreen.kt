@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.groups
 
+import org.min.android.ui.components.rememberClockTime
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,9 +55,6 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * GROUP-FS F11-S5: минимальный экран чата MLS-группы. LazyColumn сообщений +
@@ -249,9 +247,7 @@ fun GroupChatScreen(
         // fresh-join не имеют ts ⇒ banner не показывается.
         val rejoinAt = state.groupRejoinAt[gid]
         if (rejoinAt != null) {
-            val timeStr = remember(rejoinAt) {
-                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(rejoinAt))
-            }
+            val timeStr = rememberClockTime(rejoinAt)
             Text(
                 text = stringResource(R.string.group_chat_rejoin_banner, timeStr),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -789,9 +785,7 @@ private fun AddGroupMemberDialog(
 @Composable
 internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: () -> Unit) {
     val retryLabel = stringResource(R.string.chat_retry)
-    val time = remember(msg.timeMs) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timeMs))
-    }
+    val time = rememberClockTime(msg.timeMs)
     val displayName = if (msg.mine) null else (nameFor(msg.senderHex) ?: msg.senderHex.take(8))
     Row(
         modifier = Modifier

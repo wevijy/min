@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import android.content.Context
+import org.min.android.ui.components.sameDay
+import org.min.android.ui.components.rememberClockFormat
+import org.min.android.ui.components.longDate
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -387,7 +391,7 @@ fun ChatScreen(
                     }
                     val prev = messages.getOrNull(index - 1)
                     if (prev == null || !sameDay(prev.timeMs, msg.timeMs)) {
-                        DatePill(dateLabel(msg.timeMs, todayStr, yesterdayStr))
+                        DatePill(dateLabel(ctx, msg.timeMs, todayStr, yesterdayStr))
                     }
                     // FT-net3 bug-1: цитата удалённого НЕ должна раскрывать
                     // его содержимое. Bubble рендерит плейсхолдер по deletedAtMs,
@@ -1239,6 +1243,8 @@ private fun ChatSearchResults(
         NoSearchResults(pending, modifier)
         return
     }
+    val ctx = LocalContext.current
+    val clock = rememberClockFormat()
     val youPrefix = stringResource(R.string.search_you_prefix)
     LazyColumn(modifier = modifier) {
         itemsIndexed(hits, key = { i, h -> "$i:${h.timeMs}:${h.mine}" }) { _, hit ->
@@ -1248,7 +1254,8 @@ private fun ChatSearchResults(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Text(
-                    dateLabel(hit.timeMs, todayStr, yesterdayStr) + " · " + timeLabel(hit.timeMs),
+                    dateLabel(ctx, hit.timeMs, todayStr, yesterdayStr) + " · " +
+                        clock.format(java.util.Date(hit.timeMs)),
                     color = MaterialTheme.minColors.text3,
                     style = MaterialTheme.typography.labelSmall,
                 )
@@ -1265,24 +1272,10 @@ private fun ChatSearchResults(
     }
 }
 
-/** Час:минута локальной зоны — подпись строки результата поиска. */
-private fun timeLabel(ms: Long): String =
-    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-        .format(java.util.Date(ms))
-
-/** Один ли календарный день у двух epoch-ms таймстампов (локальная зона). */
-private fun sameDay(a: Long, b: Long): Boolean {
-    val ca = java.util.Calendar.getInstance().apply { timeInMillis = a }
-    val cb = java.util.Calendar.getInstance().apply { timeInMillis = b }
-    return ca.get(java.util.Calendar.YEAR) == cb.get(java.util.Calendar.YEAR) &&
-        ca.get(java.util.Calendar.DAY_OF_YEAR) == cb.get(java.util.Calendar.DAY_OF_YEAR)
-}
-
-/** Подпись date-pill: «Сегодня»/«Вчера»/«d MMMM». */
-private fun dateLabel(ms: Long, today: String, yesterday: String): String {
+/** Подпись date-pill: «Сегодня»/«Вчера»/дата (с годом, если он не текущий). */
+private fun dateLabel(context: Context, ms: Long, today: String, yesterday: String): String {
     val now = System.currentTimeMillis()
     if (sameDay(ms, now)) return today
     if (sameDay(ms, now - 86_400_000L)) return yesterday
-    return java.text.SimpleDateFormat("d MMMM", java.util.Locale.getDefault())
-        .format(java.util.Date(ms))
+    return longDate(context, ms, now)
 }
