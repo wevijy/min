@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import org.min.android.ui.components.searchKeys
 import android.content.Context
 import org.min.android.ui.components.sameDay
 import org.min.android.ui.components.rememberClockFormat
@@ -1246,8 +1247,9 @@ private fun ChatSearchResults(
     val ctx = LocalContext.current
     val clock = rememberClockFormat()
     val youPrefix = stringResource(R.string.search_you_prefix)
+    val keys = remember(hits) { searchKeys(hits) { "${it.timeMs}:${it.mine}" } }
     LazyColumn(modifier = modifier) {
-        itemsIndexed(hits, key = { i, h -> "$i:${h.timeMs}:${h.mine}" }) { _, hit ->
+        itemsIndexed(hits, key = { i, _ -> keys[i] }) { _, hit ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

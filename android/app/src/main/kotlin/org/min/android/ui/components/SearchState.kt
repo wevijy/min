@@ -66,3 +66,19 @@ fun NoSearchResults(pending: Boolean, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/**
+ * TASK-190: list keys for search hits, which carry no id of their own. Hits
+ * that share a [base] key get "#2", "#3"… in order, so the keys stay unique
+ * (a repeated key crashes LazyColumn) and stay with their hit while the
+ * order holds — an index key moved every row on each new result.
+ */
+fun <T> searchKeys(hits: List<T>, base: (T) -> String): List<String> {
+    val seen = HashMap<String, Int>()
+    return hits.map { hit ->
+        val key = base(hit)
+        val n = (seen[key] ?: 0) + 1
+        seen[key] = n
+        if (n == 1) key else "$key#$n"
+    }
+}

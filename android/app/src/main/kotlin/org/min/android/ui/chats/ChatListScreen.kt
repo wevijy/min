@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
+import org.min.android.ui.components.searchKeys
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.platform.LocalContext
 import org.min.android.ui.components.rowStamp
 import org.min.android.ui.components.rememberClockFormat
@@ -307,8 +309,11 @@ fun ChatListScreen(
                 if (searchResults.isEmpty()) {
                     NoSearchResults(search.pending, Modifier.fillMaxSize().padding(32.dp))
                 } else {
+                    val keys = remember(searchResults) {
+                        searchKeys(searchResults) { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }
+                    }
                     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = FabClearance) {
-                        items(searchResults, key = { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }) { hit ->
+                        itemsIndexed(searchResults, key = { i, _ -> keys[i] }) { _, hit ->
                             SearchResultRow(
                                 hit = hit,
                                 onOpen = { onOpenChat(hit.peerHashHex, hit.peerName) },
