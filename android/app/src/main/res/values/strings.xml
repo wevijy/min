@@ -636,12 +636,16 @@
          дистрибутиве, а раздаём мы APK — NOTICE в репозитории обязательство
          не закрывает. -->
     <string name="about_license_title">Лицензии</string>
-    <string name="about_license_app">Min распространяется под лицензией Apache 2.0.</string>
-    <string name="about_license_bundled">В приложение встроены сторонние библиотеки:</string>
-    <string name="about_license_zstd">libzstd 1.5.7 — © Meta Platforms, Inc. и участники проекта. Лицензия BSD-3-Clause.</string>
-    <string name="about_license_sqlite">SQLite — общественное достояние (public domain).</string>
-    <string name="about_license_bzip2">libbz2-rs-sys — © Julian Seward и участники проекта. Лицензия bzip2-1.0.6 (в стиле BSD).</string>
-    <string name="about_license_manual">Список ведётся вручную и может отставать от состава сборки.</string>
+    <string name="about_license_sub">Тексты лицензий встроенных библиотек</string>
+    <string name="licenses_intro">Min распространяется под лицензией Apache 2.0. Ниже — всё, что встроено в приложение; нажмите на строку, чтобы прочитать лицензию.</string>
+    <string name="licenses_group_app">Приложение</string>
+    <string name="licenses_group_native">Нативные библиотеки</string>
+    <string name="licenses_group_rust">Крейты Rust</string>
+    <string name="licenses_group_maven">Библиотеки Android</string>
+    <string name="licenses_source">Источник: %1$s</string>
+    <string name="licenses_error">Не удалось прочитать список лицензий.</string>
+    <string name="licenses_group_header" translatable="false">%1$s · %2$d</string>
+    <string name="licenses_row_sub" translatable="false">%1$s · %2$s</string>
     <!-- UI-HARDCODED-RU-STRINGS: экран сверки говорил по-русски в любой локали. -->
     <string name="verify_title">Сверка безопасности</string>
     <string name="verify_loading">Загрузка identity…</string>

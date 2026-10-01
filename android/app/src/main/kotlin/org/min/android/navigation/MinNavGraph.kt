@@ -27,6 +27,7 @@ import org.min.android.ui.desync.DesyncDialog
 import org.min.android.ui.groups.GroupChatScreen
 import org.min.android.ui.groups.GroupsScreen
 import org.min.android.ui.identity.IdentityScreen
+import org.min.android.ui.licenses.LicensesScreen
 import org.min.android.ui.nearby.NearbyScreen
 import org.min.android.ui.onboarding.OnboardingScreen
 import org.min.android.ui.about.AboutScreen
@@ -57,6 +58,7 @@ object Routes {
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
     const val RECOVERY_BACKUP = "recovery_backup" // U6 FT-10: хаб (recovery + backup)
     const val ABOUT = "about" // U6 FT-8: версия/лицензия
+    const val LICENSES = "licenses" // licence texts of the bundled components
     const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: каналы/группы
     const val ROSTER_VIEW = "roster_view" // UI-3: roster_view/{id}/{name}
     const val BLOCKED = "blocked" // MSGR-BLOCK-unblock-ui: список заблокированных
@@ -224,7 +226,13 @@ fun MinNavGraph(
             )
         }
         composable(Routes.ABOUT) {
-            AboutScreen(onBack = { navController.popBackStack() })
+            AboutScreen(
+                onBack = { navController.popBackStack() },
+                onOpenLicenses = { navController.navigate(Routes.LICENSES) },
+            )
+        }
+        composable(Routes.LICENSES) {
+            LicensesScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.BLOCKED) {
             BlockedContactsScreen(onBack = { navController.popBackStack() })

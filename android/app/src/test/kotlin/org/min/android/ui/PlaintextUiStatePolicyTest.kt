@@ -52,6 +52,7 @@ class PlaintextUiStatePolicyTest {
                 "переживает recreate/rotation, иначе deep-link импортировал бы визитку повторно",
         "navigation/MinNavGraph.kt::tab" to "имя выбранной вкладки",
         "ui/channels/ChannelDiscoveryScreen.kt::showStrangers" to "тоггл «показывать чужие каналы»",
+        "ui/licenses/LicensesScreen.kt::openIndex" to "индекс открытой записи в публичном списке лицензий",
     )
 
     /** Сайты, ради которых строка заведена: содержимое, набранное человеком. */

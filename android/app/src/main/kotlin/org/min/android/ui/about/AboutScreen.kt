@@ -33,6 +33,7 @@ import org.min.android.BuildConfig
 import org.min.android.CrashLog
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.MinRow
 import org.min.android.ui.theme.minColors
 
 /**
@@ -43,7 +44,7 @@ import org.min.android.ui.theme.minColors
  * `:min-core` свой BuildConfig).
  */
 @Composable
-fun AboutScreen(onBack: () -> Unit) {
+fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     val ctx = LocalContext.current
     val resources = LocalResources.current
 
@@ -159,7 +160,7 @@ fun AboutScreen(onBack: () -> Unit) {
             }
 
             Spacer(Modifier.height(16.dp))
-            LicenceSection()
+            LicenceSection(onOpenLicenses)
 
             Spacer(Modifier.height(16.dp))
             OutlinedButton(
@@ -195,72 +196,18 @@ private fun InfoRow(label: String, value: String) {
 }
 
 /**
- * LICENSE-ATTRIBUTION-IN-APP: атрибуция встроенных библиотек.
- *
- * **Почему в приложении, а не только в `NOTICE`.** BSD-3-Clause требует
- * воспроизводить copyright **в дистрибутиве**, а раздаём мы APK. Файл в
- * репозитории это обязательство не закрывает: человек, установивший
- * приложение, репозитория не видел. Все три библиотеки линкуются статически
- * в `libmin_ffi.so`, то есть едут внутри APK.
- *
- * **Почему список руками и без итогового числа.** Машинный вывод
- * (`cargo deny list`) закрывает граф КРЕЙТОВ, а не граф исходников:
- * вендоренный C внутри `*-sys` ему не виден. По `zstd-sys` он сказал бы
- * «MIT, Apache-2.0» — правду про Rust-обёртку и молчание про libzstd под
- * BSD-3, то есть напечатал бы всё, кроме той самой атрибуции, ради которой
- * экран и заводится. Поэтому здесь ручной оверлей.
- *
- * Итоговое число («N библиотек») сознательно НЕ печатается: это было бы
- * заявлением о полноте, а полноты у ручного списка нет — ровно та ошибка,
- * которую пришлось править в `NOTICE` (там стояло «все 345 пакетов под
- * MIT/Apache/BSD/CC0/Zlib/MPL», опровергнутое одним `libbz2-rs-sys`).
- * Вместо числа — честная пометка, что список ведётся вручную.
- *
- * Постоянное решение — генератор из `cargo deny list` плюс сторож, падающий
- * при появлении в графе крейта с вендоренным C вне оверлея; спецификация
- * ведётся внутри как задача `LICENSE-ATTRIBUTION-IN-APP`. Пока сторожа нет,
- * пометка «ведётся вручную» и есть работающая часть защиты: она оставляет
- * читателю подозрение, которого сгенерированный список его лишил бы.
+ * Licences: the way into the full list of bundled components with their
+ * texts ([org.min.android.ui.licenses.LicensesScreen]).
+ * BSD-3-Clause and Apache-2.0 §4 want the notices inside the distribution, and
+ * what we distribute is the APK, so the texts ship as an asset.
  */
 @Composable
-private fun LicenceSection() {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            stringResource(R.string.about_license_title),
-            color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.titleSmall,
-        )
-        Text(
-            stringResource(R.string.about_license_app),
-            color = MaterialTheme.minColors.text2,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Text(
-            stringResource(R.string.about_license_bundled),
-            color = MaterialTheme.minColors.text2,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        for (line in listOf(
-            R.string.about_license_zstd,
-            R.string.about_license_sqlite,
-            R.string.about_license_bzip2,
-        )) {
-            Text(
-                stringResource(line),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        Text(
-            stringResource(R.string.about_license_manual),
-            color = MaterialTheme.minColors.text3,
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
+private fun LicenceSection(onOpenLicenses: () -> Unit) {
+    MinRow(
+        title = stringResource(R.string.about_license_title),
+        subtitle = stringResource(R.string.about_license_sub),
+        onClick = onOpenLicenses,
+        modifier = Modifier.background(MaterialTheme.colorScheme.surface),
+        right = { Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3) },
+    )
 }
