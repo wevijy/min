@@ -41,6 +41,7 @@ pub mod node;
 pub mod nonce_cache;
 pub(crate) mod pair_carry;
 pub(crate) mod pair_intake;
+pub(crate) mod pair_proof;
 pub(crate) mod pair_send;
 pub(crate) mod pair_store;
 pub(crate) mod pair_wait;

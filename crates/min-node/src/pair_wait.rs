@@ -70,7 +70,7 @@ pub(crate) enum WaitPayload {
 
 impl WaitPayload {
     /// The bytes it holds, shared with other peers' copies.
-    fn shared(&self) -> &Arc<[u8]> {
+    pub(crate) fn shared(&self) -> &Arc<[u8]> {
         match self {
             Self::Wire(wire) => wire,
             Self::GroupApp { body, .. } => body,
@@ -89,13 +89,53 @@ struct PeerWait {
     progress_at: Instant,
 }
 
+/// Unique payloads held, each counted once however many hold it.
+#[derive(Default)]
+pub(crate) struct SharedBytes {
+    /// Holders of each payload, by its address, and its length.
+    payloads: HashMap<usize, (usize, usize)>,
+    bytes: usize,
+}
+
+impl SharedBytes {
+    /// Whether one more holder of `payload` keeps the bytes within `cap`.
+    pub(crate) fn fits(&self, payload: &Arc<[u8]>, cap: usize) -> bool {
+        self.payloads.contains_key(&payload_key(payload)) || self.bytes + payload.len() <= cap
+    }
+
+    pub(crate) fn hold(&mut self, payload: &Arc<[u8]>) {
+        let entry = self
+            .payloads
+            .entry(payload_key(payload))
+            .or_insert((0, payload.len()));
+        if entry.0 == 0 {
+            self.bytes += payload.len();
+        }
+        entry.0 += 1;
+    }
+
+    pub(crate) fn release(&mut self, payload: &Arc<[u8]>) {
+        let key = payload_key(payload);
+        let Some((holders, len)) = self.payloads.get_mut(&key) else {
+            return;
+        };
+        *holders -= 1;
+        if *holders == 0 {
+            self.bytes -= *len;
+            self.payloads.remove(&key);
+        }
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
 /// The per-peer queues of this node.
 #[derive(Default)]
 pub(crate) struct BundleWait {
     peers: HashMap<Address, PeerWait>,
-    /// Waiting holders of each payload, by its address, and its length.
-    payloads: HashMap<usize, (usize, usize)>,
-    bytes: usize,
+    shared: SharedBytes,
 }
 
 impl BundleWait {
@@ -113,15 +153,10 @@ impl BundleWait {
         {
             return Err(WaitDropped::Cap);
         }
-        let shared = payload.shared();
-        let key = payload_key(shared);
-        if !self.payloads.contains_key(&key) {
-            if self.bytes + shared.len() > NEEDS_BUNDLE_BYTES_MAX {
-                return Err(WaitDropped::Cap);
-            }
-            self.bytes += shared.len();
+        if !self.shared.fits(payload.shared(), NEEDS_BUNDLE_BYTES_MAX) {
+            return Err(WaitDropped::Cap);
         }
-        self.payloads.entry(key).or_insert((0, shared.len())).0 += 1;
+        self.shared.hold(payload.shared());
         self.peers
             .entry(dest)
             .or_insert_with(|| PeerWait {
@@ -165,7 +200,7 @@ impl BundleWait {
         peer.items
             .into_iter()
             .map(|w| {
-                self.release(w.payload.shared());
+                self.shared.release(w.payload.shared());
                 w.payload
             })
             .collect()
@@ -189,21 +224,9 @@ impl BundleWait {
             !peer.items.is_empty()
         });
         for payload in &dropped {
-            self.release(payload.shared());
+            self.shared.release(payload.shared());
         }
         dropped.len()
-    }
-
-    fn release(&mut self, payload: &Arc<[u8]>) {
-        let key = payload_key(payload);
-        let Some((holders, len)) = self.payloads.get_mut(&key) else {
-            return;
-        };
-        *holders -= 1;
-        if *holders == 0 {
-            self.bytes -= *len;
-            self.payloads.remove(&key);
-        }
     }
 }
 

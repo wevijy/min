@@ -41,6 +41,8 @@ pub(crate) struct NodePairs {
     pub(crate) carry: crate::pair_carry::CarryLegs,
     /// Sends waiting for the peer's bundle (§7.1); memory only.
     pub(crate) wait: crate::pair_wait::BundleWait,
+    /// Sends under a pair waiting for their proof (§7.3); memory only.
+    pub(crate) proofs: crate::pair_proof::ProofWait,
     /// The sidecar was read (or found absent or unreadable); until then a
     /// write would replace the pairs on disk with the ones in memory.
     loaded: bool,

@@ -393,6 +393,14 @@ pub struct Metrics {
     pub needs_bundle_dropped_member: AtomicU64,
     /// TASK-170 §5 step 5 at A: a catch-up the builder refused as too large.
     pub group_catchup_too_large: AtomicU64,
+    /// TASK-170 §7.3 at A: an unproven message pushed out by its peer's cap.
+    pub pair_unproven_evicted: AtomicU64,
+    /// TASK-170 §7.3 at A: an unproven message pushed out by the byte ceiling.
+    pub pair_unproven_evicted_bytes: AtomicU64,
+    /// TASK-170 §7.3 at A: a message not recorded, the registry full of peers.
+    pub pair_unproven_overflow: AtomicU64,
+    /// TASK-170 §7.3 at A, gauge: unique resend bytes the registry holds.
+    pub pair_unproven_bytes: AtomicU64,
     /// TASK-170 §3.3 at A: an ack that confirmed an outbound pair.
     pub pair_ack_confirmed: AtomicU64,
     /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
@@ -913,6 +921,10 @@ impl Metrics {
             needs_bundle_dropped_group: self.needs_bundle_dropped_group.load(Ordering::Relaxed),
             needs_bundle_dropped_member: self.needs_bundle_dropped_member.load(Ordering::Relaxed),
             group_catchup_too_large: self.group_catchup_too_large.load(Ordering::Relaxed),
+            pair_unproven_evicted: self.pair_unproven_evicted.load(Ordering::Relaxed),
+            pair_unproven_evicted_bytes: self.pair_unproven_evicted_bytes.load(Ordering::Relaxed),
+            pair_unproven_overflow: self.pair_unproven_overflow.load(Ordering::Relaxed),
+            pair_unproven_bytes: self.pair_unproven_bytes.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
             pair_envelope_opened: self.pair_envelope_opened.load(Ordering::Relaxed),
@@ -1171,6 +1183,10 @@ pub struct MetricsSnapshot {
     pub needs_bundle_dropped_group: u64,
     pub needs_bundle_dropped_member: u64,
     pub group_catchup_too_large: u64,
+    pub pair_unproven_evicted: u64,
+    pub pair_unproven_evicted_bytes: u64,
+    pub pair_unproven_overflow: u64,
+    pub pair_unproven_bytes: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,
     pub pair_envelope_opened: u64,

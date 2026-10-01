@@ -1005,6 +1005,12 @@ pub(super) async fn on_path_retry<T: Transport>(
         .prune_open(|link_id| links.get(link_id).is_some());
     // TASK-170 §7.1: sends waiting for their peer's part B.
     super::drive_bundle_wait(me, transport, events_tx, clock.unix_ms_i64(), now, state).await;
+    // TASK-170 §7.3: unproven sends past the horizon go without a verdict.
+    if !state.pairs.proofs.is_empty() && state.pairs.proofs.expire(now) > 0 {
+        if let Some(sink) = events_tx {
+            sink.set_unproven_bytes(state.pairs.proofs.bytes());
+        }
+    }
     // ANNOUNCE-A3b: подтяжка бандла не уложилась в
     // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
     // доехал). Одно окно на обе фазы: наружу это один

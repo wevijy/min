@@ -563,6 +563,27 @@ impl EventSink {
         field.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-170 §7.3: what a record in the proof registry gave way, and the
+    /// bytes it holds after.
+    pub(crate) fn note_unproven(&self, recorded: &crate::pair_proof::Recorded, bytes: usize) {
+        let m = &self.metrics;
+        m.pair_unproven_evicted
+            .fetch_add(recorded.evicted as u64, Ordering::Relaxed);
+        m.pair_unproven_evicted_bytes
+            .fetch_add(recorded.evicted_bytes as u64, Ordering::Relaxed);
+        if recorded.overflow {
+            m.pair_unproven_overflow.fetch_add(1, Ordering::Relaxed);
+        }
+        self.set_unproven_bytes(bytes);
+    }
+
+    /// TASK-170 §7.3: the unique resend bytes the proof registry holds.
+    pub(crate) fn set_unproven_bytes(&self, bytes: usize) {
+        self.metrics
+            .pair_unproven_bytes
+            .store(bytes as u64, Ordering::Relaxed);
+    }
+
     /// TASK-170 §7.1: `count` sends of one kind in the bundle wait.
     pub(crate) fn note_bundle_wait(&self, counter: crate::pair_wait::WaitCounter, count: usize) {
         use crate::pair_wait::WaitCounter as W;

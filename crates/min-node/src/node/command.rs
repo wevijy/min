@@ -1965,7 +1965,8 @@ pub(super) async fn handle_command<T: Transport>(
             // TASK-170 §5 step 5: a member who waits for its part B gets the
             // plaintext, shared by all who wait, and a catch-up on release —
             // the ciphertext would not open after a Commit or five newer
-            // messages of ours.
+            // messages of ours. The same plaintext is what a dead pair
+            // resends (§7.3).
             let waiting_group_id: Arc<[u8]> = Arc::from(group_id.as_slice());
             let waiting_body: Arc<[u8]> = Arc::from(plaintext.as_slice());
             for cred in &recipients {
@@ -2002,7 +2003,7 @@ pub(super) async fn handle_command<T: Transport>(
                 } else {
                     let signed_lxmf =
                         min_lxmf::build_mls_app_msg(me, dest_hash, now_f64, &group_id, &ciphertext);
-                    send_opportunistic(
+                    let sent = send_opportunistic(
                         transport,
                         me,
                         dest_hash,
@@ -2019,7 +2020,22 @@ pub(super) async fn handle_command<T: Transport>(
                             &mut state.pairs,
                         )),
                     )
-                    .await
+                    .await;
+                    // TASK-170 §7.3: if it went under a pair, a dead pair
+                    // resends it as a catch-up; the plaintext is the one Arc.
+                    let recorded = state.pairs.proofs.attach_resend(
+                        &dest_hash,
+                        &min_identity::full_hash(&signed_lxmf),
+                        crate::pair_wait::WaitPayload::GroupApp {
+                            group_id: Arc::clone(&waiting_group_id),
+                            msg_ts_ms,
+                            body: Arc::clone(&waiting_body),
+                        },
+                    );
+                    if let Some(sink) = events_tx {
+                        sink.note_unproven(&recorded, state.pairs.proofs.bytes());
+                    }
+                    sent
                 };
                 match outcome {
                     OpportunisticSend::Sent => wire_sent += 1,

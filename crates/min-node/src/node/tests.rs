@@ -7292,6 +7292,35 @@ mod pair_carry_direct_tests {
                 .expect("upsert");
         }
 
+        /// A's pair to B, confirmed.
+        fn confirm_pair(&mut self) {
+            use min_crypto::pair_envelope::{pair_ack, PAIR_SEED_LEN};
+            let seed = [0x5E; PAIR_SEED_LEN];
+            let now = Clock::real().unix_ms() / 1000;
+            self.state.pairs.registry.start_outbound(
+                self.bob_dest.hash,
+                min_ratchet::pair_registry::OutboundPair {
+                    seed: Zeroizing::new(seed),
+                    established_at: now,
+                    expires_at: min_ratchet::pair_secret::pair_expires_at(now, u64::MAX),
+                    confirmed: false,
+                },
+            );
+            assert!(self
+                .state
+                .pairs
+                .registry
+                .confirm_ack(&pair_ack(&seed))
+                .is_some());
+        }
+
+        /// `signer` proves `frame` to A.
+        fn prove(&mut self, frame: &[u8], signer: &PrivateIdentity) {
+            let hash = min_packet::compute_packet_hash(frame).expect("hash");
+            let proof = min_packet::ProofPacket::build(hash, min_packet::ProofKind::Packet, signer);
+            super::recv::on_proof(proof, &self.sink, &mut self.state);
+        }
+
         async fn release(&mut self) -> bool {
             super::release_bundle_wait(
                 self.bob_dest.hash,
@@ -7981,6 +8010,65 @@ mod pair_carry_direct_tests {
             (m.needs_bundle_dropped_group, m.needs_bundle_released),
             (1, 0)
         );
+    }
+
+    /// §7.3: a message under the confirmed pair waits for its proof; B's
+    /// proof takes it out, a proof signed by another does not.
+    #[tokio::test]
+    async fn a_send_under_the_pair_waits_for_its_proof() {
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        let wire = scene.message(b"proved");
+        scene.send(&wire).await;
+        let [frame] = &scene.out.take()[..] else {
+            panic!("one packet")
+        };
+        let bob = scene.bob_dest.hash;
+        assert_eq!(scene.state.pairs.proofs.unproven(&bob), 1);
+        scene.prove(frame, &PrivateIdentity::generate());
+        assert_eq!(scene.state.pairs.proofs.unproven(&bob), 1, "not B's");
+        let bob_id = std::mem::replace(&mut scene.bob, PrivateIdentity::generate());
+        scene.prove(frame, &bob_id);
+        assert_eq!(scene.state.pairs.proofs.unproven(&bob), 0);
+    }
+
+    /// §7.3: a cut under the pair is one entry, proved by its data parts —
+    /// a part rebuilt from parity sends no proof.
+    #[tokio::test]
+    async fn a_cut_under_the_pair_is_proved_by_its_data_parts() {
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        let wire =
+            min_lxmf::build_mls_commit(&scene.alice, scene.bob_dest.hash, 1.0, &[0x5A; 3000])
+                .expect("fits the cap");
+        scene.send(&wire).await;
+        let frames = scene.out.take();
+        assert!(frames.len() >= 3, "cut with parity: {}", frames.len());
+        let bob = scene.bob_dest.hash;
+        assert_eq!(scene.state.pairs.proofs.unproven(&bob), 1, "one message");
+        let bob_id = std::mem::replace(&mut scene.bob, PrivateIdentity::generate());
+        let (parity, data) = frames.split_last().expect("parts");
+        scene.prove(parity, &bob_id);
+        for part in &data[..data.len() - 2] {
+            scene.prove(part, &bob_id);
+        }
+        assert_eq!(scene.state.pairs.proofs.unproven(&bob), 1, "one short");
+        scene.prove(&data[data.len() - 1], &bob_id);
+        assert_eq!(scene.state.pairs.proofs.unproven(&bob), 0);
+    }
+
+    /// §7.3: a group message under the pair keeps its plaintext for a
+    /// resend; nothing else under the pair does yet.
+    #[tokio::test]
+    async fn a_group_message_under_the_pair_keeps_its_plaintext() {
+        let mut scene = Scene::new();
+        let gid = scene.group_with_bob();
+        scene.confirm_pair();
+        scene.send_group(&gid, b"hi").await;
+        assert_eq!(scene.out.take().len(), 1, "one packet");
+        assert_eq!(scene.state.pairs.proofs.unproven(&scene.bob_dest.hash), 1);
+        assert_eq!(scene.state.pairs.proofs.bytes(), 2);
+        assert_eq!(scene.metrics.snapshot().pair_unproven_bytes, 2);
     }
 
     #[tokio::test]

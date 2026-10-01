@@ -12,6 +12,9 @@ pub(super) fn on_proof(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    if super::prove_unproven(&proof, events_tx, state) {
+        return;
+    }
     if let Some(outcome) = handle_incoming_proof(&proof, &state.store, &state.path_table) {
         if let Some(send_id) = outcome.send_id {
             emit(

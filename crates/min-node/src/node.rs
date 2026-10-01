@@ -10899,7 +10899,7 @@ async fn send_group_meta_segmented<T: Transport>(
     // TASK-170 §4: the confirmed pair the whole message was sealed under;
     // each fragment is sealed under it too.
     pair_seed: Option<&[u8; min_crypto::pair_envelope::PAIR_SEED_LEN]>,
-) -> Option<usize> {
+) -> Option<CutSent> {
     // Тот же `parse_carried`, что у приёмной стороны: собственный wire с
     // Welcome'ом за cap'ом одиночного пакета иначе прочитался бы здесь как
     // «не групповая мета», и негабарит уехал бы одним кадром вместо нарезки.
@@ -10948,6 +10948,7 @@ async fn send_group_meta_segmented<T: Transport>(
     let timestamp = now_ms as f64 / 1000.0;
     let mut lost = 0usize;
     let mut retries = 0usize;
+    let mut packets = Vec::with_capacity(total);
     let dropped_before = transport.dropped_frames();
     let to_send = data_chunks
         .iter()
@@ -10969,6 +10970,7 @@ async fn send_group_meta_segmented<T: Transport>(
             None => min_crypto::encrypt(recipient_pub, &frag),
         };
         let wire = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE).to_bytes();
+        packets.extend(min_packet::compute_packet_hash(&wire));
         // Различитель самой нарезки: если хоть один фрагмент вылез за бюджет,
         // лечение не состоялось, и молчать об этом нельзя — снаружи это
         // выглядело бы ровно как вылеченный дефект.
@@ -11030,7 +11032,10 @@ async fn send_group_meta_segmented<T: Transport>(
         chunk = GROUP_META_FRAG_CHUNK_BYTES,
         "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: групповая мета нарезана"
     );
-    Some(total)
+    Some(CutSent {
+        packets,
+        need: n_data,
+    })
 }
 
 /// TASK-170 §3.1: the direct leg. A Link to `dest_hash` raised here that
@@ -11704,7 +11709,7 @@ async fn send_opportunistic<T: Transport>(
                 return OpportunisticSend::Sent;
             }
         }
-        if send_group_meta_segmented(
+        if let Some(cut) = send_group_meta_segmented(
             transport,
             me,
             dest_hash,
@@ -11714,8 +11719,10 @@ async fn send_opportunistic<T: Transport>(
             pair_seed.as_deref(),
         )
         .await
-        .is_some()
         {
+            if let (Some(p), true) = (push.as_mut(), pair_seed.is_some()) {
+                note_unproven(p, events_tx, dest_hash, signed_lxmf, cut.packets, cut.need);
+            }
             return OpportunisticSend::Sent;
         }
         tracing::warn!(
@@ -11731,6 +11738,11 @@ async fn send_opportunistic<T: Transport>(
     // = best-effort хинт ушёл в никуда. Не ошибка (реальные сообщения идут
     // через reliable outbox), но ПОЧЕМУ именно ноль — вопрос с разными
     // лечениями, и до `QUEUE-2` он оставался без ответа.
+    // TASK-170 §7.3: what went under the confirmed pair waits for its proof.
+    if let (Some(p), true) = (push.as_mut(), pair_seed.is_some()) {
+        let packets = min_packet::compute_packet_hash(&wire).into_iter().collect();
+        note_unproven(p, events_tx, dest_hash, signed_lxmf, packets, 1);
+    }
     let dropped_before = transport.dropped_frames();
     let sent = transport.broadcast(wire).await;
     if sent == 0 {
@@ -11743,6 +11755,59 @@ async fn send_opportunistic<T: Transport>(
         );
     }
     OpportunisticSend::Sent
+}
+
+/// TASK-170 §7.3: `signed_lxmf` went to `dest_hash` under its confirmed pair
+/// in `packets`, and waits for `need` of their proofs.
+fn note_unproven(
+    push: &mut MetaResourcePush<'_>,
+    events_tx: &Option<EventSink>,
+    dest_hash: [u8; ADDRESS_LEN],
+    signed_lxmf: &[u8],
+    packets: Vec<[u8; min_identity::TRUNCATED_HASH_LEN]>,
+    need: usize,
+) {
+    let recorded = push.pairs.proofs.record(
+        dest_hash,
+        min_identity::full_hash(signed_lxmf),
+        packets,
+        need,
+        tokio::time::Instant::now(),
+    );
+    if let Some(sink) = events_tx {
+        sink.note_unproven(&recorded, push.pairs.proofs.bytes());
+    }
+}
+
+/// TASK-170 §7.3: a proof of a packet that went under a pair, checked
+/// against the peer it went to. `true` when it proved its message.
+fn prove_unproven(
+    proof: &min_packet::ProofPacket,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> bool {
+    let Some(peer) = state.pairs.proofs.peer_of(&proof.packet_hash) else {
+        return false;
+    };
+    let identity =
+        crate::pq_bundle_session::bound_identity(&peer, &state.path_table, Some(&state.store));
+    if !identity.is_some_and(|identity| proof.verify(&identity)) {
+        debug!(peer = %hex::encode(peer), "TASK-170: a proof not by its peer — ignored");
+        return false;
+    }
+    let proved = state.pairs.proofs.on_proof(&proof.packet_hash);
+    if let Some(sink) = events_tx {
+        sink.set_unproven_bytes(state.pairs.proofs.bytes());
+    }
+    proved
+}
+
+/// What [`send_group_meta_segmented`] sent: its parts, and how many proofs
+/// prove the message — `n_data` with parity, since a part rebuilt from it
+/// sends none; every part without.
+struct CutSent {
+    packets: Vec<[u8; min_identity::TRUNCATED_HASH_LEN]>,
+    need: usize,
 }
 
 /// `QUEUE-3`: удержать быструю очередь 1-1 в двух потолках перед вставкой
