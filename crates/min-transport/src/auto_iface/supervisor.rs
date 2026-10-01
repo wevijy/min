@@ -26,7 +26,8 @@ use tracing::{debug, info, warn};
 
 use super::discovery::{own_announce_token, DiscoveryHandle, OwnInterface};
 use super::group::{
-    scope_matches_interface, unicast_discovery_port, MAX_PEERS, PEERING_HASH_LEN, PEER_JOB_INTERVAL,
+    scope_matches_interface, unicast_discovery_port, MAX_PEERS, MAX_UNCONFIRMED_PER_SCOPE,
+    PEERING_HASH_LEN, PEER_JOB_INTERVAL,
 };
 use super::iface::InterfaceLabel;
 use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
@@ -51,7 +52,16 @@ pub struct SupervisorHandle {
     /// правилу «все background-задачи AutoInterface в одном handle».
     pub unicast_recv_task: JoinHandle<()>,
     pub coordinator_task: JoinHandle<()>,
+    /// `TASK-204`: the data plane reports here every `(sender, scope_id)`
+    /// whose frame passed its gates, and the table stops letting newcomers
+    /// displace that peer ([`PeerTable::confirm`]). Fed with `try_send`: a
+    /// report lost to a full channel is repeated by the peer's next frame.
+    pub confirmations: mpsc::Sender<(Ipv6Addr, u32)>,
 }
+
+/// Capacity of [`SupervisorHandle::confirmations`]; the same as the other
+/// channels of this module.
+const CONFIRMATIONS_CAPACITY: usize = 64;
 
 /// Фраза для события несущей.
 ///
@@ -169,6 +179,7 @@ pub fn start(
     label: Arc<InterfaceLabel>,
 ) -> SupervisorHandle {
     let (peer_tx, peer_rx) = mpsc::channel::<PeerEvent>(64);
+    let (confirm_tx, mut confirm_rx) = mpsc::channel::<(Ipv6Addr, u32)>(CONFIRMATIONS_CAPACITY);
     let mcast_recv_task = discovery.mcast_recv_task;
     let announce_tasks = discovery.announce_tasks;
     let address_tasks = discovery.address_tasks;
@@ -193,6 +204,8 @@ pub fn start(
         // Доклад идёт на тике, а не на отказе: под флудом отказ приходит на
         // каждую датаграмму, и строка на отказ была бы вторым усилителем.
         let mut rejections_reported: u64 = 0;
+        // `TASK-204`: the same, for displacements.
+        let mut evictions_reported: u64 = 0;
         let mut peer_jobs = tokio::time::interval(PEER_JOB_INTERVAL);
         peer_jobs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -205,11 +218,20 @@ pub fn start(
                         warn!("discovery channel closed, supervisor exiting");
                         return;
                     };
-                    if let Some(peer_event) = table.apply_event(event) {
+                    let connected = table.apply_event(event);
+                    // `TASK-204`: a displaced peer leaves the data plane's
+                    // live set before the newcomer joins it.
+                    let displaced = table.take_evicted().into_iter().map(PeerEvent::Disconnected);
+                    for peer_event in displaced.chain(connected) {
                         if peer_tx.send(peer_event).await.is_err() {
                             debug!("peer_events receiver dropped, supervisor exiting");
                             return;
                         }
+                    }
+                }
+                Some((addr, scope_id)) = confirm_rx.recv() => {
+                    if table.confirm(addr, scope_id) {
+                        debug!(%addr, scope_id, "auto_iface: peer confirmed by traffic");
                     }
                 }
                 _ = peer_jobs.tick() => {
@@ -246,6 +268,19 @@ pub fn start(
                         );
                         rejections_reported = rejected_now;
                     }
+                    let evicted_now = table.evicted();
+                    if evicted_now > evictions_reported {
+                        warn!(
+                            since_last_tick = evicted_now - evictions_reported,
+                            total = evicted_now,
+                            quota = MAX_UNCONFIRMED_PER_SCOPE,
+                            "auto_iface: new neighbours displace unconfirmed ones — the \
+                             interface's quota of peers without accepted traffic is full; \
+                             either many nodes appeared at once, or someone is naming \
+                             new source addresses"
+                        );
+                        evictions_reported = evicted_now;
+                    }
 
                     for addr in outcome.disconnected {
                         let _ = peer_tx.send(PeerEvent::Disconnected(addr)).await;
@@ -277,6 +312,7 @@ pub fn start(
         address_tasks,
         unicast_recv_task,
         coordinator_task,
+        confirmations: confirm_tx,
     }
 }
 

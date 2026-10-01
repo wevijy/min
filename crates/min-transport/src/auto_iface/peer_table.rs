@@ -33,6 +33,19 @@ pub struct PeerState {
     pub last_reverse_sent: Option<Instant>,
 }
 
+/// `TASK-204`: what the table keeps about a peer beyond [`PeerState`].
+#[derive(Debug)]
+struct Entry {
+    state: PeerState,
+    /// A data frame from this peer passed the data plane's gates. Only an
+    /// unconfirmed entry can be displaced by a newcomer.
+    confirmed: bool,
+    /// Admission order. The displaced entry is the OLDEST unconfirmed one, not
+    /// the least recently heard: a spoofer refreshes its sources faster than
+    /// any real peer announces, so recency would always pick the real one.
+    admitted: u64,
+}
+
 /// Событие peer table'а наружу (для CLI logging / observability).
 #[derive(Clone, Debug)]
 pub enum PeerEvent {
@@ -220,7 +233,7 @@ impl CarrierDetector {
 /// Pure-state peer registry. Не владеет сокетами и не имеет background task'ов;
 /// сетевые действия делает caller, опираясь на [`TickOutcome`].
 pub struct PeerTable {
-    peers: HashMap<Ipv6Addr, PeerState>,
+    peers: HashMap<Ipv6Addr, Entry>,
     timeout: Duration,
     reverse_interval: Duration,
     /// `IFACE-AUTO-MULTI-REMAINDER` (4): one carrier detector per adopted
@@ -235,6 +248,16 @@ pub struct PeerTable {
     /// неотличим от «никто не приходил» — правило проекта про молчаливые
     /// гашения; здесь счётчик и есть весь прибор.
     rejected: u64,
+    /// `TASK-204`: quota of unconfirmed entries per scope.
+    max_unconfirmed_per_scope: usize,
+    /// `TASK-204`: unconfirmed entries displaced by newcomers. Like
+    /// `rejected`, the counter is the instrument: displacement under a flood
+    /// is otherwise indistinguishable from ordinary peer churn.
+    evicted: u64,
+    /// Displaced addresses not yet taken by [`Self::take_evicted`]; the caller
+    /// owes each one a [`PeerEvent::Disconnected`].
+    evicted_pending: Vec<Ipv6Addr>,
+    next_admission: u64,
 }
 
 impl PeerTable {
@@ -246,6 +269,10 @@ impl PeerTable {
             carriers: vec![CarrierDetector::new()],
             max_peers: super::group::MAX_PEERS,
             rejected: 0,
+            max_unconfirmed_per_scope: super::group::MAX_UNCONFIRMED_PER_SCOPE,
+            evicted: 0,
+            evicted_pending: Vec::new(),
+            next_admission: 0,
         }
     }
 
@@ -290,8 +317,8 @@ impl PeerTable {
             return None;
         };
         match self.peers.get_mut(&addr) {
-            Some(state) if state.scope_id == scope_id => {
-                state.last_heard = at;
+            Some(entry) if entry.state.scope_id == scope_id => {
+                entry.state.last_heard = at;
                 None
             }
             // `IFACE-AUTO-MULTI-REMAINDER` (1): the same address on ANOTHER of
@@ -308,12 +335,7 @@ impl PeerTable {
             // dead end on its send side.
             Some(_) => None,
             None => {
-                // `AUTOIFACE-PEER-TABLE-UNCAPPED`. Отказ, а не вытеснение:
-                // вытеснение по `last_heard` атакующий выигрывает всегда —
-                // он свежее любого настоящего соседа. При отказе он не может
-                // ни выбить уже известного пира, ни получить обратный анонс
-                // на выбранный им адрес, а записи истекают за `PEERING_TIMEOUT`.
-                if self.peers.len() >= self.max_peers {
+                if !self.make_room(scope_id) {
                     self.rejected += 1;
                     return None;
                 }
@@ -325,10 +347,74 @@ impl PeerTable {
                     // reverse_interval, а не мгновенно при first_seen.
                     last_reverse_sent: Some(at),
                 };
-                self.peers.insert(addr, state.clone());
+                self.next_admission += 1;
+                self.peers.insert(
+                    addr,
+                    Entry {
+                        state: state.clone(),
+                        confirmed: false,
+                        admitted: self.next_admission,
+                    },
+                );
                 Some(PeerEvent::Connected(state))
             }
         }
+    }
+
+    /// Free a slot for a newcomer on `scope_id`; `false` — refuse it.
+    ///
+    /// `AUTOIFACE-PEER-TABLE-UNCAPPED` refused every newcomer above the cap,
+    /// so a spoofed flood locked real peers out (`TASK-204`). Now a full
+    /// quota or a full table displaces the OLDEST unconfirmed entry of the
+    /// newcomer's own scope. Recency is still not the criterion — a spoofer
+    /// is fresher than any real neighbour — and the displacement never reaches
+    /// a confirmed peer or another interface: a flood on one segment churns
+    /// only its own unconfirmed quota. Refusal remains when that scope has no
+    /// unconfirmed entry to give up.
+    fn make_room(&mut self, scope_id: u32) -> bool {
+        let mut unconfirmed_here = 0usize;
+        let mut oldest: Option<(u64, Ipv6Addr)> = None;
+        for (addr, entry) in &self.peers {
+            if entry.confirmed || entry.state.scope_id != scope_id {
+                continue;
+            }
+            unconfirmed_here += 1;
+            if oldest.is_none_or(|(admitted, _)| entry.admitted < admitted) {
+                oldest = Some((entry.admitted, *addr));
+            }
+        }
+        if self.peers.len() < self.max_peers && unconfirmed_here < self.max_unconfirmed_per_scope {
+            return true;
+        }
+        let Some((_, victim)) = oldest else {
+            return false;
+        };
+        self.peers.remove(&victim);
+        self.evicted += 1;
+        self.evicted_pending.push(victim);
+        true
+    }
+
+    /// `TASK-204`: a data frame from `(addr, scope_id)` passed the data plane's
+    /// gates. The entry leaves the unconfirmed quota and can no longer be
+    /// displaced by a newcomer; it still expires on silence like any other.
+    ///
+    /// Returns `true` only on the transition. An address the table does not
+    /// hold, or holds on another interface, confirms nothing.
+    pub fn confirm(&mut self, addr: Ipv6Addr, scope_id: u32) -> bool {
+        match self.peers.get_mut(&addr) {
+            Some(entry) if entry.state.scope_id == scope_id && !entry.confirmed => {
+                entry.confirmed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `TASK-204`: addresses displaced since the last call. Each is owed a
+    /// [`PeerEvent::Disconnected`], or the data plane keeps sending to it.
+    pub fn take_evicted(&mut self) -> Vec<Ipv6Addr> {
+        std::mem::take(&mut self.evicted_pending)
     }
 
     /// Один тик peer_jobs. Удаляет expired пиров; собирает кандидатов на реверс.
@@ -337,7 +423,8 @@ impl PeerTable {
         let timeout = self.timeout;
         let reverse_interval = self.reverse_interval;
 
-        self.peers.retain(|addr, state| {
+        self.peers.retain(|addr, entry| {
+            let state = &entry.state;
             if now.duration_since(state.last_heard) > timeout {
                 outcome.disconnected.push(*addr);
                 return false;
@@ -363,13 +450,13 @@ impl PeerTable {
     /// Отметить что реверс к `addr` был отправлен в момент `at`.
     /// Вызывать после реального `socket.send_to(&hash, ...)`.
     pub fn mark_reverse_sent(&mut self, addr: Ipv6Addr, at: Instant) {
-        if let Some(state) = self.peers.get_mut(&addr) {
-            state.last_reverse_sent = Some(at);
+        if let Some(entry) = self.peers.get_mut(&addr) {
+            entry.state.last_reverse_sent = Some(at);
         }
     }
 
     pub fn peers(&self) -> impl Iterator<Item = &PeerState> {
-        self.peers.values()
+        self.peers.values().map(|entry| &entry.state)
     }
 
     pub fn len(&self) -> usize {
@@ -380,6 +467,12 @@ impl PeerTable {
     /// потолком за жизнь таблицы. Монотонно растёт.
     pub fn rejected(&self) -> u64 {
         self.rejected
+    }
+
+    /// `TASK-204`: how many unconfirmed entries newcomers displaced over the
+    /// table's life. Monotonic.
+    pub fn evicted(&self) -> u64 {
+        self.evicted
     }
 
     pub fn is_empty(&self) -> bool {
@@ -509,6 +602,10 @@ mod tests {
     /// «не упало». `offered` считает поданные события, `Connected` —
     /// заведённых пиров; их разность обязана сойтись с `rejected()`, иначе
     /// событие погасло где-то ещё и вывод читать нельзя.
+    ///
+    /// `TASK-204`: a newcomer now displaces the oldest UNCONFIRMED entry of
+    /// its scope, so a refusal needs a table with nothing to give up — every
+    /// entry confirmed by traffic. Each peer below is confirmed on admission.
     #[test]
     fn the_peer_table_refuses_new_peers_above_the_cap() {
         use super::super::group::MAX_PEERS;
@@ -527,8 +624,10 @@ mod tests {
                 Some(PeerEvent::Connected(_))
             ) {
                 connected += 1;
+                assert!(table.confirm(addr.parse().unwrap(), 2));
             }
         }
+        assert_eq!(table.evicted(), 0, "a confirmed peer is never displaced");
 
         assert_eq!(offered, MAX_PEERS + extra, "поданы все источники сцены");
         assert_eq!(
@@ -552,8 +651,42 @@ mod tests {
         );
     }
 
+    /// `TASK-204` (AUTOIFACE-PEER-TABLE-SPOOF): a LAN neighbour names
+    /// `MAX_PEERS` spoofed link-local sources — the peering hash proves only
+    /// knowledge of the public default group id — and a real peer that
+    /// arrives afterwards must still be admitted.
+    ///
+    /// Execution proof: the newcomer's own `Connected` is required, and the
+    /// table is read back for its address; the flood is counted as offered.
+    #[test]
+    fn a_spoofed_flood_does_not_lock_a_real_newcomer_out() {
+        use super::super::group::MAX_PEERS;
+
+        let mut table = PeerTable::with_default_timings();
+        let now = Instant::now();
+        let mut offered = 0usize;
+        for i in 0..MAX_PEERS {
+            table.apply_event(alive(&format!("fe80::1:{:x}", i + 1), 2, now));
+            offered += 1;
+        }
+        assert_eq!(offered, MAX_PEERS, "the whole flood was offered");
+
+        let real: Ipv6Addr = "fe80::beef".parse().unwrap();
+        let event = table.apply_event(alive("fe80::beef", 2, now));
+        assert!(
+            matches!(&event, Some(PeerEvent::Connected(state)) if state.addr == real),
+            "after {offered} spoofed sources the real newcomer got {event:?}, not Connected"
+        );
+        assert!(
+            table.peers().any(|peer| peer.addr == real),
+            "the real newcomer is in the table"
+        );
+        assert!(table.len() <= MAX_PEERS, "the cap still holds");
+    }
+
     /// Контроль на той же сцене: ниже потолка отказов нет ни одного —
     /// значит различитель это потолок, а не что-либо ещё в стенде.
+    /// Peers are confirmed on admission, as in the arm above.
     #[test]
     fn below_the_cap_every_peer_is_accepted() {
         use super::super::group::MAX_PEERS;
@@ -563,6 +696,7 @@ mod tests {
         for i in 0..MAX_PEERS {
             let addr = format!("fe80::{:x}", i + 1);
             table.apply_event(alive(&addr, 2, now));
+            table.confirm(addr.parse().unwrap(), 2);
         }
         assert_eq!(table.len(), MAX_PEERS);
         assert_eq!(
@@ -570,6 +704,121 @@ mod tests {
             0,
             "ровно до потолка отказов быть не должно"
         );
+        assert_eq!(table.evicted(), 0, "nor any displacement");
+    }
+
+    /// Offer `count` spoofed sources `fe80::<tag>:<n>` on `scope_id`; return
+    /// how many were admitted. The count is what the arms read, so a flood
+    /// that silently never ran cannot pass for one that was absorbed.
+    fn flood(table: &mut PeerTable, tag: u16, scope_id: u32, count: usize, at: Instant) -> usize {
+        (0..count)
+            .filter(|n| {
+                let addr = format!("fe80::{tag:x}:{:x}", n + 1);
+                matches!(
+                    table.apply_event(alive(&addr, scope_id, at)),
+                    Some(PeerEvent::Connected(_))
+                )
+            })
+            .count()
+    }
+
+    /// `TASK-204`, the second half of the fix: a peer whose traffic was
+    /// accepted survives a flood that goes on after it. The control on the
+    /// same scene is the unconfirmed peer next to it, which the flood does
+    /// displace — so survival is about confirmation, not about the flood
+    /// being too small to reach it.
+    #[test]
+    fn a_peer_confirmed_by_traffic_survives_a_continued_flood() {
+        use super::super::group::MAX_PEERS;
+
+        let mut table = PeerTable::with_default_timings();
+        let now = Instant::now();
+        let real: Ipv6Addr = "fe80::beef".parse().unwrap();
+        let idle: Ipv6Addr = "fe80::cafe".parse().unwrap();
+        table.apply_event(alive("fe80::beef", 2, now));
+        table.apply_event(alive("fe80::cafe", 2, now));
+        assert!(table.confirm(real, 2), "the transition to confirmed ran");
+        assert!(!table.confirm(real, 2), "and only once");
+
+        let flooded = flood(&mut table, 1, 2, 4 * MAX_PEERS, now);
+        assert_eq!(
+            flooded,
+            4 * MAX_PEERS,
+            "every spoofed source got a slot in turn"
+        );
+
+        assert!(
+            table.peers().any(|peer| peer.addr == real),
+            "the confirmed peer was displaced by {flooded} spoofed sources"
+        );
+        assert!(
+            !table.peers().any(|peer| peer.addr == idle),
+            "control: the unconfirmed peer next to it is displaced"
+        );
+        let evicted = table.take_evicted();
+        assert_eq!(
+            evicted.len() as u64,
+            table.evicted(),
+            "every displacement is reported"
+        );
+        assert!(
+            evicted.contains(&idle),
+            "the displaced control is among them"
+        );
+        assert!(!evicted.contains(&real));
+        assert!(table.len() <= MAX_PEERS);
+    }
+
+    /// `TASK-204`, the cap per scope: a flood on one interface churns only
+    /// that interface's unconfirmed quota. An unconfirmed peer of another
+    /// interface is neither displaced nor kept out.
+    #[test]
+    fn a_flood_on_one_interface_does_not_reach_another() {
+        use super::super::group::{MAX_PEERS, MAX_UNCONFIRMED_PER_SCOPE};
+
+        let mut table = PeerTable::with_default_timings();
+        let now = Instant::now();
+        let other: Ipv6Addr = "fe80::3:1".parse().unwrap();
+        table.apply_event(alive("fe80::3:1", 3, now));
+
+        let flooded = flood(&mut table, 1, 2, 4 * MAX_PEERS, now);
+        assert_eq!(flooded, 4 * MAX_PEERS);
+        let on_flooded_scope = table.peers().filter(|peer| peer.scope_id == 2).count();
+        assert_eq!(
+            on_flooded_scope, MAX_UNCONFIRMED_PER_SCOPE,
+            "the flood holds exactly its own scope's quota"
+        );
+
+        assert!(
+            table.peers().any(|peer| peer.addr == other),
+            "the other interface's peer was displaced"
+        );
+        match table.apply_event(alive("fe80::3:2", 3, now)) {
+            Some(PeerEvent::Connected(state)) => assert_eq!(state.scope_id, 3),
+            other => panic!("a newcomer on the quiet interface got {other:?}"),
+        }
+        assert_eq!(table.rejected(), 0);
+    }
+
+    /// `TASK-204`: confirmation is bound to the entry's own interface, like
+    /// the data gate. The same address on another scope, or one the table
+    /// does not hold, confirms nothing.
+    #[test]
+    fn confirmation_needs_the_entrys_own_interface() {
+        let mut table = PeerTable::with_default_timings();
+        let now = Instant::now();
+        let addr: Ipv6Addr = "fe80::1".parse().unwrap();
+        table.apply_event(alive("fe80::1", 2, now));
+
+        assert!(
+            !table.confirm(addr, 3),
+            "another interface confirms nothing"
+        );
+        assert!(
+            !table.confirm("fe80::2".parse().unwrap(), 2),
+            "nor an unknown address"
+        );
+        assert!(table.confirm(addr, 2), "control: its own interface does");
     }
 
     #[test]

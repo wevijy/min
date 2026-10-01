@@ -286,6 +286,13 @@ pub(crate) fn source_verdict(
 /// бюджета). Бюджет заряжается ТОЛЬКО на кадрах, реально попадающих в дорогой
 /// путь: дешёвый гейт по источнику (`source_verdict`) стоит раньше и его не
 /// трогает.
+///
+/// `confirmations` (`TASK-204`): every frame that passed all the gates above
+/// and parsed reports its `(sender, scope_id)` to the supervisor, which then
+/// stops letting newcomers displace that peer. `try_send`, never `.await`: a
+/// full channel must not stall the data plane, and the peer's next frame
+/// repeats a lost report.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn recv_loop(
     sock: Arc<UdpSocket>,
     own_addrs: Vec<watch::Receiver<Ipv6Addr>>,
@@ -294,6 +301,7 @@ pub(crate) async fn recv_loop(
     mut ifac_budget: IfacVerifyBudget,
     tx: mpsc::Sender<(Ipv6Addr, u32, IncomingPacket)>,
     drops: Arc<DataDropCounts>,
+    confirmations: mpsc::Sender<(Ipv6Addr, u32)>,
 ) {
     let ifac_configured = ifac.is_some();
     let mut buf = vec![0u8; RECV_BUF];
@@ -362,6 +370,7 @@ pub(crate) async fn recv_loop(
 
         match try_parse_packet(&raw) {
             Some(packet) => {
+                let _ = confirmations.try_send((sender, scope_id));
                 if tx.send((sender, scope_id, packet)).await.is_err() {
                     return;
                 }
@@ -542,12 +551,27 @@ mod tests {
         raw: Vec<u8>,
         peers: super::super::LivePeers,
     ) -> bool {
+        delivered_and_confirmed(tx_ifac, rx_ifac, raw, peers)
+            .await
+            .0
+    }
+
+    /// The same scene, plus what the loop reported on `confirmations`
+    /// (`TASK-204`) — read only after the delivery window, so a report that
+    /// comes with the frame is not missed.
+    async fn delivered_and_confirmed(
+        tx_ifac: Option<IfacContext>,
+        rx_ifac: Option<IfacContext>,
+        raw: Vec<u8>,
+        peers: super::super::LivePeers,
+    ) -> (bool, Option<(Ipv6Addr, u32)>) {
         let sender = build_data_socket(0).expect("bind sender");
         let listener = Arc::new(build_data_socket(0).expect("bind listener"));
         let listener_port = listener.local_addr().unwrap().port();
 
         let (_addr_tx, addr_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
         let (packets_tx, mut packets_rx) = mpsc::channel(4);
+        let (confirm_tx, mut confirm_rx) = mpsc::channel(4);
         let task = tokio::spawn(recv_loop(
             listener,
             vec![addr_rx],
@@ -556,6 +580,7 @@ mod tests {
             IfacVerifyBudget::default(),
             packets_tx,
             Arc::new(DataDropCounts::default()),
+            confirm_tx,
         ));
 
         // Обёртка — там же, где её делает `AutoInterfaceHandle`: до `send_to`.
@@ -572,7 +597,34 @@ mod tests {
         const DELIVERY_WINDOW: Duration = Duration::from_millis(1500);
         let outcome = tokio::time::timeout(DELIVERY_WINDOW, packets_rx.recv()).await;
         task.abort();
-        matches!(outcome, Ok(Some((_, _, IncomingPacket::Announce(_)))))
+        let delivered = matches!(outcome, Ok(Some((_, _, IncomingPacket::Announce(_)))));
+        (delivered, confirm_rx.try_recv().ok())
+    }
+
+    /// `TASK-204` on a real socket: a frame the gates accept confirms its
+    /// sender to the supervisor; a frame the source gate refuses confirms
+    /// nothing. Same bytes and sockets in both arms, only the peer table
+    /// differs — and the accepting arm must also have delivered, so the
+    /// missing report in the refusing arm is about the gate, not the bench.
+    #[tokio::test]
+    async fn only_an_accepted_frame_confirms_its_sender() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"confirm").to_bytes();
+        let loopback: Ipv6Addr = "::1".parse().unwrap();
+
+        let (delivered, confirmed) =
+            delivered_and_confirmed(None, None, raw.clone(), loopback_peers()).await;
+        assert!(
+            delivered,
+            "control: the frame from a known peer is delivered"
+        );
+        assert_eq!(confirmed, Some((loopback, 0)), "and confirms its sender");
+
+        let empty = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+        let (delivered, confirmed) = delivered_and_confirmed(None, None, raw, empty).await;
+        assert!(!delivered, "an unknown source is refused");
+        assert_eq!(confirmed, None, "and a refused frame confirms nothing");
     }
 
     /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` на настоящем сокете.
@@ -1054,6 +1106,7 @@ mod tests {
             IfacVerifyBudget::default(),
             packets_tx,
             Arc::clone(&drops),
+            mpsc::channel(1).0,
         ));
 
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();
@@ -1172,6 +1225,7 @@ mod tests {
             IfacVerifyBudget::new(CAPACITY, Duration::from_secs(60)),
             packets_tx,
             Arc::clone(&drops),
+            mpsc::channel(1).0,
         ));
 
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();

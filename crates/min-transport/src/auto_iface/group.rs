@@ -55,6 +55,22 @@ pub const PEERING_HASH_LEN: usize = 32;
 /// 32-байтовых датаграмм за тик.
 pub const MAX_PEERS: usize = 256;
 
+/// How many peers of ONE interface (scope) may sit in the table unconfirmed —
+/// admitted by a peering hash, but no data frame accepted from them yet.
+///
+/// `TASK-204` (AUTOIFACE-PEER-TABLE-SPOOF): the peering hash proves only
+/// knowledge of the group id, public by default, so a LAN neighbour can name
+/// any number of spoofed link-local sources. Before this quota such a flood
+/// took all [`MAX_PEERS`] slots and every later real peer was refused. Now
+/// spoofed entries compete only for this quota of their own interface, a
+/// newcomer replaces the oldest unconfirmed entry there, and a peer whose
+/// traffic was accepted leaves the quota and cannot be displaced.
+///
+/// The value is policy, not measurement: a quarter of the table keeps three
+/// quarters for confirmed peers, and more than 64 Min nodes appearing on one
+/// segment within one confirmation window is not the case worth designing for.
+pub const MAX_UNCONFIRMED_PER_SCOPE: usize = MAX_PEERS / 4;
+
 /// Unicast link-local, `fe80::/10`.
 ///
 /// Своего `Ipv6Addr::is_unicast_link_local` в stable-std нет (feature `ip`),
