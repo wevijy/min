@@ -584,6 +584,7 @@ impl EventSink {
         let field = match counter {
             R::Dead => &m.pair_dead,
             R::Resent => &m.pair_resent,
+            R::SpkStale => &m.pair_spk_stale,
             R::DroppedGroup => &m.pair_resend_dropped_group,
             R::DroppedMember => &m.pair_resend_dropped_member,
         };

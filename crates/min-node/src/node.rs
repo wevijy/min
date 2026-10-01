@@ -11212,7 +11212,11 @@ async fn release_bundle_wait<T: Transport>(
     else {
         return false;
     };
-    let prekey = state.store.known_dest_prekey(peer).ok().flatten();
+    let prekey = fit_prekey(
+        state.store.known_dest_prekey(peer).ok().flatten(),
+        &state.pairs.proofs,
+        &peer,
+    );
     let target = crate::pair_send::SealTarget {
         dest: peer,
         identity: &identity,
@@ -11414,7 +11418,7 @@ fn wait_for_bundle(
 /// sender that queues something other than the wire (§5 step 5).
 fn waits_for_bundle(
     store: &min_store::Store,
-    registry: &min_ratchet::pair_registry::PairRegistry,
+    pairs: &crate::pair_store::NodePairs,
     dest_hash: [u8; ADDRESS_LEN],
     identity: &PublicIdentity,
     now_ms: i64,
@@ -11422,7 +11426,11 @@ fn waits_for_bundle(
     if !identity.is_pq_bound() {
         return false;
     }
-    let prekey = store.known_dest_prekey(dest_hash).ok().flatten();
+    let prekey = fit_prekey(
+        store.known_dest_prekey(dest_hash).ok().flatten(),
+        &pairs.proofs,
+        &dest_hash,
+    );
     if is_epoch_zero_record(prekey.as_ref(), identity) {
         return false;
     }
@@ -11432,7 +11440,26 @@ fn waits_for_bundle(
         prekey: prekey.as_ref(),
     };
     let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
-    !crate::pair_send::sealable(&target, registry, now_s)
+    !crate::pair_send::sealable(&target, &pairs.registry, now_s)
+}
+
+/// TASK-170 §7.3: `prekey` of `peer` as the funnel takes it. An SPK found
+/// stale is unfit, so a send waits and part B is pulled from the peer.
+fn fit_prekey(
+    prekey: Option<min_store::known_dest::PeerPrekey>,
+    proofs: &crate::pair_proof::ProofWait,
+    peer: &[u8; ADDRESS_LEN],
+) -> Option<min_store::known_dest::PeerPrekey> {
+    prekey.filter(|k| !proofs.spk_stale(peer, &k.x25519_pub))
+}
+
+/// TASK-170 §7.3: part B of `peer` bound from the peer itself — a pull goes
+/// to the owner directly; a cache is not asked (step 4в) — ends a dead-SPK
+/// suspicion.
+fn note_part_b_from_owner(peer: [u8; ADDRESS_LEN], state: &mut NodeLoopState) {
+    if let Some(prekey) = state.store.known_dest_prekey(peer).ok().flatten() {
+        state.pairs.proofs.note_part_b(&peer, &prekey.x25519_pub);
+    }
 }
 
 /// Interim until step 6 (§7.1): a prekey record of epoch 0 — on the peer's
@@ -11633,6 +11660,7 @@ async fn send_opportunistic<T: Transport>(
             warn!(error = %e, "TASK-170: peer prekey unreadable, sealing without it");
             None
         });
+        let prekey = fit_prekey(prekey, &p.pairs.proofs, &dest_hash);
         let target = crate::pair_send::SealTarget {
             dest: dest_hash,
             identity: recipient_pub,
@@ -11661,6 +11689,9 @@ async fn send_opportunistic<T: Transport>(
                     || carry_direct(transport, p, dest_hash, recipient_pub, carrying, events_tx)
                         .await
                 {
+                    if let Some(spk) = prekey.as_ref().map(|k| k.x25519_pub) {
+                        note_transfer(p, events_tx, dest_hash, signed_lxmf, spk);
+                    }
                     return OpportunisticSend::Sent;
                 }
             }
@@ -11801,6 +11832,26 @@ fn note_unproven(
     }
 }
 
+/// TASK-170 §7.3: `signed_lxmf` went to `dest_hash` in a carrying envelope
+/// on its SPK `spk`, and waits for B's ack.
+fn note_transfer(
+    push: &mut MetaResourcePush<'_>,
+    events_tx: &Option<EventSink>,
+    dest_hash: [u8; ADDRESS_LEN],
+    signed_lxmf: &[u8],
+    spk: [u8; 32],
+) {
+    let recorded = push.pairs.proofs.record_transfer(
+        dest_hash,
+        min_identity::full_hash(signed_lxmf),
+        spk,
+        tokio::time::Instant::now(),
+    );
+    if let Some(sink) = events_tx {
+        sink.note_unproven(&recorded, push.pairs.proofs.bytes());
+    }
+}
+
 /// TASK-170 §7.3: a proof of a packet that went under a pair, checked
 /// against the peer it went to.
 fn prove_unproven(
@@ -11899,6 +11950,22 @@ async fn drive_proof_wait<T: Transport>(
         }
         if let Some(sink) = events_tx {
             sink.note_resend(ResendCounter::Resent, resent);
+        }
+    }
+    // A stale SPK: what went on it waits for part B, which the bundle wait
+    // pulls from the peer itself.
+    for stale in state.pairs.proofs.stale_spks(now) {
+        if let Some(sink) = events_tx {
+            sink.note_resend(ResendCounter::SpkStale, 1);
+            sink.set_unproven_bytes(state.pairs.proofs.bytes());
+        }
+        warn!(
+            dest = %hex::encode(stale.peer),
+            waiting = stale.resend.len(),
+            "TASK-170: the peer's SPK is stale, part B is pulled from the peer"
+        );
+        for payload in stale.resend {
+            wait_for_bundle(&mut state.pairs.wait, events_tx, stale.peer, payload);
         }
     }
 }

@@ -1985,7 +1985,7 @@ pub(super) async fn handle_command<T: Transport>(
                 };
                 let outcome = if super::waits_for_bundle(
                     &state.store,
-                    &state.pairs.registry,
+                    &state.pairs,
                     dest_hash,
                     &recipient_pub,
                     clock.unix_ms_i64(),

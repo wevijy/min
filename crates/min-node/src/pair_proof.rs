@@ -10,6 +10,10 @@
 //! while B shows life after it was sent; then the pair is dropped and what
 //! the classes of §5 step 5 keep is sent again, no more often than the
 //! peer's backoff allows.
+//!
+//! A carrying envelope (a transfer) has no packet to prove; B's ack proves
+//! it. Transfers on one SPK unacked while B shows life make that SPK stale
+//! (§7.3 "dead SPK"): B lost the slot and a cache still serves its part B.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -41,6 +45,14 @@ pub(crate) const PAIR_UNPROVEN_PEERS_MAX: usize = 4096;
 /// Unique resend payload bytes, all peers together.
 pub(crate) const PAIR_UNPROVEN_BYTES_MAX: usize = crate::pair_wait::NEEDS_BUNDLE_BYTES_MAX;
 
+/// Unacked transfers on one SPK, with life, that make it stale.
+pub(crate) const PAIR_SPK_SUSPECT_AFTER: usize = 2;
+
+/// The cap the threshold doubles to when B gives the same part B again.
+pub(crate) const PAIR_SPK_SUSPECT_MAX: usize = 8;
+
+type Spk = [u8; 32];
+
 /// A message sent under a pair.
 struct Unproven {
     /// The message: a hash of its signed LXMF.
@@ -57,6 +69,8 @@ struct Unproven {
     alive: bool,
     /// What a dead pair sends again (§5 step 5 classes).
     resend: Option<WaitPayload>,
+    /// A transfer, on this SPK of B: no packet proves it, B's ack does.
+    spk: Option<Spk>,
 }
 
 /// A pair found dead: what it sends again, and how many messages it lost
@@ -68,13 +82,29 @@ pub(crate) struct Dead {
     pub(crate) lost: usize,
 }
 
-/// What the dead-pair verdict counts.
+/// An SPK found stale: what its transfers send again once B gives part B.
+#[derive(Debug)]
+pub(crate) struct Stale {
+    pub(crate) peer: Address,
+    pub(crate) resend: Vec<WaitPayload>,
+}
+
+/// The dead-SPK suspicion of a peer: the SPK found stale, and the threshold
+/// that doubles when B gives the same part B again.
+struct SpkSuspicion {
+    stale: Option<Spk>,
+    threshold: usize,
+}
+
+/// What the dead-pair and dead-SPK verdicts count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResendCounter {
     /// A pair found dead (`pair_dead`).
     Dead,
     /// Messages sent again (`pair_resent`).
     Resent,
+    /// An SPK found stale (`pair_spk_stale`).
+    SpkStale,
     /// A resend for a group this node no longer holds.
     DroppedGroup,
     /// A resend to a peer no longer a member.
@@ -106,6 +136,8 @@ pub(crate) struct ProofWait {
     by_packet: HashMap<PacketHash, Address>,
     shared: SharedBytes,
     backoff: HashMap<Address, Backoff>,
+    /// Peers with a stale SPK or a doubled threshold.
+    suspicion: HashMap<Address, SpkSuspicion>,
 }
 
 impl ProofWait {
@@ -116,6 +148,29 @@ impl ProofWait {
         key: [u8; 32],
         packets: Vec<PacketHash>,
         need: usize,
+        now: Instant,
+    ) -> Recorded {
+        self.push(peer, key, packets, need, None, now)
+    }
+
+    /// `key` went to `peer` at `now` in a carrying envelope on `spk`.
+    pub(crate) fn record_transfer(
+        &mut self,
+        peer: Address,
+        key: [u8; 32],
+        spk: Spk,
+        now: Instant,
+    ) -> Recorded {
+        self.push(peer, key, Vec::new(), 1, Some(spk), now)
+    }
+
+    fn push(
+        &mut self,
+        peer: Address,
+        key: [u8; 32],
+        packets: Vec<PacketHash>,
+        need: usize,
+        spk: Option<Spk>,
         now: Instant,
     ) -> Recorded {
         let mut out = Recorded::default();
@@ -140,6 +195,7 @@ impl ProofWait {
             stamp_before: None,
             alive: false,
             resend: None,
+            spk,
         });
         for entry in gone {
             self.forget(entry);
@@ -246,9 +302,86 @@ impl ProofWait {
         }
     }
 
-    /// B acked a pair: its resend backoff starts over.
+    /// B acked a pair: its resend backoff starts over, and B opens what
+    /// went on its SPK, so the transfers are proved.
     pub(crate) fn note_ack(&mut self, peer: &Address) {
         self.backoff.remove(peer);
+        self.take_transfers(peer);
+    }
+
+    /// Part B came from B itself and holds `spk`. It ends the suspicion and
+    /// the count starts over; the SPK found stale given again doubles the
+    /// peer's threshold, so lost acks do not pull part B in a loop.
+    pub(crate) fn note_part_b(&mut self, peer: &Address, spk: &Spk) {
+        self.take_transfers(peer);
+        let Some(suspicion) = self.suspicion.get_mut(peer) else {
+            return;
+        };
+        if suspicion.stale == Some(*spk) {
+            suspicion.threshold = (suspicion.threshold * 2).min(PAIR_SPK_SUSPECT_MAX);
+        }
+        suspicion.stale = None;
+        if suspicion.threshold == PAIR_SPK_SUSPECT_AFTER {
+            self.suspicion.remove(peer);
+        }
+    }
+
+    /// `spk` of `peer` was found stale and no part B from B came since.
+    pub(crate) fn spk_stale(&self, peer: &Address, spk: &Spk) -> bool {
+        self.suspicion
+            .get(peer)
+            .is_some_and(|s| s.stale == Some(*spk))
+    }
+
+    /// The SPKs stale at `now`: the peer's threshold of transfers on one
+    /// SPK unacked past [`PAIR_PROOF_WAIT`] while B showed life. Each takes
+    /// every transfer of its peer. A peer past [`PAIR_UNPROVEN_PEERS_MAX`]
+    /// suspicions is not judged.
+    pub(crate) fn stale_spks(&mut self, now: Instant) -> Vec<Stale> {
+        let mut found: Vec<(Address, Spk)> = self
+            .peers
+            .iter()
+            .filter_map(|(peer, entries)| {
+                let threshold = self
+                    .suspicion
+                    .get(peer)
+                    .map_or(PAIR_SPK_SUSPECT_AFTER, |s| s.threshold);
+                let unacked = |spk: &Spk| {
+                    entries
+                        .iter()
+                        .filter(|u| {
+                            u.spk == Some(*spk)
+                                && u.alive
+                                && now.saturating_duration_since(u.sent_at) >= PAIR_PROOF_WAIT
+                        })
+                        .count()
+                };
+                entries
+                    .iter()
+                    .filter_map(|u| u.spk)
+                    .find(|spk| unacked(spk) >= threshold)
+                    .map(|spk| (*peer, spk))
+            })
+            .filter(|(peer, _)| {
+                self.suspicion.contains_key(peer) || self.suspicion.len() < PAIR_UNPROVEN_PEERS_MAX
+            })
+            .collect();
+        found.sort_unstable();
+        let mut stale = Vec::with_capacity(found.len());
+        for (peer, spk) in found {
+            self.suspicion
+                .entry(peer)
+                .or_insert(SpkSuspicion {
+                    stale: None,
+                    threshold: PAIR_SPK_SUSPECT_AFTER,
+                })
+                .stale = Some(spk);
+            stale.push(Stale {
+                peer,
+                resend: self.take_transfers(&peer),
+            });
+        }
+        stale
     }
 
     /// The pairs dead at `now`: a message unproven past [`PAIR_PROOF_WAIT`]
@@ -256,20 +389,29 @@ impl ProofWait {
     /// peer's backoff steps. A suspect pair (no sign of life) and one inside
     /// its backoff stay as they are.
     pub(crate) fn verdict(&mut self, now: Instant) -> Vec<Dead> {
-        let mut peers: Vec<Address> =
-            self.peers
-                .iter()
-                .filter(|(peer, entries)| {
-                    entries.iter().any(|u| {
-                        u.alive && now.saturating_duration_since(u.sent_at) >= PAIR_PROOF_WAIT
-                    }) && !self.backoff.get(*peer).is_some_and(|b| now < b.until)
-                })
-                .map(|(peer, _)| *peer)
-                .collect();
+        let mut peers: Vec<Address> = self
+            .peers
+            .iter()
+            .filter(|(peer, entries)| {
+                entries.iter().any(|u| {
+                    u.spk.is_none()
+                        && u.alive
+                        && now.saturating_duration_since(u.sent_at) >= PAIR_PROOF_WAIT
+                }) && !self.backoff.get(*peer).is_some_and(|b| now < b.until)
+            })
+            .map(|(peer, _)| *peer)
+            .collect();
         peers.sort_unstable();
         let mut dead = Vec::with_capacity(peers.len());
         for peer in peers {
-            let entries = self.peers.remove(&peer).expect("listed");
+            let entries = self.peers.get_mut(&peer).expect("listed");
+            let (transfers, entries): (VecDeque<_>, VecDeque<_>) =
+                entries.drain(..).partition(|u| u.spk.is_some());
+            if transfers.is_empty() {
+                self.peers.remove(&peer);
+            } else {
+                self.peers.insert(peer, transfers);
+            }
             let mut out = Dead {
                 peer,
                 resend: Vec::new(),
@@ -335,10 +477,38 @@ impl ProofWait {
         self.backoff.contains_key(peer)
     }
 
-    /// Unproven messages to `peer`.
+    /// Unproven messages to `peer`, transfers too.
     #[cfg(test)]
     pub(crate) fn unproven(&self, peer: &Address) -> usize {
         self.peers.get(peer).map_or(0, VecDeque::len)
+    }
+
+    /// Unacked transfers to `peer`.
+    #[cfg(test)]
+    pub(crate) fn transfers(&self, peer: &Address) -> usize {
+        self.peers
+            .get(peer)
+            .map_or(0, |e| e.iter().filter(|u| u.spk.is_some()).count())
+    }
+
+    /// Take the transfers of `peer`: their payloads.
+    fn take_transfers(&mut self, peer: &Address) -> Vec<WaitPayload> {
+        let Some(entries) = self.peers.get_mut(peer) else {
+            return Vec::new();
+        };
+        let (transfers, rest): (VecDeque<_>, VecDeque<_>) =
+            entries.drain(..).partition(|u| u.spk.is_some());
+        if rest.is_empty() {
+            self.peers.remove(peer);
+        } else {
+            *entries = rest;
+        }
+        let mut resend = Vec::new();
+        for entry in transfers {
+            resend.extend(entry.resend.clone());
+            self.forget(entry);
+        }
+        resend
     }
 
     fn evict_oldest_payload(&mut self) -> bool {
@@ -656,5 +826,146 @@ mod tests {
         assert!(!proofs.is_empty(), "the backoff is held");
         proofs.expire(start + PAIR_PROOF_WAIT * 2 + PAIR_RESEND_HORIZON);
         assert!(proofs.is_empty());
+    }
+
+    const SPK: [u8; 32] = [0x51; 32];
+    const NEW_SPK: [u8; 32] = [0x52; 32];
+
+    /// Two transfers to PEER on `spk` at `at`, B alive right after.
+    fn two_transfers(proofs: &mut ProofWait, spk: [u8; 32], at: Instant) {
+        proofs.record_transfer(PEER, key(1), spk, at);
+        proofs.record_transfer(PEER, key(2), spk, at);
+        proofs.note_life(&PEER, at);
+    }
+
+    /// §7.3 dead SPK: two transfers on one SPK unacked past the wait while
+    /// B shows life make the SPK stale; their payloads go back to wait.
+    #[test]
+    fn two_unacked_transfers_with_life_make_the_spk_stale() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        proofs.record_transfer(PEER, key(1), SPK, start);
+        proofs.attach_resend(&PEER, &key(1), body(10));
+        proofs.note_life(&PEER, start);
+        assert!(
+            proofs.stale_spks(start + PAIR_PROOF_WAIT).is_empty(),
+            "one is not enough"
+        );
+        proofs.record_transfer(PEER, key(2), SPK, start);
+        proofs.note_life(&PEER, start);
+        assert!(
+            proofs
+                .stale_spks(start + PAIR_PROOF_WAIT - Duration::from_secs(1))
+                .is_empty(),
+            "inside the wait"
+        );
+        let stale = proofs.stale_spks(start + PAIR_PROOF_WAIT);
+        assert_eq!(stale.len(), 1);
+        assert_eq!((stale[0].peer, stale[0].resend.len()), (PEER, 1));
+        assert!(proofs.spk_stale(&PEER, &SPK));
+        assert!(!proofs.spk_stale(&PEER, &NEW_SPK), "only that SPK");
+        assert_eq!((proofs.transfers(&PEER), proofs.bytes()), (0, 0));
+    }
+
+    /// Silence is an offline peer, not a dead SPK.
+    #[test]
+    fn transfers_without_life_leave_the_spk() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        proofs.record_transfer(PEER, key(1), SPK, start);
+        proofs.record_transfer(PEER, key(2), SPK, start);
+        assert!(proofs.stale_spks(start + PAIR_PROOF_WAIT * 4).is_empty());
+        assert!(!proofs.spk_stale(&PEER, &SPK));
+    }
+
+    /// Transfers on two SPKs are not two on one.
+    #[test]
+    fn transfers_count_by_spk() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        proofs.record_transfer(PEER, key(1), SPK, start);
+        proofs.record_transfer(PEER, key(2), NEW_SPK, start);
+        proofs.note_life(&PEER, start);
+        assert!(proofs.stale_spks(start + PAIR_PROOF_WAIT).is_empty());
+    }
+
+    #[test]
+    fn an_ack_clears_the_transfers() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        two_transfers(&mut proofs, SPK, start);
+        proofs.attach_resend(&PEER, &key(1), body(10));
+        proofs.note_ack(&PEER);
+        assert_eq!((proofs.transfers(&PEER), proofs.bytes()), (0, 0));
+        assert!(proofs.stale_spks(start + PAIR_PROOF_WAIT).is_empty());
+    }
+
+    /// A transfer has no packet to prove, so it is no unproven message of
+    /// the pair: it never makes the pair dead.
+    #[test]
+    fn transfers_do_not_kill_the_pair() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        two_transfers(&mut proofs, SPK, start);
+        assert!(proofs.verdict(start + PAIR_PROOF_WAIT).is_empty());
+        proofs.record(PEER, key(3), vec![packet(3)], 1, start);
+        proofs.note_life(&PEER, start);
+        let dead = proofs.verdict(start + PAIR_PROOF_WAIT);
+        assert_eq!((dead.len(), dead[0].lost), (1, 1), "the packet only");
+        assert_eq!(proofs.transfers(&PEER), 2, "the transfers stay");
+    }
+
+    /// The same part B from B itself makes the SPK fit again and doubles
+    /// the peer's threshold, up to the cap; lost acks then do not pull part
+    /// B in a loop.
+    #[test]
+    fn the_same_part_b_from_b_doubles_the_threshold() {
+        let mut proofs = ProofWait::default();
+        let mut at = Instant::now();
+        let mut thresholds = Vec::new();
+        for _ in 0..4 {
+            let mut sent = 0u8;
+            loop {
+                proofs.record_transfer(PEER, key(sent), SPK, at);
+                proofs.note_life(&PEER, at);
+                sent += 1;
+                at += PAIR_PROOF_WAIT;
+                if !proofs.stale_spks(at).is_empty() {
+                    break;
+                }
+            }
+            thresholds.push(sent);
+            proofs.note_part_b(&PEER, &SPK);
+            assert!(!proofs.spk_stale(&PEER, &SPK), "fit again");
+            assert_eq!(proofs.transfers(&PEER), 0, "the count starts over");
+        }
+        assert_eq!(
+            thresholds,
+            [
+                PAIR_SPK_SUSPECT_AFTER as u8,
+                PAIR_SPK_SUSPECT_AFTER as u8 * 2,
+                PAIR_SPK_SUSPECT_MAX as u8,
+                PAIR_SPK_SUSPECT_MAX as u8,
+            ]
+        );
+    }
+
+    /// A new SPK from B ends the suspicion without doubling it.
+    #[test]
+    fn a_new_part_b_from_b_does_not_double() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        two_transfers(&mut proofs, SPK, start);
+        assert_eq!(proofs.stale_spks(start + PAIR_PROOF_WAIT).len(), 1);
+        proofs.note_part_b(&PEER, &NEW_SPK);
+        assert!(!proofs.spk_stale(&PEER, &SPK));
+        let later = start + PAIR_PROOF_WAIT;
+        two_transfers(&mut proofs, NEW_SPK, later);
+        assert_eq!(
+            proofs.stale_spks(later + PAIR_PROOF_WAIT).len(),
+            1,
+            "still two"
+        );
+        assert!(proofs.is_empty(), "a stale SPK needs no tick");
     }
 }

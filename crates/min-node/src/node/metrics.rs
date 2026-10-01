@@ -406,6 +406,9 @@ pub struct Metrics {
     pub pair_dead: AtomicU64,
     /// TASK-170 §7.3 at A: a message sent again after its pair died.
     pub pair_resent: AtomicU64,
+    /// TASK-170 §7.3 at A: an SPK found stale — transfers on it unacked
+    /// while its peer showed life — so part B is pulled from the peer.
+    pub pair_spk_stale: AtomicU64,
     /// TASK-170 §7.3 at A: a group message not resent, its group gone.
     pub pair_resend_dropped_group: AtomicU64,
     /// TASK-170 §7.3 at A: a group message not resent, its peer no member.
@@ -936,6 +939,7 @@ impl Metrics {
             pair_unproven_bytes: self.pair_unproven_bytes.load(Ordering::Relaxed),
             pair_dead: self.pair_dead.load(Ordering::Relaxed),
             pair_resent: self.pair_resent.load(Ordering::Relaxed),
+            pair_spk_stale: self.pair_spk_stale.load(Ordering::Relaxed),
             pair_resend_dropped_group: self.pair_resend_dropped_group.load(Ordering::Relaxed),
             pair_resend_dropped_member: self.pair_resend_dropped_member.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
@@ -1202,6 +1206,7 @@ pub struct MetricsSnapshot {
     pub pair_unproven_bytes: u64,
     pub pair_dead: u64,
     pub pair_resent: u64,
+    pub pair_spk_stale: u64,
     pub pair_resend_dropped_group: u64,
     pub pair_resend_dropped_member: u64,
     pub pair_ack_confirmed: u64,

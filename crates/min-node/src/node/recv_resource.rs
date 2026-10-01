@@ -238,6 +238,9 @@ pub(super) async fn on_resource_data<T: Transport>(
                             NodeEvent::PqPrekeyBound { dest_hash: peer }
                         },
                     );
+                    if is_part_b {
+                        super::note_part_b_from_owner(peer, state);
+                    }
                     resume_send_after_bundle(peer, me, transport, events_tx, state).await;
                     // TASK-170 §7.1: part B may have brought a prekey fit
                     // to carry a pair.

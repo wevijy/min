@@ -7477,10 +7477,8 @@ mod pair_carry_direct_tests {
             self.take_single(data).await;
         }
 
-        /// B's announce stamped `ago` seconds back, as A's receive path
-        /// takes it.
-        async fn bob_announces(&mut self, ago: u64, tag: u8) {
-            let secs = Clock::real().unix_ms() / 1000 - ago;
+        /// B's announce stamped `secs`, as A's receive path takes it.
+        async fn bob_announces(&mut self, secs: u64, tag: u8) {
             let mut random = [tag; 10];
             random[5..].copy_from_slice(&secs.to_be_bytes()[3..]);
             let announce =
@@ -8311,13 +8309,15 @@ mod pair_carry_direct_tests {
     async fn a_fresh_announce_is_life_and_a_seen_one_is_not() {
         use crate::pair_proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
-        scene.bob_announces(100, 0x01).await;
+        // One clock read: a stamp taken twice can cross a second.
+        let now = Clock::real().unix_ms() / 1000;
+        scene.bob_announces(now - 100, 0x01).await;
         scene.group_message_under_the_pair().await;
         let judged = tokio::time::Instant::now() + PAIR_PROOF_WAIT;
-        scene.bob_announces(100, 0x02).await;
+        scene.bob_announces(now - 100, 0x02).await;
         scene.judge(judged).await;
         assert_eq!(scene.metrics.snapshot().pair_dead, 0, "a stamp seen");
-        scene.bob_announces(50, 0x03).await;
+        scene.bob_announces(now - 50, 0x03).await;
         scene.judge(judged).await;
         assert_eq!(scene.metrics.snapshot().pair_dead, 1, "a fresh stamp");
     }
@@ -8363,6 +8363,70 @@ mod pair_carry_direct_tests {
             (1, 0, 1, 0)
         );
         assert!(scene.out.take().is_empty(), "nothing sent");
+    }
+
+    /// §7.3 dead SPK, acceptance (м) at the node: two transfers on B's SPK
+    /// go unacked while B shows life. The SPK is stale: their messages and
+    /// the next one wait, part B is pulled from B, and B's part B releases
+    /// all three as one catch-up.
+    #[tokio::test]
+    async fn a_dead_spk_makes_sends_wait_for_part_b_from_b() {
+        use crate::pair_proof::PAIR_PROOF_WAIT;
+        let mut scene = Scene::new();
+        let gid = scene.group_with_bob();
+        let bob = scene.bob_dest.hash;
+        scene.send_group(&gid, b"one").await;
+        scene.send_group(&gid, b"two").await;
+        let sent = tokio::time::Instant::now();
+        assert_eq!(scene.state.pairs.proofs.transfers(&bob), 2);
+        let lr = scene.out.take();
+        let (link_id, b_key) = scene.prove_at_a(&lr).await;
+        assert_eq!(scene.assemble_at_b(link_id, b_key).len(), 2, "carried");
+        scene.bob_says(b"still here").await;
+        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        assert_eq!(scene.metrics.snapshot().pair_spk_stale, 1);
+        assert_eq!(scene.state.pairs.proofs.transfers(&bob), 0);
+
+        scene.send_group(&gid, b"three").await;
+        assert!(scene.out.take().is_empty(), "nothing on the stale SPK");
+        assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 3);
+        scene.drive_wait(tokio::time::Instant::now()).await;
+        let [pull] = &scene.state.bundle_pulls.values().collect::<Vec<_>>()[..] else {
+            panic!("one pull")
+        };
+        assert_eq!((pull.peer, pull.want), (bob, PqBundleWant::Prekey));
+        scene.out.take();
+
+        super::note_part_b_from_owner(bob, &mut scene.state);
+        assert!(scene.release().await, "B's part B makes the SPK fit");
+        let [carried] = &scene.assemble_at_b(link_id, b_key)[..] else {
+            panic!("one catch-up")
+        };
+        let catchup = min_lxmf::parse(&scene.open_at_b(carried).0)
+            .expect("parse")
+            .group_catchup
+            .expect("a catch-up");
+        let bodies: Vec<&[u8]> = catchup.messages.iter().map(|m| &m.body[..]).collect();
+        assert_eq!(bodies, [&b"one"[..], &b"two"[..], &b"three"[..]]);
+    }
+
+    /// §7.3 dead SPK, acceptance (б′): B offline — no sign of life, the SPK
+    /// stays fit and the next message goes on it.
+    #[tokio::test]
+    async fn an_offline_peer_keeps_its_spk() {
+        use crate::pair_proof::PAIR_PROOF_WAIT;
+        let mut scene = Scene::new();
+        let gid = scene.group_with_bob();
+        let bob = scene.bob_dest.hash;
+        scene.send_group(&gid, b"one").await;
+        scene.send_group(&gid, b"two").await;
+        scene
+            .judge(tokio::time::Instant::now() + PAIR_PROOF_WAIT * 4)
+            .await;
+        scene.send_group(&gid, b"three").await;
+        let m = scene.metrics.snapshot();
+        assert_eq!((m.pair_spk_stale, m.needs_bundle_queued), (0, 0));
+        assert_eq!(scene.state.pairs.proofs.transfers(&bob), 3);
     }
 
     #[tokio::test]
