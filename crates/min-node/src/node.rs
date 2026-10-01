@@ -11179,6 +11179,133 @@ async fn carry_via_node<T: Transport>(
     }
 }
 
+/// TASK-170 §7.1: send what waits for `peer` if a message to it seals now
+/// (`pair_send::sealable`). `true` when released.
+async fn release_bundle_wait<T: Transport>(
+    peer: [u8; ADDRESS_LEN],
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    now_ms: i64,
+    state: &mut NodeLoopState,
+) -> bool {
+    if !state.pairs.wait.holds(&peer) {
+        return false;
+    }
+    let Some(identity) =
+        crate::pq_bundle_session::bound_identity(&peer, &state.path_table, Some(&state.store))
+    else {
+        return false;
+    };
+    let prekey = state.store.known_dest_prekey(peer).ok().flatten();
+    let target = crate::pair_send::SealTarget {
+        dest: peer,
+        identity: &identity,
+        prekey: prekey.as_ref(),
+    };
+    let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
+    if !crate::pair_send::sealable(&target, &state.pairs.registry, now_s) {
+        return false;
+    }
+    let waiting = state.pairs.wait.take(&peer);
+    let released = waiting.len();
+    let mut push = MetaResourcePush::new(
+        &state.ratchet_registry,
+        &state.link_registry,
+        &mut state.resource_links,
+        &mut state.pairs,
+    );
+    for wire in waiting {
+        send_opportunistic(
+            transport,
+            me,
+            peer,
+            &identity,
+            &wire,
+            &mut state.blocked_sends,
+            events_tx,
+            &mut state.store,
+            now_ms,
+            Some(&mut push),
+        )
+        .await;
+    }
+    if let Some(sink) = events_tx {
+        sink.note_bundle_wait(crate::pair_wait::WaitCounter::Released, released);
+    }
+    info!(
+        dest = %hex::encode(peer),
+        released,
+        "TASK-170: the peer seals now, waiting sends released"
+    );
+    true
+}
+
+/// TASK-170 §7.1: the tick of the bundle wait. Drops what waited past its
+/// term, releases the peers that seal now, and pulls part B for the rest —
+/// one pull per peer at a time. A pull's progress restarts its peer's term;
+/// a pull that restarts does not.
+async fn drive_bundle_wait<T: Transport>(
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    now_ms: i64,
+    now: tokio::time::Instant,
+    state: &mut NodeLoopState,
+) {
+    if state.pairs.wait.is_empty() {
+        return;
+    }
+    for pull in state.bundle_pulls.values() {
+        if pull.last_progress > pull.created_at {
+            state
+                .pairs
+                .wait
+                .note_progress(&pull.peer, pull.last_progress);
+        }
+    }
+    let dropped = state.pairs.wait.expire(now);
+    if dropped > 0 {
+        if let Some(sink) = events_tx {
+            sink.note_bundle_wait(crate::pair_wait::WaitCounter::DroppedTtl, dropped);
+        }
+        warn!(
+            dropped,
+            "TASK-170: part B never came, waiting sends dropped"
+        );
+    }
+    let peers: Vec<_> = state.pairs.wait.peers().copied().collect();
+    for peer in peers {
+        if release_bundle_wait(peer, me, transport, events_tx, now_ms, state).await {
+            continue;
+        }
+        if state.bundle_pulls.values().any(|p| p.peer == peer) {
+            continue;
+        }
+        let (identity, want) = match pq_readiness(&peer, &state.path_table, &state.store) {
+            PqReadiness::Bound(identity) => {
+                if !crate::pq_bundle_session::serves_prekey(&peer, &identity) {
+                    continue;
+                }
+                (identity, PqBundleWant::Prekey)
+            }
+            PqReadiness::NeedsBundle(core) => (core, PqBundleWant::Verify),
+            PqReadiness::Unknown => continue,
+        };
+        let noted = note_prekey_intent(&state.store, peer, PullIntent::ToSend);
+        initiate_bundle_pull(
+            peer,
+            identity,
+            want,
+            noted,
+            transport,
+            &mut state.bundle_pulls,
+            events_tx,
+        )
+        .await;
+    }
+}
+
 /// REFACTOR-2: best-effort opportunistic LXMF hint send. Encrypts the already
 /// signed LXMF bytes to `recipient_pub` (AES-256-CBC envelope via
 /// `min_crypto::encrypt`), wraps in a `DataPacket{dest, CONTEXT_NONE}` and
@@ -11291,9 +11418,10 @@ async fn send_opportunistic<T: Transport>(
         return OpportunisticSend::Held;
     }
     // TASK-170 §7.1: with the node's pairs at hand the seal goes through the
-    // funnel. Interim until 5е3 (bundle queue) and step 6: a peer with no
-    // prekey fit to carry a pair, and a carrying envelope the direct leg
-    // cannot take, fall back to the classic envelope.
+    // funnel. A peer with no prekey fit to carry a pair waits for its part B.
+    // Interim until step 6: a record of epoch 0 (an old one, or one the
+    // simulator seeds) and a carrying envelope the direct leg cannot take
+    // fall back to the classic envelope.
     let mut sealed = None;
     let mut pair_seed = None;
     if let Some(p) = push.as_mut() {
@@ -11332,7 +11460,37 @@ async fn send_opportunistic<T: Transport>(
                     return OpportunisticSend::Sent;
                 }
             }
-            crate::pair_send::PeerSeal::NeedsBundle => {}
+            crate::pair_send::PeerSeal::NeedsBundle
+                if prekey
+                    .as_ref()
+                    .is_some_and(|k| k.x25519_pub == recipient_pub.encryption_pub_bytes()) => {}
+            crate::pair_send::PeerSeal::NeedsBundle => {
+                use crate::pair_wait::WaitCounter;
+                let queued = p.pairs.wait.push(
+                    dest_hash,
+                    Arc::from(signed_lxmf),
+                    tokio::time::Instant::now(),
+                );
+                let counter = match queued {
+                    Ok(()) => WaitCounter::Queued,
+                    Err(crate::pair_wait::WaitDropped::Cap) => WaitCounter::DroppedCap,
+                };
+                if let Some(sink) = events_tx {
+                    sink.note_bundle_wait(counter, 1);
+                }
+                if counter == WaitCounter::DroppedCap {
+                    warn!(
+                        dest_hash = %hex::encode(dest_hash),
+                        "TASK-170: the bundle wait is full, send dropped"
+                    );
+                    return OpportunisticSend::Dropped;
+                }
+                debug!(
+                    dest_hash = %hex::encode(dest_hash),
+                    "TASK-170: no prekey fit to carry a pair, the send waits for part B"
+                );
+                return OpportunisticSend::Held;
+            }
         }
     }
     let envelope = sealed.unwrap_or_else(|| min_crypto::encrypt(recipient_pub, signed_lxmf));

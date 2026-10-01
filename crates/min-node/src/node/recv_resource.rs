@@ -239,6 +239,17 @@ pub(super) async fn on_resource_data<T: Transport>(
                         },
                     );
                     resume_send_after_bundle(peer, me, transport, events_tx, state).await;
+                    // TASK-170 §7.1: part B may have brought a prekey fit
+                    // to carry a pair.
+                    super::release_bundle_wait(
+                        peer,
+                        me,
+                        transport,
+                        events_tx,
+                        clock.unix_ms_i64(),
+                        state,
+                    )
+                    .await;
                     // S4: часть Б — В ФОНЕ, ПОКА
                     // ПИР ЕЩЁ ЗДЕСЬ. Отложить её
                     // «до надобности» нельзя:

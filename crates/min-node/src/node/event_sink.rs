@@ -563,6 +563,19 @@ impl EventSink {
         field.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-170 §7.1: `count` sends of one kind in the bundle wait.
+    pub(crate) fn note_bundle_wait(&self, counter: crate::pair_wait::WaitCounter, count: usize) {
+        use crate::pair_wait::WaitCounter as W;
+        let m = &self.metrics;
+        let field = match counter {
+            W::Queued => &m.needs_bundle_queued,
+            W::Released => &m.needs_bundle_released,
+            W::DroppedTtl => &m.needs_bundle_dropped_ttl,
+            W::DroppedCap => &m.needs_bundle_dropped_cap,
+        };
+        field.fetch_add(count as u64, Ordering::Relaxed);
+    }
+
     /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
     /// durable-путь.
     pub fn note_pending_secure_send_evicted(&self, count: usize) {

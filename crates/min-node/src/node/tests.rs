@@ -7,6 +7,31 @@
 
 use super::*;
 
+/// TASK-170, interim until step 6: a record of `peer`'s epoch-0 prekey. A
+/// send to it without a pair stays classic rather than waiting for part B,
+/// so a scene about something else keeps its classic wire.
+fn hold_epoch_zero_prekey(
+    store: &min_store::Store,
+    peer: &PrivateIdentity,
+    dest: [u8; ADDRESS_LEN],
+) {
+    let (_, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&peer.mlkem_derivation_seed());
+    store
+        .known_dest_upsert(&min_store::known_dest::KnownDest {
+            dest_hash: dest,
+            identity_pub: peer.public().hybrid_bytes().expect("hybrid"),
+            next_hop: None,
+            hops: 1,
+            last_seen_ms: 0,
+            prekey: Some(min_store::known_dest::PeerPrekey {
+                x25519_pub: peer.public().encryption_pub_bytes(),
+                mlkem_ek: ek.to_vec(),
+                valid_until: u64::MAX,
+            }),
+        })
+        .expect("upsert");
+}
+
 /// `QUEUE-1`: очередь придержанных отправок теряла сообщения молча в ДВУХ
 /// местах, и ни одно из них не исполнялось ни одним тестом — грепом по
 /// `crates/min-node/tests/` покрытия `blocked_sends` не было вовсе. То есть
@@ -5229,6 +5254,7 @@ mod group_meta_resource_push {
             sent: Arc::clone(&sent),
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
+        hold_epoch_zero_prekey(&store, &bob_pid, bob_dest);
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
 
         let outcome = send_opportunistic(
@@ -5550,6 +5576,12 @@ mod group_meta_resource_push {
             }
 
             async fn send(&mut self, wire: &[u8]) -> Vec<Vec<u8>> {
+                let (outcome, frames) = self.send_outcome(wire).await;
+                assert_eq!(outcome, OpportunisticSend::Sent);
+                frames
+            }
+
+            async fn send_outcome(&mut self, wire: &[u8]) -> (OpportunisticSend, Vec<Vec<u8>>) {
                 let transport = TapTransport {
                     sent: Arc::clone(&self.sent),
                 };
@@ -5572,8 +5604,10 @@ mod group_meta_resource_push {
                     )),
                 )
                 .await;
-                assert_eq!(outcome, OpportunisticSend::Sent);
-                std::mem::take(&mut *self.sent.lock().expect("mutex"))
+                (
+                    outcome,
+                    std::mem::take(&mut *self.sent.lock().expect("mutex")),
+                )
             }
 
             /// Run a Resource to its end at B; the bytes B assembled.
@@ -5672,16 +5706,18 @@ mod group_meta_resource_push {
             assert_eq!(opened.plaintext, wire);
         }
 
-        /// Interim until 5е3: no prekey keeps the classic envelope.
+        /// §7.1: no prekey and no confirmed pair ⇒ the send waits for B's
+        /// part B, even over a Link to B; nothing classic goes out.
         #[tokio::test]
-        async fn without_a_prekey_the_send_stays_classic() {
+        async fn without_a_prekey_the_send_waits_for_the_bundle() {
             let mut scene = Scene::new(true, false);
             let wire = scene.message();
-            let token = single_token(&scene.send(&wire).await);
-            assert_eq!(
-                min_crypto::decrypt(&scene.bob, &token).expect("classic"),
-                wire
-            );
+            let (outcome, frames) = scene.send_outcome(&wire).await;
+            assert_eq!(outcome, OpportunisticSend::Held);
+            assert!(frames.is_empty(), "nothing on the wire");
+            let waiting = scene.pairs.wait.take(&scene.bob_dest);
+            assert_eq!(waiting.len(), 1);
+            assert_eq!(&*waiting[0], &wire[..]);
         }
 
         /// With no Link, oversize meta is cut; under a confirmed pair every
@@ -6014,6 +6050,7 @@ mod role_change_delivery {
                     announce_wire: None,
                 },
             );
+            hold_epoch_zero_prekey(&self.store, &other.id, other.dest);
         }
 
         fn may_invite(&mut self, gid: &[u8]) -> bool {
@@ -7035,6 +7072,15 @@ mod pair_carry_direct_tests {
         }
     }
 
+    /// What A's record of B's prekey holds.
+    enum HeldPrekey {
+        /// B's live slot.
+        Live,
+        /// Epoch 0 on B's identity key: an old record, or a seeded one.
+        EpochZero,
+        None,
+    }
+
     struct Scene {
         alice: Arc<PrivateIdentity>,
         alice_dest: Destination,
@@ -7095,8 +7141,12 @@ mod pair_carry_direct_tests {
         }
 
         async fn send(&mut self, wire: &[u8]) {
+            assert_eq!(self.send_outcome(wire).await, OpportunisticSend::Sent);
+        }
+
+        async fn send_outcome(&mut self, wire: &[u8]) -> OpportunisticSend {
             let state = &mut self.state;
-            let outcome = send_opportunistic(
+            send_opportunistic(
                 &self.out,
                 &self.alice,
                 self.bob_dest.hash,
@@ -7113,8 +7163,55 @@ mod pair_carry_direct_tests {
                     &mut state.pairs,
                 )),
             )
+            .await
+        }
+
+        /// A's record of B's prekey.
+        fn hold_prekey(&self, held: HeldPrekey) {
+            let prekey = match held {
+                HeldPrekey::Live => {
+                    let slot = self.bob_prekeys.current();
+                    Some(PeerPrekey {
+                        x25519_pub: slot.x25519_pub,
+                        mlkem_ek: slot.mlkem_ek.to_vec(),
+                        valid_until: slot.valid_until,
+                    })
+                }
+                HeldPrekey::EpochZero => {
+                    let (_, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(
+                        &self.bob.mlkem_derivation_seed(),
+                    );
+                    Some(PeerPrekey {
+                        x25519_pub: self.bob.public().encryption_pub_bytes(),
+                        mlkem_ek: ek.to_vec(),
+                        valid_until: u64::MAX,
+                    })
+                }
+                HeldPrekey::None => None,
+            };
+            self.state
+                .store
+                .known_dest_upsert(&KnownDest {
+                    dest_hash: self.bob_dest.hash,
+                    identity_pub: self.bob.public().hybrid_bytes().expect("hybrid"),
+                    next_hop: None,
+                    hops: 1,
+                    last_seen_ms: 0,
+                    prekey,
+                })
+                .expect("upsert");
+        }
+
+        async fn drive_wait(&mut self, now: tokio::time::Instant) {
+            super::drive_bundle_wait(
+                &self.alice,
+                &self.out,
+                &self.sink,
+                Clock::real().unix_ms_i64(),
+                now,
+                &mut self.state,
+            )
             .await;
-            assert_eq!(outcome, OpportunisticSend::Sent);
         }
 
         /// B answers the LR in `frames`; A takes B's proof. B's end of the
@@ -7479,5 +7576,146 @@ mod pair_carry_direct_tests {
         );
         assert!(scene.state.client_legs.is_empty());
         assert_eq!(scene.metrics.snapshot().pair_carry_lost, 2);
+    }
+
+    /// TASK-170 §7.1: no prekey fit to carry a pair ⇒ the send waits; the
+    /// drive pulls B's part B once, and the bind releases the send into the
+    /// direct leg.
+    #[tokio::test]
+    async fn a_send_without_a_fit_prekey_waits_for_part_b() {
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        let wire = scene.message(b"waits");
+        assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
+        assert!(scene.out.take().is_empty(), "nothing classic on the wire");
+        scene.drive_wait(tokio::time::Instant::now()).await;
+        let [lr] = &scene.out.take()[..] else {
+            panic!("one LR, the pull")
+        };
+        let Some(IncomingPacket::LinkRequest(lr)) = try_parse_packet(lr) else {
+            panic!("an LR")
+        };
+        assert_eq!(lr.destination_hash, scene.bob_dest.hash);
+        let [pull] = &scene.state.bundle_pulls.values().collect::<Vec<_>>()[..] else {
+            panic!("one pull")
+        };
+        assert_eq!(
+            (pull.peer, pull.want),
+            (scene.bob_dest.hash, PqBundleWant::Prekey)
+        );
+        scene.drive_wait(tokio::time::Instant::now()).await;
+        assert!(scene.out.take().is_empty(), "one pull at a time");
+
+        scene.hold_prekey(HeldPrekey::Live);
+        assert!(
+            super::release_bundle_wait(
+                scene.bob_dest.hash,
+                &scene.alice,
+                &scene.out,
+                &scene.sink,
+                Clock::real().unix_ms_i64(),
+                &mut scene.state,
+            )
+            .await
+        );
+        let lr = scene.out.take();
+        let (link_id, b_key) = scene.prove_at_a(&lr).await;
+        let assembled = scene.assemble_at_b(link_id, b_key);
+        assert_eq!(assembled.len(), 1);
+        assert_eq!(scene.open_at_b(&assembled[0]).0, wire);
+        let m = scene.metrics.snapshot();
+        assert_eq!((m.needs_bundle_queued, m.needs_bundle_released), (1, 1));
+        assert!(scene.state.pairs.wait.is_empty());
+    }
+
+    /// Interim until step 6 re-seeds the simulator with live slots: a record
+    /// of epoch 0 keeps the classic envelope rather than waiting.
+    #[tokio::test]
+    async fn an_epoch_zero_record_stays_classic_until_step_6() {
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::EpochZero);
+        let wire = scene.message(b"classic");
+        scene.send(&wire).await;
+        let [frame] = &scene.out.take()[..] else {
+            panic!("one packet")
+        };
+        let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
+        assert_eq!(
+            min_crypto::decrypt(&scene.bob, &token).expect("classic"),
+            wire
+        );
+        assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 0);
+    }
+
+    /// A peer that became sealable by another way is released by the drive.
+    #[tokio::test]
+    async fn the_drive_releases_a_peer_that_seals_now() {
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        let wire = scene.message(b"waits");
+        assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
+        scene.hold_prekey(HeldPrekey::Live);
+        scene.drive_wait(tokio::time::Instant::now()).await;
+        assert_eq!(scene.metrics.snapshot().pair_carry_link_raised, 1);
+        assert_eq!(scene.metrics.snapshot().needs_bundle_released, 1);
+        assert!(scene.state.bundle_pulls.is_empty(), "no pull");
+    }
+
+    #[tokio::test]
+    async fn a_waiting_send_is_dropped_past_its_term() {
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        let wire = scene.message(b"waits");
+        assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
+        let later = tokio::time::Instant::now() + crate::pair_wait::NEEDS_BUNDLE_TTL;
+        scene.drive_wait(later).await;
+        assert!(scene.state.pairs.wait.is_empty());
+        let m = scene.metrics.snapshot();
+        assert_eq!(
+            (m.needs_bundle_dropped_ttl, m.needs_bundle_released),
+            (1, 0)
+        );
+    }
+
+    /// The term runs from the pull's last progress; a pull that only
+    /// (re)started is no progress.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_pull_that_moves_extends_the_term() {
+        use crate::pair_wait::NEEDS_BUNDLE_TTL;
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        let start = tokio::time::Instant::now();
+        let wire = scene.message(b"waits");
+        assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        scene.drive_wait(tokio::time::Instant::now()).await;
+        assert_eq!(scene.state.bundle_pulls.len(), 1, "the pull started late");
+        scene.drive_wait(start + NEEDS_BUNDLE_TTL).await;
+        assert!(scene.state.pairs.wait.is_empty(), "a start is no progress");
+
+        let wire = scene.message(b"waits again");
+        let start = tokio::time::Instant::now();
+        assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
+        let pull = scene.state.bundle_pulls.values_mut().next().expect("pull");
+        pull.note_progress(start + NEEDS_BUNDLE_TTL / 2);
+        scene.drive_wait(start + NEEDS_BUNDLE_TTL).await;
+        assert!(
+            scene.state.pairs.wait.holds(&scene.bob_dest.hash),
+            "it moved"
+        );
+        assert_eq!(scene.metrics.snapshot().needs_bundle_dropped_ttl, 1);
+    }
+
+    #[tokio::test]
+    async fn a_send_past_the_peer_cap_is_dropped() {
+        let mut scene = Scene::new();
+        scene.hold_prekey(HeldPrekey::None);
+        for n in 0..crate::pair_wait::NEEDS_BUNDLE_PER_PEER_MSGS {
+            let wire = scene.message(format!("{n}").as_bytes());
+            assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
+        }
+        let wire = scene.message(b"one too many");
+        assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Dropped);
+        assert_eq!(scene.metrics.snapshot().needs_bundle_dropped_cap, 1);
     }
 }

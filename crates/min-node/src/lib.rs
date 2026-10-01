@@ -43,6 +43,7 @@ pub(crate) mod pair_carry;
 pub(crate) mod pair_intake;
 pub(crate) mod pair_send;
 pub(crate) mod pair_store;
+pub(crate) mod pair_wait;
 pub mod pathfinder;
 pub(crate) mod peer_channel;
 pub(crate) mod peer_sync;

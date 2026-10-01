@@ -379,6 +379,14 @@ pub struct Metrics {
     pub pair_carry_sent_node: AtomicU64,
     /// TASK-170 §3.1 at A: an envelope a leg lost (cap, no proof and no node, bad proof).
     pub pair_carry_lost: AtomicU64,
+    /// TASK-170 §7.1 at A: a send put to wait for its peer's bundle.
+    pub needs_bundle_queued: AtomicU64,
+    /// TASK-170 §7.1 at A: a waiting send released once its peer sealed.
+    pub needs_bundle_released: AtomicU64,
+    /// TASK-170 §7.1 at A: a waiting send dropped past its term.
+    pub needs_bundle_dropped_ttl: AtomicU64,
+    /// TASK-170 §7.1 at A: a send refused by the peer's or the byte ceiling.
+    pub needs_bundle_dropped_cap: AtomicU64,
     /// TASK-170 §3.3 at A: an ack that confirmed an outbound pair.
     pub pair_ack_confirmed: AtomicU64,
     /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
@@ -892,6 +900,10 @@ impl Metrics {
             pair_carry_sent_direct: self.pair_carry_sent_direct.load(Ordering::Relaxed),
             pair_carry_sent_node: self.pair_carry_sent_node.load(Ordering::Relaxed),
             pair_carry_lost: self.pair_carry_lost.load(Ordering::Relaxed),
+            needs_bundle_queued: self.needs_bundle_queued.load(Ordering::Relaxed),
+            needs_bundle_released: self.needs_bundle_released.load(Ordering::Relaxed),
+            needs_bundle_dropped_ttl: self.needs_bundle_dropped_ttl.load(Ordering::Relaxed),
+            needs_bundle_dropped_cap: self.needs_bundle_dropped_cap.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
             pair_envelope_opened: self.pair_envelope_opened.load(Ordering::Relaxed),
@@ -1143,6 +1155,10 @@ pub struct MetricsSnapshot {
     pub pair_carry_sent_direct: u64,
     pub pair_carry_sent_node: u64,
     pub pair_carry_lost: u64,
+    pub needs_bundle_queued: u64,
+    pub needs_bundle_released: u64,
+    pub needs_bundle_dropped_ttl: u64,
+    pub needs_bundle_dropped_cap: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,
     pub pair_envelope_opened: u64,

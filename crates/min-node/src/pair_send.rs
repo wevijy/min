@@ -71,16 +71,19 @@ pub(crate) fn seal_for_peer(
     }
 }
 
-/// Seal the message with a pair seed to the peer's prekey: the pending seed
-/// if one is unconfirmed, else a new one recorded in `registry`. `None` when
-/// the prekey is absent, unfit to carry a pair, epoch 0, or malformed.
-fn carry_pair(
-    me: &PrivateIdentity,
-    target: &SealTarget<'_>,
-    registry: &mut PairRegistry,
-    signed_lxmf: &[u8],
+/// Whether a message to `target` seals at `now` without waiting: under a
+/// confirmed pair, or with a prekey fit to carry a new one. `false` is
+/// [`PeerSeal::NeedsBundle`].
+pub(crate) fn sealable(target: &SealTarget<'_>, registry: &PairRegistry, now: u64) -> bool {
+    registry.outbound_confirmed(&target.dest, now).is_some() || carrier(target, now).is_some()
+}
+
+/// The peer's prekey and its encapsulation key, if fit to carry a pair at
+/// `now`: present, long-lived enough, not epoch 0, well-formed.
+fn carrier<'a>(
+    target: &SealTarget<'a>,
     now: u64,
-) -> Option<Vec<u8>> {
+) -> Option<(&'a PeerPrekey, &'a [u8; MLKEM1024_EK_LEN])> {
     let prekey = target.prekey?;
     if !prekey_fits_pair(prekey.valid_until, now) {
         return None;
@@ -89,7 +92,21 @@ fn carry_pair(
     if prekey.x25519_pub == target.identity.encryption_pub_bytes() {
         return None;
     }
-    let mlkem_ek: &[u8; MLKEM1024_EK_LEN] = prekey.mlkem_ek.as_slice().try_into().ok()?;
+    let mlkem_ek = prekey.mlkem_ek.as_slice().try_into().ok()?;
+    Some((prekey, mlkem_ek))
+}
+
+/// Seal the message with a pair seed to the peer's prekey: the pending seed
+/// if one is unconfirmed, else a new one recorded in `registry`. `None` when
+/// no prekey is fit to carry a pair ([`carrier`]).
+fn carry_pair(
+    me: &PrivateIdentity,
+    target: &SealTarget<'_>,
+    registry: &mut PairRegistry,
+    signed_lxmf: &[u8],
+    now: u64,
+) -> Option<Vec<u8>> {
+    let (prekey, mlkem_ek) = carrier(target, now)?;
     let pending = registry
         .outbound_pending(&target.dest, now)
         .map(|pair| (pair.seed.clone(), pair.established_at));
@@ -191,6 +208,18 @@ mod tests {
                 prekey,
             };
             seal_for_peer(&self.alice, &target, &mut self.registry, &lxmf(), now)
+        }
+
+        /// [`sealable`] for `prekey`, then the seal it predicts.
+        fn sealable_then_seal(&mut self, prekey: Option<&PeerPrekey>, now: u64) -> (bool, bool) {
+            let target = SealTarget {
+                dest: DEST,
+                identity: &self.bob_pub,
+                prekey,
+            };
+            let predicted = sealable(&target, &self.registry, now);
+            let sealed = !matches!(self.seal(prekey, now), PeerSeal::NeedsBundle);
+            (predicted, sealed)
         }
 
         fn seal_fit(&mut self, now: u64) -> PeerSeal {
@@ -393,6 +422,48 @@ mod tests {
             PeerSeal::NeedsBundle
         ));
         assert!(scene.registry.outbound_pending(&DEST, NOW).is_none());
+    }
+
+    /// The queue releases a peer's messages on [`sealable`], so it must say
+    /// what the funnel will do, case by case.
+    #[test]
+    fn sealable_predicts_the_funnel() {
+        let mut scene = Scene::new();
+        let (_, ek) = derive_static_mlkem_from_seed(&scene.bob.mlkem_derivation_seed());
+        let unfit = [
+            None,
+            Some(PeerPrekey {
+                valid_until: NOW + PAIR_MIN_LIFE_SECS + PAIR_EXPIRY_MARGIN_SECS - PREKEY_GRACE_SECS,
+                ..scene.prekey.clone()
+            }),
+            Some(PeerPrekey {
+                mlkem_ek: vec![0; 17],
+                ..scene.prekey.clone()
+            }),
+            Some(PeerPrekey {
+                x25519_pub: scene.bob_pub.encryption_pub_bytes(),
+                mlkem_ek: ek.to_vec(),
+                valid_until: u64::MAX,
+            }),
+        ];
+        for (case, prekey) in unfit.iter().enumerate() {
+            assert_eq!(
+                scene.sealable_then_seal(prekey.as_ref(), NOW),
+                (false, false),
+                "case {case}"
+            );
+        }
+        let fit = scene.prekey.clone();
+        assert_eq!(scene.sealable_then_seal(Some(&fit), NOW), (true, true));
+        let sealed = envelope(scene.seal_fit(NOW));
+        let (pair, _) = scene.open_carrying(&sealed);
+        scene.confirm(&pair.pair_seed);
+        let aged = NOW + PREKEY_ROTATION_PERIOD_SECS;
+        assert_eq!(
+            scene.sealable_then_seal(None, aged),
+            (true, true),
+            "an aged pair"
+        );
     }
 
     #[test]

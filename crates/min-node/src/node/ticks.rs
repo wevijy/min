@@ -1003,6 +1003,8 @@ pub(super) async fn on_path_retry<T: Transport>(
         .pairs
         .carry
         .prune_open(|link_id| links.get(link_id).is_some());
+    // TASK-170 §7.1: sends waiting for their peer's part B.
+    super::drive_bundle_wait(me, transport, events_tx, clock.unix_ms_i64(), now, state).await;
     // ANNOUNCE-A3b: подтяжка бандла не уложилась в
     // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
     // доехал). Одно окно на обе фазы: наружу это один
