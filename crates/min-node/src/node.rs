@@ -5256,6 +5256,7 @@ async fn announce_a4_gate<T: Transport>(
         PqBundleWant::Verify,
         noted,
         transport,
+        &state.bundle_relay,
         &mut state.bundle_pulls,
         events_tx,
     )
@@ -5587,12 +5588,14 @@ fn note_prekey_intent(
     IntentNoted(intent)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn initiate_bundle_pull<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     peer_pub: PublicIdentity,
     want: PqBundleWant,
     intent: IntentNoted,
     transport: &T,
+    relay: &crate::bundle_relay::RelayState,
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     events_tx: &Option<EventSink>,
 ) {
@@ -5603,6 +5606,16 @@ async fn initiate_bundle_pull<T: Transport>(
         info!(
             dest = %hex::encode(dest_hash),
             "A3b: подтяжка бандла уже идёт, идемпотентный игнор"
+        );
+        return;
+    }
+    // TASK-170 (е): the owner said "busy" and is asked again only when it
+    // said. Every direct pull starts here, the one-shot ones too; what waits
+    // for the bundle meanwhile asks the storage node.
+    if relay.is_owner_busy(&dest_hash, tokio::time::Instant::now()) {
+        info!(
+            dest = %hex::encode(dest_hash),
+            "TASK-170: the owner said busy, its bundle is not pulled yet"
         );
         return;
     }
@@ -5747,6 +5760,7 @@ async fn begin_secure_establish<T: Transport>(
     ratchet_registry: &mut RatchetRegistry,
     transport: &T,
     pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    bundle_relay: &crate::bundle_relay::RelayState,
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     events_tx: &Option<EventSink>,
     store: &mut min_store::Store,
@@ -5786,6 +5800,7 @@ async fn begin_secure_establish<T: Transport>(
                 PqBundleWant::Verify,
                 noted,
                 transport,
+                bundle_relay,
                 bundle_pulls,
                 events_tx,
             )
@@ -5854,6 +5869,7 @@ async fn resume_send_after_bundle<T: Transport>(
         &mut state.ratchet_registry,
         transport,
         &mut state.pending_ratchet_links,
+        &state.bundle_relay,
         &mut state.bundle_pulls,
         events_tx,
         &mut state.store,
@@ -6203,6 +6219,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
                 PqBundleWant::Prekey,
                 noted,
                 transport,
+                &state.bundle_relay,
                 bundle_pulls,
                 events_tx,
             )
@@ -6306,6 +6323,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             &mut registry,
             transport,
             pending_ratchet_links,
+            &state.bundle_relay,
             bundle_pulls,
             events_tx,
             &mut store,
@@ -10335,6 +10353,7 @@ async fn drive_held_inbound<T: Transport>(
                     PqBundleWant::Verify,
                     noted,
                     transport,
+                    &state.bundle_relay,
                     &mut state.bundle_pulls,
                     events_tx,
                 )
@@ -10512,6 +10531,7 @@ async fn drive_blocked_sends<T: Transport>(
                     PqBundleWant::Verify,
                     noted,
                     transport,
+                    bundle_relay,
                     bundle_pulls,
                     events_tx,
                 )
@@ -11597,6 +11617,7 @@ async fn drive_bundle_wait<T: Transport>(
             want,
             noted,
             transport,
+            &state.bundle_relay,
             &mut state.bundle_pulls,
             events_tx,
         )

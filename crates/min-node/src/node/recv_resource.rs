@@ -1056,6 +1056,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 PqBundleWant::Verify,
                                 noted,
                                 transport,
+                                &state.bundle_relay,
                                 &mut state.bundle_pulls,
                                 events_tx,
                             )

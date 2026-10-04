@@ -28,6 +28,7 @@ async fn request_secure_session<T: Transport>(
         &mut state.ratchet_registry,
         transport,
         &mut state.pending_ratchet_links,
+        &state.bundle_relay,
         &mut state.bundle_pulls,
         events_tx,
         &mut state.store,
@@ -886,6 +887,7 @@ pub(super) async fn handle_command<T: Transport>(
                         PqBundleWant::Verify,
                         noted,
                         transport,
+                        &state.bundle_relay,
                         &mut state.bundle_pulls,
                         events_tx,
                     )
@@ -983,6 +985,7 @@ pub(super) async fn handle_command<T: Transport>(
                     PqBundleWant::Prekey,
                     noted,
                     transport,
+                    &state.bundle_relay,
                     &mut state.bundle_pulls,
                     events_tx,
                 )

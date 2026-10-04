@@ -478,6 +478,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
             &mut state.ratchet_registry,
             transport,
             &mut state.pending_ratchet_links,
+            &state.bundle_relay,
             &mut state.bundle_pulls,
             events_tx,
             &mut state.store,
@@ -786,6 +787,7 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
                     PqBundleWant::Verify,
                     noted,
                     transport,
+                    &state.bundle_relay,
                     &mut state.bundle_pulls,
                     events_tx,
                 )
@@ -1117,6 +1119,11 @@ pub(super) async fn on_path_retry<T: Transport>(
             .map(|r| r.incoming_parts().1 > 0)
             .unwrap_or(false);
         if adv_arrived {
+            continue;
+        }
+        // TASK-170 (е): a "busy" proves the request arrived; repeating it
+        // would ask the owner again before the time it named.
+        if state.bundle_relay.is_owner_busy(&bp.peer, now) {
             continue;
         }
         if lr_retransmit_due(now, *last_req_sent, *attempts) {

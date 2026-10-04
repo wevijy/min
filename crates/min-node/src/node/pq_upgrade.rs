@@ -1300,6 +1300,7 @@ async fn on_m3<T: Transport>(
                         PqBundleWant::Prekey,
                         noted,
                         transport,
+                        &state.bundle_relay,
                         &mut state.bundle_pulls,
                         events_tx,
                     )

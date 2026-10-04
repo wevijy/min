@@ -9739,6 +9739,22 @@ mod bundle_relay_node_tests {
             )
             .await;
         }
+
+        /// The path-retry tick, as the node loop runs it.
+        async fn path_retry(&mut self) {
+            super::ticks::on_path_retry(
+                Clock::real(),
+                &self.config,
+                [0xA7; ADDRESS_LEN],
+                &Arc::clone(&self.me),
+                &self.dest,
+                &self.out,
+                &self.sink,
+                &PathfinderConfig::default(),
+                &mut self.state,
+            )
+            .await;
+        }
     }
 
     /// `a` and `b` run what they send each other on `link_id` to its end;
@@ -10832,7 +10848,7 @@ mod bundle_relay_node_tests {
     /// restarted pulls of each other's bundles as each pull died, up to 405
     /// pulls per member in 600 s, 1477 of 1705 of them from the held sends'
     /// loop, and each owner answered busy about 255 times.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_owners_busy_holds_the_direct_pull_until_the_time_it_named() {
         for waits in ["send", "held message", "held send"] {
             let mut alice = Node::new(false);
@@ -10901,11 +10917,107 @@ mod bundle_relay_node_tests {
             alice.tick_held(now).await;
             alice.tick_blocked(now).await;
             assert_eq!(started(&alice), 0, "{waits}: busy until {until:?}");
+            tokio::time::advance(until.saturating_duration_since(tokio::time::Instant::now()))
+                .await;
             alice.tick(until).await;
             alice.tick_held(until).await;
             alice.tick_blocked(until).await;
             assert_eq!(started(&alice), 1, "{waits}: the owner is asked again");
         }
+    }
+
+    /// TASK-170 (е): the owner's "busy" holds a one-shot pull too — the one
+    /// an inbound message, a handshake, a command, a Link upgrade or a send's
+    /// prekey top-up starts — as it holds the retry loops: every direct pull
+    /// starts in `initiate_bundle_pull`.
+    #[tokio::test(start_paused = true)]
+    async fn a_one_shot_pull_waits_out_the_owners_busy() {
+        let mut alice = Node::new(false);
+        let (bob, bob_dest) = identity();
+        let now = tokio::time::Instant::now();
+        let until = now + std::time::Duration::from_secs(60);
+        alice
+            .state
+            .bundle_relay
+            .note_owner_busy(bob_dest.hash, now, until);
+        for (at, started) in [(now, 0), (until, 1)] {
+            tokio::time::advance(at.saturating_duration_since(tokio::time::Instant::now())).await;
+            super::initiate_bundle_pull(
+                bob_dest.hash,
+                PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
+                PqBundleWant::Verify,
+                super::IntentNoted(PullIntent::ToVerify),
+                &alice.out,
+                &alice.state.bundle_relay,
+                &mut alice.state.bundle_pulls,
+                &alice.sink,
+            )
+            .await;
+            assert_eq!(
+                alice.metrics.snapshot().pq_bundle_pull_started,
+                started,
+                "busy until {until:?}, asked at {at:?}"
+            );
+        }
+    }
+
+    /// TASK-170 (е): a pull the owner answered "busy" stops repeating its
+    /// request on that Link. The repeat is for a request lost on the way;
+    /// a "busy" proves it arrived, and each repeat would ask the owner again
+    /// before the time it named.
+    #[tokio::test(start_paused = true)]
+    async fn an_answered_busy_stops_the_pull_request_retransmit() {
+        let mut alice = Node::new(false);
+        let (_bob, bob_dest) = identity();
+        let now = tokio::time::Instant::now();
+        let challenge = crate::pq_bundle_session::new_pull_challenge();
+        let request = crate::pq_bundle_session::seal_split_request(
+            &bob_dest.hash,
+            PqBundleWant::Verify,
+            &challenge,
+            &ASK_LINK,
+            crate::link_state::LinkRole::Initiator,
+            &KEY,
+        );
+        alice.state.bundle_pulls.insert(
+            ASK_LINK,
+            BundlePull {
+                peer: bob_dest.hash,
+                want: PqBundleWant::Verify,
+                created_at: now,
+                phase: BundlePullPhase::AwaitingBundle {
+                    req_wire: request,
+                    last_req_sent: now,
+                    attempts: 0,
+                },
+                lr_wire: Vec::new(),
+                challenge,
+                last_lr_sent: now,
+                last_progress: now,
+                part_a: None,
+            },
+        );
+        super::bundle_relay::take_busy(ASK_LINK, 60, now, &alice.sink, &mut alice.state);
+        let mut requests = 0;
+        for at_s in [1, 3, 7] {
+            tokio::time::advance(
+                (now + std::time::Duration::from_secs(at_s))
+                    .saturating_duration_since(tokio::time::Instant::now()),
+            )
+            .await;
+            alice.path_retry().await;
+            requests += alice
+                .out
+                .take()
+                .iter()
+                .filter_map(|frame| DataPacket::from_bytes(frame).ok())
+                .filter(|pkt| {
+                    pkt.target == min_packet::DataTarget::Link(ASK_LINK)
+                        && pkt.context == min_packet::CONTEXT_PQ_BUNDLE_REQ
+                })
+                .count();
+        }
+        assert_eq!(requests, 0, "no request repeated to a busy owner");
     }
 
     /// TASK-170 (е): a message that comes as a Link Resource from a sender
