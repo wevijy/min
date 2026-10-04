@@ -8800,6 +8800,14 @@ async fn deliver_propagation_queue<T: Transport>(
     // Resource'ом, всё ещё стоит в `propagation_list_for_dest` — следующий
     // announce поднимал бы ему ВТОРОЙ Link. С потолком это стало бы вдвойне
     // дорого: дубль занимал бы слот, которого ждёт неотправленный конверт.
+    if let Some(sink) = events_tx.as_ref() {
+        sink.note_prop_delivery_eligible(
+            queued
+                .iter()
+                .filter(|entry| !in_flight.contains(&entry.transient_id))
+                .count(),
+        );
+    }
     let mut deferred = 0u64;
     for entry in queued {
         if in_flight.contains(&entry.transient_id) {

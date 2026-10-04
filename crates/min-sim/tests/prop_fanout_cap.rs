@@ -33,6 +33,10 @@ const SCENARIO: &str = include_str!("../scenarios/prop_fanout_concurrency.toml")
 /// Момент одномоментной пачки отправок — тот же, что в TOML.
 const SEND_AT_MS: u64 = 5_000;
 const PAYLOAD_BYTES: usize = 128;
+/// A send after the recipient's first announce once it is back (240 s, the
+/// production cadence the arms below run at): its envelope reaches C after
+/// the delivery pass.
+const LATE_SEND_AT_MS: u64 = 245_000;
 
 // The diagnostic fields below are read only through `Debug`, in assertion
 // messages, which dead-code analysis does not count as a read.
@@ -47,6 +51,8 @@ struct Measured {
     inflight_max: u64,
     /// Самый глубокий остаток, придержанный потолком за один проход.
     deferred: u64,
+    /// TASK-189: most envelopes one pass found queued and not in flight.
+    eligible: u64,
     /// Сколько LXMF реально доехало до B(2).
     delivered: u64,
     /// Справка об исполнении рычага каденции: сколько announce'ов услышала
@@ -84,6 +90,17 @@ fn run_full(
     cap: usize,
     announce_secs: Option<u64>,
 ) -> Measured {
+    run_sends_at(&vec![SEND_AT_MS; n], seed, duration_ms, cap, announce_secs)
+}
+
+/// То же, но каждая отправка A->B — в свой момент `sends_at_ms`.
+fn run_sends_at(
+    sends_at_ms: &[u64],
+    seed: u64,
+    duration_ms: u64,
+    cap: usize,
+    announce_secs: Option<u64>,
+) -> Measured {
     let mut loaded: LoadedScenario = load_scenario_str(SCENARIO).expect("сценарий парсится");
     loaded.scenario.seed = seed;
     loaded.scenario.duration_ms = duration_ms;
@@ -95,9 +112,9 @@ fn run_full(
         .scenario
         .schedule
         .retain(|ev| !matches!(ev.action, ScheduledAction::Send { .. }));
-    for _ in 0..n {
+    for &at_ms in sends_at_ms {
         loaded.scenario.schedule.push(ScheduledEvent {
-            at_ms: SEND_AT_MS,
+            at_ms,
             action: ScheduledAction::Send {
                 who: NodeId(0),
                 to: NodeId(2),
@@ -124,6 +141,7 @@ fn run_full(
         links_max: m[1].prop_delivery_links_inflight_max,
         inflight_max: m[1].prop_delivery_inflight_max,
         deferred: m[1].prop_delivery_deferred_max,
+        eligible: m[1].prop_delivery_pass_eligible_max,
         delivered: m[2].rx,
         announce_rx: m[1].announce_rx,
         resource_tx_started: m[1].resource_tx_started,
@@ -180,21 +198,53 @@ fn measure_cap_vs_announce_cadence() {
 /// Стоит первой не для симметрии: без неё «capped даёт 4» зеленело бы и от
 /// сцены, на которой не поехало вообще ничего. Здесь потолок снят
 /// (`cap = 0`), и та же сцена обязана показать ровно тот развал, о котором
-/// строка: N конвертов = N одновременных `LinkRequest`.
+/// строка: каждый конверт, который проход застал, — свой `LinkRequest`, все
+/// разом.
+///
+/// `PROP-FANOUT-CAP-FLAKE` (TASK-189): the fan is checked against what the
+/// pass found, not against the number of sends. The 50 uploads from A ride
+/// PQ upgrades with retries (about 95 started for 51 ok), and the order of
+/// same-instant events follows the blocking pool, so under machine load one
+/// upload now and then needs a retry past the recipient's announce at 240 s
+/// and rides the next pass: 49 then 1, both correct. Measured 2026-10-04:
+/// 72 of 72 runs with every upload before 240 s read 50, the one run with an
+/// upload at 260 s read 49; `a_late_upload_rides_the_next_pass` is that run
+/// made deterministic.
 #[test]
 fn uncapped_arm_fans_out_one_link_per_envelope() {
     const N: usize = 50;
     let r = run_full(N, 1, 960_000, 0, Some(240));
     assert_eq!(
-        r.links_max, N as u64,
-        "снятый потолок обязан дать Link на КАЖДЫЙ конверт разом; \
-         меньше — значит сцена перестала выражать веер, и гейт ниже пуст\n{r:?}"
+        r.links_max, r.eligible,
+        "снятый потолок обязан дать Link на КАЖДЫЙ застанный конверт разом\n{r:?}"
+    );
+    assert!(
+        r.eligible > min_node::config::DEFAULT_MAX_CONCURRENT_DELIVERIES as u64,
+        "сцена перестала выражать веер шире потолка, и гейт ниже пуст\n{r:?}"
     );
     assert_eq!(r.deferred, 0, "потолка нет — придерживать нечем\n{r:?}");
     assert_eq!(
         r.delivered, N as u64,
         "без потолка сцена доставляет всё\n{r:?}"
     );
+}
+
+/// `PROP-FANOUT-CAP-FLAKE` (TASK-189): a send that reaches C after the
+/// delivery pass rides the next pass — the shape of the flake, made
+/// deterministic. The pass fans out a Link for each of the 49 it found, the
+/// late one goes with the next announce, and all 50 arrive.
+#[test]
+fn a_late_upload_rides_the_next_pass() {
+    const N: usize = 50;
+    let mut sends = vec![SEND_AT_MS; N - 1];
+    sends.push(LATE_SEND_AT_MS);
+    let r = run_sends_at(&sends, 1, 960_000, 0, Some(240));
+    assert_eq!(
+        (r.links_max, r.eligible),
+        (N as u64 - 1, N as u64 - 1),
+        "{r:?}"
+    );
+    assert_eq!(r.delivered, N as u64, "{r:?}");
 }
 
 /// Приёмка потолка — ПАРА чисел, и вторая половина здесь главная.

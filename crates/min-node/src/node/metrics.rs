@@ -572,6 +572,11 @@ pub struct Metrics {
     /// отвечает на оба вопроса сразу — сработал ли потолок (`> 0`) и насколько
     /// очередь была глубже него.
     pub prop_delivery_deferred_max: AtomicU64,
+    /// `PROP-FANOUT-CAP-FLAKE` (TASK-189): the most envelopes one delivery
+    /// pass found queued and not yet in flight — what the pass had to start.
+    /// An envelope that reaches the node after a pass rides the next one, so
+    /// a fan-out is checked against this, not against the number of sends.
+    pub prop_delivery_pass_eligible_max: AtomicU64,
     /// `PROP-DELIVERY-FANOUT-UNCAPPED`: **максимум** одновременно ожидающих
     /// `LinkProof` Link'ов доставки с propagation-ноды за жизнь узла.
     ///
@@ -1026,6 +1031,9 @@ impl Metrics {
                 .load(Ordering::Relaxed),
             prop_delivery_inflight_max: self.prop_delivery_inflight_max.load(Ordering::Relaxed),
             prop_delivery_deferred_max: self.prop_delivery_deferred_max.load(Ordering::Relaxed),
+            prop_delivery_pass_eligible_max: self
+                .prop_delivery_pass_eligible_max
+                .load(Ordering::Relaxed),
             prop_ingest_stored: self.prop_ingest_stored.load(Ordering::Relaxed),
             prop_ingest_duplicate: self.prop_ingest_duplicate.load(Ordering::Relaxed),
             prop_ingest_refused_stamp: self.prop_ingest_refused_stamp.load(Ordering::Relaxed),
@@ -1304,6 +1312,8 @@ pub struct MetricsSnapshot {
     pub prop_delivery_inflight_max: u64,
     /// См. [`Self::prop_delivery_inflight_max`].
     pub prop_delivery_deferred_max: u64,
+    /// `PROP-FANOUT-CAP-FLAKE` (см. одноимённое поле [`Metrics`]).
+    pub prop_delivery_pass_eligible_max: u64,
     /// `PROP-PEER-SYNC-INSTRUMENT` — исходы приёма конверта на ноде (см.
     /// одноимённые поля [`Metrics`]; разложение не исчерпывающее).
     pub prop_ingest_stored: u64,

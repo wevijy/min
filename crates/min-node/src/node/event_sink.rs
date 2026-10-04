@@ -321,6 +321,14 @@ impl EventSink {
             .fetch_max(total as u64, Ordering::Relaxed);
     }
 
+    /// `PROP-FANOUT-CAP-FLAKE`: a delivery pass found `n` envelopes queued
+    /// and not in flight.
+    pub(crate) fn note_prop_delivery_eligible(&self, n: usize) {
+        self.metrics
+            .prop_delivery_pass_eligible_max
+            .fetch_max(n as u64, Ordering::Relaxed);
+    }
+
     /// `PROP-DELIVERY-FANOUT-UNCAPPED`: столько конвертов проход не начал —
     /// упёрся в потолок.
     pub(crate) fn note_prop_delivery_deferred(&self, n: u64) {
