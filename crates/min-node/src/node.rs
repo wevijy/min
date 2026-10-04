@@ -5991,7 +5991,9 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
             // TASK-252: a journal row is not inbound. The save that lands
             // removes it (`persist_unsaved` right after this drain), and a
             // start applies what a dead run left.
-            Ok(crate::spool::SpoolEntry::GroupState(_)) => continue,
+            Ok(crate::spool::SpoolEntry::GroupState(_) | crate::spool::SpoolEntry::Prejoin(_)) => {
+                continue
+            }
             Err(e) => {
                 warn!(error = %e, spool_id = id,
                     "FT-net4: spool unseal/decode failed — удаляю poison-строку");

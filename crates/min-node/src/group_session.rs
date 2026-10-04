@@ -2683,6 +2683,14 @@ pub struct GroupRegistry {
     /// отправители и конкурентные нарезки от одного отправителя (разный
     /// `blob_id`) не пересекаются. См. [`GroupRegistry::record_fragment`].
     frag_bufs: HashMap<([u8; ADDRESS_LEN], [u8; min_lxmf::GROUP_META_FRAG_ID_LEN]), FragBuf>,
+    /// TASK-253: the `group_prejoin` row version last read or written (0:
+    /// none seen), the base a journaled snapshot is applied over.
+    prejoin_version: u64,
+    /// TASK-253: a locked store refused the snapshot, and the spool holds
+    /// no row of it yet.
+    prejoin_unjournaled: bool,
+    /// TASK-253: the spool row holding the snapshot a locked store refused.
+    prejoin_journal_row: Option<i64>,
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: незавершённая сборка одной
@@ -2810,6 +2818,9 @@ impl GroupRegistry {
             unverified_owner_groups: BTreeSet::new(),
             invite_prompt_limits: InvitePromptLimits::default(),
             frag_bufs: HashMap::new(),
+            prejoin_version: 0,
+            prejoin_unjournaled: false,
+            prejoin_journal_row: None,
         }
     }
 
@@ -3513,6 +3524,12 @@ impl GroupRegistry {
                     "GROUP journal: unsaved state not journaled"),
             }
         }
+        if self.prejoin_unjournaled {
+            match self.journal_prejoin(store, me, now_ms) {
+                Ok(()) => written += 1,
+                Err(e) => tracing::warn!(error = %e, "pre-join journal: snapshot not journaled"),
+            }
+        }
         written
     }
 
@@ -3520,8 +3537,9 @@ impl GroupRegistry {
     /// journal a previous run left in the spool. The latest row of each
     /// group is applied when the disk has not moved past the state it was
     /// built on; every row of the group is used up either way. A locked
-    /// store leaves the journal for a start that can write. Returns how
-    /// many groups were written.
+    /// store leaves the journal for a start that can write. The pre-join
+    /// snapshot (TASK-253) is applied the same way. Returns how many rows
+    /// were written, groups and snapshot together.
     pub fn apply_journal(me: &PrivateIdentity, store: &mut min_store::Store) -> usize {
         if store.is_locked() {
             return 0;
@@ -3535,10 +3553,17 @@ impl GroupRegistry {
         };
         let mut latest: BTreeMap<Vec<u8>, (crate::spool::GroupStateSpoolRecord, Vec<i64>)> =
             BTreeMap::new();
+        let mut prejoin: Option<(crate::spool::PrejoinSpoolRecord, Vec<i64>)> = None;
         for (id, sealed) in rows {
-            let Ok(crate::spool::SpoolEntry::GroupState(rec)) = crate::spool::unseal(me, &sealed)
-            else {
-                continue;
+            let rec = match crate::spool::unseal(me, &sealed) {
+                Ok(crate::spool::SpoolEntry::GroupState(rec)) => rec,
+                Ok(crate::spool::SpoolEntry::Prejoin(rec)) => {
+                    let mut ids = prejoin.take().map(|(_, ids)| ids).unwrap_or_default();
+                    ids.push(id);
+                    prejoin = Some((rec, ids));
+                    continue;
+                }
+                _ => continue,
             };
             match latest.get_mut(&rec.group_id) {
                 Some((last, ids)) => {
@@ -3593,6 +3618,48 @@ impl GroupRegistry {
                 }
             }
         }
+        if let Some((rec, ids)) = prejoin {
+            applied += Self::apply_prejoin_journal(me, store, &rec, &ids);
+        }
+        applied
+    }
+
+    /// TASK-253: write the latest journaled pre-join snapshot when the row on
+    /// disk is still the one it was built on, and use the journal up. A
+    /// failed read or write leaves the journal for the next start.
+    fn apply_prejoin_journal(
+        me: &PrivateIdentity,
+        store: &mut min_store::Store,
+        rec: &crate::spool::PrejoinSpoolRecord,
+        ids: &[i64],
+    ) -> usize {
+        let key = Self::prejoin_row_key(me);
+        let disk_version = match store.group_prejoin_load(&key) {
+            Ok(row) => row.map_or(0, |r| r.version),
+            Err(e) => {
+                tracing::warn!(error = %e, "pre-join journal: load failed, the journal stays");
+                return 0;
+            }
+        };
+        let mut applied = 0usize;
+        if disk_version == rec.base_version {
+            if let Err(e) = store.group_prejoin_save(&key, &rec.blob) {
+                tracing::warn!(error = %e, "pre-join journal: save failed, the journal stays");
+                return 0;
+            }
+            applied = 1;
+        } else {
+            tracing::info!(
+                disk_version,
+                base_version = rec.base_version,
+                "pre-join journal: the disk moved past the journal, dropped"
+            );
+        }
+        for &id in ids {
+            if let Err(e) = store.spool_delete(id) {
+                tracing::warn!(spool_id = id, error = %e, "pre-join journal: spool_delete failed");
+            }
+        }
         applied
     }
 
@@ -3621,12 +3688,43 @@ impl GroupRegistry {
     /// восьми карт, потеря которой ничего не хоронит (нерасшифрованные
     /// app-msg'и приходят снова с отправителя), а весит она ciphertext'ами и
     /// переписывалась бы на каждом входящем сообщении.
+    ///
+    /// TASK-253: a locked store marks the snapshot for the journal
+    /// ([`Self::journal_unsaved`]); a save that lands uses the journal row up.
     pub fn persist_prejoin(&mut self, me: &PrivateIdentity, store: &mut min_store::Store) -> bool {
+        let Some(blob) = self.prejoin_blob() else {
+            return false;
+        };
+        match store.group_prejoin_save(&Self::prejoin_row_key(me), &blob) {
+            Ok(version) => {
+                tracing::trace!(version, bytes = blob.len(), "pre-join снимок записан");
+                self.prejoin_version = version;
+                self.prejoin_unjournaled = false;
+                self.drop_prejoin_journal_row(store);
+                true
+            }
+            Err(min_store::StoreError::Locked) => {
+                tracing::debug!(
+                    "pre-join не персистировано: locked DEK — состояние живёт в RAM до разблокировки"
+                );
+                self.prejoin_unjournaled = true;
+                false
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "pre-join снимок не записан");
+                false
+            }
+        }
+    }
+
+    /// The encoded pre-join snapshot, or `None` when the identity state does
+    /// not serialize.
+    fn prejoin_blob(&self) -> Option<Vec<u8>> {
         let identity_state = match self.identity.as_ref().map(|i| i.serialize_state()) {
             Some(Ok(state)) => Some(state),
             Some(Err(e)) => {
                 tracing::warn!(error = ?e, "pre-join: serialize_state failed — снимок не записан");
-                return false;
+                return None;
             }
             None => None,
         };
@@ -3681,7 +3779,7 @@ impl GroupRegistry {
         let unverified_owner_groups: Vec<Vec<u8>> =
             self.unverified_owner_groups.iter().cloned().collect();
 
-        let blob = encode_prejoin_blob(&PrejoinSnapshot {
+        Some(encode_prejoin_blob(&PrejoinSnapshot {
             identity_state,
             pending_invites,
             issued_keypackages,
@@ -3691,24 +3789,43 @@ impl GroupRegistry {
             expected_welcome_owners,
             pending_invite_offers,
             unverified_owner_groups,
-        });
+        }))
+    }
 
-        match store.group_prejoin_save(&Self::prejoin_row_key(me), &blob) {
-            Ok(version) => {
-                tracing::trace!(version, bytes = blob.len(), "pre-join снимок записан");
-                true
-            }
-            Err(min_store::StoreError::Locked) => {
-                tracing::debug!(
-                    "pre-join не персистировано: locked DEK — состояние живёт в RAM до разблокировки"
-                );
-                false
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "pre-join снимок не записан");
-                false
+    /// TASK-253: remove the pre-join journal row, if there is one. A row
+    /// left behind is harmless: the next start finds its base moved.
+    fn drop_prejoin_journal_row(&mut self, store: &min_store::Store) {
+        if let Some(id) = self.prejoin_journal_row.take() {
+            if let Err(e) = store.spool_delete(id) {
+                tracing::warn!(spool_id = id, error = %e, "pre-join journal: spool_delete failed");
             }
         }
+    }
+
+    /// TASK-253: seal the snapshot a locked store refused to the spool and
+    /// replace the previous journal row with it.
+    fn journal_prejoin(
+        &mut self,
+        store: &min_store::Store,
+        me: &PrivateIdentity,
+        now_ms: i64,
+    ) -> Result<(), GroupRegistryError> {
+        let blob = self
+            .prejoin_blob()
+            .ok_or_else(|| GroupRegistryError::Store("pre-join: no snapshot".into()))?;
+        let rec = crate::spool::PrejoinSpoolRecord {
+            base_version: self.prejoin_version,
+            blob,
+        };
+        let sealed = crate::spool::seal_prejoin_to_self(me, &rec)
+            .map_err(|e| GroupRegistryError::Store(format!("journal seal: {e}")))?;
+        let id = store
+            .spool_append(&sealed, now_ms)
+            .map_err(|e| GroupRegistryError::Store(format!("journal spool_append: {e}")))?;
+        self.drop_prejoin_journal_row(store);
+        self.prejoin_journal_row = Some(id);
+        self.prejoin_unjournaled = false;
+        Ok(())
     }
 
     /// `F4-PREJOIN`: поднять снимок pre-join состояния. Строки нет (свежая
@@ -3721,7 +3838,10 @@ impl GroupRegistry {
         store: &min_store::Store,
     ) -> Result<(), GroupRegistryError> {
         let row = match store.group_prejoin_load(&Self::prejoin_row_key(me)) {
-            Ok(Some(row)) => row,
+            Ok(Some(row)) => {
+                self.prejoin_version = row.version;
+                row
+            }
             Ok(None) => return Ok(()),
             Err(min_store::StoreError::Locked) => {
                 tracing::debug!("pre-join снимок не читан: locked DEK");

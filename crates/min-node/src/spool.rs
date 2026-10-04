@@ -58,6 +58,13 @@
 //!   previous_membership, bit1 prior_unread) | group_id: u32 BE len + bytes
 //!   | credential_pk: u32 BE len + bytes | blob: u32 BE len + bytes
 //! ```
+//!
+//! TASK-253: the pre-join snapshot (the KeyPackage private halves among it)
+//! is journaled the same way, as a [`PrejoinSpoolRecord`] under
+//! [`SPOOL_PREJOIN_VER`]:
+//! ```text
+//! 0x50 | base_version(u64 BE,8) | blob: u32 BE len + bytes
+//! ```
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
@@ -79,6 +86,8 @@ const SPOOL_GROUP_VER: u8 = 0x47;
 const SPOOL_GROUP_STATE_VER: u8 = 0x53;
 const STATE_FLAG_PREVIOUS_MEMBERSHIP: u8 = 0b01;
 const STATE_FLAG_PRIOR_UNREAD: u8 = 0b10;
+/// TASK-253: the tag of a pre-join snapshot row ('P').
+const SPOOL_PREJOIN_VER: u8 = 0x50;
 
 #[derive(Debug, Error)]
 pub enum SpoolError {
@@ -330,12 +339,50 @@ impl GroupStateSpoolRecord {
     }
 }
 
+/// TASK-253: the pre-join snapshot a locked store refused — what
+/// `Store::group_prejoin_save` takes. `base_version` is the row version the
+/// registry last read or wrote (0: it saw none).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrejoinSpoolRecord {
+    pub base_version: u64,
+    pub blob: Vec<u8>,
+}
+
+impl PrejoinSpoolRecord {
+    /// Serialize as the pre-join row of the module doc.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(1 + 8 + 4 + self.blob.len());
+        out.push(SPOOL_PREJOIN_VER);
+        out.extend_from_slice(&self.base_version.to_be_bytes());
+        out.extend_from_slice(&(self.blob.len() as u32).to_be_bytes());
+        out.extend_from_slice(&self.blob);
+        out
+    }
+
+    /// Parse a pre-join row back; loud on any cut or trailing byte.
+    pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
+        let mut c = Cursor { buf, pos: 0 };
+        let ver = c.u8()?;
+        if ver != SPOOL_PREJOIN_VER {
+            return Err(SpoolError::BadVersion(ver));
+        }
+        let base_version = u64::from_be_bytes(c.take(8)?.try_into().unwrap());
+        let len = c.u32_len()?;
+        let blob = c.take(len)?.to_vec();
+        if c.pos != buf.len() {
+            return Err(SpoolError::BadRecord("trailing bytes"));
+        }
+        Ok(PrejoinSpoolRecord { base_version, blob })
+    }
+}
+
 /// One spool row, any kind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpoolEntry {
     Lxmf(SpoolRecord),
     Group(GroupSpoolRecord),
     GroupState(GroupStateSpoolRecord),
+    Prejoin(PrejoinSpoolRecord),
 }
 
 impl SpoolEntry {
@@ -346,6 +393,7 @@ impl SpoolEntry {
             Some(&SPOOL_GROUP_STATE_VER) => {
                 GroupStateSpoolRecord::decode(buf).map(Self::GroupState)
             }
+            Some(&SPOOL_PREJOIN_VER) => PrejoinSpoolRecord::decode(buf).map(Self::Prejoin),
             _ => SpoolRecord::decode(buf).map(Self::Lxmf),
         }
     }
@@ -369,6 +417,14 @@ pub fn seal_group_to_self(
 pub fn seal_group_state_to_self(
     me: &PrivateIdentity,
     rec: &GroupStateSpoolRecord,
+) -> Result<Vec<u8>, SpoolError> {
+    seal_encoded_to_self(me, &rec.encode())
+}
+
+/// [`seal_to_self`] for a pre-join row (TASK-253).
+pub fn seal_prejoin_to_self(
+    me: &PrivateIdentity,
+    rec: &PrejoinSpoolRecord,
 ) -> Result<Vec<u8>, SpoolError> {
     seal_encoded_to_self(me, &rec.encode())
 }
@@ -606,8 +662,35 @@ mod tests {
         for ver in [SPOOL_VER, SPOOL_VER_ATTACH, SPOOL_VER_LEGACY] {
             assert_ne!(ver, SPOOL_GROUP_VER);
             assert_ne!(ver, SPOOL_GROUP_STATE_VER);
+            assert_ne!(ver, SPOOL_PREJOIN_VER);
         }
         assert_ne!(SPOOL_GROUP_VER, SPOOL_GROUP_STATE_VER);
+        assert_ne!(SPOOL_GROUP_VER, SPOOL_PREJOIN_VER);
+        assert_ne!(SPOOL_GROUP_STATE_VER, SPOOL_PREJOIN_VER);
+    }
+
+    #[test]
+    fn a_prejoin_row_seals_opens_and_is_loud_on_cuts() {
+        let me = PrivateIdentity::generate();
+        let rec = PrejoinSpoolRecord {
+            base_version: 4,
+            blob: vec![0x44; 200],
+        };
+        let sealed = seal_prejoin_to_self(&me, &rec).expect("seal");
+        assert_eq!(
+            unseal(&me, &sealed).expect("unseal"),
+            SpoolEntry::Prejoin(rec.clone())
+        );
+        let bytes = rec.encode();
+        for cut in [1, 9, 12, bytes.len() - 1] {
+            assert!(
+                PrejoinSpoolRecord::decode(&bytes[..cut]).is_err(),
+                "cut {cut}"
+            );
+        }
+        let mut padded = bytes;
+        padded.push(0);
+        assert!(PrejoinSpoolRecord::decode(&padded).is_err());
     }
 
     fn group_state() -> GroupStateSpoolRecord {

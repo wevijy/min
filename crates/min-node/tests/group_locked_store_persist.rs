@@ -402,3 +402,59 @@ fn the_save_at_unlock_uses_up_the_journal_row() {
     assert_eq!(bob_store.spool_count().expect("count"), 0);
     let _ = std::fs::remove_file(path);
 }
+
+/// TASK-253: the KeyPackage a locked node hands out lives in the pre-join
+/// snapshot, which a locked store refuses. Journaled, it survives a death
+/// before unlock, and the Welcome built on it still opens.
+#[test]
+fn a_keypackage_issued_locked_survives_a_death_before_unlock() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
+    let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+    let mut alice_reg = GroupRegistry::new();
+    let gid = alice_reg
+        .create_group(&alice, &[bob_src], &mut alice_store, 1_000)
+        .expect("create");
+
+    let (mut bob_store, path) = sealed_store("journal_kp");
+    let mut bob_reg = GroupRegistry::new();
+    bob_reg
+        .restore_from_store(&bob, &bob_store)
+        .expect("restore");
+    bob_store.lock();
+    let bob_kp = bob_reg
+        .handle_kp_request(&bob, alice.public().hash(), 1_000)
+        .expect("kp_req");
+    assert!(
+        !bob_reg.persist_prejoin(&bob, &mut bob_store),
+        "a locked store refuses the snapshot"
+    );
+    assert_eq!(
+        bob_reg.journal_unsaved(&bob_store, &bob, true, NOW_MS),
+        1,
+        "the snapshot is journaled"
+    );
+    drop(bob_reg);
+    drop(bob_store);
+
+    let welcome = alice_reg
+        .handle_kp_response(bob_src, &bob_kp, &mut alice_store)
+        .expect("kp_resp")
+        .expect("welcome")
+        .welcome_bytes;
+
+    let mut store = min_store::Store::open(&path, Some(DEK)).expect("reopen");
+    assert_eq!(GroupRegistry::apply_journal(&bob, &mut store), 1);
+    let mut reg = GroupRegistry::new();
+    reg.restore_from_store(&bob, &store).expect("restore");
+    reg.handle_welcome(&bob, &welcome, None, &mut store)
+        .expect("the KeyPackage issued locked still opens the Welcome");
+    assert!(reg.session_mut(&gid).is_some(), "Bob is in the group");
+    assert_eq!(
+        store.spool_count().expect("spool_count"),
+        0,
+        "journal used up"
+    );
+    let _ = std::fs::remove_file(path);
+}
