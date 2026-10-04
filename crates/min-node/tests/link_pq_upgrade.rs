@@ -4146,7 +4146,11 @@ async fn s2_the_pn_delivers_after_proving_the_recipient() {
         peer_at_pn, s.bob_dest,
         "the PN proved Bob's delivery address"
     );
-    s.pn.metrics_until("the PN's upgrade", WAIT, |m| m.link_pq_upgrade_ok == 1)
+    // At least one, not exactly one: Bob syncs with this PN over his own
+    // Link, and the PN counts that upgrade too, as responder. `== 1` held
+    // only while the poll ran ahead of Bob's sync (TASK-183: the PN's `ok`
+    // ends at 2 in 20 of 20 runs, at 1 in 20 of 20 with Bob's PN unset).
+    s.pn.metrics_until("the PN's upgrade", WAIT, |m| m.link_pq_upgrade_ok >= 1)
         .await;
     s.bob
         .event("LxmfReceived", |ev| {
