@@ -15,6 +15,8 @@
 //! Honest-boundary: loopback TCP, and the letter is put on the wire by the
 //! test itself, without Alice's node.
 
+use std::io;
+use std::net::Ipv6Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +24,10 @@ use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::{node_loop, EventSink, Metrics, NodeContext};
 use min_store::Store;
-use min_transport::{connect_persistent, serve, Iface, MultiTransport, Transport};
+use min_transport::{
+    connect_persistent, serve, try_parse_packet, Iface, MultiTransport, Transport, TransportAddr,
+    TransportEvent,
+};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -41,6 +46,40 @@ enum Stop {
     Cancel,
     /// The `seconds` window runs out, as `min run --seconds` does.
     Window,
+    /// The transport ends: its `recv` yields `None` (TASK-254).
+    TransportClosed,
+}
+
+/// A wire whose far end the test holds: dropping the sender closes it, as a
+/// transport that ends does.
+struct ChannelTransport {
+    inbox: mpsc::Receiver<Vec<u8>>,
+}
+
+impl Transport for ChannelTransport {
+    async fn broadcast(&self, _bytes: Vec<u8>) -> usize {
+        0
+    }
+    async fn broadcast_except(&self, _except: TransportAddr, _bytes: Vec<u8>) -> usize {
+        0
+    }
+    async fn send_to(&self, _addr: TransportAddr, _bytes: Vec<u8>) -> io::Result<()> {
+        Ok(())
+    }
+    async fn recv(&mut self) -> Option<TransportEvent> {
+        loop {
+            let raw = self.inbox.recv().await?;
+            if let Some(packet) = try_parse_packet(&raw) {
+                return Some(TransportEvent::Packet {
+                    from: TransportAddr::Udp {
+                        addr: Ipv6Addr::LOCALHOST,
+                        scope_id: 0,
+                    },
+                    packet: Box::new(packet),
+                });
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -51,6 +90,11 @@ async fn a_pair_used_just_before_a_cancel_reaches_the_sidecar() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pair_used_just_before_the_window_ends_reaches_the_sidecar() {
     stop_right_after_a_pair_use("pair-flush-window", Stop::Window).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pair_used_just_before_the_transport_closes_reaches_the_sidecar() {
+    stop_right_after_a_pair_use("pair-flush-closed", Stop::TransportClosed).await;
 }
 
 async fn stop_right_after_a_pair_use(tag: &str, stop: Stop) {
@@ -74,37 +118,51 @@ async fn stop_right_after_a_pair_use(tag: &str, stop: Stop) {
     let store = Store::open(&db, None).unwrap();
     store.pair_secrets_save(&seeded).unwrap();
 
-    let server = serve("127.0.0.1:0", None).await.unwrap();
-    let addr = server.local_addr.to_string();
     let metrics = Arc::new(Metrics::default());
     let (events_tx, _events_rx) = mpsc::channel(256);
     let cancel = CancellationToken::new();
-    let node = tokio::spawn(node_loop(
-        MultiTransport::new(vec![Iface::Server(server)]),
-        NodeContext {
-            clock: Default::default(),
-            identity_name: "bob".to_string(),
-            me: bob,
-            my_lxmf_dest: bob_lxmf,
-            my_propagation_dest: None,
-            store,
-            seconds: match stop {
-                Stop::Cancel => 0,
-                // A use at any moment of the window arms its write past the
-                // window's end, and the slack for a loaded host is widest.
-                Stop::Window => WRITE_DEBOUNCE.as_secs(),
-            },
-            config: Config::default(),
-            events_tx: Some(EventSink::test(events_tx).with_metrics(metrics.clone())),
-            shutdown: Some(cancel.clone()),
-            commands: None,
+    let ctx = NodeContext {
+        clock: Default::default(),
+        identity_name: "bob".to_string(),
+        me: bob,
+        my_lxmf_dest: bob_lxmf,
+        my_propagation_dest: None,
+        store,
+        seconds: match stop {
+            Stop::Cancel | Stop::TransportClosed => 0,
+            // A use at any moment of the window arms its write past the
+            // window's end, and the slack for a loaded host is widest.
+            Stop::Window => WRITE_DEBOUNCE.as_secs(),
         },
-    ));
+        config: Config::default(),
+        events_tx: Some(EventSink::test(events_tx).with_metrics(metrics.clone())),
+        shutdown: Some(cancel.clone()),
+        commands: None,
+    };
 
-    let injector = MultiTransport::new(vec![Iface::Client(
-        connect_persistent(&addr, None).await.unwrap(),
-    )]);
-    injector.broadcast(letter).await;
+    // The wire in: loopback TCP, or a channel the test closes.
+    let mut wire_tx = None;
+    let node = match stop {
+        Stop::TransportClosed => {
+            let (tx, inbox) = mpsc::channel(16);
+            tx.send(letter).await.unwrap();
+            wire_tx = Some(tx);
+            tokio::spawn(node_loop(ChannelTransport { inbox }, ctx))
+        }
+        Stop::Cancel | Stop::Window => {
+            let server = serve("127.0.0.1:0", None).await.unwrap();
+            let addr = server.local_addr.to_string();
+            let node = tokio::spawn(node_loop(
+                MultiTransport::new(vec![Iface::Server(server)]),
+                ctx,
+            ));
+            let injector = MultiTransport::new(vec![Iface::Client(
+                connect_persistent(&addr, None).await.unwrap(),
+            )]);
+            injector.broadcast(letter).await;
+            node
+        }
+    };
     tokio::time::timeout(Duration::from_secs(10), async {
         while metrics.snapshot().pair_envelope_opened == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -113,8 +171,10 @@ async fn stop_right_after_a_pair_use(tag: &str, stop: Stop) {
     .await
     .expect("the letter opens under the held pair");
     let opened = tokio::time::Instant::now();
-    if let Stop::Cancel = stop {
-        cancel.cancel();
+    match stop {
+        Stop::Cancel => cancel.cancel(),
+        Stop::TransportClosed => drop(wire_tx.take()),
+        Stop::Window => {}
     }
     node.await.unwrap().unwrap();
     assert!(

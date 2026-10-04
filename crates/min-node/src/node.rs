@@ -4738,7 +4738,12 @@ pub async fn node_loop<T: Transport>(
         }
 
         ev = transport.recv() => {
-            let Some(event) = ev else { return Ok(()) };
+            let Some(event) = ev else {
+                // The transport ended: the third way out owes the same
+                // write as a cancel (TASK-254).
+                flush_pairs(clock, &mut state).await;
+                return Ok(());
+            };
             match event {
                 TransportEvent::PeerConnected(addr) => {
                     info!(?addr, "peer connected");
