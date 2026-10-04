@@ -110,7 +110,7 @@ pub(super) async fn on_path_request<T: Transport>(
         // трассе «ответ на запрос пути» был
         // неотличим от периодического announce.
         let raw = crate::handlers::announce_wire_observed(
-            &build_path_response_announce(me, &pr_app_data, dest),
+            &build_path_response_announce(me, &pr_app_data, dest, clock),
             "path-response",
         );
         let bytes = raw.len() as u64;

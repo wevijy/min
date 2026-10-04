@@ -73,7 +73,7 @@ impl Scene {
         let alice = PrivateIdentity::generate();
         let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
         self.table.record(
-            &build_self_announce(&alice, b"alice", &alice_lxmf),
+            &build_self_announce(&alice, b"alice", &alice_lxmf, min_node::Clock::real()),
             alice.public(),
         );
         alice

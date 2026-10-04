@@ -286,7 +286,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let mut table = PathTable::new();
     table.record(
-        &build_self_announce(&alice, b"alice", &alice_lxmf),
+        &build_self_announce(&alice, b"alice", &alice_lxmf, min_node::Clock::real()),
         alice.public(),
     );
     let mut pairs = common::scene_inbound_pairs(&node, &[alice_lxmf.hash]);
@@ -339,7 +339,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let mut table = PathTable::new();
     table.record(
-        &build_self_announce(&alice, b"alice", &alice_lxmf),
+        &build_self_announce(&alice, b"alice", &alice_lxmf, min_node::Clock::real()),
         alice.public(),
     );
     let mut pairs = common::scene_inbound_pairs(&node, &[alice_lxmf.hash]);
@@ -465,7 +465,7 @@ async fn announce_initiates_delivery_link_and_retains_until_proof() {
     });
 
     // Bob анонсится (self-signed → handle_incoming_announce verify + path_table).
-    let ann = build_self_announce(&bob, b"bob", &bob_lxmf);
+    let ann = build_self_announce(&bob, b"bob", &bob_lxmf, min_node::Clock::real());
     tr_tx
         .send(TransportEvent::Packet {
             from: TransportAddr::Tcp("127.0.0.1:9".parse().unwrap()),

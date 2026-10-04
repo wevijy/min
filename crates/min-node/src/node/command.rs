@@ -948,7 +948,7 @@ pub(super) async fn handle_command<T: Transport>(
             // общий", node.rs тик/propagation) — не плодим uncapped announce.
             let now_rc = clock.now();
             let raw = crate::handlers::announce_wire_observed(
-                &build_self_announce(me, &state.announce_app_data, my_lxmf_dest),
+                &build_self_announce(me, &state.announce_app_data, my_lxmf_dest, clock),
                 "resolve-contact",
             );
             let bytes = raw.len() as u64;

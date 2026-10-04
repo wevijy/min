@@ -65,11 +65,11 @@
 //! # Scene (с), measured 2026-10-04, seeds 1–3 identical over three runs
 //!
 //! Group messages at 120 and 140 s; the hook loses the three proofs of the
-//! first on R → A. The life after its send is the proof of the second, on
-//! virtual time. B's announces would be life too, but their emission stamp
-//! is the wall clock (`handlers::emission_now_secs`), which a paused
-//! virtual clock barely moves: with the announce as the only life, the
-//! verdict came at 150–561 s or not at all, run to run on one seed.
+//! first on R → A. The life after its send is the proof of the second.
+//! Built so before TASK-230, when B's announce stamps ran on the host's wall
+//! clock: with the announce as the only life the verdict came at 150–561 s
+//! or not at all, run to run on one seed. Now the announce alone carries the
+//! verdict to the same moment (`an_announce_is_life_on_the_scene_clock`).
 //!
 //! | arm | events at B | proofs lost | `pair_dead`, resent | acks at B |
 //! |---|---|---|---|---|
@@ -729,5 +729,51 @@ fn a_message_lost_on_the_relay_is_caught_up_after_later_ones_land() {
                 assert_eq!(a.pair_resent, 0, "seed {seed}: no resend");
             }
         }
+    }
+}
+
+/// TASK-230: one group message at 120 s, its proofs lost on R → A, the
+/// scene to 400 s; B's announces are the only life after the send.
+fn scene_announce_life() -> String {
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_announce_life\"")
+        .replace(
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "",
+        )
+        .replace("duration_ms = 240000", "duration_ms = 400000")
+}
+
+/// TASK-230: B's announce stamps advance on the scene's clock, so an
+/// announce after an unproven send is life at the same virtual moment on
+/// every run: the verdict and the resend's ack land at one time per seed.
+#[test]
+fn an_announce_is_life_on_the_scene_clock() {
+    let toml = scene_announce_life();
+    assert_eq!(toml.matches("group_send").count(), 1, "scene: one message");
+    for seed in 1..=3 {
+        let runs: Vec<Vec<u64>> = (0..2)
+            .map(|_| {
+                let out = run_scene(seed, &toml, |net| {
+                    arm_at(net, 119_000, |net| {
+                        net.drop_pkts_to_with_ctx(
+                            NodeId(A),
+                            PktCtx::ProofPacket,
+                            PROOFS_OF_ONE_MESSAGE,
+                        )
+                    });
+                });
+                let a = &out.metrics[A as usize];
+                println!(
+                    "seed {seed}: proofs lost={} pair_dead={} resent={} acks at B={:?}",
+                    out.proofs_lost_to_a, a.pair_dead, a.pair_resent, out.b_data_other_at,
+                );
+                assert_eq!(out.proofs_lost_to_a as usize, PROOFS_OF_ONE_MESSAGE);
+                assert_eq!(a.pair_dead, 1, "seed {seed}: B's announce is life");
+                assert_eq!(a.pair_resent, 1, "seed {seed}: the message went again");
+                out.b_data_other_at
+            })
+            .collect();
+        assert_eq!(runs[0], runs[1], "seed {seed}: one verdict time per seed");
     }
 }

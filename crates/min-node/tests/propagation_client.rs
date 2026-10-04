@@ -105,7 +105,7 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
 
     // Нода анонсит свой lxmf.propagation-dest → клиентский path_table узнаёт
     // её pubkey (предусловие fallback'а).
-    let node_ann = build_self_announce(&node, b"node", &node_prop);
+    let node_ann = build_self_announce(&node, b"node", &node_prop, min_node::Clock::real());
     tr_tx
         .send(TransportEvent::Packet {
             from: TransportAddr::Tcp("127.0.0.1:7".parse().unwrap()),

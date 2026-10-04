@@ -62,7 +62,7 @@ fn scene() -> Scene {
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let mut table = PathTable::new();
     table.record(
-        &build_self_announce(&alice, b"alice", &alice_lxmf),
+        &build_self_announce(&alice, b"alice", &alice_lxmf, min_node::Clock::real()),
         alice.public(),
     );
     let pairs = RefCell::new(common::scene_inbound_pairs(&node, &[alice_lxmf.hash]));

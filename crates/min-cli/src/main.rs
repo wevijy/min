@@ -1228,6 +1228,7 @@ async fn link_initiator(
         &me,
         &min_node::profile::encode(&identity_name, "", None),
         &my_lxmf_dest,
+        min_node::Clock::real(),
     );
     client.send_announce(&initial_announce).await.ok();
     tokio::time::sleep(Duration::from_millis(500)).await;

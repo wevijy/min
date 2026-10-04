@@ -679,7 +679,7 @@ pub(super) async fn on_announce_tick<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let raw = crate::handlers::announce_wire_observed(
-        &build_self_announce(me, &state.announce_app_data, my_lxmf_dest),
+        &build_self_announce(me, &state.announce_app_data, my_lxmf_dest, clock),
         "self-tick",
     );
     let bytes = raw.len() as u64;
@@ -711,7 +711,7 @@ pub(super) async fn on_announce_tick<T: Transport>(
     if let Some(prop_dest) = &my_propagation_dest {
         let pn_app_data = propagation_app_data(&config.propagation, identity_name, clock);
         let praw = crate::handlers::announce_wire_observed(
-            &build_self_announce(me, &pn_app_data, prop_dest),
+            &build_self_announce(me, &pn_app_data, prop_dest, clock),
             "propagation-tick",
         );
         let pbytes = praw.len() as u64;

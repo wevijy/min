@@ -5,7 +5,7 @@
 //! Эти функции вызываются из `node_loop` для каждого `TransportEvent::Packet`.
 
 use min_identity::ADDRESS_LEN;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_packet::link::{
@@ -77,14 +77,13 @@ fn open_under_pair(
 }
 
 /// Unix seconds on the axis announce emission stamps are written on: the
-/// wall clock, not [`Clock`]. A received stamp is bounded on the same axis
-/// (TASK-205); under a virtual clock the two would disagree by however far
-/// the scene's epoch lies from today.
-fn emission_now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+/// node's [`Clock`], the wall clock in production. A received stamp is
+/// bounded on the same axis (TASK-205). TASK-230: under a virtual clock the
+/// stamp moves with the scene, as a device's moves with the day; on the
+/// host's wall clock it stood still for a whole run of `min-sim`, and an
+/// announce was no sign of life.
+fn emission_now_secs(clock: Clock) -> u64 {
+    clock.unix_ms() / 1000
 }
 
 /// Test `random_hash` whose emission stamp lies in the past (TASK-205 refuses
@@ -97,9 +96,14 @@ pub(crate) fn past_stamp(tag: u8) -> [u8; 10] {
 
 /// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
 pub fn generate_random_hash() -> [u8; 10] {
+    random_hash_at(Clock::real())
+}
+
+/// [`generate_random_hash`] stamped on `clock` (TASK-230).
+pub fn random_hash_at(clock: Clock) -> [u8; 10] {
     let mut out = [0u8; 10];
     rand::rng().fill_bytes(&mut out[..5]);
-    let bytes = emission_now_secs().to_be_bytes();
+    let bytes = emission_now_secs(clock).to_be_bytes();
     out[5..].copy_from_slice(&bytes[3..8]);
     out
 }
@@ -121,8 +125,9 @@ pub fn build_self_announce(
     me: &PrivateIdentity,
     app_data: &[u8],
     my_lxmf_dest: &Destination,
+    clock: Clock,
 ) -> AnnouncePacket {
-    AnnouncePacket::build(me, my_lxmf_dest, generate_random_hash(), app_data)
+    AnnouncePacket::build(me, my_lxmf_dest, random_hash_at(clock), app_data)
 }
 
 /// `PATH-RESPONSE-CONTEXT`: наша визитка **как ответ на path-request** —
@@ -142,8 +147,9 @@ pub fn build_path_response_announce(
     me: &PrivateIdentity,
     app_data: &[u8],
     my_lxmf_dest: &Destination,
+    clock: Clock,
 ) -> AnnouncePacket {
-    let mut answer = build_self_announce(me, app_data, my_lxmf_dest);
+    let mut answer = build_self_announce(me, app_data, my_lxmf_dest, clock);
     answer.is_path_response = true;
     answer
 }
@@ -449,7 +455,7 @@ pub fn handle_incoming_announce(
             // а `PathTable::gc` сравнивает его с `clock.now()` — то есть с
             // виртуальной. Инвариант `Clock` («под Virtual ВСЕ mono-значения
             // узла происходят из `clock.now()`») здесь нарушался.
-            table.record_announce_at(announce, pub_id, clock.now(), emission_now_secs());
+            table.record_announce_at(announce, pub_id, clock.now(), emission_now_secs(clock));
             Some(AnnounceOutcome {
                 destination_hash: announce.destination_hash,
                 identity_hash,
@@ -2356,7 +2362,7 @@ mod path_response_context_tests {
     #[test]
     fn path_request_reply_carries_path_response_context() {
         let (me, dest) = me_and_dest();
-        let answer = build_path_response_announce(&me, b"name", &dest);
+        let answer = build_path_response_announce(&me, b"name", &dest, Clock::real());
         assert!(answer.is_path_response);
         assert_eq!(answer.to_bytes()[CONTEXT_AT], CONTEXT_PATH_RESPONSE);
     }
@@ -2367,7 +2373,7 @@ mod path_response_context_tests {
     #[test]
     fn the_periodic_card_stays_context_none() {
         let (me, dest) = me_and_dest();
-        let tick = build_self_announce(&me, b"name", &dest);
+        let tick = build_self_announce(&me, b"name", &dest, Clock::real());
         assert!(!tick.is_path_response);
         assert_eq!(tick.to_bytes()[CONTEXT_AT], CONTEXT_NONE);
     }
@@ -2379,7 +2385,7 @@ mod path_response_context_tests {
     #[test]
     fn marking_does_not_break_verification() {
         let (me, dest) = me_and_dest();
-        let answer = build_path_response_announce(&me, b"name", &dest);
+        let answer = build_path_response_announce(&me, b"name", &dest, Clock::real());
         answer
             .verify(None)
             .expect("помеченный ответ обязан верифицироваться");

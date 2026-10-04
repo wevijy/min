@@ -351,7 +351,7 @@ pub(super) async fn announce<T: Transport>(
         .filter(|h| only.is_none_or(|d| d == h.dest.hash))
         .map(|h| {
             crate::handlers::announce_wire_observed(
-                &build_self_announce(&h.key, &h.pointer, &h.dest),
+                &build_self_announce(&h.key, &h.pointer, &h.dest, clock),
                 "channel",
             )
         })
