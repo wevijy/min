@@ -113,6 +113,21 @@
 //! Without the reissue the stale epoch's `valid_until` is past A's ceiling
 //! (`part_b_ceiling`), so A refuses every part B B serves and the Welcome
 //! never leaves: worse than the spec's "rotation put off by three days".
+//!
+//! # Scene (д), measured 2026-10-04, seeds 1–3 identical
+//!
+//! The pair forms at the Welcome; every clock jumps to 19 d 23 h at 100 s
+//! (m1 at 120 s) and to 20 d 1 h at 200 s (m2 at 220 s), past the day A
+//! keeps in hand before the pair's 21 days run out.
+//!
+//! | arm | delivered at | acks at B | m1 | carried (direct) | epoch at B |
+//! |---|---|---|---|---|---|
+//! | base | 120 002, 220 026 | 30 517, 220 027 | 3 single frames | 2 | 2 |
+//! | no margin (`outbound_confirmed` to `expires_at`) | 120 002, 220 002 | **30 517** | 3 single frames | 1 | 1 |
+//!
+//! m2 needs a fresh part B: the one A holds is past its use, so A pulls it
+//! and B rotates on serving (epoch 2). Delivery holds in both arms; what
+//! the margin decides is whether m2 starts a new pair.
 
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
@@ -1060,6 +1075,91 @@ fn a_transfer_opens_on_the_epoch_reissued_after_the_clock_went_back() {
         assert_eq!(
             a.bundle_part_b_future, 0,
             "seed {seed}: no part B from the future"
+        );
+    }
+}
+
+/// One hour, the step of (д)'s clock shifts past and short of the margin.
+const HOUR_MS: i64 = 60 * 60 * 1000;
+const DAY_MS: i64 = 24 * HOUR_MS;
+
+/// (д): the pair forms at the Welcome (30 s) and lives `T` = 21 days; A
+/// stops sealing under it a day before. Every clock jumps to 19 d 23 h at
+/// 100 s — m1 at 120 s rides the pair — and to 20 d 1 h at 200 s — m2 at
+/// 220 s finds it too old. The relay jumps too: an announce stamped more
+/// than an hour ahead of its clock is refused.
+fn scene_old_pair() -> String {
+    let shift = |at_ms: u64, by: i64| -> String {
+        (0..3)
+            .map(|node| {
+                format!(
+                    "[[schedule]]\nat_ms = {at_ms}\naction = \"clock_shift\"\nnode = {node}\nwall_shift_ms = {by}\n\n"
+                )
+            })
+            .collect()
+    };
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_older_than_t\"")
+        .replace(
+            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            &format!(
+                "{}[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+                 {}[[schedule]]\nat_ms = 220000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+                shift(100_000, 20 * DAY_MS - HOUR_MS),
+                shift(200_000, 20 * DAY_MS + HOUR_MS),
+            ),
+        )
+        .replace("duration_ms = 240000", "duration_ms = 400000")
+}
+
+/// (д) A pair past its sealing age gives way to a new one with the next
+/// send, and the old one opened what was sealed under it until then:
+/// nothing is lost.
+#[test]
+fn a_pair_past_its_age_gives_way_to_a_new_one_with_nothing_lost() {
+    let toml = scene_old_pair();
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        let m1_frames: Vec<_> = out
+            .a_lxmf_frames
+            .iter()
+            .filter(|(t, _)| (120_000..200_000).contains(t))
+            .collect();
+        println!(
+            "seed {seed}: delivered at={:?} acks at B={:?} m1 frames={m1_frames:?} \
+             epoch at B={} part B future at A={} opened at B={} unknown at B={} \
+             pair_dead={} resent={} carried direct={}",
+            out.delivered_at,
+            out.b_data_other_at,
+            b.own_prekey_epoch,
+            a.bundle_part_b_future,
+            b.pair_envelope_opened,
+            b.pair_envelope_unknown_pair,
+            a.pair_dead,
+            a.pair_resent,
+            a.pair_carry_sent_direct,
+        );
+        assert_eq!(out.delivered, 2, "seed {seed}: both messages, nothing lost");
+        assert_eq!(
+            m1_frames.len(),
+            PROOFS_OF_ONE_MESSAGE,
+            "seed {seed}: m1 single under the old pair"
+        );
+        assert_eq!(
+            out.b_data_other_at
+                .iter()
+                .filter(|t| **t >= 220_000)
+                .count(),
+            1,
+            "seed {seed}: m2 brought a new pair, acked once"
+        );
+        assert_eq!(
+            (a.pair_dead, a.pair_resent),
+            (0, 0),
+            "seed {seed}: no resend"
         );
     }
 }
