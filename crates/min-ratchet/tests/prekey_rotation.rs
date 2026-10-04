@@ -364,3 +364,89 @@ fn rotation_period_and_grace_match_the_decision() {
     assert_eq!(PREKEY_GRACE_SECS, 1_209_600, "G обязан быть 14 дней");
     assert_eq!(PREKEY_OPK_COUNT, 0, "N обязан быть 0 (решение 2)");
 }
+
+/// `plans/pq-pair-envelope.md` §3.0 «часы B ушли назад»: слот, выпущенный
+/// дальше `PAIR_CLOCK_SKEW_SECS` впереди часов, перевыпускается сразу, а не
+/// через `T`. Прежний слот открывает до своего `accept_until` — прямая
+/// секретность откладывается на величину сдвига, это названо.
+#[test]
+fn a_slot_issued_ahead_of_the_clock_past_the_skew_is_reissued_at_once() {
+    use min_ratchet::pair_secret::PAIR_CLOCK_SKEW_SECS;
+    let (id, legacy_dk, _ek, _x) = legacy();
+    let ahead = T0 + 3 * 24 * 60 * 60;
+    let mut store = OfflinePrekeyStore::new(ahead);
+    let env1 = seal_to(&store.current(), b"sealed-to-the-future-slot");
+
+    let rotated = store.rotate_if_due(T0);
+    assert_eq!(rotated.rotated_to, Some(2), "reissued at once");
+    assert!(rotated.pruned.is_empty());
+    assert_eq!(
+        store.current().valid_until,
+        T0 + PREKEY_ROTATION_PERIOD_SECS,
+        "the new slot is dated by the clock as it is"
+    );
+    assert_eq!(store.live_epochs(), vec![1, 2]);
+    assert_eq!(
+        store
+            .open_offline_envelope(
+                LegacyEpochZero {
+                    me: &id,
+                    mlkem_dk: &legacy_dk,
+                },
+                &env1,
+            )
+            .expect("the slot from the future still opens")
+            .epoch,
+        PREKEY_EPOCH_FIRST
+    );
+    assert!(
+        !store.rotate_if_due(T0).rotated(),
+        "idempotent: the new slot is not ahead"
+    );
+
+    let mut within = OfflinePrekeyStore::new(T0 + PAIR_CLOCK_SKEW_SECS);
+    assert!(
+        !within.rotate_if_due(T0).rotated(),
+        "a slot within the skew is not reissued"
+    );
+    assert!(
+        within.rotate_if_due(T0 - 1).rotated(),
+        "one second past it is"
+    );
+}
+
+/// §7.3 «мёртвый SPK», шаг 4г: эпоха, выпущенная в памяти, пока хранилище
+/// было заперто, ложится на диск поверх тех слотов, что там уже были, а не
+/// вместо них. Конверты к прежним слотам открываются; выпущенная в памяти
+/// эпоха становится текущей под следующим номером.
+#[test]
+fn slots_issued_in_memory_are_laid_over_the_slots_on_disk() {
+    let (id, legacy_dk, _ek, _x) = legacy();
+    let mut disk = OfflinePrekeyStore::new(T0);
+    disk.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS);
+    let env_disk = seal_to(&disk.current(), b"to-a-slot-on-disk");
+    let memory = OfflinePrekeyStore::new(T0 + PREKEY_ROTATION_PERIOD_SECS + 60);
+    let env_memory = seal_to(&memory.current(), b"to-the-slot-in-memory");
+    let memory_key = memory.current().mlkem_ek;
+
+    let merged = memory.laid_over(disk);
+    assert_eq!(merged.live_epochs(), vec![1, 2, 3]);
+    assert_eq!(
+        merged.current().mlkem_ek,
+        memory_key,
+        "the memory slot is current"
+    );
+    assert_eq!(merged.current().epoch, 3, "under the next number");
+    for (env, want) in [(&env_disk, 2), (&env_memory, 3)] {
+        let opened = merged
+            .open_offline_envelope(
+                LegacyEpochZero {
+                    me: &id,
+                    mlkem_dk: &legacy_dk,
+                },
+                env,
+            )
+            .expect("opens after the merge");
+        assert_eq!(opened.epoch, want);
+    }
+}

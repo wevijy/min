@@ -4549,7 +4549,7 @@ mod prekey_rotation_tick_tests {
         // runtime this test does not otherwise need).
         let clock = Clock::virtual_paused((T0 + PREKEY_ROTATION_PERIOD_SECS + 1) * 1000);
 
-        on_prekey_rotation(clock, &me, &dest, &mut own_prekeys, &mut state);
+        on_prekey_rotation(clock, &me, &dest, &mut own_prekeys, &mut false, &mut state);
         assert_eq!(
             own_prekeys.current().epoch,
             2,
@@ -4581,7 +4581,7 @@ mod prekey_rotation_tick_tests {
         state.bundle_relay.own = Some(held.clone());
 
         let clock = Clock::virtual_paused((T0 + 1) * 1000);
-        on_prekey_rotation(clock, &me, &dest, &mut own_prekeys, &mut state);
+        on_prekey_rotation(clock, &me, &dest, &mut own_prekeys, &mut false, &mut state);
         assert_eq!(
             own_prekeys.current().epoch,
             1,

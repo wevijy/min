@@ -47,14 +47,24 @@ pub(super) fn on_ephemeral(clock: Clock, state: &mut NodeLoopState) {
 /// TASK-170 §3.0: the bundle pushed onto the storage node follows the current
 /// epoch — asked of the epoch, not of this rotation, since serving part B
 /// rotates too.
+///
+/// TASK-170 4г: slots issued while the store was locked (`own_unsaved`) go to
+/// the sidecar first, laid over it; the node runs this on unlock as well as on
+/// the tick, so the rotation that waited for the store follows at once.
 pub(super) fn on_prekey_rotation(
     clock: Clock,
     me: &PrivateIdentity,
     my_lxmf_dest: &Destination,
     own_prekeys: &mut min_ratchet::prekey_rotation::OfflinePrekeyStore,
+    own_unsaved: &mut bool,
     state: &mut NodeLoopState,
 ) {
     let now_secs = clock.unix_ms() / 1000;
+    if *own_unsaved
+        && crate::pq_bundle_session::settle_own_prekeys(own_prekeys, &state.store, now_secs)
+    {
+        *own_unsaved = false;
+    }
     let outcome = crate::pq_bundle_session::rotate_own_prekeys(own_prekeys, &state.store, now_secs);
     if outcome.rotated() || !outcome.pruned.is_empty() {
         info!(

@@ -3830,6 +3830,8 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         crate::blocking::join(tokio::task::spawn_blocking(move || {
             // PREKEY-ROTATION S2: own offline prekey slots (sidecar file):
             // load, rotate if due, persist — before anything can serve part B.
+            // TASK-170 4г: on a locked store the slots live in memory only
+            // until unlock (`own_prekeys_unsaved`).
             let own_prekeys =
                 crate::pq_bundle_session::boot_own_prekeys(&store, clock.unix_ms() / 1000);
             let pairs = crate::pair_store::NodePairs::boot(&store, clock.unix_ms() / 1000);
@@ -3851,7 +3853,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         }))
         .await;
     let mut store = store;
-    let mut own_prekeys = own_prekeys;
+    let (mut own_prekeys, mut own_prekeys_unsaved) = own_prekeys;
 
     let link_registry = LinkRegistry::new();
 
@@ -4519,6 +4521,9 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
         cmd = cmd_fut => {
             if let Some(command) = cmd {
+                // TASK-170 4г: an unlock owes the store the epoch issued while
+                // it was locked, and the rotation that waited for it.
+                let unlocking = matches!(command, NodeCommand::DekUnlock { .. });
                 on_command(
                     command,
                     clock,
@@ -4534,6 +4539,16 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
                     &mut state,
                 )
                 .await;
+                if unlocking {
+                    on_prekey_rotation(
+                        clock,
+                        &me,
+                        &my_lxmf_dest,
+                        &mut own_prekeys,
+                        &mut own_prekeys_unsaved,
+                        &mut state,
+                    );
+                }
             } else {
                 // Every sender is gone. A closed receiver answers `None` at
                 // once, so polling it again would spin the loop: park the arm
@@ -4630,7 +4645,14 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         }
 
         _ = prekey_rotation_tick.tick() => {
-            on_prekey_rotation(clock, &me, &my_lxmf_dest, &mut own_prekeys, &mut state);
+            on_prekey_rotation(
+                clock,
+                &me,
+                &my_lxmf_dest,
+                &mut own_prekeys,
+                &mut own_prekeys_unsaved,
+                &mut state,
+            );
             on_pair_prune(clock, &mut state);
         }
 

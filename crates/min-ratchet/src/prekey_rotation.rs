@@ -63,6 +63,7 @@ use zeroize::Zeroizing;
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 
 use crate::offline_envelope::{open_offline_envelope, open_offline_envelope_with_keys};
+use crate::pair_secret::PAIR_CLOCK_SKEW_SECS;
 use crate::pqxdh::{derive_static_mlkem_from_seed, OfflineDecapKey, MLKEM1024_EK_LEN};
 use crate::RatchetError;
 
@@ -319,6 +320,13 @@ impl OfflinePrekeyStore {
     /// Срок вышел ⇒ выпустить новую эпоху; у кого закончилось grace-окно ⇒
     /// стереть. Идемпотентна: второй вызов с тем же `now` ротации не делает.
     ///
+    /// The current slot issued more than [`PAIR_CLOCK_SKEW_SECS`] ahead of
+    /// `now` is due as well (`plans/pq-pair-envelope.md` §3.0, the owner's
+    /// clock went back): otherwise its `retire_at` would put the rotation off
+    /// by the whole drift, and part B would keep carrying a slot from the
+    /// future. The old slot opens until its own `accept_until`, so forward
+    /// secrecy is put off by the drift — named, not cured.
+    ///
     /// Порядок «сначала выпустить, потом стереть» существенен: prune щадит
     /// текущую эпоху, и при обратном порядке единственная эпоха с давно
     /// истёкшим grace унесла бы хранилище в пустое состояние.
@@ -328,7 +336,10 @@ impl OfflinePrekeyStore {
         let due = self
             .slots
             .last()
-            .map(|s| now_unix_secs >= s.retire_at())
+            .map(|s| {
+                now_unix_secs >= s.retire_at()
+                    || s.issued_at > now_unix_secs.saturating_add(PAIR_CLOCK_SKEW_SECS)
+            })
             .unwrap_or(true);
         if due {
             let next = self
@@ -356,6 +367,28 @@ impl OfflinePrekeyStore {
         self.slots = kept;
 
         outcome
+    }
+
+    /// These slots, issued in memory while the store was locked, laid over
+    /// `disk`, the slots the store held: `disk`'s first, then these as the
+    /// newest, numbered on from `disk`'s current epoch (step 4г, §7.3 "dead
+    /// SPK"). Replacing `disk` instead would drop the slots that envelopes
+    /// already in flight were sealed to. The renumbered epoch changes part B
+    /// but not the key in it.
+    pub fn laid_over(self, disk: OfflinePrekeyStore) -> OfflinePrekeyStore {
+        let mut slots = disk.slots;
+        let mut next = slots
+            .last()
+            .map_or(PREKEY_EPOCH_FIRST, |s| s.epoch.saturating_add(1));
+        for mut slot in self.slots {
+            slot.epoch = next;
+            next = next.saturating_add(1);
+            slots.push(slot);
+        }
+        OfflinePrekeyStore {
+            slots,
+            opk_count: disk.opk_count,
+        }
     }
 
     /// Trial-open по живым слотам, затем — ключ эпохи 0 (decrypt-only).

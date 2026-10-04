@@ -69,7 +69,7 @@ use min_ratchet::prekey_rotation::{
 };
 use min_store::known_dest::PeerPrekey;
 use thiserror::Error;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::events::LinkRole;
 
@@ -460,11 +460,17 @@ pub fn load_own_prekeys(
 }
 
 /// Node boot: load the slots, rotate if the current epoch is due, persist.
+/// The flag is `true` when the slots returned live in memory only — the
+/// store was locked or the save failed — and [`settle_own_prekeys`] owes
+/// them to the sidecar.
 ///
 /// A sidecar that does not load (sealed under another DEK, corrupt) cannot
 /// open anything under this store, so it is replaced by a fresh first epoch;
 /// envelopes sealed to the seed-derived epoch 0 still open (decrypt-only).
-pub fn boot_own_prekeys(store: &min_store::Store, now_secs: u64) -> OfflinePrekeyStore {
+/// A locked store hides the sidecar the same way, but there the fresh epoch
+/// is laid over it on unlock instead of replacing it.
+pub fn boot_own_prekeys(store: &min_store::Store, now_secs: u64) -> (OfflinePrekeyStore, bool) {
+    let mut unsaved = false;
     let mut own = match load_own_prekeys(store, now_secs) {
         Ok(own) => own,
         Err(e) => {
@@ -472,12 +478,55 @@ pub fn boot_own_prekeys(store: &min_store::Store, now_secs: u64) -> OfflinePreke
             let fresh = OfflinePrekeyStore::new(now_secs);
             if let Err(e) = store.own_prekeys_save(&fresh.to_bytes()) {
                 warn!(error = %e, "PREKEY-ROTATION: fresh prekey slots not persisted");
+                unsaved = true;
             }
             fresh
         }
     };
     rotate_own_prekeys(&mut own, store, now_secs);
-    own
+    (own, unsaved)
+}
+
+/// TASK-170 step 4г (§7.3 "dead SPK"): slots that live in memory only — a
+/// fresh epoch issued while the store was locked — go to the sidecar once it
+/// is writable, laid over whatever the sidecar holds
+/// ([`OfflinePrekeyStore::laid_over`]) rather than replacing it, since
+/// envelopes in flight were sealed to those slots. A sidecar that does not
+/// load is replaced, as at boot. `true` when the slots are on disk now; on
+/// `false` the store is still locked or the save failed, and `own` is as it
+/// was.
+pub fn settle_own_prekeys(
+    own: &mut OfflinePrekeyStore,
+    store: &min_store::Store,
+    now_secs: u64,
+) -> bool {
+    if store.is_locked() {
+        return false;
+    }
+    let memory = match OfflinePrekeyStore::from_bytes(&own.to_bytes()) {
+        Ok(memory) => memory,
+        Err(e) => {
+            warn!(error = %e, "PREKEY-ROTATION: own prekey slots do not round-trip");
+            return false;
+        }
+    };
+    let merged = match load_own_prekeys(store, now_secs) {
+        Ok(disk) => memory.laid_over(disk),
+        Err(e) => {
+            warn!(error = %e, "PREKEY-ROTATION: sidecar unreadable on settling — replaced");
+            memory
+        }
+    };
+    if let Err(e) = store.own_prekeys_save(&merged.to_bytes()) {
+        warn!(error = %e, "PREKEY-ROTATION: in-memory prekey slots still not persisted");
+        return false;
+    }
+    info!(
+        epochs = merged.live_epoch_count(),
+        "PREKEY-ROTATION: epoch issued while locked persisted over the sidecar"
+    );
+    *own = merged;
+    true
 }
 
 /// Rotate (and prune) the node's own slots if due, committing the change only
@@ -499,7 +548,8 @@ pub fn boot_own_prekeys(store: &min_store::Store, now_secs: u64) -> OfflinePreke
 /// epoch that is overdue-but-not-yet-pruned always succeeds, and the locked
 /// node can still open it — the private half is in RAM, independent of the
 /// DEK. The cost is silent: forward secrecy stops advancing for as long as
-/// the device stays locked, resuming on the next unlock (boot or tick). This
+/// the device stays locked, resuming on unlock (the node loop runs this on
+/// `DekUnlock`, step 4г, as well as on boot and tick). This
 /// is the considered choice, not a gap — an enforced expiry would trade a
 /// benign FS pause for actual delivery failures, the same regression already
 /// rejected once for `ONBOARD-1-NFC` (`PREKEY-ROTATION`: "a cutoff today
@@ -1909,7 +1959,8 @@ mod tests {
             .own_prekeys_save(&OfflinePrekeyStore::new(T0).to_bytes())
             .unwrap();
 
-        let own = boot_own_prekeys(&store, T0 + PREKEY_ROTATION_PERIOD_SECS + 1);
+        let (own, unsaved) = boot_own_prekeys(&store, T0 + PREKEY_ROTATION_PERIOD_SECS + 1);
+        assert!(!unsaved);
         assert_eq!(own.current().epoch, 2, "boot rotated the overdue epoch");
 
         let reread =
@@ -1921,6 +1972,88 @@ mod tests {
         );
         assert_eq!(reread.current(), own.current());
 
+        drop(store);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+    }
+
+    /// Step 4г (§3.0, arm (м″)): the owner's clock went back — the sidecar's
+    /// current epoch was issued more than the skew ahead of `now`. Boot issues
+    /// a fresh epoch at once and persists it, rather than waiting out the
+    /// drift; the old slot stays, it opens until its own `accept_until`.
+    #[test]
+    fn boot_reissues_an_epoch_from_the_future_and_persists_it() {
+        let db = file_store_path("clock-back");
+        let sidecar = min_store::own_prekeys::own_prekeys_path_for(&db);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+        let store = min_store::Store::open(&db, None).unwrap();
+        let ahead = T0 + min_ratchet::pair_secret::PAIR_CLOCK_SKEW_SECS + 1;
+        store
+            .own_prekeys_save(&OfflinePrekeyStore::new(ahead).to_bytes())
+            .unwrap();
+
+        let (own, unsaved) = boot_own_prekeys(&store, T0);
+        assert!(!unsaved);
+        assert_eq!(
+            own.live_epochs(),
+            vec![1, 2],
+            "a fresh epoch, the old one kept"
+        );
+        let reread =
+            OfflinePrekeyStore::from_bytes(&store.own_prekeys_load().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            reread.current(),
+            own.current(),
+            "the reissue reached the sidecar"
+        );
+
+        drop(store);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+    }
+
+    /// Step 4г (§7.3 "dead SPK"): a node booted locked issues a fresh epoch
+    /// in memory and says so; on unlock the epoch is laid over the slots the
+    /// sidecar already held and persisted, so the slots handed out before
+    /// and the one handed out while locked all open after a restart.
+    #[test]
+    fn an_epoch_issued_while_locked_reaches_the_sidecar_on_unlock() {
+        let db = file_store_path("locked-boot");
+        let sidecar = min_store::own_prekeys::own_prekeys_path_for(&db);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+        let dek = [0x5D; 32];
+        let mut store = min_store::Store::open(&db, Some(dek)).unwrap();
+        let before = OfflinePrekeyStore::new(T0);
+        let before_key = before.current().mlkem_ek;
+        store.own_prekeys_save(&before.to_bytes()).unwrap();
+        store.lock();
+
+        let (mut own, unsaved) = boot_own_prekeys(&store, T0 + 60);
+        assert!(unsaved, "locked: the epoch lives in memory only");
+        let locked_key = own.current().mlkem_ek;
+        assert_ne!(locked_key, before_key, "a fresh epoch, not the disk one");
+        assert!(
+            !settle_own_prekeys(&mut own, &store, T0 + 60),
+            "still locked: nothing to settle"
+        );
+
+        store.unlock(dek);
+        assert!(settle_own_prekeys(&mut own, &store, T0 + 120));
+        assert_eq!(own.live_epochs(), vec![1, 2]);
+        assert_eq!(
+            own.current().mlkem_ek,
+            locked_key,
+            "the handed-out epoch stays current"
+        );
+        let reread =
+            OfflinePrekeyStore::from_bytes(&store.own_prekeys_load().unwrap().unwrap()).unwrap();
+        assert_eq!(reread.live_epochs(), vec![1, 2]);
+        assert_eq!(reread.current(), own.current(), "on disk");
+
+        let (_, unsaved) = boot_own_prekeys(&store, T0 + 180);
+        assert!(!unsaved, "an unlocked boot persists or reads the sidecar");
         drop(store);
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(&sidecar);
