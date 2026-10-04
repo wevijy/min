@@ -842,7 +842,7 @@ pub fn handle_incoming_data_paired(
         // known only once the format is, and the replay check follows the
         // open.
         let under_pair = match pairs {
-            Some(registry) if dest_is_delivery && registry.inbound_len() > 0 => {
+            Some(registry) if dest_is_delivery => {
                 open_under_pair(me, &data.encrypted_token, registry, clock.unix_ms() / 1000)
             }
             _ => PairOpen::NotPair,
@@ -5191,6 +5191,20 @@ mod pair_envelope_receive_tests {
         );
     }
 
+    /// TASK-231: a receiver that holds no pair at all — it restarted and
+    /// lost them — still names an envelope under a pair it lost; before,
+    /// such an envelope fell through as "not a pair" and the counter of
+    /// lost pairs stayed at zero on exactly the node that lost them.
+    #[test]
+    fn an_envelope_with_no_pair_held_at_all_is_counted_as_unknown() {
+        let mut scene = Scene::new();
+        assert_eq!(scene.registry.inbound_len(), 0);
+        let out = scene.take(&scene.under_pair(SEED, "пары нет"));
+        assert!(out.lxmf.is_none());
+        assert!(out.proofs.is_empty());
+        assert_eq!(out.pair_envelope, Some(PairCounter::EnvelopeUnknownPair));
+    }
+
     #[test]
     fn a_replayed_envelope_is_not_delivered_again_and_its_proof_is_resent() {
         let mut scene = Scene::new();
@@ -5223,8 +5237,9 @@ mod pair_envelope_receive_tests {
             .is_some());
     }
 
-    /// §8, the other half: a node holding no pair at all never reaches the
-    /// pair open, and a classic packet is dropped there too.
+    /// §8, the other half: a node holding no pair at all drops a classic
+    /// packet too. TASK-231: it reaches the pair open like any other node,
+    /// so the packet counts as under a pair it does not hold.
     #[test]
     fn a_classic_packet_is_dropped_by_a_node_holding_no_pairs() {
         let mut scene = Scene::new();
@@ -5232,7 +5247,7 @@ mod pair_envelope_receive_tests {
         let out = scene.take(&scene.classic("классика"));
         assert!(out.lxmf.is_none());
         assert!(out.proofs.is_empty());
-        assert_eq!(out.pair_envelope, None, "the pair open was never tried");
+        assert_eq!(out.pair_envelope, Some(PairCounter::EnvelopeUnknownPair));
         // Live control: the scene delivers once the pair is held.
         let sender = scene.alice_lxmf.hash;
         scene.hold_pair(SEED, sender, NOW_S + 3600);

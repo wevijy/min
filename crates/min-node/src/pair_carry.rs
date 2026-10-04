@@ -26,6 +26,12 @@ pub(crate) const CARRY_ENVELOPES_PER_PEER: usize = 8;
 /// Links raised at once, all peers together.
 pub(crate) const CARRY_LINKS_MAX: usize = 64;
 
+/// TASK-231: how long a dead verdict distrusts the Links A held to the
+/// peer. Past it the watchdog has torn down any Link the peer forgot.
+pub(crate) const CARRY_DISTRUST_TTL: Duration = Duration::from_secs(
+    crate::link_state::STALE_TIME.as_secs() + crate::link_state::STALE_GRACE.as_secs(),
+);
+
 /// A classic Link raised to carry envelopes to `dest`, before its proof.
 pub(crate) struct PendingCarry {
     pub(crate) dest: Address,
@@ -51,6 +57,10 @@ pub(crate) struct CarryLegs {
     pending: HashMap<LinkId, PendingCarry>,
     /// Links raised here that proved, by peer.
     open: HashMap<Address, LinkId>,
+    /// TASK-231: peers found dead, since when. Their envelopes ride only a
+    /// Link raised after the verdict: a restarted peer forgot the Links A
+    /// holds, and A learns it only from the watchdog.
+    distrusted: HashMap<Address, Instant>,
 }
 
 impl CarryLegs {
@@ -102,7 +112,20 @@ impl CarryLegs {
 
     /// `link_id` proved and carries `dest`'s later envelopes.
     pub(crate) fn note_open(&mut self, dest: Address, link_id: LinkId) {
+        self.distrusted.remove(&dest);
         self.open.insert(dest, link_id);
+    }
+
+    /// `dest` was found dead at `now`: no Link held to it carries until one
+    /// raised here proves.
+    pub(crate) fn distrust(&mut self, dest: Address, now: Instant) {
+        self.open.remove(&dest);
+        self.distrusted.insert(dest, now);
+    }
+
+    /// The Links held to `dest` that this leg did not raise may carry.
+    pub(crate) fn trusts_held(&self, dest: &Address) -> bool {
+        !self.distrusted.contains_key(dest)
     }
 
     /// The Link to `dest` raised here that proved.
@@ -123,6 +146,8 @@ impl CarryLegs {
     /// Take out the Links that waited [`CARRY_LINK_PROOF_WAIT`] for their
     /// proof, with the envelopes they hold.
     pub(crate) fn expire(&mut self, now: Instant) -> Vec<PendingCarry> {
+        self.distrusted
+            .retain(|_, at| now.saturating_duration_since(*at) < CARRY_DISTRUST_TTL);
         let expired: Vec<LinkId> = self
             .pending
             .iter()
@@ -190,6 +215,26 @@ mod tests {
             (DEST, &vec![vec![1], vec![2]])
         );
         assert!(legs.awaiting(&link_id).is_none());
+    }
+
+    /// TASK-231: a dead verdict distrusts the Links held to the peer until
+    /// a Link raised here proves, or the watchdog has had its time.
+    #[test]
+    fn a_distrusted_peer_trusts_a_new_link_or_the_watchdog() {
+        let mut legs = CarryLegs::default();
+        let now = Instant::now();
+        legs.note_open(DEST, [0x11; 16]);
+        legs.distrust(DEST, now);
+        assert!(!legs.trusts_held(&DEST));
+        assert_eq!(legs.open_link(&DEST), None, "the carry's own goes too");
+        legs.note_open(DEST, [0x22; 16]);
+        assert!(legs.trusts_held(&DEST), "a new Link proved");
+
+        legs.distrust(DEST, now);
+        legs.expire(now + CARRY_DISTRUST_TTL - Duration::from_secs(1));
+        assert!(!legs.trusts_held(&DEST));
+        legs.expire(now + CARRY_DISTRUST_TTL);
+        assert!(legs.trusts_held(&DEST), "the watchdog had its time");
     }
 
     #[test]

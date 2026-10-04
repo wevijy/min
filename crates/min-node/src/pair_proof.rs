@@ -71,6 +71,18 @@ struct Unproven {
     resend: Option<WaitPayload>,
     /// A transfer, on this SPK of B: no packet proves it, B's ack does.
     spk: Option<Spk>,
+    /// TASK-231: a transfer found dead and sent again. It holds no payload
+    /// and is not judged again; it stays as a miss on its SPK, so the next
+    /// miss there makes the SPK stale.
+    missed: bool,
+}
+
+impl Unproven {
+    /// The entry of `key` that waits for its resend payload; a miss takes
+    /// none.
+    fn waits_payload(&self, key: &[u8; 32]) -> bool {
+        self.key == *key && self.resend.is_none() && !self.missed
+    }
 }
 
 /// A pair found dead: what it sends again, and how many messages it lost
@@ -196,6 +208,7 @@ impl ProofWait {
             alive: false,
             resend: None,
             spk,
+            missed: false,
         });
         for entry in gone {
             self.forget(entry);
@@ -215,7 +228,7 @@ impl ProofWait {
         let waits = |p: &Self| {
             p.peers
                 .get(peer)
-                .is_some_and(|e| e.iter().any(|u| u.key == *key && u.resend.is_none()))
+                .is_some_and(|e| e.iter().any(|u| u.waits_payload(key)))
         };
         while waits(self) && !self.shared.fits(payload.shared(), PAIR_UNPROVEN_BYTES_MAX) {
             if !self.evict_oldest_payload() {
@@ -226,7 +239,7 @@ impl ProofWait {
         let Some(entry) = self
             .peers
             .get_mut(peer)
-            .and_then(|e| e.iter_mut().find(|u| u.key == *key && u.resend.is_none()))
+            .and_then(|e| e.iter_mut().find(|u| u.waits_payload(key)))
         else {
             return out;
         };
@@ -399,16 +412,22 @@ impl ProofWait {
     /// while B showed life. Each takes every entry of its peer, and the
     /// peer's backoff steps. A suspect pair (no sign of life) and one inside
     /// its backoff stay as they are.
+    ///
+    /// TASK-231: a transfer is judged too, after [`Self::stale_spks`] took
+    /// the SPKs past their threshold: one transfer the transport lost — on
+    /// a Link B forgot by restarting — was waited for forever. A judged
+    /// transfer hands back its payload and stays as a miss on its SPK; the
+    /// transfers still inside the wait stay as they are.
     pub(crate) fn verdict(&mut self, now: Instant) -> Vec<Dead> {
+        let judged = |u: &Unproven| {
+            !u.missed && u.alive && now.saturating_duration_since(u.sent_at) >= PAIR_PROOF_WAIT
+        };
         let mut peers: Vec<Address> = self
             .peers
             .iter()
             .filter(|(peer, entries)| {
-                entries.iter().any(|u| {
-                    u.spk.is_none()
-                        && u.alive
-                        && now.saturating_duration_since(u.sent_at) >= PAIR_PROOF_WAIT
-                }) && !self.backoff.get(*peer).is_some_and(|b| now < b.until)
+                entries.iter().any(judged)
+                    && !self.backoff.get(*peer).is_some_and(|b| now < b.until)
             })
             .map(|(peer, _)| *peer)
             .collect();
@@ -416,19 +435,40 @@ impl ProofWait {
         let mut dead = Vec::with_capacity(peers.len());
         for peer in peers {
             let entries = self.peers.get_mut(&peer).expect("listed");
-            let (transfers, entries): (VecDeque<_>, VecDeque<_>) =
-                entries.drain(..).partition(|u| u.spk.is_some());
-            if transfers.is_empty() {
+            let mut kept = VecDeque::new();
+            let mut taken = Vec::new();
+            for mut entry in entries.drain(..) {
+                match entry.spk {
+                    None => taken.push(entry),
+                    Some(_) if judged(&entry) => {
+                        taken.push(Unproven {
+                            key: entry.key,
+                            packets: Vec::new(),
+                            need: entry.need,
+                            sent_at: entry.sent_at,
+                            stamp_before: entry.stamp_before,
+                            alive: entry.alive,
+                            resend: entry.resend.take(),
+                            spk: None,
+                            missed: false,
+                        });
+                        entry.missed = true;
+                        kept.push_back(entry);
+                    }
+                    Some(_) => kept.push_back(entry),
+                }
+            }
+            if kept.is_empty() {
                 self.peers.remove(&peer);
             } else {
-                self.peers.insert(peer, transfers);
+                self.peers.insert(peer, kept);
             }
             let mut out = Dead {
                 peer,
                 resend: Vec::new(),
                 lost: 0,
             };
-            for entry in entries {
+            for entry in taken {
                 match &entry.resend {
                     Some(payload) => out.resend.push(payload.clone()),
                     None => out.lost += 1,
@@ -931,19 +971,40 @@ mod tests {
         assert!(proofs.stale_spks(start + PAIR_PROOF_WAIT).is_empty());
     }
 
-    /// A transfer has no packet to prove, so it is no unproven message of
-    /// the pair: it never makes the pair dead.
+    /// TASK-231: a transfer unacked past the wait while B lives goes dead
+    /// like a message — with its payload — and stays as a miss on its SPK.
+    /// The miss is not judged again; the next miss there makes the SPK
+    /// stale. A transfer inside the wait stays as it is.
     #[test]
-    fn transfers_do_not_kill_the_pair() {
+    fn a_lone_transfer_goes_dead_and_stays_as_a_miss() {
         let mut proofs = ProofWait::default();
         let start = Instant::now();
-        two_transfers(&mut proofs, SPK, start);
-        assert!(proofs.verdict(start + PAIR_PROOF_WAIT).is_empty());
-        proofs.record(PEER, key(3), vec![packet(3)], 1, start);
+        proofs.record_transfer(PEER, key(1), SPK, start);
+        proofs.attach_resend(&PEER, &key(1), body(10));
         proofs.note_life(&PEER, start);
+        let late = start + Duration::from_secs(10);
+        proofs.record_transfer(PEER, key(2), SPK, late);
         let dead = proofs.verdict(start + PAIR_PROOF_WAIT);
-        assert_eq!((dead.len(), dead[0].lost), (1, 1), "the packet only");
-        assert_eq!(proofs.transfers(&PEER), 2, "the transfers stay");
+        assert_eq!(dead.len(), 1);
+        assert_eq!((dead[0].resend.len(), dead[0].lost), (1, 0));
+        assert_eq!(proofs.transfers(&PEER), 2, "the miss and the late one");
+        assert_eq!(proofs.bytes(), 0, "the payload went with the verdict");
+        assert!(
+            proofs.verdict(start + PAIR_PROOF_WAIT * 10).is_empty(),
+            "a miss is not judged again, nor the late one without life"
+        );
+
+        let resent = start + PAIR_PROOF_WAIT * 10;
+        proofs.record_transfer(PEER, key(1), SPK, resent);
+        assert_eq!(
+            proofs.attach_resend(&PEER, &key(1), body(10)),
+            Recorded::default()
+        );
+        assert_eq!(proofs.bytes(), 10, "the resend holds the payload");
+        proofs.note_life(&PEER, resent);
+        let stale = proofs.stale_spks(resent + PAIR_PROOF_WAIT);
+        assert_eq!(stale.len(), 1, "the miss and the resend: two on one SPK");
+        assert_eq!(stale[0].resend.len(), 1);
     }
 
     /// The same part B from B itself makes the SPK fit again and doubles

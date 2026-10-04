@@ -11704,8 +11704,15 @@ async fn send_opportunistic<T: Transport>(
     ) {
         crate::pair_send::PeerSeal::Packet(envelope, seed) => (envelope, seed),
         crate::pair_send::PeerSeal::Envelope(carrying) => {
-            if push_group_meta_via_resource(transport, push, dest_hash, &carrying, "pair-carry")
-                .await
+            if (push.pairs.carry.trusts_held(&dest_hash)
+                && push_group_meta_via_resource(
+                    transport,
+                    push,
+                    dest_hash,
+                    &carrying,
+                    "pair-carry",
+                )
+                .await)
                 || carry_direct(
                     transport,
                     push,
@@ -11914,12 +11921,34 @@ async fn drive_proof_wait<T: Transport>(
         return;
     }
     let expired = state.pairs.proofs.expire(now);
+    // A stale SPK: what went on it waits for part B, which the bundle wait
+    // pulls from the peer itself. Judged before the verdict, which takes
+    // the transfers left below the threshold (TASK-231).
+    for stale in state.pairs.proofs.stale_spks(now) {
+        if let Some(sink) = events_tx {
+            sink.note_resend(ResendCounter::SpkStale, 1);
+            sink.set_unproven_bytes(state.pairs.proofs.bytes());
+        }
+        warn!(
+            dest = %hex::encode(stale.peer),
+            waiting = stale.resend.len(),
+            "TASK-170: the peer's SPK is stale, part B is pulled from the peer"
+        );
+        for payload in stale.resend {
+            wait_for_bundle(&mut state.pairs.wait, events_tx, stale.peer, payload);
+        }
+    }
     let dead = state.pairs.proofs.verdict(now);
     if let (Some(sink), true) = (events_tx, expired > 0 || !dead.is_empty()) {
         sink.set_unproven_bytes(state.pairs.proofs.bytes());
     }
     for dead in dead {
         state.pairs.registry.drop_outbound(&dead.peer);
+        // TASK-231: B lives and did not answer, so the Links A holds to it
+        // are suspect — B forgets its Links when it restarts, and A would
+        // learn that only from the watchdog, `STALE_TIME` later. The resend
+        // raises a new one.
+        state.pairs.carry.distrust(dead.peer, now);
         if let Some(sink) = events_tx {
             sink.note_resend(ResendCounter::Dead, 1);
         }
@@ -11955,13 +11984,13 @@ async fn drive_proof_wait<T: Transport>(
             &mut state.resource_links,
             &mut state.pairs,
         );
-        for wire in &wires {
+        for wire in wires {
             send_opportunistic(
                 transport,
                 me,
                 dead.peer,
                 &identity,
-                wire,
+                &wire,
                 &mut state.blocked_sends,
                 events_tx,
                 &mut state.store,
@@ -11969,25 +11998,20 @@ async fn drive_proof_wait<T: Transport>(
                 &mut push,
             )
             .await;
+            // TASK-231: a resend lost again goes again — it keeps its
+            // payload like the first send.
+            let key = min_identity::full_hash(&wire);
+            let recorded = push.pairs.proofs.attach_resend(
+                &dead.peer,
+                &key,
+                crate::pair_wait::WaitPayload::Wire(wire),
+            );
+            if let Some(sink) = events_tx {
+                sink.note_unproven(&recorded, push.pairs.proofs.bytes());
+            }
         }
         if let Some(sink) = events_tx {
             sink.note_resend(ResendCounter::Resent, resent);
-        }
-    }
-    // A stale SPK: what went on it waits for part B, which the bundle wait
-    // pulls from the peer itself.
-    for stale in state.pairs.proofs.stale_spks(now) {
-        if let Some(sink) = events_tx {
-            sink.note_resend(ResendCounter::SpkStale, 1);
-            sink.set_unproven_bytes(state.pairs.proofs.bytes());
-        }
-        warn!(
-            dest = %hex::encode(stale.peer),
-            waiting = stale.resend.len(),
-            "TASK-170: the peer's SPK is stale, part B is pulled from the peer"
-        );
-        for payload in stale.resend {
-            wait_for_bundle(&mut state.pairs.wait, events_tx, stale.peer, payload);
         }
     }
 }

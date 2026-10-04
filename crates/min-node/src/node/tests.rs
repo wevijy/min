@@ -5040,7 +5040,7 @@ mod group_meta_resource_push {
     /// подделанная запись сказала бы «да» и тогда, когда у узла её быть не
     /// может.
     #[allow(clippy::too_many_arguments)]
-    fn established_sender(
+    pub(super) fn established_sender(
         alice_pid: &PrivateIdentity,
         alice_dest: [u8; ADDRESS_LEN],
         alice_pub: [u8; 32],
@@ -5153,7 +5153,7 @@ mod group_meta_resource_push {
         link_session_with(link_id, link_key, pq)
     }
 
-    fn link_session_with(
+    pub(super) fn link_session_with(
         link_id: [u8; 16],
         link_key: [u8; 64],
         pq: crate::link_state::LinkPq,
@@ -8581,6 +8581,98 @@ mod pair_carry_direct_tests {
         assert!(
             !scene.state.pairs.proofs.backs_off(&bob),
             "the ack resets it"
+        );
+    }
+
+    /// TASK-231, acceptance (б) at the node: B lost the pair *and* the Link
+    /// the resend rode — it restarted. The resend goes unacked while B shows
+    /// life: it goes again, on a new Link rather than the one B forgot, and
+    /// a second miss on the same SPK makes it stale.
+    #[tokio::test]
+    async fn a_resend_lost_on_a_forgotten_link_goes_again_on_a_new_one() {
+        use crate::pair_proof::PAIR_PROOF_WAIT;
+        let mut scene = Scene::new();
+        scene.group_message_under_the_pair().await;
+        let bob = scene.bob_dest.hash;
+        let sent = tokio::time::Instant::now();
+        scene.bob_says(b"still here").await;
+        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        assert_eq!(scene.metrics.snapshot().pair_resent, 1);
+        let lr = scene.out.take();
+        let (link_id, _b_key) = scene.prove_at_a(&lr).await;
+        assert!(!scene.out.take().is_empty(), "the resend rode the Link");
+        // B restarted: it holds neither the Link nor the pair, so nothing
+        // of that Resource comes back.
+        assert_eq!(scene.state.pairs.carry.open_link(&bob), Some(link_id));
+        assert_eq!(scene.state.pairs.proofs.transfers(&bob), 1);
+
+        scene.bob_says(b"still here").await;
+        scene.judge(sent + PAIR_PROOF_WAIT * 3).await;
+        let m = scene.metrics.snapshot();
+        assert_eq!((m.pair_resent, m.pair_spk_stale), (2, 0), "goes again");
+        assert_ne!(
+            scene.state.pairs.carry.open_link(&bob),
+            Some(link_id),
+            "not on the Link B forgot"
+        );
+        let frames = scene.out.take();
+        let [frame] = &frames[..] else {
+            panic!("one frame: {}", frames.len())
+        };
+        assert!(
+            matches!(
+                try_parse_packet(frame),
+                Some(IncomingPacket::LinkRequest(_))
+            ),
+            "a new Link is raised"
+        );
+
+        scene.bob_says(b"still here").await;
+        scene.judge(sent + PAIR_PROOF_WAIT * 8).await;
+        assert_eq!(
+            scene.metrics.snapshot().pair_spk_stale,
+            1,
+            "the second miss on one SPK"
+        );
+    }
+
+    /// TASK-231: the dead verdict distrusts every Link A held to B, not only
+    /// the carry's own — the ratchet's Link to B is gone too when B
+    /// restarted. The resend raises a new Link instead of riding it.
+    #[tokio::test]
+    async fn a_resend_after_a_dead_pair_does_not_ride_a_held_link() {
+        use super::group_meta_resource_push::{established_sender, link_session_with};
+        use crate::pair_proof::PAIR_PROOF_WAIT;
+        let mut scene = Scene::new();
+        scene.group_message_under_the_pair().await;
+        let held = [0x4Du8; 16];
+        let key = [0x2Bu8; 64];
+        scene.state.ratchet_registry = established_sender(
+            &scene.alice,
+            scene.alice_dest.hash,
+            scene.alice.public().sign_pub_bytes(),
+            &scene.bob,
+            scene.bob_dest.hash,
+            scene.bob.public().sign_pub_bytes(),
+            held,
+            key,
+        );
+        scene.state.link_registry =
+            link_session_with(held, key, crate::link_state::LinkPq::default());
+        let sent = tokio::time::Instant::now();
+        scene.bob_says(b"still here").await;
+        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        assert_eq!(scene.metrics.snapshot().pair_resent, 1);
+        let frames = scene.out.take();
+        let [frame] = &frames[..] else {
+            panic!("one frame: {}", frames.len())
+        };
+        assert!(
+            matches!(
+                try_parse_packet(frame),
+                Some(IncomingPacket::LinkRequest(_))
+            ),
+            "a new Link is raised, not a Resource on the held one"
         );
     }
 
