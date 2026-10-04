@@ -570,6 +570,67 @@ fn spool_locked_inbound(
             .files
             .first()
             .map_or(0, |(name, data)| name.len() + data.len());
+    append_sealed_to_spool(store, record_bytes, received_at, || {
+        crate::spool::seal_to_self(me, &spool_record(lxmf, received_at, msg_hash))
+    })
+}
+
+/// The spool row of an LXMF [`spool_locked_inbound`] keeps.
+fn spool_record(
+    lxmf: &min_lxmf::LxmfMessage,
+    received_at: i64,
+    msg_hash: [u8; min_identity::TRUNCATED_HASH_LEN],
+) -> crate::spool::SpoolRecord {
+    let title = if lxmf.title.is_empty() {
+        None
+    } else {
+        Some(lxmf.title.clone())
+    };
+    let reply_quote = lxmf.reply_quote.as_ref().map(|q| q.as_bytes().to_vec());
+    crate::spool::SpoolRecord {
+        source_hash: lxmf.source_hash,
+        title,
+        content: lxmf.content.clone(),
+        received_at,
+        ttl_secs: lxmf.ttl_secs,
+        reply_quote,
+        lxmf_timestamp: lxmf.timestamp,
+        // FT-net4 bug-2/7 follow-up: inline-вложения переживают locked-DEK.
+        // inbox персистит лишь первый файл ⇒ спулим первый (паритет drain).
+        image: lxmf.image.clone(),
+        file: lxmf.files.first().cloned(),
+        msg_hash: Some(msg_hash),
+    }
+}
+
+/// TASK-219: the group half of [`spool_locked_inbound`]. A group message is
+/// decrypted before its row is written and MLS has spent its key, so a row
+/// a locked store refused goes to the spool or is lost. The same toggle and
+/// flood guard hold. Returns whether it went.
+pub(crate) fn spool_locked_group_message(
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+    background_delivery: bool,
+    rec: &crate::spool::GroupSpoolRecord,
+) -> bool {
+    if !background_delivery {
+        warn!("group_inbox_insert Locked + фоновая доставка OFF — drop");
+        return false;
+    }
+    let record_bytes = rec.group_id.len() + rec.sender_key.len() + rec.body.len();
+    append_sealed_to_spool(store, record_bytes, rec.recv_ts_ms, || {
+        crate::spool::seal_group_to_self(me, rec)
+    })
+}
+
+/// The flood guard, the seal and the append both spool kinds share. The
+/// guard runs before `seal`: a doomed row buys no hybrid seal.
+fn append_sealed_to_spool(
+    store: &min_store::Store,
+    record_bytes: usize,
+    received_at: i64,
+    seal: impl FnOnce() -> Result<Vec<u8>, crate::spool::SpoolError>,
+) -> bool {
     let allowance = spool_row_allowance(record_bytes);
     match store.spool_count() {
         Ok(n) if n >= allowance => {
@@ -585,27 +646,7 @@ fn spool_locked_inbound(
             return false;
         }
     }
-    let title = if lxmf.title.is_empty() {
-        None
-    } else {
-        Some(lxmf.title.clone())
-    };
-    let reply_quote = lxmf.reply_quote.as_ref().map(|q| q.as_bytes().to_vec());
-    let rec = crate::spool::SpoolRecord {
-        source_hash: lxmf.source_hash,
-        title,
-        content: lxmf.content.clone(),
-        received_at,
-        ttl_secs: lxmf.ttl_secs,
-        reply_quote,
-        lxmf_timestamp: lxmf.timestamp,
-        // FT-net4 bug-2/7 follow-up: inline-вложения переживают locked-DEK.
-        // inbox персистит лишь первый файл ⇒ спулим первый (паритет drain).
-        image: lxmf.image.clone(),
-        file: lxmf.files.first().cloned(),
-        msg_hash: Some(msg_hash),
-    };
-    let sealed = match crate::spool::seal_to_self(me, &rec) {
+    let sealed = match seal() {
         Ok(sealed) => sealed,
         Err(e) => {
             warn!(error = %e, "spool seal failed (Locked-inbound drop)");

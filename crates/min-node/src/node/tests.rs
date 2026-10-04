@@ -6896,7 +6896,7 @@ fn a_group_message_from_the_future_is_stored_at_our_clock() {
 
 /// TASK-170 §5: pushing out a young dedup entry is counted.
 mod group_dedup_eviction_tests {
-    use super::{deliver_group_message, EventSink};
+    use super::{deliver_group_message, EventSink, GroupSpool};
     use crate::group_session::GroupRegistry;
     use crate::Metrics;
     use min_identity::ADDRESS_LEN;
@@ -6911,11 +6911,17 @@ mod group_dedup_eviction_tests {
         let (tx, _rx) = mpsc::channel(8);
         let sink = Some(EventSink::test(tx).with_metrics(Arc::clone(&metrics)));
         let author = [0xA1; ADDRESS_LEN];
+        let me = min_identity::PrivateIdentity::generate();
+        let spool = GroupSpool {
+            me: &me,
+            background_delivery: true,
+        };
         let mut deliver = |body: &[u8]| {
             deliver_group_message(
                 &mut reg,
                 &store,
                 &sink,
+                spool,
                 &[0xE1; 32],
                 author,
                 &author,
@@ -6928,6 +6934,81 @@ mod group_dedup_eviction_tests {
         assert_eq!(metrics.snapshot().group_dedup_mem_evicted_young, 0);
         assert!(deliver(b"two"));
         assert_eq!(metrics.snapshot().group_dedup_mem_evicted_young, 1);
+    }
+
+    /// TASK-219: a group message that comes while the store is locked was
+    /// shown and never written; after the unlock the history lacked it, and
+    /// MLS had spent its key, so no repeat could bring it back.
+    #[test]
+    fn a_group_message_on_a_locked_store_is_in_the_history_after_unlock() {
+        let me = min_identity::PrivateIdentity::generate();
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut reg = GroupRegistry::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let sink = Some(EventSink::test(tx));
+        let group = [0xE2; 32];
+        let author = [0xA2; ADDRESS_LEN];
+
+        let spool = GroupSpool {
+            me: &me,
+            background_delivery: true,
+        };
+
+        store.lock();
+        assert!(deliver_group_message(
+            &mut reg,
+            &store,
+            &sink,
+            spool,
+            &group,
+            author,
+            &author,
+            7,
+            b"while locked".to_vec(),
+            1_000,
+        ));
+        assert!(rx.try_recv().is_ok(), "the event still goes at once");
+
+        store.unlock([0x3C; 32]);
+        let events = super::drain_inbound_spool_sync(&store, &me);
+        assert!(
+            events.is_empty(),
+            "the event went live; the drain adds none"
+        );
+        let history = store.group_history(&group, 10).unwrap();
+        assert_eq!(history.len(), 1, "the message is in the history");
+        assert_eq!(history[0].plaintext, b"while locked");
+        assert_eq!(store.spool_count().unwrap(), 0, "the spool row is used up");
+    }
+
+    /// TASK-219: with «background delivery» off a locked store keeps nothing
+    /// of a group message on disk, as for a 1-1 one.
+    #[test]
+    fn a_group_message_on_a_locked_store_is_not_spooled_with_background_delivery_off() {
+        let me = min_identity::PrivateIdentity::generate();
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut reg = GroupRegistry::default();
+        let (tx, _rx) = mpsc::channel(8);
+        let sink = Some(EventSink::test(tx));
+        let spool = GroupSpool {
+            me: &me,
+            background_delivery: false,
+        };
+
+        store.lock();
+        deliver_group_message(
+            &mut reg,
+            &store,
+            &sink,
+            spool,
+            &[0xE3; 32],
+            [0xA3; ADDRESS_LEN],
+            &[0xA3; ADDRESS_LEN],
+            7,
+            b"not kept".to_vec(),
+            1_000,
+        );
+        assert_eq!(store.spool_count().unwrap(), 0);
     }
 }
 

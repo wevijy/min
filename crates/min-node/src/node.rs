@@ -871,6 +871,17 @@ pub(crate) struct GroupMetaCtx<'a> {
     path_table: &'a PathTable,
     group_registry: &'a mut crate::group_session::GroupRegistry,
     blocked_sends: &'a mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    /// TASK-219: the «background delivery» toggle a group message on a
+    /// locked store honors, as a 1-1 one does.
+    background_delivery: bool,
+}
+
+/// TASK-219: what a group message needs to reach the spool when the store is
+/// locked — the identity it seals to and the «background delivery» toggle.
+#[derive(Clone, Copy)]
+struct GroupSpool<'a> {
+    me: &'a PrivateIdentity,
+    background_delivery: bool,
 }
 
 /// GROUP-FS F4: dispatcher для incoming MLS-related meta-LXMF
@@ -948,6 +959,7 @@ pub async fn handle_incoming_group_meta_paired<T: Transport>(
         path_table,
         group_registry,
         blocked_sends,
+        background_delivery: true,
     };
     let mut node_pairs = crate::pair_store::NodePairs::default();
     node_pairs.registry = std::mem::take(pairs);
@@ -1048,6 +1060,10 @@ async fn dispatch_group_meta_fields<T: Transport>(
     let path_table = ctx.path_table;
     let group_registry = &mut *ctx.group_registry;
     let blocked_sends = &mut *ctx.blocked_sends;
+    let spool = GroupSpool {
+        me,
+        background_delivery: ctx.background_delivery,
+    };
     // Только meta-msg (content/title пустые) обрабатываем как group-meta.
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if !is_meta {
@@ -1473,7 +1489,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     )
                     .await;
                 }
-                release_held_catchups(clock, tx, store, group_registry, &out.group_id);
+                release_held_catchups(clock, tx, spool, store, group_registry, &out.group_id);
                 // GROUP-FS F6 S3: flush буферизованных app-msg'ей —
                 // повтор decrypt'а после продвинутого epoch'а. Это
                 // закрывает app-msg-before-commit ordering на mesh-релее.
@@ -1516,6 +1532,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                                 group_registry,
                                 store,
                                 tx,
+                                spool,
                                 &out.group_id,
                                 author,
                                 &sender_cred,
@@ -2025,6 +2042,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     group_registry,
                     store,
                     tx,
+                    spool,
                     &app.group_id,
                     author,
                     &sender_cred,
@@ -2073,7 +2091,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         receive_group_catchup(
             clock,
             tx,
-            me,
+            spool,
             store,
             group_registry,
             pairs,
@@ -2144,7 +2162,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
 fn receive_group_catchup(
     clock: Clock,
     tx: &Option<EventSink>,
-    me: &PrivateIdentity,
+    spool: GroupSpool<'_>,
     store: &mut min_store::Store,
     group_registry: &mut crate::group_session::GroupRegistry,
     pairs: &min_ratchet::pair_registry::PairRegistry,
@@ -2153,7 +2171,7 @@ fn receive_group_catchup(
     source: Option<&PublicIdentity>,
 ) {
     let group_id = catchup.group_id.as_slice();
-    if lxmf.destination_hash != my_lxmf_dest_hash(me) {
+    if lxmf.destination_hash != my_lxmf_dest_hash(spool.me) {
         if let Some(sink) = tx.as_ref() {
             sink.note_group_catchup_wrong_dest();
         }
@@ -2226,6 +2244,7 @@ fn receive_group_catchup(
         group_registry,
         store,
         tx,
+        spool,
         group_id,
         &sender_key,
         lxmf.source_hash,
@@ -2241,6 +2260,7 @@ fn deliver_catchup(
     group_registry: &mut crate::group_session::GroupRegistry,
     store: &mut min_store::Store,
     tx: &Option<EventSink>,
+    spool: GroupSpool<'_>,
     group_id: &[u8],
     sender_key: &[u8],
     source: [u8; ADDRESS_LEN],
@@ -2257,6 +2277,7 @@ fn deliver_catchup(
             group_registry,
             store,
             tx,
+            spool,
             group_id,
             author,
             sender_key,
@@ -2273,6 +2294,7 @@ fn deliver_catchup(
 fn release_held_catchups(
     clock: Clock,
     tx: &Option<EventSink>,
+    spool: GroupSpool<'_>,
     store: &mut min_store::Store,
     group_registry: &mut crate::group_session::GroupRegistry,
     group_id: &[u8],
@@ -2290,6 +2312,7 @@ fn release_held_catchups(
             group_registry,
             store,
             tx,
+            spool,
             group_id,
             &held.sender_key,
             held.source,
@@ -2317,8 +2340,9 @@ fn warn_unattributed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
 /// TASK-170 §5, step 5: the one delivery of a group message, on every path
 /// that emits `GroupMessageReceived`. A repeat — remembered by this process,
 /// or already a row from before a restart — gets neither a row nor an
-/// event. A locked store refuses the row and the event still goes; the
-/// in-memory set is then the only dedup. Returns whether it was delivered.
+/// event. A locked store refuses the row: it goes to the spool and becomes
+/// a row on unlock (TASK-219), the event still goes now, and the in-memory
+/// set is the only dedup until then. Returns whether it was delivered.
 ///
 /// A repeat is keyed by `sender_key` (the MLS credential), not by `author`:
 /// `author` can name the carrier, and two copies can come by two.
@@ -2327,6 +2351,7 @@ fn deliver_group_message(
     group_registry: &mut crate::group_session::GroupRegistry,
     store: &min_store::Store,
     tx: &Option<EventSink>,
+    spool: GroupSpool<'_>,
     group_id: &[u8],
     author: [u8; ADDRESS_LEN],
     sender_key: &[u8],
@@ -2351,6 +2376,22 @@ fn deliver_group_message(
     ) {
         Ok(Some(_)) => {}
         Ok(None) => return false,
+        Err(min_store::StoreError::Locked) => {
+            let rec = crate::spool::GroupSpoolRecord {
+                group_id: group_id.to_vec(),
+                author,
+                sender_key: sender_key.to_vec(),
+                msg_ts_ms,
+                recv_ts_ms,
+                body: body.clone(),
+            };
+            crate::handlers::spool_locked_group_message(
+                store,
+                spool.me,
+                spool.background_delivery,
+                &rec,
+            );
+        }
         Err(e) => {
             warn!(error = %e, "F5 group_inbox_insert (incoming) failed; the event still goes")
         }
@@ -5924,7 +5965,11 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
     info!(count = rows.len(), "FT-net4: drain inbound spool на unlock");
     for (id, sealed) in rows {
         let rec = match crate::spool::unseal(me, &sealed) {
-            Ok(r) => r,
+            Ok(crate::spool::SpoolEntry::Lxmf(r)) => r,
+            Ok(crate::spool::SpoolEntry::Group(g)) => {
+                drain_group_row(store, id, &g);
+                continue;
+            }
             Err(e) => {
                 warn!(error = %e, spool_id = id,
                     "FT-net4: spool unseal/decode failed — удаляю poison-строку");
@@ -6006,6 +6051,29 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
         }
     }
     events
+}
+
+/// TASK-219: write a spooled group message into the history. Its event went
+/// when it came, so none goes now; a row already there (`Ok(None)`) is a
+/// repeat and its spool row is used up the same. A failed insert keeps the
+/// spool row for the next unlock.
+fn drain_group_row(store: &min_store::Store, id: i64, g: &crate::spool::GroupSpoolRecord) {
+    let inserted = store.group_inbox_insert(
+        &g.group_id,
+        g.author,
+        &g.sender_key,
+        false,
+        &g.body,
+        g.msg_ts_ms,
+        g.recv_ts_ms,
+    );
+    if let Err(e) = inserted {
+        warn!(error = %e, spool_id = id, "drain: group_inbox_insert failed — the row stays");
+        return;
+    }
+    if let Err(e) = store.spool_delete(id) {
+        warn!(error = %e, spool_id = id, "drain: spool_delete (group) failed");
+    }
 }
 
 /// C1: SEC-9 APPLOCK unlock (`NodeCommand::DekUnlock`), вынесен из
@@ -9330,6 +9398,7 @@ async fn ingest_secure_app_body<T: Transport>(
             path_table,
             group_registry: &mut *group_registry,
             blocked_sends: &mut *blocked_sends,
+            background_delivery,
         },
         &mut push,
     )
@@ -10262,6 +10331,7 @@ async fn replay_held_inbound<T: Transport>(
                 path_table,
                 group_registry: &mut *group_registry,
                 blocked_sends: &mut *blocked_sends,
+                background_delivery,
             },
             &mut push,
         )

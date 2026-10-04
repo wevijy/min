@@ -81,8 +81,8 @@ impl Store {
         ts_ms: i64,
     ) -> Result<Option<i64>> {
         // SEC-1 Tier-2: plaintext sealed под device-DEK (mirror inbox.content).
-        // SEC-9: locked-Store ⇒ Err(Locked) (caller warn+drop, эпохой ниже
-        // mls-state есть persistence-замок).
+        // SEC-9: locked-Store ⇒ Err(Locked); the node spools the incoming
+        // row and writes it on unlock (TASK-219).
         let sealed = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, plaintext)?;
         let mac = body_mac(self.dek.as_deref(), plaintext);
         let inserted = self.conn.execute(

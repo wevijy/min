@@ -39,6 +39,15 @@
 //! свёрнуто, обе спулятся, и на unlock'е в чат легли бы две строки. Записи
 //! v1/v2 драйнятся с `msg_hash = None`, то есть остаются вне дедупа — как и
 //! любая строка inbox'а, записанная до миграции 0022.
+//!
+//! TASK-219: a group message a locked store refused rides the same spool as
+//! a [`GroupSpoolRecord`]. Its first byte, [`SPOOL_GROUP_VER`], is none of
+//! the versions above, so a row tells its kind on drain:
+//! ```text
+//! 0x47 | author(ADDRESS_LEN) | msg_ts_ms(i64 BE,8) | recv_ts_ms(i64 BE,8)
+//!   | group_id: u32 BE len + bytes | sender_key: u32 BE len + bytes
+//!   | body: u32 BE len + bytes
+//! ```
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
@@ -53,6 +62,9 @@ use thiserror::Error;
 const SPOOL_VER: u8 = 3;
 const SPOOL_VER_ATTACH: u8 = 2;
 const SPOOL_VER_LEGACY: u8 = 1;
+/// TASK-219: the tag of a group message row ('G'), apart from the LXMF
+/// versions.
+const SPOOL_GROUP_VER: u8 = 0x47;
 
 #[derive(Debug, Error)]
 pub enum SpoolError {
@@ -167,25 +179,119 @@ impl SpoolRecord {
     }
 }
 
+/// TASK-219: a group message a locked store refused — the fields of
+/// `Store::group_inbox_insert`. It is decrypted already and MLS has spent
+/// its key, so this row is the only copy left.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupSpoolRecord {
+    pub group_id: Vec<u8>,
+    pub author: [u8; ADDRESS_LEN],
+    pub sender_key: Vec<u8>,
+    pub msg_ts_ms: i64,
+    pub recv_ts_ms: i64,
+    pub body: Vec<u8>,
+}
+
+impl GroupSpoolRecord {
+    /// Serialize as the group row of the module doc.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(
+            1 + ADDRESS_LEN
+                + 16
+                + 12
+                + self.group_id.len()
+                + self.sender_key.len()
+                + self.body.len(),
+        );
+        out.push(SPOOL_GROUP_VER);
+        out.extend_from_slice(&self.author);
+        out.extend_from_slice(&self.msg_ts_ms.to_be_bytes());
+        out.extend_from_slice(&self.recv_ts_ms.to_be_bytes());
+        for field in [&self.group_id, &self.sender_key, &self.body] {
+            out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            out.extend_from_slice(field);
+        }
+        out
+    }
+
+    /// Parse a group row back; loud on any cut or trailing byte.
+    pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
+        let mut c = Cursor { buf, pos: 0 };
+        let ver = c.u8()?;
+        if ver != SPOOL_GROUP_VER {
+            return Err(SpoolError::BadVersion(ver));
+        }
+        let author = c.address()?;
+        let msg_ts_ms = i64::from_be_bytes(c.take(8)?.try_into().unwrap());
+        let recv_ts_ms = i64::from_be_bytes(c.take(8)?.try_into().unwrap());
+        let mut blob = || -> Result<Vec<u8>, SpoolError> {
+            let len = c.u32_len()?;
+            Ok(c.take(len)?.to_vec())
+        };
+        let (group_id, sender_key, body) = (blob()?, blob()?, blob()?);
+        if c.pos != buf.len() {
+            return Err(SpoolError::BadRecord("trailing bytes"));
+        }
+        Ok(GroupSpoolRecord {
+            group_id,
+            author,
+            sender_key,
+            msg_ts_ms,
+            recv_ts_ms,
+            body,
+        })
+    }
+}
+
+/// One spool row, either kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpoolEntry {
+    Lxmf(SpoolRecord),
+    Group(GroupSpoolRecord),
+}
+
+impl SpoolEntry {
+    /// Tell the kind by the first byte and parse it.
+    pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
+        if buf.first() == Some(&SPOOL_GROUP_VER) {
+            GroupSpoolRecord::decode(buf).map(Self::Group)
+        } else {
+            SpoolRecord::decode(buf).map(Self::Lxmf)
+        }
+    }
+}
+
 /// Seal a row to this node's own epoch 0 (module doc). Needs no DEK: the
 /// identity is in RAM while the node runs, locked or not.
 pub fn seal_to_self(me: &PrivateIdentity, rec: &SpoolRecord) -> Result<Vec<u8>, SpoolError> {
+    seal_encoded_to_self(me, &rec.encode())
+}
+
+/// [`seal_to_self`] for a group row (TASK-219).
+pub fn seal_group_to_self(
+    me: &PrivateIdentity,
+    rec: &GroupSpoolRecord,
+) -> Result<Vec<u8>, SpoolError> {
+    seal_encoded_to_self(me, &rec.encode())
+}
+
+fn seal_encoded_to_self(me: &PrivateIdentity, plain: &[u8]) -> Result<Vec<u8>, SpoolError> {
     let public = me.public();
     let (_, mlkem_ek) = derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
     seal_offline_envelope(
         &public.hash(),
         &public.encryption_pub_bytes(),
         &mlkem_ek,
-        &rec.encode(),
+        plain,
     )
     .map_err(SpoolError::Seal)
 }
 
 /// Open a row on drain with the epoch-0 keys of `me`, then decode it.
-pub fn unseal(me: &PrivateIdentity, sealed: &[u8]) -> Result<SpoolRecord, SpoolError> {
+pub fn unseal(me: &PrivateIdentity, sealed: &[u8]) -> Result<SpoolEntry, SpoolError> {
     let (mlkem_dk, _) = derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
     let (_, plain) = open_offline_envelope(me, &mlkem_dk, sealed).map_err(SpoolError::Decrypt)?;
-    SpoolRecord::decode(&plain)
+    SpoolEntry::decode(&plain)
 }
 
 fn put_opt_blob(out: &mut Vec<u8>, blob: Option<&[u8]>) {
@@ -361,7 +467,47 @@ mod tests {
             "the hybrid offline envelope"
         );
         let back = unseal(&me, &sealed).unwrap();
-        assert_eq!(rec, back);
+        assert_eq!(SpoolEntry::Lxmf(rec), back);
+    }
+
+    fn group_sample() -> GroupSpoolRecord {
+        GroupSpoolRecord {
+            group_id: vec![0xE1; 32],
+            author: [0xA1; ADDRESS_LEN],
+            sender_key: vec![0x5C; 32],
+            msg_ts_ms: 1_700_000_000_123,
+            recv_ts_ms: 1_700_000_000_456,
+            body: b"group body".to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_group_row_seals_and_comes_back_as_a_group_row() {
+        let me = PrivateIdentity::generate();
+        let rec = group_sample();
+        let sealed = seal_group_to_self(&me, &rec).unwrap();
+        assert_eq!(unseal(&me, &sealed).unwrap(), SpoolEntry::Group(rec));
+    }
+
+    #[test]
+    fn a_group_row_cut_or_padded_is_loud() {
+        let bytes = group_sample().encode();
+        for cut in [1, ADDRESS_LEN, bytes.len() - 1] {
+            assert!(
+                GroupSpoolRecord::decode(&bytes[..cut]).is_err(),
+                "cut {cut}"
+            );
+        }
+        let mut padded = bytes.clone();
+        padded.push(0);
+        assert!(GroupSpoolRecord::decode(&padded).is_err());
+    }
+
+    #[test]
+    fn the_group_tag_is_none_of_the_lxmf_versions() {
+        for ver in [SPOOL_VER, SPOOL_VER_ATTACH, SPOOL_VER_LEGACY] {
+            assert_ne!(ver, SPOOL_GROUP_VER);
+        }
     }
 
     #[test]
