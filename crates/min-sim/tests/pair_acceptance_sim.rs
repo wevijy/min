@@ -42,6 +42,26 @@
 //! Again delivery holds in both arms; the ack's repeat is what turns the
 //! sends after it into single packets.
 
+//! # Scene (б′), measured 2026-10-04, seeds 1–3 identical
+//!
+//! The pair is confirmed at the Welcome; B goes offline at 100 s, A sends at
+//! 120 s, B comes back at 600 s.
+//!
+//! The spec's 1-1 does not reach the pair: A has a path to B, so the 1-1
+//! waits for a Link, the outbox retries the Link request (120, 150, 190, 250,
+//! 380 s) and delivers over it at 600 s. `pair_dead` = 0 there holds
+//! trivially, so the liveness half is measured with a group message, which
+//! does go under the pair (three single frames at 120 s, lost).
+//!
+//! | arm | 1-1: delivered, `pair_dead` | group, until 400 s: `pair_dead`, resent | group, to 900 s: delivered, `pair_dead`, resent |
+//! |---|---|---|---|
+//! | base | 1, 0 | 0, 0 | 1, 1, 1 (a second pair confirmed) |
+//! | no liveness (`verdict` ignores `alive`) | 1, 0 | **1, 1** | **0**, 1, 1 |
+//!
+//! Without liveness the verdict comes in B's silence and spends the resend
+//! while B is away, so the message never arrives. With it, B's announce on
+//! return is the life that starts the verdict, and the resend reaches B.
+
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
 
@@ -107,10 +127,82 @@ fn scene_g() -> String {
         )
 }
 
+/// (б′): the pair is confirmed at the Welcome, then B goes offline, A sends
+/// one 1-1 message to B, and B comes back.
+const SCENE_B_PRIME: &str = r#"
+schema_version = 1
+name = "pair_peer_offline"
+seed = 1
+nodes = 3
+duration_ms = 900000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+
+[workload]
+kind = "none"
+
+[[schedule]]
+at_ms = 30000
+action = "group_create"
+node = 0
+members = [2]
+name = "pair-scene"
+
+[[schedule]]
+at_ms = 100000
+action = "node_offline"
+node = 2
+
+[[schedule]]
+at_ms = 120000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 64
+
+[[schedule]]
+at_ms = 600000
+action = "node_online"
+node = 2
+
+[node_config]
+self_announce_interval_secs = 5
+relay = [1]
+"#;
+
+/// (б′) with a group message in place of the 1-1: it goes as one packet
+/// under the pair while B is offline. `until_ms` ends the scene; B comes back
+/// at 600 s only if the scene lasts that long.
+fn scene_b_prime_group(until_ms: u64) -> String {
+    let scene = SCENE_B_PRIME
+        .replace(
+            "name = \"pair_peer_offline\"",
+            "name = \"pair_peer_offline_group\"",
+        )
+        .replace(
+            "action = \"send\"\nnode = 0\npeer = 2",
+            "action = \"group_send\"\nnode = 0",
+        )
+        .replace("duration_ms = 900000", &format!("duration_ms = {until_ms}"));
+    if until_ms > 600_000 {
+        return scene;
+    }
+    scene.replace(
+        "[[schedule]]\nat_ms = 600000\naction = \"node_online\"\nnode = 2\n\n",
+        "",
+    )
+}
+
 /// What one run of a scene showed.
 struct Outcome {
     /// `GroupMessageReceived` at B.
     delivered: u32,
+    /// 1-1 messages from A that B received (`LxmfReceived` with A's marker).
+    delivered_one_to_one: u32,
     /// Node metrics after the stop, indexed by node.
     metrics: Vec<MetricsSnapshot>,
     /// LXMF frames A put on the air itself (`hops == 0`), as `(t_ms, bytes)`.
@@ -152,11 +244,21 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
             run.set_trace(trace_tx);
 
             let mut delivered = 0;
+            let mut delivered_one_to_one = 0;
             let deadline = Duration::from_millis(loaded.scenario.duration_ms);
             let _ = tokio::time::timeout(deadline, async {
                 while let Some((who, _, ev)) = run.next_event().await {
-                    if who.0 == B && matches!(ev, NodeEvent::GroupMessageReceived { .. }) {
-                        delivered += 1;
+                    if who.0 != B {
+                        continue;
+                    }
+                    match ev {
+                        NodeEvent::GroupMessageReceived { .. } => delivered += 1,
+                        NodeEvent::LxmfReceived { content, .. }
+                            if content.starts_with(b"s-0-2-") =>
+                        {
+                            delivered_one_to_one += 1
+                        }
+                        _ => {}
                     }
                 }
             })
@@ -165,6 +267,7 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
 
             let mut out = Outcome {
                 delivered,
+                delivered_one_to_one,
                 metrics: report.node_metrics,
                 a_lxmf_frames: Vec::new(),
                 b_data_other_at: Vec::new(),
@@ -328,5 +431,85 @@ fn a_lost_first_ack_is_repeated_on_the_next_carry() {
             out.widest_a_frame() <= ORIGINATOR_BUDGET_BYTES,
             "seed {seed}: A's widest LXMF frame is over the budget"
         );
+    }
+}
+
+/// When B went offline in the (б′) scenes.
+const B_OFFLINE_AT_MS: u64 = 100_000;
+
+/// (б′) B goes offline after the pair is confirmed; A's 1-1 message waits in
+/// the outbox and reaches B when B is back, and no pair is declared dead.
+/// A has a path to B, so the 1-1 waits for a Link (outbox retries of the Link
+/// request, measured) and does not touch the pair: A puts no single LXMF
+/// frame on the air after B left.
+#[test]
+fn an_offline_peer_gets_the_one_to_one_on_return() {
+    for seed in 1..=3 {
+        let out = run_scene(seed, SCENE_B_PRIME, |_| {});
+        let a = &out.metrics[A as usize];
+        println!(
+            "seed {seed}: 1-1 delivered={} pair_dead={} resent={} confirmed at A={}; \
+             A lxmf frames={:?}",
+            out.delivered_one_to_one,
+            a.pair_dead,
+            a.pair_resent,
+            a.pair_ack_confirmed,
+            out.a_lxmf_frames,
+        );
+        assert_eq!(out.delivered_one_to_one, 1, "seed {seed}: B got the 1-1");
+        assert_eq!(a.pair_dead, 0, "seed {seed}: no pair declared dead");
+        assert!(
+            out.a_lxmf_frames.iter().all(|&(t, _)| t < B_OFFLINE_AT_MS),
+            "seed {seed}: the 1-1 did not go as a single packet"
+        );
+    }
+}
+
+/// (б′), group half, until 400 s: the group message goes under the pair while
+/// B is offline and is lost. B stays silent, so no verdict: `pair_dead` = 0
+/// at 280 s past `PAIR_PROOF_WAIT`.
+#[test]
+fn silence_from_an_offline_peer_is_no_verdict() {
+    let toml = scene_b_prime_group(400_000);
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        println!(
+            "seed {seed}: delivered={} pair_dead={} resent={}; A lxmf frames={:?}",
+            out.delivered, a.pair_dead, a.pair_resent, out.a_lxmf_frames,
+        );
+        assert_eq!(out.delivered, 0, "seed {seed}: B is offline");
+        assert!(
+            out.a_lxmf_frames.iter().any(|&(t, _)| t > B_OFFLINE_AT_MS),
+            "seed {seed}: the message went under the pair while B was offline"
+        );
+        assert_eq!(a.pair_dead, 0, "seed {seed}: silence is not a verdict");
+        assert_eq!(a.pair_resent, 0, "seed {seed}: nothing resent in silence");
+    }
+}
+
+/// (б′), group half, B back at 600 s: B's announce is life after an unproven
+/// send, so the pair is judged dead once and the message goes again on a new
+/// pair. Delivered 1. (The verdict is false — the pair was alive and the
+/// message was lost to B's absence — and it costs one new pair, not the
+/// message.)
+#[test]
+fn the_group_message_lost_to_an_offline_peer_arrives_on_return() {
+    let toml = scene_b_prime_group(900_000);
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        println!(
+            "seed {seed}: delivered={} pair_dead={} resent={} confirmed={} carry direct={}",
+            out.delivered,
+            a.pair_dead,
+            a.pair_resent,
+            a.pair_ack_confirmed,
+            a.pair_carry_sent_direct,
+        );
+        assert_eq!(out.delivered, 1, "seed {seed}: B got the message on return");
+        assert_eq!(a.pair_dead, 1, "seed {seed}: one verdict after B's life");
+        assert_eq!(a.pair_resent, 1, "seed {seed}: the message went again");
+        assert_eq!(a.pair_ack_confirmed, 2, "seed {seed}: on a second pair");
     }
 }
