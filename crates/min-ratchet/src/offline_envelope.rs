@@ -54,7 +54,7 @@ pub fn is_offline_envelope_version(ver: u8) -> bool {
 /// ([`min_identity::ADDRESS_LEN`]).
 const DEST_HASH_LEN: usize = min_identity::ADDRESS_LEN;
 const EPH_PUB_LEN: usize = 32;
-/// Длина фикс-заголовка: prefix(1) + ver(1) + dest_hash(16) + eph_pub(32).
+/// Длина фикс-заголовка: prefix(1) + ver(1) + dest_hash(ADDRESS_LEN = 24) + eph_pub(32).
 pub const OFFLINE_ENVELOPE_HEADER_LEN: usize = 1 + 1 + DEST_HASH_LEN + EPH_PUB_LEN;
 /// Минимальная длина валидного конверта: заголовок + ML-KEM ct + минимум AEAD-wire.
 pub const OFFLINE_ENVELOPE_MIN_LEN: usize =
