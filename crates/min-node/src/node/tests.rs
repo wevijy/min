@@ -6532,8 +6532,61 @@ mod attachment_raw_link_path_removed {
         }
     }
 
+    fn send_lxmf(
+        channel_id_hex: Option<String>,
+        image: Option<(String, Vec<u8>)>,
+        files: Vec<(String, Vec<u8>)>,
+    ) -> NodeCommand {
+        NodeCommand::SendLxmf {
+            send_id: "s".to_string(),
+            recipient_hash: [0x11; ADDRESS_LEN],
+            title: Vec::new(),
+            content: b"post".to_vec(),
+            ttl_secs: None,
+            reply_quote: None,
+            image,
+            files,
+            channel_id_hex,
+            rel_from_hex: None,
+        }
+    }
+
+    /// TASK-170 §8: a post with an attachment leaves without its channel
+    /// field, so it is a 1-1 body and goes secure; only a pure post goes
+    /// through the funnel.
+    #[test]
+    fn only_a_pure_channel_post_stays_off_the_secure_path() {
+        let channel = || Some("00".repeat(16));
+        let image = || Some(("webp".to_string(), vec![0x5A; 16]));
+        let file = || vec![("a.txt".to_string(), vec![0x5A; 16])];
+        assert!(super::command::sends_secure(&send_lxmf(
+            None,
+            None,
+            Vec::new()
+        )));
+        assert!(super::command::sends_secure(&send_lxmf(
+            channel(),
+            image(),
+            Vec::new()
+        )));
+        assert!(super::command::sends_secure(&send_lxmf(
+            channel(),
+            None,
+            file()
+        )));
+        assert!(!super::command::sends_secure(&send_lxmf(
+            channel(),
+            None,
+            Vec::new()
+        )));
+        assert!(!super::command::sends_secure(&NodeCommand::DekLock));
+    }
+
+    /// What the command arm routes secure never reaches `handle_command`;
+    /// a direct call is refused visibly, with no row and nothing on the wire
+    /// (there is no classic envelope to build it with).
     #[tokio::test]
-    async fn a_large_channel_attachment_fails_without_a_link() {
+    async fn handle_command_takes_only_a_channel_post() {
         let me = PrivateIdentity::generate();
         let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let target_pub = PrivateIdentity::generate().public();
@@ -6566,7 +6619,7 @@ mod attachment_raw_link_path_removed {
                 content: b"post".to_vec(),
                 ttl_secs: None,
                 reply_quote: None,
-                image: Some(("webp".to_string(), vec![0x5A; 4096])),
+                image: Some(("webp".to_string(), vec![0x5A; 16])),
                 files: Vec::new(),
                 channel_id_hex: Some("00".repeat(16)),
                 rel_from_hex: None,
@@ -6592,9 +6645,10 @@ mod attachment_raw_link_path_removed {
             ),
             "one visible refusal: {receipts:?}"
         );
+        assert!(sent.lock().unwrap().is_empty(), "nothing on the wire");
         assert!(
-            sent.lock().unwrap().is_empty(),
-            "no LinkRequest for the attachment"
+            state.store.outbox_list(10).unwrap().is_empty(),
+            "no row for it"
         );
     }
 }

@@ -390,18 +390,13 @@ pub(super) async fn on_command<T: Transport>(
         state.pairs.load(&state.store, clock.unix_ms() / 1000);
         return;
     }
-    // PQ-BODY-1 P1b: флип дефолта — тело 1-1 (channel_id_hex==None)
-    // роутится через secure-MLS (fail-closed, БЕЗ opportunistic-
-    // fallback). Channel-посты (channel_id_hex==Some) проваливаются
-    // в handle_command → прежний opportunistic путь (отдельный
-    // namespace, целы). Перехват здесь — mirror SendLxmfSecure:
+    // PQ-BODY-1 P1b: флип дефолта — тело 1-1 роутится через secure-MLS
+    // (fail-closed, БЕЗ opportunistic-fallback); что считается телом 1-1 —
+    // `sends_secure`. Чистые channel-посты проваливаются в handle_command →
+    // воронка пар. Перехват здесь — mirror SendLxmfSecure:
     // secure-send нужен owned Store/RatchetRegistry для spawn_blocking
     // encrypt (недостижимо через &mut god-сигнатуры handle_command).
-    if let NodeCommand::SendLxmf {
-        channel_id_hex: None,
-        ..
-    } = &command
-    {
+    if sends_secure(&command) {
         let NodeCommand::SendLxmf {
             send_id,
             recipient_hash,
@@ -454,6 +449,18 @@ pub(super) async fn on_command<T: Transport>(
     .await;
 }
 
+/// PQ-BODY-1 P1b, TASK-170 §8: whether a command goes through secure-MLS.
+/// Every `SendLxmf` but a pure channel post does: a 1-1 body, and a post
+/// with an attachment, which leaves without its channel field. Only a pure
+/// post goes through the pair funnel ([`handle_command`]).
+pub(super) fn sends_secure(command: &NodeCommand) -> bool {
+    matches!(
+        command,
+        NodeCommand::SendLxmf { channel_id_hex, image, files, .. }
+            if channel_id_hex.is_none() || image.is_some() || !files.is_empty()
+    )
+}
+
 /// MSGR-CHANNEL: the signed LXMF of a channel post copy to `dest` —
 /// relayed (`G-S1`) when `rel_from_hex` is set.
 fn build_post(
@@ -502,39 +509,125 @@ pub(super) async fn handle_command<T: Transport>(
             rel_from_hex,
         } => {
             let now_ms = clock.unix_ms_i64();
-            let has_attach = image.is_some() || !files.is_empty();
-            // MSGR-CHANNEL C-S1: channel-post — отдельный builder (без attach
-            // поддержки в первом slice). Вариант attach+channel = carry.
-            // G-S1: rel_from_hex обязателен в паре с channel_id_hex для
-            // relay-постов.
-            let is_channel_post = channel_id_hex.is_some() && !has_attach;
+            // MSGR-CHANNEL C-S1, TASK-170 §8: only a pure channel post gets
+            // here; the command arm routes the rest secure (`sends_secure`).
+            // A direct call with anything else is refused, since there is no
+            // classic envelope to build it with. G-S1: rel_from_hex обязателен
+            // в паре с channel_id_hex для relay-постов.
+            let Some(cid) = channel_id_hex.filter(|_| image.is_none() && files.is_empty()) else {
+                warn!(send_id = %send_id, "SendLxmf: not a channel post — refused");
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: "not-a-channel-post".into(),
+                        },
+                    },
+                );
+                return;
+            };
 
             // --- HIT: путь известен — отправляем сразу. ---
             if let Some(path_entry) = state.path_table.get(&recipient_hash) {
                 let recipient_pub = path_entry.public_identity.clone();
                 let timestamp = clock.unix_secs_f64();
 
-                // MSGR-ATTACH/FILE R4b: вложение → build_with_attachments.
-                // Малое (≤ SECURE_BODY_LXMF_MAX) едет через proven
-                // opportunistic single-packet; большое → честный Failed
-                // (Resource-over-Link протокол доказан 2-node e2e,
-                // production node_loop-driving = carry R4b-integ; НЕ
-                // молча шлём обрезанное). Без вложений — путь не тронут.
                 // TASK-170 §7.1: the post goes through the funnel. Its row
                 // keeps the signed LXMF, so a replay seals it afresh.
-                if let (true, Some(cid)) = (is_channel_post, channel_id_hex.as_deref()) {
-                    let signed_lxmf = build_post(
-                        me,
-                        recipient_hash,
-                        timestamp,
-                        &content,
-                        cid,
-                        rel_from_hex.as_deref(),
-                    );
-                    let row = min_store::outbox::OutboxInsertFull {
+                let signed_lxmf = build_post(
+                    me,
+                    recipient_hash,
+                    timestamp,
+                    &content,
+                    &cid,
+                    rel_from_hex.as_deref(),
+                );
+                let row = min_store::outbox::OutboxInsertFull {
+                    send_id: &send_id,
+                    dest_hash: recipient_hash,
+                    payload: &signed_lxmf,
+                    payload_kind: min_store::outbox::PayloadKind::SignedLxmf,
+                    title: if title.is_empty() {
+                        None
+                    } else {
+                        Some(&title[..])
+                    },
+                    content: &content,
+                    now_ms,
+                    expires_at_ms: ttl_deadline(now_ms, ttl_secs),
+                    reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
+                    lxmf_timestamp_f64: Some(timestamp),
+                    image_bytes: None,
+                    image_type: None,
+                    file_name: None,
+                    file_bytes: None,
+                };
+                let outbox_id = match state.store.outbox_insert_full(row) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        warn!(error = %e, send_id = %send_id, "post: outbox insert failed");
+                        emit(
+                            events_tx,
+                            NodeEvent::SendReceipt {
+                                send_id,
+                                status: SendStatus::Failed {
+                                    reason: format!("store: {e}"),
+                                },
+                            },
+                        );
+                        return;
+                    }
+                };
+                emit(
+                    events_tx,
+                    NodeEvent::OutboxLxmfTimestampSet {
+                        send_id: send_id.clone(),
+                        ts_f64: timestamp,
+                    },
+                );
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id: send_id.clone(),
+                        status: SendStatus::Queued,
+                    },
+                );
+                super::send_signed_row(
+                    send_id,
+                    outbox_id,
+                    recipient_hash,
+                    &recipient_pub,
+                    signed_lxmf,
+                    me,
+                    transport,
+                    events_tx,
+                    now_ms,
+                    state,
+                )
+                .await;
+                return;
+            }
+
+            // --- MISS: path неизвестен — поднимаем pathfinder state machine. ---
+            // TASK-188, TASK-170 §7.1: a post is signed now, without B's key,
+            // so its row keeps the channel while the path resolves.
+            let timestamp = clock.unix_secs_f64();
+            let post = build_post(
+                me,
+                recipient_hash,
+                timestamp,
+                &content,
+                &cid,
+                rel_from_hex.as_deref(),
+            );
+            let outbox_id =
+                match state
+                    .store
+                    .outbox_insert_full(min_store::outbox::OutboxInsertFull {
                         send_id: &send_id,
                         dest_hash: recipient_hash,
-                        payload: &signed_lxmf,
+                        payload: &post,
                         payload_kind: min_store::outbox::PayloadKind::SignedLxmf,
                         title: if title.is_empty() {
                             None
@@ -550,237 +643,11 @@ pub(super) async fn handle_command<T: Transport>(
                         image_type: None,
                         file_name: None,
                         file_bytes: None,
-                    };
-                    let outbox_id = match state.store.outbox_insert_full(row) {
-                        Ok(id) => id,
-                        Err(e) => {
-                            warn!(error = %e, send_id = %send_id, "post: outbox insert failed");
-                            emit(
-                                events_tx,
-                                NodeEvent::SendReceipt {
-                                    send_id,
-                                    status: SendStatus::Failed {
-                                        reason: format!("store: {e}"),
-                                    },
-                                },
-                            );
-                            return;
-                        }
-                    };
-                    emit(
-                        events_tx,
-                        NodeEvent::OutboxLxmfTimestampSet {
-                            send_id: send_id.clone(),
-                            ts_f64: timestamp,
-                        },
-                    );
-                    emit(
-                        events_tx,
-                        NodeEvent::SendReceipt {
-                            send_id: send_id.clone(),
-                            status: SendStatus::Queued,
-                        },
-                    );
-                    super::send_signed_row(
-                        send_id,
-                        outbox_id,
-                        recipient_hash,
-                        &recipient_pub,
-                        signed_lxmf,
-                        me,
-                        transport,
-                        events_tx,
-                        now_ms,
-                        state,
-                    )
-                    .await;
-                    return;
-                }
-                let built = if has_attach {
-                    crate::sender::build_lxmf_datapacket_with_attachments(
-                        me,
-                        &recipient_pub,
-                        recipient_hash,
-                        &content,
-                        timestamp,
-                        ttl_secs,
-                        reply_quote.as_deref(),
-                        image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
-                        &files,
-                    )
-                } else {
-                    build_lxmf_datapacket(
-                        me,
-                        &recipient_pub,
-                        recipient_hash,
-                        &title,
-                        &content,
-                        timestamp,
-                        ttl_secs,
-                        reply_quote.as_deref(),
-                    )
-                };
-                let (wire, packet_hash) = match built {
-                    // Малое вложение / обычное сообщение — proven
-                    // opportunistic single-packet (downstream нетронут).
-                    Ok(t) => t,
-                    // §16.7 step 4: an attachment that does not fit one packet
-                    // fails here. The raw-Link Resource path is gone; 1-1 bodies
-                    // go through P1b over an upgraded Link.
-                    Err(e) => {
-                        warn!(error = %e, has_attach, "lxmf datapacket build failed");
-                        emit(
-                            events_tx,
-                            NodeEvent::SendReceipt {
-                                send_id,
-                                status: SendStatus::Failed {
-                                    reason: format!("build: {e}"),
-                                },
-                            },
-                        );
-                        return;
-                    }
-                };
-
-                // PROD-STORE-TX: атомарный insert исходящего + производных
-                // (ttl/reply/ts/вложение) одним INSERT вместо insert+4 сеттера.
-                let f0 = files.first();
-                let outbox_id = match state.store.outbox_insert_full(
-                    min_store::outbox::OutboxInsertFull {
-                        send_id: &send_id,
-                        dest_hash: recipient_hash,
-                        payload: &wire,
-                        payload_kind: min_store::outbox::PayloadKind::DataPacket,
-                        title: if title.is_empty() {
-                            None
-                        } else {
-                            Some(&title[..])
-                        },
-                        content: &content,
-                        now_ms,
-                        expires_at_ms: ttl_deadline(now_ms, ttl_secs),
-                        reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
-                        lxmf_timestamp_f64: Some(timestamp),
-                        image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
-                        image_type: image.as_ref().map(|(t, _)| t.as_str()),
-                        file_name: f0.map(|(n, _)| n.as_bytes()),
-                        file_bytes: f0.map(|(_, b)| b.as_slice()),
-                    },
-                ) {
-                    Ok(id) => id,
-                    Err(e) => {
-                        warn!(error = %e, send_id = %send_id, "outbox_insert_with_send_id failed");
-                        emit(
-                            events_tx,
-                            NodeEvent::SendReceipt {
-                                send_id,
-                                status: SendStatus::Failed {
-                                    reason: format!("store: {e}"),
-                                },
-                            },
-                        );
-                        return;
-                    }
-                };
-                // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
-                emit(
-                    events_tx,
-                    NodeEvent::OutboxLxmfTimestampSet {
-                        send_id: send_id.clone(),
-                        ts_f64: timestamp,
-                    },
-                );
-
-                match state.store.outbox_promote_to_in_flight(outbox_id) {
-                    Ok(true) => {}
-                    Ok(false) => warn!(
-                        outbox_id,
-                        "promote_to_in_flight: row was not in pending after insert"
-                    ),
-                    Err(e) => warn!(error = %e, outbox_id, "promote_to_in_flight failed"),
-                }
-
-                emit(
-                    events_tx,
-                    NodeEvent::SendReceipt {
-                        send_id: send_id.clone(),
-                        status: SendStatus::Queued,
-                    },
-                );
-
-                send_lxmf_now(
-                    send_id,
-                    outbox_id,
-                    recipient_hash,
-                    wire,
-                    packet_hash,
-                    &mut state.store,
-                    transport,
-                    events_tx,
-                    now_ms,
-                )
-                .await;
-                return;
-            }
-
-            // R4b-integ-MISS: вложения переживают MISS → resume. PathWaiter
-            // несёт image/files; pathfinder резолвит path → resume строит
-            // build_lxmf_datapacket_with_attachments и веткой по размеру:
-            // малое → opportunistic single-packet; большое → direct-Link
-            // initiator + Resource-over-Link (зеркало HIT-large-attach).
-            // --- MISS: path неизвестен — поднимаем pathfinder state machine. ---
-            // PROD-STORE-TX: атомарный insert (payload пуст — реальный wire
-            // соберётся на resume; ts тоже ставится позже на path-resolve, поэтому
-            // lxmf_timestamp_f64=None). Вложение персистим уже на MISS-insert
-            // (sender-баббл с картинкой переживёт рестарт во время path-ожидания).
-            // TASK-188, TASK-170 §7.1: a post is signed now, without B's key,
-            // so its row keeps the channel while the path resolves.
-            let timestamp = clock.unix_secs_f64();
-            let post = channel_id_hex
-                .as_deref()
-                .filter(|_| is_channel_post)
-                .map(|cid| {
-                    build_post(
-                        me,
-                        recipient_hash,
-                        timestamp,
-                        &content,
-                        cid,
-                        rel_from_hex.as_deref(),
-                    )
-                });
-            let f0 = files.first();
-            let outbox_id =
-                match state
-                    .store
-                    .outbox_insert_full(min_store::outbox::OutboxInsertFull {
-                        send_id: &send_id,
-                        dest_hash: recipient_hash,
-                        payload: post.as_deref().unwrap_or_default(),
-                        payload_kind: if post.is_some() {
-                            min_store::outbox::PayloadKind::SignedLxmf
-                        } else {
-                            min_store::outbox::PayloadKind::Empty
-                        },
-                        title: if title.is_empty() {
-                            None
-                        } else {
-                            Some(&title[..])
-                        },
-                        content: &content,
-                        now_ms,
-                        expires_at_ms: ttl_deadline(now_ms, ttl_secs),
-                        reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
-                        lxmf_timestamp_f64: post.is_some().then_some(timestamp),
-                        image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
-                        image_type: image.as_ref().map(|(t, _)| t.as_str()),
-                        file_name: f0.map(|(n, _)| n.as_bytes()),
-                        file_bytes: f0.map(|(_, b)| b.as_slice()),
                     }) {
                     Ok(id) => id,
                     Err(e) => {
                         warn!(error = %e, send_id = %send_id,
-                        "outbox_insert_with_send_id (empty payload) failed");
+                        "post: outbox insert failed");
                         emit(
                             events_tx,
                             NodeEvent::SendReceipt {
@@ -793,15 +660,13 @@ pub(super) async fn handle_command<T: Transport>(
                         return;
                     }
                 };
-            if post.is_some() {
-                emit(
-                    events_tx,
-                    NodeEvent::OutboxLxmfTimestampSet {
-                        send_id: send_id.clone(),
-                        ts_f64: timestamp,
-                    },
-                );
-            }
+            emit(
+                events_tx,
+                NodeEvent::OutboxLxmfTimestampSet {
+                    send_id: send_id.clone(),
+                    ts_f64: timestamp,
+                },
+            );
             emit(
                 events_tx,
                 NodeEvent::SendReceipt {
@@ -813,12 +678,6 @@ pub(super) async fn handle_command<T: Transport>(
             let waiter = PathWaiter {
                 send_id: send_id.clone(),
                 outbox_id,
-                title,
-                content,
-                ttl_secs,
-                reply_quote,
-                image,
-                files,
                 post,
             };
             match state.pending_path.entry(recipient_hash) {

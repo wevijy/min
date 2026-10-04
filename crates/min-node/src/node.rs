@@ -46,7 +46,6 @@ use crate::relay::{
     LinkTransit, ProofRelay, ProofTransit, RelayState,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
-use crate::sender::build_lxmf_datapacket;
 use min_packet::ProofKind;
 use min_ratchet::pq_bundle::PqBundleWant;
 
@@ -87,28 +86,14 @@ use ticks::{
     on_resource_watchdog, on_secure_flush, on_watchdog,
 };
 
-/// Один waiter за path-разрешением: исходящий LXMF ждёт, пока разрешится
-/// общий destination. Plaintext title/content держим in-memory, payload
-/// в outbox пустой до resume через `AnnounceReceived` (Phase 3b plan, Risk #2).
+/// Один waiter за path-разрешением: пост канала ждёт, пока разрешится
+/// общий destination (Phase 3b plan, Risk #2).
 struct PathWaiter {
     send_id: String,
     outbox_id: i64,
-    title: Vec<u8>,
-    content: Vec<u8>,
-    /// MSGR-EPHEMERAL E2: per-message TTL — едет в LXMF wire при resume
-    /// (MISS-путь) так же, как в HIT. `None` = не исчезающее.
-    ttl_secs: Option<u32>,
-    /// MSGR-REPLY R2: цитата-сниппет — едет в wire при resume (MISS)
-    /// идентично HIT. `None` = обычное сообщение.
-    reply_quote: Option<String>,
-    /// R4b-integ-MISS: вложения переживают MISS → resume. Малое едет
-    /// opportunistic single-packet; большое (> opportunistic MDU) →
-    /// direct-Link initiator + Resource-over-Link (зеркало HIT-пути).
-    image: Option<(String, Vec<u8>)>,
-    files: Vec<(String, Vec<u8>)>,
-    /// TASK-188, TASK-170 §7.1: a channel post's signed LXMF, kept in its
-    /// row too; it goes through the funnel once the path resolves.
-    post: Option<Vec<u8>>,
+    /// TASK-188, TASK-170 §7.1: the post's signed LXMF, kept in its row
+    /// too; it goes through the funnel once the path resolves.
+    post: Vec<u8>,
 }
 
 /// PQ-BODY-1 P1b: 1-1 LXMF-сообщение, ждущее Established secure-MLS сессии
@@ -8267,14 +8252,7 @@ async fn try_pq_offline_propagation<T: Transport>(
 }
 
 /// Pathfinder resume: путь разрешён (получен Announce для нужного destination),
-/// собираем wire, обновляем payload в outbox, отправляем, эмитим Sending.
-///
-/// R4b-integ-MISS: при `has_attach` решает 3 случая (зеркало HIT):
-/// - вложений нет → обычный opportunistic `build_lxmf_datapacket`;
-/// - малое вложение (fits MDU) → opportunistic `build_with_attachments`;
-/// - крупное вложение → direct-Link initiator + Resource-over-Link
-///   (build_lxmf_datapacket_with_attachments возвращает Err → fallback
-///   на чистый `build_with_attachments` для Resource-транспорта).
+/// пост канала уходит через воронку (TASK-170 §7.1).
 #[allow(clippy::too_many_arguments)]
 async fn resume_pending_send<T: Transport>(
     clock: Clock,
@@ -8287,130 +8265,23 @@ async fn resume_pending_send<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    if let Some(signed_lxmf) = waiter.post {
-        info!(
-            send_id = %waiter.send_id,
-            dest = %hex::encode(dest_hash),
-            attempts = attempt + 1,
-            "pathfinder resolved — resuming a channel post"
-        );
-        send_signed_row(
-            waiter.send_id,
-            waiter.outbox_id,
-            dest_hash,
-            recipient_pub,
-            signed_lxmf,
-            me,
-            transport,
-            events_tx,
-            clock.unix_ms_i64(),
-            state,
-        )
-        .await;
-        return;
-    }
-    let store = &mut state.store;
-    let timestamp = clock.unix_secs_f64();
-
-    let has_attach = waiter.image.is_some() || !waiter.files.is_empty();
-
-    // R4b-integ-MISS: зеркало HIT-логики (node.rs:947 onwards).
-    let built = if has_attach {
-        crate::sender::build_lxmf_datapacket_with_attachments(
-            me,
-            recipient_pub,
-            dest_hash,
-            &waiter.content,
-            timestamp,
-            waiter.ttl_secs,
-            waiter.reply_quote.as_deref(),
-            waiter
-                .image
-                .as_ref()
-                .map(|(t, b)| (t.as_str(), b.as_slice())),
-            &waiter.files,
-        )
-    } else {
-        build_lxmf_datapacket(
-            me,
-            recipient_pub,
-            dest_hash,
-            &waiter.title,
-            &waiter.content,
-            timestamp,
-            waiter.ttl_secs,
-            waiter.reply_quote.as_deref(),
-        )
-    };
-
-    let (wire, packet_hash) = match built {
-        Ok(t) => t,
-        Err(e) => {
-            warn!(error = %e, outbox_id = waiter.outbox_id, has_attach,
-                "build_lxmf_datapacket failed on resume");
-            let _ = store.outbox_mark_dead(waiter.outbox_id, "resume build failed");
-            emit(
-                events_tx,
-                NodeEvent::SendReceipt {
-                    send_id: waiter.send_id,
-                    status: SendStatus::Failed {
-                        reason: format!("build: {e}"),
-                    },
-                },
-            );
-            return;
-        }
-    };
-
-    let now_ms = clock.unix_ms_i64();
-    if let Err(e) = store.outbox_update_payload(
-        waiter.outbox_id,
-        &wire,
-        min_store::outbox::PayloadKind::DataPacket,
-    ) {
-        warn!(error = %e, outbox_id = waiter.outbox_id, "outbox_update_payload failed");
-    }
-    // MSGR-READ: sender-set wire-timestamp (тот же, что в build выше).
-    if let Err(e) = store.outbox_set_lxmf_timestamp(waiter.outbox_id, timestamp) {
-        warn!(error = %e, outbox_id = waiter.outbox_id,
-            "set_lxmf_timestamp on resume failed");
-    }
-    // MSGR-REACT fresh-outbox-ts: сообщить UI Rust-exact ts.
-    emit(
-        events_tx,
-        NodeEvent::OutboxLxmfTimestampSet {
-            send_id: waiter.send_id.clone(),
-            ts_f64: timestamp,
-        },
-    );
-    match store.outbox_promote_to_in_flight(waiter.outbox_id) {
-        Ok(true) => {}
-        Ok(false) => warn!(
-            outbox_id = waiter.outbox_id,
-            "promote_to_in_flight on resume: row not in pending"
-        ),
-        Err(e) => warn!(error = %e, outbox_id = waiter.outbox_id,
-            "promote_to_in_flight failed on resume"),
-    }
-
     info!(
         send_id = %waiter.send_id,
         dest = %hex::encode(dest_hash),
         attempts = attempt + 1,
-        has_attach,
-        "pathfinder resolved — resuming send"
+        "pathfinder resolved — resuming a channel post"
     );
-
-    send_lxmf_now(
+    send_signed_row(
         waiter.send_id,
         waiter.outbox_id,
         dest_hash,
-        wire,
-        packet_hash,
-        store,
+        recipient_pub,
+        waiter.post,
+        me,
         transport,
         events_tx,
-        now_ms,
+        clock.unix_ms_i64(),
+        state,
     )
     .await;
 }
@@ -9295,25 +9166,7 @@ async fn advance_sync_response<T: Transport>(
     }
 }
 
-/// Финальный шаг отправки: записать в proof_index, broadcast'нуть, эмитить
-/// `Sending`. Caller отвечает за upfront-эмит `Queued` и DB-bookkeeping.
-#[allow(clippy::too_many_arguments)]
-async fn send_lxmf_now<T: Transport>(
-    send_id: String,
-    outbox_id: i64,
-    dest_hash: [u8; ADDRESS_LEN],
-    wire: Vec<u8>,
-    packet_hash: [u8; 16],
-    store: &mut min_store::Store,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-    now_ms: i64,
-) {
-    record_outgoing_lxmf(outbox_id, dest_hash, packet_hash, store, now_ms);
-    broadcast_recorded_lxmf(send_id, outbox_id, wire, packet_hash, transport, events_tx).await;
-}
-
-/// The Store half of [`send_lxmf_now`]: note the packet in `proof_index`.
+/// Note an outgoing packet in `proof_index`.
 fn record_outgoing_lxmf(
     outbox_id: i64,
     dest_hash: [u8; ADDRESS_LEN],
@@ -9326,7 +9179,7 @@ fn record_outgoing_lxmf(
     }
 }
 
-/// The async half of [`send_lxmf_now`]: broadcast a recorded packet, emit
+/// Broadcast a packet noted in `proof_index`, emit
 /// `Sending`.
 async fn broadcast_recorded_lxmf<T: Transport>(
     send_id: String,
@@ -10273,12 +10126,8 @@ async fn drain_awaiting_transport_at_startup<T: Transport>(
                 rel_from_hex: None,
             };
             // P1b mirror (см. докстринг выше) — то же условие, что и
-            // `select!`-арм команд, буквально.
-            if let NodeCommand::SendLxmf {
-                channel_id_hex: None,
-                ..
-            } = &cmd
-            {
+            // `select!`-арм команд: одна функция на оба сайта.
+            if command::sends_secure(&cmd) {
                 let NodeCommand::SendLxmf {
                     send_id,
                     recipient_hash,
