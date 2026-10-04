@@ -128,9 +128,9 @@ impl DataTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataPacket {
-    /// Адресат: destination hash (`Single`, envelope = ephemeral X25519 +
-    /// XChaCha20-Poly1305) либо link_id (`Link`, envelope = чистый
-    /// `Token(derived_key).encrypt(plain)` без X25519-префикса).
+    /// Адресат: destination hash (`Single`, the envelope under a pair,
+    /// `min_crypto::pair_envelope`) либо link_id (`Link`, sealed with the Link
+    /// AEAD, `min_crypto::link::seal_link`).
     pub target: DataTarget,
     pub context: u8,
     pub hops: u8,
@@ -158,7 +158,7 @@ impl DataPacket {
         }
     }
 
-    /// Собрать LINK-data пакет (Token-encrypted через session key, адресат = link_id).
+    /// Собрать LINK-data пакет (sealed with the Link AEAD, адресат = link_id).
     pub fn new_for_link(link_id: [u8; LINK_ID_LEN], encrypted_token: Vec<u8>, context: u8) -> Self {
         Self {
             target: DataTarget::Link(link_id),

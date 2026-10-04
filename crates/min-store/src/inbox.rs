@@ -325,7 +325,8 @@ impl Store {
                             rusqlite::Error::FromSqlConversionFailure(
                                 1,
                                 rusqlite::types::Type::Blob,
-                                format!("from_hash: expected 16 bytes, got {}", v.len()).into(),
+                                format!("from_hash: expected {ADDRESS_LEN} bytes, got {}", v.len())
+                                    .into(),
                             )
                         })?;
                     Ok(RawInbox {

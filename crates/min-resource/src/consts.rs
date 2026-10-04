@@ -287,9 +287,9 @@ pub const WATCHDOG_MAX_SLEEP: f64 = 1.0;
 /// Замена RTT для sans-io `tick(now)` (bounded-port).
 ///
 /// python-rns деривит таймауты part/proof из измеренного `link.rtt`
-/// (`Resource.py:583`). RTT-адаптация = осознанный carry (R2/R3,
-/// `receiver.rs`/`sender.rs` doc-header) — здесь RTT не трекается.
-/// Берём консервативный фикс-RTT и применяем ИМЕННО те же python-факторы
+/// (`Resource.py:583`). Here this fixed RTT is the default until the driver
+/// passes the measured link RTT (`ResourceSender::set_part_rtx_timeout`,
+/// [`MIN_PART_RTX_TIMEOUT`]). Берём консервативный фикс-RTT и применяем ИМЕННО те же python-факторы
 /// (`PART_TIMEOUT_FACTOR`/`PROOF_TIMEOUT_FACTOR`), чтобы окна retry были
 /// производными от референса, а не выдуманными. 1.5 с — выше типичного
 /// mesh-RTT (LoRa/BLE), ниже Link STALE (720 с) ⇒ `MAX_RETRIES`-цикл

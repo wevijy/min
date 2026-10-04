@@ -2,7 +2,8 @@
 //! Крипто-примитивы Min. WIRE-CRYPTO-2 cutover: wire-конверты (identity /
 //! propagation / …) — XChaCha20-Poly1305 AEAD ([`aead`]) под suite-tag ([`suite`]);
 //! HKDF-SHA256 для derived keys. RNS-совместимость на wire НЕ держится (hard
-//! cutover). `Token` (AES-256-CBC+HMAC) остаётся только для at-rest/Link-слоёв.
+//! cutover). `Token` (AES-256-CBC+HMAC) survives only in at-rest sealing
+//! ([`at_rest`]).
 //!
 //! The single-packet envelope on the wire is [`pair_envelope`] (TASK-170 §8):
 //! ```text
@@ -40,6 +41,6 @@ pub use group::{
 pub use link::xor_resource_stream;
 pub use link::{
     derive_session_key, link_nonce_of, open_link, seal_link, LINK_DIR_INITIATOR,
-    LINK_DIR_RESPONDER, SESSION_KEY_LEN_AES256,
+    LINK_DIR_RESPONDER, LINK_SESSION_BASE_LEN,
 };
 pub use token::TokenError;

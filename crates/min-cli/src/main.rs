@@ -28,11 +28,12 @@ use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::config::Config;
 use min_node::handlers::{build_self_announce, generate_random_hash};
 use min_node::pathfinder::resolve_via_path_request_with_retries;
+use min_node::prop_peer::{DELIVERY_ASPECT, LXMF_APP_NAME, PROPAGATION_ASPECT};
 use min_node::{
     node_loop, CancellationToken, EventSink, NodeCommand, NodeContext, NodeEvent, SendStatus,
 };
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkRequest, MODE_AES256_CBC, RNS_MTU,
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkRequest, RNS_MTU, SIGNALLING_MODE,
 };
 use min_packet::{AnnouncePacket, DataPacket};
 use min_transport::tls::TlsIdentity;
@@ -135,7 +136,7 @@ enum Command {
         #[arg(long)]
         device: Option<String>,
         /// Aspect destination для LXMF (по умолчанию "delivery", совместимо с Sideband/Columba).
-        #[arg(long, default_value = "delivery")]
+        #[arg(long, default_value = DELIVERY_ASPECT)]
         aspect: String,
         /// Сколько секунд работать. 0 = бесконечно (до Ctrl-C или закрытия peer).
         #[arg(long, default_value_t = 0)]
@@ -627,7 +628,7 @@ fn node_link(
     let pub_id = me.public();
 
     let id_hex = if cfg.propagation.enabled {
-        let dest = Destination::single_input(&pub_id, "lxmf", &["propagation"])?;
+        let dest = Destination::single_input(&pub_id, LXMF_APP_NAME, &[PROPAGATION_ASPECT])?;
         Some(dest.hex_hash())
     } else {
         None
@@ -877,7 +878,7 @@ async fn run_client(
     let my_pub = me.public();
 
     let lxmf_aspects = [aspect.as_str()];
-    let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
+    let my_lxmf_dest = Destination::single_input(&my_pub, LXMF_APP_NAME, &lxmf_aspects)?;
 
     let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
 
@@ -924,7 +925,7 @@ async fn run_client(
     );
 
     let my_propagation_dest = if cfg.propagation.enabled {
-        Destination::single_input(&me.public(), "lxmf", &["propagation"]).ok()
+        Destination::single_input(&me.public(), LXMF_APP_NAME, &[PROPAGATION_ASPECT]).ok()
     } else {
         None
     };
@@ -961,7 +962,7 @@ async fn run_server(
     let my_pub = me.public();
 
     let lxmf_aspects = [aspect.as_str()];
-    let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
+    let my_lxmf_dest = Destination::single_input(&my_pub, LXMF_APP_NAME, &lxmf_aspects)?;
 
     let store = open_node_store(&identity_name)?;
 
@@ -979,7 +980,7 @@ async fn run_server(
     );
 
     let my_propagation_dest = if cfg.propagation.enabled {
-        Destination::single_input(&me.public(), "lxmf", &["propagation"]).ok()
+        Destination::single_input(&me.public(), LXMF_APP_NAME, &[PROPAGATION_ASPECT]).ok()
     } else {
         None
     };
@@ -1026,7 +1027,7 @@ async fn run_auto(
     let my_pub = me.public();
 
     let lxmf_aspects = [aspect.as_str()];
-    let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
+    let my_lxmf_dest = Destination::single_input(&my_pub, LXMF_APP_NAME, &lxmf_aspects)?;
 
     let store = open_node_store(&identity_name)?;
 
@@ -1073,7 +1074,7 @@ async fn run_auto(
     );
 
     let my_propagation_dest = if app_cfg.propagation.enabled {
-        Destination::single_input(&me.public(), "lxmf", &["propagation"]).ok()
+        Destination::single_input(&me.public(), LXMF_APP_NAME, &[PROPAGATION_ASPECT]).ok()
     } else {
         None
     };
@@ -1205,7 +1206,7 @@ async fn link_initiator(
         hops: 0,
         initiator_x25519_pub: my_x25519_pub,
         initiator_ed25519_pub: my_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
         restore_marker: None,
         initiator_mlkem_ek: None, // S6-A4b: PQ-leg wiring в Link-SM
     };
@@ -1223,7 +1224,7 @@ async fn link_initiator(
 
     // Сразу шлём свой identity announce — responder должен знать кто мы для будущего обмена.
     // (Здесь не критично для самого handshake — proof валидируется через --to-pub, не наш.)
-    let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;
+    let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP_NAME, &[DELIVERY_ASPECT])?;
     let initial_announce = build_self_announce(
         &me,
         &min_node::profile::encode(&identity_name, "", None),
@@ -1401,7 +1402,7 @@ async fn send_via_node(
     text: String,
     timeout: Duration,
 ) -> Result<SendOutcome> {
-    let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;
+    let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP_NAME, &[DELIVERY_ASPECT])?;
     let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(1024);
     let (commands_tx, commands_rx) = tokio::sync::mpsc::channel(1);
     let shutdown = CancellationToken::new();

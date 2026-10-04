@@ -36,7 +36,7 @@ pub const REQUEST_CONTEXT: u8 = 0x09;
 pub const RESPONSE_CONTEXT: u8 = 0x0A;
 
 /// `RNS.Reticulum.TRUNCATED_HASHLENGTH / 8` = 16 байт (`Identity.py:84`).
-pub const TRUNCATED_HASH_LEN: usize = 16;
+pub const TRUNCATED_HASH_LEN: usize = min_identity::TRUNCATED_HASH_LEN;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RequestCodecError {

@@ -2408,7 +2408,7 @@ mod tests {
         let mut responder_ed25519 = [0u8; 32];
         responder_ed25519.copy_from_slice(&responder.public().to_bytes()[32..]);
         let signalling =
-            min_packet::signalling_bytes(min_packet::RNS_MTU, min_packet::MODE_AES256_CBC);
+            min_packet::signalling_bytes(min_packet::RNS_MTU, min_packet::SIGNALLING_MODE);
         let signed = min_packet::signed_data_for_proof(
             &link_id,
             &responder_x25519_pub,
@@ -2455,7 +2455,7 @@ mod tests {
             responder_x25519_pub: [0xAA; 32],
             signalling: Some(min_packet::signalling_bytes(
                 min_packet::RNS_MTU,
-                min_packet::MODE_AES256_CBC,
+                min_packet::SIGNALLING_MODE,
             )),
             responder_mlkem_ct: None,
             responder_mldsa_sig: None,
@@ -2484,7 +2484,7 @@ mod tests {
             responder_x25519_pub: [0xAA; 32],
             signalling: Some(min_packet::signalling_bytes(
                 min_packet::RNS_MTU,
-                min_packet::MODE_AES256_CBC,
+                min_packet::SIGNALLING_MODE,
             )),
             responder_mlkem_ct: None,
             responder_mldsa_sig: None,

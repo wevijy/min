@@ -227,7 +227,7 @@ fn legit_corpus() -> Vec<(&'static str, Vec<u8>)> {
         initiator_ed25519_pub: [0x02; min_identity::X25519_PUB_LEN],
         signalling: Some(min_packet::signalling_bytes(
             500,
-            min_packet::MODE_AES256_CBC,
+            min_packet::SIGNALLING_MODE,
         )),
         restore_marker: None,
         initiator_mlkem_ek: Some(Box::new([0x03; MLKEM_EK_LEN])),
@@ -239,7 +239,7 @@ fn legit_corpus() -> Vec<(&'static str, Vec<u8>)> {
         responder_x25519_pub: [0x05; min_identity::X25519_PUB_LEN],
         signalling: Some(min_packet::signalling_bytes(
             500,
-            min_packet::MODE_AES256_CBC,
+            min_packet::SIGNALLING_MODE,
         )),
         responder_mlkem_ct: Some(Box::new([0x06; MLKEM_CT_LEN])),
         responder_mldsa_sig: Some(Box::new([0x07; MLDSA_SIG_LEN])),

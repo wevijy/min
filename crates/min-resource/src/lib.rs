@@ -19,9 +19,8 @@
 //! Композиция (R2/R3 close): internal round-trip 1 MB (паттерн
 //! Buffer 60 KB) — sender-pipeline → receiver-assemble → байт-равенство.
 //!
-//! Slice R0 (этот коммит): крейт-скелет + запиненные state-machine
-//! константы [`consts`] (деривация SDU/window/таймауты записана один
-//! раз — анти-дрейф). Кодек/SM — R1/R2/R3 (carry, Tasks #1–#5).
+//! State-machine constants live in [`consts`] (SDU, window and timeout
+//! derivations written once, against drift).
 
 pub mod compress;
 pub mod consts;

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! NonceCache — in-memory защита от replay-атак на decrypt-путь.
 //!
-//! Реализует C-S3 (SEC-8). Ключ — 32-байт
-//! HMAC-tag inner Token'а (последние 32B `iv ‖ ct ‖ hmac`): уникален per
-//! `(key, plaintext, iv)`, повторение байтов означает captured-replay.
+//! Реализует C-S3 (SEC-8). The key is 32 bytes holding the 24-byte AEAD
+//! nonce of the sealed packet, zero-padded: a fresh random nonce per seal,
+//! so a repeat means a captured replay.
 //!
 //! Алгоритм — handroll LRU без новых depencency: `VecDeque` хранит
 //! insertion order (FIFO для capacity-eviction), `HashMap` даёт O(1) lookup

@@ -21,7 +21,7 @@
 //!
 //! Sans-io: no transport, no clock, no store. Time arrives as `now_ms` on the
 //! same axis the rest of the node uses (`min_store::now_ms()`). The node half
-//! is [`crate::node::peer_sync`].
+//! is `node/peer_sync.rs`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 

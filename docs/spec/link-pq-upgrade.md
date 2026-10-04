@@ -754,7 +754,7 @@ are not relayed (see [../memo-pq-link-unwired.md](../memo-pq-link-unwired.md)).
 | Procedures | `initiator_start`, `initiator_on_m2`, `initiator_on_m4`, `responder_respond`, `responder_on_m3`, `verify_peer_claim`, `parse_m1` |
 | PQXDH | `crates/min-ratchet/src/pqxdh.rs` (`PQXDH_INFO`, `PQXDH_HYBRID_SECRET_LEN`, `PQXDH_BUNDLE_WIRE_LEN`, `PQXDH_RESPONSE_WIRE_LEN`, `MLKEM1024_EK_LEN`, `MLKEM1024_CT_LEN`, `PQXDH_WIRE_VERSION`) |
 | Part A | `crates/min-ratchet/src/pq_bundle.rs` (`PqBundlePartA`, `PQ_BUNDLE_PART_A_PREFIX`, `PQ_BUNDLE_SPLIT_VER`, `PQ_BUNDLE_PART_A_WIRE_LEN`) |
-| AEAD and Link sealing | `min_crypto::aead::AEAD_MIN_WIRE_LEN`, `min_crypto::link::{seal_link, LINK_DIR_INITIATOR, LINK_DIR_RESPONDER, SESSION_KEY_LEN_AES256}` |
+| AEAD and Link sealing | `min_crypto::aead::AEAD_MIN_WIRE_LEN`, `min_crypto::link::{seal_link, LINK_DIR_INITIATOR, LINK_DIR_RESPONDER, LINK_SESSION_BASE_LEN}` |
 | Signature-domain pin | `crates/min-ratchet/tests/link_upgrade_signature_domains.rs` |
 | Admission, budgets, failures, counters | `crates/min-node/src/link_pq.rs` (`admission`, `budget_of`, `resend_period`, `LinkPqFailure`, `LinkPqCounter`) |
 | Node driver | `crates/min-node/src/node/pq_upgrade.rs` |

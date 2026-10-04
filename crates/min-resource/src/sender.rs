@@ -315,7 +315,7 @@ impl ResourceSender {
     /// раньше не было ни одного:
     ///
     /// 1. **Ответ ограничен окном приёмника, а не guard-полосой.** Честный
-    ///    приёмник просит не больше своего окна ([`ResourceReceiver`]
+    ///    приёмник просит не больше своего окна ([`crate::receiver::ResourceReceiver`]
     ///    `request_inner`: выход по `i >= self.window`, а `window` зажат
     ///    [`WINDOW_MAX`] = 75). Перебор же шёл по всей полосе
     ///    `COLLISION_GUARD_SIZE` = 224, то есть один REQ мог вытянуть 224

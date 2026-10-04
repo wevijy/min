@@ -1647,7 +1647,7 @@ fn stored_version(store: &min_store::Store, peer_dest: &[u8; ADDRESS_LEN]) -> u6
 }
 
 /// Identity-binding check после Established: peer_credential ==
-/// path_table[peer_dest].ed25519. Возвращает `Ok(peer_credential)` либо
+/// `path_table[peer_dest].ed25519`. Возвращает `Ok(peer_credential)` либо
 /// `Err(reason)` для `RatchetAction::Failed`.
 fn check_identity_binding(
     session: &Session,

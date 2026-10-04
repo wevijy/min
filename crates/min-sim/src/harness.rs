@@ -33,12 +33,9 @@ use crate::report::{LatencyStats, RunReport, WorkloadReport};
 use crate::scenario::{PairSelection, Scenario, ScheduledAction, ScheduledEvent, Workload};
 use crate::trace::{TraceEvent, TraceRecord, TraceSink};
 
-/// LXMF app-name и aspect'ы destination'ов узла — те же строки, что у
-/// прод-caller'ов (`min-cli`, `min-ffi`); держатся константами, чтобы адрес
-/// propagation-ноды в сцене не разъехался с адресом, который узел объявляет.
-const LXMF_APP: &str = "lxmf";
-const DELIVERY_ASPECT: &str = "delivery";
-const PROPAGATION_ASPECT: &str = "propagation";
+// The node's own destination names, so a propagation node's address in a
+// scene cannot drift from the one the node announces.
+use min_node::prop_peer::{DELIVERY_ASPECT, LXMF_APP_NAME as LXMF_APP, PROPAGATION_ASPECT};
 
 /// Ёмкость bounded event-канала каждого узла. Дефолтные 256 (как в ручных
 /// тестах) на N узлов с нагрузкой приводят к try_send-drop'ам внутри

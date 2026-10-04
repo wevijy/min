@@ -51,7 +51,7 @@
 //!   release on queue occupancy instead would be worse, not better: it stays
 //!   closed for the FULL duration of any sustained flood — exactly when the
 //!   two fixes above need release to keep running — proven directly in
-//!   [`tests::gating_release_on_high_occupancy_would_starve_release_during_a_sustained_flood`].
+//!   `tests::gating_release_on_high_occupancy_would_starve_release_during_a_sustained_flood`.
 //!   The resource RNS's detector protects — bounding how much extra
 //!   `verify()` work a paced release adds on top of an already-loaded
 //!   admission path — is instead bounded directly and node-wide by

@@ -13,8 +13,11 @@ use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, Transp
 
 /// Reticulum MTU (`RNS.Reticulum.MTU`). Идёт в signalling_bytes.
 pub const RNS_MTU: u32 = 500;
-/// Link mode `AES_256_CBC` (`Link.MODE_AES256_CBC = 0x01`). Наш default — wire-compat с RNS 1.2.5.
-pub const MODE_AES256_CBC: u8 = 0x01;
+/// The mode field of `signalling_bytes`: RNS's `Link.MODE_AES256_CBC` value,
+/// sent only to fill the field. No receiver reads it (`docs/rns-diff/link.md`
+/// G7); the Link is sealed with XChaCha20-Poly1305 under suite `0x02`
+/// whatever the field says.
+pub const SIGNALLING_MODE: u8 = 0x01;
 /// Context-байт LR-пакета: NONE.
 pub const LR_CONTEXT_NONE: u8 = 0x00;
 /// Context-байт LP-пакета: LRPROOF (`Packet.LRPROOF = 0xFF`).
@@ -89,7 +92,7 @@ pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
 
 /// A-S1-persist-startup-wiring S2: marker, который initiator кладёт в LR,
 /// если у него есть persisted MLS-state для целевого `destination_hash`.
-/// Responder сравнивает с собственным [`Session::state_fingerprint`] —
+/// Responder сравнивает с собственным `min_ratchet::Session::state_fingerprint` —
 /// match → resume без handshake; mismatch (epoch ИЛИ blinded-значение) →
 /// reject → initiator fallback'ится regular-LR (без marker'а).
 ///
@@ -211,7 +214,7 @@ pub struct LinkProof {
     /// [`signed_data_for_proof_pq`] (R4: целостность CT — Ed25519, не link_id).
     pub responder_mlkem_ct: Option<Box<[u8; MLKEM_CT_LEN]>>,
     /// S8c-6: ML-DSA-65 подпись responder'а над тем же `signed_data_for_proof_pq`
-    /// transcript'ом, что и Ed25519 [`signature`]. `Some(_)` → PQ-LP с PQ-proof
+    /// transcript'ом, что и Ed25519 [`Self::signature`]. `Some(_)` → PQ-LP с PQ-proof
     /// (responder всегда подписывает); `None` → classical LP. Инициатор verify'ит
     /// её против **bound** ML-DSA pub пира (вшит в dest_hash через S8c) — не
     /// против ключа в самом LP (anti-PQ-театр: квантовый forge Ed25519 без
@@ -268,7 +271,9 @@ impl LinkRequest {
         out
     }
 
-    /// Распарсить wire-байты в `LinkRequest`. Принимает оба варианта payload (64 или 67 байт).
+    /// Распарсить wire-байты в `LinkRequest`. The payload is the two 32-byte
+    /// keys followed by any of the optional parts: the ML-KEM key, the restore
+    /// marker, the signalling bytes.
     pub fn from_bytes(buf: &[u8]) -> Result<Self, LinkParseError> {
         if buf.len() < LR_HEADER_LEN + LR_PAYLOAD_MIN {
             return Err(LinkParseError::TooShort {
@@ -598,7 +603,7 @@ mod tests {
             hops: 0,
             initiator_x25519_pub: x25519,
             initiator_ed25519_pub: ed25519,
-            signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+            signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
             restore_marker: None,
             initiator_mlkem_ek: None,
         }
@@ -606,10 +611,10 @@ mod tests {
 
     #[test]
     fn signalling_encode_decode_roundtrip() {
-        let s = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+        let s = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
         let (mtu, mode) = parse_signalling(s);
         assert_eq!(mtu, RNS_MTU);
-        assert_eq!(mode, MODE_AES256_CBC);
+        assert_eq!(mode, SIGNALLING_MODE);
     }
 
     #[test]
@@ -649,7 +654,7 @@ mod tests {
             hops: 0,
             signature,
             responder_x25519_pub: x25519,
-            signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+            signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
             responder_mlkem_ct: None,
             responder_mldsa_sig: None,
         };
@@ -785,7 +790,7 @@ mod tests {
         let link_id = [0x11; LINK_ID_LEN];
         let xpub = [0x22; ECPUB_LEN];
         let edpub = [0x33; ECPUB_LEN];
-        let s = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+        let s = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
         let signed = signed_data_for_proof(&link_id, &xpub, &edpub, Some(&s));
         assert_eq!(signed.len(), 16 + 32 + 32 + 3);
         assert_eq!(&signed[..16], &link_id);
@@ -838,7 +843,7 @@ mod tests {
             for marker in [true, false] {
                 let mut lr = fixed_lr();
                 lr.signalling = if sig {
-                    Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC))
+                    Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE))
                 } else {
                     None
                 };
@@ -874,7 +879,7 @@ mod tests {
                         signature: [0x11; SIG_LEN],
                         responder_x25519_pub: [0x22; ECPUB_LEN],
                         signalling: if sig {
-                            Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC))
+                            Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE))
                         } else {
                             None
                         },

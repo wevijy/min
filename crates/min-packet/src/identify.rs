@@ -9,7 +9,7 @@
 //! proof = RNS.Packet(self, proof_data, context=RNS.Packet.LINKIDENTIFY)
 //! ```
 //! т.е. wire-payload = `pubkey64 ‖ ed25519_sig` = 128 байт plaintext,
-//! который Link зашифрует своим `derived_key` (AES-256-CBC).
+//! which the Link seals with its AEAD (`min_crypto::link::seal_link`).
 //! Контекст-байт пакета = `LINKIDENTIFY = 0xFB` (`Packet.py:88`).
 //!
 //! `identity.get_public_key()` = `X25519_pub(32) ‖ Ed25519_pub(32)` = 64 байта

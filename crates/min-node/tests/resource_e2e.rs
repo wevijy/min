@@ -20,7 +20,7 @@ use min_identity::PrivateIdentity;
 use min_node::link_initiator::{build_direct_link_request, complete_initiated_link};
 use min_node::resource_session::ResourceLinkState;
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, MODE_AES256_CBC, RNS_MTU,
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, RNS_MTU, SIGNALLING_MODE,
 };
 use min_packet::DataPacket;
 use min_transport::{serve, IncomingPacket, ServerEvent, TcpAnnounceClient};
@@ -37,7 +37,7 @@ fn responder_lp(lr: &min_packet::link::LinkRequest, me: &PrivateIdentity) -> (Li
     lt_ed.copy_from_slice(&me.public().to_bytes()[32..]);
     let shared = eph.diffie_hellman(&lr.initiator_x25519_pub);
     let dk = min_crypto::derive_session_key(&shared, &link_id);
-    let sig = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+    let sig = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
     let signed = signed_data_for_proof(&link_id, &x, &lt_ed, Some(&sig));
     (
         LinkProof {

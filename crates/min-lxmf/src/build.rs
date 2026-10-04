@@ -616,7 +616,7 @@ pub(crate) fn build_mls_welcome_relay_inner(
 }
 
 /// `GROUP-BURST-SORTS-RECIPIENTS`: единый пакет залпа add-member. Тот же
-/// `min:mls_welcome_relay`, что и у [`build_mls_welcome_relay`], но
+/// `min:mls_welcome_relay`, что и у `build_mls_welcome_relay` (test-only), но
 /// в одном LXMF с `min:mls_commit` — и адресуется он **всем** получателям
 /// залпа, включая самого новичка (`target_dest_hash` = его адрес).
 ///

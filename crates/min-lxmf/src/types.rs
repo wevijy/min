@@ -9,7 +9,7 @@ use crate::*;
 /// MSGR-REACT: атомарная пара `(target_ts, emoji)` из `fields[0xFD]`
 /// (Min-extension). Конструируется только если ОБА ключа
 /// (`min:react_t` + `min:react_e`) присутствуют и target_ts конечен;
-/// иначе `None` в [`LxmfMessage.reaction`]. `emoji == ""` =
+/// иначе `None` в [`LxmfMessage::reaction`]. `emoji == ""` =
 /// семантический unreact (явное снятие).
 /// MSGR-EDITDEL B2: пара (target_ts, new_content) из `fields[0xFD]`
 /// (`min:edit_t`+`min:edit_c`). Atomic: оба ключа обязательны (forward-
@@ -196,7 +196,7 @@ pub struct LxmfMessage {
     pub noss: Option<bool>,
     /// FWD-POLICY (единица 15): `Some(true/false)` ⇒ peer сообщил политику
     /// «не выноси мои сообщения из чата». Едет в том же policy-сообщении, что
-    /// [`Fields::noss`]. `None` — ключа не было (старый клиент / обычное
+    /// [`Self::noss`]. `None` — ключа не было (старый клиент / обычное
     /// сообщение / не bool) ⇒ читается как «не просил».
     pub nofwd: Option<bool>,
     /// MSGR-PROFILE: `Some(bytes)` ⇒ peer прислал свой микро-аватар (WebP,

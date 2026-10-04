@@ -958,7 +958,7 @@ fn authorize_commit(
 /// Локальный актор — это всегда `me`, и оба его ключа выводятся здесь, а не
 /// принимаются параметром: передать «свой» хеш можно двумя разными способами
 /// (LXMF dest и identity_hash), и вызывающий, ошибившись, тихо получил бы
-/// `Member` вместо `Owner`. См. [`GroupEntry::role_of`].
+/// `Member` вместо `Owner`. См. [`GroupRegistry::role_of`].
 fn my_role_keys(me: &PrivateIdentity) -> ([u8; ADDRESS_LEN], [u8; ADDRESS_LEN]) {
     (my_lxmf_dest_hash_for_owner(me), me.public().hash())
 }
@@ -3261,7 +3261,7 @@ impl GroupRegistry {
     /// - Skip-tombstones: row с empty `blob` (left/removed/wiped) ИЛИ
     ///   tombstone-decoded (`session_blob.is_empty()`) пропускается без
     ///   ошибки. `previous_membership`-флаг хранится в row → UI знает что
-    ///   это был member через [`mls_group_load`], не через restore.
+    ///   это был member через [`min_store::Store::mls_group_load`], не через restore.
     /// - Skip-corrupt: row с unreadable `blob` (unseal/decode err) логируется
     ///   `warn!` и пропускается — лучше потерять одну группу чем брикнуть
     ///   весь startup-pipeline (зеркало `replay_outbox_at_startup`-policy).
@@ -4657,7 +4657,7 @@ impl GroupRegistry {
     ///
     /// Цель задаётся LXMF `dest_hash`'ем, а MLS удаляет по credential'у, так
     /// что вся операция упирается в [`GroupEntry::dest_hash_map`]. Карту
-    /// наполняет [`handle_kp_response`] — то есть тот, кто приглашал. Ещё одна
+    /// наполняет [`Self::handle_kp_response`] — то есть тот, кто приглашал. Ещё одна
     /// пара, `(owner_dest → credential владельца)`, заводится на вступлении из
     /// owner binding'а Welcome'а. Всё остальное — рядовые члены, которых мы не
     /// приглашали сами — в карту сегодня не попадает, и удалить их нельзя:
@@ -5445,7 +5445,7 @@ impl GroupRegistry {
 
     /// `GROUP-CONTROL-NO-APPLY-ACK`: precise ack — clears only the
     /// outstanding entry whose `target_cred` matches AND `target_epoch <=
-    /// observed_epoch`, instead of [`ack_outstanding_for_group`]'s "any
+    /// observed_epoch`, instead of [`Self::ack_outstanding_for_group`]'s "any
     /// member reached this epoch" rule, which clears retries even for
     /// members who never received anything (maintainer diagnosis 2026-09-14: one
     /// member's app-msg was clearing the retry for members who never got

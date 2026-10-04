@@ -2,7 +2,9 @@
 //! Сохранение и загрузка `PrivateIdentity` в файл.
 //!
 //! Формат файла — 64 байта `X25519_priv (32) || Ed25519_priv (32)`, идентичен
-//! `RNS.Identity.load_private_key`. Pаrole-шифрования на этом этапе нет (Шаг 4+).
+//! `RNS.Identity.load_private_key`. This module writes them in the clear: the
+//! app seals the same bytes under the device DEK (`min-ffi`, `write_identity`)
+//! and falls back here only without one; the CLI stores them as is.
 //!
 //! Решения по security/UX:
 //! - **Права файла 0600** — личный ключ, не виден другим пользователям.

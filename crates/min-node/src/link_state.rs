@@ -240,7 +240,7 @@ pub struct LinkSession {
 /// Действия, которые должен выполнить caller после `tick`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TickAction {
-    /// Послать KEEPALIVE-пакет (DataPacket context=0xFA, payload=encrypt([0xFF])).
+    /// Послать KEEPALIVE-пакет (DataPacket context=0xFA, payload=`encrypt([0xFF])`).
     SendKeepalive { link_id: [u8; 16] },
     /// Послать LINKCLOSE-пакет (DataPacket context=0xFC, payload=encrypt(link_id)).
     /// Сессия удалена из registry — caller должен ОТПРАВИТЬ пакет до того как live_links
@@ -689,7 +689,7 @@ impl LinkRegistry {
     }
 }
 
-/// Построить KEEPALIVE-пакет: DataPacket(LINK, context=0xFA, payload=wrap(encrypt([0xFF]))).
+/// Построить KEEPALIVE-пакет: DataPacket(LINK, context=0xFA, payload=`wrap(encrypt([0xFF]))`).
 /// SEC-11: type-enforced 256 — Link session key всегда 64 байта (X25519+HKDF).
 /// Payload запечатан `seal_link` (Link AEAD, anti-downgrade через suite-tag).
 /// `Result` сохранён сурджично для совместимости call-сайтов; ветка `Err`
@@ -812,7 +812,7 @@ pub fn build_response_packet(
 ///
 /// `me.public_bytes()` = `X25519_pub(32) ‖ Ed25519_pub(32)` (mirror
 /// `Identity.py:730-734`). Подписываем `link_id ‖ pubkey64` Ed25519-ключом
-/// инициатора, encrypt'им через session derived_key (AES-256-CBC).
+/// инициатора, and seal it with the Link AEAD (`min_crypto::link::seal_link`).
 ///
 /// Receiver вызовет `IdentifyProof::unpack(plaintext).verify(&link_id)` и
 /// при успехе — `note_identified(link_id, pubkey64)`.

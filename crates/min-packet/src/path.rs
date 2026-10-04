@@ -58,7 +58,7 @@ static PATH_REQUEST_DEST: LazyLock<[u8; ADDRESS_LEN]> = LazyLock::new(|| {
 });
 
 /// Получить **фиксированный** destination_hash для path-request.
-/// Формула: `SHA-256( SHA-256("rnstransport.path.request")[:10] )[:16]`.
+/// Формула: `SHA-256( SHA-256("rnstransport.path.request")[:10] )[:ADDRESS_LEN]`.
 pub fn path_request_destination_hash() -> [u8; ADDRESS_LEN] {
     *PATH_REQUEST_DEST
 }

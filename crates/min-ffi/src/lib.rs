@@ -48,6 +48,7 @@ use min_node::events::{
     SendStatus as CoreSendStatus,
 };
 use min_node::pathfinder::resolve_via_path_request_with_retries;
+use min_node::prop_peer::{DELIVERY_ASPECT, LXMF_APP_NAME as LXMF_APP, PROPAGATION_ASPECT};
 use min_node::{node_loop, EventSink, Metrics, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
@@ -91,8 +92,7 @@ const ID_AT_REST_DOMAIN: &[u8] = b"min-identity-at-rest-v1";
 /// entropy cannot stand in for each other even under one domain mix-up.
 const ID_AT_REST_PLACE: &[u8] = b"identity.private";
 const MNEMONIC_AT_REST_PLACE: &[u8] = b"identity.entropy";
-const LXMF_APP: &str = "lxmf";
-const LXMF_ASPECTS: &[&str] = &["delivery"];
+const LXMF_ASPECTS: &[&str] = &[DELIVERY_ASPECT];
 /// Канал событий. При полном буфере `try_send` дропает event и пишет warn.
 const EVENTS_BUFFER: usize = 256;
 /// Канал команд FFI → node_loop. `send_lxmf` использует `try_send` —
@@ -4500,7 +4500,7 @@ impl NodeApi {
     }
 
     /// F5-group-history-ffi: история application-сообщений группы из
-    /// on-device `messages.db` (mirror [`history`] для 1:1 чатов). Node
+    /// on-device `messages.db` (mirror [`Self::history`] для 1:1 чатов). Node
     /// loop НЕ обязан работать — read-only путь. Возвращает строки
     /// отсортированные по `ts_ms` ASC (incoming + outgoing вперемешку в
     /// порядке появления). Пустой/несуществующий store → `Ok(vec![])`.
@@ -4625,9 +4625,9 @@ impl NodeApi {
     /// Транспорт = [`start_ble_transport`].
     ///
     /// Kotlin после `start_ble`: advertise свой identity (возврат
-    /// `ble://<hex>`, ADDRESS_LEN байт), на connect → [`ble_peer_connected`], сырые
-    /// GATT-нотификации → [`ingest_ble_chunk`], а исходящие тянет
-    /// long-poll'ом [`recv_ble_outbound`] и пишет через GATT.
+    /// `ble://<hex>`, ADDRESS_LEN байт), на connect → [`Self::ble_peer_connected`], сырые
+    /// GATT-нотификации → [`Self::ingest_ble_chunk`], а исходящие тянет
+    /// long-poll'ом [`Self::recv_ble_outbound`] и пишет через GATT.
     pub async fn start_ble(&self, identity: String, aspect: String) -> Result<String, FfiError> {
         let mut guard = self.state.lock().await;
         if guard.is_some() {
@@ -5388,7 +5388,7 @@ impl NodeApi {
     /// = 24 байта ⇒ 48 символов hex)
     /// будущих членов; node_loop генерирует pending-invite TTL=1h и шлёт
     /// `min:kp_req` opportunistic HIT-only. Группа существует сразу после
-    /// `CreateGroup` (epoch=1, members=[me]); добавление членов идёт
+    /// `CreateGroup` (epoch=1, `members=[me]`); добавление членов идёт
     /// асинхронно через kp_resp + Welcome. Возврат `()` — `group_id`
     /// придёт в ближайшем `NodeEvent::GroupCreated`. См.
     /// `NodeCommand::CreateGroup` за полной семантикой.
@@ -6036,7 +6036,7 @@ impl NodeApi {
         let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
         let (commands_tx, commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
         let my_propagation_dest = if config.propagation.enabled {
-            Destination::single_input(&me.public(), LXMF_APP, &["propagation"]).ok()
+            Destination::single_input(&me.public(), LXMF_APP, &[PROPAGATION_ASPECT]).ok()
         } else {
             None
         };

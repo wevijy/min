@@ -27,7 +27,7 @@ use rusqlite::{params, OptionalExtension};
 use crate::{cells, ReactionSide, Result, Store};
 
 /// Полный список колонок outbox в порядке, ожидаемом [`row_to_raw`]
-/// (индексы 0..=24). Один источник для всех пяти full-read SELECT'ов
+/// (indices 0..=27). Один источник для всех пяти full-read SELECT'ов
 /// (`get`/`get_by_send_id`/`list`/`list_pending`/`claim_due`) — раньше
 /// строка копировалась дословно, добавление колонки требовало править 5 мест
 /// в синхроне с `row_to_raw`. Lite-путь (`row_to_raw_lite`) выбирает
@@ -1104,7 +1104,7 @@ impl Store {
                     rusqlite::Error::FromSqlConversionFailure(
                         1,
                         rusqlite::types::Type::Blob,
-                        format!("dest_hash: expected 16 bytes, got {}", v.len()).into(),
+                        format!("dest_hash: expected {ADDRESS_LEN} bytes, got {}", v.len()).into(),
                     )
                 })?;
                 Ok(UnackedRow {
@@ -1249,8 +1249,8 @@ impl Store {
     /// outbox (по `created_at_ms` DESC, tie-break по `id`), остальные удалить.
     /// Глобально — простой cap на рост таблицы. `keep_last_n <= 0` удаляет всё.
     /// Возвращает число удалённых строк. FK `proof_index.outbox_id` каскадит
-    /// (ON DELETE CASCADE). Ещё НЕ вызывается из node.rs (periodic-tick wiring —
-    /// отложенный follow-up); покрыта unit-тестом.
+    /// (ON DELETE CASCADE). Called by the node's retention tick
+    /// (`node/ticks.rs`, `MESSAGE_RETENTION_KEEP_LAST`).
     pub fn outbox_gc(&self, keep_last_n: i64) -> Result<usize> {
         let affected = self.conn.execute(
             "DELETE FROM outbox WHERE id NOT IN ( \
@@ -1418,7 +1418,8 @@ impl Store {
     /// «ждём нисколько», навсегда.
     pub fn outbox_mark_waiting_peer(&self, id: i64, now_ms: i64) -> Result<bool> {
         let n = self.conn.execute(
-            "UPDATE outbox SET waiting_peer_since_ms = ?1              WHERE id = ?2 AND waiting_peer_since_ms IS NULL",
+            "UPDATE outbox SET waiting_peer_since_ms = ?1 \
+             WHERE id = ?2 AND waiting_peer_since_ms IS NULL",
             params![now_ms, id],
         )?;
         Ok(n > 0)
@@ -1659,7 +1660,7 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         rusqlite::Error::FromSqlConversionFailure(
             1,
             rusqlite::types::Type::Blob,
-            format!("dest_hash: expected 16 bytes, got {}", v.len()).into(),
+            format!("dest_hash: expected {ADDRESS_LEN} bytes, got {}", v.len()).into(),
         )
     })?;
     let status_str: String = row.get(3)?;
@@ -1731,7 +1732,7 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         rusqlite::Error::FromSqlConversionFailure(
             1,
             rusqlite::types::Type::Blob,
-            format!("dest_hash: expected 16 bytes, got {}", v.len()).into(),
+            format!("dest_hash: expected {ADDRESS_LEN} bytes, got {}", v.len()).into(),
         )
     })?;
     let status_str: String = row.get(3)?;

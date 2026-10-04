@@ -48,9 +48,9 @@
 use std::collections::HashMap;
 
 use min_identity::{
-    Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, ED25519_SIG_LEN, HYBRID_PUBLIC_LEN,
-    ML_DSA_65_SIG_LEN,
+    Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, HYBRID_PUBLIC_LEN, HYBRID_SIG_LEN,
 };
+use min_ratchet::link_upgrade::{SIGNED_LABEL_LEN as LABEL_LEN, SIGNED_MESSAGE_LEN as SIGNED_LEN};
 use min_ratchet::offline_envelope::{open_offline_envelope, seal_offline_envelope};
 use min_ratchet::pqxdh::{derive_static_mlkem_from_seed, MLKEM1024_EK_LEN};
 use rand::Rng;
@@ -66,14 +66,11 @@ const GRANT_MAGIC: &[u8; 4] = b"MCG1";
 const KEYS_MAGIC: &[u8; 4] = b"MCK1";
 const REFUSAL_MAGIC: &[u8; 4] = b"MCN1";
 
-const LABEL_LEN: usize = 32;
-const SIGNED_LEN: usize = LABEL_LEN + 32;
 /// Domain of an invite's signature (format 19 when a publisher signs).
 pub const LABEL_INVITE: &[u8; LABEL_LEN] = b"min-channel-member-v1/invite-sig";
 /// Domain of a join's signature by the requester (format 20).
 pub const LABEL_MEMBER: &[u8; LABEL_LEN] = b"min-channel-member-v1/member-sig";
 
-const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;
 const INVITE_LEN: usize = INVITE_MAGIC.len() + 3 * ADDRESS_LEN + 8 + HYBRID_SIG_LEN;
 
 /// Planned rotation of a private channel's key (D3): once a week.

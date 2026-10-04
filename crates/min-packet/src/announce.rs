@@ -131,7 +131,9 @@ pub enum AnnounceParseError {
     TooShort { got: usize, min: usize },
     #[error("неожиданный context = 0x{0:02x}, ожидался 0x00 (NONE) или 0x0B (PATH_RESPONSE)")]
     UnexpectedContext(u8),
-    #[error("неподдерживаемые flags 0x{0:02x}: Шаг 1b принимает только базовый announce без ratchet/HEADER_2")]
+    #[error(
+        "unsupported flags 0x{0:02x}: expected an announce to SINGLE without the context flag"
+    )]
     UnsupportedFlags(u8),
     #[error("app_data {got} байт превышает потолок {max}")]
     AppDataTooLong { got: usize, max: usize },

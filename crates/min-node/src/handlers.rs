@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
-    MODE_AES256_CBC, RNS_MTU,
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest, RNS_MTU,
+    SIGNALLING_MODE,
 };
 use min_packet::{AnnouncePacket, DataPacket};
 use min_path::PathTable;
@@ -1980,7 +1980,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
     let derived_key: Zeroizing<[u8; 64]> =
         Zeroizing::new(min_crypto::derive_session_key(&shared, &link_id));
 
-    let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+    let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
     let signed = signed_data_for_proof(
         &link_id,
         &my_x25519_pub,

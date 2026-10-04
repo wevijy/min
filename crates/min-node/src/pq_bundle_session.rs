@@ -336,8 +336,8 @@ pub fn is_pq_bundle_part_b_payload(raw: &[u8]) -> bool {
     raw.len() == PQ_BUNDLE_PART_B_WIRE_LEN && raw.first() == Some(&PQ_BUNDLE_PART_B_PREFIX)
 }
 
-/// Запечатать запрос части бандла. Отличается от [`seal_request`] тем, что
-/// называет, КАКУЮ часть просим, и несёт вызов подтяжки (TASK-170 §3.0).
+/// Запечатать запрос части бандла: it names which part is asked for and
+/// carries the pull challenge (TASK-170 §3.0).
 pub fn seal_split_request(
     wanted: &[u8; ADDRESS_LEN],
     want: PqBundleWant,

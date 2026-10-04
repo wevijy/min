@@ -33,7 +33,8 @@
 
 use min_crypto::aead;
 use min_crypto::suite::CryptoSuite;
-use min_identity::{PrivateIdentity, ADDRESS_LEN, ED25519_SIG_LEN, ML_DSA_65_SIG_LEN};
+use min_identity::{PrivateIdentity, ADDRESS_LEN, HYBRID_SIG_LEN};
+use min_ratchet::link_upgrade::{SIGNED_LABEL_LEN as LABEL_LEN, SIGNED_MESSAGE_LEN as SIGNED_LEN};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -45,13 +46,9 @@ const POST_MAGIC: &[u8; 4] = b"MCP1";
 /// Magic of bundle format v1.
 const BUNDLE_MAGIC: &[u8; 4] = b"MCB1";
 
-const LABEL_LEN: usize = 32;
-const SIGNED_LEN: usize = LABEL_LEN + 32;
 /// Domain of the publisher's signature over a post (format 18 of the
 /// identity key, pinned by `link_upgrade_signature_domains`).
 pub const LABEL_POST: &[u8; LABEL_LEN] = b"min-channel-post-v1/publish-sign";
-
-const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;
 const HEADER_LEN: usize = POST_MAGIC.len() + 2 * ADDRESS_LEN + 8 + 8;
 
 /// Plaintext ceiling of one post.

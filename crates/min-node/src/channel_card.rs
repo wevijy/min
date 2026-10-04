@@ -61,8 +61,9 @@
 
 use min_identity::{
     mldsa_verify, Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, ED25519_SIG_LEN,
-    HYBRID_PUBLIC_LEN, ML_DSA_65_SIG_LEN,
+    HYBRID_PUBLIC_LEN, HYBRID_SIG_LEN, ML_DSA_65_SIG_LEN,
 };
+use min_ratchet::link_upgrade::{SIGNED_LABEL_LEN as LABEL_LEN, SIGNED_MESSAGE_LEN as SIGNED_LEN};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -76,10 +77,6 @@ pub const CHANNEL_ASPECT: &str = "channel";
 
 /// Magic of card format v1.
 const CARD_MAGIC: &[u8; 4] = b"MCC1";
-
-/// Length of a label and of a signed message (`label ‖ SHA-256`).
-const LABEL_LEN: usize = 32;
-const SIGNED_LEN: usize = LABEL_LEN + 32;
 
 /// Domain of the channel key's signature over the card body.
 pub const LABEL_CARD: &[u8; LABEL_LEN] = b"min-channel-card-v1/channel-sign";
@@ -100,8 +97,6 @@ pub const CARD_STAMP_LEN: usize = crate::stamp::STAMP_SIZE;
 
 /// Domain of the card stamp's work material.
 const STAMP_DOMAIN: &[u8] = b"min-channel-card-stamp-v1";
-
-const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;
 const HASH_LEN: usize = 32;
 const POINTER_MIN_LEN: usize = 1 + 1 + HASH_LEN + CARD_STAMP_LEN + 2;
 

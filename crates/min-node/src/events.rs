@@ -503,7 +503,7 @@ pub enum NodeEvent {
         members: Vec<([u8; ADDRESS_LEN], u8)>,
         open: bool,
         /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: our own invite-
-        /// authorized role right now (wire byte, [`GroupRegistry::own_invite_role`]).
+        /// authorized role right now (wire byte, [`crate::group_session::GroupRegistry::own_invite_role`]).
         /// An admin by record whose certificate has not landed yet reads as
         /// `Member` — UI greys the invite affordance instead of offering one
         /// the node will refuse.
@@ -1198,8 +1198,8 @@ pub enum NodeCommand {
     /// signed `min:member_block`'ом и сводит копии LWW-регистром. Эффект:
     /// последующие `min:kp_req` от этого dest_hash silent-drop'аются,
     /// `AddGroupMember` с этим dest_hash → `GroupMemberBlockedReject`.
-    /// node_loop делает [`crate::group_session::GroupRegistry::block_group_member`]
-    /// (atomic CAS-save) → emit `GroupMemberBlocked`. На unknown group ⇒
+    /// node_loop signs and sends it (`node/command.rs`, `dispatch_member_block`)
+    /// → emit `GroupMemberBlocked`. На unknown group ⇒
     /// silent log (MVP без BlockFailed-event).
     BlockGroupMember {
         group_id: Vec<u8>,
@@ -1213,7 +1213,7 @@ pub enum NodeCommand {
         member_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F10 S4: сгенерить 32-байт QR-invite token для существующей
-    /// группы. node_loop вызывает [`GroupRegistry::generate_invite_token`]
+    /// группы. node_loop вызывает [`crate::group_session::GroupRegistry::generate_invite_token`]
     /// → emit `InviteTokenGenerated{group_id, token}`. UI собирает QR-URL
     /// `min://invite?gid=<gid_hex>&inviter=<self_dest_hex>&token=<token_hex>`.
     /// Unknown group ⇒ silent log.

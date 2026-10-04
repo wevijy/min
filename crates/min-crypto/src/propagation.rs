@@ -7,7 +7,7 @@
 //! ```
 //! Всё, что после `eph_pub`, для propagation-ноды непрозрачно
 //! ([`PropagationEnvelopeOuter::token_bytes`]): внутренний layout (ML-KEM ct +
-//! AEAD-wire) — recipient-side, его знает [`min_ratchet::offline_envelope`],
+//! AEAD-wire) — recipient-side, его знает `min_ratchet::offline_envelope`,
 //! он же единственный, кто конверт запечатывает и открывает.
 //!
 //! **Privacy инвариант (advisor-discriminator):** propagation-нода без
@@ -27,7 +27,7 @@ use thiserror::Error;
 /// см. `handlers.rs::handle_propagation_data`).
 pub const PROPAGATION_ENVELOPE_PREFIX: u8 = 0xC0;
 /// Версия живого конверта: PQ-офлайн (X25519∧ML-KEM гибрид, тело в
-/// [`min_ratchet::offline_envelope`]). Нода роутит его по `dest_hash`,
+/// `min_ratchet::offline_envelope`). Нода роутит его по `dest_hash`,
 /// внутрь не смотрит. Номера `1` (legacy batch) и `2` (классический X25519)
 /// **сожжены и не переиспользуются**: `1` снят под CC-1, `2` — под `PKT-F18`.
 pub const PROPAGATION_ENVELOPE_VER_PQ: u8 = 3;

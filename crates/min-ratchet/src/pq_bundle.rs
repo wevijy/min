@@ -39,7 +39,7 @@
 //! `destination_hash = SHA-256(name_hash ‖ identity_hash)[:ADDRESS_LEN]`.
 //! Значит **сам адрес и есть аутентификация ML-DSA-ключа**: подставить чужой
 //! `mldsa_public` и сохранить адрес нельзя, даже сломав Ed25519 — пересчёт
-//! разойдётся. Поэтому [`PqBundle::verify`] сначала пересчитывает адрес, и
+//! разойдётся. Поэтому [`PqBundlePartB::verify`] сначала пересчитывает адрес, и
 //! только потом проверяет подписи.
 //!
 //! Подписи здесь не для ML-DSA-ключа, а для **пре-ключа**: `mlkem_prekey` в
@@ -75,7 +75,7 @@ pub const PQ_BUNDLE_REQUEST_PREFIX: u8 = 0xC2;
 pub const FRESHNESS_LEN: usize = 10;
 
 /// Длина Ed25519-подписи.
-pub const SIGNATURE_LEN: usize = 64;
+pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PqBundleError {
@@ -328,7 +328,7 @@ impl PqBundlePartA {
     }
 
     /// Проверить против адреса, для которого часть запрашивалась. Проверка та
-    /// же, что первая в [`PqBundle::verify`], и она же единственная нужная:
+    /// же, что первая в [`PqBundlePartB::verify`], и она же единственная нужная:
     /// подставить чужой `mldsa_public` и сохранить адрес нельзя даже сломав
     /// Ed25519.
     pub fn verify(
@@ -396,7 +396,7 @@ impl std::fmt::Debug for SignedPrekey {
 
 impl PqBundlePartB {
     /// `freshness` даёт вызывающий — крейт остаётся без часов и без RNG, как и
-    /// [`PqBundle::build`]. `spk` is the CURRENT public half of the local
+    /// [`PqBundlePartA::build`]. `spk` is the CURRENT public half of the local
     /// rotating store ([`crate::prekey_rotation::OfflinePrekeyStore::current`]).
     pub fn build(
         me: &PrivateIdentity,

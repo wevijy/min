@@ -108,7 +108,7 @@ impl LinkModel {
     /// ⚠️ Прежняя редакция этого докблока оправдывала `Drop` тем, что «RNS сам
     /// держит пакеты < MTU». Для НАШЕГО Resource-слоя это неверно, и на нём
     /// стояло целое чтение сцены — см.
-    /// [`lora_preset_drops_every_resource_part`](tests::lora_preset_drops_every_resource_part).
+    /// `tests::lora_preset_drops_every_resource_part`.
     ///
     /// # Первый контакт по LoRa падает в ноль, и стен на пути ДВЕ, по порядку
     ///

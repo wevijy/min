@@ -10,7 +10,7 @@
 //!
 //! Reverse-target unicast уходит на `[addr%scope_id]:discovery_port+1` — на
 //! unicast-порт эталона, а не на multicast-порт; см.
-//! [`group::unicast_discovery_port`]. Отправка идёт через **тот же**
+//! [`super::group::unicast_discovery_port`]. Отправка идёт через **тот же**
 //! discovery-сокет (ядро различает по dest IP, source-порт ни одна из сторон
 //! не смотрит: и мы, и эталон опознаём отправителя по адресу датаграммы —
 //! `AutoInterface.py:365`).

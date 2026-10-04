@@ -12,7 +12,7 @@
 //! Session-key (advisor R3/R4): `pqxdh` выдаёт 32B hybrid под
 //! transcript-context `link_handshake_context(link_id, suite_tag, lr_wire)`
 //! (крипто-привязка KEM-обмена к ЭТОМУ Link); 32B расширяется HKDF'ом в 64B
-//! base под существующий [`LinkSession::derived_key`]. CT аутентифицируется
+//! base под существующий [`crate::link_state::LinkSession::derived_key`]. CT аутентифицируется
 //! Ed25519-подписью LP над `signed_data_for_proof_pq` (целостность PQ-половины
 //! — link_id её НЕ покрывает).
 //!
@@ -40,7 +40,7 @@ use min_identity::ADDRESS_LEN;
 use min_identity::{mldsa_verify, PrivateIdentity, PublicIdentity, ML_DSA_65_PUB_LEN};
 use min_packet::link::{
     blind_restore_fingerprint, compute_link_id, signalling_bytes, signed_data_for_proof_pq,
-    LinkProof, LinkRequest, MODE_AES256_CBC, RNS_MTU,
+    LinkProof, LinkRequest, RNS_MTU, SIGNALLING_MODE,
 };
 use min_packet::LINK_ID_LEN;
 use min_ratchet::pqxdh::{
@@ -114,7 +114,7 @@ pub fn build_pq_link_request(
         hops: 0,
         initiator_x25519_pub: bundle.x25519_pub,
         initiator_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
         restore_marker: None,
         initiator_mlkem_ek: Some(Box::new(bundle.mlkem_ek)),
     };
@@ -162,7 +162,7 @@ pub fn build_pq_restore_link_request(
         hops: 0,
         initiator_x25519_pub: bundle.x25519_pub,
         initiator_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
         restore_marker: Some(min_packet::link::RestoreMarker {
             epoch: fingerprint.epoch,
             salt,
@@ -205,7 +205,7 @@ pub fn respond_pq_link(
     let my_long_term_pub = me.public().to_bytes();
     let mut my_long_term_ed25519_pub = [0u8; 32];
     my_long_term_ed25519_pub.copy_from_slice(&my_long_term_pub[32..]);
-    let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+    let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
     let signed = signed_data_for_proof_pq(
         &link_id,
         &response.x25519_pub,

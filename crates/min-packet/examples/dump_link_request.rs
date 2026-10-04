@@ -18,7 +18,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::ADDRESS_LEN;
-use min_packet::link::{compute_link_id, signalling_bytes, LinkRequest, MODE_AES256_CBC, RNS_MTU};
+use min_packet::link::{compute_link_id, signalling_bytes, LinkRequest, RNS_MTU, SIGNALLING_MODE};
 
 fn parse_hex_array<const N: usize>(s: &str, label: &str) -> [u8; N] {
     let bytes = hex::decode(s).unwrap_or_else(|e| panic!("{label} не hex: {e}"));
@@ -71,7 +71,7 @@ fn main() {
     let signalling = if no_signalling {
         None
     } else {
-        Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC))
+        Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE))
     };
 
     let lr = LinkRequest {

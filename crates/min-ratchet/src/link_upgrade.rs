@@ -49,11 +49,11 @@ use std::time::Duration;
 
 use min_crypto::aead::{self, AEAD_MIN_WIRE_LEN};
 use min_crypto::hkdf_kdf::derive_array;
-use min_crypto::link::{LINK_DIR_INITIATOR, SESSION_KEY_LEN_AES256};
+use min_crypto::link::{LINK_DIR_INITIATOR, LINK_SESSION_BASE_LEN};
 use min_crypto::suite::{CryptoSuite, SUITE_TAG_XCHACHA_PQ_HYBRID};
 use min_identity::{
     compute_destination_hash_from_name_hash, mldsa_verify, Destination, PrivateIdentity,
-    PublicIdentity, ADDRESS_LEN, CORE_PUBLIC_LEN, ED25519_PUB_LEN, ED25519_SIG_LEN,
+    PublicIdentity, ADDRESS_LEN, CORE_PUBLIC_LEN, ED25519_PUB_LEN, ED25519_SIG_LEN, HYBRID_SIG_LEN,
     ML_DSA_65_SIG_LEN, NAME_HASH_LEN, X25519_PUB_LEN,
 };
 use sha2::{Digest, Sha256};
@@ -114,7 +114,6 @@ const FLAGS_LEN: usize = 1;
 const VERSIONS_LEN: usize = 1;
 const M1_LEN_FIELD_LEN: usize = 2;
 const DIGEST_LEN: usize = 32;
-const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;
 const PEER_CLAIM_LEN: usize = ADDRESS_LEN + ED25519_SIG_LEN;
 
 /// ANNOUNCE plaintext: header ‖ `m1_len` (u16 BE).
@@ -425,7 +424,7 @@ pub fn is_m1_len(len: u16) -> bool {
 /// The lane ticket both ends derive from `base'` after an upgrade (§17.2).
 /// One-way: showing it under the classical layer of a later Link reveals
 /// nothing of `base'`.
-pub fn lane_ticket(base: &[u8; SESSION_KEY_LEN_AES256]) -> [u8; LANE_TICKET_LEN] {
+pub fn lane_ticket(base: &[u8; LINK_SESSION_BASE_LEN]) -> [u8; LANE_TICKET_LEN] {
     *derive_array::<LANE_TICKET_LEN>(base, None, LANE_TICKET_INFO)
 }
 
@@ -586,15 +585,15 @@ fn derive_k_hs(
 /// `base' = HKDF-SHA256(ikm = hyb ‖ base_classic, salt = TH4, info = LINK_BASE_INFO)`.
 fn derive_link_base(
     hyb: &[u8; PQXDH_HYBRID_SECRET_LEN],
-    base_classic: &[u8; SESSION_KEY_LEN_AES256],
+    base_classic: &[u8; LINK_SESSION_BASE_LEN],
     th4: &[u8; DIGEST_LEN],
-) -> Zeroizing<[u8; SESSION_KEY_LEN_AES256]> {
+) -> Zeroizing<[u8; LINK_SESSION_BASE_LEN]> {
     let mut ikm = Zeroizing::new(Vec::with_capacity(
-        PQXDH_HYBRID_SECRET_LEN + SESSION_KEY_LEN_AES256,
+        PQXDH_HYBRID_SECRET_LEN + LINK_SESSION_BASE_LEN,
     ));
     ikm.extend_from_slice(hyb);
     ikm.extend_from_slice(base_classic);
-    derive_array::<SESSION_KEY_LEN_AES256>(&ikm, Some(th4), LINK_BASE_INFO)
+    derive_array::<LINK_SESSION_BASE_LEN>(&ikm, Some(th4), LINK_BASE_INFO)
 }
 
 // ───────────────────────────────── signatures ─────────────────────────────────
@@ -1176,7 +1175,7 @@ pub struct VerifiedPeer {
 /// A finished upgrade: the new Link base and the proved peer.
 pub struct UpgradeOutcome {
     /// `base'`, 64 bytes; replaces the Link key (§5.3).
-    pub base: Zeroizing<[u8; SESSION_KEY_LEN_AES256]>,
+    pub base: Zeroizing<[u8; LINK_SESSION_BASE_LEN]>,
     /// The peer, proved by Ed25519 and ML-DSA-65 over the transcript.
     pub peer: VerifiedPeer,
 }
@@ -1258,7 +1257,7 @@ impl std::fmt::Debug for InitiatorAwaitResp {
 /// I after M3 is built, waiting for M4.
 pub struct InitiatorAwaitDone {
     version: u8,
-    base: Zeroizing<[u8; SESSION_KEY_LEN_AES256]>,
+    base: Zeroizing<[u8; LINK_SESSION_BASE_LEN]>,
     peer: VerifiedPeer,
 }
 
@@ -1269,7 +1268,7 @@ impl InitiatorAwaitDone {
     }
 
     /// `base'`, to open M4 with before switching (§3.5 I2).
-    pub fn pending_base(&self) -> &[u8; SESSION_KEY_LEN_AES256] {
+    pub fn pending_base(&self) -> &[u8; LINK_SESSION_BASE_LEN] {
         &self.base
     }
 
@@ -1389,7 +1388,7 @@ pub fn initiator_on_m2(
     state: InitiatorAwaitResp,
     m2: &[u8],
     me: &PrivateIdentity,
-    base_classic: &[u8; SESSION_KEY_LEN_AES256],
+    base_classic: &[u8; LINK_SESSION_BASE_LEN],
 ) -> Result<(InitiatorAwaitDone, Vec<u8>), UpgradeError> {
     let InitiatorAwaitResp {
         tb,
@@ -1570,7 +1569,7 @@ pub fn responder_respond(
 pub fn responder_on_m3(
     state: ResponderAwaitFin,
     m3: &[u8],
-    base_classic: &[u8; SESSION_KEY_LEN_AES256],
+    base_classic: &[u8; LINK_SESSION_BASE_LEN],
 ) -> Result<(UpgradeOutcome, Vec<u8>), UpgradeError> {
     let opened = open_m3(m3, &state.link_id, state.version, &state.k_hs)?;
 
@@ -1736,7 +1735,7 @@ mod tests {
     const LR_X25519: [u8; X25519_PUB_LEN] = [0x21; X25519_PUB_LEN];
     const LR_ED25519: [u8; ED25519_PUB_LEN] = [0x22; ED25519_PUB_LEN];
     const LP_X25519: [u8; X25519_PUB_LEN] = [0x23; X25519_PUB_LEN];
-    const BASE_CLASSIC: [u8; SESSION_KEY_LEN_AES256] = [0x5A; SESSION_KEY_LEN_AES256];
+    const BASE_CLASSIC: [u8; LINK_SESSION_BASE_LEN] = [0x5A; LINK_SESSION_BASE_LEN];
     const V2: u8 = LINK_PQ_UPGRADE_V1 + 1;
     /// An ignorable flag bit (4–7): skipped by the codec, bound by the transcript.
     const IGNORABLE_BIT: u8 = 1 << 4;

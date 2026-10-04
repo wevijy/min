@@ -40,7 +40,7 @@ use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::{node_loop, EventSink, Metrics, NodeCommand, NodeContext, NodeEvent};
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, MODE_AES256_CBC, RNS_MTU,
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, RNS_MTU, SIGNALLING_MODE,
 };
 use min_packet::{AnnouncePacket, LinkRequest};
 use min_store::Store;
@@ -124,7 +124,7 @@ fn genuine_lp(lr: &LinkRequest, responder_long_term: &PrivateIdentity) -> LinkPr
     let responder_x25519_pub = ephemeral.public().encryption_pub_bytes();
     let mut responder_ed25519_pub = [0u8; 32];
     responder_ed25519_pub.copy_from_slice(&responder_long_term.public().to_bytes()[32..]);
-    let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+    let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
     let signed = signed_data_for_proof(
         &link_id,
         &responder_x25519_pub,
@@ -150,7 +150,7 @@ fn forged_lp(lr: &LinkRequest) -> LinkProof {
         hops: 0,
         signature: [0u8; 64],
         responder_x25519_pub: PrivateIdentity::generate().public().encryption_pub_bytes(),
-        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
         responder_mlkem_ct: None,
         responder_mldsa_sig: None,
     }

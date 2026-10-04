@@ -8,7 +8,7 @@ use crate::*;
 
 pub const DESTINATION_LEN: usize = ADDRESS_LEN;
 
-pub const SIGNATURE_LEN: usize = 64;
+pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 
 pub(crate) const HEADER_LEN: usize = DESTINATION_LEN + DESTINATION_LEN + SIGNATURE_LEN; // 112
 pub(crate) const MESSAGE_HASH_LEN: usize = 32;
@@ -345,13 +345,13 @@ pub const MAX_COMMIT_BYTES: u64 = 8192;
 /// обязаны уместиться в один залп.
 pub const MAX_COMMIT_CARRIED_BYTES: u64 = 48 * 1024;
 
-/// GROUP-FS F6 S4: Welcome-relay — owner шлёт существующим членам пары
-/// `[target_dest_hash, welcome_bytes]`. Получатель (current-epoch member
-/// той же группы) форвардит `min:mls_welcome` к target_dest_hash через
-/// path_table. Форма: msgpack `array[bin 16, bin ≤MAX_WELCOME_BYTES]`,
-/// зеркало `min:image` pair-as-array. Forge-protection: relay-payload
-/// принимается только от current-epoch member той же группы (peek
-/// group_id из welcome_bytes → group_registry membership-check).
+/// GROUP-FS F6 S4: Welcome-relay — owner шлёт существующим членам
+/// `[target_dest_hash, welcome_bytes, group_id]`. Получатель (current-epoch
+/// member той же группы) форвардит `min:mls_welcome` к target_dest_hash.
+/// Form: msgpack `array[bin DESTINATION_LEN, bin ≤cap, bin ≤MAX_GROUP_ID_BYTES]`
+/// (`fields::parse_welcome_relay_slice`). Forge-protection: relay-payload
+/// принимается только от current-epoch member той же группы (group_id →
+/// group_registry membership-check).
 pub(crate) const MIN_MLS_WELCOME_RELAY_KEY: &str = "min:mls_welcome_relay";
 
 /// GROUP-FS F5: MLS application-message — атомарная пара

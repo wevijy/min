@@ -1199,7 +1199,7 @@ impl ResourceLinkContext {
 
     /// P2-A.2: начать отправку офлайн-конверта как **delivery** Resource
     /// (propagation-нода → получатель), привязав к propagation `transient_id`.
-    /// По proof получателя [`on_link_packet`] вернёт `delivered_delivery =
+    /// По proof получателя [`Self::on_link_packet`] вернёт `delivered_delivery =
     /// Some(transient_id)` → caller удаляет хранимую запись (**delete-on-proof**).
     /// Отдельно от [`Self::start_send_tracked`]: у delivery нет outbox-строки,
     /// поэтому teardown/timeout НЕ эмитит `Failed` (конверт остаётся до

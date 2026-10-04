@@ -144,8 +144,8 @@ pub fn decompress_chunk(data: &[u8]) -> Result<Vec<u8>, BufferError> {
 ///
 /// EOF в RNS — ВСЕГДА отдельное пустое сообщение (`close()` `:268-279`
 /// ставит `_eof=True` и зовёт `write(b"")`); во время data-записей
-/// `_eof=False`. → data-чанки всегда `eof=false`, [`finish`](Self::
-/// finish) эмитит пустой `eof=true`. `close()`-sleep по RTT = I/O
+/// `_eof=False`. → data-чанки всегда `eof=false`, [`finish`](Self::finish)
+/// эмитит пустой `eof=true`. `close()`-sleep по RTT = I/O
 /// драйвера (sans-io), чистая wire-часть = этот эмит.
 #[derive(Debug, Clone)]
 pub struct RawChannelWriter {

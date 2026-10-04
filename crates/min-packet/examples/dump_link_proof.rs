@@ -21,8 +21,8 @@
 use min_crypto::derive_session_key;
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest,
-    MODE_AES256_CBC, RNS_MTU,
+    compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, LinkRequest, RNS_MTU,
+    SIGNALLING_MODE,
 };
 
 fn parse_hex_array<const N: usize>(s: &str, label: &str) -> [u8; N] {
@@ -98,7 +98,7 @@ fn main() {
         hops: 0,
         initiator_x25519_pub: init_xpub,
         initiator_ed25519_pub: init_edpub,
-        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
         restore_marker: None,
         initiator_mlkem_ek: None,
     };
@@ -121,7 +121,7 @@ fn main() {
     let derived_key = derive_session_key(&shared, &link_id);
 
     // 6. signed_data + signature (long-term identity sig key).
-    let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+    let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
     let signed_data = signed_data_for_proof(
         &link_id,
         &responder_x25519_pub,

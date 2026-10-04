@@ -12,7 +12,8 @@
 //!   через `BasicCredential` поверх raw Ed25519-pubkey (A-S4) без новых ключей;
 //! - ChaCha20-Poly1305 — 256-битный AEAD (TLS 1.3 / Signal / IETF), полностью
 //!   укладывается в принцип «симметрика не слабее AES-256»
-//!   на inner-уровне ratchet'а (outer Token остаётся AES-256-CBC);
+//!   на inner-уровне ratchet'а (the outer layer is XChaCha20-Poly1305 under
+//!   suite `0x02`);
 //! - метка «128» в имени ciphersuite относится к классической security-strength
 //!   X25519/SHA-256, не к длине AEAD-ключа (см. RFC 9420 §17.1).
 //!

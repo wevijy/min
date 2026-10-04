@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Wire-формат Reticulum-пакетов и HDLC-кадрирование для TCP-транспорта.
 //!
-//! Шаг 1b покрывает только тип пакета `ANNOUNCE` без ratchet и без поддержки
-//! `HEADER_2` (transport-relay). Этого достаточно для smoke-test'а wire-compat
-//! с reference Python `rnsd` через TCP.
+//! Packet types follow Reticulum's layout; the cryptography inside them does
+//! not (suite `0x02`, `min_crypto::suite`), so the wire is not RNS-compatible.
 //!
 //! Reference (читается как описание формата, код не копируется):
 //! `python-rns/RNS/Packet.py`, `python-rns/RNS/Destination.py::announce`,
@@ -44,8 +43,8 @@ pub use identify::{
 };
 pub use link::{
     compute_link_id, parse_signalling, signalling_bytes, signed_data_for_proof, LinkParseError,
-    LinkProof, LinkRequest, LINK_ID_LEN, LRPROOF_CONTEXT, LR_CONTEXT_NONE, MODE_AES256_CBC,
-    RNS_MTU, SIGNALLING_LEN,
+    LinkProof, LinkRequest, LINK_ID_LEN, LRPROOF_CONTEXT, LR_CONTEXT_NONE, RNS_MTU, SIGNALLING_LEN,
+    SIGNALLING_MODE,
 };
 pub use lrrtt::{decode_rtt, encode_rtt, LrrttError, LRRTT_CONTEXT};
 pub use mtu::{

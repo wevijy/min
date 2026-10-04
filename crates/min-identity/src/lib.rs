@@ -87,6 +87,8 @@ pub const ED25519_PUB_LEN: usize = 32;
 /// источник для всех слоёв (`min-packet` announce/proof/identify/link,
 /// `min-crypto` group, `min-lxmf`), где она раньше объявлялась заново.
 pub const ED25519_SIG_LEN: usize = 64;
+/// Length of a hybrid signature: Ed25519 (64) ‖ ML-DSA-65 (3309).
+pub const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + ML_DSA_65_SIG_LEN;
 
 /// Длина classic-части публичной identity: X25519 pub (32) ‖ Ed25519 pub (32).
 ///
@@ -239,7 +241,7 @@ impl PrivateIdentity {
     ///
     /// SEC-4: возвращает `Zeroizing<[u8;64]>` — буфер зануляется при drop,
     /// даже если caller просто прочитал срез через Deref. Промежуточные
-    /// `.to_bytes()` от dalek (stack [u8;32]) — тоже Zeroizing-обёрнуты.
+    /// `.to_bytes()` от dalek (stack `[u8; 32]`) — тоже Zeroizing-обёрнуты.
     pub fn private_bytes(&self) -> Zeroizing<[u8; 64]> {
         let mut out = Zeroizing::new([0u8; 64]);
         let enc = Zeroizing::new(self.enc_secret.to_bytes());
@@ -310,7 +312,7 @@ impl PrivateIdentity {
     }
 
     /// Общий примитив: HKDF-expand 32 байт из Ed25519 sign-seed под заданным
-    /// `info` (domain-separation). Единственная реализация — [`mldsa_signing_key`]
+    /// `info` (domain-separation). Единственная реализация — [`Self::mldsa_signing_key`]
     /// и [`Self::mlkem_derivation_seed`] отличаются только доменом.
     fn derive_seed32(&self, info: &[u8]) -> Zeroizing<[u8; 32]> {
         let sign_seed = self.sign_key_bytes();

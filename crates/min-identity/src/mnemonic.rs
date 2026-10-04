@@ -116,7 +116,7 @@ impl PrivateIdentity {
     ///
     /// SEC-4: локальная entropy и derived seed'ы обёрнуты Zeroizing —
     /// зануляются по выходу. `from_seeds` сам зануляет свои аргументы
-    /// (Copy-копии [u8;32]).
+    /// (Copy-копии `[u8; 32]`).
     pub fn from_mnemonic(phrase: &str) -> Result<Self, MnemonicError> {
         let entropy = phrase_to_entropy(phrase)?;
         // SEC-4 follow-up: derive_seeds возвращает ([u8;32],[u8;32]) —

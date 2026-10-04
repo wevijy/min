@@ -20,7 +20,7 @@ use min_identity::ADDRESS_LEN;
 use min_identity::{PrivateIdentity, PublicIdentity};
 use min_packet::link::{
     blind_restore_fingerprint, compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof,
-    LinkRequest, RestoreMarker, MODE_AES256_CBC, RNS_MTU,
+    LinkRequest, RestoreMarker, RNS_MTU, SIGNALLING_MODE,
 };
 use min_ratchet::StateFingerprint;
 use rand::Rng;
@@ -66,7 +66,7 @@ pub fn build_direct_link_request(
         hops: 0,
         initiator_x25519_pub: my_x25519_pub,
         initiator_ed25519_pub: my_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
         restore_marker: None,
         initiator_mlkem_ek: None, // S6-A4b: PQ-leg wiring в Link-SM
     };
@@ -119,7 +119,7 @@ pub fn build_restore_link_request(
         hops: 0,
         initiator_x25519_pub: my_x25519_pub,
         initiator_ed25519_pub: my_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
         restore_marker: Some(RestoreMarker {
             epoch: fingerprint.epoch,
             salt,
@@ -189,7 +189,7 @@ mod tests {
         let shared = resp_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
         let derived = min_crypto::derive_session_key(&shared, &link_id);
 
-        let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+        let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
         let signed = signed_data_for_proof(
             &link_id,
             &resp_x25519_pub,

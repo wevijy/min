@@ -37,7 +37,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::{Config, TransportMode};
 use min_node::{node_loop, EventSink, Metrics, MetricsSnapshot, NodeContext, NodeEvent};
-use min_packet::link::{signalling_bytes, MODE_AES256_CBC, RNS_MTU};
+use min_packet::link::{signalling_bytes, RNS_MTU, SIGNALLING_MODE};
 use min_packet::{
     AnnouncePacket, DataPacket, LinkProof, LinkRequest, PathRequest, ProofKind, ProofPacket,
 };
@@ -243,7 +243,7 @@ fn link_request_to(dest_hash: [u8; min_identity::ADDRESS_LEN], hops: u8) -> Link
         hops,
         initiator_x25519_pub: [0x11; 32],
         initiator_ed25519_pub: [0x22; 32],
-        signalling: Some(signalling_bytes(RNS_MTU, MODE_AES256_CBC)),
+        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
         restore_marker: None,
         initiator_mlkem_ek: None,
     }
@@ -254,7 +254,7 @@ fn link_request_to(dest_hash: [u8; min_identity::ADDRESS_LEN], hops: u8) -> Link
 /// ТРЕТЬЕЙ проверке и до hop-гейта рука не дойдёт.
 fn signed_link_proof(responder: &PrivateIdentity, link_id: [u8; 16], hops: u8) -> LinkProof {
     let responder_x25519_pub = [0x66u8; 32];
-    let signalling = signalling_bytes(RNS_MTU, MODE_AES256_CBC);
+    let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
     let long_term = responder.public().to_bytes();
     let mut responder_ed25519 = [0u8; 32];
     responder_ed25519.copy_from_slice(&long_term[32..]);

@@ -5,19 +5,20 @@
 //!
 //! После X25519 ECDH между ephemeral X25519 ключами обеих сторон Link'а,
 //! shared_key (32 байта) пропускается через HKDF-SHA256 с
-//! `salt = link_id` (16 байт) и пустым `info`. Длина derived key —
-//! 64 байта для `MODE_AES256_CBC` (32 байта HMAC + 32 байта AES-256).
+//! `salt = link_id` (16 байт) и пустым `info`. The derived base is 64 bytes,
+//! the length RNS takes for its `MODE_AES256_CBC` key (HMAC half + AES half).
 //!
-//! В RNS этим ключом шифрует `Token` (`RNS/Link.py::encrypt`); здесь из него
-//! выводится ключ Link AEAD ([`seal_link`]).
+//! In RNS that key drives `Token` (`RNS/Link.py::encrypt`); here the Link AEAD
+//! key is derived from it ([`seal_link`]).
 
 use crate::aead::{self, AeadError};
 use crate::hkdf_kdf::derive_array;
 use crate::suite::CryptoSuite;
 use zeroize::Zeroizing;
 
-/// Длина derived session key для `MODE_AES256_CBC` (наш default).
-pub const SESSION_KEY_LEN_AES256: usize = 64;
+/// Length of the Link session base, the HKDF output the Link AEAD key and the
+/// Resource stream key are derived from.
+pub const LINK_SESSION_BASE_LEN: usize = 64;
 
 /// `dir`-байт AAD: пакет отправлен Initiator'ом Link-сессии.
 pub const LINK_DIR_INITIATOR: u8 = 0;
@@ -36,7 +37,7 @@ const LINK_AAD_LEN: usize = 16 + 1 + 1;
 /// surgical-вывод под-ключа (как wrapper выводил mac-key), ортогональный
 /// wire-layout. `base` уже link-bound (HKDF из `shared‖link_id`), поэтому
 /// salt не нужен.
-fn derive_link_aead_key(base: &[u8; SESSION_KEY_LEN_AES256]) -> Zeroizing<[u8; 32]> {
+fn derive_link_aead_key(base: &[u8; LINK_SESSION_BASE_LEN]) -> Zeroizing<[u8; 32]> {
     derive_array::<32>(base, None, LINK_AEAD_INFO)
 }
 
@@ -68,7 +69,7 @@ fn link_aad(link_id: &[u8; 16], dir: u8, flags: u8) -> [u8; LINK_AAD_LEN] {
 /// `flags` = wrapper-флаги (0 для keepalive/identify/linkclose; MLS-флаги для
 /// ratchet) — остаются cleartext на wire для диспетча, но аутентифицированы AAD.
 pub fn seal_link(
-    base: &[u8; SESSION_KEY_LEN_AES256],
+    base: &[u8; LINK_SESSION_BASE_LEN],
     link_id: &[u8; 16],
     dir: u8,
     flags: u8,
@@ -90,7 +91,7 @@ pub fn seal_link(
 /// `flags` читаются из cleartext-байта wire и проверяются через AAD (подмена →
 /// `AeadError::Decrypt`). Fail-closed по suite_tag (legacy/unknown ⇒ `Err`).
 pub fn open_link(
-    base: &[u8; SESSION_KEY_LEN_AES256],
+    base: &[u8; LINK_SESSION_BASE_LEN],
     link_id: &[u8; 16],
     dir: u8,
     wire: &[u8],
@@ -127,7 +128,7 @@ pub fn open_link(
 /// the hash of the plaintext, so one keystream only ever covers one
 /// plaintext; a repeated transfer leaks that it repeats, nothing more.
 pub fn xor_resource_stream(
-    base: &[u8; SESSION_KEY_LEN_AES256],
+    base: &[u8; LINK_SESSION_BASE_LEN],
     resource_hash: &[u8; 32],
     stream: &mut [u8],
 ) {
@@ -167,15 +168,15 @@ pub fn link_nonce_of(wire: &[u8]) -> Option<[u8; aead::AEAD_NONCE_LEN]> {
 /// ```
 ///
 /// `link_id` вычисляется из LinkRequest (`min_packet::link::compute_link_id`),
-/// одинаково обеими сторонами. Возвращаемые 64 байта — `signing_key (32) || encryption_key (32)`
-/// в порядке, ожидаемом `Token::new` для 64-байтового ключа.
+/// одинаково обеими сторонами. The 64 bytes are the session base the Link
+/// keys are derived from ([`LINK_SESSION_BASE_LEN`]).
 pub fn derive_session_key(
     shared_x25519: &[u8; 32],
     link_id: &[u8; 16],
-) -> [u8; SESSION_KEY_LEN_AES256] {
+) -> [u8; LINK_SESSION_BASE_LEN] {
     // Публичная сигнатура остаётся сырым массивом (8 внешних call-сайтов);
     // intermediate зануляется типом Zeroizing внутри derive_array.
-    *derive_array::<SESSION_KEY_LEN_AES256>(shared_x25519, Some(link_id), b"")
+    *derive_array::<LINK_SESSION_BASE_LEN>(shared_x25519, Some(link_id), b"")
 }
 
 #[cfg(test)]
@@ -213,7 +214,7 @@ mod tests {
         assert_eq!(key.len(), 64);
     }
 
-    const BASE: [u8; SESSION_KEY_LEN_AES256] = [0x5A; SESSION_KEY_LEN_AES256];
+    const BASE: [u8; LINK_SESSION_BASE_LEN] = [0x5A; LINK_SESSION_BASE_LEN];
     const LID: [u8; 16] = [0x11; 16];
 
     #[test]
@@ -239,13 +240,13 @@ mod tests {
 
     #[test]
     fn resource_stream_depends_on_key_and_hash() {
-        let run = |base: &[u8; SESSION_KEY_LEN_AES256], hash: &[u8; 32]| {
+        let run = |base: &[u8; LINK_SESSION_BASE_LEN], hash: &[u8; 32]| {
             let mut stream = vec![0u8; 64];
             xor_resource_stream(base, hash, &mut stream);
             stream
         };
         let reference = run(&BASE, &[0x42; 32]);
-        assert_ne!(run(&[0x5B; SESSION_KEY_LEN_AES256], &[0x42; 32]), reference);
+        assert_ne!(run(&[0x5B; LINK_SESSION_BASE_LEN], &[0x42; 32]), reference);
         assert_ne!(run(&BASE, &[0x43; 32]), reference);
         // Only the first 24 bytes of the hash are the nonce.
         let mut tail = [0x42; 32];
