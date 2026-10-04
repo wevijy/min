@@ -226,3 +226,179 @@ fn a_rejoin_on_a_locked_store_saves_over_the_tombstone_at_unlock() {
     );
     let _ = std::fs::remove_file(path);
 }
+
+// ── The journal: the process dies before the unlock ─────────────────────
+
+const NOW_MS: i64 = 1_800_000_000_000;
+
+/// The next start: a fresh store handle on the same file, unlocked, the
+/// journal applied before the restore.
+fn start_again(
+    me: &PrivateIdentity,
+    path: &std::path::Path,
+    gid: &[u8],
+) -> (usize, Option<u64>, i64) {
+    let mut store = min_store::Store::open(path, Some(DEK)).expect("reopen");
+    let applied = GroupRegistry::apply_journal(me, &mut store);
+    let epoch = restarted_epoch(me, &store, gid);
+    (applied, epoch, store.spool_count().expect("spool_count"))
+}
+
+#[test]
+fn a_welcome_taken_locked_survives_a_death_before_unlock() {
+    let mut fx = invite_bob();
+    let (mut bob_store, path) = sealed_store("journal_welcome");
+    bob_store.lock();
+    fx.bob_reg
+        .handle_welcome(&fx.bob, &fx.welcome, None, &mut bob_store)
+        .expect("join");
+    let ram_epoch = fx
+        .bob_reg
+        .session_mut(&fx.gid)
+        .expect("joined")
+        .current_epoch();
+    assert_eq!(
+        fx.bob_reg
+            .journal_unsaved(&bob_store, &fx.bob, true, NOW_MS),
+        1
+    );
+    assert_eq!(
+        fx.bob_reg
+            .journal_unsaved(&bob_store, &fx.bob, true, NOW_MS),
+        0,
+        "once per change"
+    );
+    drop(fx.bob_reg);
+    drop(bob_store);
+
+    assert_eq!(
+        start_again(&fx.bob, &path, &fx.gid),
+        (1, Some(ram_epoch), 0),
+        "(applied, epoch after restart, spool rows left)"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn with_background_delivery_off_nothing_is_journaled() {
+    let mut fx = invite_bob();
+    let (mut bob_store, path) = sealed_store("journal_off");
+    bob_store.lock();
+    fx.bob_reg
+        .handle_welcome(&fx.bob, &fx.welcome, None, &mut bob_store)
+        .expect("join");
+    assert_eq!(
+        fx.bob_reg
+            .journal_unsaved(&bob_store, &fx.bob, false, NOW_MS),
+        0
+    );
+    drop(fx.bob_reg);
+    drop(bob_store);
+
+    assert_eq!(start_again(&fx.bob, &path, &fx.gid), (0, None, 0));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_second_locked_change_replaces_the_journal_row() {
+    let mut fx = invite_bob();
+    let (mut bob_store, path) = sealed_store("journal_commit");
+    fx.bob_reg
+        .handle_welcome(&fx.bob, &fx.welcome, None, &mut bob_store)
+        .expect("join");
+    bob_store.lock();
+    // A first locked change: Bob learns a credential map entry.
+    let carol = PrivateIdentity::generate();
+    let carol_src: [u8; ADDRESS_LEN] = carol.public().hash();
+    let mut carol_reg = GroupRegistry::new();
+    fx.alice_reg
+        .register_pending_invite(&fx.alice, &fx.gid, carol_src, 2_000)
+        .expect("invite carol");
+    let carol_kp = carol_reg
+        .handle_kp_request(&carol, fx.alice.public().hash(), 2_000)
+        .expect("kp_req");
+    let out = fx
+        .alice_reg
+        .handle_kp_response(carol_src, &carol_kp, &mut fx.alice_store)
+        .expect("kp_resp")
+        .expect("commit");
+    let alice_dest = owner_dest_hash(&fx.alice);
+    fx.bob_reg
+        .apply_commit_for_group(
+            &fx.bob,
+            &out.commit_bytes,
+            &alice_dest,
+            &alice_dest,
+            &fx.alice.public().sign_pub_bytes(),
+            &mut bob_store,
+            0,
+        )
+        .expect("commit")
+        .expect("applied");
+    assert_eq!(
+        fx.bob_reg
+            .journal_unsaved(&bob_store, &fx.bob, true, NOW_MS),
+        1
+    );
+    assert_eq!(bob_store.spool_count().expect("count"), 1);
+
+    // A second locked Commit: Alice removes Carol.
+    let removed = fx
+        .alice_reg
+        .remove_member(&fx.alice, &fx.gid, carol_src, &mut fx.alice_store)
+        .expect("remove carol");
+    fx.bob_reg
+        .apply_commit_for_group(
+            &fx.bob,
+            &removed.commit_bytes,
+            &alice_dest,
+            &alice_dest,
+            &fx.alice.public().sign_pub_bytes(),
+            &mut bob_store,
+            0,
+        )
+        .expect("commit 2")
+        .expect("applied 2");
+    let ram_epoch = fx
+        .bob_reg
+        .session_mut(&fx.gid)
+        .expect("member")
+        .current_epoch();
+    assert_eq!(
+        fx.bob_reg
+            .journal_unsaved(&bob_store, &fx.bob, true, NOW_MS),
+        1
+    );
+    assert_eq!(
+        bob_store.spool_count().expect("count"),
+        1,
+        "the newer row replaced the older"
+    );
+    drop(fx.bob_reg);
+    drop(bob_store);
+
+    assert_eq!(
+        start_again(&fx.bob, &path, &fx.gid),
+        (1, Some(ram_epoch), 0)
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn the_save_at_unlock_uses_up_the_journal_row() {
+    let mut fx = invite_bob();
+    let (mut bob_store, path) = sealed_store("journal_unlock");
+    bob_store.lock();
+    fx.bob_reg
+        .handle_welcome(&fx.bob, &fx.welcome, None, &mut bob_store)
+        .expect("join");
+    assert_eq!(
+        fx.bob_reg
+            .journal_unsaved(&bob_store, &fx.bob, true, NOW_MS),
+        1
+    );
+    bob_store.unlock(DEK);
+    assert_eq!(fx.bob_reg.persist_unsaved(&mut bob_store), 1);
+    assert_eq!(bob_store.spool_count().expect("count"), 0);
+    let _ = std::fs::remove_file(path);
+}

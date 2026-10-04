@@ -1244,6 +1244,50 @@ fn a_pair_taken_locked_is_lost_on_restart_and_the_next_message_resent() {
     }
 }
 
+/// (ж), the spec's version: B locks at 20 s and takes the Welcome locked at
+/// 30 s; the process dies and B starts again unlocked at 100 s, never having
+/// been unlocked. `journal`: the scene as it stands. The group message at
+/// 120 s reaches B only if the group survived the death (TASK-252).
+fn scene_locked_welcome() -> String {
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_locked_welcome\"")
+        .replace(
+            "[[schedule]]\nat_ms = 30000\naction = \"group_create\"",
+            "[[schedule]]\nat_ms = 20000\naction = \"node_lock\"\nnode = 2\n\n\
+             [[schedule]]\nat_ms = 30000\naction = \"group_create\"",
+        )
+        .replace(
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 100000\naction = \"node_restart\"\nnode = 2\n\n",
+        )
+}
+
+/// (ж) per the spec: a group joined on a locked store survives a process
+/// death before the unlock — the journal row sealed to B's epoch 0 is
+/// applied at the start — and the next group message is delivered.
+#[test]
+fn a_group_joined_locked_survives_a_restart_before_unlock() {
+    let toml = scene_locked_welcome();
+    assert_eq!(toml.matches("node_lock").count(), 1, "scene: one lock");
+    assert_eq!(
+        toml.matches("node_restart").count(),
+        1,
+        "scene: one restart"
+    );
+    assert_eq!(toml.matches("group_send").count(), 1, "scene: one message");
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: restarts at B={:?} delivered at={:?} catchup_unheld at B={}",
+            out.b_restarted_at, out.delivered_at, b.group_catchup_unheld,
+        );
+        assert_eq!(out.b_restarted_at, [100_000], "seed {seed}: one restart");
+        assert_eq!(out.delivered, 1, "seed {seed}: the message delivered once");
+        assert_eq!(b.group_catchup_unheld, 0, "seed {seed}: B holds the group");
+    }
+}
+
 /// Three days, the drift of (м″).
 const THREE_DAYS_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 

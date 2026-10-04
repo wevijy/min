@@ -536,6 +536,27 @@ fn spool_row_allowance(record_bytes: usize) -> i64 {
 /// Resource-over-Link крупных вложений (`ingest_link_lxmf` — follow-up закрыт,
 /// `me`/toggle протянуты в сигнатуру). `SpoolRecord` v2 несёт вложение ⇒ drain
 /// восстановит. См. `crate::spool` (module doc).
+/// A message the group handlers consume. A locked store must not spool it
+/// as a 1-1 row: the row keeps none of these fields, and the MLS handshake
+/// would be lost with them. One list for both spool sites — the copies had
+/// drifted, and the fragments of a Welcome cut over the MTU were spooled
+/// with the join they carried (TASK-252, scene (ж) in `min-sim`).
+fn carries_group_meta(lxmf: &min_lxmf::LxmfMessage) -> bool {
+    lxmf.kp_request
+        || lxmf.kp_response.is_some()
+        || lxmf.mls_welcome.is_some()
+        || lxmf.mls_commit.is_some()
+        || lxmf.group_msg.is_some()
+        || lxmf.group_catchup.is_some()
+        || lxmf.group_ack.is_some()
+        || lxmf.group_meta_frag.is_some()
+        || lxmf.member_block.is_some()
+        || lxmf.welcome_relay.is_some()
+        || lxmf.mls_left.is_some()
+        || lxmf.mls_kicked.is_some()
+        || lxmf.qr_invite_token.is_some()
+}
+
 fn spool_locked_inbound(
     store: &min_store::Store,
     insert_err: &min_store::StoreError,
@@ -1122,17 +1143,7 @@ pub fn handle_incoming_data_paired(
                     // over-Link (крупные вложения) теперь спулится симметрично —
                     // `ingest_link_lxmf` зовёт тот же `spool_locked_inbound`.
                     Err(e) => {
-                        let is_group_related = lxmf.kp_request
-                            || lxmf.kp_response.is_some()
-                            || lxmf.mls_welcome.is_some()
-                            || lxmf.mls_commit.is_some()
-                            || lxmf.group_msg.is_some()
-                            || lxmf.group_catchup.is_some()
-                            || lxmf.welcome_relay.is_some()
-                            || lxmf.mls_left.is_some()
-                            || lxmf.mls_kicked.is_some()
-                            || lxmf.qr_invite_token.is_some();
-                        if is_group_related {
+                        if carries_group_meta(&lxmf) {
                             warn!(error = %e,
                                 "inbox_insert Locked для group-meta — drop (спул+\
                                  suppress сломал бы MLS-handshake в фоне)");
@@ -1317,17 +1328,7 @@ pub fn ingest_link_lxmf(
                     // handshake на возвращённом `lxmf` независимо от inbox, а
                     // empty-content спул дал бы фантомную нотиф+пустую строку.
                     Err(e) => {
-                        let is_group_related = lxmf.kp_request
-                            || lxmf.kp_response.is_some()
-                            || lxmf.mls_welcome.is_some()
-                            || lxmf.mls_commit.is_some()
-                            || lxmf.group_msg.is_some()
-                            || lxmf.group_catchup.is_some()
-                            || lxmf.welcome_relay.is_some()
-                            || lxmf.mls_left.is_some()
-                            || lxmf.mls_kicked.is_some()
-                            || lxmf.qr_invite_token.is_some();
-                        if is_group_related {
+                        if carries_group_meta(&lxmf) {
                             warn!(error = %e,
                                 "resource-lxmf inbox_insert Locked для group-meta \
                                  — drop (group-meta handler обрабатывает отдельно)");

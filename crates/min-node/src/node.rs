@@ -3861,6 +3861,9 @@ pub async fn node_loop<T: Transport>(
             let nonce_load = store
                 .nonce_journal_load_recent(clock.unix_ms_i64(), crate::nonce_cache::DEFAULT_TTL_MS);
             let mut group_registry = crate::group_session::GroupRegistry::new();
+            // TASK-252: group state a dead run journaled while locked.
+            let mut store = store;
+            crate::group_session::GroupRegistry::apply_journal(&me_boot, &mut store);
             let group_restore = group_registry.restore_from_store(&me_boot, &store);
             (
                 store,
@@ -4516,6 +4519,16 @@ pub async fn node_loop<T: Transport>(
         state
             .pairs
             .schedule(tokio::time::Instant::now(), state.store.is_locked());
+        // TASK-252: group state a locked store refused goes to the spool as a
+        // sealed journal row before the loop waits again, so a process death
+        // before the unlock does not lose it. Every path that changes a group
+        // — inbound, a command, a tick — ends a turn here.
+        state.group_registry.journal_unsaved(
+            &state.store,
+            &me,
+            state.background_delivery,
+            clock.unix_ms_i64(),
+        );
         // Boot, the tick, unlock and serving part B all rotate; reading the
         // epoch here, once per turn, keeps the gauge true for each of them.
         if let Some(sink) = &events_tx {
@@ -5970,6 +5983,10 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
                 drain_group_row(store, id, &g);
                 continue;
             }
+            // TASK-252: a journal row is not inbound. The save that lands
+            // removes it (`persist_unsaved` right after this drain), and a
+            // start applies what a dead run left.
+            Ok(crate::spool::SpoolEntry::GroupState(_)) => continue,
             Err(e) => {
                 warn!(error = %e, spool_id = id,
                     "FT-net4: spool unseal/decode failed — удаляю poison-строку");

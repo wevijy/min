@@ -48,6 +48,16 @@
 //!   | group_id: u32 BE len + bytes | sender_key: u32 BE len + bytes
 //!   | body: u32 BE len + bytes
 //! ```
+//!
+//! TASK-252: the state of a group a locked store refused to save rides the
+//! spool too, as a [`GroupStateSpoolRecord`] under [`SPOOL_GROUP_STATE_VER`].
+//! It is a journal, not an inbound row: the drain leaves it, the next save
+//! that lands removes it, and the next start applies what is left:
+//! ```text
+//! 0x53 | epoch(u64 BE,8) | base_version(u64 BE,8) | flags(u8: bit0
+//!   previous_membership, bit1 prior_unread) | group_id: u32 BE len + bytes
+//!   | credential_pk: u32 BE len + bytes | blob: u32 BE len + bytes
+//! ```
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
@@ -65,6 +75,10 @@ const SPOOL_VER_LEGACY: u8 = 1;
 /// TASK-219: the tag of a group message row ('G'), apart from the LXMF
 /// versions.
 const SPOOL_GROUP_VER: u8 = 0x47;
+/// TASK-252: the tag of a group state row ('S').
+const SPOOL_GROUP_STATE_VER: u8 = 0x53;
+const STATE_FLAG_PREVIOUS_MEMBERSHIP: u8 = 0b01;
+const STATE_FLAG_PRIOR_UNREAD: u8 = 0b10;
 
 #[derive(Debug, Error)]
 pub enum SpoolError {
@@ -243,20 +257,96 @@ impl GroupSpoolRecord {
     }
 }
 
-/// One spool row, either kind.
+/// TASK-252: the state of a group a locked store refused to save — what
+/// `Store::mls_group_save_cas` takes. `base_version` is the row version the
+/// state was built on; `prior_unread` says that row was never read (a join
+/// on a locked store), so the base is unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupStateSpoolRecord {
+    pub group_id: Vec<u8>,
+    pub credential_pk: Vec<u8>,
+    pub blob: Vec<u8>,
+    pub epoch: u64,
+    pub base_version: u64,
+    pub previous_membership: bool,
+    pub prior_unread: bool,
+}
+
+impl GroupStateSpoolRecord {
+    /// Serialize as the group state row of the module doc.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(
+            1 + 17 + 12 + self.group_id.len() + self.credential_pk.len() + self.blob.len(),
+        );
+        out.push(SPOOL_GROUP_STATE_VER);
+        out.extend_from_slice(&self.epoch.to_be_bytes());
+        out.extend_from_slice(&self.base_version.to_be_bytes());
+        let mut flags = 0u8;
+        if self.previous_membership {
+            flags |= STATE_FLAG_PREVIOUS_MEMBERSHIP;
+        }
+        if self.prior_unread {
+            flags |= STATE_FLAG_PRIOR_UNREAD;
+        }
+        out.push(flags);
+        for field in [&self.group_id, &self.credential_pk, &self.blob] {
+            out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            out.extend_from_slice(field);
+        }
+        out
+    }
+
+    /// Parse a group state row back; loud on any cut, unknown flag or
+    /// trailing byte.
+    pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
+        let mut c = Cursor { buf, pos: 0 };
+        let ver = c.u8()?;
+        if ver != SPOOL_GROUP_STATE_VER {
+            return Err(SpoolError::BadVersion(ver));
+        }
+        let epoch = u64::from_be_bytes(c.take(8)?.try_into().unwrap());
+        let base_version = u64::from_be_bytes(c.take(8)?.try_into().unwrap());
+        let flags = c.u8()?;
+        if flags & !(STATE_FLAG_PREVIOUS_MEMBERSHIP | STATE_FLAG_PRIOR_UNREAD) != 0 {
+            return Err(SpoolError::BadRecord("unknown state flags"));
+        }
+        let mut blob = || -> Result<Vec<u8>, SpoolError> {
+            let len = c.u32_len()?;
+            Ok(c.take(len)?.to_vec())
+        };
+        let (group_id, credential_pk, state) = (blob()?, blob()?, blob()?);
+        if c.pos != buf.len() {
+            return Err(SpoolError::BadRecord("trailing bytes"));
+        }
+        Ok(GroupStateSpoolRecord {
+            group_id,
+            credential_pk,
+            blob: state,
+            epoch,
+            base_version,
+            previous_membership: flags & STATE_FLAG_PREVIOUS_MEMBERSHIP != 0,
+            prior_unread: flags & STATE_FLAG_PRIOR_UNREAD != 0,
+        })
+    }
+}
+
+/// One spool row, any kind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpoolEntry {
     Lxmf(SpoolRecord),
     Group(GroupSpoolRecord),
+    GroupState(GroupStateSpoolRecord),
 }
 
 impl SpoolEntry {
     /// Tell the kind by the first byte and parse it.
     pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
-        if buf.first() == Some(&SPOOL_GROUP_VER) {
-            GroupSpoolRecord::decode(buf).map(Self::Group)
-        } else {
-            SpoolRecord::decode(buf).map(Self::Lxmf)
+        match buf.first() {
+            Some(&SPOOL_GROUP_VER) => GroupSpoolRecord::decode(buf).map(Self::Group),
+            Some(&SPOOL_GROUP_STATE_VER) => {
+                GroupStateSpoolRecord::decode(buf).map(Self::GroupState)
+            }
+            _ => SpoolRecord::decode(buf).map(Self::Lxmf),
         }
     }
 }
@@ -271,6 +361,14 @@ pub fn seal_to_self(me: &PrivateIdentity, rec: &SpoolRecord) -> Result<Vec<u8>, 
 pub fn seal_group_to_self(
     me: &PrivateIdentity,
     rec: &GroupSpoolRecord,
+) -> Result<Vec<u8>, SpoolError> {
+    seal_encoded_to_self(me, &rec.encode())
+}
+
+/// [`seal_to_self`] for a group state row (TASK-252).
+pub fn seal_group_state_to_self(
+    me: &PrivateIdentity,
+    rec: &GroupStateSpoolRecord,
 ) -> Result<Vec<u8>, SpoolError> {
     seal_encoded_to_self(me, &rec.encode())
 }
@@ -507,7 +605,54 @@ mod tests {
     fn the_group_tag_is_none_of_the_lxmf_versions() {
         for ver in [SPOOL_VER, SPOOL_VER_ATTACH, SPOOL_VER_LEGACY] {
             assert_ne!(ver, SPOOL_GROUP_VER);
+            assert_ne!(ver, SPOOL_GROUP_STATE_VER);
         }
+        assert_ne!(SPOOL_GROUP_VER, SPOOL_GROUP_STATE_VER);
+    }
+
+    fn group_state() -> GroupStateSpoolRecord {
+        GroupStateSpoolRecord {
+            group_id: vec![0x11; 16],
+            credential_pk: vec![0x22; 32],
+            blob: vec![0x33; 300],
+            epoch: 7,
+            base_version: 3,
+            previous_membership: true,
+            prior_unread: false,
+        }
+    }
+
+    #[test]
+    fn a_group_state_row_seals_and_opens_as_itself() {
+        let me = PrivateIdentity::generate();
+        for prior_unread in [false, true] {
+            let rec = GroupStateSpoolRecord {
+                prior_unread,
+                ..group_state()
+            };
+            let sealed = seal_group_state_to_self(&me, &rec).expect("seal");
+            assert_eq!(
+                unseal(&me, &sealed).expect("unseal"),
+                SpoolEntry::GroupState(rec)
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_state_row_is_loud_on_cuts_flags_and_trailing_bytes() {
+        let bytes = group_state().encode();
+        for cut in [1, 9, 17, 18, bytes.len() - 1] {
+            assert!(
+                GroupStateSpoolRecord::decode(&bytes[..cut]).is_err(),
+                "cut {cut}"
+            );
+        }
+        let mut padded = bytes.clone();
+        padded.push(0);
+        assert!(GroupStateSpoolRecord::decode(&padded).is_err());
+        let mut flagged = bytes;
+        flagged[17] |= 0b100;
+        assert!(GroupStateSpoolRecord::decode(&flagged).is_err());
     }
 
     #[test]

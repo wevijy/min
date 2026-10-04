@@ -739,6 +739,13 @@ struct GroupEntry {
     /// first save reads it for the CAS version and the sticky
     /// `previous_membership`.
     prior_unread: bool,
+    /// TASK-252: the unsaved state has changed since its last journal row
+    /// (or has none). [`GroupRegistry::journal_unsaved`] seals it to the
+    /// spool, so a process death before unlock does not lose it.
+    unjournaled: bool,
+    /// The spool row holding this entry's journal. The next save that lands
+    /// removes it, and so does a newer journal row.
+    journal_row: Option<i64>,
 }
 
 /// The node role `F` gives a key or a dest.
@@ -878,20 +885,13 @@ impl GroupEntry {
                 }
                 Err(min_store::StoreError::Locked) => {
                     self.unsaved = true;
+                    self.unjournaled = true;
                     return Ok(());
                 }
                 Err(e) => return Err(GroupRegistryError::Store(format!("mls_group_load: {e}"))),
             }
         }
-        let session_blob = self.session.snapshot()?;
-        let blob = encode_entry_blob(
-            &session_blob,
-            &self.dest_hash_map,
-            &self.blocked,
-            self.owner_dest_hash,
-            self.openness,
-            self.sole_voucher.as_deref(),
-        );
+        let blob = self.entry_blob()?;
         match store.mls_group_save_cas(
             group_id,
             &self.credential_pk,
@@ -903,16 +903,72 @@ impl GroupEntry {
             Ok(version) => {
                 self.persisted_version = version;
                 self.unsaved = false;
+                self.unjournaled = false;
+                self.drop_journal_row(store);
                 Ok(())
             }
             Err(min_store::StoreError::Locked) => {
                 self.unsaved = true;
+                self.unjournaled = true;
                 Ok(())
             }
             Err(e) => Err(GroupRegistryError::Store(format!(
                 "mls_group_save_cas: {e}"
             ))),
         }
+    }
+
+    /// The sealed-blob contents of this entry: the session snapshot and the
+    /// node-side maps.
+    fn entry_blob(&self) -> Result<Vec<u8>, GroupRegistryError> {
+        let session_blob = self.session.snapshot()?;
+        Ok(encode_entry_blob(
+            &session_blob,
+            &self.dest_hash_map,
+            &self.blocked,
+            self.owner_dest_hash,
+            self.openness,
+            self.sole_voucher.as_deref(),
+        ))
+    }
+
+    /// Remove this entry's journal row, if it has one. A row left behind is
+    /// harmless: the next start finds its base moved and drops it.
+    fn drop_journal_row(&mut self, store: &min_store::Store) {
+        if let Some(id) = self.journal_row.take() {
+            if let Err(e) = store.spool_delete(id) {
+                tracing::warn!(spool_id = id, error = %e, "GROUP journal: spool_delete failed");
+            }
+        }
+    }
+
+    /// TASK-252: seal the unsaved state to the spool and replace the
+    /// previous journal row with it.
+    fn journal(
+        &mut self,
+        group_id: &[u8],
+        store: &min_store::Store,
+        me: &PrivateIdentity,
+        now_ms: i64,
+    ) -> Result<(), GroupRegistryError> {
+        let rec = crate::spool::GroupStateSpoolRecord {
+            group_id: group_id.to_vec(),
+            credential_pk: self.credential_pk.clone(),
+            blob: self.entry_blob()?,
+            epoch: self.session.current_epoch(),
+            base_version: self.persisted_version,
+            previous_membership: self.previous_membership,
+            prior_unread: self.prior_unread,
+        };
+        let sealed = crate::spool::seal_group_state_to_self(me, &rec)
+            .map_err(|e| GroupRegistryError::Store(format!("journal seal: {e}")))?;
+        let id = store
+            .spool_append(&sealed, now_ms)
+            .map_err(|e| GroupRegistryError::Store(format!("journal spool_append: {e}")))?;
+        self.drop_journal_row(store);
+        self.journal_row = Some(id);
+        self.unjournaled = false;
+        Ok(())
     }
 }
 
@@ -3402,6 +3458,8 @@ impl GroupRegistry {
                     sole_voucher,
                     unsaved: false,
                     prior_unread: false,
+                    unjournaled: false,
+                    journal_row: None,
                 },
             );
             restored += 1;
@@ -3431,6 +3489,111 @@ impl GroupRegistry {
             }
         }
         saved
+    }
+
+    /// TASK-252: seal every group whose unsaved state changed to the spool,
+    /// so a process death before unlock does not lose it. With «background
+    /// delivery» off nothing is written while locked, and the state lives in
+    /// memory only. Returns how many rows were written.
+    pub fn journal_unsaved(
+        &mut self,
+        store: &min_store::Store,
+        me: &PrivateIdentity,
+        background_delivery: bool,
+        now_ms: i64,
+    ) -> usize {
+        if !background_delivery {
+            return 0;
+        }
+        let mut written = 0usize;
+        for (group_id, entry) in self.groups.iter_mut().filter(|(_, e)| e.unjournaled) {
+            match entry.journal(group_id, store, me, now_ms) {
+                Ok(()) => written += 1,
+                Err(e) => tracing::warn!(group_id = %hex::encode(group_id), error = %e,
+                    "GROUP journal: unsaved state not journaled"),
+            }
+        }
+        written
+    }
+
+    /// TASK-252: at start, before [`Self::restore_from_store`], write the
+    /// journal a previous run left in the spool. The latest row of each
+    /// group is applied when the disk has not moved past the state it was
+    /// built on; every row of the group is used up either way. A locked
+    /// store leaves the journal for a start that can write. Returns how
+    /// many groups were written.
+    pub fn apply_journal(me: &PrivateIdentity, store: &mut min_store::Store) -> usize {
+        if store.is_locked() {
+            return 0;
+        }
+        let rows = match store.spool_list() {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(error = %e, "GROUP journal: spool_list failed");
+                return 0;
+            }
+        };
+        let mut latest: BTreeMap<Vec<u8>, (crate::spool::GroupStateSpoolRecord, Vec<i64>)> =
+            BTreeMap::new();
+        for (id, sealed) in rows {
+            let Ok(crate::spool::SpoolEntry::GroupState(rec)) = crate::spool::unseal(me, &sealed)
+            else {
+                continue;
+            };
+            match latest.get_mut(&rec.group_id) {
+                Some((last, ids)) => {
+                    *last = rec;
+                    ids.push(id);
+                }
+                None => {
+                    latest.insert(rec.group_id.clone(), (rec, vec![id]));
+                }
+            }
+        }
+        let mut applied = 0usize;
+        for (group_id, (rec, ids)) in latest {
+            let row = match store.mls_group_load(&group_id) {
+                Ok(row) => row,
+                Err(e) => {
+                    tracing::warn!(group_id = %hex::encode(&group_id), error = %e,
+                        "GROUP journal: mls_group_load failed, the journal stays");
+                    continue;
+                }
+            };
+            let current = match &row {
+                None => rec.prior_unread || rec.base_version == 0,
+                Some(r) if rec.prior_unread => r.blob.is_empty() || r.epoch < rec.epoch,
+                Some(r) => r.version == rec.base_version,
+            };
+            if current {
+                let (expected, previous_membership) = match &row {
+                    Some(r) => (r.version, rec.previous_membership || r.previous_membership),
+                    None => (0, rec.previous_membership),
+                };
+                if let Err(e) = store.mls_group_save_cas(
+                    &group_id,
+                    &rec.credential_pk,
+                    &rec.blob,
+                    rec.epoch,
+                    previous_membership,
+                    expected,
+                ) {
+                    tracing::warn!(group_id = %hex::encode(&group_id), error = %e,
+                        "GROUP journal: save failed, the journal stays");
+                    continue;
+                }
+                applied += 1;
+            } else {
+                tracing::info!(group_id = %hex::encode(&group_id),
+                    "GROUP journal: the disk moved past the journal, dropped");
+            }
+            for id in ids {
+                if let Err(e) = store.spool_delete(id) {
+                    tracing::warn!(spool_id = id, error = %e, "GROUP journal: spool_delete failed");
+                }
+            }
+        }
+        applied
     }
 
     /// Ключ строки `group_prejoin`. Равен `Identity::credential_pubkey()` по
@@ -3655,6 +3818,8 @@ impl GroupRegistry {
             sole_voucher: None,
             unsaved: false,
             prior_unread: false,
+            unjournaled: false,
+            journal_row: None,
         };
         entry.save(&group_id, store, /* epoch = */ 0)?;
         self.groups.insert(group_id.clone(), entry);
@@ -4111,6 +4276,8 @@ impl GroupRegistry {
             sole_voucher,
             unsaved: false,
             prior_unread: true,
+            unjournaled: false,
+            journal_row: None,
         };
         entry.save(&group_id, store, joined_epoch)?;
         let previous_membership = entry.previous_membership;
@@ -5115,7 +5282,9 @@ impl GroupRegistry {
         // Drop local state. Pending-invites / outstanding fan-outs / buffered
         // app-msg'и для этой группы больше не нужны (tick'и не должны
         // ничего пытаться делать после leave).
-        self.groups.remove(group_id);
+        if let Some(mut entry) = self.groups.remove(group_id) {
+            entry.drop_journal_row(store);
+        }
         self.pending_invites
             .retain(|(_, gid), _| gid.as_slice() != group_id);
         self.outstanding_fanouts.remove(group_id);
