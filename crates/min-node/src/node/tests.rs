@@ -9609,6 +9609,111 @@ mod bundle_relay_node_tests {
             .expect("the kept row is B's bundle as a cache answer");
     }
 
+    /// A group of `node` with `members` joined; the group id.
+    fn group_of(node: &mut Node, members: &[(&PrivateIdentity, [u8; ADDRESS_LEN])]) -> Vec<u8> {
+        let now = Clock::real().unix_ms_i64();
+        let dests: Vec<_> = members.iter().map(|(_, dest)| *dest).collect();
+        let gid = node
+            .state
+            .group_registry
+            .create_group(&node.me, &dests, &mut node.state.store, now)
+            .expect("create_group");
+        for (member, dest) in members {
+            let kp = crate::group_session::GroupRegistry::new()
+                .handle_kp_request(member, node.dest.hash, now)
+                .expect("kp_req");
+            node.state
+                .group_registry
+                .handle_kp_response(*dest, &kp, &mut node.state.store)
+                .expect("kp_resp")
+                .expect("pending invite matched");
+        }
+        gid
+    }
+
+    /// `owner`'s bundle as this node verified and kept it.
+    fn kept_bundle(node: &Node, owner: &PrivateIdentity, dest: &Destination) {
+        let cached = PqBundleCached::from_bytes(&own_bundle(owner, dest)).unwrap();
+        crate::bundle_relay::keep_bound(
+            &node.state.store,
+            &min_store::bundle_cache::CachedBundle {
+                dest_hash: dest.hash,
+                core_pub: cached.core_pub,
+                part_a: cached.part_a.to_bytes(),
+                part_b: cached.part_b.to_bytes(),
+                valid_until: cached.verify(&dest.hash).unwrap().1.valid_until,
+            },
+            true,
+            false,
+            now_s(),
+        )
+        .expect("scene: the phone keeps the bundle");
+    }
+
+    /// §3.0 "who is given a foreign bundle": a phone hands a member's bundle
+    /// to a member of the same group, identified on the Link, and to nobody
+    /// else — not to a stranger, not over an unidentified Link, and not
+    /// about someone outside its groups. Past the Link's answers it says
+    /// "busy"; where it has no right it stays silent whatever the share.
+    #[tokio::test]
+    async fn a_phone_hands_a_members_bundle_only_to_a_member_of_the_same_group() {
+        let mut phone = Node::new(false);
+        phone.config.bundle_serve.member_answers_per_link = 1;
+        let (carol, carol_dest) = identity();
+        let (bob, bob_dest) = identity();
+        let (dave, dave_dest) = identity();
+        let (erin, erin_dest) = identity();
+        group_of(
+            &mut phone,
+            &[
+                (&carol, carol_dest.hash),
+                (&bob, bob_dest.hash),
+                (&dave, dave_dest.hash),
+            ],
+        );
+        for (who, dest) in [(&bob, &bob_dest), (&dave, &dave_dest), (&erin, &erin_dest)] {
+            kept_bundle(&phone, who, dest);
+        }
+        let (stranger, stranger_dest) = identity();
+        const CAROL: [u8; 16] = [0x61; 16];
+        const STRANGER: [u8; 16] = [0x62; 16];
+        const ANON: [u8; 16] = [0x63; 16];
+        const CAROL_AGAIN: [u8; 16] = [0x64; 16];
+        let delivery = crate::link_state::LinkTargetKind::Delivery;
+        phone.link(CAROL, delivery, Some((&carol, carol_dest.hash)));
+        phone.link(STRANGER, delivery, Some((&stranger, stranger_dest.hash)));
+        phone.link(ANON, delivery, None);
+        phone.link(CAROL_AGAIN, delivery, Some((&carol, carol_dest.hash)));
+
+        let [answer] = &phone.ask_on(CAROL, &bob_dest.hash).await[..] else {
+            panic!("one answer to a member")
+        };
+        PqBundleCached::from_bytes(answer)
+            .unwrap()
+            .verify(&bob_dest.hash)
+            .expect("B's bundle");
+        assert!(phone.ask_on(STRANGER, &bob_dest.hash).await.is_empty());
+        assert!(phone.ask_on(ANON, &bob_dest.hash).await.is_empty());
+        assert!(
+            phone.ask_on(CAROL_AGAIN, &erin_dest.hash).await.is_empty(),
+            "kept, but not a member"
+        );
+        assert_eq!(phone.metrics.snapshot().bundle_busy_sent, 0);
+
+        assert!(phone.ask_on(CAROL, &dave_dest.hash).await.is_empty());
+        assert_eq!(
+            phone.metrics.snapshot().bundle_busy_sent,
+            1,
+            "a member past the Link's answers is told busy"
+        );
+        assert!(phone.ask_on(STRANGER, &dave_dest.hash).await.is_empty());
+        assert_eq!(
+            phone.metrics.snapshot().bundle_busy_sent,
+            1,
+            "a stranger is not told busy"
+        );
+    }
+
     /// A storage node that holds nothing stays silent; the peer is asked
     /// again only once the window has passed, not on every tick.
     #[tokio::test]

@@ -7,8 +7,9 @@
 //! questions about others never eat the owner's direct answer. Answers about
 //! clients spend bytes: an identified asker its share of the node's ceiling,
 //! the unidentified ones one pool, a quarter of the ceiling, shared by
-//! previous hop. Past a share the answer is "busy" with the seconds left in
-//! the window.
+//! previous hop. A phone's answers about members of its groups are counted
+//! per Link and in all. Past a share the answer is "busy" with the seconds
+//! left in the window.
 //!
 //! The window is fixed, not sliding: it opens on the first take after the
 //! previous one ended, so "seconds to the end of the window" is one number
@@ -56,6 +57,8 @@ pub struct ServeBudget {
     anon: HashMap<AnonKey, u64>,
     anon_total: u64,
     node_total: u64,
+    member_by_link: HashMap<[u8; 16], u32>,
+    member_total: u32,
 }
 
 impl ServeBudget {
@@ -96,6 +99,24 @@ impl ServeBudget {
             }
         }
         self.node_total += bytes;
+        Serve::Answer
+    }
+
+    /// One answer about a member of this node's groups on `link_id`.
+    pub fn take_member(
+        &mut self,
+        limits: &BundleServeConfig,
+        link_id: [u8; 16],
+        now: Instant,
+    ) -> Serve {
+        let end = self.roll(limits, now);
+        let on_link = self.member_by_link.entry(link_id).or_default();
+        if *on_link >= limits.member_answers_per_link || self.member_total >= limits.member_answers
+        {
+            return busy(end, now);
+        }
+        *on_link += 1;
+        self.member_total += 1;
         Serve::Answer
     }
 
@@ -175,6 +196,8 @@ mod tests {
             answers_per_link: 3,
             client_bytes: 8,
             node_bytes: 40,
+            member_answers_per_link: 2,
+            member_answers: 3,
         }
     }
 
@@ -293,6 +316,25 @@ mod tests {
             Serve::Answer,
             "another Link of the same hop"
         );
+    }
+
+    #[test]
+    fn member_answers_are_capped_per_link_and_in_all_and_reopen_with_the_window() {
+        let (l, mut b, t0) = (limits(), ServeBudget::default(), Instant::now());
+        assert_eq!(b.take_member(&l, [1; 16], t0), Serve::Answer);
+        assert_eq!(b.take_member(&l, [1; 16], t0), Serve::Answer);
+        assert!(
+            matches!(b.take_member(&l, [1; 16], t0), Serve::Busy { .. }),
+            "past the Link's answers"
+        );
+        assert_eq!(b.take_member(&l, [2; 16], t0), Serve::Answer);
+        assert!(
+            matches!(b.take_member(&l, [3; 16], t0), Serve::Busy { .. }),
+            "past the answers in all"
+        );
+        assert_eq!(b.take_own(&l, hop(1), t0), Serve::Answer, "apart from own");
+        assert_eq!(b.take_client(&l, who(1), LINK, 8, t0), Serve::Answer);
+        assert_eq!(b.take_member(&l, [3; 16], t0 + WINDOW), Serve::Answer);
     }
 
     #[test]

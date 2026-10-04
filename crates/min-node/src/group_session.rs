@@ -5282,6 +5282,17 @@ impl GroupRegistry {
             .any(|group_id| self.known_member_dests(group_id).contains(dest))
     }
 
+    /// Whether `a` and `b` are both known members of one group held here, by
+    /// the rule of [`Self::known_member_dests`]: a phone hands a member's
+    /// bundle only to a member of the same group (`plans/pq-pair-envelope.md`
+    /// §3.0, "who is given a foreign bundle").
+    pub fn share_a_group(&self, a: &[u8; ADDRESS_LEN], b: &[u8; ADDRESS_LEN]) -> bool {
+        self.groups.keys().any(|group_id| {
+            let members = self.known_member_dests(group_id);
+            members.contains(a) && members.contains(b)
+        })
+    }
+
     /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` хотя бы в одной из
     /// активных групп. Используется в node.rs kp_req handler'е для
     /// silent-drop: если sender заблокирован где-то у нас — не отвечаем

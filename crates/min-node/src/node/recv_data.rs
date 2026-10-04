@@ -126,20 +126,24 @@ pub(super) async fn on_link_data<T: Transport>(
             my_propagation_dest.as_ref(),
         );
         // TASK-170 §3.0 step 4в: a storage node answers from its cache about
-        // the clients that pushed their bundle onto it, to anyone with a Link.
+        // its clients to anyone with a Link, a phone about members of its
+        // groups to a member of the same group.
         let answer = match own_dest {
             Some(own_dest) => Some(BundleAnswer::Own(own_dest)),
-            None if want == PqBundleWant::Cached && config.propagation.enabled => {
-                crate::bundle_relay::client_answer(&state.store, &wanted, clock.unix_ms() / 1000)
-                    .map(BundleAnswer::Client)
-            }
+            None if want == PqBundleWant::Cached => super::bundle_relay::foreign_answer(
+                &wanted,
+                link_id,
+                config.propagation.enabled,
+                clock.unix_ms() / 1000,
+                state,
+            ),
             None => None,
         };
         if answer.is_none() {
             tracing::debug!(
                 wanted = %hex::encode(wanted),
                 ?want,
-                "A3b: bundle of a foreign address and not a client's, or part B of our propagation address — ignored"
+                "A3b: bundle of a foreign address with no right to answer, or part B of our propagation address — ignored"
             );
         } else if !state
             .bundle_served
@@ -185,7 +189,7 @@ pub(super) async fn on_link_data<T: Transport>(
             // challenge as `freshness` — the proof
             // it was issued by us after the request.
             let wire = match (answer, want) {
-                (BundleAnswer::Client(wire), _) => wire,
+                (BundleAnswer::Client(wire) | BundleAnswer::Member(wire), _) => wire,
                 (BundleAnswer::Own(own_dest), PqBundleWant::Verify) => {
                     build_own_part_a(me, own_dest)
                 }
@@ -817,8 +821,10 @@ pub(super) async fn on_ratchet_data<T: Transport>(
 }
 
 /// What a bundle request is answered with: our own address's bundle, built
-/// per request, or a client's cache answer as it was pushed.
+/// per request, a client's cache answer as it was pushed, or a group
+/// member's from the cache.
 pub(super) enum BundleAnswer<'a> {
     Own(&'a Destination),
     Client(Vec<u8>),
+    Member(Vec<u8>),
 }

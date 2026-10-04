@@ -313,6 +313,31 @@ pub(super) fn take_busy(
     );
 }
 
+/// §3.0 "who is given a foreign bundle", the right to answer `want = Cached`
+/// about `wanted`, not this node: a storage node answers about its clients
+/// to anyone with a Link; a phone answers from its cache to a member of a
+/// group it shares with `wanted`, identified on the Link. `None`: no right,
+/// and silence — a "busy" would tell a stranger who is in a group with whom.
+pub(super) fn foreign_answer(
+    wanted: &[u8; ADDRESS_LEN],
+    link_id: [u8; 16],
+    propagation: bool,
+    now_s: u64,
+    state: &NodeLoopState,
+) -> Option<super::recv_data::BundleAnswer<'static>> {
+    if propagation {
+        if let Some(wire) = crate::bundle_relay::client_answer(&state.store, wanted, now_s) {
+            return Some(super::recv_data::BundleAnswer::Client(wire));
+        }
+    }
+    let asker = state.link_registry.verified_peer(&link_id)?.address;
+    if !state.group_registry.share_a_group(&asker, wanted) {
+        return None;
+    }
+    crate::bundle_relay::member_answer(&state.store, wanted, now_s)
+        .map(super::recv_data::BundleAnswer::Member)
+}
+
 /// §3.0 serve limits, asked once the right to answer is settled: whether
 /// `answer` on `link_id` from the previous hop `from` fits its share.
 /// `Some(seconds)` when it does not and the asker is told "busy".
@@ -336,6 +361,9 @@ pub(super) fn serve_busy(
             state
                 .bundle_serve
                 .take_client(limits, asker, link_id, wire.len() as u64, now)
+        }
+        super::recv_data::BundleAnswer::Member(_) => {
+            state.bundle_serve.take_member(limits, link_id, now)
         }
     };
     match serve {

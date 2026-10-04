@@ -182,6 +182,10 @@ pub const DEFAULT_BUNDLE_SERVE_CLIENT_BYTES: u64 = 8_000_000;
 /// (`resource_budget.rs`): an identity is cheap, so per-client budgets alone
 /// bound nothing.
 pub const DEFAULT_BUNDLE_SERVE_NODE_BYTES: u64 = 64 * 1024 * 1024;
+/// A phone's answers about members of its groups per Link.
+pub const DEFAULT_BUNDLE_SERVE_MEMBER_ANSWERS_PER_LINK: u32 = 16;
+/// A phone's answers about members of its groups in all, about 450 KB.
+pub const DEFAULT_BUNDLE_SERVE_MEMBER_ANSWERS: u32 = 64;
 
 /// Section `[bundle_serve]`: what a node answers about bundles per window
 /// (plan `pq-pair-envelope.md` §3.0, "serve limits"). The numbers are
@@ -198,6 +202,10 @@ pub struct BundleServeConfig {
     pub client_bytes: u64,
     /// Bytes about clients the node serves in all.
     pub node_bytes: u64,
+    /// Answers about members of this node's groups per Link.
+    pub member_answers_per_link: u32,
+    /// Answers about members of this node's groups in all.
+    pub member_answers: u32,
 }
 
 impl Default for BundleServeConfig {
@@ -208,6 +216,8 @@ impl Default for BundleServeConfig {
             answers_per_link: DEFAULT_BUNDLE_SERVE_ANSWERS_PER_LINK,
             client_bytes: DEFAULT_BUNDLE_SERVE_CLIENT_BYTES,
             node_bytes: DEFAULT_BUNDLE_SERVE_NODE_BYTES,
+            member_answers_per_link: DEFAULT_BUNDLE_SERVE_MEMBER_ANSWERS_PER_LINK,
+            member_answers: DEFAULT_BUNDLE_SERVE_MEMBER_ANSWERS,
         }
     }
 }

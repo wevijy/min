@@ -114,7 +114,24 @@ pub fn client_answer(
     wanted: &[u8; ADDRESS_LEN],
     now: u64,
 ) -> Option<Vec<u8>> {
-    let held = store.bundle_cache_get_pushed(wanted, now).ok().flatten()?;
+    answer_of(
+        store.bundle_cache_get_pushed(wanted, now).ok().flatten()?,
+        now,
+    )
+}
+
+/// The cache answer about `wanted`, a member of a group this node shares
+/// with the asker (the caller settles that), from whatever row it keeps.
+pub fn member_answer(
+    store: &min_store::Store,
+    wanted: &[u8; ADDRESS_LEN],
+    now: u64,
+) -> Option<Vec<u8>> {
+    answer_of(store.bundle_cache_get(wanted, now).ok().flatten()?, now)
+}
+
+/// `held` as a cache answer, while a sender would take its part B.
+fn answer_of(held: CachedBundle, now: u64) -> Option<Vec<u8>> {
     if !prekey_fits_pair(held.valid_until, now) {
         return None;
     }
