@@ -103,6 +103,8 @@ pub struct SimRun {
     metronome: Option<JoinHandle<()>>,
     /// Durable stores of this run ([`Scenario::durable_nodes`]).
     durable_dir: Option<std::path::PathBuf>,
+    /// The groups this run created, by owner (`SIM-GROUP-SCENE`).
+    groups: GroupIds,
 }
 
 /// Метроном виртуальных часов: задача, чей таймер всегда стоит не дальше
@@ -274,7 +276,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         });
     }
 
-    spawn_schedule_executor(&net, &scenario, &nodes, groups)?;
+    spawn_schedule_executor(&net, &scenario, &nodes, groups.clone())?;
     let metronome = spawn_clock_metronome(scenario.clock_step_ms);
 
     Ok(SimRun {
@@ -286,6 +288,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         trace: None,
         metronome,
         durable_dir,
+        groups,
     })
 }
 
@@ -684,6 +687,19 @@ fn spawn_schedule_executor(
                                 send_id,
                                 group_id,
                                 plaintext,
+                            })
+                            .await;
+                    }
+                }
+                ScheduledAction::GroupRole { who, target, role } => {
+                    // Same as `GroupSend`: no group yet is a state of the scene.
+                    let gid = groups.lock().expect("groups mutex").get(&who.0).cloned();
+                    if let Some(group_id) = gid {
+                        let _ = cmd[who.0 as usize]
+                            .send(NodeCommand::ChangeGroupRole {
+                                group_id,
+                                target_dest_hash: dest[target.0 as usize],
+                                new_role: role,
                             })
                             .await;
                     }
@@ -1146,6 +1162,7 @@ impl SimRun {
             // S1b: снапшот ПОСЛЕ join — все инкременты node_loop учтены.
             node_metrics.push(handle.metrics.snapshot());
         }
+        let group_rows = self.durable_group_rows(node_metrics.len());
         if let Some(dir) = self.durable_dir.take() {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -1156,7 +1173,36 @@ impl SimRun {
             e2e: self.e2e,
             node_metrics,
             medium: self.net.medium_report(),
+            group_rows,
         }
+    }
+
+    /// TASK-170 (р): `group_inbox` rows of each durable node over the groups
+    /// of this run, read from its store file once the nodes stopped.
+    fn durable_group_rows(&self, nodes: usize) -> Vec<Option<usize>> {
+        let mut group_ids: Vec<Vec<u8>> = self
+            .groups
+            .lock()
+            .expect("groups mutex")
+            .values()
+            .cloned()
+            .collect();
+        group_ids.sort_unstable();
+        group_ids.dedup();
+        (0..nodes)
+            .map(|i| {
+                let path = self.durable_dir.as_ref()?.join(format!("node-{i}.db"));
+                if !path.exists() {
+                    return None;
+                }
+                let store = Store::open(&path, Some(SIM_DEK)).ok()?;
+                group_ids
+                    .iter()
+                    .map(|gid| store.group_history(gid, i64::MAX).map(|rows| rows.len()))
+                    .sum::<Result<usize, _>>()
+                    .ok()
+            })
+            .collect()
     }
 }
 

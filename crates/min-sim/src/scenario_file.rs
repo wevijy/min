@@ -600,6 +600,8 @@ struct ScheduleRepr {
     name: Option<String>,
     /// `SIM-GROUP-SCENE`: размер тела группового сообщения (`group_send`).
     payload_bytes: Option<usize>,
+    /// TASK-170 (р): the role `group_role` gives (`Role::to_u8`).
+    role: Option<u8>,
     /// TASK-170: `node_restart` also deletes the pair sidecar.
     forget_pairs: Option<bool>,
     /// TASK-170 (м): `node_restart` also deletes the own prekey sidecar.
@@ -972,6 +974,14 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                 "group_send" => ScheduledAction::GroupSend {
                     who: NodeId(need(s.node, "node")?),
                     payload_bytes: s.payload_bytes.unwrap_or(64),
+                },
+                // TASK-170 (р): `node` gives `peer` the role `role`.
+                "group_role" => ScheduledAction::GroupRole {
+                    who: NodeId(need(s.node, "node")?),
+                    target: NodeId(need(s.peer, "peer")?),
+                    role: s.role.ok_or_else(|| {
+                        ScenarioFileError::Invalid(format!("schedule.{}: требует role", s.action))
+                    })?,
                 },
                 // `SIM-OPPORTUNISTIC-SCENE`: `node` шлёт 1-1 узлу `peer`.
                 "send" => ScheduledAction::Send {
@@ -1598,6 +1608,48 @@ known_peers = [[0, 2], [2, 0]]
             load_scenario_str(&no_node),
             Err(ScenarioFileError::Invalid(msg)) if msg.contains("node")
         ));
+    }
+
+    /// TASK-170 (р): `group_role` names the admin, the target and the role,
+    /// and a missing target or role is a parse error rather than a default.
+    #[test]
+    fn group_role_parses_and_requires_its_target_and_role() {
+        let ok = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 9000\naction = \"group_role\"\nnode = 0\npeer = 2\nrole = 1\n\n[workload]",
+        );
+        let loaded = load_scenario_str(&ok).expect("group_role parses");
+        assert!(matches!(
+            loaded.scenario.schedule.as_slice(),
+            [ScheduledEvent {
+                at_ms: 9000,
+                action: ScheduledAction::GroupRole {
+                    who: NodeId(0),
+                    target: NodeId(2),
+                    role: 1
+                },
+            }]
+        ));
+        for (missing, raw) in [
+            ("peer", "node = 0\nrole = 1"),
+            ("role", "node = 0\npeer = 2"),
+        ] {
+            let bad = LINE3.replace(
+                "[workload]",
+                &format!(
+                    "[[schedule]]\nat_ms = 9000\naction = \"group_role\"\n{raw}\n\n[workload]"
+                ),
+            );
+            assert!(
+                matches!(load_scenario_str(&bad), Err(ScenarioFileError::Invalid(ref msg)) if msg.contains(missing)),
+                "{missing} is required"
+            );
+        }
+        let self_role = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 9000\naction = \"group_role\"\nnode = 0\npeer = 0\nrole = 1\n\n[workload]",
+        );
+        assert!(load_scenario_str(&self_role).is_err());
     }
 
     /// `SIM-MEET-OVER-AIR`: новое действие расписания разбирается, а его

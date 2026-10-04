@@ -246,6 +246,15 @@ pub enum ScheduledAction {
     /// сошлось), действие **пропускается молча** — это состояние сцены, а не
     /// ошибка расписания, и видно оно по нулю в счётчиках, а не по панике.
     GroupSend { who: NodeId, payload_bytes: usize },
+    /// TASK-170 (р): `who`, an admin of its group, gives `target` the role
+    /// `role` (`Role::to_u8`). The node commits and fans the Commit out to
+    /// the remaining members, so this is how a schedule moves the epoch.
+    /// Skipped silently when `who` holds no group yet, as `GroupSend` is.
+    GroupRole {
+        who: NodeId,
+        target: NodeId,
+        role: u8,
+    },
     /// `SIM-OPPORTUNISTIC-SCENE`: `who` шлёт 1-1 сообщение узлу `to` в
     /// назначенный момент.
     ///
@@ -625,6 +634,13 @@ impl Scenario {
                     }
                 }
                 ScheduledAction::GroupSend { who, .. } => check(*who)?,
+                ScheduledAction::GroupRole { who, target, .. } => {
+                    check(*who)?;
+                    check(*target)?;
+                    if who == target {
+                        return Err(ScenarioError::SelfLoop { node: *who });
+                    }
+                }
                 ScheduledAction::Send { who, to, .. } => {
                     check(*who)?;
                     check(*to)?;

@@ -95,8 +95,26 @@
 //!
 //! A catch-up is encrypted afresh at the ratchet's head; the frame as sent
 //! holds a generation five behind, past openmls' out-of-order tolerance.
-//! The first half (Commit, B's pair dies on a restart) needs a Commit in the
-//! schedule, which `min-sim` has no action for.
+//!
+//! # Scene (р), first half, measured 2026-10-04, seeds 1–3 identical
+//!
+//! m at 120 s, its three frames lost on R → B; A makes B an admin at 125 s
+//! (`group_role`), and the Commit reaches B at 125.0 s. B restarts without
+//! its pairs at 135 s and again, keeping them, at 170 s. The first resend
+//! rides a Resource over a new Link at 151–156 s; the pair ack, not a packet
+//! proof, is what proves it, and the hook loses that one ack on R → A, so m
+//! goes again at 185.5 s, after the second restart emptied B's memory of it.
+//! Rows are read from B's store file after the stop (`RunReport::group_rows`).
+//!
+//! | arm | events at B | rows at B | decrypt refused at B | `pair_dead`, resent |
+//! |---|---|---|---|---|
+//! | base | 1 | 1 | 0 | 2, 2 |
+//! | resent as the same MLS frame | **0** | **0** | **2 (`epoch`)** | 2, 2 |
+//! | no UNIQUE (`body_mac` salted per insert) | **2** | **2** | 0 | 2, 2 |
+//!
+//! The frame as sent is of the epoch before the Commit, which B no longer
+//! holds; the catch-up rides no epoch. With the second copy past B's
+//! restart, the one row is the store's UNIQUE, not the in-memory set.
 //!
 //! # Scene (м″), measured 2026-10-04, seeds 1–3 identical
 //!
@@ -458,6 +476,10 @@ struct Outcome {
     b_restarted_at: Vec<u64>,
     /// When B's `GroupMessageReceived` events came.
     delivered_at: Vec<u64>,
+    /// When B applied a Commit (`GroupCommitApplied`), with its new epoch.
+    b_commits_at: Vec<(u64, u64)>,
+    /// `group_inbox` rows of each durable node after the stop.
+    group_rows: Vec<Option<usize>>,
 }
 
 impl Outcome {
@@ -491,6 +513,7 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
 
             let mut delivered = 0;
             let mut delivered_at = Vec::new();
+            let mut b_commits_at = Vec::new();
             let mut delivered_one_to_one = 0;
             let deadline = Duration::from_millis(loaded.scenario.duration_ms);
             let _ = tokio::time::timeout(deadline, async {
@@ -502,6 +525,9 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
                         NodeEvent::GroupMessageReceived { .. } => {
                             delivered += 1;
                             delivered_at.push(at);
+                        }
+                        NodeEvent::GroupCommitApplied { new_epoch, .. } => {
+                            b_commits_at.push((at, new_epoch))
                         }
                         NodeEvent::LxmfReceived { content, .. }
                             if content.starts_with(b"s-0-2-") =>
@@ -526,6 +552,8 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
                 lxmf_lost_to_b: 0,
                 b_restarted_at: Vec::new(),
                 delivered_at,
+                b_commits_at,
+                group_rows: report.group_rows,
             };
             while let Ok(rec) = trace_rx.try_recv() {
                 if let TraceEvent::NodeUp { node: B } = rec.event {
@@ -906,6 +934,87 @@ fn a_message_lost_on_the_relay_is_caught_up_after_later_ones_land() {
                 assert_eq!(a.pair_resent, 0, "seed {seed}: no resend");
             }
         }
+    }
+}
+
+/// (р) first half: m at 120 s, then A makes B an admin at 125 s — a Commit
+/// that reaches B — and B restarts at 135 s without its pairs, and again at
+/// 170 s; the scene to 400 s.
+fn scene_commit_then_dead_pair() -> String {
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_commit_dead\"")
+        .replace(
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 125000\naction = \"group_role\"\nnode = 0\npeer = 2\nrole = 1\n\n\
+             [[schedule]]\nat_ms = 135000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\n\n\
+             [[schedule]]\nat_ms = 170000\naction = \"node_restart\"\nnode = 2\n\n",
+        )
+        .replace("duration_ms = 240000", "duration_ms = 400000")
+}
+
+/// (р), first half: m's frames are lost on R → B, then A's Commit moves B's
+/// epoch and B loses its pairs on a restart. A judges the pair dead and sends
+/// m as a catch-up on a new pair, encrypted for no epoch: B delivers it. The
+/// proofs of that resend are lost, so it goes again after B restarted once
+/// more, and B's store, not its memory, keeps it at one event and one row.
+#[test]
+fn a_message_lost_before_a_commit_is_caught_up_on_a_new_pair() {
+    let toml = scene_commit_then_dead_pair();
+    assert_eq!(toml.matches("group_role").count(), 1, "scene: one Commit");
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |net| {
+            arm_at(net, 119_000, |net| {
+                net.drop_pkts_to_with_ctx(NodeId(B), PktCtx::Lxmf, PROOFS_OF_ONE_MESSAGE)
+            });
+            arm_at(net, 140_000, |net| {
+                net.drop_pkts_to_with_ctx(NodeId(A), PktCtx::DataOther, 1)
+            });
+        });
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: delivered at={:?} commits at B={:?} restarts at B={:?} rows at B={:?} \
+             decrypt failed={} (epoch {}) lxmf lost={} acks lost={} pair_dead={} resent={}",
+            out.delivered_at,
+            out.b_commits_at,
+            out.b_restarted_at,
+            out.group_rows[B as usize],
+            decrypt_failed(b),
+            b.group_decrypt_failed_epoch,
+            out.lxmf_lost_to_b,
+            out.data_other_lost_to_a,
+            a.pair_dead,
+            a.pair_resent,
+        );
+        assert_eq!(
+            out.b_restarted_at,
+            [135_000, 170_000],
+            "seed {seed}: B restarted twice"
+        );
+        assert!(
+            matches!(out.b_commits_at.as_slice(), [(at, _)] if *at < 135_000),
+            "seed {seed}: the Commit reached B before its pair died"
+        );
+        assert_eq!(
+            out.lxmf_lost_to_b as usize, PROOFS_OF_ONE_MESSAGE,
+            "seed {seed}: the hook lost m's frames"
+        );
+        assert_eq!(
+            out.data_other_lost_to_a, 1,
+            "seed {seed}: the hook lost the first resend's pair ack"
+        );
+        assert_eq!(a.pair_resent, 2, "seed {seed}: m went twice");
+        assert_eq!(decrypt_failed(b), 0, "seed {seed}: B refused nothing");
+        assert_eq!(out.delivered, 1, "seed {seed}: one event at B");
+        assert_eq!(
+            out.group_rows[B as usize],
+            Some(1),
+            "seed {seed}: one row at B"
+        );
+        assert!(
+            out.delivered_at[0] > 135_000,
+            "seed {seed}: delivered by the resend after B lost its pair"
+        );
     }
 }
 

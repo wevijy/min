@@ -102,6 +102,10 @@ pub struct RunReport {
     /// модель с бесконечной ёмкостью канала: занятость, коллизии и отбросы
     /// очереди в таком прогоне не измеряются, а цифры ёмкости недостоверны.
     pub medium: Option<crate::medium::MediumReport>,
+    /// TASK-170 (р): `group_inbox` rows of each durable node over the groups
+    /// this run created, read after the stop (index = `NodeId`); `None` for
+    /// a node whose store lived in memory.
+    pub group_rows: Vec<Option<usize>>,
 }
 
 #[cfg(test)]
