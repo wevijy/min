@@ -58,7 +58,7 @@ echo "==> [3/4] Bob sends LXMF WITHOUT --to-pub (path-request flow)"
     --server 127.0.0.1:4242 \
     --to "$ALICE_LXMF_DEST" \
     --text "$TEXT" \
-    --path-timeout 15 \
+    --timeout 15 \
     >"$BOB_LOG" 2>&1 || true
 
 echo "==> [4/4] waiting 5s for Alice to receive…"

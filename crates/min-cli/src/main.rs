@@ -18,7 +18,7 @@ use min_identity::ADDRESS_LEN;
 use std::io::IsTerminal;
 use std::net::Ipv6Addr;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -26,21 +26,20 @@ use min_crypto::obfs::StaticKey;
 use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::config::Config;
-use min_node::handlers::{
-    build_self_announce, generate_random_hash, handle_incoming_announce, handle_incoming_data,
-};
+use min_node::handlers::{build_self_announce, generate_random_hash};
 use min_node::pathfinder::resolve_via_path_request_with_retries;
-use min_node::{node_loop, NodeContext};
+use min_node::{
+    node_loop, CancellationToken, EventSink, NodeCommand, NodeContext, NodeEvent, SendStatus,
+};
 use min_packet::link::{
     compute_link_id, signalling_bytes, signed_data_for_proof, LinkRequest, MODE_AES256_CBC, RNS_MTU,
 };
 use min_packet::{AnnouncePacket, DataPacket};
-use min_path::PathTable;
 use min_transport::tls::TlsIdentity;
 use min_transport::{
     ClientObfs, Iface, IncomingPacket, MultiTransport, ObfsParams, ServerObfs, TcpAnnounceClient,
 };
-use tracing::{info, warn};
+use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 /// Канонический путь конфига на десктопе: `$XDG_CONFIG_HOME/min/config.toml`.
@@ -243,18 +242,14 @@ enum Command {
         /// вывода на стороне получателя.
         #[arg(long)]
         to: String,
-        /// Public key получателя (64 байта = 128 hex chars). Если опустить — отправится
-        /// path-request, и публичный ключ получится из path-response (announce от relay).
-        /// Reference: `RNS/Transport.py::request_path` (3c).
-        #[arg(long)]
-        to_pub: Option<String>,
         /// Текст сообщения (UTF-8).
         #[arg(long)]
         text: String,
-        /// Таймаут ожидания path-response (RNS PATH_REQUEST_TIMEOUT = 15s).
-        /// Игнорируется, если `--to-pub` указан.
-        #[arg(long, default_value_t = 15)]
-        path_timeout: u64,
+        /// Seconds to wait for the delivery proof. The node finds the
+        /// recipient, pulls its bundle and pairs with it within this window;
+        /// past it the message stays in the outbox.
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
     },
     /// `PROP-NODE-STATS-ABSENT`: снимок propagation-очереди по запросу —
     /// сколько строк лежит, сколько байт, скольким получателям, когда
@@ -360,10 +355,9 @@ async fn main() -> Result<()> {
             identity,
             server,
             to,
-            to_pub,
             text,
-            path_timeout,
-        } => send(identity, server, to, to_pub, text, path_timeout).await,
+            timeout,
+        } => send(identity, server, to, text, timeout, &cfg).await,
         Command::Link {
             identity,
             server,
@@ -878,7 +872,6 @@ async fn run_client(
     id_timeout: Duration,
     wrapper: Option<ClientObfs>,
 ) -> Result<()> {
-    let self_announce_interval = Duration::from_secs(cfg.announce.self_interval_secs);
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
     let my_pub = me.public();
@@ -887,152 +880,71 @@ async fn run_client(
     let my_lxmf_dest = Destination::single_input(&my_pub, "lxmf", &lxmf_aspects)?;
 
     let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
-    let mut client = TcpAnnounceClient::connect_obfs(&server, ifac, wrapper.as_ref())
+
+    // NET-RENDEZVOUS item 2 (§3.8.4 п.6): `id` из ссылки задан — сверяем, что
+    // на проводе действительно тот узел. Тот же механизм, что у телефона
+    // (`connect_tcp_peer` в min-ffi): короткоживущий пробник ДО узла.
+    // Подпись announce'а доказывает только core-ключ, поэтому адрес затем
+    // сверяется с частью А PQ-бандла по Link'у (TASK-207) — подделать
+    // конкретный `id`, не имея его приватных ключей, MITM-узел не может. Не
+    // дождались за `id_timeout` — "узел не подтверждён", узел не стартует
+    // (fail-closed), а не продолжает молча без защиты.
+    if let Some(expect) = expect_id {
+        let mut probe = TcpAnnounceClient::connect_obfs(&server, ifac.clone(), wrapper.as_ref())
+            .await
+            .with_context(|| format!("connect {server}"))?;
+        let verified = resolve_via_path_request_with_retries(&mut probe, expect, id_timeout).await;
+        probe.close().await.ok();
+        match verified {
+            Ok(responder) => info!(
+                id = %hex::encode(expect),
+                identity = %responder.hex_hash(),
+                "NET-RENDEZVOUS: узел подтверждён — id из ссылки совпал с ответившим"
+            ),
+            Err(e) => anyhow::bail!(
+                "узел не подтверждён: dest_hash {} из ссылки не ответил за {id_timeout:?}: {e}",
+                hex::encode(expect)
+            ),
+        }
+    }
+
+    // A full node, as `--listen` runs: a single packet opens only under a
+    // pair this node holds (TASK-170 §8), and the pairs live in its store.
+    let client = min_transport::connect_supervised_obfs(&server, ifac, wrapper)
         .await
         .with_context(|| format!("connect {server}"))?;
-
-    // Initial self-announce при подключении: handshake-like, чтобы peer мог
-    // нам сразу слать LXMF без ожидания periodic-цикла.
-    let initial_announce = build_self_announce(
-        &me,
-        &min_node::profile::encode(&identity_name, "", None),
-        &my_lxmf_dest,
-    );
-    client
-        .send_announce(&initial_announce)
-        .await
-        .context("send initial announce")?;
-    let mut last_announce = tokio::time::Instant::now();
+    let store = open_node_store(&identity_name)?;
 
     info!(
         identity = %my_pub.hex_hash(),
         lxmf_destination = %my_lxmf_dest.hex_hash(),
-        "started run loop"
+        server = %server,
+        store = %store_path(&identity_name)?.display(),
+        "started run-client loop"
     );
 
-    // NET-RENDEZVOUS item 2 (§3.8.4 п.6): `id` из ссылки задан — сверяем, что
-    // на проводе действительно тот узел. Тот же механизм, что уже резолвит
-    // `send --to` без `--to-pub` (`resolve_via_path_request_with_retries`):
-    // подпись announce'а доказывает только core-ключ, поэтому адрес затем
-    // сверяется с частью А PQ-бандла по Link'у (TASK-207) — подделать
-    // конкретный `id`, не имея его приватных ключей, MITM-узел не может. Не дождались за
-    // `id_timeout` — трактуем как "узел не подтверждён" и рвём соединение
-    // (fail-closed), а не продолжаем молча без защиты.
-    if let Some(expect) = expect_id {
-        match resolve_via_path_request_with_retries(&mut client, expect, id_timeout).await {
-            Ok(responder) => {
-                info!(
-                    id = %hex::encode(expect),
-                    identity = %responder.hex_hash(),
-                    "NET-RENDEZVOUS: узел подтверждён — id из ссылки совпал с ответившим"
-                );
-            }
-            Err(e) => {
-                client.close().await.ok();
-                anyhow::bail!(
-                    "узел не подтверждён: dest_hash {} из ссылки не ответил за {id_timeout:?}: {e}",
-                    hex::encode(expect)
-                );
-            }
-        }
-    }
-
-    let mut path_table = PathTable::new();
-    // Replay-кэш живёт НАД циклом: пере-создание на каждой итерации обнулило
-    // бы память и сделало проверку бессмысленной.
-    let mut nonce_tracker = min_node::nonce_cache::NonceTracker::new();
-    // `PKT-F10b`: политика приёма в propagation-очередь. У `run_client` нет
-    // store'а ⇒ конверт дропается раньше самой проверки, но гейт строится из
-    // того же конфига, что у узла: политика не должна расходиться по путям.
-    let gate = min_node::propagation::PropagationGate::from_config(&cfg.propagation);
-    let deadline = if seconds == 0 {
-        None
+    let my_propagation_dest = if cfg.propagation.enabled {
+        Destination::single_input(&me.public(), "lxmf", &["propagation"]).ok()
     } else {
-        Some(tokio::time::Instant::now() + Duration::from_secs(seconds))
+        None
     };
-
-    loop {
-        let now = tokio::time::Instant::now();
-        if let Some(d) = deadline {
-            if now >= d {
-                info!("run window elapsed");
-                return Ok(());
-            }
-        }
-
-        // Маленький recv-таймаут позволяет периодически проверять, не пора ли
-        // ре-announce'иться. `TcpAnnounceClient` не split на read/write половины,
-        // поэтому используем polling вместо `select!`.
-        let recv_slice = Duration::from_secs(1);
-        match client.recv_packet(recv_slice).await {
-            Ok(Some(IncomingPacket::Announce(announce))) => {
-                let _ = handle_incoming_announce(
-                    min_node::Clock::real(),
-                    &announce,
-                    &mut path_table,
-                    None,
-                );
-            }
-            Ok(Some(IncomingPacket::Data(data))) => {
-                // run_client не открывает Store — без inbox-write и без PROOF emit.
-
-                let _ = handle_incoming_data(
-                    min_node::Clock::real(),
-                    &data,
-                    &me,
-                    &my_lxmf_dest.hash,
-                    None,
-                    &path_table,
-                    None,
-                    true, // FT-net4: background_delivery (CLI без locked-store)
-                    &gate,
-                    &mut nonce_tracker,
-                );
-            }
-            Ok(Some(IncomingPacket::LinkRequest(_))) => {
-                // run_client получает LR только если он сервер ответа — мы клиент, игнорируем.
-                tracing::debug!("LR в client-mode не поддерживается, игнор");
-            }
-            Ok(Some(IncomingPacket::LinkProof(_))) => {
-                // Будет обработан CLI `link` subcommand'ом. В `run`-loop'е — игнор.
-                tracing::debug!("LP в run-loop'е не ожидается, игнор");
-            }
-            Ok(Some(IncomingPacket::PathRequest(_))) => {
-                // run_client не отвечает на path-request'ы (не relay). 3c flow path-response
-                // обрабатывает rnsd-relay, а не Min-клиент. См. план 3e (transport=on).
-                tracing::debug!("PathRequest в client-mode не поддерживается, игнор");
-            }
-            Ok(Some(IncomingPacket::Proof(_))) => {
-                // PROOF в client-mode не отслеживаем (outbox-state живёт в server).
-                tracing::debug!("PROOF в client-mode не поддерживается, игнор");
-            }
-            Ok(Some(IncomingPacket::PreauthFragment(_))) => {
-                // S6-A4c: pre-Link PQ-handshake фрагмент — обрабатывается только
-                // полным node_loop'ом (PreauthGuard), не CLI client-mode.
-                tracing::debug!("PreauthFragment в client-mode не поддерживается, игнор");
-            }
-            Ok(None) => {} // recv-таймаут, продолжаем — проверим пора ли ре-announce
-            Err(min_transport::ClientError::PeerClosed) => {
-                warn!("peer closed connection, exiting run");
-                return Ok(());
-            }
-            Err(e) => return Err(e.into()),
-        }
-
-        if last_announce.elapsed() >= self_announce_interval {
-            let announce = build_self_announce(
-                &me,
-                &min_node::profile::encode(&identity_name, "", None),
-                &my_lxmf_dest,
-            );
-            if let Err(e) = client.send_announce(&announce).await {
-                warn!(error = %e, "re-announce failed");
-            } else {
-                tracing::debug!("self-announce sent");
-            }
-            last_announce = tokio::time::Instant::now();
-        }
-    }
+    node_loop(
+        MultiTransport::new(vec![Iface::Client(client)]),
+        NodeContext {
+            clock: Default::default(),
+            identity_name,
+            me,
+            my_lxmf_dest,
+            my_propagation_dest,
+            store,
+            seconds,
+            config: cfg.clone(),
+            events_tx: None,
+            shutdown: None,
+            commands: None,
+        },
+    )
+    .await
 }
 
 /// Длинноживущий процесс в режиме TCP-сервера (наш узел listen'ит, peer'ы connect'ятся к нам).
@@ -1406,9 +1318,9 @@ async fn send(
     identity_name: String,
     server: String,
     to_hex: String,
-    to_pub_hex: Option<String>,
     text: String,
-    path_timeout_secs: u64,
+    timeout_secs: u64,
+    cfg: &Config,
 ) -> Result<()> {
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -1424,158 +1336,149 @@ async fn send(
     let mut to_arr = [0u8; ADDRESS_LEN];
     to_arr.copy_from_slice(&to_bytes);
 
-    // Persistent connection: announce + (path-request) + data в одном TCP. rnsd удаляет path
-    // при закрытии TCP, так что если разделить — data придёт от «unknown peer».
-    let mut client = TcpAnnounceClient::connect(&server, None).await?;
-
-    // 1. Свой announce — обеспечивает рreverse-path для recipient (rnsd должен знать обратный путь).
-    let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;
-    let initial_announce = AnnouncePacket::build(
-        &me,
-        &my_lxmf_dest,
-        generate_random_hash(),
-        // Четвёртый сайт того же класса, что закрыл `CLI-ANNOUNCE-RAW-NAME-NO-CAP`
-        // на путях `run_client`/`run_auto`: сырое имя мимо `profile::encode` не
-        // только обходит потолок, но и разбирается у приёмника ДРУГОЙ веткой
-        // (legacy-fallback), то есть визитка одного и того же узла зависела от
-        // того, каким подкомандой он представился.
-        &min_node::profile::encode(&identity_name, "", None),
-    );
-    client
-        .send_announce(&initial_announce)
+    let store = open_node_store(&identity_name)?;
+    let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
+    let client = min_transport::tcp_client::connect_persistent(&server, ifac)
         .await
-        .context("send sender announce")?;
-    info!(my_dest = %hex::encode(my_lxmf_dest.hash), "sent sender announce");
-    tokio::time::sleep(Duration::from_millis(500)).await; // дать rnsd commit
-
-    // 2. Получить публичный ключ адресата (из CLI или через path-request).
-    let recipient_pub = match to_pub_hex {
-        Some(hex) => {
-            let bytes = hex::decode(&hex).context("--to-pub не hex")?;
-            if bytes.len() != 64 {
-                anyhow::bail!(
-                    "--to-pub должен быть 64 байта (128 hex chars), получено {}",
-                    bytes.len()
-                );
-            }
-            let mut arr = [0u8; 64];
-            arr.copy_from_slice(&bytes);
-            PublicIdentity::from_bytes(&arr)
-                .map_err(|e| anyhow::anyhow!("--to-pub не валидный PublicIdentity: {e}"))?
+        .with_context(|| format!("connect {server}"))?;
+    let outcome = send_via_node(
+        identity_name,
+        me,
+        store,
+        cfg.clone(),
+        Iface::Client(client),
+        to_arr,
+        text,
+        Duration::from_secs(timeout_secs),
+    )
+    .await?;
+    match outcome {
+        SendOutcome::Delivered(kind) => {
+            println!("delivered   : {kind:?} proof");
+            Ok(())
         }
-        None => resolve_via_path_request_with_retries(
-            &mut client,
-            to_arr,
-            Duration::from_secs(path_timeout_secs),
-        )
+        SendOutcome::StoredOnNode => {
+            println!("stored      : the propagation node holds it for the recipient");
+            Ok(())
+        }
+        SendOutcome::Failed(reason) => anyhow::bail!("send failed: {reason}"),
+        SendOutcome::TimedOut(last) => anyhow::bail!(
+            "no delivery proof within {timeout_secs}s (last status: {last:?}); \
+             the message stays in this identity's outbox"
+        ),
+    }
+}
+
+/// Where a `send` ended, as the node reported it.
+#[derive(Debug, PartialEq)]
+enum SendOutcome {
+    Delivered(min_packet::ProofKind),
+    StoredOnNode,
+    Failed(String),
+    /// No terminal status in time; the last one seen, if any.
+    TimedOut(Option<SendStatus>),
+}
+
+/// How long `send` still waits for the LXMF proof once the packet proof
+/// came: the two travel back to back.
+const LXMF_PROOF_GRACE: Duration = Duration::from_secs(5);
+
+/// Send one message through a node of its own over `iface`, and stop the
+/// node once the send ends or `timeout` passes.
+///
+/// The node does what a phone does: it pulls the recipient's bundle,
+/// starts or reuses a pair and seals under it (TASK-170 §8). A classic
+/// envelope, which the CLI used to build here, no longer opens anywhere.
+#[allow(clippy::too_many_arguments)]
+async fn send_via_node(
+    identity_name: String,
+    me: PrivateIdentity,
+    store: min_store::Store,
+    config: Config,
+    iface: Iface,
+    to: [u8; ADDRESS_LEN],
+    text: String,
+    timeout: Duration,
+) -> Result<SendOutcome> {
+    let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])?;
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(1024);
+    let (commands_tx, commands_rx) = tokio::sync::mpsc::channel(1);
+    let shutdown = CancellationToken::new();
+    let node = tokio::spawn(node_loop(
+        MultiTransport::new(vec![iface]),
+        NodeContext {
+            clock: Default::default(),
+            identity_name,
+            me,
+            my_lxmf_dest,
+            my_propagation_dest: None,
+            store,
+            seconds: 0,
+            config,
+            events_tx: Some(EventSink::test(events_tx)),
+            shutdown: Some(shutdown.clone()),
+            commands: Some(commands_rx),
+        },
+    ));
+
+    let send_id = "cli-send".to_string();
+    commands_tx
+        .send(NodeCommand::SendLxmf {
+            send_id: send_id.clone(),
+            recipient_hash: to,
+            title: Vec::new(),
+            content: text.into_bytes(),
+            ttl_secs: None,
+            reply_quote: None,
+            image: None,
+            files: Vec::new(),
+            channel_id_hex: None,
+            rel_from_hex: None,
+        })
         .await
-        .context("path-request → path-response")?,
+        .context("node stopped before the send")?;
+
+    let mut deadline = tokio::time::Instant::now() + timeout;
+    let mut last = None;
+    let outcome = loop {
+        let event = match tokio::time::timeout_at(deadline, events_rx.recv()).await {
+            Err(_) => {
+                break match last {
+                    Some(SendStatus::Delivered { kind }) => SendOutcome::Delivered(kind),
+                    last => SendOutcome::TimedOut(last),
+                }
+            }
+            Ok(None) => break SendOutcome::Failed("node stopped".into()),
+            Ok(Some(event)) => event,
+        };
+        let NodeEvent::SendReceipt {
+            send_id: id,
+            status,
+        } = event
+        else {
+            continue;
+        };
+        if id != send_id {
+            continue;
+        }
+        info!(?status, "send status");
+        match status {
+            SendStatus::Delivered {
+                kind: min_packet::ProofKind::Lxmf,
+            } => break SendOutcome::Delivered(min_packet::ProofKind::Lxmf),
+            SendStatus::Delivered { .. } => {
+                deadline = deadline.min(tokio::time::Instant::now() + LXMF_PROOF_GRACE);
+                last = Some(status);
+            }
+            SendStatus::StoredOnNode => break SendOutcome::StoredOnNode,
+            SendStatus::Failed { reason } => break SendOutcome::Failed(reason),
+            status => last = Some(status),
+        }
     };
 
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
-    let lxmf_bytes = min_lxmf::build(&me, to_arr, timestamp, text.as_bytes());
-    let envelope = min_crypto::encrypt(&recipient_pub, &lxmf_bytes);
-    let packet = DataPacket::new(to_arr, envelope, 0x00);
-
-    info!(
-        from = %me.public().hex_hash(),
-        to = %hex::encode(to_arr),
-        bytes = lxmf_bytes.len(),
-        "sending LXMF"
-    );
-
-    let wire = packet.to_bytes();
-    let packet_hash = min_packet::compute_packet_hash(&wire)
-        .context("compute_packet_hash на собственном wire-буфере")?;
-
-    // 3f: outbox-first. Открываем per-identity store, фиксируем сообщение и mapping
-    // packet_hash → outbox_id для входящего PROOF. claim_due сразу промоут'ит запись
-    // в `in_flight` (attempts=1). Если send упадёт — mark_failed с adaptive backoff.
-    let mut store = open_node_store(&identity_name)?;
-    let now_ms = min_store::now_ms();
-    let outbox_id = store.outbox_insert(to_arr, &wire, now_ms)?;
-    let _due = store.outbox_claim_due(now_ms, 16)?;
-    store.proof_record_outgoing(packet_hash, outbox_id, to_arr, now_ms)?;
-    info!(
-        outbox_id,
-        packet_hash = %hex::encode(packet_hash),
-        "outbox row inserted, proof_index recorded"
-    );
-
-    info!(
-        wire_bytes = wire.len(),
-        flags = format!("0x{:02x}", wire[0]),
-        first_24_hex = %hex::encode(&wire[..24.min(wire.len())]),
-        "data packet wire preview"
-    );
-    if let Err(e) = client.send_data(&packet).await {
-        let backoff = min_store::retry::next_backoff(1);
-        let retry_at = backoff.map(|d| now_ms + d.as_millis() as i64);
-        store
-            .outbox_mark_failed(outbox_id, retry_at, &format!("send_data: {e}"))
-            .ok();
-        return Err(e).context("send data");
-    }
-
-    // PROOF-wait: ждём 5 секунд packet/lxmf PROOF на том же TCP. Receive loop matches
-    // by packet_hash; mark_delivered обновляет статус. Если ничего не пришло — row
-    // остаётся in_flight; будущий scheduler-tick (run_server) подберёт через next_backoff.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let mut got_packet = false;
-    let mut got_lxmf = false;
-    loop {
-        if got_lxmf {
-            break;
-        }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            break;
-        }
-        let remaining = deadline - now;
-        match client.recv_packet(remaining).await {
-            Ok(Some(IncomingPacket::Proof(proof))) if proof.packet_hash == packet_hash => {
-                if !proof.verify(&recipient_pub) {
-                    tracing::warn!("PROOF signature invalid against recipient_pub — ignore");
-                    continue;
-                }
-                match proof.kind {
-                    min_packet::ProofKind::Packet if !got_packet => {
-                        store
-                            .outbox_mark_delivered(outbox_id, min_store::outbox::ProofKind::Packet)
-                            .ok();
-                        got_packet = true;
-                        info!("Packet-PROOF received → outbox in 'delivered_packet'");
-                    }
-                    min_packet::ProofKind::Lxmf => {
-                        store
-                            .outbox_mark_delivered(outbox_id, min_store::outbox::ProofKind::Lxmf)
-                            .ok();
-                        got_lxmf = true;
-                        info!("LXMF-PROOF received → outbox in 'delivered_lxmf'");
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Some(other)) => {
-                tracing::trace!(?other, "non-PROOF in send-wait loop, ignore");
-            }
-            Ok(None) => {}
-            Err(min_transport::ClientError::PeerClosed) => break,
-            Err(e) => {
-                tracing::warn!(error = %e, "recv during PROOF wait");
-                break;
-            }
-        }
-    }
-
-    if !got_packet && !got_lxmf {
-        info!("LXMF sent (no PROOF within 5s — outbox stays in_flight)");
-    }
-    client.close().await.ok();
-    Ok(())
+    shutdown.cancel();
+    node.await.context("node task")??;
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -1876,5 +1779,69 @@ mod tests {
         assert!(min_store::Store::open(&db, None)
             .and_then(|s| s.outbox_list(10))
             .is_err());
+    }
+
+    /// `send` runs a node of its own (TASK-170 §8): it pulls the listening
+    /// node's bundle, sends under the secure session and returns on the LXMF
+    /// proof; the recipient gets the text verified. The classic envelope it
+    /// used to build here opens nowhere.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_delivers_through_a_node() {
+        let dir = scratch_dir("send-node");
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_dest = bob_lxmf.hash;
+        let server = min_transport::serve_obfs("127.0.0.1:0", None, None)
+            .await
+            .unwrap();
+        let addr = server.local_addr.to_string();
+        let (bob_tx, mut bob_rx) = tokio::sync::mpsc::channel(1024);
+        let bob_node = tokio::spawn(node_loop(
+            MultiTransport::new(vec![Iface::Server(server)]),
+            NodeContext {
+                clock: Default::default(),
+                identity_name: "bob".into(),
+                me: bob,
+                my_lxmf_dest: bob_lxmf,
+                my_propagation_dest: None,
+                store: min_store::Store::open(dir.join("bob.db"), None).unwrap(),
+                seconds: 0,
+                config: Config::default(),
+                events_tx: Some(min_node::EventSink::test(bob_tx)),
+                shutdown: None,
+                commands: None,
+            },
+        ));
+
+        let alice_db = dir.join("alice.db");
+        let client = min_transport::tcp_client::connect_persistent(&addr, None)
+            .await
+            .unwrap();
+        let outcome = send_via_node(
+            "alice".into(),
+            PrivateIdentity::generate(),
+            min_store::Store::open(&alice_db, None).unwrap(),
+            Config::default(),
+            Iface::Client(client),
+            bob_dest,
+            "through a node".into(),
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, SendOutcome::Delivered(min_packet::ProofKind::Lxmf));
+
+        let mut received = Vec::new();
+        while let Ok(event) = bob_rx.try_recv() {
+            if let min_node::NodeEvent::LxmfReceived {
+                content, verified, ..
+            } = event
+            {
+                received.push((content, verified));
+            }
+        }
+        assert_eq!(received, vec![(b"through a node".to_vec(), true)]);
+
+        bob_node.abort();
     }
 }

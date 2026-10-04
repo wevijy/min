@@ -4641,11 +4641,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         }
 
         _ = pair_flush_fut => {
-            // Seal on the loop, write off it: no `&Store` across the await.
-            let now = tokio::time::Instant::now();
-            if let Some(sealed) = state.pairs.seal(&state.store, clock.unix_ms() / 1000, now) {
-                state.pairs.write(sealed, now).await;
-            }
+            flush_pairs(clock, &mut state).await;
         }
 
         _ = nonce_persist_tick.tick() => {
@@ -4946,14 +4942,26 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
 
         _ = deadline_fut => {
             info!("node-loop window elapsed");
+            flush_pairs(clock, &mut state).await;
             return Ok(());
         }
 
         _ = cancel_fut => {
             info!("node-loop shutdown requested");
+            flush_pairs(clock, &mut state).await;
             return Ok(());
         }
                                     }
+    }
+}
+
+/// Write the pair registry if it changed. Seal on the loop, write off it:
+/// no `&Store` across the await. The loop also calls it on the way out, or a
+/// pair taken within the debounce before a stop would not survive it.
+async fn flush_pairs(clock: Clock, state: &mut NodeLoopState) {
+    let now = tokio::time::Instant::now();
+    if let Some(sealed) = state.pairs.seal(&state.store, clock.unix_ms() / 1000, now) {
+        state.pairs.write(sealed, now).await;
     }
 }
 
