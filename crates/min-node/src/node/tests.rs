@@ -9689,6 +9689,11 @@ mod bundle_relay_node_tests {
         let snap = alice.metrics.snapshot();
         assert_eq!(snap.bundle_cached_bound, 1);
         assert!(!alice.state.pairs.wait.holds(&bob_dest.hash), "B released");
+        assert_eq!(alice.state.pairs.proofs.unproven(&bob_dest.hash), 1);
+        assert!(
+            alice.state.pairs.proofs.bytes() > 0,
+            "§7.3: the released send is kept for a dead pair to send again"
+        );
         assert!(alice.state.pairs.wait.holds(&carol_dest.hash));
         let row = alice
             .state

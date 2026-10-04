@@ -11292,13 +11292,13 @@ async fn release_bundle_wait<T: Transport>(
         &mut state.resource_links,
         &mut state.pairs,
     );
-    for wire in &wires {
+    for wire in wires {
         send_opportunistic(
             transport,
             me,
             peer,
             &identity,
-            wire,
+            &wire,
             &mut state.blocked_sends,
             events_tx,
             &mut state.store,
@@ -11306,6 +11306,16 @@ async fn release_bundle_wait<T: Transport>(
             &mut push,
         )
         .await;
+        // §7.3: what went under a pair is kept, so a dead pair sends it
+        // again — a release is no exception.
+        let key = min_identity::full_hash(&wire);
+        let recorded =
+            push.pairs
+                .proofs
+                .attach_resend(&peer, &key, crate::pair_wait::WaitPayload::Wire(wire));
+        if let Some(sink) = events_tx {
+            sink.note_unproven(&recorded, push.pairs.proofs.bytes());
+        }
     }
     if let Some(sink) = events_tx {
         sink.note_bundle_wait(crate::pair_wait::WaitCounter::Released, released);
