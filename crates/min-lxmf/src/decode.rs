@@ -81,6 +81,8 @@ pub(crate) struct MinFields {
     pub(crate) group_ack: Option<GroupAckRef>,
     /// TASK-170 §5: `min:group_catchup`.
     pub(crate) group_catchup: Option<GroupCatchup>,
+    /// TASK-220: `min:group_nack`.
+    pub(crate) group_nack: Option<GroupNack>,
 }
 
 /// Разобранный payload (RORO — вместо «очень сложного» tuple).
@@ -361,6 +363,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             out.group_ack = parse_group_ack_slice(val);
         } else if key == MIN_GROUP_CATCHUP_KEY.as_bytes() {
             out.group_catchup = parse_group_catchup_slice(val);
+        } else if key == MIN_GROUP_NACK_KEY.as_bytes() {
+            out.group_nack = parse_group_nack_slice(val);
         }
     }
     // Атомарная сборка: оба ключа обязательны (forward-compat —

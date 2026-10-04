@@ -74,3 +74,19 @@ fn garbage_is_not_a_named_kind() {
     let err = bob.decrypt(b"not mls").expect_err("garbage");
     assert_eq!(kind(err), None);
 }
+
+/// TASK-220: the epoch a message names tells "behind, a Commit will open
+/// it" from "left behind, it never opens", with no attempt to open it.
+#[test]
+fn a_message_names_its_epoch_unopened() {
+    let (mut alice, bob, carol) = pair();
+    let old = alice.encrypt(b"epoch 1").expect("encrypt");
+    alice
+        .add_member(&carol.keypackage().expect("carol kp"))
+        .expect("add carol");
+    let ahead = alice.encrypt(b"epoch 2").expect("encrypt");
+    assert_eq!(bob.current_epoch(), 1, "scene: bob at epoch 1");
+    assert_eq!(min_ratchet::message_epoch(&old), Some(1));
+    assert_eq!(min_ratchet::message_epoch(&ahead), Some(2));
+    assert_eq!(min_ratchet::message_epoch(b"not mls"), None);
+}

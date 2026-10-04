@@ -1849,6 +1849,18 @@ impl Session {
     }
 }
 
+/// TASK-220: the epoch a group application message names, read without
+/// opening it; `None` for bytes that are not a `PrivateMessage`. A message
+/// of an epoch below the member's own never opens: no past epoch secrets
+/// are kept (see `decrypt_err`).
+pub fn message_epoch(ciphertext: &[u8]) -> Option<u64> {
+    let msg_in = MlsMessageIn::tls_deserialize_exact(ciphertext).ok()?;
+    match msg_in.extract() {
+        MlsMessageBodyIn::PrivateMessage(pm) => Some(ProtocolMessage::from(pm).epoch().as_u64()),
+        _ => None,
+    }
+}
+
 /// Parses and stages a Welcome for `identity` without creating the group.
 fn stage_welcome(identity: &Identity, welcome_bytes: &[u8]) -> Result<StagedWelcome, RatchetError> {
     let welcome = parse_welcome(welcome_bytes)?;

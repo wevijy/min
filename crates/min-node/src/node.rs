@@ -1499,17 +1499,44 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     let mut senders: Vec<Vec<u8>> = Vec::new();
                     if let Some(session) = group_registry.session_mut(&out.group_id) {
                         let mut decrypted = Vec::new();
+                        // TASK-220: still ahead ⇒ waits for the next Commit;
+                        // otherwise never opens ⇒ named to its carrier.
+                        let mut still_ahead = Vec::new();
+                        let mut lost = Vec::new();
+                        let mut opened = Vec::new();
                         for b in buffered {
                             match session.decrypt_with_sender(&b.ciphertext) {
                                 Ok((plaintext, sender_cred)) => {
+                                    opened.push(b.ciphertext);
                                     decrypted.push((b.sender_hint, plaintext, sender_cred));
                                 }
                                 Err(e) => {
                                     if let Some(sink) = tx.as_ref() {
                                         sink.note_group_decrypt_failed(&e);
                                     }
+                                    if waits_for_commit(session, &b.ciphertext) {
+                                        still_ahead.push(b);
+                                    } else {
+                                        lost.push(b);
+                                    }
                                 }
                             }
+                        }
+                        // Opened first: a second copy in the same flush is
+                        // no loss.
+                        for ciphertext in &opened {
+                            group_registry.note_opened(ciphertext);
+                        }
+                        for b in still_ahead {
+                            group_registry.buffer_app_msg(
+                                out.group_id.clone(),
+                                b.ciphertext,
+                                b.sender_hint,
+                                clock.unix_ms_i64(),
+                            );
+                        }
+                        for b in lost {
+                            group_registry.queue_nack(b.sender_hint, &out.group_id, &b.ciphertext);
                         }
                         let mut redelivered = 0;
                         for (carrier, plaintext, sender_cred) in decrypted {
@@ -1557,6 +1584,18 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     for sender_cred in &senders {
                         note_group_sender(group_registry, &out.group_id, sender_cred, store, tx);
                     }
+                    send_group_nacks(
+                        clock,
+                        tx,
+                        me,
+                        transport,
+                        path_table,
+                        group_registry,
+                        blocked_sends,
+                        store,
+                        push,
+                    )
+                    .await;
                 }
             }
             Ok(None) => {
@@ -2011,6 +2050,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 // itself, not the LXMF envelope's `source_hash` — a relay
                 // could carry the packet without being its MLS sender.
                 let observed_epoch = session.current_epoch();
+                group_registry.note_opened(&app.ciphertext);
                 let acked = group_registry.ack_outstanding_for_target(
                     &app.group_id,
                     &sender_cred,
@@ -2058,25 +2098,44 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 );
             }
             Err(e) => {
-                // GROUP-FS F6 S3: decrypt fail обычно = наш epoch отстаёт
-                // от sender'а (Commit ещё не пришёл). Буферизуем ct;
-                // после следующего apply_commit'а flush повторит decrypt.
-                // (retry-очередь decrypt'а).
                 if let Some(sink) = tx.as_ref() {
                     sink.note_group_decrypt_failed(&e);
                 }
-                let now_ms = clock.unix_ms_i64();
-                group_registry.buffer_app_msg(
-                    app.group_id.clone(),
-                    app.ciphertext.clone(),
-                    lxmf.source_hash,
-                    now_ms,
-                );
+                // GROUP-FS F6 S3: a message of an epoch ahead of ours waits
+                // for its Commit; the flush after `apply_commit` retries it.
+                // TASK-220: anything else never opens — no past epoch
+                // secrets are kept, and a generation out of the window stays
+                // out — so its carrier, which already holds our delivery
+                // proof, hears of the loss instead.
+                let ahead = waits_for_commit(session, &app.ciphertext);
+                if ahead {
+                    group_registry.buffer_app_msg(
+                        app.group_id.clone(),
+                        app.ciphertext.clone(),
+                        lxmf.source_hash,
+                        clock.unix_ms_i64(),
+                    );
+                } else {
+                    group_registry.queue_nack(lxmf.source_hash, &app.group_id, &app.ciphertext);
+                }
+                send_group_nacks(
+                    clock,
+                    tx,
+                    me,
+                    transport,
+                    path_table,
+                    group_registry,
+                    blocked_sends,
+                    store,
+                    push,
+                )
+                .await;
                 tracing::debug!(
                     error = ?e,
+                    ahead,
                     source = %hex::encode(lxmf.source_hash),
                     group = %hex::encode(&app.group_id),
-                    "GROUP-FS F6 S3: app_msg decrypt failed → буферизован",
+                    "GROUP-FS F6 S3: app_msg decrypt failed",
                 );
             }
         }
@@ -2099,6 +2158,25 @@ async fn dispatch_group_meta_fields<T: Transport>(
             catchup,
             source,
         );
+        return true;
+    }
+
+    // (5c) TASK-220: a member names group messages of ours it can never
+    // open; what is kept goes again as a catch-up over the pair.
+    if let Some(nack) = &lxmf.group_nack {
+        resend_on_group_nack(
+            clock,
+            tx,
+            me,
+            transport,
+            source_resolved.as_ref(),
+            nack,
+            group_registry,
+            blocked_sends,
+            store,
+            push,
+        )
+        .await;
         return true;
     }
 
@@ -2142,6 +2220,183 @@ async fn dispatch_group_meta_fields<T: Transport>(
     }
 
     false
+}
+
+/// TASK-220: whether a group message `session` refused names an epoch ahead
+/// of it — the only refusal a later Commit can turn into a message.
+fn waits_for_commit(session: &min_ratchet::Session, ciphertext: &[u8]) -> bool {
+    min_ratchet::message_epoch(ciphertext).is_some_and(|epoch| epoch > session.current_epoch())
+}
+
+/// TASK-220: send the NACKs waiting, each to the member that carried the
+/// messages it names, through the funnel like any group meta. A loss is
+/// counted named when its NACK left or waits for the carrier's bundle, and
+/// unnamed when the queue refused it, the carrier has no path, or the send
+/// was dropped.
+#[allow(clippy::too_many_arguments)]
+async fn send_group_nacks<T: Transport>(
+    clock: Clock,
+    tx: &Option<EventSink>,
+    me: &PrivateIdentity,
+    transport: &T,
+    path_table: &PathTable,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    store: &mut min_store::Store,
+    push: &mut MetaResourcePush<'_>,
+) {
+    use crate::group_nack::NackCounter;
+    let note = |counter: NackCounter, count: usize| {
+        if let Some(sink) = tx.as_ref().filter(|_| count > 0) {
+            sink.note_group_nack(counter, count);
+        }
+    };
+    let (nacks, refused) = group_registry.take_nacks();
+    note(NackCounter::Unnamed, refused);
+    for (carrier, nack) in nacks {
+        let count = nack.hashes.len();
+        let Some(entry) = path_table.get(&carrier) else {
+            note(NackCounter::Unnamed, count);
+            warn!(
+                carrier = %hex::encode(carrier),
+                count,
+                "TASK-220: no path to the carrier, lost group messages unnamed"
+            );
+            continue;
+        };
+        let identity = entry.public_identity.clone();
+        let wire = match min_lxmf::build_group_nack(me, carrier, clock.unix_secs_f64(), &nack) {
+            Ok(wire) => wire,
+            Err(e) => {
+                note(NackCounter::Unnamed, count);
+                warn!(error = %e, count, "TASK-220: NACK refused by its builder");
+                continue;
+            }
+        };
+        let outcome = send_opportunistic(
+            transport,
+            me,
+            carrier,
+            &identity,
+            &wire,
+            blocked_sends,
+            tx,
+            store,
+            clock.unix_ms_i64(),
+            push,
+        )
+        .await;
+        let counter = match outcome {
+            OpportunisticSend::Dropped => NackCounter::Unnamed,
+            OpportunisticSend::Sent | OpportunisticSend::Held => NackCounter::Named,
+        };
+        note(counter, count);
+        debug!(
+            carrier = %hex::encode(carrier),
+            group = %hex::encode(&nack.group_id),
+            count,
+            ?outcome,
+            "TASK-220: lost group messages named to their carrier"
+        );
+    }
+}
+
+/// TASK-220: `source` named in `nack` group messages of ours it can never
+/// open. Each one this node still keeps, sent to that member and not yet
+/// resent to it, goes again as a catch-up over the pair — if the member is
+/// still a leaf of the group (`wires_to_release`). The rest is counted
+/// refused. A NACK from a source with no verified identity resends nothing.
+#[allow(clippy::too_many_arguments)]
+async fn resend_on_group_nack<T: Transport>(
+    clock: Clock,
+    tx: &Option<EventSink>,
+    me: &PrivateIdentity,
+    transport: &T,
+    source: Option<&([u8; ADDRESS_LEN], PublicIdentity)>,
+    nack: &min_lxmf::GroupNack,
+    group_registry: &mut crate::group_session::GroupRegistry,
+    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    store: &mut min_store::Store,
+    push: &mut MetaResourcePush<'_>,
+) {
+    use crate::group_nack::NackCounter;
+    use crate::pair_wait::WaitPayload;
+    let note = |counter: NackCounter, count: usize| {
+        if let Some(sink) = tx.as_ref().filter(|_| count > 0) {
+            sink.note_group_nack(counter, count);
+        }
+    };
+    let Some((peer, identity)) = source else {
+        note(NackCounter::Refused, nack.hashes.len());
+        debug!("TASK-220: NACK from a source with no path, nothing resent");
+        return;
+    };
+    let now_ms = clock.unix_ms_i64();
+    let cred = identity.sign_pub_bytes();
+    let group_id: Arc<[u8]> = Arc::from(nack.group_id.as_slice());
+    let mut waiting = Vec::new();
+    for hash in &nack.hashes {
+        match group_registry.take_kept(&nack.group_id, hash, &cred, now_ms) {
+            Ok(kept) => waiting.push(WaitPayload::GroupApp {
+                group_id: Arc::clone(&group_id),
+                msg_ts_ms: kept.msg_ts_ms,
+                body: kept.body,
+            }),
+            Err(reason) => {
+                note(NackCounter::Refused, 1);
+                debug!(
+                    peer = %hex::encode(peer),
+                    ?reason,
+                    "TASK-220: a named group message is not resent"
+                );
+            }
+        }
+    }
+    if waiting.is_empty() {
+        return;
+    }
+    let (wires, resent) = wires_to_release(
+        me,
+        *peer,
+        identity,
+        waiting,
+        group_registry,
+        tx,
+        now_ms,
+        Release::Nack,
+    );
+    for wire in wires {
+        send_opportunistic(
+            transport,
+            me,
+            *peer,
+            identity,
+            &wire,
+            blocked_sends,
+            tx,
+            store,
+            now_ms,
+            push,
+        )
+        .await;
+        // §7.3: what went under a pair is kept, so a dead pair sends it
+        // again — a resend on a NACK is no exception.
+        let key = min_identity::full_hash(&wire);
+        let recorded = push
+            .pairs
+            .proofs
+            .attach_resend(peer, &key, WaitPayload::Wire(wire));
+        if let Some(sink) = tx {
+            sink.note_unproven(&recorded, push.pairs.proofs.bytes());
+        }
+    }
+    note(NackCounter::Resent, resent);
+    info!(
+        peer = %hex::encode(peer),
+        group = %hex::encode(&nack.group_id),
+        resent,
+        "TASK-220: group messages a member could not open resent as a catch-up"
+    );
 }
 
 /// TASK-170 §5, steps 1–5: take a catch-up from `lxmf.source_hash`, which
@@ -10879,6 +11134,7 @@ fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
         || m.qr_invite_token.is_some()
         || m.member_block.is_some()
         || m.group_ack.is_some()
+        || m.group_nack.is_some()
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: нарезать уже подписанный
@@ -11491,6 +11747,8 @@ enum Release {
     Bundle,
     /// The pair died (§7.3).
     Resend,
+    /// A member named messages it cannot open (TASK-220).
+    Nack,
 }
 
 /// TASK-170 §5 step 5, §7.1: what `peer` gets of its `waiting` sends — the
@@ -11517,6 +11775,9 @@ fn wires_to_release(
             return;
         };
         match (cause, counter) {
+            (Release::Nack, _) => {
+                sink.note_group_nack(crate::group_nack::NackCounter::Refused, count)
+            }
             (Release::Resend, WaitCounter::DroppedGroup) => {
                 sink.note_resend(ResendCounter::DroppedGroup, count)
             }

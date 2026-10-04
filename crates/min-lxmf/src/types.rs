@@ -240,6 +240,11 @@ pub struct LxmfMessage {
     /// outside MLS, over our PQ pair (`min:group_catchup`). Empty
     /// content/title. `None` for ordinary, non-Min and malformed messages.
     pub group_catchup: Option<GroupCatchup>,
+    /// TASK-220: `Some(GroupNack)` ⇒ a member names group messages we
+    /// carried to it that it can never open in MLS (`min:group_nack`).
+    /// Empty content/title. `None` for ordinary, non-Min and malformed
+    /// messages.
+    pub group_nack: Option<GroupNack>,
 }
 
 /// `GROUP-CONTROL-NO-APPLY-ACK`: the pair `(group_id, epoch)` from

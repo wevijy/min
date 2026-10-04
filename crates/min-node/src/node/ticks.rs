@@ -1532,6 +1532,24 @@ pub(super) async fn on_group_pending<T: Transport>(
         );
     }
     let dropped = state.group_registry.gc_expired_buffered(now_ms);
+    // TASK-220: no Commit came for what expired; its carriers hear it.
+    super::send_group_nacks(
+        clock,
+        events_tx,
+        me,
+        transport,
+        &state.path_table,
+        &mut state.group_registry,
+        &mut state.blocked_sends,
+        &mut state.store,
+        &mut MetaResourcePush::new(
+            &state.ratchet_registry,
+            &state.link_registry,
+            &mut state.resource_links,
+            &mut state.pairs,
+        ),
+    )
+    .await;
     let held_expired = state.group_registry.expire_held_catchups(now_ms);
     if let Some(sink) = events_tx.as_ref() {
         sink.note_group_catchup_held_expired_ttl(held_expired);

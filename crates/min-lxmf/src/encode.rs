@@ -75,6 +75,9 @@ pub(crate) struct EncodePayloadArgs<'a> {
     /// TASK-170 §5: the encoded value of `min:group_catchup`, checked by
     /// [`crate::GroupCatchup::encode`].
     pub(crate) group_catchup: Option<&'a [u8]>,
+    /// TASK-220: the encoded value of `min:group_nack`, checked by
+    /// [`crate::GroupNack::encode`].
+    pub(crate) group_nack: Option<&'a [u8]>,
 }
 
 /// Значение мета-ключа `fields[0xFD]` в стадированном виде.
@@ -151,6 +154,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         roster_invite_blob,
         group_ack,
         group_catchup,
+        group_nack,
         pad_len,
     } = args;
     let mut buf = Vec::new();
@@ -404,6 +408,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(value) = group_catchup {
         meta.push((MIN_GROUP_CATCHUP_KEY, MetaVal::Bin(value)));
+    }
+    if let Some(value) = group_nack {
+        meta.push((MIN_GROUP_NACK_KEY, MetaVal::Bin(value)));
     }
     // `META-PADDING-POLICY`: набивка — ПОСЛЕДНИЙ ключ. Тогда сообщение без
     // набивки байт-идентично прежнему, и ни один golden не сдвигается.

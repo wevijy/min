@@ -164,6 +164,7 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
         roster_invite_blob: p.fields.roster_invite_blob,
         group_ack: p.fields.group_ack,
         group_catchup: p.fields.group_catchup,
+        group_nack: p.fields.group_nack,
     })
 }
 

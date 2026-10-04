@@ -437,6 +437,17 @@ pub struct Metrics {
     pub pair_resend_dropped_group: AtomicU64,
     /// TASK-170 §7.3 at A: a group message not resent, its peer no member.
     pub pair_resend_dropped_member: AtomicU64,
+    /// TASK-220 at B: group messages it can never open, named back to
+    /// their carriers in a `min:group_nack` that left.
+    pub group_nack_named: AtomicU64,
+    /// TASK-220 at B: such messages left unnamed — the NACK queue was full,
+    /// the carrier had no path, or the send was dropped.
+    pub group_nack_unnamed: AtomicU64,
+    /// TASK-220 at A: group messages resent as a catch-up on a NACK.
+    pub group_nack_resent: AtomicU64,
+    /// TASK-220 at A: named messages not resent — not kept, not sent to
+    /// that member, resent to it already, or the member or group gone.
+    pub group_nack_refused: AtomicU64,
     /// TASK-170 §3.3 at A: an ack that confirmed an outbound pair.
     pub pair_ack_confirmed: AtomicU64,
     /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
@@ -977,6 +988,10 @@ impl Metrics {
             pair_spk_stale: self.pair_spk_stale.load(Ordering::Relaxed),
             pair_resend_dropped_group: self.pair_resend_dropped_group.load(Ordering::Relaxed),
             pair_resend_dropped_member: self.pair_resend_dropped_member.load(Ordering::Relaxed),
+            group_nack_named: self.group_nack_named.load(Ordering::Relaxed),
+            group_nack_unnamed: self.group_nack_unnamed.load(Ordering::Relaxed),
+            group_nack_resent: self.group_nack_resent.load(Ordering::Relaxed),
+            group_nack_refused: self.group_nack_refused.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
             pair_envelope_opened: self.pair_envelope_opened.load(Ordering::Relaxed),
@@ -1255,6 +1270,10 @@ pub struct MetricsSnapshot {
     pub pair_spk_stale: u64,
     pub pair_resend_dropped_group: u64,
     pub pair_resend_dropped_member: u64,
+    pub group_nack_named: u64,
+    pub group_nack_unnamed: u64,
+    pub group_nack_resent: u64,
+    pub group_nack_refused: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,
     pub pair_envelope_opened: u64,

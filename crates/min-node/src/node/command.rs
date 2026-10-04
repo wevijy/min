@@ -1928,6 +1928,9 @@ pub(super) async fn handle_command<T: Transport>(
             // resends (§7.3).
             let waiting_group_id: Arc<[u8]> = Arc::from(group_id.as_slice());
             let waiting_body: Arc<[u8]> = Arc::from(plaintext.as_slice());
+            // TASK-220: the members the ciphertext went to, or waits to go
+            // to; one of them that cannot open it names it back.
+            let mut ct_recipients: Vec<Vec<u8>> = Vec::new();
             for cred in &recipients {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                     state.path_table.destinations().find_map(|(d, entry)| {
@@ -1994,6 +1997,9 @@ pub(super) async fn handle_command<T: Transport>(
                     if let Some(sink) = events_tx {
                         sink.note_unproven(&recorded, state.pairs.proofs.bytes());
                     }
+                    if !matches!(sent, OpportunisticSend::Dropped) {
+                        ct_recipients.push(cred.clone());
+                    }
                     sent
                 };
                 match outcome {
@@ -2014,6 +2020,16 @@ pub(super) async fn handle_command<T: Transport>(
                     group = %hex::encode(&group_id),
                     ?outcome,
                     "GROUP-FS F5: app_msg fanout",
+                );
+            }
+            if !ct_recipients.is_empty() {
+                state.group_registry.keep_sent(
+                    Arc::clone(&waiting_group_id),
+                    &ciphertext,
+                    msg_ts_ms,
+                    Arc::clone(&waiting_body),
+                    ct_recipients,
+                    clock.unix_ms_i64(),
                 );
             }
             let status = if wire_sent > 0 {

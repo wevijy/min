@@ -1666,6 +1666,10 @@ pub struct LxmfOutcome {
     /// TASK-170 §5: deferred group messages (`lxmf.group_catchup`), sent
     /// in the sender's PQ pair. Unverified is dropped (`from_parsed`).
     pub group_catchup: Option<min_lxmf::GroupCatchup>,
+    /// TASK-220: a member names group messages we carried to it that it can
+    /// never open (`lxmf.group_nack`). Unverified is dropped (`from_parsed`):
+    /// a forged NACK could otherwise pull a resend.
+    pub group_nack: Option<min_lxmf::GroupNack>,
     /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
     /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
     /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
@@ -1745,6 +1749,7 @@ impl LxmfOutcome {
                 roster_invite_blob: lxmf.roster_invite_blob,
                 group_ack: lxmf.group_ack,
                 group_catchup: lxmf.group_catchup,
+                group_nack: lxmf.group_nack,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,
@@ -1791,6 +1796,7 @@ impl LxmfOutcome {
                 roster_invite_blob: None,
                 group_ack: None,
                 group_catchup: None,
+                group_nack: None,
                 resource_rhash_hex: None,
                 via_relay: false,
                 spooled_sender: None,

@@ -1109,6 +1109,7 @@ mod node_helper_tests {
             roster_invite_blob: None,
             group_ack: None,
             group_catchup: None,
+            group_nack: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1379,6 +1380,7 @@ mod node_helper_tests {
             roster_invite_blob: None,
             group_ack: None,
             group_catchup: None,
+            group_nack: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -1435,6 +1437,7 @@ mod node_helper_tests {
             roster_invite_blob: None,
             group_ack: None,
             group_catchup: None,
+            group_nack: None,
             resource_rhash_hex: None,
             via_relay: false,
             spooled_sender: None,
@@ -7950,6 +7953,49 @@ mod pair_carry_direct_tests {
             self.take_single(data).await;
         }
 
+        /// TASK-220: B names group messages it cannot open, as a single
+        /// packet to A; what A sends in answer on the Link lands in `out`.
+        /// A's proof of the NACK packet is taken off: B's Link end reads
+        /// only Link data.
+        async fn bob_nacks(&mut self, nack: &min_lxmf::GroupNack) {
+            let now = Clock::real().unix_secs_f64();
+            let wire = min_lxmf::build_group_nack(&self.bob, self.alice_dest.hash, now, nack)
+                .expect("build");
+            let token = seal_under_scene_pair(
+                &mut self.state.pairs.registry,
+                &self.alice.public(),
+                &self.bob_dest.hash,
+                &self.alice_dest.hash,
+                &wire,
+                Clock::real().unix_ms() / 1000,
+            );
+            let data = DataPacket::new(self.alice_dest.hash, token, min_packet::CONTEXT_NONE);
+            let from = TransportAddr::Tcp("127.0.0.1:1".parse().unwrap());
+            let gate = crate::propagation::PropagationGate::from_config(
+                &crate::config::PropagationConfig::default(),
+            );
+            super::recv_data::on_nonlink_data(
+                data,
+                from,
+                Clock::real(),
+                &self.alice,
+                &self.alice_dest,
+                &None,
+                &gate,
+                &self.out,
+                &self.sink,
+                &mut self.state,
+            )
+            .await;
+            let link_data: Vec<Vec<u8>> = self
+                .out
+                .take()
+                .into_iter()
+                .filter(|frame| DataPacket::from_bytes(frame).is_ok())
+                .collect();
+            self.out.0.lock().unwrap().extend(link_data);
+        }
+
         /// B acks the pair A holds pending to it.
         async fn bob_acks(&mut self) {
             let now = Clock::real().unix_ms() / 1000;
@@ -8694,6 +8740,57 @@ mod pair_carry_direct_tests {
             "it moved"
         );
         assert_eq!(scene.metrics.snapshot().needs_bundle_dropped_ttl, 1);
+    }
+
+    /// TASK-220: B took A's group message, proved it, and cannot open it in
+    /// MLS. Its NACK names the ciphertext; A resends the message once as a
+    /// catch-up over the pair, and refuses a repeat and a name it never sent.
+    #[tokio::test]
+    async fn a_group_message_named_in_a_nack_goes_again_as_a_catch_up() {
+        let mut scene = Scene::new();
+        let gid = scene.group_with_bob();
+        scene.send_group(&gid, b"lost").await;
+        let lr = scene.out.take();
+        let (link_id, b_key) = scene.prove_at_a(&lr).await;
+        let [carried] = &scene.assemble_at_b(link_id, b_key)[..] else {
+            panic!("one message")
+        };
+        let (wire, _) = scene.open_at_b(carried);
+        let app = min_lxmf::parse(&wire)
+            .expect("parse")
+            .group_msg
+            .expect("a live MLS message");
+        let named = min_lxmf::GroupNack {
+            group_id: gid.clone(),
+            hashes: vec![min_lxmf::group_msg_hash(&app.ciphertext)],
+        };
+
+        scene.bob_nacks(&named).await;
+        let [resent] = &scene.assemble_at_b(link_id, b_key)[..] else {
+            panic!("one resend")
+        };
+        let (wire, _) = scene.open_at_b(resent);
+        let parsed = min_lxmf::parse(&wire).expect("parse");
+        assert!(parsed.group_msg.is_none(), "not MLS again");
+        let catchup = parsed.group_catchup.expect("a catch-up");
+        assert_eq!(catchup.group_id, gid);
+        let bodies: Vec<&[u8]> = catchup.messages.iter().map(|m| &m.body[..]).collect();
+        assert_eq!(bodies, [&b"lost"[..]]);
+        let m = scene.metrics.snapshot();
+        assert_eq!((m.group_nack_resent, m.group_nack_refused), (1, 0));
+
+        scene.bob_nacks(&named).await;
+        let unknown = min_lxmf::GroupNack {
+            group_id: gid.clone(),
+            hashes: vec![[0x5A; min_lxmf::GROUP_MSG_HASH_LEN]],
+        };
+        scene.bob_nacks(&unknown).await;
+        assert!(
+            scene.assemble_at_b(link_id, b_key).is_empty(),
+            "a repeat and an unknown name send nothing"
+        );
+        let m = scene.metrics.snapshot();
+        assert_eq!((m.group_nack_resent, m.group_nack_refused), (1, 2));
     }
 
     /// §5 step 5: a member who waits for its part B gets the plaintext, not

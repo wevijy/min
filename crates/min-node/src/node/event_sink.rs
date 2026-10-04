@@ -644,6 +644,19 @@ impl EventSink {
         field.fetch_add(count as u64, Ordering::Relaxed);
     }
 
+    /// TASK-220: `count` of one outcome of a lost group message.
+    pub(crate) fn note_group_nack(&self, counter: crate::group_nack::NackCounter, count: usize) {
+        use crate::group_nack::NackCounter as N;
+        let m = &self.metrics;
+        let field = match counter {
+            N::Named => &m.group_nack_named,
+            N::Unnamed => &m.group_nack_unnamed,
+            N::Resent => &m.group_nack_resent,
+            N::Refused => &m.group_nack_refused,
+        };
+        field.fetch_add(count as u64, Ordering::Relaxed);
+    }
+
     /// TASK-170 §7.3: the unique resend bytes the proof registry holds.
     pub(crate) fn set_unproven_bytes(&self, bytes: usize) {
         self.metrics

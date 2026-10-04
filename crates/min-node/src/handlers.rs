@@ -548,6 +548,7 @@ fn carries_group_meta(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.mls_commit.is_some()
         || lxmf.group_msg.is_some()
         || lxmf.group_catchup.is_some()
+        || lxmf.group_nack.is_some()
         || lxmf.group_ack.is_some()
         || lxmf.group_meta_frag.is_some()
         || lxmf.member_block.is_some()

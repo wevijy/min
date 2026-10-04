@@ -2634,6 +2634,13 @@ pub struct GroupRegistry {
     /// TASK-170 §5: catch-ups from senders that are not yet a leaf here,
     /// waiting for the Commit that makes them one. In memory only.
     catchup_hold: crate::catchup_hold::CatchupHold,
+    /// TASK-220: this node's recent group messages, kept for a NACK.
+    sent_keep: crate::group_nack::SentKeep,
+    /// TASK-220: messages this node gave up on, to name to their carriers.
+    nack_queue: crate::group_nack::NackQueue,
+    /// TASK-220: ciphertexts this node opened lately; a second copy of one
+    /// is not named as lost.
+    opened: crate::group_nack::Opened,
     /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: per-group очередь commit'ов, которые
     /// не легли, но ещё могут лечь (см. [`DeferredCommit`]). Прогоняется на
     /// каждый входящий commit до неподвижной точки. В RAM (mirror
@@ -2808,6 +2815,9 @@ impl GroupRegistry {
             outstanding_fanouts: HashMap::new(),
             buffered_app_msgs: HashMap::new(),
             catchup_hold: crate::catchup_hold::CatchupHold::default(),
+            sent_keep: crate::group_nack::SentKeep::default(),
+            nack_queue: crate::group_nack::NackQueue::default(),
+            opened: crate::group_nack::Opened::default(),
             deferred_commits: HashMap::new(),
             deferred_by_future_epoch: 0,
             recent_welcomes: HashMap::new(),
@@ -5775,9 +5785,16 @@ impl GroupRegistry {
         sender_hint: [u8; ADDRESS_LEN],
         now_ms: i64,
     ) {
-        let q = self.buffered_app_msgs.entry(group_id).or_default();
+        let q = self.buffered_app_msgs.entry(group_id.clone()).or_default();
         if q.len() >= BUFFER_PER_GROUP_MAX {
-            q.pop_front();
+            // TASK-220: the evicted message is lost; its carrier hears it.
+            if let Some(evicted) = q.pop_front() {
+                self.nack_queue.push(
+                    evicted.sender_hint,
+                    &group_id,
+                    min_lxmf::group_msg_hash(&evicted.ciphertext),
+                );
+            }
         }
         q.push_back(BufferedAppMsg {
             ciphertext,
@@ -5848,7 +5865,15 @@ impl GroupRegistry {
         let mut empty: Vec<Vec<u8>> = Vec::new();
         for (gid, q) in self.buffered_app_msgs.iter_mut() {
             let before = q.len();
-            q.retain(|b| now_ms.saturating_sub(b.buffered_at_ms) < BUFFER_TTL_MS);
+            let nack_queue = &mut self.nack_queue;
+            q.retain(|b| {
+                let live = now_ms.saturating_sub(b.buffered_at_ms) < BUFFER_TTL_MS;
+                if !live {
+                    // TASK-220: no Commit came for it; its carrier hears it.
+                    nack_queue.push(b.sender_hint, gid, min_lxmf::group_msg_hash(&b.ciphertext));
+                }
+                live
+            });
             dropped += before - q.len();
             if q.is_empty() {
                 empty.push(gid.clone());
@@ -5858,6 +5883,64 @@ impl GroupRegistry {
             self.buffered_app_msgs.remove(&g);
         }
         dropped
+    }
+
+    /// TASK-220: keep a group message this node sent, named by the hash of
+    /// its ciphertext, for a NACK from one of `recipients`.
+    pub(crate) fn keep_sent(
+        &mut self,
+        group_id: std::sync::Arc<[u8]>,
+        ciphertext: &[u8],
+        msg_ts_ms: i64,
+        body: std::sync::Arc<[u8]>,
+        recipients: Vec<Vec<u8>>,
+        now_ms: i64,
+    ) {
+        let hash = min_lxmf::group_msg_hash(ciphertext);
+        self.sent_keep
+            .keep(group_id, hash, msg_ts_ms, body, recipients, now_ms);
+    }
+
+    /// TASK-220: the kept message `hash` for the member `cred` that named it.
+    pub(crate) fn take_kept(
+        &mut self,
+        group_id: &[u8],
+        hash: &[u8; min_lxmf::GROUP_MSG_HASH_LEN],
+        cred: &[u8],
+        now_ms: i64,
+    ) -> Result<crate::group_nack::Resend, crate::group_nack::NotResent> {
+        self.sent_keep.take_for(group_id, hash, cred, now_ms)
+    }
+
+    /// TASK-220: name a message of `group_id` this node can never open to
+    /// `carrier` — unless it is a copy of one opened lately, which is no
+    /// loss. A full queue refuses it; [`Self::take_nacks`] counts that.
+    pub(crate) fn queue_nack(
+        &mut self,
+        carrier: [u8; ADDRESS_LEN],
+        group_id: &[u8],
+        ciphertext: &[u8],
+    ) {
+        let hash = min_lxmf::group_msg_hash(ciphertext);
+        if self.opened.contains(&hash) {
+            return;
+        }
+        self.nack_queue.push(carrier, group_id, hash);
+    }
+
+    /// TASK-220: remember a ciphertext this node opened.
+    pub(crate) fn note_opened(&mut self, ciphertext: &[u8]) {
+        self.opened.note(min_lxmf::group_msg_hash(ciphertext));
+    }
+
+    /// TASK-220: the NACKs waiting, and the losses the queue refused.
+    pub(crate) fn take_nacks(&mut self) -> (Vec<([u8; ADDRESS_LEN], min_lxmf::GroupNack)>, usize) {
+        self.nack_queue.take()
+    }
+
+    /// TASK-220: messages waiting to be named in a NACK (tests).
+    pub fn nacks_waiting(&self) -> usize {
+        self.nack_queue.len()
     }
 
     /// GROUP-FS F6 S3: количество буферизованных app-msg'ей (тесты+диагностика).
@@ -6401,6 +6484,11 @@ mod tests {
             );
         }
         assert_eq!(reg.buffered_count(), BUFFER_PER_GROUP_MAX, "кап держится");
+        assert_eq!(
+            reg.nacks_waiting(),
+            5,
+            "TASK-220: each evicted one is named"
+        );
         let flushed = reg.flush_buffered_for_group(&g);
         assert_eq!(flushed.len(), BUFFER_PER_GROUP_MAX);
         // FIFO drop — первые 5 ct'ов выпали, остался хвост.
@@ -6513,6 +6601,13 @@ mod tests {
         let dropped = reg.gc_expired_buffered(1_000 + BUFFER_TTL_MS);
         assert_eq!(dropped, 1, "old дропнут (ровно TTL = expired)");
         assert_eq!(reg.buffered_count(), 1);
+        let (nacks, refused) = reg.take_nacks();
+        assert_eq!(refused, 0);
+        let [(carrier, nack)] = &nacks[..] else {
+            panic!("TASK-220: the expired one is named, {}", nacks.len())
+        };
+        assert_eq!(*carrier, [1u8; ADDRESS_LEN], "to its carrier");
+        assert_eq!(nack.hashes, [min_lxmf::group_msg_hash(b"old")]);
         let flushed = reg.flush_buffered_for_group(&g);
         assert_eq!(flushed[0].ciphertext, b"new");
     }
