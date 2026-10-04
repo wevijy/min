@@ -61,6 +61,41 @@
 //! Without liveness the verdict comes in B's silence and spends the resend
 //! while B is away, so the message never arrives. With it, B's announce on
 //! return is the life that starts the verdict, and the resend reaches B.
+//!
+//! # Scene (с), measured 2026-10-04, seeds 1–3 identical over three runs
+//!
+//! Group messages at 120 and 140 s; the hook loses the three proofs of the
+//! first on R → A. The life after its send is the proof of the second, on
+//! virtual time. B's announces would be life too, but their emission stamp
+//! is the wall clock (`handlers::emission_now_secs`), which a paused
+//! virtual clock barely moves: with the announce as the only life, the
+//! verdict came at 150–561 s or not at all, run to run on one seed.
+//!
+//! | arm | events at B | proofs lost | `pair_dead`, resent | acks at B |
+//! |---|---|---|---|---|
+//! | no loss | 2 | 0 | 0, 0 | 1 (30.5 s) |
+//! | proofs lost | 2 | 3 | 1, 1 | 2 (30.5, 150.0 s) |
+//! | proofs lost, no dedup at B (`Sighting::Repeat`, `Ok(None)` pass) | **3** | 3 | 1, 1 | 2 |
+//!
+//! The second ack is B taking the resend's new pair: the copy reached B,
+//! and the dedup is what keeps the events at two. The spec's "rows 1" has no
+//! reading here: the sim's stores are in memory and gone at the stop.
+//!
+//! # Scene (р), second half, measured 2026-10-04, seeds 1–3 identical
+//!
+//! m at 120 s, five more at 125–145 s; the hook loses m's three frames on
+//! R → B. The five land, their proofs are life after m's send.
+//!
+//! | arm | events at B | frames lost | decrypt refused at B | `pair_dead`, resent |
+//! |---|---|---|---|---|
+//! | no loss | 6 | 0 | 0 | 0, 0 |
+//! | m lost | 6 | 3 | 0 | 1, 1 |
+//! | m lost, resent as the same MLS frame | **5** | 3 | **1 (`past`)** | 1, 1 |
+//!
+//! A catch-up is encrypted afresh at the ratchet's head; the frame as sent
+//! holds a generation five behind, past openmls' out-of-order tolerance.
+//! The first half (Commit, B's pair dies on a restart) needs a restart of a
+//! sim node with its store, which `min-sim` has no action for.
 
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
@@ -197,6 +232,48 @@ fn scene_b_prime_group(until_ms: u64) -> String {
     )
 }
 
+/// (с): group messages at 120 s and 140 s, the scene to 300 s. The proof of
+/// the second is B's sign of life for the first, on virtual time; B's
+/// announce stamps run on the wall clock and move by how fast the host runs.
+fn scene_two_messages() -> String {
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_lost_proofs\"")
+        .replace(
+            "at_ms = 150000\naction = \"group_send\"",
+            "at_ms = 140000\naction = \"group_send\"",
+        )
+        .replace("duration_ms = 240000", "duration_ms = 300000")
+}
+
+/// (р) second half: m at 120 s, five more messages at 125–145 s, the scene
+/// to 300 s.
+fn scene_lost_then_five() -> String {
+    let five: String = (0..5)
+        .map(|i| {
+            format!(
+                "[[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+                125_000 + i * 5_000
+            )
+        })
+        .collect();
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_lost_message\"")
+        .replace(
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            &five,
+        )
+        .replace("duration_ms = 240000", "duration_ms = 300000")
+}
+
+/// Arm `hook` on the net at `at_ms` of virtual time.
+fn arm_at(net: &SimNet, at_ms: u64, hook: impl FnOnce(&SimNet) + Send + 'static) {
+    let net = net.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(at_ms)).await;
+        hook(&net);
+    });
+}
+
 /// What one run of a scene showed.
 struct Outcome {
     /// `GroupMessageReceived` at B.
@@ -212,6 +289,10 @@ struct Outcome {
     b_data_other_at: Vec<u64>,
     /// `DataOther` packets lost on their way to A.
     data_other_lost_to_a: u32,
+    /// Packet proofs lost on their way to A.
+    proofs_lost_to_a: u32,
+    /// LXMF frames lost on their way to B.
+    lxmf_lost_to_b: u32,
 }
 
 impl Outcome {
@@ -272,6 +353,8 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
                 a_lxmf_frames: Vec::new(),
                 b_data_other_at: Vec::new(),
                 data_other_lost_to_a: 0,
+                proofs_lost_to_a: 0,
+                lxmf_lost_to_b: 0,
             };
             while let Ok(rec) = trace_rx.try_recv() {
                 let TraceEvent::Pkt {
@@ -292,6 +375,12 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
                     }
                     Some(PktCtx::DataOther) if from == B && hops == Some(0) => {
                         out.b_data_other_at.push(rec.t)
+                    }
+                    Some(PktCtx::Lxmf) if to == B && outcome == PktOutcome::Loss => {
+                        out.lxmf_lost_to_b += 1
+                    }
+                    Some(PktCtx::ProofPacket) if to == A && outcome == PktOutcome::Loss => {
+                        out.proofs_lost_to_a += 1
                     }
                     Some(PktCtx::DataOther) if to == A && outcome == PktOutcome::Loss => {
                         out.data_other_lost_to_a += 1
@@ -511,5 +600,134 @@ fn the_group_message_lost_to_an_offline_peer_arrives_on_return() {
         assert_eq!(a.pair_dead, 1, "seed {seed}: one verdict after B's life");
         assert_eq!(a.pair_resent, 1, "seed {seed}: the message went again");
         assert_eq!(a.pair_ack_confirmed, 2, "seed {seed}: on a second pair");
+    }
+}
+
+/// The three proofs of the group message at 120 s: one per frame, measured.
+const PROOFS_OF_ONE_MESSAGE: usize = 3;
+
+/// (с) B's proofs of the message at 120 s are lost on R → A, the pair is
+/// alive. The proof of the message at 140 s is life after an unproven send,
+/// so A judges the pair dead — falsely — and sends the first message again on
+/// a new pair. B gets it twice and delivers it once. Arm "no loss": no
+/// verdict, no resend.
+#[test]
+fn lost_proofs_bring_a_false_verdict_and_a_duplicate_delivered_once() {
+    let toml = scene_two_messages();
+    assert_eq!(toml.matches("group_send").count(), 2, "scene: two messages");
+    assert_eq!(
+        toml.matches("at_ms = 140000").count(),
+        1,
+        "scene: second at 140 s"
+    );
+    for lose_proofs in [false, true] {
+        for seed in 1..=3 {
+            let out = run_scene(seed, &toml, move |net| {
+                if lose_proofs {
+                    arm_at(net, 119_000, |net| {
+                        net.drop_pkts_to_with_ctx(
+                            NodeId(A),
+                            PktCtx::ProofPacket,
+                            PROOFS_OF_ONE_MESSAGE,
+                        )
+                    });
+                }
+            });
+            let a = &out.metrics[A as usize];
+            let b = &out.metrics[B as usize];
+            println!(
+                "lose proofs {lose_proofs} seed {seed}: events at B={} proofs lost={} \
+                 pair_dead={} resent={} confirmed={} carry direct={} acks at B={:?}",
+                out.delivered,
+                out.proofs_lost_to_a,
+                a.pair_dead,
+                a.pair_resent,
+                a.pair_ack_confirmed,
+                a.pair_carry_sent_direct,
+                out.b_data_other_at,
+            );
+            assert_eq!(out.delivered, 2, "seed {seed}: each message once at B");
+            assert_eq!(
+                out.b_data_other_at.len() as u64,
+                b.pair_ack_sent_single,
+                "seed {seed}: B's only DataOther packets are its acks"
+            );
+            if lose_proofs {
+                assert_eq!(
+                    out.proofs_lost_to_a as usize, PROOFS_OF_ONE_MESSAGE,
+                    "seed {seed}: the hook lost the first message's proofs"
+                );
+                assert_eq!(a.pair_dead, 1, "seed {seed}: the false verdict");
+                assert_eq!(a.pair_resent, 1, "seed {seed}: the message went again");
+                assert_eq!(
+                    b.pair_ack_sent_single, 2,
+                    "seed {seed}: B took the resend's new pair, so it got the copy"
+                );
+            } else {
+                assert_eq!(out.proofs_lost_to_a, 0, "seed {seed}: nothing lost");
+                assert_eq!(a.pair_dead, 0, "seed {seed}: no verdict");
+                assert_eq!(a.pair_resent, 0, "seed {seed}: no resend");
+            }
+        }
+    }
+}
+
+/// Every refusal B's group decrypt counts.
+fn decrypt_failed(m: &MetricsSnapshot) -> u64 {
+    m.group_decrypt_failed_past
+        + m.group_decrypt_failed_future
+        + m.group_decrypt_failed_epoch
+        + m.group_decrypt_failed_other
+}
+
+/// (р), second half: the frames of m are lost on R → B, the pair is alive.
+/// The proofs of five later messages are life after m's unproven send, so A
+/// judges the pair dead — falsely — and sends m again as catch-up on a new
+/// pair: B delivers all six, refusing none. Arm "no loss": no verdict.
+#[test]
+fn a_message_lost_on_the_relay_is_caught_up_after_later_ones_land() {
+    let toml = scene_lost_then_five();
+    assert_eq!(
+        toml.matches("group_send").count(),
+        6,
+        "scene: m and five more"
+    );
+    for lose_m in [false, true] {
+        for seed in 1..=3 {
+            let out = run_scene(seed, &toml, move |net| {
+                if lose_m {
+                    arm_at(net, 119_000, |net| {
+                        net.drop_pkts_to_with_ctx(NodeId(B), PktCtx::Lxmf, PROOFS_OF_ONE_MESSAGE)
+                    });
+                }
+            });
+            let a = &out.metrics[A as usize];
+            let b = &out.metrics[B as usize];
+            println!(
+                "lose m {lose_m} seed {seed}: events at B={} decrypt failed={} (past {}) \
+                 pair_dead={} resent={} confirmed={} acks at B={:?}",
+                out.delivered,
+                decrypt_failed(b),
+                b.group_decrypt_failed_past,
+                a.pair_dead,
+                a.pair_resent,
+                a.pair_ack_confirmed,
+                out.b_data_other_at,
+            );
+            assert_eq!(out.delivered, 6, "seed {seed}: all six at B");
+            assert_eq!(decrypt_failed(b), 0, "seed {seed}: B refused nothing");
+            if lose_m {
+                assert_eq!(
+                    out.lxmf_lost_to_b as usize, PROOFS_OF_ONE_MESSAGE,
+                    "seed {seed}: the hook lost m's frames, one proof each"
+                );
+                assert_eq!(a.pair_dead, 1, "seed {seed}: the false verdict");
+                assert_eq!(a.pair_resent, 1, "seed {seed}: m went again");
+            } else {
+                assert_eq!(out.lxmf_lost_to_b, 0, "seed {seed}: nothing lost");
+                assert_eq!(a.pair_dead, 0, "seed {seed}: no verdict");
+                assert_eq!(a.pair_resent, 0, "seed {seed}: no resend");
+            }
+        }
     }
 }
