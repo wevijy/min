@@ -177,6 +177,21 @@
 //! B's ack to it gets through. The group messages ride the upgraded Link as
 //! a Resource under the pair, not as single packets: a Link to B is up.
 
+//! # Scene (п), measured 2026-10-04, seeds 1–3 identical
+//!
+//! Scene (н) with four group messages of 60 000 B at 900–903 s: 240 KB wait
+//! for a part B only the storage node holds. The ceiling is one for all
+//! peers, `NEEDS_BUNDLE_BYTES_MAX` = 4 MiB; the spec's 16 KB per peer is
+//! older.
+//!
+//! | arm | delivered | dropped (cap) | queued | carried node |
+//! |---|---|---|---|---|
+//! | base | 4 (1 101 056 ms) | 0 | 5 | 4 |
+//! | ceiling 16 KiB | **0** | **4** | 1 | 0 |
+//!
+//! Queued counts the Welcome too. The four catch-ups go as four envelopes
+//! onto the node.
+
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
 
@@ -1403,6 +1418,63 @@ fn a_lost_ack_rides_the_next_link_a_raises() {
             a.pair_carry_sent_direct + a.pair_carry_sent_node,
             2,
             "seed {seed}: nothing carried after the Link"
+        );
+    }
+}
+
+/// (п): scene (н) with four group messages of 60 000 B at 900–903 s in
+/// place of one: 240 KB wait for B's part B, held only by the storage node.
+/// Group meta has no scene action, and an app message is capped at 64 KiB.
+fn scene_big_wait() -> String {
+    let one =
+        "[[schedule]]\nat_ms = 900000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n";
+    let scene = scene_bundle_at_the_node_only();
+    assert_eq!(scene.matches(one).count(), 1, "scene (н) changed shape");
+    let four: String = (0..4)
+        .map(|i| {
+            format!(
+                "[[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 60000\n\n",
+                900_000 + i * 1_000
+            )
+        })
+        .collect();
+    scene.replace(one, &four).replace(
+        "name = \"pair_bundle_at_the_node_only\"",
+        "name = \"pair_big_wait\"",
+    )
+}
+
+/// (п) 240 KB wait for a peer whose part B only the storage node holds: all
+/// of it is delivered after the bind, none dropped by the byte ceiling.
+#[test]
+fn a_big_wait_for_a_node_held_bundle_is_delivered_whole() {
+    let toml = scene_big_wait();
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        println!(
+            "seed {seed}: delivered at={:?} queued={} released={} dropped cap={} ttl={} \
+             cached bound={} carried node={} direct={} carry lost={}",
+            out.delivered_at,
+            a.needs_bundle_queued,
+            a.needs_bundle_released,
+            a.needs_bundle_dropped_cap,
+            a.needs_bundle_dropped_ttl,
+            a.bundle_cached_bound,
+            a.pair_carry_sent_node,
+            a.pair_carry_sent_direct,
+            a.pair_carry_lost,
+        );
+        assert_eq!(out.delivered, 4, "seed {seed}: all four, after the bind");
+        assert!(
+            out.delivered_at.iter().all(|t| *t >= 1_100_000),
+            "seed {seed}: when B is back"
+        );
+        assert_eq!(a.needs_bundle_dropped_cap, 0, "seed {seed}");
+        assert_eq!(
+            (a.bundle_cached_bound, a.pair_carry_lost),
+            (1, 0),
+            "seed {seed}"
         );
     }
 }
