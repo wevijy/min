@@ -83,7 +83,7 @@ pub struct SimNodeHandle {
     pub metrics: std::sync::Arc<min_node::Metrics>,
     /// TASK-170: restart requests of a durable node (`node_restart`);
     /// `None` for a node no lock, unlock or restart names.
-    restart_tx: Option<mpsc::UnboundedSender<bool>>,
+    restart_tx: Option<mpsc::UnboundedSender<Restart>>,
     /// TASK-170 (м″): how far the node's wall clock is off the scene's
     /// (`clock_shift`); `None` for a node no such action names.
     wall_shift: Option<&'static AtomicI64>,
@@ -304,6 +304,13 @@ fn durable_store_dir() -> anyhow::Result<std::path::PathBuf> {
     Ok(dir)
 }
 
+/// A `node_restart` request: which sidecars go before the start.
+#[derive(Clone, Copy)]
+struct Restart {
+    forget_pairs: bool,
+    forget_prekeys: bool,
+}
+
 /// What starts a durable node again after `node_restart`. The secret is a
 /// throwaway sim identity's, kept to rebuild it on each start.
 struct DurableNode {
@@ -342,7 +349,7 @@ impl DurableNode {
 }
 
 /// A durable node's life: its loop on the store file, started again on each
-/// restart request (`true`: the pair sidecar is deleted first). Commands go
+/// restart request (the sidecars it names are deleted first). Commands go
 /// through here, so the sender the scene holds outlives every loop; the
 /// metrics are one `Arc` across the starts and count all of them.
 async fn run_durable_node(
@@ -350,7 +357,7 @@ async fn run_durable_node(
     mut iface: SimInterface,
     net: SimNet,
     mut commands: mpsc::Receiver<NodeCommand>,
-    mut restarts: mpsc::UnboundedReceiver<bool>,
+    mut restarts: mpsc::UnboundedReceiver<Restart>,
     cancel: CancellationToken,
 ) -> anyhow::Result<()> {
     loop {
@@ -362,19 +369,28 @@ async fn run_durable_node(
             iface,
             node.context(store, instance.clone(), cmd_rx),
         ));
-        let forget_pairs = loop {
+        let restart = loop {
             tokio::select! {
                 done = &mut join => return done?,
                 Some(command) = commands.recv() => {
                     let _ = cmd_tx.send(command).await;
                 }
-                Some(forget_pairs) = restarts.recv() => break forget_pairs,
+                Some(restart) = restarts.recv() => break restart,
             }
         };
         instance.cancel();
         join.await??;
-        if forget_pairs {
-            let sidecar = min_store::pair_secrets::pair_secrets_path_for(&node.db);
+        let sidecars = [
+            (
+                restart.forget_pairs,
+                min_store::pair_secrets::pair_secrets_path_for(&node.db),
+            ),
+            (
+                restart.forget_prekeys,
+                min_store::own_prekeys::own_prekeys_path_for(&node.db),
+            ),
+        ];
+        for (_, sidecar) in sidecars.into_iter().filter(|(forget, _)| *forget) {
             match std::fs::remove_file(sidecar) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -602,7 +618,7 @@ fn spawn_schedule_executor(
     // Снимок «кому слать команду» и «чей адрес», чтобы задача не держала
     // ссылку на `nodes` (те переезжают в `SimRun`).
     let cmd: Vec<mpsc::Sender<NodeCommand>> = nodes.iter().map(|n| n.cmd_tx.clone()).collect();
-    let restart: Vec<Option<mpsc::UnboundedSender<bool>>> =
+    let restart: Vec<Option<mpsc::UnboundedSender<Restart>>> =
         nodes.iter().map(|n| n.restart_tx.clone()).collect();
     let wall_shift: Vec<Option<&'static AtomicI64>> = nodes.iter().map(|n| n.wall_shift).collect();
     let dest: Vec<[u8; ADDRESS_LEN]> = nodes.iter().map(|n| n.dest_hash).collect();
@@ -694,10 +710,17 @@ fn spawn_schedule_executor(
                         .send(NodeCommand::DekUnlock { dek: SIM_DEK })
                         .await;
                 }
-                ScheduledAction::NodeRestart { id, forget_pairs } => {
+                ScheduledAction::NodeRestart {
+                    id,
+                    forget_pairs,
+                    forget_prekeys,
+                } => {
                     // Every node these actions name is durable.
                     if let Some(tx) = &restart[id.0 as usize] {
-                        let _ = tx.send(forget_pairs);
+                        let _ = tx.send(Restart {
+                            forget_pairs,
+                            forget_prekeys,
+                        });
                     }
                 }
                 ScheduledAction::ClockShift { id, wall_shift_ms } => {

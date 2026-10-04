@@ -191,6 +191,23 @@
 //!
 //! Queued counts the Welcome too. The four catch-ups go as four envelopes
 //! onto the node.
+//!
+//! # Scene (м), measured 2026-10-04, seeds 1–3, three runs
+//!
+//! B restarts at 60 s without its pair and prekey sidecars, so it issues
+//! a fresh epoch 1 under new keys; A holds the old part B. Group messages
+//! at 120, 150, 180 and 240 s.
+//!
+//! | arm | delivered | SPK stale | pair dead, resent | carried direct |
+//! |---|---|---|---|---|
+//! | base, 7 of 9 seed-runs | 4 (180.5 s ×3, 240 s) | 1 | 1, 1 | 5–6 |
+//! | base, 2 of 9 | 4 (210.5 s ×3, 240 s) | 1 | 2, 3 | 6 |
+//! | no dead-SPK detection (`stale_spks` finds none), 2 runs of seed 1 | **0** by 900 s | 0 | 5, 11–14 | 13–18 |
+//!
+//! The scene is not deterministic run to run; the readings the test checks
+//! hold in every run. A has a path to B, so it pulls part B from B itself
+//! and never asks the storage node (`bundle_cached_asked` 0): whether the
+//! node still holds the old part B is not read here.
 
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
@@ -1475,6 +1492,60 @@ fn a_big_wait_for_a_node_held_bundle_is_delivered_whole() {
             (a.bundle_cached_bound, a.pair_carry_lost),
             (1, 0),
             "seed {seed}"
+        );
+    }
+}
+
+/// (м): B loses its slots at 60 s — a restart without the pair and prekey
+/// sidecars, so it issues a fresh epoch — while A and the storage node
+/// hold its old part B; A sends four group messages after.
+fn scene_lost_slots() -> String {
+    "schema_version = 1\nname = \"pair_lost_slots\"\nseed = 1\nnodes = 3\n\
+     duration_ms = 900000\n\n[topology]\nkind = \"line\"\n\n[link]\npreset = \"tcp_lan\"\n\n\
+     [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [0, 2]\n\n\
+     [[schedule]]\nat_ms = 30000\naction = \"group_create\"\nnode = 0\nmembers = [2]\nname = \"pair-scene\"\n\n\
+     [[schedule]]\nat_ms = 60000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\nforget_prekeys = true\n\n\
+     [[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+     [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+     [[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+     [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+     [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n"
+        .to_string()
+}
+
+/// (м): the pair B forgot dies, its resend goes as a transfer on the SPK A
+/// still holds, and B cannot open it; after two such transfers unacked
+/// with B alive, A takes the SPK as stale, pulls part B from B and the four
+/// messages land.
+#[test]
+fn a_peer_that_lost_its_slots_is_reached_through_part_b_from_itself() {
+    let toml = scene_lost_slots();
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: delivered at={:?} epoch at B={} spk stale={} pair dead={} resent={} \
+             carried direct={} node={} cached asked={} queued={} released={} acks at B={} \
+             unknown pair at B={}",
+            out.delivered_at,
+            b.own_prekey_epoch,
+            a.pair_spk_stale,
+            a.pair_dead,
+            a.pair_resent,
+            a.pair_carry_sent_direct,
+            a.pair_carry_sent_node,
+            a.bundle_cached_asked,
+            a.needs_bundle_queued,
+            a.needs_bundle_released,
+            b.pair_ack_sent_single,
+            b.pair_envelope_unknown_pair,
+        );
+        assert_eq!(out.delivered, 4, "seed {seed}: all four land");
+        assert_eq!(a.pair_spk_stale, 1, "seed {seed}: the old SPK found stale");
+        assert_eq!(
+            a.bundle_cached_asked, 0,
+            "seed {seed}: part B came from B, not from the node's copy"
         );
     }
 }

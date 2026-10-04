@@ -602,6 +602,8 @@ struct ScheduleRepr {
     payload_bytes: Option<usize>,
     /// TASK-170: `node_restart` also deletes the pair sidecar.
     forget_pairs: Option<bool>,
+    /// TASK-170 (м): `node_restart` also deletes the own prekey sidecar.
+    forget_prekeys: Option<bool>,
     /// TASK-170 (м″): how far `clock_shift` sets the node's wall clock off
     /// the scene's, ms; negative is behind.
     wall_shift_ms: Option<i64>,
@@ -982,6 +984,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                 "node_restart" => ScheduledAction::NodeRestart {
                     id: NodeId(need(s.node, "node")?),
                     forget_pairs: s.forget_pairs.unwrap_or(false),
+                    forget_prekeys: s.forget_prekeys.unwrap_or(false),
                 },
                 "clock_shift" => ScheduledAction::ClockShift {
                     id: NodeId(need(s.node, "node")?),
@@ -1484,15 +1487,16 @@ known_peers = [[0, 2], [2, 0]]
         assert!(load_scenario_str(&no_shift).is_err());
     }
 
-    /// TASK-170: the restart and lock actions parse, `forget_pairs` defaults
-    /// to keeping the pairs, and the nodes they name are the durable ones.
+    /// TASK-170: the restart and lock actions parse, `forget_pairs` and
+    /// `forget_prekeys` default to keeping what they name, and the nodes
+    /// they name are the durable ones.
     #[test]
     fn restart_and_lock_actions_parse_and_name_the_durable_nodes() {
         let ok = LINE3.replace(
             "[workload]",
             "[[schedule]]\nat_ms = 1000\naction = \"node_lock\"\nnode = 1\n\n\
              [[schedule]]\nat_ms = 2000\naction = \"node_restart\"\nnode = 1\n\n\
-             [[schedule]]\nat_ms = 3000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\n\n\
+             [[schedule]]\nat_ms = 3000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\nforget_prekeys = true\n\n\
              [[schedule]]\nat_ms = 4000\naction = \"node_unlock\"\nnode = 1\n\n[workload]",
         );
         let loaded = load_scenario_str(&ok).expect("the actions parse");
@@ -1506,14 +1510,16 @@ known_peers = [[0, 2], [2, 0]]
                 ScheduledEvent {
                     action: ScheduledAction::NodeRestart {
                         id: NodeId(1),
-                        forget_pairs: false
+                        forget_pairs: false,
+                        forget_prekeys: false
                     },
                     ..
                 },
                 ScheduledEvent {
                     action: ScheduledAction::NodeRestart {
                         id: NodeId(2),
-                        forget_pairs: true
+                        forget_pairs: true,
+                        forget_prekeys: true
                     },
                     ..
                 },

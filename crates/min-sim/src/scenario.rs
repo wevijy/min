@@ -272,8 +272,13 @@ pub enum ScheduledAction {
     /// identity, unlocked — as the app starts only unlocked. What it held
     /// only in memory is gone, and so is what was in flight to it.
     /// `forget_pairs`: the pair sidecar is deleted before the start — the
-    /// store lost its pairs.
-    NodeRestart { id: NodeId, forget_pairs: bool },
+    /// store lost its pairs. `forget_prekeys`: the own prekey sidecar is
+    /// deleted too — the node lost its slots and issues a fresh epoch.
+    NodeRestart {
+        id: NodeId,
+        forget_pairs: bool,
+        forget_prekeys: bool,
+    },
     /// TASK-170 (м″): the node's wall clock reads `wall_shift_ms` off the
     /// scene's from now on (negative — behind), as a phone's clock set wrong
     /// or put right; its monotonic time is untouched. A shift at 0 is the
