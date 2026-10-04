@@ -272,9 +272,13 @@
 //! only once that pull failed (the counterfactual's 2). Restoring the
 //! backup and losing the slots afresh both give a part B older than A's,
 //! and the readings do not tell them apart. The other half — B's push
-//! replaces the node's row at any `valid_until` — is held by `min-store`
-//! `the_owner_and_a_client_push_replace_even_an_older_valid_until`; a scene
-//! needs a third node that asks the node past the owner, and none is built.
+//! replaces the node's row at any `valid_until` — is
+//! `a_restored_peers_push_replaces_the_storage_nodes_newer_row`: a third
+//! node C asks the storage node while B is offline. Seeds 1–3: C binds from
+//! the cache 1, finds the SPK stale 0, delivered 1. Counterfactual (a
+//! client push only forward, as a relayed bundle): C binds the row 20 h
+//! ahead, finds its SPK stale 1, and delivers only after pulling part B
+//! from B.
 
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
@@ -1789,6 +1793,71 @@ fn a_peer_restored_from_a_backup_is_reached_through_its_older_part_b() {
             a.bundle_part_b_rollback, 0,
             "seed {seed}: the older part B came with A's challenge"
         );
+    }
+}
+
+/// The third node of (м′)'s push half: it asks the storage node about B.
+const C: u32 = 3;
+
+/// (м′), the push half: B's slots go as in [`scene_rolled_back_slots`],
+/// with the storage node R(1) a hub (`star`) and no group of A's. Each
+/// start of B pushes its part B to R: the one 20 h ahead at 22 s, the older
+/// one from the backup at 61 s. B goes offline at 120 s, C(3), new to B,
+/// creates a group with it at 150 s and so takes B's bundle from R's cache;
+/// B is back at 400 s, and C sends at 600 s.
+fn scene_rolled_back_push() -> String {
+    format!(
+        "schema_version = 1\nname = \"pair_rolled_back_push\"\nseed = 1\nnodes = 4\n\
+         duration_ms = 900000\n\n[topology]\nkind = \"star\"\nhub = 1\n\n[link]\npreset = \"tcp_lan\"\n\n\
+         [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [0, 2, 3]\n\n\
+         [[schedule]]\nat_ms = 0\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = 0\n\n\
+         [[schedule]]\nat_ms = 20000\naction = \"node_restart\"\nnode = 2\nbackup_prekeys = true\n\n\
+         [[schedule]]\nat_ms = 21000\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = {TWENTY_HOURS_MS}\n\n\
+         [[schedule]]\nat_ms = 22000\naction = \"node_restart\"\nnode = 2\nforget_prekeys = true\n\n\
+         [[schedule]]\nat_ms = 60000\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = 0\n\n\
+         [[schedule]]\nat_ms = 61000\naction = \"node_restart\"\nnode = 2\nrestore_prekeys = true\n\n\
+         [[schedule]]\nat_ms = 120000\naction = \"node_offline\"\nnode = 2\n\n\
+         [[schedule]]\nat_ms = 150000\naction = \"group_create\"\nnode = 3\nmembers = [2]\nname = \"push-scene\"\n\n\
+         [[schedule]]\nat_ms = 400000\naction = \"node_online\"\nnode = 2\n\n\
+         [[schedule]]\nat_ms = 600000\naction = \"group_send\"\nnode = 3\npayload_bytes = 64\n\n\
+         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n"
+    )
+}
+
+/// (м′), the push half: B's push from the backup replaces the row R took
+/// from its push 20 h ahead, though its `valid_until` is the smaller, as
+/// only the owner's push may; C binds the older part B from R, its first
+/// transfer on that SPK opens at B, and the message lands.
+#[test]
+fn a_restored_peers_push_replaces_the_storage_nodes_newer_row() {
+    let toml = scene_rolled_back_push();
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let c = &out.metrics[C as usize];
+        println!(
+            "seed {seed}: delivered at={:?} restarts at B={:?} C: cached asked={} cached bound={} \
+             spk stale={} pair dead={} rollback refused={} future refused={} B: opened={}",
+            out.delivered_at,
+            out.b_restarted_at,
+            c.bundle_cached_asked,
+            c.bundle_cached_bound,
+            c.pair_spk_stale,
+            c.pair_dead,
+            c.bundle_part_b_rollback,
+            c.bundle_part_b_future,
+            out.metrics[B as usize].pair_envelope_opened,
+        );
+        assert_eq!(
+            out.b_restarted_at,
+            [20_000, 22_000, 61_000],
+            "seed {seed}: B backed up, lost and restored its slots"
+        );
+        assert_eq!(
+            c.bundle_cached_bound, 1,
+            "seed {seed}: C took B's bundle from R"
+        );
+        assert_eq!(c.pair_spk_stale, 0, "seed {seed}: the SPK C bound is B's");
+        assert_eq!(out.delivered, 1, "seed {seed}: C's message lands");
     }
 }
 
