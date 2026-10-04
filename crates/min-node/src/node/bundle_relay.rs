@@ -222,18 +222,10 @@ pub(super) async fn ask_storage_node<T: Transport>(
         state.bundle_relay.sync_link = None;
         return;
     };
-    let held = state.awaiting_sender_bundle.senders();
-    let mut peers: Vec<[u8; ADDRESS_LEN]> = state
-        .pairs
-        .wait
-        .peers()
-        .chain(state.blocked_sends.keys())
-        .copied()
-        .chain(held)
+    let peers: Vec<[u8; ADDRESS_LEN]> = waiting_peers(state)
+        .into_iter()
         .filter(|peer| state.bundle_relay.may_ask(peer, now) && past_owner(peer, now, state))
         .collect();
-    peers.sort_unstable();
-    peers.dedup();
     if peers.is_empty() {
         return;
     }
@@ -265,6 +257,30 @@ pub(super) async fn ask_storage_node<T: Transport>(
     }
 }
 
+/// The peers that wait for their bundle, once each: for a send under a
+/// pair, for a send held until the bundle seals it, or for the bundle to
+/// verify a message held from them.
+fn waiting_peers(state: &NodeLoopState) -> Vec<[u8; ADDRESS_LEN]> {
+    let mut peers: Vec<[u8; ADDRESS_LEN]> = state
+        .pairs
+        .wait
+        .peers()
+        .chain(state.blocked_sends.keys())
+        .copied()
+        .chain(state.awaiting_sender_bundle.senders())
+        .collect();
+    peers.sort_unstable();
+    peers.dedup();
+    peers
+}
+
+/// Whether `peer` is still one of [`waiting_peers`].
+fn waits(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> bool {
+    state.pairs.wait.holds(peer)
+        || state.blocked_sends.contains_key(peer)
+        || state.awaiting_sender_bundle.since(peer).is_some()
+}
+
 /// Whether the wait for `peer` is past its owner (§3.0 order item 1): no
 /// path, a direct pull stalled for [`crate::pq_bundle_session::PQ_BUNDLE_PULL_TTL`],
 /// or the owner said "busy".
@@ -285,7 +301,8 @@ fn past_owner(peer: &[u8; ADDRESS_LEN], now: tokio::time::Instant, state: &NodeL
     )
 }
 
-/// §3.0 order item 3: a waiting peer past its owner and its storage node is
+/// §3.0 order item 3: a waiting peer past its owner and its storage node —
+/// for a send or a held message alike (TASK-170 (е)) — is
 /// asked of a member of a group shared with it, the nearest with a path, over
 /// a post-quantum Link raised for the purpose (`ClientLeg::BundlePull`).
 /// Peers that pick the same member share one Link; a member with a pull
@@ -300,15 +317,9 @@ pub(super) async fn ask_members<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     state.bundle_relay.members.prune(now);
-    if state.pairs.wait.is_empty() {
-        return;
-    }
     let me = my_lxmf_dest.hash;
-    let waiting: Vec<[u8; ADDRESS_LEN]> = state
-        .pairs
-        .wait
-        .peers()
-        .copied()
+    let waiting: Vec<[u8; ADDRESS_LEN]> = waiting_peers(state)
+        .into_iter()
         .filter(|peer| {
             past_owner(peer, now, state) && !state.bundle_relay.storage_node_pending(peer, now)
         })
@@ -389,10 +400,11 @@ pub(super) async fn ask_member<T: Transport>(
         .resource_links
         .entry(link_id)
         .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
-    for peer in peers
+    let still: Vec<_> = peers
         .into_iter()
-        .filter(|peer| state.pairs.wait.holds(peer))
-    {
+        .filter(|peer| waits(state, peer))
+        .collect();
+    for peer in still {
         let challenge = crate::pq_bundle_session::new_pull_challenge();
         let req = seal_split_request(
             &peer,

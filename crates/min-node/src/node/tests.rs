@@ -10278,6 +10278,7 @@ mod bundle_relay_node_tests {
     struct MemberScene {
         alice: Node,
         carol: Node,
+        bob: PrivateIdentity,
         bob_dest: Destination,
         dave_dest: Destination,
     }
@@ -10317,6 +10318,7 @@ mod bundle_relay_node_tests {
         MemberScene {
             alice,
             carol,
+            bob,
             bob_dest,
             dave_dest,
         }
@@ -10382,6 +10384,67 @@ mod bundle_relay_node_tests {
             .known_dest_get(bob)
             .unwrap()
             .is_some_and(|row| row.is_pq_bound() && row.prekey.is_some()));
+    }
+
+    /// TASK-170 (е): a message held until its sender's bundle verifies it,
+    /// and a send held until its peer's bundle seals it, are asked of a
+    /// member of a shared group past the owner and the storage node, as a
+    /// send under a pair is; the member's answer binds the peer and the
+    /// held wait is released.
+    #[tokio::test]
+    async fn a_held_wait_is_asked_of_a_member_of_a_shared_group() {
+        for waits in ["held message", "held send"] {
+            let mut scene = member_scene();
+            let bob = scene.bob_dest.hash;
+            scene.alice.state.pairs.wait.take(&bob);
+            let now = tokio::time::Instant::now();
+            let alice_me = Arc::clone(&scene.alice.me);
+            let at_s = Clock::real().unix_secs_f64();
+            if waits == "held message" {
+                let wire = min_lxmf::build(&scene.bob, scene.alice.dest.hash, at_s, b"hi");
+                scene.alice.state.awaiting_sender_bundle.hold(
+                    bob,
+                    wire,
+                    now,
+                    crate::held_inbound::SenderKnowledge::PathKnown,
+                );
+            } else {
+                let wire = min_lxmf::build(&alice_me, bob, at_s, b"hi");
+                scene.alice.state.blocked_sends.insert(bob, vec![wire]);
+            }
+            scene.alice.ask_members(now).await;
+            assert!(
+                !scene.alice.state.client_legs.link_ids().is_empty(),
+                "{waits}: a member is asked"
+            );
+            let (_, leg) = scene.alice.take_pull();
+            let crate::client_channel::ClientLeg::BundlePull { member, peers } = leg.clone() else {
+                unreachable!()
+            };
+            assert_eq!(
+                (member, peers),
+                (scene.carol.dest.hash, vec![bob]),
+                "{waits}"
+            );
+            scene.alice.out.take();
+            scene.upgrade_to_carol(leg).await;
+            exchange(&mut scene.alice, &mut scene.carol, MEMBER_LINK).await;
+            assert_eq!(
+                scene.alice.metrics.snapshot().bundle_cached_bound,
+                1,
+                "{waits}: bob bound from the member's cache"
+            );
+            scene.alice.tick_held(now).await;
+            scene.alice.tick_blocked(now).await;
+            assert_eq!(
+                (
+                    scene.alice.state.awaiting_sender_bundle.len(),
+                    scene.alice.state.blocked_sends.len()
+                ),
+                (0, 0),
+                "{waits}: released"
+            );
+        }
     }
 
     /// A leg that fails passes the peer to the next member at once; a member
