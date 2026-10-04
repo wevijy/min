@@ -12,6 +12,7 @@
 
 use min_identity::ADDRESS_LEN;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicI64;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
@@ -83,6 +84,9 @@ pub struct SimNodeHandle {
     /// TASK-170: restart requests of a durable node (`node_restart`);
     /// `None` for a node no lock, unlock or restart names.
     restart_tx: Option<mpsc::UnboundedSender<bool>>,
+    /// TASK-170 (м″): how far the node's wall clock is off the scene's
+    /// (`clock_shift`); `None` for a node no such action names.
+    wall_shift: Option<&'static AtomicI64>,
 }
 
 /// Запущенный прогон: N узлов над одним [`SimNet`] + агрегированный поток
@@ -138,6 +142,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     let pairs = known_peer_pairs(&scenario, &cards);
 
     let durable = scenario.durable_nodes();
+    let clock_shifts = scenario.clock_shifts_at_start();
     let durable_dir = (!durable.is_empty()).then(durable_store_dir).transpose()?;
 
     let mut nodes = Vec::with_capacity(ifaces.len());
@@ -164,6 +169,16 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(CMD_CHANNEL_CAP);
         let metrics = std::sync::Arc::new(min_node::Metrics::default());
         let config = propagation_wired_config(&scenario, id, (args.config_fn)(id), &cards);
+        // One atomic per shifted node for the run's life: the clock is
+        // `Copy` and lives in every structure of the node, so the shift it
+        // reads is a `'static` reference — a few bytes a run, in tests only.
+        let wall_shift: Option<&'static AtomicI64> = clock_shifts
+            .get(&id)
+            .map(|&start| &*Box::leak(Box::new(AtomicI64::new(start))));
+        let clock = match wall_shift {
+            Some(shift) => clock.with_wall_shift(shift),
+            None => clock,
+        };
 
         let (join, restart_tx) = match db {
             Some(db) => {
@@ -255,6 +270,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             join,
             metrics,
             restart_tx,
+            wall_shift,
         });
     }
 
@@ -588,6 +604,7 @@ fn spawn_schedule_executor(
     let cmd: Vec<mpsc::Sender<NodeCommand>> = nodes.iter().map(|n| n.cmd_tx.clone()).collect();
     let restart: Vec<Option<mpsc::UnboundedSender<bool>>> =
         nodes.iter().map(|n| n.restart_tx.clone()).collect();
+    let wall_shift: Vec<Option<&'static AtomicI64>> = nodes.iter().map(|n| n.wall_shift).collect();
     let dest: Vec<[u8; ADDRESS_LEN]> = nodes.iter().map(|n| n.dest_hash).collect();
     tokio::spawn(async move {
         let start = tokio::time::Instant::now();
@@ -681,6 +698,12 @@ fn spawn_schedule_executor(
                     // Every node these actions name is durable.
                     if let Some(tx) = &restart[id.0 as usize] {
                         let _ = tx.send(forget_pairs);
+                    }
+                }
+                ScheduledAction::ClockShift { id, wall_shift_ms } => {
+                    // Every node this action names has a shift.
+                    if let Some(shift) = wall_shift[id.0 as usize] {
+                        shift.store(wall_shift_ms, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
             }

@@ -306,6 +306,14 @@ impl OfflinePrekeyStore {
             .public()
     }
 
+    /// The current epoch's number, without copying its keys.
+    pub fn current_epoch(&self) -> PrekeyEpoch {
+        self.slots
+            .last()
+            .expect("хранилище не бывает пустым: new() кладёт эпоху, prune щадит текущую")
+            .epoch
+    }
+
     /// Сколько эпох сейчас способны открывать (текущая + те, что в grace).
     pub fn live_epoch_count(&self) -> usize {
         self.slots.len()

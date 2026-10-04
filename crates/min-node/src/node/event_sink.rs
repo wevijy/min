@@ -615,6 +615,13 @@ impl EventSink {
             .store(bytes as u64, Ordering::Relaxed);
     }
 
+    /// TASK-170 §3.0: the epoch of the own prekey slot part B carries now.
+    pub(crate) fn set_own_prekey_epoch(&self, epoch: u64) {
+        self.metrics
+            .own_prekey_epoch
+            .store(epoch, Ordering::Relaxed);
+    }
+
     /// TASK-170 §7.1: `count` sends of one kind in the bundle wait.
     pub(crate) fn note_bundle_wait(&self, counter: crate::pair_wait::WaitCounter, count: usize) {
         use crate::pair_wait::WaitCounter as W;

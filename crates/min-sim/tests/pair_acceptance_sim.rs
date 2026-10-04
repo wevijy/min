@@ -94,8 +94,25 @@
 //!
 //! A catch-up is encrypted afresh at the ratchet's head; the frame as sent
 //! holds a generation five behind, past openmls' out-of-order tolerance.
-//! The first half (Commit, B's pair dies on a restart) needs a restart of a
-//! sim node with its store, which `min-sim` has no action for.
+//! The first half (Commit, B's pair dies on a restart) needs a Commit in the
+//! schedule, which `min-sim` has no action for.
+//!
+//! # Scene (м″), measured 2026-10-04, seeds 1–3 identical
+//!
+//! B's wall clock runs three days ahead from the start (`clock_shift`), so
+//! its first epoch is issued three days in the future; the clock is put
+//! right at 60 s and B restarts at 61 s. With the group, A creates it at
+//! 90 s and sends at 150 s.
+//!
+//! | arm | epoch at B, 90 s | with the group: delivered, epoch at B, part B future at A |
+//! |---|---|---|
+//! | restart | 2 | 1 (150 002 ms), 2, 0 |
+//! | no restart | 1 | — |
+//! | restart, no reissue (`rotate_if_due` without `issued_at > now + skew`) | **1** | **0**, 1, 15 |
+//!
+//! Without the reissue the stale epoch's `valid_until` is past A's ceiling
+//! (`part_b_ceiling`), so A refuses every part B B serves and the Welcome
+//! never leaves: worse than the spec's "rotation put off by three days".
 
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
@@ -957,5 +974,92 @@ fn a_pair_taken_locked_is_lost_on_restart_and_the_next_message_resent() {
         assert_eq!(m2.len(), 1, "seed {seed}: the next message delivered once");
         assert_eq!(out.delivered, 2, "seed {seed}: both messages, once each");
         assert!(a.pair_resent >= 2, "seed {seed}: both messages resent");
+    }
+}
+
+/// Three days, the drift of (м″).
+const THREE_DAYS_MS: i64 = 3 * 24 * 60 * 60 * 1000;
+
+/// (м″): B's wall clock runs three days ahead from the start, so its first
+/// epoch is issued three days in the future; at 60 s the clock is put right.
+/// `restart` — B starts again at 61 s; `group` — A creates the group with B
+/// at 90 s and sends at 150 s, the scene to 300 s (else to 90 s).
+fn scene_clock_back(restart: bool, group: bool) -> String {
+    let mut schedule = format!(
+        "[[schedule]]\nat_ms = 0\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = {THREE_DAYS_MS}\n\n\
+         [[schedule]]\nat_ms = 60000\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = 0\n\n"
+    );
+    if restart {
+        schedule.push_str("[[schedule]]\nat_ms = 61000\naction = \"node_restart\"\nnode = 2\n\n");
+    }
+    if group {
+        schedule.push_str(
+            "[[schedule]]\nat_ms = 90000\naction = \"group_create\"\nnode = 0\nmembers = [2]\nname = \"pair-scene\"\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+        );
+    }
+    format!(
+        "schema_version = 1\nname = \"pair_owner_clock_back\"\nseed = 1\nnodes = 3\n\
+         duration_ms = {}\n\n[topology]\nkind = \"line\"\n\n[link]\npreset = \"tcp_lan\"\n\n\
+         [workload]\nkind = \"none\"\n\n{schedule}\
+         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n",
+        if group { 300_000 } else { 90_000 }
+    )
+}
+
+/// (м″) at boot: B's clock went back past its epoch's issue, and the start
+/// issues a fresh epoch. Without the start nothing rotates by 90 s — the
+/// tick is hourly and nobody asks for part B — so the boot is what did it.
+#[test]
+fn an_owner_whose_clock_went_back_reissues_at_boot() {
+    for seed in 1..=3 {
+        let restarted = run_scene(seed, &scene_clock_back(true, false), |_| {});
+        let kept = run_scene(seed, &scene_clock_back(false, false), |_| {});
+        let epoch = |out: &Outcome| out.metrics[B as usize].own_prekey_epoch;
+        println!(
+            "seed {seed}: restarts at B={:?} epoch at B: restarted={} not restarted={}",
+            restarted.b_restarted_at,
+            epoch(&restarted),
+            epoch(&kept),
+        );
+        assert_eq!(
+            restarted.b_restarted_at,
+            [61_000],
+            "seed {seed}: B restarted"
+        );
+        assert_eq!(epoch(&restarted), 2, "seed {seed}: the boot reissued");
+        assert_eq!(epoch(&kept), 1, "seed {seed}: nothing else rotated");
+    }
+}
+
+/// (м″) on the wire: after the reissue A binds B's fresh part B and the
+/// Welcome's pair opens under it; the group message is delivered. A part B
+/// from the future would be past A's ceiling (`bundle_part_b_future`).
+#[test]
+fn a_transfer_opens_on_the_epoch_reissued_after_the_clock_went_back() {
+    let toml = scene_clock_back(true, true);
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: restarts at B={:?} delivered at={:?} epoch at B={} \
+             part B future at A={} acks at B={:?} opened at B={}",
+            out.b_restarted_at,
+            out.delivered_at,
+            b.own_prekey_epoch,
+            a.bundle_part_b_future,
+            out.b_data_other_at,
+            b.pair_envelope_opened,
+        );
+        assert_eq!(out.delivered, 1, "seed {seed}: the message reached B");
+        assert_eq!(
+            b.own_prekey_epoch, 2,
+            "seed {seed}: B serves the fresh epoch"
+        );
+        assert_eq!(
+            a.bundle_part_b_future, 0,
+            "seed {seed}: no part B from the future"
+        );
     }
 }

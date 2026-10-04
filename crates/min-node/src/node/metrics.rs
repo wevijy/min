@@ -417,6 +417,9 @@ pub struct Metrics {
     pub pair_unproven_overflow: AtomicU64,
     /// TASK-170 §7.3 at A, gauge: unique resend bytes the registry holds.
     pub pair_unproven_bytes: AtomicU64,
+    /// TASK-170 §3.0, gauge: the epoch of this node's own prekey slot that
+    /// part B carries now — a reissue or a rotation moves it.
+    pub own_prekey_epoch: AtomicU64,
     /// TASK-170 §7.3 at A: a pair found dead — unproven past the wait while
     /// its peer showed life — and dropped.
     pub pair_dead: AtomicU64,
@@ -961,6 +964,7 @@ impl Metrics {
             pair_unproven_evicted_bytes: self.pair_unproven_evicted_bytes.load(Ordering::Relaxed),
             pair_unproven_overflow: self.pair_unproven_overflow.load(Ordering::Relaxed),
             pair_unproven_bytes: self.pair_unproven_bytes.load(Ordering::Relaxed),
+            own_prekey_epoch: self.own_prekey_epoch.load(Ordering::Relaxed),
             pair_dead: self.pair_dead.load(Ordering::Relaxed),
             pair_resent: self.pair_resent.load(Ordering::Relaxed),
             pair_spk_stale: self.pair_spk_stale.load(Ordering::Relaxed),
@@ -1236,6 +1240,7 @@ pub struct MetricsSnapshot {
     pub pair_unproven_evicted_bytes: u64,
     pub pair_unproven_overflow: u64,
     pub pair_unproven_bytes: u64,
+    pub own_prekey_epoch: u64,
     pub pair_dead: u64,
     pub pair_resent: u64,
     pub pair_spk_stale: u64,

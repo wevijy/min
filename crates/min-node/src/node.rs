@@ -4479,6 +4479,11 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         state
             .pairs
             .schedule(tokio::time::Instant::now(), state.store.is_locked());
+        // Boot, the tick, unlock and serving part B all rotate; reading the
+        // epoch here, once per turn, keeps the gauge true for each of them.
+        if let Some(sink) = &events_tx {
+            sink.set_own_prekey_epoch(u64::from(own_prekeys.current_epoch()));
+        }
         let pair_flush_at = state.pairs.flush_deadline();
         let pair_flush_fut = async move {
             match pair_flush_at {

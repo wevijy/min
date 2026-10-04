@@ -274,6 +274,11 @@ pub enum ScheduledAction {
     /// `forget_pairs`: the pair sidecar is deleted before the start — the
     /// store lost its pairs.
     NodeRestart { id: NodeId, forget_pairs: bool },
+    /// TASK-170 (м″): the node's wall clock reads `wall_shift_ms` off the
+    /// scene's from now on (negative — behind), as a phone's clock set wrong
+    /// or put right; its monotonic time is untouched. A shift at 0 is the
+    /// clock the node starts with.
+    ClockShift { id: NodeId, wall_shift_ms: i64 },
 }
 
 /// PKT-F9b: роли LXMF-propagation в сцене.
@@ -518,6 +523,22 @@ impl Scenario {
             .collect()
     }
 
+    /// Nodes whose wall clock the scene moves (`clock_shift`), each with the
+    /// shift it starts with: the one scheduled at 0, else on time. The rest
+    /// keep the scene's clock as it was.
+    pub fn clock_shifts_at_start(&self) -> HashMap<NodeId, i64> {
+        let mut shifts = HashMap::new();
+        for ev in &self.schedule {
+            if let ScheduledAction::ClockShift { id, wall_shift_ms } = ev.action {
+                let start = shifts.entry(id).or_insert(0);
+                if ev.at_ms == 0 {
+                    *start = wall_shift_ms;
+                }
+            }
+        }
+        shifts
+    }
+
     /// Рёбра топологии с применёнными `link_overrides` (для харнеса и
     /// summary-метаданных runner'а).
     pub fn resolved_edges(&self) -> Result<Vec<(NodeId, NodeId, LinkModel)>, ScenarioError> {
@@ -569,7 +590,8 @@ impl Scenario {
                 | ScheduledAction::NodeOnline { id }
                 | ScheduledAction::NodeLock { id }
                 | ScheduledAction::NodeUnlock { id }
-                | ScheduledAction::NodeRestart { id, .. } => check(*id)?,
+                | ScheduledAction::NodeRestart { id, .. }
+                | ScheduledAction::ClockShift { id, .. } => check(*id)?,
                 // Знакомство с самим собой — та же ошибка формы, что петля
                 // ребра: узел уже знает себя, а подтяжка ушла бы по своему же
                 // адресу. Ловим здесь, а не в узле: сцена не должна доходить

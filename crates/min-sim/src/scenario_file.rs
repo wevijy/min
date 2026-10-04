@@ -602,6 +602,9 @@ struct ScheduleRepr {
     payload_bytes: Option<usize>,
     /// TASK-170: `node_restart` also deletes the pair sidecar.
     forget_pairs: Option<bool>,
+    /// TASK-170 (м″): how far `clock_shift` sets the node's wall clock off
+    /// the scene's, ms; negative is behind.
+    wall_shift_ms: Option<i64>,
     link: Option<LinkRepr>,
 }
 
@@ -979,6 +982,15 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                 "node_restart" => ScheduledAction::NodeRestart {
                     id: NodeId(need(s.node, "node")?),
                     forget_pairs: s.forget_pairs.unwrap_or(false),
+                },
+                "clock_shift" => ScheduledAction::ClockShift {
+                    id: NodeId(need(s.node, "node")?),
+                    wall_shift_ms: s.wall_shift_ms.ok_or_else(|| {
+                        ScenarioFileError::Invalid(format!(
+                            "schedule.{}: требует wall_shift_ms",
+                            s.action
+                        ))
+                    })?,
                 },
                 other => return Err(ScenarioFileError::UnknownKind(format!("schedule: {other}"))),
             };
@@ -1433,6 +1445,43 @@ known_peers = [[0, 2], [2, 0]]
                 ScenarioError::KnownPeerSelf { .. }
             ))
         ));
+    }
+
+    /// TASK-170 (м″): `clock_shift` parses with a signed shift, and a missing
+    /// shift is an error rather than a clock put right.
+    #[test]
+    fn clock_shift_parses_a_signed_shift_and_requires_it() {
+        let ok = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 0\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = 259200000\n\n\
+             [[schedule]]\nat_ms = 60000\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = -5\n\n[workload]",
+        );
+        let loaded = load_scenario_str(&ok).expect("the action parses");
+        assert!(matches!(
+            loaded.scenario.schedule.as_slice(),
+            [
+                ScheduledEvent {
+                    at_ms: 0,
+                    action: ScheduledAction::ClockShift {
+                        id: NodeId(2),
+                        wall_shift_ms: 259_200_000
+                    },
+                },
+                ScheduledEvent {
+                    at_ms: 60_000,
+                    action: ScheduledAction::ClockShift {
+                        id: NodeId(2),
+                        wall_shift_ms: -5
+                    },
+                },
+            ]
+        ));
+
+        let no_shift = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 0\naction = \"clock_shift\"\nnode = 2\n\n[workload]",
+        );
+        assert!(load_scenario_str(&no_shift).is_err());
     }
 
     /// TASK-170: the restart and lock actions parse, `forget_pairs` defaults
