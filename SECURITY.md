@@ -68,31 +68,32 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   dropped, and a stored chat session is resumed only when the upgrade proved
   the peer it belongs to. On every other Link the Link layer is still
   classical — among them bundle pulls: an attacker able to break X25519 and
-  Ed25519 can read and inject that Link's traffic. Two kinds of content do not depend on the Link layer at all:
+  Ed25519 can read and inject that Link's traffic. Three kinds of content do not depend on the Link layer at all:
   one-to-one message bodies,
-  which travel inside PQXDH → MLS, and version-3 store-and-forward envelopes,
-  which are sealed to the recipient with a hybrid KEM. Bundle pulls stay
+  which travel inside PQXDH → MLS; version-3 store-and-forward envelopes,
+  which are sealed to the recipient with a hybrid KEM; and single packets in
+  the pair envelope (below). Bundle pulls stay
   classical by design decision, not as unfinished work.
-- **Some traffic still rests on classical key agreement alone.** It is
-  sealed with XChaCha20-Poly1305 like everything else on the wire, but its key
-  comes from X25519 with no ML-KEM half, so a recording made today opens once
-  X25519 falls ("harvest now, decrypt later"). This is the complete list:
-  - **group conversations.** MLS groups run the X25519 ciphersuite and, unlike
-    one-to-one sessions, mix in no post-quantum pre-shared key. Every group
-    message, commit, Welcome and fragment of group metadata then travels in
-    the one-shot identity envelope (`docs/spec/identity.md` §8.2), which is
-    X25519 alone;
-  - **broadcast channel posts**, relayed ones and those with attachments
-    included, in the same envelope;
-  - **edits and deletions** of a message (an edit carries the new text), and
-    **leaving a group**, in the same envelope;
-  - **the outer layer of a delivery from a storage node** to the recipient;
-    the version-3 envelope inside it is hybrid;
-  - **the local send queue** (`spool`), sealed to the node's own X25519 key;
-  - **Links that are not upgraded**, bundle pulls among them (above).
-
-  Closing this list before release is tracked as `PQ-GROUPS-CHANNELS`; each
-  item leaves the list in the change that closes it.
+- **Group MLS has no post-quantum half; the envelope around it does.** MLS
+  groups run the X25519 ciphersuite and, unlike one-to-one sessions, mix in
+  no post-quantum pre-shared key, so the group's own keys are classical. On
+  the wire that layer is never alone. Every single packet to a peer without a
+  Link — group messages, commits, Welcomes, fragments of group metadata,
+  channel posts (relayed and with attachments included), edits, deletions and
+  leaving a group — travels in the one-packet pair envelope
+  (`docs/spec/identity.md` §8.2). Its key needs a pair secret that went to
+  the recipient once inside a version-3 envelope, under X25519 ∧
+  ML-KEM-1024. Group metadata too large for one packet rides a Resource only
+  over an upgraded Link (`GROUP-META-RESOURCE-CLASSIC-LINK`), otherwise it is
+  cut into pair-enveloped fragments. A storage node delivers over an
+  upgraded Link, and the local send queue (`spool`) is sealed to the node's
+  own hybrid prekey. The X25519-only identity envelope is no longer built or
+  opened.
+- **Some traffic still rests on classical key agreement alone:** what the
+  Links that are not upgraded carry (above), bundle pulls among them. A
+  recording of such a Link opens once X25519 falls ("harvest now, decrypt
+  later"), unless the content brings its own hybrid layer, as the version-3
+  envelope that hands a peer its first pair does.
 - **The message database is encrypted only when a device key exists.** On
   Android the whole `messages.db` is encrypted with SQLCipher under a key
   derived from the device key that the Android Keystore protects. A store

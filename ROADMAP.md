@@ -239,8 +239,9 @@ These do not move without an explicit decision, recorded with a date.
   are the Links that carry chats, storage-node traffic and node-to-node sync:
   they are upgraded after the handshake and fail closed
   (`docs/spec/link-pq-upgrade.md`). Group conversations, channel posts, edits
-  and deletions still rest on X25519 alone — the complete list is in
-  `SECURITY.md`, and bringing it onto the hybrid is release work. An earlier
+  and deletions travel in the hybrid one-packet pair envelope
+  (`PQ-GROUPS-CHANNELS`); group MLS itself has no post-quantum half yet, and
+  the Links left classical by design are listed in `SECURITY.md`. An earlier
   red line forbade PQ primitives on the wire; it was flipped by an explicit
   decision on 2026-06-22, trading RNS interoperability for resistance —
   recorded rather than drifted into. Proposals to drop back to a

@@ -694,9 +694,8 @@ Measure on the side where the mechanism lives.
   deletions and leaving a group go in the pair envelope (section 3.4), whose
   key needs the pair secret carried under ML-KEM-1024. The ML-DSA key still
   gates who is recognised as a member. A PQ-protected Welcome over a Link is
-  not implemented. [`SECURITY.md`](../SECURITY.md) still describes this
-  traffic as resting on the X25519-only identity envelope; that list predates
-  the pair envelope.
+  not implemented. What stays classical is listed in
+  [`SECURITY.md`](../SECURITY.md).
 - **LXMF is signed with Ed25519 only.** ML-DSA signatures cover PQ bundle
   part B, channel cards, posts and invites, and the LINK-PQ-UPGRADE
   transcript, but not individual LXMF messages.
