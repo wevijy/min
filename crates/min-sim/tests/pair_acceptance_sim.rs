@@ -5,8 +5,10 @@
 //!
 //! Scene: A(0) — relay R(1) — B(2), `line`, R is a transport relay and not an
 //! addressee. A creates a group with B and sends group messages. Every send
-//! to B goes through `pair_send::seal_for_peer`: the first one carries a
-//! pair, B acks it, and later sends go as one packet under the pair.
+//! to B goes through `pair_send::seal_for_peer`: the first one — the Welcome
+//! at `group_create`, 30 s — carries a pair, B acks it, and later sends go as
+//! one packet under the pair. Each group message is three LXMF frames; A
+//! also sends eleven at 31 s, which this file does not classify.
 //!
 //! # Scene (а), measured 2026-10-04, seeds 1–3 identical
 //!
@@ -18,7 +20,7 @@
 //! | no direct leg (`carry_direct` refuses) | **0** | 0 | — | 0 | 0 | 0 |
 //!
 //! The scene has no propagation node, so it is also scene (л) of the spec:
-//! the first message rides a Resource on a direct classic Link, and without
+//! the first send rides a Resource on a direct classic Link, and without
 //! that leg nothing is delivered.
 //!
 //! Delivery alone does not tell the ack arms apart: without the ack every send
@@ -26,13 +28,26 @@
 //! re-ack goes only over an upgraded Link, so it does not rescue the first
 //! ack here). The reading is the path: with the ack, every LXMF frame A puts
 //! on the air is a single packet B opens under the pair.
+//!
+//! # Scene (г), measured 2026-10-04, seeds 1–3 identical
+//!
+//! Three group messages (120, 150, 180 s); the hook loses the first packet
+//! of class `DataOther` addressed to A, which is B's ack relayed by R.
+//!
+//! | arm | delivered | carried (direct) | acks at B | confirmed at A | A's single LXMF frames | opened at B |
+//! |---|---|---|---|---|---|---|
+//! | base | 3 | 3: Welcome, the 31 s frames, message 1 | 2 (30.5 s lost, 120.5 s) | 1 | 6: messages 2 and 3 | 6 |
+//! | B does not ack a pair it holds (`AlreadyKnown` ⇒ `AckThrottled`) | 3 | 5 | 1 | 0 | 0 | 0 |
+//!
+//! Again delivery holds in both arms; the ack's repeat is what turns the
+//! sends after it into single packets.
 
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
 
 use min_node::{MetricsSnapshot, NodeEvent};
-use min_sim::trace::{PktCtx, TraceEvent, TraceRecord};
-use min_sim::{load_scenario_str, spawn_scenario, NodeId, SpawnArgs};
+use min_sim::trace::{PktCtx, PktOutcome, TraceEvent, TraceRecord};
+use min_sim::{load_scenario_str, spawn_scenario, NodeId, SimNet, SpawnArgs};
 use std::time::Duration;
 
 const A: u32 = 0;
@@ -83,17 +98,41 @@ self_announce_interval_secs = 5
 relay = [1]
 "#;
 
+/// (г): three group messages; the hook loses the first ack on its last hop.
+fn scene_g() -> String {
+    SCENE_A.replace("name = \"pair_over_relay\"", "name = \"pair_first_ack_lost\"")
+        .replace(
+            "[node_config]",
+            "[[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n[node_config]",
+        )
+}
+
 /// What one run of a scene showed.
 struct Outcome {
     /// `GroupMessageReceived` at B.
     delivered: u32,
     /// Node metrics after the stop, indexed by node.
     metrics: Vec<MetricsSnapshot>,
-    /// Lengths of the LXMF frames A put on the air itself (`hops == 0`).
-    a_lxmf_frames: Vec<u64>,
+    /// LXMF frames A put on the air itself (`hops == 0`), as `(t_ms, bytes)`.
+    a_lxmf_frames: Vec<(u64, u64)>,
+    /// When B put a `DataOther` packet on the air: in these scenes it is only
+    /// the pair ack (`CONTEXT_PAIR_ACK`, which the trace has no class for).
+    b_data_other_at: Vec<u64>,
+    /// `DataOther` packets lost on their way to A.
+    data_other_lost_to_a: u32,
 }
 
-fn run_scene(seed: u64, toml: &str) -> Outcome {
+impl Outcome {
+    fn widest_a_frame(&self) -> u64 {
+        self.a_lxmf_frames
+            .iter()
+            .map(|&(_, bytes)| bytes)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
     let mut loaded = load_scenario_str(toml).expect("scene parses");
     loaded.scenario.seed = seed;
     tokio::runtime::Builder::new_current_thread()
@@ -108,6 +147,7 @@ fn run_scene(seed: u64, toml: &str) -> Outcome {
                 config_fn: &config_fn,
             })
             .expect("scene starts");
+            arm(&run.net);
             let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
             run.set_trace(trace_tx);
 
@@ -123,26 +163,40 @@ fn run_scene(seed: u64, toml: &str) -> Outcome {
             .await;
             let report = run.shutdown().await;
 
-            let mut a_lxmf_frames = Vec::new();
-            while let Ok(rec) = trace_rx.try_recv() {
-                if let TraceEvent::Pkt {
-                    from,
-                    bytes,
-                    ctx: Some(PktCtx::Lxmf),
-                    hops: Some(0),
-                    ..
-                } = rec.event
-                {
-                    if from == A {
-                        a_lxmf_frames.push(bytes);
-                    }
-                }
-            }
-            Outcome {
+            let mut out = Outcome {
                 delivered,
                 metrics: report.node_metrics,
-                a_lxmf_frames,
+                a_lxmf_frames: Vec::new(),
+                b_data_other_at: Vec::new(),
+                data_other_lost_to_a: 0,
+            };
+            while let Ok(rec) = trace_rx.try_recv() {
+                let TraceEvent::Pkt {
+                    from,
+                    to,
+                    bytes,
+                    ctx,
+                    hops,
+                    outcome,
+                    ..
+                } = rec.event
+                else {
+                    continue;
+                };
+                match ctx {
+                    Some(PktCtx::Lxmf) if from == A && hops == Some(0) => {
+                        out.a_lxmf_frames.push((rec.t, bytes))
+                    }
+                    Some(PktCtx::DataOther) if from == B && hops == Some(0) => {
+                        out.b_data_other_at.push(rec.t)
+                    }
+                    Some(PktCtx::DataOther) if to == A && outcome == PktOutcome::Loss => {
+                        out.data_other_lost_to_a += 1
+                    }
+                    _ => {}
+                }
             }
+            out
         })
 }
 
@@ -152,7 +206,7 @@ fn run_scene(seed: u64, toml: &str) -> Outcome {
 #[test]
 fn a_pair_forms_over_a_relay_and_carries_the_next_sends() {
     for seed in 1..=3 {
-        let out = run_scene(seed, SCENE_A);
+        let out = run_scene(seed, SCENE_A, |_| {});
         let a = &out.metrics[A as usize];
         let b = &out.metrics[B as usize];
         println!(
@@ -172,6 +226,11 @@ fn a_pair_forms_over_a_relay_and_carries_the_next_sends() {
         );
         assert_eq!(out.delivered, 2, "seed {seed}: both group messages reach B");
         assert_eq!(
+            out.b_data_other_at.len() as u64,
+            b.pair_ack_sent_single,
+            "seed {seed}: B's only DataOther packets are its single-packet acks"
+        );
+        assert_eq!(
             a.pair_ack_confirmed, 1,
             "seed {seed}: one pair, confirmed once"
         );
@@ -183,7 +242,7 @@ fn a_pair_forms_over_a_relay_and_carries_the_next_sends() {
             b.pair_envelope_opened >= 1,
             "seed {seed}: B opened a single packet under the pair"
         );
-        let widest = out.a_lxmf_frames.iter().copied().max().unwrap_or(0);
+        let widest = out.widest_a_frame();
         assert!(
             widest <= ORIGINATOR_BUDGET_BYTES,
             "seed {seed}: A's widest LXMF frame {widest} B is over the budget"
@@ -196,6 +255,78 @@ fn a_pair_forms_over_a_relay_and_carries_the_next_sends() {
             b.pair_envelope_opened,
             out.a_lxmf_frames.len() as u64,
             "seed {seed}: every single LXMF frame of A opened at B under the pair"
+        );
+    }
+}
+
+/// (г) The first ack is lost on the hop R → A: the next send carries the
+/// pair again, B acks it again, and the sends after it go as one packet.
+/// Delivered 3 of 3, one pair confirmed, two acks from B.
+#[test]
+fn a_lost_first_ack_is_repeated_on_the_next_carry() {
+    let toml = scene_g();
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |net| {
+            net.drop_pkts_to_with_ctx(NodeId(A), PktCtx::DataOther, 1)
+        });
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: delivered={} carry: raised={} direct={} node={} lost={}; \
+             ack at B: single={} link={} at {:?}; lost to A={}; confirmed at A={}; \
+             opened at B={}; A lxmf frames={:?}",
+            out.delivered,
+            a.pair_carry_link_raised,
+            a.pair_carry_sent_direct,
+            a.pair_carry_sent_node,
+            a.pair_carry_lost,
+            b.pair_ack_sent_single,
+            b.pair_ack_sent_link,
+            out.b_data_other_at,
+            out.data_other_lost_to_a,
+            a.pair_ack_confirmed,
+            b.pair_envelope_opened,
+            out.a_lxmf_frames,
+        );
+        assert_eq!(out.delivered, 3, "seed {seed}: all three messages reach B");
+        assert_eq!(
+            out.data_other_lost_to_a, 1,
+            "seed {seed}: the hook lost exactly one packet on its way to A"
+        );
+        assert_eq!(
+            b.pair_ack_sent_single, 2,
+            "seed {seed}: B acked the pair again when it came again"
+        );
+        assert_eq!(
+            a.pair_ack_confirmed, 1,
+            "seed {seed}: the second ack confirmed the pair"
+        );
+        assert!(
+            a.pair_carry_sent_direct + a.pair_carry_sent_node >= 2,
+            "seed {seed}: the pair travelled again after the lost ack"
+        );
+        assert_eq!(
+            out.b_data_other_at.len() as u64,
+            b.pair_ack_sent_single,
+            "seed {seed}: B's only DataOther packets are its single-packet acks"
+        );
+        let second_ack = *out.b_data_other_at.last().expect("B acked");
+        assert!(
+            !out.a_lxmf_frames.is_empty(),
+            "seed {seed}: sends after the second ack went as single packets"
+        );
+        assert!(
+            out.a_lxmf_frames.iter().all(|&(t, _)| t > second_ack),
+            "seed {seed}: no single packet before the pair was confirmed"
+        );
+        assert_eq!(
+            b.pair_envelope_opened,
+            out.a_lxmf_frames.len() as u64,
+            "seed {seed}: every single LXMF frame of A opened at B under the pair"
+        );
+        assert!(
+            out.widest_a_frame() <= ORIGINATOR_BUDGET_BYTES,
+            "seed {seed}: A's widest LXMF frame is over the budget"
         );
     }
 }
