@@ -293,6 +293,10 @@ struct Outcome {
     proofs_lost_to_a: u32,
     /// LXMF frames lost on their way to B.
     lxmf_lost_to_b: u32,
+    /// When B came up again after the start (`node_up` past 0).
+    b_restarted_at: Vec<u64>,
+    /// When B's `GroupMessageReceived` events came.
+    delivered_at: Vec<u64>,
 }
 
 impl Outcome {
@@ -325,15 +329,19 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
             run.set_trace(trace_tx);
 
             let mut delivered = 0;
+            let mut delivered_at = Vec::new();
             let mut delivered_one_to_one = 0;
             let deadline = Duration::from_millis(loaded.scenario.duration_ms);
             let _ = tokio::time::timeout(deadline, async {
-                while let Some((who, _, ev)) = run.next_event().await {
+                while let Some((who, at, ev)) = run.next_event().await {
                     if who.0 != B {
                         continue;
                     }
                     match ev {
-                        NodeEvent::GroupMessageReceived { .. } => delivered += 1,
+                        NodeEvent::GroupMessageReceived { .. } => {
+                            delivered += 1;
+                            delivered_at.push(at);
+                        }
                         NodeEvent::LxmfReceived { content, .. }
                             if content.starts_with(b"s-0-2-") =>
                         {
@@ -355,8 +363,16 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
                 data_other_lost_to_a: 0,
                 proofs_lost_to_a: 0,
                 lxmf_lost_to_b: 0,
+                b_restarted_at: Vec::new(),
+                delivered_at,
             };
             while let Ok(rec) = trace_rx.try_recv() {
+                if let TraceEvent::NodeUp { node: B } = rec.event {
+                    if rec.t > 0 {
+                        out.b_restarted_at.push(rec.t);
+                    }
+                    continue;
+                }
                 let TraceEvent::Pkt {
                     from,
                     to,
@@ -775,5 +791,171 @@ fn an_announce_is_life_on_the_scene_clock() {
             })
             .collect();
         assert_eq!(runs[0], runs[1], "seed {seed}: one verdict time per seed");
+    }
+}
+
+/// (в), (б): B restarts at 100 s, after the pair formed at the Welcome; one
+/// group message at 120 s, the scene to 400 s. `forget_pairs`: the restart
+/// also loses B's pair sidecar.
+fn scene_restart(forget_pairs: bool) -> String {
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_restart\"")
+        .replace(
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            &format!(
+                "[[schedule]]\nat_ms = 100000\naction = \"node_restart\"\nnode = 2\nforget_pairs = {forget_pairs}\n\n"
+            ),
+        )
+        .replace("duration_ms = 240000", "duration_ms = 400000")
+}
+
+/// (в) B restarts between the pair and the send: its pair survives on disk,
+/// the message goes single under it and is delivered, nothing is resent.
+#[test]
+fn a_pair_survives_a_restart_of_its_receiver() {
+    let toml = scene_restart(false);
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        let at_120: Vec<_> = out
+            .a_lxmf_frames
+            .iter()
+            .filter(|(t, _)| *t >= 120_000)
+            .collect();
+        println!(
+            "seed {seed}: restarts at B={:?} events at B={} pair_dead={} resent={} \
+             unknown pair at B={} opened at B={} A frames from 120 s={at_120:?}",
+            out.b_restarted_at,
+            out.delivered,
+            a.pair_dead,
+            a.pair_resent,
+            b.pair_envelope_unknown_pair,
+            b.pair_envelope_opened,
+        );
+        assert_eq!(
+            out.b_restarted_at,
+            [100_000],
+            "seed {seed}: B restarted once"
+        );
+        assert_eq!(out.delivered, 1, "seed {seed}: the message reached B");
+        assert_eq!(
+            at_120.len(),
+            PROOFS_OF_ONE_MESSAGE,
+            "seed {seed}: three single frames"
+        );
+        assert_eq!(
+            b.pair_envelope_unknown_pair, 0,
+            "seed {seed}: B knew the pair"
+        );
+        assert_eq!(
+            (a.pair_dead, a.pair_resent),
+            (0, 0),
+            "seed {seed}: no resend"
+        );
+    }
+}
+
+/// (б) B's pairs are gone after its restart, and B announces: the message
+/// under the old pair does not open, the announce is life after it, A
+/// judges the pair dead and resends on a new pair — delivered. TASK-231:
+/// the restart also took the Link A's carry rode; the resend raises a new
+/// one, and B counts the envelope under the pair it lost.
+#[test]
+fn a_pair_lost_at_the_receiver_is_resent_on_a_new_one() {
+    let toml = scene_restart(true);
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: restarts at B={:?} events at B={} pair_dead={} resent={} \
+             unknown pair at B={} acks at B={:?} delivered at={:?}",
+            out.b_restarted_at,
+            out.delivered,
+            a.pair_dead,
+            a.pair_resent,
+            b.pair_envelope_unknown_pair,
+            out.b_data_other_at,
+            out.delivered_at,
+        );
+        assert_eq!(
+            out.b_restarted_at,
+            [100_000],
+            "seed {seed}: B restarted once"
+        );
+        assert_eq!(out.delivered, 1, "seed {seed}: the resend reached B");
+        assert!(
+            b.pair_envelope_unknown_pair >= 1,
+            "seed {seed}: the old pair is gone"
+        );
+        assert_eq!(
+            (a.pair_dead, a.pair_resent),
+            (1, 1),
+            "seed {seed}: one resend"
+        );
+    }
+}
+
+/// (ж): the pair forms at the Welcome; B restarts at 60 s losing it and is
+/// locked at 70 s. m1 at 120 s goes dead and is resent on a new pair, which
+/// locked B takes in memory only; B restarts unlocked at 200 s and loses
+/// that pair too. m2 at 240 s goes dead and is resent again.
+fn scene_locked_transfer() -> String {
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_locked_transfer\"")
+        .replace(
+            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 60000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\n\n\
+             [[schedule]]\nat_ms = 70000\naction = \"node_lock\"\nnode = 2\n\n\
+             [[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+             [[schedule]]\nat_ms = 200000\naction = \"node_restart\"\nnode = 2\n\n\
+             [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+        )
+        .replace("duration_ms = 240000", "duration_ms = 400000")
+}
+
+/// (ж) B takes a transfer locked — the new pair lives only in memory — and
+/// restarts unlocked: the next group message is resent on a new pair and
+/// delivered. Readings 2026-10-04, seeds 1–3: delivered at 150 014 and
+/// 270 014 ms, `pair_dead` 2, resent 2, unknown pair at B 6. Without the
+/// lock the pair reaches the disk: resent 1, unknown 3. With no resend past
+/// 200 s, m2 is lost: delivered at 150 014 only.
+///
+/// The spec's version — the Welcome itself taken locked — cannot run yet:
+/// the group joined locked lives in RAM only and the restart loses it
+/// (`group_catchup_unheld` 1, delivered 0; TASK-219).
+#[test]
+fn a_pair_taken_locked_is_lost_on_restart_and_the_next_message_resent() {
+    let toml = scene_locked_transfer();
+    assert_eq!(
+        toml.matches("node_restart").count(),
+        2,
+        "scene: two restarts"
+    );
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: restarts at B={:?} delivered at={:?} pair_dead={} resent={} \
+             unknown pair at B={} opened at B={}",
+            out.b_restarted_at,
+            out.delivered_at,
+            a.pair_dead,
+            a.pair_resent,
+            b.pair_envelope_unknown_pair,
+            b.pair_envelope_opened,
+        );
+        assert_eq!(
+            out.b_restarted_at,
+            [60_000, 200_000],
+            "seed {seed}: two restarts"
+        );
+        let m2: Vec<_> = out.delivered_at.iter().filter(|t| **t >= 240_000).collect();
+        assert_eq!(m2.len(), 1, "seed {seed}: the next message delivered once");
+        assert_eq!(out.delivered, 2, "seed {seed}: both messages, once each");
+        assert!(a.pair_resent >= 2, "seed {seed}: both messages resent");
     }
 }

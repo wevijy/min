@@ -404,6 +404,23 @@ impl SimNet {
         (id, SimInterface::new(id, self.clone(), rx))
     }
 
+    /// TASK-170: the interface of node `id` started again (`node_restart`).
+    /// The old inbox went with the old loop, so what was in flight to the
+    /// node is lost, as on a device that went down. The node hears
+    /// `PeerConnected` for each of its edges, as at its first start, and
+    /// the trace gets `node_up`.
+    pub fn reattach(&self, id: NodeId) -> SimInterface {
+        let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
+        let (tx, rx) = mpsc::unbounded_channel();
+        for peer in inner.peers.get(&id).cloned().unwrap_or_default() {
+            let _ = tx.send(TransportEvent::PeerConnected(synth_addr_transport(peer)));
+        }
+        inner.inboxes.insert(id, tx);
+        inner.emit_trace(TraceEvent::NodeUp { node: id.0 });
+        drop(inner);
+        SimInterface::new(id, self.clone(), rx)
+    }
+
     /// Связать два узла двунаправленным каналом `link`. Оба видят друг друга
     /// как peer'а для `broadcast`/`broadcast_except`. Эмитит
     /// `TransportEvent::PeerConnected` в обе стороны (зеркалит поведение

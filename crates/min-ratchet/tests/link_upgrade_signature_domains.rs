@@ -404,6 +404,13 @@ const SITES: &[Site] = &[
         None,
         "not a format: the plaintext identity file, mode 0600",
     ),
+    site(
+        "min-sim/src/harness.rs",
+        PrivateBytes,
+        "spawn_scenario",
+        None,
+        "not a format: a throwaway sim identity kept to start the node again (TASK-170)",
+    ),
 ];
 
 /// Ed25519 formats of the identity key (§3.3): 16 after the upgrade, 17 with

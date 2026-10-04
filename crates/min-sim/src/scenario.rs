@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `Scenario` — RORO-дескриптор одного прогона симулятора.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::interface::SimInterface;
 use crate::link::LinkModel;
@@ -262,6 +262,18 @@ pub enum ScheduledAction {
         to: NodeId,
         payload_bytes: usize,
     },
+    /// TASK-170 acceptance: the node's store locks (`NodeCommand::DekLock`),
+    /// as the app locks it in the background. What the node takes while
+    /// locked lives only in its memory.
+    NodeLock { id: NodeId },
+    /// The store opens again under the scene's DEK (`NodeCommand::DekUnlock`).
+    NodeUnlock { id: NodeId },
+    /// The node's loop stops and starts again on the same store file and
+    /// identity, unlocked — as the app starts only unlocked. What it held
+    /// only in memory is gone, and so is what was in flight to it.
+    /// `forget_pairs`: the pair sidecar is deleted before the start — the
+    /// store lost its pairs.
+    NodeRestart { id: NodeId, forget_pairs: bool },
 }
 
 /// PKT-F9b: роли LXMF-propagation в сцене.
@@ -491,6 +503,21 @@ impl Default for Scenario {
 }
 
 impl Scenario {
+    /// Nodes whose store is a file under the scene's DEK, so that it can
+    /// lock, unlock and outlive a restart: the ones those actions name. The
+    /// rest keep an in-memory store, and their runs stay as they were.
+    pub fn durable_nodes(&self) -> HashSet<NodeId> {
+        self.schedule
+            .iter()
+            .filter_map(|ev| match ev.action {
+                ScheduledAction::NodeLock { id }
+                | ScheduledAction::NodeUnlock { id }
+                | ScheduledAction::NodeRestart { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Рёбра топологии с применёнными `link_overrides` (для харнеса и
     /// summary-метаданных runner'а).
     pub fn resolved_edges(&self) -> Result<Vec<(NodeId, NodeId, LinkModel)>, ScenarioError> {
@@ -538,9 +565,11 @@ impl Scenario {
                         return Err(ScenarioError::SelfLoop { node: *a });
                     }
                 }
-                ScheduledAction::NodeOffline { id } | ScheduledAction::NodeOnline { id } => {
-                    check(*id)?
-                }
+                ScheduledAction::NodeOffline { id }
+                | ScheduledAction::NodeOnline { id }
+                | ScheduledAction::NodeLock { id }
+                | ScheduledAction::NodeUnlock { id }
+                | ScheduledAction::NodeRestart { id, .. } => check(*id)?,
                 // Знакомство с самим собой — та же ошибка формы, что петля
                 // ребра: узел уже знает себя, а подтяжка ушла бы по своему же
                 // адресу. Ловим здесь, а не в узле: сцена не должна доходить

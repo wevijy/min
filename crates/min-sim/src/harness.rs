@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::interface::SimInterface;
 use crate::link::LinkModel;
 use crate::net::{NodeId, SimNet};
 use crate::report::{LatencyStats, RunReport, WorkloadReport};
@@ -79,6 +80,9 @@ pub struct SimNodeHandle {
     /// S1b: телеметрия узла (rx/tx/dropped/spooled/resource_retransmits) —
     /// общий `Arc` с `EventSink` node_loop'а; снапшот уходит в `RunReport`.
     pub metrics: std::sync::Arc<min_node::Metrics>,
+    /// TASK-170: restart requests of a durable node (`node_restart`);
+    /// `None` for a node no lock, unlock or restart names.
+    restart_tx: Option<mpsc::UnboundedSender<bool>>,
 }
 
 /// Запущенный прогон: N узлов над одним [`SimNet`] + агрегированный поток
@@ -93,6 +97,8 @@ pub struct SimRun {
     /// Метроном виртуальных часов (см. [`Scenario::clock_step_ms`]);
     /// `None` — контрфакт-рука с выключенным метрономом.
     metronome: Option<JoinHandle<()>>,
+    /// Durable stores of this run ([`Scenario::durable_nodes`]).
+    durable_dir: Option<std::path::PathBuf>,
 }
 
 /// Метроном виртуальных часов: задача, чей таймер всегда стоит не дальше
@@ -131,13 +137,23 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     let (secrets, cards) = make_cards(&scenario, ifaces.len())?;
     let pairs = known_peer_pairs(&scenario, &cards);
 
+    let durable = scenario.durable_nodes();
+    let durable_dir = (!durable.is_empty()).then(durable_store_dir).transpose()?;
+
     let mut nodes = Vec::with_capacity(ifaces.len());
     for (i, (iface, me)) in ifaces.into_iter().zip(secrets).enumerate() {
         let id = NodeId(i as u32);
         let dest_hash = cards[i].lxmf_dest.hash;
         let propagation_dest_hash = cards[i].propagation_dest.as_ref().map(|d| d.hash);
-        let store = Store::open_in_memory()
-            .map_err(|e| anyhow::anyhow!("in-memory store node {i}: {e:?}"))?;
+        let db = durable_dir
+            .as_ref()
+            .filter(|_| durable.contains(&id))
+            .map(|dir| dir.join(format!("node-{i}.db")));
+        let store = match &db {
+            Some(path) => Store::open(path, Some(SIM_DEK)),
+            None => Store::open_in_memory(),
+        }
+        .map_err(|e| anyhow::anyhow!("store node {i}: {e:?}"))?;
         seed_known_peers(&store, &scenario, id, &cards)?;
         store
             .pair_secrets_save(&pairs[i].to_bytes())
@@ -147,21 +163,51 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(EVENT_CHANNEL_CAP);
         let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(CMD_CHANNEL_CAP);
         let metrics = std::sync::Arc::new(min_node::Metrics::default());
+        let config = propagation_wired_config(&scenario, id, (args.config_fn)(id), &cards);
 
-        let ctx = NodeContext {
-            clock,
-            identity_name: format!("sim-{i}"),
-            me,
-            my_lxmf_dest: cards[i].lxmf_dest.clone(),
-            my_propagation_dest: cards[i].propagation_dest.clone(),
-            store,
-            seconds: 0,
-            config: propagation_wired_config(&scenario, id, (args.config_fn)(id), &cards),
-            events_tx: Some(EventSink::test(ev_tx).with_metrics(metrics.clone())),
-            shutdown: Some(cancel.clone()),
-            commands: Some(cmd_rx),
+        let (join, restart_tx) = match db {
+            Some(db) => {
+                // The loop opens the file itself, on every start.
+                drop(store);
+                let node = DurableNode {
+                    id,
+                    secret: *me.private_bytes(),
+                    lxmf_dest: cards[i].lxmf_dest.clone(),
+                    propagation_dest: cards[i].propagation_dest.clone(),
+                    config,
+                    db,
+                    clock,
+                    ev_tx,
+                    metrics: metrics.clone(),
+                };
+                let (restart_tx, restart_rx) = mpsc::unbounded_channel();
+                let join = tokio::spawn(run_durable_node(
+                    node,
+                    iface,
+                    net.clone(),
+                    cmd_rx,
+                    restart_rx,
+                    cancel.clone(),
+                ));
+                (join, Some(restart_tx))
+            }
+            None => {
+                let ctx = NodeContext {
+                    clock,
+                    identity_name: format!("sim-{i}"),
+                    me,
+                    my_lxmf_dest: cards[i].lxmf_dest.clone(),
+                    my_propagation_dest: cards[i].propagation_dest.clone(),
+                    store,
+                    seconds: 0,
+                    config,
+                    events_tx: Some(EventSink::test(ev_tx).with_metrics(metrics.clone())),
+                    shutdown: Some(cancel.clone()),
+                    commands: Some(cmd_rx),
+                };
+                (tokio::spawn(node_loop(iface, ctx)), None)
+            }
         };
-        let join = tokio::spawn(node_loop(iface, ctx));
 
         // Коллектор: жадно дренирует событийный канал узла, стемплит
         // виртуальным временем приёма (для e2e-латентностей) и шлёт в
@@ -208,6 +254,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             cancel,
             join,
             metrics,
+            restart_tx,
         });
     }
 
@@ -222,7 +269,104 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         e2e: None,
         trace: None,
         metronome,
+        durable_dir,
     })
+}
+
+/// The DEK of a durable node's store ([`Scenario::durable_nodes`]): one fixed
+/// key, so that `node_unlock` and a restart open what the node sealed.
+const SIM_DEK: [u8; 32] = [0x51; 32];
+
+/// A fresh directory for this run's durable stores, removed at
+/// [`SimRun::shutdown`]. Under `temp_dir`, as the test park keeps its
+/// databases; a scene's stores are a few hundred kilobytes.
+fn durable_store_dir() -> anyhow::Result<std::path::PathBuf> {
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("min-sim-{}-{run}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// What starts a durable node again after `node_restart`. The secret is a
+/// throwaway sim identity's, kept to rebuild it on each start.
+struct DurableNode {
+    id: NodeId,
+    secret: [u8; 64],
+    lxmf_dest: Destination,
+    propagation_dest: Option<Destination>,
+    config: Config,
+    db: std::path::PathBuf,
+    clock: Clock,
+    ev_tx: mpsc::Sender<NodeEvent>,
+    metrics: std::sync::Arc<min_node::Metrics>,
+}
+
+impl DurableNode {
+    fn context(
+        &self,
+        store: Store,
+        shutdown: CancellationToken,
+        commands: mpsc::Receiver<NodeCommand>,
+    ) -> NodeContext {
+        NodeContext {
+            clock: self.clock,
+            identity_name: format!("sim-{}", self.id.0),
+            me: PrivateIdentity::from_private_bytes(&self.secret),
+            my_lxmf_dest: self.lxmf_dest.clone(),
+            my_propagation_dest: self.propagation_dest.clone(),
+            store,
+            seconds: 0,
+            config: self.config.clone(),
+            events_tx: Some(EventSink::test(self.ev_tx.clone()).with_metrics(self.metrics.clone())),
+            shutdown: Some(shutdown),
+            commands: Some(commands),
+        }
+    }
+}
+
+/// A durable node's life: its loop on the store file, started again on each
+/// restart request (`true`: the pair sidecar is deleted first). Commands go
+/// through here, so the sender the scene holds outlives every loop; the
+/// metrics are one `Arc` across the starts and count all of them.
+async fn run_durable_node(
+    node: DurableNode,
+    mut iface: SimInterface,
+    net: SimNet,
+    mut commands: mpsc::Receiver<NodeCommand>,
+    mut restarts: mpsc::UnboundedReceiver<bool>,
+    cancel: CancellationToken,
+) -> anyhow::Result<()> {
+    loop {
+        let store = Store::open(&node.db, Some(SIM_DEK))
+            .map_err(|e| anyhow::anyhow!("durable store node {}: {e:?}", node.id.0))?;
+        let instance = cancel.child_token();
+        let (cmd_tx, cmd_rx) = mpsc::channel(CMD_CHANNEL_CAP);
+        let mut join = tokio::spawn(node_loop(
+            iface,
+            node.context(store, instance.clone(), cmd_rx),
+        ));
+        let forget_pairs = loop {
+            tokio::select! {
+                done = &mut join => return done?,
+                Some(command) = commands.recv() => {
+                    let _ = cmd_tx.send(command).await;
+                }
+                Some(forget_pairs) = restarts.recv() => break forget_pairs,
+            }
+        };
+        instance.cancel();
+        join.await??;
+        if forget_pairs {
+            let sidecar = min_store::pair_secrets::pair_secrets_path_for(&node.db);
+            match std::fs::remove_file(sidecar) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        iface = net.reattach(node.id);
+    }
 }
 
 /// Сгенерировать identity и «визитки» `n` узлов сцены. `lxmf.propagation`
@@ -442,6 +586,8 @@ fn spawn_schedule_executor(
     // Снимок «кому слать команду» и «чей адрес», чтобы задача не держала
     // ссылку на `nodes` (те переезжают в `SimRun`).
     let cmd: Vec<mpsc::Sender<NodeCommand>> = nodes.iter().map(|n| n.cmd_tx.clone()).collect();
+    let restart: Vec<Option<mpsc::UnboundedSender<bool>>> =
+        nodes.iter().map(|n| n.restart_tx.clone()).collect();
     let dest: Vec<[u8; ADDRESS_LEN]> = nodes.iter().map(|n| n.dest_hash).collect();
     tokio::spawn(async move {
         let start = tokio::time::Instant::now();
@@ -522,6 +668,20 @@ fn spawn_schedule_executor(
                             dest_hash: dest[peer.0 as usize],
                         })
                         .await;
+                }
+                ScheduledAction::NodeLock { id } => {
+                    let _ = cmd[id.0 as usize].send(NodeCommand::DekLock).await;
+                }
+                ScheduledAction::NodeUnlock { id } => {
+                    let _ = cmd[id.0 as usize]
+                        .send(NodeCommand::DekUnlock { dek: SIM_DEK })
+                        .await;
+                }
+                ScheduledAction::NodeRestart { id, forget_pairs } => {
+                    // Every node these actions name is durable.
+                    if let Some(tx) = &restart[id.0 as usize] {
+                        let _ = tx.send(forget_pairs);
+                    }
                 }
             }
         }
@@ -925,6 +1085,9 @@ impl SimRun {
             let _ = tokio::time::timeout(Duration::from_secs(5), handle.join).await;
             // S1b: снапшот ПОСЛЕ join — все инкременты node_loop учтены.
             node_metrics.push(handle.metrics.snapshot());
+        }
+        if let Some(dir) = self.durable_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
         }
         let transport = self.net.report();
         RunReport {

@@ -600,6 +600,8 @@ struct ScheduleRepr {
     name: Option<String>,
     /// `SIM-GROUP-SCENE`: размер тела группового сообщения (`group_send`).
     payload_bytes: Option<usize>,
+    /// TASK-170: `node_restart` also deletes the pair sidecar.
+    forget_pairs: Option<bool>,
     link: Option<LinkRepr>,
 }
 
@@ -967,6 +969,16 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                     who: NodeId(need(s.node, "node")?),
                     to: NodeId(need(s.peer, "peer")?),
                     payload_bytes: s.payload_bytes.unwrap_or(64),
+                },
+                "node_lock" => ScheduledAction::NodeLock {
+                    id: NodeId(need(s.node, "node")?),
+                },
+                "node_unlock" => ScheduledAction::NodeUnlock {
+                    id: NodeId(need(s.node, "node")?),
+                },
+                "node_restart" => ScheduledAction::NodeRestart {
+                    id: NodeId(need(s.node, "node")?),
+                    forget_pairs: s.forget_pairs.unwrap_or(false),
                 },
                 other => return Err(ScenarioFileError::UnknownKind(format!("schedule: {other}"))),
             };
@@ -1420,6 +1432,59 @@ known_peers = [[0, 2], [2, 0]]
             Err(ScenarioFileError::Scenario(
                 ScenarioError::KnownPeerSelf { .. }
             ))
+        ));
+    }
+
+    /// TASK-170: the restart and lock actions parse, `forget_pairs` defaults
+    /// to keeping the pairs, and the nodes they name are the durable ones.
+    #[test]
+    fn restart_and_lock_actions_parse_and_name_the_durable_nodes() {
+        let ok = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 1000\naction = \"node_lock\"\nnode = 1\n\n\
+             [[schedule]]\nat_ms = 2000\naction = \"node_restart\"\nnode = 1\n\n\
+             [[schedule]]\nat_ms = 3000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\n\n\
+             [[schedule]]\nat_ms = 4000\naction = \"node_unlock\"\nnode = 1\n\n[workload]",
+        );
+        let loaded = load_scenario_str(&ok).expect("the actions parse");
+        assert!(matches!(
+            loaded.scenario.schedule.as_slice(),
+            [
+                ScheduledEvent {
+                    action: ScheduledAction::NodeLock { id: NodeId(1) },
+                    ..
+                },
+                ScheduledEvent {
+                    action: ScheduledAction::NodeRestart {
+                        id: NodeId(1),
+                        forget_pairs: false
+                    },
+                    ..
+                },
+                ScheduledEvent {
+                    action: ScheduledAction::NodeRestart {
+                        id: NodeId(2),
+                        forget_pairs: true
+                    },
+                    ..
+                },
+                ScheduledEvent {
+                    action: ScheduledAction::NodeUnlock { id: NodeId(1) },
+                    ..
+                },
+            ]
+        ));
+        let mut durable: Vec<_> = loaded.scenario.durable_nodes().into_iter().collect();
+        durable.sort_by_key(|id| id.0);
+        assert_eq!(durable, [NodeId(1), NodeId(2)]);
+
+        let no_node = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 1000\naction = \"node_restart\"\n\n[workload]",
+        );
+        assert!(matches!(
+            load_scenario_str(&no_node),
+            Err(ScenarioFileError::Invalid(msg)) if msg.contains("node")
         ));
     }
 
