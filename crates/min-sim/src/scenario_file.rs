@@ -131,6 +131,9 @@ pub struct LoadedScenario {
     /// `COLD-START-STALL-UNDER-LOSS`: `[ratchet] handshake_stage_grace_secs`.
     /// Фиктивная рука замера и запас для медленных каналов.
     pub handshake_stage_grace_secs: Option<u64>,
+    /// TASK-170 (е): `[bundle_serve]` of every node, so a scene shrinks the
+    /// window and the budgets instead of growing to their real scale.
+    pub bundle_serve: Option<min_node::config::BundleServeConfig>,
     /// Позиции узлов (для `summary.json`), если сценарий геометрический.
     pub positions: Option<Vec<Position>>,
     /// `SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`: сцена объявила
@@ -734,6 +737,9 @@ struct NodeConfigRepr {
     handshake_fail_fast: Option<bool>,
     /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии.
     handshake_stage_grace_secs: Option<u64>,
+    /// TASK-170 (е): `[node_config.bundle_serve]`, keys as in the node's
+    /// `[bundle_serve]`.
+    bundle_serve: Option<min_node::config::BundleServeConfig>,
 }
 
 impl NodeConfigRepr {
@@ -1075,6 +1081,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         redrive_on_announce: repr.node_config.redrive_on_announce,
         handshake_fail_fast: repr.node_config.handshake_fail_fast,
         handshake_stage_grace_secs: repr.node_config.handshake_stage_grace_secs,
+        bundle_serve: repr.node_config.bundle_serve,
         positions: positions_out,
     })
 }
@@ -1474,6 +1481,30 @@ known_peers = [[0, 2], [2, 0]]
                 ScenarioError::KnownPeerSelf { .. }
             ))
         ));
+    }
+
+    /// TASK-170 (е): `[node_config.bundle_serve]` reaches every node's
+    /// config, keys left out keep their defaults, and an unknown key is an
+    /// error rather than a limit silently left at its default.
+    #[test]
+    fn bundle_serve_limits_parse_and_reach_the_node_config() {
+        let toml = LINE3.replace(
+            "[workload]",
+            "[node_config.bundle_serve]\nwindow_secs = 60\nclient_bytes = 70000\n\n[workload]",
+        );
+        let loaded = load_scenario_str(&toml).expect("bundle_serve parses");
+        let config = crate::runner::node_config(&loaded, NodeId(1));
+        assert_eq!(config.bundle_serve.window_secs, 60);
+        assert_eq!(config.bundle_serve.client_bytes, 70_000);
+        assert_eq!(
+            config.bundle_serve.node_bytes,
+            min_node::config::DEFAULT_BUNDLE_SERVE_NODE_BYTES
+        );
+        let unknown = LINE3.replace(
+            "[workload]",
+            "[node_config.bundle_serve]\nwindow = 60\n\n[workload]",
+        );
+        assert!(load_scenario_str(&unknown).is_err());
     }
 
     /// TASK-170 (м″): `clock_shift` parses with a signed shift, and a missing

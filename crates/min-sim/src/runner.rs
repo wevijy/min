@@ -105,6 +105,10 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     if let Some(grace) = loaded.handshake_stage_grace_secs {
         config.ratchet.handshake_stage_grace_secs = grace;
     }
+    // TASK-170 (е): the serve limits a scene shrinks to its scale.
+    if let Some(limits) = loaded.bundle_serve {
+        config.bundle_serve = limits;
+    }
     config
 }
 

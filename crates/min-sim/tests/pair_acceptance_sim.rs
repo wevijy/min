@@ -1877,3 +1877,333 @@ fn new_members_past_the_owners_busy_take_its_bundle_from_the_storage_node() {
         pulls.collect::<Vec<_>>()
     );
 }
+
+/// The serve window of the (е) halves, shrunk from the default to the
+/// scale of the scene.
+const SERVE_WINDOW_MS: u64 = 60_000;
+
+/// One (е) half: `writers` clients of the storage node R(1) (`star`, hub
+/// 1; node 0, then 2, 3, …) each create a group of the same `members`
+/// members — node 0 at `first_at_ms`, the rest at 60 s — and send to it at
+/// `send_at_ms`; every node is a client of R. A member joins once the
+/// writer holds its bundle, and a message sent before that is not held for
+/// it (no pre-join hold), so the wait is the Welcome's. Every owner answers
+/// "busy" about itself (`self_per_hop = 0`), so each bundle comes from R's
+/// cache, within the limits `serve` (a `[node_config.bundle_serve]` body)
+/// adds.
+struct ServeScene<'a> {
+    writers: u32,
+    members: u32,
+    first_at_ms: u64,
+    send_at_ms: u64,
+    duration_ms: u64,
+    serve: &'a str,
+}
+
+impl ServeScene<'_> {
+    fn writer_ids(&self) -> Vec<u32> {
+        (0..self.writers)
+            .map(|w| if w == 0 { 0 } else { w + 1 })
+            .collect()
+    }
+
+    fn toml(&self) -> String {
+        let first_member = self.writers + 1;
+        let members = (first_member..first_member + self.members)
+            .map(|m| m.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut schedule = String::new();
+        for w in self.writer_ids() {
+            let at_ms = if w == 0 { self.first_at_ms } else { 60_000 };
+            schedule += &format!(
+                "[[schedule]]\nat_ms = {at_ms}\naction = \"group_create\"\nnode = {w}\n\
+                 members = [{members}]\nname = \"serve-{w}\"\n\n\
+                 [[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = {w}\npayload_bytes = 64\n\n",
+                self.send_at_ms,
+            );
+        }
+        let nodes = first_member + self.members;
+        let clients = (0..nodes)
+            .filter(|&n| n != 1)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "schema_version = 1\nname = \"pair_serve\"\nseed = 1\nnodes = {nodes}\n\
+             duration_ms = {}\n\n[topology]\nkind = \"star\"\nhub = 1\n\n[link]\npreset = \"tcp_lan\"\n\n\
+             [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [{clients}]\n\n\
+             {schedule}[node_config]\nself_announce_interval_secs = 30\nrelay = [1]\n\n\
+             [node_config.bundle_serve]\nwindow_secs = {}\nself_per_hop = 0\n{}",
+            self.duration_ms,
+            SERVE_WINDOW_MS / 1000,
+            self.serve,
+        )
+    }
+}
+
+/// Members of the multi-window half.
+const SERVE_MEMBERS: u32 = 12;
+
+/// What one run of an (е) half showed.
+struct ServeOutcome {
+    /// When a member received a group's message, and the writer of that
+    /// group (the scene marks each message `g-<writer>-…`).
+    delivered_at: Vec<(u64, u32)>,
+    /// Per writer: the second of every bundle it bound from R's cache.
+    binds_at: Vec<Vec<u64>>,
+    /// Per writer: the members it added to its group.
+    joined: Vec<usize>,
+    metrics: Vec<MetricsSnapshot>,
+}
+
+/// The writer a scene's group message names: `g-<writer>-<at>` from
+/// `ScheduledAction::GroupSend`.
+fn marked_writer(plaintext: &[u8]) -> u32 {
+    let text = String::from_utf8_lossy(plaintext);
+    text.strip_prefix("g-")
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|w| w.parse().ok())
+        .expect("a scene's group message")
+}
+
+/// One run of a [`ServeScene`] at `seed`, reading every second how many
+/// bundles each of `writers` bound from the storage node's cache.
+fn run_serve(seed: u64, toml: &str, writers: &[u32]) -> ServeOutcome {
+    use std::sync::atomic::Ordering;
+    let mut loaded = load_scenario_str(toml).expect("scene parses");
+    loaded.scenario.seed = seed;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime")
+        .block_on(async {
+            let config_fn = |id: NodeId| min_sim::runner::node_config(&loaded, id);
+            let mut run = spawn_scenario(SpawnArgs {
+                scenario: &loaded.scenario,
+                config_fn: &config_fn,
+            })
+            .expect("scene starts");
+            let watched = writers
+                .iter()
+                .map(|&w| run.nodes[w as usize].metrics.clone())
+                .collect::<Vec<_>>();
+            let mut seen = vec![0u64; writers.len()];
+            let mut binds_at = vec![Vec::new(); writers.len()];
+            let mut delivered_at = Vec::new();
+            let mut joined = vec![0; writers.len()];
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            let deadline = Duration::from_millis(loaded.scenario.duration_ms);
+            let _ = tokio::time::timeout(deadline, async {
+                loop {
+                    tokio::select! {
+                        ev = run.next_event() => match ev {
+                            Some((_, at, NodeEvent::GroupMessageReceived { plaintext, .. })) => {
+                                delivered_at.push((at, marked_writer(&plaintext)))
+                            }
+                            Some((who, _, NodeEvent::GroupMemberAdded { .. })) => {
+                                if let Some(w) = writers.iter().position(|&w| w == who.0) {
+                                    joined[w] += 1;
+                                }
+                            }
+                            Some(_) => {}
+                            None => break,
+                        },
+                        _ = tick.tick() => {
+                            let now = run.net.now_ms();
+                            for (w, metrics) in watched.iter().enumerate() {
+                                let bound = metrics.bundle_cached_bound.load(Ordering::Relaxed);
+                                for _ in seen[w]..bound {
+                                    binds_at[w].push(now);
+                                }
+                                seen[w] = bound;
+                            }
+                        }
+                    }
+                }
+            })
+            .await;
+            let report = run.shutdown().await;
+            ServeOutcome {
+                delivered_at,
+                binds_at,
+                joined,
+                metrics: report.node_metrics,
+            }
+        })
+}
+
+/// (е), the multi-window half: a writer's client budget holds two bundles
+/// a window, so the bundles of its twelve members take R at least three
+/// windows — the first bind and the last are two windows apart or more,
+/// which no alignment of fixed windows fits in two. Every bind comes after
+/// the group is created, no Welcome held for a bundle is dropped, and every
+/// member receives the message.
+#[test]
+fn a_writer_past_its_client_budget_takes_the_bundles_over_several_windows() {
+    let toml = ServeScene {
+        writers: 1,
+        members: SERVE_MEMBERS,
+        first_at_ms: 60_000,
+        send_at_ms: 400_000,
+        duration_ms: 900_000,
+        serve: "client_bytes = 21000\n",
+    }
+    .toml();
+    for seed in 1..=3 {
+        let out = run_serve(seed, &toml, &[A]);
+        let a = &out.metrics[A as usize];
+        let binds = &out.binds_at[0];
+        println!(
+            "seed {seed}: binds at={binds:?} delivered at={:?} queued={} busy heard={} \
+             cached asked={} dropped ttl={} cap={} r served={} pulls started={} bound={} \
+             mls encrypted={} dropped group={} member={} opp released={} expired={}",
+            out.delivered_at,
+            a.needs_bundle_queued,
+            a.bundle_busy_heard,
+            a.bundle_cached_asked,
+            a.needs_bundle_dropped_ttl,
+            a.needs_bundle_dropped_cap,
+            out.metrics[1].pq_bundle_request_served,
+            a.pq_bundle_pull_started,
+            a.pq_bundle_pull_bound,
+            a.group_mls_encrypted,
+            a.needs_bundle_dropped_group,
+            a.needs_bundle_dropped_member,
+            a.opportunistic_released,
+            a.opportunistic_dropped_expired,
+        );
+        assert!(
+            binds[0] >= 60_000,
+            "seed {seed}: no bundle before the group"
+        );
+        assert!(
+            binds.len() >= SERVE_MEMBERS as usize,
+            "seed {seed}: every member's bundle from R"
+        );
+        assert!(
+            binds[binds.len() - 1] - binds[0] >= 2 * SERVE_WINDOW_MS,
+            "seed {seed}: the binds span three windows: {binds:?}"
+        );
+        assert_eq!(a.needs_bundle_dropped_ttl + a.needs_bundle_dropped_cap, 0);
+        assert_eq!(
+            (a.opportunistic_released, a.opportunistic_dropped_expired),
+            (u64::from(SERVE_MEMBERS), 0),
+            "seed {seed}: every Welcome held for its bundle went out"
+        );
+        assert_eq!(
+            out.delivered_at.len(),
+            SERVE_MEMBERS as usize,
+            "seed {seed}"
+        );
+    }
+}
+
+/// The longest wait of a writer for its next bundle while it waited: from
+/// `from_ms` to its first bind, then between binds.
+fn longest_gap(from_ms: u64, binds: &[u64]) -> u64 {
+    std::iter::once(from_ms)
+        .chain(binds.iter().copied())
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .max()
+        .unwrap_or(u64::MAX)
+}
+
+/// (е), the sybil half: eight writers ask R for bundles from 60 s, two
+/// bundles a window each (`client_bytes`), the whole ceiling between them
+/// (`node_bytes` holds 16). An honest writer arriving at 150 s gets a bundle
+/// in every window it waits — its next bind never comes later than one
+/// window and the few seconds a bind takes — and its members receive its
+/// message.
+#[test]
+fn an_honest_writer_gets_its_share_among_eight_that_ask_without_end() {
+    let scene = ServeScene {
+        writers: 9,
+        members: 6,
+        first_at_ms: 150_000,
+        send_at_ms: 1_000_000,
+        duration_ms: 1_200_000,
+        serve: "client_bytes = 14100\nnode_bytes = 112600\n",
+    };
+    let toml = scene.toml();
+    let writers = scene.writer_ids();
+    let out = run_serve(1, &toml, &writers);
+    for (i, w) in writers.iter().enumerate() {
+        let m = &out.metrics[*w as usize];
+        println!(
+            "writer {w}: binds={:?} busy={} expired={} released={}",
+            out.binds_at[i],
+            m.bundle_busy_heard,
+            m.opportunistic_dropped_expired,
+            m.opportunistic_released
+        );
+    }
+    let honest = &out.binds_at[0];
+    let gap = longest_gap(scene.first_at_ms, honest);
+    println!("honest longest gap={gap} delivered={:?}", out.delivered_at);
+    assert_eq!(honest.len(), 6, "every member's bundle");
+    assert!(
+        gap <= SERVE_WINDOW_MS + 5_000,
+        "a window with nothing for the honest writer: {honest:?}"
+    );
+    let honest_delivered = out.delivered_at.iter().filter(|(_, w)| *w == A).count();
+    assert_eq!(
+        honest_delivered, 6,
+        "every member got the honest writer's message"
+    );
+}
+
+/// (е), the half with the shared ceiling: two writers, each far under its
+/// client budget, ask R for the bundles of the same eight members while
+/// R's ceiling holds twelve bundles a window for the ten that ask — under
+/// two each. A writer's eight binds take at least four windows, the first
+/// and the last two windows apart or more, and every member a writer added
+/// receives its message. The ceiling is kept above one bundle per asker:
+/// below it the askers told "busy" all come back as the window opens
+/// (TASK-235). That every member is added is not asserted: a member that
+/// cannot yet verify a writer leaves its carrying envelopes unacked, the
+/// writer finds the member's SPK stale, and only part B from the member
+/// itself — which this scene never serves — clears it (TASK-236).
+#[test]
+fn two_writers_under_their_budgets_share_the_nodes_ceiling_over_windows() {
+    let scene = ServeScene {
+        writers: 2,
+        members: 8,
+        first_at_ms: 60_000,
+        send_at_ms: 1_500_000,
+        duration_ms: 1_700_000,
+        serve: "node_bytes = 84500\n",
+    };
+    let writers = scene.writer_ids();
+    let out = run_serve(1, &scene.toml(), &writers);
+    for (i, w) in writers.iter().enumerate() {
+        let m = &out.metrics[*w as usize];
+        println!(
+            "writer {w}: binds={:?} busy={} expired={} released={} joined={} spk_stale={}",
+            out.binds_at[i],
+            m.bundle_busy_heard,
+            m.opportunistic_dropped_expired,
+            m.opportunistic_released,
+            out.joined[i],
+            m.pair_spk_stale
+        );
+    }
+    println!("delivered={:?}", out.delivered_at);
+    for binds in &out.binds_at {
+        assert_eq!(binds.len(), 8, "every member's bundle");
+        let span = binds.iter().max().unwrap() - binds.iter().min().unwrap();
+        assert!(
+            span >= 2 * SERVE_WINDOW_MS,
+            "four windows at least: {binds:?}"
+        );
+    }
+    for (i, &w) in writers.iter().enumerate() {
+        let delivered = out.delivered_at.iter().filter(|(_, by)| *by == w).count();
+        assert!(out.joined[i] > 0, "writer {w} added nobody");
+        assert_eq!(delivered, out.joined[i], "writer {w}'s members");
+        assert_eq!(out.metrics[w as usize].opportunistic_dropped_expired, 0);
+    }
+}

@@ -7,9 +7,11 @@
 //! questions about others never eat the owner's direct answer. Answers about
 //! clients spend bytes: an identified asker its share of the node's ceiling,
 //! the unidentified ones one pool, a quarter of the ceiling, shared by
-//! previous hop. A phone's answers about members of its groups are counted
-//! per Link and in all. Past a share the answer is "busy" with the seconds
-//! left in the window.
+//! previous hop. The identified askers of a window are counted with those
+//! of the window before it and one more, so whoever asks first leaves the
+//! late their share (TASK-170 (е)). A phone's answers about members of its
+//! groups are counted per Link and in all. Past a share the answer is
+//! "busy" with the seconds left in the window.
 //!
 //! The window is fixed, not sliding: it opens on the first take after the
 //! previous one ended, so "seconds to the end of the window" is one number
@@ -54,6 +56,9 @@ pub struct ServeBudget {
     own_by_hop: HashMap<AnonKey, u32>,
     anon_answers_by_link: HashMap<[u8; 16], u32>,
     identified: HashMap<[u8; ADDRESS_LEN], u64>,
+    /// The identified askers of the window just before, when this one
+    /// opened right after it.
+    identified_before: u64,
     anon: HashMap<AnonKey, u64>,
     anon_total: u64,
     node_total: u64,
@@ -121,8 +126,13 @@ impl ServeBudget {
     }
 
     /// An identified asker's share: the ceiling less the anonymous spending,
-    /// in equal parts among the identified askers of the window, at most
-    /// `client_bytes`. Asking makes one of them.
+    /// in equal parts among the identified askers of this window or of the
+    /// one before, whichever are more, and one more, at most
+    /// `client_bytes`. Asking makes one of them. Counted so, the first to
+    /// ask cannot take the share of those who ask later in the window, and
+    /// the part kept for one more is what a newcomer gets. The first answer
+    /// in a window is given even past the share, within the ceiling: a share
+    /// below one answer would serve nobody.
     fn fits_identified(
         &mut self,
         limits: &BundleServeConfig,
@@ -130,11 +140,11 @@ impl ServeBudget {
         bytes: u64,
     ) -> bool {
         let spent = *self.identified.entry(addr).or_default();
-        let askers = self.identified.len() as u64;
+        let askers = (self.identified.len() as u64).max(self.identified_before) + 1;
         let share = limits
             .client_bytes
             .min(limits.node_bytes.saturating_sub(self.anon_total) / askers);
-        spent + bytes <= share
+        spent + bytes <= limits.client_bytes && (spent == 0 || spent + bytes <= share)
     }
 
     /// The pool of the unidentified askers, in equal parts among their
@@ -161,11 +171,17 @@ impl ServeBudget {
 
     /// The end of the window `now` falls in, opening a new one past the end.
     fn roll(&mut self, limits: &BundleServeConfig, now: Instant) -> Instant {
+        let window = Duration::from_secs(limits.window_secs);
         match self.window_end {
             Some(end) if now < end => end,
-            _ => {
+            ended => {
+                let before = match ended {
+                    Some(end) if now < end + window => self.identified.len() as u64,
+                    _ => 0,
+                };
                 *self = Self::default();
-                let end = now + Duration::from_secs(limits.window_secs);
+                self.identified_before = before;
+                let end = now + window;
                 self.window_end = Some(end);
                 end
             }
@@ -259,14 +275,72 @@ mod tests {
         for n in 1..=3 {
             assert_eq!(b.take_client(&l, who(n), LINK, 3, t0), Serve::Answer);
         }
-        // A fourth makes it 24 / 4 = 6 each, below `client_bytes` = 8.
+        // A fourth makes it 24 / (4 + 1) = 4.8 each, below `client_bytes` = 8.
         assert_eq!(b.take_client(&l, who(4), LINK, 1, t0), Serve::Answer);
-        assert_eq!(b.take_client(&l, who(1), LINK, 3, t0), Serve::Answer);
+        assert_eq!(b.take_client(&l, who(1), LINK, 1, t0), Serve::Answer);
         assert!(
             matches!(b.take_client(&l, who(1), LINK, 1, t0), Serve::Busy { .. }),
-            "7 is past the share of 6, not past `client_bytes`"
+            "5 is past the share of 4.8, not past `client_bytes`"
         );
         assert_eq!(b.take_client(&l, who(2), LINK, 1, t0), Serve::Answer);
+    }
+
+    /// Takes 2 bytes for `asker` until busy, at most `client_bytes` worth.
+    fn take_all(b: &mut ServeBudget, l: &BundleServeConfig, asker: Asker, now: Instant) -> u64 {
+        let mut got = 0;
+        while got < l.client_bytes && b.take_client(l, asker, LINK, 2, now) == Serve::Answer {
+            got += 2;
+        }
+        got
+    }
+
+    #[test]
+    fn an_asker_after_the_window_filled_still_gets_a_share() {
+        let (l, mut b, t0) = (limits(), ServeBudget::default(), Instant::now());
+        for n in 1..=5 {
+            take_all(&mut b, &l, who(n), t0);
+        }
+        // The five asked in the last window: 40 / (5 + 1) each, a share
+        // kept for one more.
+        let next = t0 + WINDOW;
+        for n in 1..=5 {
+            assert_eq!(take_all(&mut b, &l, who(n), next), 6, "asker {n}");
+        }
+        assert_eq!(
+            b.take_client(&l, who(6), LINK, 2, next),
+            Serve::Answer,
+            "the five who came first left a share"
+        );
+    }
+
+    #[test]
+    fn a_share_below_one_answer_still_serves_one_answer_each() {
+        let (l, mut b, t0) = (limits(), ServeBudget::default(), Instant::now());
+        for n in 1..=20 {
+            assert_eq!(b.take_client(&l, who(n), LINK, 2, t0), Serve::Answer);
+        }
+        // 40 / (20 + 1) is below one answer of 2.
+        let next = t0 + WINDOW;
+        for n in 1..=20 {
+            assert_eq!(
+                b.take_client(&l, who(n), LINK, 2, next),
+                Serve::Answer,
+                "asker {n}"
+            );
+        }
+        assert!(
+            matches!(b.take_client(&l, who(1), LINK, 2, next), Serve::Busy { .. }),
+            "the ceiling holds"
+        );
+    }
+
+    #[test]
+    fn a_window_after_a_quiet_one_forgets_the_askers() {
+        let (l, mut b, t0) = (limits(), ServeBudget::default(), Instant::now());
+        for n in 1..=5 {
+            take_all(&mut b, &l, who(n), t0);
+        }
+        assert_eq!(take_all(&mut b, &l, who(1), t0 + 2 * WINDOW), 8);
     }
 
     #[test]
