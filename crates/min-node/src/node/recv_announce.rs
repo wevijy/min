@@ -83,6 +83,7 @@ pub(super) async fn on_announce<T: Transport>(
             &outcome.destination_hash,
             stamp_before,
             state.path_table.emitted(&outcome.destination_hash),
+            tokio::time::Instant::now(),
         );
         // PKT-F15: визитка этого адресата уже в эфире
         // — ответил сосед либо объявился он сам. Наш

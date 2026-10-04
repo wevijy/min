@@ -8743,9 +8743,10 @@ mod pair_carry_direct_tests {
         let mut scene = Scene::new();
         let gid = scene.group_message_under_the_pair().await;
         let bob = scene.bob_dest.hash;
-        let sent = tokio::time::Instant::now();
         scene.bob_says(b"still here").await;
-        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        // The wait runs from B's first sign of life.
+        let life = tokio::time::Instant::now();
+        scene.judge(life + PAIR_PROOF_WAIT).await;
         let m = scene.metrics.snapshot();
         assert_eq!((m.pair_dead, m.pair_resent), (1, 1));
         let now = Clock::real().unix_ms() / 1000;
@@ -8794,9 +8795,10 @@ mod pair_carry_direct_tests {
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
         let bob = scene.bob_dest.hash;
-        let sent = tokio::time::Instant::now();
         scene.bob_says(b"still here").await;
-        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        // The wait runs from B's first sign of life.
+        let life = tokio::time::Instant::now();
+        scene.judge(life + PAIR_PROOF_WAIT).await;
         assert_eq!(scene.metrics.snapshot().pair_resent, 1);
         let lr = scene.out.take();
         let (link_id, _b_key) = scene.prove_at_a(&lr).await;
@@ -8807,7 +8809,7 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.state.pairs.proofs.transfers(&bob), 1);
 
         scene.bob_says(b"still here").await;
-        scene.judge(sent + PAIR_PROOF_WAIT * 3).await;
+        scene.judge(life + PAIR_PROOF_WAIT * 3).await;
         let m = scene.metrics.snapshot();
         assert_eq!((m.pair_resent, m.pair_spk_stale), (2, 0), "goes again");
         assert_ne!(
@@ -8828,7 +8830,7 @@ mod pair_carry_direct_tests {
         );
 
         scene.bob_says(b"still here").await;
-        scene.judge(sent + PAIR_PROOF_WAIT * 8).await;
+        scene.judge(life + PAIR_PROOF_WAIT * 8).await;
         assert_eq!(
             scene.metrics.snapshot().pair_spk_stale,
             1,
@@ -8859,9 +8861,10 @@ mod pair_carry_direct_tests {
         );
         scene.state.link_registry =
             link_session_with(held, key, crate::link_state::LinkPq::default());
-        let sent = tokio::time::Instant::now();
         scene.bob_says(b"still here").await;
-        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        // The wait runs from B's first sign of life.
+        let life = tokio::time::Instant::now();
+        scene.judge(life + PAIR_PROOF_WAIT).await;
         assert_eq!(scene.metrics.snapshot().pair_resent, 1);
         let frames = scene.out.take();
         let [frame] = &frames[..] else {
@@ -8910,12 +8913,15 @@ mod pair_carry_direct_tests {
         let now = Clock::real().unix_ms() / 1000;
         scene.bob_announces(now - 100, 0x01).await;
         scene.group_message_under_the_pair().await;
-        let judged = tokio::time::Instant::now() + PAIR_PROOF_WAIT;
         scene.bob_announces(now - 100, 0x02).await;
-        scene.judge(judged).await;
+        scene
+            .judge(tokio::time::Instant::now() + PAIR_PROOF_WAIT * 4)
+            .await;
         assert_eq!(scene.metrics.snapshot().pair_dead, 0, "a stamp seen");
         scene.bob_announces(now - 50, 0x03).await;
-        scene.judge(judged).await;
+        // The wait runs from B's first sign of life.
+        let life = tokio::time::Instant::now();
+        scene.judge(life + PAIR_PROOF_WAIT).await;
         assert_eq!(scene.metrics.snapshot().pair_dead, 1, "a fresh stamp");
     }
 
@@ -8927,9 +8933,10 @@ mod pair_carry_direct_tests {
         for upgraded in [false, true] {
             let mut scene = Scene::new();
             scene.group_message_under_the_pair().await;
-            let judged = tokio::time::Instant::now() + PAIR_PROOF_WAIT;
             scene.bob_frame_on_link(upgraded).await;
-            scene.judge(judged).await;
+            // The wait runs from B's first sign of life.
+            let life = tokio::time::Instant::now();
+            scene.judge(life + PAIR_PROOF_WAIT).await;
             assert_eq!(
                 scene.metrics.snapshot().pair_dead,
                 u64::from(upgraded),
@@ -8945,10 +8952,10 @@ mod pair_carry_direct_tests {
         use crate::pair_proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
-        let sent = tokio::time::Instant::now();
         scene.bob_says(b"still here").await;
+        let life = tokio::time::Instant::now();
         scene.state.group_registry = crate::group_session::GroupRegistry::new();
-        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        scene.judge(life + PAIR_PROOF_WAIT).await;
         let m = scene.metrics.snapshot();
         assert_eq!(
             (
@@ -8974,13 +8981,13 @@ mod pair_carry_direct_tests {
         let bob = scene.bob_dest.hash;
         scene.send_group(&gid, b"one").await;
         scene.send_group(&gid, b"two").await;
-        let sent = tokio::time::Instant::now();
         assert_eq!(scene.state.pairs.proofs.transfers(&bob), 2);
         let lr = scene.out.take();
         let (link_id, b_key) = scene.prove_at_a(&lr).await;
         assert_eq!(scene.assemble_at_b(link_id, b_key).len(), 2, "carried");
         scene.bob_says(b"still here").await;
-        scene.judge(sent + PAIR_PROOF_WAIT).await;
+        let life = tokio::time::Instant::now();
+        scene.judge(life + PAIR_PROOF_WAIT).await;
         assert_eq!(scene.metrics.snapshot().pair_spk_stale, 1);
         assert_eq!(scene.state.pairs.proofs.transfers(&bob), 0);
 

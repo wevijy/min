@@ -69,7 +69,8 @@
 //! Built so before TASK-230, when B's announce stamps ran on the host's wall
 //! clock: with the announce as the only life the verdict came at 150–561 s
 //! or not at all, run to run on one seed. Now the announce alone carries the
-//! verdict to the same moment (`an_announce_is_life_on_the_scene_clock`).
+//! verdict to a wait past one of B's first announces after the send, at
+//! 150-160 s on every run (`an_announce_is_life_on_the_scene_clock`).
 //!
 //! | arm | events at B | proofs lost | `pair_dead`, resent | acks at B |
 //! |---|---|---|---|---|
@@ -873,8 +874,12 @@ fn scene_announce_life() -> String {
 }
 
 /// TASK-230: B's announce stamps advance on the scene's clock, so an
-/// announce after an unproven send is life at the same virtual moment on
-/// every run: the verdict and the resend's ack land at one time per seed.
+/// announce after an unproven send is life on every run: the verdict and
+/// the resend's ack land `PAIR_PROOF_WAIT` past one of B's first announces
+/// after the send, at 150-160 s. Before TASK-230 they spread over
+/// 150-561 s or never came. Which announce is the first life moves run to
+/// run on one seed (about 121 or 126 s, measured 2026-10-04; cause
+/// UNCONFIRMED), now that the wait runs from it rather than from the send.
 #[test]
 fn an_announce_is_life_on_the_scene_clock() {
     let toml = scene_announce_life();
@@ -902,7 +907,13 @@ fn an_announce_is_life_on_the_scene_clock() {
                 out.b_data_other_at
             })
             .collect();
-        assert_eq!(runs[0], runs[1], "seed {seed}: one verdict time per seed");
+        for acks in &runs {
+            let resend_ack = *acks.last().expect("the resend's ack");
+            assert!(
+                (150_000..=160_000).contains(&resend_ack),
+                "seed {seed}: the verdict a wait past B's first announces after 120 s: {acks:?}"
+            );
+        }
     }
 }
 

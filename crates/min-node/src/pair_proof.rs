@@ -65,8 +65,10 @@ struct Unproven {
     /// The newest announce stamp of B seen before `sent_at`; pinned by the
     /// first announce after it, which the table had not recorded yet.
     stamp_before: Option<u64>,
-    /// B showed life after `sent_at`.
-    alive: bool,
+    /// When B first showed life after `sent_at`: the wait for its proof
+    /// runs from then, so a peer back from a long absence has the whole
+    /// wait to prove what it finds held for it.
+    alive_at: Option<Instant>,
     /// What a dead pair sends again (§5 step 5 classes).
     resend: Option<WaitPayload>,
     /// A transfer, on this SPK of B: no packet proves it, B's ack does.
@@ -78,6 +80,12 @@ struct Unproven {
 }
 
 impl Unproven {
+    /// B showed life after the send and its proof is past the wait at `now`.
+    fn unproven_past_wait(&self, now: Instant) -> bool {
+        self.alive_at
+            .is_some_and(|life| now.saturating_duration_since(life) >= PAIR_PROOF_WAIT)
+    }
+
     /// The entry of `key` that waits for its resend payload; a miss takes
     /// none.
     fn waits_payload(&self, key: &[u8; 32]) -> bool {
@@ -205,7 +213,7 @@ impl ProofWait {
             need: need.max(1),
             sent_at: now,
             stamp_before: None,
-            alive: false,
+            alive_at: None,
             resend: None,
             spk,
             missed: false,
@@ -275,11 +283,12 @@ impl ProofWait {
         let Some(at) = entries.iter().position(|u| u.packets.contains(hash)) else {
             return false;
         };
-        // A proof of a later send is B's sign of life for the earlier ones.
+        // A proof of a later send is B's sign of life for the earlier ones,
+        // no later than that send.
         let proved_sent_at = entries[at].sent_at;
         for earlier in entries.iter_mut().take(at) {
             if earlier.sent_at < proved_sent_at {
-                earlier.alive = true;
+                earlier.alive_at.get_or_insert(proved_sent_at);
             }
         }
         let entry = &mut entries[at];
@@ -301,13 +310,13 @@ impl ProofWait {
     pub(crate) fn note_life(&mut self, peer: &Address, at: Instant) {
         for entry in self.peers.get_mut(peer).into_iter().flatten() {
             if entry.sent_at <= at {
-                entry.alive = true;
+                entry.alive_at.get_or_insert(at);
             }
         }
     }
 
-    /// An announce of B went through the path table, whose stamp of B was
-    /// `before` it and is `after`. A stamp newer than any seen before a send
+    /// An announce of B went through the path table at `at`, whose stamp of
+    /// B was `before` it and is `after`. A stamp newer than any seen before a send
     /// is a sign of life for it; a cached announce carries one already seen.
     /// Compared with B's own stamps, not A's clock, which B's may trail.
     pub(crate) fn note_announce(
@@ -315,13 +324,14 @@ impl ProofWait {
         peer: &Address,
         before: Option<u64>,
         after: Option<u64>,
+        at: Instant,
     ) {
         for entry in self.peers.get_mut(peer).into_iter().flatten() {
             // The table moves only on announces, so one unpinned since the
             // send still holds the stamp the send saw.
             let seen = *entry.stamp_before.get_or_insert(before.unwrap_or(0));
             if after.is_some_and(|stamp| stamp > seen) {
-                entry.alive = true;
+                entry.alive_at.get_or_insert(at);
             }
         }
     }
@@ -358,7 +368,7 @@ impl ProofWait {
     }
 
     /// The SPKs stale at `now`: the peer's threshold of transfers on one
-    /// SPK unacked past [`PAIR_PROOF_WAIT`] while B showed life. Each takes
+    /// SPK unacked [`PAIR_PROOF_WAIT`] past B's first sign of life after it. Each takes
     /// every transfer of its peer. A peer past [`PAIR_UNPROVEN_PEERS_MAX`]
     /// suspicions is not judged.
     pub(crate) fn stale_spks(&mut self, now: Instant) -> Vec<Stale> {
@@ -373,11 +383,7 @@ impl ProofWait {
                 let unacked = |spk: &Spk| {
                     entries
                         .iter()
-                        .filter(|u| {
-                            u.spk == Some(*spk)
-                                && u.alive
-                                && now.saturating_duration_since(u.sent_at) >= PAIR_PROOF_WAIT
-                        })
+                        .filter(|u| u.spk == Some(*spk) && u.unproven_past_wait(now))
                         .count()
                 };
                 entries
@@ -408,8 +414,8 @@ impl ProofWait {
         stale
     }
 
-    /// The pairs dead at `now`: a message unproven past [`PAIR_PROOF_WAIT`]
-    /// while B showed life. Each takes every entry of its peer, and the
+    /// The pairs dead at `now`: a message unproven [`PAIR_PROOF_WAIT`] past
+    /// B's first sign of life after it. Each takes every entry of its peer, and the
     /// peer's backoff steps. A suspect pair (no sign of life) and one inside
     /// its backoff stay as they are.
     ///
@@ -419,9 +425,7 @@ impl ProofWait {
     /// transfer hands back its payload and stays as a miss on its SPK; the
     /// transfers still inside the wait stay as they are.
     pub(crate) fn verdict(&mut self, now: Instant) -> Vec<Dead> {
-        let judged = |u: &Unproven| {
-            !u.missed && u.alive && now.saturating_duration_since(u.sent_at) >= PAIR_PROOF_WAIT
-        };
+        let judged = |u: &Unproven| !u.missed && u.unproven_past_wait(now);
         let mut peers: Vec<Address> = self
             .peers
             .iter()
@@ -447,7 +451,7 @@ impl ProofWait {
                             need: entry.need,
                             sent_at: entry.sent_at,
                             stamp_before: entry.stamp_before,
-                            alive: entry.alive,
+                            alive_at: entry.alive_at,
                             resend: entry.resend.take(),
                             spk: None,
                             missed: false,
@@ -787,14 +791,13 @@ mod tests {
         proofs.record(PEER, key(1), vec![packet(1)], 1, start);
         let past_wait = start + PAIR_PROOF_WAIT;
         assert!(proofs.verdict(past_wait).is_empty(), "suspect, not dead");
-        proofs.note_life(&PEER, start + Duration::from_secs(1));
+        let life = start + Duration::from_secs(1);
+        proofs.note_life(&PEER, life);
         assert!(
-            proofs
-                .verdict(past_wait - Duration::from_secs(1))
-                .is_empty(),
-            "inside the wait"
+            proofs.verdict(past_wait).is_empty(),
+            "inside the wait from the life"
         );
-        let dead = proofs.verdict(past_wait);
+        let dead = proofs.verdict(life + PAIR_PROOF_WAIT);
         assert_eq!(dead.len(), 1);
         assert_eq!((dead[0].peer, dead[0].lost), (PEER, 1));
         assert_eq!(proofs.unproven(&PEER), 0);
@@ -831,7 +834,7 @@ mod tests {
             start + Duration::from_secs(1),
         );
         assert!(proofs.on_proof(&packet(2)));
-        let dead = proofs.verdict(start + PAIR_PROOF_WAIT);
+        let dead = proofs.verdict(start + Duration::from_secs(1) + PAIR_PROOF_WAIT);
         assert_eq!(dead.len(), 1, "the earlier one is lost");
     }
 
@@ -843,11 +846,11 @@ mod tests {
         let start = Instant::now();
         proofs.record(PEER, key(1), vec![packet(1)], 1, start);
         let past_wait = start + PAIR_PROOF_WAIT;
-        proofs.note_announce(&PEER, Some(100), Some(100));
+        proofs.note_announce(&PEER, Some(100), Some(100), start);
         assert!(proofs.verdict(past_wait).is_empty(), "seen before");
-        proofs.note_announce(&PEER, Some(100), Some(100));
+        proofs.note_announce(&PEER, Some(100), Some(100), start);
         assert!(proofs.verdict(past_wait).is_empty(), "pinned at 100");
-        proofs.note_announce(&PEER, Some(100), Some(101));
+        proofs.note_announce(&PEER, Some(100), Some(101), start);
         assert_eq!(proofs.verdict(past_wait).len(), 1);
     }
 
@@ -858,8 +861,45 @@ mod tests {
         let mut proofs = ProofWait::default();
         let start = Instant::now();
         proofs.record(PEER, key(1), vec![packet(1)], 1, start);
-        proofs.note_announce(&PEER, Some(5), Some(6));
+        proofs.note_announce(&PEER, Some(5), Some(6), start);
         assert_eq!(proofs.verdict(start + PAIR_PROOF_WAIT).len(), 1);
+    }
+
+    /// A peer back from a long absence gets the whole wait from its first
+    /// sign of life: a message sent while it was away is not found dead the
+    /// moment it returns, before the copy the storage node held for it is
+    /// proved. A later sign of life does not push the wait on.
+    #[test]
+    fn the_wait_runs_from_the_first_sign_of_life() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        proofs.record(PEER, key(1), vec![packet(1)], 1, start);
+        proofs.record(OTHER, key(2), vec![packet(2)], 1, start);
+        let back = start + PAIR_PROOF_WAIT * 7;
+        proofs.note_life(&PEER, back);
+        proofs.note_announce(&OTHER, Some(5), Some(6), back);
+        assert!(proofs.verdict(back).is_empty(), "just back");
+        proofs.note_life(&PEER, back + Duration::from_secs(10));
+        let inside = back + PAIR_PROOF_WAIT - Duration::from_secs(1);
+        assert!(
+            proofs.verdict(inside).is_empty(),
+            "inside the wait from the return"
+        );
+        assert_eq!(proofs.verdict(back + PAIR_PROOF_WAIT).len(), 2);
+    }
+
+    /// The same wait holds a dead-SPK suspicion: transfers sent while B was
+    /// away are not unacked the moment it returns.
+    #[test]
+    fn a_returning_peer_gets_the_wait_before_its_spk_is_stale() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        proofs.record_transfer(PEER, key(1), SPK, start);
+        proofs.record_transfer(PEER, key(2), SPK, start);
+        let back = start + PAIR_PROOF_WAIT * 7;
+        proofs.note_life(&PEER, back);
+        assert!(proofs.stale_spks(back).is_empty(), "just back");
+        assert_eq!(proofs.stale_spks(back + PAIR_PROOF_WAIT).len(), 1);
     }
 
     /// The dead pair hands back its payloads and frees their bytes.
