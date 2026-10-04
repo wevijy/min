@@ -129,6 +129,23 @@
 //! and B rotates on serving (epoch 2). Delivery holds in both arms; what
 //! the margin decides is whether m2 starts a new pair.
 
+//! # Scene (н), measured 2026-10-04, seeds 1–3 identical
+//!
+//! B is offline from 120 s to 1100 s and every clock jumps past `T` while it
+//! is away; B's current part B (epoch 2) is held only by the storage node,
+//! and its `valid_until` is behind every clock. A sends at 900 s.
+//!
+//! | arm | delivered at | cached asked, bound | carried node, direct | epoch at B |
+//! |---|---|---|---|---|
+//! | base | 1 101 028 | 1, 1 | 1, 1 | 2 |
+//! | node serves only while `now < valid_until` | 1 101 036 | 1, **0** | **0**, 2 | **3** |
+//!
+//! Without the node's answer A waits until B is back and pulls part B from
+//! B itself, which rotates on serving: delivery holds, but only because A
+//! is online when B returns. The variant sending at 150 s, on the Link that
+//! still carried the Welcome, lost the message on a dead pair until the
+//! release from the bundle wait kept its resend payload (`min-node`).
+
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
 
@@ -1161,5 +1178,82 @@ fn a_pair_past_its_age_gives_way_to_a_new_one_with_nothing_lost() {
             (0, 0),
             "seed {seed}: no resend"
         );
+    }
+}
+
+/// (н): the group forms at 30 s; every clock jumps 8 days at 60 s and B
+/// restarts at 61 s — the boot rotates to epoch 2, and B's next sync pushes
+/// it onto the storage node. B goes offline at 120 s; every clock jumps to
+/// 20 d 12 h at 130 s, past the use of the pair and of the epoch-1 part B A
+/// pulled at the Welcome, while epoch 2 fits and its `valid_until` (8 d +
+/// `T`) is behind every clock. A sends at 900 s, when the Link that carried
+/// the Welcome is past the watchdog (`STALE_TIME + STALE_GRACE`); B comes
+/// back at 1100 s. A keeps its path to B: paths age on the monotonic clock.
+fn scene_bundle_at_the_node_only() -> String {
+    let shift = |at_ms: u64, by: i64| -> String {
+        (0..3)
+            .map(|node| {
+                format!(
+                    "[[schedule]]\nat_ms = {at_ms}\naction = \"clock_shift\"\nnode = {node}\nwall_shift_ms = {by}\n\n"
+                )
+            })
+            .collect()
+    };
+    format!(
+        "schema_version = 1\nname = \"pair_bundle_at_the_node_only\"\nseed = 1\nnodes = 3\n\
+         duration_ms = 1300000\n\n[topology]\nkind = \"line\"\n\n[link]\npreset = \"tcp_lan\"\n\n\
+         [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [0, 2]\n\n\
+         [[schedule]]\nat_ms = 30000\naction = \"group_create\"\nnode = 0\nmembers = [2]\nname = \"pair-scene\"\n\n\
+         {}[[schedule]]\nat_ms = 61000\naction = \"node_restart\"\nnode = 2\n\n\
+         [[schedule]]\nat_ms = 120000\naction = \"node_offline\"\nnode = 2\n\n\
+         {}[[schedule]]\nat_ms = 900000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+         [[schedule]]\nat_ms = 1100000\naction = \"node_online\"\nnode = 2\n\n\
+         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n",
+        shift(60_000, 8 * DAY_MS),
+        shift(130_000, 20 * DAY_MS + 12 * HOUR_MS),
+    )
+}
+
+/// (н) B is offline past `T` and its current part B is held only by the
+/// storage node: A takes it from the node's cache, the message waits on the
+/// node, and B gets it on return.
+#[test]
+fn a_bundle_held_only_by_the_node_reaches_a_peer_offline_past_t() {
+    let toml = scene_bundle_at_the_node_only();
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: delivered at={:?} restarts at B={:?} epoch at B={} cached asked={} \
+             cached bound={} carried node={} carried direct={} carry lost={} part B future={} \
+             queued={} wait dropped ttl={} pair dead={}",
+            out.delivered_at,
+            out.b_restarted_at,
+            b.own_prekey_epoch,
+            a.bundle_cached_asked,
+            a.bundle_cached_bound,
+            a.pair_carry_sent_node,
+            a.pair_carry_sent_direct,
+            a.pair_carry_lost,
+            a.bundle_part_b_future,
+            a.needs_bundle_queued,
+            a.needs_bundle_dropped_ttl,
+            a.pair_dead,
+        );
+        let [at] = out.delivered_at[..] else {
+            panic!("seed {seed}: one delivery, got {:?}", out.delivered_at)
+        };
+        assert!(at >= 1_100_000, "seed {seed}: delivered when B is back");
+        assert_eq!(
+            (a.bundle_cached_bound, a.pair_carry_sent_node),
+            (1, 1),
+            "seed {seed}: part B from the node's cache, the envelope onto the node"
+        );
+        assert_eq!(
+            b.own_prekey_epoch, 2,
+            "seed {seed}: B never served a part B of its own after the restart"
+        );
+        assert_eq!(a.pair_dead, 0, "seed {seed}: no resend carried it");
     }
 }
