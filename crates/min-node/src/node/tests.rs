@@ -7,29 +7,42 @@
 
 use super::*;
 
-/// TASK-170, interim until step 6: a record of `peer`'s epoch-0 prekey. A
-/// send to it without a pair stays classic rather than waiting for part B,
-/// so a scene about something else keeps its classic wire.
-fn hold_epoch_zero_prekey(
-    store: &min_store::Store,
-    peer: &PrivateIdentity,
-    dest: [u8; ADDRESS_LEN],
+/// TASK-170 §8: the seed of a scene's pair from `from` to `to`. Since step 6
+/// a send reaches a peer only under a pair; a scene about something else
+/// pairs its nodes up front, as after a transfer and its ack, with a seed
+/// both sides derive from the two addresses. Not secret: a test fixture.
+fn scene_pair_seed(
+    from: &[u8; ADDRESS_LEN],
+    to: &[u8; ADDRESS_LEN],
+) -> Zeroizing<[u8; min_crypto::pair_envelope::PAIR_SEED_LEN]> {
+    let mut seed = Zeroizing::new([0u8; min_crypto::pair_envelope::PAIR_SEED_LEN]);
+    seed[..16].copy_from_slice(&from[..16]);
+    seed[16..].copy_from_slice(&to[..16]);
+    seed
+}
+
+/// Record in `pairs` the scene's confirmed pair from `from` to `to`,
+/// established at `now` (unix seconds).
+fn hold_confirmed_pair(
+    pairs: &mut min_ratchet::pair_registry::PairRegistry,
+    from: &[u8; ADDRESS_LEN],
+    to: &[u8; ADDRESS_LEN],
+    now: u64,
 ) {
-    let (_, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&peer.mlkem_derivation_seed());
-    store
-        .known_dest_upsert(&min_store::known_dest::KnownDest {
-            dest_hash: dest,
-            identity_pub: peer.public().hybrid_bytes().expect("hybrid"),
-            next_hop: None,
-            hops: 1,
-            last_seen_ms: 0,
-            prekey: Some(min_store::known_dest::PeerPrekey {
-                x25519_pub: peer.public().encryption_pub_bytes(),
-                mlkem_ek: ek.to_vec(),
-                valid_until: u64::MAX,
-            }),
-        })
-        .expect("upsert");
+    let seed = scene_pair_seed(from, to);
+    pairs.start_outbound(
+        *to,
+        min_ratchet::pair_registry::OutboundPair {
+            seed: seed.clone(),
+            established_at: now,
+            expires_at: u64::MAX,
+            confirmed: false,
+        },
+    );
+    assert!(
+        pairs.confirm_outbound(to, &min_crypto::pair_envelope::pair_ack(&seed)),
+        "the ack names the pair just started"
+    );
 }
 
 /// `QUEUE-1`: очередь придержанных отправок теряла сообщения молча в ДВУХ
@@ -39,8 +52,8 @@ fn hold_epoch_zero_prekey(
 #[cfg(test)]
 mod queue1_blocked_send_drops {
     use super::{
-        drive_blocked_sends, send_opportunistic, EventSink, Metrics, OpportunisticSend,
-        MAX_BLOCKED_SENDS_PER_PEER, MAX_BLOCKED_SEND_PEERS,
+        drive_blocked_sends, send_opportunistic, EventSink, MetaResourcePush, Metrics,
+        OpportunisticSend, MAX_BLOCKED_SENDS_PER_PEER, MAX_BLOCKED_SEND_PEERS,
     };
     use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN};
     use min_path::PathTable;
@@ -204,7 +217,12 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
-                None,
+                &mut MetaResourcePush::new(
+                    &Default::default(),
+                    &Default::default(),
+                    &mut HashMap::new(),
+                    &mut Default::default(),
+                ),
             )
             .await;
             // Контрольная рука: пока кап не выбран, исход обязан быть `Held`.
@@ -265,7 +283,12 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
-                None,
+                &mut MetaResourcePush::new(
+                    &Default::default(),
+                    &Default::default(),
+                    &mut HashMap::new(),
+                    &mut Default::default(),
+                ),
             )
             .await;
         }
@@ -298,7 +321,12 @@ mod queue1_blocked_send_drops {
                 &events_tx2,
                 &mut store,
                 0,
-                None,
+                &mut MetaResourcePush::new(
+                    &Default::default(),
+                    &Default::default(),
+                    &mut HashMap::new(),
+                    &mut Default::default(),
+                ),
             )
             .await;
         }
@@ -318,7 +346,12 @@ mod queue1_blocked_send_drops {
             &events_tx2,
             &mut store,
             0,
-            None,
+            &mut MetaResourcePush::new(
+                &Default::default(),
+                &Default::default(),
+                &mut HashMap::new(),
+                &mut Default::default(),
+            ),
         )
         .await;
         assert_eq!(outcome, OpportunisticSend::Dropped);
@@ -353,7 +386,12 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
-                None,
+                &mut MetaResourcePush::new(
+                    &Default::default(),
+                    &Default::default(),
+                    &mut HashMap::new(),
+                    &mut Default::default(),
+                ),
             )
             .await;
         }
@@ -408,7 +446,12 @@ mod queue1_blocked_send_drops {
                     &events_tx,
                     &mut store,
                     0,
-                    None,
+                    &mut MetaResourcePush::new(
+                        &Default::default(),
+                        &Default::default(),
+                        &mut HashMap::new(),
+                        &mut Default::default()
+                    ),
                 )
                 .await,
                 OpportunisticSend::Held
@@ -432,7 +475,12 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
-                None,
+                &mut MetaResourcePush::new(
+                    &Default::default(),
+                    &Default::default(),
+                    &mut HashMap::new(),
+                    &mut Default::default()
+                ),
             )
             .await,
             OpportunisticSend::Dropped
@@ -455,7 +503,12 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
-                None,
+                &mut MetaResourcePush::new(
+                    &Default::default(),
+                    &Default::default(),
+                    &mut HashMap::new(),
+                    &mut Default::default()
+                ),
             )
             .await,
             OpportunisticSend::Held
@@ -513,7 +566,12 @@ mod queue1_blocked_send_drops {
                 &events_tx,
                 &mut store,
                 0,
-                None,
+                &mut MetaResourcePush::new(
+                    &Default::default(),
+                    &Default::default(),
+                    &mut HashMap::new(),
+                    &mut Default::default(),
+                ),
             )
             .await;
         }
@@ -5273,7 +5331,8 @@ mod group_meta_resource_push {
                 sent: Arc::clone(&sent),
             };
             let mut store = min_store::Store::open_in_memory().expect("store");
-            hold_epoch_zero_prekey(&store, &bob_pid, bob_dest);
+            let mut pairs = crate::pair_store::NodePairs::default();
+            hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
             let outcome = send_opportunistic(
                 &transport,
                 &alice_pid,
@@ -5284,12 +5343,7 @@ mod group_meta_resource_push {
                 &None,
                 &mut store,
                 0,
-                Some(&mut MetaResourcePush::new(
-                    &ratchet,
-                    &links,
-                    &mut resource_links,
-                    &mut Default::default(),
-                )),
+                &mut MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs),
             )
             .await;
             assert_eq!(outcome, OpportunisticSend::Sent);
@@ -5373,7 +5427,8 @@ mod group_meta_resource_push {
             sent: Arc::clone(&sent),
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
-        hold_epoch_zero_prekey(&store, &bob_pid, bob_dest);
+        let mut pairs = crate::pair_store::NodePairs::default();
+        hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
 
         let outcome = send_opportunistic(
@@ -5386,12 +5441,7 @@ mod group_meta_resource_push {
             &None,
             &mut store,
             0,
-            Some(&mut MetaResourcePush::new(
-                &ratchet,
-                &links,
-                &mut resource_links,
-                &mut Default::default(),
-            )),
+            &mut MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs),
         )
         .await;
         assert_eq!(outcome, OpportunisticSend::Sent);
@@ -5506,7 +5556,7 @@ mod group_meta_resource_push {
 
     #[tokio::test]
     async fn a_welcome_between_the_two_caps_still_goes_segmented() {
-        let (alice_pid, _alice_dest, _alice_pub) = ident("lxmf");
+        let (alice_pid, alice_dest, _alice_pub) = ident("lxmf");
         let (bob_pid, bob_dest, _bob_pub) = ident("lxmf");
         let bob_public = bob_pid.public();
         let wire = carried_group_meta(&alice_pid, bob_dest);
@@ -5517,6 +5567,8 @@ mod group_meta_resource_push {
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let mut pairs = crate::pair_store::NodePairs::default();
+        hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
 
         let outcome = send_opportunistic(
             &transport,
@@ -5528,7 +5580,12 @@ mod group_meta_resource_push {
             &None,
             &mut store,
             0,
-            None,
+            &mut MetaResourcePush::new(
+                &Default::default(),
+                &Default::default(),
+                &mut HashMap::new(),
+                &mut pairs,
+            ),
         )
         .await;
         assert_eq!(outcome, OpportunisticSend::Sent);
@@ -5564,7 +5621,7 @@ mod group_meta_resource_push {
     /// отличила бы лечение от подмены одного пути другим.
     #[tokio::test]
     async fn without_a_link_the_same_meta_still_goes_segmented() {
-        let (alice_pid, _alice_dest, _alice_pub) = ident("lxmf");
+        let (alice_pid, alice_dest, _alice_pub) = ident("lxmf");
         let (bob_pid, bob_dest, _bob_pub) = ident("lxmf");
         let bob_public = bob_pid.public();
         let wire = oversize_group_meta(&alice_pid, bob_dest);
@@ -5575,6 +5632,8 @@ mod group_meta_resource_push {
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let mut pairs = crate::pair_store::NodePairs::default();
+        hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
 
         let outcome = send_opportunistic(
             &transport,
@@ -5586,7 +5645,12 @@ mod group_meta_resource_push {
             &None,
             &mut store,
             0,
-            None,
+            &mut MetaResourcePush::new(
+                &Default::default(),
+                &Default::default(),
+                &mut HashMap::new(),
+                &mut pairs,
+            ),
         )
         .await;
         assert_eq!(outcome, OpportunisticSend::Sent);
@@ -5715,12 +5779,12 @@ mod group_meta_resource_push {
                     &None,
                     &mut self.store,
                     (self.now * 1000) as i64,
-                    Some(&mut MetaResourcePush::new(
+                    &mut MetaResourcePush::new(
                         &self.ratchet,
                         &self.links,
                         &mut self.resource_links,
                         &mut self.pairs,
-                    )),
+                    ),
                 )
                 .await;
                 (
@@ -6132,6 +6196,7 @@ mod role_change_delivery {
         reg: GroupRegistry,
         store: min_store::Store,
         path: PathTable,
+        pairs: crate::pair_store::NodePairs,
     }
 
     /// The two addresses a received packet names its sender by.
@@ -6149,6 +6214,7 @@ mod role_change_delivery {
                 reg: GroupRegistry::new(),
                 store: min_store::Store::open_in_memory().unwrap(),
                 path: PathTable::new(),
+                pairs: Default::default(),
             }
         }
 
@@ -6156,7 +6222,8 @@ mod role_change_delivery {
             (self.dest, self.id.public().hash())
         }
 
-        /// A path to `other`, with the PQ-bound identity an announce gives.
+        /// A path to `other`, with the PQ-bound identity an announce gives,
+        /// and the scene's pairs both ways.
         fn knows(&mut self, other: &Peer) {
             let public_identity = other.id.public();
             assert!(public_identity.is_pq_bound(), "scene: a PQ-bound peer");
@@ -6171,7 +6238,19 @@ mod role_change_delivery {
                     announce_wire: None,
                 },
             );
-            hold_epoch_zero_prekey(&self.store, &other.id, other.dest);
+            let now = u64::try_from(min_store::now_ms() / 1000).expect("clock after 1970");
+            hold_confirmed_pair(&mut self.pairs.registry, &self.dest, &other.dest, now);
+            self.pairs.registry.accept_inbound(
+                min_ratchet::pair_registry::InboundPair {
+                    sender: other.dest,
+                    seed: scene_pair_seed(&other.dest, &self.dest),
+                    established_at: now,
+                    expires_at: u64::MAX,
+                    trust: min_ratchet::pair_registry::SenderTrust::Contact,
+                    last_used: now,
+                },
+                now,
+            );
         }
 
         fn may_invite(&mut self, gid: &[u8]) -> bool {
@@ -6190,6 +6269,7 @@ mod role_change_delivery {
             std::mem::swap(&mut state.group_registry, &mut self.reg);
             std::mem::swap(&mut state.store, &mut self.store);
             std::mem::swap(&mut state.path_table, &mut self.path);
+            std::mem::swap(&mut state.pairs, &mut self.pairs);
             let (transport, sent) = capture();
             handle_command(
                 Clock::real(),
@@ -6205,6 +6285,7 @@ mod role_change_delivery {
             std::mem::swap(&mut state.group_registry, &mut self.reg);
             std::mem::swap(&mut state.store, &mut self.store);
             std::mem::swap(&mut state.path_table, &mut self.path);
+            std::mem::swap(&mut state.pairs, &mut self.pairs);
             let frames = sent.lock().unwrap().clone();
             frames
         }
@@ -6225,7 +6306,7 @@ mod role_change_delivery {
                 if data.target.as_single() != Some(&self.dest) {
                     continue;
                 }
-                let outcome = crate::handlers::handle_incoming_data(
+                let outcome = crate::handlers::handle_incoming_data_paired(
                     Clock::real(),
                     &data,
                     &self.id,
@@ -6236,6 +6317,7 @@ mod role_change_delivery {
                     true,
                     &crate::handlers::no_stamp_gate(),
                     &mut nonces,
+                    Some(&mut self.pairs.registry),
                 );
                 let Some(lxmf) = outcome.lxmf else {
                     continue;
@@ -7279,12 +7361,12 @@ mod pair_carry_direct_tests {
                 &self.sink,
                 &mut state.store,
                 Clock::real().unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await
         }
@@ -7809,6 +7891,22 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.metrics.snapshot().pair_carry_link_raised, 1);
     }
 
+    /// §8: a carrying envelope no leg takes is lost and counted; nothing
+    /// falls back to a classic envelope on the wire.
+    #[tokio::test]
+    async fn a_carrying_envelope_past_the_link_queue_is_dropped() {
+        let mut scene = Scene::new();
+        for n in 0..crate::pair_carry::CARRY_ENVELOPES_PER_PEER {
+            let wire = scene.message(format!("{n}").as_bytes());
+            scene.send(&wire).await;
+        }
+        assert_eq!(scene.out.take().len(), 1, "one Link request");
+        let wire = scene.message(b"one too many");
+        assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Dropped);
+        assert!(scene.out.take().is_empty(), "nothing on the wire");
+        assert_eq!(scene.metrics.snapshot().pair_carry_lost, 1);
+    }
+
     async fn path_retry(scene: &mut Scene) {
         path_retry_with(scene, &Config::default()).await;
     }
@@ -8149,23 +8247,16 @@ mod pair_carry_direct_tests {
         assert!(scene.state.pairs.wait.is_empty());
     }
 
-    /// Interim until step 6 re-seeds the simulator with live slots: a record
-    /// of epoch 0 keeps the classic envelope rather than waiting.
+    /// §8, step 6: a record of epoch 0 carries no pair, and there is no
+    /// classic envelope to fall back on — the send waits for part B.
     #[tokio::test]
-    async fn an_epoch_zero_record_stays_classic_until_step_6() {
+    async fn an_epoch_zero_record_waits_for_the_bundle() {
         let mut scene = Scene::new();
         scene.hold_prekey(HeldPrekey::EpochZero);
-        let wire = scene.message(b"classic");
-        scene.send(&wire).await;
-        let [frame] = &scene.out.take()[..] else {
-            panic!("one packet")
-        };
-        let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
-        assert_eq!(
-            min_crypto::decrypt(&scene.bob, &token).expect("classic"),
-            wire
-        );
-        assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 0);
+        let wire = scene.message(b"waits");
+        assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
+        assert!(scene.out.take().is_empty(), "nothing on the wire");
+        assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 1);
     }
 
     /// A peer that became sealable by another way is released by the drive.

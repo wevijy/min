@@ -20,7 +20,7 @@
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
-use min_node::handle_incoming_group_meta;
+use min_node::node::handle_incoming_group_meta_paired;
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
@@ -90,7 +90,7 @@ async fn bob_answers_kp_request(
         broadcasts: Arc::new(Mutex::new(Vec::new())),
     };
     let outcome = kp_request_from(alice, lxmf_dest(bob));
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &None,
         bob_store,
@@ -98,6 +98,7 @@ async fn bob_answers_kp_request(
         &transport,
         &path,
         bob_reg,
+        &mut common::scene_pairs(bob, &path),
         &outcome,
         &mut Default::default(),
     )
@@ -113,7 +114,8 @@ async fn bob_answers_kp_request(
     // размере сообщения, а не о том, что ответ один. Склейка через
     // `common::group_meta_messages` краснеет и от лишнего ответа, и от
     // недосланной части.
-    let msgs = common::group_meta_messages(&transport.broadcasts.lock().unwrap(), alice);
+    let msgs =
+        common::group_meta_messages(&transport.broadcasts.lock().unwrap(), alice, &bob.public());
     assert_eq!(msgs.len(), 1, "ровно один kp_resp в эфир");
 
     // Те же байты KeyPackage'а, что уехали в kp_resp: повтор от ТОГО ЖЕ

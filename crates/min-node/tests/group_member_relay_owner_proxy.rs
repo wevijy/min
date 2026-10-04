@@ -16,7 +16,7 @@
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
-use min_node::handle_incoming_group_meta;
+use min_node::node::handle_incoming_group_meta_paired;
 use min_packet::DataPacket;
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
@@ -181,7 +181,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
 
     let outcome =
         make_welcome_relay_outcome(&alice, bob_dest, carol_dest, &out_c.welcome_bytes, &gid);
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx.clone())),
         &mut bob_store,
@@ -189,6 +189,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         &transport,
         &bob_path,
         &mut bob_reg,
+        &mut common::scene_pairs(&bob, &bob_path),
         &outcome,
         &mut Default::default(),
     )
@@ -202,7 +203,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     // по СООБЩЕНИЯМ, а разбирается склейка. Кадр `pkts[0]` теперь лишь
     // фрагмент — парсить его как LXMF было бы проверкой оболочки нарезки, а
     // не пересланного Welcome.
-    let msgs = common::group_meta_messages(&pkts, &carol);
+    let msgs = common::group_meta_messages(&pkts, &carol, &bob.public());
     assert_eq!(msgs.len(), 1, "ровно один forward к Carol");
     let dp = DataPacket::from_bytes(&pkts[0]).expect("DataPacket::from_bytes");
     assert_eq!(
@@ -247,7 +248,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     let carol_path = PathTable::new();
 
     let carol_outcome = LxmfOutcome::from_parsed(lxmf, true);
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx_c.clone())),
         &mut carol_store,
@@ -255,6 +256,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         &transport_c,
         &carol_path,
         &mut carol_reg,
+        &mut common::scene_pairs(&carol, &carol_path),
         &carol_outcome,
         &mut Default::default(),
     )
@@ -341,7 +343,7 @@ async fn carol_records_alice_from_the_owners_direct_welcome() {
     let (events_tx_c, _events_rx_c) = mpsc::channel(16);
     let carol_path = PathTable::new();
 
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx_c.clone())),
         &mut carol_store,
@@ -349,6 +351,7 @@ async fn carol_records_alice_from_the_owners_direct_welcome() {
         &transport_c,
         &carol_path,
         &mut carol_reg,
+        &mut common::scene_pairs(&carol, &carol_path),
         &outcome,
         &mut Default::default(),
     )
@@ -415,7 +418,7 @@ async fn carol_drops_welcome_with_a_flipped_byte() {
     let (transport_c, _bc) = MockTransport::new();
     let (events_tx_c, _rx) = mpsc::channel(16);
     let carol_path = PathTable::new();
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx_c.clone())),
         &mut carol_store,
@@ -423,6 +426,7 @@ async fn carol_drops_welcome_with_a_flipped_byte() {
         &transport_c,
         &carol_path,
         &mut carol_reg,
+        &mut common::scene_pairs(&carol, &carol_path),
         &outcome,
         &mut Default::default(),
     )

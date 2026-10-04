@@ -16,7 +16,8 @@
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
-use min_node::{handle_incoming_group_meta, NodeEvent};
+use min_node::node::handle_incoming_group_meta_paired;
+use min_node::NodeEvent;
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
@@ -119,7 +120,7 @@ impl Node {
         let outcome = LxmfOutcome::from_parsed(parsed, true);
         let (transport, frames) = MockTransport::new();
         let (events_tx, mut events_rx) = mpsc::channel(64);
-        let handled = handle_incoming_group_meta(
+        let handled = handle_incoming_group_meta_paired(
             min_node::Clock::real(),
             &Some(min_node::EventSink::test(events_tx)),
             &mut self.store,
@@ -127,6 +128,7 @@ impl Node {
             &transport,
             &self.path,
             &mut self.reg,
+            &mut common::scene_pairs(&self.id, &self.path),
             &outcome,
             &mut Default::default(),
         )
@@ -209,8 +211,12 @@ fn scene() -> Scene {
 
 /// Find, among `frames` (raw wire bytes pushed by a `MockTransport`), the
 /// single one that decrypts for `recipient` into a `min:group_ack`.
-fn group_ack_wire(frames: &[Vec<u8>], recipient: &PrivateIdentity) -> Vec<u8> {
-    let msgs = common::group_meta_messages(frames, recipient);
+fn group_ack_wire(
+    frames: &[Vec<u8>],
+    recipient: &PrivateIdentity,
+    sender: &PublicIdentity,
+) -> Vec<u8> {
+    let msgs = common::group_meta_messages(frames, recipient, sender);
     let acks: Vec<Vec<u8>> = msgs
         .into_iter()
         .filter(|wire| {
@@ -246,7 +252,7 @@ async fn newcomer_ack_round_trips_through_the_real_dispatcher() {
         1,
         "Bob's Welcome is outstanding until he acks"
     );
-    let burst_to_bob = common::group_meta_messages(&frames, &s.bob.id);
+    let burst_to_bob = common::group_meta_messages(&frames, &s.bob.id, &alice_pub);
     assert_eq!(burst_to_bob.len(), 1, "Alice's node sent one burst to Bob");
     let (bob_frames, bob_events) = s.bob.receive(&burst_to_bob[0], &alice_pub).await;
     assert!(
@@ -257,7 +263,7 @@ async fn newcomer_ack_round_trips_through_the_real_dispatcher() {
         join_confirmed(&bob_events).is_none(),
         "Bob himself never receives his own GroupMemberJoinConfirmed"
     );
-    let bob_ack = group_ack_wire(&bob_frames, &s.alice.id);
+    let bob_ack = group_ack_wire(&bob_frames, &s.alice.id, &bob_pub);
     let (_, alice_events) = s.alice.receive(&bob_ack, &bob_pub).await;
     match join_confirmed(&alice_events) {
         Some(NodeEvent::GroupMemberJoinConfirmed {
@@ -288,7 +294,7 @@ async fn newcomer_ack_round_trips_through_the_real_dispatcher() {
         2,
         "Carol's Welcome + Bob's re-fan Commit are both outstanding"
     );
-    let burst_to_carol = common::group_meta_messages(&frames, &s.carol.id);
+    let burst_to_carol = common::group_meta_messages(&frames, &s.carol.id, &alice_pub);
     assert_eq!(
         burst_to_carol.len(),
         1,
@@ -300,7 +306,7 @@ async fn newcomer_ack_round_trips_through_the_real_dispatcher() {
         "Carol applied the Welcome and joined"
     );
     assert!(join_confirmed(&carol_events).is_none());
-    let carol_ack = group_ack_wire(&carol_frames, &s.alice.id);
+    let carol_ack = group_ack_wire(&carol_frames, &s.alice.id, &carol_pub);
     let (_, alice_events) = s.alice.receive(&carol_ack, &carol_pub).await;
     match join_confirmed(&alice_events) {
         Some(NodeEvent::GroupMemberJoinConfirmed {

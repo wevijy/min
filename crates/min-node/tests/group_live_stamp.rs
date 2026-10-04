@@ -248,7 +248,7 @@ impl Scene {
             &NullTransport,
             &self.path,
             &mut self.bob_reg,
-            &self.pairs,
+            &mut self.pairs,
             &outcome,
             &mut Default::default(),
         )

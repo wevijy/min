@@ -1175,12 +1175,12 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await;
             tracing::debug!(
@@ -1269,12 +1269,12 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await;
             tracing::debug!(
@@ -1310,12 +1310,12 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await;
             tracing::debug!(
@@ -1360,12 +1360,12 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await;
             tracing::debug!(
@@ -1405,12 +1405,12 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await;
             tracing::debug!(
@@ -1445,12 +1445,12 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await;
             tracing::debug!(
@@ -1570,12 +1570,12 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await;
             tracing::debug!(
@@ -1748,12 +1748,12 @@ pub(super) async fn handle_command<T: Transport>(
                         events_tx,
                         &mut state.store,
                         clock.unix_ms_i64(),
-                        Some(&mut MetaResourcePush::new(
+                        &mut MetaResourcePush::new(
                             &state.ratchet_registry,
                             &state.link_registry,
                             &mut state.resource_links,
                             &mut state.pairs,
-                        )),
+                        ),
                     )
                     .await;
                     tracing::debug!(
@@ -1846,12 +1846,12 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     &mut state.store,
                     clock.unix_ms_i64(),
-                    Some(&mut MetaResourcePush::new(
+                    &mut MetaResourcePush::new(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
                         &mut state.pairs,
-                    )),
+                    ),
                 )
                 .await;
                 tracing::debug!(
@@ -1923,12 +1923,12 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     &mut state.store,
                     clock.unix_ms_i64(),
-                    Some(&mut MetaResourcePush::new(
+                    &mut MetaResourcePush::new(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
                         &mut state.pairs,
-                    )),
+                    ),
                 )
                 .await;
                 tracing::debug!(
@@ -2107,12 +2107,12 @@ pub(super) async fn handle_command<T: Transport>(
                         events_tx,
                         &mut state.store,
                         clock.unix_ms_i64(),
-                        Some(&mut MetaResourcePush::new(
+                        &mut MetaResourcePush::new(
                             &state.ratchet_registry,
                             &state.link_registry,
                             &mut state.resource_links,
                             &mut state.pairs,
-                        )),
+                        ),
                     )
                     .await;
                     // TASK-170 §7.3: if it went under a pair, a dead pair
@@ -2282,12 +2282,12 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await;
             tracing::debug!(
@@ -2371,12 +2371,12 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     &mut state.store,
                     clock.unix_ms_i64(),
-                    Some(&mut MetaResourcePush::new(
+                    &mut MetaResourcePush::new(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
                         &mut state.pairs,
-                    )),
+                    ),
                 )
                 .await;
                 tracing::debug!(
@@ -2423,12 +2423,12 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     &mut state.store,
                     clock.unix_ms_i64(),
-                    Some(&mut MetaResourcePush::new(
+                    &mut MetaResourcePush::new(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
                         &mut state.pairs,
-                    )),
+                    ),
                 )
                 .await;
                 tracing::debug!(
@@ -2501,12 +2501,12 @@ pub(super) async fn handle_command<T: Transport>(
                     events_tx,
                     &mut state.store,
                     clock.unix_ms_i64(),
-                    Some(&mut MetaResourcePush::new(
+                    &mut MetaResourcePush::new(
                         &state.ratchet_registry,
                         &state.link_registry,
                         &mut state.resource_links,
                         &mut state.pairs,
-                    )),
+                    ),
                 )
                 .await;
                 tracing::debug!(
@@ -2669,12 +2669,12 @@ pub(super) async fn handle_command<T: Transport>(
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
-                Some(&mut MetaResourcePush::new(
+                &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
                     &mut state.resource_links,
                     &mut state.pairs,
-                )),
+                ),
             )
             .await;
             tracing::debug!(
@@ -2733,12 +2733,12 @@ pub(super) async fn handle_command<T: Transport>(
                                 events_tx,
                                 &mut state.store,
                                 clock.unix_ms_i64(),
-                                Some(&mut MetaResourcePush::new(
+                                &mut MetaResourcePush::new(
                                     &state.ratchet_registry,
                                     &state.link_registry,
                                     &mut state.resource_links,
                                     &mut state.pairs,
-                                )),
+                                ),
                             )
                             .await;
                         }
@@ -3006,7 +3006,7 @@ async fn dispatch_member_block<T: Transport>(
             events_tx,
             store,
             clock.unix_ms_i64(),
-            Some(&mut push),
+            &mut push,
         )
         .await;
         tracing::debug!(
@@ -3075,12 +3075,12 @@ async fn fan_out_group_commit<T: Transport>(
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
-            Some(&mut MetaResourcePush::new(
+            &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
                 &mut state.resource_links,
                 &mut state.pairs,
-            )),
+            ),
         )
         .await;
         tracing::debug!(

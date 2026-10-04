@@ -887,9 +887,6 @@ pub(crate) struct GroupMetaCtx<'a> {
     path_table: &'a PathTable,
     group_registry: &'a mut crate::group_session::GroupRegistry,
     blocked_sends: &'a mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
-    /// Inbound pairs: the trust of a held catch-up's sender. `None` on the
-    /// node's sites, whose [`MetaResourcePush`] carries the registry.
-    pairs: Option<&'a min_ratchet::pair_registry::PairRegistry>,
 }
 
 /// GROUP-FS F4: dispatcher для incoming MLS-related meta-LXMF
@@ -929,7 +926,6 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
     blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
 ) -> bool {
-    let no_pairs = min_ratchet::pair_registry::PairRegistry::default();
     handle_incoming_group_meta_paired(
         clock,
         tx,
@@ -938,16 +934,17 @@ pub async fn handle_incoming_group_meta<T: Transport>(
         transport,
         path_table,
         group_registry,
-        &no_pairs,
+        &mut min_ratchet::pair_registry::PairRegistry::default(),
         lxmf,
         blocked_sends,
     )
     .await
 }
 
-/// [`handle_incoming_group_meta`] with this node's inbound pairs, which
-/// grade the sender of a held catch-up; without them every sender is a
-/// stranger.
+/// [`handle_incoming_group_meta`] with this node's pairs: the inbound ones
+/// grade the sender of a held catch-up (without them every sender is a
+/// stranger), the outbound ones seal the answers (§7.1: a peer with none
+/// waits for its bundle). No Link is up on this path.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_incoming_group_meta_paired<T: Transport>(
@@ -958,7 +955,7 @@ pub async fn handle_incoming_group_meta_paired<T: Transport>(
     transport: &T,
     path_table: &PathTable,
     group_registry: &mut crate::group_session::GroupRegistry,
-    pairs: &min_ratchet::pair_registry::PairRegistry,
+    pairs: &mut min_ratchet::pair_registry::PairRegistry,
     lxmf: &crate::events::LxmfOutcome,
     blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
 ) -> bool {
@@ -967,16 +964,31 @@ pub async fn handle_incoming_group_meta_paired<T: Transport>(
         path_table,
         group_registry,
         blocked_sends,
-        pairs: Some(pairs),
     };
-    handle_incoming_group_meta_pushing(clock, tx, me, transport, lxmf, &mut ctx, None).await
+    let mut node_pairs = crate::pair_store::NodePairs::default();
+    node_pairs.registry = std::mem::take(pairs);
+    let handled = handle_incoming_group_meta_pushing(
+        clock,
+        tx,
+        me,
+        transport,
+        lxmf,
+        &mut ctx,
+        &mut MetaResourcePush::new(
+            &RatchetRegistry::default(),
+            &LinkRegistry::default(),
+            &mut HashMap::new(),
+            &mut node_pairs,
+        ),
+    )
+    .await;
+    *pairs = node_pairs.registry;
+    handled
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: тот же обработчик, но с
-/// Resource-передатчиком под рукой. Публичная обёртка выше оставлена
-/// байт-в-байт прежней намеренно: её зовут напрямую два десятка тестовых
-/// сайтов, и у них Link'ов нет по построению — там `None` не «забыли», а
-/// единственный истинный ответ.
+/// Resource-передатчиком под рукой. Публичная обёртка выше зовётся напрямую
+/// двумя десятками тестовых сайтов; Link'ов у неё нет по построению.
 pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
     clock: Clock,
     tx: &Option<EventSink>,
@@ -984,7 +996,7 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
     transport: &T,
     lxmf: &crate::events::LxmfOutcome,
     ctx: &mut GroupMetaCtx<'_>,
-    mut push: Option<&mut MetaResourcePush<'_>>,
+    push: &mut MetaResourcePush<'_>,
 ) -> bool {
     if let Some(frag) = lxmf.group_meta_frag.as_ref() {
         let Some(reassembled) =
@@ -1030,16 +1042,7 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
             return true;
         }
         let inner = crate::events::LxmfOutcome::from_parsed(parsed, true);
-        return dispatch_group_meta_fields(
-            clock,
-            tx,
-            me,
-            transport,
-            &inner,
-            ctx,
-            push.as_deref_mut(),
-        )
-        .await;
+        return dispatch_group_meta_fields(clock, tx, me, transport, &inner, ctx, push).await;
     }
     dispatch_group_meta_fields(clock, tx, me, transport, lxmf, ctx, push).await
 }
@@ -1055,13 +1058,12 @@ async fn dispatch_group_meta_fields<T: Transport>(
     lxmf: &crate::events::LxmfOutcome,
     ctx: &mut GroupMetaCtx<'_>,
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
-    mut push: Option<&mut MetaResourcePush<'_>>,
+    push: &mut MetaResourcePush<'_>,
 ) -> bool {
     let store = &mut *ctx.store;
     let path_table = ctx.path_table;
     let group_registry = &mut *ctx.group_registry;
     let blocked_sends = &mut *ctx.blocked_sends;
-    let ctx_pairs = ctx.pairs;
     // Только meta-msg (content/title пустые) обрабатываем как group-meta.
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if !is_meta {
@@ -1123,7 +1125,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         tx,
                         store,
                         clock.unix_ms_i64(),
-                        push.as_deref_mut(),
+                        push,
                     )
                     .await;
                     tracing::debug!(
@@ -1277,7 +1279,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         tx,
                         store,
                         clock.unix_ms_i64(),
-                        push.as_deref_mut(),
+                        push,
                     )
                     .await;
                     tracing::debug!(
@@ -1384,7 +1386,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     tx,
                     store,
                     clock.unix_ms_i64(),
-                    push.as_deref_mut(),
+                    push,
                 )
                 .await;
             }
@@ -1483,7 +1485,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         tx,
                         store,
                         clock.unix_ms_i64(),
-                        push.as_deref_mut(),
+                        push,
                     )
                     .await;
                 }
@@ -1622,7 +1624,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         tx,
                         store,
                         clock.unix_ms_i64(),
-                        push.as_deref_mut(),
+                        push,
                     )
                     .await;
                 }
@@ -1691,7 +1693,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tx,
             store,
             clock.unix_ms_i64(),
-            push.as_deref_mut(),
+            push,
         )
         .await;
         tracing::debug!(
@@ -2083,10 +2085,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
     // pair rather than re-encrypted in MLS.
     if let Some(catchup) = &lxmf.group_catchup {
         let source = source_resolved.as_ref().map(|(_, public)| public);
-        let no_pairs = min_ratchet::pair_registry::PairRegistry::default();
-        let pairs = ctx_pairs
-            .or(push.as_deref().map(|p| &p.pairs.registry))
-            .unwrap_or(&no_pairs);
+        let pairs = &push.pairs.registry;
         receive_group_catchup(
             clock,
             tx,
@@ -9438,9 +9437,8 @@ async fn ingest_secure_app_body<T: Transport>(
             path_table,
             group_registry: &mut *group_registry,
             blocked_sends: &mut *blocked_sends,
-            pairs: None,
         },
-        Some(&mut push),
+        &mut push,
     )
     .await;
     if !consumed {
@@ -9698,7 +9696,7 @@ async fn send_kept<T: Transport>(
         events_tx,
         store,
         now_ms,
-        Some(&mut *push),
+        &mut *push,
     )
     .await;
     let key = min_identity::full_hash(&signed_lxmf);
@@ -10437,9 +10435,8 @@ async fn replay_held_inbound<T: Transport>(
                 path_table,
                 group_registry: &mut *group_registry,
                 blocked_sends: &mut *blocked_sends,
-                pairs: None,
             },
-            Some(&mut push),
+            &mut push,
         )
         .await;
         if !consumed {
@@ -10761,7 +10758,7 @@ async fn drive_blocked_sends<T: Transport>(
                             events_tx,
                             store,
                             now_ms,
-                            Some(&mut push),
+                            &mut push,
                         )
                         .await;
                     }
@@ -11177,7 +11174,7 @@ async fn send_group_meta_segmented<T: Transport>(
     now_ms: i64,
     // TASK-170 §4: the confirmed pair the whole message was sealed under;
     // each fragment is sealed under it too.
-    pair_seed: Option<&[u8; min_crypto::pair_envelope::PAIR_SEED_LEN]>,
+    pair_seed: &[u8; min_crypto::pair_envelope::PAIR_SEED_LEN],
 ) -> Option<CutSent> {
     // Тот же `parse_carried`, что у приёмной стороны: собственный wire с
     // Welcome'ом за cap'ом одиночного пакета иначе прочитался бы здесь как
@@ -11244,10 +11241,7 @@ async fn send_group_meta_segmented<T: Transport>(
             total as u16,
             chunk,
         );
-        let envelope = match pair_seed {
-            Some(seed) => min_crypto::pair_envelope::seal(recipient_pub, seed, &frag),
-            None => min_crypto::encrypt(recipient_pub, &frag),
-        };
+        let envelope = min_crypto::pair_envelope::seal(recipient_pub, pair_seed, &frag);
         let wire = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE).to_bytes();
         packets.extend(min_packet::compute_packet_hash(&wire));
         // Различитель самой нарезки: если хоть один фрагмент вылез за бюджет,
@@ -11533,7 +11527,7 @@ async fn release_bundle_wait<T: Transport>(
             events_tx,
             &mut state.store,
             now_ms,
-            Some(&mut push),
+            &mut push,
         )
         .await;
     }
@@ -11710,9 +11704,6 @@ fn waits_for_bundle(
         &pairs.proofs,
         &dest_hash,
     );
-    if is_epoch_zero_record(prekey.as_ref(), identity) {
-        return false;
-    }
     let target = crate::pair_send::SealTarget {
         dest: dest_hash,
         identity,
@@ -11739,16 +11730,6 @@ fn note_part_b_from_owner(peer: [u8; ADDRESS_LEN], state: &mut NodeLoopState) {
     if let Some(prekey) = state.store.known_dest_prekey(peer).ok().flatten() {
         state.pairs.proofs.note_part_b(&peer, &prekey.x25519_pub);
     }
-}
-
-/// Interim until step 6 (§7.1): a prekey record of epoch 0 — on the peer's
-/// identity key, an old record or one the simulator seeds — keeps the
-/// classic envelope rather than waiting for part B.
-fn is_epoch_zero_record(
-    prekey: Option<&min_store::known_dest::PeerPrekey>,
-    identity: &PublicIdentity,
-) -> bool {
-    prekey.is_some_and(|k| k.x25519_pub == identity.encryption_pub_bytes())
 }
 
 /// TASK-170 §7.1: the tick of the bundle wait. Drops what waited past its
@@ -11855,7 +11836,7 @@ async fn send_opportunistic<T: Transport>(
     // ответ «контекста нет», а не забытый аргумент: у части сайтов (тесты
     // модуля, пути без Link'ов) его и не может быть, и тогда работает пол
     // части 1 — нарезка.
-    mut push: Option<&mut MetaResourcePush<'_>>,
+    push: &mut MetaResourcePush<'_>,
 ) -> OpportunisticSend {
     // ANNOUNCE-A5, fail-closed: адресату, известному только по слим-визитке,
     // отправить нельзя ФИЗИЧЕСКИ, а не «нежелательно». `min_crypto::encrypt`
@@ -11928,66 +11909,58 @@ async fn send_opportunistic<T: Transport>(
         );
         return OpportunisticSend::Held;
     }
-    // TASK-170 §7.1: with the node's pairs at hand the seal goes through the
-    // funnel. A peer with no prekey fit to carry a pair waits for its part B.
-    // Interim until step 6: a record of epoch 0 (an old one, or one the
-    // simulator seeds) and a carrying envelope the direct leg cannot take
-    // fall back to the classic envelope.
-    let mut sealed = None;
-    let mut pair_seed = None;
-    if let Some(p) = push.as_mut() {
-        let prekey = store.known_dest_prekey(dest_hash).unwrap_or_else(|e| {
-            warn!(error = %e, "TASK-170: peer prekey unreadable, sealing without it");
-            None
-        });
-        let prekey = fit_prekey(prekey, &p.pairs.proofs, &dest_hash);
-        let target = crate::pair_send::SealTarget {
-            dest: dest_hash,
-            identity: recipient_pub,
-            prekey: prekey.as_ref(),
-        };
-        let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
-        match crate::pair_send::seal_for_peer(
-            me,
-            &target,
-            &mut p.pairs.registry,
-            signed_lxmf,
-            now_s,
-        ) {
-            crate::pair_send::PeerSeal::Packet(envelope) => {
-                // The funnel seals a packet only under the confirmed pair.
-                pair_seed = p
-                    .pairs
-                    .registry
-                    .outbound_confirmed(&dest_hash, now_s)
-                    .map(|pair| pair.seed.clone());
-                sealed = Some(envelope);
-            }
-            crate::pair_send::PeerSeal::Envelope(carrying) => {
-                if push_group_meta_via_resource(transport, p, dest_hash, &carrying, "pair-carry")
-                    .await
-                    || carry_direct(transport, p, dest_hash, recipient_pub, carrying, events_tx)
-                        .await
-                {
-                    if let Some(spk) = prekey.as_ref().map(|k| k.x25519_pub) {
-                        note_transfer(p, events_tx, dest_hash, signed_lxmf, spk);
-                    }
-                    return OpportunisticSend::Sent;
-                }
-            }
-            crate::pair_send::PeerSeal::NeedsBundle
-                if is_epoch_zero_record(prekey.as_ref(), recipient_pub) => {}
-            crate::pair_send::PeerSeal::NeedsBundle => {
-                return wait_for_bundle(
-                    &mut p.pairs.wait,
-                    events_tx,
+    // TASK-170 §7.1: the seal goes through the funnel. A peer with no prekey
+    // fit to carry a pair — epoch 0 included — waits for its part B; a
+    // carrying envelope no leg takes is lost, and counted where it was
+    // refused (§8: there is no classic fallback).
+    let prekey = store.known_dest_prekey(dest_hash).unwrap_or_else(|e| {
+        warn!(error = %e, "TASK-170: peer prekey unreadable, sealing without it");
+        None
+    });
+    let prekey = fit_prekey(prekey, &push.pairs.proofs, &dest_hash);
+    let target = crate::pair_send::SealTarget {
+        dest: dest_hash,
+        identity: recipient_pub,
+        prekey: prekey.as_ref(),
+    };
+    let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
+    let (envelope, pair_seed) = match crate::pair_send::seal_for_peer(
+        me,
+        &target,
+        &mut push.pairs.registry,
+        signed_lxmf,
+        now_s,
+    ) {
+        crate::pair_send::PeerSeal::Packet(envelope, seed) => (envelope, seed),
+        crate::pair_send::PeerSeal::Envelope(carrying) => {
+            if push_group_meta_via_resource(transport, push, dest_hash, &carrying, "pair-carry")
+                .await
+                || carry_direct(
+                    transport,
+                    push,
                     dest_hash,
-                    crate::pair_wait::WaitPayload::Wire(Arc::from(signed_lxmf)),
-                );
+                    recipient_pub,
+                    carrying,
+                    events_tx,
+                )
+                .await
+            {
+                if let Some(spk) = prekey.as_ref().map(|k| k.x25519_pub) {
+                    note_transfer(push, events_tx, dest_hash, signed_lxmf, spk);
+                }
+                return OpportunisticSend::Sent;
             }
+            return OpportunisticSend::Dropped;
         }
-    }
-    let envelope = sealed.unwrap_or_else(|| min_crypto::encrypt(recipient_pub, signed_lxmf));
+        crate::pair_send::PeerSeal::NeedsBundle => {
+            return wait_for_bundle(
+                &mut push.pairs.wait,
+                events_tx,
+                dest_hash,
+                crate::pair_wait::WaitPayload::Wire(Arc::from(signed_lxmf)),
+            );
+        }
+    };
     let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
     let wire = pkt.to_bytes();
     // GROUP-WIRE-NO-SIZE-GATE: до этой правки opportunistic-путь звал
@@ -12026,21 +11999,13 @@ async fn send_opportunistic<T: Transport>(
         // TASK-170 §5 step 5: a catch-up carries group plaintext, so it rides
         // a Resource only under an upgraded Link's key; a classical one would
         // be the hole on the PQ axis, and the fragments go under the pair.
-        if let Some(p) = push.as_mut() {
-            if min_lxmf::parse_carried(signed_lxmf).ok().is_some_and(|m| {
-                is_segmentable_group_meta(&m)
-                    && (m.group_catchup.is_none() || p.link_upgraded(&dest_hash))
-            }) && push_group_meta_via_resource(
-                transport,
-                p,
-                dest_hash,
-                signed_lxmf,
-                "group-meta",
-            )
+        if min_lxmf::parse_carried(signed_lxmf).ok().is_some_and(|m| {
+            is_segmentable_group_meta(&m)
+                && (m.group_catchup.is_none() || push.link_upgraded(&dest_hash))
+        }) && push_group_meta_via_resource(transport, push, dest_hash, signed_lxmf, "group-meta")
             .await
-            {
-                return OpportunisticSend::Sent;
-            }
+        {
+            return OpportunisticSend::Sent;
         }
         if let Some(cut) = send_group_meta_segmented(
             transport,
@@ -12049,13 +12014,18 @@ async fn send_opportunistic<T: Transport>(
             recipient_pub,
             signed_lxmf,
             now_ms,
-            pair_seed.as_deref(),
+            &pair_seed,
         )
         .await
         {
-            if let (Some(p), true) = (push.as_mut(), pair_seed.is_some()) {
-                note_unproven(p, events_tx, dest_hash, signed_lxmf, cut.packets, cut.need);
-            }
+            note_unproven(
+                push,
+                events_tx,
+                dest_hash,
+                signed_lxmf,
+                cut.packets,
+                cut.need,
+            );
             return OpportunisticSend::Sent;
         }
         tracing::warn!(
@@ -12072,10 +12042,8 @@ async fn send_opportunistic<T: Transport>(
     // через reliable outbox), но ПОЧЕМУ именно ноль — вопрос с разными
     // лечениями, и до `QUEUE-2` он оставался без ответа.
     // TASK-170 §7.3: what went under the confirmed pair waits for its proof.
-    if let (Some(p), true) = (push.as_mut(), pair_seed.is_some()) {
-        let packets = min_packet::compute_packet_hash(&wire).into_iter().collect();
-        note_unproven(p, events_tx, dest_hash, signed_lxmf, packets, 1);
-    }
+    let packets = min_packet::compute_packet_hash(&wire).into_iter().collect();
+    note_unproven(push, events_tx, dest_hash, signed_lxmf, packets, 1);
     let dropped_before = transport.dropped_frames();
     let sent = transport.broadcast(wire).await;
     if sent == 0 {
@@ -12224,7 +12192,7 @@ async fn drive_proof_wait<T: Transport>(
                 events_tx,
                 &mut state.store,
                 now_ms,
-                Some(&mut push),
+                &mut push,
             )
             .await;
         }

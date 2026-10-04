@@ -624,14 +624,13 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 path_table: &state.path_table,
                 group_registry: &mut state.group_registry,
                 blocked_sends: &mut state.blocked_sends,
-                pairs: None,
             },
-            Some(&mut MetaResourcePush::new(
+            &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
                 &mut state.resource_links,
                 &mut state.pairs,
-            )),
+            ),
         )
         .await;
         if !consumed {

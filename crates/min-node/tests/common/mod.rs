@@ -248,6 +248,56 @@ pub fn events_answering_invites(
     rx
 }
 
+/// TASK-170 §8: the seed of a scene's pair from `from` to `to`, both LXMF
+/// delivery addresses. Since step 6 a send reaches a peer only under a pair;
+/// a scene about something else pairs its nodes up front, as after a
+/// transfer and its ack, with a seed both sides derive from the two
+/// addresses. Not secret: a test fixture.
+pub fn scene_pair_seed(
+    from: &[u8; min_identity::ADDRESS_LEN],
+    to: &[u8; min_identity::ADDRESS_LEN],
+) -> zeroize::Zeroizing<[u8; min_crypto::pair_envelope::PAIR_SEED_LEN]> {
+    let mut seed = zeroize::Zeroizing::new([0u8; min_crypto::pair_envelope::PAIR_SEED_LEN]);
+    seed[..16].copy_from_slice(&from[..16]);
+    seed[16..].copy_from_slice(&to[..16]);
+    seed
+}
+
+/// The LXMF delivery address of `public`.
+pub fn lxmf_delivery(public: &min_identity::PublicIdentity) -> [u8; min_identity::ADDRESS_LEN] {
+    min_identity::Destination::single_input(public, "lxmf", &["delivery"])
+        .expect("lxmf destination")
+        .hash
+}
+
+/// `me`'s registry with a confirmed pair ([`scene_pair_seed`]) to every
+/// destination in `path`, established now by the wall clock.
+pub fn scene_pairs(
+    me: &min_identity::PrivateIdentity,
+    path: &min_path::PathTable,
+) -> min_ratchet::pair_registry::PairRegistry {
+    let my_dest = lxmf_delivery(&me.public());
+    let now_secs = u64::try_from(min_store::now_ms() / 1000).expect("clock after 1970");
+    let mut pairs = min_ratchet::pair_registry::PairRegistry::default();
+    for (dest, _) in path.destinations() {
+        let seed = scene_pair_seed(&my_dest, dest);
+        pairs.start_outbound(
+            *dest,
+            min_ratchet::pair_registry::OutboundPair {
+                seed: seed.clone(),
+                established_at: now_secs,
+                expires_at: u64::MAX,
+                confirmed: false,
+            },
+        );
+        assert!(
+            pairs.confirm_outbound(dest, &min_crypto::pair_envelope::pair_ack(&seed)),
+            "the ack names the pair just started"
+        );
+    }
+    pairs
+}
+
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: свести broadcast-кадры к
 /// СООБЩЕНИЯМ.
 ///
@@ -264,10 +314,12 @@ pub fn events_answering_invites(
 /// продакшне он хоронит сообщение целиком.
 ///
 /// Кадры, не расшифровываемые этим ключом (адресованные другому получателю),
-/// пропускаются молча — сцена вправе слать нескольким.
+/// пропускаются молча — сцена вправе слать нескольким. Кадры запечатаны
+/// парой сцены от `sender` ([`scene_pairs`]).
 pub fn group_meta_messages(
     frames: &[Vec<u8>],
     recipient: &min_identity::PrivateIdentity,
+    sender: &min_identity::PublicIdentity,
 ) -> Vec<Vec<u8>> {
     use std::collections::{BTreeMap, HashMap};
 
@@ -277,14 +329,19 @@ pub fn group_meta_messages(
     );
     let mut bufs: HashMap<FragKey, (u16, BTreeMap<u16, Vec<u8>>)> = HashMap::new();
     let mut out: Vec<Vec<u8>> = Vec::new();
+    let seed = scene_pair_seed(&lxmf_delivery(sender), &lxmf_delivery(&recipient.public()));
+    let id = min_crypto::pair_envelope::pair_id(&seed);
 
     for frame in frames {
         let Ok(dp) = min_packet::DataPacket::from_bytes(frame) else {
             continue;
         };
-        let Ok(wire) = min_crypto::decrypt(recipient, &dp.encrypted_token) else {
+        let Ok(opened) = min_crypto::pair_envelope::open(recipient, &dp.encrypted_token, |held| {
+            (*held == id).then(|| seed.clone())
+        }) else {
             continue;
         };
+        let wire = opened.plaintext;
         let Ok(parsed) = min_lxmf::parse(&wire) else {
             continue;
         };

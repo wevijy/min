@@ -6,7 +6,7 @@
 //! the reason the own prekey slots do (`own_prekeys`): the backup snapshots
 //! `messages.db`, and a restored device must not resurrect pair seeds that
 //! expired or were dropped since. Sealing, locking and the atomic write are
-//! the prekey sidecar's.
+//! the prekey sidecar's; an in-memory store keeps the registry in memory.
 
 use std::path::{Path, PathBuf};
 
@@ -35,15 +35,16 @@ impl Store {
         }
     }
 
-    /// Load the pair registry bytes. `Ok(None)` when none were saved yet or
-    /// the store is in memory; `Err(Locked)` while locked; `Err(Decrypt)` when
+    /// Load the pair registry bytes. `Ok(None)` when none were saved yet;
+    /// `Err(Locked)` while locked; `Err(Decrypt)` when
     /// the sealed file does not open under the DEK.
     pub fn pair_secrets_load(&self) -> Result<Option<Vec<u8>>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         let Some(path) = self.pair_secrets_path() else {
-            return Ok(None);
+            let held = self.memory_sidecars.pair_secrets.borrow();
+            return Ok(held.as_ref().map(|registry| registry.to_vec()));
         };
         let stored = match std::fs::read(&path) {
             Ok(bytes) => bytes,
@@ -56,7 +57,8 @@ impl Store {
     }
 
     /// Persist the pair registry bytes, replacing the previous file
-    /// atomically. No-op for an in-memory store; `Err(Locked)` while locked.
+    /// atomically, or in memory for an in-memory store; `Err(Locked)` while
+    /// locked.
     pub fn pair_secrets_save(&self, registry: &[u8]) -> Result<()> {
         match self.pair_secrets_seal(registry)? {
             Some(sealed) => sealed.write(),
@@ -65,13 +67,15 @@ impl Store {
     }
 
     /// Seal the registry bytes for [`SealedPairSecrets::write`], which may run
-    /// off the thread that owns the store. `Ok(None)` for an in-memory store;
-    /// `Err(Locked)` while locked.
+    /// off the thread that owns the store. `Ok(None)` for an in-memory store,
+    /// which keeps the bytes in memory at once; `Err(Locked)` while locked.
     pub fn pair_secrets_seal(&self, registry: &[u8]) -> Result<Option<SealedPairSecrets>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         let Some(path) = self.pair_secrets_path() else {
+            *self.memory_sidecars.pair_secrets.borrow_mut() =
+                Some(Zeroizing::new(registry.to_vec()));
             return Ok(None);
         };
         // Zeroized on drop: without a DEK the blob is the plaintext seeds.
@@ -210,11 +214,22 @@ mod tests {
         cleanup(&db);
     }
 
-    /// An in-memory store keeps nothing.
+    /// An in-memory store keeps the registry in memory for its life, saved
+    /// whole or through the seal the node loop takes; nothing is left to
+    /// write off the loop.
     #[test]
-    fn an_in_memory_store_has_no_pair_secrets_file() {
+    fn an_in_memory_store_keeps_its_pair_secrets_in_memory() {
         let store = Store::open_in_memory().unwrap();
-        store.pair_secrets_save(REGISTRY).unwrap();
         assert_eq!(store.pair_secrets_load().unwrap(), None);
+        store.pair_secrets_save(REGISTRY).unwrap();
+        assert_eq!(
+            store.pair_secrets_load().unwrap().as_deref(),
+            Some(REGISTRY)
+        );
+        assert!(store.pair_secrets_seal(b"sealed").unwrap().is_none());
+        assert_eq!(
+            store.pair_secrets_load().unwrap().as_deref(),
+            Some(&b"sealed"[..])
+        );
     }
 }

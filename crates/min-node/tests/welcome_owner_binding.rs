@@ -34,7 +34,8 @@
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, CORE_PUBLIC_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
-use min_node::{handle_incoming_group_meta, NodeEvent};
+use min_node::node::handle_incoming_group_meta_paired;
+use min_node::NodeEvent;
 use min_packet::{DataPacket, CONTEXT_NONE};
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
@@ -164,7 +165,7 @@ impl Node {
         let outcome = LxmfOutcome::from_parsed(parsed, true);
         let (transport, frames) = MockTransport::new();
         let (events_tx, mut events_rx) = mpsc::channel(64);
-        let handled = handle_incoming_group_meta(
+        let handled = handle_incoming_group_meta_paired(
             min_node::Clock::real(),
             &Some(min_node::EventSink::test(events_tx)),
             &mut self.store,
@@ -172,6 +173,7 @@ impl Node {
             &transport,
             &self.path,
             &mut self.reg,
+            &mut common::scene_pairs(&self.id, &self.path),
             &outcome,
             &mut Default::default(),
         )
@@ -329,8 +331,9 @@ async fn alice_sends_the_add_burst(s: &mut Scene) -> (Vec<u8>, Vec<u8>) {
     let carol_pub = s.carol.public();
     let kp_resp = s.carol_kp_resp.clone();
     let (frames, _) = s.alice.receive(&kp_resp, &carol_pub).await;
-    let mut to_carol = common::group_meta_messages(&frames, &s.carol.id);
-    let mut to_bob = common::group_meta_messages(&frames, &s.bob.id);
+    let alice_pub = s.alice.public();
+    let mut to_carol = common::group_meta_messages(&frames, &s.carol.id, &alice_pub);
+    let mut to_bob = common::group_meta_messages(&frames, &s.bob.id, &alice_pub);
     assert_eq!(
         (to_carol.len(), to_bob.len()),
         (1, 1),
@@ -343,7 +346,7 @@ async fn alice_sends_the_add_burst(s: &mut Scene) -> (Vec<u8>, Vec<u8>) {
 async fn bob_relays(s: &mut Scene, burst_to_bob: &[u8]) -> Vec<u8> {
     let alice_pub = s.alice.public();
     let (frames, _) = s.bob.receive(burst_to_bob, &alice_pub).await;
-    let mut forwards = common::group_meta_messages(&frames, &s.carol.id);
+    let mut forwards = common::group_meta_messages(&frames, &s.carol.id, &s.bob.public());
     assert_eq!(
         forwards.len(),
         1,

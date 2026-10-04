@@ -790,12 +790,12 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
-            Some(&mut MetaResourcePush::new(
+            &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
                 &mut state.resource_links,
                 &mut state.pairs,
-            )),
+            ),
         )
         .await;
         tracing::debug!(
@@ -1510,12 +1510,12 @@ pub(super) async fn on_group_pending<T: Transport>(
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
-            Some(&mut MetaResourcePush::new(
+            &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
                 &mut state.resource_links,
                 &mut state.pairs,
-            )),
+            ),
         )
         .await;
         tracing::debug!(

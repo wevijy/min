@@ -26,8 +26,9 @@ type Address = [u8; ADDRESS_LEN];
 
 /// How a message to a peer was sealed.
 pub(crate) enum PeerSeal {
-    /// A one-packet envelope under a confirmed pair (§4).
-    Packet(Vec<u8>),
+    /// A one-packet envelope under a confirmed pair (§4), and the pair's
+    /// seed: the fragments of a message cut to fit go under it too.
+    Packet(Vec<u8>, Zeroizing<[u8; PAIR_SEED_LEN]>),
     /// An offline envelope carrying a pair seed with the message (§3.1).
     Envelope(Vec<u8>),
     /// No prekey fit to carry a pair: the message waits for the bundle.
@@ -57,7 +58,8 @@ pub(crate) fn seal_for_peer(
         .map(|pair| (pair.seed.clone(), pair.established_at));
     if let Some((seed, established_at)) = &confirmed {
         if now.saturating_sub(*established_at) < PREKEY_ROTATION_PERIOD_SECS {
-            return PeerSeal::Packet(pair_envelope::seal(target.identity, seed, signed_lxmf));
+            let envelope = pair_envelope::seal(target.identity, seed, signed_lxmf);
+            return PeerSeal::Packet(envelope, seed.clone());
         }
     }
     if let Some(envelope) = carry_pair(me, target, registry, signed_lxmf, now) {
@@ -65,7 +67,8 @@ pub(crate) fn seal_for_peer(
     }
     match confirmed {
         Some((seed, _)) => {
-            PeerSeal::Packet(pair_envelope::seal(target.identity, &seed, signed_lxmf))
+            let envelope = pair_envelope::seal(target.identity, &seed, signed_lxmf);
+            PeerSeal::Packet(envelope, seed)
         }
         None => PeerSeal::NeedsBundle,
     }
@@ -277,14 +280,14 @@ mod tests {
     fn envelope(seal: PeerSeal) -> Vec<u8> {
         match seal {
             PeerSeal::Envelope(envelope) => envelope,
-            PeerSeal::Packet(_) => panic!("expected an envelope, got a packet"),
+            PeerSeal::Packet(..) => panic!("expected an envelope, got a packet"),
             PeerSeal::NeedsBundle => panic!("expected an envelope, got NeedsBundle"),
         }
     }
 
     fn packet(seal: PeerSeal) -> Vec<u8> {
         match seal {
-            PeerSeal::Packet(packet) => packet,
+            PeerSeal::Packet(packet, _) => packet,
             PeerSeal::Envelope(_) => panic!("expected a packet, got an envelope"),
             PeerSeal::NeedsBundle => panic!("expected a packet, got NeedsBundle"),
         }

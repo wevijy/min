@@ -10,10 +10,13 @@
 //! Sealing follows the identity file's rule: under the device DEK with its own
 //! HKDF domain when the store has one, plaintext `0600` when it does not, and
 //! `Err(Locked)` while the DEK is cleared (writing then would downgrade the
-//! file to plaintext). An in-memory store has no file: nothing is kept.
+//! file to plaintext). An in-memory store keeps the slots in memory for its
+//! life, as it keeps its rows.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+use zeroize::Zeroizing;
 
 use crate::{cells, open_with, seal_with, Result, Store, StoreError};
 
@@ -38,14 +41,15 @@ impl Store {
     }
 
     /// Load this node's own offline prekey slots. `Ok(None)` when none were
-    /// saved yet or the store is in memory; `Err(Locked)` while locked;
+    /// saved yet; `Err(Locked)` while locked;
     /// `Err(Decrypt)` when the sealed file does not open under the DEK.
     pub fn own_prekeys_load(&self) -> Result<Option<Vec<u8>>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         let Some(path) = self.own_prekeys_path() else {
-            return Ok(None);
+            let held = self.memory_sidecars.own_prekeys.borrow();
+            return Ok(held.as_ref().map(|slots| slots.to_vec()));
         };
         let stored = match std::fs::read(&path) {
             Ok(bytes) => bytes,
@@ -69,13 +73,14 @@ impl Store {
     }
 
     /// Persist this node's own offline prekey slots, replacing the previous
-    /// file atomically (write a `0600` temp file, fsync, rename). No-op for an
-    /// in-memory store; `Err(Locked)` while locked.
+    /// file atomically (write a `0600` temp file, fsync, rename), or in memory
+    /// for an in-memory store; `Err(Locked)` while locked.
     pub fn own_prekeys_save(&self, slots: &[u8]) -> Result<()> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         let Some(path) = self.own_prekeys_path() else {
+            *self.memory_sidecars.own_prekeys.borrow_mut() = Some(Zeroizing::new(slots.to_vec()));
             return Ok(());
         };
         let blob = seal_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, slots);
@@ -95,8 +100,8 @@ impl Store {
     /// Returns `Ok(true)` when this call created the file (the caller's slots
     /// are now the ones on disk), `Ok(false)` when it already existed (the
     /// caller lost the race and must re-read rather than trust its own
-    /// in-memory copy). `Err(Locked)` while locked; no-op-`true` for an
-    /// in-memory store (no file, so no race to lose).
+    /// in-memory copy). `Err(Locked)` while locked. An in-memory store
+    /// answers the same about the slots it holds.
     ///
     /// Writes the final path directly with `O_EXCL` instead of the
     /// temp-file-then-rename dance `own_prekeys_save` uses: `std::fs::rename`
@@ -110,6 +115,11 @@ impl Store {
             return Err(StoreError::Locked);
         }
         let Some(path) = self.own_prekeys_path() else {
+            let mut held = self.memory_sidecars.own_prekeys.borrow_mut();
+            if held.is_some() {
+                return Ok(false);
+            }
+            *held = Some(Zeroizing::new(slots.to_vec()));
             return Ok(true);
         };
         let blob = seal_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, slots);
@@ -337,13 +347,20 @@ mod tests {
         cleanup(&db);
     }
 
-    /// An in-memory store has no file to keep slots in; saving is accepted and
-    /// nothing comes back.
+    /// An in-memory store keeps its slots in memory for its life, as it keeps
+    /// its rows: the simulator seeds a node's slots this way (TASK-170 step 6).
+    /// The first epoch is created once there too.
     #[test]
-    fn an_in_memory_store_has_no_own_prekeys_file() {
+    fn an_in_memory_store_keeps_its_own_prekeys_in_memory() {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(store.own_prekeys_load().unwrap(), None);
-        store.own_prekeys_save(SLOTS).unwrap();
-        assert_eq!(store.own_prekeys_load().unwrap(), None);
+        assert!(store.own_prekeys_save_new(SLOTS).unwrap(), "created");
+        assert!(!store.own_prekeys_save_new(b"second").unwrap(), "held");
+        assert_eq!(store.own_prekeys_load().unwrap().as_deref(), Some(SLOTS));
+        store.own_prekeys_save(b"replaced").unwrap();
+        assert_eq!(
+            store.own_prekeys_load().unwrap().as_deref(),
+            Some(&b"replaced"[..])
+        );
     }
 }

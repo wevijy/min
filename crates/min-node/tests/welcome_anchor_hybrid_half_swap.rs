@@ -30,7 +30,7 @@
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, CORE_PUBLIC_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
-use min_node::handle_incoming_group_meta;
+use min_node::node::handle_incoming_group_meta_paired;
 use min_node::roles::Role;
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
@@ -263,7 +263,7 @@ async fn build_scene() -> Scene {
     let (transport, frames) = MockTransport::new();
     let (events_tx, _events_rx) = mpsc::channel(64);
     let bob_epoch_before = bob_reg.session_mut(&gid).unwrap().current_epoch();
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx)),
         &mut bob_store,
@@ -271,6 +271,7 @@ async fn build_scene() -> Scene {
         &transport,
         &bob_path,
         &mut bob_reg,
+        &mut common::scene_pairs(&bob, &bob_path),
         &LxmfOutcome::from_parsed(parsed, true),
         &mut Default::default(),
     )
@@ -285,7 +286,7 @@ async fn build_scene() -> Scene {
         "scene: Bob applied Alice's commit, so he relays as a current member",
     );
     let frames = frames.lock().unwrap().clone();
-    let msgs = common::group_meta_messages(&frames, &carol);
+    let msgs = common::group_meta_messages(&frames, &carol, &bob.public());
     assert_eq!(
         msgs.len(),
         1,
@@ -354,7 +355,7 @@ async fn deliver_to_carol(s: &mut Scene, wire: &[u8], sender: &PublicIdentity) {
     seed_path(&mut carol_path, sender, lxmf_dest(sender));
     let (transport, _frames) = MockTransport::new();
     let (events_tx, _events_rx) = mpsc::channel(64);
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx)),
         &mut s.carol_store,
@@ -362,6 +363,7 @@ async fn deliver_to_carol(s: &mut Scene, wire: &[u8], sender: &PublicIdentity) {
         &transport,
         &carol_path,
         &mut s.carol_reg,
+        &mut common::scene_pairs(&s.carol, &carol_path),
         &outcome,
         &mut Default::default(),
     )

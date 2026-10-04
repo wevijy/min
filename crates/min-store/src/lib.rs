@@ -198,6 +198,18 @@ pub struct Store {
     /// locked=true`). Первый — passthrough работает; второй — `seal_col`/
     /// `open_col` возвращают `Err(Locked)` (НЕ silent-plaintext, advisor).
     pub(crate) locked: bool,
+    /// The sidecars of an in-memory database, kept in memory for the store's
+    /// life as its rows are; a file database keeps them in files.
+    pub(crate) memory_sidecars: MemorySidecars,
+}
+
+/// TASK-170 step 6: what the sidecar files hold, for a store with no file
+/// (`own_prekeys`, `pair_secrets`). The simulator boots its nodes on such
+/// stores and seeds their slots and pairs here.
+#[derive(Default)]
+pub(crate) struct MemorySidecars {
+    pub(crate) own_prekeys: std::cell::RefCell<Option<Zeroizing<Vec<u8>>>>,
+    pub(crate) pair_secrets: std::cell::RefCell<Option<Zeroizing<Vec<u8>>>>,
 }
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
@@ -537,6 +549,7 @@ impl Store {
             conn,
             dek: dek.map(Zeroizing::new),
             locked: false,
+            memory_sidecars: MemorySidecars::default(),
         };
         store.migrate()?;
         if store.dek.is_some() {
@@ -556,6 +569,7 @@ impl Store {
             conn,
             dek: None,
             locked: false,
+            memory_sidecars: MemorySidecars::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -855,6 +869,7 @@ impl Default for Store {
                 .expect("in-memory sqlite connection не может упасть"),
             dek: None,
             locked: false,
+            memory_sidecars: MemorySidecars::default(),
         }
     }
 }

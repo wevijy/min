@@ -10,7 +10,7 @@
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
-use min_node::handle_incoming_group_meta;
+use min_node::node::handle_incoming_group_meta_paired;
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
@@ -241,7 +241,7 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
         /* verified = */ true,
     );
 
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx.clone())),
         &mut fx.bob_store,
@@ -249,6 +249,7 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
         &transport,
         &bob_path,
         &mut fx.bob_reg,
+        &mut common::scene_pairs(&fx.bob, &bob_path),
         &outcome,
         &mut Default::default(),
     )
@@ -261,7 +262,7 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
     // про СООБЩЕНИЕ, а не про кадр. Незавершённая нарезка склейкой не
     // отдаётся — недосланная часть краснеет здесь же.
     assert_eq!(
-        common::group_meta_messages(&pkts, &fx.carol).len(),
+        common::group_meta_messages(&pkts, &fx.carol, &fx.bob.public()).len(),
         1,
         "ровно один forward к Carol"
     );
@@ -295,7 +296,7 @@ async fn forwarded_welcome_is_the_owners_bytes_unchanged() {
         true,
     );
 
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx.clone())),
         &mut fx.bob_store,
@@ -303,6 +304,7 @@ async fn forwarded_welcome_is_the_owners_bytes_unchanged() {
         &transport,
         &bob_path,
         &mut fx.bob_reg,
+        &mut common::scene_pairs(&fx.bob, &bob_path),
         &outcome,
         &mut Default::default(),
     )
@@ -310,7 +312,7 @@ async fn forwarded_welcome_is_the_owners_bytes_unchanged() {
     assert!(handled, "relay arm matched");
 
     let pkts = broadcasts.lock().unwrap();
-    let messages = common::group_meta_messages(&pkts, &fx.carol);
+    let messages = common::group_meta_messages(&pkts, &fx.carol, &fx.bob.public());
     assert_eq!(messages.len(), 1, "ровно один forward к Carol");
     let forward = min_lxmf::parse(&messages[0]).expect("parse forward");
     assert_eq!(
@@ -355,7 +357,7 @@ async fn nonmember_silently_drops_relay() {
         true,
     );
 
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx.clone())),
         &mut eve_store,
@@ -363,6 +365,7 @@ async fn nonmember_silently_drops_relay() {
         &transport,
         &eve_path,
         &mut eve_reg,
+        &mut common::scene_pairs(&eve, &eve_path),
         &outcome,
         &mut Default::default(),
     )
@@ -394,7 +397,7 @@ async fn unverified_relay_stripped_by_sec5() {
     );
     assert!(outcome.welcome_relay.is_none(), "SEC-5 strip → None");
 
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx.clone())),
         &mut fx.bob_store,
@@ -402,6 +405,7 @@ async fn unverified_relay_stripped_by_sec5() {
         &transport,
         &bob_path,
         &mut fx.bob_reg,
+        &mut common::scene_pairs(&fx.bob, &bob_path),
         &outcome,
         &mut Default::default(),
     )
@@ -433,7 +437,7 @@ async fn unknown_group_id_in_wire_silently_dropped() {
         &unknown_gid,
         true,
     );
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx.clone())),
         &mut fx.bob_store,
@@ -441,6 +445,7 @@ async fn unknown_group_id_in_wire_silently_dropped() {
         &transport,
         &bob_path,
         &mut fx.bob_reg,
+        &mut common::scene_pairs(&fx.bob, &bob_path),
         &outcome,
         &mut Default::default(),
     )
@@ -502,7 +507,7 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
         &fx.commit_bytes_for_bob,
     );
 
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx.clone())),
         &mut fx.bob_store,
@@ -510,6 +515,7 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
         &transport,
         &bob_path,
         &mut fx.bob_reg,
+        &mut common::scene_pairs(&fx.bob, &bob_path),
         &outcome,
         &mut Default::default(),
     )
@@ -530,7 +536,7 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
     let pkts = broadcasts.lock().unwrap();
     // Счёт по СООБЩЕНИЯМ — см. разбор у первой руки этого файла.
     assert_eq!(
-        common::group_meta_messages(&pkts, &fx.carol).len(),
+        common::group_meta_messages(&pkts, &fx.carol, &fx.bob.public()).len(),
         1,
         "с того же пакета обязан уйти ровно один forward к Carol'е"
     );
@@ -542,7 +548,7 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
     // `GROUP-WIRE-NO-SIZE-GATE` above) and rides several `min:group_meta_frag`
     // frames, while the ack's own bytes are far under that cap and need none.
     assert_eq!(
-        common::group_meta_messages(&pkts, &fx.alice).len(),
+        common::group_meta_messages(&pkts, &fx.alice, &fx.bob.public()).len(),
         1,
         "Bob обязан unicast-подтвердить применённый Commit тому, кто его прислал",
     );
@@ -585,7 +591,7 @@ async fn carol_joins_straight_from_the_burst_packet() {
         &fx.commit_bytes_for_bob,
     );
 
-    let handled = handle_incoming_group_meta(
+    let handled = handle_incoming_group_meta_paired(
         min_node::Clock::real(),
         &Some(min_node::EventSink::test(events_tx.clone())),
         &mut fx.carol_store,
@@ -593,6 +599,7 @@ async fn carol_joins_straight_from_the_burst_packet() {
         &transport,
         &carol_path,
         &mut fx.carol_reg,
+        &mut common::scene_pairs(&fx.carol, &carol_path),
         &outcome,
         &mut Default::default(),
     )
@@ -720,7 +727,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
         let parsed = min_lxmf::parse(&frag_wire).expect("parse fragment");
         min_lxmf::verify(&parsed, &fx.alice.public(), &frag_wire).expect("verify fragment");
         let outcome = LxmfOutcome::from_parsed(parsed, /* verified = */ true);
-        let handled = handle_incoming_group_meta(
+        let handled = handle_incoming_group_meta_paired(
             min_node::Clock::real(),
             &Some(min_node::EventSink::test(events_tx.clone())),
             &mut fx.bob_store,
@@ -728,6 +735,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
             &transport,
             &bob_path,
             &mut fx.bob_reg,
+            &mut common::scene_pairs(&fx.bob, &bob_path),
             &outcome,
             &mut Default::default(),
         )
@@ -741,7 +749,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
     // Собрать обратно то, что Bob отправил Carol. Сборщик — общий с
     // остальными интеграционными руками: у нарезки одно правило на всех.
     let frames = broadcasts.lock().unwrap().clone();
-    let messages = common::group_meta_messages(&frames, &fx.carol);
+    let messages = common::group_meta_messages(&frames, &fx.carol, &fx.bob.public());
     // Справка об исполнении: сколько кадров ушло и сколько сообщений из них
     // собралось. Ноль здесь означал бы «форвард не исполнился», а не «Welcome
     // не тот».

@@ -17,6 +17,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::{node_loop, Clock, EventSink, NodeCommand, NodeContext, NodeEvent, SendStatus};
+use min_ratchet::pair_registry::{InboundPair, OutboundPair, PairRegistry, SenderTrust};
 use min_store::Store;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -128,6 +129,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     // в конфиге её клиентов, а адресная книга «прежних знакомств» — в store
     // до старта узла (`warm_up_path_table` читает его на boot'е).
     let (secrets, cards) = make_cards(&scenario, ifaces.len())?;
+    let pairs = known_peer_pairs(&scenario, &cards);
 
     let mut nodes = Vec::with_capacity(ifaces.len());
     for (i, (iface, me)) in ifaces.into_iter().zip(secrets).enumerate() {
@@ -137,6 +139,9 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         let store = Store::open_in_memory()
             .map_err(|e| anyhow::anyhow!("in-memory store node {i}: {e:?}"))?;
         seed_known_peers(&store, &scenario, id, &cards)?;
+        store
+            .pair_secrets_save(&pairs[i].to_bytes())
+            .map_err(|e| anyhow::anyhow!("pair secrets node {i}: {e:?}"))?;
 
         let cancel = CancellationToken::new();
         let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(EVENT_CHANNEL_CAP);
@@ -353,6 +358,54 @@ fn seed_known_peers(
             .map_err(|e| anyhow::anyhow!("known_dest seed {:?}→{:?}: {e:?}", kp.who, kp.peer))?;
     }
     Ok(())
+}
+
+/// TASK-170 step 6: the pairs of the scene's acquaintances. A send reaches a
+/// peer only under a pair (§8), and a record of epoch 0 carries none, so a
+/// peer the scene says `who` already knows ([`crate::scenario::KnownPeer`])
+/// is also paired with: `who` holds a confirmed outbound pair, `peer` the
+/// inbound one, as after a transfer and its ack. The seed is derived from
+/// the two addresses — a simulator fixture, not a secret.
+fn known_peer_pairs(scenario: &Scenario, cards: &[NodeCard]) -> Vec<PairRegistry> {
+    let now_secs = SIM_WALL_EPOCH_MS / 1000;
+    let expires_at = min_ratchet::pair_secret::pair_expires_at(now_secs, u64::MAX);
+    let mut pairs: Vec<PairRegistry> = cards.iter().map(|_| PairRegistry::default()).collect();
+    for kp in &scenario.known_peers {
+        let from = cards[kp.who.0 as usize].lxmf_dest.hash;
+        let to = cards[kp.peer.0 as usize].lxmf_dest.hash;
+        let mut seed = [0u8; 32];
+        seed[..16].copy_from_slice(&from[..16]);
+        seed[16..].copy_from_slice(&to[..16]);
+        let receiver = &mut pairs[kp.peer.0 as usize];
+        receiver.accept_inbound(
+            InboundPair {
+                sender: from,
+                seed: seed.into(),
+                established_at: now_secs,
+                expires_at,
+                trust: SenderTrust::Contact,
+                last_used: now_secs,
+            },
+            now_secs,
+        );
+        // The ack the receiver would send back (§3.3) confirms the pair.
+        let acks = receiver.inbound_acks_of(&from, now_secs);
+        let sender = &mut pairs[kp.who.0 as usize];
+        sender.start_outbound(
+            to,
+            OutboundPair {
+                seed: seed.into(),
+                established_at: now_secs,
+                expires_at,
+                confirmed: false,
+            },
+        );
+        assert!(
+            acks.iter().any(|ack| sender.confirm_outbound(&to, ack)),
+            "the receiver's ack confirms the pair"
+        );
+    }
+    pairs
 }
 
 /// Исполнитель [`ScheduledEvent`]-расписания: отдельная задача, спит до
