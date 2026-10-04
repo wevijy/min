@@ -67,7 +67,7 @@ struct Node {
     prop_pub64: [u8; 64],
     metrics: Arc<Metrics>,
     cancel: CancellationToken,
-    join: tokio::task::JoinHandle<anyhow::Result<()>>,
+    join: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
 }
 
 async fn spawn_node(tag: &str, admission: PropagationAdmission) -> Node {

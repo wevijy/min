@@ -62,7 +62,7 @@ struct Harness {
     commands_tx: mpsc::Sender<NodeCommand>,
     #[allow(dead_code)]
     events_rx: mpsc::Receiver<NodeEvent>,
-    join: JoinHandle<anyhow::Result<()>>,
+    join: JoinHandle<Result<(), std::convert::Infallible>>,
     /// `node_loop` iteration count, see [`MemoryTransport::recv_calls`].
     recv_calls: Arc<AtomicUsize>,
     /// Держим парный transport-sender живым → `recv()` паркуется, loop
@@ -141,7 +141,7 @@ fn send_lxmf_cmd(tag: u8) -> NodeCommand {
 }
 
 /// Loop должен завершиться по `cancel` в пределах таймаута без паники.
-async fn assert_clean_shutdown(join: JoinHandle<anyhow::Result<()>>) {
+async fn assert_clean_shutdown(join: JoinHandle<Result<(), std::convert::Infallible>>) {
     let outcome = tokio::time::timeout(Duration::from_secs(3), join).await;
     match outcome {
         Ok(Ok(Ok(()))) => {}

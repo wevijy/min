@@ -35,7 +35,7 @@ struct Node {
     cmd_tx: mpsc::Sender<NodeCommand>,
     ev_rx: mpsc::Receiver<NodeEvent>,
     cancel: CancellationToken,
-    join: tokio::task::JoinHandle<anyhow::Result<()>>,
+    join: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
 }
 
 fn spawn_node(name: &str, iface: min_sim::SimInterface) -> Node {

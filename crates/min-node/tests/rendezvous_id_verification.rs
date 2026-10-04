@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::pathfinder::resolve_via_path_request_with_retries;
+use min_node::pathfinder::{resolve_via_path_request_with_retries, PathfinderError};
 use min_node::{node_loop, NodeContext};
 use min_store::Store;
 use min_transport::{serve, TcpAnnounceClient};
@@ -217,8 +217,8 @@ async fn expect_id_rejects_an_announce_with_the_named_dest_under_another_key() {
         .map(|id| id.hex_hash())
         .expect_err("an announce naming Bob's address under Mallory's key must not verify Bob");
     assert!(
-        !err.to_string().contains("path-request timeout"),
-        "the path-request was answered, so the refusal comes from the bind: {err:#}"
+        !matches!(err, PathfinderError::PathTimeout { .. }),
+        "the path-request was answered, so the refusal comes from the bind: {err}"
     );
     mallory_task.abort();
 }
@@ -253,9 +253,8 @@ async fn expect_id_rejects_a_node_serving_the_named_dest_under_another_key() {
     // Execution proof: the Link came up and part A arrived; the refusal is
     // the address check, not a lost step before it.
     assert!(
-        err.to_string()
-            .contains("does not commit to the announced key"),
-        "expected the address check to refuse, got: {err:#}"
+        matches!(err, PathfinderError::AddressMismatch { .. }),
+        "expected the address check to refuse, got: {err}"
     );
     cancel.cancel();
 }

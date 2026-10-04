@@ -44,7 +44,7 @@ struct Node {
     cmd_tx: mpsc::Sender<NodeCommand>,
     ev_rx: mpsc::Receiver<NodeEvent>,
     cancel: CancellationToken,
-    join: tokio::task::JoinHandle<anyhow::Result<()>>,
+    join: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
     /// `lxmf.propagation` address; an archive only for P1 and P2.
     archive: [u8; ADDRESS_LEN],
 }

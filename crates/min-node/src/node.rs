@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_packet::{DataPacket, PathRequest};
 use min_path::PathTable;
@@ -3770,7 +3769,14 @@ struct NodeLoopState {
     bundle_serve: crate::bundle_serve::ServeBudget,
 }
 
-pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
+/// Run the node on `transport` until `ctx`'s cancel token fires or its
+/// `seconds` run out. There is no failure exit: trouble inside is logged and
+/// counted, and the loop goes on. The error type is `Infallible`, so a caller
+/// that joins the task needs no error arm.
+pub async fn node_loop<T: Transport>(
+    mut transport: T,
+    ctx: NodeContext,
+) -> Result<(), std::convert::Infallible> {
     let NodeContext {
         identity_name,
         me,
@@ -4975,11 +4981,27 @@ async fn flush_pairs(clock: Clock, state: &mut NodeLoopState) {
     }
 }
 
+/// The store at [`OpenStoreError::path`] did not open.
+#[derive(Debug, thiserror::Error)]
+#[error("open min-store {}", .path.display())]
+pub struct OpenStoreError {
+    /// The database file asked for.
+    pub path: std::path::PathBuf,
+    /// Why it did not open.
+    #[source]
+    pub source: min_store::StoreError,
+}
+
 /// Open the SQLite store at `path` under `dek`, encrypting a plain
 /// database on the way; the error carries the path.
-pub fn open_store(path: &std::path::Path, dek: [u8; 32]) -> Result<min_store::Store> {
-    min_store::Store::open(path, Some(dek))
-        .with_context(|| format!("open min-store {}", path.display()))
+pub fn open_store(
+    path: &std::path::Path,
+    dek: [u8; 32],
+) -> Result<min_store::Store, OpenStoreError> {
+    min_store::Store::open(path, Some(dek)).map_err(|source| OpenStoreError {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// A-S4c2-link-reuse (lifetime-sync): Link выселен из LinkRegistry (локальный

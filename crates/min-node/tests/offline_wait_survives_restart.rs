@@ -85,7 +85,7 @@ fn alice_config(node_dest_hex: Option<String>) -> Config {
 }
 
 struct Alice {
-    join: tokio::task::JoinHandle<anyhow::Result<()>>,
+    join: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
     cancel: CancellationToken,
     commands: mpsc::Sender<NodeCommand>,
     events: mpsc::Receiver<NodeEvent>,

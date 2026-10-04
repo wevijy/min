@@ -13,11 +13,11 @@ use min_identity::ADDRESS_LEN;
 use min_packet::TAG_LEN;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
 use min_identity::PublicIdentity;
+use min_packet::AnnounceVerifyError;
 use min_packet::{DataPacket, DataTarget};
-use min_ratchet::pq_bundle::{PqBundlePartA, PqBundleWant};
-use min_transport::{IncomingPacket, TcpAnnounceClient};
+use min_ratchet::pq_bundle::{PqBundleError, PqBundlePartA, PqBundleWant};
+use min_transport::{ClientError, IncomingPacket, TcpAnnounceClient};
 
 use crate::link_initiator::{build_direct_link_request, complete_initiated_link};
 use crate::link_state::{build_linkclose_packet, LinkRole};
@@ -32,6 +32,49 @@ pub(crate) const PATHFINDER_R: u32 = 1;
 pub(crate) const PATHFINDER_G: Duration = Duration::from_secs(5);
 /// `PATHFINDER_RW = 0.5` сек — random jitter, чтобы избежать sync flood'а.
 pub(crate) const PATHFINDER_RW_MS: u64 = 500;
+
+/// Why a path-request did not give a key bound to the address.
+#[derive(Debug, thiserror::Error)]
+pub enum PathfinderError {
+    /// The connection to the relay failed.
+    #[error("transport: {0}")]
+    Transport(#[from] ClientError),
+    /// No announce for the target came back in time.
+    #[error("path-request timeout {secs}s: no announce for {}", hex::encode(.target))]
+    PathTimeout {
+        secs: u64,
+        target: [u8; ADDRESS_LEN],
+    },
+    /// The announce that came back does not verify.
+    #[error("path-response announce.verify: {0}")]
+    BadAnnounce(#[from] AnnounceVerifyError),
+    /// The announced key did not prove a Link in time.
+    #[error("part-A bind: no LinkProof from {}", hex::encode(.0))]
+    NoLinkProof([u8; ADDRESS_LEN]),
+    /// The Link proof is not signed by the announced key.
+    #[error("part-A bind: LinkProof is not signed by the announced key")]
+    ProofNotSigned,
+    /// Part A did not arrive over the Link in time.
+    #[error("part-A bind: timeout waiting for part A of {}", hex::encode(.0))]
+    PartATimeout([u8; ADDRESS_LEN]),
+    /// The peer sent something other than part A.
+    #[error("part-A bind: the peer answered with something else")]
+    WrongAnswer,
+    /// Part A does not parse.
+    #[error("part-A bind: {0}")]
+    BadPartA(PqBundleError),
+    /// The address is not the hash of the announced key and part A's key.
+    #[error(
+        "part-A bind: address {} does not commit to the announced key: {reason}",
+        hex::encode(.target)
+    )]
+    AddressMismatch {
+        target: [u8; ADDRESS_LEN],
+        reason: PqBundleError,
+    },
+}
+
+type Result<T> = std::result::Result<T, PathfinderError>;
 
 /// Случайный tag для path-request ([`TAG_LEN`] байт). Не адрес и не хеш —
 /// nonce, поэтому при расширении адреса остаётся 16-байтовым
@@ -59,40 +102,37 @@ pub async fn resolve_via_path_request_with_retries(
     target_hash: [u8; ADDRESS_LEN],
     per_attempt: Duration,
 ) -> Result<PublicIdentity> {
-    let mut last_err: Option<anyhow::Error> = None;
-    for attempt in 0..=PATHFINDER_R {
+    let mut attempt = 0;
+    loop {
         let attempt_result =
             match resolve_core_via_path_request(client, target_hash, per_attempt).await {
                 Ok(core) => bind_via_part_a(client, target_hash, &core, per_attempt).await,
                 Err(e) => Err(e),
             };
-        match attempt_result {
+        let e = match attempt_result {
             Ok(id) => {
                 if attempt > 0 {
                     info!(attempt, "path-request succeeded after retry");
                 }
                 return Ok(id);
             }
-            Err(e) => {
-                if attempt < PATHFINDER_R {
-                    let jitter_ms = rand::rng().random_range(0..=PATHFINDER_RW_MS);
-                    let grace = PATHFINDER_G + Duration::from_millis(jitter_ms);
-                    warn!(
-                        attempt,
-                        next_retry_in_ms = grace.as_millis() as u64,
-                        error = %e,
-                        "path-request attempt failed, retrying"
-                    );
-                    tokio::time::sleep(grace).await;
-                } else {
-                    warn!(attempt, error = %e, "path-request final attempt failed");
-                }
-                last_err = Some(e);
-            }
+            Err(e) => e,
+        };
+        if attempt >= PATHFINDER_R {
+            warn!(attempt, error = %e, "path-request final attempt failed");
+            return Err(e);
         }
+        let jitter_ms = rand::rng().random_range(0..=PATHFINDER_RW_MS);
+        let grace = PATHFINDER_G + Duration::from_millis(jitter_ms);
+        warn!(
+            attempt,
+            next_retry_in_ms = grace.as_millis() as u64,
+            error = %e,
+            "path-request attempt failed, retrying"
+        );
+        tokio::time::sleep(grace).await;
+        attempt += 1;
     }
-    Err(last_err
-        .unwrap_or_else(|| anyhow::anyhow!("path-request: no attempts ran (programming error)")))
 }
 
 /// Отправить path-request на `target_hash` и дождаться announce от relay
@@ -115,20 +155,16 @@ pub(crate) async fn resolve_core_via_path_request(
         timeout_s = timeout.as_secs(),
         "sending path-request",
     );
-    client
-        .send_path_request(&pr)
-        .await
-        .context("send path-request")?;
+    client.send_path_request(&pr).await?;
 
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            anyhow::bail!(
-                "path-request timeout {}s — relay не вернул announce для {}",
-                timeout.as_secs(),
-                hex::encode(target_hash),
-            );
+            return Err(PathfinderError::PathTimeout {
+                secs: timeout.as_secs(),
+                target: target_hash,
+            });
         }
         let remaining = deadline - now;
         match client.recv_packet(remaining).await? {
@@ -145,9 +181,7 @@ pub(crate) async fn resolve_core_via_path_request(
                 // что проверяется только подпись, а адрес — нет. Core-ключ —
                 // лишь подсказка, с кем поднять Link; адрес к нему привязывает
                 // часть А в `bind_via_part_a` (TASK-207).
-                let verified = announce
-                    .verify(None)
-                    .map_err(|e| anyhow::anyhow!("path-response announce.verify: {e}"))?;
+                let verified = announce.verify(None)?;
                 info!(
                     is_path_response = announce.is_path_response,
                     hops = announce.hops,
@@ -159,10 +193,10 @@ pub(crate) async fn resolve_core_via_path_request(
                 tracing::debug!(?other, "пакет не announce, пропускаем");
             }
             None => {
-                anyhow::bail!(
-                    "path-request timeout {}s (recv_packet returned None)",
-                    timeout.as_secs()
-                );
+                return Err(PathfinderError::PathTimeout {
+                    secs: timeout.as_secs(),
+                    target: target_hash,
+                });
             }
         }
     }
@@ -183,23 +217,19 @@ pub(crate) async fn bind_via_part_a(
     let deadline = tokio::time::Instant::now() + timeout;
     let built = build_direct_link_request(target, core.to_bytes());
     let link_id = built.pending.expected_link_id;
-    client
-        .send_link_request(&built.lr)
-        .await
-        .context("send link-request")?;
+    client.send_link_request(&built.lr).await?;
     let key = loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            anyhow::bail!("part-A bind: no LinkProof from {}", hex::encode(target));
+            return Err(PathfinderError::NoLinkProof(target));
         }
         match client.recv_packet(remaining).await? {
             Some(IncomingPacket::LinkProof(lp)) if lp.link_id == link_id => {
-                break complete_initiated_link(&built.pending, &lp).ok_or_else(|| {
-                    anyhow::anyhow!("part-A bind: LinkProof is not signed by the announced key")
-                })?;
+                break complete_initiated_link(&built.pending, &lp)
+                    .ok_or(PathfinderError::ProofNotSigned)?;
             }
             Some(_) => continue,
-            None => anyhow::bail!("part-A bind: no LinkProof from {}", hex::encode(target)),
+            None => return Err(PathfinderError::NoLinkProof(target)),
         }
     };
 
@@ -235,16 +265,12 @@ async fn fetch_and_verify_part_a(
             req,
             min_packet::CONTEXT_PQ_BUNDLE_REQ,
         ))
-        .await
-        .context("send part-A request")?;
+        .await?;
 
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            anyhow::bail!(
-                "part-A bind: timeout waiting for part A of {}",
-                hex::encode(target)
-            );
+            return Err(PathfinderError::PartATimeout(target));
         }
         let sends = match client.recv_packet(remaining.min(RECV_SLICE)).await? {
             Some(IncomingPacket::Data(d))
@@ -253,16 +279,13 @@ async fn fetch_and_verify_part_a(
                 let out = rctx.on_link_packet(d.context, &d.encrypted_token, unix_now_f64());
                 if let Some(raw) = out.completed_lxmf {
                     if !is_pq_bundle_part_a_payload(&raw) {
-                        anyhow::bail!("part-A bind: the peer answered with something else");
+                        return Err(PathfinderError::WrongAnswer);
                     }
-                    let part_a = PqBundlePartA::from_bytes(&raw)
-                        .map_err(|e| anyhow::anyhow!("part-A bind: {e}"))?;
-                    return part_a.verify(&target, core).map_err(|e| {
-                        anyhow::anyhow!(
-                            "part-A bind: address {} does not commit to the announced key: {e}",
-                            hex::encode(target)
-                        )
-                    });
+                    let part_a =
+                        PqBundlePartA::from_bytes(&raw).map_err(PathfinderError::BadPartA)?;
+                    return part_a
+                        .verify(&target, core)
+                        .map_err(|reason| PathfinderError::AddressMismatch { target, reason });
                 }
                 out.sends
             }
@@ -272,8 +295,7 @@ async fn fetch_and_verify_part_a(
         for (ctx, payload) in sends {
             client
                 .send_data(&DataPacket::new_for_link(link_id, payload, ctx))
-                .await
-                .context("send resource packet")?;
+                .await?;
         }
     }
 }

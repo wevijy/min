@@ -31,8 +31,8 @@ fn fast_announce_config() -> Config {
 /// готовая к сценарию announce→announce→SendLxmf→LxmfReceived.
 struct Pair {
     net: SimNet,
-    join_a: tokio::task::JoinHandle<anyhow::Result<()>>,
-    join_b: tokio::task::JoinHandle<anyhow::Result<()>>,
+    join_a: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
+    join_b: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
     cancel_a: CancellationToken,
     cancel_b: CancellationToken,
     cmd_tx: mpsc::Sender<NodeCommand>,

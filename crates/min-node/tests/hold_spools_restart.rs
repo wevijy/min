@@ -103,7 +103,7 @@ const RELEASE_WINDOW: Duration = Duration::from_secs(45);
 const HOLD_WINDOW: Duration = Duration::from_secs(5);
 
 struct Bob {
-    join: tokio::task::JoinHandle<anyhow::Result<()>>,
+    join: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
     cancel: CancellationToken,
     commands: mpsc::Sender<NodeCommand>,
     metrics: Arc<Metrics>,
@@ -161,7 +161,7 @@ async fn spawn_alice(
     me: PrivateIdentity,
     my_dest: Destination,
     cancel: CancellationToken,
-) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+) -> tokio::task::JoinHandle<Result<(), std::convert::Infallible>> {
     let client = connect_persistent(bob_addr, None)
         .await
         .expect("alice connect");

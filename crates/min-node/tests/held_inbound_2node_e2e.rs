@@ -64,7 +64,7 @@ async fn spawn_alice(
     me: PrivateIdentity,
     my_dest: min_identity::Destination,
     cancel: CancellationToken,
-) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+) -> tokio::task::JoinHandle<Result<(), std::convert::Infallible>> {
     let client = connect_persistent(bob_addr, None)
         .await
         .expect("alice connect");

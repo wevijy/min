@@ -480,7 +480,7 @@ fn load_or_create_db_key(path: &std::path::Path) -> Result<[u8; 32]> {
 /// way.
 fn open_node_store(name: &str) -> Result<min_store::Store> {
     let key = load_or_create_db_key(&db_key_path(name)?)?;
-    min_node::node::open_store(&store_path(name)?, key)
+    Ok(min_node::node::open_store(&store_path(name)?, key)?)
 }
 
 /// Load the node's wrapper state, or make and store a new one.
@@ -927,7 +927,7 @@ async fn run_client(
     } else {
         None
     };
-    node_loop(
+    Ok(node_loop(
         MultiTransport::new(vec![Iface::Client(client)]),
         NodeContext {
             clock: Default::default(),
@@ -943,7 +943,7 @@ async fn run_client(
             commands: None,
         },
     )
-    .await
+    .await?)
 }
 
 /// Длинноживущий процесс в режиме TCP-сервера (наш узел listen'ит, peer'ы connect'ятся к нам).
@@ -982,7 +982,7 @@ async fn run_server(
     } else {
         None
     };
-    node_loop(
+    Ok(node_loop(
         MultiTransport::new(vec![Iface::Server(server)]),
         NodeContext {
             clock: Default::default(),
@@ -998,7 +998,7 @@ async fn run_server(
             commands: None,
         },
     )
-    .await
+    .await?)
 }
 
 /// AutoInterface-режим: peer discovery через IPv6 link-local multicast + unicast UDP data plane.
@@ -1076,7 +1076,7 @@ async fn run_auto(
     } else {
         None
     };
-    node_loop(
+    Ok(node_loop(
         MultiTransport::new(vec![Iface::Auto(handle)]),
         NodeContext {
             clock: Default::default(),
@@ -1092,7 +1092,7 @@ async fn run_auto(
             commands: None,
         },
     )
-    .await
+    .await?)
 }
 
 /// `PROP-NODE-STATS-ABSENT`: человекочитаемый снимок propagation-очереди.

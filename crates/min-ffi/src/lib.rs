@@ -3124,7 +3124,7 @@ mod convert_core_event_propagation_node_tests {
 /// см. `NodeApi::event_channel_closed`.
 struct RunState {
     cancel: CancellationToken,
-    join: JoinHandle<anyhow::Result<()>>,
+    join: JoinHandle<Result<(), std::convert::Infallible>>,
     /// Канал команд → `node_loop`. `send_lxmf` пушит `NodeCommand::SendLxmf`
     /// через `try_send`.
     commands_tx: mpsc::Sender<CoreCommand>,
@@ -4797,18 +4797,13 @@ impl NodeApi {
     /// завершения task'а через `JoinHandle`. Дроп `RunState` закрывает
     /// broadcast-канал — все `recv_event` получат `None`.
     ///
-    /// Если `node_loop` упал сам до `cancel.cancel()`, ошибку логируем как
-    /// warn и возвращаем `Ok(())` — узел не работает, "stop succeeded".
+    /// `node_loop` has no failure exit (`Infallible`); only its panic is an
+    /// error here.
     pub async fn stop(&self) -> Result<(), FfiError> {
         let state = self.state.lock().await.take().ok_or(FfiError::NotRunning)?;
         state.cancel.cancel();
         match state.join.await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => {
-                tracing::warn!(error = %e,
-                    "node_loop exited with error before stop — already not running");
-                Ok(())
-            }
             Err(e) => Err(FfiError::Transport(format!("node_loop panicked: {e}"))),
         }
     }
@@ -4884,9 +4879,6 @@ impl NodeApi {
         drop(guard);
         match state.join.await {
             Ok(Ok(())) => Ok(None),
-            Ok(Err(e)) => Err(FfiError::Transport(format!(
-                "node_loop exited before stop(): {e}"
-            ))),
             Err(e) => Err(FfiError::Transport(format!("node_loop panicked: {e}"))),
         }
     }
@@ -7723,7 +7715,7 @@ mod event_channel_closed_tests {
                 let _keep_channels_open_until_panic = (events_tx, receipts_tx);
                 panic!("simulated node_loop crash — event_channel_closed_tests");
                 #[allow(unreachable_code)]
-                Ok::<(), anyhow::Error>(())
+                Ok::<(), std::convert::Infallible>(())
             });
 
             *api.events_rx.lock().await = Some(events_rx);
@@ -7992,7 +7984,7 @@ mod roster_post_queue_overflow_tests {
         }
         *api.state.lock().await = Some(RunState {
             cancel: CancellationToken::new(),
-            join: tokio::spawn(std::future::pending::<anyhow::Result<()>>()),
+            join: tokio::spawn(std::future::pending::<Result<(), std::convert::Infallible>>()),
             commands_tx,
         });
         commands_rx

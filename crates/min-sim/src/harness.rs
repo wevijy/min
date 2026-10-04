@@ -219,7 +219,10 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
                     shutdown: Some(cancel.clone()),
                     commands: Some(cmd_rx),
                 };
-                (tokio::spawn(node_loop(iface, ctx)), None)
+                (
+                    tokio::spawn(async move { Ok(node_loop(iface, ctx).await?) }),
+                    None,
+                )
             }
         };
 
@@ -373,7 +376,7 @@ async fn run_durable_node(
         ));
         let restart = loop {
             tokio::select! {
-                done = &mut join => return done?,
+                done = &mut join => return Ok(done??),
                 Some(command) = commands.recv() => {
                     let _ = cmd_tx.send(command).await;
                 }

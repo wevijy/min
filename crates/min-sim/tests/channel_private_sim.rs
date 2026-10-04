@@ -37,7 +37,7 @@ struct Node {
     cmd_tx: mpsc::Sender<NodeCommand>,
     ev_rx: mpsc::Receiver<NodeEvent>,
     cancel: CancellationToken,
-    join: tokio::task::JoinHandle<anyhow::Result<()>>,
+    join: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
     /// `lxmf.delivery` address: what an invite names.
     lxmf: [u8; ADDRESS_LEN],
 }

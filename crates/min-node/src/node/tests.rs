@@ -11241,3 +11241,14 @@ mod bundle_relay_node_tests {
         assert_eq!(started(&alice), 1, "B is asked again");
     }
 }
+
+/// TASK-167 row E: a store that does not open says which file, as a field
+/// the caller can read, not only as text.
+#[test]
+fn open_store_error_names_the_path() {
+    let dir = std::env::temp_dir();
+    let Err(err) = open_store(&dir, [0u8; 32]) else {
+        panic!("a directory is not a database");
+    };
+    assert_eq!(err.path, dir);
+}
