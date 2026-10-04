@@ -193,6 +193,15 @@
 //! Queued counts the Welcome too. The four catch-ups go as four envelopes
 //! onto the node.
 //!
+//! Under load (6 runs in parallel, 2026-10-04) B can come back from its
+//! restart at 61 s without A's binding on disk (UNCONFIRMED why: the write
+//! racing the paused clock is the reading). It then refuses the four node
+//! copies as too big to hold from a sender it cannot verify, pulls A's
+//! bundle, and takes A's resend at 1 132 090 ms: 11 of 36 seed-runs. Before
+//! the Resource path pulled the sender's bundle, those runs delivered 0 —
+//! nothing pulled A's bundle once the co-member pre-pull was gone (7 of 12
+//! runs red; 0 of 12 with the pre-pull back).
+//!
 //! # Scene (м), measured 2026-10-04, seeds 1–3, three runs
 //!
 //! B restarts at 60 s without its pair and prekey sidecars, so it issues
@@ -209,6 +218,25 @@
 //! hold in every run. A has a path to B, so it pulls part B from B itself
 //! and never asks the storage node (`bundle_cached_asked` 0): whether the
 //! node still holds the old part B is not read here.
+//!
+//! # Scene (е) at reduced scale, measured 2026-10-04, seed 1, one run per arm
+//!
+//! A creates a group of 20 nodes new to it, all behind one relay and
+//! storage node, and sends at 300 s. 20 is past A's own answers per
+//! previous hop and window (16), the spec's 100 too slow for the gate.
+//!
+//! | arm | delivered | most pulls a member started | bundles the node gave | busy from members |
+//! |---|---|---|---|---|
+//! | base | 20 | 21 | 220 | 200 |
+//! | a held message does not ask the storage node | **16** | 24 | 80 | 113 |
+//! | the held sends' loop ignores busy | 20 | 21 | 232 | 212 |
+//! | members pull each other's bundles ahead (the kp_req tick, as before) | 20 | **128** | 220 | 320 |
+//!
+//! The held sends' guard does not show here: with the storage node behind
+//! them, held sends bind before their pull dies. It is held by the
+//! `min-node` test `an_owners_busy_holds_the_direct_pull_until_the_time_it_named`.
+//! At 30 members over 600 s before the fixes: 16 delivered, up to 405
+//! pulls per member, about 255 busy answers from each.
 
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
@@ -1559,4 +1587,90 @@ fn a_peer_that_lost_its_slots_is_reached_through_part_b_from_itself() {
             "seed {seed}: part B came from B, not from the node's copy"
         );
     }
+}
+
+/// Members of scene (е): more than the owner answers about itself per
+/// previous hop in one window (`DEFAULT_BUNDLE_SERVE_SELF_PER_HOP` = 16).
+const NEW_MEMBERS: u32 = 20;
+
+/// (е) at reduced scale: A(0) creates a group of [`NEW_MEMBERS`] nodes new
+/// to it, all behind one relay and storage node R(1) (`star`, hub 1), and
+/// sends one message. Every member pulls A's bundle through R, so A's own
+/// answers share one hop's budget.
+fn scene_new_members() -> String {
+    let members: Vec<String> = (2..NEW_MEMBERS + 2).map(|n| n.to_string()).collect();
+    format!(
+        "schema_version = 1\nname = \"pair_new_members\"\nseed = 1\nnodes = {}\n\
+         duration_ms = 400000\n\n[topology]\nkind = \"star\"\nhub = 1\n\n[link]\npreset = \"tcp_lan\"\n\n\
+         [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [0, {}]\n\n\
+         [[schedule]]\nat_ms = 60000\naction = \"group_create\"\nnode = 0\nmembers = [{}]\nname = \"pair-scene\"\n\n\
+         [[schedule]]\nat_ms = 300000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+         [node_config]\nself_announce_interval_secs = 30\nrelay = [1]\n",
+        NEW_MEMBERS + 2,
+        members.join(", "),
+        members.join(", "),
+    )
+}
+
+/// One run of scene (е): how many members received the message, and the
+/// node metrics after the stop.
+fn run_new_members() -> (u32, Vec<MetricsSnapshot>) {
+    let loaded = load_scenario_str(&scene_new_members()).expect("scene parses");
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime")
+        .block_on(async {
+            let config_fn = |id: NodeId| min_sim::runner::node_config(&loaded, id);
+            let mut run = spawn_scenario(SpawnArgs {
+                scenario: &loaded.scenario,
+                config_fn: &config_fn,
+            })
+            .expect("scene starts");
+            let mut received = std::collections::BTreeSet::new();
+            let deadline = Duration::from_millis(loaded.scenario.duration_ms);
+            let _ = tokio::time::timeout(deadline, async {
+                while let Some((who, _, ev)) = run.next_event().await {
+                    if let NodeEvent::GroupMessageReceived { .. } = ev {
+                        received.insert(who.0);
+                    }
+                }
+            })
+            .await;
+            let report = run.shutdown().await;
+            (received.len() as u32, report.node_metrics)
+        })
+}
+
+/// (е): the members past A's budget answered busy take A's bundle from the
+/// storage node, nobody restarts a pull its owner said busy to, and nobody
+/// pulls the bundles of members it has nothing for: the message reaches all
+/// [`NEW_MEMBERS`], with each member starting at most one pull per other
+/// node.
+#[test]
+fn new_members_past_the_owners_busy_take_its_bundle_from_the_storage_node() {
+    let (delivered, metrics) = run_new_members();
+    let a = &metrics[A as usize];
+    let members = &metrics[2..];
+    let pulls = members.iter().map(|m| m.pq_bundle_pull_started);
+    let cached_bound: u64 = members.iter().map(|m| m.bundle_cached_bound).sum();
+    let busy_sent: u64 = members.iter().map(|m| m.bundle_busy_sent).sum();
+    println!(
+        "delivered={delivered} A busy sent={} queued={} dropped ttl={} cap={} \
+         members: pulls max={:?} cached bound={cached_bound} busy sent={busy_sent}",
+        a.bundle_busy_sent,
+        a.needs_bundle_queued,
+        a.needs_bundle_dropped_ttl,
+        a.needs_bundle_dropped_cap,
+        pulls.clone().max(),
+    );
+    assert_eq!(delivered, NEW_MEMBERS, "every member received the message");
+    assert_eq!(a.needs_bundle_dropped_ttl + a.needs_bundle_dropped_cap, 0);
+    assert!(cached_bound > 0, "the storage node gave bundles out");
+    assert!(
+        pulls.clone().all(|n| n <= u64::from(NEW_MEMBERS) + 1),
+        "a pull per other node at most: {:?}",
+        pulls.collect::<Vec<_>>()
+    );
 }
