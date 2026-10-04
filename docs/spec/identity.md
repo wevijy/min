@@ -255,8 +255,9 @@ of a peer that is known only by its core keys.
 ## 7. PQ bundle
 
 The ML-DSA key and the signed prekey do not fit in an announce. A node fetches
-them on demand from the peer over a classic Link, carried in a Resource
-transfer.
+them on demand over a Link, carried in a Resource transfer: from the peer
+itself, or, when the peer cannot be reached, from a node that holds a copy of
+its bundle (§7.5).
 
 The bundle is split into two parts:
 
@@ -271,26 +272,33 @@ The bundle is split into two parts:
 | Field | Size | Value |
 |---|---|---|
 | prefix | 1 | `0xC2` (`PQ_BUNDLE_REQUEST_PREFIX`) |
-| ver | 1 | `2` (`PQ_BUNDLE_SPLIT_VER`) |
-| want | 1 | `0x01` = part A (verify), `0x02` = part B (prekey) |
+| ver | 1 | `3` (`PQ_BUNDLE_REQUEST_VER`) |
+| want | 1 | `0x01` = part A (verify), `0x02` = part B (prekey), `0x03` = the whole bundle (`Cached`, §7.5) |
 | dest_hash | 24 | The address whose bundle is requested |
+| challenge | 10 | Random bytes chosen by the asker, fixed for the whole pull (`FRESHNESS_LEN`) |
 
-The request is 27 bytes in total (`PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN`). It is
-sealed with the Link key.
+The request is 37 bytes in total (`PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN`). It is
+sealed with the Link key. The request version is separate from the version of
+the parts it asks for (`PQ_BUNDLE_SPLIT_VER`, still 2).
 
 A decoder MUST reject a request with:
 
-- a length other than 27;
+- a length other than 37;
 - a wrong prefix;
-- a version other than 2;
+- a version other than 3;
 - an unknown `want` code.
 
-A node answers only for its own addresses:
+A node answers for its own addresses:
 
-- its delivery address answers both parts;
+- its delivery address answers all three `want` codes;
 - its propagation address answers part A only.
 
-Requests for any other address are ignored.
+When the owner answers part B, or the whole bundle, about itself, it puts the
+asker's challenge into part B's `freshness` field (§7.3). A request with
+`want = 0x03` for an address that is not the node's own is answered from the
+node's bundle cache when the node has the right to answer (§7.5). Every other
+request for a foreign address is ignored. A request that is within the right
+but past the node's serve limits is answered "busy" (§7.5).
 
 Pull timing is controlled by two timeouts:
 
@@ -334,7 +342,7 @@ carried a static identity-derived prekey, is no longer accepted.
 | 0 | prefix | 1 | `0xC4` |
 | 1 | ver | 1 | `3` |
 | 2 | name_hash | 10 | |
-| 12 | freshness | 10 | 5 random bytes ‖ 5 low bytes of Unix seconds, big-endian |
+| 12 | freshness | 10 | The asker's challenge (§7.1) when the owner answers a request about itself; 10 random bytes in the bundle pushed to a storage node (§7.5); 5 random bytes ‖ 5 low bytes of Unix seconds, big-endian, in an intro card (§7.4) |
 | 22 | valid_until | 8 | Unix seconds, big-endian |
 | 30 | spk_x25519 | 32 | X25519 half of the signed prekey |
 | 62 | spk_mlkem_ek | 1568 | ML-KEM-1024 encapsulation key of the signed prekey |
@@ -369,6 +377,20 @@ failure:
 4. The Ed25519 signature verifies. Otherwise it MUST reject with `BadSignature`.
 5. The ML-DSA-65 signature verifies. Otherwise it MUST reject with
    `BadMldsaSignature`.
+
+After the signatures, the node checks the prekey's age against what it holds.
+Part B may come from a node other than the owner (§7.5), so these checks apply
+to every source:
+
+6. `valid_until` is not later than `now + T + 1 day`, where `T` is the rotation
+   period (`PREKEY_ROTATION_PERIOD_SECS`) and 1 day is the clock skew
+   (`PAIR_CLOCK_SKEW_SECS`). Otherwise it MUST reject with `Future`. An honest
+   owner cannot have issued a later one. The owner's own answer is checked as
+   well.
+7. If `freshness` equals the challenge of this pull, the owner issued part B
+   after the request. It replaces the held prekey whatever its `valid_until`.
+8. Otherwise, a `valid_until` older than the held one MUST be rejected with
+   `Rollback`. An equal one changes nothing.
 
 On success, the node stores the signed prekey in the peer record: `spk_x25519`,
 `spk_mlkem_ek`, and `valid_until`. The meaning of `valid_until` is specified in
@@ -407,6 +429,127 @@ The receiver MUST reject a card in these cases:
 
 Nothing is written unless every check passes.
 
+### 7.5 Cache answer and bundles of other nodes
+
+A bundle is self-verifying: part A closes the address equation over the core
+keys, and part B is signed by the identity part A binds. So a node can hand
+out another node's bundle without being trusted, and an asker can reach a peer
+that is offline or has no path. A request with `want = 0x03` (§7.1) asks for
+the whole bundle in one answer:
+
+| Field | Size | Value |
+|---|---|---|
+| prefix | 1 | `0xC9` (`PQ_BUNDLE_CACHED_PREFIX`) |
+| core_pub | 64 | Core keys of the owner; the asker may never have heard its announce |
+| len_a | 2 | Length of part A, big-endian; MUST be 1964 |
+| part_a | 1964 | As in §7.2 |
+| part_b | 5003 | As in §7.3 |
+
+The answer is 7034 bytes in total (`PQ_BUNDLE_CACHED_WIRE_LEN`) and travels as
+a Resource on the Link the request came on. The owner answers `want = 0x03`
+about itself in the same layout, with the asker's challenge in part B.
+
+The asker takes a cache answer only for a question it asked on that Link.
+It MUST reject the answer:
+
+- with a length other than 7034, a prefix other than `0xC9`, or `len_a` other
+  than 1964;
+- if the core keys are invalid;
+- if part A does not verify against the requested address over `core_pub`
+  (§7.2);
+- if part B fails any check of §7.3, including the future ceiling and the
+  forward-only rule.
+
+A peer known by nothing but its address is bound by such an answer as well.
+
+**Busy answer.** A request that the node has the right to answer, but that is
+past its serve limits, gets `0xCA ‖ retry_after(2, BE)`, 3 bytes
+(`PQ_BUNDLE_BUSY_PREFIX`, `PQ_BUNDLE_BUSY_WIRE_LEN`). It is Link data in the
+request's own context. `retry_after` is the number of seconds to the end of
+the current serve window, at least 1. The request is not counted as served on
+that Link, so the asker may repeat it.
+
+**What is kept.** A node keeps every bundle it has verified and bound, from a
+direct pull or from a cache answer, in the table `pq_bundle_cache` (migration
+`0040`). The table holds public keys and signatures only. It is not sealed and
+works on a locked store. A row records its source:
+
+| Source | Meaning | Rule |
+|---|---|---|
+| `Owner` | The owner answered about itself (part B carries the challenge) | Replaces the held row whatever its `valid_until` |
+| `ClientPush` | A client pushed its own bundle onto its storage node | Replaces the held row whatever its `valid_until` |
+| `Relayed` | Any other source | Forward only: an older `valid_until` is refused, an equal one changes nothing |
+
+The table holds at most 1024 rows on a phone (`BUNDLE_CACHE_MAX_PHONE`) and
+8192 in the propagation role (`BUNDLE_CACHE_MAX_NODE`). A new row evicts the
+least recently used one. In the propagation role a row that a client pushed
+within the rotation period `T` is not evicted; when the table is full of such
+rows, a new push is refused (`bundle_cache_refused_full`).
+
+**Push.** A client pushes its own bundle onto its storage node as a Resource
+on the sync Link, once that Link is post-quantum. It pushes again only when
+part B changes; what was pushed is remembered in memory, so a restart pushes
+again. The storage node keeps a push only:
+
+- on a sync Link whose verified peer is the client;
+- if the bundle verifies for that client's address;
+- if part B is not past the future ceiling (§7.3 step 6).
+
+**Who is answered.** A node answers `want = 0x03` about an address that is not
+its own only when it has the right:
+
+- a node in the propagation role answers about its clients, from the rows they
+  pushed, to anyone with a Link;
+- any node answers from its cache about a member of a group it shares with
+  the asker, when the Link identified the asker.
+
+In both cases a row is handed out only while a sender would still take its
+part B ([prekey-rotation.md](prekey-rotation.md) §7). Without the right, the
+node stays silent: a "busy" answer would tell a stranger who is in a group
+with whom. One Link gets one answer per address and `want`.
+
+**Serve limits.** Once the right is settled, the answer spends a budget. The
+budget is section `[bundle_serve]` of the node config. Its window is fixed, not
+sliding: it opens on the first request that reaches the limits after the
+previous window ended. The
+budget is spent when the answer is decided, before the Resource starts.
+
+| Key | Default | Bounds |
+|---|---|---|
+| `window_secs` | 600 (`DEFAULT_BUNDLE_SERVE_WINDOW_SECS`) | The window |
+| `self_per_hop` | 16 | Answers about the node's own address, per previous hop |
+| `answers_per_link` | 16 | Answers about clients per Link, to an asker the Link did not identify |
+| `client_bytes` | 8 000 000 | Bytes about clients, per identified asker |
+| `node_bytes` | 64 MiB | Bytes about clients, in all |
+| `member_answers_per_link` | 16 | Answers about group members, per Link |
+| `member_answers` | 64 | Answers about group members, in all |
+
+Answers about the node's own address have a budget of their own, so questions
+about others never use up the owner's direct answer. An identified asker gets
+an equal share of `node_bytes` less what the unidentified askers spent, at
+most `client_bytes`. The unidentified askers share a pool of a quarter of
+`node_bytes` (`ANON_SHARE_DIVISOR`), in equal parts per previous hop.
+
+**Where the asker looks.** A node waiting for a peer's bundle asks, in order:
+
+1. the owner, directly (§7.1);
+2. its storage node, over its live sync Link, with `want = 0x03`. It does so
+   when there is no path to the owner, when the direct pull made no progress
+   for `PQ_BUNDLE_PULL_TTL`, or when the owner answered "busy". One address is
+   asked at most once per `CACHED_ASK_WINDOW` (10 minutes), or again when a
+   "busy" answer said;
+3. a member of a group it shares with the peer, the nearest one with a path.
+   This happens when the first two sources have not answered. The Link goes
+   to the member's delivery destination and is raised post-quantum from the
+   start (`ClientLeg::BundlePull` over `PqLeg::Delivery`). A member that stays
+   silent is not asked about that peer again within the window. A member that
+   answered "busy" is asked again when it said, and the next member is asked
+   meanwhile.
+
+Counters: `bundle_cached_asked`, `bundle_cached_bound`, `bundle_member_asked`,
+`bundle_busy_sent`, `bundle_busy_heard`, `bundle_part_b_future`,
+`bundle_part_b_rollback`, `bundle_cache_refused_full`.
+
 ## 8. Wire crypto suites
 
 The suite tags are defined in one module, `min_crypto::suite`.
@@ -421,8 +564,10 @@ The cutover was hard: the wire does not negotiate a classic suite.
 
 The tag names the AEAD, not the key agreement behind its key. Some keys come
 from a hybrid X25519 + ML-KEM-1024 agreement (the offline envelope, §9.2; an
-upgraded Link, [link-pq-upgrade.md](link-pq-upgrade.md)); others from X25519
-alone (the identity envelope, §8.2; a Link that is not upgraded).
+upgraded Link, [link-pq-upgrade.md](link-pq-upgrade.md)). The one-packet pair
+envelope (§8.2) combines a fresh X25519 exchange with a pair secret that
+travelled once under ML-KEM-1024. A Link that is not upgraded rests on X25519
+alone.
 
 AES-256-CBC + HMAC-SHA256 (the RNS "Token") still exists in the code in one
 role, and it is not a wire suite: at-rest sealing (§10).
@@ -452,22 +597,98 @@ breaks authentication. This blocks downgrade by rewriting the tag.
 The HKDF helper is HKDF-SHA256. A missing or empty salt is replaced by 32 zero
 bytes.
 
-### 8.2 Identity envelope
+### 8.2 Pair envelope
 
-This is one-shot encryption to an identity's X25519 key:
+A single packet to a peer is sealed under a *pair*: a 32-byte secret
+(`PAIR_SEED_LEN`) that the sender chose for that one recipient and handed over
+once, under ML-KEM-1024. The design is in
+[plans/pq-pair-envelope.md](../../plans/pq-pair-envelope.md).
 
 ```
-wire = eph_x25519_pub(32) ‖ AEAD wire (§8.1)
-key  = HKDF-SHA256(ikm = X25519(eph, recipient), salt = recipient identity hash,
-                   info = "min-identity-envelope-aead-v2", L = 32)
-aad_context = eph_x25519_pub
+wire = eph_x25519_pub(32) ‖ hint(8) ‖ AEAD wire (§8.1)
+
+pair_id  = HKDF(pair_seed, info = "min-pair-id-v1", L = 8)
+x_ss     = X25519(eph, recipient identity X25519)             -- MUST be contributory
+hint     = pair_id XOR HKDF(x_ss, info = "min-pair-hint-v1", L = 8)
+pair_key = HKDF(pair_seed, info = "min-pair-key-v1", L = 32)
+key      = HKDF(ikm = x_ss ‖ pair_key, salt = recipient identity hash,
+                info = "min-pair-envelope-v1" ‖ pair_id, L = 32)
+aad_context = eph_x25519_pub ‖ hint
 ```
 
-The receiver MUST reject a non-contributory DH result and an envelope that is
-too short.
+- The envelope adds 81 bytes (`PAIR_ENVELOPE_OVERHEAD`;
+  `min_packet::mtu::SINGLE_ENVELOPE_OVERHEAD`), so one packet carries 367
+  bytes of plaintext (`ENCRYPTED_MDU`).
+- The key needs both halves. Breaking X25519 yields `x_ss` but not
+  `pair_key`.
+- The hint is masked with a fresh `x_ss`, so two envelopes of one pair do not
+  share a visible identifier.
 
-This envelope is classical: it has no ML-KEM half. The hybrid one-shot
-construction is the offline envelope (§9.2).
+**Pair transfer.** The seed travels inside an offline envelope (§9.2) to the
+recipient's signed prekey. The envelope body is a pair body instead of plain
+LXMF:
+
+```
+pair_body = 0xC8 ‖ ver = 1 ‖ established_at(8, BE) ‖ pair_seed(32) ‖ bind_sig(64) ‖ lxmf_wire
+bind_sig  = Ed25519_sender("min-pair-bind-v1" ‖ recipient_dest ‖ established_at ‖ SHA-256(pair_seed))
+```
+
+The recipient delivers the message either way. It takes the pair only if all
+of these hold:
+
+- the envelope was opened by a prekey slot, not by epoch 0
+  (`pair_refused_legacy_epoch`);
+- the LXMF message that rode along verifies as its sender's. The pair waits
+  with the message while the sender's bundle is fetched;
+- `bind_sig` verifies under that sender's key for this destination;
+- `now − PAIR_LIFETIME_SECS < established_at ≤ now + PAIR_CLOCK_SKEW_SECS`;
+- the sender is not blocked;
+- the inbound pair registry has room: at most 4096 pairs (`INBOUND_PAIR_MAX`),
+  a quarter of them from strangers, and 2 per sender
+  (`INBOUND_PAIRS_PER_SENDER`).
+
+**Pair ack.** The recipient answers
+`pair_id ‖ HKDF(pair_seed, info = "min-pair-ack-v1", L = 16)`, 24 bytes
+(`PAIR_ACK_LEN`), under context `CONTEXT_PAIR_ACK` (`0x14`). The ack holds no
+secret and cannot be forged without the seed.
+
+- If the transfer came over a Link whose verified peer is the sender, the ack
+  is sealed with that Link's key.
+- Otherwise it goes open, as a single Data packet to the sender's delivery
+  address.
+- A repeated transfer of a pair already held is acked at most once per
+  `PAIR_REACK_MIN_MS` (5 s) per peer.
+- An upgraded Link that proves the peer repeats the acks of its live pairs.
+
+The sender seals single packets under a pair only after its ack.
+
+**Lifetime.** A pair expires at
+`min(established_at + PAIR_LIFETIME_SECS, accept_until)`. `PAIR_LIFETIME_SECS`
+is `T + G` ([prekey-rotation.md](prekey-rotation.md) §2), and `accept_until`
+belongs to the prekey slot that opened the transfer. An expired pair opens
+nothing. Both sides erase expired pairs on the hourly prekey tick. When and to
+which prekey a sender carries a new pair is in
+[prekey-rotation.md](prekey-rotation.md) §7.
+
+**Receiving a single packet.** A Data packet to the node's delivery
+destination opens only as a pair envelope under a live inbound pair. The
+receiver:
+
+1. MUST reject an envelope shorter than 81 bytes and a non-contributory
+   `x_ss`.
+2. Unmasks the hint and looks the pair up. If it holds no such pair, it MUST
+   drop the packet (`pair_envelope_unknown_pair`).
+3. MUST reject an authentication failure.
+4. Checks the 24-byte nonce against the replay cache, after the open. The
+   nonce is recorded under domain byte `0x02`, apart from the Link nonces.
+5. MUST drop the message if its LXMF `source_hash` is not the pair's sender
+   (`pair_envelope_source_mismatch`). A pair id is public once acked, so the
+   hint alone names nobody.
+
+The classic identity envelope (`eph ‖ AEAD` under
+`"min-identity-envelope-aead-v2"`, X25519 only) left the wire. The module
+`min_crypto::identity_crypto` still exists but has no caller outside its own
+tests, and the receiver has no path that opens it.
 
 ### 8.3 Link encryption
 
@@ -565,8 +786,8 @@ in [prekey-rotation.md](prekey-rotation.md).
 | Identity hash input | `X25519_pub ‖ Ed25519_pub` | also the ML-DSA-65 key |
 | Announce | Carries public key, optional ratchet key, signature | Slim layout (§6). No ratchet key, no PQ material |
 | Announce with changed key for known address | Rejected | Route not updated (core-key pinning). With a known ML-DSA key the address is recomputed and a mismatch is rejected |
-| Identity encryption | AES-CBC Token (+ AES-128 fallback) | XChaCha20-Poly1305 under suite tag `0x02`; classic removed |
-| Destination ratchets (`RATCHET_*`) | Present | Not ported. Forward secrecy comes from MLS sessions and from signed prekey rotation |
+| Identity encryption | AES-CBC Token (+ AES-128 fallback) | Single packets go under the pair envelope (§8.2): XChaCha20-Poly1305 under suite tag `0x02`, keyed by a fresh X25519 exchange and a pair secret carried once under ML-KEM-1024; classic removed |
+| Destination ratchets (`RATCHET_*`) | Present | Not ported. Forward secrecy comes from MLS sessions, from signed prekey rotation, and from pairs that expire with the prekey slot that carried them (§8.2) |
 | Recovery | Identity file only | BIP39 phrase → HKDF → keys (§4) |
 | Private key file | 64 bytes | Same 64 bytes, same order |
 | Truncated hash for other ids | 16 bytes | 16 bytes (unchanged) |
@@ -603,14 +824,21 @@ in [prekey-rotation.md](prekey-rotation.md).
 | Suite tags | `min_crypto::suite::{SUITE_TAG_XCHACHA_PQ_HYBRID, SUITE_TAG_CLASSIC_RNS_CBC, CryptoSuite}` |
 | AEAD | `min_crypto::aead::{AEAD_NONCE_LEN, AEAD_TAG_LEN, AEAD_MIN_WIRE_LEN}` |
 | HKDF | `min_crypto::hkdf_kdf` |
-| Identity envelope | `min_crypto::identity_crypto` |
+| Pair envelope | `min_crypto::pair_envelope::{PAIR_SEED_LEN, PAIR_ID_LEN, PAIR_ENVELOPE_OVERHEAD, PAIR_ACK_LEN, seal, open, pair_ack}`; budget `min_packet::mtu::{SINGLE_ENVELOPE_OVERHEAD, ENCRYPTED_MDU}` |
+| Pair transfer, lifetime, registry | `min_ratchet::pair_secret::{PAIR_BODY_MAGIC, PAIR_BODY_VER, PAIR_CLOCK_SKEW_SECS, PAIR_LIFETIME_SECS, prekey_fits_pair}`; `min_ratchet::pair_registry::{INBOUND_PAIR_MAX, INBOUND_PAIRS_PER_SENDER}` |
+| Pair on the node | `min_node::pair_send` (seal funnel), `min_node::pair_intake` (taking a transfer), `open_under_pair` in [crates/min-node/src/handlers.rs](../../crates/min-node/src/handlers.rs) |
+| Retired identity envelope | `min_crypto::identity_crypto` (no caller outside its own tests) |
 | Link encryption | `min_crypto::link` |
 | At-rest sealing | `min_crypto::at_rest::DEK_LEN`, [crates/min-crypto/src/at_rest.rs](../../crates/min-crypto/src/at_rest.rs); prekey sidecar domain `min_store::own_prekeys::OWN_PREKEYS_DOMAIN` |
 | Announce | `min_packet::announce::{MIN_ANNOUNCE_LEN_HEADER1, MAX_APP_DATA_LEN, CONTEXT_NONE, CONTEXT_PATH_RESPONSE}` in [crates/min-packet/src/announce.rs](../../crates/min-packet/src/announce.rs) |
 | Core-key pinning | `pinned_core_key` in [crates/min-node/src/handlers.rs](../../crates/min-node/src/handlers.rs) |
-| PQ bundle wire | `min_ratchet::pq_bundle::{PQ_BUNDLE_REQUEST_PREFIX, PQ_BUNDLE_SPLIT_VER, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_B_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN, PQ_BUNDLE_PART_B_VER, PQ_BUNDLE_PART_B_WIRE_LEN, PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN, FRESHNESS_LEN, VALID_UNTIL_LEN, SPK_X25519_LEN, PqBundleWant}` |
+| PQ bundle wire | `min_ratchet::pq_bundle::{PQ_BUNDLE_REQUEST_PREFIX, PQ_BUNDLE_REQUEST_VER, PQ_BUNDLE_SPLIT_VER, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_B_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN, PQ_BUNDLE_PART_B_VER, PQ_BUNDLE_PART_B_WIRE_LEN, PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN, FRESHNESS_LEN, VALID_UNTIL_LEN, SPK_X25519_LEN, PQ_BUNDLE_CACHED_PREFIX, PQ_BUNDLE_CACHED_WIRE_LEN, PQ_BUNDLE_BUSY_PREFIX, PQ_BUNDLE_BUSY_WIRE_LEN, PqBundleWant, PqBundleCached}` |
 | PQ bundle on the node, intro card | `min_node::pq_bundle_session::{PQ_BUNDLE_PULL_TTL, PQ_BUNDLE_PULL_HARD_TTL, own_bundle_dest, bind_verified_part_a, bind_verified_part_b, INTRO_CARD_MAGIC, INTRO_CARD_VER, INTRO_CARD_NAME_MAX, bind_verified_intro_card}` |
 | Eager part B switch | `min_node::config::DEFAULT_PQ_BUNDLE_EAGER_PREKEY` |
+| Part B ceiling and forward-only, cache answer bind | `min_node::pq_bundle_session::{part_b_ceiling, bind_verified_part_b, bind_verified_cached, serve_own_cached}` |
+| Bundle cache | `min_store::bundle_cache` ([crates/min-store/src/bundle_cache.rs](../../crates/min-store/src/bundle_cache.rs)); limits `min_node::bundle_relay::{BUNDLE_CACHE_MAX_PHONE, BUNDLE_CACHE_MAX_NODE, CACHED_ASK_WINDOW}` |
+| Serve limits | `min_node::bundle_serve`; defaults `min_node::config::DEFAULT_BUNDLE_SERVE_*` |
+| Asking a group member | `min_node::member_pull`; node side in [crates/min-node/src/node/bundle_relay.rs](../../crates/min-node/src/node/bundle_relay.rs) |
 | PQXDH | `min_ratchet::pqxdh::{PQXDH_INFO, PQXDH_WIRE_VERSION, PQXDH_BUNDLE_WIRE_LEN, PQXDH_RESPONSE_WIRE_LEN, LINK_HANDSHAKE_CONTEXT_LEN, OFFLINE_SEAL_INFO, OFFLINE_MLKEM_KEYGEN_INFO, derive_static_mlkem_from_seed}` |
 | Offline envelope | `min_ratchet::offline_envelope`; `min_crypto::propagation::{PROPAGATION_ENVELOPE_PREFIX, PROPAGATION_ENVELOPE_VER_PQ, PROPAGATION_ENVELOPE_VER_PQ_STAMPED, ENVELOPE_STAMP_LEN}` |
 | Tests | `crates/min-identity/src/lib.rs` (tests module), `crates/min-ratchet/src/pq_bundle.rs` (layout and cutover tests), `crates/min-node/src/pq_bundle_session.rs` (intro card tests) |

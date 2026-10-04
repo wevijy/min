@@ -45,7 +45,7 @@ They are listed bottom-up.
 | Crate | What it holds |
 |---|---|
 | `min-identity` | Keys (X25519, Ed25519, ML-DSA-65); identity, name and destination hashing. |
-| `min-crypto` | Wire AEAD and suite tags, HKDF, the identity envelope, Link key derivation, at-rest sealing, the `n1` obfuscation handshake. |
+| `min-crypto` | Wire AEAD and suite tags, HKDF, the one-packet pair envelope, Link key derivation, at-rest sealing, the `n1` obfuscation handshake. |
 | `min-packet` | Packet formats: headers, announces, path requests, Link request/proof, Resource and Channel envelopes, HDLC framing, MTU arithmetic. |
 | `min-path` | Path table: the next hop, the hop count and the expiry for each known destination. |
 | `min-transport` | Interfaces: TCP client/server, AutoInterface (LAN multicast), BLE fragmentation, IFAC, the `n1`/`t1` wrappers, and the fan-out `MultiTransport`. |
@@ -147,7 +147,7 @@ buffers at most `MAX_PENDING_FRAME` (64 KiB) of an unfinished frame.
 usable payload sizes derive from it in `min_packet::mtu`:
 
 - `MDU` is 448 for a single packet;
-- `ENCRYPTED_MDU` is 375 inside an identity envelope;
+- `ENCRYPTED_MDU` is 367 inside the one-packet pair envelope;
 - `LINK_MDU` is 414 inside a Link.
 
 A relay grows a packet by one address (`RELAY_GROWTH` = `ADDRESS_LEN`) when
@@ -204,7 +204,7 @@ requests and packets:
 A phone that only chats does not carry other people's traffic unless its
 owner turns this on.
 
-### 3.4 The wire cipher and the identity envelope
+### 3.4 The wire cipher and the pair envelope
 
 `min_crypto::suite` defines the suite tag byte. It is the first byte of every
 AEAD envelope and the first field of its AAD, so it cannot be downgraded
@@ -216,17 +216,34 @@ without breaking the tag.
 - Unknown tags fail closed.
 - The nonce is 24 bytes (`AEAD_NONCE_LEN`) and the tag 16 (`AEAD_TAG_LEN`).
 
-The **identity envelope** (`min_crypto::identity_crypto`) encrypts one packet
-to a recipient's static key:
+The **pair envelope** (`min_crypto::pair_envelope`) encrypts one packet to a
+peer under a *pair*: a 32-byte secret the sender chose for that recipient.
 
 ```text
-ephemeral_x25519_pub(32) ‖ suite_tag(1) ‖ nonce(24) ‖ ciphertext ‖ tag(16)
+ephemeral_x25519_pub(32) ‖ hint(8) ‖ suite_tag(1) ‖ nonce(24) ‖ ciphertext ‖ tag(16)
 ```
 
-The key is HKDF over an ephemeral X25519 exchange, under the info string
-`min-identity-envelope-aead-v2`. It is used for single packets that go
-without a Link: group fan-out and group control (section 3.8). Its key
-agreement is X25519 only. The PQ half comes from the layers above it.
+- The key is HKDF over a fresh ephemeral X25519 exchange with the
+  recipient's identity key **and** a key derived from the pair secret, under
+  the info string `min-pair-envelope-v1`.
+- The pair secret travelled once, inside an offline envelope to the
+  recipient's signed prekey, so under X25519 ∧ ML-KEM-1024. Breaking X25519
+  alone does not open the packet.
+- The 8-byte hint is the pair id masked with the fresh exchange. The
+  recipient uses it to find the pair without a trial per pair.
+- The recipient acknowledges a new pair with a 24-byte ack. The sender uses
+  the pair for single packets only after that ack. Until then, and for a pair
+  older than the rotation period, the message itself rides in an offline
+  envelope that carries a pair secret.
+- A pair expires with the prekey slot that carried it, at most 21 days
+  (`PAIR_LIFETIME_SECS`).
+
+It is used for every single packet to a peer that goes without a Link:
+direct messages, group fan-out and group control (section 3.8). The format
+and the receive rules are in
+[spec/identity.md §8.2](spec/identity.md#82-pair-envelope). The classic
+X25519-only identity envelope (`min-identity-envelope-aead-v2`) is no longer
+built or opened.
 
 ### 3.5 Links
 
@@ -380,8 +397,8 @@ pattern:
 4. Existing members receive the commit (`fan_out_group_commit`).
 
 A group message is encrypted once under the group's MLS epoch key. The same
-ciphertext goes to each member as a signed LXMF inside an identity envelope
-(`send_opportunistic`). Group control that does not fit one packet goes as a
+ciphertext goes to each member as a signed LXMF inside a pair envelope
+(`send_opportunistic`, section 3.4). Group control that does not fit one packet goes as a
 Resource over a Link when one is up. Otherwise it is cut into signed
 fragments (`send_group_meta_segmented`).
 
@@ -670,13 +687,16 @@ Measure on the side where the mechanism lives.
   from the first packet exists (`min_node::pq_link`) and is tested, but only
   a test sends `InitiatePqLink`. See
   [memo-pq-link-unwired.md](memo-pq-link-unwired.md).
-- **Groups are classical in key agreement.** Group MLS uses the X25519
-  ciphersuite with no PQXDH pre-shared key. KeyPackage requests, Welcomes
-  and group messages travel in the X25519-only identity envelope. The ML-DSA
-  key still gates who is recognised as a member. A PQ-protected Welcome over
-  a Link is not implemented. Channel posts, edits, deletions and leaving a
-  group use the same envelope; the complete list of classical traffic is in
-  [`SECURITY.md`](../SECURITY.md).
+- **Group MLS is classical in key agreement.** Group MLS uses the X25519
+  ciphersuite with no PQXDH pre-shared key, so the MLS epoch key itself has
+  no post-quantum half. The per-recipient envelope around it is hybrid:
+  KeyPackage requests, Welcomes, group messages, channel posts, edits,
+  deletions and leaving a group go in the pair envelope (section 3.4), whose
+  key needs the pair secret carried under ML-KEM-1024. The ML-DSA key still
+  gates who is recognised as a member. A PQ-protected Welcome over a Link is
+  not implemented. [`SECURITY.md`](../SECURITY.md) still describes this
+  traffic as resting on the X25519-only identity envelope; that list predates
+  the pair envelope.
 - **LXMF is signed with Ed25519 only.** ML-DSA signatures cover PQ bundle
   part B, channel cards, posts and invites, and the LINK-PQ-UPGRADE
   transcript, but not individual LXMF messages.

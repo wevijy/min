@@ -140,12 +140,23 @@ fresh first epoch. Envelopes sealed to lost slots are then unrecoverable.
 Envelopes sealed to epoch 0 still open (§6). The node then runs a rotation
 (§5.3).
 
+A locked store hides the file in the same way, but there the slots on disk are
+not lost. The node issues a fresh epoch in memory and keeps it unsaved. On
+unlock it lays the in-memory slots over the slots on disk instead of replacing
+them (§5.5).
+
 ### 5.3 Rotation and pruning
 
 `rotate_if_due(now)` performs two steps, in this order:
 
 1. **Issue.** If `now ≥ retire_at` of the current slot, append a new slot with
-   epoch `current + 1`, a fresh random seed, and `issued_at = now`.
+   epoch `current + 1`, a fresh random seed, and `issued_at = now`. A new slot
+   is also issued when the current slot's `issued_at` is more than
+   `PAIR_CLOCK_SKEW_SECS` (1 day) ahead of `now`, which means the clock went
+   back. Otherwise `retire_at` would put the rotation off by the whole drift,
+   and part B would keep carrying a slot from the future. The old slot still
+   opens until its own `accept_until`, so forward secrecy is put off by the
+   drift.
 2. **Prune.** Remove every slot other than the (possibly new) current one for
    which `now ≥ accept_until`. Its seed is zeroized at this point. This is the
    moment forward secrecy takes effect for that epoch.
@@ -173,7 +184,17 @@ The node calls rotation:
 
 - at boot;
 - on a periodic tick every hour (`PREKEY_ROTATION_TICK_SECS` = 3600 s);
+- on unlock (§5.5);
 - immediately before serving part B (§5.4).
+
+**Pairs are cut with their slots.** A pair
+([identity.md §8.2](identity.md#82-pair-envelope)) never outlives the slot that
+carried its seed. The sender caps its outbound pair at `valid_until + G` of the
+prekey it sealed the seed to. The receiver caps its inbound pair at
+`accept_until` of the slot that opened the transfer. Both also cap it at
+`established_at + T + G` (`PAIR_LIFETIME_SECS`). The same hourly tick erases
+expired pairs on both sides. That step runs separately from the rotation,
+which does nothing when no slot is due.
 
 ### 5.4 Serving part B
 
@@ -194,6 +215,14 @@ already in memory and does not depend on the DEK. The effect is that forward
 secrecy stops advancing while the device stays locked, and resumes on the next
 unlock (boot or tick). This is deliberate. Enforcing expiry here would turn a
 harmless pause in forward secrecy into delivery failures.
+
+Slots issued while the store was locked (§5.2) exist in memory only. On unlock,
+and on every tick after it until the save succeeds, the node lays them over the
+slots on disk (`settle_own_prekeys`, `OfflinePrekeyStore::laid_over`). The slots
+on disk come first; the in-memory slots follow as the newest, renumbered on
+from the disk's current epoch. Replacing the disk slots would drop the slots
+that envelopes already in flight were sealed to. Renumbering does not change
+the key in a slot. The rotation that waited for the store runs right after.
 
 A served `valid_until` can therefore be in the past. A peer that stores it
 behaves as described in §7.
@@ -217,6 +246,11 @@ fresh envelope costs one attempt, and only late envelopes pay for the search.
 Epoch 0 is kept for decryption so that mail sealed to the old static key before
 the cutover, and still waiting on a node, is not lost. No part B advertises
 epoch 0, so no new envelope is sealed to it by the offline path.
+A pair transfer opened by epoch 0 is refused
+([identity.md §8.2](identity.md#82-pair-envelope)), though its message is
+delivered. The node's own spool of messages received while the store is locked
+is sealed to the node's own epoch 0. The spool needs a key that exists while the
+store is locked and that rotation never prunes.
 (The identity-derived ML-KEM key is still used for other purposes; see
 [identity.md §4.2](identity.md#42-derived-post-quantum-keys).)
 
@@ -251,12 +285,71 @@ node pull part B whenever part A is proved, whether or not there is an intent.
 An SPK past its `valid_until` is used as is. This is safe for delivery for as
 long as the recipient still holds the slot, which is until
 `valid_until + G`, and longer if the recipient's device was locked (§5.5).
-The top-up pull covers only a *missing* SPK. A stale SPK is replaced only when
-a new part B arrives through some other exchange, such as a bundle pull or a
-Link upgrade. See §11.
+The top-up pull covers only a *missing* SPK. On the offline path a stale SPK
+is replaced only when a new part B arrives through some other exchange, such as
+a bundle pull or a Link upgrade. A message that needs a new pair pulls part B
+itself (§7.1). See §11.
 
 When a newer verified part B arrives, it overwrites the stored SPK. Binding
-part A again, or proving the identity again, keeps the stored SPK.
+part A again, or proving the identity again, keeps the stored SPK. Part B from
+any source passes the future ceiling and the forward-only rule
+([identity.md §7.3](identity.md#73-part-b)). Only a part B that carries the
+pull's challenge, issued by the owner after the request, replaces the stored
+SPK whatever its `valid_until`.
+
+### 7.1 Pairs
+
+Every message to a peer goes through one funnel (`seal_for_peer`), which picks
+the first option that applies:
+
+1. A confirmed pair younger than `T` seals a one-packet envelope
+   ([identity.md §8.2](identity.md#82-pair-envelope)).
+2. Otherwise the message carries a pair seed in an offline envelope to the
+   peer's SPK. This is the seed of an unconfirmed pair if one is pending, or
+   else a new one.
+3. If no SPK is fit to carry a pair, a confirmed pair that is older than `T`
+   but still live seals the message.
+4. Otherwise the message waits for the peer's bundle (`NeedsBundle`). Part B is
+   pulled from the owner, then from the storage node, then from a group member
+   ([identity.md §7.5](identity.md#75-cache-answer-and-bundles-of-other-nodes)).
+
+Unlike the offline path, the pair path checks `valid_until`. An SPK is fit to
+carry a pair only if all of these hold:
+
+- `now + PAIR_MIN_LIFE_SECS < valid_until + G − PAIR_EXPIRY_MARGIN_SECS`
+  (`prekey_fits_pair`; both values are 1 day), so a new pair gets at least a
+  day of life;
+- it is not epoch 0, that is, its X25519 half differs from the identity X25519
+  key;
+- its ML-KEM key is well-formed;
+- it has not been found stale (below).
+
+A cache hands out a part B only while it is fit by the same rule, so a cache
+never serves something a sender would refuse, and no loop of pulls follows.
+
+**Dead SPK.** A carrying envelope has no packet to prove; the pair ack proves
+it. The SPK is found stale when a number of transfers on it stay unacked past
+`PAIR_PROOF_WAIT` (30 s) and the peer has shown life since they were sent. A
+sign of life is a live packet or Link message from the peer, or an announce
+whose stamp is newer than any seen before the send. A stale SPK means the peer
+lost the slot while a cache still serves its part B (counter
+`pair_spk_stale`).
+
+- The threshold starts at 2 transfers (`PAIR_SPK_SUSPECT_AFTER`).
+- A stale SPK is unfit, so the transfers are sent again once a fit SPK arrives,
+  and part B is pulled meanwhile.
+- The suspicion ends only with part B from the owner itself: a direct pull, or
+  a cache answer whose part B carries the pull's challenge.
+- If the owner gives the same SPK again, the peer's threshold doubles, up to 8
+  (`PAIR_SPK_SUSPECT_MAX`), so lost acks do not pull part B in a loop.
+
+**Dead pair.** A message sent under a pair that stays unproven past
+`PAIR_PROOF_WAIT` while the peer has shown life since means the peer lost the
+pair. The sender drops the pair and sends again what it keeps for a resend
+(counters `pair_dead`, `pair_resent`). The next resend to the same peer backs
+off, starting at `PAIR_PROOF_WAIT` and doubling up to 1 hour
+(`PAIR_RESEND_BACKOFF_MAX`). Silence without a sign of life does not count as
+a verdict: the peer may simply be offline.
 
 ## 8. Intro card cutoff
 
@@ -348,16 +441,20 @@ count does not require a format change.
 
 ## 11. Not implemented
 
-- **Sender expiry policy.** The sender does not refetch a stale SPK when the peer
-  is reachable, does not count sends against an expired key, and does not fail a
-  send when the key is past `valid_until + G`. Today an expired key is used as is
-  (§7). The `valid_until` field documentation says a sender should treat the
-  key as stale from that moment; nothing enforces it.
+- **Sender expiry policy on the offline path.** On the offline path the sender
+  does not refetch a stale SPK when the peer is reachable, does not count sends
+  against an expired key, and does not fail a send when the key is past
+  `valid_until + G`. Today an expired key is used as is there (§7). The pair
+  path does enforce a policy (§7.1).
 - **Degradation counter.** No metric counts envelopes sealed to an overdue key.
 - **One-time prekeys.** No OPK pack (a separate part with its own prefix and an
   SPK id) exists; `PREKEY_OPK_COUNT` is 0.
-- **Node-distributed SPKs.** Propagation nodes do not hand out a recipient's
-  SPK. This was considered and rejected, not deferred.
+- ~~**Node-distributed SPKs.**~~ *Correction (TASK-170 step 7):* the earlier
+  decision against this was reversed. Nodes now hand out other nodes' bundles,
+  SPK included: a storage node serves its clients' bundles, and a phone serves
+  those of its group co-members
+  ([identity.md §7.5](identity.md#75-cache-answer-and-bundles-of-other-nodes)).
+  The bundle is self-verifying, so the serving node needs no trust.
 - **Retiring epoch 0.** Epoch 0 is still tried on every envelope that no live
   slot opens. There is no cutoff after which it is dropped.
 - **Stored epoch number.** The peer record has no epoch column, and the epoch is
@@ -390,6 +487,10 @@ count does not require a format change.
 | `PQ_BUNDLE_PART_B_WIRE_LEN` | 5003 |
 | `VALID_UNTIL_LEN` / `SPK_X25519_LEN` | 8 / 32 |
 | `INTRO_CARD_VER` | 2 |
+| `PAIR_CLOCK_SKEW_SECS` | 86 400 (1 day) |
+| `PAIR_LIFETIME_SECS` | `T + G` = 1 814 400 (21 days) |
+| `PAIR_MIN_LIFE_SECS` / `PAIR_EXPIRY_MARGIN_SECS` | 86 400 / 86 400 |
+| `PAIR_SPK_SUSPECT_AFTER` / `PAIR_SPK_SUSPECT_MAX` | 2 / 8 |
 
 ## 13. Code map
 
@@ -408,4 +509,9 @@ count does not require a format change.
 | Decline metric | `min_node::node::metrics` (`offline_seal_no_prekey`) |
 | Peer SPK storage | `min_store::known_dest` (`known_dest_prekey`) |
 | Migration | `crates/min-store/src/migrations/0031_known_dest_signed_prekey.sql` |
+| Locked-boot slots laid over the disk on unlock | `min_ratchet::prekey_rotation::OfflinePrekeyStore::laid_over`, `min_node::pq_bundle_session::settle_own_prekeys` |
+| Pair lifetime and fit prekey | `min_ratchet::pair_secret::{PAIR_LIFETIME_SECS, PAIR_MIN_LIFE_SECS, pair_expires_at, prekey_accept_until, prekey_fits_pair}`; prune `min_ratchet::pair_registry::PairRegistry::prune`, `min_node::node::ticks::on_pair_prune` |
+| Seal funnel | `min_node::pair_send::{seal_for_peer, PeerSeal}` |
+| Dead SPK, dead pair | `min_node::pair_proof` (`ProofWait`, `PAIR_PROOF_WAIT`, `PAIR_SPK_SUSPECT_AFTER`, `PAIR_SPK_SUSPECT_MAX`, `PAIR_RESEND_BACKOFF_MAX`); `fit_prekey`, `note_part_b_from_owner` in `min_node::node` |
+| Spool seal to epoch 0 | `min_node::spool::seal_to_self` |
 | Tests | `crates/min-ratchet/tests/prekey_rotation.rs`; part B cutover tests in `min_ratchet::pq_bundle`; intro card cutoff tests in `min_node::pq_bundle_session` |
