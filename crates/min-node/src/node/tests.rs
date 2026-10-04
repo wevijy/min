@@ -6278,7 +6278,8 @@ mod role_change_delivery {
         /// path.
         async fn receive(&mut self, frames: &[Vec<u8>]) -> Received {
             let (tx, mut rx) = mpsc::channel::<NodeEvent>(64);
-            let sink = Some(EventSink::test(tx));
+            let metrics = Arc::new(crate::Metrics::default());
+            let sink = Some(EventSink::test(tx).with_metrics(Arc::clone(&metrics)));
             let (transport, _) = capture();
             let mut nonces = crate::nonce_cache::NonceTracker::new();
             let mut blocked = HashMap::new();
@@ -6325,7 +6326,77 @@ mod role_change_delivery {
             while let Ok(event) = rx.try_recv() {
                 events.push(event);
             }
-            Received { decoded, events }
+            Received {
+                decoded,
+                events,
+                metrics: metrics.snapshot(),
+            }
+        }
+
+        /// TASK-170 §7.1: release what waits for `peer`, as `PqBundleBound`
+        /// does, and return whether it went, the frames, and this node's
+        /// metrics over the release.
+        async fn release_to(
+            &mut self,
+            peer: [u8; ADDRESS_LEN],
+        ) -> (bool, Vec<Vec<u8>>, crate::MetricsSnapshot) {
+            let mut state = minimal_state(self.dest);
+            std::mem::swap(&mut state.group_registry, &mut self.reg);
+            std::mem::swap(&mut state.store, &mut self.store);
+            std::mem::swap(&mut state.path_table, &mut self.path);
+            std::mem::swap(&mut state.pairs, &mut self.pairs);
+            let (transport, sent) = capture();
+            let (tx, _rx) = mpsc::channel::<NodeEvent>(1024);
+            let metrics = Arc::new(crate::Metrics::default());
+            let sink = Some(EventSink::test(tx).with_metrics(Arc::clone(&metrics)));
+            let released = crate::node::release_bundle_wait(
+                peer,
+                &self.id,
+                &transport,
+                &sink,
+                Clock::real().unix_ms_i64(),
+                &mut state,
+            )
+            .await;
+            std::mem::swap(&mut state.group_registry, &mut self.reg);
+            std::mem::swap(&mut state.store, &mut self.store);
+            std::mem::swap(&mut state.path_table, &mut self.path);
+            std::mem::swap(&mut state.pairs, &mut self.pairs);
+            let frames = sent.lock().unwrap().clone();
+            (released, frames, metrics.snapshot())
+        }
+
+        fn epoch(&self, gid: &[u8]) -> u64 {
+            self.reg.session(gid).expect("group held").current_epoch()
+        }
+
+        /// The group message `frame` carries, if any: `Some(true)` for a
+        /// catch-up, `Some(false)` for MLS ciphertext. Read under a copy of
+        /// this node's pairs, so the receive that follows is not a replay.
+        fn group_message(&self, frame: &[u8]) -> Option<bool> {
+            let data = DataPacket::from_bytes(frame).ok()?;
+            let mut probe = min_ratchet::pair_registry::PairRegistry::from_bytes(
+                &self.pairs.registry.to_bytes(),
+            )
+            .expect("pairs round-trip");
+            crate::handlers::handle_incoming_data_paired(
+                Clock::real(),
+                &data,
+                &self.id,
+                &self.dest,
+                None,
+                &self.path,
+                None,
+                true,
+                &crate::handlers::no_stamp_gate(),
+                &mut crate::nonce_cache::NonceTracker::new(),
+                Some(&mut probe),
+            )
+            .lxmf
+            .and_then(|lxmf| {
+                let catchup = lxmf.group_catchup.is_some();
+                (catchup || lxmf.group_msg.is_some()).then_some(catchup)
+            })
         }
     }
 
@@ -6335,6 +6406,21 @@ mod role_change_delivery {
         /// Frames addressed to the node that decoded to an LXMF message.
         decoded: usize,
         events: Vec<NodeEvent>,
+        metrics: crate::MetricsSnapshot,
+    }
+
+    impl Received {
+        fn delivered(&self) -> usize {
+            self.events
+                .iter()
+                .filter(|e| matches!(e, NodeEvent::GroupMessageReceived { .. }))
+                .count()
+        }
+
+        fn decrypt_failed(&self) -> u64 {
+            let m = &self.metrics;
+            m.group_decrypt_failed_epoch + m.group_decrypt_failed_other
+        }
     }
 
     fn kp_round(owner: &mut Peer, newcomer: &mut Peer) -> HandleKpRespOut {
@@ -6436,6 +6522,120 @@ mod role_change_delivery {
             );
         }
         assert!(bob.may_invite(&gid), "Bob invites as an admin");
+    }
+
+    /// TASK-170 (т): Carol waits for her part B while Alice sends one group
+    /// message and makes two Commits; the message waits as plaintext, the
+    /// Commits as signed LXMFs, and the release puts the Commits first.
+    /// Whichever order Carol takes them in, the message opens: a catch-up
+    /// rides the pair, not the MLS epoch. The release here seals under a
+    /// pair the test grants again, not a carrying envelope — the carrier
+    /// is not what this measures.
+    ///
+    /// Counterfactuals, measured 2026-10-04: the wait keeps the epoch-N MLS
+    /// wire ⇒ with the Commits first, delivered 0 and
+    /// `group_decrypt_failed_epoch` 1; the release re-encrypts in MLS at
+    /// Alice's epoch ⇒ with the catch-up first, delivered 0, the epoch
+    /// failure at the parse and again at the flush after the Commits. The
+    /// spec's third reading, Alice's `group_mls_encrypted` flat over the
+    /// release, did not move under the second arm either: that counter is
+    /// the command path's, not `Session::encrypt`'s, so it is not read.
+    #[tokio::test]
+    async fn a_waiting_group_message_lands_across_two_commits_in_either_order() {
+        for commits_first in [true, false] {
+            let half = if commits_first {
+                "commits first"
+            } else {
+                "catch-up first"
+            };
+            let (mut alice, mut bob, mut carol, gid) = group();
+            alice.pairs.registry.drop_outbound(&carol.dest);
+            let start = carol.epoch(&gid);
+            alice
+                .run(NodeCommand::SendGroupMessage {
+                    send_id: "t".into(),
+                    group_id: gid.clone(),
+                    plaintext: b"waits".to_vec(),
+                })
+                .await;
+            assert!(alice.pairs.wait.holds(&carol.dest), "{half}: Carol waits");
+            for role in [Role::Admin, Role::Member] {
+                let frames = alice
+                    .run(NodeCommand::ChangeGroupRole {
+                        group_id: gid.clone(),
+                        target_dest_hash: bob.dest,
+                        new_role: role.to_u8(),
+                    })
+                    .await;
+                assert!(
+                    bob.receive(&frames).await.decoded > 0,
+                    "{half}: a Commit went"
+                );
+            }
+            assert_eq!(alice.epoch(&gid), start + 2, "{half}: two Commits at Alice");
+            let now = u64::try_from(min_store::now_ms() / 1000).expect("clock after 1970");
+            hold_confirmed_pair(&mut alice.pairs.registry, &alice.dest, &carol.dest, now);
+
+            let (released, frames, at_alice) = alice.release_to(carol.dest).await;
+            assert!(released, "{half}: the release ran");
+            assert_eq!(
+                at_alice.needs_bundle_released, 3,
+                "{half}: two Commits and the message"
+            );
+            let kinds: Vec<Option<bool>> = frames.iter().map(|f| carol.group_message(f)).collect();
+            let message: Vec<Vec<u8>> = frames
+                .iter()
+                .zip(&kinds)
+                .filter(|(_, kind)| kind.is_some())
+                .map(|(f, _)| f.clone())
+                .collect();
+            let commits: Vec<Vec<u8>> = frames
+                .iter()
+                .zip(&kinds)
+                .filter(|(_, kind)| kind.is_none())
+                .map(|(f, _)| f.clone())
+                .collect();
+            assert_eq!(message.len(), 1, "{half}: one frame carries the message");
+
+            let (first, then) = if commits_first {
+                (commits, message)
+            } else {
+                (message, commits)
+            };
+            let early = carol.receive(&first).await;
+            let at_catchup = if commits_first { start + 2 } else { start };
+            if commits_first {
+                assert_eq!(
+                    carol.epoch(&gid),
+                    at_catchup,
+                    "{half}: Carol took both Commits"
+                );
+            }
+            let late = carol.receive(&then).await;
+            if !commits_first {
+                assert_eq!(early.delivered(), 1, "{half}: opened at epoch {at_catchup}");
+            }
+            assert_eq!(
+                early.delivered() + late.delivered(),
+                1,
+                "{half}: delivered once: {early:?} {late:?}"
+            );
+            assert_eq!(early.decrypt_failed() + late.decrypt_failed(), 0, "{half}");
+            assert_eq!(
+                carol.epoch(&gid),
+                start + 2,
+                "{half}: Carol ends at Alice's epoch"
+            );
+            assert_eq!(
+                kinds.iter().rposition(Option::is_some),
+                Some(frames.len() - 1),
+                "{half}: released after the Commits"
+            );
+            assert!(
+                kinds.contains(&Some(true)),
+                "{half}: the message went as a catch-up"
+            );
+        }
     }
 
     #[tokio::test]
