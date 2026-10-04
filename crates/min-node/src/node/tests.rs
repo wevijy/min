@@ -9714,6 +9714,290 @@ mod bundle_relay_node_tests {
         );
     }
 
+    /// A path to `dest` at `hops`.
+    fn seed_path(node: &mut Node, identity: &PrivateIdentity, dest: [u8; ADDRESS_LEN], hops: u8) {
+        node.state.path_table.seed(
+            dest,
+            min_path::PathEntry {
+                public_identity: identity.public(),
+                hops,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+    }
+
+    impl Node {
+        /// §3.0 order item 3 at `now`.
+        async fn ask_members(&mut self, now: tokio::time::Instant) {
+            super::bundle_relay::ask_members(
+                now,
+                Clock::real(),
+                &self.dest,
+                &self.out,
+                &self.sink,
+                &mut self.state,
+            )
+            .await;
+        }
+
+        /// The one bundle-pull leg in flight, taken with its Link.
+        fn take_pull(&mut self) -> ([u8; 16], crate::client_channel::ClientLeg) {
+            let links = self.state.client_legs.link_ids();
+            let [link_id] = links[..] else {
+                panic!("one leg in flight, got {}", links.len())
+            };
+            let leg = self.state.client_legs.take(&link_id).unwrap();
+            assert!(matches!(
+                leg,
+                crate::client_channel::ClientLeg::BundlePull { .. }
+            ));
+            (link_id, leg)
+        }
+    }
+
+    const MEMBER_LINK: [u8; 16] = [0x65; 16];
+
+    /// The scene of §3.0 order item 3: alice waits for bob, who has no path;
+    /// alice shares a group with bob, carol (one hop) and dave (two hops);
+    /// carol's phone kept bob's bundle and shares a group with alice and bob.
+    struct MemberScene {
+        alice: Node,
+        carol: Node,
+        bob_dest: Destination,
+        dave_dest: Destination,
+    }
+
+    fn member_scene() -> MemberScene {
+        let mut alice = Node::new(false);
+        let mut carol = Node::new(false);
+        let (bob, bob_dest) = identity();
+        let (dave, dave_dest) = identity();
+        let alice_me = Arc::clone(&alice.me);
+        let carol_me = Arc::clone(&carol.me);
+        group_of(
+            &mut alice,
+            &[
+                (&bob, bob_dest.hash),
+                (&carol_me, carol.dest.hash),
+                (&dave, dave_dest.hash),
+            ],
+        );
+        group_of(
+            &mut carol,
+            &[(&alice_me, alice.dest.hash), (&bob, bob_dest.hash)],
+        );
+        kept_bundle(&carol, &bob, &bob_dest);
+        seed_path(&mut alice, &carol_me, carol.dest.hash, 1);
+        seed_path(&mut alice, &dave, dave_dest.hash, 2);
+        alice
+            .state
+            .pairs
+            .wait
+            .push(
+                bob_dest.hash,
+                message(&alice_me, &bob_dest),
+                tokio::time::Instant::now(),
+            )
+            .expect("scene: the send waits");
+        MemberScene {
+            alice,
+            carol,
+            bob_dest,
+            dave_dest,
+        }
+    }
+
+    impl MemberScene {
+        /// The leg alice raised runs on a Link to carol, upgraded both ways.
+        async fn upgrade_to_carol(&mut self, leg: crate::client_channel::ClientLeg) {
+            let carol_me = Arc::clone(&self.carol.me);
+            let alice_me = Arc::clone(&self.alice.me);
+            let delivery = crate::link_state::LinkTargetKind::Delivery;
+            self.alice.link_as(
+                MEMBER_LINK,
+                delivery,
+                Some((&carol_me, self.carol.dest.hash)),
+                crate::link_state::LinkRole::Initiator,
+            );
+            self.carol.link(
+                MEMBER_LINK,
+                delivery,
+                Some((&alice_me, self.alice.dest.hash)),
+            );
+            self.alice.state.client_legs.hold(MEMBER_LINK, leg);
+            super::client_channel::on_upgraded(
+                MEMBER_LINK,
+                Clock::real(),
+                &self.alice.out,
+                &self.alice.sink,
+                &mut self.alice.state,
+            )
+            .await;
+        }
+    }
+
+    /// §3.0 order item 3: a peer without a path and without a storage node
+    /// is asked of the nearest member of a shared group, over a post-quantum
+    /// Link raised for it; the member's cache answer binds the peer and
+    /// releases its wait, and nobody else is asked within the window.
+    #[tokio::test]
+    async fn a_waiting_peer_is_asked_of_the_nearest_member_of_a_shared_group_and_released() {
+        let mut scene = member_scene();
+        let now = tokio::time::Instant::now();
+        scene.alice.ask_members(now).await;
+        let carol_dest = scene.carol.dest.hash;
+        assert!(
+            scene.alice.state.client_legs.pulling_from(&carol_dest),
+            "the nearest member"
+        );
+        let (_, leg) = scene.alice.take_pull();
+        scene.alice.out.take();
+        scene.upgrade_to_carol(leg).await;
+        assert_eq!(scene.alice.metrics.snapshot().bundle_member_asked, 1);
+        exchange(&mut scene.alice, &mut scene.carol, MEMBER_LINK).await;
+
+        let bob = scene.bob_dest.hash;
+        let snap = scene.alice.metrics.snapshot();
+        assert_eq!(snap.bundle_cached_bound, 1);
+        assert!(!scene.alice.state.pairs.wait.holds(&bob), "B released");
+        assert!(scene
+            .alice
+            .state
+            .store
+            .known_dest_get(bob)
+            .unwrap()
+            .is_some_and(|row| row.is_pq_bound() && row.prekey.is_some()));
+    }
+
+    /// A leg that fails passes the peer to the next member at once; a member
+    /// without a path, this node itself and a peer outside the groups are
+    /// never asked.
+    #[tokio::test]
+    async fn a_failed_leg_passes_the_peer_to_the_next_member() {
+        let mut scene = member_scene();
+        let (stranger, stranger_dest) = identity();
+        let alice_me = Arc::clone(&scene.alice.me);
+        let now = tokio::time::Instant::now();
+        scene
+            .alice
+            .state
+            .pairs
+            .wait
+            .push(stranger_dest.hash, message(&alice_me, &stranger_dest), now)
+            .unwrap();
+        let _ = stranger;
+        scene.alice.ask_members(now).await;
+        let (link_id, leg) = scene.alice.take_pull();
+        let crate::client_channel::ClientLeg::BundlePull { member, peers } = leg.clone() else {
+            unreachable!()
+        };
+        assert_eq!(member, scene.carol.dest.hash);
+        assert_eq!(peers, vec![scene.bob_dest.hash], "only the group's peer");
+        scene.alice.state.client_legs.hold(link_id, leg);
+        super::client_channel::note_failure(
+            link_id,
+            crate::link_pq::LinkPqFailure::Timeout,
+            &scene.alice.sink,
+            &mut scene.alice.state,
+        );
+        scene.alice.ask_members(now).await;
+        let (_, leg) = scene.alice.take_pull();
+        assert!(
+            matches!(leg, crate::client_channel::ClientLeg::BundlePull { member, .. } if member == scene.dave_dest.hash),
+            "the next member, at once"
+        );
+        scene.alice.ask_members(now).await;
+        assert!(
+            scene.alice.state.client_legs.is_empty(),
+            "every member with a path was asked"
+        );
+    }
+
+    /// The storage node goes first (§3.0 order): while its question can
+    /// still be answered no member is asked; its silence past the pull term
+    /// or its "busy" sends the peer on.
+    #[tokio::test]
+    async fn a_member_is_asked_only_once_the_storage_node_cannot_answer() {
+        let mut scene = member_scene();
+        let now = tokio::time::Instant::now();
+        let bob = scene.bob_dest.hash;
+        scene.alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        scene
+            .alice
+            .state
+            .bundle_relay
+            .note_asked(bob, SYNC_LINK, [1; 10], now);
+        scene.alice.ask_members(now).await;
+        assert!(
+            scene.alice.state.client_legs.is_empty(),
+            "the node may answer"
+        );
+        scene
+            .alice
+            .ask_members(now + crate::pq_bundle_session::PQ_BUNDLE_PULL_TTL)
+            .await;
+        assert!(
+            scene
+                .alice
+                .state
+                .client_legs
+                .pulling_from(&scene.carol.dest.hash),
+            "the node stayed silent"
+        );
+
+        let mut scene = member_scene();
+        scene.alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        scene
+            .alice
+            .state
+            .bundle_relay
+            .note_asked(bob, SYNC_LINK, [1; 10], now);
+        scene
+            .alice
+            .state
+            .bundle_relay
+            .note_busy_on_link(&SYNC_LINK, now + std::time::Duration::from_secs(60));
+        scene.alice.ask_members(now).await;
+        assert!(
+            scene
+                .alice
+                .state
+                .client_legs
+                .pulling_from(&scene.carol.dest.hash),
+            "the node is busy"
+        );
+    }
+
+    /// §3.0: a member's "busy" is progress, not "no bundle": the wait makes
+    /// progress and the next member is asked at once.
+    #[tokio::test]
+    async fn a_busy_member_passes_the_peer_to_the_next_member_at_once() {
+        let mut scene = member_scene();
+        scene.carol.config.bundle_serve.member_answers_per_link = 0;
+        let now = tokio::time::Instant::now();
+        scene.alice.ask_members(now).await;
+        let (_, leg) = scene.alice.take_pull();
+        scene.alice.out.take();
+        scene.upgrade_to_carol(leg).await;
+        exchange(&mut scene.alice, &mut scene.carol, MEMBER_LINK).await;
+        let snap = scene.alice.metrics.snapshot();
+        assert_eq!((snap.bundle_busy_heard, snap.bundle_cached_bound), (1, 0));
+        assert!(scene.alice.state.pairs.wait.holds(&scene.bob_dest.hash));
+
+        scene.alice.ask_members(now).await;
+        assert!(
+            scene
+                .alice
+                .state
+                .client_legs
+                .pulling_from(&scene.dave_dest.hash),
+            "the next member, at once"
+        );
+    }
+
     /// A storage node that holds nothing stays silent; the peer is asked
     /// again only once the window has passed, not on every tick.
     #[tokio::test]

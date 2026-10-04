@@ -153,6 +153,10 @@ pub(super) async fn on_upgraded<T: Transport>(
             )
             .await
         }
+        ClientLeg::BundlePull { member, peers } => {
+            super::bundle_relay::ask_member(link_id, member, peers, transport, events_tx, state)
+                .await
+        }
     }
 }
 
@@ -242,6 +246,19 @@ pub(super) fn note_failure(
                 "TASK-170: carry leg to the storage node closed without a post-quantum session"
             );
             note_carry_lost(events_tx, envelopes.len());
+        }
+        ClientLeg::BundlePull { member, peers } => {
+            warn!(
+                link_id = %hex::encode(link_id),
+                ?reason,
+                member = %hex::encode(member),
+                peers = peers.len(),
+                "TASK-170: bundle-pull leg to a group member closed without a post-quantum session"
+            );
+            // The next member in the source order may be asked at once.
+            for peer in &peers {
+                state.bundle_relay.members.note_failed(peer);
+            }
         }
         ClientLeg::Ratchet { peer_dest, restore } => {
             warn!(

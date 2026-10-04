@@ -83,6 +83,15 @@ pub enum ClientLeg {
         peer_dest: [u8; ADDRESS_LEN],
         restore: Option<RatchetResume>,
     },
+    /// TASK-170 §3.0 source order item 3: `member`, a member of a group
+    /// shared with each of `peers`, is asked for their bundles once the Link
+    /// to its `lxmf.delivery` is post-quantum. The spec's `PqLeg::BundlePull`
+    /// is this leg: the responder's aspect is the delivery one, and the leg
+    /// only names what the Link carries.
+    BundlePull {
+        member: [u8; ADDRESS_LEN],
+        peers: Vec<[u8; ADDRESS_LEN]>,
+    },
 }
 
 /// A-S1 S3c: the persisted MLS session a restore request resumes, taken with
@@ -102,6 +111,7 @@ impl ClientLeg {
             Self::Deliver { .. } => "deliver",
             Self::Carry { .. } => "carry",
             Self::Ratchet { .. } => "ratchet",
+            Self::BundlePull { .. } => "bundle-pull",
         }
     }
 
@@ -111,7 +121,9 @@ impl ClientLeg {
     pub fn pq_leg(&self) -> PqLeg {
         match self {
             Self::Sync { .. } | Self::Upload { .. } | Self::Carry { .. } => PqLeg::Client,
-            Self::Deliver { .. } | Self::Ratchet { .. } => PqLeg::Delivery,
+            Self::Deliver { .. } | Self::Ratchet { .. } | Self::BundlePull { .. } => {
+                PqLeg::Delivery
+            }
         }
     }
 }
@@ -178,6 +190,15 @@ impl ClientLegs {
         self.legs
             .values()
             .any(|l| matches!(l, ClientLeg::Ratchet { peer_dest, .. } if peer_dest == peer))
+    }
+
+    /// TASK-170 §3.0: a bundle pull to `member` waits for its upgrade. One
+    /// Link per member at a time; peers that would pick it wait for the
+    /// next tick or pick another member.
+    pub fn pulling_from(&self, member: &[u8; ADDRESS_LEN]) -> bool {
+        self.legs
+            .values()
+            .any(|l| matches!(l, ClientLeg::BundlePull { member: m, .. } if m == member))
     }
 
     /// The attempts that have a leg waiting. Read by the sweep that reaps

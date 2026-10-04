@@ -393,6 +393,8 @@ pub struct Metrics {
     pub bundle_busy_sent: AtomicU64,
     /// TASK-170 §3.0 at A: a `0xCA` taken on a Link of this node's pull or question.
     pub bundle_busy_heard: AtomicU64,
+    /// TASK-170 §3.0 order item 3: a member of a shared group asked about a waiting peer.
+    pub bundle_member_asked: AtomicU64,
     /// TASK-170 §7.1 at A: a send put to wait for its peer's bundle.
     pub needs_bundle_queued: AtomicU64,
     /// TASK-170 §7.1 at A: a waiting send released once its peer sealed.
@@ -947,6 +949,7 @@ impl Metrics {
             bundle_cache_refused_full: self.bundle_cache_refused_full.load(Ordering::Relaxed),
             bundle_busy_sent: self.bundle_busy_sent.load(Ordering::Relaxed),
             bundle_busy_heard: self.bundle_busy_heard.load(Ordering::Relaxed),
+            bundle_member_asked: self.bundle_member_asked.load(Ordering::Relaxed),
             needs_bundle_queued: self.needs_bundle_queued.load(Ordering::Relaxed),
             needs_bundle_released: self.needs_bundle_released.load(Ordering::Relaxed),
             needs_bundle_dropped_ttl: self.needs_bundle_dropped_ttl.load(Ordering::Relaxed),
@@ -1221,6 +1224,7 @@ pub struct MetricsSnapshot {
     pub bundle_cache_refused_full: u64,
     pub bundle_busy_sent: u64,
     pub bundle_busy_heard: u64,
+    pub bundle_member_asked: u64,
     pub needs_bundle_queued: u64,
     pub needs_bundle_released: u64,
     pub needs_bundle_dropped_ttl: u64,

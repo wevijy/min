@@ -1028,6 +1028,7 @@ pub(super) async fn on_path_retry<T: Transport>(
         .prune_open(|link_id| links.get(link_id).is_some());
     // TASK-170 §7.1: sends waiting for their peer's part B.
     super::drive_bundle_wait(me, transport, events_tx, clock.unix_ms_i64(), now, state).await;
+    super::bundle_relay::ask_members(now, clock, my_lxmf_dest, transport, events_tx, state).await;
     // TASK-170 §7.3: the dead-pair verdict and its resends.
     super::drive_proof_wait(me, transport, events_tx, clock.unix_ms_i64(), now, state).await;
     // ANNOUNCE-A3b: подтяжка бандла не уложилась в

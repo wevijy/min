@@ -225,21 +225,7 @@ pub(super) async fn ask_storage_node<T: Transport>(
         .wait
         .peers()
         .copied()
-        .filter(|peer| {
-            let stalled = state
-                .pairs
-                .wait
-                .progress_at(peer)
-                .map_or(std::time::Duration::ZERO, |at| {
-                    now.saturating_duration_since(at)
-                });
-            state.bundle_relay.may_ask(peer, now)
-                && crate::bundle_relay::wants_storage_node(
-                    state.path_table.get(peer).is_some(),
-                    stalled,
-                    state.bundle_relay.is_owner_busy(peer, now),
-                )
-        })
+        .filter(|peer| state.bundle_relay.may_ask(peer, now) && past_owner(peer, now, state))
         .collect();
     if peers.is_empty() {
         return;
@@ -268,6 +254,159 @@ pub(super) async fn ask_storage_node<T: Transport>(
             peer = %hex::encode(peer),
             link_id = %hex::encode(link_id),
             "TASK-170: storage node asked for a waiting peer's bundle"
+        );
+    }
+}
+
+/// Whether the wait for `peer` is past its owner (§3.0 order item 1): no
+/// path, a direct pull stalled for [`crate::pq_bundle_session::PQ_BUNDLE_PULL_TTL`],
+/// or the owner said "busy".
+fn past_owner(peer: &[u8; ADDRESS_LEN], now: tokio::time::Instant, state: &NodeLoopState) -> bool {
+    let stalled = state
+        .pairs
+        .wait
+        .progress_at(peer)
+        .map_or(std::time::Duration::ZERO, |at| {
+            now.saturating_duration_since(at)
+        });
+    crate::bundle_relay::wants_storage_node(
+        state.path_table.get(peer).is_some(),
+        stalled,
+        state.bundle_relay.is_owner_busy(peer, now),
+    )
+}
+
+/// §3.0 order item 3: a waiting peer past its owner and its storage node is
+/// asked of a member of a group shared with it, the nearest with a path, over
+/// a post-quantum Link raised for the purpose (`ClientLeg::BundlePull`).
+/// Peers that pick the same member share one Link; a member with a pull
+/// already in flight is passed over until it ends.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn ask_members<T: Transport>(
+    now: tokio::time::Instant,
+    clock: Clock,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    state.bundle_relay.members.prune(now);
+    if state.pairs.wait.is_empty() {
+        return;
+    }
+    let me = my_lxmf_dest.hash;
+    let waiting: Vec<[u8; ADDRESS_LEN]> = state
+        .pairs
+        .wait
+        .peers()
+        .copied()
+        .filter(|peer| {
+            past_owner(peer, now, state) && !state.bundle_relay.storage_node_pending(peer, now)
+        })
+        .collect();
+    let mut batches: Vec<([u8; ADDRESS_LEN], Vec<[u8; ADDRESS_LEN]>)> = Vec::new();
+    for peer in waiting {
+        let mut candidates: Vec<([u8; ADDRESS_LEN], u8)> = state
+            .group_registry
+            .co_members_of(&peer)
+            .into_iter()
+            .filter(|member| *member != me && !state.client_legs.pulling_from(member))
+            .filter_map(|member| state.path_table.get(&member).map(|p| (member, p.hops)))
+            .collect();
+        candidates.sort_by_key(|(member, hops)| (*hops, *member));
+        let candidates: Vec<_> = candidates.into_iter().map(|(member, _)| member).collect();
+        let Some(member) = state.bundle_relay.members.pick(&peer, &candidates, now) else {
+            continue;
+        };
+        match batches.iter_mut().find(|(m, _)| *m == member) {
+            Some((_, peers)) => peers.push(peer),
+            None => batches.push((member, vec![peer])),
+        }
+    }
+    for (member, peers) in batches {
+        for peer in &peers {
+            state.bundle_relay.members.note_opened(*peer, member, now);
+        }
+        let facts = super::pq_upgrade::responder_facts(
+            &member,
+            crate::link_pq::PqLeg::Delivery,
+            &state.path_table,
+            &state.store,
+        );
+        let leg = crate::client_channel::ClientLeg::BundlePull {
+            member,
+            peers: peers.clone(),
+        };
+        let opened = super::client_channel::open(
+            member,
+            leg,
+            facts,
+            clock,
+            my_lxmf_dest,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+        if opened.is_err() {
+            for peer in &peers {
+                state.bundle_relay.members.note_failed(peer);
+            }
+        }
+    }
+}
+
+/// §3.0 order item 3 once the Link to `member` is post-quantum: each of
+/// `peers` that still waits is asked for, `want = Cached`.
+pub(super) async fn ask_member<T: Transport>(
+    link_id: [u8; 16],
+    member: [u8; ADDRESS_LEN],
+    peers: Vec<[u8; ADDRESS_LEN]>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let now = tokio::time::Instant::now();
+    let (Some(role), Some(key)) = (
+        state.link_registry.get(&link_id).map(|s| s.role),
+        state.link_registry.derived_key(&link_id),
+    ) else {
+        for peer in &peers {
+            state.bundle_relay.members.note_failed(peer);
+        }
+        return;
+    };
+    state
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+    for peer in peers
+        .into_iter()
+        .filter(|peer| state.pairs.wait.holds(peer))
+    {
+        let challenge = crate::pq_bundle_session::new_pull_challenge();
+        let req = seal_split_request(
+            &peer,
+            PqBundleWant::Cached,
+            &challenge,
+            &link_id,
+            role,
+            &key,
+        );
+        let pkt = DataPacket::new_for_link(link_id, req, min_packet::CONTEXT_PQ_BUNDLE_REQ);
+        transport.broadcast(pkt.to_bytes()).await;
+        state
+            .bundle_relay
+            .members
+            .note_asked(&peer, member, link_id, challenge, now);
+        if let Some(sink) = events_tx {
+            sink.note_bundle_relay(RelayCounter::MemberAsked);
+        }
+        info!(
+            peer = %hex::encode(peer),
+            member = %hex::encode(member),
+            link_id = %hex::encode(link_id),
+            "TASK-170: group member asked for a waiting peer's bundle"
         );
     }
 }

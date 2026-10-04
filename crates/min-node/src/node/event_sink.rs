@@ -380,6 +380,7 @@ impl EventSink {
             C::CacheRefusedFull => &m.bundle_cache_refused_full,
             C::BusySent => &m.bundle_busy_sent,
             C::BusyHeard => &m.bundle_busy_heard,
+            C::MemberAsked => &m.bundle_member_asked,
         };
         field.fetch_add(1, Ordering::Relaxed);
     }

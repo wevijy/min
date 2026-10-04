@@ -40,6 +40,7 @@ pub mod link_initiator;
 pub mod link_pq;
 pub mod link_restore;
 pub mod link_state;
+pub(crate) mod member_pull;
 pub mod node;
 pub mod nonce_cache;
 pub(crate) mod pair_carry;

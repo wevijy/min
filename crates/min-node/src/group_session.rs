@@ -5293,6 +5293,24 @@ impl GroupRegistry {
         })
     }
 
+    /// The known members of every group held here that `peer` is a known
+    /// member of, `peer` left out, sorted: whom to ask for `peer`'s bundle
+    /// (`plans/pq-pair-envelope.md` §3.0, source order item 3). The owner of
+    /// a group may be this node.
+    pub fn co_members_of(&self, peer: &[u8; ADDRESS_LEN]) -> Vec<[u8; ADDRESS_LEN]> {
+        let mut out: Vec<[u8; ADDRESS_LEN]> = self
+            .groups
+            .keys()
+            .map(|group_id| self.known_member_dests(group_id))
+            .filter(|members| members.contains(peer))
+            .flatten()
+            .filter(|member| member != peer)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` хотя бы в одной из
     /// активных групп. Используется в node.rs kp_req handler'е для
     /// silent-drop: если sender заблокирован где-то у нас — не отвечаем
