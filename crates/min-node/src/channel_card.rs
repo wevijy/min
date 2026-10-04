@@ -504,7 +504,9 @@ pub(crate) fn verify_hybrid(signer: &PublicIdentity, msg: &[u8; SIGNED_LEN], sig
     let Some(mldsa_public) = signer.mldsa_public() else {
         return false;
     };
-    let (ed, mldsa) = sig.split_at(ED25519_SIG_LEN);
+    let Some((ed, mldsa)) = sig.split_at_checked(ED25519_SIG_LEN) else {
+        return false;
+    };
     let (Ok(ed), Ok(mldsa)) = (
         <&[u8; ED25519_SIG_LEN]>::try_from(ed),
         <&[u8; ML_DSA_65_SIG_LEN]>::try_from(mldsa),

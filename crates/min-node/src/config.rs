@@ -878,26 +878,7 @@ impl PropagationConfig {
     /// «Поле не задано» остаётся тихим: это штатная конфигурация.
     pub fn node_dest(&self) -> Option<[u8; ADDRESS_LEN]> {
         let h = self.node_dest_hex.as_ref()?;
-        let bytes = match hex::decode(h) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!(entry = %h, error = %e,
-                    "propagation.node_dest_hex: не hex — офлайн-плечо выключено");
-                return None;
-            }
-        };
-        match <[u8; ADDRESS_LEN]>::try_from(bytes) {
-            Ok(arr) => Some(arr),
-            Err(b) => {
-                tracing::warn!(
-                    entry = %h,
-                    got = b.len(),
-                    want = ADDRESS_LEN,
-                    "propagation.node_dest_hex: не та ширина хеша — офлайн-плечо выключено"
-                );
-                None
-            }
-        }
+        parse_address_hex(h, "propagation.node_dest_hex", "офлайн-плечо выключено")
     }
 
     /// Разобранный `allow_unstamped_from`. Нечитаемые элементы отбрасываются
@@ -906,62 +887,29 @@ impl PropagationConfig {
     pub fn allow_unstamped_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
         self.allow_unstamped_from
             .iter()
-            .filter_map(|h| match hex::decode(h) {
-                Ok(b) => match <[u8; ADDRESS_LEN]>::try_from(b) {
-                    Ok(arr) => Some(arr),
-                    Err(b) => {
-                        tracing::warn!(
-                            entry = %h,
-                            got = b.len(),
-                            want = ADDRESS_LEN,
-                            "propagation.allow_unstamped_from: не та ширина хеша — запись игнорируется"
-                        );
-                        None
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(entry = %h, error = %e,
-                        "propagation.allow_unstamped_from: не hex — запись игнорируется");
-                    None
-                }
+            .filter_map(|h| {
+                parse_address_hex(h, "propagation.allow_unstamped_from", "запись игнорируется")
             })
             .collect()
     }
 
     /// Разобранный `allowed_uploaders` (`PROP-NO-ADMISSION-NO-THROTTLE`).
-    /// Копия разбора [`Self::allow_unstamped_hashes`] — тот же формат ядра, но
+    /// Тот же разбор, что у [`Self::allow_unstamped_hashes`], но
     /// отдельный список: нечитаемый элемент отбрасывается с warn'ом, потому
     /// что молча сузить/расширить круг допущенных значило бы либо запереть
     /// оператора снаружи собственной ноды, либо впустить лишнего.
     pub fn allowed_uploader_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
         self.allowed_uploaders
             .iter()
-            .filter_map(|h| match hex::decode(h) {
-                Ok(b) => match <[u8; ADDRESS_LEN]>::try_from(b) {
-                    Ok(arr) => Some(arr),
-                    Err(b) => {
-                        tracing::warn!(
-                            entry = %h,
-                            got = b.len(),
-                            want = ADDRESS_LEN,
-                            "propagation.allowed_uploaders: не та ширина хеша — запись игнорируется"
-                        );
-                        None
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(entry = %h, error = %e,
-                        "propagation.allowed_uploaders: не hex — запись игнорируется");
-                    None
-                }
+            .filter_map(|h| {
+                parse_address_hex(h, "propagation.allowed_uploaders", "запись игнорируется")
             })
             .collect()
     }
 
     /// Разобранный [`Self::peers`] (`PROP-PEER-SYNC-ABSENT`, слой 1).
     ///
-    /// Третья копия того же разбора, что у соседей по `impl`, и по той же
-    /// причине отдельная: формат элемента совпадает с
+    /// Тот же разбор, что у соседей по `impl`; формат элемента совпадает с
     /// [`Self::node_dest_hex`], а не со списками хешей ядра. Нечитаемый
     /// элемент отбрасывается с warn'ом — молча принять «список из нуля пиров»
     /// значило бы выключить синк целиком там, где оператор его включал, и
@@ -973,26 +921,33 @@ impl PropagationConfig {
     pub fn peer_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
         self.peers
             .iter()
-            .filter_map(|h| match hex::decode(h) {
-                Ok(b) => match <[u8; ADDRESS_LEN]>::try_from(b) {
-                    Ok(arr) => Some(arr),
-                    Err(b) => {
-                        tracing::warn!(
-                            entry = %h,
-                            got = b.len(),
-                            want = ADDRESS_LEN,
-                            "propagation.peers: не та ширина хеша — запись игнорируется"
-                        );
-                        None
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(entry = %h, error = %e,
-                        "propagation.peers: не hex — запись игнорируется");
-                    None
-                }
-            })
+            .filter_map(|h| parse_address_hex(h, "propagation.peers", "запись игнорируется"))
             .collect()
+    }
+}
+
+/// One address of a propagation list or field, as the operator typed it.
+/// An unreadable entry warns with `field` and what it costs (`outcome`),
+/// so that "not hex" and "wrong width" stay apart from "not set".
+fn parse_address_hex(h: &str, field: &str, outcome: &str) -> Option<[u8; ADDRESS_LEN]> {
+    let bytes = match hex::decode(h) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!(entry = %h, error = %e, "{field}: не hex — {outcome}");
+            return None;
+        }
+    };
+    match <[u8; ADDRESS_LEN]>::try_from(bytes) {
+        Ok(arr) => Some(arr),
+        Err(b) => {
+            tracing::warn!(
+                entry = %h,
+                got = b.len(),
+                want = ADDRESS_LEN,
+                "{field}: не та ширина хеша — {outcome}"
+            );
+            None
+        }
     }
 }
 

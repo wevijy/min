@@ -34,7 +34,9 @@ pub(super) async fn on_resource_data<T: Transport>(
     // есть мигающий прогресс-бар
     // вместо ни одного.
     let is_bundle_link = state.bundle_pulls.contains_key(&link_id);
-    let rctx = state.resource_links.get_mut(&link_id).unwrap();
+    let Some(rctx) = state.resource_links.get_mut(&link_id) else {
+        return;
+    };
     // RNS-C2-S3b: освежить link-RTT до route'а —
     // входящий ADV создаёт receiver с адаптивным
     // part-rtx-таймаутом (если LRRTT уже пришёл).

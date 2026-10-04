@@ -2690,13 +2690,8 @@ fn emit_lxmf_or_apply_receipt(
 /// невалидный (drop). Сама `parse_roster_id_hex` живёт в min-ffi, тут
 /// дублируется sync без alloc для node-loop hot path.
 fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
-    if s.len() != 32 {
-        return None;
-    }
     let mut out = [0u8; 16];
-    for i in 0..16 {
-        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-    }
+    hex::decode_to_slice(s, &mut out).ok()?;
     Some(out)
 }
 
@@ -3124,13 +3119,8 @@ fn roster_actor_role(
 /// GROUP-remove-wire helper: hex(64B pubkey) → 64B. Возврат `None` =
 /// невалидный (drop). Длина = 128 hex chars (mirror MEMBER_IDENTITY_HEX_LEN).
 fn parse_member_identity_hex(s: &str) -> Option<[u8; 64]> {
-    if s.len() != 128 {
-        return None;
-    }
     let mut out = [0u8; 64];
-    for i in 0..64 {
-        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-    }
+    hex::decode_to_slice(s, &mut out).ok()?;
     Some(out)
 }
 
@@ -8252,7 +8242,10 @@ async fn try_pq_offline_propagation<T: Transport>(
         warn!(error = %e, outbox_id = item.outbox_id,
             "P3-C.2: outbox_update_payload failed");
     }
-    let _ = store.outbox_promote_to_in_flight(item.outbox_id);
+    if let Err(e) = store.outbox_promote_to_in_flight(item.outbox_id) {
+        warn!(error = %e, outbox_id = item.outbox_id,
+            "P3-C.2: outbox_promote_to_in_flight failed");
+    }
 
     // `LINK-PQ-ALL-LEGS` (2026-09-19):
     // заливка — плечо с содержимым И метаданными (адрес получателя,
@@ -9402,11 +9395,8 @@ fn prepare_relay_copies(
         return Vec::new();
     }
     let mut rid = [0u8; 16];
-    for i in 0..16 {
-        match u8::from_str_radix(&roster_id_hex[i * 2..i * 2 + 2], 16) {
-            Ok(b) => rid[i] = b,
-            Err(_) => return Vec::new(),
-        }
+    if hex::decode_to_slice(roster_id_hex, &mut rid).is_err() {
+        return Vec::new();
     }
     let me_identity = me.public().to_bytes();
     let row = match store.roster_get(&rid) {
@@ -9424,11 +9414,8 @@ fn prepare_relay_copies(
     // (core-layout = X25519[0..32] || Ed25519[32..64]); Ed25519-pub
     // однозначно идентифицирует члена.
     let mut rel_from_bytes = [0u8; 32];
-    for i in 0..32 {
-        match u8::from_str_radix(&rel_from_hex[i * 2..i * 2 + 2], 16) {
-            Ok(b) => rel_from_bytes[i] = b,
-            Err(_) => return Vec::new(),
-        }
+    if hex::decode_to_slice(rel_from_hex, &mut rel_from_bytes).is_err() {
+        return Vec::new();
     }
     let members = match store.roster_list_members(&rid) {
         Ok(m) => m,
@@ -10010,7 +9997,10 @@ fn prepare_replay(store: &mut min_store::Store, now_ms: i64) -> Vec<(String, Out
                 None => {
                     // Schema v1 row (без send_id) — генерируем и persist'им.
                     let s = generate_replay_send_id();
-                    let _ = store.outbox_set_send_id(entry.id, &s);
+                    if let Err(e) = store.outbox_set_send_id(entry.id, &s) {
+                        warn!(error = %e, outbox_id = entry.id,
+                            "outbox replay: outbox_set_send_id failed");
+                    }
                     s
                 }
             };

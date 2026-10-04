@@ -11252,3 +11252,16 @@ fn open_store_error_names_the_path() {
     };
     assert_eq!(err.path, dir);
 }
+
+/// TASK-213: the hex in an LXMF field comes from the network. A 32- or
+/// 128-byte string whose two-char window splits a multi-byte char is
+/// refused, not a panic on a non-boundary slice.
+#[test]
+fn hex_fields_with_a_multibyte_char_are_refused_not_a_panic() {
+    let roster = format!("aé{}", "0".repeat(29));
+    assert_eq!(roster.len(), 32);
+    assert_eq!(super::parse_roster_id_hex_node(&roster), None);
+    let member = format!("aé{}", "0".repeat(125));
+    assert_eq!(member.len(), 128);
+    assert_eq!(super::parse_member_identity_hex(&member), None);
+}

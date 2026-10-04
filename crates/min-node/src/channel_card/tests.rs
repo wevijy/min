@@ -437,3 +437,15 @@ fn a_changed_card_stamp_breaks_the_signature() {
     bytes[at] ^= 1;
     assert!(verify_card(&bytes).is_err());
 }
+
+#[test]
+fn a_short_hybrid_signature_is_refused_not_a_panic() {
+    let signer = PrivateIdentity::generate().public();
+    assert!(
+        signer.mldsa_public().is_some(),
+        "the split is reached only with an ML-DSA key"
+    );
+    for len in [0, ED25519_SIG_LEN - 1, ED25519_SIG_LEN] {
+        assert!(!verify_hybrid(&signer, &[0; SIGNED_LEN], &vec![0; len]));
+    }
+}
