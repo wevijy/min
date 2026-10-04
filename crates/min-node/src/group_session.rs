@@ -730,6 +730,15 @@ struct GroupEntry {
     /// the creator, for a join into a group of two, and once cleared.
     /// Persisted in blob V9.
     sole_voucher: Option<Vec<u8>>,
+    /// TASK-252: RAM holds state the row does not, because a locked store
+    /// refused the write. [`GroupRegistry::persist_unsaved`] writes it at
+    /// unlock.
+    unsaved: bool,
+    /// TASK-252: joined on a locked store, so the row this group may have
+    /// had before (a tombstone from an earlier leave) is not read yet. The
+    /// first save reads it for the CAS version and the sticky
+    /// `previous_membership`.
+    prior_unread: bool,
 }
 
 /// The node role `F` gives a key or a dest.
@@ -842,26 +851,69 @@ fn persist_entry(
     group_id: &[u8],
     store: &mut min_store::Store,
 ) -> Result<(), GroupRegistryError> {
-    let session_blob = entry.session.snapshot()?;
-    let blob = encode_entry_blob(
-        &session_blob,
-        &entry.dest_hash_map,
-        &entry.blocked,
-        entry.owner_dest_hash,
-        entry.openness,
-        entry.sole_voucher.as_deref(),
-    );
-    entry.persisted_version = store
-        .mls_group_save_cas(
+    let epoch = entry.session.current_epoch();
+    entry.save(group_id, store, epoch)
+}
+
+impl GroupEntry {
+    /// Saves the entry at `epoch` with the CAS version it holds.
+    ///
+    /// TASK-252: a locked store is not an error. RAM stays authoritative,
+    /// the entry is marked [`Self::unsaved`], and the node writes it at
+    /// unlock. Any other store error is returned as before.
+    fn save(
+        &mut self,
+        group_id: &[u8],
+        store: &mut min_store::Store,
+        epoch: u64,
+    ) -> Result<(), GroupRegistryError> {
+        if self.prior_unread {
+            match store.mls_group_load(group_id) {
+                Ok(prior) => {
+                    if let Some(row) = prior {
+                        self.persisted_version = row.version;
+                        self.previous_membership |= row.previous_membership;
+                    }
+                    self.prior_unread = false;
+                }
+                Err(min_store::StoreError::Locked) => {
+                    self.unsaved = true;
+                    return Ok(());
+                }
+                Err(e) => return Err(GroupRegistryError::Store(format!("mls_group_load: {e}"))),
+            }
+        }
+        let session_blob = self.session.snapshot()?;
+        let blob = encode_entry_blob(
+            &session_blob,
+            &self.dest_hash_map,
+            &self.blocked,
+            self.owner_dest_hash,
+            self.openness,
+            self.sole_voucher.as_deref(),
+        );
+        match store.mls_group_save_cas(
             group_id,
-            &entry.credential_pk,
+            &self.credential_pk,
             &blob,
-            entry.session.current_epoch(),
-            entry.previous_membership,
-            entry.persisted_version,
-        )
-        .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
-    Ok(())
+            epoch,
+            self.previous_membership,
+            self.persisted_version,
+        ) {
+            Ok(version) => {
+                self.persisted_version = version;
+                self.unsaved = false;
+                Ok(())
+            }
+            Err(min_store::StoreError::Locked) => {
+                self.unsaved = true;
+                Ok(())
+            }
+            Err(e) => Err(GroupRegistryError::Store(format!(
+                "mls_group_save_cas: {e}"
+            ))),
+        }
+    }
 }
 
 /// Why the gate refused. The variants are the rows of the refusal
@@ -3348,6 +3400,8 @@ impl GroupRegistry {
                     owner_dest_hash,
                     openness,
                     sole_voucher,
+                    unsaved: false,
+                    prior_unread: false,
                 },
             );
             restored += 1;
@@ -3360,6 +3414,23 @@ impl GroupRegistry {
             tracing::warn!(error = %e, "GROUP restore: pre-join снимок не поднят — продолжаем без него");
         }
         Ok(restored)
+    }
+
+    /// TASK-252: writes every group a locked store refused. The node calls
+    /// this on `DekUnlock`. Returns how many groups reached the disk; one the
+    /// store still refuses stays unsaved and is tried again on the next
+    /// unlock.
+    pub fn persist_unsaved(&mut self, store: &mut min_store::Store) -> usize {
+        let mut saved = 0usize;
+        for (group_id, entry) in self.groups.iter_mut().filter(|(_, e)| e.unsaved) {
+            match persist_entry(entry, group_id, store) {
+                Ok(()) if !entry.unsaved => saved += 1,
+                Ok(()) => {}
+                Err(e) => tracing::warn!(group_id = %hex::encode(group_id), error = %e,
+                    "GROUP unlock: unsaved state not written"),
+            }
+        }
+        saved
     }
 
     /// Ключ строки `group_prejoin`. Равен `Identity::credential_pubkey()` по
@@ -3566,46 +3637,27 @@ impl GroupRegistry {
         let group_id = session.group_id_bytes();
 
         // Save-before-emit invariant: blob → mls_groups CAS expected=0.
-        let session_blob = session.snapshot()?;
         // F8 S1: пустая map (initial — invites ещё pending).
         let dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
         let blocked: BlockTable = BlockTable::new();
         // GROUP-ROLES S1: openness=Closed дефолт. The creator's
         // role is the owner binding the session carries.
         let openness = Openness::Closed;
-        let blob = encode_entry_blob(
-            &session_blob,
-            &dest_hash_map,
-            &blocked,
-            Some(owner_dest_hash),
+        let mut entry = GroupEntry {
+            session,
+            credential_pk,
+            persisted_version: 0,
+            dest_hash_map,
+            previous_membership: false,
+            blocked,
+            owner_dest_hash: Some(owner_dest_hash),
             openness,
-            None,
-        );
-        let new_version = store
-            .mls_group_save_cas(
-                &group_id,
-                &credential_pk,
-                &blob,
-                /* epoch = */ 0,
-                /* previous_membership = */ false,
-                /* expected_version = */ 0,
-            )
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
-
-        self.groups.insert(
-            group_id.clone(),
-            GroupEntry {
-                session,
-                credential_pk,
-                persisted_version: new_version,
-                dest_hash_map,
-                previous_membership: false,
-                blocked,
-                owner_dest_hash: Some(owner_dest_hash),
-                openness,
-                sole_voucher: None,
-            },
-        );
+            sole_voucher: None,
+            unsaved: false,
+            prior_unread: false,
+        };
+        entry.save(&group_id, store, /* epoch = */ 0)?;
+        self.groups.insert(group_id.clone(), entry);
 
         // Регистрируем pending-invite для каждого initial_member.
         let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
@@ -3837,26 +3889,7 @@ impl GroupRegistry {
         entry
             .dest_hash_map
             .insert(source, new_member_credential.clone());
-        let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(
-            &session_blob,
-            &entry.dest_hash_map,
-            &entry.blocked,
-            entry.owner_dest_hash,
-            entry.openness,
-            entry.sole_voucher.as_deref(),
-        );
-        let new_version = store
-            .mls_group_save_cas(
-                &pending.group_id,
-                &entry.credential_pk,
-                &blob,
-                new_epoch,
-                entry.previous_membership,
-                /* expected_version = */ entry.persisted_version,
-            )
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
-        entry.persisted_version = new_version;
+        entry.save(&pending.group_id, store, new_epoch)?;
 
         Ok(Some(HandleKpRespOut {
             group_id: pending.group_id,
@@ -4042,7 +4075,6 @@ impl GroupRegistry {
             )));
         }
 
-        let session_blob = session.snapshot()?;
         // F4 initial join → epoch 1. F6 add-to-existing → epoch N (Carol
         // joins на текущей epoch'е Alice'а после её add_member). НЕ
         // hard-code 1 — берём из session.
@@ -4059,53 +4091,30 @@ impl GroupRegistry {
             .iter()
             .any(|cred| cred.as_slice() != signer)
             .then(|| signer.to_vec());
-        let blob = encode_entry_blob(
-            &session_blob,
-            &dest_hash_map,
-            &blocked,
-            Some(owner_dest),
-            openness,
-            sole_voucher.as_deref(),
-        );
 
         // F9: rejoin-aware save. Если row уже есть (мы ранее покидали группу
         // через leave_group → tombstone с prev=true), то новый Welcome
         // должен (a) использовать current version как expected (rollback-
         // protection) и (b) sticky preserve `previous_membership`. Если row
-        // нет (fresh-join) — expected=0, prev=false.
-        let prior = store
-            .mls_group_load(&group_id)
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_load: {e}")))?;
-        let (expected_version, previous_membership) = match prior.as_ref() {
-            Some(r) => (r.version, r.previous_membership),
-            None => (0, false),
+        // нет (fresh-join) — expected=0, prev=false. `prior_unread` makes the
+        // save read that row; on a locked store both the read and the write
+        // wait for unlock (TASK-252), and the join reports a fresh join.
+        let mut entry = GroupEntry {
+            session,
+            credential_pk,
+            persisted_version: 0,
+            dest_hash_map,
+            previous_membership: false,
+            blocked,
+            owner_dest_hash: Some(owner_dest),
+            openness,
+            sole_voucher,
+            unsaved: false,
+            prior_unread: true,
         };
-
-        let new_version = store
-            .mls_group_save_cas(
-                &group_id,
-                &credential_pk,
-                &blob,
-                joined_epoch,
-                previous_membership,
-                expected_version,
-            )
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
-
-        self.groups.insert(
-            group_id.clone(),
-            GroupEntry {
-                session,
-                credential_pk,
-                persisted_version: new_version,
-                dest_hash_map,
-                previous_membership,
-                blocked,
-                owner_dest_hash: Some(owner_dest),
-                openness,
-                sole_voucher,
-            },
-        );
+        entry.save(&group_id, store, joined_epoch)?;
+        let previous_membership = entry.previous_membership;
+        self.groups.insert(group_id.clone(), entry);
         // GROUP-ROLES S6b: the join consumed the QR pin (one-shot, mirror of
         // pending_invites). No-op for a join without a pin.
         self.consume_expected_welcome_owner(&inviter);
@@ -4507,26 +4516,7 @@ impl GroupRegistry {
             entry.sole_voucher = None;
         }
 
-        let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(
-            &session_blob,
-            &entry.dest_hash_map,
-            &entry.blocked,
-            entry.owner_dest_hash,
-            entry.openness,
-            entry.sole_voucher.as_deref(),
-        );
-        let new_version = store
-            .mls_group_save_cas(
-                &group_id,
-                &entry.credential_pk,
-                &blob,
-                new_epoch,
-                entry.previous_membership,
-                /* expected_version = */ entry.persisted_version,
-            )
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
-        entry.persisted_version = new_version;
+        entry.save(&group_id, store, new_epoch)?;
 
         Ok(CommitStep::Applied(HandleCommitOut {
             group_id,
@@ -4760,26 +4750,7 @@ impl GroupRegistry {
         // Map: удалить освободившийся dest_hash.
         entry.dest_hash_map.remove(&member_dest_hash);
 
-        let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(
-            &session_blob,
-            &entry.dest_hash_map,
-            &entry.blocked,
-            entry.owner_dest_hash,
-            entry.openness,
-            entry.sole_voucher.as_deref(),
-        );
-        let new_version = store
-            .mls_group_save_cas(
-                group_id,
-                &entry.credential_pk,
-                &blob,
-                new_epoch,
-                entry.previous_membership,
-                /* expected_version = */ entry.persisted_version,
-            )
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
-        entry.persisted_version = new_version;
+        entry.save(group_id, store, new_epoch)?;
 
         Ok(RemoveOutcome {
             commit_bytes,
@@ -5082,26 +5053,7 @@ impl GroupRegistry {
             return Ok(fresh);
         }
 
-        let session_blob = entry.session.snapshot()?;
-        let blob = encode_entry_blob(
-            &session_blob,
-            &entry.dest_hash_map,
-            &entry.blocked,
-            entry.owner_dest_hash,
-            entry.openness,
-            entry.sole_voucher.as_deref(),
-        );
-        let new_version = store
-            .mls_group_save_cas(
-                group_id,
-                &entry.credential_pk,
-                &blob,
-                entry.session.current_epoch(),
-                entry.previous_membership,
-                entry.persisted_version,
-            )
-            .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas: {e}")))?;
-        entry.persisted_version = new_version;
+        persist_entry(entry, group_id, store)?;
         Ok(fresh)
     }
 
@@ -5254,29 +5206,8 @@ impl GroupRegistry {
             evict_lww_over_cap(&mut entry.blocked, entry.owner_dest_hash);
         }
         entry.blocked.insert(*target_dest, (blocked, ts));
-        let session_blob = entry
-            .session
-            .snapshot()
-            .map_err(|e| MemberBlockReject::Persist(format!("snapshot: {e}")))?;
-        let blob = encode_entry_blob(
-            &session_blob,
-            &entry.dest_hash_map,
-            &entry.blocked,
-            entry.owner_dest_hash,
-            entry.openness,
-            entry.sole_voucher.as_deref(),
-        );
-        let new_version = store
-            .mls_group_save_cas(
-                group_id,
-                &entry.credential_pk,
-                &blob,
-                entry.session.current_epoch(),
-                entry.previous_membership,
-                entry.persisted_version,
-            )
-            .map_err(|e| MemberBlockReject::Persist(format!("mls_group_save_cas: {e}")))?;
-        entry.persisted_version = new_version;
+        persist_entry(entry, group_id, store)
+            .map_err(|e| MemberBlockReject::Persist(e.to_string()))?;
 
         // Event только если состояние реально изменилось (ts-bump того же
         // state — тихий persist).
