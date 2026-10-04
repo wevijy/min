@@ -33,8 +33,7 @@ fn responder_lp(lr: &min_packet::link::LinkRequest, me: &PrivateIdentity) -> (Li
     let link_id = compute_link_id(lr);
     let eph = PrivateIdentity::generate();
     let x = eph.public().encryption_pub_bytes();
-    let mut lt_ed = [0u8; 32];
-    lt_ed.copy_from_slice(&me.public().to_bytes()[32..]);
+    let lt_ed = me.public().sign_pub_bytes();
     let shared = eph.diffie_hellman(&lr.initiator_x25519_pub);
     let dk = min_crypto::derive_session_key(&shared, &link_id);
     let sig = signalling_bytes(RNS_MTU, SIGNALLING_MODE);

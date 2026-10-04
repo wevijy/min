@@ -141,6 +141,31 @@ pub fn x25519_pub_is_degenerate(peer_pub: &[u8; X25519_PUB_LEN]) -> bool {
     !x25519_shared_is_contributory(&shared)
 }
 
+/// Split a core public key into its X25519 and Ed25519 halves. The one place
+/// that knows the layout `X25519 pub ‖ Ed25519 pub`; the halves are not
+/// checked, [`PublicIdentity::from_bytes`] does that.
+pub fn split_core_public(
+    core: &[u8; CORE_PUBLIC_LEN],
+) -> ([u8; X25519_PUB_LEN], [u8; ED25519_PUB_LEN]) {
+    let mut x25519 = [0u8; X25519_PUB_LEN];
+    let mut ed25519 = [0u8; ED25519_PUB_LEN];
+    x25519.copy_from_slice(&core[..X25519_PUB_LEN]);
+    ed25519.copy_from_slice(&core[X25519_PUB_LEN..]);
+    (x25519, ed25519)
+}
+
+/// Join X25519 and Ed25519 public keys into a core public key, the inverse of
+/// [`split_core_public`].
+pub fn join_core_public(
+    x25519: &[u8; X25519_PUB_LEN],
+    ed25519: &[u8; ED25519_PUB_LEN],
+) -> [u8; CORE_PUBLIC_LEN] {
+    let mut core = [0u8; CORE_PUBLIC_LEN];
+    core[..X25519_PUB_LEN].copy_from_slice(x25519);
+    core[X25519_PUB_LEN..].copy_from_slice(ed25519);
+    core
+}
+
 #[derive(Debug, Error)]
 pub enum IdentityError {
     #[error("неверная длина публичного ключа: ожидалось {expected}, получено {got}")]
@@ -421,8 +446,9 @@ impl PublicIdentity {
                 got: bytes.len(),
             });
         }
-        let mut enc_arr = [0u8; 32];
-        enc_arr.copy_from_slice(&bytes[..32]);
+        let mut core = [0u8; CORE_PUBLIC_LEN];
+        core.copy_from_slice(bytes);
+        let (enc_arr, sig_arr) = split_core_public(&core);
         // `X25519-LOW-ORDER-UNCHECKED`: единственная воронка, через которую
         // чужой X25519-ключ попадает в тип. Отсекая вырожденную точку здесь,
         // получаем типовую гарантию для `min_crypto::pair_envelope::seal`, чья сигнатура
@@ -432,8 +458,6 @@ impl PublicIdentity {
         }
         let encryption_pub = PublicKey::from(enc_arr);
 
-        let mut sig_arr = [0u8; 32];
-        sig_arr.copy_from_slice(&bytes[32..]);
         let verifying_key = VerifyingKey::from_bytes(&sig_arr)?;
 
         Ok(Self {
@@ -495,10 +519,10 @@ impl PublicIdentity {
 
     /// 64 байта: X25519 pub (32) || Ed25519 pub (32).
     pub fn to_bytes(&self) -> [u8; 64] {
-        let mut out = [0u8; 64];
-        out[..32].copy_from_slice(self.encryption_pub.as_bytes());
-        out[32..].copy_from_slice(self.verifying_key.as_bytes());
-        out
+        join_core_public(
+            self.encryption_pub.as_bytes(),
+            self.verifying_key.as_bytes(),
+        )
     }
 
     /// S8c: 2016 байт = `to_bytes()` (64) || ML-DSA-65 pub (1952). Для persist
@@ -793,6 +817,16 @@ mod tests {
         assert!(unbound.mldsa_public().is_none());
         assert_ne!(unbound, pub_id);
         assert_ne!(unbound.hash(), pub_id.hash(), "core-hash != binding-hash");
+    }
+
+    #[test]
+    fn core_public_split_and_join_follow_the_identity_layout() {
+        let pub_id = PrivateIdentity::generate().public();
+        let core = pub_id.to_bytes();
+        let (x25519, ed25519) = split_core_public(&core);
+        assert_eq!(x25519, pub_id.encryption_pub_bytes());
+        assert_eq!(ed25519, pub_id.sign_pub_bytes());
+        assert_eq!(join_core_public(&x25519, &ed25519), core);
     }
 
     /// S8c: hybrid-байты (2016B) восстанавливают bound identity байт-в-байт,

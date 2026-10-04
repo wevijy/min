@@ -106,8 +106,7 @@ pub fn build_pq_link_request(
     let (ephemeral, bundle) = initiator_start();
     // Эфемерный Ed25519 для поля initiator_ed25519_pub (link_id-binding).
     let ed_eph = PrivateIdentity::generate();
-    let mut initiator_ed25519_pub = [0u8; 32];
-    initiator_ed25519_pub.copy_from_slice(&ed_eph.public().to_bytes()[32..]);
+    let initiator_ed25519_pub = ed_eph.public().sign_pub_bytes();
 
     let lr = LinkRequest {
         destination_hash: dest_hash,
@@ -148,8 +147,7 @@ pub fn build_pq_restore_link_request(
 ) -> BuiltPqLinkRequest {
     let (ephemeral, bundle) = initiator_start();
     let ed_eph = PrivateIdentity::generate();
-    let mut initiator_ed25519_pub = [0u8; 32];
-    initiator_ed25519_pub.copy_from_slice(&ed_eph.public().to_bytes()[32..]);
+    let initiator_ed25519_pub = ed_eph.public().sign_pub_bytes();
 
     // RESTORE-MARKER-UNLINKABLE (волна 4 рука N): свежий salt на каждый
     // вызов — mirror classical `link_initiator::build_restore_link_request`.
@@ -202,9 +200,7 @@ pub fn respond_pq_link(
     let (hybrid, response) = responder_complete(&bundle, &context).ok()?;
     let base = pq_session_base(&hybrid);
 
-    let my_long_term_pub = me.public().to_bytes();
-    let mut my_long_term_ed25519_pub = [0u8; 32];
-    my_long_term_ed25519_pub.copy_from_slice(&my_long_term_pub[32..]);
+    let my_long_term_ed25519_pub = me.public().sign_pub_bytes();
     let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
     let signed = signed_data_for_proof_pq(
         &link_id,
@@ -239,17 +235,14 @@ pub fn finish_pq_link(pending: PqPendingLink, lp: &LinkProof) -> Option<Zeroizin
     }
     let signalling = lp.signalling?;
     let ct = lp.responder_mlkem_ct.as_ref()?; // fail-closed: PQ-LP обязан нести CT
-    let mut responder_ed25519_pub = [0u8; 32];
-    responder_ed25519_pub.copy_from_slice(&pending.responder_long_term_pub[32..]);
-
+    let responder_pub = PublicIdentity::from_bytes(&pending.responder_long_term_pub).ok()?;
     let signed = signed_data_for_proof_pq(
         &pending.expected_link_id,
         &lp.responder_x25519_pub,
-        &responder_ed25519_pub,
+        &responder_pub.sign_pub_bytes(),
         Some(&signalling),
         ct,
     );
-    let responder_pub = PublicIdentity::from_bytes(&pending.responder_long_term_pub).ok()?;
     if !responder_pub.verify(&signed, &lp.signature) {
         return None;
     }

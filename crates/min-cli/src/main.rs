@@ -27,13 +27,11 @@ use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::config::Config;
 use min_node::handlers::{build_self_announce, generate_random_hash};
+use min_node::link_initiator::{build_direct_link_request, complete_initiated_link};
 use min_node::pathfinder::resolve_via_path_request_with_retries;
 use min_node::prop_peer::{DELIVERY_ASPECT, LXMF_APP_NAME, PROPAGATION_ASPECT};
 use min_node::{
     node_loop, CancellationToken, EventSink, NodeCommand, NodeContext, NodeEvent, SendStatus,
-};
-use min_packet::link::{
-    compute_link_id, signalling_bytes, signed_data_for_proof, LinkRequest, RNS_MTU, SIGNALLING_MODE,
 };
 use min_packet::{AnnouncePacket, DataPacket};
 use min_transport::tls::TlsIdentity;
@@ -1152,14 +1150,11 @@ fn link_established_report(link_id: &[u8], derived_key: &[u8], sig_len: usize) -
     )
 }
 
-/// Initiator side: установить Link с responder'ом.
-///
-/// 1. Сгенерировать ephemeral identity (X25519 + Ed25519 — для LR обе нужны).
-/// 2. Собрать LR с pinned dest_hash и отправить через TCP.
-/// 3. Ждать LP (с timeout'ом).
-/// 4. Verify подписи через **long-term** Ed25519 pub key responder'а (`--to-pub`).
-/// 5. derive_session_key(ECDH(my_ephemeral, responder_x25519_pub), link_id).
-/// 6. Печатаем link_id и факт verify; session key наружу не выводим.
+/// Initiator side: open a Link to the responder with the node's own
+/// handshake (`min_node::link_initiator`): build the request to `--to`, send
+/// it over TCP, wait for the proof, verify it against the long-term key in
+/// `--to-pub` and derive the session key. Prints the link id and the verdict;
+/// the session key is not printed.
 async fn link_initiator(
     identity_name: String,
     server: String,
@@ -1189,28 +1184,12 @@ async fn link_initiator(
     }
     let mut to_pub_arr = [0u8; 64];
     to_pub_arr.copy_from_slice(&to_pub_bytes);
-    let responder_pub = PublicIdentity::from_bytes(&to_pub_arr)
+    PublicIdentity::from_bytes(&to_pub_arr)
         .map_err(|e| anyhow::anyhow!("--to-pub не валидный PublicIdentity: {e}"))?;
-    let mut responder_long_term_ed25519_pub = [0u8; 32];
-    responder_long_term_ed25519_pub.copy_from_slice(&to_pub_arr[32..]);
 
-    // 1. Ephemeral identity для этого Link'а.
-    let ephemeral = PrivateIdentity::generate();
-    let my_x25519_pub = ephemeral.public().encryption_pub_bytes();
-    let mut my_ed25519_pub = [0u8; 32];
-    my_ed25519_pub.copy_from_slice(&ephemeral.public().to_bytes()[32..]);
-
-    // 2. Собрать LR.
-    let lr = LinkRequest {
-        destination_hash: to_dest,
-        hops: 0,
-        initiator_x25519_pub: my_x25519_pub,
-        initiator_ed25519_pub: my_ed25519_pub,
-        signalling: Some(signalling_bytes(RNS_MTU, SIGNALLING_MODE)),
-        restore_marker: None,
-        initiator_mlkem_ek: None, // S6-A4b: PQ-leg wiring в Link-SM
-    };
-    let expected_link_id = compute_link_id(&lr);
+    let built = build_direct_link_request(to_dest, to_pub_arr);
+    let lr = built.lr;
+    let expected_link_id = built.pending.expected_link_id;
     info!(
         from = %me.public().hex_hash(),
         to = %hex::encode(to_dest),
@@ -1257,23 +1236,13 @@ async fn link_initiator(
         }
     };
 
-    // 4. Verify подписи через responder long-term Ed25519 pub.
-    let signalling = lp
-        .signalling
-        .ok_or_else(|| anyhow::anyhow!("LP без signalling — non-compat"))?;
-    let signed = signed_data_for_proof(
-        &expected_link_id,
-        &lp.responder_x25519_pub,
-        &responder_long_term_ed25519_pub,
-        Some(&signalling),
-    );
-    if !responder_pub.verify(&signed, &lp.signature) {
-        anyhow::bail!("LP signature INVALID — responder не подписан long-term Ed25519 ключом");
-    }
-
-    // 5. derive session key.
-    let shared = ephemeral.diffie_hellman(&lp.responder_x25519_pub);
-    let derived_key = min_crypto::derive_session_key(&shared, &expected_link_id);
+    // 4. Verify the proof against the responder's long-term key, derive the
+    // session key.
+    let derived_key = complete_initiated_link(&built.pending, &lp).ok_or_else(|| {
+        anyhow::anyhow!(
+            "LP rejected: no signalling, or not signed by the --to-pub long-term Ed25519 key"
+        )
+    })?;
 
     print!(
         "{}",

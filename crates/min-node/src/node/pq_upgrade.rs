@@ -286,8 +286,7 @@ pub(super) async fn start_on_proved_link<T: Transport>(
     let dest = link.dest_hash;
     let link_id = link.expected_link_id;
     let ephemeral = link.ephemeral.public();
-    let mut lr_ed25519 = [0u8; 32];
-    lr_ed25519.copy_from_slice(&ephemeral.to_bytes()[32..]);
+    let lr_ed25519 = ephemeral.sign_pub_bytes();
     let tb = lu::Tb::new(
         &link_id,
         &dest,

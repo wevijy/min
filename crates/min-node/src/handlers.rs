@@ -1970,9 +1970,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
 
     let my_ephemeral = PrivateIdentity::generate();
     let my_x25519_pub = my_ephemeral.public().encryption_pub_bytes();
-    let my_long_term_pub = me.public().to_bytes();
-    let mut my_long_term_ed25519_pub = [0u8; 32];
-    my_long_term_ed25519_pub.copy_from_slice(&my_long_term_pub[32..]);
+    let my_long_term_ed25519_pub = me.public().sign_pub_bytes();
 
     let shared = my_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
     // SEC-4: key-material обёрнут на месте вычисления — zeroize при любом

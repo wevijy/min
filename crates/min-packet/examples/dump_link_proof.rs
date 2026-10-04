@@ -111,9 +111,7 @@ fn main() {
 
     // 3. Responder long-term identity (для подписи proof'а через PrivateIdentity::sign).
     let responder_identity = PrivateIdentity::from_private_bytes(&resp_id_seed);
-    let responder_long_term_pub = responder_identity.public().to_bytes();
-    let mut responder_long_term_ed25519_pub = [0u8; 32];
-    responder_long_term_ed25519_pub.copy_from_slice(&responder_long_term_pub[32..]);
+    let responder_long_term_ed25519_pub = responder_identity.public().sign_pub_bytes();
 
     // 4. X25519 DH.
     let shared = responder_ephemeral.diffie_hellman(&init_xpub);

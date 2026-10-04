@@ -255,9 +255,7 @@ fn link_request_to(dest_hash: [u8; min_identity::ADDRESS_LEN], hops: u8) -> Link
 fn signed_link_proof(responder: &PrivateIdentity, link_id: [u8; 16], hops: u8) -> LinkProof {
     let responder_x25519_pub = [0x66u8; 32];
     let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
-    let long_term = responder.public().to_bytes();
-    let mut responder_ed25519 = [0u8; 32];
-    responder_ed25519.copy_from_slice(&long_term[32..]);
+    let responder_ed25519 = responder.public().sign_pub_bytes();
     let signed = min_packet::signed_data_for_proof(
         &link_id,
         &responder_x25519_pub,

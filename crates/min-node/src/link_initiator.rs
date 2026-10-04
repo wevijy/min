@@ -58,8 +58,7 @@ pub fn build_direct_link_request(
 ) -> BuiltLinkRequest {
     let ephemeral = PrivateIdentity::generate();
     let my_x25519_pub = ephemeral.public().encryption_pub_bytes();
-    let mut my_ed25519_pub = [0u8; 32];
-    my_ed25519_pub.copy_from_slice(&ephemeral.public().to_bytes()[32..]);
+    let my_ed25519_pub = ephemeral.public().sign_pub_bytes();
 
     let lr = LinkRequest {
         destination_hash: dest_hash,
@@ -107,8 +106,7 @@ pub fn build_restore_link_request(
 ) -> BuiltLinkRequest {
     let ephemeral = PrivateIdentity::generate();
     let my_x25519_pub = ephemeral.public().encryption_pub_bytes();
-    let mut my_ed25519_pub = [0u8; 32];
-    my_ed25519_pub.copy_from_slice(&ephemeral.public().to_bytes()[32..]);
+    let my_ed25519_pub = ephemeral.public().sign_pub_bytes();
 
     let mut salt = [0u8; 16];
     rand::rng().fill_bytes(&mut salt);
@@ -148,16 +146,13 @@ pub fn complete_initiated_link(pending: &PendingLink, lp: &LinkProof) -> Option<
         return None;
     }
     let signalling = lp.signalling?;
-    let mut responder_ed25519_pub = [0u8; 32];
-    responder_ed25519_pub.copy_from_slice(&pending.responder_long_term_pub[32..]);
-
+    let responder_pub = PublicIdentity::from_bytes(&pending.responder_long_term_pub).ok()?;
     let signed = signed_data_for_proof(
         &pending.expected_link_id,
         &lp.responder_x25519_pub,
-        &responder_ed25519_pub,
+        &responder_pub.sign_pub_bytes(),
         Some(&signalling),
     );
-    let responder_pub = PublicIdentity::from_bytes(&pending.responder_long_term_pub).ok()?;
     if !responder_pub.verify(&signed, &lp.signature) {
         return None;
     }
@@ -183,8 +178,7 @@ mod tests {
         let link_id = compute_link_id(lr);
         let resp_ephemeral = PrivateIdentity::generate();
         let resp_x25519_pub = resp_ephemeral.public().encryption_pub_bytes();
-        let mut resp_lt_ed25519 = [0u8; 32];
-        resp_lt_ed25519.copy_from_slice(&responder_long_term.public().to_bytes()[32..]);
+        let resp_lt_ed25519 = responder_long_term.public().sign_pub_bytes();
 
         let shared = resp_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
         let derived = min_crypto::derive_session_key(&shared, &link_id);

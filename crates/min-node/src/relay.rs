@@ -1023,9 +1023,7 @@ fn link_proof_authentic(lp: &LinkProof, responder: &min_identity::PublicIdentity
     let Some(signalling) = lp.signalling else {
         return false;
     };
-    let long_term = responder.to_bytes();
-    let mut responder_ed25519 = [0u8; 32];
-    responder_ed25519.copy_from_slice(&long_term[32..]);
+    let responder_ed25519 = responder.sign_pub_bytes();
     let signed = match &lp.responder_mlkem_ct {
         Some(ct) => min_packet::link::signed_data_for_proof_pq(
             &lp.link_id,
@@ -2405,8 +2403,7 @@ mod tests {
         let link_id = min_packet::compute_link_id(lr);
         let ephemeral = PrivateIdentity::generate();
         let responder_x25519_pub = ephemeral.public().encryption_pub_bytes();
-        let mut responder_ed25519 = [0u8; 32];
-        responder_ed25519.copy_from_slice(&responder.public().to_bytes()[32..]);
+        let responder_ed25519 = responder.public().sign_pub_bytes();
         let signalling =
             min_packet::signalling_bytes(min_packet::RNS_MTU, min_packet::SIGNALLING_MODE);
         let signed = min_packet::signed_data_for_proof(

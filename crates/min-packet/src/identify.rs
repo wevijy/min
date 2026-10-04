@@ -100,18 +100,14 @@ impl IdentifyProof {
 
     /// Извлечь Ed25519-pub из `pubkey64` (вторая половина, mirror
     /// `Identity.py:730-734` где `pubkey = X25519_pub ‖ Ed25519_pub`).
-    pub fn ed25519_pub(&self) -> &[u8] {
-        &self.pubkey64[32..]
+    pub fn ed25519_pub(&self) -> [u8; min_identity::ED25519_PUB_LEN] {
+        min_identity::split_core_public(&self.pubkey64).1
     }
 
     /// Проверить Ed25519-подпись над `link_id ‖ pubkey64` (mirror
     /// `Link.py:1020`). `Ok(())` — подпись валидна.
     pub fn verify(&self, link_id: &[u8; LINK_ID_LEN]) -> Result<(), IdentifyError> {
-        let ed_pub_bytes: [u8; 32] = self
-            .ed25519_pub()
-            .try_into()
-            .map_err(|_| IdentifyError::BadKey("ed25519_pub != 32B".into()))?;
-        let vk = VerifyingKey::from_bytes(&ed_pub_bytes)
+        let vk = VerifyingKey::from_bytes(&self.ed25519_pub())
             .map_err(|e| IdentifyError::BadKey(e.to_string()))?;
         let sig = Signature::from_bytes(&self.signature);
         let signed = self.signed_data(link_id);
@@ -157,10 +153,9 @@ mod tests {
         // Сгенерим Ed25519-пару и подпишем link_id ‖ pubkey64.
         let sk = SigningKey::from_bytes(&[42u8; 32]);
         let ed_pub = sk.verifying_key().to_bytes();
-        let mut pubkey64 = [0u8; PUBKEY_LEN];
         // X25519-half оставляем нулями — verify его не трогает,
         // ed25519_pub берётся из второй половины.
-        pubkey64[32..].copy_from_slice(&ed_pub);
+        let pubkey64 = min_identity::join_core_public(&[0u8; 32], &ed_pub);
 
         let link_id = [0xABu8; LINK_ID_LEN];
         let mut signed = Vec::with_capacity(LINK_ID_LEN + PUBKEY_LEN);
@@ -179,8 +174,7 @@ mod tests {
     fn verify_rejects_tampered_signature() {
         let sk = SigningKey::from_bytes(&[42u8; 32]);
         let ed_pub = sk.verifying_key().to_bytes();
-        let mut pubkey64 = [0u8; PUBKEY_LEN];
-        pubkey64[32..].copy_from_slice(&ed_pub);
+        let pubkey64 = min_identity::join_core_public(&[0u8; 32], &ed_pub);
         let link_id = [0xABu8; LINK_ID_LEN];
 
         let mut signed = Vec::with_capacity(LINK_ID_LEN + PUBKEY_LEN);
@@ -200,8 +194,7 @@ mod tests {
     fn verify_rejects_wrong_link_id() {
         let sk = SigningKey::from_bytes(&[42u8; 32]);
         let ed_pub = sk.verifying_key().to_bytes();
-        let mut pubkey64 = [0u8; PUBKEY_LEN];
-        pubkey64[32..].copy_from_slice(&ed_pub);
+        let pubkey64 = min_identity::join_core_public(&[0u8; 32], &ed_pub);
         let link_id = [0xABu8; LINK_ID_LEN];
 
         let mut signed = Vec::with_capacity(LINK_ID_LEN + PUBKEY_LEN);

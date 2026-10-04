@@ -479,8 +479,7 @@ impl ScriptedLink {
             .await
             .expect("the node proves the Link");
         let ephemeral = built.pending.ephemeral.public();
-        let mut lr_ed25519 = [0u8; 32];
-        lr_ed25519.copy_from_slice(&ephemeral.to_bytes()[32..]);
+        let lr_ed25519 = ephemeral.sign_pub_bytes();
         let tb = lu::Tb::new(
             &link_id,
             &dest,

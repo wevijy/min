@@ -1099,9 +1099,7 @@ pub fn identity_verify_ble_auth(
     // Восстановить PublicIdentity из (X25519 || Ed25519) — единственный
     // путь дойти до Ed25519 verify через крейт-API (PublicIdentity::verify
     // под капотом строит verify_strict). Любой parse-error = invalid input.
-    let mut pub_bytes = [0u8; 64];
-    pub_bytes[..32].copy_from_slice(&xk);
-    pub_bytes[32..].copy_from_slice(&ed);
+    let pub_bytes = min_identity::join_core_public(&xk, &ed);
     let public = PublicIdentity::from_bytes(&pub_bytes)
         .map_err(|e| FfiError::InvalidArgument(format!("invalid public key: {e}")))?;
 
@@ -3758,9 +3756,7 @@ impl NodeApi {
             return Ok(BleIdentityBinding::UnknownPeer);
         };
 
-        let mut core = [0u8; 64];
-        core[..32].copy_from_slice(&xk);
-        core[32..].copy_from_slice(&ed);
+        let core = min_identity::join_core_public(&xk, &ed);
         // Разбор пары может не пройти (не-canonical точка) — это тоже подмена,
         // а не «сверять не с чем»: адрес-то объявлен известный.
         let Ok(candidate) = PublicIdentity::from_core_and_mldsa(&core, mldsa) else {

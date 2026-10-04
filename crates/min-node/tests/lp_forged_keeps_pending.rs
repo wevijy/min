@@ -122,8 +122,7 @@ fn genuine_lp(lr: &LinkRequest, responder_long_term: &PrivateIdentity) -> LinkPr
     let link_id = compute_link_id(lr);
     let ephemeral = PrivateIdentity::generate();
     let responder_x25519_pub = ephemeral.public().encryption_pub_bytes();
-    let mut responder_ed25519_pub = [0u8; 32];
-    responder_ed25519_pub.copy_from_slice(&responder_long_term.public().to_bytes()[32..]);
+    let responder_ed25519_pub = responder_long_term.public().sign_pub_bytes();
     let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
     let signed = signed_data_for_proof(
         &link_id,
