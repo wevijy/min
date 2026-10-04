@@ -29,12 +29,9 @@ use crate::node::ttl_deadline;
 use crate::nonce_cache::NonceTracker;
 use crate::pair_intake::PairCounter;
 
-/// Домен-разделитель nonce_id для одиночного (SINGLE) пути. Link-путь
-/// оставляет байты `[24..32]` нулевыми, поэтому ненулевой домен здесь
-/// исключает пересечение пространств двух приёмников.
-const NONCE_DOMAIN_SINGLE: u8 = 0x01;
-/// Nonce domain of a one-packet envelope under a pair (TASK-170 §5): its
-/// nonce sits at another offset, so it gets a space of its own.
+/// Nonce domain of a one-packet envelope under a pair (TASK-170 §5). The
+/// Link path leaves bytes `[24..32]` zero, so a non-zero domain keeps the two
+/// receivers' spaces apart; `0x01` was the retired classic envelope's.
 const NONCE_DOMAIN_PAIR: u8 = 0x02;
 
 /// What an inbound pair made of a single packet (TASK-170 §5).
@@ -683,6 +680,9 @@ fn push_delivery_proofs(
 ///
 /// Возвращает PROOF-байты + опциональный `LxmfOutcome` (если payload оказался
 /// корректным LXMF-сообщением, не обязательно verified).
+///
+/// Holds no pairs, so a single packet to the delivery address opens nothing
+/// here (TASK-170 §8); it still takes a pair ack and propagation traffic.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_incoming_data(
     clock: Clock,
@@ -714,7 +714,7 @@ pub fn handle_incoming_data(
 /// [`handle_incoming_data`] that also opens one-packet envelopes under the
 /// inbound pairs of `pairs` (TASK-170 §5).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn handle_incoming_data_paired(
+pub fn handle_incoming_data_paired(
     clock: Clock,
     data: &DataPacket,
     me: &PrivateIdentity,
@@ -771,7 +771,7 @@ pub(crate) fn handle_incoming_data_paired(
     // marked proven once the proof went out.
     let single_nonce: [u8; 32];
     // TASK-170 §5 step 4: the sender of the pair the packet opened under.
-    let mut pair_sender: Option<[u8; ADDRESS_LEN]> = None;
+    let pair_sender: [u8; ADDRESS_LEN];
     let plaintext = if looks_like_envelope {
         let Some(s) = store else {
             warn!("propagation envelope без store — drop");
@@ -823,27 +823,37 @@ pub(crate) fn handle_incoming_data_paired(
         // msg_hash сюда не годится принципиально: он считается ПОСЛЕ decrypt,
         // а ценность в том, чтобы дропнуть до него.
         //
-        // TASK-170 §5: a one-packet envelope under an inbound pair is tried
-        // first. Its nonce sits behind the hint, so which bytes are the nonce
-        // is known only once the format is, and the replay check follows the
-        // open on this path.
+        // TASK-170 §3.3: a pair ack travels open — it holds no secret: the
+        // tag is a MAC under the seed. It carries no LXMF and is not proved:
+        // the ack is itself the answer.
+        if dest_is_delivery && data.context == min_packet::CONTEXT_PAIR_ACK {
+            out.pair_ack = Some(data.encrypted_token.clone());
+            return out;
+        }
+        // TASK-170 §5, §8: a single packet opens only as a one-packet
+        // envelope under an inbound pair; the classic envelope is retired.
+        // Its nonce sits behind the hint, so which bytes are the nonce is
+        // known only once the format is, and the replay check follows the
+        // open.
         let under_pair = match pairs {
             Some(registry) if dest_is_delivery && registry.inbound_len() > 0 => {
                 open_under_pair(me, &data.encrypted_token, registry, clock.unix_ms() / 1000)
             }
             _ => PairOpen::NotPair,
         };
-        let (nonce24, nonce_domain) = match &under_pair {
-            PairOpen::Opened { .. } => (
-                min_crypto::pair_envelope::pair_nonce_of(&data.encrypted_token),
-                NONCE_DOMAIN_PAIR,
-            ),
-            _ => (
-                min_crypto::single_nonce_of(&data.encrypted_token),
-                NONCE_DOMAIN_SINGLE,
-            ),
+        let (sender, pt) = match under_pair {
+            PairOpen::Opened { sender, plaintext } => (sender, plaintext),
+            PairOpen::Unknown => {
+                out.pair_envelope = Some(PairCounter::EnvelopeUnknownPair);
+                warn!("single data under a pair we do not hold, drop");
+                return out;
+            }
+            PairOpen::NotPair => {
+                warn!("не смогли расшифровать data к нашему destination");
+                return out;
+            }
         };
-        let Some(nonce24) = nonce24 else {
+        let Some(nonce24) = min_crypto::pair_envelope::pair_nonce_of(&data.encrypted_token) else {
             warn!("single data слишком короткий для AEAD-nonce, drop");
             return out;
         };
@@ -856,7 +866,7 @@ pub(crate) fn handle_incoming_data_paired(
         // `[24..32]`), они не начнут сталкиваться тихо.
         let mut nonce_id = [0u8; 32];
         nonce_id[..24].copy_from_slice(&nonce24);
-        nonce_id[24] = nonce_domain;
+        nonce_id[24] = NONCE_DOMAIN_PAIR;
         if nonce_tracker.is_replay(&nonce_id, clock.unix_ms_i64()) {
             // TASK-197: a byte copy of a packet we proved is the sender's
             // resend after a lost proof — prove it again, or it resends in
@@ -869,24 +879,7 @@ pub(crate) fn handle_incoming_data_paired(
             }
             return out;
         }
-        let pt = match under_pair {
-            PairOpen::Opened { sender, plaintext } => {
-                pair_sender = Some(sender);
-                plaintext
-            }
-            other => match min_crypto::decrypt(me, &data.encrypted_token) {
-                Ok(p) => p,
-                Err(e) => {
-                    // Until the classic open goes (step 6), a packet counts
-                    // under an unknown pair only when it is not classic either.
-                    if matches!(other, PairOpen::Unknown) {
-                        out.pair_envelope = Some(PairCounter::EnvelopeUnknownPair);
-                    }
-                    warn!(error = %e, "не смогли расшифровать data к нашему destination");
-                    return out;
-                }
-            },
-        };
+        pair_sender = sender;
         // TASK-197: only an opened packet spends its nonce. Recorded before
         // the open, a garbage copy carrying the genuine nonce dropped the
         // genuine packet as a replay for the whole TTL.
@@ -902,18 +895,8 @@ pub(crate) fn handle_incoming_data_paired(
         // proof'е принимает `proof_strategy` адресата, и дефолт там —
         // `PROVE_NONE` (`Destination.py:160`).
         //
-        // Legacy direct-LXMF путь сохранён для прямого sender→recipient.
-        // Legacy propagation-batch (без envelope) убран под CC-1 clean break.
-        if dest_is_propagation {
-            warn!("legacy propagation batch (без envelope) — drop под CC-1");
-            return out;
-        }
-        // TASK-170 §3.3: a pair ack. It carries no LXMF and is not proved:
-        // the ack is itself the answer.
-        if data.context == min_packet::CONTEXT_PAIR_ACK {
-            out.pair_ack = Some(pt.to_vec());
-            return out;
-        }
+        // Legacy propagation-batch (без envelope) убран под CC-1 clean break:
+        // пара открывается только к delivery-destination.
         pt
     };
 
@@ -926,18 +909,16 @@ pub(crate) fn handle_incoming_data_paired(
     };
     // TASK-170 §5 step 4: a pair opens only its sender's messages. Its id is
     // public once acked, so the hint alone names nobody.
-    if let Some(sender) = pair_sender {
-        if sender != lxmf.source_hash {
-            out.pair_envelope = Some(PairCounter::EnvelopeSourceMismatch);
-            warn!(
-                pair_sender = %hex::encode(sender),
-                source = %hex::encode(lxmf.source_hash),
-                "pair envelope from a source other than the pair's sender, drop"
-            );
-            return out;
-        }
-        out.pair_envelope = Some(PairCounter::EnvelopeOpened);
+    if pair_sender != lxmf.source_hash {
+        out.pair_envelope = Some(PairCounter::EnvelopeSourceMismatch);
+        warn!(
+            pair_sender = %hex::encode(pair_sender),
+            source = %hex::encode(lxmf.source_hash),
+            "pair envelope from a source other than the pair's sender, drop"
+        );
+        return out;
     }
+    out.pair_envelope = Some(PairCounter::EnvelopeOpened);
 
     // source_hash теперь = LXMF delivery-dest отправителя (не identity-hash),
     // а path_table键ован dest-hash → прямой lookup вместо скана по identity.
@@ -2178,6 +2159,37 @@ pub(crate) fn no_stamp_gate() -> crate::propagation::PropagationGate {
     })
 }
 
+/// Test helper (TASK-170 §8): a single packet opens only under an inbound
+/// pair, so a test that feeds `plaintext` from `sender` gets it sealed under
+/// a pair `recipient` holds from `sender`, together with that registry.
+#[cfg(test)]
+pub(crate) fn under_test_pair(
+    recipient: &PrivateIdentity,
+    recipient_lxmf: [u8; ADDRESS_LEN],
+    sender: [u8; ADDRESS_LEN],
+    plaintext: &[u8],
+) -> (DataPacket, PairRegistry) {
+    use min_ratchet::pair_registry::{InboundPair, SenderTrust};
+    let seed = [0x7Eu8; min_crypto::pair_envelope::PAIR_SEED_LEN];
+    let mut registry = PairRegistry::default();
+    registry.accept_inbound(
+        InboundPair {
+            sender,
+            seed: Zeroizing::new(seed),
+            established_at: 0,
+            expires_at: u64::MAX,
+            trust: SenderTrust::Contact,
+            last_used: 0,
+        },
+        0,
+    );
+    let token = min_crypto::pair_envelope::seal(&recipient.public(), &seed, plaintext);
+    (
+        DataPacket::new(recipient_lxmf, token, min_packet::CONTEXT_NONE),
+        registry,
+    )
+}
+
 #[cfg(test)]
 // Печать здесь — справка об ИСПОЛНЕНИИ (оба показания на обоих
 // носителях, ДО и ПОСЛЕ), а не отладочный след в библиотеке.
@@ -2386,25 +2398,28 @@ mod envelope_prefix_collision_tests {
     use super::*;
     use min_identity::{Destination, PrivateIdentity};
 
-    /// Собрать классический DataPacket, у которого первый байт конверта
+    /// Собрать одиночный пакет под парой, у которого первый байт конверта
     /// совпал с меткой SEC-3. Перебор — единственный способ: байт берётся из
     /// эфемерного ключа, задать его нельзя.
-    fn classic_packet_with_envelope_prefix(
+    fn paired_packet_with_envelope_prefix(
         recipient: &PrivateIdentity,
         dest_hash: [u8; ADDRESS_LEN],
+        sender: [u8; ADDRESS_LEN],
         plaintext: &[u8],
-    ) -> min_packet::DataPacket {
+    ) -> (min_packet::DataPacket, PairRegistry) {
         for _ in 0..100_000 {
-            let token = min_crypto::encrypt(&recipient.public(), plaintext);
-            if token.first() == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX) {
-                return min_packet::DataPacket::new(dest_hash, token, min_packet::CONTEXT_NONE);
+            let (data, pairs) = under_test_pair(recipient, dest_hash, sender, plaintext);
+            if data.encrypted_token.first()
+                == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
+            {
+                return (data, pairs);
             }
         }
         panic!("за 100k попыток не выпал первый байт 0xC0 — это не 1/256");
     }
 
     #[test]
-    fn classic_packet_starting_with_envelope_prefix_is_not_lost() {
+    fn paired_packet_starting_with_envelope_prefix_is_not_lost() {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
@@ -2412,7 +2427,9 @@ mod envelope_prefix_collision_tests {
 
         let body = "не потеряйся".as_bytes();
         let wire = min_lxmf::build_with_ttl(&alice, bob_lxmf.hash, 1700.0, body, None);
-        let data = classic_packet_with_envelope_prefix(&bob, bob_lxmf.hash, &wire);
+        let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let (data, mut pairs) =
+            paired_packet_with_envelope_prefix(&bob, bob_lxmf.hash, alice_lxmf.hash, &wire);
         assert_eq!(
             data.encrypted_token.first(),
             Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX),
@@ -2425,7 +2442,6 @@ mod envelope_prefix_collision_tests {
         // обнулённым SEC-5 телом). Предмет теста — коллизия первого байта, а не
         // приём от незнакомца, поэтому сцена собирается той же, какой её видит
         // узел на практике: автор известен и проверяем.
-        let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
         let mut table = PathTable::new();
         table.record(
             &min_packet::AnnouncePacket::build(
@@ -2437,7 +2453,7 @@ mod envelope_prefix_collision_tests {
             alice.public(),
         );
 
-        let out = handle_incoming_data(
+        let out = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -2448,11 +2464,12 @@ mod envelope_prefix_collision_tests {
             true,
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
 
         let lxmf = out
             .lxmf
-            .expect("классический пакет не должен теряться из-за совпадения первого байта");
+            .expect("пакет под парой не должен теряться из-за совпадения первого байта");
         assert_eq!(
             lxmf.source_hash,
             Destination::single_input(&alice.public(), "lxmf", &["delivery"])
@@ -2495,12 +2512,13 @@ mod unknown_source_tests {
         let ciphertext = vec![0xC1u8; 64];
         let wire =
             min_lxmf::build_mls_app_msg(&sender, my_lxmf.hash, 1700.0, &group_id, &ciphertext);
-        let token = min_crypto::encrypt(&me.public(), &wire);
-        let data = min_packet::DataPacket::new(my_lxmf.hash, token, min_packet::CONTEXT_NONE);
+        let sender_lxmf =
+            Destination::single_input(&sender.public(), "lxmf", &["delivery"]).unwrap();
+        let (data, mut pairs) = under_test_pair(&me, my_lxmf.hash, sender_lxmf.hash, &wire);
 
         // Ключевое условие сцены: таблица путей ПУСТА — визитка отправителя
         // ещё не доехала.
-        let out = handle_incoming_data(
+        let out = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &me,
@@ -2511,6 +2529,7 @@ mod unknown_source_tests {
             true,
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
 
         assert!(
@@ -2677,9 +2696,11 @@ mod proof_after_verify_tests {
     }
 
     fn feed(scene: &Scene, plaintext: &[u8]) -> DataOutcome {
-        let token = min_crypto::encrypt(&scene.me.public(), plaintext);
-        let data = min_packet::DataPacket::new(scene.my_lxmf.hash, token, min_packet::CONTEXT_NONE);
-        handle_incoming_data(
+        let sender_lxmf =
+            Destination::single_input(&scene.sender.public(), "lxmf", &["delivery"]).unwrap();
+        let (data, mut pairs) =
+            under_test_pair(&scene.me, scene.my_lxmf.hash, sender_lxmf.hash, plaintext);
+        handle_incoming_data_paired(
             Clock::real(),
             &data,
             &scene.me,
@@ -2690,6 +2711,7 @@ mod proof_after_verify_tests {
             true,
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         )
     }
 
@@ -2813,18 +2835,16 @@ mod channel_post_tests {
         table.record(&make_announce(&alice), alice.public());
 
         // Alice кодирует channel-post → Bob (DataPacket).
-        let (wire, _hash) = crate::sender::build_lxmf_channel_datapacket(
-            &alice,
-            &bob.public(),
+        let raw =
+            min_lxmf::build_channel_post(&alice, bob_lxmf.hash, 1.0, b"hello channel", &rid_hex);
+        let (data, mut pairs) = under_test_pair(
+            &bob,
             bob_lxmf.hash,
-            b"hello channel",
-            1.0,
-            &rid_hex,
-        )
-        .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+            make_announce(&alice).destination_hash,
+            &raw,
+        );
 
-        let outcome = handle_incoming_data(
+        let outcome = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -2835,6 +2855,7 @@ mod channel_post_tests {
             true, // FT-net4: background_delivery (store не залочен в тесте)
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
 
         // outcome.lxmf.channel_id == Some — это channel-post.
@@ -2867,19 +2888,14 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
 
-        let (wire, _) = crate::sender::build_lxmf_datapacket(
-            &alice,
-            &bob.public(),
+        let raw = min_lxmf::build_with_fields(&alice, bob_lxmf.hash, 1.0, b"normal dm", None, None);
+        let (data, mut pairs) = under_test_pair(
+            &bob,
             bob_lxmf.hash,
-            b"",
-            b"normal dm",
-            1.0,
-            None,
-            None,
-        )
-        .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
-        handle_incoming_data(
+            make_announce(&alice).destination_hash,
+            &raw,
+        );
+        handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -2890,6 +2906,7 @@ mod channel_post_tests {
             true, // FT-net4: background_delivery (store не залочен в тесте)
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
         let inbox = store.inbox_list(10).unwrap();
         assert_eq!(inbox.len(), 1, "обычный DM попадает в inbox");
@@ -2912,12 +2929,14 @@ mod channel_post_tests {
         // FWD-POLICY (единица 15): политика чата едет ОДНИМ пакетом с обоими
         // флагами — проверяем именно его, а не старую однофлаговую форму.
         let raw = min_lxmf::build_screen_policy(&alice, bob_lxmf.hash, 1.0, true, true);
-        let (wire, _) =
-            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
-                .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+        let (data, mut pairs) = under_test_pair(
+            &bob,
+            bob_lxmf.hash,
+            make_announce(&alice).destination_hash,
+            &raw,
+        );
 
-        let outcome = handle_incoming_data(
+        let outcome = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -2928,6 +2947,7 @@ mod channel_post_tests {
             true, // FT-net4: background_delivery (store не залочен в тесте)
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
@@ -2958,12 +2978,14 @@ mod channel_post_tests {
         table.record(&make_announce(&alice), alice.public());
 
         let raw = min_lxmf::build_screenshot_taken(&alice, bob_lxmf.hash, 1.0);
-        let (wire, _) =
-            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
-                .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+        let (data, mut pairs) = under_test_pair(
+            &bob,
+            bob_lxmf.hash,
+            make_announce(&alice).destination_hash,
+            &raw,
+        );
 
-        let outcome = handle_incoming_data(
+        let outcome = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -2974,6 +2996,7 @@ mod channel_post_tests {
             true, // FT-net4: background_delivery (store не залочен в тесте)
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified && lxmf.ss_taken, "verified + ss_taken флаг");
@@ -3001,12 +3024,14 @@ mod channel_post_tests {
         let target = [0x07u8; ADDRESS_LEN];
         let raw =
             min_lxmf::build_member_block(&alice, bob_lxmf.hash, 1.0, &group_id, &target, true);
-        let (wire, _) =
-            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
-                .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+        let (data, mut pairs) = under_test_pair(
+            &bob,
+            bob_lxmf.hash,
+            make_announce(&alice).destination_hash,
+            &raw,
+        );
 
-        let outcome = handle_incoming_data(
+        let outcome = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -3017,6 +3042,7 @@ mod channel_post_tests {
             true,
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
@@ -3045,21 +3071,17 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
 
-        let (wire, _) = crate::sender::build_lxmf_datapacket(
-            &alice,
-            &bob.public(),
+        let raw =
+            min_lxmf::build_with_fields(&alice, bob_lxmf.hash, 1.0, b"locked-while-bg", None, None);
+        let (data, mut pairs) = under_test_pair(
+            &bob,
             bob_lxmf.hash,
-            b"",
-            b"locked-while-bg",
-            1.0,
-            None,
-            None,
-        )
-        .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+            make_announce(&alice).destination_hash,
+            &raw,
+        );
 
         store.lock(); // фон: DEK обнулён → inbox_insert вернёт Locked
-        let outcome = handle_incoming_data(
+        let outcome = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -3070,6 +3092,7 @@ mod channel_post_tests {
             true, // background_delivery ON
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
         assert!(
             outcome.lxmf.is_none(),
@@ -3327,21 +3350,17 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
 
-        let (wire, _) = crate::sender::build_lxmf_datapacket(
-            &alice,
-            &bob.public(),
+        let raw =
+            min_lxmf::build_with_fields(&alice, bob_lxmf.hash, 1.0, b"locked-no-bg", None, None);
+        let (data, mut pairs) = under_test_pair(
+            &bob,
             bob_lxmf.hash,
-            b"",
-            b"locked-no-bg",
-            1.0,
-            None,
-            None,
-        )
-        .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+            make_announce(&alice).destination_hash,
+            &raw,
+        );
 
         store.lock();
-        let _ = handle_incoming_data(
+        let _ = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -3352,6 +3371,7 @@ mod channel_post_tests {
             false, // background_delivery OFF
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
         assert_eq!(
             store.spool_count().unwrap(),
@@ -3377,13 +3397,15 @@ mod channel_post_tests {
 
         // kp_req: empty content/title, kp_request=true (group-meta).
         let raw = min_lxmf::build_kp_request(&alice, bob_lxmf.hash, 1.0);
-        let (wire, _) =
-            crate::sender::build_datapacket_from_raw_lxmf(&bob.public(), bob_lxmf.hash, &raw)
-                .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+        let (data, mut pairs) = under_test_pair(
+            &bob,
+            bob_lxmf.hash,
+            make_announce(&alice).destination_hash,
+            &raw,
+        );
 
         store.lock();
-        let outcome = handle_incoming_data(
+        let outcome = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -3394,6 +3416,7 @@ mod channel_post_tests {
             true, // bg ON — но group-meta всё равно не спулится
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
         assert_eq!(
             store.spool_count().unwrap(),
@@ -3425,22 +3448,25 @@ mod channel_post_tests {
         table.record(&make_announce(&alice), alice.public());
 
         // Маленькое вложение ⇒ opportunistic plain DataPacket (доходит сюда).
-        let (wire, _) = crate::sender::build_lxmf_datapacket_with_attachments(
+        let raw = min_lxmf::build_with_attachments(
             &alice,
-            &bob.public(),
             bob_lxmf.hash,
-            b"with pic",
             1.0,
+            b"with pic",
             None,
             None,
             Some(("img.png", &[0x89, 0x50, 0x4E, 0x47])),
             &[],
-        )
-        .unwrap();
-        let data = min_packet::DataPacket::from_bytes(&wire).expect("from_bytes");
+        );
+        let (data, mut pairs) = under_test_pair(
+            &bob,
+            bob_lxmf.hash,
+            make_announce(&alice).destination_hash,
+            &raw,
+        );
 
         store.lock();
-        let outcome = handle_incoming_data(
+        let outcome = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &bob,
@@ -3451,6 +3477,7 @@ mod channel_post_tests {
             true, // bg ON ⇒ вложение спулится
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
         assert_eq!(
             store.spool_count().unwrap(),
@@ -4891,9 +4918,8 @@ mod pq_binding_gate_tests {
         min_lxmf::verify(&parsed, &source_pub, &wire)
             .expect("предусловие сцены: min_lxmf::verify сходится на этом отправителе");
 
-        let token = min_crypto::encrypt(&me.public(), &wire);
-        let data = min_packet::DataPacket::new(my_lxmf.hash, token, min_packet::CONTEXT_NONE);
-        let out = handle_incoming_data(
+        let (data, mut pairs) = under_test_pair(&me, my_lxmf.hash, source_dest, &wire);
+        let out = handle_incoming_data_paired(
             clock,
             &data,
             &me,
@@ -4904,6 +4930,7 @@ mod pq_binding_gate_tests {
             true,
             &no_stamp_gate(),
             &mut NonceTracker::new(),
+            Some(&mut pairs),
         );
         (out, table)
     }
@@ -4953,8 +4980,9 @@ mod pq_binding_gate_tests {
 
 #[cfg(test)]
 mod pair_ack_tests {
-    //! TASK-170 §3.3: a single pair ack is surfaced and proved by nothing —
-    //! the ack is the answer, and no sender waits for its delivery.
+    //! TASK-170 §3.3: a single pair ack travels open — it holds no secret —
+    //! and is surfaced and proved by nothing: the ack is the answer, and no
+    //! sender waits for its delivery.
     use super::*;
     use min_identity::{Destination, PrivateIdentity};
 
@@ -4963,8 +4991,7 @@ mod pair_ack_tests {
         let me = PrivateIdentity::generate();
         let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let ack = min_crypto::pair_envelope::pair_ack(&[0x42u8; 32]);
-        let take = |context: u8| {
-            let token = min_crypto::encrypt(&me.public(), &ack);
+        let take = |token: Vec<u8>, context: u8| {
             let data = min_packet::DataPacket::new(my_lxmf.hash, token, context);
             handle_incoming_data(
                 Clock::real(),
@@ -4979,12 +5006,20 @@ mod pair_ack_tests {
                 &mut NonceTracker::new(),
             )
         };
-        let out = take(min_packet::CONTEXT_PAIR_ACK);
+        let out = take(ack.to_vec(), min_packet::CONTEXT_PAIR_ACK);
         assert_eq!(out.pair_ack.as_deref(), Some(&ack[..]));
         assert!(out.proofs.is_empty(), "an ack is not proved");
         assert!(out.lxmf.is_none());
         // Live control: the same bytes under another context are no ack.
-        assert_eq!(take(min_packet::CONTEXT_NONE).pair_ack, None);
+        assert_eq!(take(ack.to_vec(), min_packet::CONTEXT_NONE).pair_ack, None);
+        // §8: an ack under the retired classic envelope is not opened.
+        let sealed = min_crypto::encrypt(&me.public(), &ack);
+        assert_ne!(
+            take(sealed, min_packet::CONTEXT_PAIR_ACK)
+                .pair_ack
+                .as_deref(),
+            Some(&ack[..])
+        );
     }
 }
 
@@ -4992,7 +5027,7 @@ mod pair_ack_tests {
 mod pair_envelope_receive_tests {
     //! TASK-170 §5: a one-packet envelope under an inbound pair — opened
     //! only under a live pair, only for its sender, spent once like any
-    //! single packet; the classic open still works beside it.
+    //! single packet. A classic envelope opens nothing (§8).
     use super::*;
     use min_identity::{Destination, PrivateIdentity};
     use min_ratchet::pair_registry::{InboundPair, SenderTrust};
@@ -5148,14 +5183,40 @@ mod pair_envelope_receive_tests {
         );
     }
 
+    /// §8: the classic envelope is retired; a packet sealed with it is
+    /// dropped unproved even while the sender holds a live pair.
     #[test]
-    fn a_classic_packet_still_opens_while_pairs_are_held() {
+    fn a_classic_packet_is_dropped_while_pairs_are_held() {
         let mut scene = Scene::new();
         let sender = scene.alice_lxmf.hash;
         scene.hold_pair(SEED, sender, NOW_S + 3600);
         let out = scene.take(&scene.classic("классика"));
-        assert_eq!(out.lxmf.expect("delivered").content, "классика".as_bytes());
-        assert_eq!(out.pair_envelope, None);
+        assert!(out.lxmf.is_none());
+        assert!(out.proofs.is_empty());
+        // Live control: the same message under the pair is delivered.
+        assert!(scene
+            .take(&scene.under_pair(SEED, "классика"))
+            .lxmf
+            .is_some());
+    }
+
+    /// §8, the other half: a node holding no pair at all never reaches the
+    /// pair open, and a classic packet is dropped there too.
+    #[test]
+    fn a_classic_packet_is_dropped_by_a_node_holding_no_pairs() {
+        let mut scene = Scene::new();
+        assert_eq!(scene.registry.inbound_len(), 0, "scene: no pair held");
+        let out = scene.take(&scene.classic("классика"));
+        assert!(out.lxmf.is_none());
+        assert!(out.proofs.is_empty());
+        assert_eq!(out.pair_envelope, None, "the pair open was never tried");
+        // Live control: the scene delivers once the pair is held.
+        let sender = scene.alice_lxmf.hash;
+        scene.hold_pair(SEED, sender, NOW_S + 3600);
+        assert!(scene
+            .take(&scene.under_pair(SEED, "классика"))
+            .lxmf
+            .is_some());
     }
 }
 

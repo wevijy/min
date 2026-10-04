@@ -45,6 +45,32 @@ fn hold_confirmed_pair(
     );
 }
 
+/// TASK-170 §5, §8: `wire` from `from` to `to` as a single packet travels
+/// only under a pair. Records the scene's inbound pair from `from` in the
+/// recipient's `pairs` and returns the one-packet envelope under it.
+fn seal_under_scene_pair(
+    pairs: &mut min_ratchet::pair_registry::PairRegistry,
+    recipient: &PublicIdentity,
+    from: &[u8; ADDRESS_LEN],
+    to: &[u8; ADDRESS_LEN],
+    wire: &[u8],
+    now: u64,
+) -> Vec<u8> {
+    let seed = scene_pair_seed(from, to);
+    pairs.accept_inbound(
+        min_ratchet::pair_registry::InboundPair {
+            sender: *from,
+            seed: seed.clone(),
+            established_at: now,
+            expires_at: u64::MAX,
+            trust: min_ratchet::pair_registry::SenderTrust::Contact,
+            last_used: now,
+        },
+        now,
+    );
+    min_crypto::pair_envelope::seal(recipient, &seed, wire)
+}
+
 /// `QUEUE-1`: очередь придержанных отправок теряла сообщения молча в ДВУХ
 /// местах, и ни одно из них не исполнялось ни одним тестом — грепом по
 /// `crates/min-node/tests/` покрытия `blocked_sends` не было вовсе. То есть
@@ -3737,30 +3763,11 @@ mod outbox_replay_resource_tests {
     use min_identity::ADDRESS_LEN;
     use min_identity::{Destination, PrivateIdentity};
     use min_store::outbox::PayloadKind;
-    use min_transport::{Transport, TransportAddr, TransportEvent};
-    use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc;
 
-    struct CaptureTransport {
-        sent: Arc<Mutex<Vec<Vec<u8>>>>,
-    }
-    impl Transport for CaptureTransport {
-        async fn broadcast(&self, bytes: Vec<u8>) -> usize {
-            self.sent.lock().unwrap().push(bytes);
-            1
-        }
-        async fn broadcast_except(&self, _e: TransportAddr, bytes: Vec<u8>) -> usize {
-            self.sent.lock().unwrap().push(bytes);
-            1
-        }
-        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
-            Ok(())
-        }
-        async fn recv(&mut self) -> Option<TransportEvent> {
-            None
-        }
-    }
-
+    /// The startup replay holds no transport: no row it takes reaches the
+    /// wire there. A `SignedLxmf` row waits for the outbox tick; every other
+    /// kind dies with `Failed`.
     /// `OUTBOX-PAYLOAD-KIND`: an in-flight row whose kind is stated the way
     /// production states it — separately from the bytes.
     fn in_flight_row(
@@ -3775,16 +3782,11 @@ mod outbox_replay_resource_tests {
         id
     }
 
-    /// Run startup replay over `store`; return the broadcast frames and the
-    /// `Failed` reasons emitted.
-    async fn replay(store: min_store::Store) -> (min_store::Store, Vec<Vec<u8>>, Vec<String>) {
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let transport = CaptureTransport {
-            sent: Arc::clone(&sent),
-        };
+    /// Run startup replay over `store`; return the `Failed` reasons emitted.
+    async fn replay(store: min_store::Store) -> (min_store::Store, Vec<String>) {
         let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
         let sink = Some(EventSink::test(etx));
-        let store = replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
+        let store = replay_outbox_at_startup(Clock::real(), store, &sink).await;
         let mut failed = Vec::new();
         while let Ok(ev) = erx.try_recv() {
             if let NodeEvent::SendReceipt {
@@ -3795,8 +3797,7 @@ mod outbox_replay_resource_tests {
                 failed.push(reason);
             }
         }
-        let frames = sent.lock().unwrap().clone();
-        (store, frames, failed)
+        (store, failed)
     }
 
     /// Собрать реальную resource-строку: payload = сырой подписанный LXMF
@@ -3817,7 +3818,7 @@ mod outbox_replay_resource_tests {
     }
 
     #[tokio::test]
-    async fn replay_marks_resource_row_dead_without_broadcast() {
+    async fn replay_marks_resource_row_dead() {
         let me = PrivateIdentity::generate();
         let peer = PrivateIdentity::generate();
         let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
@@ -3832,30 +3833,9 @@ mod outbox_replay_resource_tests {
         );
         in_flight_row(&store, dest, &lxmf_wire, PayloadKind::RawLxmf);
 
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let transport = CaptureTransport {
-            sent: Arc::clone(&sent),
-        };
-        let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
-        let sink = Some(EventSink::test(etx));
+        let (store, failed) = replay(store).await;
 
-        let store = replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
-
-        assert!(
-            sent.lock().unwrap().is_empty(),
-            "сырой LXMF wire НЕ должен уходить в broadcast как пакет"
-        );
-        let mut saw_failed = false;
-        while let Ok(ev) = erx.try_recv() {
-            if let NodeEvent::SendReceipt {
-                status: SendStatus::Failed { .. },
-                ..
-            } = ev
-            {
-                saw_failed = true;
-            }
-        }
-        assert!(saw_failed, "ожидался честный Failed receipt");
+        assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
         // Строка мертва — повторный replay её не подберёт.
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
@@ -3865,10 +3845,9 @@ mod outbox_replay_resource_tests {
 
     /// R4b-replay-gate-envelope: envelope-строка (`0xC0||ver=3||dest_hash||…`,
     /// как её кладёт `try_pq_offline_propagation` через `outbox_update_payload`
-    /// + promote-to-in_flight) после рестарта так же mark_dead + Failed,
-    /// НЕ broadcast мусорным пакетом.
+    /// + promote-to-in_flight) после рестарта так же mark_dead + Failed.
     #[tokio::test]
-    async fn replay_marks_envelope_row_dead_without_broadcast() {
+    async fn replay_marks_envelope_row_dead() {
         let me = PrivateIdentity::generate();
         let peer = PrivateIdentity::generate();
         let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
@@ -3893,102 +3872,34 @@ mod outbox_replay_resource_tests {
         let store = min_store::Store::open_in_memory().unwrap();
         in_flight_row(&store, dest, &envelope, PayloadKind::PropagationEnvelope);
 
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let transport = CaptureTransport {
-            sent: Arc::clone(&sent),
-        };
-        let (etx, mut erx) = mpsc::channel::<NodeEvent>(16);
-        let sink = Some(EventSink::test(etx));
+        let (store, failed) = replay(store).await;
 
-        let store = replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
-
-        assert!(
-            sent.lock().unwrap().is_empty(),
-            "sealed envelope НЕ должен уходить в broadcast как пакет"
-        );
-        let mut saw_failed = false;
-        while let Ok(ev) = erx.try_recv() {
-            if let NodeEvent::SendReceipt {
-                status: SendStatus::Failed { .. },
-                ..
-            } = ev
-            {
-                saw_failed = true;
-            }
-        }
-        assert!(saw_failed, "ожидался честный Failed receipt");
+        assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
             "envelope-строка должна быть mark_dead, не pending"
         );
     }
 
-    /// Regression-guard: обычная opportunistic-строка (payload = DataPacket
-    /// wire ≤ MDU) по-прежнему replay'ится broadcast'ом.
+    /// TASK-170 §8: a `DataPacket` row holds a classic envelope — the one
+    /// writer of this kind built nothing else — and no receiver opens one any
+    /// more. It dies with `Failed` rather than waiting `in_flight` for a
+    /// proof that cannot come.
     #[tokio::test]
-    async fn replay_still_broadcasts_datapacket_row() {
-        let me = PrivateIdentity::generate();
-        let peer = PrivateIdentity::generate();
-        let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
-            .unwrap()
-            .hash;
-        let (wire, _hash) = crate::sender::build_lxmf_datapacket(
-            &me,
-            &peer.public(),
-            dest,
-            b"",
-            b"hi",
-            1_700_000_000.0,
-            None,
-            None,
-        )
-        .unwrap();
-        let store = min_store::Store::open_in_memory().unwrap();
-        let outbox_id = store.outbox_insert(dest, &wire, 1_000).unwrap();
-        assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
-
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let transport = CaptureTransport {
-            sent: Arc::clone(&sent),
-        };
-        let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
-        let sink = Some(EventSink::test(etx));
-
-        let _store = replay_outbox_at_startup(Clock::real(), store, &transport, &sink).await;
-
-        assert_eq!(
-            sent.lock().unwrap().len(),
-            1,
-            "DataPacket-строка должна replay'нуться одним broadcast'ом"
-        );
-    }
-
-    /// `OUTBOX-PAYLOAD-KIND`, false positive of the retired sniff: a genuine
-    /// `DataPacket` row whose first `ADDRESS_LEN` bytes happen to equal its
-    /// `dest_hash`. The sniff read that as "raw LXMF for a Resource" and
-    /// killed a replayable message; the stored kind says what it is.
-    ///
-    /// The collision is built, not assumed: a HEADER_1 DATA packet to SINGLE
-    /// packs `flags = hops = 0`, so an all-zero address makes the header and
-    /// the address one run of zeros. The scene asserts both facts.
-    #[tokio::test]
-    async fn replay_broadcasts_datapacket_row_even_when_it_starts_with_dest() {
-        let dest = [0u8; ADDRESS_LEN];
+    async fn replay_retires_a_classic_datapacket_row() {
+        let dest = [0x3Cu8; ADDRESS_LEN];
         let wire =
             min_packet::DataPacket::new(dest, vec![0x5A; 64], min_packet::CONTEXT_NONE).to_bytes();
-        assert_eq!(
-            &wire[..ADDRESS_LEN],
-            &dest[..],
-            "сцена: DataPacket начинается с dest_hash"
-        );
-        assert!(min_packet::compute_packet_hash(&wire).is_some());
         let store = min_store::Store::open_in_memory().unwrap();
         in_flight_row(&store, dest, &wire, PayloadKind::DataPacket);
 
-        let (_store, frames, failed) = replay(store).await;
+        let (store, failed) = replay(store).await;
 
-        assert_eq!(failed, Vec::<String>::new(), "DataPacket-строку убили");
-        assert_eq!(frames, vec![wire], "DataPacket-строка не replay'нулась");
+        assert_eq!(failed, vec!["classic-envelope-retired".to_string()]);
+        assert!(
+            store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
+            "the row is dead, not pending"
+        );
     }
 
     /// `OUTBOX-PAYLOAD-KIND`, false negative of the retired sniff — the shape
@@ -4023,12 +3934,8 @@ mod outbox_replay_resource_tests {
         let store = min_store::Store::open_in_memory().unwrap();
         in_flight_row(&store, dest, &envelope, PayloadKind::PropagationEnvelope);
 
-        let (store, frames, failed) = replay(store).await;
+        let (store, failed) = replay(store).await;
 
-        assert!(
-            frames.is_empty(),
-            "конверт ушёл в broadcast мусорным пакетом"
-        );
         assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
@@ -6866,6 +6773,11 @@ mod pair_transfer_node_tests {
 
         let ack = DataPacket::from_bytes(&sent[0]).unwrap();
         assert_eq!(ack.context, min_packet::CONTEXT_PAIR_ACK);
+        assert_eq!(
+            ack.encrypted_token,
+            min_crypto::pair_envelope::pair_ack(&SEED).to_vec(),
+            "§3.3: the single ack goes open"
+        );
         assert!(a
             .state
             .pairs
@@ -7624,7 +7536,14 @@ mod pair_carry_direct_tests {
         async fn bob_says(&mut self, text: &[u8]) {
             let now = Clock::real().unix_secs_f64();
             let wire = min_lxmf::build(&self.bob, self.alice_dest.hash, now, text);
-            let token = min_crypto::encrypt(&self.alice.public(), &wire);
+            let token = seal_under_scene_pair(
+                &mut self.state.pairs.registry,
+                &self.alice.public(),
+                &self.bob_dest.hash,
+                &self.alice_dest.hash,
+                &wire,
+                Clock::real().unix_ms() / 1000,
+            );
             let data = DataPacket::new(self.alice_dest.hash, token, min_packet::CONTEXT_NONE);
             self.take_single(data).await;
         }
@@ -7641,8 +7560,11 @@ mod pair_carry_direct_tests {
                 .seed
                 .clone();
             let ack = min_crypto::pair_envelope::pair_ack(&seed);
-            let token = min_crypto::encrypt(&self.alice.public(), &ack);
-            let data = DataPacket::new(self.alice_dest.hash, token, min_packet::CONTEXT_PAIR_ACK);
+            let data = DataPacket::new(
+                self.alice_dest.hash,
+                ack.to_vec(),
+                min_packet::CONTEXT_PAIR_ACK,
+            );
             self.take_single(data).await;
         }
 
@@ -8977,7 +8899,7 @@ mod pair_carry_direct_tests {
             panic!("one row to seal")
         };
         assert!(steps.is_empty());
-        super::dispatch_outbox_row(step, &scene.out, &scene.sink).await;
+        super::dispatch_outbox_row(step, &scene.sink);
         assert!(
             scene.out.take().is_empty(),
             "the startup replay sends nothing"

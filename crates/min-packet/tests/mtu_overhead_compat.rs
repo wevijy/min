@@ -18,6 +18,16 @@ fn aead_overhead_matches_min_crypto() {
     assert_eq!(mtu::AEAD_WIRE_OVERHEAD, AEAD_MIN_WIRE_LEN);
 }
 
+/// TASK-170 §3.3: the parse floor of an open pair ack is its real length.
+#[test]
+fn pair_ack_len_matches_min_crypto() {
+    assert_eq!(mtu::PAIR_ACK_LEN, pair_envelope::PAIR_ACK_LEN);
+    assert_eq!(
+        pair_envelope::pair_ack(&[0x5E; 32]).len(),
+        mtu::PAIR_ACK_LEN
+    );
+}
+
 /// TASK-170 §4: the budget is the v3 one-packet envelope under a pair.
 #[test]
 fn single_envelope_overhead_matches_the_pair_envelope() {

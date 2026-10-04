@@ -327,20 +327,19 @@ async fn run_inbound_scene(tag: &str, restart: bool) -> Inbound {
     let bob_dest = bob_lxmf.hash;
 
     let body = b"held before the restart".to_vec();
-    let (letter, _hash) = min_node::sender::build_lxmf_datapacket(
-        &alice,
-        &ident(tag, 2).public(),
-        bob_dest,
-        b"",
-        &body,
-        1_700_000_000.0,
-        None,
-        None,
-    )
-    .expect("письмо обязано собраться");
+    let raw = min_lxmf::build_with_fields(&alice, bob_dest, 1_700_000_000.0, &body, None, None);
+    // TASK-170 §8: a single packet opens only under a pair. Bob holds one
+    // from Alice in his sidecar, as after her transfer; her card is what he
+    // lacks, and that is the question of this scene.
+    let letter =
+        common::seal_under_scene_pair(&ident(tag, 2).public(), &alice_dest, &raw).to_bytes();
 
     let bob_db = tmp_db(&format!("bob-in-{tag}"));
     let alice_db = tmp_db(&format!("alice-in-{tag}"));
+    Store::open(bob_db.clone(), None)
+        .unwrap()
+        .pair_secrets_save(&common::scene_inbound_pairs(&ident(tag, 2), &[alice_dest]).to_bytes())
+        .expect("bob's pair sidecar");
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let mut bob_addr = server.local_addr.to_string();

@@ -8,14 +8,18 @@
 //! известным `derived_key`, payload Token-шифруется этим ключом — точный
 //! wire-путь `node_loop` для Link-data.
 
+mod common;
+
 use min_identity::ADDRESS_LEN;
 use std::time::{Duration, Instant};
 
-use min_crypto::encrypt as identity_encrypt;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::config::PropagationConfig;
-use min_node::handlers::{build_self_announce, handle_incoming_data, handle_incoming_link_data};
+use min_node::handlers::{
+    build_self_announce, handle_incoming_data, handle_incoming_data_paired,
+    handle_incoming_link_data,
+};
 use min_node::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
 use min_node::nonce_cache::NonceTracker;
 use min_node::propagation::PropagationGate;
@@ -218,17 +222,6 @@ fn delivery_link_data_does_not_ingest() {
 
 // ─── [ARCH-2] Phase 3 Slice 1: plain-DataPacket propagation ingest ───
 
-/// Identity-encrypted DataPacket к `node_prop_hash` с произвольным plaintext
-/// (как клиент шлёт propagation-push: тот же конверт что обычный LXMF send).
-fn prop_datapacket(
-    node: &PrivateIdentity,
-    node_prop_hash: [u8; ADDRESS_LEN],
-    plaintext: &[u8],
-) -> DataPacket {
-    let envelope = identity_encrypt(&node.public(), plaintext);
-    DataPacket::new(node_prop_hash, envelope, CONTEXT_NONE)
-}
-
 fn batch_plain(messages: &[Vec<u8>]) -> Vec<u8> {
     let mut p = vec![0xC0u8];
     p.extend_from_slice(&min_lxmf::encode_propagation_batch(1700.0, messages).unwrap());
@@ -252,7 +245,8 @@ fn datapacket_not_our_dest_is_ignored() {
     let bob = PrivateIdentity::generate();
     let (bob_dest, msgs) = two_msgs_for(&bob);
 
-    let pkt = prop_datapacket(&node, node_prop.hash, &batch_plain(&msgs));
+    // The token is never opened: the destination is not ours.
+    let pkt = DataPacket::new(node_prop.hash, batch_plain(&msgs), CONTEXT_NONE);
     let out = handle_incoming_data(
         min_node::Clock::real(),
         &pkt,
@@ -295,6 +289,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
         &build_self_announce(&alice, b"alice", &alice_lxmf),
         alice.public(),
     );
+    let mut pairs = common::scene_inbound_pairs(&node, &[alice_lxmf.hash]);
 
     // Сообщение 1: ttl=1s (исчезающее). Сообщение 2: ttl=None (обычное).
     let eph = min_lxmf::build_with_ttl(&alice, node_lxmf.hash, 1.0, b"eph-hi", Some(1));
@@ -302,8 +297,8 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
 
     let t0 = min_store::now_ms();
     for raw in [&eph, &keep] {
-        let pkt = prop_datapacket(&node, node_lxmf.hash, raw);
-        let out = handle_incoming_data(
+        let pkt = common::seal_under_scene_pair(&node.public(), &alice_lxmf.hash, raw);
+        let out = handle_incoming_data_paired(
             min_node::Clock::real(),
             &pkt,
             &node,
@@ -314,6 +309,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
             true, // FT-net4: background_delivery (store не залочен)
             &no_stamp_gate(),
             &mut min_node::nonce_cache::NonceTracker::new(),
+            Some(&mut pairs),
         );
         assert_eq!(out.proofs.len(), 2, "verified → Packet-PROOF + Lxmf-PROOF");
         assert!(out.lxmf.is_some(), "delivery → LxmfReceived");
@@ -346,6 +342,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         &build_self_announce(&alice, b"alice", &alice_lxmf),
         alice.public(),
     );
+    let mut pairs = common::scene_inbound_pairs(&node, &[alice_lxmf.hash]);
 
     // Сообщение с цитатой + контрольное без.
     let with_reply = min_lxmf::build_with_fields(
@@ -358,9 +355,9 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     );
     let plain = min_lxmf::build_with_fields(&alice, node_lxmf.hash, 2.0, b"hi", None, None);
 
-    let out1 = handle_incoming_data(
+    let out1 = handle_incoming_data_paired(
         min_node::Clock::real(),
-        &prop_datapacket(&node, node_lxmf.hash, &with_reply),
+        &common::seal_under_scene_pair(&node.public(), &alice_lxmf.hash, &with_reply),
         &node,
         &node_lxmf.hash,
         None,
@@ -369,6 +366,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         true, // FT-net4: background_delivery (store не залочен)
         &no_stamp_gate(),
         &mut min_node::nonce_cache::NonceTracker::new(),
+        Some(&mut pairs),
     );
     let lxmf1 = out1.lxmf.expect("delivery → LxmfReceived");
     assert_eq!(
@@ -378,9 +376,9 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     );
     assert_eq!(lxmf1.content, b"my answer");
 
-    let out2 = handle_incoming_data(
+    let out2 = handle_incoming_data_paired(
         min_node::Clock::real(),
-        &prop_datapacket(&node, node_lxmf.hash, &plain),
+        &common::seal_under_scene_pair(&node.public(), &alice_lxmf.hash, &plain),
         &node,
         &node_lxmf.hash,
         None,
@@ -389,6 +387,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
         true, // FT-net4: background_delivery (store не залочен)
         &no_stamp_gate(),
         &mut min_node::nonce_cache::NonceTracker::new(),
+        Some(&mut pairs),
     );
     assert_eq!(
         out2.lxmf.expect("delivery").reply_quote,

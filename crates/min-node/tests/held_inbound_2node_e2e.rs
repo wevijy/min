@@ -107,17 +107,15 @@ async fn run_hold_scene(tag: &str, alice_first: bool) -> SceneOutcome {
     // Письмо строим ЗАРАНЕЕ, пока ключ Алисы ещё у теста: дальше он уедет в её
     // узел, и подписать что-либо от её имени станет нечем.
     let body = b"written before you knew me".to_vec();
-    let (letter, _hash) = min_node::sender::build_lxmf_datapacket(
-        &alice,
-        &bob.public(),
-        bob_dest,
-        b"",
-        &body,
-        1_700_000_000.0,
-        None,
-        None,
-    )
-    .expect("письмо обязано собраться");
+    let raw = min_lxmf::build_with_fields(&alice, bob_dest, 1_700_000_000.0, &body, None, None);
+    // TASK-170 §8: a single packet opens only under a pair. Bob holds one
+    // from Alice, as after her transfer; knowing her card is a separate
+    // question, and it is the one this scene asks.
+    let letter = common::seal_under_scene_pair(&bob.public(), &alice_dest, &raw).to_bytes();
+    let store_b = Store::open(tmp_db(&format!("b-{tag}")), None).unwrap();
+    store_b
+        .pair_secrets_save(&common::scene_inbound_pairs(&bob, &[alice_dest]).to_bytes())
+        .expect("bob's pair sidecar");
 
     // --- Боб: сервер, о Алисе не знает ничего ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -130,7 +128,7 @@ async fn run_hold_scene(tag: &str, alice_first: bool) -> SceneOutcome {
         me: bob,
         my_lxmf_dest: bob_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db(&format!("b-{tag}")), None).unwrap(),
+        store: store_b,
         seconds: 0,
         config: fast_announce(),
         events_tx: Some(min_node::EventSink::test(evb_tx)),

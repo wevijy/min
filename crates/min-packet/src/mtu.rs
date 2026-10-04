@@ -81,6 +81,11 @@ pub const AEAD_WIRE_OVERHEAD: usize = 1 + 24 + 16;
 /// Masked pair hint of the v3 envelope (`min_crypto::pair_envelope`).
 pub const PAIR_HINT_LEN: usize = 8;
 
+/// An open pair ack, `pair_id(8) || tag(16)` (`min_crypto::pair_envelope::
+/// PAIR_ACK_LEN`, TASK-170 §3.3) — the parse floor of its context. Checked
+/// against min-crypto by `pair_ack_len_matches_min_crypto`.
+pub const PAIR_ACK_LEN: usize = 8 + 16;
+
 /// Накладные конверта к SINGLE-адресату — однопакетного конверта v3 под
 /// парой (`min_crypto::pair_envelope::seal`, TASK-170 §4):
 /// `ephemeral_x25519_pub(32) || pair_hint(8) || suite_tag(1) || nonce(24) ||

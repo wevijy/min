@@ -65,7 +65,7 @@ pub(super) async fn take_carried_pair<T: Transport>(
             ack
         }
     };
-    let (wire, sent) = pair_ack_packet(&ack, &sender, &identity, link_id, &state.link_registry);
+    let (wire, sent) = pair_ack_packet(&ack, &sender, link_id, &state.link_registry);
     transport.broadcast(wire).await;
     note(sent);
 }
@@ -140,11 +140,11 @@ pub(super) async fn reack_on_link<T: Transport>(
 }
 
 /// §3.3: the ack goes over `link_id` when it is a Link to the sender, else
-/// as a single Data packet to the sender's LXMF address.
+/// as a single Data packet to the sender's LXMF address — open, since it
+/// holds no secret.
 fn pair_ack_packet(
     ack: &[u8],
     sender: &[u8; ADDRESS_LEN],
-    identity: &PublicIdentity,
     link_id: [u8; 16],
     links: &LinkRegistry,
 ) -> (Vec<u8>, PairCounter) {
@@ -159,7 +159,6 @@ fn pair_ack_packet(
         let pkt = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_PAIR_ACK);
         return (pkt.to_bytes(), PairCounter::AckSentLink);
     }
-    let envelope = min_crypto::encrypt(identity, ack);
-    let pkt = DataPacket::new(*sender, envelope, min_packet::CONTEXT_PAIR_ACK);
+    let pkt = DataPacket::new(*sender, ack.to_vec(), min_packet::CONTEXT_PAIR_ACK);
     (pkt.to_bytes(), PairCounter::AckSentSingle)
 }

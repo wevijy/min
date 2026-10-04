@@ -17,13 +17,12 @@
 //! сдвинулся, а стал точнее: SEC-5 защищает от content-injection якобы от
 //! контакта, то есть ровно от случая «ключ у нас есть, подпись чужая».
 
-use min_crypto::encrypt as identity_encrypt;
-use min_identity::ADDRESS_LEN;
+mod common;
+
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::PropagationConfig;
-use min_node::handlers::handle_incoming_data;
+use min_node::handlers::handle_incoming_data_paired;
 use min_node::propagation::PropagationGate;
-use min_packet::{DataPacket, CONTEXT_NONE};
 use min_path::PathTable;
 use min_store::Store;
 
@@ -35,15 +34,6 @@ fn no_stamp_gate() -> PropagationGate {
         enforce_stamps: false,
         ..Default::default()
     })
-}
-
-fn prop_datapacket(
-    node: &PrivateIdentity,
-    node_lxmf_hash: [u8; ADDRESS_LEN],
-    plaintext: &[u8],
-) -> DataPacket {
-    let envelope = identity_encrypt(&node.public(), plaintext);
-    DataPacket::new(node_lxmf_hash, envelope, CONTEXT_NONE)
 }
 
 #[test]
@@ -80,8 +70,11 @@ fn unverified_lxmf_strips_content_and_attachments() {
         None,
     );
 
-    let pkt = prop_datapacket(&node, node_lxmf.hash, &raw);
-    let out = handle_incoming_data(
+    // The node holds a pair from Alice's address (TASK-170 §8): the forged
+    // signature, not a missing pair, is what this scene measures.
+    let mut pairs = common::scene_inbound_pairs(&node, &[alice_lxmf.hash]);
+    let pkt = common::seal_under_scene_pair(&node.public(), &alice_lxmf.hash, &raw);
+    let out = handle_incoming_data_paired(
         min_node::Clock::real(),
         &pkt,
         &node,
@@ -92,6 +85,7 @@ fn unverified_lxmf_strips_content_and_attachments() {
         true, // FT-net4: background_delivery (store не залочен в тесте)
         &no_stamp_gate(),
         &mut min_node::nonce_cache::NonceTracker::new(),
+        Some(&mut pairs),
     );
 
     let lxmf = out.lxmf.expect("LxmfOutcome эмитится и для unverified");

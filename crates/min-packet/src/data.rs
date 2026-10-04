@@ -36,8 +36,8 @@ pub const CONTEXT_RATCHET: u8 = 0x10;
 /// Channel 0x0E / RNS 0xFA–0xFE.
 pub const CONTEXT_PQ_BUNDLE_REQ: u8 = 0x11;
 /// TASK-170 (Min extension, not RNS): a Data packet with this context carries
-/// a pair ack (`min_crypto::pair_envelope::pair_ack`, 24 B), over a Link
-/// under `seal_link` or single under the identity envelope
+/// a pair ack (`min_crypto::pair_envelope::pair_ack`, [`mtu::PAIR_ACK_LEN`]),
+/// over a Link under `seal_link` or single and open — it holds no secret
 /// (`plans/pq-pair-envelope.md` §3.3). `0x12` is the propagation verdict,
 /// `0x13` the Link PQ upgrade.
 pub const CONTEXT_PAIR_ACK: u8 = 0x14;
@@ -257,10 +257,22 @@ impl DataPacket {
 
         let transport_len = flags.transport_id_len();
         let overhead = PRE_TARGET_LEN + transport_len + target_len + 1;
-        if buf.len() < overhead + MIN_TOKEN_LEN {
+        if buf.len() < overhead {
             return Err(DataParseError::TooShort {
                 got: buf.len(),
-                min: overhead + MIN_TOKEN_LEN,
+                min: overhead,
+            });
+        }
+        // TASK-170 §3.3: an open pair ack is shorter than any AEAD envelope;
+        // its context is the one token whose floor is its own length.
+        let floor = match buf[overhead - 1] {
+            CONTEXT_PAIR_ACK => mtu::PAIR_ACK_LEN,
+            _ => MIN_TOKEN_LEN,
+        };
+        if buf.len() < overhead + floor {
+            return Err(DataParseError::TooShort {
+                got: buf.len(),
+                min: overhead + floor,
             });
         }
 
@@ -312,6 +324,26 @@ mod tests {
     fn dummy_token(len: usize) -> Vec<u8> {
         // Имитация envelope с минимальным валидным размером, заполнен 0xAB.
         vec![0xABu8; len.max(MIN_TOKEN_LEN)]
+    }
+
+    /// TASK-170 §3.3: a pair ack travels open, shorter than any AEAD
+    /// envelope; under its own context it parses, under any other it is
+    /// still too short.
+    #[test]
+    fn an_open_pair_ack_parses_and_nothing_else_that_short_does() {
+        let ack = vec![0x5A; mtu::PAIR_ACK_LEN];
+        let pkt = DataPacket::new([0x11; ADDRESS_LEN], ack.clone(), CONTEXT_PAIR_ACK);
+        assert_eq!(DataPacket::from_bytes(&pkt.to_bytes()).unwrap(), pkt);
+        let short = DataPacket::new([0x11; ADDRESS_LEN], ack[1..].to_vec(), CONTEXT_PAIR_ACK);
+        assert!(matches!(
+            DataPacket::from_bytes(&short.to_bytes()),
+            Err(DataParseError::TooShort { .. })
+        ));
+        let other = DataPacket::new([0x11; ADDRESS_LEN], ack, CONTEXT_NONE);
+        assert!(matches!(
+            DataPacket::from_bytes(&other.to_bytes()),
+            Err(DataParseError::TooShort { .. })
+        ));
     }
 
     #[test]

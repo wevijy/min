@@ -11,11 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use min_ffi::{FfiError, FfiProofKind, HistoryItem, MsgStatus, NodeApi, NodeEvent, SendStatus};
-use min_identity::{Destination, PrivateIdentity, PublicIdentity};
-use min_node::sender::build_lxmf_datapacket;
+use min_ffi::{FfiError, HistoryItem, MsgStatus, NodeApi, NodeEvent, SendStatus};
+use min_identity::{Destination, PrivateIdentity};
 use min_packet::AnnouncePacket;
-use min_store::known_dest::KnownDest;
 use min_store::Store;
 use min_transport::tcp_client::TcpAnnounceClient;
 
@@ -1049,8 +1047,7 @@ fn send_lxmf_rejects_bad_recipient_hash() {
 
 // ---------------------------------------------------------------------------
 // Phase 3c: startup replay — synthetic in_flight row подкладывается в outbox
-// до старта node_loop, после `start_client` должен пройти полный цикл
-// Queued → Sending → Delivered{Packet+Lxmf}.
+// до старта node_loop.
 // ---------------------------------------------------------------------------
 
 /// Сесть напрямую в `<config_dir>/<name>/messages.db` и вставить outbox-строку
@@ -1079,107 +1076,23 @@ fn inject_in_flight_outbox_row(
     outbox_id
 }
 
-/// Seed одну запись в `known_destinations` peer-store'а. `warm_up_path_table`
-/// при старте node_loop'а поднимет её в in-RAM PathTable — нужно для verify
-/// PROOF (incoming) и для LXMF verify (на стороне receiver'а).
-fn seed_known_dest(
-    config_dir: &Path,
-    identity_name: &str,
-    identity_pub: Vec<u8>,
-    dest_hash: [u8; ADDRESS_LEN],
-) {
-    let store_dir = config_dir.join(identity_name);
-    std::fs::create_dir_all(&store_dir).unwrap();
-    let store_path = store_dir.join("messages.db");
-    let store = Store::open(&store_path, None).unwrap();
-    store
-        .known_dest_upsert(&KnownDest {
-            dest_hash,
-            identity_pub,
-            next_hop: None,
-            hops: 0,
-            last_seen_ms: min_store::now_ms(),
-            prekey: None,
-        })
-        .unwrap();
-}
-
-/// Декодировать FFI hex-полей IdentityInfo в `[u8; ADDRESS_LEN]` (destination_hash)
-/// и `PublicIdentity` (по 64 byte public_key_hex).
-fn decode_identity_info(info: &min_ffi::IdentityInfo) -> ([u8; ADDRESS_LEN], PublicIdentity) {
-    let dest_bytes = hex::decode(&info.destination_hash_hex).unwrap();
-    let mut dest = [0u8; ADDRESS_LEN];
-    dest.copy_from_slice(&dest_bytes);
-    // S8c: реконструируем BOUND identity (с ML-DSA pub) из hybrid hex, чтобы
-    // pub_id.hash() == binding-адрес и hybrid_bytes() был доступен для seed.
-    let pub_bytes = hex::decode(&info.hybrid_identity_hex).unwrap();
-    let pub_id = PublicIdentity::from_hybrid_bytes(&pub_bytes).unwrap();
-    (dest, pub_id)
-}
-
+/// TASK-170 §8: an in-flight `DataPacket` row holds a classic envelope — the
+/// one writer of that kind built nothing else — and no receiver opens one
+/// any more. The startup replay retires it: `Queued`, then an honest
+/// `Failed`, never `Sending`.
 #[test]
-fn outbox_replay_after_restart_resends_pending_row() {
-    let dir_a = temp_dir("replay-alice");
+fn outbox_replay_after_restart_retires_a_classic_row() {
     let dir_b = temp_dir("replay-bob");
-    write_fast_announce_config(&dir_a);
     write_fast_announce_config(&dir_b);
 
-    let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None).unwrap();
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
-    let alice_info = alice
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
-    let bob_info = bob
-        .identity_create("bob".to_string(), false, false)
+    bob.identity_create("bob".to_string(), false, false)
         .unwrap();
 
-    let (alice_dest, alice_pub) = decode_identity_info(&alice_info);
-    let (bob_dest, bob_pub) = decode_identity_info(&bob_info);
-
-    // SEC-13: имя файла теперь = hex(sha256(salt||name)[..8]).identity —
-    // в каталоге одна identity, берём её через listing (без знания stem).
-    let bob_id_path = std::fs::read_dir(&dir_b)
-        .unwrap()
-        .flatten()
-        .find(|e| e.path().extension().and_then(|s| s.to_str()) == Some("identity"))
-        .expect("bob identity file present")
-        .path();
-    let bob_priv = min_identity::storage::load_identity(&bob_id_path).unwrap();
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs_f64();
-    let (wire, _packet_hash) = build_lxmf_datapacket(
-        &bob_priv,
-        &alice_pub,
-        alice_dest,
-        b"",
-        b"replayed hello",
-        timestamp,
-        None,
-        None,
-    )
-    .unwrap();
-
-    // Bob's store: in_flight outbox row + alice's identity в known_destinations
-    // (чтобы bob.warm_up_path_table знал alice'у для PROOF verify).
-    let _outbox_id =
-        inject_in_flight_outbox_row(&dir_b, "bob", alice_dest, &wire, "replay-test-sid");
-    seed_known_dest(
-        &dir_b,
-        "bob",
-        alice_pub.hybrid_bytes().expect("bound identity"),
-        alice_dest,
-    );
-
-    // Alice's store: только seed bob's identity (без outbox-инжекта),
-    // чтобы alice могла verify подпись LXMF на основе bob's PublicIdentity.
-    seed_known_dest(
-        &dir_a,
-        "alice",
-        bob_pub.hybrid_bytes().expect("bound identity"),
-        bob_dest,
-    );
+    let alice_dest = [0x3C; ADDRESS_LEN];
+    let wire = min_packet::DataPacket::new(alice_dest, vec![0x5A; 64], min_packet::CONTEXT_NONE)
+        .to_bytes();
+    inject_in_flight_outbox_row(&dir_b, "bob", alice_dest, &wire, "replay-test-sid");
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1188,65 +1101,42 @@ fn outbox_replay_after_restart_resends_pending_row() {
         .unwrap();
 
     test_rt.block_on(async {
-        let alice_addr = alice
-            .start_listen(
-                "alice".to_string(),
-                "127.0.0.1:0".to_string(),
-                "delivery".to_string(),
-            )
-            .await
-            .expect("alice start_listen");
-        bob.start_client("bob".to_string(), alice_addr, "delivery".to_string())
-            .await
-            .expect("bob start_client");
+        bob.start_listen(
+            "bob".to_string(),
+            "127.0.0.1:0".to_string(),
+            "delivery".to_string(),
+        )
+        .await
+        .expect("bob start_listen");
 
-        // bob startup-replay сразу должен эмитнуть Queued + Sending + (затем
-        // PROOF от alice) Delivered{Packet} + Delivered{Lxmf}.
-        let mut got_queued = false;
-        let mut got_sending = false;
-        let mut got_delivered_packet = false;
-        let mut got_delivered_lxmf = false;
-        for _ in 0..20 {
+        let mut statuses = Vec::new();
+        for _ in 0..10 {
             let Some(ev) = recv_with_timeout(&bob, Duration::from_secs(2)).await else {
                 continue;
             };
-            if let NodeEvent::SendReceipt {
-                ref send_id,
-                ref status,
-            } = ev
-            {
+            if let NodeEvent::SendReceipt { send_id, status } = ev {
                 if send_id != "replay-test-sid" {
                     continue;
                 }
-                match status {
-                    SendStatus::Queued => got_queued = true,
-                    SendStatus::Sending => got_sending = true,
-                    SendStatus::Delivered {
-                        kind: FfiProofKind::Packet,
-                    } => got_delivered_packet = true,
-                    SendStatus::Delivered {
-                        kind: FfiProofKind::Lxmf,
-                    } => got_delivered_lxmf = true,
-                    SendStatus::Failed { reason } => {
-                        panic!("unexpected Failed for replay row: {reason}");
-                    }
-                    other => panic!("unexpected status {other:?}"),
+                let failed = matches!(status, SendStatus::Failed { .. });
+                statuses.push(status);
+                if failed {
+                    break;
                 }
             }
-            if got_queued && got_sending && got_delivered_packet && got_delivered_lxmf {
-                break;
-            }
         }
-        assert!(got_queued, "no Queued from replay");
-        assert!(got_sending, "no Sending from replay");
-        assert!(got_delivered_packet, "no Delivered{{Packet}}");
-        assert!(got_delivered_lxmf, "no Delivered{{Lxmf}}");
+        assert!(
+            matches!(
+                statuses.as_slice(),
+                [SendStatus::Queued, SendStatus::Failed { reason }]
+                    if reason == "classic-envelope-retired"
+            ),
+            "the classic row is retired, not sent: {statuses:?}"
+        );
 
         bob.stop().await.unwrap();
-        alice.stop().await.unwrap();
     });
 
-    std::fs::remove_dir_all(&dir_a).ok();
     std::fs::remove_dir_all(&dir_b).ok();
 }
 
@@ -1291,9 +1181,8 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
         .unwrap();
 
         // Должен прийти Queued с auto-generated send_id (префикс `snd-replay-`).
-        // Дальнейшие события не валидируем — payload синтетический («legacy
-        // payload»), `process_outbox_row` отправит broadcast в peer-less
-        // listener; PROOF никогда не вернётся, статус останется in_flight в DB.
+        // Дальнейшие события не валидируем: строка вида `DataPacket` уходит в
+        // dead с `Failed` (TASK-170 §8).
         let mut got_queued = false;
         let mut replay_send_id: Option<String> = None;
         for _ in 0..6 {

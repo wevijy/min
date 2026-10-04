@@ -19,14 +19,18 @@
 //! сообщение воскресает. Без этой руки «зелено» не отличить от «сцена не
 //! исполнилась».
 
-use min_crypto::encrypt as identity_encrypt;
+mod common;
+
+use std::cell::RefCell;
+
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::PropagationConfig;
-use min_node::handlers::{build_self_announce, handle_incoming_data};
+use min_node::handlers::{build_self_announce, handle_incoming_data_paired};
 use min_node::nonce_cache::NonceTracker;
 use min_node::propagation::PropagationGate;
-use min_packet::{DataPacket, CONTEXT_NONE};
+use min_packet::DataPacket;
 use min_path::PathTable;
+use min_ratchet::pair_registry::PairRegistry;
 use min_store::Store;
 
 fn no_stamp_gate() -> PropagationGate {
@@ -45,6 +49,9 @@ struct Scene {
     alice: PrivateIdentity,
     alice_lxmf: Destination,
     table: PathTable,
+    /// The node's inbound pair from Alice: a single packet opens only under
+    /// one (TASK-170 §8).
+    pairs: RefCell<PairRegistry>,
 }
 
 fn scene() -> Scene {
@@ -58,6 +65,7 @@ fn scene() -> Scene {
         &build_self_announce(&alice, b"alice", &alice_lxmf),
         alice.public(),
     );
+    let pairs = RefCell::new(common::scene_inbound_pairs(&node, &[alice_lxmf.hash]));
     Scene {
         store,
         node,
@@ -65,6 +73,7 @@ fn scene() -> Scene {
         alice,
         alice_lxmf,
         table,
+        pairs,
     }
 }
 
@@ -74,8 +83,7 @@ impl Scene {
     /// не тот механизм.
     fn packet(&self, body: &[u8], ts: f64) -> DataPacket {
         let raw = min_lxmf::build_with_ttl(&self.alice, self.node_lxmf.hash, ts, body, None);
-        let envelope = identity_encrypt(&self.node.public(), &raw);
-        DataPacket::new(self.node_lxmf.hash, envelope, CONTEXT_NONE)
+        common::seal_under_scene_pair(&self.node.public(), &self.alice_lxmf.hash, &raw)
     }
 
     fn deliver(&self, pkt: &DataPacket, tracker: &mut NonceTracker) {
@@ -83,7 +91,7 @@ impl Scene {
     }
 
     fn deliver_at(&self, pkt: &DataPacket, tracker: &mut NonceTracker, clock: min_node::Clock) {
-        let _ = handle_incoming_data(
+        let _ = handle_incoming_data_paired(
             clock,
             pkt,
             &self.node,
@@ -94,6 +102,7 @@ impl Scene {
             true,
             &no_stamp_gate(),
             tracker,
+            Some(&mut self.pairs.borrow_mut()),
         );
     }
 

@@ -23,8 +23,10 @@
 //! ничто. Третья рука читает именно этот второй исход, чтобы «зелено» не
 //! читалось шире, чем есть.
 
+mod common;
+
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
-use min_node::handlers::handle_incoming_data;
+use min_node::handlers::handle_incoming_data_paired;
 use min_node::held_inbound::{
     sender_knowledge, HeldInbound, HoldOutcome, SenderKnowledge, MAX_HELD_PER_SENDER,
     MAX_HELD_SENDERS, MAX_HELD_UNKNOWN_SENDERS,
@@ -81,9 +83,13 @@ fn one_attacker_key_reaches_the_map_with_as_many_keys_as_it_writes() {
     for i in 0..MAX_HELD_SENDERS {
         let claimed = squatter(i);
         let wire = wire_claiming_source(&att, my_lxmf.hash, claimed, b"squat");
-        let token = min_crypto::encrypt(&me.public(), &wire);
-        let data = min_packet::DataPacket::new(my_lxmf.hash, token, min_packet::CONTEXT_NONE);
-        let out = handle_incoming_data(
+        // Since TASK-170 §8 a single packet opens only under a pair whose
+        // sender is the claimed source. The scene grants one per claimed
+        // address, so the arm measures the map key against the strongest
+        // attacker this path can meet.
+        let mut pairs = common::scene_inbound_pairs(&me, &[claimed]);
+        let data = common::seal_under_scene_pair(&me.public(), &claimed, &wire);
+        let out = handle_incoming_data_paired(
             Clock::real(),
             &data,
             &me,
@@ -94,6 +100,7 @@ fn one_attacker_key_reaches_the_map_with_as_many_keys_as_it_writes() {
             true,
             &gate,
             &mut nonce,
+            Some(&mut pairs),
         );
         let (key, _) = out
             .needs_bundle

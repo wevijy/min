@@ -4363,7 +4363,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
     // первый `outbox_tick` подхватит хвост, если > 256 строк.
     // PROD-POLISH: store уходит и возвращается владением (round-trip через
     // spawn_blocking внутри), см. функцию ниже.
-    store = replay_outbox_at_startup(clock, store, &transport, &events_tx).await;
+    store = replay_outbox_at_startup(clock, store, &events_tx).await;
 
     // MSGR-EPHEMERAL (E1b-node): on-open sweep — сообщения, истёкшие пока
     // узел был выключен, удаляются сразу при старте (не висят до первого
@@ -9179,33 +9179,6 @@ fn record_outgoing_lxmf(
     }
 }
 
-/// Broadcast a packet noted in `proof_index`, emit
-/// `Sending`.
-async fn broadcast_recorded_lxmf<T: Transport>(
-    send_id: String,
-    outbox_id: i64,
-    wire: Vec<u8>,
-    packet_hash: [u8; 16],
-    transport: &T,
-    events_tx: &Option<EventSink>,
-) {
-    let receivers = transport.broadcast(wire).await;
-    tracing::info!(
-        outbox_id,
-        send_id = %send_id,
-        receivers,
-        packet_hash = %hex::encode(packet_hash),
-        "LXMF send broadcast"
-    );
-    emit(
-        events_tx,
-        NodeEvent::SendReceipt {
-            send_id,
-            status: SendStatus::Sending,
-        },
-    );
-}
-
 /// `PKT-F12-mtu-policy`: общий хвост приёма расшифрованного 1-1 тела —
 /// один и тот же для ОБОИХ secure-путей: single-packet (`DecryptedApp` на
 /// `CONTEXT_RATCHET`) и Resource поверх того же secure-Link'а.
@@ -9804,19 +9777,10 @@ pub(crate) fn generate_replay_send_id() -> String {
 enum OutboxRowStep {
     /// The row was marked dead; the app hears `Failed`.
     Failed { send_id: String, reason: String },
-    /// Promoted and recorded in `proof_index`; only the broadcast is left.
-    Send {
-        send_id: String,
-        outbox_id: i64,
-        wire: Vec<u8>,
-        packet_hash: [u8; 16],
-    },
     /// A signed LXMF the funnel seals: sent on the outbox tick, which holds
     /// the node's pairs ([`send_sealed_row`]). The row stays `pending` until
     /// then.
     Seal(SealRow),
-    /// The row was no longer `pending`, or its promote failed.
-    Skip,
 }
 
 /// An outbox row of [`PayloadKind::SignedLxmf`](min_store::outbox::PayloadKind)
@@ -9829,10 +9793,11 @@ pub(super) struct SealRow {
 }
 
 /// Обработать одну outbox-строку по её `payload_kind` (`OUTBOX-PAYLOAD-KIND`):
-/// `Empty` (path-miss row после рестарта — title+content не сохранены) →
-/// mark_dead + Failed; `RawLxmf`/`PropagationEnvelope` (Resource-строка,
-/// transfer прерван рестартом — R4b-integ-restart) → mark_dead + Failed;
-/// `DataPacket` → promote → proof_record_outgoing → broadcast → emit Sending.
+/// `SignedLxmf` ждёт тика outbox, который запечатает её под парой; прочие
+/// виды → mark_dead + Failed: `Empty` (path-miss row после рестарта —
+/// title+content не сохранены), `RawLxmf`/`PropagationEnvelope`
+/// (Resource-строка, transfer прерван рестартом — R4b-integ-restart),
+/// `DataPacket` (классический конверт, TASK-170 §8).
 ///
 /// Every Store call the row needs, so a caller runs it inside
 /// `spawn_blocking`; the rest goes to [`dispatch_outbox_row`].
@@ -9840,7 +9805,6 @@ fn prepare_outbox_row(
     entry: min_store::outbox::OutboxEntry,
     send_id: String,
     store: &mut min_store::Store,
-    now_ms: i64,
 ) -> OutboxRowStep {
     use min_store::outbox::PayloadKind;
     // `OUTBOX-PAYLOAD-KIND`: решает вид, записанный автором строки, а не
@@ -9849,7 +9813,7 @@ fn prepare_outbox_row(
     // после того, как незнакомая ему форма ушла в broadcast мусорным пакетом.
     // Match исчерпывающий намеренно: новый вид не соберётся, пока его не
     // разведут здесь.
-    let dead = match entry.payload_kind {
+    let (last_error, reason) = match entry.payload_kind {
         PayloadKind::SignedLxmf => {
             return OutboxRowStep::Seal(SealRow {
                 send_id,
@@ -9858,78 +9822,38 @@ fn prepare_outbox_row(
                 signed_lxmf: entry.payload,
             })
         }
-        PayloadKind::DataPacket => None,
-        PayloadKind::Empty => Some(("payload lost after restart", "lost-during-resolution")),
+        // TASK-170 §8: the one writer of this kind stored a classic
+        // envelope, and no receiver opens one any more.
+        PayloadKind::DataPacket => ("classic envelope retired", "classic-envelope-retired"),
+        PayloadKind::Empty => ("payload lost after restart", "lost-during-resolution"),
         // Сырой LXMF wire и propagation-конверт живут in_flight во время
         // Resource-передачи. Replay broadcast'ом отправил бы мусорный «пакет» с
         // фиктивным packet_hash, а строка зависла бы in_flight навсегда.
         // Fail-closed: mark_dead + честный Failed (зеркало Empty-строк).
-        PayloadKind::RawLxmf | PayloadKind::PropagationEnvelope => Some((
+        PayloadKind::RawLxmf | PayloadKind::PropagationEnvelope => (
             "resource transfer interrupted by restart",
             "resource-transfer-interrupted",
-        )),
+        ),
     };
-    if let Some((last_error, reason)) = dead {
-        warn!(
-            outbox_id = entry.id,
-            send_id = %send_id,
-            len = entry.payload.len(),
-            dest = %hex::encode(entry.dest_hash),
-            kind = ?entry.payload_kind,
-            "outbox replay: row has no replayable wire — marking dead"
-        );
-        if let Err(e) = store.outbox_mark_dead(entry.id, last_error) {
-            warn!(error = %e, outbox_id = entry.id, "mark_dead failed during replay");
-        }
-        return OutboxRowStep::Failed {
-            send_id,
-            reason: reason.to_string(),
-        };
+    warn!(
+        outbox_id = entry.id,
+        send_id = %send_id,
+        len = entry.payload.len(),
+        dest = %hex::encode(entry.dest_hash),
+        kind = ?entry.payload_kind,
+        "outbox replay: row has no replayable wire — marking dead"
+    );
+    if let Err(e) = store.outbox_mark_dead(entry.id, last_error) {
+        warn!(error = %e, outbox_id = entry.id, "mark_dead failed during replay");
     }
-
-    let Some(packet_hash) = min_packet::compute_packet_hash(&entry.payload) else {
-        warn!(
-            outbox_id = entry.id,
-            "outbox replay: compute_packet_hash failed — marking dead"
-        );
-        let _ = store.outbox_mark_dead(entry.id, "malformed payload");
-        return OutboxRowStep::Failed {
-            send_id,
-            reason: "malformed-payload".to_string(),
-        };
-    };
-
-    match store.outbox_promote_to_in_flight(entry.id) {
-        Ok(true) => {}
-        Ok(false) => {
-            tracing::debug!(
-                outbox_id = entry.id,
-                "outbox replay: row не в pending — пропуск"
-            );
-            return OutboxRowStep::Skip;
-        }
-        Err(e) => {
-            warn!(error = %e, outbox_id = entry.id,
-                "outbox_promote_to_in_flight failed during replay");
-            return OutboxRowStep::Skip;
-        }
-    }
-
-    record_outgoing_lxmf(entry.id, entry.dest_hash, packet_hash, store, now_ms);
-    OutboxRowStep::Send {
+    OutboxRowStep::Failed {
         send_id,
-        outbox_id: entry.id,
-        wire: entry.payload,
-        packet_hash,
+        reason: reason.to_string(),
     }
 }
 
 /// The async half of a replayed outbox row: no Store access.
-async fn dispatch_outbox_row<T: Transport>(
-    step: OutboxRowStep,
-    transport: &T,
-    events_tx: &Option<EventSink>,
-) {
+fn dispatch_outbox_row(step: OutboxRowStep, events_tx: &Option<EventSink>) {
     match step {
         OutboxRowStep::Failed { send_id, reason } => emit(
             events_tx,
@@ -9938,18 +9862,9 @@ async fn dispatch_outbox_row<T: Transport>(
                 status: SendStatus::Failed { reason },
             },
         ),
-        OutboxRowStep::Send {
-            send_id,
-            outbox_id,
-            wire,
-            packet_hash,
-        } => {
-            broadcast_recorded_lxmf(send_id, outbox_id, wire, packet_hash, transport, events_tx)
-                .await
-        }
         // The startup replay has no pairs at hand: the row waits, `pending`,
         // for the first outbox tick.
-        OutboxRowStep::Seal(_) | OutboxRowStep::Skip => {}
+        OutboxRowStep::Seal(_) => {}
     }
 }
 
@@ -9963,11 +9878,10 @@ async fn dispatch_outbox_row<T: Transport>(
 /// schema-v1 строках) — идёт одним `spawn_blocking` owned-Store-move
 /// round-trip'ом (паттерн OPT-2-followup, тот же, что boot warm-up и purge
 /// вокруг этого вызова в `node_loop`). Асинхронный цикл после него Store не
-/// видит: только события и broadcast ([`dispatch_outbox_row`]).
-async fn replay_outbox_at_startup<T: Transport>(
+/// видит: только события ([`dispatch_outbox_row`]).
+async fn replay_outbox_at_startup(
     clock: Clock,
     store: min_store::Store,
-    transport: &T,
     events_tx: &Option<EventSink>,
 ) -> min_store::Store {
     let now_ms = clock.unix_ms_i64();
@@ -9985,7 +9899,7 @@ async fn replay_outbox_at_startup<T: Transport>(
                 status: SendStatus::Queued,
             },
         );
-        dispatch_outbox_row(step, transport, events_tx).await;
+        dispatch_outbox_row(step, events_tx);
     }
     store
 }
@@ -10026,7 +9940,7 @@ fn prepare_replay(store: &mut min_store::Store, now_ms: i64) -> Vec<(String, Out
                     s
                 }
             };
-            let step = prepare_outbox_row(entry, send_id.clone(), store, now_ms);
+            let step = prepare_outbox_row(entry, send_id.clone(), store);
             (send_id, step)
         })
         .collect()

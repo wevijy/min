@@ -417,7 +417,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
                         .send_id
                         .clone()
                         .unwrap_or_else(generate_replay_send_id);
-                    prepare_outbox_row(entry, send_id, &mut store, now_ms)
+                    prepare_outbox_row(entry, send_id, &mut store)
                 })
                 .collect(),
             Err(e) => {
@@ -434,7 +434,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
             OutboxRowStep::Seal(row) => {
                 super::send_sealed_row(row, me, transport, events_tx, now_ms, state).await
             }
-            step => dispatch_outbox_row(step, transport, events_tx).await,
+            step => dispatch_outbox_row(step, events_tx),
         }
     }
     // MSGR-DELIVERY (SIM-FIND-8): очередь secure 1-1 живёт в

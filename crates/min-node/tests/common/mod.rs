@@ -263,6 +263,50 @@ pub fn scene_pair_seed(
     seed
 }
 
+/// A registry holding an inbound scene pair ([`scene_pair_seed`]) from each
+/// of `senders` to `me`, as after their transfers.
+pub fn scene_inbound_pairs(
+    me: &min_identity::PrivateIdentity,
+    senders: &[[u8; min_identity::ADDRESS_LEN]],
+) -> min_ratchet::pair_registry::PairRegistry {
+    let mut pairs = min_ratchet::pair_registry::PairRegistry::default();
+    for sender in senders {
+        hold_scene_pair(&mut pairs, &me.public(), sender);
+    }
+    pairs
+}
+
+/// Adds to `pairs` the inbound scene pair from `sender` to `me`.
+pub fn hold_scene_pair(
+    pairs: &mut min_ratchet::pair_registry::PairRegistry,
+    me: &min_identity::PublicIdentity,
+    sender: &[u8; min_identity::ADDRESS_LEN],
+) {
+    pairs.accept_inbound(
+        min_ratchet::pair_registry::InboundPair {
+            sender: *sender,
+            seed: scene_pair_seed(sender, &lxmf_delivery(me)),
+            established_at: 0,
+            expires_at: u64::MAX,
+            trust: min_ratchet::pair_registry::SenderTrust::Contact,
+            last_used: 0,
+        },
+        0,
+    );
+}
+
+/// `plaintext` from `from` as a single packet to `recipient`'s delivery
+/// address, sealed under their scene pair ([`scene_pair_seed`]).
+pub fn seal_under_scene_pair(
+    recipient: &min_identity::PublicIdentity,
+    from: &[u8; min_identity::ADDRESS_LEN],
+    plaintext: &[u8],
+) -> min_packet::DataPacket {
+    let to = lxmf_delivery(recipient);
+    let token = min_crypto::pair_envelope::seal(recipient, &scene_pair_seed(from, &to), plaintext);
+    min_packet::DataPacket::new(to, token, min_packet::CONTEXT_NONE)
+}
+
 /// The LXMF delivery address of `public`.
 pub fn lxmf_delivery(public: &min_identity::PublicIdentity) -> [u8; min_identity::ADDRESS_LEN] {
     min_identity::Destination::single_input(public, "lxmf", &["delivery"])

@@ -10,16 +10,22 @@
 //! when the proof was lost: its byte-identical resend was a replay, got no
 //! proof, and was resent in vain. A proven single packet is now proven again.
 
-use min_crypto::encrypt as identity_encrypt;
+mod common;
+
+use std::cell::RefCell;
+
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::PropagationConfig;
 use min_node::events::DataOutcome;
-use min_node::handlers::{build_self_announce, handle_incoming_data, handle_incoming_link_data};
+use min_node::handlers::{
+    build_self_announce, handle_incoming_data_paired, handle_incoming_link_data,
+};
 use min_node::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
 use min_node::nonce_cache::NonceTracker;
 use min_node::propagation::PropagationGate;
 use min_packet::{DataPacket, CONTEXT_NONE};
 use min_path::PathTable;
+use min_ratchet::pair_registry::PairRegistry;
 use min_store::Store;
 use std::time::Instant;
 use zeroize::Zeroizing;
@@ -44,6 +50,9 @@ struct Scene {
     node: PrivateIdentity,
     node_lxmf: Destination,
     table: PathTable,
+    /// The node's inbound pairs: a single packet opens only under one
+    /// (TASK-170 §8).
+    pairs: RefCell<PairRegistry>,
 }
 
 fn scene() -> Scene {
@@ -54,6 +63,7 @@ fn scene() -> Scene {
         node,
         node_lxmf,
         table: PathTable::new(),
+        pairs: RefCell::default(),
     }
 }
 
@@ -71,12 +81,17 @@ impl Scene {
 
     fn packet(&self, from: &PrivateIdentity, body: &[u8]) -> DataPacket {
         let raw = min_lxmf::build_with_ttl(from, self.node_lxmf.hash, 1700.0, body, None);
-        let envelope = identity_encrypt(&self.node.public(), &raw);
-        DataPacket::new(self.node_lxmf.hash, envelope, CONTEXT_NONE)
+        let from_dest = common::lxmf_delivery(&from.public());
+        common::hold_scene_pair(
+            &mut self.pairs.borrow_mut(),
+            &self.node.public(),
+            &from_dest,
+        );
+        common::seal_under_scene_pair(&self.node.public(), &from_dest, &raw)
     }
 
     fn deliver(&self, pkt: &DataPacket, tracker: &mut NonceTracker) -> DataOutcome {
-        handle_incoming_data(
+        handle_incoming_data_paired(
             min_node::Clock::real(),
             pkt,
             &self.node,
@@ -87,6 +102,7 @@ impl Scene {
             true,
             &no_stamp_gate(),
             tracker,
+            Some(&mut self.pairs.borrow_mut()),
         )
     }
 
