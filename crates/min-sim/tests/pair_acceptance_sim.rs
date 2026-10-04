@@ -146,6 +146,22 @@
 //! still carried the Welcome, lost the message on a dead pair until the
 //! release from the bundle wait kept its resend payload (`min-node`).
 
+//! # Scene (к), measured 2026-10-04, seeds 1–3 identical
+//!
+//! The spec stages B knowing no bundle of A over five messages; in a group
+//! B learns it by the Welcome, and the Welcome is A's first carrying
+//! envelope, held at B with its pair. Five group messages follow at
+//! 40–60 s.
+//!
+//! | arm | delivered | held at B | carried | A's frames after 40 s |
+//! |---|---|---|---|---|
+//! | base | 5 | 1 | 1 | 15 |
+//! | held pair not taken on release | 5 | 1 | **2** | 15 |
+//!
+//! Without the release the first message carries again, and B, which knows
+//! A by then, takes that pair: the spec's "5 carrying" assumes B never
+//! learns A, which a group cannot stage.
+
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
 
@@ -1255,5 +1271,63 @@ fn a_bundle_held_only_by_the_node_reaches_a_peer_offline_past_t() {
             "seed {seed}: B never served a part B of its own after the restart"
         );
         assert_eq!(a.pair_dead, 0, "seed {seed}: no resend carried it");
+    }
+}
+
+/// (к): the Welcome at 30 s is A's first carrying envelope, and B, which
+/// knows no bundle of A yet, holds it with its pair while it pulls A's
+/// bundle; five group messages follow at 40–60 s, the scene to 120 s.
+fn scene_held_pair() -> String {
+    let five: String = (0..5)
+        .map(|i| {
+            format!(
+                "[[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+                40_000 + i * 5_000
+            )
+        })
+        .collect();
+    let sends = "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+                 [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n";
+    assert_eq!(SCENE_A.matches(sends).count(), 1, "scene (а) changed shape");
+    SCENE_A
+        .replace(
+            "name = \"pair_over_relay\"",
+            "name = \"pair_held_with_welcome\"",
+        )
+        .replace("duration_ms = 240000", "duration_ms = 120000")
+        .replace(sends, &five)
+}
+
+/// (к) The pair B held with the Welcome is taken when the Welcome is
+/// released: the five messages after it go single, under that pair.
+#[test]
+fn a_pair_held_with_the_welcome_is_taken_on_release() {
+    let toml = scene_held_pair();
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        let frames = out
+            .a_lxmf_frames
+            .iter()
+            .filter(|(t, _)| *t >= 40_000)
+            .count();
+        println!(
+            "seed {seed}: delivered={} held at B={} refused unverified at B={} acks single at B={} \
+             carried direct={} carried node={} frames after 40 s={frames}",
+            out.delivered,
+            b.pair_held,
+            b.pair_refused_unverified,
+            b.pair_ack_sent_single,
+            a.pair_carry_sent_direct,
+            a.pair_carry_sent_node,
+        );
+        assert_eq!(out.delivered, 5, "seed {seed}");
+        assert_eq!(b.pair_held, 1, "seed {seed}: the Welcome's pair held at B");
+        assert_eq!(
+            a.pair_carry_sent_direct + a.pair_carry_sent_node,
+            1,
+            "seed {seed}: only the Welcome carried, the messages went under its pair"
+        );
     }
 }
