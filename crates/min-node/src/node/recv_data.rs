@@ -154,6 +154,26 @@ pub(super) async fn on_link_data<T: Transport>(
                 wanted = %hex::encode(wanted),
                 "A3b: этот бандл на этом Link'е уже отдан, дубль игнорируем"
             );
+        } else if let Some(retry_after) = answer.as_ref().and_then(|answer| {
+            super::bundle_relay::serve_busy(
+                answer,
+                link_id,
+                from,
+                &config.bundle_serve,
+                tokio::time::Instant::now(),
+                state,
+            )
+        }) {
+            // TASK-170 §3.0: within the right, past the share. Not served on
+            // this Link, so the asker may repeat it when the window turns.
+            state
+                .bundle_served
+                .remove(&(link_id, wanted, want.to_wire()));
+            if let Some(pkt) =
+                super::bundle_relay::busy_packet(link_id, retry_after, events_tx, state)
+            {
+                transport.broadcast(pkt).await;
+            }
         } else if let (Some(answer), Some(rctx)) = (answer, state.resource_links.get_mut(&link_id))
         {
             // S4: какую часть отдать, говорит
@@ -256,6 +276,15 @@ pub(super) async fn on_link_data<T: Transport>(
                 "A3b: запрос бандла на Link'е без Resource-контекста, drop"
             );
         }
+    }
+    if let Some((link_id, retry_after)) = ld_outcome.pq_bundle_busy {
+        super::bundle_relay::take_busy(
+            link_id,
+            retry_after,
+            tokio::time::Instant::now(),
+            events_tx,
+            state,
+        );
     }
     // RNS-2: echo-reply 0xFE на probe —
     // иначе initiator-сторона peer'а
@@ -789,7 +818,7 @@ pub(super) async fn on_ratchet_data<T: Transport>(
 
 /// What a bundle request is answered with: our own address's bundle, built
 /// per request, or a client's cache answer as it was pushed.
-enum BundleAnswer<'a> {
+pub(super) enum BundleAnswer<'a> {
     Own(&'a Destination),
     Client(Vec<u8>),
 }

@@ -106,16 +106,23 @@ pub struct NodeId(pub u32);
 /// переиспользуем `TransportAddr::Tcp`, тот же opaque-по-equality паттерн,
 /// которым уже ключуют peer'ов `ServerHandle`/`node_loop`. `node_loop` не
 /// знает и не должен знать, что адрес не настоящий сокет.
+///
+/// Each node is its own loopback host (`127.1.x.y`), not a port of one:
+/// a node narrows a TCP hop to its host (TASK-145, `anon_key`), and on one
+/// host the whole simulated crowd shared every per-hop budget — measured on
+/// TASK-170 4в-3, where `ble_crowd_capacity` fell to 0.577 on the shared
+/// "answers about itself" budget and passed with a host per node.
 fn synth_addr(id: NodeId) -> SocketAddr {
+    let [_, _, hi, lo] = id.0.to_be_bytes();
     SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::new(127, 1, hi, lo)),
         SYNTH_PORT_BASE.wrapping_add(id.0 as u16),
     )
 }
 
 fn id_of_addr(addr: TransportAddr) -> Option<NodeId> {
     match addr {
-        TransportAddr::Tcp(sock) if sock.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST) => {
+        TransportAddr::Tcp(sock) if sock.ip().is_loopback() => {
             let port = sock.port();
             (port >= SYNTH_PORT_BASE).then(|| NodeId((port - SYNTH_PORT_BASE) as u32))
         }
@@ -1016,6 +1023,24 @@ impl SimNet {
 
 fn synth_addr_transport(id: NodeId) -> TransportAddr {
     TransportAddr::Tcp(synth_addr(id))
+}
+
+#[cfg(test)]
+mod addr_tests {
+    use super::*;
+
+    /// Every node is a host of its own, so no per-host budget of a node is
+    /// shared by the crowd, and its address still names it.
+    #[test]
+    fn each_node_is_its_own_host_and_its_address_names_it() {
+        let ids = [NodeId(0), NodeId(1), NodeId(255), NodeId(256)];
+        for (i, a) in ids.iter().enumerate() {
+            assert_eq!(id_of_addr(synth_addr_transport(*a)), Some(*a));
+            for b in &ids[i + 1..] {
+                assert_ne!(synth_addr(*a).ip(), synth_addr(*b).ip());
+            }
+        }
+    }
 }
 
 #[cfg(test)]

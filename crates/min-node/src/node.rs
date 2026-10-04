@@ -3781,6 +3781,9 @@ struct NodeLoopState {
     /// TASK-170 §3.0 step 4в: this node's own bundle for the push onto its
     /// storage node, and what each node was pushed.
     bundle_relay: crate::bundle_relay::RelayState,
+    /// TASK-170 §3.0 step 4в-3: what this node answered about bundles in
+    /// the current serve window.
+    bundle_serve: crate::bundle_serve::ServeBudget,
 }
 
 pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Result<()> {
@@ -4444,6 +4447,7 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         channels: Default::default(),
         pairs,
         bundle_relay: Default::default(),
+        bundle_serve: Default::default(),
     };
     state.bundle_relay.own = Some(crate::bundle_relay::OwnCached::build(
         &me,

@@ -1402,6 +1402,10 @@ pub struct LinkDataOutcome {
     /// вправе выдать, должен слой, который эти destination'ы знает (node_loop),
     /// а не декодер пакета.
     pub pq_bundle_request: Option<([u8; 16], min_ratchet::pq_bundle::PqBundleRequest)>,
+    /// TASK-170 §3.0: the asked node is past this node's share —
+    /// `(link_id, seconds to the end of its window)`. Whether the Link is one
+    /// of this node's pulls or questions is the node loop's to decide.
+    pub pq_bundle_busy: Option<([u8; 16], u16)>,
     /// `PKT-F10d` **G1**: пришёл REQUEST по установленному Link'у —
     /// `(link_id, request_id, запрос)`. Реестра `path_hash → handler` нет:
     /// caller ровно один — propagation-синк.
@@ -1630,22 +1634,35 @@ pub fn handle_incoming_link_data(
             // node_loop (нужны identity + destination'ы узла + Resource поверх
             // этого же Link'а) — здесь только разбор.
             registry.note_inbound(&link_id, now);
-            match min_ratchet::pq_bundle::decode_split_bundle_request(&plain) {
-                Ok(request) => {
-                    tracing::debug!(
-                        link_id = %hex::encode(link_id),
-                        wanted = %hex::encode(request.wanted),
-                        part = ?request.want,
-                        "A3b: PQ-bundle request received"
-                    );
-                    outcome.pq_bundle_request = Some((link_id, request));
-                }
-                Err(e) => {
-                    warn!(
+            // TASK-170 §3.0: the context also carries the "busy" answer,
+            // told from a request by its first byte.
+            if plain.first() == Some(&min_ratchet::pq_bundle::PQ_BUNDLE_BUSY_PREFIX) {
+                match min_ratchet::pq_bundle::decode_bundle_busy(&plain) {
+                    Ok(retry_after) => outcome.pq_bundle_busy = Some((link_id, retry_after)),
+                    Err(e) => warn!(
                         link_id = %hex::encode(link_id),
                         error = %e,
-                        "A3b: PQ-bundle request malformed, drop"
-                    );
+                        "TASK-170: bundle busy answer malformed, drop"
+                    ),
+                }
+            } else {
+                match min_ratchet::pq_bundle::decode_split_bundle_request(&plain) {
+                    Ok(request) => {
+                        tracing::debug!(
+                            link_id = %hex::encode(link_id),
+                            wanted = %hex::encode(request.wanted),
+                            part = ?request.want,
+                            "A3b: PQ-bundle request received"
+                        );
+                        outcome.pq_bundle_request = Some((link_id, request));
+                    }
+                    Err(e) => {
+                        warn!(
+                            link_id = %hex::encode(link_id),
+                            error = %e,
+                            "A3b: PQ-bundle request malformed, drop"
+                        );
+                    }
                 }
             }
         }
@@ -3791,6 +3808,38 @@ mod link_context_tests {
         );
         assert_eq!(outcome.pq_bundle_request, None);
         assert!(registry.get(&link_id).is_some());
+    }
+
+    /// TASK-170 §3.0: "busy" shares the request's context and is told from
+    /// it by its first byte, so it is not dropped as a malformed request.
+    #[test]
+    fn pq_bundle_busy_arm_surfaces_retry_after() {
+        let link_id = [0xB3u8; 16];
+        let key = [0xB4u8; 64];
+        let mut registry = link_state::LinkRegistry::new();
+        let _ = registry.insert(session_with_role(
+            link_id,
+            key,
+            link_state::LinkRole::Initiator,
+        ));
+        let pkt = encrypt_link_packet(
+            link_id,
+            &key,
+            &min_ratchet::pq_bundle::encode_bundle_busy(321),
+            min_packet::CONTEXT_PQ_BUNDLE_REQ,
+            link_state::LinkRole::Initiator,
+        );
+        let outcome = handle_incoming_link_data(
+            Clock::real(),
+            &pkt,
+            &mut registry,
+            None,
+            &mut NonceTracker::new(),
+            0,
+            &no_stamp_gate(),
+        );
+        assert_eq!(outcome.pq_bundle_busy, Some((link_id, 321)));
+        assert_eq!(outcome.pq_bundle_request, None);
     }
 
     #[test]

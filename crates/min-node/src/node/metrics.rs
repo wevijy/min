@@ -389,6 +389,10 @@ pub struct Metrics {
     pub bundle_part_b_rollback: AtomicU64,
     /// TASK-170 §3.0 at the storage node: a client's push refused, the table full of recent clients.
     pub bundle_cache_refused_full: AtomicU64,
+    /// TASK-170 §3.0: a bundle request within the right but past its share, answered `0xCA`.
+    pub bundle_busy_sent: AtomicU64,
+    /// TASK-170 §3.0 at A: a `0xCA` taken on a Link of this node's pull or question.
+    pub bundle_busy_heard: AtomicU64,
     /// TASK-170 §7.1 at A: a send put to wait for its peer's bundle.
     pub needs_bundle_queued: AtomicU64,
     /// TASK-170 §7.1 at A: a waiting send released once its peer sealed.
@@ -941,6 +945,8 @@ impl Metrics {
             bundle_part_b_future: self.bundle_part_b_future.load(Ordering::Relaxed),
             bundle_part_b_rollback: self.bundle_part_b_rollback.load(Ordering::Relaxed),
             bundle_cache_refused_full: self.bundle_cache_refused_full.load(Ordering::Relaxed),
+            bundle_busy_sent: self.bundle_busy_sent.load(Ordering::Relaxed),
+            bundle_busy_heard: self.bundle_busy_heard.load(Ordering::Relaxed),
             needs_bundle_queued: self.needs_bundle_queued.load(Ordering::Relaxed),
             needs_bundle_released: self.needs_bundle_released.load(Ordering::Relaxed),
             needs_bundle_dropped_ttl: self.needs_bundle_dropped_ttl.load(Ordering::Relaxed),
@@ -1213,6 +1219,8 @@ pub struct MetricsSnapshot {
     pub bundle_part_b_future: u64,
     pub bundle_part_b_rollback: u64,
     pub bundle_cache_refused_full: u64,
+    pub bundle_busy_sent: u64,
+    pub bundle_busy_heard: u64,
     pub needs_bundle_queued: u64,
     pub needs_bundle_released: u64,
     pub needs_bundle_dropped_ttl: u64,

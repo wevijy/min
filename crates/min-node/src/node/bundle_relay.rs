@@ -174,6 +174,7 @@ pub(super) async fn ask_storage_node<T: Transport>(
                 && crate::bundle_relay::wants_storage_node(
                     state.path_table.get(peer).is_some(),
                     stalled,
+                    state.bundle_relay.is_owner_busy(peer, now),
                 )
         })
         .collect();
@@ -206,6 +207,107 @@ pub(super) async fn ask_storage_node<T: Transport>(
             "TASK-170: storage node asked for a waiting peer's bundle"
         );
     }
+}
+
+/// §3.0 at the asker: a "busy" answer on `link_id`. Taken only on a Link
+/// of this node's direct pull or of its open questions to the storage node;
+/// for the waits they serve it is progress, not "no bundle": the owner's
+/// "busy" sends the wait on to the storage node, the node's one is asked
+/// again when it said.
+pub(super) fn take_busy(
+    link_id: [u8; 16],
+    retry_after: u16,
+    now: tokio::time::Instant,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let until = now + std::time::Duration::from_secs(retry_after.into());
+    let peers = match state.bundle_pulls.get(&link_id) {
+        Some(pull) => {
+            state.bundle_relay.note_owner_busy(pull.peer, now, until);
+            vec![pull.peer]
+        }
+        None => state.bundle_relay.note_busy_on_link(&link_id, until),
+    };
+    if peers.is_empty() {
+        debug!(
+            link_id = %hex::encode(link_id),
+            "TASK-170: bundle busy on a Link of no pull or question, drop"
+        );
+        return;
+    }
+    for peer in &peers {
+        state.pairs.wait.note_progress(peer, now);
+    }
+    if let Some(sink) = events_tx {
+        sink.note_bundle_relay(RelayCounter::BusyHeard);
+    }
+    info!(
+        link_id = %hex::encode(link_id),
+        retry_after,
+        peers = peers.len(),
+        "TASK-170: bundle source busy"
+    );
+}
+
+/// §3.0 serve limits, asked once the right to answer is settled: whether
+/// `answer` on `link_id` from the previous hop `from` fits its share.
+/// `Some(seconds)` when it does not and the asker is told "busy".
+pub(super) fn serve_busy(
+    answer: &super::recv_data::BundleAnswer<'_>,
+    link_id: [u8; 16],
+    from: TransportAddr,
+    limits: &crate::config::BundleServeConfig,
+    now: tokio::time::Instant,
+    state: &mut NodeLoopState,
+) -> Option<u16> {
+    use crate::bundle_serve::{Asker, Serve};
+    let hop = crate::anon_key::AnonKey::of(Some(from));
+    let serve = match answer {
+        super::recv_data::BundleAnswer::Own(_) => state.bundle_serve.take_own(limits, hop, now),
+        super::recv_data::BundleAnswer::Client(wire) => {
+            let asker = state
+                .link_registry
+                .verified_peer(&link_id)
+                .map_or(Asker::Anon(hop), |peer| Asker::Identified(peer.address));
+            state
+                .bundle_serve
+                .take_client(limits, asker, link_id, wire.len() as u64, now)
+        }
+    };
+    match serve {
+        Serve::Answer => None,
+        Serve::Busy { retry_after } => Some(retry_after),
+    }
+}
+
+/// The packet telling the asker on `link_id` "busy" for `retry_after`
+/// seconds, as Link data in the request's own context: the answer is 3
+/// bytes. Built apart from the send so no state is held across it.
+pub(super) fn busy_packet(
+    link_id: [u8; 16],
+    retry_after: u16,
+    events_tx: &Option<EventSink>,
+    state: &NodeLoopState,
+) -> Option<Vec<u8>> {
+    let role = state.link_registry.get(&link_id)?.role;
+    let key = state.link_registry.derived_key(&link_id)?;
+    let wire = min_crypto::seal_link(
+        &key,
+        &link_id,
+        role.tx_dir(),
+        0,
+        &min_ratchet::pq_bundle::encode_bundle_busy(retry_after),
+    );
+    if let Some(sink) = events_tx {
+        sink.note_bundle_relay(RelayCounter::BusySent);
+    }
+    info!(
+        link_id = %hex::encode(link_id),
+        retry_after,
+        "TASK-170: bundle request past its share, answered busy"
+    );
+    Some(DataPacket::new_for_link(link_id, wire, min_packet::CONTEXT_PQ_BUNDLE_REQ).to_bytes())
 }
 
 /// The counter of a refused part B, when its refusal has one.

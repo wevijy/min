@@ -612,6 +612,30 @@ impl PqBundleCached {
     }
 }
 
+/// TASK-170 §3.0: prefix of the "busy" answer — the request was within the
+/// node's right but past its share of the serve window.
+pub const PQ_BUNDLE_BUSY_PREFIX: u8 = 0xCA;
+
+/// 3 B: `0xCA ‖ retry_after (2, BE seconds to the end of the window)`.
+pub const PQ_BUNDLE_BUSY_WIRE_LEN: usize = 3;
+
+/// The "busy" answer, carried as Link data in the request's own context.
+pub fn encode_bundle_busy(retry_after_secs: u16) -> [u8; PQ_BUNDLE_BUSY_WIRE_LEN] {
+    let [hi, lo] = retry_after_secs.to_be_bytes();
+    [PQ_BUNDLE_BUSY_PREFIX, hi, lo]
+}
+
+/// The seconds a "busy" answer asks to wait.
+pub fn decode_bundle_busy(bytes: &[u8]) -> Result<u16, PqBundleError> {
+    if bytes.len() != PQ_BUNDLE_BUSY_WIRE_LEN {
+        return Err(PqBundleError::BadLength { got: bytes.len() });
+    }
+    if bytes[0] != PQ_BUNDLE_BUSY_PREFIX {
+        return Err(PqBundleError::BadPrefix { got: bytes[0] });
+    }
+    Ok(u16::from_be_bytes([bytes[1], bytes[2]]))
+}
+
 /// Split bundle request: the address, which part, and the asker's challenge.
 pub fn encode_split_bundle_request(
     wanted: &[u8; ADDRESS_LEN],
@@ -1216,6 +1240,28 @@ mod tests {
             Err(PqBundleError::BadPrefix {
                 got: PQ_BUNDLE_PART_A_PREFIX
             }),
+        );
+    }
+
+    #[test]
+    fn busy_answer_is_pinned_and_refuses_a_request() {
+        let wire = encode_bundle_busy(0x0102);
+        assert_eq!(wire, [0xCA, 0x01, 0x02]);
+        assert_eq!(decode_bundle_busy(&wire), Ok(0x0102));
+        assert_eq!(
+            decode_bundle_busy(&wire[..2]),
+            Err(PqBundleError::BadLength { got: 2 })
+        );
+        let request =
+            encode_split_bundle_request(&[1; ADDRESS_LEN], PqBundleWant::Cached, &[2; 10]);
+        assert_eq!(
+            decode_bundle_busy(&request),
+            Err(PqBundleError::BadLength { got: request.len() })
+        );
+        assert_eq!(
+            decode_split_bundle_request(&wire),
+            Err(PqBundleError::BadLength { got: 3 }),
+            "a busy answer is not read as a request"
         );
     }
 

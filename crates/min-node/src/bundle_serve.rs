@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-170 §3.0, step 4в-3: what a node answers about bundles per window.
+//!
+//! Asked after the right to answer is settled (silence otherwise), so a
+//! "busy" never tells a stranger more than silence would. Answers about the
+//! node's own address spend a budget of their own, per previous hop, so
+//! questions about others never eat the owner's direct answer. Answers about
+//! clients spend bytes: an identified asker its share of the node's ceiling,
+//! the unidentified ones one pool, a quarter of the ceiling, shared by
+//! previous hop. Past a share the answer is "busy" with the seconds left in
+//! the window.
+//!
+//! The window is fixed, not sliding: it opens on the first take after the
+//! previous one ended, so "seconds to the end of the window" is one number
+//! for every asker. Sans-io: the node half is `crate::node::recv_data`.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use min_identity::ADDRESS_LEN;
+use tokio::time::Instant;
+
+use crate::anon_key::AnonKey;
+use crate::config::BundleServeConfig;
+
+/// `BUNDLE_SERVE_ANON_SHARE`: the unidentified askers' pool is this part of
+/// the node's ceiling, as `anon_global` is of the upgrade budget.
+const ANON_SHARE_DIVISOR: u64 = 4;
+
+/// Who asks about a client, as far as the Link tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    /// The Link proved this address.
+    Identified([u8; ADDRESS_LEN]),
+    /// The Link proved nothing: counted by its previous hop.
+    Anon(AnonKey),
+}
+
+/// What a take decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Serve {
+    Answer,
+    /// Past the share: answer `0xCA` with these seconds.
+    Busy {
+        retry_after: u16,
+    },
+}
+
+/// The node's spending in the current window.
+#[derive(Debug, Default)]
+pub struct ServeBudget {
+    window_end: Option<Instant>,
+    own_by_hop: HashMap<AnonKey, u32>,
+    anon_answers_by_link: HashMap<[u8; 16], u32>,
+    identified: HashMap<[u8; ADDRESS_LEN], u64>,
+    anon: HashMap<AnonKey, u64>,
+    anon_total: u64,
+    node_total: u64,
+}
+
+impl ServeBudget {
+    /// One answer about this node's own address to a request from `hop`.
+    pub fn take_own(&mut self, limits: &BundleServeConfig, hop: AnonKey, now: Instant) -> Serve {
+        let end = self.roll(limits, now);
+        let spent = self.own_by_hop.entry(hop).or_default();
+        if *spent >= limits.self_per_hop {
+            return busy(end, now);
+        }
+        *spent += 1;
+        Serve::Answer
+    }
+
+    /// One answer of `bytes` about a client to `asker` on `link_id`.
+    pub fn take_client(
+        &mut self,
+        limits: &BundleServeConfig,
+        asker: Asker,
+        link_id: [u8; 16],
+        bytes: u64,
+        now: Instant,
+    ) -> Serve {
+        let end = self.roll(limits, now);
+        let fits = match asker {
+            Asker::Identified(addr) => self.fits_identified(limits, addr, bytes),
+            Asker::Anon(hop) => self.fits_anon(limits, hop, link_id, bytes),
+        } && self.node_total + bytes <= limits.node_bytes;
+        if !fits {
+            return busy(end, now);
+        }
+        match asker {
+            Asker::Identified(addr) => *self.identified.entry(addr).or_default() += bytes,
+            Asker::Anon(hop) => {
+                *self.anon.entry(hop).or_default() += bytes;
+                *self.anon_answers_by_link.entry(link_id).or_default() += 1;
+                self.anon_total += bytes;
+            }
+        }
+        self.node_total += bytes;
+        Serve::Answer
+    }
+
+    /// An identified asker's share: the ceiling less the anonymous spending,
+    /// in equal parts among the identified askers of the window, at most
+    /// `client_bytes`. Asking makes one of them.
+    fn fits_identified(
+        &mut self,
+        limits: &BundleServeConfig,
+        addr: [u8; ADDRESS_LEN],
+        bytes: u64,
+    ) -> bool {
+        let spent = *self.identified.entry(addr).or_default();
+        let askers = self.identified.len() as u64;
+        let share = limits
+            .client_bytes
+            .min(limits.node_bytes.saturating_sub(self.anon_total) / askers);
+        spent + bytes <= share
+    }
+
+    /// The pool of the unidentified askers, in equal parts among their
+    /// previous hops, and at most `answers_per_link` answers on one Link.
+    fn fits_anon(
+        &mut self,
+        limits: &BundleServeConfig,
+        hop: AnonKey,
+        link_id: [u8; 16],
+        bytes: u64,
+    ) -> bool {
+        let pool = limits.node_bytes / ANON_SHARE_DIVISOR;
+        let spent = *self.anon.entry(hop).or_default();
+        let share = pool / self.anon.len() as u64;
+        let on_link = self
+            .anon_answers_by_link
+            .get(&link_id)
+            .copied()
+            .unwrap_or(0);
+        on_link < limits.answers_per_link
+            && spent + bytes <= share
+            && self.anon_total + bytes <= pool
+    }
+
+    /// The end of the window `now` falls in, opening a new one past the end.
+    fn roll(&mut self, limits: &BundleServeConfig, now: Instant) -> Instant {
+        match self.window_end {
+            Some(end) if now < end => end,
+            _ => {
+                *self = Self::default();
+                let end = now + Duration::from_secs(limits.window_secs);
+                self.window_end = Some(end);
+                end
+            }
+        }
+    }
+}
+
+/// "Busy" with the whole seconds left to `end`, at least one.
+fn busy(end: Instant, now: Instant) -> Serve {
+    let left = end.saturating_duration_since(now);
+    let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    Serve::Busy {
+        retry_after: u16::try_from(secs.max(1)).unwrap_or(u16::MAX),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: Duration = Duration::from_secs(600);
+    const LINK: [u8; 16] = [1; 16];
+
+    fn limits() -> BundleServeConfig {
+        BundleServeConfig {
+            window_secs: WINDOW.as_secs(),
+            self_per_hop: 2,
+            answers_per_link: 3,
+            client_bytes: 8,
+            node_bytes: 40,
+        }
+    }
+
+    fn hop(n: u8) -> AnonKey {
+        AnonKey::of(Some(min_transport::TransportAddr::Tcp(
+            std::net::SocketAddr::from(([10, 0, 0, n], 4242)),
+        )))
+    }
+
+    fn who(n: u8) -> Asker {
+        Asker::Identified([n; ADDRESS_LEN])
+    }
+
+    #[test]
+    fn own_answers_are_counted_per_previous_hop_and_reopen_with_the_window() {
+        let (l, mut b, t0) = (limits(), ServeBudget::default(), Instant::now());
+        assert_eq!(b.take_own(&l, hop(1), t0), Serve::Answer);
+        assert_eq!(b.take_own(&l, hop(1), t0), Serve::Answer);
+        let later = t0 + Duration::from_millis(100_500);
+        assert_eq!(
+            b.take_own(&l, hop(1), later),
+            Serve::Busy { retry_after: 500 },
+            "the seconds left, rounded up"
+        );
+        assert_eq!(b.take_own(&l, hop(2), later), Serve::Answer, "another hop");
+        assert_eq!(b.take_own(&l, hop(1), t0 + WINDOW), Serve::Answer);
+    }
+
+    #[test]
+    fn own_answers_spend_nothing_of_the_clients_budget() {
+        let (l, mut b, t0) = (limits(), ServeBudget::default(), Instant::now());
+        assert_eq!(b.take_client(&l, who(1), LINK, 8, t0), Serve::Answer);
+        assert_eq!(b.take_own(&l, hop(1), t0), Serve::Answer);
+    }
+
+    #[test]
+    fn an_identified_asker_gets_its_client_bytes_and_then_busy() {
+        let (l, mut b, t0) = (limits(), ServeBudget::default(), Instant::now());
+        for _ in 0..2 {
+            assert_eq!(b.take_client(&l, who(1), LINK, 4, t0), Serve::Answer);
+        }
+        assert_eq!(
+            b.take_client(&l, who(1), LINK, 4, t0),
+            Serve::Busy { retry_after: 600 }
+        );
+        assert_eq!(
+            b.take_client(&l, who(1), LINK, 4, t0 + WINDOW),
+            Serve::Answer
+        );
+    }
+
+    #[test]
+    fn identified_askers_split_the_ceiling_in_equal_parts() {
+        let l = BundleServeConfig {
+            node_bytes: 24,
+            ..limits()
+        };
+        let (mut b, t0) = (ServeBudget::default(), Instant::now());
+        for n in 1..=3 {
+            assert_eq!(b.take_client(&l, who(n), LINK, 3, t0), Serve::Answer);
+        }
+        // A fourth makes it 24 / 4 = 6 each, below `client_bytes` = 8.
+        assert_eq!(b.take_client(&l, who(4), LINK, 1, t0), Serve::Answer);
+        assert_eq!(b.take_client(&l, who(1), LINK, 3, t0), Serve::Answer);
+        assert!(
+            matches!(b.take_client(&l, who(1), LINK, 1, t0), Serve::Busy { .. }),
+            "7 is past the share of 6, not past `client_bytes`"
+        );
+        assert_eq!(b.take_client(&l, who(2), LINK, 1, t0), Serve::Answer);
+    }
+
+    #[test]
+    fn unidentified_askers_share_a_quarter_of_the_ceiling_by_hop() {
+        let (l, mut b, t0) = (limits(), ServeBudget::default(), Instant::now());
+        // Pool 40 / 4 = 10; one hop alone may take all of it.
+        assert_eq!(
+            b.take_client(&l, Asker::Anon(hop(1)), [1; 16], 6, t0),
+            Serve::Answer
+        );
+        // Two hops: 5 each, and the first is past its share.
+        assert_eq!(
+            b.take_client(&l, Asker::Anon(hop(2)), [2; 16], 4, t0),
+            Serve::Answer
+        );
+        assert!(matches!(
+            b.take_client(&l, Asker::Anon(hop(1)), [3; 16], 1, t0),
+            Serve::Busy { .. }
+        ));
+        // Many hops do not reach the identified askers' part.
+        for n in 3..20 {
+            let _ = b.take_client(&l, Asker::Anon(hop(n)), [n; 16], 1, t0);
+        }
+        assert!(b.anon_total <= 10, "the pool holds");
+        assert_eq!(b.take_client(&l, who(1), LINK, 8, t0), Serve::Answer);
+    }
+
+    #[test]
+    fn an_unidentified_link_gets_its_answers_and_then_busy() {
+        let l = BundleServeConfig {
+            node_bytes: 4000,
+            ..limits()
+        };
+        let (mut b, t0) = (ServeBudget::default(), Instant::now());
+        for _ in 0..3 {
+            assert_eq!(
+                b.take_client(&l, Asker::Anon(hop(1)), LINK, 1, t0),
+                Serve::Answer
+            );
+        }
+        assert!(matches!(
+            b.take_client(&l, Asker::Anon(hop(1)), LINK, 1, t0),
+            Serve::Busy { .. }
+        ));
+        assert_eq!(
+            b.take_client(&l, Asker::Anon(hop(1)), [2; 16], 1, t0),
+            Serve::Answer,
+            "another Link of the same hop"
+        );
+    }
+
+    #[test]
+    fn the_node_ceiling_holds_whoever_asks() {
+        let l = BundleServeConfig {
+            client_bytes: 100,
+            node_bytes: 16,
+            ..limits()
+        };
+        let (mut b, t0) = (ServeBudget::default(), Instant::now());
+        assert_eq!(b.take_client(&l, who(1), LINK, 16, t0), Serve::Answer);
+        assert!(matches!(
+            b.take_client(&l, who(1), LINK, 1, t0),
+            Serve::Busy { .. }
+        ));
+    }
+}

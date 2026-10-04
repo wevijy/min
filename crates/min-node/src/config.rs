@@ -140,6 +140,8 @@ pub struct Config {
     pub link_pq: LinkPqConfig,
     #[serde(default)]
     pub channels: ChannelsConfig,
+    #[serde(default)]
+    pub bundle_serve: BundleServeConfig,
 }
 
 /// `CHANNEL-S7`: default `[channels] card_stamp_cost`, about
@@ -162,6 +164,50 @@ impl Default for ChannelsConfig {
     fn default() -> Self {
         Self {
             card_stamp_cost: DEFAULT_CARD_STAMP_COST,
+        }
+    }
+}
+
+/// TASK-170 §3.0: default `[bundle_serve] window_secs`, `BUNDLE_SERVE_WINDOW`.
+pub const DEFAULT_BUNDLE_SERVE_WINDOW_SECS: u64 = 10 * 60;
+/// `BUNDLE_SERVE_SELF_PER_HOP`: each answer about itself costs a fresh
+/// ML-DSA signature and a Resource of about 5 KB.
+pub const DEFAULT_BUNDLE_SERVE_SELF_PER_HOP: u32 = 16;
+/// Answers per Link to an asker the Link did not identify.
+pub const DEFAULT_BUNDLE_SERVE_ANSWERS_PER_LINK: u32 = 16;
+/// `BUNDLE_SERVE_CLIENT_BYTES`, about 1100 bundles: a group of 1000 is
+/// pulled in one go.
+pub const DEFAULT_BUNDLE_SERVE_CLIENT_BYTES: u64 = 8_000_000;
+/// `BUNDLE_SERVE_NODE_BYTES`, 64 MiB, after `DEFAULT_MAX_INCOMING_BYTES_GLOBAL`
+/// (`resource_budget.rs`): an identity is cheap, so per-client budgets alone
+/// bound nothing.
+pub const DEFAULT_BUNDLE_SERVE_NODE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Section `[bundle_serve]`: what a node answers about bundles per window
+/// (plan `pq-pair-envelope.md` §3.0, "serve limits"). The numbers are
+/// initial; arm (е) closes them.
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields, default)]
+pub struct BundleServeConfig {
+    pub window_secs: u64,
+    /// Answers about this node's own address, per previous hop.
+    pub self_per_hop: u32,
+    /// Answers about clients per Link to an unidentified asker.
+    pub answers_per_link: u32,
+    /// Bytes about clients per identified asker.
+    pub client_bytes: u64,
+    /// Bytes about clients the node serves in all.
+    pub node_bytes: u64,
+}
+
+impl Default for BundleServeConfig {
+    fn default() -> Self {
+        Self {
+            window_secs: DEFAULT_BUNDLE_SERVE_WINDOW_SECS,
+            self_per_hop: DEFAULT_BUNDLE_SERVE_SELF_PER_HOP,
+            answers_per_link: DEFAULT_BUNDLE_SERVE_ANSWERS_PER_LINK,
+            client_bytes: DEFAULT_BUNDLE_SERVE_CLIENT_BYTES,
+            node_bytes: DEFAULT_BUNDLE_SERVE_NODE_BYTES,
         }
     }
 }

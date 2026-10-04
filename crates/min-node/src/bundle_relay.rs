@@ -176,6 +176,8 @@ pub struct RelayState {
     pub sync_link: Option<[u8; 16]>,
     /// Questions to the storage node, by the address asked about.
     asked: HashMap<[u8; ADDRESS_LEN], CachedAsk>,
+    /// Owners that answered this node's direct pull "busy", until when.
+    owner_busy: HashMap<[u8; ADDRESS_LEN], Instant>,
 }
 
 impl RelayState {
@@ -193,11 +195,10 @@ impl RelayState {
     }
 
     /// Whether the storage node may be asked about `peer` at `now`: never
-    /// asked, or asked [`CACHED_ASK_WINDOW`] ago or longer.
+    /// asked, asked [`CACHED_ASK_WINDOW`] ago or longer, or past the wait a
+    /// "busy" answer named.
     pub fn may_ask(&self, peer: &[u8; ADDRESS_LEN], now: Instant) -> bool {
-        self.asked
-            .get(peer)
-            .is_none_or(|ask| now.saturating_duration_since(ask.at) >= CACHED_ASK_WINDOW)
+        self.asked.get(peer).is_none_or(|ask| now >= ask.retry_at)
     }
 
     /// The storage node was asked about `peer` on `link_id` with `challenge`.
@@ -208,17 +209,45 @@ impl RelayState {
         challenge: [u8; FRESHNESS_LEN],
         now: Instant,
     ) {
-        self.asked
-            .retain(|_, ask| now.saturating_duration_since(ask.at) < CACHED_ASK_WINDOW);
+        self.asked.retain(|_, ask| now < ask.retry_at);
         self.asked.insert(
             peer,
             CachedAsk {
                 link_id,
                 challenge,
-                at: now,
+                retry_at: now + CACHED_ASK_WINDOW,
                 answered: false,
             },
         );
+    }
+
+    /// The storage node answered "busy" on `link_id`: each open question on
+    /// it may be asked again at `until`, and the waits they serve made
+    /// progress. The addresses of those questions.
+    pub fn note_busy_on_link(
+        &mut self,
+        link_id: &[u8; 16],
+        until: Instant,
+    ) -> Vec<[u8; ADDRESS_LEN]> {
+        self.asked
+            .iter_mut()
+            .filter(|(_, ask)| ask.link_id == *link_id && !ask.answered)
+            .map(|(peer, ask)| {
+                ask.retry_at = until;
+                *peer
+            })
+            .collect()
+    }
+
+    /// The owner `peer` answered this node's direct pull "busy" until `until`.
+    pub fn note_owner_busy(&mut self, peer: [u8; ADDRESS_LEN], now: Instant, until: Instant) {
+        self.owner_busy.retain(|_, at| now < *at);
+        self.owner_busy.insert(peer, until);
+    }
+
+    /// Whether the owner `peer` said "busy" and its wait has not run out.
+    pub fn is_owner_busy(&self, peer: &[u8; ADDRESS_LEN], now: Instant) -> bool {
+        self.owner_busy.get(peer).is_some_and(|until| now < *until)
     }
 
     /// The challenge of the question an answer about `peer` on `link_id`
@@ -249,15 +278,18 @@ pub const CACHED_ASK_WINDOW: Duration = Duration::from_secs(10 * 60);
 struct CachedAsk {
     link_id: [u8; 16],
     challenge: [u8; FRESHNESS_LEN],
-    at: Instant,
+    /// When it may be asked again: a window after asking, or when a "busy"
+    /// answer said.
+    retry_at: Instant,
     answered: bool,
 }
 
 /// Whether a peer that waits for its bundle is asked of the storage node
-/// (§3.0 order): when no direct pull can reach it, without a path, or when
-/// the direct pull made no progress for [`PQ_BUNDLE_PULL_TTL`].
-pub fn wants_storage_node(has_path: bool, stalled: Duration) -> bool {
-    !has_path || stalled >= PQ_BUNDLE_PULL_TTL
+/// (§3.0 order): when no direct pull can reach it, without a path, when the
+/// direct pull made no progress for [`PQ_BUNDLE_PULL_TTL`], or when the
+/// owner answered it "busy" — the next source, not a missing bundle.
+pub fn wants_storage_node(has_path: bool, stalled: Duration, owner_busy: bool) -> bool {
+    !has_path || stalled >= PQ_BUNDLE_PULL_TTL || owner_busy
 }
 
 /// A counter of the relay; each feeds one metric
@@ -274,6 +306,10 @@ pub enum RelayCounter {
     PartBRollback,
     /// A client's push refused: the table is full of recent clients.
     CacheRefusedFull,
+    /// A request within the right answered "busy" (`0xCA`).
+    BusySent,
+    /// A "busy" taken on a Link of this node's pull or question.
+    BusyHeard,
 }
 
 #[cfg(test)]
@@ -412,14 +448,19 @@ mod tests {
 
     #[test]
     fn a_waiting_peer_goes_to_the_storage_node_without_a_path_or_a_moving_pull() {
-        assert!(wants_storage_node(false, Duration::ZERO), "no path");
+        assert!(wants_storage_node(false, Duration::ZERO, false), "no path");
         assert!(!wants_storage_node(
             true,
-            PQ_BUNDLE_PULL_TTL - Duration::from_secs(1)
+            PQ_BUNDLE_PULL_TTL - Duration::from_secs(1),
+            false
         ));
         assert!(
-            wants_storage_node(true, PQ_BUNDLE_PULL_TTL),
+            wants_storage_node(true, PQ_BUNDLE_PULL_TTL, false),
             "the direct pull stalled"
+        );
+        assert!(
+            wants_storage_node(true, Duration::ZERO, true),
+            "the owner is busy"
         );
     }
 
@@ -445,5 +486,46 @@ mod tests {
             "an answered question stands its window"
         );
         assert!(relay.may_ask(&peer, t0 + CACHED_ASK_WINDOW));
+    }
+
+    #[test]
+    fn a_busy_storage_node_is_asked_again_when_it_said() {
+        let mut relay = RelayState::default();
+        let (open, answered, elsewhere) = (
+            [0x31; ADDRESS_LEN],
+            [0x32; ADDRESS_LEN],
+            [0x33; ADDRESS_LEN],
+        );
+        let link = [0x41; 16];
+        let t0 = Instant::now();
+        relay.note_asked(open, link, [1; FRESHNESS_LEN], t0);
+        relay.note_asked(answered, link, [2; FRESHNESS_LEN], t0);
+        relay.note_asked(elsewhere, [0x42; 16], [3; FRESHNESS_LEN], t0);
+        relay.take_answer(&link, &answered).unwrap();
+        let until = t0 + Duration::from_secs(30);
+        assert_eq!(
+            relay.note_busy_on_link(&link, until),
+            vec![open],
+            "only the open question on that Link"
+        );
+        assert!(!relay.may_ask(&open, until - Duration::from_secs(1)));
+        assert!(relay.may_ask(&open, until));
+        assert!(!relay.may_ask(&answered, until), "its window stands");
+        assert!(!relay.may_ask(&elsewhere, until));
+        assert!(
+            relay.note_busy_on_link(&[0x43; 16], until).is_empty(),
+            "no question there"
+        );
+    }
+
+    #[test]
+    fn a_busy_owner_is_passed_over_until_its_wait_runs_out() {
+        let mut relay = RelayState::default();
+        let peer = [0x31; ADDRESS_LEN];
+        let t0 = Instant::now();
+        assert!(!relay.is_owner_busy(&peer, t0));
+        relay.note_owner_busy(peer, t0, t0 + Duration::from_secs(5));
+        assert!(relay.is_owner_busy(&peer, t0 + Duration::from_secs(4)));
+        assert!(!relay.is_owner_busy(&peer, t0 + Duration::from_secs(5)));
     }
 }

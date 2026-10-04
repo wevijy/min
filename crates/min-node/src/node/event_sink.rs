@@ -378,6 +378,8 @@ impl EventSink {
             C::PartBFuture => &m.bundle_part_b_future,
             C::PartBRollback => &m.bundle_part_b_rollback,
             C::CacheRefusedFull => &m.bundle_cache_refused_full,
+            C::BusySent => &m.bundle_busy_sent,
+            C::BusyHeard => &m.bundle_busy_heard,
         };
         field.fetch_add(1, Ordering::Relaxed);
     }

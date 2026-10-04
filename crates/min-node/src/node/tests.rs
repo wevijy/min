@@ -175,6 +175,7 @@ mod queue1_blocked_send_drops {
             channels: Default::default(),
             pairs: Default::default(),
             bundle_relay: Default::default(),
+            bundle_serve: Default::default(),
         }
     }
 
@@ -744,6 +745,7 @@ mod node_helper_tests {
             channels: Default::default(),
             pairs: Default::default(),
             bundle_relay: Default::default(),
+            bundle_serve: Default::default(),
         }
     }
 
@@ -4172,6 +4174,7 @@ mod delivery_tick_establish_tests {
             channels: Default::default(),
             pairs: Default::default(),
             bundle_relay: Default::default(),
+            bundle_serve: Default::default(),
         }
     }
 
@@ -4521,6 +4524,7 @@ mod prekey_rotation_tick_tests {
             channels: Default::default(),
             pairs: Default::default(),
             bundle_relay: Default::default(),
+            bundle_serve: Default::default(),
         }
     }
 
@@ -4842,6 +4846,7 @@ mod queue_rebuild_refuses_multi_file {
             channels: Default::default(),
             pairs: Default::default(),
             bundle_relay: Default::default(),
+            bundle_serve: Default::default(),
         }
     }
 
@@ -9143,16 +9148,21 @@ mod bundle_relay_node_tests {
         /// A stranger asks this node for the cache answer about `wanted`;
         /// what it assembled.
         async fn ask(&mut self, wanted: &[u8; ADDRESS_LEN]) -> Vec<Vec<u8>> {
+            self.ask_on(ASK_LINK, wanted).await
+        }
+
+        /// [`Self::ask`] on `link_id`.
+        async fn ask_on(&mut self, link_id: [u8; 16], wanted: &[u8; ADDRESS_LEN]) -> Vec<Vec<u8>> {
             let request = crate::pq_bundle_session::seal_split_request(
                 wanted,
                 PqBundleWant::Cached,
                 &crate::pq_bundle_session::new_pull_challenge(),
-                &ASK_LINK,
+                &link_id,
                 crate::link_state::LinkRole::Initiator,
                 &KEY,
             );
             let data =
-                DataPacket::new_for_link(ASK_LINK, request, min_packet::CONTEXT_PQ_BUNDLE_REQ);
+                DataPacket::new_for_link(link_id, request, min_packet::CONTEXT_PQ_BUNDLE_REQ);
             let gate = crate::propagation::PropagationGate::from_config(&self.config.propagation);
             super::recv_data::on_link_data(
                 data,
@@ -9170,8 +9180,8 @@ mod bundle_relay_node_tests {
             )
             .await;
             let mut far =
-                ResourceLinkContext::new(KEY, ASK_LINK, crate::events::LinkRole::Initiator);
-            self.pump(ASK_LINK, &mut far, Vec::new()).await
+                ResourceLinkContext::new(KEY, link_id, crate::events::LinkRole::Initiator);
+            self.pump(link_id, &mut far, Vec::new()).await
         }
     }
 
@@ -9537,5 +9547,204 @@ mod bundle_relay_node_tests {
             alice.tick(at).await;
             assert_eq!(alice.metrics.snapshot().bundle_cached_asked, asked);
         }
+    }
+
+    /// §3.0 serve limits at the storage node: an asker past its share is
+    /// told "busy" rather than met with silence, and for the asker that is
+    /// progress of the wait and a time to ask again, not "no bundle".
+    #[tokio::test]
+    async fn a_storage_node_past_its_share_answers_busy_and_is_asked_again_when_it_said() {
+        let mut pn = Node::new(true);
+        pn.config.bundle_serve.client_bytes =
+            min_ratchet::pq_bundle::PQ_BUNDLE_CACHED_WIRE_LEN as u64;
+        let mut alice = Node::new(false);
+        let alice_me = Arc::clone(&alice.me);
+        let now = tokio::time::Instant::now();
+        let peers: Vec<Destination> = (0..2)
+            .map(|_| identity())
+            .map(|(me, dest)| {
+                crate::bundle_relay::take_client_push(
+                    &own_bundle(&me, &dest),
+                    &dest.hash,
+                    &pn.state.store,
+                    now_s(),
+                )
+                .expect("scene: the peer pushed its bundle onto the node");
+                dest
+            })
+            .collect();
+        pn.link(
+            SYNC_LINK,
+            crate::link_state::LinkTargetKind::Propagation,
+            Some((&alice_me, alice.dest.hash)),
+        );
+        alice.link_as(
+            SYNC_LINK,
+            crate::link_state::LinkTargetKind::Propagation,
+            None,
+            crate::link_state::LinkRole::Initiator,
+        );
+        alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        for to in &peers {
+            alice
+                .state
+                .pairs
+                .wait
+                .push(to.hash, message(&alice_me, to), now)
+                .unwrap();
+        }
+
+        alice.tick(now).await;
+        exchange(&mut alice, &mut pn, SYNC_LINK).await;
+        assert_eq!(
+            pn.metrics.snapshot().bundle_busy_sent,
+            1,
+            "one answer fits the share"
+        );
+        let snap = alice.metrics.snapshot();
+        assert_eq!((snap.bundle_cached_bound, snap.bundle_busy_heard), (1, 1));
+        let busy: Vec<_> = peers
+            .iter()
+            .filter(|to| alice.state.pairs.wait.holds(&to.hash))
+            .collect();
+        assert_eq!(busy.len(), 1, "the other one still waits");
+        assert!(
+            alice.state.pairs.wait.progress_at(&busy[0].hash) > Some(now),
+            "busy is progress of its wait"
+        );
+
+        let retry = std::time::Duration::from_secs(crate::config::DEFAULT_BUNDLE_SERVE_WINDOW_SECS);
+        alice
+            .tick(now + retry - std::time::Duration::from_secs(5))
+            .await;
+        assert_eq!(
+            alice.metrics.snapshot().bundle_cached_asked,
+            2,
+            "not before it said"
+        );
+        alice
+            .tick(now + retry + std::time::Duration::from_secs(5))
+            .await;
+        assert_eq!(
+            alice.metrics.snapshot().bundle_cached_asked,
+            3,
+            "asked again"
+        );
+    }
+
+    /// §3.0: answers about the node's own address spend their own budget per
+    /// previous hop; past it the asker is told "busy".
+    #[tokio::test]
+    async fn an_owner_past_its_own_budget_answers_busy() {
+        let mut bob = Node::new(false);
+        bob.config.bundle_serve.self_per_hop = 1;
+        let other_link = [0x53; 16];
+        bob.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        bob.link(
+            other_link,
+            crate::link_state::LinkTargetKind::Delivery,
+            None,
+        );
+        let bob_hash = bob.dest.hash;
+        assert_eq!(bob.ask(&bob_hash).await.len(), 1, "the first is answered");
+        assert!(bob.ask_on(other_link, &bob_hash).await.is_empty());
+        assert_eq!(bob.metrics.snapshot().bundle_busy_sent, 1);
+
+        // No right comes before the share: silence, not "busy".
+        let (_, stranger) = identity();
+        assert!(bob.ask_on(other_link, &stranger.hash).await.is_empty());
+        assert_eq!(bob.metrics.snapshot().bundle_busy_sent, 1, "silence");
+
+        // A "busy" request was not served, so the same Link may ask it
+        // again in a new window.
+        bob.state.bundle_serve = Default::default();
+        assert_eq!(bob.ask_on(other_link, &bob_hash).await.len(), 1);
+    }
+
+    /// §3.0 at the asker: the owner's "busy" on this node's direct pull sends
+    /// the wait on to the storage node at once; a "busy" on a Link of no pull
+    /// or question is dropped.
+    #[tokio::test]
+    async fn an_owners_busy_sends_the_wait_to_the_storage_node() {
+        const PULL_LINK: [u8; 16] = [0x54; 16];
+        const STRAY_LINK: [u8; 16] = [0x55; 16];
+        let mut alice = Node::new(false);
+        let (bob, bob_dest) = identity();
+        let alice_me = Arc::clone(&alice.me);
+        for link in [SYNC_LINK, PULL_LINK, STRAY_LINK] {
+            alice.link_as(
+                link,
+                crate::link_state::LinkTargetKind::Propagation,
+                None,
+                crate::link_state::LinkRole::Initiator,
+            );
+        }
+        alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        alice.state.path_table.seed(
+            bob_dest.hash,
+            min_path::PathEntry {
+                public_identity: bob.public(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let now = tokio::time::Instant::now();
+        alice
+            .state
+            .pairs
+            .wait
+            .push(bob_dest.hash, message(&alice_me, &bob_dest), now)
+            .unwrap();
+        alice.state.bundle_pulls.insert(
+            PULL_LINK,
+            crate::pq_bundle_session::BundlePull {
+                peer: bob_dest.hash,
+                want: PqBundleWant::Verify,
+                created_at: now,
+                phase: crate::pq_bundle_session::BundlePullPhase::AwaitingBundle {
+                    req_wire: Vec::new(),
+                    last_req_sent: now,
+                    attempts: 0,
+                },
+                lr_wire: Vec::new(),
+                challenge: [0; 10],
+                last_lr_sent: now,
+                last_progress: now,
+            },
+        );
+        alice.tick(now).await;
+        assert_eq!(
+            alice.metrics.snapshot().bundle_cached_asked,
+            0,
+            "the direct pull runs"
+        );
+
+        let busy = |link_id: [u8; 16]| {
+            let wire = min_crypto::seal_link(
+                &KEY,
+                &link_id,
+                crate::link_state::LinkRole::Responder.tx_dir(),
+                0,
+                &min_ratchet::pq_bundle::encode_bundle_busy(30),
+            );
+            DataPacket::new_for_link(link_id, wire, min_packet::CONTEXT_PQ_BUNDLE_REQ).to_bytes()
+        };
+        assert!(alice.deliver(STRAY_LINK, &busy(STRAY_LINK)).await);
+        assert_eq!(
+            alice.metrics.snapshot().bundle_busy_heard,
+            0,
+            "no pull there"
+        );
+        assert!(alice.deliver(PULL_LINK, &busy(PULL_LINK)).await);
+        assert_eq!(alice.metrics.snapshot().bundle_busy_heard, 1);
+        alice.tick(now + std::time::Duration::from_secs(1)).await;
+        assert_eq!(
+            alice.metrics.snapshot().bundle_cached_asked,
+            1,
+            "on to the storage node"
+        );
     }
 }
