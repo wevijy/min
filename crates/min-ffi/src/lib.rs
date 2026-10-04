@@ -8322,19 +8322,40 @@ mod start_drop_orphan_tests {
             })
     }
 
-    /// Sockets whose SYN to `port` is still unanswered (`/proc/net/tcp`
-    /// state `02`, SYN_SENT).
+    /// Sockets of this process whose SYN to `127.0.0.1:port` is still
+    /// unanswered (`/proc/net/tcp` state `02`, SYN_SENT). The table is the
+    /// whole machine's: matched on the port alone, a socket of another test or
+    /// session dialling the same port number on any host read as a second SYN
+    /// here (TASK-228), so the remote address and the socket inode must both
+    /// be ours.
     fn syn_sent_to(port: u16) -> usize {
+        let own = own_socket_inodes();
         let table = std::fs::read_to_string("/proc/net/tcp").expect("/proc/net/tcp");
-        let remote = format!(":{port:04X}");
+        // `/proc/net/tcp` prints the IPv4 address as a little-endian word.
+        let remote = format!("0100007F:{port:04X}");
         table
             .lines()
             .skip(1)
             .filter(|line| {
                 let cols: Vec<&str> = line.split_whitespace().collect();
-                cols.len() > 3 && cols[2].ends_with(&remote) && cols[3] == "02"
+                cols.len() > 9 && cols[2] == remote && cols[3] == "02" && own.contains(cols[9])
             })
             .count()
+    }
+
+    /// Inodes of the sockets this process holds open.
+    fn own_socket_inodes() -> std::collections::HashSet<String> {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("/proc/self/fd")
+            .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+            .filter_map(|target| {
+                let inode = target
+                    .to_str()?
+                    .strip_prefix("socket:[")?
+                    .strip_suffix(']')?;
+                Some(inode.to_owned())
+            })
+            .collect()
     }
 
     /// `prepare_node` overwrites the config fallback when it returns into the
