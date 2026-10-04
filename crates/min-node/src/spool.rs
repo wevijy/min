@@ -4,10 +4,16 @@
 //! Когда DEK залочен (app в фоне), входящее LXMF уже расшифровано в RAM
 //! (identity-ключами, не DEK), но `inbox_insert` не может записать в Store
 //! (`Err(Locked)`). Вместо drop сериализуем поля в [`SpoolRecord`], шифруем
-//! **публичным** ключом собственной identity (`identity_crypto::encrypt` —
-//! seal-to-self, секрета для записи не нужно) и кладём raw-байты в
-//! `Store::spool_append`. На foreground (DEK есть) `drain` расшифровывает
-//! приватным ключом и переносит в inbox.
+//! к собственной эпохе 0 и кладём raw-байты в `Store::spool_append`. На
+//! foreground (DEK есть) `drain` расшифровывает и переносит в inbox.
+//!
+//! TASK-170 step 6 (`plans/pq-pair-envelope.md` §7.4): the seal is the hybrid
+//! offline envelope (X25519 ∧ ML-KEM-1024) to the node's own epoch 0 — the
+//! identity's X25519 key and the ML-KEM key derived from its seed. It exists
+//! always, locked included, and rotation never prunes it, so unlocking does
+//! not depend on the rotating slots. The classical seal is gone, and rows
+//! sealed with it no longer open (hard cutover, §8). The spool has no
+//! forward secrecy and never had: a row lives only while the store is locked.
 //!
 //! Формат (versioned, length-prefixed; локальный, НЕ wire ⇒ без golden-cross):
 //! ```text
@@ -34,9 +40,11 @@
 //! v1/v2 драйнятся с `msg_hash = None`, то есть остаются вне дедупа — как и
 //! любая строка inbox'а, записанная до миграции 0022.
 
-use min_crypto::identity_crypto::{self, IdentityCryptoError};
+use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
-use min_identity::{PrivateIdentity, PublicIdentity};
+use min_ratchet::offline_envelope::{open_offline_envelope, seal_offline_envelope};
+use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
+use min_ratchet::RatchetError;
 use thiserror::Error;
 
 /// Текущая версия записи (encode пишет её). v1/v2 принимаются на decode для
@@ -52,8 +60,10 @@ pub enum SpoolError {
     BadRecord(&'static str),
     #[error("unsupported spool version {0}")]
     BadVersion(u8),
+    #[error("spool seal failed: {0}")]
+    Seal(#[source] RatchetError),
     #[error("spool decrypt failed: {0}")]
-    Decrypt(#[from] IdentityCryptoError),
+    Decrypt(#[source] RatchetError),
 }
 
 /// Достаточный для восстановления `inbox_insert_full` снимок входящего LXMF.
@@ -157,17 +167,24 @@ impl SpoolRecord {
     }
 }
 
-/// Запечатать запись для самого себя: encode → `identity_crypto::encrypt` к
-/// СВОЕМУ публичному ключу. Для записи нужен лишь pubkey ⇒ безопасно при
-/// залоченном DEK (секрета в RAM не требуется сверх уже присутствующего).
-pub fn seal_to_self(self_public: &PublicIdentity, rec: &SpoolRecord) -> Vec<u8> {
-    identity_crypto::encrypt(self_public, &rec.encode())
+/// Seal a row to this node's own epoch 0 (module doc). Needs no DEK: the
+/// identity is in RAM while the node runs, locked or not.
+pub fn seal_to_self(me: &PrivateIdentity, rec: &SpoolRecord) -> Result<Vec<u8>, SpoolError> {
+    let public = me.public();
+    let (_, mlkem_ek) = derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
+    seal_offline_envelope(
+        &public.hash(),
+        &public.encryption_pub_bytes(),
+        &mlkem_ek,
+        &rec.encode(),
+    )
+    .map_err(SpoolError::Seal)
 }
 
-/// Распечатать (drain на foreground): `identity_crypto::decrypt` своим
-/// приватным ключом → decode.
+/// Open a row on drain with the epoch-0 keys of `me`, then decode it.
 pub fn unseal(me: &PrivateIdentity, sealed: &[u8]) -> Result<SpoolRecord, SpoolError> {
-    let plain = identity_crypto::decrypt(me, sealed)?;
+    let (mlkem_dk, _) = derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
+    let (_, plain) = open_offline_envelope(me, &mlkem_dk, sealed).map_err(SpoolError::Decrypt)?;
     SpoolRecord::decode(&plain)
 }
 
@@ -334,8 +351,15 @@ mod tests {
         let me = PrivateIdentity::generate();
         let mut rec = sample(b"secret while locked", Some(b"Alice"), Some(60), None);
         rec.image = Some(("image/png".to_string(), vec![1, 2, 3, 4]));
-        let sealed = seal_to_self(&me.public(), &rec);
-        // Запечатано публичным, распечатано приватным — тем же identity.
+        let sealed = seal_to_self(&me, &rec).unwrap();
+        assert_eq!(
+            sealed[..2],
+            [
+                min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX,
+                min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER
+            ],
+            "the hybrid offline envelope"
+        );
         let back = unseal(&me, &sealed).unwrap();
         assert_eq!(rec, back);
     }
@@ -344,7 +368,7 @@ mod tests {
     fn unseal_wrong_identity_fails() {
         let me = PrivateIdentity::generate();
         let other = PrivateIdentity::generate();
-        let sealed = seal_to_self(&me.public(), &sample(b"x", None, None, None));
+        let sealed = seal_to_self(&me, &sample(b"x", None, None, None)).unwrap();
         assert!(unseal(&other, &sealed).is_err());
     }
 

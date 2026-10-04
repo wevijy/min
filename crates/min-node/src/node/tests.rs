@@ -845,7 +845,7 @@ mod node_helper_tests {
             file: None,
             msg_hash: Some([0xD1; 16]),
         };
-        let sealed = crate::spool::seal_to_self(&me.public(), &rec);
+        let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
         store.spool_append(&sealed, rec.received_at).unwrap();
         assert_eq!(store.spool_count().unwrap(), 1);
 
@@ -881,7 +881,7 @@ mod node_helper_tests {
             file: None,
             msg_hash: Some([0xD2; 16]),
         };
-        let sealed = crate::spool::seal_to_self(&me.public(), &rec);
+        let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
         store.spool_append(&sealed, rec.received_at).unwrap();
         assert_eq!(store.spool_count().unwrap(), 2);
 
@@ -921,7 +921,7 @@ mod node_helper_tests {
                 // Разный хэш на строку — иначе дедуп схлопнул бы их в одну.
                 msg_hash: Some([i as u8; 16]),
             };
-            let sealed = crate::spool::seal_to_self(&me.public(), &rec);
+            let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
             store.spool_append(&sealed, rec.received_at).unwrap();
         }
         assert_eq!(store.spool_count().unwrap(), count as i64);

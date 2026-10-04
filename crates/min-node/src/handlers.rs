@@ -503,10 +503,13 @@ const MAX_SPOOL_BYTES: usize = 32 * 1024 * 1024;
 
 /// Накладные расходы `seal_to_self` поверх полезной нагрузки записи.
 ///
-/// Измерено на сцене замера: вложение 524 288 Б ⇒ sealed-строка 524 457 Б.
+/// Измерено на сцене замера: вложение 524 288 Б ⇒ sealed-строка 524 457 Б
+/// под классической печатью; печать к эпохе 0 (TASK-170 шаг 6) длиннее на
+/// ML-KEM-шифртекст и заголовок офлайн-конверта. Пин —
+/// `spool_seal_overhead_tests`.
 /// Бюджет считается по нагрузке, поэтому фактический объём на диске выше не
 /// более чем на `строк × SPOOL_SEAL_OVERHEAD`.
-const SPOOL_SEAL_OVERHEAD: usize = 169;
+const SPOOL_SEAL_OVERHEAD: usize = 1763;
 
 /// Сколько строк спула разрешено, если очередная весит `record_bytes`.
 ///
@@ -520,10 +523,10 @@ fn spool_row_allowance(record_bytes: usize) -> i64 {
 
 /// FT-net4 bug-2/7 (sealed inbound spool): `inbox_insert` упал. Если причина —
 /// `Locked` (DEK свёрнут в фоне) и включена фоновая доставка, не теряем
-/// сообщение: пакуем поля в [`crate::spool::SpoolRecord`], запечатываем СВОИМ
-/// публичным ключом (`seal_to_self` — для записи нужен лишь pubkey, безопасно
-/// при locked) и кладём raw в opaque `spool_append` (пишет при locked).
-/// `drain_inbound_spool` на foreground распечатает приватным ключом и перенесёт
+/// сообщение: пакуем поля в [`crate::spool::SpoolRecord`], запечатываем к
+/// своей эпохе 0 (`seal_to_self` — DEK не нужен, безопасно при locked) и
+/// кладём raw в opaque `spool_append` (пишет при locked).
+/// `drain_inbound_spool` на foreground распечатает и перенесёт
 /// в inbox + emit. Возвращает `true`, если запись ушла в spool. Любая иная
 /// ошибка (или toggle OFF) — текущий warn+drop. Зовётся из ОБОИХ путей приёма:
 /// opportunistic direct-LXMF (`handle_incoming_data`, inline image/files) И
@@ -555,7 +558,7 @@ fn spool_locked_inbound(
     // Err от spool_count = fail-closed drop (та же деградация, что и до spool).
     //
     // Нагрузка считается ДО `seal_to_self`: обречённая запись не должна
-    // покупать себе X25519+AEAD по полумегабайту.
+    // покупать себе гибридную печать по полумегабайту.
     let record_bytes = lxmf.content.len()
         + lxmf.title.len()
         + lxmf.reply_quote.as_ref().map_or(0, |q| q.len())
@@ -599,7 +602,13 @@ fn spool_locked_inbound(
         file: lxmf.files.first().cloned(),
         msg_hash: Some(msg_hash),
     };
-    let sealed = crate::spool::seal_to_self(&me.public(), &rec);
+    let sealed = match crate::spool::seal_to_self(me, &rec) {
+        Ok(sealed) => sealed,
+        Err(e) => {
+            warn!(error = %e, "spool seal failed (Locked-inbound drop)");
+            return false;
+        }
+    };
     match store.spool_append(&sealed, received_at) {
         Ok(_) => true,
         Err(e) => {
@@ -5147,5 +5156,41 @@ mod pair_envelope_receive_tests {
         let out = scene.take(&scene.classic("классика"));
         assert_eq!(out.lxmf.expect("delivered").content, "классика".as_bytes());
         assert_eq!(out.pair_envelope, None);
+    }
+}
+
+#[cfg(test)]
+mod spool_seal_overhead_tests {
+    use super::SPOOL_SEAL_OVERHEAD;
+    use min_identity::{PrivateIdentity, ADDRESS_LEN};
+
+    /// The flood guard weighs a row by its payload plus
+    /// [`SPOOL_SEAL_OVERHEAD`]: the constant is what sealing a typical row
+    /// actually adds — a DM with one attachment, the shape the measurement
+    /// was taken on — so the byte budget holds on disk.
+    #[test]
+    fn the_seal_overhead_is_what_a_sealed_row_costs() {
+        let me = PrivateIdentity::generate();
+        let name = "big0.bin".to_string();
+        let data = vec![0x42; 512 * 1024];
+        let content = b"vlozhenie".to_vec();
+        let attachment = data.len();
+        let rec = crate::spool::SpoolRecord {
+            source_hash: [0x5A; ADDRESS_LEN],
+            title: None,
+            content,
+            received_at: 1_700_000_000_000,
+            ttl_secs: None,
+            reply_quote: None,
+            lxmf_timestamp: 1_700_000_000.0,
+            image: None,
+            file: Some((name, data)),
+            msg_hash: Some([0x77; min_identity::TRUNCATED_HASH_LEN]),
+        };
+        let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
+        // The frame of the doc comment: the sealed row less the attachment
+        // alone (the rest of the payload is counted in by the guard too, so
+        // the constant errs on the safe side by those few bytes).
+        assert_eq!(sealed.len() - attachment, SPOOL_SEAL_OVERHEAD);
     }
 }
