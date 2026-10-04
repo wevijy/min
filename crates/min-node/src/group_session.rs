@@ -3059,6 +3059,19 @@ impl GroupRegistry {
         }
     }
 
+    /// TASK-225: whether the identity still holds the private half of a
+    /// memoized KeyPackage. An error reads as "no": a fresh mint is the
+    /// answer that cannot be dead.
+    fn holds_issued_keypackage(&self, kp_bytes: &[u8]) -> bool {
+        let Some(identity) = self.identity.as_ref() else {
+            return false;
+        };
+        identity.holds_keypackage(kp_bytes).unwrap_or_else(|e| {
+            tracing::warn!(error = ?e, "kp memo: holds_keypackage failed — minting afresh");
+            false
+        })
+    }
+
     /// How many prompt rows belong to senders we have never written to.
     fn invite_offers_from_strangers(&self) -> usize {
         self.pending_invite_offers
@@ -3645,8 +3658,15 @@ impl GroupRegistry {
         // само приглашение, — и снимается на успешном join'е: openmls
         // потребляет приватную часть при вступлении, и отдавать после этого
         // ту же публичную половину значило бы отвечать заведомо мёртвым.
+        //
+        // TASK-225: и только пока приватная половина ещё у нас. Отказ от
+        // приглашения и вытеснение из пула её освобождают, а memo ключуется
+        // адресом спрашивавшего и о них не знает — без этой сверки повтор
+        // получал бы KeyPackage, Welcome на который уже не откроется.
         if let Some(issued) = self.issued_keypackages.get(&source) {
-            if now_ms.saturating_sub(issued.minted_at_ms) < PENDING_INVITE_TTL_MS {
+            if now_ms.saturating_sub(issued.minted_at_ms) < PENDING_INVITE_TTL_MS
+                && self.holds_issued_keypackage(&issued.bytes)
+            {
                 return Ok(issued.bytes.clone());
             }
         }

@@ -51,9 +51,10 @@ use openmls::group::{
 use openmls::prelude::GroupContext;
 use openmls::prelude::{
     BasicCredential, Ciphersuite, Credential, CredentialWithKey, Extension, Extensions, KeyPackage,
-    KeyPackageIn, LeafNode, LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut,
-    ProcessMessageError, ProcessedMessageContent, Proposal, ProposalOrRefType, ProtocolMessage,
-    ProtocolVersion, QueuedProposal, Sender, UnknownExtension, ValidationError, Welcome,
+    KeyPackageBundle, KeyPackageIn, LeafNode, LeafNodeIndex, MlsMessageBodyIn, MlsMessageIn,
+    MlsMessageOut, ProcessMessageError, ProcessedMessageContent, Proposal, ProposalOrRefType,
+    ProtocolMessage, ProtocolVersion, QueuedProposal, Sender, UnknownExtension, ValidationError,
+    Welcome,
 };
 use openmls::schedule::{ExternalPsk, PreSharedKeyId, Psk};
 use openmls_basic_credential::SignatureKeyPair;
@@ -673,6 +674,25 @@ impl Identity {
 
         let kp: KeyPackage = kp_bundle.key_package().clone();
         kp.tls_serialize_detached().map_err(codec_err)
+    }
+
+    /// TASK-225: whether the private half of `kp_bytes`, a KeyPackage
+    /// [`Self::keypackage`] minted, is still held — that is, whether a
+    /// Welcome to it would still open. A join, a declined invitation and
+    /// an eviction past the cap all release it.
+    pub fn holds_keypackage(&self, kp_bytes: &[u8]) -> Result<bool, RatchetError> {
+        let crypto = self.provider.crypto();
+        let kp = KeyPackageIn::tls_deserialize_exact(kp_bytes)
+            .map_err(codec_err)?
+            .validate(crypto, ProtocolVersion::Mls10)
+            .map_err(lib_err)?;
+        let hash_ref = kp.hash_ref(crypto).map_err(lib_err)?;
+        let held: Option<KeyPackageBundle> = self
+            .provider
+            .storage()
+            .key_package(&hash_ref)
+            .map_err(lib_err)?;
+        Ok(held.is_some())
     }
 }
 

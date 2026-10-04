@@ -585,6 +585,61 @@ fn saying_no_releases_the_keypackage_the_invitation_held() {
     );
 }
 
+/// TASK-225: after a no, the same inviter asking again within the hour of
+/// the first mint must get a KeyPackage Dave can still open. The memo of
+/// issued KeyPackages used to hand back the refused one, whose private half
+/// the refusal had released, and the second invitation could not join.
+#[test]
+fn an_invitation_after_a_no_gets_a_keypackage_that_still_opens() {
+    let bob = Node::new();
+    let mut dave = Node::new();
+    let first_kp = keypackage_for(&mut dave, bob.dest);
+    let (first_welcome, _) = welcome_from(&bob.id, bob.dest, &first_kp);
+    let _ = offered(
+        dave.reg
+            .receive_welcome(&dave.id, &first_welcome, bob.dest, &mut dave.store, T0)
+            .expect("the first Welcome parses"),
+    );
+    match dave
+        .reg
+        .answer_group_invite(&dave.id, &bob.dest, false, &mut dave.store, T0)
+        .expect("no")
+    {
+        InviteAnswer::Refused => {}
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+
+    let second_kp = dave
+        .reg
+        .handle_kp_request(&dave.id, bob.dest, HALF_HOUR_LATER)
+        .expect("the second kp_req");
+    assert_ne!(
+        second_kp, first_kp,
+        "the refused KeyPackage has no private half left"
+    );
+    let (second_welcome, gid) = welcome_from(&bob.id, bob.dest, &second_kp);
+    let _ = offered(
+        dave.reg
+            .receive_welcome(
+                &dave.id,
+                &second_welcome,
+                bob.dest,
+                &mut dave.store,
+                HALF_HOUR_LATER,
+            )
+            .expect("the second Welcome parses"),
+    );
+    match dave
+        .reg
+        .answer_group_invite(&dave.id, &bob.dest, true, &mut dave.store, HALF_HOUR_LATER)
+        .expect("yes")
+    {
+        InviteAnswer::Joined(out) => assert_eq!(out.group_id, gid),
+        other => panic!("expected a join, got {other:?}"),
+    }
+    assert_eq!(dave.reg.group_count(), 1, "1 group after the second yes");
+}
+
 /// A question outliving its invitation ends the same way a refusal does, and
 /// the prompt queue survives a restart — a row lost to a restart would leave
 /// the private init key alive with nothing left to ask about.

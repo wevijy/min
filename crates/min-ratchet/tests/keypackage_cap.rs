@@ -170,3 +170,29 @@ fn cloned_identity_carries_the_cap_state() {
         "копия обязана видеть уже лежащие в storage'е KeyPackage'и"
     );
 }
+
+/// TASK-225: `holds_keypackage` answers what a Welcome to the KeyPackage
+/// would meet — held after the mint, gone after an eviction and after the
+/// Welcome to it was declined.
+#[test]
+fn holds_keypackage_tracks_the_private_half() {
+    let bob_id = min_identity::PrivateIdentity::generate();
+    let bob = Identity::from_min_identity(&bob_id).expect("bob");
+    let declined_kp = bob.keypackage().expect("kp to decline");
+    let evicted_kp = bob.keypackage().expect("kp to evict");
+    assert!(bob.holds_keypackage(&declined_kp).expect("held"));
+    assert!(bob.holds_keypackage(&evicted_kp).expect("held"));
+
+    let alice = Identity::new(b"alice").expect("alice");
+    let mut group = Session::create_group(alice).expect("group");
+    let welcome = group.add_member(&declined_kp).expect("add").welcome;
+    assert_eq!(bob.forget_welcome_keypackages(&welcome).expect("forget"), 1);
+    assert!(!bob.holds_keypackage(&declined_kp).expect("declined"));
+    assert!(bob.holds_keypackage(&evicted_kp).expect("still held"));
+
+    for _ in 0..MAX_PENDING_KEY_PACKAGES {
+        bob.keypackage().expect("spam");
+    }
+    assert!(bob.evicted_keypackage_count() >= 1);
+    assert!(!bob.holds_keypackage(&evicted_kp).expect("evicted"));
+}
