@@ -237,6 +237,26 @@
 //! `min-node` test `an_owners_busy_holds_the_direct_pull_until_the_time_it_named`.
 //! At 30 members over 600 s before the fixes: 16 delivered, up to 405
 //! pulls per member, about 255 busy answers from each.
+//!
+//! # Scene (м′), measured 2026-10-04, seeds 1-3, one run per arm
+//!
+//! B backs up its slots, issues a fresh epoch on a clock 20 h ahead (A
+//! binds it), then starts from the backup with the clock right and no
+//! pair; A sends four group messages from 120 s.
+//!
+//! | arm | delivered | SPK found stale | part B refused as a rollback | storage node asked |
+//! |---|---|---|---|---|
+//! | base | 4 (217–240 s) | 1 | 0 | 0 |
+//! | part B with A's challenge refused like any older one | **0** | 1 | 33 | 2 |
+//!
+//! The spec has A ask the cache first and be refused "only forward"; with a
+//! path to B a stale SPK pulls part B from B itself, so the cache is asked
+//! only once that pull failed (the counterfactual's 2). Restoring the
+//! backup and losing the slots afresh both give a part B older than A's,
+//! and the readings do not tell them apart. The other half — B's push
+//! replaces the node's row at any `valid_until` — is held by `min-store`
+//! `the_owner_and_a_client_push_replace_even_an_older_valid_until`; a scene
+//! needs a third node that asks the node past the owner, and none is built.
 
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
@@ -1585,6 +1605,80 @@ fn a_peer_that_lost_its_slots_is_reached_through_part_b_from_itself() {
         assert_eq!(
             a.bundle_cached_asked, 0,
             "seed {seed}: part B came from B, not from the node's copy"
+        );
+    }
+}
+
+/// Twenty hours, within `PAIR_CLOCK_SKEW` (24 h) of the scene's clock.
+const TWENTY_HOURS_MS: i64 = 20 * 60 * 60 * 1000;
+
+/// (м′): B backs up its slots at 20 s; its clock runs 20 h ahead from 21 s,
+/// and at 22 s it loses its slots and issues a fresh epoch on that clock —
+/// part B with a `valid_until` 20 h past the scene's, which A binds when it
+/// creates the group at 30 s and the storage node takes from B's push. At
+/// 60 s the clock is put right, and at 61 s B starts from the backup: the
+/// older slots, and no pair (the backup predates it). A sends four group
+/// messages after.
+fn scene_rolled_back_slots() -> String {
+    format!(
+        "schema_version = 1\nname = \"pair_rolled_back_slots\"\nseed = 1\nnodes = 3\n\
+         duration_ms = 900000\n\n[topology]\nkind = \"line\"\n\n[link]\npreset = \"tcp_lan\"\n\n\
+         [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [0, 2]\n\n\
+         [[schedule]]\nat_ms = 0\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = 0\n\n\
+         [[schedule]]\nat_ms = 20000\naction = \"node_restart\"\nnode = 2\nbackup_prekeys = true\n\n\
+         [[schedule]]\nat_ms = 21000\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = {TWENTY_HOURS_MS}\n\n\
+         [[schedule]]\nat_ms = 22000\naction = \"node_restart\"\nnode = 2\nforget_prekeys = true\n\n\
+         [[schedule]]\nat_ms = 30000\naction = \"group_create\"\nnode = 0\nmembers = [2]\nname = \"pair-scene\"\n\n\
+         [[schedule]]\nat_ms = 60000\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = 0\n\n\
+         [[schedule]]\nat_ms = 61000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\nrestore_prekeys = true\n\n\
+         [[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+         [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+         [[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+         [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+         [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n"
+    )
+}
+
+/// (м′): B came back from a backup with slots older than the part B A
+/// holds, whose `valid_until` is the larger. A's transfers on that SPK
+/// do not open; after two unacked with B alive, A pulls part B from B with
+/// its challenge, and B's older part B replaces the held one, as only a
+/// part B issued for this pull may — the four messages land.
+#[test]
+fn a_peer_restored_from_a_backup_is_reached_through_its_older_part_b() {
+    let toml = scene_rolled_back_slots();
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        println!(
+            "seed {seed}: delivered at={:?} restarts at B={:?} spk stale={} rollback refused={} \
+             future refused={} cached asked={} cached bound={} pair dead={}",
+            out.delivered_at,
+            out.b_restarted_at,
+            a.pair_spk_stale,
+            a.bundle_part_b_rollback,
+            a.bundle_part_b_future,
+            a.bundle_cached_asked,
+            a.bundle_cached_bound,
+            a.pair_dead,
+        );
+        assert_eq!(
+            out.b_restarted_at,
+            [20_000, 22_000, 61_000],
+            "seed {seed}: B backed up, lost and restored its slots"
+        );
+        assert_eq!(
+            a.bundle_part_b_future, 0,
+            "seed {seed}: 20 h is within the skew"
+        );
+        assert_eq!(out.delivered, 4, "seed {seed}: all four land");
+        assert_eq!(
+            a.pair_spk_stale, 1,
+            "seed {seed}: the newer SPK found stale"
+        );
+        assert_eq!(
+            a.bundle_part_b_rollback, 0,
+            "seed {seed}: the older part B came with A's challenge"
         );
     }
 }

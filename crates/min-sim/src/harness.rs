@@ -309,6 +309,8 @@ fn durable_store_dir() -> anyhow::Result<std::path::PathBuf> {
 struct Restart {
     forget_pairs: bool,
     forget_prekeys: bool,
+    backup_prekeys: bool,
+    restore_prekeys: bool,
 }
 
 /// What starts a durable node again after `node_restart`. The secret is a
@@ -380,6 +382,14 @@ async fn run_durable_node(
         };
         instance.cancel();
         join.await??;
+        let prekeys = min_store::own_prekeys::own_prekeys_path_for(&node.db);
+        let backup = prekeys.with_extension("sim-backup");
+        if restart.backup_prekeys {
+            std::fs::copy(&prekeys, &backup)?;
+        }
+        if restart.restore_prekeys {
+            std::fs::copy(&backup, &prekeys)?;
+        }
         let sidecars = [
             (
                 restart.forget_pairs,
@@ -714,12 +724,16 @@ fn spawn_schedule_executor(
                     id,
                     forget_pairs,
                     forget_prekeys,
+                    backup_prekeys,
+                    restore_prekeys,
                 } => {
                     // Every node these actions name is durable.
                     if let Some(tx) = &restart[id.0 as usize] {
                         let _ = tx.send(Restart {
                             forget_pairs,
                             forget_prekeys,
+                            backup_prekeys,
+                            restore_prekeys,
                         });
                     }
                 }

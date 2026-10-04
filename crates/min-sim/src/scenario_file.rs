@@ -604,6 +604,10 @@ struct ScheduleRepr {
     forget_pairs: Option<bool>,
     /// TASK-170 (м): `node_restart` also deletes the own prekey sidecar.
     forget_prekeys: Option<bool>,
+    /// TASK-170 (м′): `node_restart` copies the own prekey sidecar aside.
+    backup_prekeys: Option<bool>,
+    /// TASK-170 (м′): `node_restart` puts the copy back.
+    restore_prekeys: Option<bool>,
     /// TASK-170 (м″): how far `clock_shift` sets the node's wall clock off
     /// the scene's, ms; negative is behind.
     wall_shift_ms: Option<i64>,
@@ -981,11 +985,23 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                 "node_unlock" => ScheduledAction::NodeUnlock {
                     id: NodeId(need(s.node, "node")?),
                 },
-                "node_restart" => ScheduledAction::NodeRestart {
-                    id: NodeId(need(s.node, "node")?),
-                    forget_pairs: s.forget_pairs.unwrap_or(false),
-                    forget_prekeys: s.forget_prekeys.unwrap_or(false),
-                },
+                "node_restart" => {
+                    let forget_prekeys = s.forget_prekeys.unwrap_or(false);
+                    let restore_prekeys = s.restore_prekeys.unwrap_or(false);
+                    if forget_prekeys && restore_prekeys {
+                        return Err(ScenarioFileError::Invalid(format!(
+                            "schedule.{}: forget_prekeys и restore_prekeys вместе",
+                            s.action
+                        )));
+                    }
+                    ScheduledAction::NodeRestart {
+                        id: NodeId(need(s.node, "node")?),
+                        forget_pairs: s.forget_pairs.unwrap_or(false),
+                        forget_prekeys,
+                        backup_prekeys: s.backup_prekeys.unwrap_or(false),
+                        restore_prekeys,
+                    }
+                }
                 "clock_shift" => ScheduledAction::ClockShift {
                     id: NodeId(need(s.node, "node")?),
                     wall_shift_ms: s.wall_shift_ms.ok_or_else(|| {
@@ -1511,7 +1527,9 @@ known_peers = [[0, 2], [2, 0]]
                     action: ScheduledAction::NodeRestart {
                         id: NodeId(1),
                         forget_pairs: false,
-                        forget_prekeys: false
+                        forget_prekeys: false,
+                        backup_prekeys: false,
+                        restore_prekeys: false,
                     },
                     ..
                 },
@@ -1519,7 +1537,9 @@ known_peers = [[0, 2], [2, 0]]
                     action: ScheduledAction::NodeRestart {
                         id: NodeId(2),
                         forget_pairs: true,
-                        forget_prekeys: true
+                        forget_prekeys: true,
+                        backup_prekeys: false,
+                        restore_prekeys: false,
                     },
                     ..
                 },
@@ -1532,6 +1552,43 @@ known_peers = [[0, 2], [2, 0]]
         let mut durable: Vec<_> = loaded.scenario.durable_nodes().into_iter().collect();
         durable.sort_by_key(|id| id.0);
         assert_eq!(durable, [NodeId(1), NodeId(2)]);
+
+        let backup = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 1000\naction = \"node_restart\"\nnode = 2\nbackup_prekeys = true\n\n\
+             [[schedule]]\nat_ms = 2000\naction = \"node_restart\"\nnode = 2\nrestore_prekeys = true\n\n[workload]",
+        );
+        let loaded = load_scenario_str(&backup).expect("backup and restore parse");
+        assert!(matches!(
+            loaded.scenario.schedule.as_slice(),
+            [
+                ScheduledEvent {
+                    action: ScheduledAction::NodeRestart {
+                        backup_prekeys: true,
+                        restore_prekeys: false,
+                        forget_prekeys: false,
+                        ..
+                    },
+                    ..
+                },
+                ScheduledEvent {
+                    action: ScheduledAction::NodeRestart {
+                        backup_prekeys: false,
+                        restore_prekeys: true,
+                        ..
+                    },
+                    ..
+                },
+            ]
+        ));
+        let both = LINE3.replace(
+            "[workload]",
+            "[[schedule]]\nat_ms = 1000\naction = \"node_restart\"\nnode = 2\nforget_prekeys = true\nrestore_prekeys = true\n\n[workload]",
+        );
+        assert!(matches!(
+            load_scenario_str(&both),
+            Err(ScenarioFileError::Invalid(msg)) if msg.contains("restore_prekeys")
+        ));
 
         let no_node = LINE3.replace(
             "[workload]",

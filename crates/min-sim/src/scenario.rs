@@ -274,10 +274,15 @@ pub enum ScheduledAction {
     /// `forget_pairs`: the pair sidecar is deleted before the start — the
     /// store lost its pairs. `forget_prekeys`: the own prekey sidecar is
     /// deleted too — the node lost its slots and issues a fresh epoch.
+    /// TASK-170 (м′): `backup_prekeys` copies the own prekey sidecar aside
+    /// once the loop stopped, before anything is deleted; `restore_prekeys`
+    /// puts that copy back — the node restored from a backup of its slots.
     NodeRestart {
         id: NodeId,
         forget_pairs: bool,
         forget_prekeys: bool,
+        backup_prekeys: bool,
+        restore_prekeys: bool,
     },
     /// TASK-170 (м″): the node's wall clock reads `wall_shift_ms` off the
     /// scene's from now on (negative — behind), as a phone's clock set wrong
