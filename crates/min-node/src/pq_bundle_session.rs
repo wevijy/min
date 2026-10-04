@@ -151,6 +151,10 @@ pub struct BundlePull {
     /// байт ответа (ADV либо part). От него, а не от `created_at`, считается
     /// [`PQ_BUNDLE_PULL_TTL`].
     pub last_progress: tokio::time::Instant,
+    /// TASK-170 §3.0 "what is kept": part A as this pull bound it, so part B
+    /// completes a bundle for the cache. `None` on a pull that asked part B
+    /// alone: part A came earlier and its bytes were not kept.
+    pub part_a: Option<Vec<u8>>,
 }
 
 /// Фаза подтяжки. Зеркало `PathPhase` в [`crate::node`]: состояние живёт в
@@ -714,7 +718,7 @@ pub fn bind_verified_part_b(
     path_table: &PathTable,
     store: &min_store::Store,
     now_ms: i64,
-) -> Result<(), BundleBindError> {
+) -> Result<PartBBound, BundleBindError> {
     let part_b = PqBundlePartB::from_bytes(raw).map_err(BundleBindError::Parse)?;
 
     let row = store
@@ -735,11 +739,16 @@ pub fn bind_verified_part_b(
             ceiling,
         });
     }
+    let checked = PartBBound {
+        identity: bound.clone(),
+        valid_until: prekey.valid_until,
+        from_owner: part_b.freshness == *challenge,
+    };
     let held = row
         .as_ref()
         .and_then(|r| r.prekey.as_ref())
         .map(|p| p.valid_until);
-    if let Some(held) = held.filter(|_| part_b.freshness != *challenge) {
+    if let Some(held) = held.filter(|_| !checked.from_owner) {
         if prekey.valid_until < held {
             return Err(BundleBindError::Rollback {
                 held,
@@ -747,7 +756,7 @@ pub fn bind_verified_part_b(
             });
         }
         if prekey.valid_until == held {
-            return Ok(());
+            return Ok(checked);
         }
     }
 
@@ -765,13 +774,32 @@ pub fn bind_verified_part_b(
             prekey: Some(stored_prekey(&prekey)),
         })
         .map_err(|e| BundleBindError::Store(e.to_string()))?;
-    Ok(())
+    Ok(checked)
+}
+
+/// What [`bind_verified_part_b`] checked: enough for the caller to keep the
+/// bundle in the cache (§3.0 "what is kept").
+#[derive(Debug, Clone)]
+pub struct PartBBound {
+    /// The identity part B verified against.
+    pub identity: PublicIdentity,
+    pub valid_until: u64,
+    /// Part B carries this pull's challenge: the owner issued it after the
+    /// request.
+    pub from_owner: bool,
+}
+
+/// What [`bind_verified_cached`] bound, as the cache keeps it.
+#[derive(Debug, Clone)]
+pub struct CachedBound {
+    pub from_owner: bool,
+    pub row: min_store::bundle_cache::CachedBundle,
 }
 
 /// TASK-170 §3.0: bind a cache answer `raw` about `peer`, asked with
 /// `challenge`. The answer proves its identity by the address equation, so
 /// a peer known by nothing but its address is bound as well; its part B then
-/// takes the checks of [`bind_verified_part_b`]. `Ok(true)` when part B
+/// takes the checks of [`bind_verified_part_b`]. `from_owner` when part B
 /// carries the challenge: the owner answered about itself.
 pub fn bind_verified_cached(
     raw: &[u8],
@@ -780,19 +808,22 @@ pub fn bind_verified_cached(
     path_table: &mut PathTable,
     store: &min_store::Store,
     now_ms: i64,
-) -> Result<bool, BundleBindError> {
+) -> Result<CachedBound, BundleBindError> {
     let cached = PqBundleCached::from_bytes(raw).map_err(BundleBindError::Parse)?;
     let (bound, _) = cached.verify(&peer).map_err(BundleBindError::Verify)?;
     bind_proved_identity(peer, &bound, path_table, store, now_ms)?;
-    bind_verified_part_b(
-        &cached.part_b.to_bytes(),
-        peer,
-        challenge,
-        path_table,
-        store,
-        now_ms,
-    )?;
-    Ok(cached.part_b.freshness == *challenge)
+    let part_b = cached.part_b.to_bytes();
+    let checked = bind_verified_part_b(&part_b, peer, challenge, path_table, store, now_ms)?;
+    Ok(CachedBound {
+        from_owner: checked.from_owner,
+        row: min_store::bundle_cache::CachedBundle {
+            dest_hash: peer,
+            core_pub: cached.core_pub,
+            part_a: cached.part_a.to_bytes(),
+            part_b,
+            valid_until: checked.valid_until,
+        },
+    })
 }
 
 /// TASK-170 §3.0 future ceiling: the latest `valid_until` an honest part B
@@ -1072,6 +1103,7 @@ mod tests {
             challenge: [0; FRESHNESS_LEN],
             last_lr_sent: t0,
             last_progress: t0,
+            part_a: None,
         };
 
         assert!(
@@ -1305,7 +1337,7 @@ mod tests {
         let store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
         let p = peer();
-        let from_owner = bind_verified_cached(
+        let bound = bind_verified_cached(
             &cached_of(&p, &p.spk, [0x5A; FRESHNESS_LEN]),
             p.dest.hash,
             &NO_CHALLENGE,
@@ -1314,7 +1346,9 @@ mod tests {
             NOW_MS,
         )
         .unwrap();
-        assert!(!from_owner, "a relayed answer");
+        assert!(!bound.from_owner, "a relayed answer");
+        assert_eq!(bound.row.valid_until, p.spk.valid_until);
+        assert_eq!(bound.row.core_pub, p.priv_id.public().to_bytes());
         let row = store.known_dest_get(p.dest.hash).unwrap().unwrap();
         assert!(row.is_pq_bound());
         assert_eq!(row.hops, NO_PATH_HOPS, "no path seeded from a cache");
@@ -1366,10 +1400,13 @@ mod tests {
                 NOW_MS,
             )
         };
-        assert!(!bind(&newer, [0x5A; FRESHNESS_LEN]).unwrap());
+        assert!(!bind(&newer, [0x5A; FRESHNESS_LEN]).unwrap().from_owner);
         let err = bind(&older, [0x5A; FRESHNESS_LEN]).unwrap_err();
         assert!(matches!(err, BundleBindError::Rollback { .. }), "{err:?}");
-        assert!(bind(&older, challenge).unwrap(), "the owner answered");
+        assert!(
+            bind(&older, challenge).unwrap().from_owner,
+            "the owner answered"
+        );
         assert_eq!(held_prekey(&store, &p), Some(stored(&older)));
     }
 

@@ -212,11 +212,16 @@ pub(super) async fn on_resource_data<T: Transport>(
             .map(|p| (p.peer, p.challenge))
             .filter(|_| is_part_a || is_part_b);
         if let Some((peer, challenge)) = awaited_peer {
-            if is_part_b {
-                // Пре-ключ — последнее, что нам
-                // от пира нужно.
-                state.bundle_pulls.remove(&link_id);
-            }
+            // Пре-ключ — последнее, что нам
+            // от пира нужно. TASK-170 §3.0: part A
+            // this pull bound completes the bundle
+            // for the cache.
+            let part_a = if is_part_b {
+                state.bundle_pulls.remove(&link_id).and_then(|p| p.part_a)
+            } else {
+                None
+            };
+            let mut part_b_checked = None;
             // `Some(identity)` for part A: the keys it just proved.
             let bind_result = if is_part_a {
                 bind_verified_part_a(
@@ -236,10 +241,24 @@ pub(super) async fn on_resource_data<T: Transport>(
                     &state.store,
                     clock.unix_ms_i64(),
                 )
-                .map(|()| None)
+                .map(|checked| {
+                    part_b_checked = Some(checked);
+                    None
+                })
             };
             match bind_result {
                 Ok(proved_a) => {
+                    if let (Some(part_a), Some(checked)) = (part_a, part_b_checked) {
+                        super::bundle_relay::keep_direct(
+                            peer,
+                            part_a,
+                            &raw,
+                            checked,
+                            config.propagation.enabled,
+                            clock.unix_ms() / 1000,
+                            state,
+                        );
+                    }
                     if let Some(sink) = events_tx.as_ref() {
                         sink.note_pq_bundle_pull_bound();
                     }
@@ -398,6 +417,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                     challenge,
                                     last_lr_sent: now_b,
                                     last_progress: now_b,
+                                    part_a: Some(raw.clone()),
                                 },
                             );
                             debug!(

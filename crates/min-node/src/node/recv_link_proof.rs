@@ -109,6 +109,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         let lr_wire = pull.lr_wire;
         let challenge = pull.challenge;
         let last_lr_sent = pull.last_lr_sent;
+        let part_a = pull.part_a;
         // S3: LP — это признак жизни: пир на связи,
         // и тишину отсчитываем заново.
         let last_progress = tokio::time::Instant::now();
@@ -131,6 +132,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                         challenge,
                         last_lr_sent,
                         last_progress,
+                        part_a,
                     },
                 );
                 tracing::debug!(
@@ -221,6 +223,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                                 challenge,
                                 last_lr_sent,
                                 last_progress,
+                                part_a,
                             },
                         );
                         if let Some(sink) = events_tx.as_ref() {

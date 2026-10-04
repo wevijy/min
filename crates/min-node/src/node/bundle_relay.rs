@@ -21,7 +21,17 @@ pub(super) async fn take_cached<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> Option<Vec<u8>> {
-    let raw = take_answer(link_id, raw, clock, me, transport, events_tx, state).await?;
+    let raw = take_answer(
+        link_id,
+        raw,
+        propagation,
+        clock,
+        me,
+        transport,
+        events_tx,
+        state,
+    )
+    .await?;
     take_push(
         link_id,
         raw,
@@ -34,9 +44,11 @@ pub(super) async fn take_cached<T: Transport>(
 
 /// Bind `raw` if it answers a question this node asked on `link_id`;
 /// `Some(raw)` when it answers none.
+#[allow(clippy::too_many_arguments)]
 async fn take_answer<T: Transport>(
     link_id: [u8; 16],
     raw: Vec<u8>,
+    propagation: bool,
     clock: Clock,
     me: &PrivateIdentity,
     transport: &T,
@@ -61,10 +73,18 @@ async fn take_answer<T: Transport>(
         &state.store,
         now_ms,
     ) {
-        Ok(from_owner) => {
+        Ok(bound) => {
+            let from_owner = bound.from_owner;
             if let Some(sink) = events_tx {
                 sink.note_bundle_relay(RelayCounter::CachedBound);
             }
+            keep(
+                &bound.row,
+                from_owner,
+                propagation,
+                clock.unix_ms() / 1000,
+                state,
+            );
             info!(
                 peer = %hex::encode(peer),
                 link_id = %hex::encode(link_id),
@@ -88,6 +108,49 @@ async fn take_answer<T: Transport>(
         }
     }
     None
+}
+
+/// A direct pull of `peer` completed: part A it bound and part B `part_b`
+/// (`checked`) make a bundle for the cache (§3.0 "what is kept").
+pub(super) fn keep_direct(
+    peer: [u8; ADDRESS_LEN],
+    part_a: Vec<u8>,
+    part_b: &[u8],
+    checked: crate::pq_bundle_session::PartBBound,
+    propagation: bool,
+    now_s: u64,
+    state: &mut NodeLoopState,
+) {
+    let row = min_store::bundle_cache::CachedBundle {
+        dest_hash: peer,
+        core_pub: checked.identity.to_bytes(),
+        part_a,
+        part_b: part_b.to_vec(),
+        valid_until: checked.valid_until,
+    };
+    keep(&row, checked.from_owner, propagation, now_s, state);
+}
+
+fn keep(
+    row: &min_store::bundle_cache::CachedBundle,
+    from_owner: bool,
+    propagation: bool,
+    now_s: u64,
+    state: &mut NodeLoopState,
+) {
+    match crate::bundle_relay::keep_bound(&state.store, row, from_owner, propagation, now_s) {
+        Ok(put) => debug!(
+            peer = %hex::encode(row.dest_hash),
+            ?put,
+            from_owner,
+            "TASK-170: verified bundle kept in the cache"
+        ),
+        Err(e) => warn!(
+            peer = %hex::encode(row.dest_hash),
+            error = %e,
+            "TASK-170: verified bundle not kept in the cache"
+        ),
+    }
 }
 
 /// Take `raw` as the push of the client the Link proved. `Some(raw)` hands

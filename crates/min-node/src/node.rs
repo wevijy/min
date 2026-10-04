@@ -5598,6 +5598,7 @@ async fn initiate_bundle_pull<T: Transport>(
             challenge: crate::pq_bundle_session::new_pull_challenge(),
             last_lr_sent: sent_at,
             last_progress: sent_at,
+            part_a: None,
         },
     );
     if let Some(sink) = events_tx.as_ref() {

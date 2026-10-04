@@ -126,6 +126,26 @@ pub fn client_answer(
     Some(answer.to_bytes())
 }
 
+/// Keep a bundle this node verified and bound, whatever its source (§3.0
+/// "what is kept"): the owner's own answer replaces the held row, any other
+/// moves it forward only, as at the bind.
+pub fn keep_bound(
+    store: &min_store::Store,
+    row: &CachedBundle,
+    from_owner: bool,
+    propagation: bool,
+    now: u64,
+) -> Result<BundleCachePut, String> {
+    let source = if from_owner {
+        BundleSource::Owner
+    } else {
+        BundleSource::Relayed
+    };
+    store
+        .bundle_cache_put(row, source, now, cache_limits(propagation, now))
+        .map_err(|e| e.to_string())
+}
+
 /// This node's own bundle as a cache answer, signed once per epoch for the
 /// push onto its storage node.
 #[derive(Debug, Clone)]
@@ -422,6 +442,47 @@ mod tests {
             )
             .unwrap();
         assert_eq!(client_answer(&store, &stranger.dest.hash, NOW), None);
+    }
+
+    #[test]
+    fn a_bound_bundle_is_kept_forward_only_unless_the_owner_answers() {
+        let c = client();
+        let store = store();
+        let row_of = |own: &OfflinePrekeyStore| {
+            let cached =
+                PqBundleCached::from_bytes(&OwnCached::build(&c.me, &c.dest, own).wire).unwrap();
+            CachedBundle {
+                dest_hash: c.dest.hash,
+                core_pub: cached.core_pub,
+                part_a: cached.part_a.to_bytes(),
+                part_b: cached.part_b.to_bytes(),
+                valid_until: own.current().valid_until,
+            }
+        };
+        let newer = row_of(&OfflinePrekeyStore::new(NOW + 3600));
+        let older = row_of(&c.own);
+        assert_eq!(
+            keep_bound(&store, &newer, false, false, NOW),
+            Ok(BundleCachePut::Stored)
+        );
+        assert_eq!(
+            keep_bound(&store, &older, false, false, NOW),
+            Ok(BundleCachePut::Rollback)
+        );
+        assert_eq!(
+            keep_bound(&store, &older, true, false, NOW),
+            Ok(BundleCachePut::Stored),
+            "the owner's own answer"
+        );
+        let held = store.bundle_cache_get(&c.dest.hash, NOW).unwrap().unwrap();
+        assert_eq!(held.valid_until, older.valid_until);
+        assert!(
+            store
+                .bundle_cache_get_pushed(&c.dest.hash, NOW)
+                .unwrap()
+                .is_none(),
+            "a bound bundle is not a client's push"
+        );
     }
 
     #[test]

@@ -9450,6 +9450,13 @@ mod bundle_relay_node_tests {
             .expect("B is known");
         assert!(row.is_pq_bound());
         assert!(row.prekey.is_some());
+        let kept = alice
+            .state
+            .store
+            .bundle_cache_get(&bob_dest.hash, now_s())
+            .unwrap()
+            .expect("§3.0: the bound answer is kept in the cache");
+        assert_eq!(kept.valid_until, row.prekey.unwrap().valid_until);
 
         alice.tick(now + std::time::Duration::from_secs(1)).await;
         assert_eq!(
@@ -9515,6 +9522,91 @@ mod bundle_relay_node_tests {
             (snap.bundle_part_b_future, snap.bundle_part_b_rollback),
             (1, 1)
         );
+    }
+
+    /// §3.0 "what is kept": a direct pull binds part A and then part B of
+    /// the owner on one Link, and the two make one bundle in the cache —
+    /// what a phone later hands to a member of a shared group.
+    #[tokio::test]
+    async fn a_direct_pull_keeps_both_parts_as_one_bundle_in_the_cache() {
+        const PULL_LINK: [u8; 16] = [0x55; 16];
+        let mut alice = Node::new(false);
+        alice.config.ratchet.pq_bundle_eager_prekey = true;
+        let mut bob = Node::new(false);
+        let bob_dest = bob.dest.hash;
+        alice.link_as(
+            PULL_LINK,
+            crate::link_state::LinkTargetKind::Delivery,
+            None,
+            crate::link_state::LinkRole::Initiator,
+        );
+        bob.link(PULL_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        alice.state.path_table.seed(
+            bob_dest,
+            min_path::PathEntry {
+                public_identity: bob.me.public(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let challenge = [0x44; 10];
+        let now = tokio::time::Instant::now();
+        alice.state.bundle_pulls.insert(
+            PULL_LINK,
+            crate::pq_bundle_session::BundlePull {
+                peer: bob_dest,
+                want: PqBundleWant::Verify,
+                created_at: now,
+                phase: crate::pq_bundle_session::BundlePullPhase::AwaitingBundle {
+                    req_wire: Vec::new(),
+                    last_req_sent: now,
+                    attempts: 0,
+                },
+                lr_wire: Vec::new(),
+                challenge,
+                last_lr_sent: now,
+                last_progress: now,
+                part_a: None,
+            },
+        );
+        let request = crate::pq_bundle_session::seal_split_request(
+            &bob_dest,
+            PqBundleWant::Verify,
+            &challenge,
+            &PULL_LINK,
+            crate::link_state::LinkRole::Initiator,
+            &KEY,
+        );
+        let request =
+            DataPacket::new_for_link(PULL_LINK, request, min_packet::CONTEXT_PQ_BUNDLE_REQ);
+        assert!(bob.deliver(PULL_LINK, &request.to_bytes()).await);
+        exchange(&mut alice, &mut bob, PULL_LINK).await;
+
+        let prekey = alice
+            .state
+            .store
+            .known_dest_get(bob_dest)
+            .unwrap()
+            .and_then(|row| row.prekey)
+            .expect("scene: both parts bound");
+        let kept = alice
+            .state
+            .store
+            .bundle_cache_get(&bob_dest, now_s())
+            .unwrap()
+            .expect("the pull is kept in the cache");
+        assert_eq!(kept.valid_until, prekey.valid_until);
+        let cached = PqBundleCached {
+            core_pub: kept.core_pub,
+            part_a: min_ratchet::pq_bundle::PqBundlePartA::from_bytes(&kept.part_a).unwrap(),
+            part_b: min_ratchet::pq_bundle::PqBundlePartB::from_bytes(&kept.part_b).unwrap(),
+        };
+        cached
+            .verify(&bob_dest)
+            .expect("the kept row is B's bundle as a cache answer");
     }
 
     /// A storage node that holds nothing stays silent; the peer is asked
@@ -9713,6 +9805,7 @@ mod bundle_relay_node_tests {
                 challenge: [0; 10],
                 last_lr_sent: now,
                 last_progress: now,
+                part_a: None,
             },
         );
         alice.tick(now).await;
