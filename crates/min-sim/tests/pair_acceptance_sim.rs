@@ -162,6 +162,21 @@
 //! A by then, takes that pair: the spec's "5 carrying" assumes B never
 //! learns A, which a group cannot stage.
 
+//! # Scene (о), measured 2026-10-04, seeds 1–3 identical
+//!
+//! No storage node: "no way B → A" is the Welcome's single-packet ack lost
+//! on R → A. A raises a Link to B at 60 s for a 1-1 message; group messages
+//! at 120 s and 150 s.
+//!
+//! | arm | delivered | re-acks on a Link at B | single acks at B | carried |
+//! |---|---|---|---|---|
+//! | base | 2 | 1 | 1 | 2, both before 59 s |
+//! | no re-ack on a Link | 2 | 0 | **2** (60 515 ms) | **3** |
+//!
+//! Without the re-ack A's next send to B at 60 s carries the pair again, and
+//! B's ack to it gets through. The group messages ride the upgraded Link as
+//! a Resource under the pair, not as single packets: a Link to B is up.
+
 // The scene prints its readings: they are the content of the measurement.
 #![allow(clippy::print_stdout)]
 
@@ -1328,6 +1343,66 @@ fn a_pair_held_with_the_welcome_is_taken_on_release() {
             a.pair_carry_sent_direct + a.pair_carry_sent_node,
             1,
             "seed {seed}: only the Welcome carried, the messages went under its pair"
+        );
+    }
+}
+
+/// (о): the Welcome's ack is lost on R → A (no way B → A for a single
+/// packet); A raises a Link to B at 60 s for a 1-1 message, other traffic;
+/// group messages at 120 s and 150 s.
+fn scene_ack_over_a_link() -> String {
+    let anchor = "[[schedule]]\nat_ms = 120000\naction = \"group_send\"";
+    assert_eq!(
+        SCENE_A.matches(anchor).count(),
+        1,
+        "scene (а) changed shape"
+    );
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_ack_over_a_link\"")
+        .replace(
+            anchor,
+            &format!(
+                "[[schedule]]\nat_ms = 60000\naction = \"send\"\nnode = 0\npeer = 2\npayload_bytes = 64\n\n{anchor}"
+            ),
+        )
+}
+
+/// (о) An ack lost on its first way rides the next Link A raises to B.
+#[test]
+fn a_lost_ack_rides_the_next_link_a_raises() {
+    let toml = scene_ack_over_a_link();
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |net| {
+            net.drop_pkts_to_with_ctx(NodeId(A), PktCtx::DataOther, 1)
+        });
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: delivered={} 1-1={} lost to A={} reack link at B={} acks at B: single={} \
+             link={} at {:?}; confirmed at A={} carried direct={} node={} A frames={:?}",
+            out.delivered,
+            out.delivered_one_to_one,
+            out.data_other_lost_to_a,
+            b.pair_reack_sent_link,
+            b.pair_ack_sent_single,
+            b.pair_ack_sent_link,
+            out.b_data_other_at,
+            a.pair_ack_confirmed,
+            a.pair_carry_sent_direct,
+            a.pair_carry_sent_node,
+            out.a_lxmf_frames,
+        );
+        assert_eq!(out.delivered, 2, "seed {seed}");
+        assert_eq!(out.data_other_lost_to_a, 1, "seed {seed}: the ack lost");
+        assert_eq!(
+            (b.pair_reack_sent_link, b.pair_ack_sent_single),
+            (1, 1),
+            "seed {seed}: the ack went again over A's Link, not as a packet"
+        );
+        assert_eq!(
+            a.pair_carry_sent_direct + a.pair_carry_sent_node,
+            2,
+            "seed {seed}: nothing carried after the Link"
         );
     }
 }
