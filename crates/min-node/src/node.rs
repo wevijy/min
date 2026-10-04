@@ -11767,14 +11767,17 @@ async fn send_opportunistic<T: Transport>(
         // в `handle_incoming_group_meta`, то есть ровно тому диспетчеру, под
         // который написан перечень полей. Разъедься гейты — мета уехала бы
         // Resource'ом туда, где её никто не разберёт.
-        // TASK-170 §5 step 5: a catch-up carries group plaintext, so it rides
-        // a Resource only under an upgraded Link's key; a classical one would
-        // be the hole on the PQ axis, and the fragments go under the pair.
-        if min_lxmf::parse_carried(signed_lxmf).ok().is_some_and(|m| {
-            is_segmentable_group_meta(&m)
-                && (m.group_catchup.is_none() || push.link_upgraded(&dest_hash))
-        }) && push_group_meta_via_resource(transport, push, dest_hash, signed_lxmf, "group-meta")
-            .await
+        // TASK-170 §5 step 5, TASK-229: group meta rides a Resource only under
+        // an upgraded Link's key. A catch-up carries group plaintext, and a
+        // Commit or a Welcome has only MLS under the Link, which is X25519 in
+        // Min too: a classical Link key would be the hole on the PQ axis.
+        // Otherwise the fragments go under the pair.
+        if push.link_upgraded(&dest_hash)
+            && min_lxmf::parse_carried(signed_lxmf)
+                .ok()
+                .is_some_and(|m| is_segmentable_group_meta(&m))
+            && push_group_meta_via_resource(transport, push, dest_hash, signed_lxmf, "group-meta")
+                .await
         {
             return OpportunisticSend::Sent;
         }

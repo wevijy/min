@@ -5132,10 +5132,25 @@ mod group_meta_resource_push {
         alice
     }
 
-    /// Живая сессия Link'а под тем же ключом: из неё Resource-путь берёт
-    /// ключ, роль и RTT.
-    fn link_session(link_id: [u8; 16], link_key: [u8; 64]) -> LinkRegistry {
-        link_session_with(link_id, link_key, Default::default())
+    /// Живая сессия Link'а под тем же ключом, апгрейженная к `peer`: из неё
+    /// Resource-путь берёт ключ, роль и RTT. Мета едет Resource'ом только по
+    /// апгрейженному Link'у (TASK-229).
+    fn upgraded_link_session(
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+        peer: &PrivateIdentity,
+        address: [u8; ADDRESS_LEN],
+    ) -> LinkRegistry {
+        let pq = crate::link_state::LinkPq {
+            security: crate::link_state::LinkSecurity::Upgraded(Box::new(
+                min_ratchet::link_upgrade::VerifiedPeer {
+                    address,
+                    identity: peer.public(),
+                },
+            )),
+            ..Default::default()
+        };
+        link_session_with(link_id, link_key, pq)
     }
 
     fn link_session_with(
@@ -5269,6 +5284,68 @@ mod group_meta_resource_push {
         }
     }
 
+    /// TASK-229: the rest of group meta (here a Commit) follows the
+    /// catch-up's rule: a Resource only on an upgraded Link, cut under the
+    /// pair on a classical one. A classical Link key over a Commit or a
+    /// Welcome left them under X25519 alone: MLS in Min is classical too.
+    #[tokio::test]
+    async fn group_meta_rides_a_resource_only_on_an_upgraded_link() {
+        for upgraded in [false, true] {
+            let (alice_pid, alice_dest, alice_pub) = ident("lxmf");
+            let (bob_pid, bob_dest, bob_pub) = ident("lxmf");
+            let link_id = [0x3Du8; 16];
+            let link_key = [0x7Fu8; 64];
+            let ratchet = established_sender(
+                &alice_pid, alice_dest, alice_pub, &bob_pid, bob_dest, bob_pub, link_id, link_key,
+            );
+            let mut pq = crate::link_state::LinkPq::default();
+            if upgraded {
+                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                    min_ratchet::link_upgrade::VerifiedPeer {
+                        address: bob_dest,
+                        identity: bob_pid.public(),
+                    },
+                ));
+            }
+            let links = link_session_with(link_id, link_key, pq);
+            let mut resource_links = HashMap::new();
+            let wire = oversize_group_meta(&alice_pid, bob_dest);
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let transport = TapTransport {
+                sent: Arc::clone(&sent),
+            };
+            let mut store = min_store::Store::open_in_memory().expect("store");
+            let mut pairs = crate::pair_store::NodePairs::default();
+            hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
+            let outcome = send_opportunistic(
+                &transport,
+                &alice_pid,
+                bob_dest,
+                &bob_pid.public(),
+                &wire,
+                &mut HashMap::new(),
+                &None,
+                &mut store,
+                0,
+                &mut MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs),
+            )
+            .await;
+            assert_eq!(outcome, OpportunisticSend::Sent);
+            let frames = std::mem::take(&mut *sent.lock().expect("mutex"));
+            let on_link = frames
+                .iter()
+                .filter(|f| matches!(target_of(f), DataTarget::Link(_)))
+                .count();
+            let singles = frames.len() - on_link;
+            if upgraded {
+                assert_eq!((on_link, singles), (1, 0), "the Resource's advert");
+            } else {
+                assert_eq!(on_link, 0, "no Resource on a classical Link");
+                assert!(singles > 1, "cut: {singles}");
+            }
+        }
+    }
+
     /// TASK-170 §5: a catch-up (up to 64 KiB) is cut like other group meta.
     #[test]
     fn a_catchup_is_segmentable_group_meta() {
@@ -5314,7 +5391,7 @@ mod group_meta_resource_push {
         let ratchet = established_sender(
             &alice_pid, alice_dest, alice_pub, &bob_pid, bob_dest, bob_pub, link_id, link_key,
         );
-        let links = link_session(link_id, link_key);
+        let links = upgraded_link_session(link_id, link_key, &bob_pid, bob_dest);
         let mut resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
             HashMap::new();
 
@@ -5652,7 +5729,7 @@ mod group_meta_resource_push {
                     bob_dest,
                     bob_prekeys,
                     ratchet,
-                    links: link_session(LINK_ID, LINK_KEY),
+                    links: link_session_with(LINK_ID, LINK_KEY, Default::default()),
                     resource_links: HashMap::new(),
                     pairs: Default::default(),
                     store,
