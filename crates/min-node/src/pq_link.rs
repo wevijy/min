@@ -89,7 +89,12 @@ pub struct BuiltPqLinkRequest {
 /// 64B нужны под существующий `LinkSession::derived_key: [u8; 64]`; из base
 /// S4-слой выводит 32B XChaCha-ключ.
 fn pq_session_base(hybrid: &[u8; 32]) -> Zeroizing<[u8; 64]> {
-    let v = min_crypto::hkdf_kdf::derive(hybrid, None, b"min-link-pq-base-v1", 64);
+    let v = Zeroizing::new(min_crypto::hkdf_kdf::derive(
+        hybrid,
+        None,
+        b"min-link-pq-base-v1",
+        64,
+    ));
     let mut base = Zeroizing::new([0u8; 64]);
     base.copy_from_slice(&v);
     base

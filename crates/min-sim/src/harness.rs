@@ -733,7 +733,9 @@ fn spawn_schedule_executor(
                 }
                 ScheduledAction::NodeUnlock { id } => {
                     let _ = cmd[id.0 as usize]
-                        .send(NodeCommand::DekUnlock { dek: SIM_DEK })
+                        .send(NodeCommand::DekUnlock {
+                            dek: SIM_DEK.into(),
+                        })
                         .await;
                 }
                 ScheduledAction::NodeRestart {

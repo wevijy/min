@@ -11265,3 +11265,17 @@ fn hex_fields_with_a_multibyte_char_are_refused_not_a_panic() {
     assert_eq!(member.len(), 128);
     assert_eq!(super::parse_member_identity_hex(&member), None);
 }
+
+/// TASK-213: `NodeCommand` derives `Debug`, and `DekUnlock` carries the
+/// store key; printing the command must not print the key.
+#[test]
+fn dek_unlock_debug_does_not_print_the_key() {
+    let shown = format!(
+        "{:?}",
+        NodeCommand::DekUnlock {
+            dek: [0xAB; 32].into()
+        }
+    );
+    assert!(!shown.contains("171"), "DEK bytes in Debug: {shown}");
+    assert!(shown.contains("DekUnlock"));
+}

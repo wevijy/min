@@ -6018,14 +6018,14 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
 /// PROD-ASYNC-BLOCKING-IO); владение `Store` возвращается caller'у. Порядок
 /// «drain до того как UI увидит unlocked» сохранён — `emit` после `.await`.
 async fn handle_dek_unlock(
-    dek: [u8; 32],
+    dek: crate::events::Dek,
     me: Arc<PrivateIdentity>,
     mut store: min_store::Store,
     events_tx: &Option<EventSink>,
 ) -> min_store::Store {
     // unlock — дешёвая in-memory операция (восстановление DEK), безопасна на
     // executor-потоке. Тяжёлый drain уходит в spawn_blocking ниже.
-    store.unlock(dek);
+    store.unlock(*dek.expose());
     info!("SEC-9: Store unlocked — at-rest операции возобновлены");
     let (store, events) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let evs = drain_inbound_spool_sync(&store, &me);

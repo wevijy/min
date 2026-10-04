@@ -954,7 +954,7 @@ fn parse_address_hex(h: &str, field: &str, outcome: &str) -> Option<[u8; ADDRESS
 /// Per-interface настройки. Сейчас только зарезервированное `mode = "full"`.
 /// Полный `MODE_*` (Access Point / Roaming / Boundary / Gateway / Point-to-Point)
 /// отложен до Шага 6 — see `docs/rns-diff/transport-routing.md` (`MODE_*`, G10).
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceConfig {
     pub mode: InterfaceMode,
@@ -1002,6 +1002,21 @@ impl InterfaceConfig {
             Some(bits) if bits >= Self::IFAC_MIN_BITS => (bits / 8) as usize,
             _ => Self::DEFAULT_IFAC_SIZE_BYTES,
         }
+    }
+}
+
+/// By hand, so that the segment's passphrase stays out of logs.
+impl std::fmt::Debug for InterfaceConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InterfaceConfig")
+            .field("mode", &self.mode)
+            .field("network_name", &self.network_name)
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .field("ifac_size", &self.ifac_size)
+            .finish()
     }
 }
 
@@ -2129,5 +2144,20 @@ passphrase = "SECRET-BRAVO"
                 assert!((cfg.announce.rate_cap_percent - want).abs() < 1e-6);
             }
         }
+    }
+
+    /// TASK-213: the IFAC passphrase is a shared secret of the segment;
+    /// `Debug` of the config must not print it.
+    #[test]
+    fn interface_debug_does_not_print_the_passphrase() {
+        let iface = InterfaceConfig {
+            mode: InterfaceMode::default(),
+            network_name: Some("net".into()),
+            passphrase: Some("hunter2-segment".into()),
+            ifac_size: None,
+        };
+        let shown = format!("{iface:?}");
+        assert!(!shown.contains("hunter2"), "passphrase in Debug: {shown}");
+        assert!(shown.contains("net"));
     }
 }

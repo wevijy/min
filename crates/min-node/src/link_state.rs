@@ -238,7 +238,7 @@ pub struct LinkSession {
 }
 
 /// Действия, которые должен выполнить caller после `tick`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum TickAction {
     /// Послать KEEPALIVE-пакет (DataPacket context=0xFA, payload=`encrypt([0xFF])`).
     SendKeepalive { link_id: [u8; 16] },
@@ -248,9 +248,26 @@ pub enum TickAction {
     /// здесь, т.к. сессия уже выселена из registry к моменту send.
     SendTeardown {
         link_id: [u8; 16],
-        derived_key: [u8; 64],
+        derived_key: Zeroizing<[u8; 64]>,
         dir: u8,
     },
+}
+
+/// By hand, so that the teardown's Link key stays out of logs.
+impl std::fmt::Debug for TickAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SendKeepalive { link_id } => f
+                .debug_struct("SendKeepalive")
+                .field("link_id", &hex::encode(link_id))
+                .finish(),
+            Self::SendTeardown { link_id, dir, .. } => f
+                .debug_struct("SendTeardown")
+                .field("link_id", &hex::encode(link_id))
+                .field("dir", dir)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// `RESPONDER-EVICTION-PROOF-IS-ONE-PACKET`: ранг кандидата на вытеснение.
@@ -661,7 +678,7 @@ impl LinkRegistry {
                     if since_inbound >= STALE_TIME + STALE_GRACE {
                         actions.push(TickAction::SendTeardown {
                             link_id: *link_id,
-                            derived_key: *s.derived_key,
+                            derived_key: s.derived_key.clone(),
                             dir: s.role.tx_dir(),
                         });
                         to_remove.push(*link_id);
@@ -1505,5 +1522,19 @@ mod tests {
         assert!(evicted.is_none());
         assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
         assert!(reg.get(&link_id_of(0)).is_some(), "самая молчащая цела");
+    }
+
+    /// TASK-213: a teardown action carries the Link key; its `Debug` must
+    /// not print it.
+    #[test]
+    fn teardown_debug_does_not_print_the_link_key() {
+        let action = TickAction::SendTeardown {
+            link_id: [1; 16],
+            derived_key: [0xAB; 64].into(),
+            dir: 0,
+        };
+        let shown = format!("{action:?}");
+        assert!(!shown.contains("171"), "key bytes in Debug: {shown}");
+        assert!(shown.contains("SendTeardown"));
     }
 }

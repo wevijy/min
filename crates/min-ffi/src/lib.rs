@@ -5795,7 +5795,9 @@ impl NodeApi {
         if let Some(state) = guard.as_ref() {
             state
                 .commands_tx
-                .send(CoreCommand::DekUnlock { dek: dek_arr })
+                .send(CoreCommand::DekUnlock {
+                    dek: dek_arr.into(),
+                })
                 .await
                 .map_err(|_| FfiError::NotRunning)?;
         }

@@ -784,6 +784,30 @@ pub enum SendStatus {
     Failed { reason: String },
 }
 
+/// The store key as the app hands it to the node: zeroized on drop and
+/// kept out of `Debug`, since [`NodeCommand`] derives it.
+#[derive(Clone)]
+pub struct Dek(zeroize::Zeroizing<[u8; 32]>);
+
+impl Dek {
+    /// The key bytes, for the store that opens with them.
+    pub fn expose(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl From<[u8; 32]> for Dek {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(zeroize::Zeroizing::new(bytes))
+    }
+}
+
+impl std::fmt::Debug for Dek {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Dek(<redacted>)")
+    }
+}
+
 /// Команды, поступающие в `node_loop` от FFI caller'а через `mpsc` канал.
 /// Зеркалит `NodeEvent` в обратную сторону. В CLI-режиме receiver = `None`.
 #[derive(Debug, Clone)]
@@ -847,7 +871,7 @@ pub enum NodeCommand {
     /// SEC-9: APPLOCK unlock → восстановить `Store.dek` после успешного
     /// PIN/биометрии. Caller (Kotlin `AppContainer.unlock`) передаёт DEK
     /// re-unsealed из Keystore.
-    DekUnlock { dek: [u8; 32] },
+    DekUnlock { dek: Dek },
     /// FT-net4 bug-2/7 (sealed inbound spool): Privacy-тоггл «Доставка в
     /// фоне». `true` ⇒ входящее при locked-DEK копится в sealed spool и
     /// доезжает на unlock; `false` ⇒ прежний hard-lock (warn+drop, ноль

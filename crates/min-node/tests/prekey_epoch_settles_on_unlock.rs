@@ -82,7 +82,7 @@ async fn an_epoch_issued_on_a_locked_boot_reaches_the_sidecar_on_unlock() {
     let join = tokio::spawn(async move { node_loop(transport, ctx).await });
 
     cmd_tx
-        .send(NodeCommand::DekUnlock { dek: DEK })
+        .send(NodeCommand::DekUnlock { dek: DEK.into() })
         .await
         .unwrap();
 
