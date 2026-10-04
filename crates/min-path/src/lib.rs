@@ -258,6 +258,8 @@ impl PathTable {
                 // `NO-PATH-EXPIRY-NO-STATES`: путь, объявленный негодным,
                 // принимает следующую визитку без правила приёма — иначе
                 // отвергнутая один раз запись держала бы адрес до TTL.
+                // Unreachable in prod: nothing calls `mark_unresponsive`
+                // (TASK-216, see its doc).
                 let forced = prev.state == PathState::Unresponsive;
                 if !forced && !prev.accepts(emitted, &packet.random_hash) {
                     return false;
@@ -388,6 +390,11 @@ impl PathTable {
     /// `Transport.mark_path_unresponsive` — вызывается тем, у кого доставка по
     /// этому пути не удалась. Следующая визитка после пометки принимается без
     /// правила приёма. `false` — записи нет.
+    ///
+    /// Not called in prod, by decision (TASK-216): a path entry here picks no
+    /// neighbour — link requests and data to a destination are flooded, link
+    /// traffic follows `link_paths` — so there is no other path to relearn,
+    /// and the mark alone would only let a verbatim replay of the announce in.
     pub fn mark_unresponsive(&mut self, destination_hash: &[u8; ADDRESS_LEN]) -> bool {
         match self.by_destination.get_mut(destination_hash) {
             Some(record) => {
