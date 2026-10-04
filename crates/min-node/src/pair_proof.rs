@@ -693,6 +693,32 @@ mod tests {
         assert_eq!(proofs.unproven(&PEER), 0);
     }
 
+    /// TASK-170 (е′): a group message to 1100 members waits for 1100
+    /// proofs, and its plaintext is one payload shared by all: neither cap
+    /// is touched, and the byte ceiling counts the plaintext once.
+    #[test]
+    fn a_message_to_1100_members_holds_its_plaintext_once() {
+        let mut proofs = ProofWait::default();
+        let now = Instant::now();
+        let plaintext = WaitPayload::Wire(Arc::from(vec![
+            0x5A;
+            min_lxmf::MAX_GROUP_MSG_BYTES as usize
+        ]));
+        for n in 0..1100u64 {
+            let mut peer = [0; ADDRESS_LEN];
+            peer[..8].copy_from_slice(&n.to_be_bytes());
+            let recorded = proofs.record(peer, key(1), vec![], 1, now);
+            assert_eq!(
+                recorded,
+                Recorded::default(),
+                "peer {n}: no overflow, no eviction"
+            );
+            let attached = proofs.attach_resend(&peer, &key(1), plaintext.clone());
+            assert_eq!(attached, Recorded::default(), "peer {n}: nothing gave way");
+        }
+        assert_eq!(proofs.bytes(), min_lxmf::MAX_GROUP_MSG_BYTES as usize);
+    }
+
     #[test]
     fn the_oldest_payload_gives_way_to_the_byte_ceiling() {
         let mut proofs = ProofWait::default();
