@@ -2579,7 +2579,7 @@ fn emit_lxmf_or_apply_receipt(
         // rest of the gate is in `apply_incoming_roster_invite`. The store is
         // not mutated: consent comes from the UI via `NodeApi::roster_accept`.
         if let Some(blob) = lxmf.roster_invite_blob.as_ref() {
-            apply_incoming_roster_invite(tx, store, lxmf.source_hash, blob);
+            apply_incoming_roster_invite(tx, store, lxmf.source_hash, blob, clock.unix_ms_i64());
             return;
         }
     }
@@ -7669,11 +7669,16 @@ async fn transmit_secure_lxmf<T: Transport>(
 ///   rule of v1 would be void if anyone holding a blob could prompt anyone;
 /// - the roster is already held locally — a repeated push must not prompt
 ///   again for something already joined.
+///
+/// Past these, the open questions decide (TASK-209,
+/// [`crate::roster_prompts`]): a repeat of an open one and a question past
+/// the bounds raise nothing.
 fn apply_incoming_roster_invite(
     tx: &Option<EventSink>,
     store: &min_store::Store,
     source_hash: [u8; ADDRESS_LEN],
     blob: &[u8],
+    now_ms: i64,
 ) {
     let invite = match min_store::roster_invite::parse_invite(blob) {
         Ok(invite) => invite,
@@ -7709,6 +7714,17 @@ fn apply_incoming_roster_invite(
             warn!(error = %e, "roster invite: roster_get failed (drop)");
             return;
         }
+    }
+    let Some(sink) = tx.as_ref() else { return };
+    let held = |id: &[u8; 16]| matches!(store.roster_get(id), Ok(Some(_)));
+    let verdict = sink.admit_roster_prompt(source_hash, invite.roster_id, now_ms, held);
+    if verdict != crate::roster_prompts::RosterPrompt::Ask {
+        debug!(
+            roster = %hex::encode(invite.roster_id),
+            ?verdict,
+            "roster invite: no prompt"
+        );
+        return;
     }
     emit(
         tx,

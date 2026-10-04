@@ -1562,6 +1562,50 @@ mod node_helper_tests {
         );
     }
 
+    /// TASK-209: the reliable lane is unbounded, so how many invite prompts
+    /// one owner raises is decided here, not by the consumer's draining. The
+    /// same invite pushed again raises nothing while its question is open,
+    /// and fresh rosters stop at the owner's share of open questions.
+    #[test]
+    fn one_owners_invite_flood_stays_within_its_open_questions() {
+        let owner = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(8);
+        let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+        let metrics = std::sync::Arc::new(crate::node::Metrics::default());
+        let sink = Some(EventSink::new(events_tx, receipts_tx).with_metrics(metrics.clone()));
+        let same = signed_invite(&owner);
+        for n in 0..100 {
+            let fresh = min_store::roster_invite::sign_invite(
+                &owner,
+                "flood",
+                RosterPolicy::Group,
+                2_000 + n,
+            )
+            .unwrap();
+            for blob in [same.clone(), fresh] {
+                let outcome = fake_outcome_roster_invite(author_delivery_hash(&owner), blob);
+                emit_lxmf_or_apply_receipt(Clock::real(), &sink, &store, &me, outcome);
+            }
+        }
+        let mut prompts = 0;
+        while receipts_rx.try_recv().is_ok() {
+            prompts += 1;
+        }
+        assert_eq!(
+            prompts,
+            crate::roster_prompts::ROSTER_INVITE_PROMPTS_PER_OWNER,
+            "one per roster, the owner's share of rosters"
+        );
+        let snap = metrics.snapshot();
+        assert_eq!(
+            (snap.roster_invite_repeat, snap.roster_invite_refused),
+            (99, 97),
+            "the first push of the repeated invite asked"
+        );
+    }
+
     /// A flipped signature bit makes `parse_invite` refuse, and no event is
     /// raised: nobody can pass off an unsigned blob as someone's invite.
     #[test]

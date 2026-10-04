@@ -67,6 +67,7 @@ pub mod resource_budget;
 pub mod resource_session;
 pub mod roles;
 pub(crate) mod roster_join;
+pub(crate) mod roster_prompts;
 pub mod sender;
 pub(crate) mod spool;
 pub mod stamp;

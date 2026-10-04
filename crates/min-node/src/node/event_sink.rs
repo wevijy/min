@@ -14,6 +14,9 @@ pub struct EventSink {
     /// (тесты/CLI его игнорируют); production инъектит общий из `NodeApi`
     /// через [`EventSink::with_metrics`] ⇒ FFI snapshot'ит те же значения.
     metrics: Arc<Metrics>,
+    /// TASK-209: the open roster-invite questions, which bound how many
+    /// prompts remote owners put in the unbounded reliable lane.
+    roster_prompts: Arc<std::sync::Mutex<crate::roster_prompts::RosterPrompts>>,
 }
 
 impl EventSink {
@@ -26,6 +29,7 @@ impl EventSink {
             events,
             receipts: Some(receipts),
             metrics: Arc::new(Metrics::default()),
+            roster_prompts: Default::default(),
         }
     }
 
@@ -36,6 +40,7 @@ impl EventSink {
             events,
             receipts: None,
             metrics: Arc::new(Metrics::default()),
+            roster_prompts: Default::default(),
         }
     }
 
@@ -45,6 +50,37 @@ impl EventSink {
     pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = metrics;
         self
+    }
+
+    /// TASK-209: may `owner`'s invite to `roster_id` raise a prompt at
+    /// `now_ms`? A repeat and a refusal are counted.
+    pub(crate) fn admit_roster_prompt(
+        &self,
+        owner: [u8; ADDRESS_LEN],
+        roster_id: [u8; 16],
+        now_ms: i64,
+        held: impl Fn(&[u8; 16]) -> bool,
+    ) -> crate::roster_prompts::RosterPrompt {
+        use crate::roster_prompts::RosterPrompt;
+        let verdict = self
+            .roster_prompts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admit(owner, roster_id, now_ms, held);
+        match verdict {
+            RosterPrompt::Ask => {}
+            RosterPrompt::Repeat => {
+                self.metrics
+                    .roster_invite_repeat
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            RosterPrompt::Refused => {
+                self.metrics
+                    .roster_invite_refused
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        verdict
     }
 
     /// SIM-1 S1b: учёт Resource-переотправок (re-REQ/re-send из watchdog-
