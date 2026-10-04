@@ -11279,3 +11279,32 @@ fn dek_unlock_debug_does_not_print_the_key() {
     assert!(!shown.contains("171"), "DEK bytes in Debug: {shown}");
     assert!(shown.contains("DekUnlock"));
 }
+
+/// TASK-223: a signed LXMF starts with its recipient's address. For a
+/// recipient whose address begins `C0 03` or `C0 04`, the first two bytes
+/// alone read as an offline envelope, and every message delivered as a
+/// Resource was dropped as an envelope that failed to open.
+#[test]
+fn an_lxmf_to_an_address_that_looks_like_an_envelope_is_not_one() {
+    use super::recv_resource::is_offline_envelope_to;
+    let mut me = [0x5A; ADDRESS_LEN];
+    me[0] = min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX;
+    for version in [3, 4] {
+        me[1] = version;
+        let mut lxmf = me.to_vec();
+        lxmf.extend_from_slice(&[0x11; 80]);
+        assert!(
+            !is_offline_envelope_to(&lxmf, &me),
+            "an LXMF to {} read as an envelope",
+            hex::encode(me)
+        );
+        // An envelope to the same node is still one: `0xC0 ‖ ver ‖ dest`.
+        let mut envelope = vec![
+            min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX,
+            version,
+        ];
+        envelope.extend_from_slice(&me);
+        envelope.extend_from_slice(&[0x22; 80]);
+        assert!(is_offline_envelope_to(&envelope, &me));
+    }
+}

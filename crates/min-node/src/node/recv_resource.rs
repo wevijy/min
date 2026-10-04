@@ -7,6 +7,19 @@
 use super::*;
 
 /// `IncomingPacket::Data` over a Link in a Resource context, for a Link with a Resource session.
+/// Whether a Resource on a delivery Link is a PQ offline envelope rather
+/// than a signed LXMF. Both may start `0xC0` and a version byte, since an
+/// LXMF starts with its recipient's address (TASK-223). An LXMF to us
+/// starts with `me`; an envelope to us starts `0xC0 ‖ ver ‖ me[..14]`,
+/// which equals `me` only for an address of the form `C0 v C0 v …`.
+pub(super) fn is_offline_envelope_to(raw: &[u8], me: &[u8; ADDRESS_LEN]) -> bool {
+    raw.get(..ADDRESS_LEN) != Some(&me[..])
+        && raw.first() == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
+        && raw
+            .get(1)
+            .is_some_and(|v| min_ratchet::offline_envelope::is_offline_envelope_version(*v))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn on_resource_data<T: Transport>(
     data: DataPacket,
@@ -911,11 +924,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             // кодом: штамп оплачивал вход на ноду, а
             // получателю он не нужен и в AEAD не входит.
             // Иначе это обычный LXMF-Resource (as-is).
-            let (lxmf_owned, carried_pair) = if raw.first()
-                == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
-                && raw
-                    .get(1)
-                    .is_some_and(|v| min_ratchet::offline_envelope::is_offline_envelope_version(*v))
+            let (lxmf_owned, carried_pair) = if is_offline_envelope_to(&raw, &my_lxmf_dest_hash(me))
             {
                 // PREKEY-ROTATION S2: trial-open by the live slots, then
                 // the seed-derived epoch 0 (decrypt-only).
