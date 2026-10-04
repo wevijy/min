@@ -1039,6 +1039,28 @@ pub(super) async fn on_resource_data<T: Transport>(
                                  сообщение ПОТЕРЯНО"
                             );
                         }
+                        // TASK-170 (е): the sender's bundle is pulled
+                        // now, as for a single packet — also for a message
+                        // too big to hold, whose resend then verifies.
+                        // Unless its owner said "busy".
+                        let src = lxmf.source_hash;
+                        let now = tokio::time::Instant::now();
+                        if let (false, PqReadiness::NeedsBundle(core_pub)) = (
+                            state.bundle_relay.is_owner_busy(&src, now),
+                            pq_readiness(&src, &state.path_table, &state.store),
+                        ) {
+                            let noted = note_prekey_intent(&state.store, src, PullIntent::ToVerify);
+                            initiate_bundle_pull(
+                                src,
+                                core_pub,
+                                PqBundleWant::Verify,
+                                noted,
+                                transport,
+                                &mut state.bundle_pulls,
+                                events_tx,
+                            )
+                            .await;
+                        }
                     } else {
                         let relay_copies = prepare_relay_copies(clock, &lxmf, &state.store, me);
                         let consumed = handle_incoming_group_meta_pushing(

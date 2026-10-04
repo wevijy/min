@@ -733,8 +733,16 @@ pub(super) async fn on_announce_tick<T: Transport>(
     super::channel::announce(None, clock, transport, events_tx, state).await;
 }
 
-/// `kp_req_retry_tick`: retries kp_req for open invites and pulls missing PQ bundles of group
-/// members.
+/// `kp_req_retry_tick`: retries kp_req for open invites.
+///
+/// TASK-170 (е): the bundles of the other members of our groups are not
+/// pulled ahead here any more. Every member pulling every other member's
+/// bundle costs membership², 30 members restarted such pulls up to 405
+/// times each in 600 s against the owners' busy, and a 1000-member group
+/// would need about 7 GB. A send pulls its addressee's bundle when it waits
+/// for it (`pairs.wait`, `blocked_sends`) and a held message its sender's
+/// (`awaiting_sender_bundle`), each with the storage node behind the owner:
+/// the cost is writers × membership (`plans/pq-pair-envelope.md` §3.0).
 pub(super) async fn on_kp_req_retry<T: Transport>(
     clock: Clock,
     me: &Arc<PrivateIdentity>,
@@ -761,9 +769,15 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
         // A5: без бандла адресата конверт не откроется —
         // сперва подтяжка, kp_req уйдёт следующим тиком.
         if !recipient_pub.is_pq_bound() {
-            if let PqReadiness::NeedsBundle(core_pub) =
-                pq_readiness(&peer_hash, &state.path_table, &state.store)
-            {
+            // TASK-170 (е): an owner that said "busy" is asked again only
+            // when it said.
+            let busy = state
+                .bundle_relay
+                .is_owner_busy(&peer_hash, tokio::time::Instant::now());
+            if let (false, PqReadiness::NeedsBundle(core_pub)) = (
+                busy,
+                pq_readiness(&peer_hash, &state.path_table, &state.store),
+            ) {
                 // Мы его приглашаем — значит будем ему писать.
                 let noted = note_prekey_intent(&state.store, peer_hash, PullIntent::ToSend);
                 initiate_bundle_pull(
@@ -803,47 +817,6 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
             group = %hex::encode(&group_id),
             "A5: повтор kp_req по pending-invite"
         );
-    }
-
-    // ANNOUNCE-A5: члены наших групп — это список
-    // тех, кому мы ОБЯЗАНЫ уметь написать
-    // оппортунистически (commit'ы, Welcome-relay,
-    // роли, блокировки), а после слима для этого
-    // нужен их PQ-бандл. Подтягиваем заранее и
-    // здесь же: иначе fan-out упирался бы в
-    // непривязанного соседа и молча пропускался, а
-    // повода подтянуть у нас бы не возникло —
-    // отправка сама себя отменяла бы.
-    // Список ограничен размером групп; подтяжка
-    // идемпотентна по пиру.
-    for cred in state.group_registry.all_other_member_credentials() {
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-            state.path_table.destinations().find_map(|(d, entry)| {
-                (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
-                    .then(|| (*d, entry.public_identity.clone()))
-            });
-        let Some((dest_hash, member_pub)) = resolved else {
-            continue;
-        };
-        if member_pub.is_pq_bound() {
-            continue;
-        }
-        if let PqReadiness::NeedsBundle(core_pub) =
-            pq_readiness(&dest_hash, &state.path_table, &state.store)
-        {
-            // Fan-out member_block — наше исходящее.
-            let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
-            initiate_bundle_pull(
-                dest_hash,
-                core_pub,
-                PqBundleWant::Verify,
-                noted,
-                transport,
-                &mut state.bundle_pulls,
-                events_tx,
-            )
-            .await;
-        }
     }
 }
 

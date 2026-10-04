@@ -203,7 +203,9 @@ fn take_push(
 /// each peer that waits for its bundle where no direct pull reaches —
 /// without a path, or with the direct pull stalled — once per
 /// [`crate::bundle_relay::CACHED_ASK_WINDOW`]. Without a live sync Link the
-/// node is asked at the next sync.
+/// node is asked at the next sync. A peer waits so for a send to it under
+/// a pair, for a send held until its bundle seals it, or for its bundle to
+/// verify a message held from it (TASK-170 (е)).
 pub(super) async fn ask_storage_node<T: Transport>(
     now: tokio::time::Instant,
     transport: &T,
@@ -220,13 +222,18 @@ pub(super) async fn ask_storage_node<T: Transport>(
         state.bundle_relay.sync_link = None;
         return;
     };
-    let peers: Vec<[u8; ADDRESS_LEN]> = state
+    let held = state.awaiting_sender_bundle.senders();
+    let mut peers: Vec<[u8; ADDRESS_LEN]> = state
         .pairs
         .wait
         .peers()
+        .chain(state.blocked_sends.keys())
         .copied()
+        .chain(held)
         .filter(|peer| state.bundle_relay.may_ask(peer, now) && past_owner(peer, now, state))
         .collect();
+    peers.sort_unstable();
+    peers.dedup();
     if peers.is_empty() {
         return;
     }
@@ -266,6 +273,8 @@ fn past_owner(peer: &[u8; ADDRESS_LEN], now: tokio::time::Instant, state: &NodeL
         .pairs
         .wait
         .progress_at(peer)
+        .or_else(|| state.awaiting_sender_bundle.since(peer))
+        .or_else(|| state.blocked_since.get(peer).copied())
         .map_or(std::time::Duration::ZERO, |at| {
             now.saturating_duration_since(at)
         });

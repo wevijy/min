@@ -354,6 +354,13 @@ impl HeldInbound {
         self.by_sender.keys().copied().collect()
     }
 
+    /// When `sender`'s first held message came: how long its bundle has
+    /// been waited for (TASK-170 (е), the stall that sends the wait on to
+    /// the storage node).
+    pub fn since(&self, sender: &[u8; ADDRESS_LEN]) -> Option<Instant> {
+        self.by_sender.get(sender).map(|q| q.since)
+    }
+
     /// Выбросить придержанное, чей срок годности вышел. Возвращает
     /// `(отправитель, сколько сообщений выброшено)` — счётчик СООБЩЕНИЙ, а не
     /// отправителей: «истёк один слот» и «истёк один слот с восемью письмами»

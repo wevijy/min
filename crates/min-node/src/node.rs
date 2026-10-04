@@ -4558,7 +4558,12 @@ pub async fn node_loop<T: Transport>(mut transport: T, ctx: NodeContext) -> Resu
         // ближайшей итерации, а не через
         // `KP_REQ_RETRY_INTERVAL`.
         _ = blocked_pull_tick.tick(),
-            if blocked_send_needs_pull(&state.blocked_sends, &state.bundle_pulls) => {
+            if blocked_send_needs_pull(
+                &state.blocked_sends,
+                &state.bundle_pulls,
+                &state.bundle_relay,
+                tokio::time::Instant::now(),
+            ) => {
             drive_blocked_sends(
                 &me,
                 &transport,
@@ -10317,6 +10322,9 @@ async fn drive_held_inbound<T: Transport>(
                 )
                 .await;
             }
+            // The owner said "busy": asked again only when it said
+            // (TASK-170 (е)); the storage node is asked meanwhile.
+            PqReadiness::NeedsBundle(_) if state.bundle_relay.is_owner_busy(&peer, now) => {}
             PqReadiness::NeedsBundle(core_pub) => {
                 // Входящее письмо: нужна подпись отправителя, а не его пре-ключ
                 // (`BUNDLE-B-LAZY-PULL`) — намерение отмечаем как `ToVerify`.
@@ -10394,10 +10402,12 @@ fn mirror_held_inbound(
 fn blocked_send_needs_pull(
     blocked: &HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    relay: &crate::bundle_relay::RelayState,
+    now: tokio::time::Instant,
 ) -> bool {
     blocked
         .keys()
-        .any(|peer| !pulls.values().any(|p| p.peer == *peer))
+        .any(|peer| !pulls.values().any(|p| p.peer == *peer) && !relay.is_owner_busy(peer, now))
 }
 
 /// `ANNOUNCE-A5`: двигатель очереди придержанных отправок.
@@ -10437,6 +10447,7 @@ async fn drive_blocked_sends<T: Transport>(
     // четыре десятка вызовов не за что.
     let blocked_since = &mut state.blocked_since;
     let bundle_pulls = &mut state.bundle_pulls;
+    let bundle_relay = &state.bundle_relay;
     let path_table = &state.path_table;
     let store = &mut state.store;
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: выпуск придержанной
@@ -10489,6 +10500,9 @@ async fn drive_blocked_sends<T: Transport>(
     }
     for peer in blocked_sends.keys().copied().collect::<Vec<_>>() {
         match pq_readiness(&peer, path_table, store) {
+            // The owner said "busy": asked again only when it said
+            // (TASK-170 (е)).
+            PqReadiness::NeedsBundle(_) if bundle_relay.is_owner_busy(&peer, now) => {}
             PqReadiness::NeedsBundle(core_pub) => {
                 // Придержанная очередь — это наши исходящие.
                 let noted = note_prekey_intent(store, peer, PullIntent::ToSend);
@@ -11531,6 +11545,9 @@ async fn drive_bundle_wait<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     if state.pairs.wait.is_empty() {
+        // A message held for its sender's bundle waits on the storage node
+        // too (TASK-170 (е)).
+        bundle_relay::ask_storage_node(now, transport, events_tx, state).await;
         return;
     }
     for pull in state.bundle_pulls.values() {
@@ -11557,6 +11574,10 @@ async fn drive_bundle_wait<T: Transport>(
             continue;
         }
         if state.bundle_pulls.values().any(|p| p.peer == peer) {
+            continue;
+        }
+        // The owner said "busy": asked again only when it said (TASK-170 (е)).
+        if state.bundle_relay.is_owner_busy(&peer, now) {
             continue;
         }
         let (identity, want) = match pq_readiness(&peer, &state.path_table, &state.store) {

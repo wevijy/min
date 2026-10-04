@@ -9580,7 +9580,14 @@ mod bundle_relay_node_tests {
                     break;
                 }
                 for frame in to_far {
-                    let pkt = DataPacket::from_bytes(&frame).expect("Data");
+                    // What is not Data on this Link — a pull this node
+                    // started elsewhere — is not the far end's.
+                    let Ok(pkt) = DataPacket::from_bytes(&frame) else {
+                        continue;
+                    };
+                    if pkt.target != min_packet::DataTarget::Link(link_id) {
+                        continue;
+                    }
                     let out = far.on_link_packet(pkt.context, &pkt.encrypted_token, 1.0);
                     assembled.extend(out.completed_lxmf);
                     to_node.extend(out.sends);
@@ -9687,6 +9694,35 @@ mod bundle_relay_node_tests {
                 .await;
             }
             true
+        }
+    }
+
+    impl Node {
+        /// The held sends' tick at `now`.
+        async fn tick_blocked(&mut self, now: tokio::time::Instant) {
+            super::drive_blocked_sends(
+                &self.me,
+                &self.out,
+                &self.sink,
+                Clock::real().unix_ms_i64(),
+                now,
+                &mut self.state,
+            )
+            .await;
+        }
+
+        /// The held messages' tick at `now`.
+        async fn tick_held(&mut self, now: tokio::time::Instant) {
+            super::drive_held_inbound(
+                Clock::real(),
+                &self.me,
+                &self.out,
+                &self.sink,
+                false,
+                now,
+                &mut self.state,
+            )
+            .await;
         }
     }
 
@@ -10688,5 +10724,301 @@ mod bundle_relay_node_tests {
             1,
             "on to the storage node"
         );
+    }
+    /// TASK-170 (е): a message held until its sender's bundle verifies it,
+    /// and a send held until its addressee's bundle seals it, wait on the
+    /// storage node as a send under a pair does. Found at scale: 30 members
+    /// invited behind one relay all pulled the owner's bundle directly, the
+    /// owner's per-hop budget answered busy past 16, and the other 14 never
+    /// asked the node that held the bundle. With the direct pull running
+    /// the node is not asked; past the pull's stall it is, and its answer
+    /// binds the peer.
+    #[tokio::test]
+    async fn a_held_wait_goes_to_the_storage_node_past_the_owners_pull() {
+        for waits in ["held message", "held send"] {
+            let mut pn = Node::new(true);
+            let mut alice = Node::new(false);
+            let (bob, bob_dest) = identity();
+            crate::bundle_relay::take_client_push(
+                &own_bundle(&bob, &bob_dest),
+                &bob_dest.hash,
+                &pn.state.store,
+                now_s(),
+            )
+            .expect("scene: B pushed its bundle onto the node");
+            let alice_me = Arc::clone(&alice.me);
+            pn.link(
+                SYNC_LINK,
+                crate::link_state::LinkTargetKind::Propagation,
+                Some((&alice_me, alice.dest.hash)),
+            );
+            alice.link_as(
+                SYNC_LINK,
+                crate::link_state::LinkTargetKind::Propagation,
+                None,
+                crate::link_state::LinkRole::Initiator,
+            );
+            alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+            alice.state.path_table.seed(
+                bob_dest.hash,
+                min_path::PathEntry {
+                    public_identity: PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
+                    hops: 1,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+            let now = tokio::time::Instant::now();
+            if waits == "held message" {
+                let wire =
+                    min_lxmf::build(&bob, alice.dest.hash, Clock::real().unix_secs_f64(), b"hi");
+                assert_eq!(
+                    alice.state.awaiting_sender_bundle.hold(
+                        bob_dest.hash,
+                        wire,
+                        now,
+                        crate::held_inbound::SenderKnowledge::PathKnown,
+                    ),
+                    crate::held_inbound::HoldOutcome::Held,
+                    "scene: B's message waits for B's bundle"
+                );
+            } else {
+                let wire = min_lxmf::build(
+                    &alice_me,
+                    bob_dest.hash,
+                    Clock::real().unix_secs_f64(),
+                    b"hi",
+                );
+                alice.state.blocked_sends.insert(bob_dest.hash, vec![wire]);
+            }
+
+            alice.tick_held(now).await;
+            alice.tick_blocked(now).await;
+            alice.tick(now).await;
+            let snap = alice.metrics.snapshot();
+            assert_eq!(
+                snap.pq_bundle_pull_started, 1,
+                "{waits}: the owner is pulled"
+            );
+            assert_eq!(
+                snap.bundle_cached_asked, 0,
+                "{waits}: the direct pull has its time"
+            );
+            alice
+                .tick(now + crate::pq_bundle_session::PQ_BUNDLE_PULL_TTL)
+                .await;
+            assert_eq!(
+                alice.metrics.snapshot().bundle_cached_asked,
+                1,
+                "{waits}: past the pull's stall, on to the storage node"
+            );
+            exchange(&mut alice, &mut pn, SYNC_LINK).await;
+
+            assert_eq!(alice.metrics.snapshot().bundle_cached_bound, 1, "{waits}");
+            let row = alice
+                .state
+                .store
+                .known_dest_get(bob_dest.hash)
+                .unwrap()
+                .expect("B is known");
+            assert!(row.is_pq_bound(), "{waits}: B's bundle is bound");
+        }
+    }
+    /// TASK-170 (е): the owner's "busy" holds every retry loop of a direct
+    /// pull — the send wait's, the held message's and the held sends' —
+    /// off the owner until the time it named. Found at scale: 30 members
+    /// restarted pulls of each other's bundles as each pull died, up to 405
+    /// pulls per member in 600 s, 1477 of 1705 of them from the held sends'
+    /// loop, and each owner answered busy about 255 times.
+    #[tokio::test]
+    async fn an_owners_busy_holds_the_direct_pull_until_the_time_it_named() {
+        for waits in ["send", "held message", "held send"] {
+            let mut alice = Node::new(false);
+            let (bob, bob_dest) = identity();
+            alice.state.path_table.seed(
+                bob_dest.hash,
+                min_path::PathEntry {
+                    public_identity: PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
+                    hops: 1,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+            let now = tokio::time::Instant::now();
+            let alice_me = Arc::clone(&alice.me);
+            match waits {
+                "send" => alice
+                    .state
+                    .pairs
+                    .wait
+                    .push(bob_dest.hash, message(&alice_me, &bob_dest), now)
+                    .unwrap(),
+                "held message" => {
+                    let wire = min_lxmf::build(
+                        &bob,
+                        alice.dest.hash,
+                        Clock::real().unix_secs_f64(),
+                        b"hi",
+                    );
+                    alice.state.awaiting_sender_bundle.hold(
+                        bob_dest.hash,
+                        wire,
+                        now,
+                        crate::held_inbound::SenderKnowledge::PathKnown,
+                    );
+                }
+                _ => {
+                    let wire = min_lxmf::build(
+                        &alice_me,
+                        bob_dest.hash,
+                        Clock::real().unix_secs_f64(),
+                        b"hi",
+                    );
+                    alice.state.blocked_sends.insert(bob_dest.hash, vec![wire]);
+                }
+            }
+            let until = now + std::time::Duration::from_secs(60);
+            alice
+                .state
+                .bundle_relay
+                .note_owner_busy(bob_dest.hash, now, until);
+            let started = |alice: &Node| alice.metrics.snapshot().pq_bundle_pull_started;
+            let wakes = |alice: &Node, at| {
+                super::blocked_send_needs_pull(
+                    &alice.state.blocked_sends,
+                    &alice.state.bundle_pulls,
+                    &alice.state.bundle_relay,
+                    at,
+                )
+            };
+
+            assert!(!wakes(&alice, now), "{waits}: nothing to pull while busy");
+            alice.tick(now).await;
+            alice.tick_held(now).await;
+            alice.tick_blocked(now).await;
+            assert_eq!(started(&alice), 0, "{waits}: busy until {until:?}");
+            alice.tick(until).await;
+            alice.tick_held(until).await;
+            alice.tick_blocked(until).await;
+            assert_eq!(started(&alice), 1, "{waits}: the owner is asked again");
+        }
+    }
+
+    /// TASK-170 (е): a message that comes as a Link Resource from a sender
+    /// whose bundle this node lacks starts the pull of that bundle, as a
+    /// single packet does — also when it is too big to hold, so the copy is
+    /// lost but the sender's resend verifies. Found by scene (п) under load:
+    /// B, back from a restart that lost A's binding, refused A's 60 000 B
+    /// messages 24 times and never pulled A's bundle; the co-member pre-pull
+    /// this change removed used to hide it. A sender that said "busy" is not
+    /// asked until the time it named.
+    #[tokio::test]
+    async fn a_resource_from_a_sender_without_its_bundle_pulls_the_bundle() {
+        let too_big = crate::held_inbound::MAX_HELD_WIRE + 1;
+        for (body_len, held, busy) in [
+            (64, true, false),
+            (too_big, false, false),
+            (too_big, false, true),
+        ] {
+            let mut bob = Node::new(false);
+            let (alice, alice_dest) = identity();
+            bob.state.path_table.seed(
+                alice_dest.hash,
+                min_path::PathEntry {
+                    public_identity: PublicIdentity::from_bytes(&alice.public().to_bytes())
+                        .unwrap(),
+                    hops: 1,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+            bob.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+            if busy {
+                let now = tokio::time::Instant::now();
+                let until = now + std::time::Duration::from_secs(60);
+                bob.state
+                    .bundle_relay
+                    .note_owner_busy(alice_dest.hash, now, until);
+            }
+            let wire = min_lxmf::build(
+                &alice,
+                bob.dest.hash,
+                Clock::real().unix_secs_f64(),
+                &vec![0x42; body_len],
+            );
+            let mut far =
+                ResourceLinkContext::new(KEY, ASK_LINK, crate::events::LinkRole::Initiator);
+            let adv = far
+                .start_send_untracked(&wire, &random4(), &random4())
+                .expect("start")
+                .expect("an ADV");
+            bob.pump(ASK_LINK, &mut far, vec![adv]).await;
+            let m = bob.metrics.snapshot();
+            assert_eq!(
+                (
+                    bob.state.awaiting_sender_bundle.len(),
+                    m.held_inbound_refused_size
+                ),
+                (usize::from(held), u64::from(!held)),
+                "{body_len} B: held or refused for its size"
+            );
+            assert_eq!(
+                m.pq_bundle_pull_started,
+                u64::from(!busy),
+                "{body_len} B, busy {busy}: the sender's bundle is pulled unless busy"
+            );
+        }
+    }
+
+    /// TASK-170 (е): the kp_req retry pulls an invitee's bundle every
+    /// `KP_REQ_RETRY_INTERVAL` while it is missing, so it too waits out the
+    /// owner's "busy" before asking again.
+    #[tokio::test(start_paused = true)]
+    async fn an_invitees_busy_holds_the_kp_req_pull_until_the_time_it_named() {
+        let mut alice = Node::new(false);
+        let (bob, bob_dest) = identity();
+        alice.state.path_table.seed(
+            bob_dest.hash,
+            min_path::PathEntry {
+                public_identity: PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        let clock = Clock::virtual_paused(1_000_000);
+        let alice_me = Arc::clone(&alice.me);
+        alice
+            .state
+            .group_registry
+            .create_group(
+                &alice_me,
+                &[bob_dest.hash],
+                &mut alice.state.store,
+                clock.unix_ms_i64(),
+            )
+            .expect("scene: A invites B");
+        let now = tokio::time::Instant::now();
+        let busy = std::time::Duration::from_secs(60);
+        alice
+            .state
+            .bundle_relay
+            .note_owner_busy(bob_dest.hash, now, now + busy);
+        let started = |alice: &Node| alice.metrics.snapshot().pq_bundle_pull_started;
+
+        tokio::time::advance(super::KP_REQ_RETRY_INTERVAL).await;
+        super::on_kp_req_retry(clock, &alice_me, &alice.out, &alice.sink, &mut alice.state).await;
+        assert_eq!(started(&alice), 0, "B said busy for {busy:?}");
+        tokio::time::advance(busy).await;
+        super::on_kp_req_retry(clock, &alice_me, &alice.out, &alice.sink, &mut alice.state).await;
+        assert_eq!(started(&alice), 1, "B is asked again");
     }
 }
