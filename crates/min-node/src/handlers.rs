@@ -718,17 +718,10 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.roster_remove.is_some()
         || lxmf.roster_join_sig.is_some()
         || lxmf.roster_invite_blob.is_some()
-        // Группа (MLS): обмен ключами, мембершип, application-сообщения.
-        || lxmf.kp_request
-        || lxmf.kp_response.is_some()
-        || lxmf.mls_welcome.is_some()
-        || lxmf.mls_commit.is_some()
-        || lxmf.group_msg.is_some()
-        || lxmf.group_catchup.is_some()
-        || lxmf.welcome_relay.is_some()
-        || lxmf.mls_left.is_some()
-        || lxmf.mls_kicked.is_some()
-        || lxmf.qr_invite_token.is_some()
+        // Group (MLS): one list with the spool gate (TASK-255: this copy
+        // missed `group_ack` and `group_meta_frag`, and each left an empty
+        // letter in the 1-1 history).
+        || carries_group_meta(lxmf)
 }
 
 /// Both delivery proofs — transport and LXMF — for `packet_hash`, in the
@@ -2819,6 +2812,35 @@ mod proof_after_verify_tests {
         assert!(
             out.proofs.is_empty(),
             "подтверждать приём сообщения с несошедшейся подписью нельзя"
+        );
+    }
+
+    /// TASK-255: a group ack and a group-meta fragment are meta, not empty
+    /// letters: neither leaves a row in the 1-1 history.
+    #[test]
+    fn a_group_ack_and_a_fragment_leave_no_empty_letter() {
+        let s = scene();
+        let ack = min_lxmf::build_group_ack(&s.sender, s.my_lxmf.hash, 1700.0, &[0xA1; 32], 3);
+        let frag = min_lxmf::build_group_meta_frag(
+            &s.sender,
+            s.my_lxmf.hash,
+            1701.0,
+            &[0xF7; min_lxmf::GROUP_META_FRAG_ID_LEN],
+            0,
+            2,
+            b"chunk",
+        );
+        for wire in [ack, frag] {
+            let out = feed(&s, &wire);
+            assert!(
+                out.lxmf.as_ref().is_some_and(|m| m.verified),
+                "precondition: the message was taken, signature and all"
+            );
+        }
+        assert_eq!(
+            s.store.inbox_list(10).unwrap().len(),
+            0,
+            "group meta is not a letter"
         );
     }
 }
