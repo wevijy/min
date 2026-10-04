@@ -1066,7 +1066,7 @@ pub fn handle_incoming_data_paired(
                     // FT-net4 bug-2/7: Err(Locked) (фон, DEK свёрнут) + toggle ON
                     // ⇒ в sealed spool вместо drop; иначе warn+drop (внутри хелпера).
                     // Спулим text-DM И inline-вложения — opportunistic image/files
-                    // (`build_lxmf_datapacket_with_attachments` → plain DataPacket)
+                    // (single-packet под парой, `pair_send::seal_for_peer`)
                     // долетают сюда, а `SpoolRecord` v2 их несёт ⇒ drain восстановит
                     // фото/файл. Исключаем ОДИН класс — group-meta (kp/welcome/
                     // commit/group_msg/...): empty-content долетают сюда, но спул+
@@ -2162,6 +2162,17 @@ pub(crate) fn no_stamp_gate() -> crate::propagation::PropagationGate {
 /// Test helper (TASK-170 §8): a single packet opens only under an inbound
 /// pair, so a test that feeds `plaintext` from `sender` gets it sealed under
 /// a pair `recipient` holds from `sender`, together with that registry.
+/// Random bytes in the layout of the retired classic envelope around a
+/// `body_len`-byte body: `eph(32) || suite(1) || nonce(24) || ct || tag(16)`.
+#[cfg(test)]
+pub(crate) fn classic_shaped(body_len: usize) -> Vec<u8> {
+    let mut token = vec![0u8; 32 + 1 + 24 + body_len + 16];
+    use rand::Rng;
+    rand::rng().fill_bytes(&mut token);
+    token[32] = min_crypto::suite::CryptoSuite::XChaChaPqHybrid.tag();
+    token
+}
+
 #[cfg(test)]
 pub(crate) fn under_test_pair(
     recipient: &PrivateIdentity,
@@ -5012,8 +5023,8 @@ mod pair_ack_tests {
         assert!(out.lxmf.is_none());
         // Live control: the same bytes under another context are no ack.
         assert_eq!(take(ack.to_vec(), min_packet::CONTEXT_NONE).pair_ack, None);
-        // §8: an ack under the retired classic envelope is not opened.
-        let sealed = min_crypto::encrypt(&me.public(), &ack);
+        // §8: an ack inside a classic-shaped envelope is not taken.
+        let sealed = classic_shaped(ack.len());
         assert_ne!(
             take(sealed, min_packet::CONTEXT_PAIR_ACK)
                 .pair_ack
@@ -5100,9 +5111,15 @@ mod pair_envelope_receive_tests {
             DataPacket::new(self.bob_lxmf.hash, token, min_packet::CONTEXT_NONE)
         }
 
+        /// A token in the retired classic layout (§8): an ephemeral key, the
+        /// suite tag, a nonce, the body and a tag, sealed under no pair. The
+        /// classic sealer is gone, so random bytes of that shape stand in.
         fn classic(&self, body: &str) -> DataPacket {
-            let token = min_crypto::encrypt(&self.bob.public(), &self.message(body));
-            DataPacket::new(self.bob_lxmf.hash, token, min_packet::CONTEXT_NONE)
+            DataPacket::new(
+                self.bob_lxmf.hash,
+                classic_shaped(self.message(body).len()),
+                min_packet::CONTEXT_NONE,
+            )
         }
 
         fn take(&mut self, data: &DataPacket) -> DataOutcome {

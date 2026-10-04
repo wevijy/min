@@ -9,7 +9,7 @@
 //! он сверяется не с формулой, а с длиной РЕАЛЬНО собранного конверта.
 
 use min_crypto::aead::AEAD_MIN_WIRE_LEN;
-use min_crypto::{encrypt, pair_envelope, seal_link, LINK_DIR_INITIATOR};
+use min_crypto::{pair_envelope, seal_link, LINK_DIR_INITIATOR};
 use min_identity::PrivateIdentity;
 use min_packet::mtu;
 
@@ -41,15 +41,6 @@ fn single_envelope_overhead_matches_the_pair_envelope() {
             "накладные SINGLE-конверта разъехались с mtu::SINGLE_ENVELOPE_OVERHEAD"
         );
     }
-}
-
-/// The classic envelope, until step 6 removes it, fits the same budget.
-#[test]
-fn the_classic_envelope_fits_the_single_budget() {
-    let recipient = PrivateIdentity::generate();
-    let plain = vec![0x5Au8; mtu::ENCRYPTED_MDU];
-    let envelope = encrypt(&recipient.public(), &plain);
-    assert!(envelope.len() - plain.len() <= mtu::SINGLE_ENVELOPE_OVERHEAD);
 }
 
 #[test]

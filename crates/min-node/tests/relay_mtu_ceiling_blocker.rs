@@ -70,10 +70,15 @@
 // Руки печатают снятые длины: это и есть содержание замера.
 #![allow(clippy::print_stdout)]
 
-use min_crypto::encrypt as identity_encrypt;
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::relay::{oversize_for_relay, prepare_relayed_data};
 use min_packet::{mtu, DataPacket, CONTEXT_NONE, CONTEXT_RATCHET, LINK_ID_LEN};
+
+/// The single-packet envelope a send goes under (TASK-170 §8), under a
+/// fixture pair: what is measured is its length, not its key.
+fn seal_under_pair(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
+    min_crypto::pair_envelope::seal(recipient, &[0x5E; 32], plaintext)
+}
 
 /// Потолок отрелеенного кадра, вбитый ЛИТЕРАЛОМ (`MTU(500) - IFAC(1)`).
 /// Привязка по имени константы следовала бы за её значением и от смены
@@ -226,7 +231,7 @@ fn group_meta_fragment_now_fits_the_relay_ceiling() {
         "разобрался не тот фрагмент, что строился",
     );
 
-    let envelope = identity_encrypt(&recipient.public(), &signed);
+    let envelope = seal_under_pair(&recipient.public(), &signed);
     let pkt = DataPacket::new(dest, envelope, CONTEXT_NONE);
     let originator_len = pkt.to_bytes().len();
     println!(

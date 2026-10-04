@@ -147,7 +147,7 @@ pub enum DataParseError {
 }
 
 impl DataPacket {
-    /// Собрать SINGLE-data пакет (`min-crypto::identity_crypto::encrypt` envelope внутри).
+    /// Собрать SINGLE-data пакет (внутри — конверт под парой, `min_crypto::pair_envelope::seal`).
     pub fn new(destination_hash: [u8; ADDRESS_LEN], encrypted_token: Vec<u8>, context: u8) -> Self {
         Self {
             target: DataTarget::Single(destination_hash),

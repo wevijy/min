@@ -19,9 +19,14 @@
 
 #![allow(clippy::print_stdout)]
 
-use min_crypto::encrypt as identity_encrypt;
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_packet::{mtu, DataPacket, CONTEXT_NONE};
+
+/// The single-packet envelope a send goes under (TASK-170 §8), under a
+/// fixture pair: what is measured is its length, not its key.
+fn seal_under_pair(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
+    min_crypto::pair_envelope::seal(recipient, &[0x5E; 32], plaintext)
+}
 
 /// Длины MLS-артефактов — вход замера, а не его утверждение. Взяты из
 /// `wire_group_meta_budget` (замер 2026-08-06), где они и пинятся.
@@ -58,7 +63,7 @@ fn burst_wire_len(welcome_len: usize, commit_len: usize) -> usize {
         &commit,
     )
     .expect("fits the cap");
-    let envelope = identity_encrypt(&recipient.public(), &lxmf);
+    let envelope = seal_under_pair(&recipient.public(), &lxmf);
     DataPacket::new(dest, envelope, CONTEXT_NONE)
         .to_bytes()
         .len()
@@ -82,8 +87,9 @@ fn add_burst_never_fits_one_packet() {
          иначе замер мерит накладные пути, а не размер меты",
     );
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: 123 B less than with the owner
-    // anchor this measurement used to carry (2031 / 3387).
-    assert_eq!((b2, b6), (1908, 3264), "залп на проводе: 2 / 6 членов");
+    // anchor this measurement used to carry (2031 / 3387). TASK-170 step 6д:
+    // sealed under a pair, as the send path is, +8 B of pair hint.
+    assert_eq!((b2, b6), (1916, 3272), "залп на проводе: 2 / 6 членов");
     assert!(
         b2 > budget * 4,
         "минимальный залп {b2} Б обязан быть кратно за бюджетом {budget}",

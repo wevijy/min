@@ -46,15 +46,20 @@ use min_packet::{DataPacket, CONTEXT_NONE};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Ровно то, что делает `send_opportunistic` после проверки `is_pq_bound`:
-/// шифрование к получателю + `DataPacket` + байты в эфир.
+/// конверт под парой с получателем (`pair_send::seal_for_peer`, TASK-170 §8)
+/// + `DataPacket` + байты в эфир.
 fn on_the_wire(
     recipient: &min_identity::PublicIdentity,
     dest_hash: [u8; ADDRESS_LEN],
     signed_lxmf: &[u8],
 ) -> Vec<u8> {
-    let envelope = min_crypto::encrypt(recipient, signed_lxmf);
+    let envelope = min_crypto::pair_envelope::seal(recipient, &PAIR_SEED, signed_lxmf);
     DataPacket::new(dest_hash, envelope, CONTEXT_NONE).to_bytes()
 }
+
+/// The pair a scene's sender holds with each recipient.
+const PAIR_SEED: [u8; min_crypto::pair_envelope::PAIR_SEED_LEN] =
+    [0x5E; min_crypto::pair_envelope::PAIR_SEED_LEN];
 
 fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     Destination::single_input(&id.public(), "lxmf", &["delivery"])
@@ -244,17 +249,8 @@ fn handshake_wires(inv: &Invite) -> Vec<(&'static str, Vec<u8>)> {
 /// этот builder идут channel-посты, квитанции и прочая opportunistic-мета, и
 /// полоса ниже описывает именно их класс.
 fn opportunistic_wire_len(alice: &PrivateIdentity, bob: &PrivateIdentity, n: usize) -> usize {
-    let (wire, _) = min_node::sender::build_lxmf_datapacket(
-        alice,
-        &bob.public(),
-        lxmf_dest(bob),
-        b"",
-        &vec![b'a'; n],
-        1.0,
-        None,
-        None,
-    )
-    .unwrap();
+    let lxmf = min_lxmf::build_with_fields(alice, lxmf_dest(bob), 1.0, &vec![b'a'; n], None, None);
+    let wire = on_the_wire(&bob.public(), lxmf_dest(bob), &lxmf);
     wire.len()
 }
 
@@ -276,7 +272,7 @@ fn opportunistic_single_packet_band(inv: &Invite) -> BTreeSet<usize> {
 
 /// **Замер 1: содержимое не видно.** Это и есть опровержение записи: «clear
 /// LXMF» — имя send-пути (мимо PQXDH-сессии), а не свойство провода.
-/// `send_opportunistic` шифрует `min_crypto::encrypt`'ом, и релей не достаёт
+/// `send_opportunistic` запечатывает конверт под парой, и релей не достаёт
 /// из пакета ни group_id, ни Welcome, ни адрес второго участника.
 #[test]
 fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {

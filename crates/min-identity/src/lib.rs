@@ -423,7 +423,7 @@ impl PublicIdentity {
         enc_arr.copy_from_slice(&bytes[..32]);
         // `X25519-LOW-ORDER-UNCHECKED`: единственная воронка, через которую
         // чужой X25519-ключ попадает в тип. Отсекая вырожденную точку здесь,
-        // получаем типовую гарантию для `min_crypto::encrypt`, чья сигнатура
+        // получаем типовую гарантию для `min_crypto::pair_envelope::seal`, чья сигнатура
         // отказать не умеет.
         if x25519_pub_is_degenerate(&enc_arr) {
             return Err(IdentityError::DegenerateX25519);
@@ -1131,7 +1131,7 @@ mod tests {
 
     #[test]
     fn from_bytes_rejects_a_degenerate_x25519_half() {
-        // Воронка типа: вырожденный получатель до `min_crypto::encrypt` не
+        // Воронка типа: вырожденный получатель до `min_crypto::pair_envelope::seal` не
         // доходит, потому что `PublicIdentity` с ним не собирается.
         let good = PrivateIdentity::generate().public();
         let mut rejected = 0usize;

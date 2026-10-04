@@ -4,35 +4,41 @@
 //! WIRE-CRYPTO-2 suite (XChaCha20-Poly1305, suite-tag `0x02`), что и
 //! групповой MLS-путь (S1), и что downgrade/tamper режется fail-closed.
 //!
-//! Verify-first (D2 2026-06-30): channel-post НЕ имеет своего wire-форка.
-//! Все три send-сайта строят подписанный LXMF (`build_channel_post` /
-//! `build_channel_post_relayed`) и шифруют его `min_crypto::encrypt`
-//! (identity-envelope) к каждому получателю: `sender::build_lxmf_channel_
-//! datapacket` (C-S1 direct fan-out) и `node.rs` owner re-fanout (×2,
-//! `build_channel_post_relayed`). `min-node::sender` импортирует
-//! `min_crypto::encrypt as identity_encrypt`, т.е. тот же примитив, что
-//! флипнут на XChaCha в WIRE-CRYPTO-2 S3 (`1d81706`). S2 = no-op verify:
-//! канал наследует suite автоматически, отдельного форка нет — этот тест
-//! пинит инвариант на wire-уровне.
+//! Since TASK-170 step 6д a channel post on the single-packet path goes
+//! only under a pair (`pair_send::seal_for_peer`, `plans/pq-pair-envelope.md`
+//! §8): the same `pair_envelope::seal` as a 1-1 letter, so the channel
+//! inherits the suite without a fork of its own. This test pins that on the
+//! wire.
 //!
-//! Зеркалит реальный send-path:
-//!   build_channel_post[_relayed] → min_crypto::encrypt(recipient_pub, ·)
+//! Mirrors the real send path:
+//!   build_channel_post[_relayed] → pair_envelope::seal(recipient_pub, seed, ·)
 //!     → DataPacket::new(dest, envelope, CONTEXT_NONE).to_bytes()
 //!   ── wire ──
-//!   DataPacket::from_bytes → min_crypto::decrypt(me, encrypted_token)
+//!   DataPacket::from_bytes → pair_envelope::open(me, encrypted_token, seed_for)
 
+use min_crypto::pair_envelope::{self, PAIR_ID_LEN, PAIR_SEED_LEN};
 use min_crypto::suite::{SUITE_TAG_CLASSIC_RNS_CBC, SUITE_TAG_XCHACHA_PQ_HYBRID};
 use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::{build_channel_post, build_channel_post_relayed, parse, verify};
 use min_packet::{DataPacket, CONTEXT_NONE};
+use zeroize::Zeroizing;
 
-/// Длина ephemeral X25519 pub-префикса в identity-envelope.
+/// Length of the ephemeral X25519 pub prefix of the pair envelope.
 const EPHEMERAL_PUB_LEN: usize = 32;
-/// Offset suite-tag байта в envelope (`eph_pub(32) || suite_tag(1) || …`).
-const SUITE_TAG_OFFSET: usize = EPHEMERAL_PUB_LEN;
-/// Минимум: eph_pub(32) + suite(1) + nonce(24) + tag(16).
-const MIN_CHANNEL_ENVELOPE_LEN: usize = EPHEMERAL_PUB_LEN + 1 + 24 + 16;
+/// Offset of the suite-tag byte (`eph_pub(32) || hint(8) || suite_tag(1) || …`).
+const SUITE_TAG_OFFSET: usize = EPHEMERAL_PUB_LEN + PAIR_ID_LEN;
+/// Minimum: eph_pub(32) + hint(8) + suite(1) + nonce(24) + tag(16).
+const MIN_CHANNEL_ENVELOPE_LEN: usize = SUITE_TAG_OFFSET + 1 + 24 + 16;
+/// The pair the scene's sender and recipient share.
+const PAIR_SEED: [u8; PAIR_SEED_LEN] = [0x5E; PAIR_SEED_LEN];
+
+fn open_under_pair(
+    me: &PrivateIdentity,
+    envelope: &[u8],
+) -> Result<Vec<u8>, pair_envelope::PairEnvelopeError> {
+    pair_envelope::open(me, envelope, |_| Some(Zeroizing::new(PAIR_SEED))).map(|o| o.plaintext)
+}
 
 /// roster_id в hex — ровно `ROSTER_ID_HEX_LEN`=32 hex-символа (16B id),
 /// как `roster_create` отдаёт UI; иная длина ⇒ parse дропает min:channel.
@@ -56,8 +62,8 @@ fn assert_channel_wire_on_new_suite(
 ) -> Vec<u8> {
     let recipient_dest = lxmf_dest(recipient);
 
-    // send-path seal (зеркало build_lxmf_channel_datapacket / owner re-fanout).
-    let envelope = min_crypto::encrypt(&recipient.public(), signed_lxmf);
+    // send-path seal (mirror of `pair_send::seal_for_peer`).
+    let envelope = pair_envelope::seal(&recipient.public(), &PAIR_SEED, signed_lxmf);
 
     // (a) golden wire-format: suite-tag = XChaCha (НЕ legacy AES-CBC).
     assert!(
@@ -77,7 +83,7 @@ fn assert_channel_wire_on_new_suite(
     let parsed_pkt = DataPacket::from_bytes(&wire).expect("DataPacket parse");
 
     // (c) receive-path open: byte-exact восстановление signed_lxmf.
-    let plain = min_crypto::decrypt(recipient, &parsed_pkt.encrypted_token)
+    let plain = open_under_pair(recipient, &parsed_pkt.encrypted_token)
         .unwrap_or_else(|e| panic!("{label}: decrypt после wire round-trip упал: {e}"));
     assert_eq!(
         plain, signed_lxmf,
@@ -164,11 +170,11 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
     let member_dest = lxmf_dest(&member);
 
     let signed = build_channel_post(&owner, member_dest, 4.0, b"canary", ROSTER_ID_HEX);
-    let envelope = min_crypto::encrypt(&member.public(), &signed);
+    let envelope = pair_envelope::seal(&member.public(), &PAIR_SEED, &signed);
 
     // Sanity: чистый envelope расшифровывается.
     assert!(
-        min_crypto::decrypt(&member, &envelope).is_ok(),
+        open_under_pair(&member, &envelope).is_ok(),
         "чистый канальный envelope должен расшифровываться",
     );
 
@@ -176,7 +182,7 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
     let mut legacy = envelope.clone();
     legacy[SUITE_TAG_OFFSET] = SUITE_TAG_CLASSIC_RNS_CBC;
     assert!(
-        min_crypto::decrypt(&member, &legacy).is_err(),
+        open_under_pair(&member, &legacy).is_err(),
         "legacy suite-tag 0x01 ОБЯЗАН быть отвергнут fail-closed (anti-downgrade)",
     );
 
@@ -184,7 +190,7 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
     let mut unknown = envelope.clone();
     unknown[SUITE_TAG_OFFSET] = 0x7F;
     assert!(
-        min_crypto::decrypt(&member, &unknown).is_err(),
+        open_under_pair(&member, &unknown).is_err(),
         "unknown suite-tag ОБЯЗАН быть отвергнут fail-closed",
     );
 
@@ -193,14 +199,14 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
     let last = tampered.len() - 1;
     tampered[last] ^= 0x01;
     assert!(
-        min_crypto::decrypt(&member, &tampered).is_err(),
+        open_under_pair(&member, &tampered).is_err(),
         "tampered канальный ciphertext ОБЯЗАН быть отвергнут (Poly1305)",
     );
 
     // (4) чужой получатель не расшифрует (привязка к ключу).
     let mallory = PrivateIdentity::generate();
     assert!(
-        min_crypto::decrypt(&mallory, &envelope).is_err(),
+        open_under_pair(&mallory, &envelope).is_err(),
         "чужой identity не должен расшифровать канальный envelope",
     );
 }

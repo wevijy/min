@@ -89,15 +89,18 @@ fn crypto_bound_workload() {
     report("hkdf", iters_hkdf, t.elapsed());
 
     // --- asym: X25519 в обе стороны, `x25519-dalek`/`curve25519-dalek` — в
-    // списке. `encrypt`/`decrypt` тащат ещё и AEAD, но скалярное умножение
+    // списке. Конверт под парой тащит ещё и AEAD, но скалярное умножение
     // здесь на порядки дороже, поэтому цикл всё равно про асимметрику.
     let peer = PrivateIdentity::generate();
     let peer_pub = peer.public();
+    let seed = [0x5Eu8; min_crypto::pair_envelope::PAIR_SEED_LEN];
     let t = Instant::now();
     for _ in 0..iters_asym {
-        let wire = min_crypto::encrypt(&peer_pub, b"payload");
-        let open = min_crypto::decrypt(&peer, &wire).unwrap();
-        sink ^= open[0];
+        let wire = min_crypto::pair_envelope::seal(&peer_pub, &seed, b"payload");
+        let open =
+            min_crypto::pair_envelope::open(&peer, &wire, |_| Some(zeroize::Zeroizing::new(seed)))
+                .unwrap();
+        sink ^= open.plaintext[0];
     }
     report("asym", iters_asym, t.elapsed());
 

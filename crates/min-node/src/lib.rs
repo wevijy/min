@@ -81,6 +81,6 @@ pub use node::{
     GROUP_META_FRAG_CHUNK_BYTES, MAX_BLOCKED_SENDS_PER_PEER, MAX_BLOCKED_SEND_PEERS,
     MAX_GROUP_META_FRAG_PARTS,
 };
-pub use sender::{build_datapacket_from_raw_lxmf, build_lxmf_datapacket, SenderError};
+pub use sender::SenderError;
 /// The type of [`NodeContext::shutdown`], for callers without `tokio-util`.
 pub use tokio_util::sync::CancellationToken;

@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CLI-помощник для interop-тестов Шага 2b.
+//! CLI-помощник для interop-тестов Шага 2b: the single-packet envelope under
+//! a pair (TASK-170 §8); the classic identity envelope is gone.
 //!
 //! Subcommands:
-//!   encrypt --recipient-priv-hex <128> --plaintext-hex <hex>  -> envelope_hex=<hex>
-//!   decrypt --my-priv-hex <128> --envelope-hex <hex>          -> plaintext_hex=<hex>
+//!   encrypt --recipient-priv-hex <128> --pair-seed-hex <64> --plaintext-hex <hex>  -> envelope_hex=<hex>
+//!   decrypt --my-priv-hex <128> --pair-seed-hex <64> --envelope-hex <hex>          -> plaintext_hex=<hex>
 
 // Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
 // отладочный след. Правило «в библиотеке только tracing» (workspace-линт
 // print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
-use min_crypto::{decrypt as id_decrypt, encrypt as id_encrypt};
+use min_crypto::pair_envelope::{self, PAIR_SEED_LEN};
 use min_identity::PrivateIdentity;
 
 fn parse_hex(label: &str, s: &str) -> Vec<u8> {
@@ -36,6 +37,7 @@ fn main() {
     let mut my_priv: Option<String> = None;
     let mut plaintext_hex: Option<String> = None;
     let mut envelope_hex: Option<String> = None;
+    let mut pair_seed_hex: Option<String> = None;
 
     let cmd = args[1].as_str();
     let mut i = 2;
@@ -57,6 +59,10 @@ fn main() {
                 i += 1;
                 envelope_hex = Some(args[i].clone());
             }
+            "--pair-seed-hex" => {
+                i += 1;
+                pair_seed_hex = Some(args[i].clone());
+            }
             other => {
                 eprintln!("неизвестный аргумент: {other}");
                 std::process::exit(2);
@@ -65,6 +71,11 @@ fn main() {
         i += 1;
     }
 
+    let seed: [u8; PAIR_SEED_LEN] =
+        parse_hex("pair-seed", &pair_seed_hex.expect("--pair-seed-hex"))
+            .try_into()
+            .expect("pair-seed должен быть 32 байта");
+
     match cmd {
         "encrypt" => {
             let recipient = load_priv(
@@ -72,13 +83,15 @@ fn main() {
                 &recipient_priv.expect("--recipient-priv-hex"),
             );
             let plain = parse_hex("plaintext", &plaintext_hex.expect("--plaintext-hex"));
-            let envelope = id_encrypt(&recipient.public(), &plain);
+            let envelope = pair_envelope::seal(&recipient.public(), &seed, &plain);
             println!("envelope_hex={}", hex::encode(envelope));
         }
         "decrypt" => {
             let me = load_priv("my-priv", &my_priv.expect("--my-priv-hex"));
             let env = parse_hex("envelope", &envelope_hex.expect("--envelope-hex"));
-            let plain = id_decrypt(&me, &env).expect("decrypt должен пройти");
+            let plain = pair_envelope::open(&me, &env, |_| Some(zeroize::Zeroizing::new(seed)))
+                .expect("decrypt должен пройти")
+                .plaintext;
             println!("plaintext_hex={}", hex::encode(plain));
         }
         other => {

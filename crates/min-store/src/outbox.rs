@@ -556,7 +556,7 @@ impl Store {
 
     /// MSGR-READ (v8): задать sender-set LXMF wire-timestamp (секунды, f64).
     /// Вызывается send-path'ом сразу после `outbox_insert_with_send_id` тем
-    /// же значением, что передаётся в `build_lxmf_datapacket(timestamp=…)` —
+    /// же значением, что уходит в LXMF как `timestamp` —
     /// тогда обе стороны видят идентичный cursor (no-ripple сеттер, mirror
     /// `outbox_set_reply_quote`). NOT sealed (cursor — публичный момент
     /// отправки, cmp-по-индексу). Несуществующий id = no-op.
@@ -630,7 +630,7 @@ impl Store {
 
     /// Перезаписать payload outbox-строки. Используется Phase 3b pathfinder'ом:
     /// при path-miss строка инсёртится с пустым payload, после AnnounceReceived
-    /// payload восстанавливается через `build_lxmf_datapacket`.
+    /// payload восстанавливается заново собранным LXMF.
     ///
     /// `OUTBOX-PAYLOAD-KIND`: the kind is rewritten in the same statement —
     /// new bytes under the old kind are exactly the mismatch the column exists

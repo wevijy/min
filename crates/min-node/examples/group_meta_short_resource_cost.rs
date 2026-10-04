@@ -198,12 +198,12 @@ fn main() {
     for case in member_block_cases() {
         let recipient = PrivateIdentity::generate();
         let dest = lxmf_dest(&recipient);
-        let (single_packet_wire, _) = min_node::sender::build_datapacket_from_raw_lxmf(
-            &recipient.public(),
-            dest,
-            &case.signed_lxmf,
-        )
-        .expect("single-packet wire builds");
+        // The single packet a send would take: the envelope under a pair
+        // (TASK-170 §8), a fixture seed — its length is what counts.
+        let envelope =
+            min_crypto::pair_envelope::seal(&recipient.public(), &[0x5E; 32], &case.signed_lxmf);
+        let single_packet_wire =
+            min_packet::DataPacket::new(dest, envelope, min_packet::CONTEXT_NONE).to_bytes();
 
         let under_budget = mtu::ensure_relayable(&single_packet_wire).is_ok();
 

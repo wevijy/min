@@ -4,10 +4,12 @@
 //! HKDF-SHA256 для derived keys. RNS-совместимость на wire НЕ держится (hard
 //! cutover). `Token` (AES-256-CBC+HMAC) остаётся только для at-rest/Link-слоёв.
 //!
-//! Wire-format identity_crypto.encrypt output (S3 cutover):
+//! The single-packet envelope on the wire is [`pair_envelope`] (TASK-170 §8):
 //! ```text
-//! ephemeral_pub_x25519 (32) || suite_tag (1) || nonce (24) || ciphertext || poly1305_tag (16)
+//! ephemeral_pub_x25519 (32) || hint (8) || suite_tag (1) || nonce (24) || ciphertext || poly1305_tag (16)
 //! ```
+//! The classic identity envelope ([`identity_crypto`]) left the wire in step 6д
+//! and has no caller outside its own tests.
 //!
 //! HKDF-семантика по `RNS/Cryptography/HKDF.py`; код не копируется — реализация
 //! по описанию.
@@ -35,7 +37,6 @@ pub use group::{
     open_channel_message, open_group_message, seal_channel_message, seal_group_message,
     ChannelMsgError, GroupMessage, GroupSecret, GROUP_SECRET_LEN,
 };
-pub use identity_crypto::{decrypt, encrypt, single_nonce_of, IdentityCryptoError};
 pub use link::xor_resource_stream;
 pub use link::{
     derive_session_key, link_nonce_of, open_link, seal_link, LINK_DIR_INITIATOR,

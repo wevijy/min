@@ -89,8 +89,7 @@ pub const PAIR_ACK_LEN: usize = 8 + 16;
 /// Накладные конверта к SINGLE-адресату — однопакетного конверта v3 под
 /// парой (`min_crypto::pair_envelope::seal`, TASK-170 §4):
 /// `ephemeral_x25519_pub(32) || pair_hint(8) || suite_tag(1) || nonce(24) ||
-/// tag(16)`. Классический `min_crypto::encrypt` на 8 Б короче и до шага 6
-/// укладывается в тот же бюджет.
+/// tag(16)`. Классический конверт, на 8 Б короче, ушёл с провода на шаге 6д.
 pub const SINGLE_ENVELOPE_OVERHEAD: usize = 32 + PAIR_HINT_LEN + AEAD_WIRE_OVERHEAD;
 
 /// Накладные конверта поверх Link (`min_crypto::seal_link`):

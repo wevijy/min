@@ -254,7 +254,7 @@ pub enum ScheduledAction {
     /// продакшн всегда успевает поднять Link и едет secure-путём. Одиночная
     /// отправка В МОМЕНТ, когда пути ещё нет, попадает в `PathWaiter`, и
     /// доставку потом доделывает `resume_pending_send` — а он собирает
-    /// **opportunistic** пакет (`build_lxmf_datapacket`, адресован
+    /// **opportunistic** пакет (под парой, `pair_send::seal_for_peer`; адресован
     /// destination'у, не `link_id`). Другого способа исполнить этот путь
     /// сценой нет: во всех 27 прежних сценах он давал ноль.
     Send {

@@ -8670,8 +8670,11 @@ mod pair_carry_direct_tests {
         };
         let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
         assert!(
-            min_crypto::decrypt(&scene.bob, &token).is_err(),
-            "not the classic envelope"
+            min_crypto::pair_envelope::open(&scene.bob, &token, |_| Some(zeroize::Zeroizing::new(
+                [0x5E; min_crypto::pair_envelope::PAIR_SEED_LEN]
+            )))
+            .is_ok(),
+            "sealed under the confirmed pair"
         );
         assert_eq!(scene.state.pairs.proofs.unproven(&scene.bob_dest.hash), 1);
         assert_eq!(scene.state.pairs.proofs.bytes(), wire.len());
@@ -8688,7 +8691,7 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 1);
     }
 
-    /// The one packet A sent under the pair: not the classic envelope, and
+    /// The one packet A sent under the pair: sealed under it, and
     /// its message kept as a resend payload.
     fn assert_one_kept_packet(scene: &Scene) {
         let [frame] = &scene.out.take()[..] else {
@@ -8696,8 +8699,11 @@ mod pair_carry_direct_tests {
         };
         let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
         assert!(
-            min_crypto::decrypt(&scene.bob, &token).is_err(),
-            "not the classic envelope"
+            min_crypto::pair_envelope::open(&scene.bob, &token, |_| Some(zeroize::Zeroizing::new(
+                [0x5E; min_crypto::pair_envelope::PAIR_SEED_LEN]
+            )))
+            .is_ok(),
+            "sealed under the confirmed pair"
         );
         assert_eq!(scene.state.pairs.proofs.unproven(&scene.bob_dest.hash), 1);
         assert!(scene.state.pairs.proofs.bytes() > 0, "the resend payload");
@@ -8814,8 +8820,11 @@ mod pair_carry_direct_tests {
         };
         let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
         assert!(
-            min_crypto::decrypt(&scene.bob, &token).is_err(),
-            "not the classic envelope"
+            min_crypto::pair_envelope::open(&scene.bob, &token, |_| Some(zeroize::Zeroizing::new(
+                [0x5E; min_crypto::pair_envelope::PAIR_SEED_LEN]
+            )))
+            .is_ok(),
+            "sealed under the confirmed pair"
         );
         let row = post_row(&scene, "post");
         assert_eq!(row.payload_kind, PayloadKind::SignedLxmf);
@@ -8967,8 +8976,11 @@ mod pair_carry_direct_tests {
         };
         let token = DataPacket::from_bytes(frame).expect("Data").encrypted_token;
         assert!(
-            min_crypto::decrypt(&scene.bob, &token).is_err(),
-            "not the classic envelope"
+            min_crypto::pair_envelope::open(&scene.bob, &token, |_| Some(zeroize::Zeroizing::new(
+                [0x5E; min_crypto::pair_envelope::PAIR_SEED_LEN]
+            )))
+            .is_ok(),
+            "sealed under the confirmed pair"
         );
         assert_eq!(
             post_row(&scene, "post").payload,

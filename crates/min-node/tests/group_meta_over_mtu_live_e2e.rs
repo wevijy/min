@@ -45,6 +45,13 @@
 //! must still be whole. Measured 2026-10-01: raised=1 direct=1 lost=0,
 //! Bob's single-packet ack=1, confirmed=1, cuts=0, oversize frames 0.
 //!
+//! The cuts=0 of that measurement was a false zero: the fragments go under
+//! the pair since step 5f-3, and the decoder here still opened the classic
+//! envelope, so it opened nothing. Since step 6д it opens under Bob's pairs
+//! read from his sidecar after the stop, and counts what it opened. Measured
+//! 2026-10-04, 5 runs of 5: 11 single frames opened, all of them one cut of
+//! 11 parts, whole; the direct leg and the ack as before.
+//!
 //! ## Что показал замер сверх самого размера
 //!
 //! Счётчики той же руки: `pq_bundle_pull_started=1`, `pull_bound=2`,
@@ -64,6 +71,7 @@ use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_packet::mtu;
+use min_ratchet::pair_registry::PairRegistry;
 use min_store::Store;
 use min_transport::{try_parse_packet, IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
@@ -134,15 +142,22 @@ fn fast_announce_config() -> Config {
     c
 }
 
+/// `blob_id -> (total, the indices seen)`.
+type Cuts = std::collections::HashMap<[u8; 8], (u16, std::collections::HashSet<u16>)>;
+
 /// Нарезки, найденные в кадрах Алисы: `blob_id -> (total, множество
-/// присутствующих index)`. Кадры расшифровываются ключом Боба — то есть рука
-/// утверждает, что видела ИМЕННО фрагменты, а не «кадров стало больше».
+/// присутствующих index)`. Кадры вскрываются ключом Боба под его парами
+/// (`pairs`, его sidecar после остановки) — то есть рука утверждает, что
+/// видела ИМЕННО фрагменты, а не «кадров стало больше». Второе значение —
+/// сколько SINGLE-кадров вскрылось вообще: без него ноль нарезок читался бы
+/// и как «декодер ничего не видит».
 fn group_meta_fragments(
     frames: &[Vec<u8>],
     recipient: &PrivateIdentity,
-) -> std::collections::HashMap<[u8; 8], (u16, std::collections::HashSet<u16>)> {
-    let mut out: std::collections::HashMap<[u8; 8], (u16, std::collections::HashSet<u16>)> =
-        std::collections::HashMap::new();
+    pairs: &mut PairRegistry,
+) -> (Cuts, usize) {
+    let mut out = Cuts::new();
+    let mut opened = 0;
     for f in frames {
         let Some(IncomingPacket::Data(d)) = try_parse_packet(f) else {
             continue;
@@ -150,9 +165,13 @@ fn group_meta_fragments(
         if d.target.as_link().is_some() {
             continue;
         }
-        let Ok(plain) = min_crypto::decrypt(recipient, &d.encrypted_token) else {
+        let Ok(env) = min_crypto::pair_envelope::open(recipient, &d.encrypted_token, |id| {
+            pairs.inbound_seed(id, 0)
+        }) else {
             continue;
         };
+        opened += 1;
+        let plain = env.plaintext;
         let Ok(msg) = min_lxmf::parse(&plain) else {
             continue;
         };
@@ -164,7 +183,7 @@ fn group_meta_fragments(
             .or_insert((frag.total, Default::default()));
         e.1.insert(frag.index);
     }
-    out
+    (out, opened)
 }
 
 /// Негабаритные кадры к SINGLE-адресату — ровно тот класс, который на плече с
@@ -203,6 +222,7 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     let b_metrics = Arc::new(min_node::Metrics::default());
 
     // --- node-B (Bob) ---
+    let db_b = tmp_db("meta-res-b");
     let cancel_b = CancellationToken::new();
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(1024);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
@@ -215,7 +235,7 @@ async fn group_meta_leaves_no_oversize_single_packet() {
         me: bob,
         my_lxmf_dest: bob_lxmf,
         my_propagation_dest: None,
-        store: Store::open(tmp_db("meta-res-b"), None).unwrap(),
+        store: Store::open(db_b.clone(), None).unwrap(),
         seconds: 0,
         config: fast_announce_config(),
         events_tx: Some(min_node::EventSink::test(evb_tx).with_metrics(Arc::clone(&b_metrics))),
@@ -360,9 +380,16 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     );
 
     // Справка об исполнении: путь нарезки ПРОЙДЕН, а не «не упал».
-    let frags = group_meta_fragments(&frames_a, &bob_priv);
+    // Bob's pairs, as his node wrote them on the stop.
+    let sidecar = Store::open(db_b, None)
+        .unwrap()
+        .pair_secrets_load()
+        .unwrap()
+        .expect("Bob's node wrote his pairs on the stop");
+    let mut bob_pairs = PairRegistry::from_bytes(&sidecar).unwrap();
+    let (frags, opened) = group_meta_fragments(&frames_a, &bob_priv, &mut bob_pairs);
     println!(
-        "нарезок={} состав={:?}",
+        "вскрыто SINGLE={opened} нарезок={} состав={:?}",
         frags.len(),
         frags
             .iter()
@@ -374,6 +401,10 @@ async fn group_meta_leaves_no_oversize_single_packet() {
         "the meta rode the direct leg and Bob confirmed the pair",
     );
     assert_eq!(snap_a.pair_carry_lost, 0);
+    assert!(
+        opened >= 1,
+        "the decoder opened no frame of Alice's: zero cuts would mean «not seen»",
+    );
     for (blob_id, (total, seen)) in &frags {
         assert_eq!(
             seen.len(),

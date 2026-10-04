@@ -331,7 +331,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
 /// сообщения на проводе и измеренный потолок текста.
 ///
 /// «Wire» здесь — ровно то, что меряет продакшн-гейт (`ensure_relayable` в
-/// `send_opportunistic`): подписанный LXMF → `min_crypto::encrypt` →
+/// `send_opportunistic`): подписанный LXMF → `min_crypto::pair_envelope::seal` →
 /// `DataPacket::to_bytes()`. Мерить LXMF-байты было бы другой величиной —
 /// на 100 Б меньше, и сравнение с бюджетом стало бы ложно-успокаивающим.
 #[test]

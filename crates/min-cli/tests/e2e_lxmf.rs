@@ -1,19 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Integration test: полная цепочка Шага 2d **без сетевого слоя**.
 //!
-//! Alice строит LXMF → Token-шифрует → DataPacket → wire bytes.
-//! Bob парсит wire bytes → DataPacket → decrypt → парсит LXMF → verify Ed25519.
+//! Alice строит LXMF → запечатывает под парой с Bob'ом → DataPacket → wire bytes.
+//! Bob парсит wire bytes → DataPacket → вскрывает под парой → парсит LXMF →
+//! verify Ed25519. Since TASK-170 §8 a single packet opens only under a pair;
+//! the pair itself is a fixture seed here.
 //!
 //! Это покрывает все криптографические и wire-format слои Шага 2 без зависимости
 //! от forwarding-поведения внешнего rnsd-relay (отдельная история для Шага 3).
 
-use min_crypto::{decrypt, encrypt};
-use min_identity::{Destination, PrivateIdentity};
+use min_crypto::pair_envelope::{self, PairEnvelopeError, PAIR_SEED_LEN};
+use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_lxmf::{build as lxmf_build, parse as lxmf_parse, verify as lxmf_verify};
 use min_packet::DataPacket;
 
 const LXMF_APP: &str = "lxmf";
 const LXMF_ASPECT: &str = "delivery";
+/// The pair Alice and Bob share in these scenes.
+const PAIR_SEED: [u8; PAIR_SEED_LEN] = [0x5E; PAIR_SEED_LEN];
+
+fn encrypt(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
+    pair_envelope::seal(recipient, &PAIR_SEED, plaintext)
+}
+
+fn decrypt(me: &PrivateIdentity, envelope: &[u8]) -> Result<Vec<u8>, PairEnvelopeError> {
+    pair_envelope::open(me, envelope, |_| Some(PAIR_SEED.into())).map(|o| o.plaintext)
+}
 
 #[test]
 fn alice_to_bob_full_stack() {

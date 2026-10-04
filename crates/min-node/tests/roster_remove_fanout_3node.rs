@@ -25,7 +25,7 @@
 //! заанонсившегося пира запись в `path_table` core-only, `is_pq_bound =
 //! false`,
 //! а старый сайт шифровал своим `identity_encrypt` в обход fail-closed
-//! ANNOUNCE-A5. `min_crypto::encrypt` солит HKDF хешем core-ключей, а
+//! ANNOUNCE-A5. `min_crypto::pair_envelope::seal` солит HKDF хешем core-ключей, а
 //! получатель — своим настоящим, поэтому исключённому уезжал заведомо
 //! неоткрываемый пакет и его UI не закрывал roster НИКОГДА. Обе нотификации
 //! теперь идут через `send_opportunistic`, который такую отправку

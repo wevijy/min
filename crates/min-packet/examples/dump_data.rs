@@ -4,17 +4,18 @@
 //! Запуск:
 //!   cargo run -p min-packet --example dump_data -- \
 //!     --recipient-priv-hex <128> --app min --aspect lxmf --aspect delivery \
-//!     --plaintext-hex <hex>
+//!     --pair-seed-hex <64> --plaintext-hex <hex>
 //!
 //! Recipient identity создаётся из заданных priv-байт (для детерминизма).
-//! Destination — `app[.aspect…]` относительно recipient identity.
+//! Destination — `app[.aspect…]` относительно recipient identity. The token
+//! is the single-packet envelope under the given pair (TASK-170 §8).
 
 // Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
 // отладочный след. Правило «в библиотеке только tracing» (workspace-линт
 // print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
-use min_crypto::encrypt;
+use min_crypto::pair_envelope::{self, PAIR_SEED_LEN};
 use min_identity::{Destination, PrivateIdentity};
 use min_packet::DataPacket;
 
@@ -29,6 +30,7 @@ fn main() {
     let mut app: Option<String> = None;
     let mut aspects: Vec<String> = Vec::new();
     let mut plaintext_hex: Option<String> = None;
+    let mut pair_seed_hex: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -48,6 +50,10 @@ fn main() {
             "--plaintext-hex" => {
                 i += 1;
                 plaintext_hex = Some(args[i].clone());
+            }
+            "--pair-seed-hex" => {
+                i += 1;
+                pair_seed_hex = Some(args[i].clone());
             }
             other => {
                 eprintln!("неизвестный аргумент: {other}");
@@ -73,7 +79,11 @@ fn main() {
 
     let plaintext = parse_hex("plaintext", &plaintext_hex.expect("--plaintext-hex"));
 
-    let envelope = encrypt(&recipient.public(), &plaintext);
+    let seed: [u8; PAIR_SEED_LEN] =
+        parse_hex("pair-seed", &pair_seed_hex.expect("--pair-seed-hex"))
+            .try_into()
+            .expect("pair-seed должен быть 32 байта");
+    let envelope = pair_envelope::seal(&recipient.public(), &seed, &plaintext);
     let packet = DataPacket::new(dest.hash, envelope, 0x00);
     let wire = packet.to_bytes();
 

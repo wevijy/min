@@ -65,7 +65,10 @@ const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 ///
 /// openmls 0.9 dropped X-Wing from the default leaf capabilities, the same
 /// 2 B per leaf: 10 B in all again.
-const OWNER_BURST_WIRE_B: usize = 2385;
+///
+/// TASK-170 step 6д: the scene seals under a pair, as the send path has since
+/// step 5: the pair hint adds 8 B (2385 → 2393).
+const OWNER_BURST_WIRE_B: usize = 2393;
 
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -109,7 +112,7 @@ fn lxmf_dest(public: &PublicIdentity) -> [u8; ADDRESS_LEN] {
 /// What `send_opportunistic` puts on the air for one signed LXMF — the same
 /// formula as `on_the_wire` in `group_meta_wire_shape.rs`.
 fn on_the_wire(recipient: &PublicIdentity, dest: [u8; ADDRESS_LEN], signed_lxmf: &[u8]) -> Vec<u8> {
-    let envelope = min_crypto::encrypt(recipient, signed_lxmf);
+    let envelope = min_crypto::pair_envelope::seal(recipient, &[0x5E; 32], signed_lxmf);
     DataPacket::new(dest, envelope, CONTEXT_NONE).to_bytes()
 }
 

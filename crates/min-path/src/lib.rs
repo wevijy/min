@@ -289,7 +289,7 @@ impl PathTable {
                 // core-only предшественнике (обычный случай после A5) ветка
                 // уходила в `_ => public_identity` и брала ключ той визитки,
                 // которая пришла последней, — то есть чужой ключ уезжал в
-                // `min_crypto::encrypt` как ключ адресата. На диске такого не
+                // `min_crypto::pair_envelope::seal` как ключ адресата. На диске такого не
                 // было никогда: `DO UPDATE SET` там не содержит
                 // `identity_pub`.
                 let kept =
@@ -824,7 +824,7 @@ mod tests {
     /// `DO UPDATE SET`), и до фикса оно зеркалило не то правило.
     ///
     /// Что ломалось без него: `path_entry.public_identity` уходит прямо в
-    /// `min_crypto::encrypt(&recipient_pub, …)`, поэтому подмена ключа —
+    /// `min_crypto::pair_envelope::seal(&recipient_pub, …)`, поэтому подмена ключа —
     /// потеря конфиденциальности, а не отказ.
     #[test]
     fn core_only_announce_never_rebinds_a_known_identity() {

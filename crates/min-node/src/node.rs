@@ -7236,8 +7236,8 @@ async fn send_delivery_acks<T: Transport>(
 ///
 /// PQ-BODY-1 P1a: полный wire-паритет 1-1 тела с opportunistic `SendLxmf`
 /// (ttl/reply/малое вложение через `build_with_attachments`). `title` НЕ
-/// едет на wire — так же, как opportunistic (`build_lxmf_datapacket`
-/// игнорит `_title`; title = локальное поле outbox).
+/// едет на wire — так же, как на single-packet пути (title = локальное
+/// поле outbox).
 /// **`PKT-F12-mtu-policy`:** raw `lxmf_wire` >
 /// [`crate::sender::SECURE_BODY_LXMF_MAX`] выбирает ТРАНСПОРТ — тело едет
 /// Resource'ом поверх того же secure-Link'а, тем же MLS-шифротекстом; тихого
@@ -10836,7 +10836,7 @@ impl<'a> MetaResourcePush<'a> {
 /// приёмная сторона у собранного Resource'а уже есть и не меняется ни на
 /// байт (`ingest_link_lxmf` → `handle_incoming_group_meta`), потому что этим
 /// же путём сегодня приезжает обычный LXMF-Resource. Конверт
-/// `min_crypto::encrypt` здесь не нужен и был бы вреден: Link уже шифрует
+/// `min_crypto::pair_envelope::seal` здесь не нужен и был бы вреден: Link уже шифрует
 /// каждый part'ом (`seal_link`), а второй слой сделал бы склейку неразбираемой
 /// для приёмника.
 ///
@@ -11569,9 +11569,9 @@ async fn drive_bundle_wait<T: Transport>(
     bundle_relay::ask_storage_node(now, transport, events_tx, state).await;
 }
 
-/// REFACTOR-2: best-effort opportunistic LXMF hint send. Encrypts the already
-/// signed LXMF bytes to `recipient_pub` (AES-256-CBC envelope via
-/// `min_crypto::encrypt`), wraps in a `DataPacket{dest, CONTEXT_NONE}` and
+/// REFACTOR-2: best-effort opportunistic LXMF hint send. Seals the already
+/// signed LXMF bytes to `recipient_pub` under a pair
+/// (`pair_send::seal_for_peer`), wraps in a `DataPacket{dest, CONTEXT_NONE}` and
 /// hands it to the transport for broadcast. Per-site tracing stays at the
 /// call-site so it can carry site-specific fields (group/peer/role/etc).
 #[allow(clippy::too_many_arguments)]
@@ -11610,7 +11610,7 @@ async fn send_opportunistic<T: Transport>(
     push: &mut MetaResourcePush<'_>,
 ) -> OpportunisticSend {
     // ANNOUNCE-A5, fail-closed: адресату, известному только по слим-визитке,
-    // отправить нельзя ФИЗИЧЕСКИ, а не «нежелательно». `min_crypto::encrypt`
+    // отправить нельзя ФИЗИЧЕСКИ, а не «нежелательно». `min_crypto::pair_envelope::seal`
     // солит HKDF значением `recipient.hash()`, и у core-only identity это хеш
     // core-ключей, а не адрес: получатель солит своим настоящим хешем и
     // получает другой ключ ⇒ AEAD-тег не сходится. До A5 такого состояния не
@@ -11747,7 +11747,7 @@ async fn send_opportunistic<T: Transport>(
     // `ble::fragment`, потолок сборки 64 КиБ), потерей оно становится только
     // на RNS-интерфейсе с жёстким MTU 500 (LoRa/RNode). Уронить отправку
     // значило бы отказать пользователю в обычном групповом сообщении — то же
-    // решение и по той же причине, что `sender::pack_observed` на 1-1 пути.
+    // решение и по той же причине, что `sender::build_ratchet_datapacket` на 1-1 пути.
     // Нарезка крупного группового трафика Resource'ом — отдельный слайс.
     if let Err(e) = min_packet::mtu::ensure_relayable(&wire) {
         // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: с этого места превышение
