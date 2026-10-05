@@ -20,9 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
@@ -167,15 +165,15 @@ class MainActivity : FragmentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    // FT-net bug-3: IME исключён из root-инсета — окно и так
-                    // ресайзится под клавиатуру (adjustResize); без exclude
-                    // ime-инсет применялся дважды (контент уезжал на ~2 высоты
-                    // клавиатуры вверх, оставляя пустую полосу). Системные бары
-                    // и cutout инсетим как раньше (FT-7 edge-to-edge цел).
+                    // TASK-190: the root is the one owner of every inset,
+                    // the keyboard included. Under edge-to-edge the window
+                    // is not resized for the keyboard (`adjustResize` in the
+                    // manifest only stops the system from panning it), so
+                    // excluding the IME here left the field under the
+                    // keyboard. Screens add no inset of their own: a second
+                    // owner is the empty strip of FT-net bug-3.
                     Box(
-                        modifier = Modifier.windowInsetsPadding(
-                            WindowInsets.safeDrawing.exclude(WindowInsets.ime),
-                        ),
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
                     ) {
                     // MSGR-APPLOCK A3/A4: gate перекрывает ВЕСЬ UI пока
                     // PIN не введён. `lockEnabled` = snapshot-state поле

@@ -114,7 +114,7 @@ fun GroupChatScreen(
     }
 
     // FT-net4-6: открытие клавиатуры доводит список до низа. Padding НЕ
-    // трогаем (root уже инсетит safeDrawing.exclude(ime) — иначе пустая
+    // трогаем (root уже инсетит safeDrawing вместе с ime — иначе пустая
     // полоса, FT-net bug-3).
     // TASK-190: new messages are followed only from the bottom or when mine;
     // the first open jumps instead of animating through the history.
@@ -129,9 +129,9 @@ fun GroupChatScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        // FT-net bug-3: ime/nav-инсеты НЕ здесь — root инсетит system bars
-        // (safeDrawing minus ime), а под клавиатуру окно ресайзится. Дубль
-        // imePadding+navigationBarsPadding давал пустую полосу (как ChatScreen).
+        // FT-net bug-3: ime/nav-инсеты НЕ здесь — root инсетит safeDrawing
+        // вместе с клавиатурой (TASK-190). Дубль imePadding+navigationBarsPadding
+        // давал пустую полосу (как ChatScreen).
     ) {
         ScreenHeader(
             title = groupName,

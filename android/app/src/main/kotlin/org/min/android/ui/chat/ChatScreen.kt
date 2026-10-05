@@ -275,7 +275,7 @@ fun ChatScreen(
     // Ключ — id последнего сообщения (стабильно): `messages.size` нестабилен
     // (новый List-instance с тем же размером ре-триггерил эффект).
     // FT-net4-6: при открытии клавиатуры список доводится до низа. Padding НЕ
-    // трогаем (root уже инсетит safeDrawing.exclude(ime) — иначе пустая полоса).
+    // трогаем (root уже инсетит safeDrawing вместе с ime — иначе пустая полоса).
     // TASK-190: new messages are followed only from the bottom or when mine.
     FollowNewest(
         listState = listState,
