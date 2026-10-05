@@ -1428,8 +1428,16 @@ fn build_mls_welcome_relay_roundtrip_and_signed() {
     let carol_target = [9u8; DESTINATION_LEN]; // new member
     let welcome: Vec<u8> = (0..512u32).map(|i| (i ^ 0x55) as u8).collect();
     let gid = b"test-gid-32-bytes-padding-zzzzzz".to_vec();
-    let w = build_mls_welcome_relay(&alice, bob_dest, 7.0, &carol_target, &welcome, &gid)
-        .expect("fits the cap");
+    let w = build_mls_welcome_relay(
+        &alice,
+        bob_dest,
+        7.0,
+        &carol_target,
+        &welcome,
+        &gid,
+        &[bob_dest; crate::WELCOME_FORWARDERS],
+    )
+    .expect("fits the cap");
     let m = parse(&w).expect("parse relay");
     let relay = m.welcome_relay.clone().expect("welcome_relay parsed");
     assert_eq!(relay.target_dest_hash, carol_target);
@@ -1544,15 +1552,17 @@ fn build_mls_add_burst_golden_bytes() {
         &welcome,
         &group_id,
         &commit,
+        &[[0x11u8; DESTINATION_LEN]; crate::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
 
-    // Замер 2026-09-13; SHA-256 wire'а — целочисленными литералами.
-    const GOLDEN_WIRE_LEN: usize = 717;
+    // Замер 2026-10-05 (TASK-234: +3·24 Б адресов и 2 Б заголовка bin к
+    // 717 Б замера 2026-09-13); SHA-256 wire'а — целочисленными литералами.
+    const GOLDEN_WIRE_LEN: usize = 791;
     const GOLDEN_WIRE_SHA256: [u8; 32] = [
-        0xA0, 0x54, 0xEF, 0xFD, 0xB5, 0xAE, 0x60, 0xAA, 0xA1, 0xBD, 0x0D, 0x26, 0x88, 0xA9, 0xD3,
-        0xFC, 0xDB, 0x14, 0xA4, 0xF2, 0xAF, 0x7B, 0x01, 0x96, 0xB5, 0x48, 0x1E, 0x6C, 0xB8, 0x49,
-        0xC8, 0xF8,
+        0xC6, 0x42, 0xB8, 0x15, 0x95, 0xAF, 0x24, 0x3F, 0xFB, 0xBF, 0x23, 0xB4, 0xDF, 0xBF, 0x0C,
+        0x45, 0x6A, 0x4D, 0xF0, 0xB2, 0xD8, 0x23, 0x25, 0xD5, 0x7E, 0x4A, 0x3A, 0x18, 0x88, 0x40,
+        0xA5, 0xDD,
     ];
     assert_eq!(wire.len(), GOLDEN_WIRE_LEN, "длина wire'а сменилась");
     assert_eq!(
@@ -1739,6 +1749,7 @@ fn add_burst_wire_shape_read_independently() {
         &welcome,
         &group_id,
         &commit,
+        &[[0x11u8; DESTINATION_LEN]; crate::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
 
@@ -1769,10 +1780,19 @@ fn add_burst_wire_shape_read_independently() {
     assert_eq!(r.bin(), commit.as_slice(), "commit едет одним bin");
 
     assert_eq!(r.str(), MIN_MLS_WELCOME_RELAY_KEY);
-    assert_eq!(r.array_len(), 3, "relay-тройка: target, welcome, group_id");
+    assert_eq!(
+        r.array_len(),
+        4,
+        "relay: target, welcome, group_id, forwarders"
+    );
     assert_eq!(r.bin(), &target[..]);
     assert_eq!(r.bin(), welcome.as_slice());
     assert_eq!(r.bin(), group_id.as_slice());
+    assert_eq!(
+        r.bin(),
+        [[0x11u8; DESTINATION_LEN]; crate::WELCOME_FORWARDERS].concat(),
+        "TASK-234: the forwarders ride as one bin of fixed length"
+    );
 
     assert_eq!(
         r.i,
@@ -1838,16 +1858,33 @@ fn relay_and_burst_oversize_are_refused_at_build() {
     let huge_c: Vec<u8> = vec![0u8; (MAX_COMMIT_CARRIED_BYTES as usize) + 1];
     let gid = b"gid".to_vec();
     assert_eq!(
-        build_mls_welcome_relay(&alice, bob_dest, 1.0, &carol, &huge_w, &gid)
-            .expect_err("relay must refuse"),
+        build_mls_welcome_relay(
+            &alice,
+            bob_dest,
+            1.0,
+            &carol,
+            &huge_w,
+            &gid,
+            &[bob_dest; crate::WELCOME_FORWARDERS]
+        )
+        .expect_err("relay must refuse"),
         GroupMetaTooLarge::Welcome {
             len: huge_w.len(),
             cap: MAX_WELCOME_CARRIED_BYTES,
         },
     );
     assert_eq!(
-        build_mls_add_burst(&alice, bob_dest, 1.0, &carol, &huge_w, &gid, b"c")
-            .expect_err("burst must refuse an oversize Welcome"),
+        build_mls_add_burst(
+            &alice,
+            bob_dest,
+            1.0,
+            &carol,
+            &huge_w,
+            &gid,
+            b"c",
+            &[bob_dest; crate::WELCOME_FORWARDERS]
+        )
+        .expect_err("burst must refuse an oversize Welcome"),
         GroupMetaTooLarge::Welcome {
             len: huge_w.len(),
             cap: MAX_WELCOME_CARRIED_BYTES,
@@ -1857,8 +1894,17 @@ fn relay_and_burst_oversize_are_refused_at_build() {
     // снова два разных пакета, а не один, и терять его молча нельзя тем же
     // порядком.
     assert_eq!(
-        build_mls_add_burst(&alice, bob_dest, 1.0, &carol, b"w", &gid, &huge_c)
-            .expect_err("burst must refuse an oversize Commit"),
+        build_mls_add_burst(
+            &alice,
+            bob_dest,
+            1.0,
+            &carol,
+            b"w",
+            &gid,
+            &huge_c,
+            &[bob_dest; crate::WELCOME_FORWARDERS]
+        )
+        .expect_err("burst must refuse an oversize Commit"),
         GroupMetaTooLarge::Commit {
             len: huge_c.len(),
             cap: MAX_COMMIT_CARRIED_BYTES,
@@ -1908,8 +1954,17 @@ fn between_the_two_caps_only_the_carried_parse_sees_the_field() {
 
     // Залп — та же пара в одном сообщении, и тройка relay'я живёт по тому же
     // правилу (её declared-span гейт тоже двигается вместе с потолком).
-    let burst =
-        build_mls_add_burst(&alice, bob_dest, 1.0, &carol, &w, &gid, &c).expect("burst builds");
+    let burst = build_mls_add_burst(
+        &alice,
+        bob_dest,
+        1.0,
+        &carol,
+        &w,
+        &gid,
+        &c,
+        &[bob_dest; crate::WELCOME_FORWARDERS],
+    )
+    .expect("burst builds");
     let strict = parse(&burst).expect("parse");
     assert!(strict.welcome_relay.is_none() && strict.mls_commit.is_none());
     let carried = parse_carried(&burst).expect("parse_carried");

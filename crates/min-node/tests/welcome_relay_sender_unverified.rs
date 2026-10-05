@@ -114,6 +114,7 @@ async fn a_stranger_can_drive_a_members_relay() {
         &carol_dest,
         &welcome_bytes,
         &gid,
+        &[lxmf_dest(&bob); min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse relay");

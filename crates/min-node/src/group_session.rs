@@ -5724,6 +5724,17 @@ impl GroupRegistry {
         removed
     }
 
+    /// TASK-234: `target_cred` has not acked the Welcome that added it to
+    /// `group_id` yet — queued, but maybe not joined, and so unable to
+    /// forward a Welcome (arm (4b) forwards only for its own groups).
+    pub fn awaits_welcome_ack(&self, group_id: &[u8], target_cred: &[u8]) -> bool {
+        self.outstanding_fanouts.get(group_id).is_some_and(|queue| {
+            queue
+                .iter()
+                .any(|o| o.target_cred == target_cred && matches!(o.kind, FanoutKind::Welcome(_)))
+        })
+    }
+
     /// GROUP-FS F6 S3: tick — вернуть `(retries, expired)`.
     /// • retries: outstandings, которые надо переслать прямо сейчас
     ///   (`last_sent_ms + RETRY_MIN <= now_ms`). На вызывающей стороне

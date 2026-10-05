@@ -409,6 +409,20 @@ too large", if either of these is over its cap:
 
 ## 8. Joining by Welcome
 
+### 8.0 Delivery
+
+The owner sends one add burst (`min:mls_commit` + `min:mls_welcome_relay`)
+with the same payload to every recipient, the newcomer included. The relay
+field is `[target, welcome, group_id, forwarders]`; `forwarders` holds
+exactly `WELCOME_FORWARDERS` (3) addresses, chosen at random for each join
+among the burst's other recipients, members who acked their own Welcome
+first, and padded by repetition. A recipient that is not the target
+forwards the Welcome as a plain `min:mls_welcome` only if it is a member of
+the group and is named in `forwarders` (TASK-234: with every member
+forwarding, one join cost the group's size squared on the wire). Forwarding
+grants nothing: the newcomer reads the owner from the binding (below), not
+from whoever carried the Welcome.
+
 `Session::join_owned_group` MUST refuse a Welcome in any of these cases:
 
 - It has no owner binding (`MissingOwnerBinding`), or the binding is malformed.

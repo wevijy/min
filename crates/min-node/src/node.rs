@@ -700,6 +700,7 @@ type RetryBurstParts = (
     std::sync::Arc<[u8]>,
     std::sync::Arc<[u8]>,
     [u8; ADDRESS_LEN],
+    min_lxmf::WelcomeForwarders,
 );
 
 /// Приём Welcome'а: dedup → join (owner binding, F1a, TOFU-пин) → `GroupCreated`.
@@ -1260,6 +1261,21 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     );
                 }
                 burst_targets.extend(existing_targets.iter().cloned());
+                // TASK-234: one list for the whole burst, so every recipient
+                // still gets the same payload.
+                let (joined, queued): (Vec<_>, Vec<_>) =
+                    existing_targets.iter().partition(|(_, member_pub)| {
+                        !group_registry
+                            .awaits_welcome_ack(&out.group_id, &member_pub.sign_pub_bytes())
+                    });
+                let addresses = |members: Vec<&([u8; ADDRESS_LEN], _)>| -> Vec<[u8; ADDRESS_LEN]> {
+                    members.into_iter().map(|(dest, _)| *dest).collect()
+                };
+                let forwarders = crate::welcome_forwarders::pick(
+                    &addresses(joined),
+                    &addresses(queued),
+                    new_member_dest,
+                );
                 // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: растянуть залп во
                 // времени вместо одного синхронного broadcast всем
                 // адресатам разом — см. `GROUP_BURST_FANOUT_PACING`.
@@ -1275,6 +1291,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         &out.welcome_bytes,
                         &out.group_id,
                         &out.commit_bytes,
+                        &forwarders,
                     ) {
                         Ok(w) => w,
                         Err(e) => {
@@ -1696,6 +1713,16 @@ async fn dispatch_group_meta_fields<T: Transport>(
             );
             return true;
         }
+        // TASK-234: only the members the owner named forward; with every
+        // member forwarding, a join cost the group's size squared.
+        if !relay.forwarders.contains(&my_lxmf_dest_hash(me)) {
+            tracing::debug!(
+                target = %hex::encode(target),
+                group = %hex::encode(group_id),
+                "GROUP-FS F6 S4: welcome_relay — not named to forward",
+            );
+            return true;
+        }
         // HIT-only forward: lookup target в path_table. Если нет — drop
         // (другой member может зарелейнуть, либо S3 retry дотолкает позже).
         let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = path_table
@@ -1728,6 +1755,11 @@ async fn dispatch_group_meta_fields<T: Transport>(
         // (`can(actor_role, Invite, ...)`). Переносчик Commit'а не создаёт.
         // Если сужение когда-нибудь вернут — это решение про метаданные, а не
         // про доступ, и цену ему мерить той же рукой.
+        //
+        // TASK-234 (decision 2026-10-05) narrows who forwards for the wire's
+        // sake, still without reading a role: the owner names
+        // `WELCOME_FORWARDERS` recipients in the burst, and only they forward
+        // (the check below the membership one).
         let signed_lxmf =
             match min_lxmf::build_mls_welcome(me, dest_hash, now_f64, &relay.welcome_bytes) {
                 Ok(w) => w,
@@ -1749,6 +1781,9 @@ async fn dispatch_group_meta_fields<T: Transport>(
             push,
         )
         .await;
+        if let Some(sink) = tx {
+            sink.note_welcome_relay_forwarded();
+        }
         tracing::debug!(
             target = %hex::encode(dest_hash),
             group = %hex::encode(group_id),

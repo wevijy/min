@@ -12,6 +12,8 @@
 /// а не копия числа: `min-ffi` (и через него Kotlin) обязан жать картинку под
 /// ТУ ЖЕ границу, из которой считался бюджет пакета в `min-lxmf`.
 pub use min_lxmf::MAX_AVATAR_BYTES;
+/// TASK-234: how many members forward a newcomer's Welcome.
+pub use min_lxmf::WELCOME_FORWARDERS;
 
 pub mod announce_hold;
 pub mod announce_rate;
@@ -72,6 +74,7 @@ pub(crate) mod roster_prompts;
 pub mod sender;
 pub(crate) mod spool;
 pub mod stamp;
+pub(crate) mod welcome_forwarders;
 
 pub use clock::Clock;
 pub use events::{

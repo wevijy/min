@@ -288,7 +288,13 @@ pub struct WelcomeRelayRef {
     pub target_dest_hash: [u8; DESTINATION_LEN],
     pub welcome_bytes: Vec<u8>,
     pub group_id: Vec<u8>,
+    /// TASK-234: the members the owner named to forward this Welcome.
+    pub forwarders: WelcomeForwarders,
 }
+
+/// TASK-234: the members named to forward a Welcome, padded by repetition
+/// to [`WELCOME_FORWARDERS`](crate::WELCOME_FORWARDERS).
+pub type WelcomeForwarders = [[u8; DESTINATION_LEN]; crate::WELCOME_FORWARDERS];
 
 /// GROUP-ROLES S6c: тройка `(group_id, target_dest_hash, blocked)` из
 /// `fields[0xFD]["min:member_block"]`. Носитель signed admin-block-действия.

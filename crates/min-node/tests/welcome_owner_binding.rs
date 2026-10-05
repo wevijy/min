@@ -68,7 +68,10 @@ const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 ///
 /// TASK-170 step 6д: the scene seals under a pair, as the send path has since
 /// step 5: the pair hint adds 8 B (2385 → 2393).
-const OWNER_BURST_WIRE_B: usize = 2393;
+///
+/// TASK-234: the burst names its Welcome forwarders, 3 addresses of 24 B in
+/// one bin with a 2 B header: +74 B (2393 → 2467).
+const OWNER_BURST_WIRE_B: usize = 2467;
 
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,

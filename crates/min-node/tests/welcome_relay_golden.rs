@@ -56,6 +56,7 @@ fn welcome_relay_real_mls_welcome_roundtrip_byte_exact() {
         &carol_target,
         &welcome_bytes,
         &gid,
+        &[bob_relayer; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     let parsed = parse(&w).expect("parse relay wire");
@@ -81,6 +82,7 @@ fn welcome_relay_real_mls_signed_part_covers_relay_field() {
         &carol_target,
         &welcome_bytes,
         &gid,
+        &[bob_relayer; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     // Tamper: найти первый байт welcome'а на wire'е (после `min:mls_welcome_relay`

@@ -1972,9 +1972,12 @@ fn new_members_past_the_owners_busy_take_its_bundle_from_the_storage_node() {
     let pulls = members.iter().map(|m| m.pq_bundle_pull_started);
     let cached_bound: u64 = members.iter().map(|m| m.bundle_cached_bound).sum();
     let busy_sent: u64 = members.iter().map(|m| m.bundle_busy_sent).sum();
+    let forwarded: u64 = members.iter().map(|m| m.welcome_relay_forwarded).sum();
+    let pulls_total: u64 = pulls.clone().sum();
     println!(
         "delivered={delivered} A busy sent={} queued={} dropped ttl={} cap={} \
-         members: pulls max={:?} cached bound={cached_bound} busy sent={busy_sent}",
+         members: pulls max={:?} total={pulls_total} welcome forwards={forwarded} \
+         cached bound={cached_bound} busy sent={busy_sent}",
         a.bundle_busy_sent,
         a.needs_bundle_queued,
         a.needs_bundle_dropped_ttl,
@@ -1988,6 +1991,20 @@ fn new_members_past_the_owners_busy_take_its_bundle_from_the_storage_node() {
         pulls.clone().all(|n| n <= u64::from(NEW_MEMBERS) + 1),
         "a pull per other node at most: {:?}",
         pulls.collect::<Vec<_>>()
+    );
+    // TASK-234: only the named forwarders forward, at most k per join; each
+    // forward costs at most a pull on either side, plus A's bundle and one
+    // spare per member. Measured 2026-10-05: 54 forwards, 144 pulls; with
+    // every member forwarding (the check in arm (4b) off), 190 and 404.
+    let k = min_node::WELCOME_FORWARDERS as u64;
+    let joins = u64::from(NEW_MEMBERS);
+    assert!(
+        forwarded <= k * joins,
+        "{forwarded} Welcome forwards for {joins} joins"
+    );
+    assert!(
+        pulls_total <= (2 * k + 2) * joins,
+        "{pulls_total} pulls for {joins} joins"
     );
 }
 

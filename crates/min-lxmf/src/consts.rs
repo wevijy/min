@@ -346,13 +346,21 @@ pub const MAX_COMMIT_BYTES: u64 = 8192;
 pub const MAX_COMMIT_CARRIED_BYTES: u64 = 48 * 1024;
 
 /// GROUP-FS F6 S4: Welcome-relay — owner шлёт существующим членам
-/// `[target_dest_hash, welcome_bytes, group_id]`. Получатель (current-epoch
-/// member той же группы) форвардит `min:mls_welcome` к target_dest_hash.
-/// Form: msgpack `array[bin DESTINATION_LEN, bin ≤cap, bin ≤MAX_GROUP_ID_BYTES]`
-/// (`fields::parse_welcome_relay_slice`). Forge-protection: relay-payload
+/// `[target_dest_hash, welcome_bytes, group_id, forwarders]`. Получатель
+/// (current-epoch member той же группы), названный в `forwarders`, форвардит
+/// `min:mls_welcome` к target_dest_hash.
+/// Form: msgpack `array[bin DESTINATION_LEN, bin ≤cap, bin ≤MAX_GROUP_ID_BYTES,
+/// bin WELCOME_FORWARDERS·DESTINATION_LEN]` (`fields::parse_welcome_relay_slice`). Forge-protection: relay-payload
 /// принимается только от current-epoch member той же группы (group_id →
 /// group_registry membership-check).
 pub(crate) const MIN_MLS_WELCOME_RELAY_KEY: &str = "min:mls_welcome_relay";
+
+/// TASK-234: how many members the owner names to forward a newcomer's
+/// Welcome. Every member forwarding made a join cost the group's size
+/// squared on the wire; k named ones make it O(k). The list always holds
+/// exactly this many addresses, so the burst stays one length for every
+/// recipient whatever the group's size.
+pub const WELCOME_FORWARDERS: usize = 3;
 
 /// GROUP-FS F5: MLS application-message — атомарная пара
 /// `(group_id_bytes, ciphertext_bytes)`. Encode в

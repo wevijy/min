@@ -273,22 +273,37 @@ pub(crate) fn parse_group_msg_slice(bytes: &[u8]) -> Option<GroupMessageRef> {
 }
 
 /// GROUP-FS F6 S4: `[target_dest_hash bin 24, welcome_bytes bin ≤cap,
-/// group_id bin ≤cap]`. Любой структурный сбой ⇒ `None` (forward-compat).
+/// group_id bin ≤cap, forwarders bin WELCOME_FORWARDERS·DESTINATION_LEN]`. Любой структурный сбой ⇒ `None` (forward-compat).
 /// Размерные cap'ы: target ровно [`DESTINATION_LEN`] байт; welcome ≤ `cap`
 /// (от носителя, см. [`parse_welcome_slice`]); group_id ≤
 /// `MAX_GROUP_ID_BYTES`.
 pub(crate) fn parse_welcome_relay_slice(bytes: &[u8], cap: u64) -> Option<WelcomeRelayRef> {
-    if bytes.len() as u64 > cap + DESTINATION_LEN as u64 + MAX_GROUP_ID_BYTES + 32 {
+    const FORWARDERS_LEN: usize = WELCOME_FORWARDERS * DESTINATION_LEN;
+    if bytes.len() as u64
+        > cap + DESTINATION_LEN as u64 + MAX_GROUP_ID_BYTES + FORWARDERS_LEN as u64 + 32
+    {
         return None;
     }
     let mut c = Cursor::new(bytes);
-    if rmp::decode::read_array_len(&mut c).ok()? != 3 {
+    if rmp::decode::read_array_len(&mut c).ok()? != 4 {
         return None;
     }
+    let target_dest_hash = read_exact_bin::<DESTINATION_LEN>(&mut c)?;
+    let welcome_bytes = read_capped_nonempty(&mut c, cap)?;
+    let group_id = read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?;
+    let packed = read_exact_bin::<FORWARDERS_LEN>(&mut c)?;
+    let mut forwarders = [[0u8; DESTINATION_LEN]; WELCOME_FORWARDERS];
+    for (slot, chunk) in forwarders
+        .iter_mut()
+        .zip(packed.chunks_exact(DESTINATION_LEN))
+    {
+        slot.copy_from_slice(chunk);
+    }
     Some(WelcomeRelayRef {
-        target_dest_hash: read_exact_bin::<DESTINATION_LEN>(&mut c)?,
-        welcome_bytes: read_capped_nonempty(&mut c, cap)?,
-        group_id: read_capped_nonempty(&mut c, MAX_GROUP_ID_BYTES)?,
+        target_dest_hash,
+        welcome_bytes,
+        group_id,
+        forwarders,
     })
 }
 

@@ -936,6 +936,13 @@ impl EventSink {
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
+    /// TASK-234: this node forwarded a newcomer's Welcome.
+    pub(crate) fn note_welcome_relay_forwarded(&self) {
+        self.metrics
+            .welcome_relay_forwarded
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn note_opportunistic_released(&self, count: usize) {
         if count == 0 {
             return;

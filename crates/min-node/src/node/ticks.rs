@@ -1399,9 +1399,35 @@ pub(super) async fn on_group_pending<T: Transport>(
             {
                 return None;
             }
+            // TASK-234: the forwarders come from this retry's own
+            // recipients — a member that already acked gets no burst, so
+            // naming it would name nobody.
+            let mut joined: Vec<[u8; ADDRESS_LEN]> = Vec::new();
+            let mut queued: Vec<[u8; ADDRESS_LEN]> = Vec::new();
+            for o in retries.iter().filter(|o| {
+                matches!(o.kind, crate::group_session::FanoutKind::Commit(_))
+                    && o.group_id == r.group_id
+                    && o.target_epoch == r.target_epoch
+            }) {
+                let Some(dest) = state.path_table.destinations().find_map(|(d, entry)| {
+                    (entry.public_identity.sign_pub_bytes().as_slice() == o.target_cred.as_slice())
+                        .then_some(*d)
+                }) else {
+                    continue;
+                };
+                if state
+                    .group_registry
+                    .awaits_welcome_ack(&r.group_id, &o.target_cred)
+                {
+                    queued.push(dest);
+                } else {
+                    joined.push(dest);
+                }
+            }
+            let forwarders = crate::welcome_forwarders::pick(&joined, &queued, &newcomer_dest);
             Some((
                 (r.group_id.clone(), r.target_epoch),
-                (w.clone(), commit, newcomer_dest),
+                (w.clone(), commit, newcomer_dest, forwarders),
             ))
         })
         .collect();
@@ -1438,7 +1464,7 @@ pub(super) async fn on_group_pending<T: Transport>(
             .rides_the_add_burst()
             .then(|| retry_burst.get(&(retry.group_id.clone(), retry.target_epoch)))
             .flatten();
-        let built = if let Some((w, c, target)) = burst_parts {
+        let built = if let Some((w, c, target, forwarders)) = burst_parts {
             min_lxmf::build_mls_add_burst(
                 me,
                 dest_hash,
@@ -1447,6 +1473,7 @@ pub(super) async fn on_group_pending<T: Transport>(
                 w,
                 &retry.group_id,
                 c,
+                forwarders,
             )
         } else {
             match &retry.kind {

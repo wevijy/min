@@ -315,6 +315,7 @@ fn carried_caps_fit_the_segmented_carrier() {
         &welcome,
         &group_id,
         &commit,
+        &[dest; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("сборщик обязан выпускать залп РОВНО на своих потолках");
 
@@ -327,7 +328,8 @@ fn carried_caps_fit_the_segmented_carrier() {
         parts_needed(signed.len(), min_node::GROUP_META_FRAG_CHUNK_BYTES) + 1,
     );
     // 220, а не 218: Welcome на потолке длиннее 65 535 Б и стоит в bin32.
-    assert_eq!(overhead, 220, "накладные залпа над Welcome+Commit (замер)");
+    // TASK-234: +74 Б списка пересыльщиков (3 × 24 Б одним bin).
+    assert_eq!(overhead, 294, "накладные залпа над Welcome+Commit (замер)");
 
     // Одна часть уходит под паритет — её и добавляем к данным.
     let parts = parts_needed(signed.len(), min_node::GROUP_META_FRAG_CHUNK_BYTES) + 1;

@@ -225,6 +225,7 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
         &scene.carol_dest,
         &scene.welcome_for_carol,
         &scene.gid,
+        &[scene.carol_dest; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     let bob_pub = scene.bob.public();

@@ -86,6 +86,7 @@ fn make_welcome_relay_outcome(
         &target_dest,
         welcome_bytes,
         group_id,
+        &[recipient; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse relay");

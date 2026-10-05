@@ -4,6 +4,15 @@
 #[allow(unused_imports)]
 use crate::*;
 
+/// The `min:mls_welcome_relay` field: target, Welcome, group id and, since
+/// TASK-234, the members named to forward it.
+pub(crate) type WelcomeRelayArg<'a> = (
+    &'a [u8; DESTINATION_LEN],
+    &'a [u8],
+    &'a [u8],
+    &'a WelcomeForwarders,
+);
+
 /// msgpack-кодирование `[timestamp_f64, title_bin, content_bin, fields_map]`.
 /// Используется как для signed_part, так и для wire payload — идентичные байты.
 /// `fields` = `{}` (нет Min-полей) либо `{0xFD: <meta>}` где `meta` —
@@ -45,7 +54,7 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) mls_welcome: Option<&'a [u8]>,
     pub(crate) mls_commit: Option<&'a [u8]>,
     pub(crate) group_msg: Option<(&'a [u8], &'a [u8])>,
-    pub(crate) welcome_relay: Option<(&'a [u8; DESTINATION_LEN], &'a [u8], &'a [u8])>,
+    pub(crate) welcome_relay: Option<WelcomeRelayArg<'a>>,
     pub(crate) mls_left: Option<&'a [u8]>,
     pub(crate) mls_kicked: Option<&'a [u8]>,
     pub(crate) qr_invite_token: Option<&'a [u8]>,
@@ -234,10 +243,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // MAX_GROUP_ID_BYTES; gid пустой ⇒ невалидно. Длину welcome'а этот
     // предикат больше НЕ решает (`GROUP-SIZE-CEILING-IS-SILENT`): её меряет
     // `check_welcome_len` и отвечает отказом, а не вырезанным полем.
-    let relay: Option<(&[u8; DESTINATION_LEN], &[u8], &[u8])> =
-        welcome_relay.filter(|(_, w, g)| {
-            !w.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES && !g.is_empty()
-        });
+    let relay: Option<WelcomeRelayArg<'_>> = welcome_relay.filter(|(_, w, g, _)| {
+        !w.is_empty() && (g.len() as u64) <= MAX_GROUP_ID_BYTES && !g.is_empty()
+    });
     // GROUP-FS F8 S2: mls_left — raw group_id bytes, cap MAX_GROUP_ID_BYTES,
     // непустой. Невалид ⇒ молча НЕ выписываем (forward-compat).
     let left: Option<&[u8]> =
@@ -346,10 +354,16 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     if let Some(c) = commit {
         meta.push((MIN_MLS_COMMIT_KEY, MetaVal::Bin(c)));
     }
-    if let Some((target, w, g)) = relay {
+    let forwarders_packed: Option<Vec<u8>> = relay.map(|(_, _, _, f)| f.concat());
+    if let (Some((target, w, g, _)), Some(packed)) = (relay, forwarders_packed.as_deref()) {
         meta.push((
             MIN_MLS_WELCOME_RELAY_KEY,
-            MetaVal::Arr(vec![MetaVal::Bin(target), MetaVal::Bin(w), MetaVal::Bin(g)]),
+            MetaVal::Arr(vec![
+                MetaVal::Bin(target),
+                MetaVal::Bin(w),
+                MetaVal::Bin(g),
+                MetaVal::Bin(packed),
+            ]),
         ));
     }
     if let Some(g) = left {

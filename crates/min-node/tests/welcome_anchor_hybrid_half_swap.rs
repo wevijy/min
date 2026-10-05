@@ -250,6 +250,7 @@ async fn build_scene() -> Scene {
         &out_c.welcome_bytes,
         &gid,
         &out_c.commit_bytes,
+        &[bob_dest; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     let parsed = min_lxmf::parse(&burst).expect("parse burst");

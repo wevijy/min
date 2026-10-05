@@ -61,6 +61,7 @@ fn burst_wire_len(welcome_len: usize, commit_len: usize) -> usize {
         &welcome,
         &[0x55u8; 16],
         &commit,
+        &[dest; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     let envelope = seal_under_pair(&recipient.public(), &lxmf);
@@ -88,8 +89,9 @@ fn add_burst_never_fits_one_packet() {
     );
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: 123 B less than with the owner
     // anchor this measurement used to carry (2031 / 3387). TASK-170 step 6д:
-    // sealed under a pair, as the send path is, +8 B of pair hint.
-    assert_eq!((b2, b6), (1916, 3272), "залп на проводе: 2 / 6 членов");
+    // sealed under a pair, as the send path is, +8 B of pair hint. TASK-234:
+    // +74 B for the named forwarders (3 × 24 B in one bin).
+    assert_eq!((b2, b6), (1990, 3346), "залп на проводе: 2 / 6 членов");
     assert!(
         b2 > budget * 4,
         "минимальный залп {b2} Б обязан быть кратно за бюджетом {budget}",
@@ -104,8 +106,9 @@ fn add_burst_takes_a_handful_of_resource_parts() {
     let b2 = burst_wire_len(WELCOME_ARTIFACT_2, COMMIT_ARTIFACT_2);
     let b6 = burst_wire_len(WELCOME_ARTIFACT_6, COMMIT_ARTIFACT_6);
     assert_eq!(
+        // TASK-234: the forwarders' 74 B tip the 6-member burst over a part.
         (b2.div_ceil(sdu), b6.div_ceil(sdu)),
-        (5, 8),
+        (5, 9),
         "частей Resource'а на залп: 2 / 6 членов при SDU {sdu}",
     );
 }

@@ -581,6 +581,7 @@ pub fn build_mls_welcome_relay(
     target_dest_hash: &[u8; DESTINATION_LEN],
     welcome_bytes: &[u8],
     group_id: &[u8],
+    forwarders: &WelcomeForwarders,
 ) -> Result<Vec<u8>, GroupMetaTooLarge> {
     build_mls_welcome_relay_inner(
         source,
@@ -589,10 +590,12 @@ pub fn build_mls_welcome_relay(
         target_dest_hash,
         welcome_bytes,
         group_id,
+        forwarders,
         None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_mls_welcome_relay_inner(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -600,6 +603,7 @@ pub(crate) fn build_mls_welcome_relay_inner(
     target_dest_hash: &[u8; DESTINATION_LEN],
     welcome_bytes: &[u8],
     group_id: &[u8],
+    forwarders: &WelcomeForwarders,
     commit_bytes: Option<&[u8]>,
 ) -> Result<Vec<u8>, GroupMetaTooLarge> {
     check_welcome_len(welcome_bytes)?;
@@ -609,7 +613,7 @@ pub(crate) fn build_mls_welcome_relay_inner(
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         mls_commit: commit_bytes,
-        welcome_relay: Some((target_dest_hash, welcome_bytes, group_id)),
+        welcome_relay: Some((target_dest_hash, welcome_bytes, group_id, forwarders)),
         ..Default::default()
     });
     Ok(assemble_signed_wire(source, destination_hash, &payload))
@@ -631,6 +635,10 @@ pub(crate) fn build_mls_welcome_relay_inner(
 ///
 /// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the burst carries no owner field; the
 /// newcomer reads the owner from the binding inside the Welcome.
+///
+/// TASK-234: `forwarders` names the members who forward the Welcome to the
+/// newcomer; the rest only apply the Commit.
+#[allow(clippy::too_many_arguments)]
 pub fn build_mls_add_burst(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -639,6 +647,7 @@ pub fn build_mls_add_burst(
     welcome_bytes: &[u8],
     group_id: &[u8],
     commit_bytes: &[u8],
+    forwarders: &WelcomeForwarders,
 ) -> Result<Vec<u8>, GroupMetaTooLarge> {
     build_mls_welcome_relay_inner(
         source,
@@ -647,6 +656,7 @@ pub fn build_mls_add_burst(
         target_dest_hash,
         welcome_bytes,
         group_id,
+        forwarders,
         Some(commit_bytes),
     )
 }

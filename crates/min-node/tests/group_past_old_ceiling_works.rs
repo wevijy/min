@@ -109,6 +109,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
             &out.welcome_bytes,
             &gid,
             &out.commit_bytes,
+            &[src; min_lxmf::WELCOME_FORWARDERS],
         )
         .expect("залп обязан собираться за прежним потолком");
         let added = Added {
@@ -255,6 +256,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
         &out.welcome_bytes,
         &gid,
         &out.commit_bytes,
+        &[extra_src; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("залп");
     let parsed = min_lxmf::parse_carried(&burst).expect("parse burst");

@@ -324,6 +324,7 @@ async fn relay_form_addressed_to_us_is_closed_by_the_same_check() {
         &scene.carol_dest,
         &welcome,
         &scene.gid,
+        &[scene.carol_dest; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
 
@@ -344,6 +345,7 @@ async fn relay_form_addressed_to_us_is_closed_by_the_same_check() {
         &scene.carol_dest,
         &scene.welcome_for_carol,
         &scene.gid,
+        &[scene.carol_dest; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     let handled = feed_carol(&mut scene, &owners, &bob_pub).await;

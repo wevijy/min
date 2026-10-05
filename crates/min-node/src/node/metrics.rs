@@ -486,6 +486,9 @@ pub struct Metrics {
     /// Считаются ОТПРАВКИ, а не пиры — по той же причине, что у
     /// [`Self::opportunistic_dropped_no_path`].
     pub opportunistic_released: AtomicU64,
+    /// TASK-234: newcomers' Welcomes this node forwarded as a named
+    /// forwarder (`node.rs` arm (4b)).
+    pub welcome_relay_forwarded: AtomicU64,
     /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: сколько придержанных отправок
     /// НЕ выпущено на событии привязки, потому что bound-identity не
     /// собралась, — очередь при этом цела и ждёт двигателя.
@@ -1011,6 +1014,7 @@ impl Metrics {
                 .opportunistic_dropped_expired
                 .load(Ordering::Relaxed),
             opportunistic_released: self.opportunistic_released.load(Ordering::Relaxed),
+            welcome_relay_forwarded: self.welcome_relay_forwarded.load(Ordering::Relaxed),
             opportunistic_release_deferred: self
                 .opportunistic_release_deferred
                 .load(Ordering::Relaxed),
@@ -1292,6 +1296,8 @@ pub struct MetricsSnapshot {
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).
     pub opportunistic_dropped_expired: u64,
     pub opportunistic_released: u64,
+    /// TASK-234 (see the field of the same name on [`Metrics`]).
+    pub welcome_relay_forwarded: u64,
     pub opportunistic_release_deferred: u64,
     pub opportunistic_restore_refused: u64,
     pub held_inbound_restore_refused: u64,

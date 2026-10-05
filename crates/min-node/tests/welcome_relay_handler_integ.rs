@@ -212,6 +212,7 @@ fn make_lxmf_outcome_with_relay(
         &target_dest,
         welcome_bytes,
         group_id,
+        &[recipient; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse relay");
@@ -272,6 +273,53 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
         "DataPacket destination = Carol'ин dest_hash у КАЖДОГО кадра нарезки",
     );
     let _ = fx.gid;
+}
+
+/// TASK-234: a member the owner did not name among the forwarders forwards
+/// nothing — only the named few spend the wire.
+#[tokio::test]
+async fn a_member_the_owner_did_not_name_does_not_forward() {
+    let mut fx = make_fixture();
+    let mut bob_path = PathTable::new();
+    seed_path(&mut bob_path, &fx.carol.public(), fx.carol_dest);
+    seed_path(&mut bob_path, &fx.alice.public(), fx.alice_dest);
+    let (transport, broadcasts) = MockTransport::new();
+    let (events_tx, _events_rx) = mpsc::channel(16);
+
+    let someone_else = [0x77u8; ADDRESS_LEN];
+    let wire = min_lxmf::build_mls_welcome_relay(
+        &fx.alice,
+        fx.bob_dest,
+        5.0,
+        &fx.carol_dest,
+        &fx.welcome_bytes_for_carol,
+        &fx.gid,
+        &[someone_else; min_lxmf::WELCOME_FORWARDERS],
+    )
+    .expect("fits the cap");
+    let parsed = min_lxmf::parse(&wire).expect("parse relay");
+    min_lxmf::verify(&parsed, &fx.alice.public(), &wire).expect("verify");
+    let outcome = LxmfOutcome::from_parsed(parsed, true);
+
+    let handled = handle_incoming_group_meta_paired(
+        min_node::Clock::real(),
+        &Some(min_node::EventSink::test(events_tx.clone())),
+        &mut fx.bob_store,
+        &fx.bob,
+        &transport,
+        &bob_path,
+        &mut fx.bob_reg,
+        &mut common::scene_pairs(&fx.bob, &bob_path),
+        &outcome,
+        &mut Default::default(),
+    )
+    .await;
+    assert!(handled, "relay arm matched");
+    assert_eq!(
+        common::group_meta_messages(&broadcasts.lock().unwrap(), &fx.carol, &fx.bob.public()).len(),
+        0,
+        "Bob is not named, so Carol gets no copy from him"
+    );
 }
 
 /// D4a: the relayer forwards the owner's Welcome bytes unchanged as a plain
@@ -475,6 +523,7 @@ fn make_add_burst_outcome(
         welcome_bytes,
         group_id,
         commit_bytes,
+        &[recipient; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
     let parsed = min_lxmf::parse(&wire).expect("parse add-burst");
@@ -673,6 +722,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
         &big_welcome,
         &fx.gid,
         &fx.commit_bytes_for_bob,
+        &[fx.bob_dest; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("залп обязан собираться под носимым потолком");
     // Контроль прибора: строгий разбор этого же залпа поля НЕ видит — значит
