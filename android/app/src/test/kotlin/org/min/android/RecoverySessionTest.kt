@@ -51,8 +51,13 @@ class RecoverySessionTest {
 
     private fun lockOf(s: FakeStore) = AppLockVault(s, FakeSealer(), sleeper = {})
 
-    private fun session(s: FakeStore = FakeStore()) =
-        RecoverySession(s, lockOf(s)) { blob, pw -> blob == blobOf(pw) }
+    private fun session(s: FakeStore = FakeStore(), slept: MutableList<Long> = mutableListOf()) =
+        RecoverySession(
+            s,
+            lockOf(s),
+            opens = { blob, pw -> blob == blobOf(pw) },
+            sleeper = { slept += it },
+        )
 
     @Test
     fun fresh_session_requires_false_not_set() {
@@ -166,5 +171,54 @@ class RecoverySessionTest {
         val rs = session()
         assertEquals(RecoverySession.Proof.NONE, rs.proof())
         assertTrue(rs.authenticate(""))
+    }
+
+    /**
+     * TASK-213 (AUDIT-3): the RecoveryGate kept its failure counter in
+     * `remember`, so killing the app reset the throttle to zero. The counter
+     * now lives in the store and is raised before the pause and the attempt
+     * (the AppLockVault.verify order), so a kill mid-attempt still counts.
+     */
+    @Test
+    fun reauth_failures_persist_across_sessions_and_raise_the_pause() = runTest {
+        val s = FakeStore()
+        val slept = mutableListOf<Long>()
+        val first = session(s, slept)
+        assertEquals(0, first.reauthFailures())
+        assertNull(first.throttledReauth { null })
+        assertNull(first.throttledReauth { null })
+        assertEquals(2, first.reauthFailures())
+
+        // A new process: a fresh session over the same prefs.
+        val second = session(s, slept)
+        assertEquals("the counter survives a restart", 2, second.reauthFailures())
+        var attempted = false
+        assertNull(second.throttledReauth { attempted = true; null })
+        assertTrue("the attempt itself ran", attempted)
+        // Pauses follow the curve from the prior count: 0, 1, 2 failures.
+        assertEquals(
+            listOf(0L, 1, 2).map { AppLockCrypto.throttleDelayMs(it.toInt()) },
+            slept,
+        )
+        assertEquals(3, second.reauthFailures())
+    }
+
+    @Test
+    fun reauth_counter_is_raised_before_the_attempt_runs() = runTest {
+        val s = FakeStore()
+        val rs = session(s)
+        var seen = -1
+        rs.throttledReauth { seen = rs.reauthFailures(); null }
+        assertEquals("a kill during the attempt must still count it", 1, seen)
+    }
+
+    @Test
+    fun a_successful_reauth_resets_the_counter() = runTest {
+        val s = FakeStore()
+        val rs = session(s)
+        rs.throttledReauth { null }
+        rs.throttledReauth { null }
+        assertEquals("dek", rs.throttledReauth { "dek" })
+        assertEquals(0, rs.reauthFailures())
     }
 }
