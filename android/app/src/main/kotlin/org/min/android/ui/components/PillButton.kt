@@ -3,7 +3,6 @@ package org.min.android.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -12,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -26,7 +26,7 @@ fun PillButton(
     primary: Boolean = false,
     enabled: Boolean = true,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = MinShapes.button
     val pad = PaddingValues(horizontal = 18.dp, vertical = 12.dp)
     if (primary) {
         Button(

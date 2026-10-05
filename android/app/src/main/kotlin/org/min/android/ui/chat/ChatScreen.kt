@@ -30,7 +30,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +83,7 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.NoSearchResults
 import org.min.android.ui.components.rememberSearch
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
 
@@ -504,7 +504,7 @@ fun ChatScreen(
                             .fillMaxHeight()
                             .background(
                                 MaterialTheme.colorScheme.primary,
-                                RoundedCornerShape(2.dp),
+                                MinShapes.bar,
                             ),
                     )
                     Text(
@@ -972,9 +972,9 @@ private fun ChatInputBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(26.dp))
+            .clip(MinShapes.inputBar)
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-            .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(26.dp))
+            .border(1.dp, MaterialTheme.minColors.border, MinShapes.inputBar)
             .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1022,7 +1022,7 @@ private fun ChatInputBar(
             modifier = Modifier.weight(1f),
             placeholder = { Text(hint) },
             maxLines = 4,
-            shape = RoundedCornerShape(20.dp),
+            shape = MinShapes.inputField,
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = Color.Transparent,
                 unfocusedContainerColor = Color.Transparent,
@@ -1165,7 +1165,7 @@ private fun DatePill(label: String) {
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(13.dp))
+                .clip(MinShapes.toggle)
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
                 .padding(horizontal = 13.dp, vertical = 4.dp),
         ) {
@@ -1204,7 +1204,7 @@ private fun ChatSearchBar(
             modifier = Modifier.weight(1f),
             singleLine = true,
             placeholder = { Text(stringResource(R.string.chat_search_hint)) },
-            shape = RoundedCornerShape(20.dp),
+            shape = MinShapes.inputField,
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = Color.Transparent,
                 unfocusedContainerColor = Color.Transparent,

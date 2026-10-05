@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +46,7 @@ import org.min.android.ui.components.PillButton
 import org.min.android.ui.components.SecretOnScreen
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -225,7 +225,7 @@ private fun Step0(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(MinShapes.card)
                 .background(MaterialTheme.colorScheme.surface)
                 .switchRow(on = highSecurity, onChange = onHighSecurity)
                 .padding(14.dp),
@@ -276,7 +276,7 @@ private fun StepBackup(phrase: String) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(MinShapes.card)
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +36,7 @@ import org.min.android.InviteUri
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.PillButton
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -101,7 +101,7 @@ fun NewChatDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = MinShapes.dialog,
             color = MaterialTheme.colorScheme.surface,
         ) {
             // TASK-190: in landscape or at font scale 1.3 the dialog is taller

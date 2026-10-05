@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,6 +26,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
 
@@ -131,7 +131,7 @@ fun VoicePlayerChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(MinShapes.inBubbleChip)
             .background(MaterialTheme.minColors.surface2)
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {

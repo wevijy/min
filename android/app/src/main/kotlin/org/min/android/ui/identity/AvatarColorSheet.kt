@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -58,6 +57,8 @@ import org.min.android.ui.components.AvatarColor
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.components.nameHue
 import org.min.android.ui.components.wheelPick
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinShapes
 
 private val WHEEL_SIZE = 200.dp
 
@@ -148,7 +149,7 @@ private fun AutoButton(selected: Boolean, onClick: () -> Unit) {
     val label = stringResource(R.string.profile_avatar_color_auto)
     Box(
         modifier = Modifier
-            .size(48.dp)
+            .size(MinDimens.touchTarget)
             .then(
                 if (selected) {
                     Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
@@ -233,12 +234,12 @@ private fun LightnessSlider(draft: AvatarColor, onChange: (Int) -> Unit) {
     val track = Brush.horizontalGradient(
         listOf(10, 50, 90).map { Color.hsl(draft.h.toFloat(), draft.s / 100f, it / 100f) },
     )
-    Box(modifier = Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = Modifier.fillMaxWidth().height(MinDimens.touchTarget), contentAlignment = Alignment.Center) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(28.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(MinShapes.sliderTrack)
                 .background(track),
         )
         Slider(

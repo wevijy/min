@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -20,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import org.min.android.ui.theme.MinMotion
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -39,7 +40,7 @@ fun Toggle(
     enabled: Boolean = true,
     onChange: ((Boolean) -> Unit)? = null,
 ) {
-    val knobX by animateDpAsState(if (on) 21.dp else 3.dp, label = "knob")
+    val knobX by animateDpAsState(if (on) 21.dp else 3.dp, animationSpec = MinMotion.state(), label = "knob")
     val bg =
         if (on) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.surface2
     val knobColor =
@@ -66,7 +67,7 @@ fun Toggle(
         Box(
             modifier = Modifier
                 .size(44.dp, 26.dp)
-                .clip(RoundedCornerShape(13.dp))
+                .clip(MinShapes.toggle)
                 .background(bg),
         ) {
             Box(

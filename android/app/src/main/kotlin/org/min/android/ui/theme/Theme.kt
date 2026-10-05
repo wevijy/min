@@ -226,6 +226,7 @@ fun MinTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = typography,
+            shapes = MinMaterialShapes,
             content = content,
         )
     }

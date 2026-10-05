@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -62,6 +61,7 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
 import uniffi.min_ffi.FfiRosterRole
@@ -452,9 +452,9 @@ private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(MinShapes.post)
                 .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(12.dp))
+                .border(1.dp, MaterialTheme.minColors.border, MinShapes.post)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             // G-S1 attribution: «Bob:» если post пришёл через owner-relay.

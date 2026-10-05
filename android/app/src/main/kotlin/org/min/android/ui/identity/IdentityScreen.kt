@@ -60,6 +60,8 @@ import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.AvatarColor
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -436,7 +438,7 @@ private fun EditNameDialog(
     val canSave = trimmed.isNotEmpty() && trimmed != currentName
     Dialog(onDismissRequest = onDismiss) {
         androidx.compose.material3.Surface(
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            shape = MinShapes.dialog,
             color = MaterialTheme.colorScheme.surface,
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
@@ -524,7 +526,7 @@ private fun AvatarColorRow(name: String, hueOverride: Int?, color: AvatarColor?,
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = MinDimens.touchTarget)
             .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -550,7 +552,7 @@ private fun QrContactDialog(name: String, rawHash: String, onDismiss: () -> Unit
     val content = "min://contact?hash=$rawHash&name=${Uri.encode(name)}"
     Dialog(onDismissRequest = onDismiss) {
         androidx.compose.material3.Surface(
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            shape = MinShapes.dialog,
             color = MaterialTheme.colorScheme.surface,
         ) {
             Column(

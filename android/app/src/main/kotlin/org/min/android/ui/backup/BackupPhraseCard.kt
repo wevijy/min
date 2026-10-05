@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +56,7 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.identity.IdentityViewModel
 import org.min.android.ui.identity.MnemonicUi
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
 
@@ -117,7 +117,7 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
                 }
             },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
+            shape = MinShapes.fieldButton,
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.minColors.surface2,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -183,7 +183,7 @@ private fun MnemonicDialog(
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
         androidx.compose.material3.Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = MinShapes.dialog,
             color = MaterialTheme.colorScheme.surface,
         ) {
             Column(
