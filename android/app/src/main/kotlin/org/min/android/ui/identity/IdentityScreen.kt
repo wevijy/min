@@ -49,13 +49,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
-import org.min.android.ContactPrefs
 import org.min.android.encodeAvatar
 import org.min.android.MinApp
-import org.min.android.PrefSealer
 import org.min.android.ProfileStore
 import org.min.android.R
-import org.min.android.SealingContactPrefs
+import org.min.android.sealedContactPrefs
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.AvatarColor
 import org.min.android.ui.components.MinIcons
@@ -141,7 +139,6 @@ private fun IdentityBody(
     // процессом, и после перезапуска фото молча становилось инициалом.
     var avatarPhoto by remember(name) { mutableStateOf(profileStore.avatarPhoto(name)) }
     var avatarTooBig by remember(name) { mutableStateOf(false) }
-    val avatarCap = remember { MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt() }
     val photoScope = rememberCoroutineScope()
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
@@ -151,6 +148,8 @@ private fun IdentityBody(
             // провода: тот же аватар уезжает пиру (`min:avatar`).
             // TASK-190: read and re-encode off the main thread.
             val encoded = withContext(Dispatchers.IO) {
+                // TASK-213: the ceiling is an FFI call — here, not in composition.
+                val avatarCap = MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt()
                 runCatching {
                     appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 }.getOrNull()?.let { encodeAvatar(it, avatarCap) }
@@ -502,20 +501,7 @@ private fun rememberProfileStore(): ProfileStore {
     val ctx = LocalContext.current.applicationContext
     return remember {
         ProfileStore(
-            SealingContactPrefs(
-                object : ContactPrefs {
-                    private val p =
-                        ctx.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-                    override fun getString(key: String): String? = p.getString(key, null)
-                    override fun putString(key: String, value: String) {
-                        p.edit().putString(key, value).apply()
-                    }
-                    override fun remove(key: String) {
-                        p.edit().remove(key).apply()
-                    }
-                },
-                PrefSealer,
-            ),
+            sealedContactPrefs(ctx.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)),
         )
     }
 }

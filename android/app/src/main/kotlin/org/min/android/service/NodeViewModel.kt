@@ -9,6 +9,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -44,7 +45,7 @@ import org.min.android.PendingCreateName
 import org.min.android.PrefSealer
 import org.min.android.PropagationNodeInfo
 import org.min.android.PropagationNodeStore
-import org.min.android.SealingContactPrefs
+import org.min.android.sealedContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
 import org.min.android.R
@@ -175,6 +176,11 @@ data class NodeUiState(
     val nodeRunning: Boolean = false,
     /** TASK-190: a string resource; the technical cause goes to the log. */
     @StringRes val error: Int? = null,
+    /**
+     * TASK-190: why the last "create group" did not happen. The dialog has
+     * already closed by then, so without this the failure was a log line.
+     */
+    @StringRes val groupCreateError: Int? = null,
     /**
      * A-S4d: dest_hex'и пиров, с которыми сейчас Established PQXDH→MLS
      * secure session. UI рисует green shield для них; tap по серому shield
@@ -544,19 +550,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * при первом чтении. Единица 11 свела сюда две дословные копии этого
      * анонимного объекта: дописывать рядом третью было уже нечестно.
      */
-    private fun sealedPrefs(): ContactPrefs = SealingContactPrefs(
-        object : ContactPrefs {
-            private val p = getApplication<Application>()
-                .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-            override fun getString(key: String): String? = p.getString(key, null)
-            override fun putString(key: String, value: String) {
-                p.edit().putString(key, value).apply()
-            }
-            override fun remove(key: String) {
-                p.edit().remove(key).apply()
-            }
-        },
-        PrefSealer,
+    private fun sealedPrefs(): ContactPrefs = sealedContactPrefs(
+        getApplication<Application>().getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE),
     )
 
     /**
@@ -851,11 +846,20 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * из-за неё экран не должен.
      */
     fun refreshConfigFallback() {
-        val fallback = runCatching {
-            getApplication<MinApp>().nodeRepository.configFallback()
-        }.onFailure { Timber.w(it, "configFallback failed") }.getOrNull()
-        _state.update { it.copy(configFallback = fallback) }
+        // TASK-213: FFI off the main thread. The later call wins: an earlier
+        // read still in flight is cancelled, so it cannot overwrite a newer one.
+        configFallbackJob?.cancel()
+        configFallbackJob = viewModelScope.launch {
+            val fallback = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<MinApp>().nodeRepository.configFallback()
+                }.onFailure { Timber.w(it, "configFallback failed") }.getOrNull()
+            }
+            _state.update { it.copy(configFallback = fallback) }
+        }
     }
+
+    private var configFallbackJob: Job? = null
 
     /** F11-S3: пересчитать `state.groups` из `GroupStore`. Cheap O(N) read. */
     private fun refreshGroups() {
@@ -1142,6 +1146,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // death between this call and the async `GroupCreated` event.
         groupStore.addPendingCreateName(trimmed, System.currentTimeMillis())
         val nodeApi = getApplication<MinApp>().nodeRepository
+        _state.update { it.copy(groupCreateError = null) }
         // C8: launch на Main, в IO уводим ТОЛЬКО FFI-вызов. onFailure-откат
         // мутирует pendingCreateNames (ArrayDeque, не thread-safe), который
         // так же мутируется из reduce(GroupCreated) на Main — прежний
@@ -1158,9 +1163,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // Откатить имя на случай отказа FFI (не было события)
                 pendingCreateNames.remove(trimmed)
                 syncPendingCreateNamesToPrefs()
+                _state.update { s -> s.copy(groupCreateError = groupCreateErrorFor(it)) }
             }
         }
     }
+
+    /** TASK-190: the create-group failure has been seen. */
+    fun clearGroupCreateError() = _state.update { it.copy(groupCreateError = null) }
 
     /**
      * UX-bug-2: re-serialize the in-memory [pendingCreateNames] into sealed
@@ -1636,11 +1645,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * «не смогли прочитать» и «ключ не подтянут» это разные вещи, и вторая
      * заставила бы человека ждать того, чего не будет.
      */
-    fun pqBinding(hash: String): uniffi.min_ffi.PqBinding? {
+    suspend fun pqBinding(hash: String): uniffi.min_ffi.PqBinding? {
         val identity = getApplication<MinApp>().activeIdentity ?: return null
-        return runCatching {
-            getApplication<MinApp>().nodeRepository.pqBinding(identity, hash)
-        }.getOrNull()
+        // TASK-213: a store read through FFI — not on the caller's thread.
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                getApplication<MinApp>().nodeRepository.pqBinding(identity, hash)
+            }.getOrNull()
+        }
     }
 
     /**
@@ -3403,3 +3415,12 @@ private fun String.takeCodePoints(n: Int): String {
     }
     return sb.toString()
 }
+
+/**
+ * TASK-190: what to tell the user when `createGroup` fails. A stopped node
+ * (every transport off) is the common case and has a remedy the user can
+ * act on; anything else is a plain "not created".
+ */
+@StringRes
+internal fun groupCreateErrorFor(cause: Throwable): Int =
+    if (cause is FfiException.NotRunning) R.string.groups_create_err_offline else R.string.groups_create_err

@@ -2,6 +2,7 @@
 package org.min.android.nfc
 
 import java.io.File
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -175,5 +176,61 @@ class CardArmLifecycleTest {
             emptyList<String>(),
             offenders,
         )
+    }
+
+    // ── TASK-213: гонка «собрали визитку — уже в фоне» ────────────────────
+    //
+    // `startShowing` собирал визитку на IO и взводил держатель по возврату.
+    // ON_STOP, пришедший во время сборки, снимал пустой держатель, после чего
+    // корутина взводила его уже в фоне — окно, которое правило выше не видит.
+    // Взведение теперь идёт через [MinCardHolder.armAfter]: проверка
+    // «процесс на переднем плане» и сам `arm` идут одним шагом на том же
+    // потоке, что доставляет ON_STOP.
+
+    @Test
+    fun a_card_built_while_the_process_went_to_background_is_not_armed() = runTest {
+        var foreground = true
+        val armed = MinCardHolder.armAfter(
+            build = {
+                // ON_STOP во время сборки: процесс ушёл в фон, наблюдатель снял держатель.
+                foreground = false
+                MinCardHolder.disarm()
+                byteArrayOf(0x4D, 0x49, 0x4E, 0x01)
+            },
+            inForeground = { foreground },
+        )
+        assertFalse("сборка закончилась в фоне — взводить нельзя", armed)
+        assertFalse(MinCardHolder.isArmed)
+    }
+
+    @Test
+    fun a_card_built_in_the_foreground_is_armed() = runTest {
+        // Контрольная рука: без ухода в фон тот же путь взводит держатель.
+        val card = byteArrayOf(0x4D, 0x49, 0x4E, 0x02)
+        assertTrue(MinCardHolder.armAfter(build = { card }, inForeground = { true }))
+        assertArrayEquals(card, MinCardHolder.armedCard())
+    }
+
+    @Test
+    fun a_failed_build_arms_nothing() = runTest {
+        assertFalse(MinCardHolder.armAfter(build = { null }, inForeground = { true }))
+        assertFalse(MinCardHolder.isArmed)
+    }
+
+    @Test
+    fun nothing_outside_the_holder_arms_it_directly() {
+        // Прямой `arm(` в обход [MinCardHolder.armAfter] возвращает гонку.
+        val direct = Regex("""\bMinCardHolder\.arm\s*\(""")
+        var files = 0
+        val offenders = mutableListOf<String>()
+        for (file in MainSourceTree.files()) {
+            files++
+            val text = file.readText()
+            for (m in direct.findAll(MainSourceTree.masked(text))) {
+                offenders += "${MainSourceTree.relative(file)}:${MainSourceTree.lineAt(text, m.range.first)}"
+            }
+        }
+        assertTrue("прочитано файлов: $files — дерево не найдено", files > 50)
+        assertEquals("визитку взводят в обход armAfter (файлов: $files)", emptyList<String>(), offenders)
     }
 }

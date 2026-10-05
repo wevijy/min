@@ -680,6 +680,8 @@ private fun InviteDialog(
     }
     MinDialog(
         onDismissRequest = onDismiss,
+        // TASK-213: an invite grants membership — no screenshots or recording.
+        secure = true,
         title = { Text(rosterName) },
         text = {
             val hex = inviteHex

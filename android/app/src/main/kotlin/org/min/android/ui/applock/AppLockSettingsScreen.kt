@@ -63,7 +63,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
 
     val biometricAvailable = remember {
         BiometricManager.from(ctx).canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_WEAK,
+            GATE_BIOMETRICS,
         ) == BiometricManager.BIOMETRIC_SUCCESS
     }
 

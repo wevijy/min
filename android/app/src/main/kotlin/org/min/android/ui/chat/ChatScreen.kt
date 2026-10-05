@@ -110,8 +110,11 @@ fun ChatScreen(
     // ONBOARD-PQ-BOUND-NOT-IN-UI: перечитываем на каждом новом announce —
     // ключ пира подтягивается именно им, и без re-read подпись «ключ ещё
     // подтягивается» висела бы после того, как он уже подтянулся.
-    val pqBinding = remember(peerHashHex, ui.nearby) {
-        if (isSaved) null else nodeVm.pqBinding(peerHashHex)
+    // TASK-213: read off the main thread (it is a store read through FFI);
+    // the previous value stays on screen until the new one arrives.
+    var pqBinding by remember(peerHashHex) { mutableStateOf<uniffi.min_ffi.PqBinding?>(null) }
+    LaunchedEffect(peerHashHex, ui.nearby, isSaved) {
+        pqBinding = if (isSaved) null else nodeVm.pqBinding(peerHashHex)
     }
     // UI-REDESIGN M2: подписи date-pill разделителей.
     val todayStr = stringResource(R.string.chat_date_today)
@@ -275,7 +278,7 @@ fun ChatScreen(
     // Ключ — id последнего сообщения (стабильно): `messages.size` нестабилен
     // (новый List-instance с тем же размером ре-триггерил эффект).
     // FT-net4-6: при открытии клавиатуры список доводится до низа. Padding НЕ
-    // трогаем (root уже инсетит safeDrawing.exclude(ime) — иначе пустая полоса).
+    // трогаем (root уже инсетит safeDrawing вместе с ime — иначе пустая полоса).
     // TASK-190: new messages are followed only from the bottom or when mine.
     FollowNewest(
         listState = listState,
@@ -310,6 +313,7 @@ fun ChatScreen(
             isPeerTyping = peerTypingVisible(
                 enabled = MinApp.from(ctx).sendTypingMarkers,
                 peerIsTyping = peerHashHex in ui.typingPeers,
+                peerBlocked = peerHashHex in ui.blocked,
             ),
             ttlSel = ttlSel,
             ttlMenuOpen = ttlMenuOpen,

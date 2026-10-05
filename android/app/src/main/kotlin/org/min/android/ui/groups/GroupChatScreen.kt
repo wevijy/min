@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -114,7 +113,7 @@ fun GroupChatScreen(
     }
 
     // FT-net4-6: открытие клавиатуры доводит список до низа. Padding НЕ
-    // трогаем (root уже инсетит safeDrawing.exclude(ime) — иначе пустая
+    // трогаем (root уже инсетит safeDrawing вместе с ime — иначе пустая
     // полоса, FT-net bug-3).
     // TASK-190: new messages are followed only from the bottom or when mine;
     // the first open jumps instead of animating through the history.
@@ -129,9 +128,9 @@ fun GroupChatScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        // FT-net bug-3: ime/nav-инсеты НЕ здесь — root инсетит system bars
-        // (safeDrawing minus ime), а под клавиатуру окно ресайзится. Дубль
-        // imePadding+navigationBarsPadding давал пустую полосу (как ChatScreen).
+        // FT-net bug-3: ime/nav-инсеты НЕ здесь — root инсетит safeDrawing
+        // вместе с клавиатурой (TASK-190). Дубль imePadding+navigationBarsPadding
+        // давал пустую полосу (как ChatScreen).
     ) {
         ScreenHeader(
             title = groupName,
@@ -516,37 +515,12 @@ private fun RemoveGroupMemberDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp),
-                ) {
-                    items(members, key = { it.first }) { (hash, displayName) ->
-                        val isOn = hash in selected.value
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selected.value = if (isOn) {
-                                        selected.value - hash
-                                    } else {
-                                        selected.value + hash
-                                    }
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(checked = isOn, onCheckedChange = null)
-                            Text(
-                                text = displayName,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .padding(start = 8.dp)
-                                    .fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
+                MemberCheckList(
+                    people = members,
+                    selected = selected.value,
+                    onToggle = { selected.value = selected.value.toggled(it) },
+                    maxHeight = 280.dp,
+                )
             }
         },
         confirmButton = {
@@ -692,9 +666,9 @@ internal fun MembersRolesDialog(
     )
 }
 
-/** GROUP-ROLES S7: локализованная подпись роли (зеркало GroupsScreen). */
+/** GROUP-ROLES S7: локализованная подпись роли (её же читает GroupsScreen). */
 @Composable
-private fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
+internal fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
     org.min.android.GroupRole.Owner -> stringResource(R.string.groups_role_owner)
     org.min.android.GroupRole.Admin -> stringResource(R.string.groups_role_admin)
     org.min.android.GroupRole.Member -> stringResource(R.string.groups_role_member)
@@ -704,6 +678,8 @@ private fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
 private fun InviteQrDialog(url: String?, onDismiss: () -> Unit) {
     MinDialog(
         onDismissRequest = onDismiss,
+        // TASK-213: an invite grants membership — no screenshots or recording.
+        secure = true,
         title = { Text(stringResource(R.string.group_invite_qr_title)) },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -775,38 +751,12 @@ private fun AddGroupMemberDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp),
-                ) {
-                    items(candidates, key = { it.first }) { (hash, displayName) ->
-                        val isOn = hash in selected.value
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selected.value = if (isOn) {
-                                        selected.value - hash
-                                    } else {
-                                        selected.value + hash
-                                    }
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(checked = isOn, onCheckedChange = null)
-                            Spacer(modifier = Modifier.height(0.dp))
-                            Text(
-                                text = displayName,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .padding(start = 8.dp)
-                                    .fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
+                MemberCheckList(
+                    people = candidates,
+                    selected = selected.value,
+                    onToggle = { selected.value = selected.value.toggled(it) },
+                    maxHeight = 280.dp,
+                )
             }
         },
         confirmButton = {

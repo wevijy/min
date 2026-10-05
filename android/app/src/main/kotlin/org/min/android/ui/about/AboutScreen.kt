@@ -19,7 +19,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -50,28 +58,43 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
 
     // PROD-OBS-CRASH Part 2: snapshot lifetime-счётчиков узла (rx/tx/dropped/
     // spooled) для on-device диагностики тихой потери (FT-net4-2/7). Чтение
-    // дешёвое (атомики, без I/O); `remember` — снимок на момент открытия экрана.
-    val metrics = remember {
-        runCatching {
-            (ctx.applicationContext as org.min.android.MinApp).nodeRepository.metrics()
-        }.getOrNull()
+    // дешёвое (атомики, без I/O) — снимок на момент открытия экрана.
+    // TASK-213: but the first FFI touch can build the whole NodeApi, so the
+    // snapshot is taken off the main thread.
+    val metrics by produceState<uniffi.min_ffi.NodeMetrics?>(null) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                (ctx.applicationContext as org.min.android.MinApp).nodeRepository.metrics()
+            }.getOrNull()
+        }
     }
 
     // PROD-OBS-CRASH: отдать crash-лог + metrics-снимок в системный chooser.
-    // Если нет ни лога, ни метрик — кнопка no-op (не плодим пустой share).
-    fun shareDiagnostics() {
+    // TASK-213: сначала предпросмотр ровно того, что уйдёт; пустой отчёт —
+    // сообщение, а не молчаливый no-op.
+    val scope = rememberCoroutineScope()
+    var preview by remember { mutableStateOf<Diagnostics?>(null) }
+
+    fun openPreview() {
+        val summary = metrics?.let { m ->
+            "min metrics — rx=${m.rxMessages} tx=${m.txMessages} " +
+                "spooled=${m.spooledMessages} dropped=${m.droppedEvents}"
+        }
+        scope.launch {
+            preview = withContext(Dispatchers.IO) {
+                runCatching { readDiagnostics(CrashLog.logFile(ctx), summary) }
+                    .getOrElse { Diagnostics(summary = summary, logText = null) }
+            }
+        }
+    }
+
+    fun shareDiagnostics(report: Diagnostics) {
         runCatching {
             val log = CrashLog.logFile(ctx)
-            val hasLog = log.exists() && log.length() > 0L
-            val summary = metrics?.let { m ->
-                "min metrics — rx=${m.rxMessages} tx=${m.txMessages} " +
-                    "spooled=${m.spooledMessages} dropped=${m.droppedEvents}"
-            }
-            if (!hasLog && summary == null) return
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                if (summary != null) putExtra(Intent.EXTRA_TEXT, summary)
-                if (hasLog) {
+                if (report.summary != null) putExtra(Intent.EXTRA_TEXT, report.summary)
+                if (report.logText != null) {
                     val uri = FileProvider.getUriForFile(
                         ctx,
                         "${ctx.packageName}.fileprovider",
@@ -164,12 +187,23 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
 
             Spacer(Modifier.height(16.dp))
             OutlinedButton(
-                onClick = ::shareDiagnostics,
+                onClick = ::openPreview,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.about_share_log))
             }
         }
+    }
+
+    preview?.let { report ->
+        DiagnosticsPreviewDialog(
+            report = report,
+            onShare = {
+                preview = null
+                shareDiagnostics(report)
+            },
+            onDismiss = { preview = null },
+        )
     }
 }
 

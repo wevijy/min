@@ -27,6 +27,21 @@ object MinCardHolder {
         this.card = card
     }
 
+    /**
+     * Собрать визитку через [build] и взвести держатель, только если процесс
+     * всё ещё на переднем плане (TASK-213). Сборка идёт на IO и может
+     * пережить ON_STOP: тот снимает пустой держатель, и взведение после него
+     * раздавало бы визитку в фоне. Вызывать с главного потока — там же
+     * приходит ON_STOP, поэтому проверка [inForeground] и `arm` идут одним
+     * шагом. `true` — взведён.
+     */
+    suspend fun armAfter(build: suspend () -> ByteArray?, inForeground: () -> Boolean): Boolean {
+        val built = build() ?: return false
+        if (!inForeground()) return false
+        arm(built)
+        return true
+    }
+
     /** Выключить режим «показать». Вызывать при уходе с экрана. */
     fun disarm() {
         card = null

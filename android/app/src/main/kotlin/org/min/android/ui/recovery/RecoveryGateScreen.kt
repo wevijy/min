@@ -58,9 +58,10 @@ import org.min.android.ui.theme.minColors
  * ([AppContainer.setUnlocked] — recovery-пароль строго сильнее
  * 4-12-цифр PIN) → [onReauthed] (Activity: startNodeService+bind).
  *
- * Throttle = переиспользуем [AppLockCrypto.throttleDelayMs] (счётчик
- * in-memory; модель угроз: blob Argon2id+Keystore-sealed, throttle
- * тормозит лишь runtime-перебор на разблок. устройстве).
+ * Throttle = [RecoverySession.throttledReauth] по кривой
+ * [AppLockCrypto.throttleDelayMs]; счётчик persistent (TASK-213: в
+ * `remember` он обнулялся перезапуском приложения). Модель угроз: blob
+ * Argon2id+Keystore-sealed, throttle тормозит лишь runtime-перебор.
  *
  * Honest: recovery самого пароля НЕТ — забыл = вход невозможен,
  * но сообщения целы (SEC-1 шифрует их отдельно).
@@ -74,7 +75,7 @@ fun RecoveryGateScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var pw by remember { mutableStateOf("") }
-    var failed by remember { mutableIntStateOf(0) }
+    var failed by remember { mutableIntStateOf(session.reauthFailures()) }
     var lockRemaining by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -90,20 +91,27 @@ fun RecoveryGateScreen(
     fun submit() {
         val blobB64 = session.recoveryBlob() ?: return
         busy = true
+        // The pause itself runs inside throttledReauth; the UI only shows it.
+        val d = (AppLockCrypto.throttleDelayMs(failed) / 1000).toInt()
+        if (d > 0) lockRemaining = d
+        val password = pw
         scope.launch {
-            val dek = try {
-                withContext(Dispatchers.IO) {
-                    val blob = Base64.decode(blobB64, Base64.NO_WRAP)
-                    MinApp.from(ctx).nodeRepository.recoveryUnwrapDek(blob, pw)
+            val dek = session.throttledReauth {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val blob = Base64.decode(blobB64, Base64.NO_WRAP)
+                        MinApp.from(ctx).nodeRepository.recoveryUnwrapDek(blob, password)
+                    }
+                } catch (_: Exception) {
+                    // Любая ошибка FFI = «неверный пароль» (S2 From-маппинг).
+                    null
                 }
-            } catch (_: Exception) {
-                // Любая ошибка FFI = «неверный пароль» (S2 From-маппинг).
-                failed += 1
+            }
+            if (dek == null) {
+                failed = session.reauthFailures()
                 error = true
                 pw = ""
                 busy = false
-                val d = (AppLockCrypto.throttleDelayMs(failed) / 1000).toInt()
-                if (d > 0) lockRemaining = d
                 return@launch
             }
             // Re-wrap под живой Keystore-мастер ДО снятия флага: краш

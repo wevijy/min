@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
+import android.content.SharedPreferences
 import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
@@ -51,6 +52,24 @@ interface ValueSealer {
     /** Расшифровать body. `null` при любой крипто-ошибке (битый/чужой формат). */
     fun unseal(blob: String): String?
 }
+
+/**
+ * The sealed view of [prefs] (SEC-1c): values sealed by [PrefSealer], legacy
+ * plaintext migrated on read, writes queued with `apply()`. TASK-213: this
+ * adapter was written out inline six times; it has one owner now.
+ */
+fun sealedContactPrefs(prefs: SharedPreferences): ContactPrefs = SealingContactPrefs(
+    object : ContactPrefs {
+        override fun getString(key: String): String? = prefs.getString(key, null)
+        override fun putString(key: String, value: String) {
+            prefs.edit().putString(key, value).apply()
+        }
+        override fun remove(key: String) {
+            prefs.edit().remove(key).apply()
+        }
+    },
+    PrefSealer,
+)
 
 /**
  * Декоратор [ContactPrefs]: прозрачно запечатывает значения через

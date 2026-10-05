@@ -104,18 +104,7 @@ class MinApp : Application() {
 
     /** META-1: sealing view of [prefs] for the [SEALED_PREF_KEYS] scalars. */
     private val scalarPrefs: ContactPrefs by lazy {
-        SealingContactPrefs(
-            object : ContactPrefs {
-                override fun getString(key: String): String? = prefs.getString(key, null)
-                override fun putString(key: String, value: String) {
-                    prefs.edit().putString(key, value).apply()
-                }
-                override fun remove(key: String) {
-                    prefs.edit().remove(key).apply()
-                }
-            },
-            PrefSealer,
-        )
+        sealedContactPrefs(prefs)
     }
 
     private fun putSealed(key: String, value: String?) {
@@ -454,18 +443,7 @@ class MinApp : Application() {
     // (Keystore AES-256-GCM). Читается на re-push статуса после старта узла.
     private val profileStore: ProfileStore by lazy {
         ProfileStore(
-            SealingContactPrefs(
-                object : ContactPrefs {
-                    override fun getString(key: String): String? = prefs.getString(key, null)
-                    override fun putString(key: String, value: String) {
-                        prefs.edit().putString(key, value).apply()
-                    }
-                    override fun remove(key: String) {
-                        prefs.edit().remove(key).apply()
-                    }
-                },
-                PrefSealer,
-            ),
+            sealedContactPrefs(prefs),
         )
     }
 

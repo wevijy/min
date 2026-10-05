@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
@@ -15,12 +16,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.min.android.ContactPrefs
 import org.min.android.ContactStore
 import org.min.android.IntroUri
 import org.min.android.MinApp
-import org.min.android.PrefSealer
-import org.min.android.SealingContactPrefs
+import org.min.android.sealedContactPrefs
 import org.min.android.nfc.MinCardHolder
 import org.min.android.nfc.MinCardReader
 import org.min.android.nfc.MinNfc
@@ -96,22 +95,8 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val contacts: ContactStore by lazy {
         ContactStore(
-            SealingContactPrefs(
-                object : ContactPrefs {
-                    private val p = getApplication<Application>()
-                        .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-
-                    override fun getString(key: String): String? = p.getString(key, null)
-
-                    override fun putString(key: String, value: String) {
-                        p.edit().putString(key, value).apply()
-                    }
-
-                    override fun remove(key: String) {
-                        p.edit().remove(key).apply()
-                    }
-                },
-                PrefSealer,
+            sealedContactPrefs(
+                getApplication<Application>().getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE),
             ),
         )
     }
@@ -192,9 +177,16 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun startShowing() {
         viewModelScope.launch {
-            val card = ownCard() ?: return@launch
-            MinCardHolder.arm(card)
-            _state.value = _state.value.copy(role = NfcRole.SHOWING, progress = null)
+            // TASK-213: the card is built on IO; an ON_STOP that lands meanwhile
+            // must win, so arming re-checks the process state on this (main)
+            // thread, the one that delivers ON_STOP.
+            val armed = MinCardHolder.armAfter(
+                build = { ownCard() },
+                inForeground = {
+                    ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                },
+            )
+            if (armed) _state.value = _state.value.copy(role = NfcRole.SHOWING, progress = null)
         }
     }
 

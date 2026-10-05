@@ -131,16 +131,6 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text.uppercase(),
-        color = MaterialTheme.minColors.text2,
-        style = MaterialTheme.typography.labelMedium,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
-    )
-}
-
-@Composable
 private fun ToggleRow(
     title: String,
     on: Boolean,
