@@ -45,7 +45,7 @@ import org.min.android.PendingCreateName
 import org.min.android.PrefSealer
 import org.min.android.PropagationNodeInfo
 import org.min.android.PropagationNodeStore
-import org.min.android.SealingContactPrefs
+import org.min.android.sealedContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
 import org.min.android.R
@@ -550,19 +550,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * при первом чтении. Единица 11 свела сюда две дословные копии этого
      * анонимного объекта: дописывать рядом третью было уже нечестно.
      */
-    private fun sealedPrefs(): ContactPrefs = SealingContactPrefs(
-        object : ContactPrefs {
-            private val p = getApplication<Application>()
-                .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-            override fun getString(key: String): String? = p.getString(key, null)
-            override fun putString(key: String, value: String) {
-                p.edit().putString(key, value).apply()
-            }
-            override fun remove(key: String) {
-                p.edit().remove(key).apply()
-            }
-        },
-        PrefSealer,
+    private fun sealedPrefs(): ContactPrefs = sealedContactPrefs(
+        getApplication<Application>().getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE),
     )
 
     /**

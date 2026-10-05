@@ -16,12 +16,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.min.android.ContactPrefs
 import org.min.android.ContactStore
 import org.min.android.IntroUri
 import org.min.android.MinApp
-import org.min.android.PrefSealer
-import org.min.android.SealingContactPrefs
+import org.min.android.sealedContactPrefs
 import org.min.android.nfc.MinCardHolder
 import org.min.android.nfc.MinCardReader
 import org.min.android.nfc.MinNfc
@@ -97,22 +95,8 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val contacts: ContactStore by lazy {
         ContactStore(
-            SealingContactPrefs(
-                object : ContactPrefs {
-                    private val p = getApplication<Application>()
-                        .getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-
-                    override fun getString(key: String): String? = p.getString(key, null)
-
-                    override fun putString(key: String, value: String) {
-                        p.edit().putString(key, value).apply()
-                    }
-
-                    override fun remove(key: String) {
-                        p.edit().remove(key).apply()
-                    }
-                },
-                PrefSealer,
+            sealedContactPrefs(
+                getApplication<Application>().getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE),
             ),
         )
     }

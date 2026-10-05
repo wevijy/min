@@ -46,7 +46,7 @@ import org.min.android.nodeWrapperOf
 import org.min.android.pickWifiInterface
 import org.min.android.PrefSealer
 import org.min.android.R
-import org.min.android.SealingContactPrefs
+import org.min.android.sealedContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
 import org.min.android.ui.chats.FeedItem
@@ -111,19 +111,7 @@ class MinService : Service() {
     }
 
     private val sealedPrefs: ContactPrefs by lazy {
-        SealingContactPrefs(
-            object : ContactPrefs {
-                private val p = getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
-                override fun getString(key: String): String? = p.getString(key, null)
-                override fun putString(key: String, value: String) {
-                    p.edit().putString(key, value).apply()
-                }
-                override fun remove(key: String) {
-                    p.edit().remove(key).apply()
-                }
-            },
-            PrefSealer,
-        )
+        sealedContactPrefs(getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE))
     }
 
     private val contacts: ContactStore by lazy { ContactStore(sealedPrefs) }
