@@ -1213,6 +1213,14 @@ pub(super) async fn on_resource_data<T: Transport>(
             );
         }
     }
+    // `GROUP-META-RESOURCE-UNTRACKED`: the receiver proved
+    // a group meta sent as a Resource under the pair.
+    if let Some(token) = r.delivered_watched {
+        state.pairs.proofs.on_proof(&token);
+        if let Some(sink) = events_tx {
+            sink.set_unproven_bytes(state.pairs.proofs.bytes());
+        }
+    }
     // P2-A.2 delete-on-proof: Resource-proof
     // получателя на delivery-конверт → удаляем
     // хранимую запись (не раньше). Отдельный

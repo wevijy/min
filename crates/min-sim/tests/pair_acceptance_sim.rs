@@ -1027,6 +1027,84 @@ fn a_message_lost_before_a_commit_is_caught_up_on_a_new_pair() {
     }
 }
 
+/// `GROUP-META-RESOURCE-UNTRACKED`: a 1-1 at 60 s gives A an upgraded Link
+/// to B, B restarts at 100 s with its pairs and without that Link, and A
+/// makes B an admin at 120 s: a Commit past the frame budget, which A sends
+/// as a Resource on the Link B forgot. The scene to 600 s.
+fn scene_commit_on_a_forgotten_link() -> String {
+    SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_commit_forgotten_link\"")
+        .replace(
+            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 60000\naction = \"send\"\nnode = 0\npeer = 2\npayload_bytes = 64\n\n\
+             [[schedule]]\nat_ms = 100000\naction = \"node_restart\"\nnode = 2\n\n\
+             [[schedule]]\nat_ms = 120000\naction = \"group_role\"\nnode = 0\npeer = 2\nrole = 1\n\n",
+        )
+        .replace("duration_ms = 240000", "duration_ms = 600000")
+}
+
+/// The same Commit as a Resource on a live Link: B's Resource proof proves
+/// it in the proof registry, and B's announces do not make the pair dead.
+#[test]
+fn a_commit_proved_as_a_resource_keeps_the_pair() {
+    let toml = scene_commit_on_a_forgotten_link().replace(
+        "[[schedule]]\nat_ms = 100000\naction = \"node_restart\"\nnode = 2\n\n",
+        "",
+    );
+    assert_eq!(toml.matches("node_restart").count(), 0, "scene: no restart");
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        println!(
+            "seed {seed}: commits at B={:?} pair_dead={} A retransmits={}",
+            out.b_commits_at, a.pair_dead, a.resource_retransmits,
+        );
+        assert!(
+            out.b_commits_at.iter().any(|&(at, _)| at > 120_000),
+            "seed {seed}: B applied the Commit"
+        );
+        assert_eq!(
+            a.pair_dead, 0,
+            "seed {seed}: the proved Commit kept the pair"
+        );
+    }
+}
+
+/// A Commit sent as a Resource on a Link B forgot is not lost: B applies it.
+#[test]
+fn a_commit_on_a_link_the_peer_forgot_reaches_it() {
+    let toml = scene_commit_on_a_forgotten_link();
+    assert_eq!(toml.matches("group_role").count(), 1, "scene: one Commit");
+    assert_eq!(
+        toml.matches("node_restart").count(),
+        1,
+        "scene: one restart"
+    );
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        let a = &out.metrics[A as usize];
+        let b = &out.metrics[B as usize];
+        println!(
+            "seed {seed}: 1-1 delivered={} commits at B={:?} restarts at B={:?} pair_dead={} \
+             resent={} A resources started={} retransmits={} B no session={}",
+            out.delivered_one_to_one,
+            out.b_commits_at,
+            out.b_restarted_at,
+            a.pair_dead,
+            a.pair_resent,
+            a.resource_tx_started,
+            a.resource_retransmits,
+            b.link_data_dropped_no_session,
+        );
+        assert_eq!(out.b_restarted_at, [100_000], "seed {seed}: B restarted");
+        assert!(
+            out.b_commits_at.iter().any(|&(at, _)| at > 120_000),
+            "seed {seed}: B applied the Commit"
+        );
+    }
+}
+
 /// TASK-230: one group message at 120 s, its proofs lost on R → A, the
 /// scene to 400 s; B's announces are the only life after the send.
 fn scene_announce_life() -> String {

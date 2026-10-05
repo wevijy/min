@@ -11362,11 +11362,21 @@ async fn push_group_meta_via_resource<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     signed_lxmf: &[u8],
     what: &'static str,
+    watch: Option<[u8; crate::resource_session::WATCH_TOKEN_LEN]>,
 ) -> bool {
     let Some(link_id) = push.ratchet.established_link_id(&dest_hash) else {
         return false;
     };
-    push_resource_on_link(transport, push, link_id, dest_hash, signed_lxmf, what).await
+    push_resource_watched(
+        transport,
+        push,
+        link_id,
+        dest_hash,
+        signed_lxmf,
+        what,
+        watch,
+    )
+    .await
 }
 
 /// The Resource push of [`push_group_meta_via_resource`] on `link_id`, any
@@ -11379,6 +11389,20 @@ async fn push_resource_on_link<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     signed_lxmf: &[u8],
     what: &'static str,
+) -> bool {
+    push_resource_watched(transport, push, link_id, dest_hash, signed_lxmf, what, None).await
+}
+
+/// [`push_resource_on_link`], and with `watch` the receiver's proof comes
+/// back under that token (`GROUP-META-RESOURCE-UNTRACKED`).
+async fn push_resource_watched<T: Transport>(
+    transport: &T,
+    push: &mut MetaResourcePush<'_>,
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    dest_hash: [u8; ADDRESS_LEN],
+    signed_lxmf: &[u8],
+    what: &'static str,
+    watch: Option<[u8; crate::resource_session::WATCH_TOKEN_LEN]>,
 ) -> bool {
     // Ключ и роль — одним lookup'ом, как на `PKT-F12-mtu-policy`-пути: AAD
     // внешнего слоя направленный (anti-reflection), и угаданная роль означала
@@ -11399,7 +11423,11 @@ async fn push_resource_on_link<T: Transport>(
     // остальных `start_send`-сайтов (advisor R4a).
     let mut adv: Option<(u8, Vec<u8>)> = None;
     for attempt in 0..3 {
-        match rctx.start_send_untracked(signed_lxmf, &random4(), &random4()) {
+        let started = match watch {
+            Some(token) => rctx.start_send_watched(signed_lxmf, &random4(), &random4(), token),
+            None => rctx.start_send_untracked(signed_lxmf, &random4(), &random4()),
+        };
+        match started {
             Ok(Some(a)) => {
                 adv = Some(a);
                 break;
@@ -12236,6 +12264,7 @@ async fn send_opportunistic<T: Transport>(
                     dest_hash,
                     &carrying,
                     "pair-carry",
+                    None,
                 )
                 .await)
                 || carry_direct(
@@ -12304,13 +12333,27 @@ async fn send_opportunistic<T: Transport>(
         // Commit or a Welcome has only MLS under the Link, which is X25519 in
         // Min too: a classical Link key would be the hole on the PQ axis.
         // Otherwise the fragments go under the pair.
+        //
+        // `GROUP-META-RESOURCE-UNTRACKED`: the Resource waits for its proof in
+        // the proof registry like the fragments do, so a Link B forgot by
+        // restarting ends in a dead-pair verdict, and the retry of what was
+        // lost goes on a new pair instead of riding that Link again.
+        let watch: [u8; crate::resource_session::WATCH_TOKEN_LEN] = rand::random();
         if push.link_upgraded(&dest_hash)
             && min_lxmf::parse_carried(signed_lxmf)
                 .ok()
                 .is_some_and(|m| is_segmentable_group_meta(&m))
-            && push_group_meta_via_resource(transport, push, dest_hash, signed_lxmf, "group-meta")
-                .await
+            && push_group_meta_via_resource(
+                transport,
+                push,
+                dest_hash,
+                signed_lxmf,
+                "group-meta",
+                Some(watch),
+            )
+            .await
         {
+            note_unproven(push, events_tx, dest_hash, signed_lxmf, vec![watch], 1);
             return OpportunisticSend::Sent;
         }
         if let Some(cut) = send_group_meta_segmented(

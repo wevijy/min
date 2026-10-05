@@ -740,6 +740,9 @@ pub struct ResourceRouteOutcome {
     /// Отдельный канал от `delivered` (у delivery нет outbox-строки; удаляем
     /// хранимый конверт, а не помечаем outbox доставленным).
     pub delivered_delivery: Option<Vec<u8>>,
+    /// `GROUP-META-RESOURCE-UNTRACKED`: a watched send was proved by its
+    /// receiver — the token it was started with.
+    pub delivered_watched: Option<[u8; WATCH_TOKEN_LEN]>,
     /// PKT-F8: получатель отверг исходящий Resource (`RESOURCE_RCL`) —
     /// `(send_id, outbox_id)` для того же `fail_upload_attempt`, которым
     /// уже обрабатывается провал по таймауту (`ResourceContextTick::failed`).
@@ -808,6 +811,9 @@ pub struct ResourceLinkContext {
     /// **delivery** Resource (нода → получатель). Отдельно от `outgoing_ids`
     /// (у delivery нет outbox); delete-on-proof, teardown НЕ эмитит Failed.
     outgoing_delivery: HashMap<Vec<u8>, Vec<u8>>,
+    /// `GROUP-META-RESOURCE-UNTRACKED`: resource_hash → the token of a send
+    /// whose proof the caller waits for ([`Self::start_send_watched`]).
+    outgoing_watched: HashMap<Vec<u8>, [u8; WATCH_TOKEN_LEN]>,
     /// S4: link_id для AAD внешнего Link-слоя.
     link_id: [u8; 16],
     /// S4: наша роль в Link — `tx_dir`/`rx_dir` AAD (anti-reflection).
@@ -921,8 +927,14 @@ enum PendingOutgoing {
         resource_random: Vec<u8>,
         /// Sent by [`ResourceLinkContext::start_send_stage`].
         stage: bool,
+        /// Sent by [`ResourceLinkContext::start_send_watched`].
+        watch: Option<[u8; WATCH_TOKEN_LEN]>,
     },
 }
+
+/// Length of the token a watched send is proved by: the proof registry keys
+/// it as it keys a packet hash.
+pub const WATCH_TOKEN_LEN: usize = min_identity::TRUNCATED_HASH_LEN;
 
 impl ResourceLinkContext {
     /// Новый контекст поверх установленного Link session key. `link_id`+`role`
@@ -932,6 +944,7 @@ impl ResourceLinkContext {
             state: ResourceLinkState::new(derived_key),
             outgoing_ids: HashMap::new(),
             outgoing_delivery: HashMap::new(),
+            outgoing_watched: HashMap::new(),
             link_id,
             role,
             outgoing_pending: VecDeque::new(),
@@ -982,10 +995,14 @@ impl ResourceLinkContext {
                 prefix_random,
                 resource_random,
                 stage,
+                watch,
             } => self
                 .state
                 .start_send(&data, &prefix_random, &resource_random)
                 .map(|(rhash, adv)| {
+                    if let Some(token) = watch {
+                        self.outgoing_watched.insert(rhash.clone(), token);
+                    }
                     if stage {
                         self.outgoing_stages.insert(rhash);
                     }
@@ -1252,6 +1269,7 @@ impl ResourceLinkContext {
     pub fn has_pending_transfers(&self) -> bool {
         !self.outgoing_ids.is_empty()
             || !self.outgoing_delivery.is_empty()
+            || !self.outgoing_watched.is_empty()
             || self.incoming_count() > 0
     }
 
@@ -1293,7 +1311,21 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<Option<OutPacket>, String> {
-        self.start_untracked(data, prefix_random, resource_random, false)
+        self.start_untracked(data, prefix_random, resource_random, false, None)
+    }
+
+    /// `GROUP-META-RESOURCE-UNTRACKED`: an untracked send whose proof the
+    /// caller waits for under `token`: the receiver's proof comes back as
+    /// [`ResourceRouteOutcome::delivered_watched`]. A failure says nothing;
+    /// the caller judges the silence.
+    pub fn start_send_watched(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+        token: [u8; WATCH_TOKEN_LEN],
+    ) -> Result<Option<OutPacket>, String> {
+        self.start_untracked(data, prefix_random, resource_random, false, Some(token))
     }
 
     /// `STAGE-OVERTAKEN-BY-BODY`: an untracked handshake stage (BUNDLE_REQUEST
@@ -1307,7 +1339,7 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<Option<OutPacket>, String> {
-        self.start_untracked(data, prefix_random, resource_random, true)
+        self.start_untracked(data, prefix_random, resource_random, true, None)
     }
 
     fn start_untracked(
@@ -1316,6 +1348,7 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
         stage: bool,
+        watch: Option<[u8; WATCH_TOKEN_LEN]>,
     ) -> Result<Option<OutPacket>, String> {
         let behind_stage = !stage && self.stage_in_flight();
         if behind_stage || (serialize_outgoing_measurement() && !self.state.outgoing.is_empty()) {
@@ -1330,12 +1363,16 @@ impl ResourceLinkContext {
                 prefix_random: prefix_random.to_vec(),
                 resource_random: resource_random.to_vec(),
                 stage,
+                watch,
             });
             return Ok(None);
         }
         let (rhash, (ctx, adv_plain)) =
             self.state
                 .start_send(data, prefix_random, resource_random)?;
+        if let Some(token) = watch {
+            self.outgoing_watched.insert(rhash.clone(), token);
+        }
         if stage {
             self.outgoing_stages.insert(rhash);
         }
@@ -1453,6 +1490,7 @@ impl ResourceLinkContext {
             // delivery send (карты не пересекаются). Проверяем обе.
             out.delivered = self.outgoing_ids.remove(&rh);
             out.delivered_delivery = self.outgoing_delivery.remove(&rh);
+            out.delivered_watched = self.outgoing_watched.remove(&rh);
         }
         // PKT-F8: тот же маппинг rhash → (send_id, outbox_id), что у
         // `delivered`/`failed`, только исход обратный. Привязку delivery-
@@ -1462,6 +1500,7 @@ impl ResourceLinkContext {
             out.rejected_any = true;
             out.rejected = self.outgoing_ids.remove(&rh);
             self.outgoing_delivery.remove(&rh);
+            self.outgoing_watched.remove(&rh);
         }
         // MSGR-ATTACH-progress: маппим rhash → send_id (single source —
         // outgoing_ids, тот же словарь что для delivered). Если delivered
@@ -1558,6 +1597,7 @@ impl ResourceLinkContext {
             out.sends.push((ctx, self.outer_seal(&pl)));
         }
         for rh in r.failed_outgoing {
+            self.outgoing_watched.remove(&rh);
             if let Some(ids) = self.outgoing_ids.remove(&rh) {
                 out.failed.push(ids);
             }
