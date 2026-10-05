@@ -2458,8 +2458,9 @@ fn an_honest_writer_gets_its_share_among_eight_that_ask_without_end() {
 /// two each. A writer's eight binds take at least four windows, the first
 /// and the last two windows apart or more, and every member a writer added
 /// receives its message. The ceiling is kept above one bundle per asker:
-/// below it the askers told "busy" all come back as the window opens
-/// (TASK-235). Every member is added too: a member that cannot yet verify a
+/// below it the askers take turns over windows, which
+/// `askers_past_the_ceiling_take_turns_over_windows` guards (TASK-235).
+/// Every member is added too: a member that cannot yet verify a
 /// writer leaves its carrying envelopes unacked, but says its SPK opened
 /// them, so the writer does not find the SPK stale (TASK-236). Before the
 /// receipt that took ≈4 runs in 30, and only part B from the member itself

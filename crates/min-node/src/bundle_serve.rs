@@ -9,7 +9,10 @@
 //! the unidentified ones one pool, a quarter of the ceiling, shared by
 //! previous hop. The identified askers of a window are counted with those
 //! of the window before it and one more, so whoever asks first leaves the
-//! late their share (TASK-170 (е)). A phone's answers about members of its
+//! late their share (TASK-170 (е)). Whoever got no answer in a window is
+//! owed one in the next: a newcomer is answered only if the ceiling still
+//! holds an answer for everyone refused longer than it (TASK-235). A
+//! phone's answers about members of its
 //! groups are counted per Link and in all. Past a share the answer is
 //! "busy" with the seconds left in the window.
 //!
@@ -59,6 +62,11 @@ pub struct ServeBudget {
     /// The identified askers of the window just before, when this one
     /// opened right after it.
     identified_before: u64,
+    /// The identified askers the window just before left without an answer,
+    /// with how many windows in a row each went without one.
+    waiting: HashMap<[u8; ADDRESS_LEN], u32>,
+    /// The identified askers this window has left without an answer so far.
+    refused: HashMap<[u8; ADDRESS_LEN], u32>,
     anon: HashMap<AnonKey, u64>,
     anon_total: u64,
     node_total: u64,
@@ -93,10 +101,16 @@ impl ServeBudget {
             Asker::Anon(hop) => self.fits_anon(limits, hop, link_id, bytes),
         } && self.node_total + bytes <= limits.node_bytes;
         if !fits {
+            if let Asker::Identified(addr) = asker {
+                self.refuse(addr);
+            }
             return busy(end, now);
         }
         match asker {
-            Asker::Identified(addr) => *self.identified.entry(addr).or_default() += bytes,
+            Asker::Identified(addr) => {
+                *self.identified.entry(addr).or_default() += bytes;
+                self.refused.remove(&addr);
+            }
             Asker::Anon(hop) => {
                 *self.anon.entry(hop).or_default() += bytes;
                 *self.anon_answers_by_link.entry(link_id).or_default() += 1;
@@ -144,7 +158,30 @@ impl ServeBudget {
         let share = limits
             .client_bytes
             .min(limits.node_bytes.saturating_sub(self.anon_total) / askers);
-        spent + bytes <= limits.client_bytes && (spent == 0 || spent + bytes <= share)
+        spent + bytes <= limits.client_bytes
+            && (spent == 0 || spent + bytes <= share)
+            && self.node_total + bytes * (1 + self.owed_before(addr)) <= limits.node_bytes
+    }
+
+    /// How many askers refused longer than `addr` are still owed their
+    /// answer in this window: each keeps one answer of the ceiling.
+    fn owed_before(&self, addr: [u8; ADDRESS_LEN]) -> u64 {
+        let own = self.waiting.get(&addr).copied().unwrap_or(0);
+        self.waiting
+            .iter()
+            .filter(|&(who, &windows)| {
+                windows > own && self.identified.get(who).is_none_or(|&spent| spent == 0)
+            })
+            .count() as u64
+    }
+
+    /// `addr` was told "busy" without an answer in this window.
+    fn refuse(&mut self, addr: [u8; ADDRESS_LEN]) {
+        if self.identified.get(&addr).is_some_and(|&spent| spent > 0) {
+            return;
+        }
+        let windows = self.waiting.get(&addr).copied().unwrap_or(0) + 1;
+        self.refused.insert(addr, windows);
     }
 
     /// The pool of the unidentified askers, in equal parts among their
@@ -175,12 +212,16 @@ impl ServeBudget {
         match self.window_end {
             Some(end) if now < end => end,
             ended => {
-                let before = match ended {
-                    Some(end) if now < end + window => self.identified.len() as u64,
-                    _ => 0,
+                let (before, waiting) = match ended {
+                    Some(end) if now < end + window => (
+                        self.identified.len() as u64,
+                        std::mem::take(&mut self.refused),
+                    ),
+                    _ => (0, HashMap::new()),
                 };
                 *self = Self::default();
                 self.identified_before = before;
+                self.waiting = waiting;
                 let end = now + window;
                 self.window_end = Some(end);
                 end
@@ -332,6 +373,41 @@ mod tests {
             matches!(b.take_client(&l, who(1), LINK, 2, next), Serve::Busy { .. }),
             "the ceiling holds"
         );
+    }
+
+    /// TASK-235: the ceiling holds two answers a window and five ask, in
+    /// the same order every window, as "busy" sends them all back at its
+    /// opening. Whoever came first used to win every window; each now gets
+    /// an answer at least once in every ⌈5 / 2⌉ windows.
+    #[test]
+    fn askers_past_the_ceiling_take_turns_over_windows() {
+        let l = BundleServeConfig {
+            node_bytes: 16,
+            ..limits()
+        };
+        let (mut b, t0) = (ServeBudget::default(), Instant::now());
+        let askers = 5u8;
+        let turn = usize::from(askers).div_ceil(2);
+        let mut served = vec![Vec::new(); usize::from(askers)];
+        for window in 0..12u32 {
+            let now = t0 + WINDOW * window;
+            for n in 0..askers {
+                if b.take_client(&l, who(n + 1), LINK, 8, now) == Serve::Answer {
+                    served[usize::from(n)].push(window);
+                }
+            }
+        }
+        for (n, windows) in served.iter().enumerate() {
+            let gaps = std::iter::once(-1)
+                .chain(windows.iter().map(|&w| i64::from(w)))
+                .chain(std::iter::once(12))
+                .collect::<Vec<_>>();
+            let longest = gaps.windows(2).map(|p| p[1] - p[0]).max().unwrap();
+            assert!(
+                longest <= turn as i64,
+                "asker {n} served in windows {windows:?}"
+            );
+        }
     }
 
     #[test]
