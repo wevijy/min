@@ -71,7 +71,7 @@ class MinService : Service() {
     // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND (Kotlin-половина): раньше здесь
     // стоял голый MutableSharedFlow(replay = 0) — без подписчика эмиты молча
     // пропадали, а подписчика нет всё время, пока Activity в onStop.
-    private val eventFanout = EventFanout<NodeEvent>(EVENT_BACKLOG_CAPACITY)
+    private val eventFanout = EventFanout(EVENT_BACKLOG_CAPACITY, ::parkingKeyOf)
     private val events = eventFanout.flow
 
     // NET-RENDEZVOUS item 3: fail-closed отказ start_combined (например
@@ -867,11 +867,18 @@ class MinService : Service() {
  * неограниченная парковка в FGS — это рост на сутки фона. Сколько выброшено,
  * считает [dropped]: молчаливый ноль неотличим от «ничего не терялось».
  *
+ * Событие с ключом [coalesceKey] заменяет припаркованное с тем же ключом и
+ * встаёт в конец (TASK-241): так поток, который пир шлёт без конца, держит
+ * одно место, а не вытесняет чужое.
+ *
  * Рустовая половина находки (переполнение `EVENTS_BUFFER` в
  * `min-node/src/node/event_sink.rs`) и отсутствие авторитетного снимка
  * членства в FFI этим НЕ закрыты — см. строку бэклога.
  */
-internal class EventFanout<T>(private val backlogCapacity: Int) {
+internal class EventFanout<T>(
+    private val backlogCapacity: Int,
+    private val coalesceKey: (T) -> Any? = { null },
+) {
 
     // Живой буфер и парковка — про одно и то же «сколько событий держим»,
     // поэтому один порог, а не литерал рядом с константой.
@@ -892,6 +899,7 @@ internal class EventFanout<T>(private val backlogCapacity: Int) {
     /** Опубликовать событие: парковка, затем слив, если есть кому. */
     suspend fun emit(event: T) {
         parkedLock.withLock {
+            coalesceKey(event)?.let { key -> parked.removeAll { coalesceKey(it) == key } }
             if (parked.size >= backlogCapacity) {
                 parked.removeFirst()
                 dropped++
@@ -915,6 +923,17 @@ internal class EventFanout<T>(private val backlogCapacity: Int) {
             batch
         }
     }
+}
+
+/**
+ * TASK-241: the parking key of a node event a remote peer can repeat without
+ * end. Each carries the whole state, so the last one wins: a screen policy
+ * per peer, an invite question per sender (`superseded` is cumulative).
+ */
+internal fun parkingKeyOf(event: NodeEvent): Any? = when (event) {
+    is NodeEvent.ScreenPolicyReceived -> NodeEvent.ScreenPolicyReceived::class to event.peerHashHex
+    is NodeEvent.GroupInviteOffered -> NodeEvent.GroupInviteOffered::class to event.senderHex
+    else -> null
 }
 
 /**

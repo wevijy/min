@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.min_ffi.NodeEvent
 
 /**
  * `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`, Kotlin-половина. Активити в
@@ -96,6 +97,55 @@ class EventFanoutTest {
         yield()
 
         assertEquals("уцелели самые свежие", listOf(3, 4), seen)
+        job.cancel()
+    }
+
+    /** An event with a parking key replaces the parked one of that key. */
+    @Test
+    fun aKeyedEventReplacesTheParkedOneOfItsKey() = runTest {
+        val fanout = EventFanout<Int>(backlogCapacity = 4) { if (it >= 10) it % 10 else null }
+        listOf(1, 11, 2, 21, 31, 12).forEach { fanout.emit(it) }
+
+        val seen = mutableListOf<Int>()
+        val job = launch { fanout.flow.toList(seen) }
+        yield()
+
+        assertEquals("the last of each key, after the unkeyed", listOf(1, 2, 31, 12), seen)
+        assertEquals("nothing evicted", 0, fanout.dropped)
+        job.cancel()
+    }
+
+    /**
+     * TASK-241: a peer may send screen policies and a sender Welcomes without
+     * end, and the node turns each into one event. While the app is in the
+     * background they used to fill the parking and evict the oldest — a
+     * membership event among them. Each now holds one place per peer or
+     * sender, the last value.
+     */
+    @Test
+    fun aRemoteFloodDoesNotEvictAMembershipEvent() = runTest {
+        val fanout = EventFanout(MinService.EVENT_BACKLOG_CAPACITY, ::parkingKeyOf)
+        val added = NodeEvent.GroupMemberAdded("aa", "bb", 2uL)
+        fanout.emit(added)
+        val flood = 4 * MinService.EVENT_BACKLOG_CAPACITY
+        repeat(flood) { i ->
+            fanout.emit(NodeEvent.ScreenPolicyReceived("cc", i % 2 == 0, false))
+            fanout.emit(NodeEvent.GroupInviteOffered("dd", "ee", "ff", true, i.toUInt()))
+        }
+
+        val seen = mutableListOf<NodeEvent>()
+        val job = launch { fanout.flow.toList(seen) }
+        yield()
+
+        assertEquals(
+            listOf(
+                added,
+                NodeEvent.ScreenPolicyReceived("cc", (flood - 1) % 2 == 0, false),
+                NodeEvent.GroupInviteOffered("dd", "ee", "ff", true, (flood - 1).toUInt()),
+            ),
+            seen,
+        )
+        assertEquals("nothing evicted", 0, fanout.dropped)
         job.cancel()
     }
 }
