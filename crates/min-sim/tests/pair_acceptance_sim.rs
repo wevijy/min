@@ -2543,6 +2543,8 @@ struct ServeOutcome {
     /// When a member received a group's message, and the writer of that
     /// group (the scene marks each message `g-<writer>-…`).
     delivered_at: Vec<(u64, u32)>,
+    /// The same deliveries as (member, writer).
+    received: Vec<(u32, u32)>,
     /// Per writer: the second of every bundle it bound from R's cache.
     binds_at: Vec<Vec<u64>>,
     /// Per writer: the members it added to its group.
@@ -2585,6 +2587,7 @@ fn run_serve(seed: u64, toml: &str, writers: &[u32]) -> ServeOutcome {
             let mut seen = vec![0u64; writers.len()];
             let mut binds_at = vec![Vec::new(); writers.len()];
             let mut delivered_at = Vec::new();
+            let mut received = Vec::new();
             let mut joined = vec![0; writers.len()];
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             let deadline = Duration::from_millis(loaded.scenario.duration_ms);
@@ -2592,8 +2595,10 @@ fn run_serve(seed: u64, toml: &str, writers: &[u32]) -> ServeOutcome {
                 loop {
                     tokio::select! {
                         ev = run.next_event() => match ev {
-                            Some((_, at, NodeEvent::GroupMessageReceived { plaintext, .. })) => {
-                                delivered_at.push((at, marked_writer(&plaintext)))
+                            Some((who, at, NodeEvent::GroupMessageReceived { plaintext, .. })) => {
+                                let writer = marked_writer(&plaintext);
+                                delivered_at.push((at, writer));
+                                received.push((who.0, writer));
                             }
                             Some((who, _, NodeEvent::GroupMemberAdded { .. })) => {
                                 if let Some(w) = writers.iter().position(|&w| w == who.0) {
@@ -2620,6 +2625,7 @@ fn run_serve(seed: u64, toml: &str, writers: &[u32]) -> ServeOutcome {
             let report = run.shutdown().await;
             ServeOutcome {
                 delivered_at,
+                received,
                 binds_at,
                 joined,
                 metrics: report.node_metrics,
@@ -2743,6 +2749,26 @@ fn an_honest_writer_gets_its_share_among_eight_that_ask_without_end() {
         "a window with nothing for the honest writer: {honest:?}"
     );
     let honest_delivered = out.delivered_at.iter().filter(|(_, w)| *w == A).count();
+    // TASK-258: which member missed, and which counters set it apart.
+    let members: Vec<u32> = (scene.writers + 1..scene.writers + 1 + scene.members).collect();
+    let (got, missed): (Vec<u32>, Vec<u32>) = members
+        .iter()
+        .partition(|m| out.received.contains(&(**m, A)));
+    println!("honest missed={missed:?}");
+    let fields = |n: &u32| match serde_json::to_value(out.metrics[*n as usize]) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    for key in fields(&A).keys().filter(|_| !missed.is_empty()) {
+        let value = |n: &u32| fields(n).get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let (m, g) = (
+            missed.iter().map(value).sum::<f64>() / missed.len() as f64,
+            got.iter().map(value).sum::<f64>() / got.len().max(1) as f64,
+        );
+        if (m - g).abs() > 0.5 && (m - g).abs() > 0.2 * m.max(g) {
+            println!("metric {key}: missed {m:.1}, received {g:.1}");
+        }
+    }
     assert_eq!(
         honest_delivered, 6,
         "every member got the honest writer's message"

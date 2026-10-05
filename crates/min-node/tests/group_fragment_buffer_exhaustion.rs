@@ -186,3 +186,37 @@ fn a_stranger_takes_no_place_from_a_member_holding_one_cut() {
         "Alice's cut kept both parts and reassembled with parity"
     );
 }
+
+/// TASK-258: eight strangers holding their full quota fill the strangers'
+/// share, and a ninth — an honest owner whose Welcome arrives later — still
+/// gets its cut through: the place comes from a stranger holding the most.
+/// On the sybil scene of `min-sim` (`pair_acceptance_sim`, eight writers
+/// asking without end) the late writer's Welcome was refused at a member in
+/// about one debug run in twelve, and that member never got its message.
+#[test]
+fn a_late_stranger_gets_a_place_in_a_share_held_by_eight() {
+    let mut reg = GroupRegistry::new();
+    let mut at = NOW_MS;
+    for sybil in 0..8 {
+        for i in 0..FLOOD {
+            reg.record_fragment(stranger(sybil), &dangling(i), at);
+            at += 1;
+        }
+    }
+    assert_eq!(
+        reg.frag_bufs_count(),
+        32,
+        "execution proof: the eight hold the strangers' share"
+    );
+    let welcome = GroupMetaFragRef {
+        blob_id: [0x42; GROUP_META_FRAG_ID_LEN],
+        index: 0,
+        total: 1,
+        chunk: b"honest welcome".to_vec(),
+    };
+    assert_eq!(
+        reg.record_fragment(stranger(FLOOD), &welcome, at),
+        Some(b"honest welcome".to_vec()),
+        "the late stranger's cut reassembled"
+    );
+}

@@ -2903,9 +2903,15 @@ impl GroupRegistry {
             if !self.frag_buf_has_room(frag.total, stranger.then_some(&source_hash)) {
                 self.gc_expired_frag_bufs(now_ms);
             }
-            while !self.frag_pool_has_room(frag.total) && self.evict_heaviest_frag_buf(&source_hash)
-            {
-            }
+            while !self.frag_pool_has_room(frag.total)
+                && self.evict_heaviest_frag_buf(&source_hash, false)
+            {}
+            // TASK-258: the strangers' share frees a place the same way,
+            // among strangers only.
+            while stranger
+                && !self.frag_buf_has_room(frag.total, Some(&source_hash))
+                && self.evict_heaviest_frag_buf(&source_hash, true)
+            {}
             if !self.frag_buf_has_room(frag.total, stranger.then_some(&source_hash)) {
                 self.frag_refused_full += 1;
                 return None;
@@ -6108,15 +6114,27 @@ impl GroupRegistry {
     /// under a new `blob_id`, so its old unfinished cut is orphaned anyway.
     /// Another sender gives one up only while it holds at least two more
     /// than the newcomer, so two senders never take turns evicting each
-    /// other, and a sender holding few keeps its cuts. `false`: nothing to
-    /// give up.
-    fn evict_heaviest_frag_buf(&mut self, newcomer: &[u8; ADDRESS_LEN]) -> bool {
+    /// other, and a sender holding few keeps its cuts. `strangers_only`
+    /// counts and evicts only the strangers' cuts (TASK-258: the share they
+    /// fill frees a place for a late stranger too). A tie with the newcomer
+    /// takes the newcomer's own, so the outcome does not hang on the map's
+    /// order. `false`: nothing to give up.
+    fn evict_heaviest_frag_buf(
+        &mut self,
+        newcomer: &[u8; ADDRESS_LEN],
+        strangers_only: bool,
+    ) -> bool {
         let mut held: HashMap<[u8; ADDRESS_LEN], usize> = HashMap::new();
-        for (source, _) in self.frag_bufs.keys() {
-            *held.entry(*source).or_default() += 1;
+        for ((source, _), buf) in &self.frag_bufs {
+            if buf.stranger || !strangers_only {
+                *held.entry(*source).or_default() += 1;
+            }
         }
         let own = held.get(newcomer).copied().unwrap_or(0);
-        let Some((heaviest, count)) = held.into_iter().max_by_key(|(_, n)| *n) else {
+        let Some((heaviest, count)) = held
+            .into_iter()
+            .max_by_key(|(source, n)| (*n, source == newcomer))
+        else {
             return false;
         };
         if heaviest != *newcomer && count < own + 2 {
@@ -6125,7 +6143,7 @@ impl GroupRegistry {
         let oldest = self
             .frag_bufs
             .iter()
-            .filter(|((source, _), _)| *source == heaviest)
+            .filter(|((source, _), buf)| *source == heaviest && (buf.stranger || !strangers_only))
             .min_by_key(|(_, buf)| buf.first_seen_ms)
             .map(|(key, _)| *key);
         oldest.is_some_and(|key| self.frag_bufs.remove(&key).is_some())
