@@ -2071,33 +2071,117 @@ fn a_restored_peers_push_replaces_the_storage_nodes_newer_row() {
     }
 }
 
-/// Members of scene (е): more than the owner answers about itself per
-/// previous hop in one window (`DEFAULT_BUNDLE_SERVE_SELF_PER_HOP` = 16).
+/// Members of scene (е) in the gate: more than the owner answers about
+/// itself per previous hop in one window (`DEFAULT_BUNDLE_SERVE_SELF_PER_HOP`
+/// = 16).
 const NEW_MEMBERS: u32 = 20;
 
-/// (е) at reduced scale: A(0) creates a group of [`NEW_MEMBERS`] nodes new
-/// to it, all behind one relay and storage node R(1) (`star`, hub 1), and
-/// sends one message. Every member pulls A's bundle through R, so A's own
-/// answers share one hop's budget.
-fn scene_new_members() -> String {
-    let members: Vec<String> = (2..NEW_MEMBERS + 2).map(|n| n.to_string()).collect();
-    format!(
-        "schema_version = 1\nname = \"pair_new_members\"\nseed = 1\nnodes = {}\n\
-         duration_ms = 400000\n\n[topology]\nkind = \"star\"\nhub = 1\n\n[link]\npreset = \"tcp_lan\"\n\n\
-         [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [0, {}]\n\n\
-         [[schedule]]\nat_ms = 60000\naction = \"group_create\"\nnode = 0\nmembers = [{}]\nname = \"pair-scene\"\n\n\
-         [[schedule]]\nat_ms = 300000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-         [node_config]\nself_announce_interval_secs = 30\nrelay = [1]\n",
-        NEW_MEMBERS + 2,
-        members.join(", "),
-        members.join(", "),
-    )
+/// Members of scene (е) at the scale of the spec (§10).
+const NEW_MEMBERS_FULL: u32 = 100;
+
+/// When A creates the group in scene (е); the bytes count from here.
+const NEW_MEMBERS_CREATE_MS: u64 = 60_000;
+
+/// Scene (е): A(0) creates a group of `members` nodes new to it, all behind
+/// one relay and storage node R(1) (`star`, hub 1), and sends one message
+/// at `send_at_ms`. Every member pulls A's bundle through R, so A's own
+/// answers share one hop's budget. Without `group` nothing is scheduled:
+/// the arm whose bytes are the scene's background.
+struct NewMembersScene {
+    members: u32,
+    send_at_ms: u64,
+    duration_ms: u64,
+    group: bool,
 }
 
-/// One run of scene (е): how many members received the message, and the
-/// node metrics after the stop.
-fn run_new_members() -> (u32, Vec<MetricsSnapshot>) {
-    let loaded = load_scenario_str(&scene_new_members()).expect("scene parses");
+impl NewMembersScene {
+    fn toml(&self) -> String {
+        let members = (2..self.members + 2)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let schedule = if self.group {
+            format!(
+                "[[schedule]]\nat_ms = {NEW_MEMBERS_CREATE_MS}\naction = \"group_create\"\nnode = 0\n\
+                 members = [{members}]\nname = \"pair-scene\"\n\n\
+                 [[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+                self.send_at_ms,
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "schema_version = 1\nname = \"pair_new_members\"\nseed = 1\nnodes = {}\n\
+             duration_ms = {}\n\n[topology]\nkind = \"star\"\nhub = 1\n\n[link]\npreset = \"tcp_lan\"\n\n\
+             [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [0, {members}]\n\n\
+             {schedule}[node_config]\nself_announce_interval_secs = 30\nrelay = [1]\n",
+            self.members + 2,
+            self.duration_ms,
+        )
+    }
+}
+
+/// What one run of scene (е) showed.
+struct NewMembersOutcome {
+    /// Members that received the message.
+    delivered: u32,
+    /// The last second a member was added at A, and the last second a
+    /// member received the message.
+    last_added_s: Option<u64>,
+    last_delivered_s: Option<u64>,
+    metrics: Vec<MetricsSnapshot>,
+    bytes: EdgeBytes,
+}
+
+/// Bytes delivered (`ok`) since [`NEW_MEMBERS_CREATE_MS`], by mechanism,
+/// counted per edge from the trace and not `bytes_on_wire` (memory
+/// `reference_sim_bytes_on_wire_per_delivery`). A has one neighbour, R, so
+/// what A sends is what A puts on the air; what reaches A also holds what
+/// R broadcasts to every neighbour.
+#[derive(Default)]
+struct EdgeBytes {
+    from_a: std::collections::BTreeMap<Option<PktCtx>, u64>,
+    to_a: std::collections::BTreeMap<Option<PktCtx>, u64>,
+    /// A's LXMF frames by the minute of the scene.
+    a_lxmf_by_minute: std::collections::BTreeMap<u64, u64>,
+    every_edge: u64,
+}
+
+impl EdgeBytes {
+    fn add(&mut self, rec: TraceRecord) {
+        let TraceEvent::Pkt {
+            from,
+            to,
+            bytes,
+            ctx,
+            outcome: PktOutcome::Ok,
+            ..
+        } = rec.event
+        else {
+            return;
+        };
+        if rec.t < NEW_MEMBERS_CREATE_MS {
+            return;
+        }
+        self.every_edge += bytes;
+        if from == A {
+            *self.from_a.entry(ctx).or_default() += bytes;
+            if ctx == Some(PktCtx::Lxmf) {
+                *self.a_lxmf_by_minute.entry(rec.t / 60_000).or_default() += 1;
+            }
+        }
+        if to == A {
+            *self.to_a.entry(ctx).or_default() += bytes;
+        }
+    }
+
+    fn sent_by_a(&self) -> u64 {
+        self.from_a.values().sum()
+    }
+}
+
+fn run_new_members(scene: &NewMembersScene) -> NewMembersOutcome {
+    let loaded = load_scenario_str(&scene.toml()).expect("scene parses");
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -2110,60 +2194,102 @@ fn run_new_members() -> (u32, Vec<MetricsSnapshot>) {
                 config_fn: &config_fn,
             })
             .expect("scene starts");
+            let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
+            run.set_trace(trace_tx);
             let mut received = std::collections::BTreeSet::new();
+            let mut last_added_s = None;
+            let mut last_delivered_s = None;
+            // The trace is tallied as it comes: at 100 members a run holds
+            // gigabytes of it.
+            let mut bytes = EdgeBytes::default();
             let deadline = Duration::from_millis(loaded.scenario.duration_ms);
             let _ = tokio::time::timeout(deadline, async {
-                while let Some((who, _, ev)) = run.next_event().await {
-                    if let NodeEvent::GroupMessageReceived { .. } = ev {
-                        received.insert(who.0);
+                loop {
+                    tokio::select! {
+                        event = run.next_event() => {
+                            let Some((who, at, ev)) = event else { break };
+                            match ev {
+                                NodeEvent::GroupMessageReceived { .. } => {
+                                    received.insert(who.0);
+                                    last_delivered_s = Some(at / 1000);
+                                }
+                                NodeEvent::GroupMemberAdded { .. } if who.0 == A => {
+                                    last_added_s = Some(at / 1000)
+                                }
+                                _ => {}
+                            }
+                        }
+                        Some(rec) = trace_rx.recv() => bytes.add(rec),
                     }
                 }
             })
             .await;
             let report = run.shutdown().await;
-            (received.len() as u32, report.node_metrics)
+            while let Ok(rec) = trace_rx.try_recv() {
+                bytes.add(rec);
+            }
+            NewMembersOutcome {
+                delivered: received.len() as u32,
+                last_added_s,
+                last_delivered_s,
+                metrics: report.node_metrics,
+                bytes,
+            }
         })
 }
 
-/// (е): the members past A's budget answered busy take A's bundle from the
-/// storage node, nobody restarts a pull its owner said busy to, and nobody
-/// pulls the bundles of members it has nothing for: the message reaches all
-/// [`NEW_MEMBERS`], with each member starting at most one pull per other
-/// node.
-#[test]
-fn new_members_past_the_owners_busy_take_its_bundle_from_the_storage_node() {
-    let (delivered, metrics) = run_new_members();
-    let a = &metrics[A as usize];
-    let members = &metrics[2..];
-    let pulls = members.iter().map(|m| m.pq_bundle_pull_started);
-    let cached_bound: u64 = members.iter().map(|m| m.bundle_cached_bound).sum();
-    let busy_sent: u64 = members.iter().map(|m| m.bundle_busy_sent).sum();
-    let forwarded: u64 = members.iter().map(|m| m.welcome_relay_forwarded).sum();
+/// The bounds both scales of (е) hold: every member received the message,
+/// A dropped no wait for a bundle, the storage node gave bundles out, and
+/// nobody pulls the bundles of members it has nothing for.
+fn assert_new_members(members: u32, out: &NewMembersOutcome) {
+    let a = &out.metrics[A as usize];
+    let others = &out.metrics[2..];
+    let pulls = others.iter().map(|m| m.pq_bundle_pull_started);
+    let cached_bound: u64 = others.iter().map(|m| m.bundle_cached_bound).sum();
+    let busy_sent: u64 = others.iter().map(|m| m.bundle_busy_sent).sum();
+    let forwarded: u64 = others.iter().map(|m| m.welcome_relay_forwarded).sum();
     let pulls_total: u64 = pulls.clone().sum();
     println!(
-        "delivered={delivered} A busy sent={} queued={} dropped ttl={} cap={} \
+        "members={members} delivered={} last added={:?} s last delivered={:?} s \
+         A busy sent={} queued={} dropped ttl={} cap={} peer cap={} \
          members: pulls max={:?} total={pulls_total} welcome forwards={forwarded} \
          cached bound={cached_bound} busy sent={busy_sent}",
+        out.delivered,
+        out.last_added_s,
+        out.last_delivered_s,
         a.bundle_busy_sent,
         a.needs_bundle_queued,
         a.needs_bundle_dropped_ttl,
         a.needs_bundle_dropped_cap,
+        a.opportunistic_dropped_peer_cap,
         pulls.clone().max(),
     );
-    assert_eq!(delivered, NEW_MEMBERS, "every member received the message");
+    for (ctx, b) in &out.bytes.from_a {
+        let back = out.bytes.to_a.get(ctx).copied().unwrap_or(0);
+        println!("{ctx:?}: from A {b} B, to A {back} B");
+    }
+    println!(
+        "from A {} B ({} B per member), every edge {} B; A's LXMF frames by minute {:?}",
+        out.bytes.sent_by_a(),
+        out.bytes.sent_by_a() / u64::from(members),
+        out.bytes.every_edge,
+        out.bytes.a_lxmf_by_minute,
+    );
+    assert_eq!(out.delivered, members, "every member received the message");
     assert_eq!(a.needs_bundle_dropped_ttl + a.needs_bundle_dropped_cap, 0);
+    assert_eq!(a.opportunistic_dropped_peer_cap, 0);
     assert!(cached_bound > 0, "the storage node gave bundles out");
     assert!(
-        pulls.clone().all(|n| n <= u64::from(NEW_MEMBERS) + 1),
+        pulls.clone().all(|n| n <= u64::from(members) + 1),
         "a pull per other node at most: {:?}",
         pulls.collect::<Vec<_>>()
     );
     // TASK-234: only the named forwarders forward, at most k per join; each
     // forward costs at most a pull on either side, plus A's bundle and one
-    // spare per member. Measured 2026-10-05: 54 forwards, 144 pulls; with
-    // every member forwarding (the check in arm (4b) off), 190 and 404.
+    // spare per member. Measured 2026-10-05 on 20: 54 forwards, 144 pulls;
+    // with every member forwarding (the check in arm (4b) off), 190 and 404.
     let k = min_node::WELCOME_FORWARDERS as u64;
-    let joins = u64::from(NEW_MEMBERS);
+    let joins = u64::from(members);
     assert!(
         forwarded <= k * joins,
         "{forwarded} Welcome forwards for {joins} joins"
@@ -2172,6 +2298,51 @@ fn new_members_past_the_owners_busy_take_its_bundle_from_the_storage_node() {
         pulls_total <= (2 * k + 2) * joins,
         "{pulls_total} pulls for {joins} joins"
     );
+}
+
+/// (е) in the gate: the members past A's budget answered busy take A's
+/// bundle from the storage node, nobody restarts a pull its owner said busy
+/// to, and nobody pulls the bundles of members it has nothing for: the
+/// message reaches all [`NEW_MEMBERS`], with each member starting at most
+/// one pull per other node.
+#[test]
+fn new_members_past_the_owners_busy_take_its_bundle_from_the_storage_node() {
+    let out = run_new_members(&NewMembersScene {
+        members: NEW_MEMBERS,
+        send_at_ms: 300_000,
+        duration_ms: 400_000,
+        group: true,
+    });
+    assert_new_members(NEW_MEMBERS, &out);
+}
+
+/// (е) at the spec's scale, [`NEW_MEMBERS_FULL`] members: the same bounds,
+/// and the bytes of the first contact against §7.2's estimate — what A
+/// sends, less the arm without the group.
+///
+/// Red on 2026-10-05: 36 sends refused past `MAX_BLOCKED_SEND_PEERS`
+/// (TASK-256), 90 of 100 delivered, and the add-member burst costs O(N³)
+/// (TASK-257). A run takes about 20 minutes.
+#[test]
+#[ignore = "stand, red until TASK-256 and TASK-257; the gate holds the bounds on NEW_MEMBERS"]
+fn a_hundred_new_members_take_the_bundles_from_the_storage_node() {
+    let scene = |group| NewMembersScene {
+        members: NEW_MEMBERS_FULL,
+        send_at_ms: 600_000,
+        duration_ms: 720_000,
+        group,
+    };
+    let base = run_new_members(&scene(false));
+    let out = run_new_members(&scene(true));
+    let members = u64::from(NEW_MEMBERS_FULL);
+    println!(
+        "without the group: from A {} B, every edge {} B; less that, from A {} B per member",
+        base.bytes.sent_by_a(),
+        base.bytes.every_edge,
+        out.bytes.sent_by_a().saturating_sub(base.bytes.sent_by_a()) / members,
+    );
+    assert_eq!(base.delivered, 0, "the arm without the group sends nothing");
+    assert_new_members(NEW_MEMBERS_FULL, &out);
 }
 
 /// The serve window of the (е) halves, shrunk from the default to the
