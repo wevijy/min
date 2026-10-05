@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
@@ -192,9 +193,16 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun startShowing() {
         viewModelScope.launch {
-            val card = ownCard() ?: return@launch
-            MinCardHolder.arm(card)
-            _state.value = _state.value.copy(role = NfcRole.SHOWING, progress = null)
+            // TASK-213: the card is built on IO; an ON_STOP that lands meanwhile
+            // must win, so arming re-checks the process state on this (main)
+            // thread, the one that delivers ON_STOP.
+            val armed = MinCardHolder.armAfter(
+                build = { ownCard() },
+                inForeground = {
+                    ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                },
+            )
+            if (armed) _state.value = _state.value.copy(role = NfcRole.SHOWING, progress = null)
         }
     }
 
