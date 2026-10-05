@@ -795,6 +795,15 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
             }
             continue;
         }
+        // `KP-REQ-RETRY-DUPLICATES-IN-BUNDLE-WAIT`: a kp_req already waiting
+        // for this peer's part B goes out on the bind; a copy per tick would
+        // go out with it and crowd others out of the wait.
+        let kp_req_waits = state.pairs.wait.holds_wire(&peer_hash, |wire| {
+            min_lxmf::parse_carried(wire).is_ok_and(|m| m.kp_request)
+        });
+        if kp_req_waits {
+            continue;
+        }
         let signed_lxmf = min_lxmf::build_kp_request(me, peer_hash, now_f64);
         send_opportunistic(
             transport,

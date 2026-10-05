@@ -8962,6 +8962,58 @@ mod pair_carry_direct_tests {
             .expect("one catch-up holds it");
     }
 
+    /// `KP-REQ-RETRY-DUPLICATES-IN-BUNDLE-WAIT`: the kp_req retry to a peer
+    /// whose part B is still pulled queues one kp_req, not one per tick, and
+    /// the bind releases that one.
+    #[tokio::test(start_paused = true)]
+    async fn a_kp_req_retried_while_part_b_is_pulled_waits_once() {
+        const TICKS: usize = 5;
+        let mut scene = Scene::new();
+        let clock = Clock::virtual_paused(Clock::real().unix_ms());
+        scene
+            .state
+            .group_registry
+            .create_group(
+                &scene.alice,
+                &[scene.bob_dest.hash],
+                &mut scene.state.store,
+                clock.unix_ms_i64(),
+            )
+            .expect("create_group");
+        scene.state.path_table.seed(
+            scene.bob_dest.hash,
+            min_path::PathEntry {
+                public_identity: scene.bob.public(),
+                hops: 1,
+                transport_id: None,
+                app_data: Vec::new(),
+                last_seen: std::time::Instant::now(),
+                announce_wire: None,
+            },
+        );
+        scene.hold_prekey(HeldPrekey::None);
+        for _ in 0..TICKS {
+            tokio::time::advance(KP_REQ_RETRY_INTERVAL).await;
+            super::ticks::on_kp_req_retry(
+                clock,
+                &scene.alice,
+                &scene.out,
+                &scene.sink,
+                &mut scene.state,
+            )
+            .await;
+        }
+        let m = scene.metrics.snapshot();
+        assert_eq!(
+            m.needs_bundle_queued, 1,
+            "one kp_req waits, not one per tick"
+        );
+
+        scene.hold_prekey(HeldPrekey::Live);
+        assert!(scene.release().await);
+        assert_eq!(scene.metrics.snapshot().needs_bundle_released, 1);
+    }
+
     /// §5 step 5: Bob is not a leaf of Alice's tree at release ⇒ dropped by
     /// name, nothing sent.
     #[tokio::test]

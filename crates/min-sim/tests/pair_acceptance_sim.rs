@@ -2327,13 +2327,16 @@ fn two_writers_under_their_budgets_share_the_nodes_ceiling_over_windows() {
     for (i, w) in writers.iter().enumerate() {
         let m = &out.metrics[*w as usize];
         println!(
-            "writer {w}: binds={:?} busy={} expired={} released={} joined={} spk_stale={}",
+            "writer {w}: binds={:?} busy={} expired={} released={} joined={} spk_stale={} \
+             wait_queued={} wait_dropped_cap={}",
             out.binds_at[i],
             m.bundle_busy_heard,
             m.opportunistic_dropped_expired,
             m.opportunistic_released,
             out.joined[i],
-            m.pair_spk_stale
+            m.pair_spk_stale,
+            m.needs_bundle_queued,
+            m.needs_bundle_dropped_cap
         );
     }
     let alive_sent: u64 = out.metrics.iter().map(|m| m.pair_alive_sent).sum();
@@ -2356,5 +2359,15 @@ fn two_writers_under_their_budgets_share_the_nodes_ceiling_over_windows() {
         assert_eq!(out.joined[i], 8, "writer {w} added every member");
         assert_eq!(delivered, 8, "writer {w}'s members");
         assert_eq!(out.metrics[w as usize].opportunistic_dropped_expired, 0);
+        // `KP-REQ-RETRY-DUPLICATES-IN-BUNDLE-WAIT`: retries must not crowd
+        // the wait. 216 were dropped here at `b01b94e9`; on the tree of the
+        // fix the writers' kp_req do not reach the wait at all
+        // (`wait_queued` 0 with and without it), so this is a guard, and the
+        // node test `a_kp_req_retried_while_part_b_is_pulled_waits_once`
+        // is the discriminator.
+        assert_eq!(
+            out.metrics[w as usize].needs_bundle_dropped_cap, 0,
+            "writer {w}: the bundle wait overflowed"
+        );
     }
 }

@@ -188,6 +188,15 @@ impl BundleWait {
         self.peers.get(dest).map(|peer| peer.progress_at)
     }
 
+    /// Whether `dest` holds a signed LXMF for which `pred` is true.
+    pub(crate) fn holds_wire(&self, dest: &Address, pred: impl Fn(&[u8]) -> bool) -> bool {
+        self.peers.get(dest).is_some_and(|peer| {
+            peer.items
+                .iter()
+                .any(|w| matches!(&w.payload, WaitPayload::Wire(wire) if pred(wire)))
+        })
+    }
+
     /// Whether `dest` holds messages.
     pub(crate) fn holds(&self, dest: &Address) -> bool {
         self.peers.contains_key(dest)
