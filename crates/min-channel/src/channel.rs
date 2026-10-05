@@ -288,11 +288,6 @@ impl<O: ChannelOutlet> Channel<O> {
         // Envelope.unpack (:180-186): decode + поиск конструктора.
         let env = min_packet::channel::Envelope::from_bytes(raw)?;
         let sequence = env.sequence;
-        let decode = *self
-            .factories
-            .get(&env.msgtype)
-            .ok_or(ChannelError::NotRegistered(env.msgtype))?;
-        let message = decode(&env.data)?;
 
         // ДВУСТОРОННИЙ оконный страж. Upstream (:427-435) отбрасывает
         // только «отставшие» sequence, а идущие ВПЕРЁД не ограничивает
@@ -307,9 +302,18 @@ impl<O: ChannelOutlet> Channel<O> {
         // `next_rx=0xFFF0`, `seq=0x0002` даёт дистанцию 18) и вдобавок
         // отсекает забежавшие; равенство проверено перебором всех 65 536
         // sequence в `upstream_guard_is_a_subset_of_the_window_guard`.
+        //
+        // AUDIT-4: the guard runs before the payload is decoded (upstream
+        // decodes first, :421-427), so a frame the window drops anyway costs
+        // no decode.
         if Self::forward_distance(self.next_rx_sequence, sequence) >= WINDOW_MAX {
             return Ok(vec![]);
         }
+        let decode = *self
+            .factories
+            .get(&env.msgtype)
+            .ok_or(ChannelError::NotRegistered(env.msgtype))?;
+        let message = decode(&env.data)?;
 
         // _emplace_envelope в rx_ring (:388-409): ordered insert + dedup.
         if !self.emplace(sequence, message) {
@@ -670,6 +674,44 @@ mod tests {
                     .clone()
             })
             .collect()
+    }
+
+    /// A type whose decoder always fails: the only way to see from outside
+    /// that `receive` ran the decoder at all.
+    #[derive(Debug)]
+    struct UndecodableMsg;
+    impl ChannelMessage for UndecodableMsg {
+        fn msgtype(&self) -> u16 {
+            0x0043
+        }
+        fn pack(&self) -> Vec<u8> {
+            vec![]
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+    impl RegisterableMessage for UndecodableMsg {
+        const MSGTYPE: u16 = 0x0043;
+        fn decode(_raw: &[u8]) -> Result<Self, ChannelError> {
+            Err(ChannelError::NotRegistered(0x0043))
+        }
+    }
+
+    /// AUDIT-4: a frame outside the receive window is dropped before its
+    /// payload is decoded — a peer flooding stale or far-ahead sequences
+    /// costs a header parse, not a message decode.
+    #[test]
+    fn a_frame_outside_the_window_is_not_decoded() {
+        let mut c = ch();
+        c.register_message_type::<UndecodableMsg>().unwrap();
+        let far_ahead = min_packet::channel::Envelope {
+            msgtype: 0x0043,
+            sequence: WINDOW_MAX,
+            data: b"x".to_vec(),
+        }
+        .to_bytes();
+        assert!(c.receive(&far_ahead).unwrap().is_empty());
     }
 
     #[test]

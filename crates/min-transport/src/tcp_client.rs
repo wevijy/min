@@ -20,6 +20,7 @@ use tracing::{debug, trace, warn};
 
 use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
 use crate::obfs::{client_handshake, spawn_pump, spawn_pump_io, ClientObfs};
+use crate::tcp_server::{PEER_IDLE_TIMEOUT, PEER_WRITE_TIMEOUT};
 use crate::transport::SEND_ENQUEUE_TIMEOUT;
 
 /// Размер буфера приёма за один read. 8192 — компромисс между латентностью и аллокациями.
@@ -782,10 +783,15 @@ async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<(), ClientError> {
     let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
     let mut read_chunk = vec![0u8; READ_CHUNK];
+    // AUDIT-4: the server's limits, kept on this side too. Without them a
+    // server gone without a FIN (or one that stopped reading) parked this
+    // task for good, and the supervisor never got to reconnect.
+    let mut idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
 
     loop {
         tokio::select! {
             read_res = stream.read(&mut read_chunk) => {
+                idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
                 match read_res {
                     Ok(0) => return Err(ClientError::PeerClosed),
                     Ok(n) => {
@@ -802,19 +808,30 @@ async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
             out_res = out_rx.recv() => {
+                idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
                 match out_res {
                     Some(raw) => {
                         let framed = hdlc_encode(&apply_outbound(ifac.as_ref(), &raw));
-                        if let Err(e) = stream.write_all(&framed).await {
-                            return Err(ClientError::Io(e));
-                        }
-                        if let Err(e) = stream.flush().await {
-                            return Err(ClientError::Io(e));
+                        let write = async {
+                            stream.write_all(&framed).await?;
+                            stream.flush().await
+                        };
+                        match tokio::time::timeout(PEER_WRITE_TIMEOUT, write).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => return Err(ClientError::Io(e)),
+                            Err(_) => {
+                                debug!(%peer_addr, timeout = ?PEER_WRITE_TIMEOUT, "client write timeout");
+                                return Err(ClientError::WriteTimeout { after: PEER_WRITE_TIMEOUT });
+                            }
                         }
                         trace!(%peer_addr, bytes = framed.len(), "client sent outbound");
                     }
                     None => return Ok(()), // sender side dropped (handle ушёл)
                 }
+            }
+            _ = tokio::time::sleep_until(idle_deadline) => {
+                debug!(%peer_addr, timeout = ?PEER_IDLE_TIMEOUT, "client idle timeout");
+                return Err(ClientError::IdleTimeout { after: PEER_IDLE_TIMEOUT });
             }
         }
     }
@@ -883,6 +900,40 @@ async fn drain_client_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AUDIT-4: a server that went away without a FIN (half-open TCP) leaves
+    /// the client waiting for bytes that never come. The client gives up after
+    /// the same idle limit the server keeps, and the supervisor reconnects.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_ends_the_client_connection_at_the_idle_limit() {
+        let (client_side, _server_side) = tokio::io::duplex(1024);
+        let (events_tx, _events_rx) = mpsc::channel(4);
+        let (_out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(4);
+        let peer: SocketAddr = "127.0.0.1:4242".parse().unwrap();
+        let started = tokio::time::Instant::now();
+        let exit = handle_client(client_side, peer, events_tx, &mut out_rx, None).await;
+        assert!(
+            matches!(exit, Err(ClientError::IdleTimeout { .. })),
+            "{exit:?}"
+        );
+        assert_eq!(started.elapsed(), PEER_IDLE_TIMEOUT);
+    }
+
+    /// AUDIT-4: a server that stopped reading holds the client's write for at
+    /// most the write limit.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_never_reads_ends_the_client_connection() {
+        let (client_side, _server_side) = tokio::io::duplex(16);
+        let (events_tx, _events_rx) = mpsc::channel(4);
+        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(4);
+        out_tx.send(vec![0x5A; 256]).await.unwrap();
+        let peer: SocketAddr = "127.0.0.1:4242".parse().unwrap();
+        let exit = handle_client(client_side, peer, events_tx, &mut out_rx, None).await;
+        assert!(
+            matches!(exit, Err(ClientError::WriteTimeout { .. })),
+            "{exit:?}"
+        );
+    }
 
     /// S6-A4c: marker распознаётся как PreauthFragment, marker снят.
     ///

@@ -101,10 +101,11 @@ pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
 /// не может сослаться на константу крейта выше).
 ///
 /// Чего этот потолок НЕ обещает: что принятый announce влезет в бюджет провода.
-/// Визитка с максимальным профилем — 566 Б, а [`crate::mtu::ORIGINATOR_WIRE_MAX`]
-/// = 475, то есть релей её уже не потянет. Это отдельный дефект ОТПРАВКИ
-/// (announce-путь не зовёт `mtu::ensure_relayable`), и лечить его сужением
-/// приёмного потолка нельзя: приём обязан быть шире того, что шлют.
+/// A card at this cap is past [`crate::mtu::ORIGINATOR_WIRE_MAX`], and the cap
+/// is not narrowed for it: receiving must be wider than sending. The two other
+/// halves hold the wire: our own sender trims the status to the relay budget
+/// (`min_node::profile`, `ANNOUNCE-SEND-NO-MTU-GATE`), and a relay drops a copy
+/// past the wire (`min_node::relay::AnnounceRelay::Oversize`).
 pub const MAX_APP_DATA_LEN: usize = 512;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

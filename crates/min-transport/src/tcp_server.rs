@@ -492,9 +492,12 @@ fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 
     let events = events_tx.clone();
     let peers_for_handle = Arc::clone(peers);
+    let own_entry = lock_peers(peers).get(&peer_addr).map(|tx| tx.downgrade());
     tokio::spawn(async move {
         let exit = handle_peer(stream, peer_addr, events.clone(), out_rx, ifac).await;
-        lock_peers(&peers_for_handle).remove(&peer_addr);
+        if let Some(own_entry) = own_entry {
+            remove_own_entry(&peers_for_handle, peer_addr, &own_entry);
+        }
         match exit {
             Err(e) => debug!(%peer_addr, error = %e, "peer connection ended"),
             Ok(()) => debug!(%peer_addr, "peer connection ended"),
@@ -502,6 +505,21 @@ fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         let _ = events.try_send(ServerEvent::PeerDisconnected { from: peer_addr });
     });
     true
+}
+
+/// AUDIT-4: drop `peer_addr` from the map only if the entry is still this
+/// connection's. A new connection from the same `SocketAddr` (a NAT or proxy
+/// reusing the port) replaces the entry; the old connection ending after that
+/// must not take the new one's sender with it.
+fn remove_own_entry(peers: &PeerMap, peer_addr: SocketAddr, own: &mpsc::WeakSender<Arc<Vec<u8>>>) {
+    let mut map = lock_peers(peers);
+    let ours = match (map.get(&peer_addr), own.upgrade()) {
+        (Some(current), Some(own)) => current.same_channel(&own),
+        _ => false,
+    };
+    if ours {
+        map.remove(&peer_addr);
+    }
 }
 
 /// Один TCP-peer: select! между чтением входящих, отдачей разобранного
@@ -638,4 +656,40 @@ fn drain_frames(
         Some(peer_addr),
         ifac,
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr() -> SocketAddr {
+        "127.0.0.1:4242".parse().unwrap()
+    }
+
+    /// AUDIT-4: the old connection's cleanup leaves the newer connection from
+    /// the same address in the map.
+    #[test]
+    fn an_old_connection_does_not_remove_the_new_one_from_the_same_address() {
+        let peers: PeerMap = Arc::default();
+        let (old_tx, _old_rx) = mpsc::channel::<Arc<Vec<u8>>>(1);
+        let old_weak = old_tx.downgrade();
+        lock_peers(&peers).insert(addr(), old_tx);
+        let (new_tx, _new_rx) = mpsc::channel::<Arc<Vec<u8>>>(1);
+        lock_peers(&peers).insert(addr(), new_tx.clone());
+
+        remove_own_entry(&peers, addr(), &old_weak);
+        let map = lock_peers(&peers);
+        assert!(map.get(&addr()).is_some_and(|tx| tx.same_channel(&new_tx)));
+    }
+
+    /// The connection's own entry still goes when it ends.
+    #[test]
+    fn a_connection_removes_its_own_entry() {
+        let peers: PeerMap = Arc::default();
+        let (tx, _rx) = mpsc::channel::<Arc<Vec<u8>>>(1);
+        let weak = tx.downgrade();
+        lock_peers(&peers).insert(addr(), tx);
+        remove_own_entry(&peers, addr(), &weak);
+        assert!(lock_peers(&peers).is_empty());
+    }
 }

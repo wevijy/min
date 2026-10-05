@@ -134,6 +134,7 @@ impl Store {
             Ok(mut file) => {
                 file.write_all(&blob)?;
                 file.sync_all()?;
+                sync_parent_dir(&path)?;
                 Ok(true)
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -154,6 +155,28 @@ pub(crate) fn write_owner_only_atomic(path: &Path, blob: &[u8]) -> Result<()> {
         file.sync_all()?;
     }
     std::fs::rename(&tmp, path)?;
+    sync_parent_dir(path)
+}
+
+/// AUDIT-4: a rename (or a newly created file) is durable only once its
+/// directory entry is; without this fsync a power loss can bring back the old
+/// sidecar — an epoch whose private half the peer no longer expects.
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) -> Result<()> {
+    let Some(dir) = path.parent() else {
+        return Ok(());
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) -> Result<()> {
     Ok(())
 }
 

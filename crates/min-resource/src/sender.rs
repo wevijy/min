@@ -359,7 +359,9 @@ impl ResourceSender {
     /// and egress stays bounded by the caps.
     pub fn on_request(&mut self, req: &ResourceReq) -> RequestActions {
         let mut actions = RequestActions::default();
-        if self.status == STATUS_COMPLETE {
+        // AUDIT-4: `FAILED` is terminal too — the driver has already reported
+        // `Failed` upward, and a late REQ must not set the transfer going again.
+        if self.status == STATUS_COMPLETE || self.status == STATUS_FAILED {
             return actions;
         }
         self.status = crate::consts::STATUS_TRANSFERRING;
@@ -456,8 +458,15 @@ impl ResourceSender {
 
     /// `validate_proof(proof_data)` (`:782-797`): `len==64` ∧
     /// `proof_data[32:] == expected_proof` → COMPLETE.
+    ///
+    /// AUDIT-4: a proof after `FAILED` is not taken, and the comparison is
+    /// constant-time.
     pub fn on_proof(&mut self, proof_data: &[u8]) -> bool {
-        if proof_data.len() == 64 && proof_data[32..] == self.expected_proof[..] {
+        if self.status == STATUS_FAILED {
+            return false;
+        }
+        if proof_data.len() == 64 && min_crypto::ct_eq(&proof_data[32..], &self.expected_proof[..])
+        {
             self.status = STATUS_COMPLETE;
             true
         } else {
@@ -705,6 +714,49 @@ mod tests {
         assert!(sender.is_failed());
         // Идемпотентность: дальнейший tick остаётся Idle (не повторный Failed).
         assert_eq!(sender.tick(now + 100.0), TxTick::Idle);
+    }
+
+    /// AUDIT-4: `FAILED` is terminal. A late REQ does not revive the
+    /// transfer (the driver already reported `Failed` upward), and a late
+    /// proof does not turn it into `COMPLETE`.
+    #[test]
+    fn a_failed_sender_stays_failed() {
+        let payload: Vec<u8> = (0..300u32).map(|x| (x % 251) as u8).collect();
+        let prefix_r = [0xA1u8, 0xA2, 0xA3, 0xA4];
+        let mut sender = (0u8..16)
+            .find_map(|seed| {
+                ResourceSender::new(
+                    &payload,
+                    &payload,
+                    false,
+                    &prefix_r,
+                    &[seed, 0x5A, 0xC3, 0x0F],
+                    crate::consts::SDU,
+                    None,
+                    identity,
+                )
+                .ok()
+                .map(|(s, _a)| s)
+            })
+            .expect("collision-free sender");
+        let mut now = 0.0;
+        while sender.tick(now) != TxTick::Failed {
+            now += crate::consts::PART_RTX_TIMEOUT + 0.5;
+        }
+        let req = min_packet::resource::ResourceReq {
+            wants_more_hashmap: false,
+            last_map_hash: None,
+            hash: sender.hash.clone(),
+            requested_hashes: sender.parts[0].map_hash.to_vec(),
+        };
+        let actions = sender.on_request(&req);
+        assert!(actions.parts.is_empty(), "a failed transfer serves nothing");
+        assert!(sender.is_failed());
+        let mut proof = vec![0u8; 32];
+        proof.extend_from_slice(&sender.expected_proof);
+        assert!(!sender.on_proof(&proof));
+        assert!(sender.is_failed());
+        assert!(!sender.is_complete());
     }
 
     /// Многочастная сцена: sender + принявший объявление receiver.

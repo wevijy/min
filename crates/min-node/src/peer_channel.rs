@@ -67,6 +67,13 @@ enum ChannelState {
     Refused(LinkPqFailure),
 }
 
+/// AUDIT-4: how many bodies one peer's channel holds while its upgrade runs.
+/// The sync driver hands over one body at a time and waits for `Ready`; the
+/// rest of the room is for `NodeCommand::SendToPeer`, which comes from outside
+/// the loop and would otherwise grow the queue for as long as the attempt
+/// lasts.
+pub const HELD_BODIES_PER_PEER: usize = 16;
+
 /// One peer's channel and what is held for it.
 struct Channel {
     state: ChannelState,
@@ -204,11 +211,18 @@ impl PeerChannels {
             .then_some(proved)
     }
 
-    /// Hold `body` until there is a session with `peer`.
-    pub fn hold(&mut self, peer: [u8; ADDRESS_LEN], body: Vec<u8>) {
-        if let Some(channel) = self.channels.get_mut(&peer) {
-            channel.held.push_back(body);
+    /// Hold `body` until there is a session with `peer`. `false` when it was
+    /// not held: no attempt for `peer`, or [`HELD_BODIES_PER_PEER`] already
+    /// waiting.
+    pub fn hold(&mut self, peer: [u8; ADDRESS_LEN], body: Vec<u8>) -> bool {
+        let Some(channel) = self.channels.get_mut(&peer) else {
+            return false;
+        };
+        if channel.held.len() >= HELD_BODIES_PER_PEER {
+            return false;
         }
+        channel.held.push_back(body);
+        true
     }
 }
 
@@ -398,6 +412,21 @@ mod tests {
             vec![b"first".to_vec(), b"second".to_vec()]
         );
         assert!(channels.upgraded(PEER, LINK).is_empty());
+    }
+
+    /// AUDIT-4: what is held while the upgrade runs is bounded; past the cap
+    /// a new body is refused (and named so), the held ones keep their order.
+    #[test]
+    fn held_bodies_stop_at_the_cap() {
+        let mut channels = PeerChannels::default();
+        channels.opening(PEER, LINK);
+        for i in 0..HELD_BODIES_PER_PEER {
+            assert!(channels.hold(PEER, vec![i as u8]), "body {i} under the cap");
+        }
+        assert!(!channels.hold(PEER, b"one too many".to_vec()));
+        let back = channels.upgraded(PEER, LINK);
+        assert_eq!(back.len(), HELD_BODIES_PER_PEER);
+        assert_eq!(back[0], vec![0u8]);
     }
 
     /// An upgrade of another Link, or one the boundary never asked for, hands

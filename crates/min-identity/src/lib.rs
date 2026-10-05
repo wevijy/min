@@ -208,6 +208,10 @@ pub enum DestinationError {
 pub struct PrivateIdentity {
     sign_key: SigningKey,
     enc_secret: StaticSecret,
+    /// AUDIT-4: the ML-DSA-65 public key, expanded once. Every `public()` /
+    /// `hash()` used to rederive it from the seed (≈255 µs a call, release).
+    /// Public material, so caching it costs nothing in secrecy.
+    mldsa_public: std::sync::OnceLock<Box<[u8; ML_DSA_65_PUB_LEN]>>,
 }
 
 /// SEC-4 compile-time check: both dalek key types wipe their key material on
@@ -241,6 +245,7 @@ impl PrivateIdentity {
         Self {
             sign_key,
             enc_secret,
+            mldsa_public: std::sync::OnceLock::new(),
         }
     }
 
@@ -257,6 +262,7 @@ impl PrivateIdentity {
         Self {
             sign_key,
             enc_secret,
+            mldsa_public: std::sync::OnceLock::new(),
         }
     }
 
@@ -364,14 +370,16 @@ impl PrivateIdentity {
     /// S8c: ВХОДИТ в destination_hash (см. [`PublicIdentity::hash`]) — адрес
     /// коммитит к PQ-ключу, подмена ML-DSA меняет адрес (hard cutover).
     pub fn mldsa_public_bytes(&self) -> [u8; ML_DSA_65_PUB_LEN] {
-        let enc = self
-            .mldsa_signing_key()
-            .expanded_key()
-            .verifying_key()
-            .encode();
-        let mut out = [0u8; ML_DSA_65_PUB_LEN];
-        out.copy_from_slice(&enc[..]);
-        out
+        **self.mldsa_public.get_or_init(|| {
+            let enc = self
+                .mldsa_signing_key()
+                .expanded_key()
+                .verifying_key()
+                .encode();
+            let mut out = Box::new([0u8; ML_DSA_65_PUB_LEN]);
+            out.copy_from_slice(&enc[..]);
+            out
+        })
     }
 
     /// WIRE-CRYPTO-2 S8: detached ML-DSA-65 подпись (3309 байт) над `message`

@@ -649,13 +649,18 @@ impl Store {
         Ok(())
     }
 
-    /// Безусловно пометить строку `dead` (любое предыдущее состояние).
+    /// Пометить строку `dead` из любого недоставленного состояния.
     /// В отличие от `outbox_mark_failed(id, None, _)`, не требует
     /// `status='in_flight'` — нужно для строк, оставшихся в `pending`
     /// после исчерпания pathfinder retries.
+    ///
+    /// AUDIT-4: a row the peer already proved (`delivered_*`) or one that
+    /// never went on the wire (`local`) is left alone — a late verdict must
+    /// not turn "delivered" into "not delivered".
     pub fn outbox_mark_dead(&self, id: i64, reason: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE outbox SET status = 'dead', last_error = ?1 WHERE id = ?2",
+            "UPDATE outbox SET status = 'dead', last_error = ?1 WHERE id = ?2 \
+             AND status NOT IN ('delivered_packet', 'delivered_lxmf', 'local')",
             params![reason, id],
         )?;
         Ok(())
@@ -1139,7 +1144,7 @@ impl Store {
             let mut stmt = tx.prepare(&format!(
                 "SELECT {OUTBOX_COLS} FROM outbox \
                  WHERE status = 'pending' AND next_attempt_at_ms <= ?1 \
-                 ORDER BY next_attempt_at_ms ASC \
+                 ORDER BY next_attempt_at_ms ASC, id ASC \
                  LIMIT ?2"
             ))?;
             let rows = stmt
@@ -1247,13 +1252,20 @@ impl Store {
 
     /// PROD-STORE-RETENTION: оставить только `keep_last_n` самых свежих строк
     /// outbox (по `created_at_ms` DESC, tie-break по `id`), остальные удалить.
-    /// Глобально — простой cap на рост таблицы. `keep_last_n <= 0` удаляет всё.
+    /// Глобально — простой cap на рост таблицы. `keep_last_n <= 0` удаляет всё,
+    /// кроме очереди.
+    ///
+    /// AUDIT-4: rows still waiting to go out (`pending`, `in_flight`,
+    /// `awaiting_transport`) are never deleted here — the cap is for history.
+    /// The queue is bounded by its own TTL verdict, which turns them `dead`.
     /// Возвращает число удалённых строк. FK `proof_index.outbox_id` каскадит
     /// (ON DELETE CASCADE). Called by the node's retention tick
     /// (`node/ticks.rs`, `MESSAGE_RETENTION_KEEP_LAST`).
     pub fn outbox_gc(&self, keep_last_n: i64) -> Result<usize> {
         let affected = self.conn.execute(
-            "DELETE FROM outbox WHERE id NOT IN ( \
+            "DELETE FROM outbox \
+             WHERE status NOT IN ('pending', 'in_flight', 'awaiting_transport') \
+               AND id NOT IN ( \
                  SELECT id FROM outbox ORDER BY created_at_ms DESC, id DESC LIMIT ?1 \
              )",
             params![keep_last_n.max(0)],
@@ -2716,26 +2728,88 @@ mod tests {
 
     #[test]
     fn outbox_gc_keeps_newest_n() {
-        let store = Store::open_in_memory().unwrap();
-        // 4 строки, created_at_ms = 100..400.
+        let mut store = Store::open_in_memory().unwrap();
+        // 4 строки, created_at_ms = 100..400, все доставлены.
+        let mut ids = Vec::new();
         for i in 1..=4 {
-            store
-                .outbox_insert(
-                    [i as u8; ADDRESS_LEN],
-                    format!("p{i}").as_bytes(),
-                    (i as i64) * 100,
-                )
-                .unwrap();
+            ids.push(
+                store
+                    .outbox_insert(
+                        [i as u8; ADDRESS_LEN],
+                        format!("p{i}").as_bytes(),
+                        (i as i64) * 100,
+                    )
+                    .unwrap(),
+            );
+        }
+        store.outbox_claim_due(9_999, 10).unwrap();
+        for id in &ids {
+            store.outbox_mark_delivered(*id, ProofKind::Lxmf).unwrap();
         }
         // Оставить 1 самую свежую → удалить 3.
         let removed = store.outbox_gc(1).unwrap();
         assert_eq!(removed, 3);
         // Осталась только p4 (created_at=400).
-        let survivors = store.outbox_list_pending(9_999, 10).unwrap();
-        assert_eq!(survivors.len(), 1);
-        assert_eq!(survivors[0].payload, b"p4");
+        assert!(store.outbox_get(ids[3]).unwrap().is_some());
+        assert!(store.outbox_get(ids[2]).unwrap().is_none());
         assert_eq!(store.outbox_gc(1).unwrap(), 0, "повторный GC — no-op");
         assert_eq!(store.outbox_gc(0).unwrap(), 1);
+    }
+
+    /// AUDIT-4: the retention cap is for history, not for the queue. A row
+    /// still waiting to go out survives however many newer rows push it past
+    /// `keep`; its own way out is the queue's TTL verdict (`dead`).
+    #[test]
+    fn outbox_gc_spares_rows_not_yet_sent() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut newer = Vec::new();
+        for i in 3..=6u8 {
+            let id = store
+                .outbox_insert([i; ADDRESS_LEN], b"newer", i as i64 * 100)
+                .unwrap();
+            newer.push(id);
+        }
+        store.outbox_claim_due(9_999, 10).unwrap();
+        for id in &newer {
+            store.outbox_mark_delivered(*id, ProofKind::Lxmf).unwrap();
+        }
+        let pending = store
+            .outbox_insert([1; ADDRESS_LEN], b"pending", 100)
+            .unwrap();
+        let in_flight = store
+            .outbox_insert([2; ADDRESS_LEN], b"flight", 200)
+            .unwrap();
+        assert!(store.outbox_promote_to_in_flight(in_flight).unwrap());
+        assert_eq!(
+            store.outbox_get(pending).unwrap().unwrap().status,
+            Status::Pending
+        );
+
+        assert_eq!(store.outbox_gc(1).unwrap(), 3, "three delivered rows go");
+        assert!(
+            store.outbox_get(pending).unwrap().is_some(),
+            "pending survives"
+        );
+        assert!(
+            store.outbox_get(in_flight).unwrap().is_some(),
+            "in_flight survives"
+        );
+        assert!(store.outbox_get(newer[3]).unwrap().is_some(), "newest kept");
+    }
+
+    /// AUDIT-4: `dead` is a verdict on a row that never got through. A late
+    /// verdict (queue TTL, an exhausted pathfinder) on a row the peer already
+    /// proved must not turn "delivered" into "not delivered".
+    #[test]
+    fn mark_dead_leaves_a_delivered_row_alone() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"x", 1000).unwrap();
+        store.outbox_claim_due(1000, 10).unwrap();
+        store.outbox_mark_delivered(id, ProofKind::Packet).unwrap();
+        store.outbox_mark_dead(id, "истёк срок ожидания").unwrap();
+        let e = store.outbox_get(id).unwrap().unwrap();
+        assert_eq!(e.status, Status::DeliveredPacket);
+        assert_eq!(e.last_error, None);
     }
 
     #[test]

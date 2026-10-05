@@ -22,7 +22,7 @@
 //! (`packet.context == LINKIDENTIFY` → identify-callback) делается в
 //! `min-node` (отдельный слайс; здесь wire-honest).
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use thiserror::Error;
 
 /// `Packet.LINKIDENTIFY` (`Packet.py:88`) — контекст-байт IDENTIFY-пакета
@@ -111,7 +111,9 @@ impl IdentifyProof {
             .map_err(|e| IdentifyError::BadKey(e.to_string()))?;
         let sig = Signature::from_bytes(&self.signature);
         let signed = self.signed_data(link_id);
-        vk.verify(&signed, &sig)
+        // AUDIT-4: strict, as `min_identity` verifies — the cofactored check
+        // lets a small-order key "sign" any message.
+        vk.verify_strict(&signed, &sig)
             .map_err(|_| IdentifyError::BadSignature)
     }
 }
@@ -188,6 +190,28 @@ mod tests {
             signature: sig,
         };
         assert_eq!(proof.verify(&link_id), Err(IdentifyError::BadSignature));
+    }
+
+    /// AUDIT-4: the identity point as the key and `R = identity, s = 0` as
+    /// the signature satisfy the cofactored equation for any message; only
+    /// `verify_strict` turns the weak key away. `min_identity` already
+    /// verifies strictly — the Link identify proof was the one place that did
+    /// not.
+    #[test]
+    fn verify_rejects_a_small_order_key_that_signs_anything() {
+        let mut identity_point = [0u8; 32];
+        identity_point[0] = 1;
+        let pubkey64 = min_identity::join_core_public(&[0u8; 32], &identity_point);
+        let mut signature = [0u8; SIGNATURE_LEN];
+        signature[0] = 1;
+        let proof = IdentifyProof {
+            pubkey64,
+            signature,
+        };
+        assert_eq!(
+            proof.verify(&[0xABu8; LINK_ID_LEN]),
+            Err(IdentifyError::BadSignature)
+        );
     }
 
     #[test]

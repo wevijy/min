@@ -11,7 +11,7 @@
 //!   delete (ack после подтверждённой доставки) | gc (истёк TTL).
 
 use min_identity::ADDRESS_LEN;
-use rusqlite::OptionalExtension;
+use rusqlite::{params, OptionalExtension};
 
 use crate::{cells, Result, Store};
 
@@ -306,26 +306,32 @@ impl Store {
         transient_id_len: usize,
         limit: usize,
     ) -> Result<PropagationIndex> {
+        // AUDIT-4: the width filter and the limit live in SQL, so SQLite sorts
+        // into a bounded top-N instead of materialising the whole queue of the
+        // recipient (up to `max_queue_bytes_per_dest` of small envelopes).
+        // SQLite reads a negative LIMIT as "no limit".
+        let sql_limit = if limit == 0 { -1 } else { limit as i64 };
+        let width = transient_id_len as i64;
         let mut stmt = self.conn.prepare(
             "SELECT transient_id, msg_size FROM propagation_queue \
-             WHERE dest_hash = ?1 ORDER BY msg_size ASC, transient_id ASC",
+             WHERE dest_hash = ?1 AND length(transient_id) = ?2 \
+             ORDER BY msg_size ASC, transient_id ASC LIMIT ?3",
         )?;
-        let rows = stmt.query_map([dest_hash], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
-        })?;
-        let mut out = PropagationIndex::default();
-        for row in rows {
-            let (tid, size) = row?;
-            if tid.len() != transient_id_len {
-                out.skipped_foreign_width += 1;
-                continue;
-            }
-            out.entries.push((tid, size));
-            if limit > 0 && out.entries.len() >= limit {
-                break;
-            }
-        }
-        Ok(out)
+        let entries = stmt
+            .query_map(params![dest_hash, width, sql_limit], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let skipped: i64 = self.conn.query_row(
+            "SELECT count(*) FROM propagation_queue \
+             WHERE dest_hash = ?1 AND length(transient_id) != ?2",
+            params![dest_hash, width],
+            |r| r.get(0),
+        )?;
+        Ok(PropagationIndex {
+            entries,
+            skipped_foreign_width: skipped as usize,
+        })
     }
 
     /// `PKT-F10d` G1: достать ОДИН конверт, но только если он действительно

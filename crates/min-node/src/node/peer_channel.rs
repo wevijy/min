@@ -101,7 +101,16 @@ pub(super) async fn send<T: Transport>(
     .await;
     match answer {
         Acquire::Ready(session) => send_body(session, body, transport, state).await,
-        Acquire::Opening => state.peer_channels.hold(peer, body),
+        Acquire::Opening => {
+            let bytes = body.len();
+            if !state.peer_channels.hold(peer, body) {
+                warn!(
+                    peer = %hex::encode(peer),
+                    bytes,
+                    "PROP-PEER-PQ-CHANNEL: the hold for this attempt is full — the body is dropped"
+                );
+            }
+        }
         Acquire::Refused(reason) => info!(
             peer = %hex::encode(peer),
             ?reason,

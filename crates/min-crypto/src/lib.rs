@@ -42,3 +42,10 @@ pub use link::{
     LINK_DIR_RESPONDER, LINK_SESSION_BASE_LEN,
 };
 pub use token::TokenError;
+
+/// Compare two byte strings in time that depends only on their lengths, for
+/// a value a peer could otherwise learn byte by byte (a proof, a tag).
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    use subtle::ConstantTimeEq;
+    a.ct_eq(b).into()
+}

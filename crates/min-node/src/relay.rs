@@ -612,6 +612,11 @@ pub enum AnnounceRelay {
     /// Это ответ на чей-то path-request (`context = 0x0B`) — адресный по
     /// смыслу, размножать его не наше дело. RNS: `Transport.py:1872`.
     PathResponse,
+    /// AUDIT-4: the relayed copy (with our transport id) is `len` bytes, past
+    /// [`min_packet::mtu::RELAYED_WIRE_MAX`]. The receive cap on `app_data` is
+    /// wider than the wire on purpose (a node accepts what others send), so
+    /// the relay checks the copy itself, as `prepare_relayed_data` does.
+    Oversize { len: usize },
 }
 
 /// ANNOUNCE-A6: решение о ретрансляции визитки — **два правила в одном месте**,
@@ -664,6 +669,9 @@ pub fn relay_announce(
         return AnnounceRelay::HopLimit;
     };
     let wire = relayed.to_bytes();
+    if wire.len() > min_packet::mtu::RELAYED_WIRE_MAX {
+        return AnnounceRelay::Oversize { len: wire.len() };
+    }
     // Решение по `hops` ПРИНЯТОГО пакета: петля всегда прошла больше хопов,
     // чем кратчайший путь, по которому мы уже видели эту визитку.
     let Some(key) = min_packet::compute_packet_hash(&wire) else {
@@ -1724,6 +1732,36 @@ mod tests {
             is_send(&relay_announce(&second, [1; ADDRESS_LEN], None, &mut d, t0)),
             "новая визитка того же автора — не дубль"
         );
+    }
+
+    /// AUDIT-4: a card that fits the receive cap (`MAX_APP_DATA_LEN` = 512)
+    /// can still be past the wire once a relay adds its transport id. Such a
+    /// copy is not sent; one that fits still is.
+    #[test]
+    fn relay_announce_refuses_a_copy_past_the_wire() {
+        let id = PrivateIdentity::generate();
+        let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
+        let fat = AnnouncePacket::build(
+            &id,
+            &dest,
+            [3u8; 10],
+            &vec![b'x'; min_packet::announce::MAX_APP_DATA_LEN],
+        );
+        let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
+        match relay_announce(&fat, [1; ADDRESS_LEN], None, &mut d, Instant::now()) {
+            AnnounceRelay::Oversize { len } => {
+                assert!(len > min_packet::mtu::RELAYED_WIRE_MAX, "{len}")
+            }
+            other => panic!("expected Oversize, got {other:?}"),
+        }
+        let (slim, _) = announce_of(&id, 0);
+        assert!(is_send(&relay_announce(
+            &slim,
+            [1; ADDRESS_LEN],
+            None,
+            &mut d,
+            Instant::now()
+        )));
     }
 
     /// `SEC-ANNOUNCE-RELAY-PREVERIFY`: битую подпись не размножаем.

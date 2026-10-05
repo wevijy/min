@@ -3661,6 +3661,12 @@ async fn relay_packet<T: Transport>(
                     ?from,
                     "PATH-RESPONSE: ответ на чужой path-request не ретранслируем"
                 ),
+                AnnounceRelay::Oversize { len } => tracing::debug!(
+                    ?from,
+                    len,
+                    max = min_packet::mtu::RELAYED_WIRE_MAX,
+                    "RELAY-OVERSIZE: relayed announce past the wire, dropped"
+                ),
             }
         }
         IncomingPacket::Data(d) => {
