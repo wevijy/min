@@ -462,7 +462,7 @@
     <string name="rosters_empty">Пока ни одного. Примите приглашение или отсканируйте его QR; свой канал создаётся в «Найти каналы».</string>
     <string name="rosters_role_owner">Владелец</string>
     <string name="rosters_role_admin">Админ</string>
-    <string name="rosters_role_member">Участник</string>
+    <string name="rosters_role_member">Подписчик</string>
     <string name="rosters_invite_loading">Готовим QR…</string>
     <string name="rosters_invite_error">Не удалось получить приглашение</string>
     <string name="channel_post_send_failed">⚠ Не отправлено — узел занят, повторите</string>
@@ -477,28 +477,28 @@
     <string name="rosters_err_view_load">Не удалось загрузить канал.</string>
     <string name="rosters_err_delete">Не удалось удалить.</string>
     <string name="rosters_err_leave">Не удалось покинуть канал.</string>
-    <string name="rosters_members_title">Участники</string>
-    <string name="rosters_members_loading">Загрузка участников…</string>
-    <string name="rosters_members_empty">Участников пока нет</string>
+    <string name="rosters_members_title">Подписчики</string>
+    <string name="rosters_members_loading">Загрузка подписчиков…</string>
+    <string name="rosters_members_empty">Подписчиков пока нет</string>
     <string name="rosters_share_invite">Показать QR-приглашение</string>
     <string name="rosters_delete">Удалить</string>
     <string name="rosters_leave">Покинуть канал</string>
     <string name="rosters_leave_title">Покинуть канал?</string>
     <string name="rosters_leave_body">Вы покинете «%1$s». Посты этого канала будут удалены с этого устройства.</string>
     <string name="rosters_member_remove">Удалить</string>
-    <string name="rosters_member_remove_title">Удалить участника?</string>
+    <string name="rosters_member_remove_title">Удалить подписчика?</string>
     <string name="rosters_member_block">Заблокировать</string>
     <string name="rosters_member_unblock">Разблокировать</string>
     <string name="rosters_role_owner_short">[В]</string>
     <string name="rosters_role_admin_short">[А]</string>
-    <string name="rosters_role_member_short">[У]</string>
+    <string name="rosters_role_member_short">[П]</string>
     <!-- UI-3: roster-view (channel feed + composer + menu) -->
     <string name="rosters_view_menu">Меню канала</string>
     <string name="rosters_posts_empty">Постов пока нет.</string>
     <string name="rosters_post_hint">Сообщение в канал…</string>
     <string name="rosters_post_send">Опубликовать</string>
     <string name="rosters_delete_title">Удалить?</string>
-    <string name="rosters_delete_confirm">Удалить «%1$s»? Это снимет всех участников.</string>
+    <string name="rosters_delete_confirm">Удалить «%1$s»? Это снимет всех подписчиков.</string>
     <!-- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: invite pushed straight to a contact -->
     <string name="rosters_invite_member">Пригласить контакт</string>
     <string name="rosters_invite_member_title">Кого пригласить?</string>
@@ -509,7 +509,7 @@
     <string name="rosters_invite_decline">Отклонить</string>
     <string name="rosters_invite_sent">Приглашение отправлено. Контакт увидит его и сможет принять.</string>
     <string name="rosters_invite_failed">Приглашение не отправлено. Возможно, контакт не в сети или защищённая связь с ним ещё не установлена — попробуйте позже.</string>
-    <string name="rosters_err_member_remove">Не удалось удалить участника.</string>
+    <string name="rosters_err_member_remove">Не удалось удалить подписчика.</string>
     <string name="rosters_err_member_block">Не удалось изменить блокировку.</string>
     <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: приглашение в группу без пина -->
     <string name="group_invite_offered_title">Приглашение в группу от %1$s</string>

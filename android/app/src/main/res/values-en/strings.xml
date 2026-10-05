@@ -457,7 +457,7 @@
     <string name="rosters_empty">None yet. Accept an invite or scan its QR; to start your own channel, open Find channels.</string>
     <string name="rosters_role_owner">Owner</string>
     <string name="rosters_role_admin">Admin</string>
-    <string name="rosters_role_member">Member</string>
+    <string name="rosters_role_member">Subscriber</string>
     <string name="rosters_invite_loading">Preparing QR…</string>
     <string name="rosters_invite_error">Could not fetch invite</string>
     <string name="channel_post_send_failed">⚠ Not sent — node busy, try again</string>
@@ -472,28 +472,28 @@
     <string name="rosters_err_view_load">Couldn\'t load the channel.</string>
     <string name="rosters_err_delete">Couldn\'t delete it.</string>
     <string name="rosters_err_leave">Couldn\'t leave the channel.</string>
-    <string name="rosters_members_title">Members</string>
-    <string name="rosters_members_loading">Loading members…</string>
-    <string name="rosters_members_empty">No members yet</string>
+    <string name="rosters_members_title">Subscribers</string>
+    <string name="rosters_members_loading">Loading subscribers…</string>
+    <string name="rosters_members_empty">No subscribers yet</string>
     <string name="rosters_share_invite">Show invite QR</string>
     <string name="rosters_delete">Delete</string>
     <string name="rosters_leave">Leave channel</string>
     <string name="rosters_leave_title">Leave channel?</string>
     <string name="rosters_leave_body">You will leave \"%1$s\". Posts of this channel will be removed from this device.</string>
     <string name="rosters_member_remove">Remove</string>
-    <string name="rosters_member_remove_title">Remove this member?</string>
+    <string name="rosters_member_remove_title">Remove this subscriber?</string>
     <string name="rosters_member_block">Block</string>
     <string name="rosters_member_unblock">Unblock</string>
     <string name="rosters_role_owner_short">[O]</string>
     <string name="rosters_role_admin_short">[A]</string>
-    <string name="rosters_role_member_short">[M]</string>
+    <string name="rosters_role_member_short">[S]</string>
     <!-- UI-3: roster-view (channel feed + composer + menu) -->
     <string name="rosters_view_menu">Channel menu</string>
     <string name="rosters_posts_empty">No posts yet.</string>
     <string name="rosters_post_hint">Post to channel…</string>
     <string name="rosters_post_send">Send</string>
     <string name="rosters_delete_title">Delete?</string>
-    <string name="rosters_delete_confirm">Delete \"%1$s\"? This removes all members.</string>
+    <string name="rosters_delete_confirm">Delete \"%1$s\"? This removes all subscribers.</string>
     <!-- ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: push invite directly to a contact -->
     <string name="rosters_invite_member">Invite contact</string>
     <string name="rosters_invite_member_title">Invite whom?</string>
@@ -504,7 +504,7 @@
     <string name="rosters_invite_decline">Decline</string>
     <string name="rosters_invite_sent">Invite sent. The contact will see it and can accept.</string>
     <string name="rosters_invite_failed">Invite not sent. The contact may be offline or not reachable over a secure connection yet; try again later.</string>
-    <string name="rosters_err_member_remove">Could not remove the member.</string>
+    <string name="rosters_err_member_remove">Could not remove the subscriber.</string>
     <string name="rosters_err_member_block">Could not change the block.</string>
     <!-- GROUP-UNPINNED-WELCOME-JOINS-SILENTLY: an unpinned group invitation -->
     <string name="group_invite_offered_title">Group invitation from %1$s</string>
