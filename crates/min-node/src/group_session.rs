@@ -386,6 +386,12 @@ pub enum GroupRegistryError {
         group_id: Vec<u8>,
         refused: min_lxmf::GroupMetaTooLarge,
     },
+    /// TASK-259: the Commit's epoch is below this node's, which is at
+    /// `epoch` — a retry of a Commit already behind it. Not a failure: the
+    /// caller acks `epoch` to whoever delivered it, or the sender retries it
+    /// every `OUTSTANDING_RETRY_MIN_MS` until it expires.
+    #[error("commit below epoch {epoch} of group {}", hex::encode(group_id))]
+    PastEpoch { group_id: Vec<u8>, epoch: u64 },
 }
 
 /// Результат обработки incoming `min:kp_resp`. На success — caller строит
@@ -602,6 +608,9 @@ enum CommitStep {
     Applied(HandleCommitOut),
     /// The commit's epoch is above ours: a link of the chain is missing.
     Deferred(Vec<u8>),
+    /// TASK-259: the commit's epoch is below ours, which is the second
+    /// field: this node is past it.
+    Past(Vec<u8>, u64),
     Dropped,
 }
 
@@ -4618,6 +4627,9 @@ impl GroupRegistry {
         )?;
         let (group_id, applied_now) = match step {
             CommitStep::Dropped => return Ok(None),
+            CommitStep::Past(group_id, epoch) => {
+                return Err(GroupRegistryError::PastEpoch { group_id, epoch })
+            }
             CommitStep::Applied(out) => (out.group_id.clone(), Some(out)),
             CommitStep::Deferred(group_id) => {
                 self.deferred_by_future_epoch += 1;
@@ -4683,6 +4695,13 @@ impl GroupRegistry {
                     "ROLE-CHANGE-FANOUT-NO-RESYNC: commit из будущего — откладываем",
                 );
                 return Ok(CommitStep::Deferred(group_id));
+            }
+            // TASK-259: a commit below our epoch is one we are past. Caught
+            // before `process_message`, so no epoch secret is spent on it
+            // and no snapshot is needed to roll it back.
+            if commit_epoch < entry.session.current_epoch() {
+                let epoch = entry.session.current_epoch();
+                return Ok(CommitStep::Past(group_id, epoch));
             }
         }
 
@@ -4931,7 +4950,8 @@ impl GroupRegistry {
                         last = Some(out);
                     }
                     Ok(CommitStep::Deferred(..)) => leftover.push_back(deferred),
-                    Ok(CommitStep::Dropped) => {}
+                    // Its deliverer's retry, not this queue, gets the ack.
+                    Ok(CommitStep::Dropped | CommitStep::Past(..)) => {}
                     Err(e) => {
                         tracing::warn!(
                             group = %hex::encode(group_id),

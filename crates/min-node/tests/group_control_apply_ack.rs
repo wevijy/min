@@ -330,3 +330,46 @@ async fn newcomer_ack_round_trips_through_the_real_dispatcher() {
         "Bob's still-unacked Commit entry must survive Carol's ack"
     );
 }
+
+/// A Commit retried after its ack was lost reaches a member already past
+/// its epoch. The member acks it again: otherwise the sender's entry stays
+/// outstanding and the Commit goes again every `OUTSTANDING_RETRY_MIN_MS`
+/// until it expires — on a group of a hundred that was a standing flood of
+/// cut meta (TASK-259).
+#[tokio::test]
+async fn a_member_past_a_retried_commit_acks_it_again() {
+    let mut s = scene();
+    let bob_pub = s.bob.public();
+    let alice_pub = s.alice.public();
+    let kp_resp = invite_over_the_wire(&mut s.alice, &mut s.bob, 1_000, &s.gid).await;
+    let (frames, _) = s.alice.receive(&kp_resp, &bob_pub).await;
+    let burst_to_bob = common::group_meta_messages(&frames, &s.bob.id, &alice_pub);
+    let (bob_frames, _) = s.bob.receive(&burst_to_bob[0], &alice_pub).await;
+    let bob_ack = group_ack_wire(&bob_frames, &s.alice.id, &bob_pub);
+    s.alice.receive(&bob_ack, &bob_pub).await;
+
+    let carol_pub = s.carol.public();
+    let kp_resp = invite_over_the_wire(&mut s.alice, &mut s.carol, 2_000, &s.gid).await;
+    let (frames, _) = s.alice.receive(&kp_resp, &carol_pub).await;
+    let burst_to_carol = common::group_meta_messages(&frames, &s.carol.id, &alice_pub);
+    let (carol_frames, _) = s.carol.receive(&burst_to_carol[0], &alice_pub).await;
+    let carol_ack = group_ack_wire(&carol_frames, &s.alice.id, &carol_pub);
+    s.alice.receive(&carol_ack, &carol_pub).await;
+    assert_eq!(s.alice.reg.outstanding_count(), 1, "Bob's Commit waits");
+
+    let commit_to_bob = common::group_meta_messages(&frames, &s.bob.id, &alice_pub);
+    let [commit] = &commit_to_bob[..] else {
+        panic!("one Commit to Bob: {}", commit_to_bob.len())
+    };
+    let (first, _) = s.bob.receive(commit, &alice_pub).await;
+    group_ack_wire(&first, &s.alice.id, &bob_pub);
+    // The ack above is lost; Alice's retry brings the same Commit again.
+    let (again, _) = s.bob.receive(commit, &alice_pub).await;
+    let ack = group_ack_wire(&again, &s.alice.id, &bob_pub);
+    s.alice.receive(&ack, &bob_pub).await;
+    assert_eq!(
+        s.alice.reg.outstanding_count(),
+        0,
+        "the repeated ack clears Bob's entry"
+    );
+}

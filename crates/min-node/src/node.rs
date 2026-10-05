@@ -1634,6 +1634,32 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     "GROUP-FS F6: commit для неизвестной группы / malformed — silent drop",
                 );
             }
+            Err(crate::group_session::GroupRegistryError::PastEpoch { group_id, epoch }) => {
+                // TASK-259: a retry of a Commit this node is past — its ack
+                // was lost. Ack again to the deliverer, if it is a member,
+                // or it retries the Commit until the entry expires.
+                let member = source_resolved.as_ref().filter(|(_, public)| {
+                    group_registry.session(&group_id).is_some_and(|session| {
+                        session.has_member_signature_key(&public.sign_pub_bytes(), None)
+                    })
+                });
+                if let Some((dest, pub_id)) = member {
+                    let signed = min_lxmf::build_group_ack(me, *dest, now_f64, &group_id, epoch);
+                    send_opportunistic(
+                        transport,
+                        me,
+                        *dest,
+                        pub_id,
+                        &signed,
+                        blocked_sends,
+                        tx,
+                        store,
+                        clock.unix_ms_i64(),
+                        push,
+                    )
+                    .await;
+                }
+            }
             Err(e) => warn!(error = ?e, "apply_commit_for_group failed"),
         }
         // Один пакет залпа несёт оба поля: выйти здесь значило бы не
