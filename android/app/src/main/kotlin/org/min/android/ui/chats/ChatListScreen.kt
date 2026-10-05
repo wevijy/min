@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -72,6 +71,7 @@ import org.min.android.ui.components.NoSearchResults
 import org.min.android.ui.components.rememberSearch
 import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.StatusChip
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
@@ -395,7 +395,7 @@ fun ChatListScreen(
             }
             FloatingActionButton(
                 onClick = { showNewConv = true },
-                shape = RoundedCornerShape(18.dp),
+                shape = MinShapes.fab,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(20.dp),
@@ -674,7 +674,7 @@ private fun FeedRow(
             Box(
                 modifier = Modifier
                     .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MinShapes.avatarTile)
                     .background(tone.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center,
             ) {

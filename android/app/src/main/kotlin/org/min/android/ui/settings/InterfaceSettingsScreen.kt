@@ -18,7 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -47,6 +46,8 @@ import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.AccentChoicesDark
 import org.min.android.ui.theme.AccentChoicesLight
 import org.min.android.ui.theme.LocalIsDarkTheme
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.PalADarkPrimaryFg
 import org.min.android.ui.theme.PalALightPrimaryFg
 import org.min.android.ui.theme.minColors
@@ -197,7 +198,7 @@ internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
                 val label = stringResource(R.string.iface_accent_option, i + 1, swatches.size)
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(MinDimens.touchTarget)
                         .clip(CircleShape)
                         .selectable(selected = i == selected, role = Role.RadioButton, onClick = { onSelect(i) })
                         .semantics { contentDescription = label }
@@ -251,7 +252,7 @@ internal fun SegmentRow(
         // one, so the touch target spans the full 48 dp height of the strip.
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(MinShapes.segment)
                 .background(MaterialTheme.minColors.surface2)
                 .selectableGroup(),
         ) {
@@ -259,10 +260,10 @@ internal fun SegmentRow(
                 val active = i == selected
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = MinDimens.touchTarget)
                         .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(i) })
                         .padding(3.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(MinShapes.segmentButton)
                         .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,

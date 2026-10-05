@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +27,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -66,10 +67,10 @@ fun ChatFolderTabs(
                 val count = counts[folder] ?: 0
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(MinShapes.segmentButton)
                         // TASK-190: a tab with its selected state and a 48 dp target.
                         .selectable(selected = active, role = Role.Tab, onClick = { onSelect(folder) })
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = MinDimens.touchTarget)
                         .padding(horizontal = 13.dp, vertical = 11.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -86,7 +87,7 @@ fun ChatFolderTabs(
                         if (count > 0) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(9.dp))
+                                    .clip(MinShapes.folderCount)
                                     .background(
                                         if (active) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.minColors.text2.copy(alpha = 0.18f),
@@ -111,7 +112,7 @@ fun ChatFolderTabs(
                                 .padding(horizontal = 2.dp)
                                 .fillMaxWidth()
                                 .height(3.dp)
-                                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                .clip(MinShapes.folderIndicator)
                                 .background(MaterialTheme.colorScheme.primary),
                         )
                     }

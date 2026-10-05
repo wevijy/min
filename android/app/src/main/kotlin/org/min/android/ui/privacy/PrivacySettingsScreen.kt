@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -31,6 +30,8 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -199,8 +200,8 @@ private fun ToggleRow(
 private fun RowIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color) {
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(MinDimens.rowTile)
+            .clip(MinShapes.rowTile)
             .background(tint.copy(alpha = 0.15f)),
         contentAlignment = Alignment.Center,
     ) {

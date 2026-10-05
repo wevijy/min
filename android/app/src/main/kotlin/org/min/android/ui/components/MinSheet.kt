@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -70,7 +71,7 @@ fun MinSheet(
             skipPartiallyExpanded = true,
             confirmValueChange = { dismissible || it != SheetValue.Hidden },
         ),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shape = MinShapes.sheet,
         containerColor = MaterialTheme.colorScheme.surface,
         dragHandle = { SheetHandle() },
     ) {
@@ -87,7 +88,7 @@ private fun SheetHandle() {
         modifier = Modifier
             .padding(top = 12.dp, bottom = 14.dp)
             .size(width = 36.dp, height = 4.dp)
-            .clip(RoundedCornerShape(2.dp))
+            .clip(MinShapes.bar)
             .background(MaterialTheme.minColors.border),
     )
 }
@@ -107,8 +108,8 @@ fun SheetAction(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .heightIn(min = MinDimens.touchTarget)
+            .clip(MinShapes.menuItem)
             .clickable(onClick = onClick)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -169,8 +170,6 @@ fun MinDialog(
     }
 }
 
-private val DialogButtonShape = RoundedCornerShape(14.dp)
-
 /**
  * The dialog's main action (`.btn-primary`): full width, 48 dp, accent fill;
  * [stop] fills it with the stop colour for a destructive action.
@@ -187,9 +186,9 @@ fun DialogPrimaryButton(
     val ink = if (stop) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
     Button(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = MinDimens.touchTarget),
         enabled = enabled,
-        shape = DialogButtonShape,
+        shape = MinShapes.button,
         contentPadding = PaddingValues(14.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = fill,
@@ -219,9 +218,9 @@ fun DialogGhostButton(
 ) {
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = MinDimens.touchTarget),
         enabled = enabled,
-        shape = DialogButtonShape,
+        shape = MinShapes.button,
         contentPadding = PaddingValues(14.dp),
         border = BorderStroke(1.dp, MaterialTheme.minColors.border),
         colors = ButtonDefaults.outlinedButtonColors(

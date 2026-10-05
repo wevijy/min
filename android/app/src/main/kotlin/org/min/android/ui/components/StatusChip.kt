@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,6 +28,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.ui.theme.MinMotion
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -71,7 +72,7 @@ private fun PulsingDot(color: Color) {
     val pulse = rememberInfiniteTransition(label = "chip").animateFloat(
         initialValue = 0.45f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(MinMotion.PULSE_MS), RepeatMode.Reverse),
         label = "pulse",
     )
     Dot(color, Modifier.graphicsLayer { alpha = pulse.value })
@@ -116,7 +117,7 @@ fun StatusChip(
     }
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
+            .clip(MinShapes.statusChip)
             // TASK-190: a button to TalkBack. The visible chip stays about 22 dp;
             // Compose widens the touch area of a small clickable to 48 dp.
             .clickable(role = Role.Button, onClick = onClick)

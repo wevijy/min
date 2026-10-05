@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.R
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /** Маршруты нижней навигации (Min.html TabBar): chats / nearby / settings. */
@@ -52,9 +52,9 @@ fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
+                .clip(MinShapes.tabBar)
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-                .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(24.dp))
+                .border(1.dp, MaterialTheme.minColors.border, MinShapes.tabBar)
                 .padding(top = 9.dp, bottom = 9.dp)
                 .selectableGroup(),
         ) {
@@ -74,7 +74,7 @@ fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = 
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(MinShapes.tabPill)
                             .background(
                                 if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
                                 else Color.Transparent,

@@ -119,6 +119,7 @@ class DestructiveConfirmTest {
                         reads++
                         if (removed.isEmpty()) listOf(member) else emptyList()
                     },
+                    nameFor = { null },
                     canRemove = true,
                     onRemove = { removed += it.memberIdentityHex },
                     blockedProvider = { emptyList() },

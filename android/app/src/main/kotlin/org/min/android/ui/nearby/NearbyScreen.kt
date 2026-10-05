@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +46,8 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.rememberReduceMotion
 import org.min.android.ui.components.switchRow
+import org.min.android.ui.theme.MinMotion
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 @Composable
@@ -116,7 +117,7 @@ fun NearbyScreen(
                                     onClick = { onOpenChat(p.hashHex, p.name) },
                                     modifier = Modifier.border(
                                         BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                                        RoundedCornerShape(12.dp),
+                                        MinShapes.outlinedAction,
                                     ),
                                 ) {
                                     Text(
@@ -133,7 +134,7 @@ fun NearbyScreen(
             }
             ExtendedFloatingActionButton(
                 onClick = onOpenIdentity,
-                shape = RoundedCornerShape(18.dp),
+                shape = MinShapes.fab,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(20.dp),
@@ -153,7 +154,7 @@ private fun HeroStrip(peerCount: Int, scanning: Boolean) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(MinShapes.heroStrip)
             .background(accent.copy(alpha = 0.12f))
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -210,7 +211,7 @@ private fun RadarRing(color: Color) {
     val pulse = rememberInfiniteTransition(label = "radar").animateFloat(
         initialValue = 0.6f,
         targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(tween(1400), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(MinMotion.RADAR_MS), RepeatMode.Restart),
         label = "pulse",
     )
     Box(
@@ -268,9 +269,9 @@ private fun TransportCard(
     val accent = MaterialTheme.minColors.accent
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MinShapes.transportCard)
             .background(MaterialTheme.colorScheme.surface)
-            .border(BorderStroke(1.dp, MaterialTheme.minColors.border), RoundedCornerShape(16.dp))
+            .border(BorderStroke(1.dp, MaterialTheme.minColors.border), MinShapes.transportCard)
             .switchRow(on = on, onChange = onChange)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),

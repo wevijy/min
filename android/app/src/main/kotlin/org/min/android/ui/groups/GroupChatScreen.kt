@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -54,6 +53,7 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -74,7 +74,6 @@ fun GroupChatScreen(
     val state by nodeVm.state.collectAsState()
     val gid = remember(groupIdHex) { groupIdHex.lowercase() }
     val messages = state.groupMessages[gid] ?: emptyList()
-    var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     var menuOpen by remember { mutableStateOf(false) }
     var showAddMember by remember { mutableStateOf(false) }
@@ -138,108 +137,39 @@ fun GroupChatScreen(
             title = groupName,
             onBack = onBack,
             right = {
-                IconButton(
-                    onClick = {
+                GroupChatMenu(
+                    expanded = menuOpen,
+                    onOpen = {
                         // `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: the blocklist is
                         // empty after a restart; ask the node before it is read.
                         nodeVm.loadGroupBlocklist(gid)
                         menuOpen = true
                     },
-                ) {
-                    Icon(
-                        MinIcons.More,
-                        contentDescription = stringResource(R.string.group_chat_menu),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                ) {
-                    // GROUP-ROLES S7: «Участники» виден всем (просмотр ролей);
-                    // действия внутри гейтятся по своей роли.
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.group_members_title)) },
-                        leadingIcon = { MenuIcon(MinIcons.Users) },
-                        onClick = {
-                            menuOpen = false
-                            nodeVm.loadGroupRoles(gid)
-                            showMembers = true
-                        },
-                    )
-                    if (canInvite) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.group_chat_add_member)) },
-                            leadingIcon = { MenuIcon(MinIcons.PersonAdd) },
-                            onClick = {
-                                menuOpen = false
-                                showAddMember = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.group_chat_invite_qr)) },
-                            leadingIcon = { MenuIcon(MinIcons.Qr) },
-                            onClick = {
-                                menuOpen = false
-                                // F10 S4b: token one-shot; каждый показ — новый QR.
-                                nodeVm.generateInviteToken(gid)
-                                showInviteQr = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.group_chat_remove_member)) },
-                            leadingIcon = { MenuIcon(MinIcons.PersonRemove) },
-                            onClick = {
-                                menuOpen = false
-                                showRemoveMember = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.group_chat_block_member)) },
-                            leadingIcon = { MenuIcon(MinIcons.Block) },
-                            onClick = {
-                                menuOpen = false
-                                showBlockMember = true
-                            },
-                        )
-                        // Unblock is shown only when someone is blocked
-                        // (groupBlocked[gid] non-empty, hydrated on menu open).
-                        if (!state.groupBlocked[gid].isNullOrEmpty()) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.group_chat_unblock_member)) },
-                                leadingIcon = { MenuIcon(MinIcons.Unblock) },
-                                onClick = {
-                                    menuOpen = false
-                                    showUnblockMember = true
-                                },
-                            )
-                        }
-                    }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.chat_mute_notifs)) },
-                        leadingIcon = { MenuIcon(MinIcons.BellOff) },
-                        trailingIcon = { if (muted) MenuCheck() },
-                        onClick = {
-                            menuOpen = false
-                            muted = !muted
-                            nodeVm.setChatMuted(FeedItem.groupKey(gid), muted)
-                        },
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(R.string.group_chat_leave),
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        },
-                        leadingIcon = { MenuIcon(MinIcons.Logout, stop = true) },
-                        onClick = {
-                            menuOpen = false
-                            showLeaveConfirm = true
-                        },
-                    )
-                }
+                    onDismiss = { menuOpen = false },
+                    canInvite = canInvite,
+                    // Unblock is shown only when someone is blocked
+                    // (groupBlocked[gid] non-empty, hydrated on menu open).
+                    hasBlocked = !state.groupBlocked[gid].isNullOrEmpty(),
+                    muted = muted,
+                    onMembers = {
+                        nodeVm.loadGroupRoles(gid)
+                        showMembers = true
+                    },
+                    onAddMember = { showAddMember = true },
+                    onInviteQr = {
+                        // F10 S4b: token one-shot; каждый показ — новый QR.
+                        nodeVm.generateInviteToken(gid)
+                        showInviteQr = true
+                    },
+                    onRemoveMember = { showRemoveMember = true },
+                    onBlockMember = { showBlockMember = true },
+                    onUnblockMember = { showUnblockMember = true },
+                    onToggleMute = {
+                        muted = !muted
+                        nodeVm.setChatMuted(FeedItem.groupKey(gid), muted)
+                    },
+                    onLeave = { showLeaveConfirm = true },
+                )
             },
         )
         // F11-S2: rejoin-banner. NodeViewModel выставляет rejoinAt=now при
@@ -248,29 +178,13 @@ fun GroupChatScreen(
         val rejoinAt = state.groupRejoinAt[gid]
         if (rejoinAt != null) {
             val timeStr = rememberClockTime(rejoinAt)
-            Text(
-                text = stringResource(R.string.group_chat_rejoin_banner, timeStr),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            GroupNoticeBanner(stringResource(R.string.group_chat_rejoin_banner, timeStr))
         }
         // Until a member other than the inviter confirms the group,
         // the newcomer cannot tell it from a copy only the inviter is in.
         // No timer: silence for days is normal in a mesh.
         if (state.groupOnlyInviterVouches[gid] == true) {
-            Text(
-                text = stringResource(R.string.group_chat_only_inviter_banner),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            GroupNoticeBanner(stringResource(R.string.group_chat_only_inviter_banner))
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (messages.isEmpty()) {
@@ -294,37 +208,7 @@ fun GroupChatScreen(
                 }
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it.take(4096) },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text(stringResource(R.string.group_chat_placeholder)) },
-                singleLine = false,
-                maxLines = 4,
-            )
-            IconButton(
-                onClick = {
-                    val text = draft.trim()
-                    if (text.isNotEmpty()) {
-                        nodeVm.sendGroupMessage(gid, text)
-                        draft = ""
-                    }
-                },
-            ) {
-                Icon(
-                    MinIcons.Send,
-                    contentDescription = stringResource(R.string.group_chat_send),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
+        GroupComposer(onSend = { text -> nodeVm.sendGroupMessage(gid, text) })
     }
 
     if (showAddMember) {
@@ -447,6 +331,169 @@ fun GroupChatScreen(
             url = state.groupInviteUrls[gid],
             onDismiss = { showInviteQr = false },
         )
+    }
+}
+
+/**
+ * Overflow menu of [GroupChatScreen]. Extracted from the screen (TASK-190,
+ * size of the composable): every item closes the menu, then runs its action.
+ */
+@Composable
+private fun GroupChatMenu(
+    expanded: Boolean,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    canInvite: Boolean,
+    hasBlocked: Boolean,
+    muted: Boolean,
+    onMembers: () -> Unit,
+    onAddMember: () -> Unit,
+    onInviteQr: () -> Unit,
+    onRemoveMember: () -> Unit,
+    onBlockMember: () -> Unit,
+    onUnblockMember: () -> Unit,
+    onToggleMute: () -> Unit,
+    onLeave: () -> Unit,
+) {
+    IconButton(onClick = onOpen) {
+        Icon(
+            MinIcons.More,
+            contentDescription = stringResource(R.string.group_chat_menu),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+    }
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+    ) {
+        // GROUP-ROLES S7: «Участники» виден всем (просмотр ролей);
+        // действия внутри гейтятся по своей роли.
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.group_members_title)) },
+            leadingIcon = { MenuIcon(MinIcons.Users) },
+            onClick = {
+                onDismiss()
+                onMembers()
+            },
+        )
+        if (canInvite) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.group_chat_add_member)) },
+                leadingIcon = { MenuIcon(MinIcons.PersonAdd) },
+                onClick = {
+                    onDismiss()
+                    onAddMember()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.group_chat_invite_qr)) },
+                leadingIcon = { MenuIcon(MinIcons.Qr) },
+                onClick = {
+                    onDismiss()
+                    onInviteQr()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.group_chat_remove_member)) },
+                leadingIcon = { MenuIcon(MinIcons.PersonRemove) },
+                onClick = {
+                    onDismiss()
+                    onRemoveMember()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.group_chat_block_member)) },
+                leadingIcon = { MenuIcon(MinIcons.Block) },
+                onClick = {
+                    onDismiss()
+                    onBlockMember()
+                },
+            )
+            if (hasBlocked) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.group_chat_unblock_member)) },
+                    leadingIcon = { MenuIcon(MinIcons.Unblock) },
+                    onClick = {
+                        onDismiss()
+                        onUnblockMember()
+                    },
+                )
+            }
+        }
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.chat_mute_notifs)) },
+            leadingIcon = { MenuIcon(MinIcons.BellOff) },
+            trailingIcon = { if (muted) MenuCheck() },
+            onClick = {
+                onDismiss()
+                onToggleMute()
+            },
+        )
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = {
+                Text(
+                    stringResource(R.string.group_chat_leave),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            },
+            leadingIcon = { MenuIcon(MinIcons.Logout, stop = true) },
+            onClick = {
+                onDismiss()
+                onLeave()
+            },
+        )
+    }
+}
+
+/** A full-width notice line under the group header (rejoin, only-inviter). */
+@Composable
+private fun GroupNoticeBanner(text: String) {
+    Text(
+        text = text,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+/** Message composer of [GroupChatScreen]; holds its own draft. */
+@Composable
+private fun GroupComposer(onSend: (String) -> Unit) {
+    var draft by remember { mutableStateOf("") }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { draft = it.take(4096) },
+            modifier = Modifier.weight(1f),
+            placeholder = { Text(stringResource(R.string.group_chat_placeholder)) },
+            singleLine = false,
+            maxLines = 4,
+        )
+        IconButton(
+            onClick = {
+                val text = draft.trim()
+                if (text.isNotEmpty()) {
+                    onSend(text)
+                    draft = ""
+                }
+            },
+        ) {
+            Icon(
+                MinIcons.Send,
+                contentDescription = stringResource(R.string.group_chat_send),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }
 
@@ -795,7 +842,7 @@ internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: (
     ) {
         Column(
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
+                .clip(MinShapes.post)
                 .background(
                     if (msg.mine) MaterialTheme.minColors.bubbleMe
                     else MaterialTheme.minColors.bubbleThem,

@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -47,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.AttachmentBlob
 import org.min.android.ui.theme.MinPreviewSurface
@@ -108,16 +108,7 @@ fun Bubble(
     val hasMenu = canRetry || onReply != null || onReact != null
         || onEdit != null || onDelete != null
     var menuOpen by remember { mutableStateOf(false) }
-    // Зависит только от `mine` — мемоизируем (Bubble recompose'ится на каждое
-    // изменение status/time в списке; без remember — лишняя аллокация на пузырь).
-    val shape = remember(mine) {
-        RoundedCornerShape(
-            topStart = 16.dp,
-            topEnd = 16.dp,
-            bottomEnd = if (mine) 6.dp else 16.dp,
-            bottomStart = if (mine) 16.dp else 6.dp,
-        )
-    }
+    val shape = if (mine) MinShapes.bubbleMine else MinShapes.bubbleTheirs
     val bg = if (mine) MaterialTheme.minColors.bubbleMe else MaterialTheme.minColors.bubbleThem
     // TASK-190: secondary text on the mine bubble takes its own ink (AA there).
     val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
@@ -167,7 +158,7 @@ fun Bubble(
                                 .fillMaxHeight()
                                 .background(
                                     MaterialTheme.colorScheme.primary,
-                                    RoundedCornerShape(2.dp),
+                                    MinShapes.bar,
                                 )
                                 .semantics { contentDescription = quotedDesc },
                         )
@@ -229,7 +220,7 @@ fun Bubble(
                             modifier = Modifier
                                 .padding(bottom = if (msg.text.isBlank()) 0.dp else 6.dp)
                                 .heightIn(max = 240.dp)
-                                .clip(RoundedCornerShape(12.dp)),
+                                .clip(MinShapes.media),
                         )
                     }
                 }
@@ -270,7 +261,7 @@ fun Bubble(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .padding(bottom = if (msg.text.isBlank()) 0.dp else 6.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(MinShapes.inBubbleChip)
                                 .background(MaterialTheme.minColors.surface2)
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         ) {
@@ -535,7 +526,7 @@ private fun ReactionChip(emoji: String, isMine: Boolean) {
     }
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(MinShapes.inBubbleChip)
             .background(bg)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {

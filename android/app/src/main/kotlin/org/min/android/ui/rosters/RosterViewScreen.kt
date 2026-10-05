@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -44,7 +43,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.min.android.MinApp
@@ -63,6 +61,7 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import timber.log.Timber
 import uniffi.min_ffi.FfiRosterRole
@@ -107,6 +106,8 @@ fun RosterViewScreen(
     // is running would start a second delete.
     var deleting by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
+    // TASK-190: relayed posts name their author through the member list.
+    var edToDest by remember(rosterIdHex) { mutableStateOf<Map<String, String>>(emptyMap()) }
     // TASK-182 п. 13: «Без уведомлений» for this channel.
     var muted by remember(rosterIdHex) {
         mutableStateOf(nodeVm.isChatMuted(FeedItem.channelKey(rosterIdHex.lowercase())))
@@ -122,6 +123,12 @@ fun RosterViewScreen(
         } catch (t: Throwable) {
             Timber.w(t, "roster view: roster list load failed")
             loadError = R.string.rosters_err_view_load
+        }
+        try {
+            edToDest = edToDestMap(nodeVm.rosterMembers(activeIdentity, rosterIdHex))
+        } catch (t: Throwable) {
+            // Authors keep their key prefix; the posts themselves still load.
+            Timber.w(t, "roster view: member list load failed")
         }
         // UI-4 / R-S4: hydrate posts из БД (sender-verified C-S2 history).
         // Live ChannelPostReceived продолжит аппендиться поверх.
@@ -228,7 +235,13 @@ fun RosterViewScreen(
                     modifier = Modifier.fillMaxSize().padding(8.dp),
                 ) {
                     items(posts, key = { it.id }) { p ->
-                        PostBubble(p, mine = p.sourceHashHex.isEmpty())
+                        PostBubble(
+                            p,
+                            mine = p.sourceHashHex.isEmpty(),
+                            authorLabel = p.relayedFromHex?.let {
+                                relayAuthorLabel(it, edToDest, nodeVm::contactName)
+                            },
+                        )
                     }
                 }
             }
@@ -247,6 +260,7 @@ fun RosterViewScreen(
         MembersDialog(
             rosterIdHex = rosterIdHex,
             membersProvider = { nodeVm.rosterMembers(activeIdentity, rosterIdHex) },
+            nameFor = nodeVm::contactName,
             // `ROSTER-REMOVE-UI-COMMENT-STALE`: прежняя редакция говорила
             // «Rust не enforce'ит, нужен wire-сигнал removed-peer'у — carry».
             // Оба утверждения устарели. Wire-сигнал есть
@@ -429,7 +443,7 @@ private fun LeaveConfirmDialog(
 // полноширинная карточка (surface-фон, rule-бордер) БЕЗ two-tone
 // mine/them-выравнивания: авторство несёт только строка attribution ниже.
 @Composable
-private fun PostBubble(post: ChannelPost, mine: Boolean) {
+private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -438,17 +452,17 @@ private fun PostBubble(post: ChannelPost, mine: Boolean) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(MinShapes.post)
                 .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, MaterialTheme.minColors.border, RoundedCornerShape(12.dp))
+                .border(1.dp, MaterialTheme.minColors.border, MinShapes.post)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             // G-S1 attribution: «Bob:» если post пришёл через owner-relay.
-            // hex pubkey не human-readable → take(8) — компактный bytes
-            // префикс. Будущее: lookup nickname в адресной книге.
-            post.relayedFromHex?.let { hex ->
+            // TASK-190: the name comes from the member list and contacts
+            // ([relayAuthorLabel]); an unknown author keeps the key prefix.
+            authorLabel?.let { label ->
                 Text(
-                    text = "${hex.take(8)}…",
+                    text = label,
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.labelSmall,
                 )
@@ -515,6 +529,8 @@ private fun Composer(onSend: (String) -> Unit) {
 internal fun MembersDialog(
     rosterIdHex: String,
     membersProvider: suspend () -> List<RosterMemberInfo>,
+    // TASK-190: contact name for a member's address (see [memberLabel]).
+    nameFor: (String) -> String?,
     canRemove: Boolean,
     onRemove: suspend (RosterMemberInfo) -> Unit,
     // A-S4-group-wire S3 (D4): owner-only модерация канала. Блок-ключ =
@@ -583,10 +599,9 @@ internal fun MembersDialog(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "${roleLabel(mem.role)} ${mem.memberIdentityHex.take(16)}…",
+                                text = "${roleLabel(mem.role)} ${memberLabel(mem.memberDestHashHex, nameFor)}",
                                 color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodySmall
-                                    .copy(fontFamily = FontFamily.Monospace),
+                                style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f),
                             )
                             // G-S2: owner может remove'ить любого кроме self
@@ -597,10 +612,7 @@ internal fun MembersDialog(
                                 // половина member_identity ([32..64] core =
                                 // hex-символы [64..128]) — совпадает с rel_from,
                                 // который owner проверяет при re-fan-out.
-                                val edHex = mem.memberIdentityHex
-                                    .takeIf { it.length >= 128 }
-                                    ?.substring(64, 128)
-                                    ?.lowercase()
+                                val edHex = memberEdHex(mem)
                                 if (edHex != null) {
                                     val isBlocked = edHex in blocked
                                     TextButton(onClick = {

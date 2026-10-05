@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +68,8 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
@@ -560,8 +561,8 @@ private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(MinDimens.rowTile)
+                .clip(MinShapes.rowTile)
                 .background(
                     if (on) {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
@@ -616,8 +617,8 @@ private fun TransportRow(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(MinDimens.rowTile)
+                .clip(MinShapes.rowTile)
                 .background(
                     if (on) {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)

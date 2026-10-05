@@ -39,6 +39,7 @@ import kotlinx.coroutines.withContext
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.minColors
@@ -151,7 +152,7 @@ private fun EntryRow(entry: LicenseEntry, onClick: () -> Unit) {
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
-            .heightIn(min = 48.dp)
+            .heightIn(min = MinDimens.touchTarget)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

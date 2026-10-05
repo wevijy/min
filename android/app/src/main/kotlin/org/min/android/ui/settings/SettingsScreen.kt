@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -31,6 +30,8 @@ import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 @Composable
@@ -107,8 +108,8 @@ private fun SettingsRow(icon: ImageVector, tile: Color, title: Int, sub: Int, on
         left = {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(MinDimens.rowTile)
+                    .clip(MinShapes.rowTile)
                     .background(tile.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center,
             ) {
