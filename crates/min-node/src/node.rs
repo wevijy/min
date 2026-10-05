@@ -282,6 +282,15 @@ pub const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
 /// потолком Welcome'а (~32 члена, `GROUP-WIRE-RESOURCE-CUT`).
 pub const MAX_BLOCKED_SEND_PEERS: usize = 64;
 
+/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: как часто двигатель придержанных ВХОДЯЩИХ
+/// перепроверяет, не приехала ли визитка отправителя.
+///
+/// Не период тика, в котором он живёт (`PATH_RETRY_TICK_MS` = 500 мс), а свой
+/// пол: каждый проход стоит `pq_readiness` на каждого придержанного, а ждём мы
+/// событие с периодом 240 с. Привязка, которая УЖЕ случилась, разбирается не
+/// здесь, а в арме `PqBundleBound` — мгновенно.
+const HELD_INBOUND_DRIVE_INTERVAL: Duration = Duration::from_secs(2);
+
 /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: сколько ждём бандл адресата, прежде чем
 /// признать придержанные ему отправки потерянными.
 ///
@@ -293,15 +302,19 @@ pub const MAX_BLOCKED_SEND_PEERS: usize = 64;
 /// Величина взята у той работы, ради которой очередь и существует: первый
 /// контакт живёт `PENDING_INVITE_TTL_MS` (1 ч), после чего приглашение
 /// объявляется несостоявшимся. Очередь не должна переживать то, что она несёт.
-/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: как часто двигатель придержанных ВХОДЯЩИХ
-/// перепроверяет, не приехала ли визитка отправителя.
 ///
-/// Не период тика, в котором он живёт (`PATH_RETRY_TICK_MS` = 500 мс), а свой
-/// пол: каждый проход стоит `pq_readiness` на каждого придержанного, а ждём мы
-/// событие с периодом 240 с. Привязка, которая УЖЕ случилась, разбирается не
-/// здесь, а в арме `PqBundleBound` — мгновенно.
-const HELD_INBOUND_DRIVE_INTERVAL: Duration = Duration::from_secs(2);
-
+/// TASK-240 (decision 2026-10-05): the term runs from the first hold, not
+/// from the last progress of the pull, unlike `NeedsBundle` (`pair_wait`).
+/// - What it carries does not outlive the hour. A held Welcome is sealed to
+///   the newcomer's KeyPackage, whose private half is kept from eviction for
+///   exactly `PENDING_INVITE_TTL_MS` after minting (the mint budget in
+///   `GroupRegistry`, `KP-POOL-EVICTION-KILLS-PENDING-INVITE`); past it the
+///   Welcome may no longer open.
+/// - Progress is set by the far side: bytes of its bundle reply move it
+///   (`BundlePull::note_progress`), so a peer trickling them would hold one
+///   of the `MAX_BLOCKED_SEND_PEERS` slots for as long as it likes.
+///
+/// A join slower than this is the storage node's budget, not this term.
 const BLOCKED_SEND_TTL: Duration =
     Duration::from_millis(crate::group_session::PENDING_INVITE_TTL_MS as u64);
 
