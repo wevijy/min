@@ -295,8 +295,9 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     }
 }
 
+/** Settings section caption; [count] on the right when given (shared by the settings screens). */
 @Composable
-private fun SectionLabel(text: String, count: Int? = null) {
+internal fun SectionLabel(text: String, count: Int? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()

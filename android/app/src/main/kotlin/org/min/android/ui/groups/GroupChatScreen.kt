@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -516,37 +515,12 @@ private fun RemoveGroupMemberDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp),
-                ) {
-                    items(members, key = { it.first }) { (hash, displayName) ->
-                        val isOn = hash in selected.value
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selected.value = if (isOn) {
-                                        selected.value - hash
-                                    } else {
-                                        selected.value + hash
-                                    }
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(checked = isOn, onCheckedChange = null)
-                            Text(
-                                text = displayName,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .padding(start = 8.dp)
-                                    .fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
+                MemberCheckList(
+                    people = members,
+                    selected = selected.value,
+                    onToggle = { selected.value = selected.value.toggled(it) },
+                    maxHeight = 280.dp,
+                )
             }
         },
         confirmButton = {
@@ -692,9 +666,9 @@ internal fun MembersRolesDialog(
     )
 }
 
-/** GROUP-ROLES S7: локализованная подпись роли (зеркало GroupsScreen). */
+/** GROUP-ROLES S7: локализованная подпись роли (её же читает GroupsScreen). */
 @Composable
-private fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
+internal fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
     org.min.android.GroupRole.Owner -> stringResource(R.string.groups_role_owner)
     org.min.android.GroupRole.Admin -> stringResource(R.string.groups_role_admin)
     org.min.android.GroupRole.Member -> stringResource(R.string.groups_role_member)
@@ -777,38 +751,12 @@ private fun AddGroupMemberDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp),
-                ) {
-                    items(candidates, key = { it.first }) { (hash, displayName) ->
-                        val isOn = hash in selected.value
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selected.value = if (isOn) {
-                                        selected.value - hash
-                                    } else {
-                                        selected.value + hash
-                                    }
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(checked = isOn, onCheckedChange = null)
-                            Spacer(modifier = Modifier.height(0.dp))
-                            Text(
-                                text = displayName,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .padding(start = 8.dp)
-                                    .fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
+                MemberCheckList(
+                    people = candidates,
+                    selected = selected.value,
+                    onToggle = { selected.value = selected.value.toggled(it) },
+                    maxHeight = 280.dp,
+                )
             }
         },
         confirmButton = {
