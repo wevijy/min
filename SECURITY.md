@@ -89,6 +89,8 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   upgraded Link, and the local send queue (`spool`) is sealed to the node's
   own hybrid prekey. The X25519-only identity envelope is no longer built or
   opened.
+  Replacing group MLS with per-sender keys handed out only over hybrid paths
+  is decided and not built yet.
 - **Some traffic still rests on classical key agreement alone:** what the
   Links that are not upgraded carry (above), bundle pulls among them. A
   recording of such a Link opens once X25519 falls ("harvest now, decrypt
