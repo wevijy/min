@@ -60,8 +60,8 @@ fun NewChatDialog(
     var scannedHash by remember { mutableStateOf<String?>(null) }
     // `GROUP-FABRICATED-IN-OWNERS-NAME`: приглашение старого формата (без
     // `key`) больше не разбирается. Без этого флага оно доехало бы до общей
-    // ветки «сырой текст в поле» и человек прочёл бы «нужен 32-символьный
-    // hex-адрес» — то есть про адрес, а не про то, что случилось.
+    // ветки «сырой текст в поле» и человек прочёл бы `newchat_invalid` —
+    // то есть про адрес, а не про то, что случилось.
     var staleInvite by remember { mutableStateOf(false) }
     val normalized = ContactHash.normalize(hashInput)
     val showInvalid = hashInput.isNotBlank() && normalized == null && !staleInvite
