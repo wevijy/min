@@ -38,6 +38,8 @@ fun typingMarkerLeaves(
  *
  * @param enabled тот же тумблер: выключен ⇒ индикатор не показываем никому
  * @param peerIsTyping пир прислал маркер и тот ещё не истёк
+ * @param peerBlocked пир заблокирован: его сообщения UI отбрасывает
+ *   (MSGR-BLOCK), значит и «печатает…» не показываем (TASK-213)
  */
-fun peerTypingVisible(enabled: Boolean, peerIsTyping: Boolean): Boolean =
-    enabled && peerIsTyping
+fun peerTypingVisible(enabled: Boolean, peerIsTyping: Boolean, peerBlocked: Boolean): Boolean =
+    enabled && peerIsTyping && !peerBlocked

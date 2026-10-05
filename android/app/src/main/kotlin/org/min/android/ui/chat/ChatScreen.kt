@@ -313,6 +313,7 @@ fun ChatScreen(
             isPeerTyping = peerTypingVisible(
                 enabled = MinApp.from(ctx).sendTypingMarkers,
                 peerIsTyping = peerHashHex in ui.typingPeers,
+                peerBlocked = peerHashHex in ui.blocked,
             ),
             ttlSel = ttlSel,
             ttlMenuOpen = ttlMenuOpen,

@@ -34,7 +34,7 @@ class TypingPolicyTest {
     @Test
     fun arm_before_markers_leave_on_every_debounce_window() {
         assertEquals(3, markersSent(enabled = true))
-        assertTrue(peerTypingVisible(enabled = true, peerIsTyping = true))
+        assertTrue(peerTypingVisible(enabled = true, peerIsTyping = true, peerBlocked = false))
     }
 
     /** РУКА «ПОСЛЕ»: тумблер выключен — та же сцена, наружу ноль. */
@@ -43,7 +43,7 @@ class TypingPolicyTest {
         assertEquals(0, markersSent(enabled = false))
         assertFalse(
             "выключенный тумблер взаимный: чужой индикатор тоже не показываем",
-            peerTypingVisible(enabled = false, peerIsTyping = true),
+            peerTypingVisible(enabled = false, peerIsTyping = true, peerBlocked = false),
         )
     }
 
@@ -55,6 +55,20 @@ class TypingPolicyTest {
         assertTrue("нажатие за окном — шлёт",
             typingMarkerLeaves(enabled = true, nowMs = 5_000L, lastSentMs = 0L, debounceMs = debounce))
         assertFalse("никто не печатает — показывать нечего",
-            peerTypingVisible(enabled = true, peerIsTyping = false))
+            peerTypingVisible(enabled = true, peerIsTyping = false, peerBlocked = false))
+    }
+
+    /**
+     * TASK-213 (AUDIT-3): маркер от заблокированного доходил до шапки чата —
+     * его сообщения UI отбрасывает (MSGR-BLOCK), а «печатает…» показывал.
+     */
+    @Test
+    fun a_blocked_peer_is_never_shown_typing() {
+        assertFalse(
+            "заблокированный не «печатает»: его трафик в UI не доходит",
+            peerTypingVisible(enabled = true, peerIsTyping = true, peerBlocked = true),
+        )
+        // Контроль: тот же маркер от незаблокированного виден.
+        assertTrue(peerTypingVisible(enabled = true, peerIsTyping = true, peerBlocked = false))
     }
 }
