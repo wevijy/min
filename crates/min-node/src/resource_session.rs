@@ -202,9 +202,9 @@ pub struct ResourceLinkState {
 
 impl ResourceLinkState {
     /// Новое состояние поверх установленного Link session key.
-    pub fn new(derived_key: [u8; 64]) -> Self {
+    pub fn new(derived_key: impl Into<Zeroizing<[u8; 64]>>) -> Self {
         Self {
-            derived_key: Zeroizing::new(derived_key),
+            derived_key: derived_key.into(),
             outgoing: HashMap::new(),
             incoming: HashMap::new(),
             echoes: HashMap::new(),
@@ -939,7 +939,11 @@ pub const WATCH_TOKEN_LEN: usize = min_identity::TRUNCATED_HASH_LEN;
 impl ResourceLinkContext {
     /// Новый контекст поверх установленного Link session key. `link_id`+`role`
     /// — для XChaCha20-Poly1305 AAD внешнего Link-слоя (WIRE-CRYPTO-2 S4).
-    pub fn new(derived_key: [u8; 64], link_id: [u8; 16], role: crate::events::LinkRole) -> Self {
+    pub fn new(
+        derived_key: impl Into<Zeroizing<[u8; 64]>>,
+        link_id: [u8; 16],
+        role: crate::events::LinkRole,
+    ) -> Self {
         Self {
             state: ResourceLinkState::new(derived_key),
             outgoing_ids: HashMap::new(),

@@ -8339,7 +8339,7 @@ mod pair_carry_direct_tests {
                 &mut self.state,
             )
             .await;
-            (link_id, b_key)
+            (link_id, *b_key)
         }
 
         /// B runs the Resources A sent on `link_id` to their end; what B

@@ -510,7 +510,7 @@ mod tests {
 
         /// The key the session is answering under right now.
         fn dk(&self) -> [u8; 64] {
-            self.links.derived_key(&LINK).expect("a live session")
+            *self.links.derived_key(&LINK).expect("a live session")
         }
 
         fn snapshot(&self) -> crate::node::MetricsSnapshot {

@@ -705,7 +705,7 @@ impl RatchetRegistry {
     pub fn on_link_message(
         &mut self,
         link_id: [u8; 16],
-        link_key: [u8; 64],
+        link_key: impl Into<zeroize::Zeroizing<[u8; 64]>>,
         peer_dir: u8,
         wrapped: &[u8],
         link_peer: Option<[u8; ADDRESS_LEN]>,
@@ -716,6 +716,7 @@ impl RatchetRegistry {
         // S4: `peer_dir` = ожидаемый tx_dir ПИРА (= наш rx_dir; caller считает из
         // link_state::LinkRole сессии). Anti-reflection: отражённый назад наш пакет
         // несёт наш tx_dir ≠ peer_dir → AEAD-тег не сойдётся.
+        let link_key = link_key.into();
         let (flags, plain) = unwrap_ratchet(wrapped, &link_id, peer_dir, &link_key)?;
         // `RELAY-DOES-NOT-CHECK-MTU` (R): raw-маркер перед Resource-ADV
         // BUNDLE_REQUEST'а — пустой `plain` намеренно (см. флаг), поэтому

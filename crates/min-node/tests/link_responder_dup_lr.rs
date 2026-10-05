@@ -141,7 +141,7 @@ async fn initiator_key_matches_responder_after_dup_lr() {
         .derived_key(&built.pending.expected_link_id)
         .expect("сессия responder'а");
     assert_eq!(
-        initiator_key, responder_key,
+        initiator_key, *responder_key,
         "после дубликата LR ключи сторон обязаны сходиться"
     );
 }

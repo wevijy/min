@@ -233,7 +233,9 @@ pub(crate) async fn bind_via_part_a(
         }
     };
 
-    let result = fetch_and_verify_part_a(client, target, core, link_id, key, deadline).await;
+    let key = zeroize::Zeroizing::new(key);
+    let result =
+        fetch_and_verify_part_a(client, target, core, link_id, key.clone(), deadline).await;
     if let Ok(close) = build_linkclose_packet(link_id, &key, LinkRole::Initiator.tx_dir()) {
         let _ = client.send_data(&close).await;
     }
@@ -246,11 +248,11 @@ async fn fetch_and_verify_part_a(
     target: [u8; ADDRESS_LEN],
     core: &PublicIdentity,
     link_id: [u8; 16],
-    key: [u8; 64],
+    key: zeroize::Zeroizing<[u8; 64]>,
     deadline: tokio::time::Instant,
 ) -> Result<PublicIdentity> {
     const RECV_SLICE: Duration = Duration::from_millis(250);
-    let mut rctx = ResourceLinkContext::new(key, link_id, LinkRole::Initiator);
+    let mut rctx = ResourceLinkContext::new(key.clone(), link_id, LinkRole::Initiator);
     let req = seal_split_request(
         &target,
         PqBundleWant::Verify,

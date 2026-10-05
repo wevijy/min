@@ -742,6 +742,7 @@ pub(super) async fn on_ratchet_data<T: Transport>(
         let token = data.encrypted_token;
         let mut st = std::mem::take(&mut state.store);
         let mut reg = std::mem::take(&mut state.ratchet_registry);
+        let dk_bg = dk.clone();
         let (res, st_back, reg_back) =
             crate::blocking::join(tokio::task::spawn_blocking(move || {
                 // `RATCHET-RX-JOINERROR-KILLS-NODE-LOOP`:
@@ -764,7 +765,7 @@ pub(super) async fn on_ratchet_data<T: Transport>(
                 let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     reg.on_link_message(
                         link_id,
-                        dk,
+                        dk_bg,
                         peer_dir,
                         &token,
                         link_peer,

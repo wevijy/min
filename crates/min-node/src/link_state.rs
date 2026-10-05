@@ -476,8 +476,8 @@ impl LinkRegistry {
     }
 
     /// Достать session key для decrypt'а incoming пакета.
-    pub fn derived_key(&self, link_id: &[u8; 16]) -> Option<[u8; 64]> {
-        self.sessions.get(link_id).map(|s| *s.derived_key)
+    pub fn derived_key(&self, link_id: &[u8; 16]) -> Option<Zeroizing<[u8; 64]>> {
+        self.sessions.get(link_id).map(|s| s.derived_key.clone())
     }
 
     /// G7: проставить verified identity (pubkey64) после успешного verify

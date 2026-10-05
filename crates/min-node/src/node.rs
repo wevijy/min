@@ -6780,7 +6780,7 @@ struct QueuedResend {
     frame: Vec<u8>,
     flags: u8,
     link_id: [u8; 16],
-    link_key: [u8; 64],
+    link_key: Zeroizing<[u8; 64]>,
     my_dir: u8,
 }
 

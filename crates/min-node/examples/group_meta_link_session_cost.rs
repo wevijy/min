@@ -356,7 +356,7 @@ fn establish_one_session() -> Vec<Frame> {
         .derived_key(&link_id)
         .expect("bob хранит свой derived_key под тем же link_id");
     assert_eq!(
-        link_key, bob_key,
+        link_key, *bob_key,
         "ECDH обязан дать идентичный session key на обеих сторонах"
     );
 
