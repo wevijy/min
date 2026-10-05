@@ -27,7 +27,6 @@ min-ratchet = { path = "../min-ratchet" }
 min-channel = { path = "../min-channel" }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
-anyhow = { workspace = true }
 thiserror = { workspace = true }
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "0.9.6"

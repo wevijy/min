@@ -9,8 +9,7 @@
 //! ```text
 //! ephemeral_pub_x25519 (32) || hint (8) || suite_tag (1) || nonce (24) || ciphertext || poly1305_tag (16)
 //! ```
-//! The classic identity envelope ([`identity_crypto`]) left the wire in step 6д
-//! and has no caller outside its own tests.
+//! The classic identity envelope left the wire in step 6д; its module is gone.
 //!
 //! HKDF-семантика по `RNS/Cryptography/HKDF.py`; код не копируется — реализация
 //! по описанию.
@@ -21,7 +20,6 @@ pub mod backup;
 pub mod cookie;
 pub(crate) mod group;
 pub mod hkdf_kdf;
-pub mod identity_crypto;
 pub mod link;
 pub mod obfs;
 pub mod pair_envelope;

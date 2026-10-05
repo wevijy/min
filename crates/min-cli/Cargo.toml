@@ -16,7 +16,6 @@ min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
 min-crypto = { path = "../min-crypto" }
 min-lxmf = { path = "../min-lxmf" }
-min-path = { path = "../min-path" }
 min-transport = { path = "../min-transport", features = ["tls"] }
 min-store = { path = "../min-store" }
 min-node = { path = "../min-node" }

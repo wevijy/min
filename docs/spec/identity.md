@@ -686,9 +686,9 @@ receiver:
    hint alone names nobody.
 
 The classic identity envelope (`eph ‖ AEAD` under
-`"min-identity-envelope-aead-v2"`, X25519 only) left the wire. The module
-`min_crypto::identity_crypto` still exists but has no caller outside its own
-tests, and the receiver has no path that opens it.
+`"min-identity-envelope-aead-v2"`, X25519 only) left the wire, and its module
+`min_crypto::identity_crypto` was removed (2026-10-05); the receiver has no
+path that opens it.
 
 ### 8.3 Link encryption
 
@@ -827,7 +827,6 @@ in [prekey-rotation.md](prekey-rotation.md).
 | Pair envelope | `min_crypto::pair_envelope::{PAIR_SEED_LEN, PAIR_ID_LEN, PAIR_ENVELOPE_OVERHEAD, PAIR_ACK_LEN, seal, open, pair_ack}`; budget `min_packet::mtu::{SINGLE_ENVELOPE_OVERHEAD, ENCRYPTED_MDU}` |
 | Pair transfer, lifetime, registry | `min_ratchet::pair_secret::{PAIR_BODY_MAGIC, PAIR_BODY_VER, PAIR_CLOCK_SKEW_SECS, PAIR_LIFETIME_SECS, prekey_fits_pair}`; `min_ratchet::pair_registry::{INBOUND_PAIR_MAX, INBOUND_PAIRS_PER_SENDER}` |
 | Pair on the node | `min_node::pair_send` (seal funnel), `min_node::pair_intake` (taking a transfer), `open_under_pair` in [crates/min-node/src/handlers.rs](../../crates/min-node/src/handlers.rs) |
-| Retired identity envelope | `min_crypto::identity_crypto` (no caller outside its own tests) |
 | Link encryption | `min_crypto::link` |
 | At-rest sealing | `min_crypto::at_rest::DEK_LEN`, [crates/min-crypto/src/at_rest.rs](../../crates/min-crypto/src/at_rest.rs); prekey sidecar domain `min_store::own_prekeys::OWN_PREKEYS_DOMAIN` |
 | Announce | `min_packet::announce::{MIN_ANNOUNCE_LEN_HEADER1, MAX_APP_DATA_LEN, CONTEXT_NONE, CONTEXT_PATH_RESPONSE}` in [crates/min-packet/src/announce.rs](../../crates/min-packet/src/announce.rs) |

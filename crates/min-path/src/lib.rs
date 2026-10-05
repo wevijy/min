@@ -51,27 +51,6 @@ pub const MAX_RANDOM_BLOBS: usize = 64;
 /// Covers ordinary clock skew between phones; a stamp beyond it is refused.
 pub const MAX_EMITTED_AHEAD: Duration = Duration::from_secs(60 * 60);
 
-/// `NO-PATH-EXPIRY-NO-STATES`: состояние пути. Reference RNS
-/// `Transport.STATE_UNKNOWN` / `STATE_UNRESPONSIVE` (`Transport.py:1757`,
-/// `mark_path_unresponsive`).
-///
-/// Зачем состояние вообще: правило приёма ([`PathTable::record_at`]) по
-/// построению отвергает уже слышанную визитку, поэтому запись, оказавшаяся
-/// негодной, сама себя не переучит. RNS разрешает этот тупик ровно одним
-/// исключением — путь, помеченный неотвечающим, принимает любую следующую
-/// визитку.
-///
-/// `STATE_RESPONSIVE` третьим вариантом не заводится: читателя у него нет —
-/// правило приёма спрашивает «признан ли путь негодным», и третье значение
-/// отвечало бы на вопрос, которого никто не задаёт.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PathState {
-    /// Путь либо свежий, либо просто работает — приём идёт по общему правилу.
-    Unknown,
-    /// Путь признан негодным вызывающим (доставка по нему не удалась).
-    Unresponsive,
-}
-
 #[derive(Clone, Debug)]
 pub struct PathEntry {
     pub public_identity: PublicIdentity,
@@ -138,7 +117,6 @@ struct Record {
     /// `random_hash` принятых визиток с меткой [`Record::emitted`].
     /// Длина ≤ [`MAX_RANDOM_BLOBS`].
     blobs: Vec<[u8; RANDOM_HASH_LEN]>,
-    state: PathState,
 }
 
 impl Record {
@@ -255,18 +233,12 @@ impl PathTable {
         let (kept_identity, mut blobs) = match self.by_destination.get(&packet.destination_hash) {
             None => (None, Vec::new()),
             Some(prev) => {
-                // `NO-PATH-EXPIRY-NO-STATES`: путь, объявленный негодным,
-                // принимает следующую визитку без правила приёма — иначе
-                // отвергнутая один раз запись держала бы адрес до TTL.
-                // Unreachable in prod: nothing calls `mark_unresponsive`
-                // (TASK-216, see its doc).
-                let forced = prev.state == PathState::Unresponsive;
-                if !forced && !prev.accepts(emitted, &packet.random_hash) {
+                if !prev.accepts(emitted, &packet.random_hash) {
                     return false;
                 }
                 // Блобы помним в пределах ОДНОЙ метки: выросла метка —
                 // прошлые повторы больше не могут быть приняты по числу.
-                let blobs = if !forced && emitted == prev.emitted {
+                let blobs = if emitted == prev.emitted {
                     prev.blobs.clone()
                 } else {
                     Vec::new()
@@ -325,7 +297,6 @@ impl PathTable {
                 entry,
                 emitted,
                 blobs,
-                state: PathState::Unknown,
             },
         );
         true
@@ -386,30 +357,6 @@ impl PathTable {
         self.by_destination.get(destination_hash).map(|r| r.emitted)
     }
 
-    /// `NO-PATH-EXPIRY-NO-STATES`: пометить путь негодным. Reference RNS
-    /// `Transport.mark_path_unresponsive` — вызывается тем, у кого доставка по
-    /// этому пути не удалась. Следующая визитка после пометки принимается без
-    /// правила приёма. `false` — записи нет.
-    ///
-    /// Not called in prod, by decision (TASK-216): a path entry here picks no
-    /// neighbour — link requests and data to a destination are flooded, link
-    /// traffic follows `link_paths` — so there is no other path to relearn,
-    /// and the mark alone would only let a verbatim replay of the announce in.
-    pub fn mark_unresponsive(&mut self, destination_hash: &[u8; ADDRESS_LEN]) -> bool {
-        match self.by_destination.get_mut(destination_hash) {
-            Some(record) => {
-                record.state = PathState::Unresponsive;
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Состояние пути; `None` — записи нет.
-    pub fn path_state(&self, destination_hash: &[u8; ADDRESS_LEN]) -> Option<PathState> {
-        self.by_destination.get(destination_hash).map(|r| r.state)
-    }
-
     /// Прямая вставка entry (для warm-up из persistent snapshot, где нет AnnouncePacket).
     /// `record`/`record_at` использовать когда есть подписанный AnnouncePacket; `seed` —
     /// когда строим entry вручную из disk-кэша. Перезаписывает существующую запись.
@@ -431,7 +378,6 @@ impl PathTable {
                 entry,
                 emitted,
                 blobs,
-                state: PathState::Unknown,
             },
         );
     }
@@ -904,45 +850,6 @@ mod tests {
             "вытеснена непроверенная запись"
         );
         assert_eq!(t.evictions(), 1);
-    }
-
-    // ─── NO-PATH-EXPIRY-NO-STATES ───────────────────────────────────────────
-
-    /// Путь, помеченный неотвечающим, принимает следующую визитку в обход
-    /// правила приёма. Без этого исключения запись, оказавшаяся негодной, не
-    /// переучилась бы до TTL: правило по построению отвергает всё уже
-    /// слышанное.
-    #[test]
-    fn unresponsive_path_accepts_a_previously_rejected_announce() {
-        let alice = PrivateIdentity::generate();
-        let dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
-        let ann = AnnouncePacket::build(&alice, &dest, emitted_at(3_000, 7), b"v1");
-
-        let t0 = Instant::now();
-        let mut t = PathTable::new();
-        assert!(t.record_at(&ann, alice.public(), t0));
-        assert_eq!(t.path_state(&dest.hash), Some(PathState::Unknown));
-        // Повтор той же визитки отвергнут — общее правило.
-        assert!(!t.record_at(&ann, alice.public(), t0 + Duration::from_secs(1)));
-
-        assert!(t.mark_unresponsive(&dest.hash));
-        assert_eq!(t.path_state(&dest.hash), Some(PathState::Unresponsive));
-        assert!(
-            t.record_at(&ann, alice.public(), t0 + Duration::from_secs(2)),
-            "после пометки путь обязан переучиться с ближайшей визитки"
-        );
-        assert_eq!(
-            t.path_state(&dest.hash),
-            Some(PathState::Unknown),
-            "принятая визитка снимает пометку"
-        );
-    }
-
-    #[test]
-    fn mark_unresponsive_on_missing_path_is_false() {
-        let mut t = PathTable::new();
-        assert!(!t.mark_unresponsive(&[0x42; ADDRESS_LEN]));
-        assert_eq!(t.path_state(&[0x42; ADDRESS_LEN]), None);
     }
 
     /// `seed` не открывает окно для повтора: память о слышанных визитках

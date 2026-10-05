@@ -1733,7 +1733,6 @@ dependencies = [
  "min-lxmf",
  "min-node",
  "min-packet",
- "min-path",
  "min-store",
  "min-transport",
  "qrcode",
@@ -1770,7 +1769,6 @@ dependencies = [
 name = "min-ffi"
 version = "0.0.16"
 dependencies = [
- "anyhow",
  "hex",
  "min-crypto",
  "min-identity",
@@ -1824,7 +1822,6 @@ dependencies = [
 name = "min-node"
 version = "0.0.16"
 dependencies = [
- "anyhow",
  "hex",
  "min-channel",
  "min-crypto",

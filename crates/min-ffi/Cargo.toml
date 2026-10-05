@@ -29,7 +29,6 @@ hex = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true } # SEC-13: hashed identity-file stems
 zeroize = { workspace = true } # IDEXPORT #1: zeroize NodeApi.dek on drop
-anyhow = { workspace = true }
 tracing = { workspace = true }
 
 [build-dependencies]
