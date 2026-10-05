@@ -12,33 +12,33 @@
     <string name="onb_gen_keys">Создаём ваши ключи…</string>
     <string name="onb_err_create">Не удалось создать профиль. Попробуйте ещё раз.</string>
     <!-- IDEXPORT base-3 M4: обязательный показ backup-фразы при создании -->
-    <string name="onb_backup_title">Ваша backup-фраза</string>
+    <string name="onb_backup_title">Ваша секретная фраза</string>
     <string name="onb_backup_hint">Это единственный способ восстановить аккаунт. Запишите слова офлайн по порядку и храните в надёжном месте.</string>
     <string name="onb_backup_saved">Я записал</string>
     <!-- SEC-17 UI: opt-in 24-слов high-security identity -->
     <string name="onb_hs_label">Повышенная безопасность (24 слова)</string>
-    <string name="onb_hs_hint">256-бит entropy для backup-фразы. Чуть длиннее запоминать; ключи и адрес идентичны обычному режиму.</string>
+    <string name="onb_hs_hint">24 слова вместо 12: фразу ещё труднее подобрать, а записывать чуть дольше. В остальном всё как в обычном режиме.</string>
 
     <!-- identity -->
     <string name="id_title">Аккаунт и идентификатор</string>
     <string name="id_your_id">Ваш идентификатор</string>
     <string name="id_show_qr">Показать QR-код</string>
-    <string name="id_backup_phrase">Backup-фраза</string>
+    <string name="id_backup_phrase">Секретная фраза</string>
     <string name="id_show">Показать</string>
     <string name="id_copy">Скопировать</string>
-    <string name="id_backup_warn">Не делитесь backup-фразой ни с кем. Кто-то с этой фразой = это вы в сети.</string>
+    <string name="id_backup_warn">Не показывайте секретную фразу никому. У кого она есть, тот может выдать себя за вас.</string>
     <string name="id_change_name">Изменить имя</string>
     <string name="id_name_hint">Имя профиля</string>
     <string name="id_err_no_profile">Профиль не найден.</string>
     <string name="id_err_load">Не удалось загрузить профиль.</string>
     <string name="id_rename_failed">Не удалось сменить имя. Возможно, оно уже занято — попробуйте другое.</string>
     <string name="id_save">Сохранить</string>
-    <string name="id_backup_unavailable">Для этого аккаунта backup-фраза недоступна (создан в старой версии или импортирован).</string>
+    <string name="id_backup_unavailable">Для этого аккаунта секретная фраза недоступна (создан в старой версии или импортирован).</string>
     <!-- U6 FT-3: gate перед показом backup-фразы при включённом app-lock -->
     <string name="id_gate_title">Подтвердите доступ</string>
-    <string name="id_gate_sub">Введите PIN, чтобы показать backup-фразу</string>
+    <string name="id_gate_sub">Введите PIN, чтобы показать секретную фразу</string>
     <string name="id_gate_denied_title">Показ недоступен</string>
-    <string name="id_gate_denied_body">PIN был сброшен через «Забыли PIN?», то есть владение аккаунтом на этом устройстве не подтверждено. Backup-фразу мы больше не показываем — она у вас записана при создании аккаунта.</string>
+    <string name="id_gate_denied_body">PIN был сброшен через «Забыли PIN?», то есть владение аккаунтом на этом устройстве не подтверждено. Секретную фразу мы больше не показываем — она у вас записана при создании аккаунта.</string>
     <!-- MSGR-PROFILE: локальный профиль (статус/акцент/фото) -->
     <string name="profile_status">Статус</string>
     <string name="profile_status_hint">Чем заняты?</string>
@@ -54,9 +54,9 @@
     <string name="nav_profile">Профиль</string>
     <!-- new chat -->
     <string name="newchat_title">Новый чат</string>
-    <string name="newchat_hash_hint">Адрес контакта (hex)</string>
+    <string name="newchat_hash_hint">Адрес контакта (32 знака)</string>
     <string name="newchat_name_hint">Имя (необязательно)</string>
-    <string name="newchat_invalid">Нужен 32-символьный hex-адрес</string>
+    <string name="newchat_invalid">Адрес — это 32 знака: цифры 0–9 и буквы a–f</string>
     <string name="newchat_start">Начать чат</string>
     <string name="newchat_scan">Сканировать QR</string>
     <string name="newchat_scan_prompt">Наведите на QR-код контакта</string>
@@ -139,21 +139,21 @@
     <string name="about_tagline">Privacy-first mesh-мессенджер</string>
     <!-- PROD-OBS-CRASH: шаринг crash-лога -->
     <string name="about_share_log">Поделиться диагностикой</string>
-    <string name="about_log_chooser">Отправить crash-лог</string>
+    <string name="about_log_chooser">Отправить отчёт о сбое</string>
     <string name="about_diag_title">Отправить диагностику?</string>
     <string name="about_diag_body">Вот всё, что уйдёт с телефона, ровно в таком виде. Проверьте перед отправкой.</string>
     <string name="about_diag_share">Отправить</string>
-    <string name="about_diag_empty">Пока нечего отправлять: нет ни crash-лога, ни счётчиков.</string>
+    <string name="about_diag_empty">Пока нечего отправлять: нет ни отчёта о сбое, ни счётчиков.</string>
     <!-- PROD-OBS-CRASH Part 2: lifetime-счётчики узла -->
     <string name="about_metric_rx">Принято сообщений</string>
     <string name="about_metric_tx">Отправлено</string>
-    <string name="about_metric_spooled">Отложено (spool)</string>
+    <string name="about_metric_spooled">Отложено</string>
     <string name="about_metric_dropped">Потеряно событий</string>
     <!-- U6 FT-9/FT-10: хабы настроек -->
     <string name="s_privacy">Приватность</string>
     <string name="s_privacy_sub">Блокировка, защита экрана, заблокированные</string>
     <string name="s_recovery_backup">Восстановление и резервная копия</string>
-    <string name="s_recovery_backup_sub">Пароль, backup-фраза, экспорт аккаунта</string>
+    <string name="s_recovery_backup_sub">Пароль, секретная фраза, копия аккаунта</string>
     <string name="privacy_title">Приватность</string>
     <string name="recovery_backup_title">Восстановление и резервная копия</string>
     <!-- SCRSEC-2: A (default ON) — попросить собеседников; B (default OFF) — скрыть свой экран -->
@@ -203,9 +203,9 @@
     <string name="net_node_delete_body">Вы перестанете через него связываться. У других людей ссылка на этот сервер продолжит работать — отозвать её нельзя.</string>
     <string name="net_node_delete_confirm">Удалить</string>
     <string name="net_node_delete_cd">Удалить сервер</string>
-    <string name="net_prop_body">Хранит сообщения, пока получатель офлайн, и доставляет позже. Вставьте hex-адрес ноды (32 символа) или оставьте пустым.</string>
+    <string name="net_prop_body">Хранит сообщения, пока получатель офлайн, и доставляет позже. Вставьте адрес узла (32 знака: 0–9, a–f) или оставьте пустым.</string>
     <string name="net_prop_save">Сохранить</string>
-    <string name="net_prop_invalid">Нужно 32 hex-символа (0–9, a–f)</string>
+    <string name="net_prop_invalid">Нужно 32 знака: цифры 0–9 и буквы a–f</string>
     <string name="net_prop_saved">Сохранено</string>
 
     <!-- `PROP-ACK-MVP`: discoverable propagation-node list. -->
@@ -323,14 +323,14 @@
     <string name="chat_delete_confirm">Удалить</string>
     <string name="chat_delete_cancel">Отмена</string>
     <!-- A-S1-S4b: desync-prompt (сброс рассинхронизованной MLS-сессии). -->
-    <string name="desync_title">Сессия рассинхронизирована</string>
-    <string name="desync_body">Защищённая сессия с этим контактом рассинхронизировалась. Сбросьте её, чтобы продолжить безопасную переписку — старые сообщения не пострадают.</string>
+    <string name="desync_title">Защищённая связь сбилась</string>
+    <string name="desync_body">Защищённая связь с этим контактом сбилась. Сбросьте её, чтобы снова переписываться безопасно — старые сообщения не пострадают.</string>
     <string name="nearby_section_count" translatable="false">· %1$d</string>
     <string name="desync_reset">Сбросить</string>
     <string name="desync_dismiss">Позже</string>
     <string name="chat_image_attachment">Изображение-вложение</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
-    <string name="chat_secure_session">Защищённая сессия</string>
+    <string name="chat_secure_session">Защищённая связь</string>
     <string name="attach_image">Изображение</string>
     <string name="attach_file">Файл</string>
     <!-- MSGR-VOICE: voice-notes -->
@@ -355,7 +355,7 @@
     <string name="applock_delete">Удалить</string>
     <string name="applock_digits_entered">Введено цифр: %1$d</string>
     <string name="applock_forgot">Забыли PIN?</string>
-    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса backup-фраза на этом устройстве больше не показывается: доказать владение будет нечем.</string>
+    <string name="applock_forgot_body">PIN восстановить нельзя — это лишь защита от чужого доступа к разблокированному устройству. Сброс снимет замок. Ваши сообщения сохранятся (они зашифрованы отдельно).\n\nПосле сброса секретная фраза на этом устройстве больше не показывается: доказать владение будет нечем.</string>
     <string name="applock_forgot_confirm">Сбросить замок</string>
     <!-- MSGR-APPLOCK A4: настройки + биометрия -->
     <string name="s_applock">Блокировка приложения</string>
@@ -371,7 +371,7 @@
     <string name="applock_biometric_title">Разблокировать Min</string>
     <string name="applock_biometric_cancel">Ввести PIN</string>
     <string name="applock_biometric_use">Войти по биометрии</string>
-    <string name="applock_footer">PIN — защита от чужого доступа к разблокированному устройству. Восстановления нет: at-rest-шифрование сообщений обеспечивает отдельный механизм.</string>
+    <string name="applock_footer">PIN — защита от чужого доступа к разблокированному устройству. Восстановления нет. Сообщения на телефоне зашифрованы отдельно и от PIN не зависят.</string>
     <string name="applock_set_title">Задайте PIN</string>
     <string name="applock_change_verify">Текущий PIN</string>
     <string name="applock_change_new">Новый PIN</string>
@@ -405,9 +405,9 @@
     <string name="recovery_logout_body">Приложение заблокируется. Войти обратно можно только этим паролем — восстановления пароля нет. Переписки сохранятся (зашифрованы отдельно).</string>
     <string name="recovery_logout_confirm">Выйти</string>
     <string name="recovery_gate_title">Введите пароль восстановления</string>
-    <string name="recovery_gate_hint">Это пароль восстановления — не PIN и не backup-фраза. Без него вход невозможен.</string>
+    <string name="recovery_gate_hint">Это пароль восстановления — не PIN и не секретная фраза. Без него вход невозможен.</string>
     <string name="recovery_wrong">Неверный пароль</string>
-    <string name="recovery_footer">«Выйти» закрывает доступ к аккаунту до ввода этого пароля. Восстановления самого пароля нет. Сообщения зашифрованы отдельно (SEC-1) и сохранятся.</string>
+    <string name="recovery_footer">«Выйти» закрывает доступ к аккаунту до ввода этого пароля. Восстановления самого пароля нет. Сообщения зашифрованы отдельно и сохранятся.</string>
 
     <!-- IDEXPORT #3 — зашифрованный backup -->
     <string name="s_backup">Резервная копия</string>
@@ -442,7 +442,7 @@
     <string name="backup_secret_hint">Копия открывается только двумя факторами сразу.</string>
     <string name="backup_mnem_label">Слова через пробел (12 или 24)</string>
     <string name="backup_open">Открыть</string>
-    <string name="backup_bad">Неверный пароль/мнемоника или повреждённый файл</string>
+    <string name="backup_bad">Неверный пароль или слова, либо файл повреждён</string>
     <string name="backup_confirm_title">Это ваш аккаунт?</string>
     <string name="backup_confirm_body">Аккаунт «%1$s», отпечаток %2$s. Сверьте отпечаток с записанным при создании копии.</string>
     <string name="backup_confirm_ok">Восстановить</string>
@@ -532,7 +532,7 @@
     <string name="blocked_empty">Заблокированных контактов нет.</string>
     <string name="blocked_unblock">Разблокировать</string>
     <!-- GROUP-FS F11: MLS-группы (отдельно от roster) -->
-    <string name="s_groups">Группы (MLS)</string>
+    <string name="s_groups">Группы</string>
     <string name="s_groups_sub">Зашифрованные групповые чаты</string>
     <string name="groups_title">Группы</string>
     <string name="groups_empty">Пока ни одной группы. Нажмите +, чтобы создать.</string>
@@ -612,7 +612,7 @@
     <string name="nfc_service_description">Визитка Min</string>
     <string name="nfc_aid_group_description">Обмен визиткой Min по касанию</string>
     <string name="nfc_title">Обмен по касанию</string>
-    <string name="nfc_intro">Касание передаёт визитку целиком: адрес, ключи и офлайновый пре-ключ. После этого можно писать, даже когда разошлись. QR передаёт меньше — по нему ключи дотягиваются, только пока вы рядом.</string>
+    <string name="nfc_intro">Касание передаёт визитку целиком, со всеми ключами. После этого можно писать, даже когда разошлись. QR передаёт меньше — по нему ключи дотягиваются, только пока вы рядом.</string>
     <string name="nfc_role_hint">Один показывает, другой считывает — как с QR. Оба экрана должны быть включены и разблокированы.</string>
     <string name="nfc_show">Показать</string>
     <string name="nfc_read">Считать</string>
@@ -633,7 +633,7 @@
     <string name="nfc_err_export">Не удалось собрать визитку.</string>
     <!-- ONBOARD-1: ссылка-визитка — второй носитель того же материала. -->
     <string name="intro_link_title">Ссылка-визитка</string>
-    <string name="intro_link_hint">Ссылка везёт визитку целиком, поэтому её можно передать любым способом и не встречаясь. Материал в ней публичный — тот же, что уходит в эфир announce\'ом.</string>
+    <string name="intro_link_hint">Ссылка везёт визитку целиком, поэтому её можно передать любым способом и не встречаясь. Материал в ней публичный — тот же, что ваш телефон и так рассылает вокруг.</string>
     <string name="intro_link_copy">Собрать мою ссылку</string>
     <string name="intro_link_copied">Ссылка готова — скопировать</string>
     <string name="intro_link_paste_hint">Вставьте ссылку min://intro…</string>
@@ -659,16 +659,16 @@
     <string name="licenses_row_sub" translatable="false">%1$s · %2$s</string>
     <!-- UI-HARDCODED-RU-STRINGS: экран сверки говорил по-русски в любой локали. -->
     <string name="verify_title">Сверка безопасности</string>
-    <string name="verify_loading">Загрузка identity…</string>
+    <string name="verify_loading">Загрузка…</string>
     <string name="verify_instruction">Сверьте это число с собеседником по доверенному каналу (личная встреча или звонок). Совпало — сквозное шифрование подтверждено, подмены ключа нет.</string>
-    <string name="verify_bad_hash">— некорректный hash —</string>
+    <string name="verify_bad_hash">— не удалось получить число —</string>
     <string name="verify_qr_hint">Ваш QR — пусть собеседник отсканирует при личной встрече (это подтвердит контакт автоматически):</string>
     <string name="verify_mark_verified">Отметить проверенным</string>
     <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
     <string name="msg_status_stored_on_node">На узле, адресат ещё не забрал</string>
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
     <string name="pq_core_only">Ключ ещё подтягивается — напишет, когда сойдёмся</string>
-    <string name="pq_unknown">Пока не знаем этот адрес — нужен его анонс</string>
+    <string name="pq_unknown">Пока не знаем этот адрес — ждём, когда он появится в сети</string>
     <!-- CHANNEL-S4: поиск каналов. -->
     <string name="channels_find">Найти каналы</string>
     <string name="channels_find_hint">Кого слышно рядом, каталог узла, ссылка</string>

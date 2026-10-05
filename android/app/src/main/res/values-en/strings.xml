@@ -17,7 +17,7 @@
     <string name="onb_backup_saved">I wrote it down</string>
     <!-- SEC-17 UI: opt-in 24-word high-security identity -->
     <string name="onb_hs_label">High security (24 words)</string>
-    <string name="onb_hs_hint">256-bit entropy for backup phrase. Slightly longer to memorize; keys and address identical to standard mode.</string>
+    <string name="onb_hs_hint">24 words instead of 12: the phrase is even harder to guess, and a little longer to write down. Everything else works as in standard mode.</string>
 
     <!-- identity -->
     <string name="id_title">Account &amp; identity</string>
@@ -54,9 +54,9 @@
     <string name="nav_profile">Profile</string>
     <!-- new chat -->
     <string name="newchat_title">New chat</string>
-    <string name="newchat_hash_hint">Contact address (hex)</string>
+    <string name="newchat_hash_hint">Contact address (32 characters)</string>
     <string name="newchat_name_hint">Name (optional)</string>
-    <string name="newchat_invalid">Need a 32-char hex address</string>
+    <string name="newchat_invalid">The address is 32 characters: digits 0–9 and letters a–f</string>
     <string name="newchat_start">Start chat</string>
     <string name="newchat_scan">Scan QR</string>
     <string name="newchat_scan_prompt">Point at a contact QR code</string>
@@ -86,7 +86,7 @@
 
     <!-- nearby -->
     <string name="nearby_title">Nearby</string>
-    <string name="nearby_hint">Device names are how they introduce themselves. Identity hash is in details.</string>
+    <string name="nearby_hint">Device names are how they introduce themselves. The identifier is in the details.</string>
     <string name="nearby_wifi">Over Wi-Fi</string>
     <string name="nearby_ble">Over Bluetooth</string>
     <string name="nearby_empty">No one yet. Connect to a node in “Network”.</string>
@@ -147,7 +147,7 @@
     <!-- PROD-OBS-CRASH Part 2: node lifetime counters -->
     <string name="about_metric_rx">Messages received</string>
     <string name="about_metric_tx">Sent</string>
-    <string name="about_metric_spooled">Spooled</string>
+    <string name="about_metric_spooled">Queued</string>
     <string name="about_metric_dropped">Dropped events</string>
     <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Privacy</string>
@@ -203,9 +203,9 @@
     <string name="net_node_delete_body">You will stop communicating through it. Other people\'s link to this server keeps working — it cannot be revoked.</string>
     <string name="net_node_delete_confirm">Remove</string>
     <string name="net_node_delete_cd">Remove server</string>
-    <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node hex address (32 chars) or leave empty.</string>
+    <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node address (32 characters: 0–9, a–f) or leave empty.</string>
     <string name="net_prop_save">Save</string>
-    <string name="net_prop_invalid">Need 32 hex chars (0–9, a–f)</string>
+    <string name="net_prop_invalid">Need 32 characters: digits 0–9 and letters a–f</string>
     <string name="net_prop_saved">Saved</string>
 
     <!-- `PROP-ACK-MVP`: discoverable propagation-node list. -->
@@ -319,13 +319,13 @@
     <string name="chat_delete_confirm">Delete</string>
     <string name="chat_delete_cancel">Cancel</string>
     <!-- A-S1-S4b: desync prompt (reset a desynchronized MLS session). -->
-    <string name="desync_title">Session out of sync</string>
-    <string name="desync_body">The secure session with this contact got out of sync. Reset it to continue secure messaging — your old messages stay intact.</string>
+    <string name="desync_title">Secure connection out of sync</string>
+    <string name="desync_body">The secure connection with this contact got out of sync. Reset it to keep messaging securely — your old messages stay intact.</string>
     <string name="desync_reset">Reset</string>
     <string name="desync_dismiss">Later</string>
     <string name="chat_image_attachment">Image attachment</string>
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
-    <string name="chat_secure_session">Secure session</string>
+    <string name="chat_secure_session">Secure connection</string>
     <string name="attach_image">Image</string>
     <string name="attach_file">File</string>
     <!-- MSGR-VOICE: voice-notes -->
@@ -366,7 +366,7 @@
     <string name="applock_biometric_title">Unlock Min</string>
     <string name="applock_biometric_cancel">Use PIN</string>
     <string name="applock_biometric_use">Use biometrics</string>
-    <string name="applock_footer">The PIN guards against access to an unlocked device. There is no recovery: message at-rest encryption is handled separately.</string>
+    <string name="applock_footer">The PIN guards against access to an unlocked device. There is no recovery. Messages on the phone are encrypted separately and do not depend on the PIN.</string>
     <string name="applock_set_title">Set a PIN</string>
     <string name="applock_change_verify">Current PIN</string>
     <string name="applock_change_new">New PIN</string>
@@ -402,7 +402,7 @@
     <string name="recovery_gate_title">Enter recovery password</string>
     <string name="recovery_gate_hint">This is the recovery password — not the PIN, not the backup phrase. Without it you cannot get in.</string>
     <string name="recovery_wrong">Wrong password</string>
-    <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately (SEC-1) and stay intact.</string>
+    <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately and stay intact.</string>
 
     <!-- IDEXPORT #3 — encrypted backup -->
     <string name="s_backup">Backup</string>
@@ -437,7 +437,7 @@
     <string name="backup_secret_hint">The backup opens only with both factors at once.</string>
     <string name="backup_mnem_label">Words separated by spaces (12 or 24)</string>
     <string name="backup_open">Open</string>
-    <string name="backup_bad">Wrong password/mnemonic or corrupted file</string>
+    <string name="backup_bad">Wrong password or words, or the file is damaged</string>
     <string name="backup_confirm_title">Is this your account?</string>
     <string name="backup_confirm_body">Account “%1$s”, fingerprint %2$s. Check the fingerprint against the one you saved when creating the backup.</string>
     <string name="backup_confirm_ok">Restore</string>
@@ -527,7 +527,7 @@
     <string name="blocked_empty">No blocked contacts.</string>
     <string name="blocked_unblock">Unblock</string>
     <!-- GROUP-FS F11: MLS groups (separate from roster) -->
-    <string name="s_groups">Groups (MLS)</string>
+    <string name="s_groups">Groups</string>
     <string name="s_groups_sub">End-to-end encrypted group chats</string>
     <string name="groups_title">Groups</string>
     <string name="groups_empty">No groups yet. Tap + to create one.</string>
@@ -605,7 +605,7 @@
     <string name="nfc_service_description">Min contact card</string>
     <string name="nfc_aid_group_description">Exchange a Min contact card by tapping</string>
     <string name="nfc_title">Tap to exchange</string>
-    <string name="nfc_intro">A tap carries the whole card: address, keys and the offline pre-key. After that you can write even once you part. QR carries less — over QR the keys are only pulled while you are still nearby.</string>
+    <string name="nfc_intro">A tap carries the whole card, with all the keys. After that you can write even once you part. QR carries less — over QR the keys are only pulled while you are still nearby.</string>
     <string name="nfc_role_hint">One shows, the other reads — same as with QR. Both screens must be on and unlocked.</string>
     <string name="nfc_show">Show</string>
     <string name="nfc_read">Read</string>
@@ -626,7 +626,7 @@
     <string name="nfc_err_export">Could not build your card.</string>
     <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
     <string name="intro_link_title">Card link</string>
-    <string name="intro_link_hint">The link carries the whole card, so you can hand it over any way you like, without meeting. What is inside is public — the same material an announce puts on the air.</string>
+    <string name="intro_link_hint">The link carries the whole card, so you can hand it over any way you like, without meeting. What is inside is public — the same material your phone already broadcasts around it.</string>
     <string name="intro_link_copy">Build my link</string>
     <string name="intro_link_copied">Link ready — copy</string>
     <string name="intro_link_paste_hint">Paste a min://intro… link</string>
@@ -646,15 +646,15 @@
     <string name="licenses_source">Source: %1$s</string>
     <string name="licenses_error">Could not read the list of licences.</string>
     <string name="verify_title">Security verification</string>
-    <string name="verify_loading">Loading identity…</string>
+    <string name="verify_loading">Loading…</string>
     <string name="verify_instruction">Compare this number with the other person over a trusted channel (in person or by call). If it matches, end-to-end encryption is confirmed and no key has been substituted.</string>
-    <string name="verify_bad_hash">— malformed hash —</string>
+    <string name="verify_bad_hash">— couldn\'t get the number —</string>
     <string name="verify_qr_hint">Your QR — have the other person scan it when you meet in person (this confirms the contact automatically):</string>
     <string name="verify_mark_verified">Mark as verified</string>
     <string name="verify_mark_verified_sub">After you have compared the number by hand</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
     <string name="pq_core_only">Key still arriving — will work once we meet</string>
-    <string name="pq_unknown">This address is unknown yet — waiting for its announce</string>
+    <string name="pq_unknown">This address is unknown yet — waiting for it to show up on the network</string>
     <!-- CHANNEL-S4: channel discovery. -->
     <string name="channels_find">Find channels</string>
     <string name="channels_find_hint">Heard nearby, a node catalog, a link</string>
