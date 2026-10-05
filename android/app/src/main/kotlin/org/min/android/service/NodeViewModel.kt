@@ -9,6 +9,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -856,11 +857,20 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * из-за неё экран не должен.
      */
     fun refreshConfigFallback() {
-        val fallback = runCatching {
-            getApplication<MinApp>().nodeRepository.configFallback()
-        }.onFailure { Timber.w(it, "configFallback failed") }.getOrNull()
-        _state.update { it.copy(configFallback = fallback) }
+        // TASK-213: FFI off the main thread. The later call wins: an earlier
+        // read still in flight is cancelled, so it cannot overwrite a newer one.
+        configFallbackJob?.cancel()
+        configFallbackJob = viewModelScope.launch {
+            val fallback = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<MinApp>().nodeRepository.configFallback()
+                }.onFailure { Timber.w(it, "configFallback failed") }.getOrNull()
+            }
+            _state.update { it.copy(configFallback = fallback) }
+        }
     }
+
+    private var configFallbackJob: Job? = null
 
     /** F11-S3: пересчитать `state.groups` из `GroupStore`. Cheap O(N) read. */
     private fun refreshGroups() {
@@ -1646,11 +1656,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * «не смогли прочитать» и «ключ не подтянут» это разные вещи, и вторая
      * заставила бы человека ждать того, чего не будет.
      */
-    fun pqBinding(hash: String): uniffi.min_ffi.PqBinding? {
+    suspend fun pqBinding(hash: String): uniffi.min_ffi.PqBinding? {
         val identity = getApplication<MinApp>().activeIdentity ?: return null
-        return runCatching {
-            getApplication<MinApp>().nodeRepository.pqBinding(identity, hash)
-        }.getOrNull()
+        // TASK-213: a store read through FFI — not on the caller's thread.
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                getApplication<MinApp>().nodeRepository.pqBinding(identity, hash)
+            }.getOrNull()
+        }
     }
 
     /**

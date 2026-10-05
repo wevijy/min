@@ -141,7 +141,6 @@ private fun IdentityBody(
     // процессом, и после перезапуска фото молча становилось инициалом.
     var avatarPhoto by remember(name) { mutableStateOf(profileStore.avatarPhoto(name)) }
     var avatarTooBig by remember(name) { mutableStateOf(false) }
-    val avatarCap = remember { MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt() }
     val photoScope = rememberCoroutineScope()
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
@@ -151,6 +150,8 @@ private fun IdentityBody(
             // провода: тот же аватар уезжает пиру (`min:avatar`).
             // TASK-190: read and re-encode off the main thread.
             val encoded = withContext(Dispatchers.IO) {
+                // TASK-213: the ceiling is an FFI call — here, not in composition.
+                val avatarCap = MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt()
                 runCatching {
                     appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 }.getOrNull()?.let { encodeAvatar(it, avatarCap) }

@@ -15,7 +15,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,7 +52,11 @@ fun SettingsScreen(
     val name = MinApp.from(ctx).activeIdentity ?: "—"
     // Единица 16: своё фото — те же байты, что уезжают пиру. Читается на
     // каждой перекомпозиции: с экрана профиля возвращаются уже с новым.
-    val myPhoto = remember(name) { MinApp.from(ctx).myAvatarBytes() }
+    // TASK-213: the photo lives in sealed prefs — unsealing is a Keystore
+    // call, so it is read off the main thread.
+    val myPhoto by produceState<ByteArray?>(null, name) {
+        value = withContext(Dispatchers.IO) { MinApp.from(ctx).myAvatarBytes() }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()

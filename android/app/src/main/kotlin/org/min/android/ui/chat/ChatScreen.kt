@@ -110,8 +110,11 @@ fun ChatScreen(
     // ONBOARD-PQ-BOUND-NOT-IN-UI: перечитываем на каждом новом announce —
     // ключ пира подтягивается именно им, и без re-read подпись «ключ ещё
     // подтягивается» висела бы после того, как он уже подтянулся.
-    val pqBinding = remember(peerHashHex, ui.nearby) {
-        if (isSaved) null else nodeVm.pqBinding(peerHashHex)
+    // TASK-213: read off the main thread (it is a store read through FFI);
+    // the previous value stays on screen until the new one arrives.
+    var pqBinding by remember(peerHashHex) { mutableStateOf<uniffi.min_ffi.PqBinding?>(null) }
+    LaunchedEffect(peerHashHex, ui.nearby, isSaved) {
+        pqBinding = if (isSaved) null else nodeVm.pqBinding(peerHashHex)
     }
     // UI-REDESIGN M2: подписи date-pill разделителей.
     val todayStr = stringResource(R.string.chat_date_today)

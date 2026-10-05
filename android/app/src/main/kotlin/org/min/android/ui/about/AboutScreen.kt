@@ -19,7 +19,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -50,11 +53,15 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
 
     // PROD-OBS-CRASH Part 2: snapshot lifetime-счётчиков узла (rx/tx/dropped/
     // spooled) для on-device диагностики тихой потери (FT-net4-2/7). Чтение
-    // дешёвое (атомики, без I/O); `remember` — снимок на момент открытия экрана.
-    val metrics = remember {
-        runCatching {
-            (ctx.applicationContext as org.min.android.MinApp).nodeRepository.metrics()
-        }.getOrNull()
+    // дешёвое (атомики, без I/O) — снимок на момент открытия экрана.
+    // TASK-213: but the first FFI touch can build the whole NodeApi, so the
+    // snapshot is taken off the main thread.
+    val metrics by produceState<uniffi.min_ffi.NodeMetrics?>(null) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                (ctx.applicationContext as org.min.android.MinApp).nodeRepository.metrics()
+            }.getOrNull()
+        }
     }
 
     // PROD-OBS-CRASH: отдать crash-лог + metrics-снимок в системный chooser.
