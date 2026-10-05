@@ -82,7 +82,7 @@ use recv_resource::on_resource_data;
 use ticks::{
     on_announce_tick, on_ephemeral, on_group_pending, on_kp_req_retry, on_nonce_persist,
     on_outbox_tick, on_pair_prune, on_path_gc, on_path_retry, on_prekey_rotation, on_proof_gc,
-    on_resource_watchdog, on_secure_flush, on_watchdog,
+    on_resource_watchdog, on_secure_flush, on_sync_debt, on_watchdog,
 };
 
 /// Один waiter за path-разрешением: пост канала ждёт, пока разрешится
@@ -4031,6 +4031,8 @@ struct NodeLoopState {
     ratchet_registry: RatchetRegistry,
     resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
     sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
+    /// `BOOT-SYNC-FAILURE-NEVER-RETRIED`: whether a mailbox sync is still owed.
+    sync_debt: crate::sync_debt::SyncDebt,
     pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     pq_link_state: crate::pq_link::PqLinkState,
     pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve>,
@@ -4740,6 +4742,7 @@ pub async fn node_loop<T: Transport>(
         ratchet_registry,
         resource_links,
         sync_links,
+        sync_debt: Default::default(),
         pending_ratchet_links,
         pq_link_state,
         pending_path,
@@ -4951,6 +4954,7 @@ pub async fn node_loop<T: Transport>(
                 &mut state,
             )
             .await;
+            on_sync_debt(clock, &config, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
         }
 
         _ = watchdog_tick.tick() => {
@@ -8984,8 +8988,9 @@ async fn begin_propagation_sync<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`: гейт живёт ЗДЕСЬ, а не только
-    // у вызывающего — у функции два вызывающих (ручная
-    // `NodeCommand::SyncPropagation` и авто-триггер на `AnnounceReceived`), и
+    // у вызывающего — у функции несколько вызывающих (ручная
+    // `NodeCommand::SyncPropagation`, авто-триггер на `AnnounceReceived`, а с
+    // `BOOT-SYNC-FAILURE-NEVER-RETRIED` и повтор `on_sync_debt`), и
     // сама функция гейта не имела. Regression, пойманный прогоном
     // `propagation_pull_e2e.rs` при переносе гейта только на новый call-site:
     // авто-триггер поднимал первый Link по Announce, а следом ручная команда
@@ -9046,6 +9051,8 @@ async fn begin_propagation_sync<T: Transport>(
         RESOURCE_LINK_TTL_BASE,
         crate::link_budget::hops_to(&node_dest, Some(&state.path_table), Some(&state.store)),
     );
+    // From here on the sync is owed until the node says there is no more.
+    state.sync_debt.started();
     let leg = crate::client_channel::ClientLeg::Sync {
         my_dest: my_lxmf_dest.hash,
         node: node_dest,
@@ -9524,6 +9531,7 @@ async fn advance_sync_response<T: Transport>(
                 // страницу (старая нода не исключает летящее) — в обоих
                 // случаях просить нечего, и синк на этом закончен.
                 state.sync_links.remove(&link_id);
+                state.sync_debt.finished();
                 // Пустая страница-ПРОДОЛЖЕНИЕ — артефакт протокола, а не
                 // новость: она приходит ровно тогда, когда глубина очереди
                 // кратна потолку страницы, и «доступно 0» показалось бы в UI
@@ -9600,15 +9608,17 @@ async fn advance_sync_response<T: Transport>(
             };
             if !more {
                 state.sync_links.remove(&link_id);
+                state.sync_debt.finished();
                 return;
             }
             if rounds >= MAX_SYNC_ROUNDS {
                 warn!(
                     rounds,
                     cap = MAX_SYNC_ROUNDS,
-                    "PKT-F10d G1: потолок страниц одного синка — остаток заберёт следующий вызов"
+                    "PKT-F10d G1: потолок страниц одного синка — остаток заберёт продолжение"
                 );
                 state.sync_links.remove(&link_id);
+                state.sync_debt.cut_by_cap(tokio::time::Instant::now());
                 return;
             }
             // Счёт страниц ведётся ЗДЕСЬ, где страница реально запрашивается, а

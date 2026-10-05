@@ -127,10 +127,13 @@ pub const MAX_SYNC_IDS: usize = 16;
 /// выдуманных id — тел за ними не будет, а раунды будут. Потолок ограничивает
 /// и эту работу тем же числом.
 ///
-/// Очередь глубже 144 конвертов (потолок на получателя по умолчанию 4 МиБ,
-/// `config::DEFAULT_MAX_QUEUE_BYTES_PER_DEST`, а конверт `ver=3` меньше
-/// ~1.2 КиБ не бывает — в нём ML-KEM-768 ciphertext, 1088 Б) забирается
-/// следующим вызовом `sync_propagation`, ровно как до продолжения.
+/// Queues deeper than 144 envelopes exist: the default per-recipient ceiling
+/// is 4 MiB (`config::DEFAULT_MAX_QUEUE_BYTES_PER_DEST`), and a `ver=3`
+/// envelope is never under ~1.6 KiB (it carries an ML-KEM-1024 ciphertext,
+/// 1568 B), so up to ~2600 of them. The remainder is taken by a continuation
+/// sync [`crate::sync_debt::SYNC_CONTINUE_AFTER_CAP`] later
+/// (`PROP-SYNC-PASS-CAP`): the cap bounds one Link's in-flight transfers, not
+/// how much mail is taken.
 pub const MAX_SYNC_ROUNDS: u32 = 8;
 
 /// Что спрашивает клиент.

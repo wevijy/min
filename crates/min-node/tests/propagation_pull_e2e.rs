@@ -333,6 +333,77 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
     /// страницы».
     const PAGE: u32 = min_node::propagation_sync::MAX_SYNC_IDS as u32;
 
+    let drained = drain_seeded_queue(QUEUE_DEPTH, "deep").await;
+    let offered = drained.offered;
+    assert_eq!(
+        offered,
+        vec![
+            (PAGE, PAGE),
+            (QUEUE_DEPTH as u32 - PAGE, QUEUE_DEPTH as u32 - PAGE)
+        ],
+        "две страницы: полная (потолок ответа) и остаток — и ни одного лишнего раунда"
+    );
+}
+
+/// `PROP-SYNC-PASS-CAP`: a queue deeper than one sync's round cap is drained
+/// by the same single command — the cut sync continues on its own.
+///
+/// One sync takes at most `(1 + MAX_SYNC_ROUNDS) × MAX_SYNC_IDS` = 144
+/// envelopes. The queue here is that plus 20.
+///
+/// Pre-registered outcomes:
+/// - before the fix: 144 bodies, then nothing — the remainder waited for "the
+///   next call" of `sync_propagation`, which no event makes (timeout here);
+/// - after: all 164, the last one no sooner than
+///   `SYNC_CONTINUE_AFTER_CAP` after the command, and the pages after the cap
+///   ask for exactly the 20 left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queue_past_the_round_cap_is_drained_without_another_command() {
+    use min_node::propagation_sync::{MAX_SYNC_IDS, MAX_SYNC_ROUNDS};
+    use min_node::sync_debt::SYNC_CONTINUE_AFTER_CAP;
+
+    const REMAINDER: usize = 20;
+    let one_sync = MAX_SYNC_IDS * (1 + MAX_SYNC_ROUNDS as usize);
+    let drained = drain_seeded_queue(one_sync + REMAINDER, "past-cap").await;
+
+    let first_sync: Vec<(u32, u32)> = drained.offered[..1 + MAX_SYNC_ROUNDS as usize].to_vec();
+    assert!(
+        first_sync
+            .iter()
+            .all(|&page| page == (MAX_SYNC_IDS as u32, MAX_SYNC_IDS as u32)),
+        "the first sync is the cap's worth of full pages: {:?}",
+        drained.offered
+    );
+    let after_cap: u32 = drained.offered[1 + MAX_SYNC_ROUNDS as usize..]
+        .iter()
+        .map(|&(_, wanted)| wanted)
+        .sum();
+    assert_eq!(
+        after_cap, REMAINDER as u32,
+        "the continuation asks for exactly what was left: {:?}",
+        drained.offered
+    );
+    assert!(
+        drained.elapsed >= SYNC_CONTINUE_AFTER_CAP,
+        "the continuation waits its pause: {:?}",
+        drained.elapsed
+    );
+}
+
+/// What a client got from one `SyncPropagation` against a seeded queue.
+struct Drained {
+    /// `Offered { available, wanted }` pages, in arrival order.
+    offered: Vec<(u32, u32)>,
+    /// From the sync command to the last body.
+    elapsed: Duration,
+}
+
+/// The scene of the deep-queue tests: node C holds `queue_depth` ver=3
+/// envelopes for B, B never announces (so nothing is pushed), and B is given
+/// ONE `SyncPropagation`. Waits for every body and asserts they arrived
+/// byte-exact, that C raised no Link of its own (the pull, not a push,
+/// carried the mail).
+async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
     let bob = PrivateIdentity::generate();
     let alice = PrivateIdentity::generate();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
@@ -350,8 +421,8 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
         )
         .expect("seal ver=3 envelope")
     };
-    let contents: Vec<Vec<u8>> = (0..QUEUE_DEPTH)
-        .map(|i| format!("deep-queue-{i:02}").into_bytes())
+    let contents: Vec<Vec<u8>> = (0..queue_depth)
+        .map(|i| format!("deep-queue-{i:03}").into_bytes())
         .collect();
     let envelopes: Vec<Vec<u8>> = contents
         .iter()
@@ -362,7 +433,7 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
     let node = PrivateIdentity::generate();
     let c_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
     let c_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
-    let c_db = tmp_db("deep-c");
+    let c_db = tmp_db(&format!("{tag}-c"));
     {
         let s = Store::open(&c_db, None).unwrap();
         for (i, envelope) in envelopes.iter().enumerate() {
@@ -409,7 +480,7 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
     };
     let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
 
-    let b_db = tmp_db("deep-b");
+    let b_db = tmp_db(&format!("{tag}-b"));
     {
         let s = Store::open(&b_db, None).unwrap();
         s.known_dest_upsert(&KnownDest {
@@ -463,6 +534,7 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
         .expect("B услышал propagation-визитку C");
 
     // РОВНО ОДНА команда синка на всю очередь — в этом и вся правка.
+    let started = tokio::time::Instant::now();
     cmd_tx
         .send(NodeCommand::SyncPropagation)
         .await
@@ -489,7 +561,7 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
                 }) => {
                     assert!(verified, "подпись A проверена");
                     received.push(got);
-                    if received.len() == QUEUE_DEPTH {
+                    if received.len() == queue_depth {
                         break;
                     }
                 }
@@ -502,23 +574,16 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "одним синком доехало {} из {QUEUE_DEPTH} (страницы: {offered:?})",
+                "одной командой синка доехало {} из {queue_depth} (страницы: {offered:?})",
                 received.len()
             )
         });
 
+    let elapsed = started.elapsed();
     received.sort();
     let mut expected = contents.clone();
     expected.sort();
-    assert_eq!(received, expected, "все 18 тел доехали байт-в-байт");
-    assert_eq!(
-        offered,
-        vec![
-            (PAGE, PAGE),
-            (QUEUE_DEPTH as u32 - PAGE, QUEUE_DEPTH as u32 - PAGE)
-        ],
-        "две страницы: полная (потолок ответа) и остаток — и ни одного лишнего раунда"
-    );
+    assert_eq!(received, expected, "все тела доехали байт-в-байт");
 
     tokio::time::sleep(Duration::from_secs(2)).await;
     cancel_c.cancel();
@@ -543,4 +608,5 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
 
     std::fs::remove_dir_all(c_db.parent().unwrap()).ok();
     std::fs::remove_dir_all(b_db.parent().unwrap()).ok();
+    Drained { offered, elapsed }
 }

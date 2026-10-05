@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `BOOT-SYNC-FAILURE-NEVER-RETRIED` / `PROP-SYNC-PASS-CAP`: whether a mailbox
+//! sync with the propagation node is still owed, and when to try it again.
+//!
+//! Policy `PKT-F10d-G1-AUTOSYNC` (decided 2026-09-03): a sync runs at start and
+//! when a path to the node appears, never on a schedule. A sync that did not
+//! reach its end is not a schedule: the mail it was for is still on the node,
+//! and no later event starts another one (the next announce does not "open"
+//! a path that is already there). So a sync is owed from its start until the
+//! node says there is nothing more; a failed one is retried after a doubling
+//! pause, and one cut by [`crate::propagation_sync::MAX_SYNC_ROUNDS`]
+//! continues after a short one. After success nothing is owed and nothing is
+//! sent.
+//!
+//! Sans-io: the caller says when a sync starts and how it ended, and asks
+//! [`SyncDebt::poll`] on its tick whether to start one now.
+
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// Pause before the first retry of a sync that ended without finishing.
+pub const SYNC_RETRY_BASE: Duration = Duration::from_secs(30);
+
+/// Ceiling of the doubling pause. A retry raises a PQ Link to the node, so a
+/// node that stays unreachable costs one handshake per this period at most.
+pub const SYNC_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// Pause before continuing a sync cut by the round cap: the remainder is
+/// known to be there, and the pause only lets the bodies of the last pages
+/// clear the Link.
+pub const SYNC_CONTINUE_AFTER_CAP: Duration = Duration::from_secs(5);
+
+/// The owed-sync state of one node.
+#[derive(Debug)]
+pub struct SyncDebt {
+    owed: bool,
+    /// When the next attempt is due. `None` while owed means the last attempt
+    /// has not been seen ending yet: the first idle poll schedules the retry.
+    next_at: Option<Instant>,
+    backoff: Duration,
+}
+
+impl Default for SyncDebt {
+    fn default() -> Self {
+        Self {
+            owed: false,
+            next_at: None,
+            backoff: SYNC_RETRY_BASE,
+        }
+    }
+}
+
+impl SyncDebt {
+    /// A sync has started: it is owed until [`Self::finished`].
+    pub fn started(&mut self) {
+        self.owed = true;
+        self.next_at = None;
+    }
+
+    /// The node said there is nothing more: nothing is owed.
+    pub fn finished(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The sync stopped at the round cap with mail left on the node.
+    pub fn cut_by_cap(&mut self, now: Instant) {
+        self.owed = true;
+        self.next_at = Some(now + SYNC_CONTINUE_AFTER_CAP);
+        self.backoff = SYNC_RETRY_BASE;
+    }
+
+    /// Whether to start a sync now.
+    ///
+    /// `ready` = no sync is running and the node is reachable (its path is
+    /// known). An owed sync seen idle for the first time is scheduled one
+    /// backoff later, and the backoff doubles up to [`SYNC_RETRY_MAX`].
+    pub fn poll(&mut self, now: Instant, ready: bool) -> bool {
+        if !self.owed || !ready {
+            return false;
+        }
+        match self.next_at {
+            None => {
+                self.next_at = Some(now + self.backoff);
+                self.backoff = (self.backoff * 2).min(SYNC_RETRY_MAX);
+                false
+            }
+            Some(at) if now >= at => {
+                self.next_at = None;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Times at which a sync that keeps failing is retried, from its first end.
+    fn retry_offsets(debt: &mut SyncDebt, start: Instant, attempts: usize) -> Vec<Duration> {
+        let mut out = Vec::new();
+        let mut now = start;
+        let step = Duration::from_secs(1);
+        while out.len() < attempts {
+            if debt.poll(now, true) {
+                out.push(now - start);
+                debt.started();
+            }
+            now += step;
+        }
+        out
+    }
+
+    #[test]
+    fn nothing_is_owed_before_a_sync_or_after_a_finished_one() {
+        let now = Instant::now();
+        let mut debt = SyncDebt::default();
+        assert!(!debt.poll(now, true));
+        debt.started();
+        debt.finished();
+        for s in [0, 60, 3600] {
+            assert!(!debt.poll(now + Duration::from_secs(s), true));
+        }
+    }
+
+    #[test]
+    fn a_failed_sync_is_retried_with_a_doubling_pause_up_to_the_ceiling() {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.started();
+        let offsets = retry_offsets(&mut debt, start, 7);
+        let gaps: Vec<u64> = std::iter::once(offsets[0])
+            .chain(offsets.windows(2).map(|w| w[1] - w[0]))
+            .map(|d| d.as_secs())
+            .collect();
+        assert_eq!(gaps, vec![30, 61, 121, 241, 481, 901, 901]);
+    }
+
+    #[test]
+    fn a_running_or_unreachable_sync_is_not_retried() {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.started();
+        for s in 0..3600 {
+            assert!(!debt.poll(start + Duration::from_secs(s), false));
+        }
+    }
+
+    #[test]
+    fn a_sync_cut_by_the_cap_continues_soon_and_resets_the_backoff() {
+        let start = Instant::now();
+        let mut debt = SyncDebt::default();
+        debt.started();
+        let _ = retry_offsets(&mut debt, start, 3);
+        debt.cut_by_cap(start);
+        assert!(!debt.poll(start, true));
+        assert!(debt.poll(start + SYNC_CONTINUE_AFTER_CAP, true));
+        debt.started();
+        let offsets = retry_offsets(&mut debt, start, 1);
+        assert_eq!(offsets, vec![SYNC_RETRY_BASE]);
+    }
+}

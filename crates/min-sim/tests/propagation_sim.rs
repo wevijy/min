@@ -241,6 +241,10 @@ fn pq_sync_leg_completes_without_link_identify() {
 struct SyncTally {
     /// `PropagationSyncState::Linking` events — one per sync start.
     linking: usize,
+    /// Virtual time of each `Linking`, in ms.
+    linking_at_ms: Vec<u64>,
+    /// Virtual time of each `Failed`, in ms.
+    failed_at_ms: Vec<u64>,
     /// `Offered { wanted: 0 }` events — syncs that ran to their end.
     completed: usize,
     /// `Failed` events.
@@ -311,15 +315,21 @@ fn tally_client_syncs(
                         .expect("A command channel");
                 }
                 ev = run.next_event() => {
-                    let Some((node, _t, event)) = ev else { break };
+                    let Some((node, at_ms, event)) = ev else { break };
                     if node != NodeId(0) {
                         continue;
                     }
                     match event {
                         NodeEvent::PropagationSyncState { status } => match status {
-                            Sync::Linking => tally.linking += 1,
+                            Sync::Linking => {
+                                tally.linking += 1;
+                                tally.linking_at_ms.push(at_ms);
+                            }
                             Sync::Offered { wanted: 0, .. } => tally.completed += 1,
-                            Sync::Failed { .. } => tally.failed += 1,
+                            Sync::Failed { .. } => {
+                                tally.failed += 1;
+                                tally.failed_at_ms.push(at_ms);
+                            }
                             Sync::NoNode { reason } => tally.no_node.push(reason),
                             Sync::Requested | Sync::Offered { .. } => {}
                         },
@@ -441,5 +451,63 @@ fn autosync_runs_again_only_after_the_path_to_the_node_was_lost() {
     assert_eq!(
         tally.path_request_tx, 1,
         "one path request to the node per start, not one per reconnect: {tally:?}"
+    );
+}
+
+/// `BOOT-SYNC-FAILURE-NEVER-RETRIED`: the start-of-session sync fails while
+/// the path to the node stays known, and the client retries it on its own.
+///
+/// C goes offline 2 ms into the run, right after A's first sync raised its
+/// Link (1 ms, measured 2026-10-05), and returns at 15 s. A keeps C's path
+/// (default TTL), so C's later announces do not "open" it, and no trigger
+/// existed for a second sync.
+///
+/// Pre-registered outcomes (seed 1, 120 s window, measured before the fix):
+/// - before: one sync, failed at 11 s, nothing after it (`linking = 1`); a
+///   manual probe at 100 s did complete, so the path was alive;
+/// - after: the failed sync is retried [`SYNC_RETRY_BASE`] after its end (one
+///   debt tick of slack) and completes; no third sync — success owes nothing.
+#[test]
+fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
+    use min_node::sync_debt::SYNC_RETRY_BASE;
+    use min_sim::{ScheduledAction, ScheduledEvent};
+
+    const NODE_OFFLINE_MS: u64 = 2;
+    const NODE_ONLINE_MS: u64 = 15_000;
+    let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    loaded.scenario.schedule.push(ScheduledEvent {
+        at_ms: NODE_OFFLINE_MS,
+        action: ScheduledAction::NodeOffline { id: NodeId(1) },
+    });
+    loaded.scenario.schedule.push(ScheduledEvent {
+        at_ms: NODE_ONLINE_MS,
+        action: ScheduledAction::NodeOnline { id: NodeId(1) },
+    });
+    let tally = tally_client_syncs(&loaded, |_, _| {}, loaded.scenario.duration_ms, None);
+
+    assert_eq!(
+        tally.failed_at_ms.len(),
+        1,
+        "the scene must fail the first sync exactly once: {tally:?}"
+    );
+    assert!(
+        tally.linking_at_ms[0] < NODE_OFFLINE_MS,
+        "the first sync must start before C leaves: {tally:?}"
+    );
+    assert!(
+        tally.node_announces > 0,
+        "A must keep hearing C after its return: {tally:?}"
+    );
+    assert_eq!(
+        (tally.linking, tally.completed),
+        (2, 1),
+        "the failed sync must be retried once and complete: {tally:?}"
+    );
+    let failed = tally.failed_at_ms[0];
+    let retry = tally.linking_at_ms[1];
+    let base = SYNC_RETRY_BASE.as_millis() as u64;
+    assert!(
+        retry >= failed + base && retry <= failed + base + 1_000,
+        "retry at {retry} ms, failure at {failed} ms: expected one backoff later: {tally:?}"
     );
 }

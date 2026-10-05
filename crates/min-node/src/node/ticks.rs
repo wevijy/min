@@ -1609,3 +1609,38 @@ pub(super) async fn on_group_pending<T: Transport>(
         );
     }
 }
+
+/// `BOOT-SYNC-FAILURE-NEVER-RETRIED` / `PROP-SYNC-PASS-CAP`: start an owed
+/// mailbox sync once its pause is over (`crate::sync_debt`).
+///
+/// Rides `path_retry_tick` rather than a timer of its own. Ready means no sync
+/// is running and the node's path is known: without a path the retry would
+/// only report `NoNode`, and the path's return starts a sync by itself.
+pub(super) async fn on_sync_debt<T: Transport>(
+    clock: Clock,
+    config: &Config,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let ready = !state.client_legs.is_syncing()
+        && state.sync_links.is_empty()
+        && config
+            .propagation
+            .node_dest()
+            .is_some_and(|node| state.path_table.get(&node).is_some());
+    if !state.sync_debt.poll(tokio::time::Instant::now(), ready) {
+        return;
+    }
+    info!("BOOT-SYNC: the last mailbox sync did not finish — retrying");
+    begin_propagation_sync(
+        clock,
+        my_lxmf_dest,
+        &config.propagation,
+        transport,
+        events_tx,
+        state,
+    )
+    .await;
+}

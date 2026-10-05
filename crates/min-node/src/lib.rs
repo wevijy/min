@@ -74,6 +74,7 @@ pub(crate) mod roster_prompts;
 pub mod sender;
 pub(crate) mod spool;
 pub mod stamp;
+pub mod sync_debt;
 pub(crate) mod welcome_forwarders;
 
 pub use clock::Clock;

@@ -3351,6 +3351,7 @@ mod role_change_fanout_retry_tests {
             ratchet_registry: RatchetRegistry::new(s.alice_dest),
             resource_links: HashMap::new(),
             sync_links: HashMap::new(),
+            sync_debt: Default::default(),
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
             pending_path: HashMap::new(),
