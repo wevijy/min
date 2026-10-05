@@ -11,9 +11,9 @@ import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.unit.dp
 
 /**
- * Подмножество line-иконок из Min.html Icon (viewBox 24, stroke 1.7, round),
- * нужное для 4c (back/qr/eye/copy). Базовый stroke чёрный — перекрашивается
- * через `Icon(tint = …)` (ColorFilter.tint). Полный набор — по мере фаз.
+ * Line-иконки приложения в стиле Min.html Icon (viewBox 24, stroke 1.7,
+ * round). Базовый stroke чёрный — перекрашивается через `Icon(tint = …)`
+ * (ColorFilter.tint). Новая иконка добавляется сюда, а не рисуется на месте.
  */
 object MinIcons {
 

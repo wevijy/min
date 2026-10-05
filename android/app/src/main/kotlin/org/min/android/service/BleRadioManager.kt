@@ -1120,7 +1120,7 @@ class BleRadioManager(
 
     /** Map device.address → ожидающий WRITE nonce (после CCCD-ACK на AUTH_RESPONSE). */
     private val pendingChallengeNonce = ConcurrentHashMap<String, ByteArray>()
-    /** Map device.address → claimed peer identity-hash (16B). */
+    /** Map device.address → claimed peer identity-hash ([ID_LEN] bytes, the address width). */
     private val pendingPeerId = ConcurrentHashMap<String, ByteArray>()
 
     private val pendingMtu = ConcurrentHashMap<String, Int>()
