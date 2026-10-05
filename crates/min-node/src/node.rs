@@ -7830,7 +7830,7 @@ async fn transmit_secure_lxmf<T: Transport>(
     outbox: Option<(i64, DeliveryPolicy)>,
     state: &mut NodeLoopState,
 ) -> (min_store::Store, RatchetRegistry) {
-    let link_registry = &state.link_registry;
+    let link_registry = &mut state.link_registry;
     let resource_links = &mut state.resource_links;
     let outbox_id = outbox.map(|(id, _)| id);
     // `PKT-F12-mtu-policy` (решение автора 2026-07-31): размер выбирает
@@ -7998,6 +7998,11 @@ async fn transmit_secure_lxmf<T: Transport>(
         emit(events_tx, NodeEvent::SendReceipt { send_id, status });
         return (store, registry);
     };
+    // TASK-233: a queued message waits for its delivery ACK, so the Link
+    // probes on the scale of its RTT until something comes back.
+    if outbox_id.is_some() {
+        link_registry.note_awaiting_reply(&link_id, clock.now());
+    }
     if via_resource {
         // `PKT-F12-mtu-policy`: тот же шифротекст, другой транспорт.
         let payload = crate::ratchet_session::wrap_secure_resource(&plain);

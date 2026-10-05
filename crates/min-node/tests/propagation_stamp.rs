@@ -41,6 +41,7 @@ fn session(verified_identity: Option<[u8; 64]>) -> LinkSession {
         activated_at: now,
         last_inbound: now,
         last_keepalive_sent: None,
+        awaiting_reply_since: None,
         verified_identity,
         rtt: None,
         responder_lp_wire: None,

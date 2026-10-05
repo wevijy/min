@@ -1071,6 +1071,49 @@ fn a_commit_proved_as_a_resource_keeps_the_pair() {
     }
 }
 
+/// TASK-233: B restarts at 100 s and forgets the Link A holds to it; A
+/// sends 1-1 every minute from 120 s. Each message waits for its ACK, so
+/// the Link probes on the scale of its RTT, A finds it dead in seconds and
+/// every message reaches B within the scene. With the 360 s keepalive the
+/// Link lived 725 s past B's last packet and the messages arrived together
+/// at 790 s.
+#[test]
+fn messages_after_a_peer_restart_do_not_wait_for_the_link_to_time_out() {
+    let mut sends = String::new();
+    for at in (120_000..=300_000).step_by(60_000) {
+        sends += &format!(
+            "[[schedule]]\nat_ms = {at}\naction = \"send\"\nnode = 0\npeer = 2\npayload_bytes = 64\n\n"
+        );
+    }
+    let toml = SCENE_A
+        .replace("name = \"pair_over_relay\"", "name = \"pair_restart_keepalive\"")
+        .replace(
+            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            &format!(
+                "[[schedule]]\nat_ms = 60000\naction = \"send\"\nnode = 0\npeer = 2\npayload_bytes = 64\n\n\
+                 [[schedule]]\nat_ms = 100000\naction = \"node_restart\"\nnode = 2\n\n{sends}"
+            ),
+        )
+        .replace("duration_ms = 240000", "duration_ms = 400000");
+    assert_eq!(
+        toml.matches("action = \"send\"").count(),
+        5,
+        "scene: five sends"
+    );
+    for seed in 1..=3 {
+        let out = run_scene(seed, &toml, |_| {});
+        println!(
+            "seed {seed}: delivered={} restarts at B={:?} B no session={}",
+            out.delivered_one_to_one,
+            out.b_restarted_at,
+            out.metrics[B as usize].link_data_dropped_no_session,
+        );
+        assert_eq!(out.b_restarted_at, [100_000], "seed {seed}: B restarted");
+        assert_eq!(out.delivered_one_to_one, 5, "seed {seed}: every message");
+    }
+}
+
 /// A Commit sent as a Resource on a Link B forgot is not lost: B applies it.
 #[test]
 fn a_commit_on_a_link_the_peer_forgot_reaches_it() {

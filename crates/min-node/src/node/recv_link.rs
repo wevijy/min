@@ -56,6 +56,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 activated_at: now,
                 last_inbound: now,
                 last_keepalive_sent: None,
+                awaiting_reply_since: None,
                 verified_identity: None,
                 rtt: None,
                 // PQ-Link: dup-защита LR живёт в
@@ -136,6 +137,7 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 activated_at: now,
                 last_inbound: now,
                 last_keepalive_sent: None,
+                awaiting_reply_since: None,
                 verified_identity: None,
                 rtt,
                 responder_lp_wire: None,

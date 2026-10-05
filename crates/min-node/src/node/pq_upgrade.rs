@@ -304,6 +304,7 @@ pub(super) async fn start_on_proved_link<T: Transport>(
         activated_at: now,
         last_inbound: now,
         last_keepalive_sent: None,
+        awaiting_reply_since: None,
         verified_identity: None,
         rtt: None,
         responder_lp_wire: None,

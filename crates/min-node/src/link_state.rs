@@ -29,6 +29,11 @@ use zeroize::Zeroizing;
 
 /// Default keepalive interval. Reference: `Link.py::KEEPALIVE_MAX = 360`.
 pub const KEEPALIVE: Duration = Duration::from_secs(360);
+/// The shortest keepalive interval. `Link.py::KEEPALIVE_MIN = 5`.
+pub const KEEPALIVE_MIN: Duration = Duration::from_secs(5);
+/// The RTT at which the keepalive reaches `KEEPALIVE`.
+/// `Link.py::KEEPALIVE_MAX_RTT = 1.75`.
+pub const KEEPALIVE_MAX_RTT: f64 = 1.75;
 /// Payload keepalive-запроса (initiator → responder).
 /// Reference: `Link.py:849` `RNS.Packet(self, bytes([0xFF]), context=KEEPALIVE)`.
 pub const KEEPALIVE_PROBE: u8 = 0xFF;
@@ -206,6 +211,9 @@ pub struct LinkSession {
     pub last_inbound: Instant,
     /// Последний keepalive отправленный нами (только initiator).
     pub last_keepalive_sent: Option<Instant>,
+    /// TASK-233: since when we wait for the peer to answer something we
+    /// sent on this Link; cleared by any inbound packet.
+    pub awaiting_reply_since: Option<Instant>,
     /// G7 LINK_IDENTIFY: pubkey64 = X25519_pub(32) ‖ Ed25519_pub(32)
     /// инициатора, после успешной верификации входящего IDENTIFY-пакета
     /// (`handle_incoming_link_data` arm `LINKIDENTIFY_CONTEXT`).
@@ -235,6 +243,22 @@ pub struct LinkSession {
     pub source: Option<TransportAddr>,
     /// `LINK-PQ-UPGRADE`: where this Link stands in the PQ upgrade.
     pub pq: LinkPq,
+}
+
+impl LinkSession {
+    /// TASK-233, `Link.py::__update_keepalive`: the probe interval of a Link
+    /// awaiting a reply, `rtt × KEEPALIVE / KEEPALIVE_MAX_RTT` within
+    /// `KEEPALIVE_MIN`..`KEEPALIVE`. An RTT that is not a number (a
+    /// responder takes it from the peer's `LRRTT`) keeps `KEEPALIVE`.
+    pub fn waiting_keepalive(&self) -> Duration {
+        match self.rtt {
+            Some(rtt) if rtt.is_finite() => Duration::from_secs_f64(
+                (rtt * KEEPALIVE.as_secs_f64() / KEEPALIVE_MAX_RTT)
+                    .clamp(KEEPALIVE_MIN.as_secs_f64(), KEEPALIVE.as_secs_f64()),
+            ),
+            _ => KEEPALIVE,
+        }
+    }
 }
 
 /// Действия, которые должен выполнить caller после `tick`.
@@ -623,12 +647,26 @@ impl LinkRegistry {
     pub fn note_inbound(&mut self, link_id: &[u8; 16], at: Instant) -> bool {
         if let Some(s) = self.sessions.get_mut(link_id) {
             s.last_inbound = at;
+            s.awaiting_reply_since = None;
             if s.state == LinkState::Stale {
                 s.state = LinkState::Active;
             }
             true
         } else {
             false
+        }
+    }
+
+    /// TASK-233: we sent on this Link something the peer answers (a 1-1
+    /// message waits for its delivery ACK). Until a packet comes back, an
+    /// initiator probes on the scale of the Link's RTT, so a peer that
+    /// restarted and forgot the Link is found out in seconds, not in 725 s.
+    /// An idle Link keeps the long keepalive: probes on a Link that carries
+    /// nothing cost the narrow channel more than they save (measured in the
+    /// task file). The first send of a wait sets the mark; later ones keep it.
+    pub fn note_awaiting_reply(&mut self, link_id: &[u8; 16], at: Instant) {
+        if let Some(s) = self.sessions.get_mut(link_id) {
+            s.awaiting_reply_since.get_or_insert(at);
         }
     }
 
@@ -652,30 +690,43 @@ impl LinkRegistry {
     /// 2. **Active**, initiator + тишина ≥ `KEEPALIVE` + давно не слали keepalive
     ///    → `SendKeepalive`.
     /// 3. **Stale**, тишина ≥ `STALE_TIME + STALE_GRACE` → `SendTeardown` + remove.
+    ///
+    /// TASK-233: an initiator awaiting a reply uses
+    /// [`LinkSession::waiting_keepalive`] for `KEEPALIVE` and twice it for
+    /// `STALE_TIME`, and counts the quiet from the later of its last inbound
+    /// packet and the send it waits on.
     pub fn tick(&mut self, now: Instant) -> Vec<TickAction> {
         let mut actions = Vec::new();
         let mut to_remove: Vec<[u8; LINK_ID_LEN]> = Vec::new();
 
         for (link_id, s) in self.sessions.iter_mut() {
-            let since_inbound = now.saturating_duration_since(s.last_inbound);
+            let waiting = s
+                .awaiting_reply_since
+                .filter(|_| s.role == LinkRole::Initiator);
+            let (keepalive, quiet_from) = match waiting {
+                Some(sent) => (s.waiting_keepalive(), sent.max(s.last_inbound)),
+                None => (KEEPALIVE, s.last_inbound),
+            };
+            let stale_time = keepalive * STALE_FACTOR;
+            let since_inbound = now.saturating_duration_since(quiet_from);
 
             match s.state {
                 LinkState::Active => {
                     // Initiator: actively send keepalive когда долго тихо
                     // и мы давно не слали свой keepalive.
-                    if s.role == LinkRole::Initiator && since_inbound >= KEEPALIVE {
+                    if s.role == LinkRole::Initiator && since_inbound >= keepalive {
                         let last_ka = s.last_keepalive_sent.unwrap_or(s.activated_at);
-                        if now.saturating_duration_since(last_ka) >= KEEPALIVE {
+                        if now.saturating_duration_since(last_ka.max(quiet_from)) >= keepalive {
                             actions.push(TickAction::SendKeepalive { link_id: *link_id });
                         }
                     }
 
-                    if since_inbound >= STALE_TIME {
+                    if since_inbound >= stale_time {
                         s.state = LinkState::Stale;
                     }
                 }
                 LinkState::Stale => {
-                    if since_inbound >= STALE_TIME + STALE_GRACE {
+                    if since_inbound >= stale_time + STALE_GRACE {
                         actions.push(TickAction::SendTeardown {
                             link_id: *link_id,
                             derived_key: s.derived_key.clone(),
@@ -913,6 +964,7 @@ mod tests {
             activated_at: last_inbound,
             last_inbound,
             last_keepalive_sent: None,
+            awaiting_reply_since: None,
             verified_identity: None,
             rtt: None,
             responder_lp_wire: None,
@@ -945,11 +997,115 @@ mod tests {
             activated_at: at,
             last_inbound: at,
             last_keepalive_sent: None,
+            awaiting_reply_since: None,
             verified_identity: None,
             rtt: None,
             responder_lp_wire: None,
             source: None,
             pq: Default::default(),
+        }
+    }
+
+    /// An initiator's session of RTT 0.1 s: its probe interval while it
+    /// waits is 0.1 × 360 / 1.75 ≈ 20.6 s.
+    fn fast_session(role: LinkRole, at: Instant) -> (LinkSession, Duration) {
+        let mut session = make_session(role, at);
+        session.rtt = Some(0.1);
+        (session, Duration::from_secs_f64(0.1 * 360.0 / 1.75))
+    }
+
+    fn has_keepalive(actions: &[TickAction]) -> bool {
+        actions
+            .iter()
+            .any(|a| matches!(a, TickAction::SendKeepalive { .. }))
+    }
+
+    fn has_teardown(actions: &[TickAction]) -> bool {
+        actions
+            .iter()
+            .any(|a| matches!(a, TickAction::SendTeardown { .. }))
+    }
+
+    /// TASK-233: a Link that carries nothing keeps the 360 s keepalive
+    /// however fast it is — probes on an idle Link cost the narrow channel.
+    #[test]
+    fn an_idle_fast_link_keeps_the_long_keepalive() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        let (session, fast) = fast_session(LinkRole::Initiator, t0);
+        let _ = reg.insert(session);
+        assert!(!has_keepalive(&reg.tick(t0 + fast * 3)));
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Active);
+        assert!(has_keepalive(&reg.tick(t0 + KEEPALIVE)));
+    }
+
+    /// TASK-233: an initiator that sent something after 300 s of quiet and
+    /// hears nothing probes one RTT-scaled interval after the send, goes
+    /// stale at two and tears down `STALE_GRACE` later — counted from the
+    /// send, not from the old quiet.
+    #[test]
+    fn a_link_awaiting_a_reply_probes_on_the_scale_of_its_rtt() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        let (session, fast) = fast_session(LinkRole::Initiator, t0);
+        let _ = reg.insert(session);
+        let sent = t0 + Duration::from_secs(300);
+        reg.note_awaiting_reply(&[0xAB; 16], sent);
+
+        assert!(reg.tick(sent + Duration::from_millis(1)).is_empty());
+        assert!(!has_keepalive(
+            &reg.tick(sent + fast - Duration::from_millis(1))
+        ));
+        assert!(has_keepalive(&reg.tick(sent + fast)));
+        reg.note_keepalive_sent(&[0xAB; 16], sent + fast);
+        let _ = reg.tick(sent + fast * 2);
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
+        assert!(has_teardown(&reg.tick(sent + fast * 2 + STALE_GRACE)));
+        assert!(reg.is_empty());
+    }
+
+    /// TASK-233: any packet back ends the wait; the Link returns to the
+    /// long keepalive.
+    #[test]
+    fn an_inbound_packet_ends_the_wait() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        let (session, fast) = fast_session(LinkRole::Initiator, t0);
+        let _ = reg.insert(session);
+        reg.note_awaiting_reply(&[0xAB; 16], t0);
+        reg.note_inbound(&[0xAB; 16], t0 + Duration::from_secs(1));
+        assert!(!has_keepalive(&reg.tick(t0 + fast * 3)));
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Active);
+    }
+
+    /// TASK-233: a responder does not probe (as in `Link.py`), so its wait
+    /// changes nothing: a lost answer must not tear a healthy Link down.
+    #[test]
+    fn a_responder_awaiting_a_reply_keeps_the_long_timers() {
+        let mut reg = LinkRegistry::new();
+        let t0 = Instant::now();
+        let (session, fast) = fast_session(LinkRole::Responder, t0);
+        let _ = reg.insert(session);
+        reg.note_awaiting_reply(&[0xAB; 16], t0);
+        assert!(reg.tick(t0 + fast * 3).is_empty());
+        assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Active);
+    }
+
+    /// The probe interval stays between `KEEPALIVE_MIN` and `KEEPALIVE`; an
+    /// RTT that is not a number keeps the long one.
+    #[test]
+    fn the_waiting_interval_stays_between_its_floor_and_its_ceiling() {
+        let t0 = Instant::now();
+        let with = |rtt| LinkSession {
+            rtt,
+            ..make_session(LinkRole::Initiator, t0)
+        };
+        assert_eq!(with(Some(0.001)).waiting_keepalive(), KEEPALIVE_MIN);
+        assert_eq!(with(Some(-1.0)).waiting_keepalive(), KEEPALIVE_MIN);
+        assert_eq!(with(Some(1.75)).waiting_keepalive(), KEEPALIVE);
+        assert_eq!(with(Some(1e300)).waiting_keepalive(), KEEPALIVE);
+        for rtt in [None, Some(f64::NAN), Some(f64::INFINITY)] {
+            assert_eq!(with(rtt).waiting_keepalive(), KEEPALIVE, "{rtt:?}");
         }
     }
 
