@@ -39,10 +39,8 @@ pub(super) fn on_ephemeral(clock: Clock, state: &mut NodeLoopState) {
 /// it is touched by exactly the receive arms and this tick), so it is passed
 /// in directly rather than through `state`.
 ///
-/// No-ops while the store is locked
-/// ([`crate::pq_bundle_session::rotate_own_prekeys`]): that is by design, not
-/// a gap this tick needs to work around — see the S3 design note on the
-/// locked-DEK case on that function's doc comment.
+/// While the store is locked it rotates in memory and marks `own_unsaved`
+/// (TASK-221, [`crate::pq_bundle_session::rotate_own_prekeys_on_tick`]).
 ///
 /// TASK-170 §3.0: the bundle pushed onto the storage node follows the current
 /// epoch — asked of the epoch, not of this rotation, since serving part B
@@ -65,7 +63,12 @@ pub(super) fn on_prekey_rotation(
     {
         *own_unsaved = false;
     }
-    let outcome = crate::pq_bundle_session::rotate_own_prekeys(own_prekeys, &state.store, now_secs);
+    let outcome = crate::pq_bundle_session::rotate_own_prekeys_on_tick(
+        own_prekeys,
+        &state.store,
+        now_secs,
+        own_unsaved,
+    );
     if outcome.rotated() || !outcome.pruned.is_empty() {
         info!(
             rotated_to = ?outcome.rotated_to,

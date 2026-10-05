@@ -386,13 +386,19 @@ impl OfflinePrekeyStore {
     /// newest, numbered on from `disk`'s current epoch (step 4г, §7.3 "dead
     /// SPK"). Replacing `disk` instead would drop the slots that envelopes
     /// already in flight were sealed to. The renumbered epoch changes part B
-    /// but not the key in it.
+    /// but not the key in it. A slot `disk` already holds — these were
+    /// loaded from it and rotated while locked (TASK-221) — is laid once.
     pub fn laid_over(self, disk: OfflinePrekeyStore) -> OfflinePrekeyStore {
         let mut slots = disk.slots;
         let mut next = slots
             .last()
             .map_or(PREKEY_EPOCH_FIRST, |s| s.epoch.saturating_add(1));
-        for mut slot in self.slots {
+        let fresh: Vec<PrekeySlot> = self
+            .slots
+            .into_iter()
+            .filter(|slot| !slots.iter().any(|held| *held.seed == *slot.seed))
+            .collect();
+        for mut slot in fresh {
             slot.epoch = next;
             next = next.saturating_add(1);
             slots.push(slot);

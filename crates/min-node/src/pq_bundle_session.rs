@@ -535,7 +535,9 @@ pub fn settle_own_prekeys(
 /// fails, the slots stay as they were and the returned outcome is empty.
 ///
 /// `PREKEY-ROTATION` S3: this is also the whole policy for "a slot past its
-/// window while the DEK is locked". A locked store neither rotates NOR
+/// window while the DEK is locked" — for this function; the node's tick
+/// rotates in memory instead (TASK-221, [`rotate_own_prekeys_on_tick`]),
+/// since the sender's rule now refuses an SPK past its life. A locked store neither rotates NOR
 /// prunes (both happen together, gated by the same check above), so the
 /// overdue epoch simply stays exactly as it was: still served in part B
 /// ([`serve_own_part_b`] calls this first, then signs `own.current()`
@@ -578,6 +580,28 @@ pub fn rotate_own_prekeys(
         return RotationOutcome::default();
     }
     *own = next;
+    outcome
+}
+
+/// TASK-221: the rotation tick. On an open store it rotates as
+/// [`rotate_own_prekeys`] does. On a locked one it rotates in memory and
+/// sets `unsaved`, so [`settle_own_prekeys`] lays the slots over the sidecar
+/// on unlock: a node locked past the life of its prekey still hands out one
+/// that carries a new pair. Serving part B does not do this — it has no
+/// `unsaved` to set — so the tick alone rotates while locked.
+pub fn rotate_own_prekeys_on_tick(
+    own: &mut OfflinePrekeyStore,
+    store: &min_store::Store,
+    now_secs: u64,
+    unsaved: &mut bool,
+) -> RotationOutcome {
+    if !store.is_locked() {
+        return rotate_own_prekeys(own, store, now_secs);
+    }
+    let outcome = own.rotate_if_due(now_secs);
+    if outcome.rotated() || !outcome.pruned.is_empty() {
+        *unsaved = true;
+    }
     outcome
 }
 
@@ -2054,6 +2078,77 @@ mod tests {
 
         let (_, unsaved) = boot_own_prekeys(&store, T0 + 180);
         assert!(!unsaved, "an unlocked boot persists or reads the sidecar");
+        drop(store);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+    }
+
+    /// TASK-221: a node locked past the life of its prekey still issues one
+    /// that can carry a new pair — in memory, owed to the sidecar.
+    #[test]
+    fn a_locked_node_rotates_in_memory_past_the_life_of_its_prekey() {
+        use min_ratchet::pair_secret::prekey_fits_pair;
+        use min_ratchet::prekey_rotation::PREKEY_GRACE_SECS;
+        let db = file_store_path("locked-rotate");
+        let sidecar = min_store::own_prekeys::own_prekeys_path_for(&db);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+        let dek = [0x5E; 32];
+        let mut store = min_store::Store::open(&db, Some(dek)).unwrap();
+        store
+            .own_prekeys_save(&OfflinePrekeyStore::new(T0).to_bytes())
+            .unwrap();
+        let mut own = load_own_prekeys(&store, T0).unwrap();
+        store.lock();
+
+        let late = T0 + PREKEY_ROTATION_PERIOD_SECS + PREKEY_GRACE_SECS;
+        assert!(
+            !prekey_fits_pair(own.current().valid_until, late),
+            "scene: the loaded prekey carries no new pair"
+        );
+        let mut unsaved = false;
+        rotate_own_prekeys_on_tick(&mut own, &store, late, &mut unsaved);
+        assert!(
+            prekey_fits_pair(own.current().valid_until, late),
+            "a pair builds to the locked node"
+        );
+        assert!(unsaved, "the epoch is owed to the sidecar");
+
+        store.unlock(dek);
+        assert!(settle_own_prekeys(&mut own, &store, late));
+        let reread =
+            OfflinePrekeyStore::from_bytes(&store.own_prekeys_load().unwrap().unwrap()).unwrap();
+        assert_eq!(reread.current(), own.current(), "on disk after unlock");
+        drop(store);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+    }
+
+    /// TASK-221: slots loaded from the sidecar and rotated while locked are
+    /// settled once each — the loaded ones are not laid over themselves.
+    #[test]
+    fn settling_an_in_memory_rotation_does_not_double_the_loaded_slots() {
+        let db = file_store_path("locked-rotate-dup");
+        let sidecar = min_store::own_prekeys::own_prekeys_path_for(&db);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(&sidecar);
+        let dek = [0x5F; 32];
+        let mut store = min_store::Store::open(&db, Some(dek)).unwrap();
+        store
+            .own_prekeys_save(&OfflinePrekeyStore::new(T0).to_bytes())
+            .unwrap();
+        let mut own = load_own_prekeys(&store, T0).unwrap();
+        store.lock();
+
+        // Due, with the first slot still in its grace.
+        let due = T0 + PREKEY_ROTATION_PERIOD_SECS + 1;
+        let mut unsaved = false;
+        rotate_own_prekeys_on_tick(&mut own, &store, due, &mut unsaved);
+        assert_eq!(own.live_epochs(), vec![1, 2]);
+
+        store.unlock(dek);
+        assert!(settle_own_prekeys(&mut own, &store, due));
+        assert_eq!(own.live_epochs(), vec![1, 2], "each slot once");
         drop(store);
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(&sidecar);
