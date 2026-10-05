@@ -156,6 +156,8 @@ pub(crate) enum PairCounter {
     /// At A: an envelope a leg lost — a cap, no proof in time and no storage
     /// node to take it, or a proof that did not verify.
     CarryLost,
+    /// At A: an envelope that waits for a slot to raise its Link (TASK-256).
+    CarryWaiting,
     /// At A: an ack confirmed an outbound pair.
     AckConfirmed,
     /// At A: an ack that names no outbound pair, or a wrong tag.

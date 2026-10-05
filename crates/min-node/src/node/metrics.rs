@@ -304,6 +304,12 @@ pub struct Metrics {
     /// TASK-170 §9: a live group message for a group this node does not
     /// hold (it came before the Welcome was read), dropped.
     pub group_msg_unknown_group: AtomicU64,
+    /// TASK-245: a member's copy of a group message dropped at the sender,
+    /// no path resolving the member's signature key.
+    pub group_fanout_no_path: AtomicU64,
+    /// TASK-256: a new cut of group meta refused, every reassembly
+    /// buffer taken by unfinished cuts younger than their TTL.
+    pub group_frag_refused_full: AtomicU64,
     /// TASK-170 §5: the in-memory dedup set pushed out an entry younger than
     /// `GROUP_CATCHUP_MAX_AGE_MS`; a late copy of it would pass that layer.
     pub group_dedup_mem_evicted_young: AtomicU64,
@@ -372,6 +378,8 @@ pub struct Metrics {
     pub pair_carry_sent_node: AtomicU64,
     /// TASK-170 §3.1 at A: an envelope a leg lost (cap, no proof and no node, bad proof).
     pub pair_carry_lost: AtomicU64,
+    /// TASK-256 at A: an envelope that waits for a slot to raise its Link.
+    pub pair_carry_waiting: AtomicU64,
     /// TASK-170 §3.0 at A: the storage node asked about a waiting peer.
     pub bundle_cached_asked: AtomicU64,
     /// TASK-170 §3.0 at A: a cache answer bound.
@@ -914,6 +922,8 @@ impl Metrics {
             group_decrypt_failed_other: self.group_decrypt_failed_other.load(Ordering::Relaxed),
             group_mls_encrypted: self.group_mls_encrypted.load(Ordering::Relaxed),
             group_msg_unknown_group: self.group_msg_unknown_group.load(Ordering::Relaxed),
+            group_fanout_no_path: self.group_fanout_no_path.load(Ordering::Relaxed),
+            group_frag_refused_full: self.group_frag_refused_full.load(Ordering::Relaxed),
             group_dedup_mem_evicted_young: self
                 .group_dedup_mem_evicted_young
                 .load(Ordering::Relaxed),
@@ -962,6 +972,7 @@ impl Metrics {
             pair_carry_sent_direct: self.pair_carry_sent_direct.load(Ordering::Relaxed),
             pair_carry_sent_node: self.pair_carry_sent_node.load(Ordering::Relaxed),
             pair_carry_lost: self.pair_carry_lost.load(Ordering::Relaxed),
+            pair_carry_waiting: self.pair_carry_waiting.load(Ordering::Relaxed),
             bundle_cached_asked: self.bundle_cached_asked.load(Ordering::Relaxed),
             bundle_cached_bound: self.bundle_cached_bound.load(Ordering::Relaxed),
             bundle_part_b_future: self.bundle_part_b_future.load(Ordering::Relaxed),
@@ -1217,6 +1228,8 @@ pub struct MetricsSnapshot {
     pub group_decrypt_failed_other: u64,
     pub group_mls_encrypted: u64,
     pub group_msg_unknown_group: u64,
+    pub group_fanout_no_path: u64,
+    pub group_frag_refused_full: u64,
     pub group_dedup_mem_evicted_young: u64,
     pub group_catchup_wrong_dest: u64,
     pub group_catchup_stale: u64,
@@ -1249,6 +1262,7 @@ pub struct MetricsSnapshot {
     pub pair_carry_sent_direct: u64,
     pub pair_carry_sent_node: u64,
     pub pair_carry_lost: u64,
+    pub pair_carry_waiting: u64,
     pub bundle_cached_asked: u64,
     pub bundle_cached_bound: u64,
     pub bundle_part_b_future: u64,

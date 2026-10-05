@@ -4,9 +4,10 @@
 //! raised to carry it as a Resource. The envelope protects what it carries,
 //! so the Link is not upgraded. Envelopes to a peer whose Link is still
 //! being raised wait for the same Link, and a Link that proved carries the
-//! peer's later envelopes while it lives.
+//! peer's later envelopes while it lives. Past [`CARRY_LINKS_MAX`] Links
+//! being raised, a peer's envelopes wait for a slot (TASK-256).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use min_identity::ADDRESS_LEN;
@@ -26,6 +27,10 @@ pub(crate) const CARRY_ENVELOPES_PER_PEER: usize = 8;
 /// Links raised at once, all peers together.
 pub(crate) const CARRY_LINKS_MAX: usize = 64;
 
+/// TASK-256: bytes of envelopes waiting for a slot, all peers together, as
+/// `NEEDS_BUNDLE_BYTES_MAX`. Past it an envelope is lost and counted.
+pub(crate) const CARRY_WAITING_BYTES_MAX: usize = 4 * 1024 * 1024;
+
 /// TASK-231: how long a dead verdict distrusts the Links A held to the
 /// peer. Past it the watchdog has torn down any Link the peer forgot.
 pub(crate) const CARRY_DISTRUST_TTL: Duration = Duration::from_secs(
@@ -40,14 +45,24 @@ pub(crate) struct PendingCarry {
     pub(crate) raised_at: Instant,
 }
 
+/// TASK-256: envelopes to `dest` waiting for a slot to raise their Link.
+pub(crate) struct WaitingCarry {
+    pub(crate) dest: Address,
+    /// The peer's long-term public key, which the Link request names.
+    pub(crate) identity: [u8; 64],
+    pub(crate) envelopes: Vec<Vec<u8>>,
+}
+
 /// What [`CarryLegs::enqueue`] did with an envelope.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Enqueued {
-    /// It waits for the Link already being raised to its peer.
+    /// It waits for the Link already being raised to its peer, or for a slot
+    /// to raise one.
     Joined,
-    /// That Link holds [`CARRY_ENVELOPES_PER_PEER`] already.
+    /// That Link, or that wait, holds [`CARRY_ENVELOPES_PER_PEER`] already.
     Full,
-    /// No Link is being raised to its peer; the envelope is handed back.
+    /// No Link is being raised or waits to be raised to its peer; the
+    /// envelope is handed back.
     NoLink(Vec<u8>),
 }
 
@@ -61,19 +76,64 @@ pub(crate) struct CarryLegs {
     /// Link raised after the verdict: a restarted peer forgot the Links A
     /// holds, and A learns it only from the watchdog.
     distrusted: HashMap<Address, Instant>,
+    /// TASK-256: peers whose Link waits for a slot, oldest first.
+    waiting: VecDeque<WaitingCarry>,
+    waiting_bytes: usize,
 }
 
 impl CarryLegs {
-    /// Put `envelope` behind the Link being raised to `dest`, if there is one.
+    /// Put `envelope` behind the Link being raised to `dest`, or behind its
+    /// wait for a slot, if there is one.
     pub(crate) fn enqueue(&mut self, dest: Address, envelope: Vec<u8>) -> Enqueued {
-        let Some(carry) = self.pending.values_mut().find(|c| c.dest == dest) else {
+        if let Some(carry) = self.pending.values_mut().find(|c| c.dest == dest) {
+            if carry.envelopes.len() >= CARRY_ENVELOPES_PER_PEER {
+                return Enqueued::Full;
+            }
+            carry.envelopes.push(envelope);
+            return Enqueued::Joined;
+        }
+        let Some(waiting) = self.waiting.iter_mut().find(|w| w.dest == dest) else {
             return Enqueued::NoLink(envelope);
         };
-        if carry.envelopes.len() >= CARRY_ENVELOPES_PER_PEER {
+        if waiting.envelopes.len() >= CARRY_ENVELOPES_PER_PEER
+            || self.waiting_bytes + envelope.len() > CARRY_WAITING_BYTES_MAX
+        {
             return Enqueued::Full;
         }
-        carry.envelopes.push(envelope);
+        self.waiting_bytes += envelope.len();
+        waiting.envelopes.push(envelope);
         Enqueued::Joined
+    }
+
+    /// A Link may be raised now: fewer than [`CARRY_LINKS_MAX`] are.
+    pub(crate) fn has_slot(&self) -> bool {
+        self.pending.len() < CARRY_LINKS_MAX
+    }
+
+    /// TASK-256: no slot for `dest`'s Link; `envelope` waits for one.
+    /// `false` past [`CARRY_WAITING_BYTES_MAX`].
+    pub(crate) fn wait(&mut self, dest: Address, identity: [u8; 64], envelope: Vec<u8>) -> bool {
+        if self.waiting_bytes + envelope.len() > CARRY_WAITING_BYTES_MAX {
+            return false;
+        }
+        self.waiting_bytes += envelope.len();
+        self.waiting.push_back(WaitingCarry {
+            dest,
+            identity,
+            envelopes: vec![envelope],
+        });
+        true
+    }
+
+    /// TASK-256: the oldest wait, once a slot is free to raise its Link.
+    pub(crate) fn next_waiting(&mut self) -> Option<WaitingCarry> {
+        if !self.has_slot() {
+            return None;
+        }
+        let waiting = self.waiting.pop_front()?;
+        let bytes: usize = waiting.envelopes.iter().map(Vec::len).sum();
+        self.waiting_bytes -= bytes;
+        Some(waiting)
     }
 
     /// Record a Link raised to `dest` for `envelope`. `false` when
@@ -85,7 +145,7 @@ impl CarryLegs {
         envelope: Vec<u8>,
         now: Instant,
     ) -> bool {
-        if self.pending.len() >= CARRY_LINKS_MAX {
+        if !self.has_slot() {
             return false;
         }
         self.pending.insert(
@@ -195,6 +255,41 @@ mod tests {
             assert!(legs.raise(dest, pending_link(dest), vec![], now));
         }
         assert!(!legs.raise(DEST, pending_link(DEST), vec![], now));
+    }
+
+    /// TASK-256: past the cap a peer's envelopes wait for a slot, joined
+    /// there like behind a Link, and come out oldest peer first once one
+    /// is free.
+    #[test]
+    fn past_the_cap_envelopes_wait_for_a_slot() {
+        let mut legs = CarryLegs::default();
+        let now = Instant::now();
+        let mut first = None;
+        for n in 0..CARRY_LINKS_MAX {
+            let dest = [n as u8; ADDRESS_LEN];
+            let link = pending_link(dest);
+            first.get_or_insert(link.expected_link_id);
+            assert!(legs.raise(dest, link, vec![], now));
+        }
+        assert!(legs.wait(DEST, [7; 64], vec![1]));
+        assert_eq!(legs.enqueue(DEST, vec![2]), Enqueued::Joined);
+        assert!(legs.next_waiting().is_none(), "no slot yet");
+        legs.take(&first.expect("raised")).expect("a slot frees");
+        let waiting = legs.next_waiting().expect("its turn");
+        assert_eq!(
+            (waiting.dest, waiting.identity, waiting.envelopes),
+            (DEST, [7; 64], vec![vec![1], vec![2]])
+        );
+        assert!(legs.next_waiting().is_none());
+        assert_eq!(legs.waiting_bytes, 0);
+    }
+
+    #[test]
+    fn the_wait_for_a_slot_is_capped_by_bytes() {
+        let mut legs = CarryLegs::default();
+        assert!(legs.wait(DEST, [7; 64], vec![0; CARRY_WAITING_BYTES_MAX]));
+        assert_eq!(legs.enqueue(DEST, vec![1]), Enqueued::Full);
+        assert!(!legs.wait([0xC0; ADDRESS_LEN], [7; 64], vec![1]));
     }
 
     #[test]

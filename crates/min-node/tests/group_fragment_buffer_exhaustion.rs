@@ -121,3 +121,68 @@ fn a_zero_part_cut_opens_no_buffer() {
     assert_eq!(reg.record_fragment(stranger(0), &zero, NOW_MS), None);
     assert_eq!(reg.frag_bufs_count(), 0);
 }
+
+/// TASK-256: a member whose own unfinished cuts hold the pool still gets its
+/// new cut through. On the (е) stand a hundred joins left the early members'
+/// pools full of the owner's cuts missing a part, live for the TTL, and the
+/// owner's next message did not reassemble at ten of them.
+#[test]
+fn a_members_new_cut_takes_the_place_of_its_own_oldest() {
+    let alice = PrivateIdentity::generate();
+    let mut reg = bob_in_alices_group(&alice);
+    for i in 0..FLOOD {
+        assert_eq!(
+            reg.record_fragment(lxmf_dest(&alice), &dangling(i), NOW_MS + i as i64),
+            None
+        );
+    }
+    let held = reg.frag_bufs_count();
+    assert!(
+        held < FLOOD,
+        "execution proof: Alice's cuts hit the pool's cap"
+    );
+
+    let cut = GroupMetaFragRef {
+        blob_id: [0x42; GROUP_META_FRAG_ID_LEN],
+        index: 0,
+        total: 1,
+        chunk: b"alice's message".to_vec(),
+    };
+    assert_eq!(
+        reg.record_fragment(lxmf_dest(&alice), &cut, NOW_MS + FLOOD as i64),
+        Some(b"alice's message".to_vec()),
+        "her new cut took the place of her oldest"
+    );
+}
+
+/// TASK-256: the place is taken from whoever holds the most, never from a
+/// sender holding as few as the newcomer: the strangers' share still keeps
+/// a member's single cut.
+#[test]
+fn a_stranger_takes_no_place_from_a_member_holding_one_cut() {
+    let alice = PrivateIdentity::generate();
+    let mut reg = bob_in_alices_group(&alice);
+    let alices = GroupMetaFragRef {
+        blob_id: [0x42; GROUP_META_FRAG_ID_LEN],
+        index: 0,
+        total: 3,
+        chunk: vec![0xBB],
+    };
+    assert_eq!(
+        reg.record_fragment(lxmf_dest(&alice), &alices, NOW_MS),
+        None
+    );
+    for i in 0..FLOOD {
+        reg.record_fragment(stranger(i), &dangling(i), NOW_MS);
+    }
+    let second = GroupMetaFragRef {
+        index: 1,
+        chunk: vec![0xCC],
+        ..alices
+    };
+    assert!(
+        reg.record_fragment(lxmf_dest(&alice), &second, NOW_MS)
+            .is_some(),
+        "Alice's cut kept both parts and reassembled with parity"
+    );
+}

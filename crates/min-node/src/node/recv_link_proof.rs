@@ -95,6 +95,7 @@ pub(super) async fn on_link_proof<T: Transport>(
     // TASK-170 §3.1: a classic Link raised to carry envelopes.
     } else if let Some(carry) = state.pairs.carry.take(&lp.link_id) {
         on_carry_proof(carry, &lp, clock, transport, events_tx, state).await;
+        super::raise_waiting_carries(transport, &mut state.pairs.carry, events_tx).await;
     } else if let Some(pull) = state.bundle_pulls.remove(&lp.link_id) {
         // ANNOUNCE-A3b: Link под подтяжку бандла
         // поднялся → шлём запрос и переходим в

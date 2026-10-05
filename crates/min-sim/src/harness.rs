@@ -25,6 +25,7 @@ use rand::{RngExt, SeedableRng};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::interface::SimInterface;
 use crate::link::LinkModel;
@@ -148,6 +149,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     for (i, (iface, me)) in ifaces.into_iter().zip(secrets).enumerate() {
         let id = NodeId(i as u32);
         let dest_hash = cards[i].lxmf_dest.hash;
+        tracing::info!(node = i, dest = %hex::encode(dest_hash), "sim node address");
         let propagation_dest_hash = cards[i].propagation_dest.as_ref().map(|d| d.hash);
         let db = durable_dir
             .as_ref()
@@ -195,14 +197,10 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
                     metrics: metrics.clone(),
                 };
                 let (restart_tx, restart_rx) = mpsc::unbounded_channel();
-                let join = tokio::spawn(run_durable_node(
-                    node,
-                    iface,
-                    net.clone(),
-                    cmd_rx,
-                    restart_rx,
-                    cancel.clone(),
-                ));
+                let join = tokio::spawn(
+                    run_durable_node(node, iface, net.clone(), cmd_rx, restart_rx, cancel.clone())
+                        .instrument(tracing::info_span!("node", id = i)),
+                );
                 (join, Some(restart_tx))
             }
             None => {
@@ -220,7 +218,10 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
                     commands: Some(cmd_rx),
                 };
                 (
-                    tokio::spawn(async move { Ok(node_loop(iface, ctx).await?) }),
+                    tokio::spawn(
+                        async move { Ok(node_loop(iface, ctx).await?) }
+                            .instrument(tracing::info_span!("node", id = i)),
+                    ),
                     None,
                 )
             }
@@ -370,10 +371,9 @@ async fn run_durable_node(
             .map_err(|e| anyhow::anyhow!("durable store node {}: {e:?}", node.id.0))?;
         let instance = cancel.child_token();
         let (cmd_tx, cmd_rx) = mpsc::channel(CMD_CHANNEL_CAP);
-        let mut join = tokio::spawn(node_loop(
-            iface,
-            node.context(store, instance.clone(), cmd_rx),
-        ));
+        let mut join = tokio::spawn(
+            node_loop(iface, node.context(store, instance.clone(), cmd_rx)).in_current_span(),
+        );
         let restart = loop {
             tokio::select! {
                 done = &mut join => return Ok(done??),

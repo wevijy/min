@@ -2704,6 +2704,8 @@ pub struct GroupRegistry {
     /// отправители и конкурентные нарезки от одного отправителя (разный
     /// `blob_id`) не пересекаются. См. [`GroupRegistry::record_fragment`].
     frag_bufs: HashMap<([u8; ADDRESS_LEN], [u8; min_lxmf::GROUP_META_FRAG_ID_LEN]), FragBuf>,
+    /// TASK-256: new cuts refused for want of room in [`Self::frag_bufs`].
+    frag_refused_full: u64,
     /// TASK-253: the `group_prejoin` row version last read or written (0:
     /// none seen), the base a journaled snapshot is applied over.
     prejoin_version: u64,
@@ -2842,6 +2844,7 @@ impl GroupRegistry {
             unverified_owner_groups: BTreeSet::new(),
             invite_prompt_limits: InvitePromptLimits::default(),
             frag_bufs: HashMap::new(),
+            frag_refused_full: 0,
             prejoin_version: 0,
             prejoin_unjournaled: false,
             prejoin_journal_row: None,
@@ -2900,7 +2903,11 @@ impl GroupRegistry {
             if !self.frag_buf_has_room(frag.total, stranger.then_some(&source_hash)) {
                 self.gc_expired_frag_bufs(now_ms);
             }
+            while !self.frag_pool_has_room(frag.total) && self.evict_heaviest_frag_buf(&source_hash)
+            {
+            }
             if !self.frag_buf_has_room(frag.total, stranger.then_some(&source_hash)) {
+                self.frag_refused_full += 1;
                 return None;
             }
             self.frag_bufs.insert(
@@ -6075,9 +6082,7 @@ impl GroupRegistry {
     /// меряет долю незнакомцев и квоту этого отправителя
     /// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`).
     fn frag_buf_has_room(&self, total: u16, stranger: Option<&[u8; ADDRESS_LEN]>) -> bool {
-        let declared: usize = self.frag_bufs.values().map(|b| usize::from(b.total)).sum();
-        let fits_pool = self.frag_bufs.len() < MAX_FRAG_BUFS
-            && declared + usize::from(total) <= MAX_FRAG_PARTS_DECLARED;
+        let fits_pool = self.frag_pool_has_room(total);
         let Some(source) = stranger else {
             return fits_pool;
         };
@@ -6090,6 +6095,42 @@ impl GroupRegistry {
             && from_source < MAX_FRAG_BUFS_PER_STRANGER
     }
 
+    /// [`Self::frag_buf_has_room`] for the whole pool, shares aside.
+    fn frag_pool_has_room(&self, total: u16) -> bool {
+        let declared: usize = self.frag_bufs.values().map(|b| usize::from(b.total)).sum();
+        self.frag_bufs.len() < MAX_FRAG_BUFS
+            && declared + usize::from(total) <= MAX_FRAG_PARTS_DECLARED
+    }
+
+    /// TASK-256: free a place for a new cut from `newcomer` in a full pool:
+    /// the oldest unfinished cut of the sender holding the most goes. The
+    /// newcomer's own oldest goes when it is that sender — its retries come
+    /// under a new `blob_id`, so its old unfinished cut is orphaned anyway.
+    /// Another sender gives one up only while it holds at least two more
+    /// than the newcomer, so two senders never take turns evicting each
+    /// other, and a sender holding few keeps its cuts. `false`: nothing to
+    /// give up.
+    fn evict_heaviest_frag_buf(&mut self, newcomer: &[u8; ADDRESS_LEN]) -> bool {
+        let mut held: HashMap<[u8; ADDRESS_LEN], usize> = HashMap::new();
+        for (source, _) in self.frag_bufs.keys() {
+            *held.entry(*source).or_default() += 1;
+        }
+        let own = held.get(newcomer).copied().unwrap_or(0);
+        let Some((heaviest, count)) = held.into_iter().max_by_key(|(_, n)| *n) else {
+            return false;
+        };
+        if heaviest != *newcomer && count < own + 2 {
+            return false;
+        }
+        let oldest = self
+            .frag_bufs
+            .iter()
+            .filter(|((source, _), _)| *source == heaviest)
+            .min_by_key(|(_, buf)| buf.first_seen_ms)
+            .map(|(key, _)| *key);
+        oldest.is_some_and(|key| self.frag_bufs.remove(&key).is_some())
+    }
+
     /// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: отправитель, от которого мы ждём
     /// групповую мету, — член одной из наших групп, приглашённый нами или
     /// владелец, чей QR мы отсканировали.
@@ -6099,6 +6140,12 @@ impl GroupRegistry {
             .any(|g| g.dest_hash_map.contains_key(source))
             || self.pending_invites.keys().any(|(peer, _)| peer == source)
             || self.expected_welcome_owners.contains_key(source)
+    }
+
+    /// TASK-256: how many new cuts [`Self::record_fragment`] refused for want
+    /// of room, since this registry was made.
+    pub fn frag_refused_full(&self) -> u64 {
+        self.frag_refused_full
     }
 
     /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: количество незавершённых
@@ -6746,6 +6793,7 @@ mod tests {
             None,
             "буфер ещё полон, TTL не наступил",
         );
+        assert_eq!(reg.frag_refused_full(), 1, "the refusal is counted");
 
         // После TTL: 64 стухших буфера освобождают место, честная
         // одночастная нарезка собирается сразу этим же вызовом.

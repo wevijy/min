@@ -1938,6 +1938,9 @@ pub(super) async fn handle_command<T: Transport>(
                             .then(|| (*d, entry.public_identity.clone()))
                     });
                 let Some((dest_hash, recipient_pub)) = resolved else {
+                    if let Some(sink) = events_tx {
+                        sink.note_group_fanout_no_path();
+                    }
                     tracing::debug!(
                         cred = %hex::encode(cred),
                         group = %hex::encode(&group_id),

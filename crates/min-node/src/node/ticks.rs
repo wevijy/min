@@ -1022,6 +1022,7 @@ pub(super) async fn on_path_retry<T: Transport>(
         )
         .await;
     }
+    super::raise_waiting_carries(transport, &mut state.pairs.carry, events_tx).await;
     let links = &state.link_registry;
     state
         .pairs

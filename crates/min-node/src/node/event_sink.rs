@@ -519,6 +519,20 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-245: a member's copy dropped at the sender for want of a path.
+    pub fn note_group_fanout_no_path(&self) {
+        self.metrics
+            .group_fanout_no_path
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-256: a new cut refused, the reassembly buffers all taken.
+    pub fn note_group_frag_refused_full(&self, refused: u64) {
+        self.metrics
+            .group_frag_refused_full
+            .fetch_add(refused, Ordering::Relaxed);
+    }
+
     /// TASK-170 §5: the dedup set pushed out an entry younger than
     /// `GROUP_CATCHUP_MAX_AGE_MS`.
     pub fn note_group_dedup_mem_evicted_young(&self) {
@@ -606,6 +620,7 @@ impl EventSink {
             C::CarrySentDirect => &m.pair_carry_sent_direct,
             C::CarrySentNode => &m.pair_carry_sent_node,
             C::CarryLost => &m.pair_carry_lost,
+            C::CarryWaiting => &m.pair_carry_waiting,
             C::AckConfirmed => &m.pair_ack_confirmed,
             C::AckUnmatched => &m.pair_ack_unmatched,
             C::EnvelopeOpened => &m.pair_envelope_opened,

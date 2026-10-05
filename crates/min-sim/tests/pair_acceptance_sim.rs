@@ -2129,6 +2129,11 @@ struct NewMembersOutcome {
     /// member received the message.
     last_added_s: Option<u64>,
     last_delivered_s: Option<u64>,
+    /// Members that joined, and the epoch each member and A stand at last.
+    joined: u32,
+    received: std::collections::BTreeSet<u32>,
+    epochs: std::collections::BTreeMap<u32, u64>,
+    invites_failed: u32,
     metrics: Vec<MetricsSnapshot>,
     bytes: EdgeBytes,
 }
@@ -2145,10 +2150,24 @@ struct EdgeBytes {
     /// A's LXMF frames by the minute of the scene.
     a_lxmf_by_minute: std::collections::BTreeMap<u64, u64>,
     every_edge: u64,
+    /// From this stamp on, packets into each node by outcome.
+    late_from_ms: u64,
+    late_to: std::collections::BTreeMap<(u32, String), u64>,
 }
 
 impl EdgeBytes {
     fn add(&mut self, rec: TraceRecord) {
+        if let TraceEvent::Pkt {
+            to, outcome, ctx, ..
+        } = &rec.event
+        {
+            if rec.t >= self.late_from_ms {
+                *self
+                    .late_to
+                    .entry((*to, format!("{outcome:?}/{ctx:?}")))
+                    .or_default() += 1;
+            }
+        }
         let TraceEvent::Pkt {
             from,
             to,
@@ -2199,9 +2218,15 @@ fn run_new_members(scene: &NewMembersScene) -> NewMembersOutcome {
             let mut received = std::collections::BTreeSet::new();
             let mut last_added_s = None;
             let mut last_delivered_s = None;
+            let mut joined = std::collections::BTreeSet::new();
+            let mut epochs = std::collections::BTreeMap::new();
+            let mut invites_failed = 0;
             // The trace is tallied as it comes: at 100 members a run holds
             // gigabytes of it.
-            let mut bytes = EdgeBytes::default();
+            let mut bytes = EdgeBytes {
+                late_from_ms: scene.send_at_ms,
+                ..EdgeBytes::default()
+            };
             let deadline = Duration::from_millis(loaded.scenario.duration_ms);
             let _ = tokio::time::timeout(deadline, async {
                 loop {
@@ -2213,9 +2238,17 @@ fn run_new_members(scene: &NewMembersScene) -> NewMembersOutcome {
                                     received.insert(who.0);
                                     last_delivered_s = Some(at / 1000);
                                 }
-                                NodeEvent::GroupMemberAdded { .. } if who.0 == A => {
-                                    last_added_s = Some(at / 1000)
+                                NodeEvent::GroupMemberAdded { new_epoch, .. } if who.0 == A => {
+                                    last_added_s = Some(at / 1000);
+                                    epochs.insert(who.0, new_epoch);
                                 }
+                                NodeEvent::GroupCreated { .. } if who.0 != A => {
+                                    joined.insert(who.0);
+                                }
+                                NodeEvent::GroupCommitApplied { new_epoch, .. } => {
+                                    epochs.insert(who.0, new_epoch);
+                                }
+                                NodeEvent::GroupMemberInviteFailed { .. } => invites_failed += 1,
                                 _ => {}
                             }
                         }
@@ -2232,6 +2265,10 @@ fn run_new_members(scene: &NewMembersScene) -> NewMembersOutcome {
                 delivered: received.len() as u32,
                 last_added_s,
                 last_delivered_s,
+                joined: joined.len() as u32,
+                received: received.clone(),
+                epochs,
+                invites_failed,
                 metrics: report.node_metrics,
                 bytes,
             }
@@ -2275,6 +2312,89 @@ fn assert_new_members(members: u32, out: &NewMembersOutcome) {
         out.bytes.every_edge,
         out.bytes.a_lxmf_by_minute,
     );
+    let a_epoch = out.epochs.get(&A).copied();
+    let behind: Vec<_> = out
+        .epochs
+        .iter()
+        .filter(|(_, e)| Some(**e) != a_epoch)
+        .collect();
+    println!(
+        "joined={} invites failed={} A epoch={a_epoch:?} members behind A ({}): {behind:?}",
+        out.joined,
+        out.invites_failed,
+        behind.len(),
+    );
+    let sum = |f: fn(&MetricsSnapshot) -> u64| -> u64 { others.iter().map(f).sum() };
+    println!(
+        "A: no path={} released={} carry waiting={} direct={} node={} lost={} unproven={} dead={} resent={}; \
+         members: opened={} unknown pair={} source mismatch={} decrypt failed \
+         past={} future={} epoch={} other={} unknown group={} catch-up wrong dest={} stale={}",
+        a.group_fanout_no_path,
+        a.needs_bundle_released,
+        a.pair_carry_waiting,
+        a.pair_carry_sent_direct,
+        a.pair_carry_sent_node,
+        a.pair_carry_lost,
+        a.pair_unproven_bytes,
+        a.pair_dead,
+        a.pair_resent,
+        sum(|m| m.pair_envelope_opened),
+        sum(|m| m.pair_envelope_unknown_pair),
+        sum(|m| m.pair_envelope_source_mismatch),
+        sum(|m| m.group_decrypt_failed_past),
+        sum(|m| m.group_decrypt_failed_future),
+        sum(|m| m.group_decrypt_failed_epoch),
+        sum(|m| m.group_decrypt_failed_other),
+        sum(|m| m.group_msg_unknown_group),
+        sum(|m| m.group_catchup_wrong_dest),
+        sum(|m| m.group_catchup_stale),
+    );
+    let missed: Vec<u32> = (0..out.metrics.len() as u32)
+        .filter(|n| *n != A && *n != 1 && !out.received.contains(n))
+        .collect();
+    println!("missed ({}): {missed:?}", missed.len());
+    for n in missed.iter().chain(out.received.iter().take(3)) {
+        let late: Vec<_> = out
+            .bytes
+            .late_to
+            .iter()
+            .filter(|((to, _), _)| to == n)
+            .map(|((_, outcome), count)| format!("{outcome}={count}"))
+            .collect();
+        println!("into {n} after the send: {late:?}");
+    }
+    for n in missed.iter().take(3).chain(out.received.iter().take(3)) {
+        let m = &out.metrics[*n as usize];
+        println!(
+            "node {n}: rx={} dropped={} transport dropped={} not our dest={} no session={} opened={} unknown pair={}",
+            m.rx,
+            m.dropped,
+            m.transport_dropped_frames,
+            m.data_dropped_not_our_dest,
+            m.link_data_dropped_no_session,
+            m.pair_envelope_opened,
+            m.pair_envelope_unknown_pair,
+        );
+    }
+    // Which counters tell the members who missed from those who received.
+    let fields = |n: &u32| match serde_json::to_value(out.metrics[*n as usize]) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    let mean = |nodes: &[u32], key: &str| -> f64 {
+        let total: f64 = nodes
+            .iter()
+            .map(|n| fields(n).get(key).and_then(|v| v.as_f64()).unwrap_or(0.0))
+            .sum();
+        total / nodes.len().max(1) as f64
+    };
+    let got: Vec<u32> = out.received.iter().copied().collect();
+    for key in fields(&2).keys().filter(|_| !missed.is_empty()) {
+        let (m, g) = (mean(&missed, key), mean(&got, key));
+        if (m - g).abs() > 0.5 && (m - g).abs() > 0.2 * m.max(g) {
+            println!("metric {key}: missed {m:.1}, received {g:.1}");
+        }
+    }
     assert_eq!(out.delivered, members, "every member received the message");
     assert_eq!(a.needs_bundle_dropped_ttl + a.needs_bundle_dropped_cap, 0);
     assert_eq!(a.opportunistic_dropped_overflow, 0);
@@ -2320,12 +2440,18 @@ fn new_members_past_the_owners_busy_take_its_bundle_from_the_storage_node() {
 /// and the bytes of the first contact against §7.2's estimate — what A
 /// sends, less the arm without the group.
 ///
-/// Red on 2026-10-05: 36 sends refused past `MAX_BLOCKED_SEND_PEERS`
-/// (TASK-256), 90 of 100 delivered, and the add-member burst costs O(N³)
-/// (TASK-257). A run takes about 20 minutes.
+/// Green on 2026-10-05 after TASK-256 (sends past the peer caps wait, and a
+/// new cut of group meta takes a full pool's place from whoever holds the
+/// most) and TASK-259 (a commit from a past epoch is acked again). Before
+/// them, 86 to 92 of 100. The add-member burst still costs O(N³): that goes
+/// with Sender Keys (TASK-257). A run takes about 6 minutes in release.
 #[test]
-#[ignore = "stand, red until TASK-256 and TASK-257; the gate holds the bounds on NEW_MEMBERS"]
+#[ignore = "stand, about 6 minutes in release; the gate holds the bounds on NEW_MEMBERS"]
 fn a_hundred_new_members_take_the_bundles_from_the_storage_node() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .try_init();
     let scene = |group| NewMembersScene {
         members: NEW_MEMBERS_FULL,
         send_at_ms: 600_000,

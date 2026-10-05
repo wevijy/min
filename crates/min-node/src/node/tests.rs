@@ -8544,6 +8544,56 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.metrics.snapshot().pair_carry_lost, 1);
     }
 
+    /// TASK-256: past `CARRY_LINKS_MAX` Links being raised, a carrying
+    /// envelope waits for a slot instead of being lost; the tick that frees
+    /// one raises its Link, and the envelope rides it to B.
+    #[tokio::test(start_paused = true)]
+    async fn past_the_link_cap_a_carrying_envelope_waits_for_a_slot() {
+        let mut scene = Scene::new();
+        for n in 0..crate::pair_carry::CARRY_LINKS_MAX {
+            let peer = PrivateIdentity::generate();
+            let dest = [n as u8; ADDRESS_LEN];
+            let built =
+                crate::link_initiator::build_direct_link_request(dest, peer.public().to_bytes());
+            assert!(scene.state.pairs.carry.raise(
+                dest,
+                built.pending,
+                Vec::new(),
+                tokio::time::Instant::now(),
+            ));
+        }
+        let wire = scene.message(b"past the cap");
+        scene.send(&wire).await;
+        assert!(scene.out.take().is_empty(), "no slot, no Link request yet");
+        assert_eq!(scene.metrics.snapshot().pair_carry_lost, 0);
+
+        tokio::time::advance(crate::pair_carry::CARRY_LINK_PROOF_WAIT).await;
+        path_retry(&mut scene).await;
+        let to_b: Vec<Vec<u8>> = scene
+            .out
+            .take()
+            .into_iter()
+            .filter(|frame| {
+                matches!(try_parse_packet(frame),
+                    Some(IncomingPacket::LinkRequest(lr)) if lr.destination_hash == scene.bob_dest.hash)
+            })
+            .collect();
+        let (link_id, b_key) = scene.prove_at_a(&to_b).await;
+        let assembled = scene.assemble_at_b(link_id, b_key);
+        assert_eq!(assembled.len(), 1, "the waiting envelope rode the Link");
+        assert_eq!(scene.open_at_b(&assembled[0]).0, wire);
+        let m = scene.metrics.snapshot();
+        assert_eq!(
+            (
+                m.pair_carry_waiting,
+                m.pair_carry_sent_direct,
+                m.pair_carry_lost
+            ),
+            (1, 1, crate::pair_carry::CARRY_LINKS_MAX as u64),
+            "only the placeholders, expired with no node, are lost"
+        );
+    }
+
     async fn path_retry(scene: &mut Scene) {
         path_retry_with(scene, &Config::default()).await;
     }

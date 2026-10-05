@@ -1009,10 +1009,12 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
     push: &mut MetaResourcePush<'_>,
 ) -> bool {
     if let Some(frag) = lxmf.group_meta_frag.as_ref() {
-        let Some(reassembled) =
+        let refused = ctx.group_registry.frag_refused_full();
+        let recorded =
             ctx.group_registry
-                .record_fragment(lxmf.source_hash, frag, clock.unix_ms_i64())
-        else {
+                .record_fragment(lxmf.source_hash, frag, clock.unix_ms_i64());
+        note_frag_refused(tx, ctx.group_registry, refused);
+        let Some(reassembled) = recorded else {
             // Фрагмент учтён (либо отвергнут по DoS/рассинхрон-гейту в
             // `record_fragment`) — в обоих случаях нарезка не наш обычный
             // dispatcher, событие поглощено без побочных эффектов.
@@ -11290,15 +11292,37 @@ fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
 /// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`, константы в `group_session.rs`).
 fn absorb_frag_before_hold(
     group_registry: &mut crate::group_session::GroupRegistry,
+    tx: &Option<EventSink>,
     src: [u8; ADDRESS_LEN],
     wire: Vec<u8>,
     now_ms: i64,
 ) -> Option<Vec<u8>> {
     let frag = min_lxmf::parse(&wire).ok().and_then(|m| m.group_meta_frag);
     match frag {
-        Some(frag) => group_registry.record_fragment(src, &frag, now_ms),
+        Some(frag) => {
+            let refused = group_registry.frag_refused_full();
+            let recorded = group_registry.record_fragment(src, &frag, now_ms);
+            note_frag_refused(tx, group_registry, refused);
+            recorded
+        }
         None => Some(wire),
     }
+}
+
+/// TASK-256: count the cuts `record_fragment` refused since `before`.
+fn note_frag_refused(
+    tx: &Option<EventSink>,
+    group_registry: &crate::group_session::GroupRegistry,
+    before: u64,
+) {
+    let refused = group_registry.frag_refused_full() - before;
+    if refused == 0 {
+        return;
+    }
+    if let Some(sink) = tx {
+        sink.note_group_frag_refused_full(refused);
+    }
+    tracing::warn!("TASK-256: a cut of group meta refused, every reassembly buffer taken");
 }
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: всё, что нужно, чтобы
@@ -11677,6 +11701,20 @@ async fn carry_direct<T: Transport>(
         }
         crate::pair_carry::Enqueued::NoLink(envelope) => envelope,
     };
+    // TASK-256: past the Links being raised the envelope waits for a slot
+    // (`raise_waiting_carries`); a group of new members fills the cap at once.
+    if !push.pairs.carry.has_slot() {
+        let waits = push
+            .pairs
+            .carry
+            .wait(dest_hash, recipient_pub.to_bytes(), envelope);
+        note(if waits {
+            crate::pair_intake::PairCounter::CarryWaiting
+        } else {
+            crate::pair_intake::PairCounter::CarryLost
+        });
+        return waits;
+    }
     let built =
         crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
     let lr_wire = built.lr.to_bytes();
@@ -11692,6 +11730,37 @@ async fn carry_direct<T: Transport>(
     transport.broadcast(lr_wire).await;
     note(crate::pair_intake::PairCounter::CarryLinkRaised);
     true
+}
+
+/// TASK-256: raise the Links of the envelopes that waited for a slot, while
+/// slots are free; called where a slot frees.
+async fn raise_waiting_carries<T: Transport>(
+    transport: &T,
+    carry: &mut crate::pair_carry::CarryLegs,
+    events_tx: &Option<EventSink>,
+) {
+    while let Some(waiting) = carry.next_waiting() {
+        let mut envelopes = waiting.envelopes.into_iter();
+        let Some(first) = envelopes.next() else {
+            continue;
+        };
+        let built =
+            crate::link_initiator::build_direct_link_request(waiting.dest, waiting.identity);
+        let lr_wire = built.lr.to_bytes();
+        carry.raise(
+            waiting.dest,
+            built.pending,
+            first,
+            tokio::time::Instant::now(),
+        );
+        for envelope in envelopes {
+            carry.enqueue(waiting.dest, envelope);
+        }
+        transport.broadcast(lr_wire).await;
+        if let Some(sink) = events_tx {
+            sink.note_pair(crate::pair_intake::PairCounter::CarryLinkRaised);
+        }
+    }
 }
 
 /// TASK-170 §3.1: the envelopes of a direct leg whose Link got no proof go to

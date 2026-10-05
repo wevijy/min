@@ -550,8 +550,13 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         // нарезка — ОДНО сообщение, и слот
         // очереди ей положен один. См.
         // `absorb_frag_before_hold`.
-        let to_hold =
-            absorb_frag_before_hold(&mut state.group_registry, src, wire, clock.unix_ms_i64());
+        let to_hold = absorb_frag_before_hold(
+            &mut state.group_registry,
+            events_tx,
+            src,
+            wire,
+            clock.unix_ms_i64(),
+        );
         if let Some(wire) = to_hold {
             // Копия — цена того, что `hold` забирает
             // тело себе, а решение «легло ли» приходит
