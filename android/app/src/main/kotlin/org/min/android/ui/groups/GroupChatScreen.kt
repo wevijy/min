@@ -704,6 +704,8 @@ private fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
 private fun InviteQrDialog(url: String?, onDismiss: () -> Unit) {
     MinDialog(
         onDismissRequest = onDismiss,
+        // TASK-213: an invite grants membership — no screenshots or recording.
+        secure = true,
         title = { Text(stringResource(R.string.group_invite_qr_title)) },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
