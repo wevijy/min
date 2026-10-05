@@ -325,3 +325,54 @@ async fn a_removed_member_does_not_read_after_the_rotation() {
     assert_eq!(dave_rejected, 0);
     shutdown(nodes).await;
 }
+
+/// TASK-246: a member reads past a rotation without asking for the keys
+/// itself. B and D join, post 1; A removes D, which rotates the key; post 2.
+/// B's pull meets a post it cannot open, asks the host for the keys again on
+/// its own and reads both — one pull outcome, no join by hand.
+#[tokio::test(start_paused = true)]
+async fn a_member_reads_past_a_rotation_without_joining_again() {
+    let (_net, mut nodes) = spawn_star();
+    let key = Arc::new(PrivateIdentity::generate());
+    let card = private_card(&key);
+    let channel = host(&mut nodes[0], &key, &card).await;
+    for i in [1, 3] {
+        let invite = invite(&key, &card, &nodes[i]);
+        assert_eq!(
+            join(&mut nodes[i], channel, &card, Some(invite)).await,
+            Ok(1)
+        );
+    }
+    publish(&mut nodes[0], channel, &key, b"post 1").await;
+    let dave_lxmf = nodes[3].lxmf;
+    nodes[0]
+        .cmd_tx
+        .send(NodeCommand::RemoveChannelMember {
+            destination_hash: channel,
+            member: dave_lxmf,
+        })
+        .await
+        .unwrap();
+    wait_for(&mut nodes[0].ev_rx, "ChannelKeyRotated", |e| match e {
+        NodeEvent::ChannelKeyRotated { .. } => Some(()),
+        NodeEvent::ChannelMemberRemoveFailed { reason, .. } => panic!("remove failed: {reason}"),
+        _ => None,
+    })
+    .await;
+    publish(&mut nodes[0], channel, &key, b"post 2").await;
+
+    let (bob_read, bob_rejected) = pull(&mut nodes[1], channel, &card).await;
+    assert_eq!(
+        bob_read,
+        [b"post 1".to_vec(), b"post 2".to_vec()],
+        "B reads the post sealed after the rotation"
+    );
+    assert_eq!(bob_rejected, 0);
+
+    // A removed member's pull still ends in one outcome: the host refuses
+    // the keys, and the post past the rotation stays rejected.
+    let (dave_read, dave_rejected) = pull(&mut nodes[3], channel, &card).await;
+    assert_eq!(dave_read, [b"post 1".to_vec()], "witness: D is out");
+    assert_eq!(dave_rejected, 1);
+    shutdown(nodes).await;
+}

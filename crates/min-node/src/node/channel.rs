@@ -92,6 +92,9 @@ enum Purpose {
     Posts {
         card: Box<ChannelCard>,
         request: Vec<u8>,
+        /// TASK-246: a private channel's pull that meets a post sealed under
+        /// a key we lack asks for the keys again once, then pulls again.
+        refresh: Option<Refresh>,
     },
     /// An upload to the archive of `node`, answered by a verdict.
     Archive {
@@ -104,11 +107,31 @@ enum Purpose {
     Join {
         me: Arc<PrivateIdentity>,
         upload: Vec<u8>,
+        /// TASK-246: the pull that asked for the keys again, answered once
+        /// the keys are in or refused.
+        then_pull: Option<Box<Repull>>,
     },
     /// The reader sketch the archive `node` keeps of a hosted channel.
     Readers {
         node: [u8; ADDRESS_LEN],
     },
+}
+
+/// Who asks for the keys again, and where the pull went.
+struct Refresh {
+    me: Arc<PrivateIdentity>,
+    target: [u8; ADDRESS_LEN],
+    link_key: [u8; 64],
+}
+
+/// A pull waiting on new keys: pulled again with them, or answered from
+/// `raw`, the bundle it got, when the host refuses.
+struct Repull {
+    card: Box<ChannelCard>,
+    request: Vec<u8>,
+    target: [u8; ADDRESS_LEN],
+    link_key: [u8; 64],
+    raw: Vec<u8>,
 }
 
 /// What goes out once the Link is up.
@@ -160,6 +183,12 @@ fn fetch_failed(channel: [u8; ADDRESS_LEN], purpose: &Purpose, reason: String) -
         Purpose::Catalog => NodeEvent::ChannelCatalogFailed {
             node: channel,
             reason,
+        },
+        Purpose::Join {
+            then_pull: Some(_), ..
+        } => NodeEvent::ChannelPullFailed {
+            destination_hash: channel,
+            reason: format!("asking for the keys again: {reason}"),
         },
         Purpose::Join { .. } => NodeEvent::ChannelJoinFailed {
             destination_hash: channel,
@@ -486,7 +515,7 @@ pub(super) async fn pull<T: Transport>(
     card: &[u8],
     cursor: &Cursor,
     from: Option<[u8; ADDRESS_LEN]>,
-    me: &PrivateIdentity,
+    me: &Arc<PrivateIdentity>,
     clock: Clock,
     transport: &T,
     events_tx: &Option<EventSink>,
@@ -524,9 +553,15 @@ pub(super) async fn pull<T: Transport>(
             None => return fail("no announce of the archive node".into()),
         },
     };
+    let refresh = (card.kind == ChannelKind::Private).then(|| Refresh {
+        me: me.clone(),
+        target,
+        link_key,
+    });
     let purpose = Purpose::Posts {
         card: Box::new(card),
         request,
+        refresh,
     };
     start(
         channel, target, link_key, purpose, transport, events_tx, state,
@@ -663,6 +698,7 @@ pub(super) async fn join<T: Transport>(
     let purpose = Purpose::Join {
         me: me.clone(),
         upload: channel_member::build_join(me, &channel, invite),
+        then_pull: None,
     };
     let link_key = card.channel.to_bytes();
     start(
@@ -1113,20 +1149,72 @@ pub(super) async fn on_resource<T: Transport>(
     let channel = fetch.channel;
     let now_ms = clock.unix_ms_i64();
     let stamp_cost = config.channels.card_stamp_cost;
-    match &fetch.purpose {
+    match fetch.purpose {
         Purpose::Card(expect) => {
-            card_arrived(channel, raw, expect, stamp_cost, now_ms, events_tx, state)
+            card_arrived(channel, raw, &expect, stamp_cost, now_ms, events_tx, state)
         }
         Purpose::Catalog => catalog_arrived(channel, &raw, stamp_cost, now_ms, events_tx, state),
-        Purpose::Posts { card, .. } => {
+        Purpose::Posts {
+            card,
+            request,
+            refresh,
+        } => {
             let keys = state.channels.member_keys.get(&channel);
-            posts_arrived(channel, &raw, card, keys.map(|k| k.as_slice()), events_tx)
+            let bundle = open_bundle(&raw, &card, keys.map(|k| k.as_slice()));
+            let held_keys = keys.is_some();
+            match refresh {
+                Some(refresh) if held_keys && bundle.as_ref().is_some_and(|b| b.lacks_key) => {
+                    info!(channel = %hex::encode(channel), "TASK-246: a post past our keys — asking for them again");
+                    let join_key = card.channel.to_bytes();
+                    let purpose = Purpose::Join {
+                        upload: channel_member::build_join(&refresh.me, &channel, None),
+                        me: refresh.me,
+                        then_pull: Some(Box::new(Repull {
+                            card,
+                            request,
+                            target: refresh.target,
+                            link_key: refresh.link_key,
+                            raw,
+                        })),
+                    };
+                    start(
+                        channel, channel, join_key, purpose, transport, events_tx, state,
+                    )
+                    .await;
+                }
+                _ => emit_posts(channel, bundle, events_tx),
+            }
         }
-        Purpose::Archive { node, .. } => verdict_arrived(channel, *node, &raw, events_tx),
-        Purpose::Join { me, .. } => grant_arrived(channel, me, &raw, events_tx, state),
+        Purpose::Archive { node, .. } => verdict_arrived(channel, node, &raw, events_tx),
+        Purpose::Join { me, then_pull, .. } => {
+            let granted = grant_arrived(channel, &me, then_pull.is_some(), &raw, events_tx, state);
+            if let Some(repull) = then_pull {
+                if granted {
+                    let purpose = Purpose::Posts {
+                        card: repull.card,
+                        request: repull.request,
+                        refresh: None,
+                    };
+                    start(
+                        channel,
+                        repull.target,
+                        repull.link_key,
+                        purpose,
+                        transport,
+                        events_tx,
+                        state,
+                    )
+                    .await;
+                } else {
+                    let keys = state.channels.member_keys.get(&channel);
+                    let bundle = open_bundle(&repull.raw, &repull.card, keys.map(|k| k.as_slice()));
+                    emit_posts(channel, bundle, events_tx);
+                }
+            }
+        }
         Purpose::Readers { node } => {
             let now_s = clock.unix_ms() / 1000;
-            readers_arrived(channel, *node, &raw, now_s, events_tx, state)
+            readers_arrived(channel, node, &raw, now_s, events_tx, state)
         }
     }
     close(link_id, transport, events_tx, state).await;
@@ -1253,13 +1341,16 @@ async fn join_upload<T: Transport>(
 }
 
 /// Reader side of a join: keep the keys, or report why there are none.
+/// Keys or a refusal for a join; `true` when keys came. A refusal of a
+/// pull's asking again (`refreshing`) is that pull's to report, not a join's.
 fn grant_arrived(
     channel: [u8; ADDRESS_LEN],
     me: &PrivateIdentity,
+    refreshing: bool,
     raw: &[u8],
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
-) {
+) -> bool {
     let event = match channel_member::open_grant(me, &channel, raw) {
         Ok(keys) => {
             let count = keys.len();
@@ -1279,7 +1370,11 @@ fn grant_arrived(
         },
     };
     info!(channel = %hex::encode(channel), ?event, "CHANNEL-S5: join outcome");
-    emit(events_tx, event);
+    let granted = matches!(event, NodeEvent::ChannelJoined { .. });
+    if granted || !refreshing {
+        emit(events_tx, event);
+    }
+    granted
 }
 
 /// Node side of an upload: check, archive, answer with a verdict.
@@ -1460,17 +1555,50 @@ fn card_arrived(
     }
 }
 
+/// Posts of a bundle opened against the reader's own card.
+struct Bundle {
+    posts: Vec<crate::events::PulledPost>,
+    rejected: Vec<String>,
+    more: bool,
+    /// A post that verified but opened under none of our keys (TASK-246).
+    lacks_key: bool,
+}
+
 /// Each post is checked against the reader's own card: the host is trusted
 /// with nothing but availability. A private channel's posts open with the
 /// keys a join granted (`keys`); without them every post is rejected.
-fn posts_arrived(
-    channel: [u8; ADDRESS_LEN],
-    raw: &[u8],
-    card: &ChannelCard,
-    keys: Option<&[ContentKey]>,
-    events_tx: &Option<EventSink>,
-) {
-    let Some((envelopes, more)) = channel_post::decode_bundle(raw) else {
+/// `None`: not a post bundle.
+fn open_bundle(raw: &[u8], card: &ChannelCard, keys: Option<&[ContentKey]>) -> Option<Bundle> {
+    let (envelopes, more) = channel_post::decode_bundle(raw)?;
+    let mut bundle = Bundle {
+        posts: Vec::new(),
+        rejected: Vec::new(),
+        more,
+        lacks_key: false,
+    };
+    for envelope in envelopes {
+        let opened = match card.kind {
+            ChannelKind::Private => {
+                channel_post::open_post_with_keys(&envelope, card, keys.unwrap_or_default())
+            }
+            ChannelKind::Public => channel_post::open_post(&envelope, card),
+        };
+        match opened {
+            Ok(post) => bundle
+                .posts
+                .push(crate::events::PulledPost { post, envelope }),
+            Err(e) => {
+                bundle.lacks_key |= matches!(e, channel_post::PostError::Decrypt);
+                bundle.rejected.push(e.to_string());
+            }
+        }
+    }
+    Some(bundle)
+}
+
+/// The outcome of a pull: its posts, or that the answer was no bundle.
+fn emit_posts(channel: [u8; ADDRESS_LEN], bundle: Option<Bundle>, events_tx: &Option<EventSink>) {
+    let Some(bundle) = bundle else {
         warn!(channel = %hex::encode(channel), "CHANNEL-S2: not a post bundle");
         emit(
             events_tx,
@@ -1481,34 +1609,20 @@ fn posts_arrived(
         );
         return;
     };
-    let mut posts = Vec::new();
-    let mut rejected = Vec::new();
-    for envelope in envelopes {
-        let opened = match card.kind {
-            ChannelKind::Private => {
-                channel_post::open_post_with_keys(&envelope, card, keys.unwrap_or_default())
-            }
-            ChannelKind::Public => channel_post::open_post(&envelope, card),
-        };
-        match opened {
-            Ok(post) => posts.push(crate::events::PulledPost { post, envelope }),
-            Err(e) => rejected.push(e.to_string()),
-        }
-    }
     info!(
         channel = %hex::encode(channel),
-        accepted = posts.len(),
-        rejected = rejected.len(),
-        more,
+        accepted = bundle.posts.len(),
+        rejected = bundle.rejected.len(),
+        more = bundle.more,
         "CHANNEL-S2: posts pulled"
     );
     emit(
         events_tx,
         NodeEvent::ChannelPostsPulled {
             destination_hash: channel,
-            posts,
-            rejected,
-            more,
+            posts: bundle.posts,
+            rejected: bundle.rejected,
+            more: bundle.more,
         },
     );
 }
