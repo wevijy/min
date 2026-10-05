@@ -286,12 +286,13 @@ mod queue1_blocked_send_drops {
     /// `OPPORTUNISTIC-OVERFLOW-COUNTER-CONFLATES-TWO-CAPS`: капа два, и по
     /// значению одного счётчика они были неразличимы — «этот собеседник шумит»
     /// и «мы захлебнулись адресатами» лечатся по-разному, а читались одинаково.
+    /// Since TASK-256 only the depth cap drops; past the peer cap a send waits
+    /// for its bundle.
     ///
-    /// Обе руки в ОДНОМ тесте намеренно: врозь каждая прошла бы и на старом
-    /// коде, где оба капа двигали один и тот же счётчик. Различает их только
-    /// сравнение — «здесь вырос этот, а тот остался нулём».
+    /// Обе руки в ОДНОМ тесте намеренно: различает их только сравнение —
+    /// «здесь вырос этот, а тот остался нулём».
     #[tokio::test]
-    async fn the_two_overflow_caps_are_told_apart() {
+    async fn the_depth_cap_drops_and_the_peer_cap_waits() {
         let mut store = mem_store();
         let t = NullTransport;
 
@@ -321,7 +322,7 @@ mod queue1_blocked_send_drops {
         }
         let m = metrics.snapshot();
         assert_eq!(
-            (m.opportunistic_dropped_queue_full, m.opportunistic_dropped_peer_cap),
+            (m.opportunistic_dropped_queue_full, m.needs_bundle_queued),
             (1, 0),
             "переполнение по ГЛУБИНЕ не имеет права выглядеть как переполнение              по числу адресатов"
         );
@@ -381,15 +382,15 @@ mod queue1_blocked_send_drops {
             ),
         )
         .await;
-        assert_eq!(outcome, OpportunisticSend::Dropped);
+        assert_eq!(outcome, OpportunisticSend::Held);
 
         let m2 = metrics2.snapshot();
         assert_eq!(
-            (m2.opportunistic_dropped_peer_cap, m2.opportunistic_dropped_queue_full),
+            (m2.needs_bundle_queued, m2.opportunistic_dropped_queue_full),
             (1, 0),
             "переполнение по ЧИСЛУ АДРЕСАТОВ не имеет права выглядеть как              глубина очереди к одному пиру"
         );
-        assert_eq!(m2.opportunistic_dropped_overflow, 1);
+        assert_eq!(m2.opportunistic_dropped_overflow, 0);
     }
 
     /// Второй сайт того же класса, этажом выше: путь к пиру пропал ⇒
@@ -487,9 +488,9 @@ mod queue1_blocked_send_drops {
         assert_eq!(blocked.len(), super::MAX_BLOCKED_SEND_PEERS);
         assert_eq!(metrics.snapshot().opportunistic_dropped_overflow, 0);
 
-        // Следующий НОВЫЙ адресат не влезает. Отказ, а не вытеснение: у
-        // придержанных отправок durable-двойника нет, и вытеснение уничтожило
-        // бы уже принятую очередь ради ещё не принятой.
+        // Следующий НОВЫЙ адресат не влезает. Не вытеснение: оно уничтожило
+        // бы уже принятую очередь ради ещё не принятой. Since TASK-256 it
+        // waits for its bundle instead of being dropped.
         let (extra, extra_pub) = core_only_peer();
         assert_eq!(
             send_opportunistic(
@@ -510,10 +511,10 @@ mod queue1_blocked_send_drops {
                 ),
             )
             .await,
-            OpportunisticSend::Dropped
+            OpportunisticSend::Held
         );
         assert_eq!(blocked.len(), super::MAX_BLOCKED_SEND_PEERS);
-        assert_eq!(metrics.snapshot().opportunistic_dropped_overflow, 1);
+        assert_eq!(metrics.snapshot().opportunistic_dropped_overflow, 0);
 
         // Контрольная рука: адресат, УЖЕ имеющий очередь, каптом по числу
         // пиров не задет — иначе кап заодно ломал бы штатный первый контакт.
@@ -539,6 +540,90 @@ mod queue1_blocked_send_drops {
             )
             .await,
             OpportunisticSend::Held
+        );
+    }
+
+    /// TASK-256: a peer past `MAX_BLOCKED_SEND_PEERS` waits for its bundle in
+    /// the `NeedsBundle` queue instead of losing the send; its later sends
+    /// follow it there, so a slot freed in `blocked_sends` does not reorder.
+    #[tokio::test]
+    async fn past_the_blocked_peer_cap_a_send_waits_for_the_bundle() {
+        let mut store = mem_store();
+        let (events_tx, metrics) = sink_with_metrics();
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let mut pairs = crate::pair_store::NodePairs::default();
+        let t = NullTransport;
+        let ratchet = Default::default();
+        let links = Default::default();
+        let mut resource_links = HashMap::new();
+
+        for _ in 0..super::MAX_BLOCKED_SEND_PEERS {
+            let (dest, peer) = core_only_peer();
+            let mut push = MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs);
+            send_opportunistic(
+                &t,
+                test_me(),
+                dest,
+                &peer,
+                b"x",
+                &mut blocked,
+                &events_tx,
+                &mut store,
+                0,
+                &mut push,
+            )
+            .await;
+        }
+        let (extra, extra_pub) = core_only_peer();
+        let mut push = MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs);
+        let outcome = send_opportunistic(
+            &t,
+            test_me(),
+            extra,
+            &extra_pub,
+            b"first",
+            &mut blocked,
+            &events_tx,
+            &mut store,
+            0,
+            &mut push,
+        )
+        .await;
+        assert_eq!(outcome, OpportunisticSend::Held);
+        assert!(!blocked.contains_key(&extra));
+        assert!(pairs.wait.holds(&extra), "the send waits for the bundle");
+
+        // A slot frees; the peer's next send still joins its first one.
+        let freed = *blocked.keys().next().unwrap();
+        blocked.remove(&freed);
+        let mut push = MetaResourcePush::new(&ratchet, &links, &mut resource_links, &mut pairs);
+        let outcome = send_opportunistic(
+            &t,
+            test_me(),
+            extra,
+            &extra_pub,
+            b"second",
+            &mut blocked,
+            &events_tx,
+            &mut store,
+            0,
+            &mut push,
+        )
+        .await;
+        assert_eq!(outcome, OpportunisticSend::Held);
+        assert!(!blocked.contains_key(&extra), "order across two queues");
+        let waiting: Vec<Vec<u8>> = pairs
+            .wait
+            .take(&extra)
+            .iter()
+            .map(|p| p.shared().to_vec())
+            .collect();
+        assert_eq!(waiting, vec![b"first".to_vec(), b"second".to_vec()]);
+
+        let m = metrics.snapshot();
+        assert_eq!(
+            (m.opportunistic_dropped_overflow, m.needs_bundle_queued),
+            (0, 2)
         );
     }
 

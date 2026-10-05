@@ -271,22 +271,10 @@ pub struct Metrics {
     /// `held`, обе возвращали `false`. Теряются ровно те потоки, у которых
     /// повтора нет вообще — `kp_req`, Welcome, первое app-сообщение группы.
     pub opportunistic_dropped_overflow: AtomicU64,
-    /// `OPPORTUNISTIC-OVERFLOW-COUNTER-CONFLATES-TWO-CAPS`: из какого КАПА
-    /// пришло переполнение. Сумма выше отвечает «сколько», но не «который» —
-    /// а капа два, и лечатся они по-разному:
-    ///
-    /// * этот — «мы захлебнулись АДРЕСАТАМИ» (`MAX_BLOCKED_SEND_PEERS`,
-    ///   `QUEUE-3`): слишком много разных пиров ждут PQ-бандла одновременно.
-    ///   Это про ёмкость узла в целом.
-    /// * [`Self::opportunistic_dropped_queue_full`] — «ЭТОТ собеседник шумит»
-    ///   (`MAX_BLOCKED_SENDS_PER_PEER`, `QUEUE-1`): глубина очереди к одному
-    ///   пиру. Это про одного пира.
-    ///
-    /// Разложение, а не замена: та же форма, что у `dropped_frames()` +
-    /// `dropped_frames_per_iface()` в `min-transport`. Сумма остаётся
-    /// сопоставимой с прежними прогонами кампаний.
-    pub opportunistic_dropped_peer_cap: AtomicU64,
-    /// Второе слагаемое разложения — см. [`Self::opportunistic_dropped_peer_cap`].
+    /// `QUEUE-1`: the one cap a hold still drops by — the depth of the queue
+    /// to one peer (`MAX_BLOCKED_SENDS_PER_PEER`). The peer-count cap
+    /// (`QUEUE-3`) drops nothing since TASK-256: past it a send waits for its
+    /// bundle, so its counter left; this sum stays comparable with older runs.
     pub opportunistic_dropped_queue_full: AtomicU64,
     /// `GROUP-SIZE-CEILING-IS-SILENT`: групповые управляющие сообщения
     /// (Welcome, Commit, залп добавления), которые отправитель НЕ выписал,
@@ -916,9 +904,6 @@ impl Metrics {
             opportunistic_dropped_overflow: self
                 .opportunistic_dropped_overflow
                 .load(Ordering::Relaxed),
-            opportunistic_dropped_peer_cap: self
-                .opportunistic_dropped_peer_cap
-                .load(Ordering::Relaxed),
             opportunistic_dropped_queue_full: self
                 .opportunistic_dropped_queue_full
                 .load(Ordering::Relaxed),
@@ -1220,10 +1205,8 @@ pub struct MetricsSnapshot {
     pub offline_wait_surfaced: u64,
     /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
     pub opportunistic_dropped_overflow: u64,
-    /// `OPPORTUNISTIC-OVERFLOW-COUNTER-CONFLATES-TWO-CAPS` (см. одноимённые
-    /// поля [`Metrics`]). Инвариант: `peer_cap + queue_full == overflow`.
-    pub opportunistic_dropped_peer_cap: u64,
-    /// См. [`Self::opportunistic_dropped_peer_cap`].
+    /// `QUEUE-1` (see the field of the same name in [`Metrics`]).
+    /// Invariant: `queue_full == overflow`.
     pub opportunistic_dropped_queue_full: u64,
     /// `GROUP-SIZE-CEILING-IS-SILENT` (см. одноимённое поле [`Metrics`]).
     pub group_meta_refused_over_cap: u64,

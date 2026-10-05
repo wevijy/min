@@ -12177,23 +12177,22 @@ async fn send_opportunistic<T: Transport>(
         // то есть приглашение в группу. Очередь разбирается на
         // `PqBundleBound`, когда шифровать станет чем.
         // `QUEUE-3`: глубина на пира была капнута с самого начала, а число
-        // пиров — нет. Новому адресату отказываем, а не вытесняем старого:
-        // вытеснение меняло бы уже принятую в работу очередь на ещё не
-        // принятую. Довод «durable-двойника нет» здесь стоял до
-        // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART` и с появлением зеркала стал
-        // ложью — двойник есть, а решение не вытеснять от него не зависит.
-        if !blocked.contains_key(&dest_hash) && blocked.len() >= MAX_BLOCKED_SEND_PEERS {
-            if let Some(sink) = events_tx {
-                sink.note_opportunistic_dropped_peer_cap();
-            }
-            tracing::warn!(
-                dest_hash = %hex::encode(dest_hash),
-                peers = blocked.len(),
-                cap = MAX_BLOCKED_SEND_PEERS,
-                "QUEUE-3: очередь придержанных полна ПО ЧИСЛУ АДРЕСАТОВ — \
-                 отправка ПОТЕРЯНА"
+        // пиров — нет. A new peer past the cap does not evict an old one:
+        // eviction would trade a queue already taken for one not yet taken.
+        //
+        // TASK-256: it waits in the bundle wait instead of losing the send —
+        // a group of more than 64 peers new to its creator is the ordinary
+        // case. Memory only, unlike `blocked_sends`. A peer already waiting
+        // there keeps its later sends there, in order.
+        if push.pairs.wait.holds(&dest_hash)
+            || (!blocked.contains_key(&dest_hash) && blocked.len() >= MAX_BLOCKED_SEND_PEERS)
+        {
+            return wait_for_bundle(
+                &mut push.pairs.wait,
+                events_tx,
+                dest_hash,
+                crate::pair_wait::WaitPayload::Wire(Arc::from(signed_lxmf)),
             );
-            return OpportunisticSend::Dropped;
         }
         let q = blocked.entry(dest_hash).or_default();
         // `QUEUE-1`: раньше здесь стоял `if` БЕЗ `else`, и переполнение молча

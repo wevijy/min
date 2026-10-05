@@ -2251,7 +2251,7 @@ fn assert_new_members(members: u32, out: &NewMembersOutcome) {
     let pulls_total: u64 = pulls.clone().sum();
     println!(
         "members={members} delivered={} last added={:?} s last delivered={:?} s \
-         A busy sent={} queued={} dropped ttl={} cap={} peer cap={} \
+         A busy sent={} queued={} dropped ttl={} cap={} overflow={} \
          members: pulls max={:?} total={pulls_total} welcome forwards={forwarded} \
          cached bound={cached_bound} busy sent={busy_sent}",
         out.delivered,
@@ -2261,7 +2261,7 @@ fn assert_new_members(members: u32, out: &NewMembersOutcome) {
         a.needs_bundle_queued,
         a.needs_bundle_dropped_ttl,
         a.needs_bundle_dropped_cap,
-        a.opportunistic_dropped_peer_cap,
+        a.opportunistic_dropped_overflow,
         pulls.clone().max(),
     );
     for (ctx, b) in &out.bytes.from_a {
@@ -2277,7 +2277,7 @@ fn assert_new_members(members: u32, out: &NewMembersOutcome) {
     );
     assert_eq!(out.delivered, members, "every member received the message");
     assert_eq!(a.needs_bundle_dropped_ttl + a.needs_bundle_dropped_cap, 0);
-    assert_eq!(a.opportunistic_dropped_peer_cap, 0);
+    assert_eq!(a.opportunistic_dropped_overflow, 0);
     assert!(cached_bound > 0, "the storage node gave bundles out");
     assert!(
         pulls.clone().all(|n| n <= u64::from(members) + 1),

@@ -468,18 +468,6 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `QUEUE-3`: отправка выброшена, потому что узел захлебнулся ЧИСЛОМ
-    /// АДРЕСАТОВ (`MAX_BLOCKED_SEND_PEERS`). Двигает и разложение, и сумму:
-    /// сумма остаётся сопоставимой с прежними прогонами.
-    pub fn note_opportunistic_dropped_peer_cap(&self) {
-        self.metrics
-            .opportunistic_dropped_peer_cap
-            .fetch_add(1, Ordering::Relaxed);
-        self.metrics
-            .opportunistic_dropped_overflow
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
     /// `QUEUE-1`: отправка выброшена глубиной очереди К ОДНОМУ пиру
     /// (`MAX_BLOCKED_SENDS_PER_PEER`) — «этот собеседник шумит».
     pub fn note_opportunistic_dropped_queue_full(&self) {
