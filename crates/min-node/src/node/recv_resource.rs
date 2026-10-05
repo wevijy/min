@@ -1035,9 +1035,12 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 &lxmf_bytes,
                                 link_id,
                                 held == crate::held_inbound::HoldOutcome::Held,
+                                clock,
+                                transport,
                                 events_tx,
                                 state,
-                            );
+                            )
+                            .await;
                         }
                         if held != crate::held_inbound::HoldOutcome::Held {
                             if let Some(sink) = &events_tx {

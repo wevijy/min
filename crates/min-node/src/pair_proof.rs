@@ -77,6 +77,9 @@ struct Unproven {
     /// and is not judged again; it stays as a miss on its SPK, so the next
     /// miss there makes the SPK stale.
     missed: bool,
+    /// TASK-236: B said a transfer on this SPK opened, so this one is no
+    /// miss of the SPK, whether B acks it or not.
+    opened: bool,
 }
 
 impl Unproven {
@@ -217,6 +220,7 @@ impl ProofWait {
             resend: None,
             spk,
             missed: false,
+            opened: false,
         });
         for entry in gone {
             self.forget(entry);
@@ -360,6 +364,46 @@ impl ProofWait {
         }
     }
 
+    /// TASK-236: B opened a transfer on `spk` but could not check the
+    /// sender, and said so instead of acking. The transfers on `spk` so far
+    /// are no misses of it, and a suspicion of `spk` ends; its threshold
+    /// stays, since it guards against lost acks, not dead slots. The
+    /// transfers themselves stay unproven: their messages may be lost.
+    pub(crate) fn note_alive(&mut self, peer: &Address, spk: &Spk) {
+        for entry in self.peers.get_mut(peer).into_iter().flatten() {
+            if entry.spk == Some(*spk) {
+                entry.opened = true;
+            }
+        }
+        let Some(suspicion) = self.suspicion.get_mut(peer) else {
+            return;
+        };
+        if suspicion.stale == Some(*spk) {
+            suspicion.stale = None;
+        }
+        if suspicion.stale.is_none() && suspicion.threshold == PAIR_SPK_SUSPECT_AFTER {
+            self.suspicion.remove(peer);
+        }
+    }
+
+    /// The SPKs `peer`'s unacked transfers went on, each once, oldest
+    /// first: the candidates a receipt from B may name.
+    pub(crate) fn transfer_spks(&self, peer: &Address) -> Vec<Spk> {
+        let mut spks = Vec::new();
+        for spk in self
+            .peers
+            .get(peer)
+            .into_iter()
+            .flatten()
+            .filter_map(|u| u.spk)
+        {
+            if !spks.contains(&spk) {
+                spks.push(spk);
+            }
+        }
+        spks
+    }
+
     /// `spk` of `peer` was found stale and no part B from B came since.
     pub(crate) fn spk_stale(&self, peer: &Address, spk: &Spk) -> bool {
         self.suspicion
@@ -383,7 +427,7 @@ impl ProofWait {
                 let unacked = |spk: &Spk| {
                     entries
                         .iter()
-                        .filter(|u| u.spk == Some(*spk) && u.unproven_past_wait(now))
+                        .filter(|u| u.spk == Some(*spk) && !u.opened && u.unproven_past_wait(now))
                         .count()
                 };
                 entries
@@ -455,6 +499,7 @@ impl ProofWait {
                             resend: entry.resend.take(),
                             spk: None,
                             missed: false,
+                            opened: false,
                         });
                         entry.missed = true;
                         kept.push_back(entry);
@@ -1106,6 +1151,45 @@ mod tests {
                 PAIR_SPK_SUSPECT_MAX as u8,
             ]
         );
+    }
+
+    /// TASK-236: B opened a transfer on SPK but could not check A, so it
+    /// sent a receipt that the SPK lives instead of an ack. The transfers
+    /// on that SPK are no misses of it; they still go dead and resend.
+    #[test]
+    fn transfers_b_said_it_opened_do_not_make_their_spk_stale() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        two_transfers(&mut proofs, SPK, start);
+        proofs.record_transfer(PEER, key(3), NEW_SPK, start);
+        proofs.attach_resend(&PEER, &key(1), body(10));
+        assert_eq!(proofs.transfer_spks(&PEER), vec![SPK, NEW_SPK]);
+        proofs.note_alive(&PEER, &SPK);
+        assert!(proofs.stale_spks(start + PAIR_PROOF_WAIT).is_empty());
+        assert!(!proofs.spk_stale(&PEER, &SPK));
+        let dead = proofs.verdict(start + PAIR_PROOF_WAIT);
+        assert_eq!(dead.len(), 1, "an opened transfer is still unproven");
+        assert_eq!((dead[0].resend.len(), dead[0].lost), (1, 1));
+
+        // Misses after the receipt count again: B may lose the slot later.
+        let later = start + PAIR_PROOF_WAIT * 2;
+        two_transfers(&mut proofs, SPK, later);
+        assert_eq!(proofs.stale_spks(later + PAIR_PROOF_WAIT).len(), 1);
+    }
+
+    /// TASK-236: a receipt for the SPK found stale ends the suspicion; it
+    /// does not double the threshold, which guards against lost acks.
+    #[test]
+    fn a_receipt_ends_the_suspicion_of_its_spk_only() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        two_transfers(&mut proofs, SPK, start);
+        assert_eq!(proofs.stale_spks(start + PAIR_PROOF_WAIT).len(), 1);
+        proofs.note_alive(&PEER, &NEW_SPK);
+        assert!(proofs.spk_stale(&PEER, &SPK), "another SPK says nothing");
+        proofs.note_alive(&PEER, &SPK);
+        assert!(!proofs.spk_stale(&PEER, &SPK));
+        assert!(proofs.is_empty(), "the threshold did not move");
     }
 
     /// A new SPK from B ends the suspicion without doubling it.

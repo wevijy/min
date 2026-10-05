@@ -67,6 +67,17 @@ pub(crate) enum IntakeVerdict {
     Refused(PairRefusal),
 }
 
+/// TASK-236: what B answers for a pair it opened but did not take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AliveVerdict {
+    /// Send this receipt that the SPK lives.
+    Send([u8; PAIR_ACK_LEN]),
+    /// The sender had one under [`PAIR_REACK_MIN_MS`] ago.
+    Throttled,
+    /// A blocked sender, or epoch 0, which carries no pair.
+    Withheld,
+}
+
 /// A pair transfer opened at B, waiting for the verdict on the message that
 /// rode along.
 pub(crate) struct CarriedPair {
@@ -77,6 +88,9 @@ pub(crate) struct CarriedPair {
     pub(crate) accept_until: u64,
     /// Opened by the legacy epoch 0 key, which carries no pair (§3.2 step 1).
     pub(crate) legacy: bool,
+    /// TASK-236: the SPK that opened it, which the sender recorded the
+    /// transfer on.
+    pub(crate) spk: [u8; 32],
 }
 
 /// Split an opened envelope (§3.2 step 2): the LXMF wire, and the pair it
@@ -100,6 +114,7 @@ pub(crate) fn split_opened(
         my_dest: opened.dest_hash,
         accept_until: opened.accept_until,
         legacy: opened.epoch == PREKEY_EPOCH_LEGACY,
+        spk: opened.x25519_pub,
     };
     Ok((lxmf_wire, Some(pair)))
 }
@@ -122,6 +137,12 @@ pub(crate) enum PairCounter {
     AckSentLink,
     AckSentSingle,
     AckThrottled,
+    /// TASK-236 at B: a receipt that the SPK lives, for a pair not taken.
+    AliveSent,
+    /// TASK-236 at B: a receipt withheld by the per-sender limit.
+    AliveThrottled,
+    /// TASK-236 at A: a receipt that took transfers off their SPK's misses.
+    AliveTaken,
     /// A repeat of the acks of a sender's live pairs over the Link it raised
     /// (§7.3).
     ReackSentLink,
@@ -172,6 +193,7 @@ impl HeldPair {
 #[derive(Default)]
 pub(crate) struct PairIntake {
     last_ack_ms: HashMap<Address, u64>,
+    last_alive_ms: HashMap<Address, u64>,
     held: HashMap<Address, Vec<HeldPair>>,
 }
 
@@ -228,6 +250,34 @@ impl PairIntake {
         self.last_ack_ms
             .retain(|_, at| now_ms.saturating_sub(*at) < PAIR_REACK_MIN_MS);
         self.last_ack_ms.insert(peer, now_ms);
+    }
+
+    /// TASK-236: B opened `pair` from `sender` on its SPK but takes no pair
+    /// now — it cannot check the sender, or refused the pair. Without an
+    /// answer A would count the transfer as a miss of a live SPK. The
+    /// receipt goes on the ack's path, which sends to the address the
+    /// message claims: 24 B to a claimed address, no more than one per
+    /// sender per [`PAIR_REACK_MIN_MS`], none to a blocked one.
+    pub(crate) fn alive_receipt(
+        &mut self,
+        pair: &CarriedPair,
+        sender: Address,
+        blocked: bool,
+        now_ms: u64,
+    ) -> AliveVerdict {
+        if pair.legacy || blocked {
+            return AliveVerdict::Withheld;
+        }
+        let recent = |at: &u64| now_ms.saturating_sub(*at) < PAIR_REACK_MIN_MS;
+        if self.last_alive_ms.get(&sender).is_some_and(recent) {
+            return AliveVerdict::Throttled;
+        }
+        self.last_alive_ms.retain(|_, at| recent(at));
+        self.last_alive_ms.insert(sender, now_ms);
+        AliveVerdict::Send(min_crypto::pair_envelope::pair_alive(
+            &pair.transfer.pair_seed,
+            &pair.spk,
+        ))
     }
 
     /// Check `transfer` (§3.2 steps 4–6), record it (step 7) and say
@@ -544,7 +594,72 @@ mod tests {
             my_dest: scene.b_dest,
             accept_until: OPEN_SLOT,
             legacy: false,
+            spk: OPENED_SPK,
         }
+    }
+
+    const OPENED_SPK: [u8; 32] = [0x51; 32];
+
+    /// TASK-236: a pair B opened but did not take earns its sender a
+    /// receipt that the SPK lives — at most once per interval per sender,
+    /// never to a blocked sender, never for epoch 0, which carries none.
+    #[test]
+    fn a_pair_not_taken_earns_a_receipt_once_per_interval() {
+        let mut scene = Scene::new();
+        let a = lxmf_dest(&scene.a);
+        let other = lxmf_dest(&PrivateIdentity::generate());
+        let pair = carried(&scene, 1);
+        let receipt = min_crypto::pair_envelope::pair_alive(&seed(1), &OPENED_SPK);
+        let intake = &mut scene.intake;
+        assert_eq!(
+            intake.alive_receipt(&pair, a, false, NOW_MS),
+            AliveVerdict::Send(receipt)
+        );
+        assert_eq!(
+            intake.alive_receipt(&pair, a, false, NOW_MS + PAIR_REACK_MIN_MS - 1),
+            AliveVerdict::Throttled
+        );
+        assert_eq!(
+            intake.alive_receipt(&pair, other, false, NOW_MS + 1),
+            AliveVerdict::Send(receipt),
+            "the limit is per sender"
+        );
+        assert_eq!(
+            intake.alive_receipt(&pair, a, false, NOW_MS + PAIR_REACK_MIN_MS),
+            AliveVerdict::Send(receipt)
+        );
+        let blocked = lxmf_dest(&PrivateIdentity::generate());
+        assert_eq!(
+            intake.alive_receipt(&pair, blocked, true, NOW_MS),
+            AliveVerdict::Withheld
+        );
+        let legacy = CarriedPair {
+            legacy: true,
+            ..carried(&scene, 2)
+        };
+        assert_eq!(
+            scene
+                .intake
+                .alive_receipt(&legacy, other, false, NOW_MS * 2),
+            AliveVerdict::Withheld
+        );
+        assert_eq!(
+            scene.intake.take(
+                &mut scene.registry,
+                &pair.transfer,
+                &TransferSender {
+                    identity: &scene.a.public(),
+                    dest: a,
+                    trust: SenderTrust::Contact,
+                    blocked: false,
+                },
+                &scene.b_dest,
+                OPEN_SLOT,
+                NOW_MS + PAIR_REACK_MIN_MS + 1,
+            ),
+            ack_of(1),
+            "a receipt does not throttle the ack"
+        );
     }
 
     #[test]
@@ -635,6 +750,7 @@ mod tests {
             dest_hash: b_dest,
             body,
             accept_until: 77,
+            x25519_pub: OPENED_SPK,
         };
 
         let (wire, pair) = split_opened(opened(3, lxmf.clone())).unwrap();
@@ -650,6 +766,7 @@ mod tests {
         assert_eq!(pair.my_dest, b_dest);
         assert_eq!(pair.accept_until, 77);
         assert!(!pair.legacy);
+        assert_eq!(pair.spk, OPENED_SPK, "the SPK that opened it");
 
         let (_, pair) = split_opened(opened(PREKEY_EPOCH_LEGACY, body)).unwrap();
         assert!(pair.unwrap().legacy, "epoch 0 is told to the caller");

@@ -4,7 +4,9 @@
 
 use super::*;
 use crate::events::LxmfOutcome;
-use crate::pair_intake::{sender_trust, CarriedPair, IntakeVerdict, PairCounter, TransferSender};
+use crate::pair_intake::{
+    sender_trust, AliveVerdict, CarriedPair, IntakeVerdict, PairCounter, TransferSender,
+};
 
 /// The sender whose signature on `lxmf` checked, if it did (§3.2 step 3).
 pub(super) fn verified_sender(lxmf: Option<&LxmfOutcome>) -> Option<[u8; ADDRESS_LEN]> {
@@ -56,7 +58,12 @@ pub(super) async fn take_carried_pair<T: Transport>(
         clock.unix_ms(),
     );
     let ack = match verdict {
-        IntakeVerdict::Refused(why) => return note(PairCounter::Refused(why)),
+        IntakeVerdict::Refused(why) => {
+            note(PairCounter::Refused(why));
+            // TASK-236: the SPK opened it all the same.
+            send_alive(&pair, sender, link_id, clock, transport, events_tx, state).await;
+            return;
+        }
         IntakeVerdict::AckThrottled => return note(PairCounter::AckThrottled),
         IntakeVerdict::Ack { ack, evicted } => {
             if let Some(trust) = evicted {
@@ -73,22 +80,59 @@ pub(super) async fn take_carried_pair<T: Transport>(
 /// §3.2 step 3: `pair` rode with `wire` from `sender`, which is held for the
 /// sender's bundle (`held`) or was refused a place. A held pair waits with
 /// its message and is taken when it is released; otherwise it is lost, and
-/// A sends it again.
-pub(super) fn hold_with_message(
+/// A sends it again. Either way B tells A that its SPK opened the transfer
+/// (TASK-236).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn hold_with_message<T: Transport>(
     pair: CarriedPair,
     sender: [u8; ADDRESS_LEN],
     wire: &[u8],
     link_id: [u8; 16],
     held: bool,
+    clock: Clock,
+    transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    send_alive(&pair, sender, link_id, clock, transport, events_tx, state).await;
     let counter = if pair.legacy {
         PairCounter::LegacyEpoch
     } else if held && state.pairs.intake.hold_pair(sender, wire, link_id, pair) {
         PairCounter::Held
     } else {
         PairCounter::Unverified
+    };
+    if let Some(sink) = events_tx {
+        sink.note_pair(counter);
+    }
+}
+
+/// TASK-236: tell `sender` that the SPK which opened `pair` lives. B took no
+/// pair from it, and A would count the transfer as a miss of that SPK and
+/// stop sealing to it. The receipt confirms no pair, and takes the ack's
+/// path.
+async fn send_alive<T: Transport>(
+    pair: &CarriedPair,
+    sender: [u8; ADDRESS_LEN],
+    link_id: [u8; 16],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let blocked = state.group_registry.is_blocked_anywhere(&sender);
+    let counter = match state
+        .pairs
+        .intake
+        .alive_receipt(pair, sender, blocked, clock.unix_ms())
+    {
+        AliveVerdict::Withheld => return,
+        AliveVerdict::Throttled => PairCounter::AliveThrottled,
+        AliveVerdict::Send(receipt) => {
+            let (wire, _) = pair_ack_packet(&receipt, &sender, link_id, &state.link_registry);
+            transport.broadcast(wire).await;
+            PairCounter::AliveSent
+        }
     };
     if let Some(sink) = events_tx {
         sink.note_pair(counter);

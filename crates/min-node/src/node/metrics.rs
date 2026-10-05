@@ -369,6 +369,10 @@ pub struct Metrics {
     pub pair_ack_sent_single: AtomicU64,
     /// TASK-170 §3.3: a re-ack withheld, the peer acked under `PAIR_REACK_MIN_MS` ago.
     pub pair_ack_throttled: AtomicU64,
+    /// TASK-236: a receipt that the SPK lives, for a pair opened but not taken.
+    pub pair_alive_sent: AtomicU64,
+    /// TASK-236: a receipt withheld, the sender had one under `PAIR_REACK_MIN_MS` ago.
+    pub pair_alive_throttled: AtomicU64,
     /// TASK-170 §7.3: the acks of a sender's live pairs repeated over a Link it raised.
     pub pair_reack_sent_link: AtomicU64,
     /// TASK-170 §3.1 at A: a classic Link raised to carry an envelope.
@@ -452,6 +456,8 @@ pub struct Metrics {
     pub pair_ack_confirmed: AtomicU64,
     /// TASK-170 §3.3 at A: an ack naming no outbound pair, or with a wrong tag.
     pub pair_ack_unmatched: AtomicU64,
+    /// TASK-236 at A: a receipt that took transfers off their SPK's misses.
+    pub pair_alive_taken: AtomicU64,
     /// TASK-170 §5: a one-packet envelope opened under a live inbound pair.
     pub pair_envelope_opened: AtomicU64,
     /// TASK-170 §5: a packet neither classic nor under a live pair (until
@@ -964,6 +970,8 @@ impl Metrics {
             pair_ack_sent_link: self.pair_ack_sent_link.load(Ordering::Relaxed),
             pair_ack_sent_single: self.pair_ack_sent_single.load(Ordering::Relaxed),
             pair_ack_throttled: self.pair_ack_throttled.load(Ordering::Relaxed),
+            pair_alive_sent: self.pair_alive_sent.load(Ordering::Relaxed),
+            pair_alive_throttled: self.pair_alive_throttled.load(Ordering::Relaxed),
             pair_reack_sent_link: self.pair_reack_sent_link.load(Ordering::Relaxed),
             pair_carry_link_raised: self.pair_carry_link_raised.load(Ordering::Relaxed),
             pair_carry_sent_direct: self.pair_carry_sent_direct.load(Ordering::Relaxed),
@@ -1002,6 +1010,7 @@ impl Metrics {
             group_nack_refused: self.group_nack_refused.load(Ordering::Relaxed),
             pair_ack_confirmed: self.pair_ack_confirmed.load(Ordering::Relaxed),
             pair_ack_unmatched: self.pair_ack_unmatched.load(Ordering::Relaxed),
+            pair_alive_taken: self.pair_alive_taken.load(Ordering::Relaxed),
             pair_envelope_opened: self.pair_envelope_opened.load(Ordering::Relaxed),
             pair_envelope_unknown_pair: self.pair_envelope_unknown_pair.load(Ordering::Relaxed),
             pair_envelope_source_mismatch: self
@@ -1250,6 +1259,8 @@ pub struct MetricsSnapshot {
     pub pair_ack_sent_link: u64,
     pub pair_ack_sent_single: u64,
     pub pair_ack_throttled: u64,
+    pub pair_alive_sent: u64,
+    pub pair_alive_throttled: u64,
     pub pair_reack_sent_link: u64,
     pub pair_carry_link_raised: u64,
     pub pair_carry_sent_direct: u64,
@@ -1288,6 +1299,7 @@ pub struct MetricsSnapshot {
     pub group_nack_refused: u64,
     pub pair_ack_confirmed: u64,
     pub pair_ack_unmatched: u64,
+    pub pair_alive_taken: u64,
     pub pair_envelope_opened: u64,
     pub pair_envelope_unknown_pair: u64,
     pub pair_envelope_source_mismatch: u64,

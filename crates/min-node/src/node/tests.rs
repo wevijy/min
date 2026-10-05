@@ -7030,6 +7030,8 @@ mod pair_transfer_node_tests {
     use std::sync::Mutex;
 
     const SEED: [u8; 32] = [0x5E; 32];
+    /// The SPK B opens the transfers with.
+    const OPENED_SPK: [u8; 32] = [0x51; 32];
     /// No Link: the ack goes as a single packet.
     const NO_LINK: [u8; 16] = [0x11; 16];
 
@@ -7101,6 +7103,7 @@ mod pair_transfer_node_tests {
             dest_hash: b.lxmf.hash,
             body,
             accept_until: u64::MAX,
+            x25519_pub: OPENED_SPK,
         };
         let (wire, pair) = split_opened(opened).unwrap();
         (pair.unwrap(), wire)
@@ -7269,15 +7272,105 @@ mod pair_transfer_node_tests {
     }
 
     /// §3.2 step 3: the pair waits with its message for A's bundle.
-    fn hold_at_b(b: &mut Side, a: &Side, pair: CarriedPair, wire: &[u8]) {
+    async fn hold_at_b(b: &mut Side, a: &Side, pair: CarriedPair, wire: &[u8], out: &Capture) {
         super::recv_pair::hold_with_message(
             pair,
             a.lxmf.hash,
             wire,
             NO_LINK,
             true,
+            Clock::real(),
+            out,
             &b.sink,
             &mut b.state,
+        )
+        .await;
+    }
+
+    /// TASK-236: B opened the transfer on its SPK but cannot check A yet,
+    /// so it says the SPK lives instead of acking. At A the receipt takes
+    /// the transfers on that SPK off its misses and confirms no pair.
+    #[tokio::test]
+    async fn a_held_pair_tells_a_its_spk_lives_without_confirming_the_pair() {
+        let clock = Clock::real();
+        let now = clock.unix_ms() / 1000;
+        let mut a = Side::new();
+        let mut b = Side::new();
+        a.state.pairs.registry.start_outbound(
+            b.lxmf.hash,
+            OutboundPair {
+                seed: zeroize::Zeroizing::new(SEED),
+                established_at: now,
+                expires_at: min_ratchet::pair_secret::pair_expires_at(now, u64::MAX),
+                confirmed: false,
+            },
+        );
+        let at = tokio::time::Instant::now();
+        for key in [[1u8; 32], [2u8; 32]] {
+            a.state
+                .pairs
+                .proofs
+                .record_transfer(b.lxmf.hash, key, OPENED_SPK, at);
+        }
+        a.state.pairs.proofs.note_life(&b.lxmf.hash, at);
+        let out = Capture::default();
+
+        for _ in 0..2 {
+            let (pair, wire) = opened_at_b(&a, &b, 1, now);
+            hold_at_b(&mut b, &a, pair, &wire, &out).await;
+        }
+        let sent = std::mem::take(&mut *out.0.lock().unwrap());
+        assert_eq!(sent.len(), 1, "one receipt per interval");
+        let counts = b.metrics.snapshot();
+        assert_eq!(
+            (counts.pair_alive_sent, counts.pair_alive_throttled),
+            (1, 1)
+        );
+        assert_eq!(counts.pair_ack_sent_single, 0, "no pair taken");
+        let receipt = DataPacket::from_bytes(&sent[0]).unwrap();
+        assert_eq!(receipt.context, min_packet::CONTEXT_PAIR_ACK);
+        assert_eq!(
+            receipt.encrypted_token,
+            min_crypto::pair_envelope::pair_alive(&SEED, &OPENED_SPK).to_vec()
+        );
+
+        let from = TransportAddr::Tcp("127.0.0.1:1".parse().unwrap());
+        let gate = PropagationGate::from_config(&crate::config::PropagationConfig::default());
+        super::recv_data::on_nonlink_data(
+            receipt,
+            from,
+            clock,
+            &a.me,
+            &a.lxmf,
+            &None,
+            &gate,
+            &out,
+            &a.sink,
+            &mut a.state,
+        )
+        .await;
+        let counts = a.metrics.snapshot();
+        assert_eq!(
+            (
+                counts.pair_alive_taken,
+                counts.pair_ack_confirmed,
+                counts.pair_ack_unmatched
+            ),
+            (1, 0, 0)
+        );
+        assert!(a
+            .state
+            .pairs
+            .registry
+            .outbound_confirmed(&b.lxmf.hash, now)
+            .is_none());
+        assert!(
+            a.state
+                .pairs
+                .proofs
+                .stale_spks(at + crate::pair_proof::PAIR_PROOF_WAIT)
+                .is_empty(),
+            "two transfers past the wait with life, and no stale SPK"
         );
     }
 
@@ -7305,7 +7398,7 @@ mod pair_transfer_node_tests {
         let id = min_crypto::pair_envelope::pair_id(&SEED);
 
         let (pair, wire) = opened_at_b(&a, &b, 1, now);
-        hold_at_b(&mut b, &a, pair, &wire);
+        hold_at_b(&mut b, &a, pair, &wire, &out).await;
         assert_eq!(b.metrics.snapshot().pair_held, 1);
         assert!(b.state.pairs.registry.inbound(&id).is_none(), "not yet");
 
@@ -7330,7 +7423,7 @@ mod pair_transfer_node_tests {
 
         // Another verified message of A is released; the pair's is not.
         let (pair, _its_wire) = opened_at_b(&a, &b, 1, now);
-        hold_at_b(&mut b, &a, pair, b"the message it rode with");
+        hold_at_b(&mut b, &a, pair, b"the message it rode with", &out).await;
         b.knows(&a);
         let other = min_lxmf::build(&a.me, b.lxmf.hash, now as f64, b"another message");
         release_at_b(&mut b, &a, vec![other], &out).await;
@@ -7343,7 +7436,7 @@ mod pair_transfer_node_tests {
         let impostor = Side::new();
         let mut b = Side::new();
         let (pair, wire) = opened_at_b(&a, &b, 1, now);
-        hold_at_b(&mut b, &a, pair, &wire);
+        hold_at_b(&mut b, &a, pair, &wire, &out).await;
         b.state.path_table.seed(
             a.lxmf.hash,
             min_path::PathEntry {
@@ -7378,7 +7471,7 @@ mod pair_transfer_node_tests {
             crate::held_inbound::SenderKnowledge::Unknown,
         );
         assert_eq!(held, crate::held_inbound::HoldOutcome::Held, "scene");
-        hold_at_b(&mut b, &a, pair, &wire);
+        hold_at_b(&mut b, &a, pair, &wire, &out).await;
 
         let me = Arc::clone(&b.me);
         let later = at + crate::held_inbound::HELD_INBOUND_TTL;

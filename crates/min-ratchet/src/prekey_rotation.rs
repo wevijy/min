@@ -258,6 +258,10 @@ pub struct OpenedOfflineEnvelope {
     /// expires no later (`plans/pq-pair-envelope.md` §3.2 step 5). `0` for
     /// [`PREKEY_EPOCH_LEGACY`], which carries no pair.
     pub accept_until: u64,
+    /// The X25519 public key that opened it: the slot's SPK, the one a
+    /// sender records the transfer on (TASK-236), or the identity's for
+    /// [`PREKEY_EPOCH_LEGACY`].
+    pub x25519_pub: [u8; 32],
 }
 
 /// Ключ эпохи 0 — тот, что выводится из identity-seed'а. Decrypt-only: им
@@ -421,6 +425,7 @@ impl OfflinePrekeyStore {
                     dest_hash,
                     body,
                     accept_until: slot.accept_until(),
+                    x25519_pub: X25519Pub::from(&x_priv).to_bytes(),
                 });
             }
         }
@@ -433,6 +438,7 @@ impl OfflinePrekeyStore {
                 dest_hash,
                 body,
                 accept_until: 0,
+                x25519_pub: legacy.me.public().encryption_pub_bytes(),
             }),
             Err(e) => Err(RatchetError::OfflineEnvelope(format!(
                 "не открылся ни одной живой эпохой (перебрано {tried}) ни ключом эпохи 0: {e}"

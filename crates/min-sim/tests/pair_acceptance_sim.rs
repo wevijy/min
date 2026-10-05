@@ -628,8 +628,9 @@ fn a_pair_forms_over_a_relay_and_carries_the_next_sends() {
         assert_eq!(out.delivered, 2, "seed {seed}: both group messages reach B");
         assert_eq!(
             out.b_data_other_at.len() as u64,
-            b.pair_ack_sent_single,
-            "seed {seed}: B's only DataOther packets are its single-packet acks"
+            b.pair_ack_sent_single + b.pair_alive_sent,
+            "seed {seed}: B's only DataOther packets are its single-packet acks \
+             and its receipts that the SPK lives (TASK-236)"
         );
         assert_eq!(
             a.pair_ack_confirmed, 1,
@@ -662,13 +663,15 @@ fn a_pair_forms_over_a_relay_and_carries_the_next_sends() {
 
 /// (г) The first ack is lost on the hop R → A: the next send carries the
 /// pair again, B acks it again, and the sends after it go as one packet.
-/// Delivered 3 of 3, one pair confirmed, two acks from B.
+/// Delivered 3 of 3, one pair confirmed, two acks from B. B holds the first
+/// carry for A's bundle and says its SPK lives before it acks (TASK-236),
+/// so the hook takes two packets: that receipt, then the ack.
 #[test]
 fn a_lost_first_ack_is_repeated_on_the_next_carry() {
     let toml = scene_g();
     for seed in 1..=3 {
         let out = run_scene(seed, &toml, |net| {
-            net.drop_pkts_to_with_ctx(NodeId(A), PktCtx::DataOther, 1)
+            net.drop_pkts_to_with_ctx(NodeId(A), PktCtx::DataOther, RECEIPT_THEN_ACK)
         });
         let a = &out.metrics[A as usize];
         let b = &out.metrics[B as usize];
@@ -691,8 +694,9 @@ fn a_lost_first_ack_is_repeated_on_the_next_carry() {
         );
         assert_eq!(out.delivered, 3, "seed {seed}: all three messages reach B");
         assert_eq!(
-            out.data_other_lost_to_a, 1,
-            "seed {seed}: the hook lost exactly one packet on its way to A"
+            (out.data_other_lost_to_a, b.pair_alive_sent),
+            (RECEIPT_THEN_ACK as u32, 1),
+            "seed {seed}: the hook lost B's receipt and its first ack on their way to A"
         );
         assert_eq!(
             b.pair_ack_sent_single, 2,
@@ -708,8 +712,9 @@ fn a_lost_first_ack_is_repeated_on_the_next_carry() {
         );
         assert_eq!(
             out.b_data_other_at.len() as u64,
-            b.pair_ack_sent_single,
-            "seed {seed}: B's only DataOther packets are its single-packet acks"
+            b.pair_ack_sent_single + b.pair_alive_sent,
+            "seed {seed}: B's only DataOther packets are its single-packet acks \
+             and its receipts that the SPK lives (TASK-236)"
         );
         let second_ack = *out.b_data_other_at.last().expect("B acked");
         assert!(
@@ -858,8 +863,8 @@ fn lost_proofs_bring_a_false_verdict_and_a_duplicate_delivered_once() {
             assert_eq!(out.delivered, 2, "seed {seed}: each message once at B");
             assert_eq!(
                 out.b_data_other_at.len() as u64,
-                b.pair_ack_sent_single,
-                "seed {seed}: B's only DataOther packets are its acks"
+                b.pair_ack_sent_single + b.pair_alive_sent,
+                "seed {seed}: B's only DataOther packets are its acks and receipts"
             );
             if lose_proofs {
                 assert_eq!(
@@ -1615,13 +1620,18 @@ fn scene_ack_over_a_link() -> String {
         )
 }
 
+/// What the hooks of (г) and (о) take on the way to A to lose B's first ack:
+/// B holds the first carry for A's bundle and sends its receipt that the
+/// SPK lives first (TASK-236).
+const RECEIPT_THEN_ACK: usize = 2;
+
 /// (о) An ack lost on its first way rides the next Link A raises to B.
 #[test]
 fn a_lost_ack_rides_the_next_link_a_raises() {
     let toml = scene_ack_over_a_link();
     for seed in 1..=3 {
         let out = run_scene(seed, &toml, |net| {
-            net.drop_pkts_to_with_ctx(NodeId(A), PktCtx::DataOther, 1)
+            net.drop_pkts_to_with_ctx(NodeId(A), PktCtx::DataOther, RECEIPT_THEN_ACK)
         });
         let a = &out.metrics[A as usize];
         let b = &out.metrics[B as usize];
@@ -1641,7 +1651,11 @@ fn a_lost_ack_rides_the_next_link_a_raises() {
             out.a_lxmf_frames,
         );
         assert_eq!(out.delivered, 2, "seed {seed}");
-        assert_eq!(out.data_other_lost_to_a, 1, "seed {seed}: the ack lost");
+        assert_eq!(
+            (out.data_other_lost_to_a, b.pair_alive_sent),
+            (RECEIPT_THEN_ACK as u32, 1),
+            "seed {seed}: the receipt and the ack lost"
+        );
         assert_eq!(
             (b.pair_reack_sent_link, b.pair_ack_sent_single),
             (1, 1),
@@ -2293,10 +2307,11 @@ fn an_honest_writer_gets_its_share_among_eight_that_ask_without_end() {
 /// and the last two windows apart or more, and every member a writer added
 /// receives its message. The ceiling is kept above one bundle per asker:
 /// below it the askers told "busy" all come back as the window opens
-/// (TASK-235). That every member is added is not asserted: a member that
-/// cannot yet verify a writer leaves its carrying envelopes unacked, the
-/// writer finds the member's SPK stale, and only part B from the member
-/// itself — which this scene never serves — clears it (TASK-236).
+/// (TASK-235). Every member is added too: a member that cannot yet verify a
+/// writer leaves its carrying envelopes unacked, but says its SPK opened
+/// them, so the writer does not find the SPK stale (TASK-236). Before the
+/// receipt that took ≈4 runs in 30, and only part B from the member itself
+/// — which this scene never serves — cleared it.
 #[test]
 fn two_writers_under_their_budgets_share_the_nodes_ceiling_over_windows() {
     let scene = ServeScene {
@@ -2321,6 +2336,12 @@ fn two_writers_under_their_budgets_share_the_nodes_ceiling_over_windows() {
             m.pair_spk_stale
         );
     }
+    let alive_sent: u64 = out.metrics.iter().map(|m| m.pair_alive_sent).sum();
+    let alive_taken: u64 = writers
+        .iter()
+        .map(|w| out.metrics[*w as usize].pair_alive_taken)
+        .sum();
+    println!("receipts sent={alive_sent} taken by writers={alive_taken}");
     println!("delivered={:?}", out.delivered_at);
     for binds in &out.binds_at {
         assert_eq!(binds.len(), 8, "every member's bundle");
@@ -2332,8 +2353,8 @@ fn two_writers_under_their_budgets_share_the_nodes_ceiling_over_windows() {
     }
     for (i, &w) in writers.iter().enumerate() {
         let delivered = out.delivered_at.iter().filter(|(_, by)| *by == w).count();
-        assert!(out.joined[i] > 0, "writer {w} added nobody");
-        assert_eq!(delivered, out.joined[i], "writer {w}'s members");
+        assert_eq!(out.joined[i], 8, "writer {w} added every member");
+        assert_eq!(delivered, 8, "writer {w}'s members");
         assert_eq!(out.metrics[w as usize].opportunistic_dropped_expired, 0);
     }
 }

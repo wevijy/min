@@ -459,15 +459,24 @@ pub(super) async fn on_link_data<T: Transport>(
 }
 
 /// TASK-170 §3.3 at A: an ack confirms the outbound pair it names, whoever
-/// sent it — only the seed's holder can make its tag.
+/// sent it — only the seed's holder can make its tag. TASK-236: the same
+/// context carries B's receipt that the SPK of a transfer lives; it takes
+/// that SPK's transfers off its misses and confirms nothing.
 fn take_pair_ack(ack: &[u8], events_tx: &Option<EventSink>, state: &mut NodeLoopState) {
-    let counter = match state.pairs.registry.confirm_ack(ack) {
-        Some(peer) => {
-            // §7.3: the resend backoff starts over on an ack.
-            state.pairs.proofs.note_ack(&peer);
-            crate::pair_intake::PairCounter::AckConfirmed
-        }
-        None => crate::pair_intake::PairCounter::AckUnmatched,
+    use crate::pair_intake::PairCounter;
+    let pairs = &mut state.pairs;
+    let counter = if let Some(peer) = pairs.registry.confirm_ack(ack) {
+        // §7.3: the resend backoff starts over on an ack.
+        pairs.proofs.note_ack(&peer);
+        PairCounter::AckConfirmed
+    } else if let Some((peer, spk)) = pairs
+        .registry
+        .alive_spk(ack, |peer| pairs.proofs.transfer_spks(peer))
+    {
+        pairs.proofs.note_alive(&peer, &spk);
+        PairCounter::AliveTaken
+    } else {
+        PairCounter::AckUnmatched
     };
     if let Some(sink) = events_tx {
         sink.note_pair(counter);

@@ -662,6 +662,15 @@ secret and cannot be forged without the seed.
 
 The sender seals single packets under a pair only after its ack.
 
+**Alive receipt.** A recipient that opened a transfer but takes no pair from
+it — it cannot verify the sender yet, or refused the pair — answers
+`pair_id ‖ HKDF(ikm = pair_seed, salt = spk, info = "min-pair-alive-v1",
+L = 16)`, where `spk` is the X25519 public key of the prekey slot that opened
+the envelope. It has the ack's length, context and route, and confirms no
+pair. The sender takes it as proof that this SPK lives: transfers on it stop
+counting toward a stale SPK. It goes at most once per `PAIR_REACK_MIN_MS` per
+sender, never to a sender blocked in any group, and never for epoch 0.
+
 **Lifetime.** A pair expires at
 `min(established_at + PAIR_LIFETIME_SECS, accept_until)`. `PAIR_LIFETIME_SECS`
 is `T + G` ([prekey-rotation.md](prekey-rotation.md) §2), and `accept_until`

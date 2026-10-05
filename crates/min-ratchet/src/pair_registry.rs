@@ -19,7 +19,8 @@
 use std::collections::HashMap;
 
 use min_crypto::pair_envelope::{
-    pair_ack, pair_ack_matches, pair_id, pair_seeds_equal, PAIR_ACK_LEN, PAIR_ID_LEN, PAIR_SEED_LEN,
+    pair_ack, pair_ack_matches, pair_alive_matches, pair_id, pair_seeds_equal, PAIR_ACK_LEN,
+    PAIR_ID_LEN, PAIR_SEED_LEN,
 };
 use min_identity::ADDRESS_LEN;
 use thiserror::Error;
@@ -422,6 +423,29 @@ impl PairRegistry {
         self.confirm_outbound(&peer, ack).then_some(peer)
     }
 
+    /// TASK-236: the peer and the SPK a receipt from B names — B opened a
+    /// transfer under an outbound pair on that SPK but took no pair. The
+    /// SPK is one of `spks_of(peer)`, the ones the transfers went on.
+    /// Confirms nothing.
+    pub fn alive_spk(
+        &self,
+        receipt: &[u8],
+        spks_of: impl Fn(&Address) -> Vec<[u8; 32]>,
+    ) -> Option<(Address, [u8; 32])> {
+        if receipt.len() != PAIR_ACK_LEN {
+            return None;
+        }
+        self.outbound.iter().find_map(|(peer, pairs)| {
+            let held = pairs
+                .iter()
+                .find(|held| pair_id(&held.seed)[..] == receipt[..PAIR_ID_LEN])?;
+            let spk = spks_of(peer)
+                .into_iter()
+                .find(|spk| pair_alive_matches(receipt, &held.seed, spk))?;
+            Some((*peer, spk))
+        })
+    }
+
     /// The newest confirmed pair to `peer` still usable at `now`.
     pub fn outbound_confirmed(&self, peer: &Address, now: u64) -> Option<&OutboundPair> {
         self.outbound
@@ -608,7 +632,7 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use min_crypto::pair_envelope::PAIR_ACK_LEN;
+    use min_crypto::pair_envelope::{pair_alive, PAIR_ACK_LEN};
 
     const NOW: u64 = 1_800_000_000;
     const DAY: u64 = 24 * 60 * 60;
@@ -673,6 +697,36 @@ mod tests {
         assert_eq!(reg.confirm_ack(&pair_ack(&seed(3))), None);
         assert!(reg.outbound_confirmed(&addr(1), NOW).is_none());
         assert!(!reg.take_dirty());
+    }
+
+    /// TASK-236: a receipt names the peer and the SPK it opened on, among
+    /// the candidates the caller gives; it confirms nothing.
+    #[test]
+    fn a_receipt_names_its_peer_and_spk_and_confirms_nothing() {
+        const SPK: [u8; 32] = [0x51; 32];
+        const OTHER_SPK: [u8; 32] = [0x52; 32];
+        let mut reg = PairRegistry::default();
+        reg.start_outbound(addr(1), outbound(1, NOW));
+        reg.start_outbound(addr(2), outbound(2, NOW));
+        reg.take_dirty();
+        let spks = |peer: &Address| {
+            if *peer == addr(2) {
+                vec![OTHER_SPK, SPK]
+            } else {
+                Vec::new()
+            }
+        };
+        let receipt = pair_alive(&seed(2), &SPK);
+        assert_eq!(reg.alive_spk(&receipt, spks), Some((addr(2), SPK)));
+        assert!(reg.outbound_confirmed(&addr(2), NOW).is_none());
+        assert!(!reg.take_dirty());
+        assert_eq!(
+            reg.alive_spk(&pair_alive(&seed(2), &[0x53; 32]), spks),
+            None
+        );
+        assert_eq!(reg.alive_spk(&pair_alive(&seed(1), &SPK), spks), None);
+        assert_eq!(reg.alive_spk(&pair_ack(&seed(2)), spks), None);
+        assert_eq!(reg.alive_spk(&receipt[..PAIR_ACK_LEN - 1], spks), None);
     }
 
     #[test]

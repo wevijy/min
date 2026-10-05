@@ -48,6 +48,7 @@ const HINT_MASK_INFO: &[u8] = b"min-pair-hint-v1";
 const PAIR_KEY_INFO: &[u8] = b"min-pair-key-v1";
 const ENVELOPE_KEY_INFO: &[u8] = b"min-pair-envelope-v1";
 const PAIR_ACK_INFO: &[u8] = b"min-pair-ack-v1";
+const PAIR_ALIVE_INFO: &[u8] = b"min-pair-alive-v1";
 
 #[derive(Debug, Error)]
 pub enum PairEnvelopeError {
@@ -165,6 +166,25 @@ pub fn pair_ack(pair_seed: &[u8; PAIR_SEED_LEN]) -> [u8; PAIR_ACK_LEN] {
 pub fn pair_ack_matches(ack: &[u8], pair_seed: &[u8; PAIR_SEED_LEN]) -> bool {
     // Length is public; only the content comparison needs constant time.
     ack.len() == PAIR_ACK_LEN && bool::from(ack.ct_eq(&pair_ack(pair_seed)))
+}
+
+/// TASK-236: the receipt a recipient sends when it opened a transfer on
+/// its SPK `spk` but cannot take the pair yet — it cannot check the sender,
+/// or refused the pair. It says the SPK lives and confirms no pair: the
+/// pair id and a MAC under the seed, salted with `spk`, as long as an ack
+/// so a relay cannot tell the two apart.
+pub fn pair_alive(pair_seed: &[u8; PAIR_SEED_LEN], spk: &[u8; 32]) -> [u8; PAIR_ACK_LEN] {
+    let tag = derive_array::<PAIR_ACK_TAG_LEN>(pair_seed, Some(spk), PAIR_ALIVE_INFO);
+    let mut receipt = [0u8; PAIR_ACK_LEN];
+    receipt[..PAIR_ID_LEN].copy_from_slice(&pair_id(pair_seed));
+    receipt[PAIR_ID_LEN..].copy_from_slice(&tag[..]);
+    receipt
+}
+
+/// Whether `receipt` says the transfer under `pair_seed` opened on `spk`,
+/// in constant time.
+pub fn pair_alive_matches(receipt: &[u8], pair_seed: &[u8; PAIR_SEED_LEN], spk: &[u8; 32]) -> bool {
+    receipt.len() == PAIR_ACK_LEN && bool::from(receipt.ct_eq(&pair_alive(pair_seed, spk)))
 }
 
 /// Seed equality in constant time: a repeated transfer under a known pair id
@@ -440,6 +460,38 @@ mod tests {
         let mut long = ack.to_vec();
         long.push(0);
         assert!(!pair_ack_matches(&long, &SEED));
+    }
+
+    /// TASK-236: the receipt names the pair and the SPK that opened it, and
+    /// is never an ack: same length, its own tag.
+    #[test]
+    fn a_receipt_names_the_pair_and_its_spk_and_is_no_ack() {
+        const SPK: [u8; 32] = [0x51; 32];
+        let receipt = pair_alive(&SEED, &SPK);
+        assert_eq!(receipt.len(), PAIR_ACK_LEN);
+        assert_eq!(&receipt[..PAIR_ID_LEN], &pair_id(&SEED)[..]);
+        let tag = derive_array::<16>(&SEED, Some(&SPK), b"min-pair-alive-v1");
+        assert_eq!(
+            &receipt[PAIR_ID_LEN..],
+            &tag[..],
+            "tag = HKDF(seed, spk, alive info)"
+        );
+        assert!(pair_alive_matches(&receipt, &SEED, &SPK));
+        assert!(
+            !pair_alive_matches(&receipt, &SEED, &[0x52; 32]),
+            "another SPK"
+        );
+        assert!(!pair_alive_matches(&receipt, &OTHER_SEED, &SPK));
+        assert!(
+            !pair_ack_matches(&receipt, &SEED),
+            "a receipt confirms nothing"
+        );
+        assert!(!pair_alive_matches(&pair_ack(&SEED), &SEED, &SPK));
+        assert!(!pair_alive_matches(
+            &receipt[..PAIR_ACK_LEN - 1],
+            &SEED,
+            &SPK
+        ));
     }
 
     #[test]

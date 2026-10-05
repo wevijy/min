@@ -81,6 +81,10 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
         T0 + PREKEY_ROTATION_PERIOD_SECS + PREKEY_GRACE_SECS,
         "a pair transferred under this slot expires with it (§3.2 step 5)"
     );
+    assert_eq!(
+        opened.x25519_pub, epoch1.x25519_pub,
+        "TASK-236: the SPK the sender records the transfer on"
+    );
 
     // ── Срок ещё не вышел ⇒ ротации НЕТ. Отрицательная половина расписания:
     //    без неё «ротируется по сроку» неотличимо от «ротируется всегда». ──
@@ -132,6 +136,14 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
             .expect("свежий ключ")
             .epoch,
         2
+    );
+    assert_eq!(
+        store
+            .open_offline_envelope(leg(), &env2)
+            .expect("свежий ключ")
+            .x25519_pub,
+        epoch2.x25519_pub,
+        "each slot names its own SPK"
     );
 
     // ── Внутри grace, на шаг до конца: полоть всё ещё нечего ──
@@ -260,6 +272,7 @@ fn epoch_zero_stays_decrypt_only_through_the_store() {
     );
     assert_eq!(opened.body, b"parked-on-node");
     assert_eq!(opened.accept_until, 0, "epoch 0 bounds no pair");
+    assert_eq!(opened.x25519_pub, legacy_x, "opened by the identity key");
 
     // Объявляется при этом НЕ она: текущая эпоха — своя, и после ротации тоже.
     assert_ne!(store.current().mlkem_ek, legacy_ek);
