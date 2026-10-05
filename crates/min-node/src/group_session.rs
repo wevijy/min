@@ -183,6 +183,11 @@ fn my_lxmf_dest_hash_for_owner(me: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
 /// список спамеров, и всё ещё единицы килобайт blob'а.
 pub const MAX_LWW_TABLE_ENTRIES: usize = 256;
 
+/// `GROUP-BLOCK-SAME-MS-UNBLOCK-LOST`: one step of the node clock
+/// (`Clock::unix_secs_f64` counts milliseconds), by which an own block action
+/// is stamped past the stored LWW ts.
+const OWN_BLOCK_TS_STEP_SECS: f64 = 0.001;
+
 /// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: освободить место под НОВУЮ
 /// запись LWW-таблицы, сняв самые старые по `ts`.
 ///
@@ -5523,6 +5528,28 @@ impl GroupRegistry {
             .is_some_and(|e| e.blocked.get(dest_hash).is_some_and(|(b, _)| *b))
     }
 
+    /// The LWW token for a block/unblock issued by this node at `now_secs`.
+    ///
+    /// `GROUP-BLOCK-SAME-MS-UNBLOCK-LOST`: the clock ticks in milliseconds, and
+    /// on an equal ts [`Self::apply_member_block`] keeps the block, so an
+    /// unblock issued in the block's millisecond was a silent no-op. The same
+    /// went for a stored ts ahead of our clock (a peer's, within the skew cap).
+    /// The own action is the latest one by construction, so it is stamped one
+    /// clock step past the stored ts.
+    pub fn own_member_block_ts(
+        &self,
+        group_id: &[u8],
+        target: &[u8; ADDRESS_LEN],
+        now_secs: f64,
+    ) -> f64 {
+        let stored_ts = self
+            .groups
+            .get(group_id)
+            .and_then(|e| e.blocked.get(target))
+            .map_or(f64::NEG_INFINITY, |(_, ts)| *ts);
+        now_secs.max(stored_ts + OWN_BLOCK_TS_STEP_SECS)
+    }
+
     /// Whether `dest` is a known member of any group held here, by the rule
     /// of [`Self::known_member_dests`]: the `CoMember` trust of a pair
     /// sender (`plans/pq-pair-envelope.md` §6).
@@ -7444,6 +7471,44 @@ mod tests {
             reg.is_blocked(&gid, &target),
             "stale unblock не разблокировал"
         );
+    }
+
+    #[test]
+    fn own_unblock_in_the_same_millisecond_as_the_block_takes_effect() {
+        // `GROUP-BLOCK-SAME-MS-UNBLOCK-LOST`: the local admin blocks and then
+        // unblocks within one clock millisecond. On an equal ts the tiebreak
+        // keeps the block, so the unblock must be stamped past the stored ts.
+        let (_o, mut reg, mut store, gid, owner_dest, _m) = roles_setup();
+        let target = [0x72u8; ADDRESS_LEN];
+        let now = 1_000.0;
+        let block_ts = reg.own_member_block_ts(&gid, &target, now);
+        reg.apply_member_block(
+            &gid,
+            &owner_dest,
+            &owner_dest,
+            &target,
+            true,
+            block_ts,
+            &mut store,
+        )
+        .unwrap();
+        let unblock_ts = reg.own_member_block_ts(&gid, &target, now);
+        assert!(unblock_ts > block_ts, "the next own action must dominate");
+        assert_eq!(
+            reg.apply_member_block(
+                &gid,
+                &owner_dest,
+                &owner_dest,
+                &target,
+                false,
+                unblock_ts,
+                &mut store
+            )
+            .unwrap(),
+            Some(false),
+            "the own unblock in the same millisecond must apply"
+        );
+        assert!(!reg.is_blocked(&gid, &target));
     }
 
     #[test]

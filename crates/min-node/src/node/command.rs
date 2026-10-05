@@ -2808,7 +2808,8 @@ async fn dispatch_member_block<T: Transport>(
     let actor_identity = me.public().hash();
     // S6c: единый ts для self-apply и fan-out ⇒ узлы сходятся к идентичному
     // `(blocked, ts)` (LWW). Подписывается внутри build_member_block.
-    let now_f64 = clock.unix_secs_f64();
+    let now_f64 =
+        group_registry.own_member_block_ts(&group_id, &member_dest_hash, clock.unix_secs_f64());
     let applied = match group_registry.apply_member_block(
         &group_id,
         &actor_dest,
