@@ -94,6 +94,22 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   recording of such a Link opens once X25519 falls ("harvest now, decrypt
   later"), unless the content brings its own hybrid layer, as the version-3
   envelope that hands a peer its first pair does.
+- **Routes can be forged; messages cannot.** An announce is signed with
+  Ed25519 only: the post-quantum key (an ML-DSA-65 signature is 3309 B) does
+  not ride the periodic announce, to keep it at two BLE fragments. For an
+  address a node has not verified yet, an announce is an unchecked hint that
+  "the path goes through me", and anyone can send one today. For a verified
+  peer, the announce must match its address and keys, so forging it takes
+  breaking Ed25519 — within reach of a future quantum attacker. Either way,
+  a forged route lets the attacker drop or delay messages and observe
+  metadata — who talks to whom, when, and how much. It does not let them
+  read or alter content, nor pass as the peer: messages travel under the
+  hybrid pair envelope or an upgraded Link, and a peer's keys come in a
+  bundle signed with Ed25519 and ML-DSA-65. Any relay on the path can drop
+  and observe the same way. A one-to-one message without a proof of
+  delivery is retried, through a propagation node among other paths.
+  Tracked as
+  `SLIM-ANNOUNCE-PQ-SIGNATURE`; refused for now on size.
 - **The message database is encrypted only when a device key exists.** On
   Android the whole `messages.db` is encrypted with SQLCipher under a key
   derived from the device key that the Android Keystore protects. A store
