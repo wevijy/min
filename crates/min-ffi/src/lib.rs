@@ -236,13 +236,14 @@ pub enum FfiError {
     IntroCardExpired(String),
 }
 
-/// `ONBOARD-1`: only an expired pre-key gets its own variant; every other
-/// rejection stays `InvalidArgument`, as before.
+/// `ONBOARD-1`: an expired pre-key gets its own variant, and a failed local
+/// write is `Store` (TASK-190: the card was fine, this phone could not keep
+/// it). Every other rejection is about the card and stays `InvalidArgument`.
 fn intro_card_error_to_ffi(err: min_node::pq_bundle_session::IntroCardError) -> FfiError {
+    use min_node::pq_bundle_session::IntroCardError as E;
     match err {
-        min_node::pq_bundle_session::IntroCardError::Expired { .. } => {
-            FfiError::IntroCardExpired(err.to_string())
-        }
+        E::Expired { .. } => FfiError::IntroCardExpired(err.to_string()),
+        E::Store(_) => FfiError::Store(err.to_string()),
         other => FfiError::InvalidArgument(other.to_string()),
     }
 }
@@ -6962,14 +6963,17 @@ mod intro_card_error_tests {
     }
 
     #[test]
-    fn other_intro_card_rejections_stay_invalid_argument() {
-        for err in [
-            IntroCardError::Malformed("short".into()),
-            IntroCardError::Store("disk".into()),
-        ] {
-            let mapped = intro_card_error_to_ffi(err);
-            assert!(matches!(mapped, FfiError::InvalidArgument(_)), "{mapped:?}");
-        }
+    fn card_rejections_stay_invalid_argument() {
+        let mapped = intro_card_error_to_ffi(IntroCardError::Malformed("short".into()));
+        assert!(matches!(mapped, FfiError::InvalidArgument(_)), "{mapped:?}");
+    }
+
+    /// TASK-190: a failed local write is not a bad card; the UI tells them
+    /// apart only by the variant.
+    #[test]
+    fn local_store_failure_is_not_a_card_rejection() {
+        let mapped = intro_card_error_to_ffi(IntroCardError::Store("disk".into()));
+        assert!(matches!(mapped, FfiError::Store(_)), "{mapped:?}");
     }
 }
 

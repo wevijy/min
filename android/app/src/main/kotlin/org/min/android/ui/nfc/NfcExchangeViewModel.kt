@@ -298,15 +298,21 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             },
             onFailure = { e ->
                 Timber.w(e, "nfc: визитка отвергнута")
-                // Card-level rejections arrive as InvalidArgument (lib.rs
-                // `intro_card_error_to_ffi`); anything else is local.
-                val notice = when (e) {
-                    is FfiException.IntroCardExpired -> NfcNotice.Expired
-                    is FfiException.InvalidArgument -> NfcNotice.Rejected(e.message ?: "rejected")
-                    else -> NfcNotice.ImportFailed
-                }
-                _state.value = _state.value.copy(notice = notice, progress = null)
+                _state.value = _state.value.copy(notice = importFailureNotice(e), progress = null)
             },
         )
     }
+}
+
+/**
+ * TASK-190: what the user is told when `intro_card_import` fails. Card-level
+ * rejections arrive as `InvalidArgument`, an expired pre-key as
+ * `IntroCardExpired`, and a failed local write as `Store` (lib.rs
+ * `intro_card_error_to_ffi`); everything but the first two is about this
+ * phone, not the card.
+ */
+internal fun importFailureNotice(e: Throwable): NfcNotice = when (e) {
+    is FfiException.IntroCardExpired -> NfcNotice.Expired
+    is FfiException.InvalidArgument -> NfcNotice.Rejected(e.message ?: "rejected")
+    else -> NfcNotice.ImportFailed
 }
