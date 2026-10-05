@@ -217,6 +217,9 @@ pub struct RelayState {
     owner_busy: HashMap<[u8; ADDRESS_LEN], Instant>,
     /// Questions to members of shared groups (§3.0, order item 3).
     pub members: crate::member_pull::MemberPulls,
+    /// Peers a 1-1 send waits on for their bundle, since when
+    /// (`FIRST-SEND-NEVER-ASKS-STORAGE-NODE`).
+    send_waits: HashMap<[u8; ADDRESS_LEN], Instant>,
 }
 
 impl RelayState {
@@ -231,6 +234,27 @@ impl RelayState {
     /// `node` took the push of part B with `digest`.
     pub fn note_pushed(&mut self, node: [u8; ADDRESS_LEN], digest: [u8; 32]) {
         self.pushed.insert(node, digest);
+    }
+
+    /// A 1-1 send to `peer` waits for its bundle from `now`; an earlier
+    /// start of the same wait is kept.
+    pub fn note_send_waits(&mut self, peer: [u8; ADDRESS_LEN], now: Instant) {
+        self.send_waits.entry(peer).or_insert(now);
+    }
+
+    /// Since when a 1-1 send to `peer` waits for its bundle.
+    pub fn send_waits_since(&self, peer: &[u8; ADDRESS_LEN]) -> Option<Instant> {
+        self.send_waits.get(peer).copied()
+    }
+
+    /// The peers a 1-1 send waits on for their bundle.
+    pub fn send_waiters(&self) -> impl Iterator<Item = &[u8; ADDRESS_LEN]> {
+        self.send_waits.keys()
+    }
+
+    /// The 1-1 sends to `peer` wait for its bundle no more.
+    pub fn end_send_wait(&mut self, peer: &[u8; ADDRESS_LEN]) {
+        self.send_waits.remove(peer);
     }
 
     /// Whether the storage node may be asked about `peer` at `now`: never
@@ -687,5 +711,18 @@ mod tests {
         relay.note_owner_busy(peer, t0, t0 + Duration::from_secs(5));
         assert!(relay.is_owner_busy(&peer, t0 + Duration::from_secs(4)));
         assert!(!relay.is_owner_busy(&peer, t0 + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_send_wait_keeps_its_first_start_until_it_ends() {
+        let mut relay = RelayState::default();
+        let peer = [0x32; ADDRESS_LEN];
+        let t0 = Instant::now();
+        relay.note_send_waits(peer, t0);
+        relay.note_send_waits(peer, t0 + Duration::from_secs(20));
+        assert_eq!(relay.send_waits_since(&peer), Some(t0));
+        assert_eq!(relay.send_waiters().collect::<Vec<_>>(), vec![&peer]);
+        relay.end_send_wait(&peer);
+        assert_eq!(relay.send_waits_since(&peer), None);
     }
 }

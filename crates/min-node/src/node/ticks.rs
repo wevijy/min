@@ -478,7 +478,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
             &mut state.ratchet_registry,
             transport,
             &mut state.pending_ratchet_links,
-            &state.bundle_relay,
+            &mut state.bundle_relay,
             &mut state.bundle_pulls,
             events_tx,
             &mut state.store,

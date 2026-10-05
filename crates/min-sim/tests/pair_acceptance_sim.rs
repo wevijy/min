@@ -1542,6 +1542,80 @@ fn a_bundle_held_only_by_the_node_reaches_a_peer_offline_past_t() {
     }
 }
 
+/// `FIRST-SEND-NEVER-ASKS-STORAGE-NODE`: A and B share no group, and A never
+/// pulled B's bundle. B syncs with the storage node at start, which pushes
+/// its bundle there, and goes offline at 60 s; A sends B its first 1-1 at
+/// 120 s. The scene ends at 590 s, before B could come back at 600 s.
+const SCENE_FIRST_SEND: &str = r#"
+schema_version = 1
+name = "first_send_bundle_at_the_node"
+seed = 1
+nodes = 3
+duration_ms = 590000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "tcp_lan"
+
+[workload]
+kind = "none"
+
+[propagation]
+enabled = true
+node = 1
+clients = [0, 2]
+
+[[schedule]]
+at_ms = 60000
+action = "node_offline"
+node = 2
+
+[[schedule]]
+at_ms = 120000
+action = "send"
+node = 0
+peer = 2
+payload_bytes = 64
+
+[node_config]
+self_announce_interval_secs = 5
+relay = [1]
+"#;
+
+/// A's first send to an offline B waits for B's bundle, so after the direct
+/// pull stalls A asks the storage node, and the bundle binds while B is
+/// still away.
+#[test]
+fn a_first_send_to_an_offline_peer_asks_the_storage_node() {
+    for seed in 1..=3 {
+        let out = run_scene(seed, SCENE_FIRST_SEND, |_| {});
+        let a = &out.metrics[A as usize];
+        println!(
+            "seed {seed}: cached asked={} cached bound={} direct pulls={} pull timeouts={}+{} \
+             offline no prekey={} node unreachable={} stored at the node={} delivered={}",
+            a.bundle_cached_asked,
+            a.bundle_cached_bound,
+            a.pq_bundle_pull_started,
+            a.pq_bundle_pull_timeout_handshake,
+            a.pq_bundle_pull_timeout_transfer,
+            a.offline_seal_no_prekey,
+            a.offline_seal_node_unreachable,
+            out.metrics[1].prop_ingest_stored,
+            out.delivered_one_to_one,
+        );
+        assert!(
+            a.bundle_cached_asked >= 1,
+            "seed {seed}: the storage node was asked"
+        );
+        assert!(
+            a.bundle_cached_bound >= 1,
+            "seed {seed}: B's bundle bound before B came back"
+        );
+    }
+}
+
 /// (к): the Welcome at 30 s is A's first carrying envelope, and B, which
 /// knows no bundle of A yet, holds it with its pair while it pulls A's
 /// bundle; five group messages follow at 40–60 s, the scene to 120 s.

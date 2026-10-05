@@ -97,6 +97,7 @@ async fn take_answer<T: Transport>(
                 super::note_part_b_from_owner(peer, state);
             }
             super::release_bundle_wait(peer, me, transport, events_tx, now_ms, state).await;
+            super::resume_send_after_bundle(peer, me, transport, events_tx, state).await;
         }
         Err(e) => {
             note_bind_refused(events_tx, &e);
@@ -258,14 +259,16 @@ pub(super) async fn ask_storage_node<T: Transport>(
 }
 
 /// The peers that wait for their bundle, once each: for a send under a
-/// pair, for a send held until the bundle seals it, or for the bundle to
-/// verify a message held from them.
+/// pair, for a send held until the bundle seals it, for a 1-1 send that
+/// needs a secure session, or for the bundle to verify a message held from
+/// them.
 fn waiting_peers(state: &NodeLoopState) -> Vec<[u8; ADDRESS_LEN]> {
     let mut peers: Vec<[u8; ADDRESS_LEN]> = state
         .pairs
         .wait
         .peers()
         .chain(state.blocked_sends.keys())
+        .chain(state.bundle_relay.send_waiters())
         .copied()
         .chain(state.awaiting_sender_bundle.senders())
         .collect();
@@ -278,7 +281,27 @@ fn waiting_peers(state: &NodeLoopState) -> Vec<[u8; ADDRESS_LEN]> {
 fn waits(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> bool {
     state.pairs.wait.holds(peer)
         || state.blocked_sends.contains_key(peer)
+        || state.bundle_relay.send_waits_since(peer).is_some()
         || state.awaiting_sender_bundle.since(peer).is_some()
+}
+
+/// Ends the 1-1 send waits that are over: the peer bound, or no send to it
+/// waits for a session any more.
+pub(super) fn end_finished_send_waits(state: &mut NodeLoopState) {
+    let over: Vec<[u8; ADDRESS_LEN]> = state
+        .bundle_relay
+        .send_waiters()
+        .filter(|peer| {
+            matches!(
+                pq_readiness(peer, &state.path_table, &state.store),
+                PqReadiness::Bound(_)
+            ) || !super::send_waits_for_session(state, peer)
+        })
+        .copied()
+        .collect();
+    for peer in over {
+        state.bundle_relay.end_send_wait(&peer);
+    }
 }
 
 /// Whether the wait for `peer` is past its owner (§3.0 order item 1): no
@@ -291,6 +314,7 @@ fn past_owner(peer: &[u8; ADDRESS_LEN], now: tokio::time::Instant, state: &NodeL
         .progress_at(peer)
         .or_else(|| state.awaiting_sender_bundle.since(peer))
         .or_else(|| state.blocked_since.get(peer).copied())
+        .or_else(|| state.bundle_relay.send_waits_since(peer))
         .map_or(std::time::Duration::ZERO, |at| {
             now.saturating_duration_since(at)
         });

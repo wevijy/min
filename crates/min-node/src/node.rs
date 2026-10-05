@@ -6144,7 +6144,7 @@ async fn begin_secure_establish<T: Transport>(
     ratchet_registry: &mut RatchetRegistry,
     transport: &T,
     pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
-    bundle_relay: &crate::bundle_relay::RelayState,
+    bundle_relay: &mut crate::bundle_relay::RelayState,
     bundle_pulls: &mut HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     events_tx: &Option<EventSink>,
     store: &mut min_store::Store,
@@ -6175,6 +6175,9 @@ async fn begin_secure_establish<T: Transport>(
                 dest = %hex::encode(dest_hash),
                 "A4: личность пира не проверена — сперва PQ-бандл, handshake после"
             );
+            // The storage node is asked about it too once the owner is past
+            // (`FIRST-SEND-NEVER-ASKS-STORAGE-NODE`).
+            bundle_relay.note_send_waits(dest_hash, tokio::time::Instant::now());
             // Подъём secure-сессии затевается ради отправки ⇒ пре-ключ
             // адресата понадобится, когда он уйдёт в офлайн.
             let noted = note_prekey_intent(store, dest_hash, PullIntent::ToSend);
@@ -6191,8 +6194,24 @@ async fn begin_secure_establish<T: Transport>(
             .await;
             SecureEstablishStart::BundlePull
         }
-        PqReadiness::Unknown => SecureEstablishStart::Unknown,
+        PqReadiness::Unknown => {
+            bundle_relay.note_send_waits(dest_hash, tokio::time::Instant::now());
+            SecureEstablishStart::Unknown
+        }
     }
+}
+
+/// Whether a send to `peer` waits for a secure session: a message in the RAM
+/// queue, an unacked row of the durable queue, or an explicit
+/// `EstablishSecureSession` (A5), which has neither but asked for the session,
+/// and the request outlives the bundle pull.
+fn send_waits_for_session(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> bool {
+    state.pending_secure_establish.contains_key(peer)
+        || state
+            .pending_secure_send
+            .get(peer)
+            .is_some_and(|q| !q.is_empty())
+        || state.store.outbox_has_unacked(*peer).unwrap_or(false)
 }
 
 /// ANNOUNCE-A4: бандл привязан — поднять secure-сессию, ради которой подтяжка и
@@ -6216,16 +6235,9 @@ async fn resume_send_after_bundle<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    // Ждущим считается и явная команда `EstablishSecureSession` (A5): у неё
-    // нет ни сообщения в RAM-очереди, ни строки в outbox'е, но сессию просили
-    // поднять — и просьба переживает подтяжку бандла.
-    let explicit = state.pending_secure_establish.remove(&peer).is_some();
-    let waiting = explicit
-        || state
-            .pending_secure_send
-            .get(&peer)
-            .is_some_and(|q| !q.is_empty())
-        || state.store.outbox_has_unacked(peer).unwrap_or(false);
+    state.bundle_relay.end_send_wait(&peer);
+    let waiting = send_waits_for_session(state, &peer);
+    state.pending_secure_establish.remove(&peer);
     if !waiting {
         return;
     }
@@ -6253,7 +6265,7 @@ async fn resume_send_after_bundle<T: Transport>(
         &mut state.ratchet_registry,
         transport,
         &mut state.pending_ratchet_links,
-        &state.bundle_relay,
+        &mut state.bundle_relay,
         &mut state.bundle_pulls,
         events_tx,
         &mut state.store,
@@ -6740,7 +6752,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             &mut registry,
             transport,
             pending_ratchet_links,
-            &state.bundle_relay,
+            &mut state.bundle_relay,
             bundle_pulls,
             events_tx,
             &mut store,
@@ -12019,6 +12031,7 @@ async fn drive_bundle_wait<T: Transport>(
     now: tokio::time::Instant,
     state: &mut NodeLoopState,
 ) {
+    bundle_relay::end_finished_send_waits(state);
     if state.pairs.wait.is_empty() {
         // A message held for its sender's bundle waits on the storage node
         // too (TASK-170 (е)).
