@@ -45,6 +45,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
+import org.min.android.ui.applock.GATE_BIOMETRICS
 import org.min.android.AppLockCrypto
 import org.min.android.AppLockVault
 import org.min.android.MinApp
@@ -266,7 +267,7 @@ private fun BackupGateDialog(
     val bioOk = remember {
         vault.isBiometricEnabled() &&
             BiometricManager.from(ctx).canAuthenticate(
-                BiometricManager.Authenticators.BIOMETRIC_WEAK,
+                GATE_BIOMETRICS,
             ) == BiometricManager.BIOMETRIC_SUCCESS
     }
     fun promptBiometric() {
@@ -287,7 +288,7 @@ private fun BackupGateDialog(
             BiometricPrompt.PromptInfo.Builder()
                 .setTitle(bioTitle)
                 .setNegativeButtonText(bioCancel)
-                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                .setAllowedAuthenticators(GATE_BIOMETRICS)
                 .build(),
         )
     }

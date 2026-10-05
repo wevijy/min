@@ -59,6 +59,14 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
 
 /**
+ * Which biometrics open a gate (the app lock and the recovery-phrase gate).
+ * TASK-213: Class 3 only. Class 2 includes face unlock that a photo can
+ * fool, and the availability check and the prompt must agree, hence one
+ * constant for both.
+ */
+internal const val GATE_BIOMETRICS: Int = BiometricManager.Authenticators.BIOMETRIC_STRONG
+
+/**
  * MSGR-APPLOCK A3 — экран-замок. Перекрывает весь UI пока PIN не
  * введён (gate решает MainActivity по [AppLockVault.isEnabled]).
  *
@@ -130,7 +138,7 @@ fun LockGateScreen(
     val bioOk = remember {
         vault.isBiometricEnabled() &&
             BiometricManager.from(ctx).canAuthenticate(
-                BiometricManager.Authenticators.BIOMETRIC_WEAK,
+                GATE_BIOMETRICS,
             ) == BiometricManager.BIOMETRIC_SUCCESS
     }
     fun promptBiometric() {
@@ -156,7 +164,7 @@ fun LockGateScreen(
             BiometricPrompt.PromptInfo.Builder()
                 .setTitle(bioTitle)
                 .setNegativeButtonText(bioCancel)
-                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                .setAllowedAuthenticators(GATE_BIOMETRICS)
                 .build(),
         )
     }
