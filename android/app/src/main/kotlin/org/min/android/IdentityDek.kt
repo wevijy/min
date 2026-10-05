@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Base64
 import javax.crypto.Cipher
@@ -75,12 +76,18 @@ object IdentityDek {
      * F: hardware-bound non-extractable, удаление = лишний failure-mode).
      */
     @Synchronized
+    @SuppressLint("ApplySharedPref")
     fun store(context: Context, dek: ByteArray) {
         val (iv, ct) = wrap(dek)
-        context.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE).edit()
+        // TASK-213: commit(), not apply(). On first install the node seals
+        // identity files under this DEK right after; a queued write lost to
+        // a kill would leave them without a DEK and trip the brick guard in
+        // getOrCreate on the next boot. A failed write is loud, not silent.
+        val written = context.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE).edit()
             .putString(PREF_DEK_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
             .putString(PREF_DEK_CT, Base64.encodeToString(ct, Base64.NO_WRAP))
-            .apply()
+            .commit()
+        check(written) { "SEC-1 DEK blob was not written to disk" }
     }
 
     @Synchronized
