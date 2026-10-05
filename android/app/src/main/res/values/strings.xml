@@ -455,7 +455,7 @@
     <string name="s_rosters">Каналы и группы</string>
     <string name="s_rosters_sub">Создавать и подписываться через QR</string>
     <string name="rosters_title">Каналы и группы</string>
-    <string name="rosters_empty">Пока ни одного. Создайте свой или примите приглашение.</string>
+    <string name="rosters_empty">Пока ни одного. Примите приглашение или отсканируйте его QR; свой канал создаётся в «Найти каналы».</string>
     <string name="rosters_role_owner">Владелец</string>
     <string name="rosters_role_admin">Админ</string>
     <string name="rosters_role_member">Участник</string>
@@ -536,7 +536,14 @@
     <string name="groups_role_owner">Владелец</string>
     <string name="groups_role_admin">Админ</string>
     <string name="groups_role_member">Участник</string>
-    <string name="groups_row_sub">%1$d участн. · %2$s</string>
+    <plurals name="groups_row_sub">
+        <item quantity="one">%1$d участник · %2$s</item>
+        <item quantity="few">%1$d участника · %2$s</item>
+        <item quantity="many">%1$d участников · %2$s</item>
+        <item quantity="other">%1$d участника · %2$s</item>
+    </plurals>
+    <string name="groups_create_err_offline">Группа не создана: сеть выключена. Включите Wi-Fi или Bluetooth в настройках сети.</string>
+    <string name="groups_create_err">Группа не создана. Попробуйте ещё раз.</string>
     <string name="groups_create_title">Новая группа</string>
     <string name="groups_create_confirm">Создать</string>
     <string name="groups_cancel">Отмена</string>

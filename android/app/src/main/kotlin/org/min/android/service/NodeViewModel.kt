@@ -176,6 +176,11 @@ data class NodeUiState(
     /** TASK-190: a string resource; the technical cause goes to the log. */
     @StringRes val error: Int? = null,
     /**
+     * TASK-190: why the last "create group" did not happen. The dialog has
+     * already closed by then, so without this the failure was a log line.
+     */
+    @StringRes val groupCreateError: Int? = null,
+    /**
      * A-S4d: dest_hex'и пиров, с которыми сейчас Established PQXDH→MLS
      * secure session. UI рисует green shield для них; tap по серому shield
      * у пира НЕ из этого set'а инициирует session. Carry: `secureFailures`
@@ -1142,6 +1147,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // death between this call and the async `GroupCreated` event.
         groupStore.addPendingCreateName(trimmed, System.currentTimeMillis())
         val nodeApi = getApplication<MinApp>().nodeRepository
+        _state.update { it.copy(groupCreateError = null) }
         // C8: launch на Main, в IO уводим ТОЛЬКО FFI-вызов. onFailure-откат
         // мутирует pendingCreateNames (ArrayDeque, не thread-safe), который
         // так же мутируется из reduce(GroupCreated) на Main — прежний
@@ -1158,9 +1164,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // Откатить имя на случай отказа FFI (не было события)
                 pendingCreateNames.remove(trimmed)
                 syncPendingCreateNamesToPrefs()
+                _state.update { s -> s.copy(groupCreateError = groupCreateErrorFor(it)) }
             }
         }
     }
+
+    /** TASK-190: the create-group failure has been seen. */
+    fun clearGroupCreateError() = _state.update { it.copy(groupCreateError = null) }
 
     /**
      * UX-bug-2: re-serialize the in-memory [pendingCreateNames] into sealed
@@ -3403,3 +3413,12 @@ private fun String.takeCodePoints(n: Int): String {
     }
     return sb.toString()
 }
+
+/**
+ * TASK-190: what to tell the user when `createGroup` fails. A stopped node
+ * (every transport off) is the common case and has a remedy the user can
+ * act on; anything else is a plain "not created".
+ */
+@StringRes
+internal fun groupCreateErrorFor(cause: Throwable): Int =
+    if (cause is FfiException.NotRunning) R.string.groups_create_err_offline else R.string.groups_create_err

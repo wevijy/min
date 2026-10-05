@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.GroupRole
@@ -40,6 +41,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FabClearance
 import org.min.android.ui.components.DialogPrimaryButton
+import org.min.android.ui.components.ErrorNote
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.ScreenHeader
 
@@ -66,6 +68,7 @@ fun GroupsScreen(
             title = stringResource(R.string.groups_title),
             onBack = onBack,
         )
+        state.groupCreateError?.let { ErrorNote(it, onDismiss = nodeVm::clearGroupCreateError) }
         Box(modifier = Modifier.fillMaxSize()) {
             if (groups.isEmpty()) {
                 Text(
@@ -219,7 +222,7 @@ private fun GroupRow(g: GroupSummary, onClick: () -> Unit) {
                 GroupRole.Member -> stringResource(R.string.groups_role_member)
             }
             Text(
-                stringResource(R.string.groups_row_sub, g.memberCount, roleLabel),
+                pluralStringResource(R.plurals.groups_row_sub, g.memberCount, g.memberCount, roleLabel),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )

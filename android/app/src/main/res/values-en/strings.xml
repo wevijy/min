@@ -450,7 +450,7 @@
     <string name="s_rosters">Channels and groups</string>
     <string name="s_rosters_sub">Create or join via QR</string>
     <string name="rosters_title">Channels and groups</string>
-    <string name="rosters_empty">None yet. Create one or accept an invite.</string>
+    <string name="rosters_empty">None yet. Accept an invite or scan its QR; to start your own channel, open Find channels.</string>
     <string name="rosters_role_owner">Owner</string>
     <string name="rosters_role_admin">Admin</string>
     <string name="rosters_role_member">Member</string>
@@ -531,7 +531,12 @@
     <string name="groups_role_owner">Owner</string>
     <string name="groups_role_admin">Admin</string>
     <string name="groups_role_member">Member</string>
-    <string name="groups_row_sub">%1$d members · %2$s</string>
+    <plurals name="groups_row_sub">
+        <item quantity="one">%1$d member · %2$s</item>
+        <item quantity="other">%1$d members · %2$s</item>
+    </plurals>
+    <string name="groups_create_err_offline">Group not created: the network is off. Turn on Wi-Fi or Bluetooth in Network settings.</string>
+    <string name="groups_create_err">Group not created. Try again.</string>
     <string name="groups_create_title">New group</string>
     <string name="groups_create_confirm">Create</string>
     <string name="groups_cancel">Cancel</string>
