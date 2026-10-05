@@ -1567,6 +1567,36 @@ mod node_helper_tests {
         );
     }
 
+    /// `RELIABLE-LANE-REMOTE-SITES-REST`, measured: every screen policy a
+    /// verified peer sends is one event, the repeats and the flips alike. The
+    /// node keeps no policy, and dropping a flip would drop a peer's
+    /// "no screenshots"; the app keeps the last event per peer instead, so the
+    /// stream holds one slot of its parking (`EventFanout`).
+    #[test]
+    fn each_screen_policy_from_a_peer_is_one_event_the_last_one_wins() {
+        let peer = PrivateIdentity::generate();
+        let me = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(8);
+        let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+        let sink = Some(EventSink::new(events_tx, receipts_tx));
+        let sent: Vec<bool> = (0..100).map(|n| n % 3 == 0).collect();
+        for no_screenshot in &sent {
+            let mut outcome = fake_outcome_channel(author_delivery_hash(&peer), "", b"");
+            outcome.channel_id = None;
+            outcome.content = Vec::new();
+            outcome.noss = Some(*no_screenshot);
+            emit_lxmf_or_apply_receipt(Clock::real(), &sink, &store, &me, outcome);
+        }
+        let mut seen = Vec::new();
+        while let Ok(event) = receipts_rx.try_recv() {
+            if let NodeEvent::ScreenPolicyReceived { no_screenshot, .. } = event {
+                seen.push(no_screenshot);
+            }
+        }
+        assert_eq!(seen, sent, "one event per policy, in order");
+    }
+
     /// TASK-209: the reliable lane is unbounded, so how many invite prompts
     /// one owner raises is decided here, not by the consumer's draining. The
     /// same invite pushed again raises nothing while its question is open,

@@ -1278,12 +1278,13 @@ impl RatchetRegistry {
                     return Err(e.into());
                 };
                 *decrypt_failures = decrypt_failures.saturating_add(1);
-                if *decrypt_failures < DESYNC_DECRYPT_FAILURES {
+                // One desync, one event: the count stops at the threshold
+                // and only a successful decrypt starts it over, so a stream
+                // of undecryptable messages after it raises nothing more on
+                // the reliable lane (`RELIABLE-LANE-REMOTE-SITES-REST`).
+                if *decrypt_failures != DESYNC_DECRYPT_FAILURES {
                     return Err(e.into());
                 }
-                // Обнуляем сразу: иначе каждый следующий кадр давал бы новое
-                // событие, а диалог у пользователя один.
-                *decrypt_failures = 0;
                 return Ok(vec![RatchetAction::DesyncDetected {
                     dest_hash: peer_dest,
                     peer_credential_pk: peer_credential.clone(),
@@ -4328,6 +4329,27 @@ mod tests {
             assert!(feed_as_if_from(&mut bob, &alice, lid, key, &ct).is_err());
         }
         // Суммарно промахов уже больше порога — но подряд ни разу не было.
+    }
+
+    /// `RELIABLE-LANE-REMOTE-SITES-REST`: one desync is one event however
+    /// many undecryptable messages follow it. The event rides the reliable
+    /// lane, so a peer sending a stream of them would otherwise raise one
+    /// per [`DESYNC_DECRYPT_FAILURES`] frames.
+    #[test]
+    fn a_stream_of_undecryptable_messages_reports_desync_once() {
+        let (mut alice, mut bob) = (side(), side());
+        let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+        run_handshake(&mut alice, &mut bob, lid, key);
+        let ct = ciphertext_from_a_foreign_session();
+        let frames = DESYNC_DECRYPT_FAILURES * 10;
+        let reported = (0..frames)
+            .filter_map(|_| feed_as_if_from(&mut bob, &alice, lid, key, &ct).ok())
+            .filter(|acts| {
+                acts.iter()
+                    .any(|a| matches!(a, RatchetAction::DesyncDetected { .. }))
+            })
+            .count();
+        assert_eq!(reported, 1, "{frames} undecryptable frames");
     }
 
     /// Мусор на link'е — не расхождение. Считаются только РАЗБОРНЫЕ

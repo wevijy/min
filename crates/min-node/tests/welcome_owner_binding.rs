@@ -859,3 +859,47 @@ async fn a_welcome_without_owner_binding_is_refused() {
         "no group entry for an unbound Welcome"
     );
 }
+
+/// `RELIABLE-LANE-REMOTE-SITES-REST`, measured: one sender's stream of
+/// Welcomes keeps one question waiting, and raises one event per Welcome —
+/// each later one `superseded`. The app keeps the last event per sender, so
+/// the stream holds one slot of its parking (`EventFanout`).
+#[tokio::test]
+async fn one_senders_welcome_stream_keeps_one_question_and_one_event_each() {
+    let mut mallory = Node::new();
+    let mut carol = Node::new();
+    let welcomes: u32 = 10;
+    let mut superseded = Vec::new();
+    for n in 0..welcomes {
+        let now = 1_000 + i64::from(n);
+        mallory
+            .reg
+            .create_group(&mallory.id, &[carol.dest()], &mut mallory.store, now)
+            .unwrap();
+        let kp = carol
+            .reg
+            .handle_kp_request(&carol.id, mallory.dest(), now)
+            .unwrap();
+        let out = mallory
+            .reg
+            .handle_kp_response(carol.dest(), &kp, &mut mallory.store)
+            .unwrap()
+            .unwrap();
+        let wire = self_asserted_welcome(&mallory.id, carol.dest(), &out.welcome_bytes);
+        let (_, events) = carol.receive(&wire, &mallory.public()).await;
+        superseded.extend(events.iter().filter_map(|e| match e {
+            NodeEvent::GroupInviteOffered { superseded, .. } => Some(*superseded),
+            _ => None,
+        }));
+    }
+    assert_eq!(
+        carol.reg.pending_invite_offer_count(),
+        1,
+        "one question waits"
+    );
+    let expected: Vec<u32> = (0..welcomes).collect();
+    assert_eq!(
+        superseded, expected,
+        "one event per Welcome, each counting the ones it replaced"
+    );
+}
