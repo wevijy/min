@@ -140,6 +140,10 @@
     <!-- PROD-OBS-CRASH: шаринг crash-лога -->
     <string name="about_share_log">Поделиться диагностикой</string>
     <string name="about_log_chooser">Отправить crash-лог</string>
+    <string name="about_diag_title">Отправить диагностику?</string>
+    <string name="about_diag_body">Вот всё, что уйдёт с телефона, ровно в таком виде. Проверьте перед отправкой.</string>
+    <string name="about_diag_share">Отправить</string>
+    <string name="about_diag_empty">Пока нечего отправлять: нет ни crash-лога, ни счётчиков.</string>
     <!-- PROD-OBS-CRASH Part 2: lifetime-счётчики узла -->
     <string name="about_metric_rx">Принято сообщений</string>
     <string name="about_metric_tx">Отправлено</string>

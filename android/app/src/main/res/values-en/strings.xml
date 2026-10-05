@@ -140,6 +140,10 @@
     <!-- PROD-OBS-CRASH: crash-log sharing -->
     <string name="about_share_log">Share diagnostics</string>
     <string name="about_log_chooser">Send crash log</string>
+    <string name="about_diag_title">Share diagnostics?</string>
+    <string name="about_diag_body">This is everything that will leave the phone, exactly as shown. Check it before you send it.</string>
+    <string name="about_diag_share">Share</string>
+    <string name="about_diag_empty">Nothing to send yet: no crash log and no counters.</string>
     <!-- PROD-OBS-CRASH Part 2: node lifetime counters -->
     <string name="about_metric_rx">Messages received</string>
     <string name="about_metric_tx">Sent</string>
