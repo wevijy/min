@@ -194,36 +194,14 @@ private fun IdentityBody(
                 },
             )
         }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Avatar(name = name, size = 92.dp, hueOverride = hueOverride, photo = avatarPhoto, color = avatarColor)
-            Spacer(Modifier.height(14.dp))
-            Text(
-                name,
-                color = MaterialTheme.colorScheme.onBackground,
-                style = MaterialTheme.typography.headlineSmall,
-            )
-            savedStatus?.let { status ->
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    status,
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-            }
-            TextButton(onClick = { showEditName = true }) {
-                Text(
-                    stringResource(R.string.id_change_name),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        }
+        ProfileHeader(
+            name = name,
+            status = savedStatus,
+            hueOverride = hueOverride,
+            photo = avatarPhoto,
+            color = avatarColor,
+            onEditName = { showEditName = true },
+        )
         Spacer(Modifier.height(12.dp))
 
         // карточка: локальный профиль (статус, акцент аватара, фото)
@@ -327,46 +305,94 @@ private fun IdentityBody(
         Spacer(Modifier.height(12.dp))
 
         // карточка: идентификатор
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(16.dp),
-        ) {
-            Text(
-                stringResource(R.string.id_your_id).uppercase(),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.labelMedium,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                hash,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 17.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            TextButton(
-                onClick = { showQr = true },
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-            ) {
-                Icon(
-                    MinIcons.Qr,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.height(16.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    stringResource(R.string.id_show_qr),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            // ONBOARD-1-NFC: отдельный composable, а не ещё один блок здесь —
-            // `IdentityBody` и без того близко к dex-лимиту в 256 регистров.
-            NfcEntryButton(onClick = onOpenNfc)
-        }
+        IdCard(hash = hash, onShowQr = { showQr = true }, onOpenNfc = onOpenNfc)
         Spacer(Modifier.height(20.dp))
+    }
+}
+
+/** Avatar, name, status and "change name" at the top of the profile. */
+@Composable
+private fun ProfileHeader(
+    name: String,
+    status: String?,
+    hueOverride: Int?,
+    photo: ByteArray?,
+    color: AvatarColor?,
+    onEditName: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Avatar(name = name, size = 92.dp, hueOverride = hueOverride, photo = photo, color = color)
+        Spacer(Modifier.height(14.dp))
+        Text(
+            name,
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.headlineSmall,
+        )
+        status?.let { line ->
+            Spacer(Modifier.height(2.dp))
+            Text(
+                line,
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+        }
+        TextButton(onClick = onEditName) {
+            Text(
+                stringResource(R.string.id_change_name),
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+}
+
+/** The card with this identity's address, its QR and the NFC exchange. */
+@Composable
+private fun IdCard(hash: String, onShowQr: () -> Unit, onOpenNfc: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(16.dp),
+    ) {
+        Text(
+            stringResource(R.string.id_your_id).uppercase(),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            hash,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 17.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        TextButton(
+            onClick = onShowQr,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+        ) {
+            Icon(
+                MinIcons.Qr,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.height(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                stringResource(R.string.id_show_qr),
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        // ONBOARD-1-NFC: its own composable, like this card (TASK-190: split
+        // out of `IdentityBody`, 163 registers before the split).
+        NfcEntryButton(onClick = onOpenNfc)
     }
 }
 
