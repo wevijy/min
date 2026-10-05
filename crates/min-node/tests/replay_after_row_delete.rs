@@ -178,6 +178,12 @@ fn counterfactual_tracker_without_memory_does_resurrect() {
     expire_row(&mut sc);
     assert_eq!(sc.inbox_len(), 0);
 
+    // TASK-224: a fresh tracker alone no longer resurrects it — the pair's
+    // record holds; with that record gone too, the old behaviour returns.
+    sc.deliver(&pkt, &mut NonceTracker::new());
+    assert_eq!(sc.inbox_len(), 0, "pair_seen holds without the tracker");
+    sc.store.pair_seen_purge_expired(u64::MAX).unwrap();
+
     // Свежий tracker = нет памяти о nonce = старое поведение.
     sc.deliver(&pkt, &mut NonceTracker::new());
     assert_eq!(
@@ -204,15 +210,11 @@ fn distinct_message_after_replay_still_delivered() {
     assert_eq!(sc.inbox_len(), 2, "разные сообщения обязаны дойти оба");
 }
 
-/// ГРАНИЦА МЕХАНИЗМА, названная числом, а не словом. Кэш nonce'ов живёт
-/// `NonceCache::DEFAULT_TTL_MS` (1 час). Реплей, поданный ПОЗЖЕ, снова
-/// проходит проверку — то есть правка закрывает не сценарий целиком, а окно.
-///
-/// Тест не «фиксирует баг как правильное поведение», он фиксирует ЦЕНУ: если
-/// кто-то поменяет TTL, здесь станет видно. Растягивать TTL молча нельзя —
-/// это память на каждый принятый пакет.
+/// TASK-224: the nonce cache lives `NonceCache::DEFAULT_TTL_MS` (1 hour); a
+/// replay past it used to pass again. The pair's own record of what it
+/// opened (`pair_seen`) lives as long as the pair and holds it.
 #[test]
-fn replay_beyond_cache_ttl_resurrects_measured_boundary() {
+fn replay_beyond_cache_ttl_does_not_resurrect() {
     let mut sc = scene();
     let mut tracker = NonceTracker::new();
     let pkt = sc.packet(b"once delivered", 1700.0);
@@ -233,7 +235,7 @@ fn replay_beyond_cache_ttl_resurrects_measured_boundary() {
     );
     assert_eq!(sc.inbox_len(), 0, "внутри TTL replay обязан резаться");
 
-    // За окном — проходит. Это и есть остаточная дыра, названная числом.
+    // Past the window the cache forgot it; the pair did not.
     sc.deliver_at(
         &pkt,
         &mut tracker,
@@ -241,12 +243,12 @@ fn replay_beyond_cache_ttl_resurrects_measured_boundary() {
     );
     assert_eq!(
         sc.inbox_len(),
-        1,
-        "за пределами TTL ({ttl} мс) механизм не действует — граница замерена,          а не предположена"
+        0,
+        "past the cache TTL ({ttl} ms) the pair still refuses the copy"
     );
 }
 
-/// ВТОРАЯ ГРАНИЦА ТОГО ЖЕ ОКНА. Строка обещает `min(1 час, 10k вытесняющих
+/// TASK-224: ВТОРАЯ ГРАНИЦА ТОГО ЖЕ ОКНА, held by `pair_seen` as well. Строка обещает `min(1 час, 10k вытесняющих
 /// nonce'ов)` — границы ДВЕ. Выше замерена временная; здесь ёмкостная, и
 /// именно она на нагруженном узле срабатывает раньше.
 ///
@@ -260,7 +262,7 @@ fn replay_beyond_cache_ttl_resurrects_measured_boundary() {
 /// 10k настоящих доставок стоили бы 10k гибридных шифрований ради ровно того
 /// же состояния.
 #[test]
-fn replay_beyond_cache_capacity_resurrects_measured_boundary() {
+fn replay_beyond_cache_capacity_does_not_resurrect() {
     let mut sc = scene();
     let mut tracker = NonceTracker::new();
     let pkt = sc.packet(b"once delivered", 1700.0);
@@ -294,13 +296,12 @@ fn replay_beyond_cache_capacity_resurrects_measured_boundary() {
         "заготовка: кэш обязан стоять РОВНО на ёмкости — иначе вытеснения не было"
     );
 
-    // За ёмкостью — проходит. Вторая половина дыры, названная числом.
+    // Past the capacity the cache forgot it; the pair did not.
     sc.deliver_at(&pkt, &mut tracker, min_node::Clock::virtual_paused(t0 + 3));
     assert_eq!(
         sc.inbox_len(),
-        1,
-        "после {cap} вытесняющих nonce'ов механизм не действует — граница \
-         замерена, а не предположена"
+        0,
+        "after {cap} evicting nonces the pair still refuses the copy"
     );
 }
 

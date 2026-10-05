@@ -199,6 +199,13 @@ pub fn pair_nonce_of(envelope: &[u8]) -> Option<[u8; AEAD_NONCE_LEN]> {
     aead::nonce_of(envelope.get(HEADER_LEN..)?)
 }
 
+/// The sender's ephemeral X25519 point of an envelope, fresh per envelope and
+/// bound into its AEAD: the pair's record of what it opened keys on it
+/// (TASK-224). `None` if the buffer is too short to hold one.
+pub fn pair_ephemeral_of(envelope: &[u8]) -> Option<[u8; EPHEMERAL_PUB_LEN]> {
+    envelope.get(..EPHEMERAL_PUB_LEN)?.try_into().ok()
+}
+
 /// `value XOR HKDF(x_ss, "min-pair-hint-v1")`: masks a pair id into a hint,
 /// and unmasks a hint back into the id.
 fn mask_hint(x_ss: &[u8; 32], value: &[u8; PAIR_ID_LEN]) -> [u8; PAIR_ID_LEN] {

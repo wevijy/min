@@ -36,9 +36,10 @@ const NONCE_DOMAIN_PAIR: u8 = 0x02;
 
 /// What an inbound pair made of a single packet (TASK-170 §5).
 enum PairOpen {
-    /// Opened under a live pair of `sender`.
+    /// Opened under a live pair of `sender` that expires at `expires_at`.
     Opened {
         sender: [u8; ADDRESS_LEN],
+        expires_at: u64,
         plaintext: Vec<u8>,
     },
     /// Shaped as an envelope to us, but its hint names no live pair.
@@ -58,14 +59,15 @@ fn open_under_pair(
     let mut sender = None;
     let opened = min_crypto::pair_envelope::open(me, token, |id| {
         let held = registry.inbound(id).filter(|held| held.expires_at > now)?;
-        sender = Some(held.sender);
+        sender = Some((held.sender, held.expires_at));
         Some(held.seed.clone())
     });
     match (opened, sender) {
-        (Ok(opened), Some(sender)) => {
+        (Ok(opened), Some((sender, expires_at))) => {
             registry.inbound_seed(&opened.pair_id, now);
             PairOpen::Opened {
                 sender,
+                expires_at,
                 plaintext: opened.plaintext,
             }
         }
@@ -903,8 +905,12 @@ pub fn handle_incoming_data_paired(
             }
             _ => PairOpen::NotPair,
         };
-        let (sender, pt) = match under_pair {
-            PairOpen::Opened { sender, plaintext } => (sender, plaintext),
+        let (sender, pair_expires_at, pt) = match under_pair {
+            PairOpen::Opened {
+                sender,
+                expires_at,
+                plaintext,
+            } => (sender, expires_at, plaintext),
             PairOpen::Unknown => {
                 out.pair_envelope = Some(PairCounter::EnvelopeUnknownPair);
                 warn!("single data under a pair we do not hold, drop");
@@ -940,6 +946,22 @@ pub fn handle_incoming_data_paired(
                 warn!("replay detected on single data, drop");
             }
             return out;
+        }
+        // TASK-224: the cache above forgets after an hour or 10k nonces; the
+        // pair's record of what it opened lives as long as the pair. A store
+        // that refuses the write (locked) leaves the cache alone on guard.
+        if let (Some(s), Some(eph)) = (
+            store,
+            min_crypto::pair_envelope::pair_ephemeral_of(&data.encrypted_token),
+        ) {
+            match s.pair_seen_insert(&eph, pair_expires_at) {
+                Ok(true) => {}
+                Ok(false) => {
+                    warn!("replay of a single data packet its pair opened before, drop");
+                    return out;
+                }
+                Err(e) => warn!(error = %e, "pair_seen not written, the nonce cache alone guards"),
+            }
         }
         pair_sender = sender;
         // TASK-197: only an opened packet spends its nonce. Recorded before

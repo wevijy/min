@@ -111,6 +111,10 @@ pub(super) fn on_nonce_persist(clock: Clock, state: &mut NodeLoopState) {
     {
         warn!(error = %e, "nonce_journal purge_expired failed");
     }
+    // TASK-224: what a pair opened is kept while the pair lives.
+    if let Err(e) = state.store.pair_seen_purge_expired(clock.unix_ms() / 1000) {
+        warn!(error = %e, "pair_seen purge failed");
+    }
 }
 
 /// `watchdog_tick`: Link keepalive probes and teardown of stale Links.
