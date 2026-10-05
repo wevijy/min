@@ -39,4 +39,21 @@ class ChannelUriTest {
         assertNull(ChannelUri.parse("min://channel?a=$a&c=${c.dropLast(1)}z"))
         assertNull(ChannelUri.parse("not a uri at all"))
     }
+
+    /** TASK-246: an invite to a private channel rides the same link. */
+    @Test
+    fun an_invite_round_trips_and_a_plain_link_has_none() {
+        val invite = "0f".repeat(40)
+        val link = ChannelUri(a, c, invite).format()
+        assertEquals("min://channel?a=$a&c=$c&i=$invite", link)
+        assertEquals(ChannelUri(a, c, invite), ChannelUri.parse(link))
+        assertNull(ChannelUri.parse("min://channel?a=$a&c=$c")!!.inviteHex)
+    }
+
+    @Test
+    fun an_invite_that_is_not_hex_is_rejected() {
+        assertNull(ChannelUri.parse("min://channel?a=$a&c=$c&i=zz"))
+        assertNull(ChannelUri.parse("min://channel?a=$a&c=$c&i=abc"))
+        assertNull(ChannelUri.parse("min://channel?a=$a&c=$c&i="))
+    }
 }

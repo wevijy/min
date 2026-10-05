@@ -694,6 +694,15 @@
     <string name="channel_description">Description</string>
     <string name="channel_create">Create</string>
     <string name="channel_share">Share</string>
+    <string name="channel_err_invite">Couldn\'t create the invite.</string>
+    <string name="channel_invite">Invite</string>
+    <string name="channel_invite_title">Invite to the channel</string>
+    <string name="channel_invite_empty">No chats to invite from.</string>
+    <string name="channel_invite_msg">Invite to a private channel</string>
+    <string name="channel_invite_join">Join</string>
+    <string name="channel_invite_joining">Joining…</string>
+    <string name="channel_invite_open">Open the channel</string>
+    <string name="channel_invite_failed">Couldn\'t join. Try again.</string>
     <string name="nav_back">Back</string>
     <string name="chat_identity_verified">Identity verified</string>
     <string name="err_service_connecting">Service is connecting, try again</string>

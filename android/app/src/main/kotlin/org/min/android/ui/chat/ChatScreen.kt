@@ -94,6 +94,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     onVerify: () -> Unit,
     nodeVm: NodeViewModel,
+    onOpenChannel: (channelHex: String) -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsStateWithLifecycle()
     val verifyRev by nodeVm.verifyRev.collectAsStateWithLifecycle()
@@ -432,6 +433,9 @@ fun ChatScreen(
                             msg.rhashHex?.let { ui.receiveProgress[it] }
                         },
                         onRetry = { nodeVm.retry(peerHashHex, msg) },
+                        channelJoins = ui.channelJoins,
+                        onJoinChannel = { link -> nodeVm.introduceChannel(link) },
+                        onOpenChannel = onOpenChannel,
                         onReply = {
                             pendingReply =
                                 if (msg.deletedAtMs != null) deletedLabel else msg.text

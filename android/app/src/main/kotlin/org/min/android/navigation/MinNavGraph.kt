@@ -320,6 +320,7 @@ fun MinNavGraph(
                     navController.navigate("${Routes.VERIFY}/$hash/${Uri.encode(name)}")
                 },
                 nodeVm = nodeVm,
+                onOpenChannel = { channelHex -> navController.navigate("${Routes.CHANNEL}/$channelHex") },
             )
         }
         composable("${Routes.VERIFY}/{hash}/{name}") { entry ->

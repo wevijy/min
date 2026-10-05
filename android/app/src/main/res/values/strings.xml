@@ -708,6 +708,15 @@
     <string name="channel_description">Описание</string>
     <string name="channel_create">Создать</string>
     <string name="channel_share">Поделиться</string>
+    <string name="channel_err_invite">Не удалось создать приглашение.</string>
+    <string name="channel_invite">Пригласить</string>
+    <string name="channel_invite_title">Пригласить в канал</string>
+    <string name="channel_invite_empty">Нет чатов, из которых можно пригласить.</string>
+    <string name="channel_invite_msg">Приглашение в закрытый канал</string>
+    <string name="channel_invite_join">Вступить</string>
+    <string name="channel_invite_joining">Вступаем…</string>
+    <string name="channel_invite_open">Открыть канал</string>
+    <string name="channel_invite_failed">Не удалось вступить. Попробуйте ещё раз.</string>
     <string name="nav_back">Назад</string>
     <string name="chat_identity_verified">Идентичность подтверждена</string>
     <string name="err_service_connecting">Сервис подключается, повторите</string>

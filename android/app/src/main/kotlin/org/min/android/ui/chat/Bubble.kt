@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -44,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.min.android.ChannelJoinState
+import org.min.android.ChannelUri
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.MinShapes
@@ -102,6 +106,11 @@ fun Bubble(
     // ТОЛЬКО когда у строки есть вложение, но байт нет (history) ⇒ off-screen
     // бабблы байт не держат (OOM-fix).
     loadAttachment: (suspend () -> AttachmentBlob?)? = null,
+    // TASK-246: this session's joins by invite, per channel address, and the
+    // actions of the invite's button. `null` callbacks hide the button.
+    channelJoins: Map<String, ChannelJoinState> = emptyMap(),
+    onJoinChannel: ((link: String) -> Unit)? = null,
+    onOpenChannel: ((channelHex: String) -> Unit)? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED && onRetry != null
@@ -296,15 +305,7 @@ fun Bubble(
                 } else {
                     val displayed = msg.editContent ?: msg.text
                     if (displayed.isNotBlank()) {
-                        Text(
-                            text = displayed,
-                            color = if (mine) {
-                                MaterialTheme.minColors.bubbleMeInk
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
+                        BubbleText(displayed, mine, channelJoins, onJoinChannel, onOpenChannel)
                     }
                     if (msg.editContent != null) {
                         Text(
@@ -499,6 +500,76 @@ private fun BubbleStatus(
  * line, left of the status. Shown if at least one slot is set. Mine —
  * primary tint, theirs — surface tint.
  */
+/**
+ * The text of a message; a channel invite (TASK-246) shows as a label and a
+ * join button instead of a few kilobytes of hex.
+ */
+@Composable
+private fun BubbleText(
+    text: String,
+    mine: Boolean,
+    channelJoins: Map<String, ChannelJoinState>,
+    onJoinChannel: ((link: String) -> Unit)?,
+    onOpenChannel: ((channelHex: String) -> Unit)?,
+) {
+    val ink = if (mine) MaterialTheme.minColors.bubbleMeInk else MaterialTheme.colorScheme.onSurface
+    val invite = remember(text) { ChannelUri.parse(text)?.takeIf { it.inviteHex != null } }
+    if (invite == null) {
+        Text(text = text, color = ink, style = MaterialTheme.typography.bodyLarge)
+        return
+    }
+    val channelJoin = channelJoins[invite.channelHex]
+    Column {
+        Text(
+            text = stringResource(R.string.channel_invite_msg),
+            color = ink,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Text(
+            text = invite.channelHex.take(16),
+            color = ink,
+            style = MaterialTheme.typography.labelSmall,
+        )
+        if (mine) return@Column
+        if (channelJoin == ChannelJoinState.FAILED) {
+            Text(
+                text = stringResource(R.string.channel_invite_failed),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        when {
+            channelJoin == ChannelJoinState.JOINED && onOpenChannel != null ->
+                TextButton(
+                    onClick = { onOpenChannel(invite.channelHex) },
+                    modifier = Modifier.testTag(BubbleTags.CHANNEL_OPEN),
+                ) { Text(stringResource(R.string.channel_invite_open)) }
+            onJoinChannel != null ->
+                TextButton(
+                    onClick = { onJoinChannel(text) },
+                    enabled = channelJoin != ChannelJoinState.JOINING,
+                    modifier = Modifier.testTag(BubbleTags.CHANNEL_JOIN),
+                ) {
+                    Text(
+                        stringResource(
+                            if (channelJoin == ChannelJoinState.JOINING) {
+                                R.string.channel_invite_joining
+                            } else {
+                                R.string.channel_invite_join
+                            },
+                        ),
+                    )
+                }
+        }
+    }
+}
+
+/** Test tags of the bubble (emulator smoke). */
+object BubbleTags {
+    const val CHANNEL_JOIN = "bubble_channel_join"
+    const val CHANNEL_OPEN = "bubble_channel_open"
+}
+
 @Composable
 private fun BubbleReactions(msg: ChatMsg, modifier: Modifier = Modifier) {
     val mine = msg.reactionMineEmoji

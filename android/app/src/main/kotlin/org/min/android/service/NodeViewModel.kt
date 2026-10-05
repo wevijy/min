@@ -8,6 +8,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.ChannelFeed
 import org.min.android.ChannelHideStore
+import org.min.android.ChannelJoinState
 import org.min.android.ChannelPostView
 import org.min.android.ChannelUri
 import org.min.android.ChatMuteStore
@@ -425,6 +427,8 @@ data class NodeUiState(
     val channelError: ChannelError? = null,
     /** Channels whose pull has not been answered yet (TASK-190: loading, not "no posts"). */
     val channelsPulling: Set<String> = emptySet(),
+    /** TASK-246: joins by invite this session asked for, per channel address. */
+    val channelJoins: Map<String, ChannelJoinState> = emptyMap(),
 )
 
 /**
@@ -720,7 +724,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         c.name.ifBlank { c.peerHashHex.take(8) }
                     },
-                    subtitle = c.lastText,
+                    // TASK-246: a channel invite is a few kilobytes of hex.
+                    subtitle = if (ChannelUri.parse(c.lastText)?.inviteHex != null) {
+                        getApplication<Application>().getString(R.string.channel_invite_msg)
+                    } else {
+                        c.lastText
+                    },
                     lastActivityMs = c.lastMs,
                     unread = c.unread,
                     pinned = FeedItem.directKey(c.peerHashHex) in st.pinnedChats,
@@ -940,15 +949,82 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (identity.isNullOrBlank()) return false
         val nodeApi = getApplication<MinApp>().nodeRepository
         _state.update { it.copy(channelDiscoveryError = null) }
+        parsed.inviteHex?.let { invite ->
+            pendingChannelJoins[parsed.channelHex] = invite
+            setChannelJoin(parsed.channelHex, ChannelJoinState.JOINING)
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { nodeApi.channelIntroduce(identity, parsed.channelHex, parsed.cardHashHex) }
                 .onFailure { e ->
                     Timber.w(e, "channelIntroduce failed")
                     _state.update { it.copy(channelDiscoveryError = R.string.channel_err_link) }
+                    if (pendingChannelJoins.remove(parsed.channelHex) != null) {
+                        setChannelJoin(parsed.channelHex, ChannelJoinState.FAILED)
+                    }
                 }
             refreshFoundChannels()
+            joinPendingChannels()
         }
         return true
+    }
+
+    /**
+     * TASK-246: invites waiting for their channel's card, per channel address.
+     * The join needs the card, and the card arrives after the link
+     * introduced the channel; each discovery answer tries them again.
+     */
+    private val pendingChannelJoins = ConcurrentHashMap<String, String>()
+
+    private fun setChannelJoin(channelHex: String, joinState: ChannelJoinState) {
+        _state.update { it.copy(channelJoins = it.channelJoins + (channelHex to joinState)) }
+    }
+
+    /**
+     * TASK-246: send the pending joins whose card is here now. An invite
+     * admits once, so each one is taken out of the map before it is sent;
+     * one refused for a missing card goes back to wait.
+     */
+    private fun joinPendingChannels() {
+        val identity = getApplication<MinApp>().activeIdentity
+        if (identity.isNullOrBlank()) return
+        val nodeApi = getApplication<MinApp>().nodeRepository
+        viewModelScope.launch(Dispatchers.IO) {
+            for ((channelHex, invite) in pendingChannelJoins.toMap()) {
+                if (!pendingChannelJoins.remove(channelHex, invite)) continue
+                runCatching { nodeApi.channelJoin(identity, channelHex, invite) }
+                    .onFailure { e ->
+                        Timber.d("channel join waits for the card: %s", e.message)
+                        pendingChannelJoins.putIfAbsent(channelHex, invite)
+                    }
+            }
+        }
+    }
+
+    /**
+     * TASK-246: invite a contact to a private channel hosted here. The
+     * invite is signed for the contact's address and goes to them as a chat
+     * message holding a `min://channel` link with `&i=`.
+     */
+    fun inviteToChannel(channelHex: String, peerHashHex: String) {
+        val identity = getApplication<MinApp>().activeIdentity
+        if (identity.isNullOrBlank()) return
+        val hosted = _state.value.hostedChannels.firstOrNull { it.channelHex == channelHex } ?: return
+        val nodeApi = getApplication<MinApp>().nodeRepository
+        _state.update { it.copy(channelError = null) }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    nodeApi.channelInvite(identity, channelHex, peerHashHex, CHANNEL_INVITE_VALID_SECS)
+                }
+            }
+                .onSuccess { invite ->
+                    send(peerHashHex, ChannelUri(channelHex, hosted.cardHashHex, invite).format())
+                }
+                .onFailure { e ->
+                    Timber.w(e, "channelInvite failed")
+                    _state.update { it.copy(channelError = ChannelError(channelHex, R.string.channel_err_invite)) }
+                }
+        }
     }
 
     /** `CHANNEL-S4`: fetch the card a found channel points at. */
@@ -2416,6 +2492,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.ChannelDiscoveryChanged -> {
                 _state.update { it.copy(channelDiscoveryFetching = emptySet()) }
                 refreshFoundChannels()
+                joinPendingChannels()
             }
             is NodeEvent.ChannelDiscoveryFailed -> {
                 Timber.w("channel discovery failed: %s", ev.reason)
@@ -2425,6 +2502,21 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         channelDiscoveryFetching = emptySet(),
                     )
                 }
+                // Discovery answers carry no request: a join still waiting
+                // for its card is told the fetch failed and can be asked again.
+                for (channelHex in pendingChannelJoins.keys.toList()) {
+                    if (pendingChannelJoins.remove(channelHex) != null) {
+                        setChannelJoin(channelHex, ChannelJoinState.FAILED)
+                    }
+                }
+            }
+            is NodeEvent.ChannelJoined -> {
+                setChannelJoin(ev.channelHex, ChannelJoinState.JOINED)
+                refreshFoundChannels()
+            }
+            is NodeEvent.ChannelJoinFailed -> {
+                Timber.w("channel join failed: %s", ev.reason)
+                setChannelJoin(ev.channelHex, ChannelJoinState.FAILED)
             }
             is NodeEvent.ChannelHosted -> refreshHostedChannels()
             is NodeEvent.ChannelPostPublished -> {
@@ -3362,6 +3454,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // 5 минут = balance: достаточно для обычного process-restart cycle,
         // мало для случайного misalignment'а.
         const val PENDING_NAME_MAX_AGE_MS = 5 * 60 * 1000L
+
+        // TASK-246: how long an invite to a private channel admits.
+        const val CHANNEL_INVITE_VALID_SECS: ULong = 604_800uL // seven days
     }
 }
 

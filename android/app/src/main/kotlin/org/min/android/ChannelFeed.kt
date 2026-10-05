@@ -19,6 +19,9 @@ data class HostedChannel(
     val posts: Int,
 )
 
+/** TASK-246: where a join by invite to a private channel stands. */
+enum class ChannelJoinState { JOINING, JOINED, FAILED }
+
 /**
  * The feed of one channel, kept across pulls. A pull returns only
  * what follows the cursor, so a pulled bundle is merged into what the screen

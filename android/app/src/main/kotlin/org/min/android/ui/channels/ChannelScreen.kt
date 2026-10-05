@@ -5,11 +5,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.toggleable
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -52,6 +54,8 @@ object ChannelTags {
     const val CREATE_DESCRIPTION = "channel_create_description"
     const val CREATE_PRIVATE = "channel_create_private"
     const val CREATE_CONFIRM = "channel_create_confirm"
+    const val INVITE = "channel_invite"
+    const val INVITE_CANDIDATE = "channel_invite_candidate"
 }
 
 /**
@@ -64,6 +68,8 @@ fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit)
     val hosted = ui.hostedChannels.firstOrNull { it.channelHex == channelHex }
     val found = ui.foundChannels.firstOrNull { it.channelHex == channelHex }
     val title = hosted?.name ?: found?.name?.ifBlank { null } ?: channelHex.take(8)
+
+    var inviting by remember { mutableStateOf(false) }
 
     LaunchedEffect(channelHex) {
         nodeVm.refreshHostedChannels()
@@ -79,6 +85,63 @@ fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit)
         onPublish = { nodeVm.publishToChannel(channelHex, it) },
         onPull = { nodeVm.pullChannel(channelHex) },
         onBack = onBack,
+        onInvite = if (hosted?.isPrivate == true) {
+            { inviting = true }
+        } else {
+            null
+        },
+    )
+
+    if (inviting) {
+        InviteToChannelDialog(
+            candidates = ui.chats
+                .filterNot { it.peerHashHex.equals(ui.savedChatHash, ignoreCase = true) }
+                .distinctBy { it.peerHashHex }
+                .map { it.peerHashHex to it.name.ifBlank { it.peerHashHex.take(8) } },
+            onInvite = { peerHashHex ->
+                inviting = false
+                nodeVm.inviteToChannel(channelHex, peerHashHex)
+            },
+            onDismiss = { inviting = false },
+        )
+    }
+}
+
+/**
+ * TASK-246: pick a chat to invite to a private channel. The invite goes to
+ * that person as a message in the chat.
+ */
+@Composable
+private fun InviteToChannelDialog(
+    candidates: List<Pair<String, String>>,
+    onInvite: (peerHashHex: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    MinDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.channel_invite_title)) },
+        text = {
+            if (candidates.isEmpty()) {
+                Text(stringResource(R.string.channel_invite_empty))
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                    items(candidates, key = { it.first }) { (hash, name) ->
+                        Text(
+                            text = name,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onInvite(hash) }
+                                .padding(vertical = 12.dp)
+                                .testTag(ChannelTags.INVITE_CANDIDATE),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            DialogGhostButton(onClick = onDismiss) { Text(stringResource(R.string.channels_close)) }
+        },
     )
 }
 
@@ -93,6 +156,7 @@ fun ChannelContent(
     onPublish: (String) -> Unit,
     onPull: () -> Unit,
     onBack: () -> Unit,
+    onInvite: (() -> Unit)? = null,
 ) {
     var draft by remember { mutableStateOf("") }
     Column(
@@ -104,8 +168,15 @@ fun ChannelContent(
             title = title,
             onBack = onBack,
             right = {
-                TextButton(onClick = onPull, enabled = !loading) {
-                    Text(stringResource(R.string.channel_pull))
+                Row {
+                    onInvite?.let {
+                        TextButton(onClick = it, modifier = Modifier.testTag(ChannelTags.INVITE)) {
+                            Text(stringResource(R.string.channel_invite))
+                        }
+                    }
+                    TextButton(onClick = onPull, enabled = !loading) {
+                        Text(stringResource(R.string.channel_pull))
+                    }
                 }
             },
         )
