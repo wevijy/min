@@ -24,6 +24,22 @@ fn kind(err: RatchetError) -> Option<DecryptFailure> {
     }
 }
 
+/// TASK-177: a generation already opened, whether by a copy of the same
+/// message or by another message a rolled-back sender sealed under it.
+#[test]
+fn a_spent_generation_is_reused() {
+    let (mut alice, mut bob, _) = pair();
+    let before = alice.snapshot().expect("snapshot");
+    let first = alice.encrypt(b"first").expect("encrypt");
+    bob.decrypt(&first).expect("opens");
+    let err = bob.decrypt(&first).expect_err("a copy");
+    assert_eq!(kind(err), Some(DecryptFailure::Reused), "copy");
+    let mut rolled = Session::from_snapshot(&before).expect("roll back");
+    let second = rolled.encrypt(b"second").expect("encrypt again");
+    let err = bob.decrypt(&second).expect_err("the generation is spent");
+    assert_eq!(kind(err), Some(DecryptFailure::Reused), "rollback");
+}
+
 #[test]
 fn a_generation_behind_the_window_is_past() {
     let (mut alice, mut bob, _) = pair();

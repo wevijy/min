@@ -15,7 +15,7 @@ use super::*;
 /// goes out and `pending_secure_establish` remembers the request, resumed on
 /// `AnnounceReceived` (A-S4c2-miss-resume). A HIT without a verified identity
 /// pulls the PQ bundle first (ANNOUNCE-A4).
-async fn request_secure_session<T: Transport>(
+pub(super) async fn request_secure_session<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     me: &PrivateIdentity,
     transport: &T,

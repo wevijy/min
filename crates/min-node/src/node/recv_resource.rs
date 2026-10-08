@@ -766,6 +766,13 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 *peer_epoch,
                             );
                         }
+                        if let RatchetAction::StaleSender { dest_hash } = a {
+                            super::start_over_with_stale_sender(
+                                dest_hash, me, transport, events_tx, state,
+                            )
+                            .await;
+                            continue;
+                        }
                         if let RatchetAction::DecryptedApp {
                             dest_hash: peer_dest,
                             plaintext,

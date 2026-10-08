@@ -192,6 +192,10 @@ pub enum DecryptFailure {
     TooFarFuture,
     /// The message belongs to another epoch than the group's.
     WrongEpoch,
+    /// TASK-177: the sender's generation was opened here already and its
+    /// key deleted — a copy of that message, or another message a
+    /// rolled-back sender sealed under the same key.
+    Reused,
 }
 
 /// HUNT-C2: сводка того, ЧТО входящий commit сделает с составом группы, для
@@ -284,6 +288,9 @@ fn decrypt_err<S: std::fmt::Display>(e: ProcessMessageError<S>, other_epoch: boo
         ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(
             MessageDecryptionError::SecretTreeError(SecretTreeError::TooDistantInTheFuture),
         )) => RatchetError::Decrypt(DecryptFailure::TooFarFuture),
+        ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(
+            MessageDecryptionError::SecretTreeError(SecretTreeError::SecretReuseError),
+        )) => RatchetError::Decrypt(DecryptFailure::Reused),
         other => lib_err(other),
     }
 }

@@ -3453,6 +3453,27 @@ fn resolve_members_via_path_table(
 /// осознанно снят (привязать его к личности пира нечем, см. `link_restore`), а
 /// замены не появилось. Настоящий drift виден именно здесь — на сессии,
 /// установленной через identity-binding.
+/// TASK-177: the peer's state was rolled back ([`RatchetAction::StaleSender`]).
+/// Its session is dropped already; a new one starts at once, so the peer's
+/// next messages go under fresh keys instead of reusing spent ones.
+async fn start_over_with_stale_sender<T: Transport>(
+    dest_hash: [u8; ADDRESS_LEN],
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if let Some(sink) = events_tx {
+        sink.note_ratchet_stale_sender();
+    }
+    warn!(
+        peer = %hex::encode(dest_hash),
+        "TASK-177: peer sealed a new message under a spent generation \
+         (rolled-back state) — new session",
+    );
+    command::request_secure_session(dest_hash, me, transport, events_tx, state).await;
+}
+
 fn emit_session_desync(
     tx: &Option<EventSink>,
     dest_hash: [u8; ADDRESS_LEN],
@@ -5791,6 +5812,9 @@ async fn apply_ratchet_actions<T: Transport>(
                 own_epoch,
                 peer_epoch,
             ),
+            RatchetAction::StaleSender { dest_hash } => {
+                start_over_with_stale_sender(dest_hash, me, transport, events_tx, state).await;
+            }
         }
     }
     if !pending_acks.is_empty() {

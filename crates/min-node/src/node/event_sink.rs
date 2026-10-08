@@ -734,6 +734,13 @@ impl EventSink {
     /// `COLD-START-STALL-UNDER-LOSS`: опубликовать накопленное реестром число
     /// handshake'ов, снятых по исчерпанию ретрансмитов. Счётчик кумулятивный,
     /// поэтому `store`, а не `fetch_add`: реестр — его единственный владелец.
+    /// TASK-177: a 1-1 session dropped for a rolled-back peer.
+    pub(crate) fn note_ratchet_stale_sender(&self) {
+        self.metrics
+            .ratchet_stale_sender
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn set_ratchet_hs_exhausted(&self, total: u64) {
         self.metrics
             .ratchet_hs_exhausted

@@ -562,6 +562,9 @@ pub struct Metrics {
     /// Различитель рук замера: с выключенным fail-fast счётчик остаётся нулём,
     /// и «сессия не поднялась» в обеих руках выглядело бы одинаково.
     pub ratchet_hs_exhausted: AtomicU64,
+    /// TASK-177: 1-1 sessions dropped because the peer sealed a new message
+    /// under a spent generation (its state was rolled back).
+    pub ratchet_stale_sender: AtomicU64,
     /// `LINK-COUNT-UNCAPPED`: непрошеные (responder) Link-сессии, вытесненные
     /// по капу [`crate::link_state::MAX_RESPONDER_LINKS`].
     ///
@@ -1063,6 +1066,7 @@ impl Metrics {
                 .prop_ingest_refused_admission
                 .load(Ordering::Relaxed),
             ratchet_hs_exhausted: self.ratchet_hs_exhausted.load(Ordering::Relaxed),
+            ratchet_stale_sender: self.ratchet_stale_sender.load(Ordering::Relaxed),
             prop_peer_sync_started: self.prop_peer_sync_started.load(Ordering::Relaxed),
             prop_peer_no_path: self.prop_peer_no_path.load(Ordering::Relaxed),
             prop_peer_link_failed: self.prop_peer_link_failed.load(Ordering::Relaxed),
@@ -1356,6 +1360,7 @@ pub struct MetricsSnapshot {
     pub prop_ingest_refused_admission: u64,
     /// `COLD-START-STALL-UNDER-LOSS` (см. одноимённое поле [`Metrics`]).
     pub ratchet_hs_exhausted: u64,
+    pub ratchet_stale_sender: u64,
     /// `PROP-PEER-SYNC-DRIVER` — раунды, сеансы и тела синка с пирами (см.
     /// одноимённые поля [`Metrics`]). Ноль на любом из них читается как
     /// «механизма не было» только там, где рука утверждает, что путь

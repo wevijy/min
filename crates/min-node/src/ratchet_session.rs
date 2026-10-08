@@ -56,7 +56,7 @@
 
 use min_identity::ADDRESS_LEN;
 use min_packet::LINK_ID_LEN;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::clock::Clock;
@@ -197,6 +197,11 @@ pub enum RatchetAction {
         own_epoch: u64,
         peer_epoch: u64,
     },
+    /// TASK-177: the peer sealed a new message under a generation we had
+    /// opened — its state was rolled back, and every further message would
+    /// reuse a message key. The session is already dropped here; the caller
+    /// starts a new one.
+    StaleSender { dest_hash: [u8; ADDRESS_LEN] },
 }
 
 /// `A-S1-DRIFT-AUTHENTICATED-PATH`: сколько подряд неудачных расшифровок на
@@ -208,6 +213,12 @@ pub enum RatchetAction {
 /// объясняются — а цена ошибки в другую сторону высока: событие ведёт к
 /// диалогу, предлагающему снести рабочую сессию.
 pub const DESYNC_DECRYPT_FAILURES: u32 = 3;
+
+/// TASK-177: hashes of the latest opened app messages a session keeps, to
+/// tell a copy of one (a retransmit after a lost ACK) from a new message a
+/// rolled-back peer sealed under a spent generation. Both fail as
+/// [`min_ratchet::DecryptFailure::Reused`]; only the copy matches a hash.
+const OPENED_HASHES_KEPT: usize = 64;
 
 /// Peek по context-байту входящего `DataPacket-over-Link` — это ratchet?
 /// Mirror `is_resource_context` в [`crate::resource_session`].
@@ -428,6 +439,10 @@ enum Entry {
         /// состояние с диска заново, и тащить через него старое подозрение —
         /// значит показывать диалог по поводу, которого может уже не быть.
         decrypt_failures: u32,
+        /// TASK-177: [`OPENED_HASHES_KEPT`] latest opened app messages, by
+        /// hash. RAM only: after a restart a copy of an earlier message reads
+        /// as a stale sender and costs one new handshake.
+        opened: VecDeque<[u8; 32]>,
     },
 }
 
@@ -1116,6 +1131,7 @@ impl RatchetRegistry {
                                     attempts: 0,
                                 })),
                                 decrypt_failures: 0,
+                                opened: VecDeque::new(),
                             },
                         );
                         // A-S1-persist S3: save-before-emit. Сначала snapshot
@@ -1196,6 +1212,7 @@ impl RatchetRegistry {
                                 rekey: None,
                                 welcome_retx: None,
                                 decrypt_failures: 0,
+                                opened: VecDeque::new(),
                             },
                         );
                         self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
@@ -1273,6 +1290,7 @@ impl RatchetRegistry {
                         rekey: None,
                         welcome_retx: None,
                         decrypt_failures: 0,
+                        opened: VecDeque::new(),
                     },
                 );
                 self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
@@ -1317,6 +1335,7 @@ impl RatchetRegistry {
             welcome_retx,
             peer_credential,
             decrypt_failures,
+            opened,
             ..
         } = entry
         else {
@@ -1341,6 +1360,17 @@ impl RatchetRegistry {
         }
         let pt = match session.decrypt(plain) {
             Ok(pt) => pt,
+            // TASK-177: a spent generation. A copy of an opened message is
+            // neither a desync nor a rollback; another message is a rollback.
+            Err(e @ RatchetError::Decrypt(min_ratchet::DecryptFailure::Reused)) => {
+                if opened.contains(&min_identity::full_hash(plain)) {
+                    return Err(e.into());
+                }
+                self.remove(&peer_dest);
+                return Ok(vec![RatchetAction::StaleSender {
+                    dest_hash: peer_dest,
+                }]);
+            }
             Err(e) => {
                 // `A-S1-DRIFT-AUTHENTICATED-PATH`. Считаем только РАЗБОРНЫЕ
                 // MLS-сообщения: мусор на link'е — это не расхождение, и
@@ -1373,6 +1403,10 @@ impl RatchetRegistry {
         // Удача снимает подозрение целиком: расхождение — это когда НИ ОДНО
         // сообщение не открывается, а не «иногда промахивались».
         *decrypt_failures = 0;
+        if opened.len() == OPENED_HASHES_KEPT {
+            opened.pop_front();
+        }
+        opened.push_back(min_identity::full_hash(plain));
         // A-S1-persist S3: ratchet продвинут — persist ДО возврата plaintext
         // caller'у (caller'ы пишут в inbox/UI; если crash после decrypt+UI
         // но до persist, restart перепрожуёт ratchet старой эпохой → fail).
@@ -1458,6 +1492,7 @@ impl RatchetRegistry {
                 rekey: None,
                 welcome_retx: None,
                 decrypt_failures: 0,
+                opened: VecDeque::new(),
             },
         );
         self.link_to_dest.insert(link_id, peer_dest);
@@ -4652,6 +4687,102 @@ mod tests {
 
     fn opened(acts: &Result<Vec<RatchetAction>, RatchetSessionError>, msg: &[u8]) -> bool {
         matches!(acts.as_deref(), Ok([RatchetAction::DecryptedApp { plaintext, .. }]) if plaintext == msg)
+    }
+
+    /// TASK-177: `sender`'s MLS ciphertext of `msg` to `receiver`.
+    fn app_ct(sender: &mut Side, receiver: &Side, msg: &[u8]) -> Vec<u8> {
+        let RatchetAction::SendOnLink { plain, .. } = sender
+            .reg
+            .encrypt_app(&receiver.dest, msg, &mut sender.store)
+            .expect("encrypt")
+        else {
+            panic!("encrypt_app gives SendOnLink")
+        };
+        plain
+    }
+
+    /// TASK-177: `side`'s session with `peer`, as the disk would hold it.
+    fn session_snapshot(side: &Side, peer: &[u8; ADDRESS_LEN]) -> Vec<u8> {
+        let Some(Entry::Established { session, .. }) = side.reg.entries.get(peer) else {
+            panic!("established")
+        };
+        session.snapshot().expect("snapshot")
+    }
+
+    /// TASK-177: put `side`'s session with `peer` back to `snapshot`, as a
+    /// restored old copy of the store would.
+    fn roll_back(side: &mut Side, peer: &[u8; ADDRESS_LEN], snapshot: &[u8]) {
+        let Some(Entry::Established { session, .. }) = side.reg.entries.get_mut(peer) else {
+            panic!("established")
+        };
+        *session = Session::from_snapshot(snapshot).expect("from snapshot");
+    }
+
+    /// TASK-177: a copy of a message Bob opened (a retransmit after a lost
+    /// ACK) is refused as before, and the session stays.
+    #[test]
+    fn a_copy_of_an_opened_message_is_no_rollback() {
+        let (mut alice, mut bob) = (side(), side());
+        let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+        run_handshake(&mut alice, &mut bob, lid, key);
+        let ct = app_ct(&mut alice, &bob, b"once");
+        assert!(opened(
+            &feed_as_if_from(&mut bob, &alice, lid, key, &ct),
+            b"once"
+        ));
+        for _ in 0..DESYNC_DECRYPT_FAILURES {
+            assert!(
+                feed_as_if_from(&mut bob, &alice, lid, key, &ct).is_err(),
+                "a copy is refused and reports nothing"
+            );
+        }
+        assert!(bob.reg.is_established(&alice.dest));
+    }
+
+    /// TASK-177: Alice's session is rolled back two messages; her next one
+    /// reuses a spent message key. Bob drops the session at once rather
+    /// than after `DESYNC_DECRYPT_FAILURES`, and his new handshake rotates
+    /// Alice onto fresh keys both ways.
+    #[test]
+    fn a_rolled_back_peer_is_dropped_and_a_new_session_heals() {
+        let (mut alice, mut bob) = (side(), side());
+        let (link1, key1) = ([0x11u8; 16], [0x22u8; 64]);
+        run_handshake(&mut alice, &mut bob, link1, key1);
+        let before = session_snapshot(&alice, &bob.dest);
+        for msg in [&b"one"[..], b"two"] {
+            let ct = app_ct(&mut alice, &bob, msg);
+            assert!(opened(
+                &feed_as_if_from(&mut bob, &alice, link1, key1, &ct),
+                msg
+            ));
+        }
+        roll_back(&mut alice, &bob.dest, &before);
+        let ct = app_ct(&mut alice, &bob, b"after the rollback");
+        let acts = feed_as_if_from(&mut bob, &alice, link1, key1, &ct);
+        assert!(
+            matches!(acts.as_deref(), Ok([RatchetAction::StaleSender { dest_hash }]) if *dest_hash == alice.dest),
+            "a new message under a spent generation is a stale sender: {acts:?}"
+        );
+        assert!(!bob.reg.is_established(&alice.dest), "dropped at once");
+
+        let (link2, key2) = ([0x33u8; 16], [0x44u8; 64]);
+        run_handshake(&mut bob, &mut alice, link2, key2);
+        exchange(
+            &mut bob,
+            &mut alice,
+            link2,
+            key2,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"fresh from bob",
+        );
+        exchange(
+            &mut alice,
+            &mut bob,
+            link2,
+            key2,
+            min_crypto::LINK_DIR_RESPONDER,
+            b"fresh from alice",
+        );
     }
 
     /// TASK-261, the field run of TASK-246: Bob's app restarted, so his
