@@ -117,6 +117,24 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   derived from the device key that the Android Keystore protects. A store
   opened without that key — the CLI without a sealed identity, and tests —
   is plain SQLite.
+- **An old copy of the message database is not refused everywhere.** Neither
+  SQLCipher nor sealing tells an old but genuine `messages.db` from the
+  current one, and an old copy carries spent MLS states. Measured
+  (`crates/min-ratchet/tests/state_rollback.rs`): a rolled-back sender seals
+  its next message under a message key it already used, with nonces kept
+  apart only by the 32-bit MLS reuse guard; a rolled-back receiver opens
+  again messages it had opened, so whoever holds the old copy gets deleted
+  keys back. Two things limit this. A peer ends a rolled-back one-to-one
+  session at the first reused key and starts a new handshake. On Android the
+  database carries a generation number that must match a key held in the
+  Keystore, moved on at every node start; a copy older than the last start
+  is caught and its one-to-one states are dropped before the node runs.
+  What remains: on Android, a copy taken and put back between two node
+  starts, or by an attacker who also rolls back the Keystore's own storage;
+  group states are counted but not healed; and the CLI, desktop and storage
+  nodes have no anchor at all — a filesystem snapshot, a backup or a
+  hosting provider can roll their whole store back unnoticed. Analysed as
+  `AT-REST-ROLLBACK`.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and
