@@ -1201,6 +1201,35 @@ pub enum PqBinding {
     Unknown,
 }
 
+/// Mirror of [`min_node::GroupCopy`]: the state of one member's copy of
+/// a group message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GroupCopy {
+    /// Sent to the member directly; waiting for the delivery proof.
+    Sent,
+    /// The member's PQ bundle is not known yet; the copy waits for it.
+    WaitingForBundle,
+    /// No proof came; the copy is sealed for the member and stored on
+    /// the propagation node.
+    OnNode,
+    /// The member proved delivery.
+    Proven,
+    /// The copy could not be sent or parked.
+    Lost,
+}
+
+impl From<min_node::GroupCopy> for GroupCopy {
+    fn from(copy: min_node::GroupCopy) -> Self {
+        match copy {
+            min_node::GroupCopy::Sent => Self::Sent,
+            min_node::GroupCopy::WaitingForBundle => Self::WaitingForBundle,
+            min_node::GroupCopy::OnNode => Self::OnNode,
+            min_node::GroupCopy::Proven => Self::Proven,
+            min_node::GroupCopy::Lost => Self::Lost,
+        }
+    }
+}
+
 /// Статус исходящего сообщения для history-readback. Зеркалит Android
 /// `MsgStatus` (Kotlin маппит как уже делает для `SendStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -2234,6 +2263,16 @@ pub enum NodeEvent {
     GroupLivenessConfirmed {
         group_id_hex: String,
     },
+    /// Where the copy of one group message for one member stands. Sent at
+    /// fanout, when an unproven copy is parked on the propagation node,
+    /// and when the member's proof arrives. Keyed by `msg_ts_ms`, the
+    /// timestamp of `SendGroupMessage`.
+    GroupCopyStatus {
+        group_id_hex: String,
+        msg_ts_ms: i64,
+        member_dest_hash_hex: String,
+        status: GroupCopy,
+    },
     /// Роль `target_dest_hash_hex` по состоянию группы сменилась на
     /// `new_role` (0=Owner/1=Admin/2=Member) после применённого commit'а.
     /// UI обновляет roster-бейдж участника. Отвергнутые commit'ы сюда не
@@ -2884,6 +2923,17 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         },
         CoreEvent::GroupLivenessConfirmed { group_id } => NodeEvent::GroupLivenessConfirmed {
             group_id_hex: hex::encode(&group_id),
+        },
+        CoreEvent::GroupCopyStatus {
+            group_id,
+            msg_ts_ms,
+            member_dest_hash,
+            status,
+        } => NodeEvent::GroupCopyStatus {
+            group_id_hex: hex::encode(&group_id),
+            msg_ts_ms,
+            member_dest_hash_hex: hex::encode(member_dest_hash),
+            status: status.into(),
         },
         CoreEvent::GroupRoleChanged {
             group_id,

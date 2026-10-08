@@ -888,6 +888,10 @@ pub(crate) struct GroupMetaCtx<'a> {
     /// TASK-219: the «background delivery» toggle a group message on a
     /// locked store honors, as a 1-1 one does.
     background_delivery: bool,
+    /// TASK-245: the message came in a plain offline envelope, that is from
+    /// a propagation node, so a catch-up in it may be as old as the node
+    /// keeps it.
+    from_storage_node: bool,
 }
 
 /// TASK-219: what a group message needs to reach the spool when the store is
@@ -974,6 +978,7 @@ pub async fn handle_incoming_group_meta_paired<T: Transport>(
         group_registry,
         blocked_sends,
         background_delivery: true,
+        from_storage_node: false,
     };
     let mut node_pairs = crate::pair_store::NodePairs::default();
     node_pairs.registry = std::mem::take(pairs);
@@ -1080,6 +1085,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         me,
         background_delivery: ctx.background_delivery,
     };
+    let from_storage_node = ctx.from_storage_node;
     // Только meta-msg (content/title пустые) обрабатываем как group-meta.
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if !is_meta {
@@ -2223,6 +2229,13 @@ async fn dispatch_group_meta_fields<T: Transport>(
     if let Some(catchup) = &lxmf.group_catchup {
         let source = source_resolved.as_ref().map(|(_, public)| public);
         let pairs = &push.pairs.registry;
+        // TASK-245 step 4: a catch-up a node kept may be as old as the
+        // node keeps it.
+        let max_age_ms = if from_storage_node {
+            crate::group_app::GROUP_CATCHUP_STORED_MAX_AGE_MS
+        } else {
+            crate::group_app::GROUP_CATCHUP_MAX_AGE_MS
+        };
         receive_group_catchup(
             clock,
             tx,
@@ -2233,6 +2246,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             lxmf,
             catchup,
             source,
+            max_age_ms,
         );
         return true;
     }
@@ -2479,8 +2493,8 @@ async fn resend_on_group_nack<T: Transport>(
 /// signed it for this node. `source` is the identity it verified against.
 ///
 /// Taken only when addressed here (a member could otherwise hand a copy on
-/// to another), per message only when younger than
-/// `GROUP_CATCHUP_MAX_AGE_MS`, and only from a leaf of a group held here
+/// to another), per message only when younger than `max_age_ms`
+/// (`GROUP_CATCHUP_MAX_AGE_MS`, or longer for a copy a node kept), and only from a leaf of a group held here
 /// whose signature key and credential are the source's Ed25519. That key
 /// is the dedup key too; the author shown still comes from `author_of`.
 /// The sender is noted alive, but no outstanding retry is acked: a
@@ -2500,6 +2514,7 @@ fn receive_group_catchup(
     lxmf: &crate::events::LxmfOutcome,
     catchup: &min_lxmf::GroupCatchup,
     source: Option<&PublicIdentity>,
+    max_age_ms: i64,
 ) {
     let group_id = catchup.group_id.as_slice();
     if lxmf.destination_hash != my_lxmf_dest_hash(spool.me) {
@@ -2514,7 +2529,7 @@ fn receive_group_catchup(
         return;
     }
     let now_ms = clock.unix_ms_i64();
-    let oldest_ms = now_ms.saturating_sub(crate::group_app::GROUP_CATCHUP_MAX_AGE_MS);
+    let oldest_ms = now_ms.saturating_sub(max_age_ms);
     let (fresh, stale): (Vec<_>, Vec<_>) = catchup
         .messages
         .iter()
@@ -2526,6 +2541,16 @@ fn receive_group_catchup(
     }
     if fresh.is_empty() {
         return;
+    }
+    let dedup_oldest_ms = now_ms.saturating_sub(crate::group_app::GROUP_CATCHUP_MAX_AGE_MS);
+    let past_dedup = fresh
+        .iter()
+        .filter(|m| m.msg_ts_ms < dedup_oldest_ms)
+        .count();
+    if past_dedup > 0 {
+        if let Some(sink) = tx.as_ref() {
+            sink.note_group_catchup_past_dedup(past_dedup);
+        }
     }
     let Some(session) = group_registry.session_mut(group_id) else {
         if let Some(sink) = tx.as_ref() {
@@ -9795,6 +9820,7 @@ async fn ingest_secure_app_body<T: Transport>(
             group_registry: &mut *group_registry,
             blocked_sends: &mut *blocked_sends,
             background_delivery,
+            from_storage_node: false,
         },
         &mut push,
     )
@@ -10728,6 +10754,7 @@ async fn replay_held_inbound<T: Transport>(
                 group_registry: &mut *group_registry,
                 blocked_sends: &mut *blocked_sends,
                 background_delivery,
+                from_storage_node: false,
             },
             &mut push,
         )
@@ -11772,17 +11799,21 @@ async fn raise_waiting_carries<T: Transport>(
 /// the storage node, over the same post-quantum client leg as an upload. The
 /// envelope was sealed once; a node that charges a stamp gets its stamped
 /// body (`stamped_body_of`) with the work paid over it.
+///
+/// TASK-245: `true` when the client leg to the node opened with them; the
+/// group copies parked for a member who showed no life go the same way.
+#[allow(clippy::too_many_arguments)]
 async fn carry_via_node<T: Transport>(
-    carry: crate::pair_carry::PendingCarry,
+    dest: [u8; ADDRESS_LEN],
+    carried_envelopes: Vec<Vec<u8>>,
     clock: Clock,
     propagation_cfg: &crate::config::PropagationConfig,
     my_lxmf_dest: &Destination,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
-) {
-    let dest = carry.dest;
-    let held = carry.envelopes.len();
+) -> bool {
+    let held = carried_envelopes.len();
     let (node_hash, node_stamp_cost) =
         match propagation_node(dest, &state.path_table, propagation_cfg) {
             Ok(node) => node,
@@ -11794,7 +11825,7 @@ async fn carry_via_node<T: Transport>(
                     "TASK-170: direct Link got no proof and no storage node takes the envelopes"
                 );
                 client_channel::note_carry_lost(events_tx, held);
-                return;
+                return false;
             }
         };
     let stamped = propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp;
@@ -11806,10 +11837,10 @@ async fn carry_via_node<T: Transport>(
             "TASK-170: the storage node asks a stamp above the cap, envelopes not carried"
         );
         client_channel::note_carry_lost(events_tx, held);
-        return;
+        return false;
     }
     let mut envelopes = Vec::with_capacity(held);
-    for envelope in carry.envelopes {
+    for envelope in carried_envelopes {
         let envelope = if stamped {
             let Some(mut body) = min_ratchet::offline_envelope::stamped_body_of(&envelope) else {
                 client_channel::note_carry_lost(events_tx, 1);
@@ -11835,7 +11866,7 @@ async fn carry_via_node<T: Transport>(
         envelopes.push(envelope);
     }
     if envelopes.is_empty() {
-        return;
+        return false;
     }
     let carried = envelopes.len();
     let facts = pq_upgrade::responder_facts(
@@ -11864,7 +11895,132 @@ async fn carry_via_node<T: Transport>(
             "TASK-170: no post-quantum Link to the storage node, envelopes not carried"
         );
         client_channel::note_carry_lost(events_tx, carried);
+        return false;
     }
+    true
+}
+
+/// TASK-245: the group copies to a member who showed no life since they
+/// went ([`crate::pair_proof::ProofWait::park`]) go to a storage node once,
+/// as catch-ups in an offline envelope to the member's prekey, after the
+/// membership check of a resend. Each copy reports `OnNode` or `Lost`.
+#[allow(clippy::too_many_arguments)]
+async fn park_on_node<T: Transport>(
+    me: &PrivateIdentity,
+    clock: Clock,
+    propagation_cfg: &crate::config::PropagationConfig,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    now: tokio::time::Instant,
+    state: &mut NodeLoopState,
+) {
+    let now_ms = clock.unix_ms_i64();
+    for parked in state.pairs.proofs.park(now) {
+        let peer = parked.peer;
+        let copies: Vec<(Vec<u8>, i64)> = parked
+            .resend
+            .iter()
+            .filter_map(|payload| match payload {
+                crate::pair_wait::WaitPayload::GroupApp {
+                    group_id,
+                    msg_ts_ms,
+                    ..
+                } => Some((group_id.to_vec(), *msg_ts_ms)),
+                crate::pair_wait::WaitPayload::Wire(_) => None,
+            })
+            .collect();
+        let envelopes = park_envelopes(me, peer, parked.resend, events_tx, now_ms, state);
+        let on_node = !envelopes.is_empty()
+            && carry_via_node(
+                peer,
+                envelopes,
+                clock,
+                propagation_cfg,
+                my_lxmf_dest,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        if let Some(sink) = events_tx {
+            sink.note_group_parked(on_node, copies.len());
+        }
+        info!(
+            dest = %hex::encode(peer),
+            copies = copies.len(),
+            on_node,
+            "TASK-245: group copies to a member with no life parked on a storage node"
+        );
+        let status = if on_node {
+            crate::events::GroupCopy::OnNode
+        } else {
+            crate::events::GroupCopy::Lost
+        };
+        for (group_id, msg_ts_ms) in copies {
+            emit(
+                events_tx,
+                NodeEvent::GroupCopyStatus {
+                    group_id,
+                    msg_ts_ms,
+                    member_dest_hash: peer,
+                    status,
+                },
+            );
+        }
+    }
+}
+
+/// TASK-245: `waiting` to `peer` as catch-ups sealed to its prekey; empty
+/// when the peer has no bound identity or no prekey fit to seal to.
+fn park_envelopes(
+    me: &PrivateIdentity,
+    peer: [u8; ADDRESS_LEN],
+    waiting: Vec<crate::pair_wait::WaitPayload>,
+    events_tx: &Option<EventSink>,
+    now_ms: i64,
+    state: &NodeLoopState,
+) -> Vec<Vec<u8>> {
+    let Some(identity) =
+        crate::pq_bundle_session::bound_identity(&peer, &state.path_table, Some(&state.store))
+    else {
+        return Vec::new();
+    };
+    let prekey = fit_prekey(
+        state.store.known_dest_prekey(peer).ok().flatten(),
+        &state.pairs.proofs,
+        &peer,
+    );
+    let Some((prekey, mlkem_ek)) = prekey.as_ref().and_then(|k| {
+        <&[u8; min_ratchet::pqxdh::MLKEM1024_EK_LEN]>::try_from(k.mlkem_ek.as_slice())
+            .ok()
+            .map(|ek| (k, ek))
+    }) else {
+        return Vec::new();
+    };
+    let (wires, _) = wires_to_release(
+        me,
+        peer,
+        &identity,
+        waiting,
+        &state.group_registry,
+        events_tx,
+        now_ms,
+        Release::Resend,
+    );
+    wires
+        .iter()
+        .filter_map(|wire| {
+            min_ratchet::offline_envelope::seal_offline_envelope(
+                &peer,
+                &prekey.x25519_pub,
+                mlkem_ek,
+                wire,
+            )
+            .map_err(|e| warn!(error = %e, "TASK-245: parked copy not sealed"))
+            .ok()
+        })
+        .collect()
 }
 
 /// TASK-170 §7.1: send what waits for `peer` if a message to it seals now
@@ -12567,6 +12723,25 @@ fn prove_unproven(
     state.pairs.proofs.on_proof(&proof.packet_hash);
     if let Some(sink) = events_tx {
         sink.set_unproven_bytes(state.pairs.proofs.bytes());
+    }
+    // TASK-245: a group copy proved by its member.
+    for (member, payload) in state.pairs.proofs.take_proved() {
+        if let crate::pair_wait::WaitPayload::GroupApp {
+            group_id,
+            msg_ts_ms,
+            ..
+        } = payload
+        {
+            emit(
+                events_tx,
+                NodeEvent::GroupCopyStatus {
+                    group_id: group_id.to_vec(),
+                    msg_ts_ms,
+                    member_dest_hash: member,
+                    status: crate::events::GroupCopy::Proven,
+                },
+            );
+        }
     }
 }
 

@@ -640,6 +640,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 group_registry: &mut state.group_registry,
                 blocked_sends: &mut state.blocked_sends,
                 background_delivery: state.background_delivery,
+                from_storage_node: false,
             },
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,

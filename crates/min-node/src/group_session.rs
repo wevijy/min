@@ -5305,6 +5305,20 @@ impl GroupRegistry {
         self.groups.get(group_id)?.dest_hash_map.get(&dest).cloned()
     }
 
+    /// TASK-245: `group_id`'s `dest_hash_map` turned round, credential to
+    /// dest, so a fan-out finds each member's address in one lookup.
+    pub fn dests_by_credential(&self, group_id: &[u8]) -> HashMap<Vec<u8>, [u8; ADDRESS_LEN]> {
+        self.groups
+            .get(group_id)
+            .map(|e| {
+                e.dest_hash_map
+                    .iter()
+                    .map(|(dest, cred)| (cred.clone(), *dest))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Author dest of a group message whose MLS sender is `sender_cred` and
     /// whose LXMF envelope came from `carrier` (TASK-208).
     ///

@@ -80,6 +80,9 @@ struct Unproven {
     /// TASK-236: B said a transfer on this SPK opened, so this one is no
     /// miss of the SPK, whether B acks it or not.
     opened: bool,
+    /// TASK-245: a group copy B showed no life for went to the storage
+    /// node once; the entry stays for a verdict if B shows life later.
+    parked: bool,
 }
 
 impl Unproven {
@@ -94,6 +97,24 @@ impl Unproven {
     fn waits_payload(&self, key: &[u8; 32]) -> bool {
         self.key == *key && self.resend.is_none() && !self.missed
     }
+
+    /// TASK-245: a group copy to park on the storage node at `now` — a
+    /// message under a pair, unproven [`PAIR_PROOF_WAIT`] after its send,
+    /// with no sign of life from B since, not parked yet.
+    fn to_park(&self, now: Instant) -> bool {
+        !self.parked
+            && self.spk.is_none()
+            && self.alive_at.is_none()
+            && matches!(self.resend, Some(WaitPayload::GroupApp { .. }))
+            && now.saturating_duration_since(self.sent_at) >= PAIR_PROOF_WAIT
+    }
+}
+
+/// TASK-245: the group copies to `peer` that go to the storage node.
+#[derive(Debug)]
+pub(crate) struct Parked {
+    pub(crate) peer: Address,
+    pub(crate) resend: Vec<WaitPayload>,
 }
 
 /// A pair found dead: what it sends again, and how many messages it lost
@@ -161,6 +182,8 @@ pub(crate) struct ProofWait {
     backoff: HashMap<Address, Backoff>,
     /// Peers with a stale SPK or a doubled threshold.
     suspicion: HashMap<Address, SpkSuspicion>,
+    /// TASK-245: group copies proved since [`Self::take_proved`] last ran.
+    proved: Vec<(Address, WaitPayload)>,
 }
 
 impl ProofWait {
@@ -221,6 +244,7 @@ impl ProofWait {
             spk,
             missed: false,
             opened: false,
+            parked: false,
         });
         for entry in gone {
             self.forget(entry);
@@ -305,8 +329,42 @@ impl ProofWait {
         if entries.is_empty() {
             self.peers.remove(&peer);
         }
+        if let Some(payload @ WaitPayload::GroupApp { .. }) = &entry.resend {
+            self.proved.push((peer, payload.clone()));
+        }
         self.forget(entry);
         true
+    }
+
+    /// TASK-245: the group copies proved since the last call, by peer.
+    pub(crate) fn take_proved(&mut self) -> Vec<(Address, WaitPayload)> {
+        std::mem::take(&mut self.proved)
+    }
+
+    /// TASK-245: the group copies to park on the storage node at `now`
+    /// ([`Unproven::to_park`]), each once. The entries stay: B back within
+    /// the horizon still gets the dead-pair resend, and dedup drops the
+    /// second copy.
+    pub(crate) fn park(&mut self, now: Instant) -> Vec<Parked> {
+        let mut parked: Vec<Parked> = Vec::new();
+        for (peer, entries) in &mut self.peers {
+            let resend: Vec<WaitPayload> = entries
+                .iter_mut()
+                .filter(|u| u.to_park(now))
+                .filter_map(|u| {
+                    u.parked = true;
+                    u.resend.clone()
+                })
+                .collect();
+            if !resend.is_empty() {
+                parked.push(Parked {
+                    peer: *peer,
+                    resend,
+                });
+            }
+        }
+        parked.sort_unstable_by_key(|p| p.peer);
+        parked
     }
 
     /// B was heard live at `at` — a packet or a Link message, not one a
@@ -500,6 +558,7 @@ impl ProofWait {
                             spk: None,
                             missed: false,
                             opened: false,
+                            parked: entry.parked,
                         });
                         entry.missed = true;
                         kept.push_back(entry);
@@ -1209,5 +1268,81 @@ mod tests {
             "still two"
         );
         assert!(proofs.is_empty(), "a stale SPK needs no tick");
+    }
+
+    fn group_copy(ts: i64) -> WaitPayload {
+        WaitPayload::GroupApp {
+            group_id: Arc::from(vec![0x6A; 16]),
+            msg_ts_ms: ts,
+            body: Arc::from(vec![0x5A; 10]),
+        }
+    }
+
+    /// TASK-245: a group copy B shows no life for goes to the storage node
+    /// once, and stays for the dead-pair resend if B comes back.
+    #[test]
+    fn a_silent_group_copy_is_parked_once() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        proofs.record(PEER, key(1), vec![packet(1)], 1, start);
+        proofs.attach_resend(&PEER, &key(1), group_copy(7));
+        assert!(
+            proofs
+                .park(start + PAIR_PROOF_WAIT - Duration::from_millis(1))
+                .is_empty(),
+            "inside the wait"
+        );
+        let parked = proofs.park(start + PAIR_PROOF_WAIT);
+        assert_eq!(parked.len(), 1);
+        assert_eq!(parked[0].peer, PEER);
+        assert!(matches!(
+            parked[0].resend.as_slice(),
+            [WaitPayload::GroupApp { msg_ts_ms: 7, .. }]
+        ));
+        assert!(proofs.park(start + PAIR_PROOF_WAIT * 2).is_empty(), "once");
+        assert_eq!(proofs.unproven(&PEER), 1, "the entry stays");
+        let life = start + PAIR_PROOF_WAIT * 2;
+        proofs.note_life(&PEER, life);
+        let dead = proofs.verdict(life + PAIR_PROOF_WAIT);
+        assert_eq!(dead.len(), 1);
+        assert_eq!(dead[0].resend.len(), 1, "B back gets the resend too");
+    }
+
+    /// TASK-245: only a group copy is parked, and only while B is silent.
+    #[test]
+    fn only_a_silent_group_copy_is_parked() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        proofs.record(PEER, key(1), vec![packet(1)], 1, start);
+        proofs.attach_resend(&PEER, &key(1), body(10));
+        proofs.record(PEER, key(2), vec![packet(2)], 1, start);
+        proofs.record(OTHER, key(3), vec![packet(3)], 1, start);
+        proofs.attach_resend(&OTHER, &key(3), group_copy(3));
+        proofs.note_life(&OTHER, start + Duration::from_secs(1));
+        assert!(
+            proofs.park(start + PAIR_PROOF_WAIT).is_empty(),
+            "a 1-1 copy, a bare entry, and a peer with life"
+        );
+    }
+
+    /// TASK-245: a proved group copy is told once, with its peer.
+    #[test]
+    fn a_proved_group_copy_is_told_once() {
+        let mut proofs = ProofWait::default();
+        let start = Instant::now();
+        proofs.record(PEER, key(1), vec![packet(1)], 1, start);
+        proofs.attach_resend(&PEER, &key(1), group_copy(9));
+        proofs.record(PEER, key(2), vec![packet(2)], 1, start);
+        proofs.attach_resend(&PEER, &key(2), body(10));
+        assert!(proofs.on_proof(&packet(1)));
+        assert!(proofs.on_proof(&packet(2)));
+        let proved = proofs.take_proved();
+        assert_eq!(proved.len(), 1, "the 1-1 copy is not told");
+        assert_eq!(proved[0].0, PEER);
+        assert!(matches!(
+            proved[0].1,
+            WaitPayload::GroupApp { msg_ts_ms: 9, .. }
+        ));
+        assert!(proofs.take_proved().is_empty());
     }
 }

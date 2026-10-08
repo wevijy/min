@@ -1012,7 +1012,8 @@ pub(super) async fn on_path_retry<T: Transport>(
     // forgotten.
     for carry in state.pairs.carry.expire(now) {
         super::carry_via_node(
-            carry,
+            carry.dest,
+            carry.envelopes,
             clock,
             &config.propagation,
             my_lxmf_dest,
@@ -1033,6 +1034,18 @@ pub(super) async fn on_path_retry<T: Transport>(
     super::bundle_relay::ask_members(now, clock, my_lxmf_dest, transport, events_tx, state).await;
     // TASK-170 §7.3: the dead-pair verdict and its resends.
     super::drive_proof_wait(me, transport, events_tx, clock.unix_ms_i64(), now, state).await;
+    // TASK-245: group copies to a member with no life go to a storage node.
+    super::park_on_node(
+        me,
+        clock,
+        &config.propagation,
+        my_lxmf_dest,
+        transport,
+        events_tx,
+        now,
+        state,
+    )
+    .await;
     // ANNOUNCE-A3b: подтяжка бандла не уложилась в
     // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
     // доехал). Одно окно на обе фазы: наружу это один

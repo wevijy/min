@@ -1933,12 +1933,27 @@ pub(super) async fn handle_command<T: Transport>(
             // TASK-220: the members the ciphertext went to, or waits to go
             // to; one of them that cannot open it names it back.
             let mut ct_recipients: Vec<Vec<u8>> = Vec::new();
+            // TASK-245: the member's address comes from the group's own map
+            // and its identity from the path table or the disk, both by
+            // address. Only a member the map lacks costs a scan of the path
+            // table. A member known on disk but with no path goes as one with
+            // a path: unproven, its copy is parked on a storage node.
+            let member_dests = state.group_registry.dests_by_credential(&group_id);
             for cred in &recipients {
-                let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
+                let mapped = member_dests.get(cred).and_then(|dest| {
+                    crate::pq_bundle_session::bound_identity(
+                        dest,
+                        &state.path_table,
+                        Some(&state.store),
+                    )
+                    .map(|identity| (*dest, identity))
+                });
+                let resolved = mapped.or_else(|| {
                     state.path_table.destinations().find_map(|(d, entry)| {
                         (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                             .then(|| (*d, entry.public_identity.clone()))
-                    });
+                    })
+                });
                 let Some((dest_hash, recipient_pub)) = resolved else {
                     if let Some(sink) = events_tx {
                         sink.note_group_fanout_no_path();
@@ -2007,14 +2022,32 @@ pub(super) async fn handle_command<T: Transport>(
                     }
                     sent
                 };
-                match outcome {
-                    OpportunisticSend::Sent => wire_sent += 1,
-                    OpportunisticSend::Held => held += 1,
+                let copy = match outcome {
+                    OpportunisticSend::Sent => {
+                        wire_sent += 1;
+                        crate::events::GroupCopy::Sent
+                    }
+                    OpportunisticSend::Held => {
+                        held += 1;
+                        crate::events::GroupCopy::WaitingForBundle
+                    }
                     // `QUEUE-1`: до этой правки попадало в `held` и через него
                     // выставляло `SendStatus::Queued` — то есть выброшенная
                     // копия показывалась пользователю как «в очереди».
-                    OpportunisticSend::Dropped => dropped += 1,
-                }
+                    OpportunisticSend::Dropped => {
+                        dropped += 1;
+                        crate::events::GroupCopy::Lost
+                    }
+                };
+                emit(
+                    events_tx,
+                    NodeEvent::GroupCopyStatus {
+                        group_id: group_id.clone(),
+                        msg_ts_ms,
+                        member_dest_hash: dest_hash,
+                        status: copy,
+                    },
+                );
                 // `GROUP-FANOUT-LOG-SAYS-SENT-WHEN-HELD`: строка стояла ПОСЛЕ
                 // `match` и говорила «sent» одинаково для всех трёх исходов —
                 // придержанная и выброшенная копии в логе выглядели

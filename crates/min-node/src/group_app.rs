@@ -20,6 +20,13 @@ pub const GROUP_APP_HEADER_LEN: usize = 1 + 8;
 /// lives longer at its sender, so the dedup set keeps an entry this long.
 pub const GROUP_CATCHUP_MAX_AGE_MS: i64 = 49 * 60 * 60 * 1000;
 
+/// Oldest stamp a catch-up parked on a propagation node may carry (TASK-245
+/// step 4): the node keeps the envelope `PROP_TTL_MS`, plus
+/// `PAIR_CLOCK_SKEW_SECS`. Past `GROUP_CATCHUP_MAX_AGE_MS` the dedup set may
+/// have dropped the first copy; the store's UNIQUE index catches the repeat.
+pub const GROUP_CATCHUP_STORED_MAX_AGE_MS: i64 =
+    crate::propagation::PROP_TTL_MS + min_ratchet::pair_secret::PAIR_CLOCK_SKEW_SECS as i64 * 1000;
+
 /// A catch-up gathers queued messages while it stays within this many bytes
 /// (§5 step 5); a longer message goes alone. So no catch-up is longer than
 /// 4 KiB or its longest message, and no new size class appears on the wire.

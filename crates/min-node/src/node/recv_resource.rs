@@ -924,8 +924,8 @@ pub(super) async fn on_resource_data<T: Transport>(
             // кодом: штамп оплачивал вход на ноду, а
             // получателю он не нужен и в AEAD не входит.
             // Иначе это обычный LXMF-Resource (as-is).
-            let (lxmf_owned, carried_pair) = if is_offline_envelope_to(&raw, &my_lxmf_dest_hash(me))
-            {
+            let offline_envelope = is_offline_envelope_to(&raw, &my_lxmf_dest_hash(me));
+            let (lxmf_owned, carried_pair) = if offline_envelope {
                 // PREKEY-ROTATION S2: trial-open by the live slots, then
                 // the seed-derived epoch 0 (decrypt-only).
                 let legacy = min_ratchet::prekey_rotation::LegacyEpochZero {
@@ -977,6 +977,9 @@ pub(super) async fn on_resource_data<T: Transport>(
                 // (§3.2 step 3): the pair goes with it into the hold below.
                 let held_back = ingested.as_ref().is_some_and(|lxmf| lxmf.needs_bundle);
                 let mut carried_pair = carried_pair;
+                // TASK-245: a plain envelope (no pair) is one a propagation
+                // node kept; a group catch-up in it may be older than 49 h.
+                let from_storage_node = offline_envelope && carried_pair.is_none();
                 if let Some(pair) = carried_pair.take_if(|_| !held_back) {
                     super::recv_pair::take_carried_pair(
                         pair,
@@ -1090,6 +1093,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 group_registry: &mut state.group_registry,
                                 blocked_sends: &mut state.blocked_sends,
                                 background_delivery: state.background_delivery,
+                                from_storage_node,
                             },
                             &mut MetaResourcePush::new(
                                 &state.ratchet_registry,

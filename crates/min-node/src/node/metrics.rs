@@ -307,6 +307,12 @@ pub struct Metrics {
     /// TASK-245: a member's copy of a group message dropped at the sender,
     /// no path resolving the member's signature key.
     pub group_fanout_no_path: AtomicU64,
+    /// TASK-245: copies of group messages handed to a storage node for a
+    /// member who showed no life.
+    pub group_parked_on_node: AtomicU64,
+    /// TASK-245: copies to park that did not go: no fit prekey to seal to,
+    /// or no storage node took them.
+    pub group_park_lost: AtomicU64,
     /// TASK-256: a new cut of group meta refused, every reassembly
     /// buffer taken by unfinished cuts younger than their TTL.
     pub group_frag_refused_full: AtomicU64,
@@ -318,6 +324,10 @@ pub struct Metrics {
     /// TASK-170 §5 step 2: a catch-up message older than
     /// `GROUP_CATCHUP_MAX_AGE_MS`, dropped (the rest of its batch is not).
     pub group_catchup_stale: AtomicU64,
+    /// TASK-245 step 4: a catch-up message a node kept, taken older than
+    /// `GROUP_CATCHUP_MAX_AGE_MS`. The dedup set may have let its first copy
+    /// go, so on a locked store it can show twice.
+    pub group_catchup_past_dedup: AtomicU64,
     /// TASK-170 §5 step 3, §9: a catch-up for a group this node does not
     /// hold (it came before the Welcome was read), dropped.
     pub group_catchup_unheld: AtomicU64,
@@ -923,12 +933,15 @@ impl Metrics {
             group_mls_encrypted: self.group_mls_encrypted.load(Ordering::Relaxed),
             group_msg_unknown_group: self.group_msg_unknown_group.load(Ordering::Relaxed),
             group_fanout_no_path: self.group_fanout_no_path.load(Ordering::Relaxed),
+            group_parked_on_node: self.group_parked_on_node.load(Ordering::Relaxed),
+            group_park_lost: self.group_park_lost.load(Ordering::Relaxed),
             group_frag_refused_full: self.group_frag_refused_full.load(Ordering::Relaxed),
             group_dedup_mem_evicted_young: self
                 .group_dedup_mem_evicted_young
                 .load(Ordering::Relaxed),
             group_catchup_wrong_dest: self.group_catchup_wrong_dest.load(Ordering::Relaxed),
             group_catchup_stale: self.group_catchup_stale.load(Ordering::Relaxed),
+            group_catchup_past_dedup: self.group_catchup_past_dedup.load(Ordering::Relaxed),
             group_catchup_unheld: self.group_catchup_unheld.load(Ordering::Relaxed),
             group_catchup_held_evicted_stranger: self
                 .group_catchup_held_evicted_stranger
@@ -1229,10 +1242,13 @@ pub struct MetricsSnapshot {
     pub group_mls_encrypted: u64,
     pub group_msg_unknown_group: u64,
     pub group_fanout_no_path: u64,
+    pub group_parked_on_node: u64,
+    pub group_park_lost: u64,
     pub group_frag_refused_full: u64,
     pub group_dedup_mem_evicted_young: u64,
     pub group_catchup_wrong_dest: u64,
     pub group_catchup_stale: u64,
+    pub group_catchup_past_dedup: u64,
     pub group_catchup_unheld: u64,
     pub group_catchup_held_evicted_stranger: u64,
     pub group_catchup_held_evicted_share: u64,

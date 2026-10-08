@@ -21,6 +21,21 @@ pub type PeerAddr = TransportAddr;
 /// цена расхождения — не открывшийся у пира пакет.
 pub use crate::link_state::LinkRole;
 
+/// TASK-245: the status of one member's copy of a group message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupCopy {
+    /// Went out under the member's pair or in a carrying envelope.
+    Sent,
+    /// Waits for the member's prekey bundle.
+    WaitingForBundle,
+    /// The member showed no life; the copy went to a storage node.
+    OnNode,
+    /// The member proved it.
+    Proven,
+    /// No queue and no storage node took it.
+    Lost,
+}
+
 /// Высокоуровневое событие узла.
 #[derive(Debug, Clone)]
 pub enum NodeEvent {
@@ -480,6 +495,16 @@ pub enum NodeEvent {
     /// joined — a group message or a commit from another leaf. Emitted once;
     /// the UI drops the "only the inviter has confirmed" banner for good.
     GroupLivenessConfirmed { group_id: Vec<u8> },
+    /// TASK-245: what became of one member's copy of a group message. The
+    /// message is named by its group and stamp (`msg_ts_ms`, set once at
+    /// the first send and carried by every copy); one copy reports more
+    /// than once over time — sent, then proven or parked on a node.
+    GroupCopyStatus {
+        group_id: Vec<u8>,
+        msg_ts_ms: i64,
+        member_dest_hash: [u8; ADDRESS_LEN],
+        status: GroupCopy,
+    },
     /// Эмит на каждый dest, чью роль `F` читает иначе после
     /// применённого (своего или чужого) commit'а — смены реестра ролей,
     /// удаления с каскадом или размотанной им очереди. UI обновляет

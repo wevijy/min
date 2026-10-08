@@ -519,6 +519,17 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-245: `n` group copies parked on a storage node, or lost on
+    /// the way there.
+    pub(crate) fn note_group_parked(&self, parked: bool, n: usize) {
+        let counter = if parked {
+            &self.metrics.group_parked_on_node
+        } else {
+            &self.metrics.group_park_lost
+        };
+        counter.fetch_add(n as u64, Ordering::Relaxed);
+    }
+
     /// TASK-245: a member's copy dropped at the sender for want of a path.
     pub fn note_group_fanout_no_path(&self) {
         self.metrics
@@ -553,6 +564,14 @@ impl EventSink {
         self.metrics
             .group_catchup_stale
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-245 step 4: `n` catch-up messages a node kept, taken past the
+    /// dedup set's age.
+    pub(crate) fn note_group_catchup_past_dedup(&self, n: usize) {
+        self.metrics
+            .group_catchup_past_dedup
+            .fetch_add(n as u64, Ordering::Relaxed);
     }
 
     /// TASK-170 §5 step 3: a catch-up for a group not held, dropped.
@@ -1104,6 +1123,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::GroupCommitApplied { .. } => (Band::Droppable, "GroupCommitApplied"),
         NodeEvent::GroupMemberRemoveFailed { .. } => (Band::Droppable, "GroupMemberRemoveFailed"),
         NodeEvent::GroupMemberLeft { .. } => (Band::Droppable, "GroupMemberLeft"),
+        // Droppable: one per member per message, and a later status of the
+        // same copy supersedes it; the counters keep the totals.
+        NodeEvent::GroupCopyStatus { .. } => (Band::Droppable, "GroupCopyStatus"),
         NodeEvent::GroupRolesSnapshot { .. } => (Band::Droppable, "GroupRolesSnapshot"),
         NodeEvent::InviteTokenGenerated { .. } => (Band::Droppable, "InviteTokenGenerated"),
         NodeEvent::QrInviteAccepted { .. } => (Band::Droppable, "QrInviteAccepted"),
