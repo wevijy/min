@@ -417,6 +417,15 @@ const BACKUP_BUNDLE_HEAD_V1: usize = 1 + mnemonic::ENTROPY_LEN + 32 + 2;
 /// || name_len(u16)` = 36; полный = 36 + entropy_len.
 const BACKUP_BUNDLE_HEAD_V2_MIN: usize = 1 + 1 + 32 + 2;
 
+/// TASK-177: what [`NodeApi::forget_rolled_back_states`] found.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RolledBackStates {
+    /// 1:1 sessions dropped.
+    pub pair_sessions: u32,
+    /// Group states kept and only counted.
+    pub groups: u32,
+}
+
 /// One TCP server for [`NodeApi::start_combined`] (several at once).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct TcpPeer {
@@ -5242,6 +5251,49 @@ impl NodeApi {
             .await
     }
 
+    /// TASK-177: the rollback-anchor generation `identity`'s `messages.db`
+    /// was last seen at; 0 if never anchored. The platform holds the other
+    /// half of the anchor and compares the two before the node starts.
+    pub fn rollback_anchor(&self, identity: String) -> Result<u64, FfiError> {
+        self.open_store(&identity)?
+            .rollback_anchor()
+            .map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// TASK-177: record the anchor generation the platform has just moved to.
+    pub fn set_rollback_anchor(&self, identity: String, generation: u64) -> Result<(), FfiError> {
+        self.open_store(&identity)?
+            .set_rollback_anchor(generation)
+            .map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// TASK-177: drop the 1:1 MLS states of a `messages.db` the platform
+    /// found rolled back; their peers rotate onto new handshakes. Refused
+    /// while the node runs: its live sessions would save over the gap.
+    pub async fn forget_rolled_back_states(
+        &self,
+        identity: String,
+    ) -> Result<RolledBackStates, FfiError> {
+        let guard = self.state.lock().await;
+        if guard.is_some() {
+            return Err(FfiError::AlreadyRunning);
+        }
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        let found = tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|mut store| store.forget_rolled_back_states())
+                .map_err(|e| FfiError::Store(e.to_string()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("forget_rolled_back_states: {e}")))??;
+        drop(guard);
+        Ok(RolledBackStates {
+            pair_sessions: found.pair_sessions as u32,
+            groups: found.groups as u32,
+        })
+    }
+
     /// MSGR-READ: high-level helper для UI «пользователь открыл чат с
     /// peer'ом». Достаёт cursor (MAX lxmf_timestamp_f64 из inbox по
     /// peer'у) и шлёт read-receipt. Inbox пуст ⇒ no-op (нечего «читать»).
@@ -7877,7 +7929,15 @@ mod store_open_boundary_tests {
     /// (`recv_announce`, `node/channel.rs::record_found`), and neither of its
     /// upserts touches `introduced`, the only column the FFI write sets on a
     /// known row — no field to go stale, no lost update.
-    const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 33;
+    ///
+    /// 2026-10-08, TASK-177: +3. `rollback_anchor` (read) and
+    /// `set_rollback_anchor` (write) touch only the `rollback_anchor` table,
+    /// which `min-node` never names — no field to cross.
+    /// `forget_rolled_back_states` deletes `mls_state`, which the loop does
+    /// mirror (live sessions with their persisted version), so it crosses by
+    /// construction; it is refused unless the node is stopped, checked under
+    /// the same `state` lock a start takes.
+    const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 36;
 
     /// Продакшен-текст файла БЕЗ этого модуля — см. `SELF_MARKER`.
     fn production_source() -> &'static str {

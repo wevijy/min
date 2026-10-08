@@ -48,6 +48,9 @@ import org.min.android.PrefSealer
 import org.min.android.R
 import org.min.android.sealedContactPrefs
 import org.min.android.coroutine.launchFfi
+import org.min.android.security.KeystoreAnchorKeys
+import org.min.android.security.NodeAnchorFile
+import org.min.android.security.RollbackAnchor
 import org.min.android.di.AppContainer
 import org.min.android.ui.chats.FeedItem
 import timber.log.Timber
@@ -201,6 +204,21 @@ class MinService : Service() {
     }
 
     /**
+     * TASK-177: compare and move the rollback anchor of `messages.db` before
+     * the node starts. A failure leaves the node to start anyway: a peer
+     * still ends a rolled-back session at its first reused key.
+     */
+    private suspend fun checkRollbackAnchor(identity: String) {
+        try {
+            RollbackAnchor.check(NodeAnchorFile(nodeApi, identity), KeystoreAnchorKeys(identity))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "rollback anchor not checked")
+        }
+    }
+
+    /**
      * Поднять [BleRadioManager] по `ble://<hex>` из `start_ble`
      * (BLE-only ветка [onStartCommand]) либо `start_combined` (ветка
      * [applyTransport]) — общий хвост двух живых путей (DRY).
@@ -265,6 +283,7 @@ class MinService : Service() {
         // Every active node at once; a node that is down does not
         // stop the start, its client keeps reconnecting in the background.
         if (tcpPeers.isNotEmpty() || effectiveWifi || ble) {
+            checkRollbackAnchor(identity)
             val result =
                 nodeApi.startCombined(identity, tcpPeers, effectiveWifi, ble, device, ASPECT)
             // Возврат "ble://<hex>" нужен только BLE-стороне (advertise).
@@ -495,6 +514,7 @@ class MinService : Service() {
                 val addr = intent.getStringExtra(EXTRA_ADDR) ?: DEFAULT_LISTEN
                 if (identity != null) {
                     scope.launchFfi("startListen") {
+                        checkRollbackAnchor(identity)
                         nodeApi.startListen(identity, addr, ASPECT)
                     }
                 }
@@ -503,6 +523,7 @@ class MinService : Service() {
                 val addr = intent.getStringExtra(EXTRA_ADDR)
                 if (identity != null && addr != null) {
                     scope.launchFfi("startClient") {
+                        checkRollbackAnchor(identity)
                         nodeApi.startClient(identity, addr, ASPECT)
                     }
                 }
@@ -511,6 +532,7 @@ class MinService : Service() {
                 // Шаг 6 S4: BLE-only режим. startBle → "ble://<hex>".
                 if (identity != null) {
                     scope.launchFfi("startBle") {
+                        checkRollbackAnchor(identity)
                         spawnBleRadio(nodeApi.startBle(identity, ASPECT))
                     }
                 }

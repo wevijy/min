@@ -49,6 +49,7 @@ pub(crate) mod pair_seen;
 pub(crate) mod proof;
 pub mod propagation;
 pub mod retry;
+pub mod rollback_anchor;
 pub mod roster;
 pub mod roster_invite;
 pub(crate) mod search;
@@ -215,7 +216,7 @@ pub(crate) struct MemorySidecars {
 
 /// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
 /// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 43;
+pub const LATEST_SCHEMA_VERSION: i64 = 44;
 
 /// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
 ///
@@ -471,6 +472,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("migrations/0042_group_inbox_dedup_sender_key.sql"),
     ),
     (43, include_str!("migrations/0043_pair_seen.sql")),
+    (44, include_str!("migrations/0044_rollback_anchor.sql")),
 ];
 
 /// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым
