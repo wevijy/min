@@ -392,6 +392,8 @@ pub(super) async fn on_command<T: Transport>(
         // TASK-252: group state a locked store refused reaches the disk.
         state.group_registry.persist_unsaved(&mut state.store);
         state.group_registry.persist_prejoin(me, &mut state.store);
+        // TASK-261: so does a 1:1 session reached while locked.
+        state.ratchet_registry.persist_unsaved(&mut state.store);
         return;
     }
     // PQ-BODY-1 P1b: флип дефолта — тело 1-1 роутится через secure-MLS

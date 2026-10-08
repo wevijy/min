@@ -406,7 +406,15 @@ enum Entry {
         /// state-mutating операцию registry зовёт `mls_state_save_cas` с
         /// `expected=persisted_version`; на успех — увеличивает.
         /// 0 = ещё не персистилось (после restore — > 0).
-        persisted_version: u64,
+        ///
+        /// TASK-261: `None` — версия строки на диске ещё не прочитана. Новая
+        /// сессия продолжает CAS-цепочку прежней строки пира, а запертое
+        /// хранилище её версии не отдаёт; читаем при первой записи.
+        persisted_version: Option<u64>,
+        /// TASK-261: состояние в ОЗУ ушло дальше диска, потому что запертое
+        /// хранилище отказало в записи. Пишет [`RatchetRegistry::persist_unsaved`]
+        /// на разблокировке либо первая следующая запись.
+        unsaved: bool,
         /// Rotate-in-progress (см. [`PendingRekey`]). `None` = штатный режим.
         rekey: Option<Box<PendingRekey>>,
         /// SIM-FIND-6: см. [`WelcomeRetx`]. `Some` только у initiator'а сразу
@@ -421,6 +429,16 @@ enum Entry {
         /// значит показывать диалог по поводу, которого может уже не быть.
         decrypt_failures: u32,
     },
+}
+
+/// TASK-261: what [`RatchetRegistry::persist_after_op`] does when the store
+/// is locked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnLocked {
+    /// Keep the state in RAM, mark it unsaved, report success.
+    Defer,
+    /// Return the store's refusal.
+    Fail,
 }
 
 /// In-memory registry secure-сессий одного узла. Keyed by peer LXMF dest_hash.
@@ -798,10 +816,16 @@ impl RatchetRegistry {
     /// каждой строки. Write-through здесь, в единственной точке персиста
     /// established-сессии: индекс не может отстать от blob'а, потому что
     /// пишется той же транзакцией.
+    ///
+    /// TASK-261: with [`OnLocked::Defer`] a locked store is not an error —
+    /// RAM stays authoritative and the entry is marked unsaved. Sending
+    /// passes [`OnLocked::Fail`]: a ciphertext out before its state is on
+    /// disk lets a restart encrypt again under the same message key.
     fn persist_after_op(
         &mut self,
         peer_dest: &[u8; ADDRESS_LEN],
         store: &mut min_store::Store,
+        on_locked: OnLocked,
     ) -> Result<(), RatchetSessionError> {
         let entry = self.entries.get_mut(peer_dest).ok_or_else(|| {
             RatchetSessionError::Registry(format!(
@@ -812,6 +836,7 @@ impl RatchetRegistry {
         let Entry::Established {
             session,
             persisted_version,
+            unsaved,
             ..
         } = entry
         else {
@@ -819,21 +844,66 @@ impl RatchetRegistry {
                 "persist_after_op: not Established".into(),
             ));
         };
+        let defer = |unsaved: &mut bool, e: &min_store::StoreError| {
+            let deferred =
+                matches!(e, min_store::StoreError::Locked) && on_locked == OnLocked::Defer;
+            *unsaved |= deferred;
+            deferred
+        };
+        let expected = match *persisted_version {
+            Some(v) => v,
+            None => match store.mls_state_load(peer_dest) {
+                Ok(row) => *persisted_version.insert(row.map_or(0, |r| r.version)),
+                Err(e) if defer(unsaved, &e) => return Ok(()),
+                Err(e) => {
+                    return Err(RatchetSessionError::Registry(format!(
+                        "mls_state_load: {e}"
+                    )))
+                }
+            },
+        };
         let fp = session.state_fingerprint();
         let blob = session.snapshot().map_err(RatchetSessionError::from)?;
-        let new_version = store
-            .mls_state_save_cas(
-                peer_dest,
-                &blob,
-                *persisted_version,
-                Some(min_store::mls_state::MlsStateIndex {
-                    epoch: fp.epoch,
-                    fingerprint: fp.fingerprint,
-                }),
-            )
-            .map_err(|e| RatchetSessionError::Registry(format!("mls_state_save_cas: {e}")))?;
-        *persisted_version = new_version;
-        Ok(())
+        match store.mls_state_save_cas(
+            peer_dest,
+            &blob,
+            expected,
+            Some(min_store::mls_state::MlsStateIndex {
+                epoch: fp.epoch,
+                fingerprint: fp.fingerprint,
+            }),
+        ) {
+            Ok(new_version) => {
+                *persisted_version = Some(new_version);
+                *unsaved = false;
+                Ok(())
+            }
+            Err(e) if defer(unsaved, &e) => Ok(()),
+            Err(e) => Err(RatchetSessionError::Registry(format!(
+                "mls_state_save_cas: {e}"
+            ))),
+        }
+    }
+
+    /// TASK-261: writes every session a locked store refused. The node
+    /// calls this on `DekUnlock`. Returns how many sessions reached the
+    /// disk; one the store still refuses stays unsaved for the next try.
+    pub fn persist_unsaved(&mut self, store: &mut min_store::Store) -> usize {
+        let unsaved: Vec<[u8; ADDRESS_LEN]> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| matches!(e, Entry::Established { unsaved: true, .. }))
+            .map(|(dest, _)| *dest)
+            .collect();
+        let mut saved = 0usize;
+        for dest in unsaved {
+            match self.persist_after_op(&dest, store, OnLocked::Fail) {
+                Ok(()) => saved += 1,
+                Err(e) => tracing::warn!(peer = %hex::encode(dest), error = %e,
+                    "RATCHET unlock: unsaved session not written"),
+            }
+        }
+        saved
     }
 
     fn dispatch_handshake(
@@ -1033,7 +1103,8 @@ impl RatchetRegistry {
                                 // Существующая row (напр. битый snapshot →
                                 // vanilla-handshake) легитимно заменяется —
                                 // CAS-цепочка продолжается от её версии.
-                                persisted_version: stored_version(store, &peer_dest),
+                                persisted_version: None,
+                                unsaved: false,
                                 rekey: None,
                                 // SIM-FIND-6: WELCOME без ack — держим для
                                 // backoff-ретрансмита до первого app-сообщения
@@ -1050,7 +1121,7 @@ impl RatchetRegistry {
                         // A-S1-persist S3: save-before-emit. Сначала snapshot
                         // в store, потом возвращаем actions caller'у (только
                         // тогда WELCOME уйдёт на wire).
-                        self.persist_after_op(&peer_dest, store)?;
+                        self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
                         Ok(vec![
                             RatchetAction::SendOnLink {
                                 link_id,
@@ -1120,13 +1191,14 @@ impl RatchetRegistry {
                                 // Существующая row (наш рестарт + peer-re-
                                 // bundle до restore) легитимно заменяется —
                                 // CAS-цепочка продолжается от её версии.
-                                persisted_version: stored_version(store, &peer_dest),
+                                persisted_version: None,
+                                unsaved: false,
                                 rekey: None,
                                 welcome_retx: None,
                                 decrypt_failures: 0,
                             },
                         );
-                        self.persist_after_op(&peer_dest, store)?;
+                        self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
                         Ok(vec![RatchetAction::Established {
                             dest_hash: peer_dest,
                             role: LinkRole::Responder,
@@ -1196,13 +1268,14 @@ impl RatchetRegistry {
                         link_id: rk_lid,
                         peer_credential: peer_cred,
                         role: LinkRole::Responder,
-                        persisted_version: stored_version(store, &peer_dest),
+                        persisted_version: None,
+                        unsaved: false,
                         rekey: None,
                         welcome_retx: None,
                         decrypt_failures: 0,
                     },
                 );
-                self.persist_after_op(&peer_dest, store)?;
+                self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
                 // MSGR-DELIVERY: сброс устаревших retry-кадров делает caller на
                 // `RatchetAction::Established` — единая точка для rotate и для
                 // обычного (пере)установления сессии.
@@ -1303,7 +1376,7 @@ impl RatchetRegistry {
         // A-S1-persist S3: ratchet продвинут — persist ДО возврата plaintext
         // caller'у (caller'ы пишут в inbox/UI; если crash после decrypt+UI
         // но до persist, restart перепрожуёт ratchet старой эпохой → fail).
-        self.persist_after_op(&peer_dest, store)?;
+        self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
         Ok(vec![RatchetAction::DecryptedApp {
             dest_hash: peer_dest,
             plaintext: pt,
@@ -1337,7 +1410,7 @@ impl RatchetRegistry {
         // A-S1-persist S3: save-before-send. Если store отвергает (rollback
         // detected либо locked), ciphertext не уйдёт на wire — caller-fail-
         // close, retransmit покроет (LXMF stamps / Resource retry).
-        self.persist_after_op(peer_dest, store)?;
+        self.persist_after_op(peer_dest, store, OnLocked::Fail)?;
         Ok(RatchetAction::SendOnLink {
             link_id: link_id_copy,
             wrapper_flags: F_MLS_APP_MESSAGE,
@@ -1380,7 +1453,8 @@ impl RatchetRegistry {
                 link_id,
                 peer_credential,
                 role,
-                persisted_version,
+                persisted_version: Some(persisted_version),
+                unsaved: false,
                 rekey: None,
                 welcome_retx: None,
                 decrypt_failures: 0,
@@ -1633,19 +1707,6 @@ pub enum LinkClosedOutcome {
     /// resumable (restore-LR на следующем establish). Caller логирует, БЕЗ
     /// `SecureSessionFailed` (сессия не потеряна, UI-ошибка была бы ложной).
     EstablishedDetached { dest_hash: [u8; ADDRESS_LEN] },
-}
-
-/// Версия существующей persisted-row для peer'а (0 = row нет). Established-
-/// insert стартует CAS-цепочку с неё: завершённый fresh handshake — легитимная
-/// точка замены state (rotate / reinstall peer'а / битый snapshot), а не
-/// rollback. `Locked`/IO-ошибка ⇒ 0 — последующий CAS-save честно упадёт сам.
-fn stored_version(store: &min_store::Store, peer_dest: &[u8; ADDRESS_LEN]) -> u64 {
-    store
-        .mls_state_load(peer_dest)
-        .ok()
-        .flatten()
-        .map(|row| row.version)
-        .unwrap_or(0)
 }
 
 /// Identity-binding check после Established: peer_credential ==
@@ -3707,6 +3768,24 @@ mod tests {
     /// идентичен для vanilla и rotate (resp уже Established) — различие
     /// только во внутреннем пути (PendingResponder vs rekey-слот).
     fn run_handshake(init: &mut Side, resp: &mut Side, link_id: [u8; 16], link_key: [u8; 64]) {
+        let racts = run_handshake_to_welcome(init, resp, link_id, link_key).expect("resp welcome");
+        assert!(matches!(
+            racts[0],
+            RatchetAction::Established {
+                role: LinkRole::Responder,
+                ..
+            }
+        ));
+    }
+
+    /// [`run_handshake`] up to the responder's WELCOME, whose result is
+    /// returned instead of asserted (TASK-261: it can fail on a locked store).
+    fn run_handshake_to_welcome(
+        init: &mut Side,
+        resp: &mut Side,
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         init.reg
             .start_initiator(resp.dest, &init.pid)
             .expect("start");
@@ -3780,26 +3859,16 @@ mod tests {
             F_MLS_HANDSHAKE,
             &link_key,
         );
-        let racts = resp
-            .reg
-            .on_link_message(
-                link_id,
-                link_key,
-                min_crypto::LINK_DIR_INITIATOR,
-                &wire,
-                Some(init.dest),
-                &resp.pid,
-                lookup_for(init),
-                &mut resp.store,
-            )
-            .expect("resp welcome");
-        assert!(matches!(
-            racts[0],
-            RatchetAction::Established {
-                role: LinkRole::Responder,
-                ..
-            }
-        ));
+        resp.reg.on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire,
+            Some(init.dest),
+            &resp.pid,
+            lookup_for(init),
+            &mut resp.store,
+        )
     }
 
     /// App-сообщение sender→receiver: encrypt → wire → decrypt, byte-assert.
@@ -4549,5 +4618,102 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// One app message sender→receiver; the receiver's result is returned
+    /// as is (TASK-261: it can fail on a locked store).
+    fn try_exchange(
+        sender: &mut Side,
+        receiver: &mut Side,
+        link_id: [u8; 16],
+        link_key: [u8; 64],
+        msg: &[u8],
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        let RatchetAction::SendOnLink { plain: ct, .. } = sender
+            .reg
+            .encrypt_app(&receiver.dest, msg, &mut sender.store)
+            .expect("encrypt")
+        else {
+            panic!()
+        };
+        let dir = min_crypto::LINK_DIR_INITIATOR;
+        let wire = wrap_for_ratchet(&ct, &link_id, dir, F_MLS_APP_MESSAGE, &link_key);
+        receiver.reg.on_link_message(
+            link_id,
+            link_key,
+            dir,
+            &wire,
+            Some(sender.dest),
+            &receiver.pid,
+            lookup_for(sender),
+            &mut receiver.store,
+        )
+    }
+
+    fn opened(acts: &Result<Vec<RatchetAction>, RatchetSessionError>, msg: &[u8]) -> bool {
+        matches!(acts.as_deref(), Ok([RatchetAction::DecryptedApp { plaintext, .. }]) if plaintext == msg)
+    }
+
+    /// TASK-261, the field run of TASK-246: Bob's app restarted, so his
+    /// store holds the row of an earlier session with Alice (version 1)
+    /// and his registry is empty. Alice handshakes again while Bob's store
+    /// is locked, then sends one message while locked and one after the
+    /// unlock. Every step must succeed, and the state Bob reached while
+    /// locked must reach the disk.
+    #[test]
+    fn handshake_while_locked_survives_unlock() {
+        const DEK: [u8; 32] = [0x61; 32];
+        let mut alice = side();
+        let mut bob = side();
+        bob.store.unlock(DEK);
+        let (link1, key1) = ([0x11; 16], [0x22; 64]);
+        run_handshake(&mut alice, &mut bob, link1, key1);
+        exchange(
+            &mut alice,
+            &mut bob,
+            link1,
+            key1,
+            min_crypto::LINK_DIR_INITIATOR,
+            b"before",
+        );
+        let prior = bob.store.mls_state_load(&alice.dest).unwrap().unwrap();
+
+        // Both apps restart: registries are empty, Bob's row stays.
+        alice.reg = RatchetRegistry::new(alice.dest);
+        bob.reg = RatchetRegistry::new(bob.dest);
+        bob.store.lock();
+
+        let (link2, key2) = ([0x33; 16], [0x44; 64]);
+        let welcome = run_handshake_to_welcome(&mut alice, &mut bob, link2, key2);
+        let locked = try_exchange(&mut alice, &mut bob, link2, key2, b"locked");
+        // Sending keeps save-before-send: no ciphertext leaves while locked.
+        assert!(bob
+            .reg
+            .encrypt_app(&alice.dest, b"x", &mut bob.store)
+            .is_err());
+        bob.store.unlock(DEK);
+        let saved = bob.reg.persist_unsaved(&mut bob.store);
+        let row = bob.store.mls_state_load(&alice.dest).unwrap().unwrap();
+        let after = try_exchange(&mut alice, &mut bob, link2, key2, b"after");
+
+        let welcome_ok = matches!(
+            welcome.as_deref(),
+            Ok([RatchetAction::Established {
+                role: LinkRole::Responder,
+                ..
+            }])
+        );
+        assert!(
+            welcome_ok && opened(&locked, b"locked") && opened(&after, b"after"),
+            "welcome {welcome:?}\nlocked {locked:?}\nafter {after:?}"
+        );
+        assert_eq!(
+            saved, 1,
+            "the session Bob reached while locked is written at unlock"
+        );
+        assert!(
+            row.version > prior.version,
+            "the disk moved past the earlier session"
+        );
     }
 }
