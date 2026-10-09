@@ -1,39 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ROSTER-REMOVE-NO-FANOUT` gate: исключение члена из roster'а должно
-//! доезжать до **остальных** членов, а не только до исключённого.
+//! `ROSTER-REMOVE-NO-FANOUT` gate: removing a member from the roster must
+//! reach the **other** members, not only the removed one.
 //!
-//! Посылка, подтверждённая по коду до правки: единственный продюсер
-//! roster-remove-трафика — `NodeCommand::SendRosterRemove`, и он строил
-//! РОВНО ОДИН пакет, адресованный исключённому. Приёмник
-//! `apply_incoming_roster_remove` при этом имеет две ветки: self-ветку
-//! (`RosterRemovedSelf`) и чужую (`roster_remove_member` +
-//! `RosterMemberRemoved`). Вторая в продакшне была недостижима — пакет,
-//! адресованный третьему члену, никто не порождал, — хотя путь протянут
-//! до Kotlin-UI. Итог: у оставшихся членов исключённый висел в их копии
-//! roster'а до полного re-share.
+//! Premise, confirmed by reading the code before the fix: the only producer of
+//! roster-remove traffic — `NodeCommand::SendRosterRemove` — built
+//! EXACTLY ONE packet, addressed to the removed member. The receiver
+//! `apply_incoming_roster_remove` has two branches: the self branch
+//! (`RosterRemovedSelf`) and the other's (`roster_remove_member` +
+//! `RosterMemberRemoved`). The second was unreachable in production — no one produced a packet
+//! addressed to a third member — although the path was wired through
+//! to the Kotlin UI. Result: the remaining members kept the removed one in their copy
+//! of the roster until a full re-share.
 //!
-//! Топология:
-//!   Alice = TCP-server, owner roster'а, `transport.mode=On`
-//!   Bob   = TCP-client → Alice, исключаемый
-//!   Carol = TCP-client → Alice, **третий** член (ни owner, ни исключённый)
+//! Topology:
+//!   Alice = TCP server, owner of the roster, `transport.mode=On`
+//!   Bob   = TCP client → Alice, the one being removed
+//!   Carol = TCP client → Alice, **a third** member (neither owner nor removed)
 //!
-//! Различитель fan-out'а — именно Carol: она ни owner, ни исключённая.
+//! The discriminator of the fan-out is precisely Carol: she is neither owner nor removed.
 //!
-//! Bob-ветка (`RosterRemovedSelf`) задумывалась как regression-guard, но на
-//! `4cbed88` она **тоже падала** — и это второй, независимый дефект
-//! (`ROSTER-REMOVE-A5-UNBOUND`). Замерено на этом же сценарии: у только что
-//! заанонсившегося пира запись в `path_table` core-only, `is_pq_bound =
+//! The Bob branch (`RosterRemovedSelf`) was meant as a regression guard, but at
+//! `4cbed88` it **also failed** — and this is a second, independent defect
+//! (`ROSTER-REMOVE-A5-UNBOUND`). Measured on this same scenario: right after the peer's announce,
+//! its `path_table` entry is core-only, `is_pq_bound =
 //! false`,
-//! а старый сайт шифровал своим `identity_encrypt` в обход fail-closed
-//! ANNOUNCE-A5. `min_crypto::pair_envelope::seal` солит HKDF хешем core-ключей, а
-//! получатель — своим настоящим, поэтому исключённому уезжал заведомо
-//! неоткрываемый пакет и его UI не закрывал roster НИКОГДА. Обе нотификации
-//! теперь идут через `send_opportunistic`, который такую отправку
-//! придерживает и повторяет по `PqBundleBound`.
+//! while the old site encrypted with its own `identity_encrypt`, bypassing the fail-closed
+//! ANNOUNCE-A5 gate. `min_crypto::pair_envelope::seal` salts HKDF with the core-key hash, and
+//! the recipient with its real one, so the removed member was sent a packet that was
+//! certain to be unopenable, and its UI NEVER closed the roster. Both notifications now go
+//! through `send_opportunistic`, which holds such a send
+//! and retries it on `PqBundleBound`.
 //!
-//! Порядок операций зеркалит продакшн (`RosterViewScreen.kt`: сначала
-//! локальный `rosterRemoveMember`, потом wire-сигнал) — поэтому в сторе
-//! Alice на момент команды Bob'а уже нет, и fan-out идёт по остатку.
+//! The order of operations mirrors production (`RosterViewScreen.kt`: first the
+//! local `rosterRemoveMember`, then the wire signal) — so in the store
+//! Alice is already gone at the moment of Bob's command, and the fan-out goes over what remains.
 
 use std::time::Duration;
 
@@ -49,10 +49,10 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
-/// Фиксированный момент создания roster'а: `roster_id` контент-адресуем
-/// (`derive_roster_id(owner_identity, created_at_ms)`), поэтому одинаковый
-/// `created_at_ms` даёт всем трём узлам ОДИН и тот же `roster_id` без
-/// передачи его по проводу.
+/// The fixed creation moment of the roster: `roster_id` is content-addressed
+/// (`derive_roster_id(owner_identity, created_at_ms)`), so an identical
+/// `created_at_ms` gives all three nodes ONE and the same `roster_id` without
+/// transmitting it over the wire.
 const ROSTER_CREATED_AT_MS: i64 = 1_700_000_000_000;
 
 fn fast_announce(relay: bool) -> Config {
@@ -64,9 +64,9 @@ fn fast_announce(relay: bool) -> Config {
     c
 }
 
-/// `label` обязателен: у теста три ожидания с одинаковым таймаутом, и без
-/// метки падение по discovery не отличить от падения по отсутствию fan-out'а
-/// — то есть тест не был бы различителем.
+/// `label` is mandatory: the test has three waits with the same timeout, and without
+/// a label a failure at discovery cannot be told apart from a failure due to a missing fan-out
+/// — i.e. the test would not be a discriminator.
 async fn wait_for<F, T>(
     label: &str,
     rx: &mut mpsc::Receiver<NodeEvent>,
@@ -106,8 +106,8 @@ async fn roster_remove_reaches_third_member() {
     let carol_lxmf = Destination::single_input(&carol.public(), "lxmf", &["delivery"]).unwrap();
     let bob_dest = bob_lxmf.hash;
 
-    // --- roster на всех трёх узлах (до старта node_loop: стор уезжает
-    //     внутрь NodeContext по значению) ---
+    // --- roster on all three nodes (before node_loop starts: the store moves
+    //     into NodeContext by value) ---
     let db_a = tmp_db("a");
     let db_b = tmp_db("b");
     let db_c = tmp_db("c");
@@ -126,8 +126,8 @@ async fn roster_remove_reaches_third_member() {
             .unwrap();
         s.roster_add_member(&rid, &carol_id, RosterRole::Member, ROSTER_CREATED_AT_MS)
             .unwrap();
-        // Продакшн-порядок: owner уже снял Bob'а локально, команда идёт
-        // ПОСЛЕ этого. Значит fan-out обязан строиться по остатку списка.
+        // Production order: the owner has already removed Bob locally, the command goes
+        // AFTER that. So the fan-out must be built over the remainder of the list.
         assert_eq!(
             s.roster_remove_member(&rid, &bob_id).unwrap(),
             1,
@@ -150,15 +150,15 @@ async fn roster_remove_reaches_third_member() {
             .unwrap();
         s.roster_add_member(&rid, &carol_id, RosterRole::Member, ROSTER_CREATED_AT_MS)
             .unwrap();
-        // Sanity: у Bob'а и Carol в roster'е трое (alice+bob+carol).
+        // Sanity: Bob and Carol each have three entries in the roster (alice+bob+carol).
         assert_eq!(s.roster_list_members(&rid).unwrap().len(), 3);
         let _ = own_id;
     }
     let rid_hex = hex::encode(rid);
-    // На провод едет CORE 64B identity исключённого (`wire_member_identity_hex`).
+    // The CORE 64B identity of the removed member goes over the wire (`wire_member_identity_hex`).
     let bob_wire_hex = hex::encode(&bob_id[..64]);
 
-    // --- узлы ---
+    // --- nodes ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let alice_addr = server.local_addr.to_string();
 
@@ -224,9 +224,9 @@ async fn roster_remove_reaches_third_member() {
     let tc = MultiTransport::new(vec![Iface::Client(carol_client)]);
     let jc = tokio::spawn(async move { node_loop(tc, ctx_c).await });
 
-    // Discovery: Alice обязана знать path до Bob'а — иначе одиночная
-    // нотификация исключённому не ушла бы и тест падал бы по ДРУГОЙ
-    // причине (path-miss), а не по отсутствию fan-out'а.
+    // Discovery: Alice must know the path to Bob — otherwise the single
+    // notification to the removed member would not go out, and the test would fail for
+    // another reason (path miss) rather than the absence of the fan-out.
     wait_for(
         "discovery: Alice видит announce Bob'а",
         &mut eva_rx,
@@ -249,8 +249,8 @@ async fn roster_remove_reaches_third_member() {
         .await
         .unwrap();
 
-    // (1) РАЗЛИЧИТЕЛЬ: третий член узнаёт об исключении. На коде без
-    //     fan-out'а сюда не приходит ничего и тест падает по таймауту.
+    // (1) DISCRIMINATOR: the third member learns of the removal. On code without the
+    //     fan-out nothing arrives here and the test fails on timeout.
     let carol_saw = wait_for(
         "fan-out: Carol видит RosterMemberRemoved",
         &mut evc_rx,
@@ -270,7 +270,7 @@ async fn roster_remove_reaches_third_member() {
         "третий член узнаёт ИМЕННО исключённого (core-64 identity)",
     );
 
-    // (2) Regression-guard: исключённый по-прежнему получает свой сигнал.
+    // (2) Regression guard: the removed member still gets its own signal.
     wait_for(
         "regression: Bob видит RosterRemovedSelf",
         &mut evb_rx,
@@ -289,8 +289,8 @@ async fn roster_remove_reaches_third_member() {
     let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;
 
-    // (3) Событие эмитится только после успешного `roster_remove_member`,
-    //     но проверяем и сам стор: у Carol roster жив и Bob'а в нём нет.
+    // (3) The event is emitted only after a successful `roster_remove_member`,
+    //     but we also check the store itself: Carol's roster is alive and Bob is not in it.
     let s = Store::open(&db_c, None).unwrap();
     let members = s.roster_list_members(&rid).unwrap();
     assert!(

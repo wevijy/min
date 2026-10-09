@@ -1,41 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT` — приёмка: proof одной передачи
-//! закрывает ЕЁ, а не Resource-контекст всего Link'а.
+//! `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT` — acceptance: the proof of one transfer
+//! closes THAT transfer, not the Resource context of the whole Link.
 //!
-//! ## Что было
+//! ## What was there
 //!
-//! На `r.delivered` стоял голый `resource_links.remove(&link_id)`. Контекст
-//! per-Link, а передач в нём сколько угодно: первый же proof уносил вместе с
-//! закрытой передачей **всех остальных** исходящих отправителей и приёмную
-//! половину.
+//! On `r.delivered` there was a bare `resource_links.remove(&link_id)`. The context is
+//! per-Link, and it holds as many transfers as needed: the first proof took along with the
+//! closed transfer **all the other** outgoing senders and the receiving
+//! half.
 //!
-//! ## Поправка к формулировке последствия
+//! ## Correction to the consequence wording
 //!
-//! Запись обещала «встают молча, без ре-трансмита и таймаута, в UI „в пути“
-//! навсегда». Замер говорит мягче и точнее: потерю подбирает вышестоящий
-//! повтор очереди, и цена дефекта — **полная пересылка тела с нуля**, а не
-//! потерянное сообщение. Обе руки доставляют оба вложения; различает их
-//! `resource_tx_started` (2 против 3) и время (2.76 с против 11.00 с на 400 КБ).
-//! Поэтому приёмка стоит на счётчике стартовавших передач, а не на «дошло ли».
+//! The record promised "they stall silently, with no retransmit and no timeout, in the UI
+//! 'in transit' forever". The measurement says it more softly and precisely: a higher-level
+//! queue retry picks up the loss, and the defect's cost is **a full re-send of the body**,
+//! not a lost message. Both arms deliver both attachments; what tells them apart is
+//! `resource_tx_started` (2 vs 3) and time (2.76 s vs 11.00 s for 400 KB).
+//! So the acceptance rests on the count of started transfers, not on "did it arrive".
 //!
-//! ## Различитель (он же — снятие `UNCONFIRMED` записи)
+//! ## Discriminator (also the removal of the record's `UNCONFIRMED`)
 //!
-//! Запись помечала `UNCONFIRMED` саму посылку: «две tracked-отправки реально
-//! сосуществуют на одном Link'е» было **прочитано в коде, но не прогнано**.
-//! Поэтому рука не только проверяет доставку обоих вложений, но и **утверждает
-//! сосуществование**: у второй отправки обязан прийти хотя бы один
-//! `ResourceSendProgress` **до** `Delivered` первой — по ПОРЯДКУ записей в
-//! журнале событий отправителя, не по часам. Не сошлись — сцена не
-//! воспроизвела предмет строки, и зелень читать нельзя; это отдельный `panic`
-//! с собственным текстом, а не «тест прошёл».
+//! The record marked the premise itself `UNCONFIRMED`: "two tracked sends really
+//! coexist on one Link" was **read in the code but not run**.
+//! So the arm does not only check delivery of both attachments but also **asserts
+//! the coexistence**: the second send must produce at least one
+//! `ResourceSendProgress` **before** the first `Delivered` — by the ORDER of entries in the
+//! sender's event log, not by the clock. If they do not match, the scene did not
+//! reproduce the subject of the line, and green must not be read; this is a separate `panic`
+//! with its own text, not a "test passed".
 //!
-//! Второе вложение здесь — не «для полноты»: с одной передачей снос контекста
-//! ничего не ломает по построению, и сцена молчала бы при любом коде.
+//! The second attachment is not here "for completeness": with a single transfer the context
+//! teardown breaks nothing by construction, and the scene would stay silent under any code.
 //!
-//! Сцена — зеркало `attachment_e2e.rs` (два полных `node_loop` поверх
-//! РЕАЛЬНЫХ loopback-TCP сокетов): node-B `serve()` + responder,
-//! node-A `connect_persistent()` + initiator, взаимный announce, вложение
-//! едет Resource'ом поверх MLS-Link'а.
+//! The scene mirrors `attachment_e2e.rs` (two full `node_loop`s over
+//! REAL loopback TCP sockets): node-B `serve()` + responder,
+//! node-A `connect_persistent()` + initiator, mutual announce, the attachment
+//! travels as a Resource over the MLS Link.
 
 #![allow(clippy::print_stdout)]
 
@@ -53,18 +53,18 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Размеры двух вложений НАМЕРЕННО разные, и это половина прибора.
+/// The sizes of the two attachments are DELIBERATELY different, and this is half the instrument.
 ///
-/// Первый заход руки давал обоим по 150 КБ — и контрфакт (голый `remove`)
-/// оставался зелёным: равные передачи заканчивают досылку почти одновременно,
-/// поэтому к моменту первого proof'а второй уже нечего было терять. Замер
-/// показал ровно это: ветка `delivered` исполнилась один раз, при
-/// `has_pending_transfers() == true`, а тело второго вложения к тому моменту
-/// уже собралось у получателя.
+/// The first draft of the arm gave both 150 KB — and the counterfactual (bare `remove`)
+/// stayed green: equal transfers finish the remaining sending almost simultaneously,
+/// so by the time the first proof came, the second had nothing left to lose. The measurement
+/// showed exactly that: the `delivered` branch ran once, with
+/// `has_pending_transfers() == true`, while the body of the second attachment had already
+/// been assembled at the recipient by that moment.
 ///
-/// Значит перекрытие должно быть **асимметричным**: короткая передача
-/// завершается и приносит proof, пока длинная ещё летит. Обе `>
-/// SECURE_BODY_LXMF_MAX` (440), то есть обе едут Resource'ом.
+/// So the overlap must be **asymmetric**: the short transfer
+/// completes and produces its proof while the long one is still in flight. Both `>
+/// SECURE_BODY_LXMF_MAX (440), i.e. both travel as a Resource.
 const SHORT_LEN: usize = 2_000;
 const LONG_LEN: usize = 400_000;
 
@@ -84,9 +84,9 @@ fn fast_announce_config() -> Config {
     c
 }
 
-/// Что коллектор node-A записывает в упорядоченный журнал. Именно ПОРЯДОК
-/// записей — прибор сосуществования; часы тут не годятся, они бы мерили момент
-/// чтения из канала, а не момент эмита.
+/// What the node-A collector writes into the ordered log. It is the ORDER
+/// of entries that is the coexistence instrument; a clock would not do, since it would measure
+/// the moment of reading from the channel, not the moment of emission.
 #[derive(Debug, Clone, PartialEq)]
 enum AEvt {
     Progress(String),
@@ -94,7 +94,7 @@ enum AEvt {
     Failed(String, String),
 }
 
-/// Что коллектор node-B поднимает наверх.
+/// What the node-B collector lifts up.
 enum BMsg {
     AliceAnnounced,
     Lxmf {
@@ -179,7 +179,7 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
 
-    // 1. node-A узнал path к bob (HIT-предусловие).
+    // 1. node-A learned the path to bob (HIT precondition).
     let saw_bob = async {
         loop {
             match eva_rx.recv().await {
@@ -195,10 +195,10 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         .await
         .expect("node-A должен получить announce node-B (path HIT)");
 
-    // Коллектор событий node-A: журнал ведём НЕПРЕРЫВНО, а не вычитываем
-    // канал в конце. Прогресс-события идут в `Band::Droppable`, и переполнение
-    // канала выбросило бы ровно тот элемент, которым доказывается
-    // сосуществование, — зелёная рука без исполненного перехода.
+    // The node-A event collector: the log is kept CONTINUOUSLY, not drained from the
+    // channel at the end. Progress events go into `Band::Droppable`, and an overflow of the
+    // channel would throw away exactly the element by which the
+    // coexistence is proven — a green arm with no transition executed.
     let a_log = Arc::new(Mutex::new(Vec::<AEvt>::new()));
     let (a_done_tx, mut a_done_rx) = mpsc::channel::<()>(1);
     let acoll = tokio::spawn({
@@ -233,9 +233,9 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         }
     });
 
-    // 2. node-B узнал alice (source-verify предусловие).
+    // 2. node-B learned alice (source-verify precondition).
     let saw_alice = async {
-        // Никаких loop'ов — первым сообщением обязан быть announce.
+        // No loops — the first message must be the announce.
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
             Some(BMsg::Lxmf { .. }) => panic!("LXMF до отправки команд?!"),
@@ -246,7 +246,7 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         .await
         .expect("node-B должен получить announce node-A (verify)");
 
-    // 3. ДВА вложения подряд одному пиру — тот самый различитель записи.
+    // 3. TWO attachments in a row to one peer — exactly the discriminator of the record.
     let img1 = make_image(0xA77AC4ED, SHORT_LEN);
     let img2 = make_image(0x5EC0_9D11, LONG_LEN);
     for (send_id, img) in [("attach-1", &img1), ("attach-2", &img2)] {
@@ -267,7 +267,7 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
             .unwrap();
     }
 
-    // 4. Оба тела обязаны доехать. Ждём ровно два `LxmfReceived` с картинкой.
+    // 4. Both bodies must arrive. We wait for exactly two `LxmfReceived` with a picture.
     let both = async {
         let mut got: Vec<(String, Vec<u8>, Option<String>)> = Vec::new();
         while got.len() < 2 {
@@ -303,15 +303,15 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         bodies.iter().map(|b| b.len()).collect::<Vec<_>>()
     );
 
-    // 5. Справка об исполнении: сцена ДЕЙСТВИТЕЛЬНО держала две передачи на
-    //    одном Link'е одновременно. Без этого зелень ничего не значит —
-    //    последовательные передачи снос контекста не ломает по построению.
+    // 5. Execution proof: the scene ACTUALLY held two transfers on
+    //    one Link simultaneously. Without this the green means nothing —
+    //    sequential transfers do not break on context teardown by construction.
     //
-    //    Прибор — порядок записей в журнале отправителя: хотя бы один
-    //    `ResourceSendProgress` второй отправки обязан стоять РАНЬШЕ
-    //    `Delivered` первой. Это же снимает `UNCONFIRMED` записи («две
-    //    tracked-отправки сосуществуют на одном Link'е» было прочитано в коде,
-    //    но не прогнано).
+    //    The instrument is the order of entries in the sender's log: at least one
+    //    `ResourceSendProgress` of the second send must stand BEFORE the
+    //    `Delivered` of the first. This also removes the record's `UNCONFIRMED` ("two
+    //    tracked sends coexist on one Link" was read in the code,
+    //    but not run).
     tokio::time::timeout(Duration::from_secs(30), a_done_rx.recv())
         .await
         .expect("обе отправки обязаны получить Delivered у отправителя")
@@ -340,16 +340,16 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         m.resource_tx_rejected,
         m.resource_rx_budget_drift,
     );
-    // Главный различитель — целое число, а не время. Два вложения = ДВЕ
-    // стартовавшие tracked-передачи. Третья означает, что тело второго
-    // вложения поехало ЗАНОВО с нуля: proof первой передачи снёс её
-    // отправителя, очередь это заметила и переслала всё целиком.
+    // The main discriminator is an integer, not a time. Two attachments = TWO
+    // started tracked transfers. A third means the body of the second
+    // attachment was re-sent from zero: the proof of the first transfer tore down its
+    // sender's context, the queue noticed and re-sent everything whole.
     //
-    // Это же поправка к записи: последствие (а) сформулировано там как
-    // «встают молча… в UI „в пути“ навсегда». Замер говорит мягче —
-    // вышестоящий повтор очереди подбирает потерю, и цена дефекта не потеря
-    // сообщения, а полная пересылка тела (замер: 400 КБ и 10.96 с против
-    // 2.72 с).
+    // This is also the correction to the record: the consequence (a) was worded there as
+    // "they stall silently … in the UI 'in transit' forever". The measurement is softer —
+    // a higher-level queue retry picks up the loss, and the defect's cost is not the loss of a
+    // message but a full re-send of the body (measurement: 400 KB and 10.96 s vs
+    // 2.72 s).
     assert_eq!(
         m.resource_tx_started, 2,
         "стартовало {} tracked-передач вместо двух: тело второго вложения \

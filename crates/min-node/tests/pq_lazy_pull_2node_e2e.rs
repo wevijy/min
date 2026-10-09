@@ -1,33 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
-//! ANNOUNCE-A4 capstone: **отправка сама добывает недостающие PQ-ключи.**
+//! ANNOUNCE-A4 capstone: **sending itself fetches the missing PQ keys.**
 //!
-//! A3b проводил бандл по проводу, но только по явной команде. Здесь проверяется
-//! то, ради чего механизм строился: Алиса знает Боба ТОЛЬКО core-only (это всё,
-//! что даёт слим-визитка после A5), пишет ему обычное 1-1 сообщение — и узел сам
-//! проходит цепочку `подтяжка бандла → проверка против адреса (S8c) → MLS-
-//! handshake → доставка`, без единого announce в эфире.
+//! A3b carried the bundle over the wire, but only on an explicit command. Here we check
+//! the thing the mechanism was built for: Alice knows Bob ONLY core-only (all that a slim
+//! contact card gives after A5), sends him an ordinary 1-1 message, and the node itself runs
+//! the chain `bundle fetch → check against address (S8c) → MLS-
+//! handshake → delivery`, with no announce on the air.
 //!
-//! **Оба узла молчат** (`announce.rate_cap_percent = 0`) — модель мира после
-//! слима, а не удобство теста: с толстой визиткой Алиса выучила бы ML-DSA-ключ
-//! Боба из эфира, и тест доказывал бы не тот путь.
+//! **Both nodes stay silent** (`announce.rate_cap_percent = 0`) — the model of the world
+//! after slimming, not a test convenience: with a thick contact card Alice would learn Bob's
+//! ML-DSA key from the air, and the test would prove the wrong path.
 //!
-//! Знание пиров друг о друге засеяно core-only в обе стороны — и подтяжка
-//! срабатывает в обе: у Алисы её запускает ОТПРАВКА, у Боба — входящий
-//! handshake. Вторая половина не украшение: подпись сверяется через
-//! `lxmf_source_hash`, который выводится из полной identity отправителя, а у
-//! core-only её пересчитать нельзя. Без подтяжки у Боба сообщение приходило бы
-//! неподтверждённым, и SEC-5 срезал бы тело — пустой пузырь вместо письма.
+//! Peers know each other core-only in both directions — and the fetch fires in both:
+//! for Alice it is triggered by SENDING, for Bob by the incoming handshake. The second half
+//! is not decoration: the signature is checked via `lxmf_source_hash`, which is derived from
+//! the sender's full identity, and a core-only one cannot recompute it. Without the fetch,
+//! Bob would get the message unverified, and SEC-5 would strip the body — an empty bubble
+//! instead of a letter.
 //!
-//! Сцена одна ([`run_lazy_pull_scene`]), рук четыре — первые три различаются
-//! ТОЛЬКО состоянием отметки намерения у Боба, то есть у отвечающей стороны:
-//! отметки нет / она свежая / она старше `PREKEY_WANTED_TTL_MS`. Средняя рука
-//! контрольная: без неё «протухшая отметка не тянет часть Б» неотличимо от
-//! «гейт не пропускает вообще ничего». Четвёртая (`SIM-AB-SPLIT-NO-CONFIG-LEVER`)
-//! держит ту же «отметки нет» руку, но с `pq_bundle_eager_prekey = true` — рычаг
-//! для A/B-замера, обходящий гейт целиком, а не сдвигающий его срок годности.
+//! One scene ([`run_lazy_pull_scene`]), four arms — the first three differ ONLY in the
+//! state of Bob's intent mark, i.e. of the answering side: no mark / a fresh one / one older
+//! than `PREKEY_WANTED_TTL_MS`. The middle arm is a control: without it, "a stale mark does
+//! not pull part B" would be indistinguishable from "the gate passes nothing at all".
+//! The fourth (`SIM-AB-SPLIT-NO-CONFIG-LEVER`) keeps the same "no mark" arm, but with
+//! `pq_bundle_eager_prekey = true` — a lever for the A/B measurement that bypasses the gate
+//! entirely instead of shifting its freshness window.
 //!
-//! Honest-boundary: «провод» = mock-BLE пара (mpsc + фрагментация), радио — 2
-//! физических устройства. Крипто, кодеки и вся проводка узла настоящие.
+//! Honest boundary: "wire" = mock-BLE pair (mpsc + fragmentation); the radio is 2
+//! physical devices. Crypto, codecs and all node wiring are real.
 
 use std::time::Duration;
 
@@ -44,23 +44,23 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
-/// Узел, который не шлёт announce: cap = 0% полосы ⇒ `can_send` всегда false.
+/// A node that sends no announces: cap = 0% of the band ⇒ `can_send` is always false.
 fn silent_config() -> Config {
     let mut c = Config::default();
     c.announce.rate_cap_percent = 0.0;
     c
 }
 
-/// То же, но с `SIM-AB-SPLIT-NO-CONFIG-LEVER`: часть Б тянется независимо от
-/// `prekey_wanted_is_set` — рука A/B-замера, а не продакшн-дефолт.
+/// The same, but with `SIM-AB-SPLIT-NO-CONFIG-LEVER`: part B is fetched regardless of
+/// `prekey_wanted_is_set` — an arm of the A/B measurement, not a production default.
 fn silent_config_eager_prekey() -> Config {
     let mut c = silent_config();
     c.ratchet.pq_bundle_eager_prekey = true;
     c
 }
 
-/// Записать пира так, как его знает получатель слим-визитки: адрес и
-/// core-ключи, никакого PQ-материала.
+/// Record a peer the way the recipient of a slim contact card knows it: address and
+/// core keys, no PQ material whatsoever.
 fn seed_core_only(store: &Store, peer_pub: &PublicIdentity, dest_hash: [u8; 24]) {
     let core = PublicIdentity::from_bytes(&peer_pub.to_bytes()).unwrap();
     assert!(!core.is_pq_bound());
@@ -76,46 +76,46 @@ fn seed_core_only(store: &Store, peer_pub: &PublicIdentity, dest_hash: [u8; 24])
         .unwrap();
 }
 
-/// Сколько ждём у Боба события [`NodeEvent::PqPrekeyBound`] ПОСЛЕ того, как
-/// письмо уже доставлено.
+/// How long to wait at Bob for a [`NodeEvent::PqPrekeyBound`] event AFTER the letter
+/// has already been delivered.
 ///
-/// Решение гейта принимается раньше доставки — на привязке части А, — значит к
-/// этому моменту запрос части Б либо ушёл в эфир, либо нет, и окно покрывает
-/// лишь передачу 5003 Б по mock-BLE. Величина откалибрована рукой «свежая
-/// отметка» на той же сцене: она проходит сцену ЦЕЛИКОМ (подтяжка обеих
-/// частей, handshake, доставка) за ~2 с, то есть событие успевает прийти ещё
-/// до начала этого окна. Отсутствие события в других руках — наблюдение, а не
-/// нетерпение.
+/// The gate decision is made before delivery, at the binding of part A, so by this moment
+/// the part-B request has either gone out on the air or not, and the window covers only
+/// the transfer of 5003 B over mock-BLE. The value is calibrated with the "fresh mark"
+/// arm on the same scene: it passes the WHOLE scene (both parts fetched,
+/// handshake, delivery) in ~2 s, so the event arrives before this window opens. The
+/// absence of the event in the other arms is an observation, not
+/// impatience.
 const PREKEY_BOUND_GRACE: Duration = Duration::from_secs(15);
 
-/// Наблюдаемые исходы сцены — то, чем руки различаются. Всё, что от руки НЕ
-/// зависит (доставка, `verified`, привязка части А в обе стороны, часть Б у
-/// отправителя), проверяется внутри самой сцены: расхождение там означало бы
-/// сломанный механизм целиком, а не сработавший срок годности.
+/// The observed outcomes of the scene — what the arms differ by. Everything that does NOT
+/// depend on the arm (delivery, `verified`, binding of part A in both directions, part B
+/// at the sender) is checked inside the scene itself: a mismatch there would mean a broken
+/// mechanism as a whole, not an expired freshness window.
 #[derive(Debug)]
 struct SceneOutcome {
-    /// Часть Б Алисы доехала до Боба — ровно то, что решает гейт.
+    /// Alice's part B reached Bob — exactly what the gate decides.
     bob_stored_alice_prekey: bool,
-    /// Событие о привязке пре-ключа у Боба. Наблюдение в реальном времени:
-    /// один лишь диск после остановки узлов отвечал бы «ещё не доехало» так же,
-    /// как «не запрашивалось».
+    /// Event about binding the pre-key at Bob. An observation in real time: the disk alone
+    /// after the nodes stop would answer "not arrived yet" just the same as
+    /// "not requested".
     bob_prekey_bound_event: bool,
-    /// Считается ли отметка намерения Боба живой к концу сцены (по тому же
-    /// сроку годности, что и у гейта).
+    /// Whether Bob's intent mark is still alive at the end of the scene (by the same
+    /// freshness window as the gate).
     bob_intent_alive: bool,
 }
 
-/// Прогон сцены A4 «отправка сама добывает недостающие ключи» с заданным
-/// состоянием отметки намерения У БОБА — то есть у того, кто в этой сцене
-/// только отвечает.
+/// Run of the A4 scene "sending itself fetches the missing keys" with the given state
+/// of the intent mark AT BOB — that is, at the one who in this scene
+/// only answers.
 ///
 /// `bob_intent_age_ms`:
-/// - `None` — отметки нет вовсе: Боб Алисе никогда не писал;
-/// - `Some(age)` — Боб когда-то ей писал, и с тех пор прошло `age`.
+/// - `None` — no mark at all: Bob never wrote to Alice;
+/// - `Some(age)` — Bob once wrote to her, and `age` has passed since then.
 ///
-/// `bob_eager` — `SIM-AB-SPLIT-NO-CONFIG-LEVER`: Боб запущен с
-/// `pq_bundle_eager_prekey = true`, то есть обязан тянуть часть Б независимо
-/// от `bob_intent_age_ms`.
+/// `bob_eager` — `SIM-AB-SPLIT-NO-CONFIG-LEVER`: Bob runs with
+/// `pq_bundle_eager_prekey = true`, i.e. must fetch part B regardless of
+/// `bob_intent_age_ms`.
 async fn run_lazy_pull_scene(
     tag: &str,
     bob_intent_age_ms: Option<i64>,
@@ -134,24 +134,24 @@ async fn run_lazy_pull_scene(
 
     let pair = mock_ble_pair();
 
-    // --- node-B (адресат): знает Алису core-only ---
+    // --- node-B (recipient): knows Alice core-only ---
     let b_db = tmp_db(&format!("b-{tag}"));
     let store_b = Store::open(&b_db, None).unwrap();
     seed_core_only(&store_b, &alice_pub, alice_dest_hash);
     if let Some(age_ms) = bob_intent_age_ms {
-        // Боб когда-то писал Алисе: `note_prekey_intent` оставил отметку с
-        // временем ТОГО действия и с тех пор её не трогал.
+        // Bob once wrote to Alice: `note_prekey_intent` left a mark stamped with the time of
+        // THAT action and has not touched it since.
         store_b
             .prekey_wanted_mark(alice_dest_hash, min_store::now_ms() - age_ms)
             .unwrap();
     }
     let cancel_b = CancellationToken::new();
-    // События Боба вычёрпываются в неограниченную очередь С МОМЕНТА СТАРТА и
-    // разбираются потом. Прямое чтение `evb_rx` в нужный момент выглядит проще,
-    // но пока сцена ждёт события у Алисы (до 60 с), очередь Боба никто не
-    // читает: `PqPrekeyBound` — не reliable-событие, `emit` шлёт его
-    // `try_send`'ом и при переполнении буфера ДРОПАЕТ. Уронило бы это ровно
-    // контрольную руку — ту, что отличает «TTL сработал» от «гейт мёртв».
+    // Bob's events are drained into an unbounded queue FROM THE START and read later.
+    // Reading `evb_rx` directly at the right moment looks simpler, but while the scene waits
+    // for events at Alice (up to 60 s), nobody reads Bob's queue: `PqPrekeyBound` is not a
+    // reliable event, `emit` sends it with `try_send` and DROPS it on buffer overflow.
+    // That would ruin exactly the control arm, the one that tells "TTL fired" from
+    // "gate dead".
     let (evb_tx, mut evb_raw) = mpsc::channel::<NodeEvent>(256);
     let (evb_all_tx, mut evb_rx) = mpsc::unbounded_channel::<NodeEvent>();
     let drain_b = tokio::spawn(async move {
@@ -181,7 +181,7 @@ async fn run_lazy_pull_scene(
     let transport_b = MultiTransport::new(vec![Iface::Ble(pair.b)]);
     let join_b = tokio::spawn(async move { node_loop(transport_b, ctx_b).await });
 
-    // --- node-A (отправитель): знает Боба ТОЛЬКО core-only ---
+    // --- node-A (sender): knows Bob core-only ONLY ---
     let a_db = tmp_db(&format!("a-{tag}"));
     let store_a = Store::open(&a_db, None).unwrap();
     seed_core_only(&store_a, &bob_pub, bob_dest_hash);
@@ -209,8 +209,8 @@ async fn run_lazy_pull_scene(
     let transport_a = MultiTransport::new(vec![Iface::Ble(pair.a)]);
     let join_a = tokio::spawn(async move { node_loop(transport_a, ctx_a).await });
 
-    // Обычная отправка 1-1 — никаких команд про бандл. Всё остальное узел
-    // обязан сделать сам.
+    // A plain 1-1 send — no commands about the bundle. The node must do everything else
+    // itself.
     let body = "ключей нет, а письмо дойдёт".as_bytes().to_vec();
     cmd_tx
         .send(NodeCommand::SendLxmf {
@@ -228,7 +228,7 @@ async fn run_lazy_pull_scene(
         .await
         .unwrap();
 
-    // Отправитель: подтяжка обязана случиться САМА, до сессии.
+    // Sender: the fetch MUST happen ON ITS OWN, before the session.
     let bound = tokio::time::timeout(E2E_STAGE_TIMEOUT, async {
         loop {
             match eva_rx.recv().await {
@@ -250,16 +250,16 @@ async fn run_lazy_pull_scene(
     .expect("отправка обязана сама подтянуть PQ-бандл адресата");
     assert_eq!(bound, bob_dest_hash);
 
-    // Адресат: сообщение дошло — то есть после подтяжки handshake поднялся сам.
-    // `verified` здесь — не косметика, а несущая проверка слайса. Подпись
-    // сверяется через `lxmf_source_hash`, который выводится из ПОЛНОЙ identity
-    // отправителя; у core-only её пересчитать нельзя, поэтому без подтяжки на
-    // стороне Боба сообщение приходило бы неподтверждённым, а SEC-5 срезал бы
-    // тело — ровно это и наблюдалось до гейта отвечающего (пустой пузырь).
+    // Recipient: the message arrived — so after the fetch the handshake came up on its own.
+    // `verified` here is not cosmetic but the load-bearing check of the slice. The signature
+    // is checked via `lxmf_source_hash`, derived from the sender's FULL identity; a core-only
+    // one cannot recompute it, so without the fetch on Bob's side the message would arrive
+    // unverified and SEC-5 would strip the body — exactly what was observed before the
+    // answering-side gate (an empty bubble).
     //
-    // Часть Б у Боба ловится ТУТ ЖЕ: она может привязаться и раньше письма, а
-    // цикл ниже иначе съел бы её событие и рука «свежая отметка» читалась бы
-    // как «не запрашивал».
+    // Part B at Bob is caught RIGHT HERE: it may bind even before the letter, and the loop
+    // below would otherwise swallow its event, and the "fresh mark" arm would read as
+    // "not requested".
     let mut bob_prekey_bound_event = false;
     let received = tokio::time::timeout(E2E_STAGE_TIMEOUT, async {
         loop {
@@ -288,8 +288,8 @@ async fn run_lazy_pull_scene(
          как принял сообщение (иначе SEC-5 срезал бы тело)"
     );
 
-    // Письмо доехало ⇒ гейт части Б у Боба уже отработал (он стоит на привязке
-    // части А, то есть строго раньше). Осталось дождаться самой передачи.
+    // The letter arrived ⇒ Bob's part-B gate has already run (it sits on the part-A binding,
+    // so strictly earlier). Only the transfer itself remains to be awaited.
     if !bob_prekey_bound_event {
         bob_prekey_bound_event = tokio::time::timeout(PREKEY_BOUND_GRACE, async {
             loop {
@@ -314,9 +314,9 @@ async fn run_lazy_pull_scene(
     let _ = tokio::time::timeout(Duration::from_secs(10), join_b).await;
     drain_b.abort();
 
-    // Второй гейт слайса: офлайн PQ-путь снабжён. До A4 статический ML-KEM
-    // пре-ключ приезжал ТОЛЬКО в толстой визитке; теперь его приносит бандл, и
-    // `P3-C` (конверт на propagation-ноду) переживает слим announce.
+    // Second gate of the slice: the offline PQ path is supplied. Before A4 the static ML-KEM
+    // pre-key arrived ONLY in a thick card; now the bundle carries it, and
+    // `P3-C` (envelope to the propagation node) survives the slim announce.
     // PREKEY-ROTATION S2: the key Alice must hold is Bob's CURRENT slot as his
     // node persisted it — not a key derived from his identity seed.
     let bob_spk = min_ratchet::prekey_rotation::OfflinePrekeyStore::from_bytes(
@@ -345,9 +345,9 @@ async fn run_lazy_pull_scene(
         "офлайн пре-ключ Боба сохранён — вход для PQ-конверта (P3-C)"
     );
 
-    // Симметрия: подтяжка сработала и у отвечающего, причём его никто не
-    // просил — триггером был входящий handshake. Проверка переживает рестарт,
-    // значит второго контакта бандл стоить не будет.
+    // Symmetry: the fetch worked on the answering side too, and nobody asked for it — the
+    // trigger was the incoming handshake. The check survives a restart, so a second contact
+    // will not cost a bundle.
     let reopened_b = Store::open(&b_db, None).unwrap();
     let row_b = reopened_b.known_dest_get(alice_dest_hash).unwrap().unwrap();
     assert!(
@@ -355,9 +355,9 @@ async fn run_lazy_pull_scene(
         "Боб проверил личность Алисы по её бандлу, а не по визитке"
     );
 
-    // Обратное направление: Алиса — отправитель, её намерение свежее, часть Б
-    // у неё есть (`row.prekey == bob_spk` выше). Это тоже свойство
-    // сцены, а не руки: сломайся оно — различие рук стало бы бессмысленным.
+    // Reverse direction: Alice is the sender, her intent is fresh, and she has part B
+    // (`row.prekey == bob_spk` above). This too is a property of the scene, not of an arm:
+    // if it broke, the difference between the arms would become meaningless.
     assert!(
         reopened_a
             .prekey_wanted_is_set(bob_dest_hash, min_store::now_ms(), PREKEY_WANTED_TTL_MS)
@@ -376,16 +376,16 @@ async fn run_lazy_pull_scene(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
-    // `BUNDLE-B-LAZY-PULL`: здесь симметрия подтяжки КОНЧАЕТСЯ — это гейт
-    // слайса, а не побочный эффект. Бобу бандл понадобился ровно чтобы
-    // проверить подпись Алисы (`lxmf_source_hash` выводится из полной
-    // identity); писать ей он не собирался, и её офлайн пре-ключ не прочтёт
-    // никогда — единственный потребитель `known_dest_prekey` это
-    // `offline_target`, то есть запечатывание конверта ОТПРАВИТЕЛЕМ.
+    // `BUNDLE-B-LAZY-PULL`: here the symmetry of the fetch ENDS — this is the slice's gate,
+    // not a side effect. Bob needed the bundle exactly to check Alice's signature
+    // (`lxmf_source_hash` is derived from the full identity); he did not plan to write to her,
+    // and her offline pre-key would never be read
+    // — the only consumer of `known_dest_prekey` is
+    // `offline_target`, i.e. sealing the envelope by the SENDER.
     //
-    // До слайса Боб платил за часть Б 5003 Б на каждое такое знакомство. Здесь
-    // это ноль, и ноль — наблюдаемый: `is_pq_bound()` внутри сцены остаётся
-    // true, то есть часть А доехала, а не «подтяжка вообще не сработала».
+    // Before the slice, Bob paid 5003 B of part B for each such acquaintance. Here this is
+    // zero, and the zero is observable: `is_pq_bound()` inside the scene stays true, i.e.
+    // part A arrived, not "the fetch did not work at all".
     let out = run_lazy_pull_scene("no-intent", None, false).await;
     assert!(
         !out.bob_stored_alice_prekey,
@@ -399,9 +399,9 @@ async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
     );
 }
 
-/// **Контрольная рука** к сроку годности: та же сцена, отметка поставлена
-/// только что. Без неё «протухшая отметка не тянет часть Б» неотличимо от
-/// «гейт сломан целиком» — ровно так однажды и обнулился «безопасный» фолбэк.
+/// **Control arm** for the freshness window: the same scene, with the mark just set.
+/// Without it, "a stale mark does not pull part B" is indistinguishable from
+/// "the gate is broken as a whole" — exactly how a "safe" fallback was once zeroed out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn responder_with_a_fresh_intent_pulls_part_b() {
     let out = run_lazy_pull_scene("fresh-intent", Some(0), false).await;
@@ -414,12 +414,12 @@ async fn responder_with_a_fresh_intent_pulls_part_b() {
     assert!(out.bob_intent_alive);
 }
 
-/// `PREKEY-WANTED-NEVER-EXPIRES`: Боб писал Алисе однажды — и с тех пор прошло
-/// больше срока годности. Отвечая ей теперь, он тянет часть А (нужна подпись)
-/// и НЕ тянет часть Б: намерение годичной давности перестало быть намерением.
+/// `PREKEY-WANTED-NEVER-EXPIRES`: Bob once wrote to Alice — and more than the freshness
+/// window has passed since then. Answering her now, he fetches part A (the signature is
+/// needed) and does NOT fetch part B: an intent a year old has stopped being an intent.
 ///
-/// До TTL эта отметка стояла вечно, и 5003 Б уходили при КАЖДОЙ новой привязке
-/// бандла — а привязка повторяется на каждой смене/пере-проверке личности.
+/// Before the TTL this mark stood forever, and 5003 B went out on EVERY new binding of the
+/// bundle — and binding repeats on every identity change or re-verification.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn responder_intent_older_than_the_ttl_no_longer_pulls_part_b() {
     let out = run_lazy_pull_scene("stale-intent", Some(PREKEY_WANTED_TTL_MS + 1), false).await;
@@ -434,12 +434,12 @@ async fn responder_intent_older_than_the_ttl_no_longer_pulls_part_b() {
     );
 }
 
-/// `SIM-AB-SPLIT-NO-CONFIG-LEVER`: та же «no-intent»-рука (Боб Алисе никогда
-/// не писал), но Боб запущен с `pq_bundle_eager_prekey = true` — рычаг обязан
-/// перекрыть `prekey_wanted_is_set` целиком, а не только сдвинуть срок
-/// годности. Без рычага эта рука совпадала бы с
-/// `secure_send_to_core_only_peer_pulls_bundle_then_delivers` (часть Б НЕ
-/// тянется); различие между двумя прогонами и есть замер лычага.
+/// `SIM-AB-SPLIT-NO-CONFIG-LEVER`: the same "no-intent" arm (Bob never wrote to Alice),
+/// but Bob runs with `pq_bundle_eager_prekey = true` — the lever must override
+/// `prekey_wanted_is_set` entirely, not merely shift the freshness window. Without the lever,
+/// this arm would coincide with
+/// `secure_send_to_core_only_peer_pulls_bundle_then_delivers` (part B NOT fetched); the
+/// difference between the two runs is the measurement of the lever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn responder_with_eager_prekey_config_pulls_part_b_without_any_intent() {
     let out = run_lazy_pull_scene("eager-no-intent", None, true).await;
