@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! События, эмитируемые `node_loop` наверх caller'у (CLI или FFI), плюс команды
-//! в обратную сторону (`NodeCommand`).
+//! Events emitted by `node_loop` up to the caller (CLI or FFI), plus commands
+//! in the other direction (`NodeCommand`).
 //!
-//! `NodeEvent` несёт сырые байты (`Vec<u8>`) — UTF-8 lossy decode делает caller
-//! (FFI слой при сериализации в Kotlin `String`).
+//! `NodeEvent` carries raw bytes (`Vec<u8>`) — the UTF-8 lossy decode is done by the caller
+//! (the FFI layer, when serialising into a Kotlin `String`).
 
 use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
 use min_lxmf::{EditRef, ReactionRef, RosterRemoveRef};
@@ -12,13 +12,13 @@ use min_store::roster::RosterPolicy;
 use min_store::ReactionSide;
 use min_transport::TransportAddr;
 
-/// Адресная информация peer'а, привязанная к транспорту (TCP socket, UDP fe80::*).
+/// Address information of a peer, bound to the transport (TCP socket, UDP fe80::*).
 pub type PeerAddr = TransportAddr;
 
-/// Сторона Link-сессии. Тип один на весь крейт и живёт в [`crate::link_state`]:
-/// направленный AAD (WIRE-CRYPTO-2 S4, anti-reflection) обязан считаться по
-/// ОДНОЙ роли на обоих слоях — вторая копия разъезжается с первой молча, а
-/// цена расхождения — не открывшийся у пира пакет.
+/// The side of a Link session. One type for the whole crate, living in [`crate::link_state`]:
+/// the directional AAD (WIRE-CRYPTO-2 S4, anti-reflection) must be computed from the
+/// SAME role on both layers — a second copy drifts from the first silently, and the
+/// cost of the divergence is a packet the peer cannot open.
 pub use crate::link_state::LinkRole;
 
 /// TASK-245: the status of one member's copy of a group message.
@@ -36,75 +36,75 @@ pub enum GroupCopy {
     Lost,
 }
 
-/// Высокоуровневое событие узла.
+/// A high-level node event.
 #[derive(Debug, Clone)]
 pub enum NodeEvent {
-    /// Полученный verified announce.
+    /// A received verified announce.
     AnnounceReceived {
         destination_hash: [u8; ADDRESS_LEN],
-        /// ANNOUNCE-A5: `Some` только у пира с подтянутым PQ-бандлом — см.
-        /// [`AnnounceOutcome::identity_hash`]. Идентификатор пира —
+        /// ANNOUNCE-A5: `Some` only for a peer with its PQ bundle fetched — see
+        /// [`AnnounceOutcome::identity_hash`]. The peer identifier is
         /// `destination_hash`.
         identity_hash: Option<[u8; ADDRESS_LEN]>,
-        /// Reference RNS app_data — обычно имя узла в UTF-8.
+        /// Reference RNS app_data — usually the node name in UTF-8.
         app_data: Vec<u8>,
     },
-    /// Полученный LXMF-message (для нас). `verified=true` означает подтверждённую
-    /// Ed25519 подпись отправителя через known PathTable.
+    /// A received LXMF message (for us). `verified=true` means the sender's Ed25519
+    /// signature was confirmed via the known PathTable.
     LxmfReceived {
         source_hash: [u8; ADDRESS_LEN],
         timestamp: f64,
         title: Vec<u8>,
         content: Vec<u8>,
         verified: bool,
-        /// MSGR-REPLY R2: цитата-сниппет из `fields[0xFD]["min:reply"]`
-        /// (`None` если нет/не-Min/малформ). Персистится: колонка
-        /// `reply_quote` в `inbox` (sealed at rest), пишется на приёме
-        /// (`handlers.rs`) ⇒ цитата переживает рестарт.
+        /// MSGR-REPLY R2: quote snippet from `fields[0xFD]["min:reply"]`
+        /// (`None` if absent / not Min / malformed). Persisted: the
+        /// `reply_quote` column in `inbox` (sealed at rest), written on receipt
+        /// (`handlers.rs`) ⇒ the quote survives a restart.
         reply_quote: Option<String>,
-        /// MSGR-ATTACH R4b: изображение из `fields[0x06]`
-        /// `(type, bytes)` (LXMF reserved FIELD_IMAGE). `None` нет.
+        /// MSGR-ATTACH R4b: image from `fields[0x06]`
+        /// `(type, bytes)` (LXMF reserved FIELD_IMAGE). `None` if absent.
         image: Option<(String, Vec<u8>)>,
-        /// MSGR-FILE R4b: вложения `fields[0x05]`
+        /// MSGR-FILE R4b: attachments `fields[0x05]`
         /// `[(filename, bytes), …]` (LXMF FIELD_FILE_ATTACHMENTS).
         files: Vec<(String, Vec<u8>)>,
-        /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ сообщение
-        /// пришло через Resource-over-Link (крупное вложение); UI матчит
-        /// rhash против `NodeEvent::ResourceReceiveProgress.rhash_hex` для
-        /// отрисовки прогресс-бара на receiver-side Bubble. `None` ⇒
-        /// opportunistic single-packet путь (мелкое/текст).
+        /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ this message
+        /// arrived via Resource-over-Link (a large attachment); the UI matches
+        /// rhash against `NodeEvent::ResourceReceiveProgress.rhash_hex` to draw the
+        /// progress bar on the receiver-side Bubble. `None` ⇒ the
+        /// opportunistic single-packet path (small attachment / text).
         resource_rhash_hex: Option<String>,
-        /// UX-D-3: пакет шёл через ретрансляторы (transport-level hops > 0).
-        /// UI рисует «↔↔» иконку на bubble (Bubble.viaRelay), показывая
-        /// что сообщение не direct. Источник = `DataPacket.hops` на
-        /// receive-side (opportunistic path). Resource-over-Link сейчас
-        /// всегда `false` — задача `UX-D-3-resource-via-relay`
-        /// (требует plumb'инга hops через 4 слоя resource-completion).
+        /// UX-D-3: the packet went through relays (transport-level hops > 0).
+        /// The UI draws a '↔↔' icon on the bubble (Bubble.viaRelay), showing
+        /// that the message is not direct. Source = `DataPacket.hops` on the
+        /// receive side (opportunistic path). Resource-over-Link is currently
+        /// always `false` — task `UX-D-3-resource-via-relay`
+        /// (requires plumbing hops through 4 resource-completion layers).
         via_relay: bool,
     },
-    /// MSGR-CHANNEL C-S2: принят channel-post (`fields[0xFD]["min:channel"]`
-    /// присутствовал И прошёл sender-verification: `source_hash ==
-    /// hash(roster.owner_identity)`). UI рисует post в roster-view
-    /// (НЕ в DM-thread). Unverified channel-метки отвергаются (SEC-5
-    /// ripple через `LxmfOutcome::from_parsed`). Forge-protection:
-    /// атакер не может выдать DM с `min:channel=<id>` за owner-post —
-    /// его sig не пройдёт Ed25519-проверку через owner_identity.
+    /// MSGR-CHANNEL C-S2: a channel post was accepted (`fields[0xFD]["min:channel"]`
+    /// was present AND passed sender verification: `source_hash ==
+    /// hash(roster.owner_identity)`). The UI draws the post in the roster view
+    /// (NOT in the DM thread). Unverified channel markers are rejected (SEC-5
+    /// ripple via `LxmfOutcome::from_parsed`). Forge protection:
+    /// an attacker cannot pass off a DM with `min:channel=<id>` as an owner post —
+    /// its signature will not pass the Ed25519 check via owner_identity.
     ChannelPostReceived {
         roster_id_hex: String,
         source_hash: [u8; ADDRESS_LEN],
         timestamp: f64,
         content: Vec<u8>,
-        /// MSGR-GROUP G-S1: hex Ed25519 pubkey оригинального автора если
-        /// post пришёл через owner-relay (member → owner → re-fan). UI
-        /// рисует «Bob: hello». `None` для прямых owner-постов / channels.
+        /// MSGR-GROUP G-S1: hex Ed25519 pubkey of the original author if the
+        /// post came via the owner relay (member → owner → re-fan). The UI
+        /// shows 'Bob: hello'. `None` for direct owner posts / channels.
         relayed_from_hex: Option<String>,
     },
-    /// MSGR-EDITDEL B3: incoming edit применён к inbox-row (peer
-    /// редактирует своё ранее присланное сообщение). UI обновляет text
-    /// в Bubble + рисует «(ред.)» лейбл. `count` = число обновлённых
-    /// строк (0 = target_ts не нашли / LWW отсёк / deleted-state).
-    /// Unverified edit отвергнут на уровне `LxmfOutcome::from_parsed`
-    /// (этот event эмитится только после sender-verify).
+    /// MSGR-EDITDEL B3: an incoming edit was applied to an inbox row (the peer
+    /// edited its previously sent message). The UI updates the text
+    /// in the Bubble and draws an '(edited)' label. `count` = the number of updated
+    /// rows (0 = target_ts not found / LWW rejected / deleted state).
+    /// An unverified edit is rejected at `LxmfOutcome::from_parsed`
+    /// (this event is emitted only after sender verification).
     EditApplied {
         peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
@@ -112,28 +112,28 @@ pub enum NodeEvent {
         edit_at_ms: i64,
         count: u64,
     },
-    /// MSGR-EDITDEL B3: incoming delete применён к inbox-row. UI заменяет
-    /// Bubble на placeholder «(удалено)». `count` 0 = LWW/missing.
+    /// MSGR-EDITDEL B3: an incoming delete was applied to an inbox row. The UI replaces the
+    /// Bubble with a placeholder '(deleted)'. `count` 0 = LWW/missing.
     DeleteApplied {
         peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         deleted_at_ms: i64,
         count: u64,
     },
-    /// Peer подключился к транспорту.
+    /// A peer connected to the transport.
     PeerConnected { addr: PeerAddr },
-    /// Peer отвалился.
+    /// A peer dropped off.
     PeerDisconnected { addr: PeerAddr },
-    /// Link-сессия установлена. Emit'ится после `link_registry.insert`,
-    /// даже если LP send_to упал — local state считает link активным.
+    /// A Link session is established. Emitted after `link_registry.insert`,
+    /// even if the LP send_to failed — local state treats the link as active.
     LinkEstablished { link_id: [u8; 16], role: LinkRole },
-    /// G7: initiator успешно идентифицировался через `LINK_IDENTIFY` proof
-    /// (signature Ed25519 над `link_id ‖ pubkey64` валидна). Mirror python-rns
-    /// `Link.set_remote_identity()`. UI/app может lock'нуть TOFU-binding для
-    /// этого link_id (carry — UI-consumer не wired, scope v1 = только emit).
+    /// G7: the initiator successfully identified itself via a `LINK_IDENTIFY` proof
+    /// (the Ed25519 signature over `link_id ‖ pubkey64` is valid). Mirrors python-rns
+    /// `Link.set_remote_identity()`. The UI/app may lock the TOFU binding for
+    /// this link_id (carried — UI consumer not wired, scope v1 = emit only).
     LinkIdentified {
         link_id: [u8; 16],
-        /// X25519_pub(32) ‖ Ed25519_pub(32) инициатора (mirror
+        /// X25519_pub(32) ‖ Ed25519_pub(32) of the initiator (mirror
         /// `Identity.get_public_key()`).
         pubkey64: [u8; 64],
     },
@@ -158,95 +158,95 @@ pub enum NodeEvent {
         link_id: [u8; 16],
         reason: crate::link_pq::LinkPqFailure,
     },
-    /// A-S4c2: PQXDH→MLS secure session с пиром установлен (1:1). UI рисует
-    /// shield-индикатор (A-S4d). `dest_hash` = LXMF dest пира. `role`
-    /// Initiator/Responder — кто кому отправил BUNDLE_REQUEST.
+    /// A-S4c2: a PQXDH→MLS secure session with the peer is established (1:1). The UI draws a
+    /// shield indicator (A-S4d). `dest_hash` = the peer's LXMF dest. `role`
+    /// Initiator/Responder — who sent the BUNDLE_REQUEST to whom.
     SecureSessionEstablished {
         dest_hash: [u8; ADDRESS_LEN],
         role: LinkRole,
     },
-    /// A-S4c2: secure session НЕ установлен (timeout / identity-binding /
-    /// MLS-join-error / LP rejected). UI должен снять «устанавливается…»
-    /// и оставить shield серым. `reason` — короткая диагностика.
+    /// A-S4c2: the secure session was NOT established (timeout / identity binding /
+    /// MLS join error / LP rejected). The UI must clear 'establishing…'
+    /// and leave the shield grey. `reason` — a short diagnostic.
     SecureSessionFailed {
         dest_hash: [u8; ADDRESS_LEN],
         reason: String,
     },
-    /// A-S1 S3: responder обнаружил MLS-state drift через restore-LR пира.
-    /// Эпохи совпадают, но `state_fingerprint` расходится — типично из-за
-    /// orphan Commit'а у одной из сторон. **Silent на wire** (LP НЕ
-    /// отправляется); UI должен предложить автору `ResetRatchet` (S4
-    /// dialog). `peer_credential_pk` = ключ в `mls_state` пира на нашей
-    /// стороне (для адресации reset-команды).
+    /// A-S1 S3: the responder detected MLS-state drift via the peer's restored LR.
+    /// The epochs match, but the `state_fingerprint` diverges — typically from an
+    /// orphan Commit on one of the sides. **Silent on the wire** (no LP is
+    /// sent); the UI should offer the user a `ResetRatchet` (S4
+    /// dialog). `peer_credential_pk` = the key in the peer's `mls_state` on our
+    /// side (for addressing the reset command).
     SessionDesyncDetected {
         peer_credential_pk: Vec<u8>,
         own_epoch: u64,
         peer_epoch: u64,
     },
-    /// ANNOUNCE-A3b: PQ-бандл пира получен, проверен против его адреса (S8c)
-    /// и привязан к записи о нём — пир перестал быть core-only. Внутреннее
-    /// протокольное событие (FFI-зеркала нет): UI про подтяжку ключей знать
-    /// не обязан, а A4 по нему поймёт, что отложенную отправку можно двигать.
+    /// ANNOUNCE-A3b: the peer's PQ bundle was received, verified against its address (S8c)
+    /// and bound to its record — the peer is no longer core-only. An internal
+    /// protocol event (no FFI mirror): the UI need not know about key fetching,
+    /// and A4 will use it to know that a deferred send can be moved.
     PqBundleBound { dest_hash: [u8; ADDRESS_LEN] },
-    /// `SIM-FIND-13-S4`: приехала и привязана **часть Б** — статический ML-KEM
-    /// пре-ключ. С этого момента пиру можно писать в офлайн (PQ-конверт на
-    /// propagation-ноду), а до этого — только пока он на связи.
+    /// `SIM-FIND-13-S4`: **part B** arrived and was bound — the static ML-KEM
+    /// pre-key. From this point the peer can be written to offline (a PQ envelope to a
+    /// propagation node); before that, only while it is online.
     ///
-    /// Отдельное событие, а не поле в [`NodeEvent::PqBundleBound`], потому что
-    /// после деления бандла «знакомство завершено» стало **двухступенчатым**:
-    /// часть А делает адрес проверяемым (можно поднимать сессию и писать
-    /// присутствующему), часть Б добирается в фоне. Склеить их в один сигнал
-    /// значило бы соврать про то, какая половина уже есть.
+    /// A separate event, not a field in [`NodeEvent::PqBundleBound`], because after the
+    /// bundle split 'the acquaintance is complete' became **two-stage**:
+    /// part A makes the address verifiable (a session can be brought up and one can write to a
+    /// present peer), part B is fetched in the background. Merging them into one signal
+    /// would mislead about which half is already there.
     PqPrekeyBound { dest_hash: [u8; ADDRESS_LEN] },
-    /// ANNOUNCE-A3b: подтяжка бандла не удалась (нет пути/Link не поднялся/
-    /// таймаут/бандл отвергнут проверкой). Честный отказ вместо молчания:
-    /// без него A4 не смог бы отличить «ключей ещё нет» от «ключей не будет».
+    /// ANNOUNCE-A3b: the bundle fetch failed (no path / Link did not come up /
+    /// timeout / bundle rejected by verification). An honest refusal instead of silence:
+    /// without it A4 could not tell 'keys are not there yet' from 'keys will not come'.
     PqBundleFailed {
         dest_hash: [u8; ADDRESS_LEN],
         reason: String,
     },
-    /// Прогресс/итог отправки LXMF-сообщения (Stage-4 Phase 3a).
-    /// `send_id` совпадает с тем, что вернул `NodeApi::send_lxmf` caller'у.
-    /// `Delivered` эмитится **дважды** — отдельно для Packet и Lxmf PROOF,
-    /// caller может игнорировать промежуточный Packet-вариант.
+    /// Progress/outcome of an LXMF message send (Stage-4 Phase 3a).
+    /// `send_id` matches what `NodeApi::send_lxmf` returned to the caller.
+    /// `Delivered` is emitted **twice** — separately for the Packet and Lxmf PROOF;
+    /// the caller may ignore the intermediate Packet variant.
     SendReceipt { send_id: String, status: SendStatus },
-    /// MSGR-ATTACH-progress: прогресс отправки крупного вложения через
-    /// Resource-over-Link (sender-side). `progress ∈ [0.0..1.0]`. Эмитится
-    /// после каждого REQ-батча (~30+ part'ов = 1 событие). UI показывает
-    /// `LinearProgressIndicator` в Bubble отправителя. **Sender-side only;**
-    /// recipient-side progress — `ResourceReceiveProgress` ниже.
+    /// MSGR-ATTACH-progress: send progress of a large attachment via
+    /// Resource-over-Link (sender side). `progress ∈ [0.0..1.0]`. Emitted
+    /// after each REQ batch (~30+ parts = 1 event). The UI shows a
+    /// `LinearProgressIndicator` in the sender's Bubble. **Sender side only;**
+    /// receiver-side progress — `ResourceReceiveProgress` below.
     ResourceSendProgress { send_id: String, progress: f32 },
-    /// MSGR-ATTACH-progress-rx: прогресс ПРИЁМА крупного вложения через
+    /// MSGR-ATTACH-progress-rx: RECEIVE progress of a large attachment via
     /// Resource-over-Link (recipient-side). `progress ∈ [0.0..1.0]`.
-    /// Эмитится после каждого продвигающего part'а. У receiver'а нет
-    /// send_id (его присвоил отправитель), ключ = `rhash_hex`
-    /// (32 байта hex). UI рисует placeholder при первом событии,
-    /// удаляет когда LxmfReceived с completed payload приходит.
+    /// Emitted after each part that advances the transfer. The receiver has no
+    /// send_id (the sender assigned it), the key is `rhash_hex`
+    /// (32 bytes hex). The UI draws a placeholder on the first event and
+    /// removes it when the LxmfReceived with a completed payload arrives.
     ResourceReceiveProgress { rhash_hex: String, progress: f32 },
-    /// MSGR-READ: incoming read-receipt применён — UI должен пометить
-    /// outbox-сообщения к `peer_hash` с `lxmf_timestamp_f64 <= read_to_f64`
-    /// как прочитанные (✓✓ blue). `count` = число помеченных строк
-    /// (0 = idempotent re-mark / нет совпадений).
+    /// MSGR-READ: an incoming read receipt was applied — the UI should mark the
+    /// outbox messages to `peer_hash` with `lxmf_timestamp_f64 <= read_to_f64`
+    /// as read (✓✓ blue). `count` = the number of marked rows
+    /// (0 = idempotent re-mark / no matches).
     ReadReceiptApplied {
         peer_hash: [u8; ADDRESS_LEN],
         read_to_f64: f64,
         count: u64,
     },
     /// MSGR-REACT (fresh-outbox-ts fix): emitted right after
-    /// `outbox_set_lxmf_timestamp` setter — сообщает UI Rust-exact wire-
-    /// timestamp свежеотправленной outbox-строки (UI сам не знает, у
-    /// него System.currentTimeMillis() ≠ Rust SystemTime::now() на
-    /// миллисекунды). UI патчит `ChatMsg.lxmfTimestampF64` по send_id —
-    /// после этого React (mine self-react И peer→моё) работает live
-    /// без рестарта. Эмитится из 4 сайтов: HIT send-path (2), MISS-
-    /// resume (2); send_id всегда в scope.
+    /// The `outbox_set_lxmf_timestamp` setter — tells the UI the Rust-exact wire
+    /// timestamp of a freshly sent outbox row (the UI itself does not know it; its
+    /// System.currentTimeMillis() ≠ Rust SystemTime::now() by milliseconds). The UI patches
+    /// `ChatMsg.lxmfTimestampF64` by send_id — after this React (my own self-react and
+    /// peer→mine) works live without a restart. Emitted from 4 sites:
+    /// the HIT send path (2), MISS-
+    /// resume (2); send_id is always in scope.
     OutboxLxmfTimestampSet { send_id: String, ts_f64: f64 },
-    /// MSGR-REACT: реакция применена к outbox/inbox-строке (моей при
-    /// local-echo SendReaction OR peer'овой при incoming wire). UI
-    /// обновляет реакцию у targeted-msg. `side` = Mine (наша реакция)
-    /// либо Theirs (другой стороны). `emoji=""` = unreact (slot
-    /// очищен). `count`=0 ⇒ target_ts не найден (legacy NULL ts) —
-    /// UI обычно показывает оптимистично, store-side это no-op.
+    /// MSGR-REACT: a reaction was applied to an outbox/inbox row (mine, when
+    /// local-echo SendReaction, OR the peer's on incoming wire). The UI
+    /// updates the reaction on the targeted message. `side` = Mine (our reaction)
+    /// or Theirs (the other side). `emoji=""` = unreact (slot
+    /// cleared). `count`=0 ⇒ target_ts not found (legacy NULL ts) —
+    /// the UI usually shows it optimistically; the store side is a no-op.
     ReactionApplied {
         peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
@@ -254,71 +254,71 @@ pub enum NodeEvent {
         side: ReactionSide,
         count: u64,
     },
-    /// MSGR-TYPING (meta-LXMF): peer прислал typing-marker. UI должен
-    /// показать «X печатает…» на 8 секунд (debounce); каждый новый
-    /// TypingReceived продлевает таймер. Verified-only (SEC-5 strip).
+    /// MSGR-TYPING (meta-LXMF): the peer sent a typing marker. The UI should
+    /// show 'X is typing…' for 8 seconds (debounce); each new
+    /// TypingReceived extends the timer. Verified-only (SEC-5 strip).
     TypingReceived { peer_hash: [u8; ADDRESS_LEN] },
-    /// SCRSEC-2 A (screen-policy): peer прислал `min:noss`. `no_screenshot`
-    /// = текущее состояние тогла A пира. UI персистит per-conversation и
-    /// FLAG_SECURE'ит экран чата с этим пиром. Verified-only (SEC-5 strip).
+    /// SCRSEC-2 A (screen policy): the peer sent `min:noss`. `no_screenshot`
+    /// = the current state of the peer's A toggle. The UI persists it per conversation and
+    /// FLAG_SECUREs the chat screen with this peer. Verified-only (SEC-5 strip).
     ScreenPolicyReceived {
         peer_hash: [u8; ADDRESS_LEN],
         no_screenshot: bool,
-        /// FWD-POLICY (единица 15): второй флаг того же policy-сообщения —
-        /// «не выноси мои сообщения из чата». Старый клиент ключа не шлёт ⇒
-        /// `false` («не просил»), поэтому поле не `Option`.
+        /// FWD-POLICY (item 15): the second flag of the same policy message —
+        /// 'do not take my messages out of the chat'. An old client does not send the key ⇒
+        /// `false` ('did not ask'), so the field is not an `Option`.
         no_forward: bool,
     },
-    /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата (`min:ss_taken`).
-    /// UI показывает строку «N сделал скриншот». Verified-only (SEC-5 strip).
+    /// SCRSEC-2 notification: the peer took a screenshot of our chat (`min:ss_taken`).
+    /// The UI shows a line 'N took a screenshot'. Verified-only (SEC-5 strip).
     ScreenshotTaken { peer_hash: [u8; ADDRESS_LEN] },
-    /// MSGR-PROFILE (единица 16): peer прислал свой микро-аватар
-    /// (`min:avatar`, WebP ≤ `min_lxmf::MAX_AVATAR_BYTES`). UI кладёт его в
-    /// карточку контакта и рисует вместо инициала. Verified-only (SEC-5
-    /// strip): иначе чужой мог бы подменить фото контакта.
+    /// MSGR-PROFILE (item 16): the peer sent its micro avatar
+    /// (`min:avatar`, WebP ≤ `min_lxmf::MAX_AVATAR_BYTES`). The UI puts it in the
+    /// contact card and draws it instead of the initial. Verified-only (SEC-5
+    /// strip): otherwise a stranger could replace the contact's photo.
     AvatarReceived {
         peer_hash: [u8; ADDRESS_LEN],
         avatar: Vec<u8>,
     },
-    /// FT-net4 bug-2/7 (sealed inbound spool, M4): входящее DM пришло, пока
-    /// DEK залочен (приложение свёрнуто), и ушло в sealed spool. Контент НЕ
-    /// несём (он доедет в чат на drain после unlock) — только `source_hash`
-    /// для нотификации «новое сообщение [от X]». FGS (`MinService`) ловит
-    /// это в фоне и постит контент-less уведомление через тот же missed-ID,
-    /// что снимается на возврат в foreground. Реальная вставка в inbox +
-    /// `LxmfReceived` — на `drain_inbound_spool` (unlock).
+    /// FT-net4 bug-2/7 (sealed inbound spool, M4): an incoming DM arrived while the
+    /// DEK was locked (app backgrounded) and went into the sealed spool. The content is NOT
+    /// carried (it arrives in the chat on drain after unlock) — only `source_hash`
+    /// for the 'new message [from X]' notification. The FGS (`MinService`) catches
+    /// this in the background and posts a content-less notification via the same missed ID
+    /// that is cleared on return to the foreground. The real insert into the inbox +
+    /// `LxmfReceived` — on `drain_inbound_spool` (unlock).
     BackgroundMessageSpooled { source_hash: [u8; ADDRESS_LEN] },
-    /// GROUP-leave-wire: owner получил от member'а сигнал «я выхожу из
-    /// roster R». Sender верифицирован: `member_source_hash` совпадает с
-    /// `hash(member_identity)` одного из `roster_list_members(R)`. node.rs
-    /// уже выполнил `roster_remove_member`. UI обновляет список members.
+    /// GROUP-leave-wire: the owner received a signal from a member 'I am leaving
+    /// roster R'. The sender is verified: `member_source_hash` matches
+    /// `hash(member_identity)` of one of `roster_list_members(R)`. node.rs
+    /// has already done `roster_remove_member`. The UI updates the members list.
     RosterMemberLeft {
         roster_id_hex: String,
         member_source_hash: [u8; ADDRESS_LEN],
     },
-    /// `ONBOARD-3` join-wire: owner получил от вступившего по ссылке
-    /// join-request с подписью инвайта, проверил её и завёл отправителя
-    /// членом (`roster_join::apply_incoming_roster_join` уже выполнил
-    /// `roster_add_member`). Подделка / чужой roster / не-owner события не
-    /// дают — silent drop, как у `RosterMemberLeft`. UI обновляет список.
+    /// `ONBOARD-3` join-wire: the owner received a join request from a newcomer via a link,
+    /// with the invite signature; it checked it and added the sender as a
+    /// member (`roster_join::apply_incoming_roster_join` has already run
+    /// `roster_add_member`). A forgery / foreign roster / non-owner event does not
+    /// produce anything — silent drop, as for `RosterMemberLeft`. The UI updates the list.
     RosterMemberJoined {
         roster_id_hex: String,
         member_source_hash: [u8; ADDRESS_LEN],
     },
-    /// GROUP-remove-wire: owner roster'а R удалил member M. Этот event
-    /// эмитится у member'а **который НЕ был удалён** (другой участник
-    /// группы). Sender верифицирован как owner. node.rs уже выполнил
-    /// `roster_remove_member`. UI обновляет список. Ветка достижима с
-    /// `ROSTER-REMOVE-NO-FANOUT`: owner шлёт нотификацию не только
-    /// исключённому, но и остальным членам по `roster_list_members`
-    /// (см. `SendRosterRemove`, e2e `roster_remove_fanout_3node.rs`).
+    /// GROUP-remove-wire: the owner of roster R removed member M. This event
+    /// is emitted at a member that was **NOT** removed (another member of the
+    /// group). The sender is verified as the owner. node.rs has already done
+    /// `roster_remove_member`. The UI updates the list. The branch is reachable with
+    /// `ROSTER-REMOVE-NO-FANOUT`: the owner sends the notification not only to the removed
+    /// member but also to the remaining members via `roster_list_members`
+    /// (see `SendRosterRemove`, e2e `roster_remove_fanout_3node.rs`).
     RosterMemberRemoved {
         roster_id_hex: String,
         member_identity_hex: String,
     },
-    /// GROUP-remove-wire: меня удалили из roster R. node.rs выполнил
-    /// `roster_delete(R)` локально. UI закрывает RosterViewScreen и
-    /// скрывает roster из списка. Sender верифицирован как owner.
+    /// GROUP-remove-wire: I was removed from roster R. node.rs has run
+    /// `roster_delete(R)` locally. The UI closes RosterViewScreen and
+    /// hides the roster from the list. The sender is verified as the owner.
     RosterRemovedSelf { roster_id_hex: String },
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: a roster owner pushed us an
     /// invite (`min:rost_inv`) instead of a QR code or share link. Emitted
@@ -335,20 +335,20 @@ pub enum NodeEvent {
         policy: RosterPolicy,
         invite_bytes: Vec<u8>,
     },
-    /// GROUP-FS F4: MLS-группа создана локально (либо через
-    /// `NodeCommand::CreateGroup`, либо после успешного
-    /// `handle_welcome` от owner'а). `group_id` — `Session::group_id_bytes`
-    /// (16-32 байта); `members` — известные на этот момент LXMF dest-хеши
-    /// членов (включая нас). На owner'е после create_group `members=[me]`
-    /// (без приглашённых); по мере прихода Welcome-ов через kp_resp
-    /// дополнительные участники будут отражены в F11 UI через отдельные
-    /// member-update event'ы (carry).
+    /// GROUP-FS F4: an MLS group was created locally (either via
+    /// `NodeCommand::CreateGroup`, or after a successful
+    /// `handle_welcome` from the owner). `group_id` — `Session::group_id_bytes`
+    /// (16-32 bytes); `members` — the LXMF dest hashes of the members known at this point
+    /// (including us). On the owner after create_group, `members=[me]`
+    /// (no invitees); as Welcomes arrive via kp_resp,
+    /// additional participants will be reflected in the F11 UI through separate
+    /// member-update events (carry).
     ///
-    /// F11-S1: `previous_membership` — sticky-флаг из `mls_groups`.
-    /// `true` ⇒ rejoin (мы ранее покидали эту группу, F9 tombstone
-    /// сохранил флаг); `false` ⇒ fresh-join. Owner-path всегда `false`
-    /// (create_group эмит свежую entry). UI рисует разделитель
-    /// «новые сообщения с [welcome arrival ts]» при `true`.
+    /// F11-S1: `previous_membership` — a sticky flag from `mls_groups`.
+    /// `true` ⇒ rejoin (we had left this group earlier; the F9 tombstone
+    /// kept the flag); `false` ⇒ fresh join. The owner path is always `false`
+    /// (create_group emits a fresh entry). The UI draws a separator
+    /// 'new messages from [welcome arrival ts]' when `true`.
     GroupCreated {
         group_id: Vec<u8>,
         members: Vec<[u8; ADDRESS_LEN]>,
@@ -389,29 +389,29 @@ pub enum NodeEvent {
     /// inside the current window. The senders themselves are told nothing: a
     /// refusal that answered would confirm the address is live.
     GroupInvitesRefused { count: u64 },
-    /// GROUP-FS F4: pending-invite истёк по TTL (1h). Owner отправил
-    /// kp_req к будущему члену; KP-ответ за час не пришёл (offline /
-    /// path-miss / refusal). UI рисует «не удалось пригласить X».
+    /// GROUP-FS F4: a pending invite expired by TTL (1h). The owner sent a
+    /// kp_req to a future member; no KP response came within the hour (offline /
+    /// path miss / refusal). The UI draws 'failed to invite X'.
     GroupMemberInviteFailed {
         group_id: Vec<u8>,
         member_source_hash: [u8; ADDRESS_LEN],
         reason: String,
     },
-    /// GROUP-FS F5: входящее application-сообщение группы расшифровано.
-    /// `group_id` определяет чат в UI; `sender` = LXMF source_hash
-    /// (transport-уровень) — MLS-внутренний sender-verify уже выполнен в
-    /// `Session::decrypt`. `plaintext` — UTF-8 байты сообщения. UI рисует
-    /// в чате `group_id` от `sender` (member-роль резолвится через roster
-    /// в F11).
+    /// GROUP-FS F5: an incoming group application message was decrypted.
+    /// `group_id` identifies the chat in the UI; `sender` = the LXMF source_hash
+    /// (transport level) — the MLS-internal sender verification has already run in
+    /// `Session::decrypt`. `plaintext` — the UTF-8 bytes of the message. The UI draws it
+    /// in the `group_id` chat from `sender` (the member role is resolved via the roster
+    /// in F11).
     GroupMessageReceived {
         group_id: Vec<u8>,
         sender: [u8; ADDRESS_LEN],
         plaintext: Vec<u8>,
     },
-    /// GROUP-FS F6 S2: новый член добавлен в существующую группу
-    /// (owner-side эмит после успешного `add_member` + fan-out). UI
-    /// рисует «X добавил Y». `new_epoch` — текущая epoch после Commit
-    /// (для диагностики/F9 rejoin distinction).
+    /// GROUP-FS F6 S2: a new member was added to an existing group
+    /// (owner-side emit after a successful `add_member` + fan-out). The UI
+    /// draws 'X added Y'. `new_epoch` — the current epoch after the Commit
+    /// (for diagnostics / F9 rejoin distinction).
     GroupMemberAdded {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
@@ -420,8 +420,8 @@ pub enum NodeEvent {
     /// `GROUP-CONTROL-NO-APPLY-ACK`: `member_dest_hash` confirmed (via
     /// `min:group_ack`) that it decrypted and applied the Welcome/Commit we
     /// sent it, at `epoch`. This is the second and last of the two UI
-    /// states decided 2026-09-14 — "Приглашён" (`GroupMemberAdded`, queued)
-    /// → "В группе" (this event), no intermediate state. Subsumes
+    /// states decided 2026-09-14 — 'Invited' (`GroupMemberAdded`, queued)
+    /// → 'In group' (this event), no intermediate state. Subsumes
     /// `GROUP-ADD-MEANS-QUEUED-NOT-JOINED`: `GroupMemberAdded` alone used to
     /// be the only signal and UI read it as "joined", when it only meant
     /// "queued" — this event is the actual join confirmation that was
@@ -431,65 +431,65 @@ pub enum NodeEvent {
         member_dest_hash: [u8; ADDRESS_LEN],
         epoch: u64,
     },
-    /// GROUP-FS F6 S2: receiver-side эмит после `apply_commit` (existing
-    /// member продвинулся к новой epoch). UI рисует «состав группы
-    /// обновлён». В F11 разрешается в конкретное событие add/remove
-    /// через diff с предыдущим snapshot'ом (F9 carry).
+    /// GROUP-FS F6 S2: receiver-side emit after `apply_commit` (an existing
+    /// member advanced to the new epoch). The UI draws
+    /// 'group membership updated'. In F11 it is resolved into a concrete add/remove event
+    /// via a diff with the previous snapshot (F9 carry).
     GroupCommitApplied { group_id: Vec<u8>, new_epoch: u64 },
-    /// GROUP-FS F8 S1: член удалён из группы (owner-side эмит после
-    /// успешного `remove_member` + Commit fan-out). UI рисует «X удалил
-    /// Y». `new_epoch` — текущая epoch после Remove-Commit (mirror
-    /// `GroupMemberAdded`). Удалённый сам узнаёт через `apply_commit`
-    /// (его MLS-сессия станет inactive — forward-secrecy).
+    /// GROUP-FS F8 S1: a member was removed from the group (owner-side emit after a
+    /// successful `remove_member` + Commit fan-out). The UI draws 'X removed
+    /// Y'. `new_epoch` — the current epoch after the Remove-Commit (mirror of
+    /// `GroupMemberAdded`). The removed member learns of it via `apply_commit`
+    /// (its MLS session becomes inactive — forward secrecy).
     GroupMemberRemoved {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
         new_epoch: u64,
     },
-    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: `RemoveGroupMember` отказан, состав
-    /// группы не изменился.
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: `RemoveGroupMember` was refused, the group
+    /// membership did not change.
     ///
-    /// До этого события отказ существовал только строчкой `warn!` в логе:
-    /// администратор жал «удалить», не происходило ничего, и UI об этом не
-    /// узнавал — ни ошибки, ни отката кнопки. Успех уходит наверх
-    /// `GroupMemberRemoved`'ом, значит и отказ обязан уходить, иначе UI не
-    /// умеет отличить «удаляю» от «не буду».
+    /// Until this event the refusal existed only as a `warn!` line in the log:
+    /// the admin pressed 'remove' and nothing happened, and the UI did not
+    /// learn of it — no error, no button rollback. Success goes up as a
+    /// `GroupMemberRemoved`, so a refusal must go up too, otherwise the UI cannot
+    /// tell 'removing' from 'not going to'.
     ///
-    /// `reason` — текст `GroupRegistryError` (человеку), а не код: решения по
-    /// нему принимать нельзя, различать случаи следует по варианту ошибки на
-    /// Rust-стороне. Практически он один из трёх: credential цели неизвестен
-    /// (мы её не приглашали), цель — владелец, цель — мы сами (для себя есть
+    /// `reason` — the text of `GroupRegistryError` (for humans), not a code: decisions
+    /// must not be made on it; the cases should be told apart by the error variant on the
+    /// Rust side. In practice it is one of three: the target's credential is unknown
+    /// (we never invited it), the target is the owner, the target is us (for ourselves there is
     /// `LeaveGroup`).
     GroupMemberRemoveFailed {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
         reason: String,
     },
-    /// GROUP-FS F8 S2: self leaving-эмит после `NodeCommand::LeaveGroup`.
-    /// Локальный state группы дропнут (`GroupRegistry.groups.remove` +
-    /// `mls_groups.delete`); UI должен убрать чат из списка. После эмита
-    /// группа уже unrecoverable локально.
+    /// GROUP-FS F8 S2: self leave emit after `NodeCommand::LeaveGroup`.
+    /// The local group state is dropped (`GroupRegistry.groups.remove` +
+    /// `mls_groups.delete`); the UI must remove the chat from the list. After the emit the
+    /// group is already unrecoverable locally.
     GroupLeft { group_id: Vec<u8> },
-    /// GROUP-FS F8 S2: receiver-side эмит после incoming `min:mls_left`
-    /// hint от уходящего члена. UI рисует «X покинул(а) группу».
-    /// **НЕ Commit-обработка** — owner может вручную сделать
-    /// `RemoveGroupMember` чтобы продвинуть MLS-epoch (carry: либо
-    /// auto-Commit в будущем, либо UI prompt'ит на это).
+    /// GROUP-FS F8 S2: receiver-side emit after an incoming `min:mls_left`
+    /// hint from a departing member. The UI draws 'X left the group'.
+    /// **NOT Commit handling** — the owner can manually do a
+    /// `RemoveGroupMember` to advance the MLS epoch (carry: either an
+    /// auto-Commit in the future, or the UI prompts for it).
     ///
-    /// `member_identity_hash` = LXMF `source_hash` (identity-уровень,
-    /// не LXMF delivery dest_hash; зеркало `GroupMessageReceived.sender`).
-    /// UI может либо сматчить через path_table identity-side, либо
-    /// показать hex-prefix как fallback (carry `[GROUP-id-hash-vs-dest-
-    /// hash-naming]` для общего refactor mapping'а).
+    /// `member_identity_hash` = the LXMF `source_hash` (identity level,
+    /// not the LXMF delivery dest_hash; mirror of `GroupMessageReceived.sender`).
+    /// The UI may either match it via the path_table identity side, or
+    /// show the hex prefix as a fallback (carry `[GROUP-id-hash-vs-dest-
+    /// hash-naming]` for a general refactor of the mapping).
     GroupMemberLeft {
         group_id: Vec<u8>,
         member_identity_hash: [u8; ADDRESS_LEN],
     },
-    /// GROUP-FS F9 S3: kicked-side эмит после incoming `min:mls_kicked`
-    /// hint от owner'а. Receiver уже mark'нул `previous_membership=true`
-    /// и drop'нул local entry. UI рисует «вас удалили из X» и убирает чат
-    /// из списка активных. После эмита группа локально tombstone'нута
-    /// (mirror `GroupLeft` self-action, но инициированная owner'ом).
+    /// GROUP-FS F9 S3: kicked-side emit after an incoming `min:mls_kicked`
+    /// hint from the owner. The receiver has already marked `previous_membership=true`
+    /// and dropped the local entry. The UI draws 'you were removed from X' and removes the chat
+    /// from the active list. After the emit the group is locally tombstoned
+    /// (mirror of the self-initiated `GroupLeft`, but initiated by the owner).
     GroupKicked { group_id: Vec<u8> },
     /// A member other than the inviter confirmed the group we
     /// joined — a group message or a commit from another leaf. Emitted once;
@@ -505,24 +505,24 @@ pub enum NodeEvent {
         member_dest_hash: [u8; ADDRESS_LEN],
         status: GroupCopy,
     },
-    /// Эмит на каждый dest, чью роль `F` читает иначе после
-    /// применённого (своего или чужого) commit'а — смены реестра ролей,
-    /// удаления с каскадом или размотанной им очереди. UI обновляет
-    /// roster-бейдж участника. `new_role` — стабильный wire-байт
-    /// ([`crate::roles::Role::to_u8`]): 0=Owner/1=Admin/2=Member. Drop'нутые
-    /// (форж/недостаточные права/reserved-байт) события сюда НЕ доходят.
+    /// Emitted for each dest whose role `F` now reads differently after an applied
+    /// (own or foreign) commit — a role-registry change, a removal with a cascade, or
+    /// a queue it unwound. The UI updates the member's roster badge. `new_role` is the
+    /// stable wire byte
+    /// ([`crate::roles::Role::to_u8`]): 0=Owner/1=Admin/2=Member. Dropped
+    /// (forged / insufficient rights / reserved byte) events never reach here.
     GroupRoleChanged {
         group_id: Vec<u8>,
         target_dest_hash: [u8; ADDRESS_LEN],
         new_role: u8,
     },
-    /// GROUP-ROLES S7: snapshot-ответ на [`NodeCommand::RequestGroupRoles`] —
-    /// авторитетные роли запрошенных членов (`F` над состоянием группы) +
-    /// openness группы. UI (Android) гидрирует per-member бейджи и считает
-    /// affordances через [`crate::roles::can`]. `members`: пары
-    /// (dest_hash, role-wire-байт 0=Owner/1=Admin/2=Member). Unknown
-    /// group ⇒ пустой `members` + `open=false`. Live-дельты приходят
-    /// отдельным [`Self::GroupRoleChanged`].
+    /// GROUP-ROLES S7: the snapshot reply to [`NodeCommand::RequestGroupRoles`] —
+    /// the authoritative roles of the requested members (`F` over the group state) +
+    /// the group's openness. The UI (Android) hydrates per-member badges and computes
+    /// affordances via [`crate::roles::can`]. `members`: pairs
+    /// (dest_hash, role wire byte 0=Owner/1=Admin/2=Member). Unknown
+    /// group ⇒ an empty `members` + `open=false`. Live deltas arrive as
+    /// separate [`Self::GroupRoleChanged`].
     GroupRolesSnapshot {
         group_id: Vec<u8>,
         members: Vec<([u8; ADDRESS_LEN], u8)>,
@@ -540,65 +540,65 @@ pub enum NodeEvent {
         /// [`GroupRegistry::only_inviter_vouches`]: crate::group_session::GroupRegistry::only_inviter_vouches
         only_inviter_vouches: bool,
     },
-    /// GROUP-FS F10 S1: ack-эмит после успешного `BlockGroupMember`.
-    /// UI добавляет dest_hash в local blocklist. После рестарта приложения
-    /// список пуст; гидрирует его [`NodeCommand::RequestGroupBlocklist`]
+    /// GROUP-FS F10 S1: ack emit after a successful `BlockGroupMember`.
+    /// The UI adds dest_hash to the local blocklist. After an app restart the list is
+    /// empty; it is hydrated by [`NodeCommand::RequestGroupBlocklist`]
     /// (FFI `request_group_blocklist`, `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`),
-    /// отвечая этим же событием.
-    /// `inserted=false` ⇒ состояние здесь не менялось: idempotent-повтор или
-    /// гидрация. UI добавляет адрес в обоих случаях (Set-семантика).
+    /// answering with this same event.
+    /// `inserted=false` ⇒ the state did not change here: an idempotent repeat or
+    /// hydration. The UI adds the address in both cases (Set semantics).
     GroupMemberBlocked {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
         inserted: bool,
     },
-    /// GROUP-FS F10 S1: ack-эмит после `UnblockGroupMember`. Зеркало
-    /// [`Self::GroupMemberBlocked`]. `removed=false` ⇒ idempotent (был
-    /// уже unblocked).
+    /// GROUP-FS F10 S1: ack emit after `UnblockGroupMember`. Mirror of
+    /// [`Self::GroupMemberBlocked`]. `removed=false` ⇒ idempotent (was
+    /// already unblocked).
     GroupMemberUnblocked {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
         removed: bool,
     },
-    /// GROUP-FS F10 S2: `AddGroupMember` отвергнут потому что
-    /// `member_dest_hash` находится в admin-block list группы. UI:
-    /// «нельзя пригласить — пользователь заблокирован в этой группе».
-    /// Эмит ВМЕСТО `GroupMemberAdded`-цепочки (kp_req не отправляется).
+    /// GROUP-FS F10 S2: `AddGroupMember` was rejected because
+    /// `member_dest_hash` is in the group's admin block list. UI:
+    /// 'cannot invite — the user is blocked in this group'.
+    /// Emitted INSTEAD of the `GroupMemberAdded` chain (kp_req is not sent).
     GroupMemberBlockedReject {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
     },
-    /// GROUP-FS F10 S4: ack после успешного `GenerateInviteToken`. UI
-    /// строит QR-URL
+    /// GROUP-FS F10 S4: ack after a successful `GenerateInviteToken`. The UI
+    /// builds the QR-URL
     /// `min://invite?gid=<group_id_hex>&inviter=<self_hex>&key=<inviter_key_hex>&token=<token_hex>`
-    /// и показывает QR-код для off-band передачи.
+    /// and shows the QR code for off-band transfer.
     ///
-    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key` — Ed25519-ключ подписи
-    /// ЭТОГО узла, он же подписант GroupInfo его Welcome'ов. Едет событием, а
-    /// не вычисляется в UI: у Android своего доступа к этим 32 байтам нет, а
-    /// вывести их из адреса нельзя — адрес их хеш.
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key` — the Ed25519 key of
+    /// THIS node, which is also the GroupInfo signer of its Welcomes. It travels as an event
+    /// rather than computed in the UI: Android has no access to these 32 bytes, and
+    /// they cannot be derived from the address — the address is their hash.
     InviteTokenGenerated {
         group_id: Vec<u8>,
         inviter_key: [u8; ED25519_PUB_LEN],
         token: [u8; 32],
     },
-    /// GROUP-FS F10 S4: incoming `min:qr_invite` от scanner'а validated.
-    /// Owner-side эмит ДО обычного AddGroupMember flow (kp_req будет
-    /// отправлен следом). UI: «X принял ваш invite» logging-only.
-    /// Эмитится ТОЛЬКО если token valid + не expired + group known
-    /// (invalid token = silent drop без event'а).
+    /// GROUP-FS F10 S4: an incoming `min:qr_invite` from the scanner was validated.
+    /// Owner-side emit BEFORE the ordinary AddGroupMember flow (kp_req will be
+    /// sent right after). UI: 'X accepted your invite' — logging only.
+    /// Emitted ONLY if the token is valid + not expired + the group is known
+    /// (an invalid token = silent drop without an event).
     QrInviteAccepted {
         group_id: Vec<u8>,
         scanner_dest_hash: [u8; ADDRESS_LEN],
     },
-    /// `PKT-F10d` **G1**: ход подтяжки почты с propagation-ноды
-    /// (`NodeCommand::SyncPropagation`). Порт `propagation_transfer_state`
-    /// (`LXMRouter.PR_*`) в объёме, который у нас реально наблюдаем.
+    /// `PKT-F10d` **G1**: the progress of mail pulling from a propagation node
+    /// (`NodeCommand::SyncPropagation`). A port of `propagation_transfer_state`
+    /// (`LXMRouter.PR_*`) to the extent we can actually observe.
     PropagationSyncState { status: PropagationSyncStatus },
-    /// `PROP-ACK-MVP`: announce propagation-ноды (визитка `pn_announce`) —
-    /// отдельно от обычного `AnnounceReceived`, чтобы UI мог построить список
-    /// БЕЗ авто-выбора: событие только сообщает "нода объявилась", решение,
-    /// сделать ли её активной, — за пользователем.
+    /// `PROP-ACK-MVP`: an announce of a propagation node (the `pn_announce` card) —
+    /// separate from the ordinary `AnnounceReceived`, so the UI can build a list
+    /// WITHOUT auto-selection: the event only reports 'the node has appeared'; the decision
+    /// whether to make it active is up to the user.
     PropagationNodeAnnounced {
         destination_hash: [u8; ADDRESS_LEN],
         enabled: bool,
@@ -729,83 +729,83 @@ pub struct PulledPost {
     pub envelope: Vec<u8>,
 }
 
-/// `PKT-F10d` **G1**: состояние клиентского синка с propagation-нодой.
+/// `PKT-F10d` **G1**: state of the client sync with the propagation node.
 ///
-/// **Терминального «синк завершён» здесь нет намеренно.** Тела конвертов едут
-/// отдельными Resource'ами и появляются у пользователя обычными
-/// [`NodeEvent::LxmfReceived`]; «всё приехало» узла-клиента никто не сообщает,
-/// и выдумывать такое событие значило бы обещать точность, которой нет.
-/// Наблюдаемо ровно то, что перечислено.
+/// **There is intentionally no terminal 'sync complete' here.** The envelope bodies come
+/// as separate Resources and appear for the user as ordinary
+/// [`NodeEvent::LxmfReceived`]; nobody reports 'everything arrived' on the client node,
+/// and inventing such an event would promise an accuracy that does not exist.
+/// Only what is listed is observable.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropagationSyncStatus {
-    /// Забирать неоткуда: нода не настроена (`propagation.node_dest_hex`),
-    /// либо путь к ней неизвестен, либо она объявила, что почту не хранит.
+    /// There is nothing to fetch from: the node is not configured (`propagation.node_dest_hex`),
+    /// or the path to it is unknown, or it announced that it does not store mail.
     NoNode { reason: String },
-    /// Поднимаем Link к ноде.
+    /// Bringing up a Link to the node.
     Linking,
-    /// Список запрошен (`/get`, LXMF `PR_REQUEST_SENT`).
+    /// The list has been requested (`/get`, LXMF `PR_REQUEST_SENT`).
     Requested,
-    /// Нода ответила: сколько предложено в ЭТОЙ странице и сколько из них мы
-    /// попросили прислать.
+    /// The node replied: how many were offered in THIS page and how many of them we
+    /// asked to be sent.
     ///
-    /// `PKT-F10d-G1-SYNC-CAP`: событие про страницу, а не про весь синк.
-    /// Потолок [`crate::propagation_sync::MAX_SYNC_IDS`] — ограничение одного
-    /// ответа ноды; полная страница означает, что очередь на этом не кончилась,
-    /// и клиент **сам** просит следующую (`Requested` → `Offered` ещё раз),
-    /// пока страница не придёт неполной. Глубина очереди наблюдаема суммой
-    /// `wanted` по страницам; отдельного поля «сколько осталось» на проводе
-    /// нет намеренно (см. [`crate::propagation_sync::MAX_SYNC_ROUNDS`]).
+    /// `PKT-F10d-G1-SYNC-CAP`: the event is about a page, not the whole sync.
+    /// The ceiling [`crate::propagation_sync::MAX_SYNC_IDS`] is the limit of one
+    /// node reply; a full page means the queue has not ended there,
+    /// and the client **itself** asks for the next one (`Requested` → `Offered` again),
+    /// until a page arrives incomplete. The queue depth is observable as the sum of
+    /// `wanted` over the pages; there is intentionally no separate 'how many remain' field
+    /// on the wire (see [`crate::propagation_sync::MAX_SYNC_ROUNDS`]).
     ///
-    /// `available > wanted` означает ровно одно: часть предложенного мы в
-    /// этом синке уже просили (так выглядит нода, не сдвигающая страницу).
-    /// Признаком конца это НЕ является — страницы могут идти дальше. Конец
-    /// гарантирует `wanted = 0`: просить больше нечего, и синк снят.
+    /// `available > wanted` means exactly one thing: part of what was offered we already
+    /// asked for in this sync (this is how a node looks when it does not advance the page).
+    /// It is NOT a sign of the end — pages may keep coming. The end is guaranteed by
+    /// `wanted = 0`: there is nothing more to ask for, and the sync is closed.
     Offered { available: u32, wanted: u32 },
-    /// Нода отказала или Link не поднялся.
+    /// The node refused or the Link did not come up.
     Failed { reason: String },
 }
 
-/// Статусы отправки. Транзитивно: `Queued → Sending → Delivered{Packet} →
-/// Delivered{Lxmf}` (счастливый путь). `Resolving` — pathfinder в работе,
-/// появится в Phase 3b. `Failed` — терминальная ветка.
+/// Send statuses. Transitively: `Queued → Sending → Delivered{Packet} →
+/// `Delivered{Lxmf}` (the happy path). `Resolving` — the pathfinder is working;
+/// it appears in Phase 3b. `Failed` is the terminal branch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SendStatus {
-    /// Команда поставлена в очередь (`outbox` инсёрт сделан).
+    /// The command is queued (the `outbox` insert is done).
     Queued,
-    /// Pathfinder резолвит путь (Phase 3b). В 3a не эмитится.
+    /// The pathfinder is resolving the path (Phase 3b). Not emitted in 3a.
     Resolving,
-    /// Wire-байты отправлены в transport. Ждём PROOF.
+    /// The wire bytes are sent to the transport. Waiting for the PROOF.
     Sending,
-    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: propagation-нода приняла
-    /// конверт на хранение (вердикт `UploadVerdict::Accepted`).
+    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: the propagation node accepted the
+    /// envelope for storage (verdict `UploadVerdict::Accepted`).
     ///
-    /// **Не `Delivered` и не ступень к нему.** Адресат заберёт конверт своим
-    /// синком, нода удалит запись delete-on-proof'ом, а до заливающего этот
-    /// факт не доезжает по построению — обратного канала нет. Раньше эта
-    /// строка книжилась `Delivered { Lxmf }` по Resource-proof'у САМОЙ ноды,
-    /// то есть транспортное «байты у меня» выдавалось за вручение адресату.
+    /// **Not `Delivered`, nor a step toward it.** The addressee picks up the envelope with its
+    /// own sync, the node deletes the record on delete-on-proof, and until then this
+    /// fact does not reach the uploader by construction — there is no back channel. Previously this
+    /// row was booked as `Delivered { Lxmf }` on the node's OWN Resource proof, so the
+    /// transport-level 'bytes are with me' was passed off as delivery to the addressee.
     StoredOnNode,
-    /// `PREKEY-NO-USER-SURFACE`: прямой путь уже не сложился, а офлайн-плечо
-    /// собраться не смогло — письмо ждёт возвращения адресата.
+    /// `PREKEY-NO-USER-SURFACE`: the direct path did not come together, and the offline leg
+    /// could not be assembled — the letter waits for the addressee to return.
     ///
-    /// **Не терминален и не ошибка.** Строка остаётся в очереди и уедет, как
-    /// только адресат появится либо офлайн-плечо соберётся
-    /// (`queue_ttl_secs` = 7 суток). Статус существует затем, что снаружи это
-    /// состояние было НЕОТЛИЧИМО от «отправляем прямо сейчас»: последним
-    /// событием строки оставался `Queued`, а `outbox.status` — `in_flight`,
-    /// то есть UI рисовал часы «в пути» те же семь суток.
+    /// **Not terminal and not an error.** The row stays in the queue and goes out as soon as
+    /// the addressee appears or the offline leg is assembled
+    /// (`queue_ttl_secs` = 7 days). The status exists because from outside this state was
+    /// INDISTINGUISHABLE from 'sending right now': the last event of the row stayed `Queued`,
+    /// and `outbox.status` was `in_flight`, i.e. the UI showed an 'in transit' clock
+    /// for the same seven days.
     ///
-    /// **Причина сюда намеренно не кладётся.** Пять отказов офлайн-плеча
-    /// (`OfflineDecline`) различают НАС, а не пользователя: и «ноды нет», и
-    /// «пре-ключа нет» означают ему одно — адресата сейчас не достать.
-    /// Замер: рука без ноды (дефолт свежей установки) и рука без пре-ключа
-    /// дают снаружи побайтно одно и то же. Ровно поэтому ротация ключей
-    /// (`PREKEY-ROTATION` S3) добавит к этому состоянию ШЕСТУЮ причину, а не
-    /// второй статус.
+    /// **The reason is intentionally NOT put here.** The five refusals of the offline leg
+    /// (`OfflineDecline`) distinguish US, not the user: both 'no node' and
+    /// 'no pre-key' mean the same thing to the user — the addressee cannot be reached now.
+    /// Measured: an arm without a node (a fresh install's default) and one without a pre-key
+    /// give the same bytes from outside. That is exactly why key rotation
+    /// (`PREKEY-ROTATION` S3) will add a SIXTH reason to this state rather than
+    /// a second status.
     WaitingForPeer,
-    /// PROOF получен — Packet (Layer-3) или Lxmf (application).
+    /// PROOF received — Packet (Layer-3) or Lxmf (application).
     Delivered { kind: ProofKind },
-    /// Терминальная ошибка (NoPath, exhausted retries, и т.п.).
+    /// Terminal error (NoPath, exhausted retries, etc.).
     Failed { reason: String },
 }
 
@@ -833,102 +833,102 @@ impl std::fmt::Debug for Dek {
     }
 }
 
-/// Команды, поступающие в `node_loop` от FFI caller'а через `mpsc` канал.
-/// Зеркалит `NodeEvent` в обратную сторону. В CLI-режиме receiver = `None`.
+/// Commands coming into `node_loop` from the FFI caller over an `mpsc` channel.
+/// Mirrors `NodeEvent` in the other direction. In CLI mode the receiver is `None`.
 #[derive(Debug, Clone)]
 pub enum NodeCommand {
-    /// Отправить LXMF-сообщение. `send_id` уникален в рамках одного inst'а
-    /// `NodeApi` и используется для корреляции `SendReceipt`.
+    /// Send an LXMF message. `send_id` is unique within one instance of
+    /// `NodeApi` and is used to correlate `SendReceipt`.
     SendLxmf {
         send_id: String,
         recipient_hash: [u8; ADDRESS_LEN],
         title: Vec<u8>,
         content: Vec<u8>,
-        /// MSGR-EPHEMERAL (E1b): TTL в секундах. `None` = не истекает;
+        /// MSGR-EPHEMERAL (E1b): TTL in seconds. `None` = does not expire;
         /// `Some(s)` → `outbox.expires_at_ms = created_at_ms + s*1000`
-        /// (from-send, своя копия). Задаётся per-chat UI (E1b-UI).
+        /// (from-send, own copy). Set per chat in the UI (E1b-UI).
         ttl_secs: Option<u32>,
-        /// MSGR-REPLY R2: цитата-сниппет → LXMF wire `fields[0xFD]
-        /// ["min:reply"]` (capped в codec). `None` = обычное сообщение.
+        /// MSGR-REPLY R2: quote snippet → LXMF wire `fields[0xFD]
+        /// ["min:reply"]` (capped in the codec). `None` = an ordinary message.
         reply_quote: Option<String>,
-        /// MSGR-ATTACH R4b: изображение `(type, bytes)` →
-        /// `fields[0x06]`. Малое (укладывается в MDU) едет
-        /// opportunistic; большое → Resource-over-Link (R4b-integ).
+        /// MSGR-ATTACH R4b: image `(type, bytes)` →
+        /// `fields[0x06]`. A small one (fits in the MDU) goes as
+        /// opportunistic; a large one → Resource-over-Link (R4b-integ).
         image: Option<(String, Vec<u8>)>,
-        /// MSGR-FILE R4b: файлы `[(filename, bytes), …]` →
+        /// MSGR-FILE R4b: files `[(filename, bytes), …]` →
         /// `fields[0x05]`.
         files: Vec<(String, Vec<u8>)>,
-        /// MSGR-CHANNEL C-S1: `Some(roster_id_hex)` — этот SendLxmf
-        /// есть один fan-out копии channel-post'а (одна на member).
-        /// Едет в LXMF `fields[0xFD]["min:channel"]` = roster_id_hex.
-        /// Получатель смотрит roster_id, валидирует sender == owner и
-        /// эмитит `ChannelPostReceived` вместо `LxmfReceived` (C-S2).
-        /// `None` = обычный direct-LXMF.
+        /// MSGR-CHANNEL C-S1: `Some(roster_id_hex)` — this SendLxmf
+        /// is one fan-out copy of a channel post (one per member).
+        /// Goes into LXMF `fields[0xFD]["min:channel"]` = roster_id_hex.
+        /// The receiver checks roster_id, validates sender == owner and
+        /// emits `ChannelPostReceived` instead of `LxmfReceived` (C-S2).
+        /// `None` = an ordinary direct LXMF.
         channel_id_hex: Option<String>,
         /// MSGR-GROUP G-S1: `Some(hex)` — group-policy member→owner relay
-        /// (member отправляет свой post owner'у с rel_from=me; owner
-        /// re-fans остальным). Парный с `channel_id_hex` (без `min:channel`
-        /// rel_from игнорируется на приёме). `None` для direct-постов.
+        /// (a member sends its post to the owner with rel_from=me; the owner
+        /// re-fans it to the others). Paired with `channel_id_hex` (without `min:channel`
+        /// rel_from is ignored on receipt). `None` for direct posts.
         rel_from_hex: Option<String>,
     },
-    /// MSGR-EDITDEL B4: отправить edit-meta-msg peer'у (`target_ts` ⇒ wire-ts
-    /// нашего outbox-row; recipient apply'ит к своему inbox через B3
-    /// dispatcher). Параллельно ставим edit_content+edit_at_ms на наш
-    /// outbox (свою копию). `send_id` коррелирует с SendReceipt.
+    /// MSGR-EDITDEL B4: send an edit-meta-msg to the peer (`target_ts` ⇒ wire ts of
+    /// our outbox row; the recipient applies it to its inbox via the B3
+    /// dispatcher). In parallel we set edit_content+edit_at_ms on our outbox
+    /// (our own copy). `send_id` correlates with SendReceipt.
     SendEdit {
         send_id: String,
         recipient_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         new_content: String,
     },
-    /// MSGR-EDITDEL B4: отправить delete-meta-msg peer'у. Параллельно
-    /// ставим deleted_at_ms на наш outbox-row.
+    /// MSGR-EDITDEL B4: send a delete-meta-msg to the peer. In parallel
+    /// we set deleted_at_ms on our outbox row.
     SendDelete {
         send_id: String,
         recipient_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
     },
-    /// SEC-9: APPLOCK lock → обнулить `Store.dek` в живом `node_loop`'е.
-    /// Reactive путь (`handle_incoming_data → inbox_insert`) после этого
-    /// получит `Err(Locked)` и warn+drop — higher-layer LXMF stamps /
-    /// propagation re-pull восстанавливают.
+    /// SEC-9: APPLOCK lock → zero `Store.dek` in the live `node_loop`.
+    /// The reactive path (`handle_incoming_data → inbox_insert`) afterwards
+    /// gets `Err(Locked)` and warn+drop — higher-layer LXMF stamps /
+    /// propagation re-pull restore it.
     DekLock,
-    /// SEC-9: APPLOCK unlock → восстановить `Store.dek` после успешного
-    /// PIN/биометрии. Caller (Kotlin `AppContainer.unlock`) передаёт DEK
-    /// re-unsealed из Keystore.
+    /// SEC-9: APPLOCK unlock → restore `Store.dek` after a successful
+    /// PIN/biometrics. The caller (Kotlin `AppContainer.unlock`) passes the DEK
+    /// re-unsealed from the Keystore.
     DekUnlock { dek: Dek },
-    /// FT-net4 bug-2/7 (sealed inbound spool): Privacy-тоггл «Доставка в
-    /// фоне». `true` ⇒ входящее при locked-DEK копится в sealed spool и
-    /// доезжает на unlock; `false` ⇒ прежний hard-lock (warn+drop, ноль
-    /// in-flight буфера на диске). Источник истины — Android prefs
-    /// (`KEY_BACKGROUND_DELIVERY`), re-push на каждом старте узла + при
-    /// смене тогла. Дефолт node_loop'а = ON; реальный read-side эффект
-    /// только при locked-DEK (фон), к этому моменту Android уже передал
-    /// значение. Перехватывается в `node_loop` (мутирует loop-local
-    /// `background_delivery`), НЕ в `handle_command`. См.
+    /// FT-net4 bug-2/7 (sealed inbound spool): the 'Background delivery' privacy toggle.
+    /// `true` ⇒ incoming traffic under a locked DEK accumulates in the sealed spool and
+    /// arrives on unlock; `false` ⇒ the old hard lock (warn+drop, zero
+    /// in-flight buffer on disk). The source of truth is the Android prefs
+    /// (`KEY_BACKGROUND_DELIVERY`), re-pushed on every node start and on
+    /// each toggle change. The node_loop default is ON; the real read-side effect
+    /// only applies under a locked DEK (background), and by then Android has already passed the
+    /// value. Intercepted in `node_loop` (mutates the loop-local
+    /// `background_delivery`), NOT in `handle_command`. See
     /// `crate::spool` (module doc).
     SetBackgroundDelivery { enabled: bool },
-    /// MSGR-DELIVERY (SIM-FIND-8): зеркало [`Self::SetBackgroundDelivery`] для
-    /// ИСХОДЯЩИХ. `true` ⇒ delivery-тик досылает очередь и при свёрнутом
-    /// приложении: он пересылает сохранённый MLS-шифротекст, device-DEK ему не
-    /// нужен. `false` ⇒ повторы ждут возвращения в приложение (сообщение
-    /// остаётся «в пути», TTL очереди не тикает впустую — истечение тоже
-    /// откладывается, чтобы не объявить «не доставлено» без последней попытки).
-    /// Источник истины — Android prefs, re-push на старте узла + при смене.
-    /// Перехватывается в `node_loop`, НЕ в `handle_command`.
+    /// MSGR-DELIVERY (SIM-FIND-8): mirror of [`Self::SetBackgroundDelivery`] for
+    /// OUTGOING. `true` ⇒ the delivery tick also flushes the queue while the
+    /// app is backgrounded: it re-sends the stored MLS ciphertext, the device DEK is
+    /// not needed for it. `false` ⇒ retries wait for the app to return (the message
+    /// stays 'in transit', the queue TTL does not tick in vain — expiry is also
+    /// deferred, so as not to declare 'not delivered' without a last attempt).
+    /// The source of truth is the Android prefs, re-pushed on start and on change.
+    /// Intercepted in `node_loop`, NOT in `handle_command`.
     SetBackgroundResend { enabled: bool },
-    /// MSGR-DELIVERY (SIM-FIND-8): ручной повтор из UI («Повторить» на пузыре
-    /// «не доставлено»). Воскрешает СУЩЕСТВУЮЩУЮ строку очереди по `send_id`
-    /// вместо новой отправки — раньше кнопка звала обычный `send`, из-за чего
-    /// сообщение уходило opportunistic-путём, молча теряя secure-транспорт.
-    /// Перехватывается в `node_loop` (нужен owned Store), НЕ в `handle_command`.
+    /// MSGR-DELIVERY (SIM-FIND-8): a manual retry from the UI ('Retry' on a
+    /// 'not delivered' bubble). It revives the EXISTING queue row by `send_id`
+    /// instead of a new send — previously the button called the ordinary `send`, so the
+    /// message went the opportunistic path, silently losing the secure transport.
+    /// Intercepted in `node_loop` (needs the owned Store), NOT in `handle_command`.
     ResendOutbox { send_id: String },
-    /// MSGR-PROFILE: обновить self-статус в live announce `app_data`.
-    /// Перехватывается в `node_loop` (mirror [`Self::SetBackgroundDelivery`]) —
-    /// мутирует loop-local `profile_status` и пересобирает `announce_app_data`
-    /// (`profile::encode(name, status)`), следующий announce-тик несёт новый
-    /// статус. НЕ в `handle_command`. Источник истины — Android `ProfileStore`;
-    /// push после старта узла + при редактировании статуса.
+    /// MSGR-PROFILE: update the self status in the live announce `app_data`.
+    /// Intercepted in `node_loop` (mirror of [`Self::SetBackgroundDelivery`]) —
+    /// mutates the loop-local `profile_status` and rebuilds `announce_app_data`
+    /// (`profile::encode(name, status)`); the next announce tick carries the new
+    /// status. NOT in `handle_command`. The source of truth is the Android `ProfileStore`;
+    /// pushed after node start and when the status is edited.
     SetProfileStatus { status: String },
     /// `TRANSPORT-BATTERY-AWARE`: push a fresh Android battery + connectivity
     /// reading into the gentle-relay gate (`min_node::power::PowerState`).
@@ -944,42 +944,42 @@ pub enum NodeCommand {
         battery_percent: u8,
         on_wifi: bool,
     },
-    /// A-S4c2: явно инициировать PQXDH→MLS handshake к пиру. Отдельная
-    /// команда, а не единственный вход: тело 1-1 поднимает сессию само
-    /// (PQ-BODY-1 P1b), здесь — ручной/служебный триггер.
-    /// HIT (path известен) → direct-Link initiator → BUNDLE_REQUEST поверх
-    /// Link. Идемпотентна в обе стороны: повтор при Pending — no-op, при
-    /// Established — тоже no-op (ранний `return`, без rekey и без события).
-    /// Rotate открывается только ВХОДЯЩИМ BUNDLE_REQUEST'ом на Established
-    /// entry, этой командой его не вызвать; чтобы принудительно пересобрать
-    /// сессию, нужен `ResetRatchet` и затем повторный вызов.
-    /// MISS (path неизвестен) → PathRequest + `pending_secure_establish`,
-    /// возобновление по `AnnounceReceived` (не `Failed{no path}`).
+    /// A-S4c2: explicitly initiate a PQXDH→MLS handshake to a peer. A separate
+    /// command, not the only entry point: the 1-1 body brings up the session itself
+    /// (PQ-BODY-1 P1b); this is a manual/service trigger.
+    /// HIT (path known) → direct-Link initiator → BUNDLE_REQUEST over the
+    /// Link. Idempotent both ways: a repeat while Pending is a no-op, and while
+    /// Established it is also a no-op (an early `return`, with no rekey and no event).
+    /// Rotate is opened ONLY by an incoming BUNDLE_REQUEST on an Established
+    /// entry; this command cannot trigger it. To force a rebuild of the
+    /// session, `ResetRatchet` is needed and then a repeat call.
+    /// MISS (path unknown) → PathRequest + `pending_secure_establish`,
+    /// resumed by `AnnounceReceived` (not `Failed{no path}`).
     EstablishSecureSession { dest_hash: [u8; ADDRESS_LEN] },
-    /// S6-A4c: инициировать pre-Link **PQ transport-handshake** к пиру
-    /// (X25519 + ML-KEM-1024 hybrid Link session-key, фрагментируется на
-    /// wire). Ортогонален [`NodeCommand::EstablishSecureSession`] (тот —
-    /// in-tunnel PQXDH→MLS; advisor P1-B: защищают РАЗНОЕ). `responder_pub64`
-    /// = long-term `x25519‖ed25519` пира (resolved из path-table/announce);
-    /// нужен для verify Ed25519 LinkProof-подписи. Hard-cutover suite-tag `0x02`.
-    /// `responder_mldsa_pub` (S8c-6) = bound ML-DSA-65 pub пира (1952B), вшитый
-    /// в его dest_hash через S8c; `Some(_)` ⇒ инициатор verify'ит ML-DSA подпись
-    /// LP против него (anti-PQ-театр).
+    /// S6-A4c: initiate a pre-Link **PQ transport handshake** to a peer
+    /// (X25519 + ML-KEM-1024 hybrid Link session key, fragmented on the
+    /// wire). Orthogonal to [`NodeCommand::EstablishSecureSession`] (that one is
+    /// in-tunnel PQXDH→MLS; advisor P1-B: they protect DIFFERENT things). `responder_pub64`
+    /// = the peer's long-term `x25519‖ed25519` (resolved from the path table/announce);
+    /// needed to verify the Ed25519 LinkProof signature. Hard-cutover suite tag `0x02`.
+    /// `responder_mldsa_pub` (S8c-6) = the peer's bound ML-DSA-65 pub (1952B), baked
+    /// into its dest_hash via S8c; `Some(_)` ⇒ the initiator verifies the ML-DSA signature
+    /// of the LP against it (anti PQ-theatre).
     ///
     /// **`LINK-PQ-UPGRADE` §10 (Q2):** the responder side of this handshake is
     /// disabled in the node (`PqDispatch::ResponderDisabled`, counted as
     /// `pq_link_responder_disabled`), so the command no longer establishes a
     /// Link; the code is kept for tests until its removal.
     ///
-    /// **`PKT-F4` (решение 2026-07-31): production-вызовов у этой команды нет
-    /// и не планируется в v1.** Единственный отправитель — `tests/
-    /// pq_link_2node_e2e.rs`; в FFI и Android команды нет, автопуть строит
-    /// классический Link. Оставлена как opt-in путь для измерений и как
-    /// единственный производитель поля `responder_mldsa_sig` в wire-формате
-    /// LinkProof. Прежде чем звать её из продукта, прочитать
-    /// `docs/memo-pq-link-unwired.md` §3(а): нужен ещё релей pre-auth
-    /// фрагментов (смена wire-формата), обратный путь по `hs_id`, связка с
-    /// `ratchet_registry` и политика деградации.
+    /// **`PKT-F4` (decision 2026-07-31): this command has no production callers
+    /// and none are planned for v1.** The only sender is `tests/
+    /// pq_link_2node_e2e.rs`; there is no command in FFI or Android, and the auto path builds
+    /// a classical Link. It is kept as an opt-in path for measurements and as the
+    /// only producer of the `responder_mldsa_sig` field in the LinkProof wire format.
+    /// Before calling it from the product, read
+    /// `docs/memo-pq-link-unwired.md` §3(a): it still needs a pre-auth relay of
+    /// fragments (a wire-format change), the return path by `hs_id`, the binding to
+    /// `ratchet_registry`, and the degradation policy.
     InitiatePqLink {
         dest_hash: [u8; ADDRESS_LEN],
         responder_pub64: [u8; 64],
@@ -1008,146 +1008,146 @@ pub enum NodeCommand {
         dest_hash: [u8; ADDRESS_LEN],
         body: Vec<u8>,
     },
-    /// ANNOUNCE-A3b: подтянуть PQ-бандл пира — поднять классический Link к
-    /// `dest_hash`, запросить бандл и, если он сойдётся с адресом, привязать
-    /// PQ-ключи к записи о пире (`min_node::pq_bundle_session`).
+    /// ANNOUNCE-A3b: fetch the peer's PQ bundle — bring up a classical Link to
+    /// `dest_hash`, request the bundle and, if it matches the address, bind the
+    /// PQ keys to the peer's record (`min_node::pq_bundle_session`).
     ///
-    /// Явная команда, а не авто-триггер: ленивая подтяжка «нет PQ-ключа ⇒
-    /// запроси при отправке» — это A4. До неё единственный вызывающий —
-    /// тесты, и это осознанно (A3b проверяет механизм; проводка отдельным
-    /// слайсом). Повторный вызов при уже идущей подтяжке — no-op.
-    /// Пир без известных core-ключей ⇒ `PqBundleFailed{reason}`.
+    /// An explicit command, not an auto-trigger: lazy fetching 'no PQ key ⇒
+    /// request it on send' is A4. Until then the only caller is the
+    /// tests, and this is deliberate (A3b verifies the mechanism; wiring comes in a separate
+    /// slice). A repeat call while a fetch is already running is a no-op.
+    /// A peer without known core keys ⇒ `PqBundleFailed{reason}`.
     RequestPqBundle { dest_hash: [u8; ADDRESS_LEN] },
-    /// FT-1: проактивный bootstrap identity-обмена при добавлении контакта
-    /// через QR (QR несёт только dest_hash, без pub-ключа). Делает две вещи:
-    /// (1) immediate self-announce — чтобы peer (владелец QR) узнал наш
-    /// pub-identity и мог нас верифицировать на входящем (SEC-5 verify);
-    /// (2) PathRequest к `dest_hash` — чтобы мы узнали path/identity peer'а
-    /// (peer ответит self-announce'ом, см. own-dest PathRequest-handler).
-    /// Без bootstrap'а первое сообщение QR-контакту парк'ится в MISS до
-    /// следующего периодического announce-тика (или навсегда, если тик
-    /// разошёлся по времени). Idempotent; light-weight (НЕ поднимает Link).
+    /// FT-1: proactive bootstrap of the identity exchange when a contact is added
+    /// via QR (the QR carries only dest_hash, no public key). It does two things:
+    /// (1) an immediate self-announce — so the peer (the QR owner) learns our
+    /// public identity and can verify us on incoming traffic (SEC-5 verify);
+    /// (2) a PathRequest to `dest_hash` — so we learn the peer's path/identity
+    /// (the peer answers with a self-announce, see the own-dest PathRequest handler).
+    /// Without the bootstrap, the first message to a QR contact is parked as a MISS until the
+    /// next periodic announce tick (or forever, if the tick is out of phase).
+    /// Idempotent; lightweight (does NOT bring up a Link).
     ResolveContact { dest_hash: [u8; ADDRESS_LEN] },
-    /// Contact-delete S2: hard-wipe всех per-peer-1:1 состояний.
-    /// node_loop оркеструет: `store.forget_contact(peer_hash)` (inbox/
+    /// Contact-delete S2: hard wipe of all per-peer 1:1 state.
+    /// node_loop orchestrates: `store.forget_contact(peer_hash)` (inbox/
     /// outbox/known_destinations + proof_index cascade) + `path_table.
     /// remove(peer_hash)` (in-memory path metadata) + `ratchet_registry.
     /// remove(peer_hash)` (running Pending/Established session + link
-    /// mapping). `mls_state` НЕ трогается (separate ResetRatchet action).
-    /// `nonce_journal` НЕ трогается (global replay protection). Idempotent.
-    /// Android `ContactStore` (alias/QR/verified) wiped UI-стороной.
+    /// mapping). `mls_state` is NOT touched (separate ResetRatchet action).
+    /// `nonce_journal` is NOT touched (global replay protection). Idempotent.
+    /// The Android `ContactStore` (alias/QR/verified) is wiped on the UI side.
     ForgetContact { peer_hash: [u8; ADDRESS_LEN] },
-    /// A-S1 S4a: сбросить persisted MLS-state для пира — удаляет строку
-    /// `mls_state` по `peer_credential_pk` (= ключ из `SessionDesyncDetected`).
-    /// Idempotent: нет строки → silent ok. **Не инициирует** новый handshake
-    /// автоматически (advisor-санкц. simplicity-rule); UI вызовет
-    /// `EstablishSecureSession` отдельно если нужен fresh BUNDLE_REQUEST.
-    /// `locked` Store → silent log + drop (mirror DekLock семантики).
+    /// A-S1 S4a: reset the persisted MLS state for a peer — deletes the row
+    /// `mls_state` by `peer_credential_pk` (= the key from `SessionDesyncDetected`).
+    /// Idempotent: no row → silent ok. **Does NOT initiate** a new handshake
+    /// automatically (the advisor-sanctioned simplicity rule); the UI will call
+    /// `EstablishSecureSession` separately if a fresh BUNDLE_REQUEST is needed.
+    /// `locked` Store → silent log + drop (mirror of DekLock semantics).
     ResetRatchet { peer_credential_pk: Vec<u8> },
-    /// A-S4c2 strict-explicit: отправить LXMF поверх Established secure
-    /// session (MLS app-message). Если нет Established session к
+    /// A-S4c2 strict-explicit: send an LXMF over an Established secure
+    /// session (MLS app message). If there is no Established session to
     /// `recipient_hash` ⇒ `SendStatus::Failed{reason="no secure session"}`
-    /// (НЕ молчаливый fallback на clear SendLxmf — fail-closed). Авто-роутинг
-    /// живёт не здесь, а на `SendLxmf`: PQ-BODY-1 P1b перехватывает 1-1 тело
-    /// в `node_loop` и само поднимает сессию; эта команда — путь поверх УЖЕ
-    /// Established сессии.
-    /// **PQ-BODY-1 P1a:** полный паритет 1-1 тела с `SendLxmf` (title/ttl/
-    /// reply/image/files) — secure-путь строит тот же LXMF-wire и шлёт
-    /// `encrypt_app` поверх Link. **`PKT-F12-mtu-policy`:** тело, не влезшее
-    /// в single Link-packet, уезжает Resource'ом поверх ТОГО ЖЕ
-    /// secure-Link'а — тем же MLS-шифротекстом, без понижения криптокласса и
-    /// БЕЗ тихого opportunistic-fallback'а (fail-closed цел). Честный `Failed`
-    /// остался за потолком Resource'а (`MAX_EFFICIENT_SIZE`). `channel_id_hex`/
-    /// `rel_from_hex` НЕ поддерживаются здесь — каналы = отдельный namespace,
-    /// остаются opportunistic (`SendLxmf`).
+    /// (NOT a silent fallback to a clear SendLxmf — fail-closed). Auto-routing
+    /// lives not here but in `SendLxmf`: PQ-BODY-1 P1b intercepts the 1-1 body
+    /// in `node_loop` and brings up the session itself; this command is the path on top of an
+    /// already Established session.
+    /// **PQ-BODY-1 P1a:** full 1-1 body parity with `SendLxmf` (title/ttl/
+    /// reply/image/files) — the secure path builds the same LXMF wire and sends
+    /// `encrypt_app` over the Link. **`PKT-F12-mtu-policy`:** a body that does not fit
+    /// in a single Link packet goes as a Resource over THE SAME
+    /// secure Link — with the same MLS ciphertext, without downgrading the crypto class and
+    /// WITHOUT a silent opportunistic fallback (fail-closed holds). The honest `Failed` is
+    /// kept for bodies above the Resource ceiling (`MAX_EFFICIENT_SIZE`). `channel_id_hex`/
+    /// `rel_from_hex` are NOT supported here — channels are a separate namespace and
+    /// remain opportunistic (`SendLxmf`).
     SendLxmfSecure {
         send_id: String,
         recipient_hash: [u8; ADDRESS_LEN],
         title: Vec<u8>,
         content: Vec<u8>,
-        /// MSGR-EPHEMERAL: TTL секунд (own-copy expiry), mirror `SendLxmf`.
+        /// MSGR-EPHEMERAL: TTL in seconds (own-copy expiry), mirror of `SendLxmf`.
         ttl_secs: Option<u32>,
-        /// MSGR-REPLY: цитата-сниппет → LXMF `fields[0xFD]["min:reply"]`.
+        /// MSGR-REPLY: quote snippet → LXMF `fields[0xFD]["min:reply"]`.
         reply_quote: Option<String>,
-        /// MSGR-ATTACH: изображение `(type, bytes)`. Малое → single
-        /// Link-packet; крупное → `Failed` (carry).
+        /// MSGR-ATTACH: image `(type, bytes)`. A small one → single
+        /// Link packet; a large one → `Failed` (carry).
         image: Option<(String, Vec<u8>)>,
-        /// MSGR-FILE: файлы `[(filename, bytes), …]`.
+        /// MSGR-FILE: files `[(filename, bytes), …]`.
         files: Vec<(String, Vec<u8>)>,
     },
-    /// MSGR-READ: отправить empty-content LXMF read-receipt пиру.
-    /// `read_to_f64` = MAX(lxmf_timestamp_f64) входящих от `peer_hash`
-    /// (UI-driven через `inbox_max_lxmf_timestamp`). HIT-only — если
-    /// пути нет, receipt тихо дропается (не запихиваем в propagation:
-    /// volatile cursor устаревает быстрее доставки).
+    /// MSGR-READ: send an empty-content LXMF read receipt to the peer.
+    /// `read_to_f64` = MAX(lxmf_timestamp_f64) of the incoming from `peer_hash`
+    /// (UI-driven via `inbox_max_lxmf_timestamp`). HIT-only — if there is
+    /// no path, the receipt is silently dropped (we do not push it into propagation:
+    /// the volatile cursor goes stale faster than delivery).
     SendReadReceipt {
         peer_hash: [u8; ADDRESS_LEN],
         read_to_f64: f64,
     },
-    /// MSGR-REACT: отправить emoji-реакцию пиру (empty-content LXMF
-    /// meta-msg c `fields[0xFD]={"min:react_t": ts, "min:react_e":
-    /// emoji}`). `target_ts_f64` идентифицирует сообщение по
+    /// MSGR-REACT: send an emoji reaction to the peer (an empty-content LXMF
+    /// meta-msg with `fields[0xFD]={"min:react_t": ts, "min:react_e":
+    /// emoji}`). `target_ts_f64` identifies the message by its
     /// lxmf_timestamp_f64. `emoji=""` ⇒ wire-unreact (clear). HIT-only
-    /// как SendReadReceipt — реакция волатильна, в propagation не
-    /// сваливаем. **Local-echo** (advisor #2): перед wire-отправкой
-    /// dispatcher применяет реакцию к локальному store (side=Mine) —
-    /// UX обновляется немедленно, не ждёт delivery-loop.
+    /// like SendReadReceipt — reactions are volatile, so they do not go to propagation.
+    /// **Local echo** (advisor #2): before the wire send, the dispatcher applies the
+    /// reaction to the local store (side=Mine), so the UX updates at once without
+    /// waiting for the delivery loop.
     SendReaction {
         peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         emoji: String,
     },
-    /// MSGR-TYPING (meta-LXMF): пнуть пиру typing-marker. Send-side debounce
-    /// (≥5s между отправками) делается на Android-стороне; здесь fire-and-
-    /// forget HIT-only — typing волатильный, в propagation не сваливаем.
-    /// Receiver видит → 8s indicator.
+    /// MSGR-TYPING (meta-LXMF): ping the peer with a typing marker. The send-side debounce
+    /// (≥5s between sends) is done on the Android side; here it is fire-and-
+    /// forget HIT-only — typing is volatile, we do not push it into propagation.
+    /// The receiver shows an 8s indicator on receipt.
     SendTyping { peer_hash: [u8; ADDRESS_LEN] },
-    /// SCRSEC-2 A (screen-policy): послать пиру текущую политику A
+    /// SCRSEC-2 A (screen policy): send the peer the current policy A
     /// (`min:noss=<no_screenshot>`). HIT-only opportunistic (volatile sync,
-    /// в propagation не сваливаем; path-miss → silent drop). Шлётся на
-    /// открытии чата + при флипе тогла A.
+    /// not pushed into propagation; a path miss → silent drop). Sent
+    /// on opening the chat and when the A toggle flips.
     SendScreenPolicy {
         peer_hash: [u8; ADDRESS_LEN],
         no_screenshot: bool,
-        /// FWD-POLICY (единица 15): едет тем же пакетом, что `no_screenshot`
-        /// — политика чата одна, а два пакета на каждое открытие чата были бы
-        /// платой ни за что.
+        /// FWD-POLICY (item 15): rides in the same packet as `no_screenshot`
+        /// — the chat policy is one, and two packets per chat open would be
+        /// a cost for nothing.
         no_forward: bool,
     },
-    /// SCRSEC-2 уведомление: сообщить пиру «я сделал скриншот»
+    /// SCRSEC-2 notification: tell the peer 'I took a screenshot'
     /// (`min:ss_taken=true`). HIT-only opportunistic (mirror SendTyping).
     SendScreenshotTaken { peer_hash: [u8; ADDRESS_LEN] },
-    /// MSGR-PROFILE (единица 16): послать пиру свой микро-аватар
-    /// (`min:avatar`). HIT-only opportunistic, как и вся мета: аватар
-    /// волатилен (пришлём снова на следующем открытии чата), в propagation
-    /// его сваливать незачем. Длиннее `min_lxmf::MAX_AVATAR_BYTES` — не наш
-    /// случай: отправляющая сторона обязана уложиться сама.
+    /// MSGR-PROFILE (item 16): send the peer our micro avatar
+    /// (`min:avatar`). HIT-only opportunistic, like all meta: the avatar
+    /// is volatile (we send it again on the next chat open), so there is no point
+    /// pushing it into propagation. A value longer than `min_lxmf::MAX_AVATAR_BYTES` is not
+    /// a case we handle: the sending side must stay within the limit itself.
     SendAvatar {
         peer_hash: [u8; ADDRESS_LEN],
         avatar: Vec<u8>,
     },
-    /// GROUP-leave-wire: послать owner'у сигнал «я выхожу из roster R».
-    /// Caller (Android) уже выполнил локально `roster_delete(R)` — node.rs
-    /// здесь ТОЛЬКО строит meta-LXMF и broadcast'ит, без self-mutation.
-    /// HIT-only (mirror SendReadReceipt) — volatile membership-sync, в
-    /// propagation не сваливаем; path-miss → silent drop.
+    /// GROUP-leave-wire: send the owner a signal 'I am leaving roster R'.
+    /// The caller (Android) has already done `roster_delete(R)` locally — node.rs
+    /// here ONLY builds the meta-LXMF and broadcasts it, with no self-mutation.
+    /// HIT-only (mirror of SendReadReceipt) — volatile membership sync, we do not
+    /// push it into propagation; a path miss → silent drop.
     SendRosterLeave {
         owner_hash: [u8; ADDRESS_LEN],
         roster_id_hex: String,
     },
-    /// `ONBOARD-3` join-wire: вступивший по ссылке просит владельца завести
-    /// его в roster R. Caller (`NodeApi::roster_accept`) уже выполнил
-    /// локально `roster_join(R)`; здесь только wire.
+    /// `ONBOARD-3` join-wire: the one who joined via a link asks the owner to add
+    /// them to roster R. The caller (`NodeApi::roster_accept`) has already done
+    /// `roster_join(R)` locally; here it is only the wire.
     ///
-    /// Адрес владельца и его публичный ключ узел берёт из СВОЕЙ строки
-    /// roster'а, а не из `path_table`: ключ владельца приехал вместе со
-    /// ссылкой, и гейт по пути отнял бы единственный шанс вступить у того,
-    /// кто ссылку только что отсканировал (`broadcast` пути не требует).
-    /// Тем же рассуждением живёт fan-out `SendRosterRemove`.
+    /// The node takes the owner's address and public key from ITS OWN roster row,
+    /// not from `path_table`: the owner's key arrived together with the
+    /// link, and gating on the path would take away the only chance to join from
+    /// whoever has just scanned the link (`broadcast` does not require a path).
+    /// The same reasoning applies to the fan-out of `SendRosterRemove`.
     SendRosterJoin {
         roster_id_hex: String,
-        /// Подпись владельца из invite-blob, [`min_lxmf::ROSTER_JOIN_SIG_LEN`]
-        /// байт. `Vec`, а не массив: команда переезжает границу FFI.
+        /// The owner's signature from the invite blob, [`min_lxmf::ROSTER_JOIN_SIG_LEN`]
+        /// bytes. A `Vec`, not an array: the command crosses the FFI boundary.
         invite_sig: Vec<u8>,
     },
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: owner pushes the signed
@@ -1169,114 +1169,114 @@ pub enum NodeCommand {
         target_dest_hash: [u8; ADDRESS_LEN],
         roster_id_hex: String,
     },
-    /// GROUP-remove-wire: owner посылает сигнал «member M исключён из
-    /// roster R». Caller (Android) уже выполнил `roster_remove_member`
-    /// локально. Нотификаций две и они независимы: исключённому (HIT-only,
-    /// по `path_table`) и fan-out остальным членам по `roster_list_members`
-    /// (`ROSTER-REMOVE-NO-FANOUT` закрыт).
+    /// GROUP-remove-wire: the owner sends a signal 'member M was removed from
+    /// roster R'. The caller (Android) has already done `roster_remove_member`
+    /// locally. There are two notifications and they are independent: to the removed
+    /// member (HIT-only, via `path_table`) and a fan-out to the remaining members
+    /// via `roster_list_members` (`ROSTER-REMOVE-NO-FANOUT` is closed).
     SendRosterRemove {
         member_hash: [u8; ADDRESS_LEN],
         roster_id_hex: String,
         member_identity_hex: String,
     },
-    /// GROUP-FS F4: создать MLS-группу с собой как owner'ом. `name` —
-    /// UI-метка (НЕ wire-поле; пока хранится только в UI/roster-слое
-    /// через F11). `initial_members` — LXMF dest-хеши приглашаемых;
-    /// node_loop генерирует pending-invite TTL=1h на каждого и шлёт
-    /// `min:kp_req` opportunistic HIT-only. Без `name`-validate — UI
-    /// заботится о non-empty. CAS-persist в `mls_groups`. На success
-    /// эмит `GroupCreated{group_id, members=[me]}`.
+    /// GROUP-FS F4: create an MLS group with ourselves as owner. `name` is a
+    /// UI label (NOT a wire field; for now it is stored only in the UI/roster layer
+    /// via F11). `initial_members` are the LXMF dest hashes of the invitees;
+    /// node_loop generates a pending invite with TTL=1h for each and sends
+    /// `min:kp_req` opportunistic HIT-only. No `name` validation — the UI
+    /// takes care of non-empty. CAS-persist into `mls_groups`. On success it
+    /// emits `GroupCreated{group_id, members=[me]}`.
     CreateGroup {
         name: String,
         initial_members: Vec<[u8; ADDRESS_LEN]>,
     },
-    /// GROUP-FS F5: отправить application-сообщение в группу. Node_loop
-    /// делает MLS encrypt → fan-out по одному LXMF на каждого known
-    /// member'а кроме себя (HIT-only opportunistic, mirror SendTyping).
-    /// Path-miss к конкретному члену = silent drop (рассинхронизация
-    /// epoch'и не страдает; member, увидев следующий Commit, дернёт
-    /// pathfinder сам). `send_id` коррелирует с SendReceipt для UI-
-    /// прогресса (Sending → Delivered на первое успешное wire-out;
+    /// GROUP-FS F5: send an application message to the group. node_loop
+    /// does the MLS encrypt → fan-out with one LXMF per known
+    /// member except ourselves (HIT-only opportunistic, mirror of SendTyping).
+    /// A path miss to a specific member = silent drop (epoch desync does not
+    /// hurt; a member who sees the next Commit will trigger the
+    /// pathfinder itself). `send_id` correlates with SendReceipt for the UI
+    /// progress (Sending → Delivered on the first successful wire-out;
     /// per-member ack — F6).
     SendGroupMessage {
         send_id: String,
         group_id: Vec<u8>,
         plaintext: Vec<u8>,
     },
-    /// GROUP-FS F6 S2: добавить нового члена в существующую MLS-группу.
-    /// Caller (UI) уже проверил policy (owner/admin role); node_loop
-    /// регистрирует pending-invite (TTL 1h) и шлёт `min:kp_req` к
+    /// GROUP-FS F6 S2: add a new member to an existing MLS group.
+    /// The caller (UI) has already checked the policy (owner/admin role); node_loop
+    /// registers a pending invite (TTL 1h) and sends `min:kp_req` to
     /// `member_dest_hash` opportunistic HIT-only (mirror F4 CreateGroup
-    /// invite path). На приходящий kp_resp — `add_member` + Welcome к
-    /// новому + Commit fan-out существующим членам (HIT-only). UI
-    /// прогресс через `GroupMemberAdded` / `GroupMemberInviteFailed`.
+    /// invite path). On the incoming kp_resp — `add_member` + Welcome to the
+    /// new member + Commit fan-out to the existing members (HIT-only). UI
+    /// progress via `GroupMemberAdded` / `GroupMemberInviteFailed`.
     AddGroupMember {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
     },
-    /// GROUP-FS F8 S1: удалить члена из существующей MLS-группы.
-    /// Цель задаётся `dest_hash`'ем, MLS удаляет по credential'у ⇒ операция
-    /// упирается в `GroupRegistry.dest_hash_map`, которую наполняет тот, кто
-    /// приглашал (плюс пара владельца — на вступлении, из owner binding'а).
-    /// Node_loop делает `remove_member_by_identity` → Commit fan-out HIT-only
-    /// к оставшимся членам (mirror F6 S2 add path) → save_cas нового
-    /// epoch'а. Удалённый сам узнаёт об уходе через `apply_commit`.
-    /// UI прогресс через `GroupMemberRemoved`, отказ — через
-    /// [`NodeEvent::GroupMemberRemoveFailed`] (неизвестный credential цели /
-    /// цель = владелец / цель = мы сами).
+    /// GROUP-FS F8 S1: remove a member from an existing MLS group.
+    /// The target is given by its `dest_hash`; MLS removes by credential ⇒ the operation
+    /// depends on `GroupRegistry.dest_hash_map`, which is filled by whoever
+    /// invited (plus the owner pair — on joining, from the owner binding).
+    /// node_loop does `remove_member_by_identity` → Commit fan-out HIT-only
+    /// to the remaining members (mirror of the F6 S2 add path) → save_cas of the new
+    /// epoch. The removed member learns of the departure itself via `apply_commit`.
+    /// UI progress via `GroupMemberRemoved`, refusal via
+    /// [`NodeEvent::GroupMemberRemoveFailed`] (unknown credential of the target /
+    /// the target is the owner / the target is ourselves).
     RemoveGroupMember {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
     },
-    /// GROUP-FS F8 S2: добровольно покинуть группу. Node_loop делает
-    /// best-effort fan-out `min:mls_left` каждому known оставшемуся члену
-    /// через path_table (HIT-only opportunistic, mirror F5), потом local
-    /// drop из `GroupRegistry` + delete row в `mls_groups`, потом emit
+    /// GROUP-FS F8 S2: voluntarily leave the group. node_loop does a
+    /// best-effort fan-out of `min:mls_left` to each known remaining member
+    /// via path_table (HIT-only opportunistic, mirror of F5), then a local
+    /// drop from `GroupRegistry` + delete the row in `mls_groups`, then emits
     /// `NodeEvent::GroupLeft{group_id}`.
     ///
-    /// Honest-boundary: нативного MLS SelfRemove мы не шлём —
-    /// задача `GROUP-SELF-REMOVE-NO-PROPOSAL` (блокер НЕ в openmls:
-    /// `leave_group`/`leave_group_via_self_remove` там публичны, а в
-    /// `min-ratchet` нет обработки Proposal'ов вообще). Fan-out = UI
-    /// hint, не wire-Commit. Оставшиеся видят leave через UI hint, но
-    /// MLS-epoch продвигает только последующий `RemoveGroupMember` от
-    /// owner'а.
+    /// Honest boundary: we do not send a native MLS SelfRemove —
+    /// task `GROUP-SELF-REMOVE-NO-PROPOSAL` (the blocker is NOT in openmls:
+    /// `leave_group`/`leave_group_via_self_remove` there are public, but
+    /// `min-ratchet` has no Proposal handling at all). The fan-out is a UI
+    /// hint, not a wire Commit. The remaining members see the leave via the UI hint, but
+    /// the MLS epoch advances only with a later `RemoveGroupMember` from the
+    /// owner.
     LeaveGroup { group_id: Vec<u8> },
-    /// GROUP-FS F10 S1: добавить `member_dest_hash` в admin-block list
-    /// группы. НЕ per-node-local: GROUP-ROLES S6c рассылает действие
-    /// signed `min:member_block`'ом и сводит копии LWW-регистром. Эффект:
-    /// последующие `min:kp_req` от этого dest_hash silent-drop'аются,
-    /// `AddGroupMember` с этим dest_hash → `GroupMemberBlockedReject`.
+    /// GROUP-FS F10 S1: add `member_dest_hash` to the group's admin block list.
+    /// NOT per-node-local: GROUP-ROLES S6c distributes the action as a signed
+    /// `min:member_block` and reconciles copies with an LWW register. Effect:
+    /// later `min:kp_req` from this dest_hash are silently dropped, and
+    /// `AddGroupMember` with this dest_hash → `GroupMemberBlockedReject`.
     /// node_loop signs and sends it (`node/command.rs`, `dispatch_member_block`)
-    /// → emit `GroupMemberBlocked`. На unknown group ⇒
-    /// silent log (MVP без BlockFailed-event).
+    /// → emits `GroupMemberBlocked`. For an unknown group ⇒
+    /// a silent log (MVP without a BlockFailed event).
     BlockGroupMember {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
     },
-    /// GROUP-FS F10 S1: убрать `member_dest_hash` из admin-block list.
-    /// Зеркало [`Self::BlockGroupMember`], idempotent. node_loop emit
+    /// GROUP-FS F10 S1: remove `member_dest_hash` from the admin block list.
+    /// Mirror of [`Self::BlockGroupMember`], idempotent. node_loop emits
     /// `GroupMemberUnblocked`.
     UnblockGroupMember {
         group_id: Vec<u8>,
         member_dest_hash: [u8; ADDRESS_LEN],
     },
-    /// GROUP-FS F10 S4: сгенерить 32-байт QR-invite token для существующей
-    /// группы. node_loop вызывает [`crate::group_session::GroupRegistry::generate_invite_token`]
-    /// → emit `InviteTokenGenerated{group_id, token}`. UI собирает QR-URL
+    /// GROUP-FS F10 S4: generate a 32-byte QR invite token for an existing
+    /// group. node_loop calls [`crate::group_session::GroupRegistry::generate_invite_token`]
+    /// → emits `InviteTokenGenerated{group_id, token}`. The UI builds the QR-URL
     /// `min://invite?gid=<gid_hex>&inviter=<self_dest_hex>&token=<token_hex>`.
     /// Unknown group ⇒ silent log.
     GenerateInviteToken { group_id: Vec<u8> },
-    /// GROUP-FS F10 S4: scanner-side accept. Отправляет к `inviter_dest`
-    /// LXMF с `min:qr_invite=token`. Inviter handler валидирует token →
-    /// triggers AddGroupMember(scanner). Scanner НЕ хранит state — событие
-    /// `GroupCreated` (welcomed-path) сигнализирует успех.
+    /// GROUP-FS F10 S4: scanner-side accept. Sends to `inviter_dest` an
+    /// LXMF with `min:qr_invite=token`. The inviter handler validates the token →
+    /// triggers AddGroupMember(scanner). The scanner keeps NO state — the
+    /// `GroupCreated` event (welcomed path) signals success.
     ///
-    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key` и `group_id` — те же
-    /// поля QR. Ключ сверяется со слотом `path_table` ДО отправки token'а
-    /// (иначе token уехал бы тому, кто подложил визитку) и взводится в пин,
-    /// который `join_welcome` сверяет с подписантом GroupInfo. `group_id`
-    /// пустым не бывает: его отвергает FFI.
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key` and `group_id` are the same
+    /// fields as in the QR. The key is checked against the `path_table` slot BEFORE
+    /// the token is sent (otherwise it would go to whoever planted the card), and
+    /// it is pinned, which `join_welcome` checks against the GroupInfo signer. `group_id`
+    /// is never empty: the FFI rejects it.
     AcceptInviteByQr {
         inviter_dest_hash: [u8; ADDRESS_LEN],
         inviter_key: [u8; ED25519_PUB_LEN],
@@ -1294,52 +1294,52 @@ pub enum NodeCommand {
         sender: [u8; ADDRESS_LEN],
         accept: bool,
     },
-    /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
-    /// node_loop вызывает
+    /// GROUP-ROLES S4: an admin action changing a member's role (promote/demote).
+    /// node_loop calls
     /// [`crate::group_session::GroupRegistry::change_role`] — GroupContextExtensions
-    /// commit с новым реестром ролей, — эмитит `GroupRoleChanged` на каждую
-    /// сменившуюся роль (снятый со-владелец уводит выданных им админов) и
-    /// рассылает commit оставшимся членам с очередью повторов, как любой
-    /// другой. Отказ — warn без события; no-op (target уже в роли) — без
-    /// рассылки. `new_role` = `Role::to_u8` (0=Owner/1=Admin/2=Member).
+    /// commit with the new role registry — emits `GroupRoleChanged` for each
+    /// role that changed (a demoted co-owner takes the admins they granted with them) and
+    /// sends the commit to the remaining members with a retry queue, like any
+    /// other. A refusal is a warn with no event; a no-op (target already in the role)
+    /// is not broadcast. `new_role` = `Role::to_u8` (0=Owner/1=Admin/2=Member).
     ChangeGroupRole {
         group_id: Vec<u8>,
         target_dest_hash: [u8; ADDRESS_LEN],
         new_role: u8,
     },
-    /// GROUP-ROLES S7: запрос снимка ролей членов группы для UI-гидрации.
-    /// node_loop читает `role_of` для каждого `dests`-элемента + `openness_of`
-    /// и эмитит [`NodeEvent::GroupRolesSnapshot`]. Command→event (без oneshot:
-    /// `NodeCommand` = `Clone`, а `oneshot::Sender` не `Clone`). `dests` —
-    /// UI-known member dest_hashes; неизвестная Rust'у группа ⇒ пустой snapshot.
+    /// GROUP-ROLES S7: request a snapshot of the group members' roles for UI hydration.
+    /// node_loop reads `role_of` for each `dests` element + `openness_of`
+    /// and emits [`NodeEvent::GroupRolesSnapshot`]. Command→event (no oneshot:
+    /// `NodeCommand` = `Clone`, and a `oneshot::Sender` is not `Clone`). `dests` —
+    /// UI-known member dest_hashes; a group unknown to Rust ⇒ an empty snapshot.
     RequestGroupRoles {
         group_id: Vec<u8>,
         dests: Vec<[u8; ADDRESS_LEN]>,
     },
-    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: запрос снимка admin-blocklist'а
-    /// группы для UI-гидрации. Карта блокировок в UI live-only и на старте
-    /// процесса пуста, поэтому после рестарта пункт «Разблокировать» был
-    /// скрыт, тогда как Rust продолжал блокировать.
+    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: request a snapshot of the group's admin
+    /// blocklist for UI hydration. The block map in the UI is live-only and empty at
+    /// process start, so after a restart the 'Unblock' item was
+    /// hidden while Rust kept blocking.
     ///
-    /// Ответ — по одному [`NodeEvent::GroupMemberBlocked`] на каждого
-    /// заблокированного (`inserted = false`: состояние не менялось, это
-    /// гидрация), а НЕ отдельным snapshot-событием. Причина названа прямо:
-    /// новый вариант `NodeEvent` ломает исчерпывающий `match` в `min-ffi`
-    /// и `min-sim`, а обработчик `GroupMemberBlocked` на стороне UI уже есть
-    /// и идемпотентен (Set-семантика). Снимок отдельным событием — законное
-    /// улучшение того же захода, что и проводка через FFI.
+    /// The reply is one [`NodeEvent::GroupMemberBlocked`] per blocked member
+    /// (`inserted = false`: state unchanged, this is hydration), NOT a separate
+    /// snapshot event. The reason is stated directly:
+    /// a new `NodeEvent` variant would break the exhaustive `match` in `min-ffi`
+    /// and `min-sim`, while the UI side already has an idempotent `GroupMemberBlocked`
+    /// handler (Set semantics). A separate snapshot event is a legitimate
+    /// improvement of the same pass as the FFI wiring.
     ///
-    /// Неизвестная группа ⇒ ни одного события.
+    /// An unknown group ⇒ no events at all.
     RequestGroupBlocklist { group_id: Vec<u8> },
-    /// `PKT-F10d` **G1**: «забери мою почту» — команда, которой у клиента не
-    /// было вовсе. До неё хранимое на ноде уезжало **только пушем** по
-    /// announce получателя, то есть доставка требовала, чтобы нода САМА
-    /// дотянулась до него, — ровно того совпадения, ради снятия которого
-    /// нода и нужна.
+    /// `PKT-F10d` **G1**: 'fetch my mail' — a command the client never had at all.
+    /// Before it, what was stored on the node left **only by push** on the
+    /// recipient's announce, so delivery required the node itself to reach the
+    /// recipient — exactly the coincidence whose removal the node is needed for.
+    /// That is why the node is needed.
     ///
-    /// Аргументов нет: куда идти, знает `propagation.node_dest_hex`, а чью
-    /// почту забирать — собственный `my_lxmf_dest`. Ход синка приходит
-    /// [`NodeEvent::PropagationSyncState`], тела — обычными
+    /// No arguments: where to go is known from `propagation.node_dest_hex`, and whose
+    /// mail to fetch is our own `my_lxmf_dest`. The sync progress arrives as
+    /// [`NodeEvent::PropagationSyncState`], and the bodies as ordinary
     /// [`NodeEvent::LxmfReceived`].
     SyncPropagation,
     /// `CHANNEL-S1`: host a channel — announce its `min.channel`
@@ -1421,67 +1421,67 @@ pub enum NodeCommand {
     },
 }
 
-/// Результат обработки входящего PROOF-пакета. `None` означает: PROOF был
-/// проигнорирован (неизвестный packet_hash, verify-fail, и т.п.).
+/// Result of processing an incoming PROOF packet. `None` means the PROOF was
+/// ignored (unknown packet_hash, verify failure, etc.).
 #[derive(Debug, Clone)]
 pub struct ProofOutcome {
-    /// `send_id` исходящей outbox-строки, к которой относится PROOF.
-    /// `None` для legacy-строк, добавленных до schema v2.
+    /// `send_id` of the outgoing outbox row that the PROOF refers to.
+    /// `None` for legacy rows added before schema v2.
     pub send_id: Option<String>,
     pub kind: ProofKind,
 }
 
-/// Результат `handle_incoming_announce`. `Some` — announce прошёл verify и
-/// записан в `PathTable`/store; `None` — announce отвергнут.
+/// Result of `handle_incoming_announce`. `Some` — the announce passed verify and
+/// was recorded in the `PathTable`/store; `None` — the announce was rejected.
 #[derive(Debug, Clone)]
 pub struct AnnounceOutcome {
     pub destination_hash: [u8; ADDRESS_LEN],
-    /// ANNOUNCE-A5: хеш **проверенной** identity пира — `Some` только если его
-    /// PQ-бандл уже подтянут (A3b/A4). Слим-визитка ML-DSA-ключа не несёт, а
-    /// без него адрес не пересчитывается: у core-only identity `hash()` даёт
-    /// хеш core-ключей той же ширины — не-адрес, который компилятор не отличит
-    /// (класс A1). Идентификатор пира здесь один и всегда есть —
+    /// ANNOUNCE-A5: hash of the **verified** identity of the peer — `Some` only if its
+    /// PQ bundle is already fetched (A3b/A4). The slim ML-DSA key card does not carry it, and
+    /// without it the address is not recomputed: for a core-only identity `hash()` gives a
+    /// hash of the core keys of the same width — a non-address the compiler cannot tell apart
+    /// (class A1). The peer identifier here is single and always present —
     /// `destination_hash`.
     pub identity_hash: Option<[u8; ADDRESS_LEN]>,
     pub app_data: Vec<u8>,
 }
 
-/// Результат `handle_incoming_data`. Содержит PROOF-байты для отправки обратно
-/// + опциональный LXMF outcome (если payload оказался LXMF-сообщением).
+/// Result of `handle_incoming_data`. Contains the PROOF bytes to send back
+/// + an optional LXMF outcome (if the payload turned out to be an LXMF message).
 #[derive(Debug, Default)]
 pub struct DataOutcome {
     pub proofs: Vec<Vec<u8>>,
     pub lxmf: Option<LxmfOutcome>,
-    /// FT-net4 bug-2/7 (M4): входящее ушло в sealed spool (locked-DEK, фон) —
-    /// `Some(source_hash)`. `lxmf` тогда подавлен (доезжает на drain), но
-    /// node.rs эмитит контент-less `BackgroundMessageSpooled` ⇒ FGS-нотиф
-    /// «новое сообщение» пока приложение свёрнуто. `None` ⇒ не спулилось.
+    /// FT-net4 bug-2/7 (M4): the incoming went into the sealed spool (locked DEK, background) —
+    /// `Some(source_hash)`. `lxmf` is then suppressed (it arrives on drain), but
+    /// node.rs emits a content-less `BackgroundMessageSpooled` ⇒ the FGS notification
+    /// 'new message' while the app is in the background. `None` ⇒ it was not spooled.
     pub spooled_sender: Option<[u8; ADDRESS_LEN]>,
-    /// ANNOUNCE-A5: отправитель известен только core-only ⇒ его подпись
-    /// проверить нечем, и сообщение НЕ принято (ни proof'а, ни inbox'а).
-    /// `Some((source_hash, lxmf_wire))` — чей PQ-бандл надо подтянуть и сам
-    /// расшифрованный LXMF, чтобы разобрать его ЗАНОВО после привязки.
+    /// ANNOUNCE-A5: the sender is known only as core-only ⇒ its signature cannot be
+    /// verified, and the message is NOT accepted (neither a proof nor an inbox row).
+    /// `Some((source_hash, lxmf_wire))` — whose PQ bundle to fetch, and the decrypted
+    /// LXMF itself, so it can be parsed AGAIN after the bundle is attached.
     ///
-    /// Wire придержан намеренно: у большинства оппортунистических потоков
-    /// (групповая мета, app-сообщения группы, квитанции, реакции) повтора нет
-    /// вообще — они отправляются один раз. Полагаться на повтор значило бы
-    /// терять ровно первое сообщение от каждого нового собеседника, а это как
-    /// раз приглашение в группу.
+    /// The wire is held on purpose: most opportunistic streams (group meta, group app
+    /// messages, receipts, reactions) are never repeated — they are sent once. Relying
+    /// on a repeat would mean
+    /// losing exactly the first message from every new contact, which is
+    /// precisely a group invitation.
     pub needs_bundle: Option<([u8; ADDRESS_LEN], Vec<u8>)>,
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: пакет погашен адресным гейтом —
-    /// адресован не нашему delivery- и не нашему propagation-destination'у.
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: the packet was dropped by the address gate —
+    /// addressed to neither our delivery nor our propagation destination.
     ///
-    /// Флаг, а не счёт в самом обработчике: `handle_incoming_data` не видит
-    /// `EventSink` по сигнатуре, а протаскивать его туда значило бы менять
-    /// `pub`-сигнатуру и все её тестовые вызовы. Гейт остаётся ровно там же,
-    /// наружу выносится только факт срабатывания.
+    /// A flag rather than a count inside the handler itself: `handle_incoming_data` does not see
+    /// the `EventSink` by its signature, and threading it through would mean changing the
+    /// `pub` signature and all of its test calls. The gate stays exactly where it is;
+    /// only the fact that it fired is surfaced.
     ///
-    /// НЕ покрывает ранний выход «пакет адресован линку» — тот не гейт, а
-    /// разделение приёмников (`handle_incoming_link_data`).
+    /// It does NOT cover the early exit for a packet addressed to a link — that is not a gate but
+    /// the split of receivers (`handle_incoming_link_data`).
     pub not_our_destination: bool,
-    /// `PROP-PEER-SYNC-INSTRUMENT`: одиночный пакет нёс конверт, и нода его
-    /// разобрала — исход приёма. Флаг наружу по той же причине, что у
-    /// [`Self::not_our_destination`]: `EventSink` обработчику не виден.
+    /// `PROP-PEER-SYNC-INSTRUMENT`: a single packet carried an envelope, and the node
+    /// parsed it — the ingest outcome. A flag outward for the same reason as
+    /// [`Self::not_our_destination`]: the `EventSink` is not visible to the handler.
     pub propagation_ingest: Option<crate::propagation::IngestOutcome>,
     /// TASK-170 §3.3: the packet carried a pair ack (`CONTEXT_PAIR_ACK`).
     /// The node loop matches it against the outbound pairs; no proof went.
@@ -1502,174 +1502,174 @@ pub struct LxmfOutcome {
     pub title: Vec<u8>,
     pub content: Vec<u8>,
     pub verified: bool,
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: отправителя нечем проверить (не знаем
-    /// вовсе либо знаем только по core-ключам) ⇒ сообщение НЕ принято, его
-    /// надо придержать до привязки бандла и разобрать заново.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: the sender cannot be verified (unknown, or known
+    /// only by core keys) ⇒ the message is NOT accepted; it must be held until the
+    /// bundle is attached and then parsed again.
     ///
-    /// Пара к [`DataOutcome::needs_bundle`], но без байтов: у Resource-плеча
-    /// исходный wire остаётся у вызывающего, и второй копии тела здесь не
-    /// нужно. `true` ⇒ наверх этот исход отдавать НЕЛЬЗЯ: тело у него срезано
-    /// SEC-5, и пользователь увидел бы пустой пузырь вместо письма.
+    /// Pair to [`DataOutcome::needs_bundle`], but without the bytes: on the Resource arm the
+    /// original wire stays with the caller, so a second copy of the body is not needed here.
+    /// `true` ⇒ this outcome must NOT be passed up: its body is stripped by SEC-5, and the
+    /// user would see an empty bubble instead of the message.
     pub needs_bundle: bool,
-    /// MSGR-REPLY R2: декодированная цитата (`lxmf.reply_quote`).
+    /// MSGR-REPLY R2: the decoded quote (`lxmf.reply_quote`).
     pub reply_quote: Option<String>,
     /// MSGR-ATTACH R4b: `lxmf.image` (`fields[0x06]`).
     pub image: Option<(String, Vec<u8>)>,
     /// MSGR-FILE R4b: `lxmf.files` (`fields[0x05]`).
     pub files: Vec<(String, Vec<u8>)>,
-    /// MSGR-READ: cursor read-receipt'а (`lxmf.read_to`). `Some(ts)`+
-    /// пустой content+title ⇒ meta-сообщение: node.rs применит
-    /// `outbox_mark_read_to`, НЕ эмитит `LxmfReceived`. Unverified
-    /// read-receipt'ы отвергаются (`from_parsed` обнуляет).
+    /// MSGR-READ: the read-receipt cursor (`lxmf.read_to`). `Some(ts)` +
+    /// empty content+title ⇒ a meta message: node.rs applies
+    /// `outbox_mark_read_to`, does NOT emit `LxmfReceived`. Unverified
+    /// read receipts are rejected (`from_parsed` zeroes them).
     pub read_to: Option<f64>,
-    /// MSGR-DELIVERY: подтверждение доставки (`lxmf.delivery_ack`).
-    /// `Some(msg_hash)` + пустой content+title ⇒ meta-сообщение: node.rs
-    /// помечает строку очереди доставленной, НЕ эмитит `LxmfReceived` и НЕ
-    /// отвечает своим ACK'ом (иначе петля). Unverified ACK'и отвергаются
-    /// (`from_parsed` обнуляет — иначе чужой подписью можно было бы
-    /// остановить повторы, то есть заглушить доставку).
-    /// `msg_hash` подтверждаемого сообщения — не адрес, 16 байт.
+    /// MSGR-DELIVERY: delivery confirmation (`lxmf.delivery_ack`).
+    /// `Some(msg_hash)` + empty content+title ⇒ a meta message: node.rs
+    /// marks the queue row as delivered, does NOT emit `LxmfReceived`, and does NOT
+    /// answer with its own ACK (otherwise a loop). Unverified ACKs are rejected
+    /// (`from_parsed` zeroes them — otherwise a forged signature could stop retries,
+    /// i.e. silence the delivery).
+    /// `msg_hash` of the confirmed message — not an address, 16 bytes.
     pub delivery_ack: Option<[u8; min_lxmf::DELIVERY_ACK_LEN]>,
-    /// MSGR-REACT: реакция-ссылка (`lxmf.reaction`). `Some(ReactionRef)`+
-    /// пустой content+title ⇒ meta-сообщение: node.rs применит к
-    /// outbox/inbox через `*_set_reaction(Theirs)`, НЕ эмитит
-    /// `LxmfReceived`. Unverified реакции отвергаются (`from_parsed`
-    /// обнуляет — защита от спуфа, SEC-5 ripple).
+    /// MSGR-REACT: the reaction reference (`lxmf.reaction`). `Some(ReactionRef)` +
+    /// empty content+title ⇒ a meta message: node.rs applies it to the
+    /// outbox/inbox via `*_set_reaction(Theirs)`, does NOT emit
+    /// `LxmfReceived`. Unverified reactions are rejected (`from_parsed`
+    /// zeroes them — protection against spoofing, SEC-5 ripple).
     pub reaction: Option<ReactionRef>,
-    /// MSGR-CHANNEL C-S2: `Some(roster_id_hex)` ⇒ это fan-out копия
-    /// channel-post'а. node.rs резолвит roster в store, валидирует
-    /// `source_hash == hash(roster.owner_identity)` и эмитит
-    /// `ChannelPostReceived` вместо `LxmfReceived`. Unverified
-    /// channel-меткa отвергается (`from_parsed` обнуляет — SEC-5
+    /// MSGR-CHANNEL C-S2: `Some(roster_id_hex)` ⇒ this is a fan-out copy of a
+    /// channel post. node.rs resolves the roster in the store, validates
+    /// `source_hash == hash(roster.owner_identity)` and emits
+    /// `ChannelPostReceived` instead of `LxmfReceived`. An unverified
+    /// channel marker is rejected (`from_parsed` zeroes it — SEC-5
     /// ripple: forge-protection).
     pub channel_id: Option<String>,
     /// MSGR-EDITDEL B3: edit-meta-msg pair (target_ts, new_content).
-    /// `Some(EditRef)` + пустой content+title ⇒ author редактирует свой
-    /// target. node.rs apply'ит через `inbox_set_edit` + эмитит
-    /// `EditApplied`. Unverified отвергается (`from_parsed` обнуляет —
-    /// SEC-5: атакер не может подменить text peer'а в нашем inbox).
+    /// `Some(EditRef)` + empty content+title ⇒ the author edits their own
+    /// target. node.rs applies it via `inbox_set_edit` and emits
+    /// `EditApplied`. Unverified edits are rejected (`from_parsed` zeroes them —
+    /// SEC-5: an attacker cannot replace the peer's text in our inbox).
     pub edit_ref: Option<EditRef>,
-    /// MSGR-EDITDEL B3: delete-meta-msg (target_ts). `Some(ts)` + пустой
-    /// content+title ⇒ author удаляет свой target. node.rs apply'ит
-    /// `inbox_set_deleted` + эмитит `DeleteApplied`. Unverified отверг.
+    /// MSGR-EDITDEL B3: delete-meta-msg (target_ts). `Some(ts)` + empty
+    /// content+title ⇒ the author deletes their own target. node.rs applies
+    /// `inbox_set_deleted` and emits `DeleteApplied`. Unverified is rejected.
     pub delete_target_ts: Option<f64>,
-    /// MSGR-GROUP G-S1: оригинальный автор group-поста (если был
-    /// owner-relay). SEC-5: обнуляется на !verified.
+    /// MSGR-GROUP G-S1: the original author of a group post (if it was an
+    /// owner-relay). SEC-5: zeroed when !verified.
     pub relayed_from: Option<String>,
-    /// MSGR-TYPING (meta-LXMF): `true` ⇒ это typing-marker (sender печатает).
-    /// node.rs эмитит `TypingReceived` event, НЕ inbox_insert. SEC-5:
-    /// обнуляется на !verified (атакующий не может подделать typing-индикацию
-    /// от контакта).
+    /// MSGR-TYPING (meta-LXMF): `true` ⇒ this is a typing marker (the sender is typing).
+    /// node.rs emits a `TypingReceived` event, NOT inbox_insert. SEC-5:
+    /// zeroed when !verified (an attacker cannot forge a typing indication
+    /// from a contact).
     pub typing: bool,
-    /// GROUP-leave-wire: roster_id_hex (`min:rost_leave`), member выходит из
-    /// roster R. node.rs резолвит R локально, проверяет я-owner, проверяет
-    /// sender_hash matches один из member-identities, мутирует
-    /// `roster_remove_member`, эмитит `RosterMemberLeft`. SEC-5: обнуляется
-    /// на !verified (атакующий не может выгнать member'а из чужой группы).
+    /// GROUP-leave-wire: roster_id_hex (`min:rost_leave`), a member leaves
+    /// roster R. node.rs resolves R locally, checks that we are the owner, checks
+    /// that sender_hash matches one of the member identities, mutates
+    /// `roster_remove_member`, emits `RosterMemberLeft`. SEC-5: zeroed
+    /// when !verified (an attacker cannot kick a member out of someone else's group).
     pub roster_leave: Option<String>,
-    /// GROUP-remove-wire: пара `(roster_id_hex, member_identity_hex)`
-    /// (`min:rost_rem_r/_m`), owner R исключает member M. node.rs резолвит
-    /// R, проверяет sender_hash == hash(owner_identity), и либо
-    /// `roster_delete(R)` (если M == me, эмитит RosterRemovedSelf), либо
-    /// `roster_remove_member` (эмитит RosterMemberRemoved). SEC-5 strip.
+    /// GROUP-remove-wire: the pair `(roster_id_hex, member_identity_hex)`
+    /// (`min:rost_rem_r/_m`), owner R excludes member M. node.rs resolves
+    /// R, checks sender_hash == hash(owner_identity), and either
+    /// `roster_delete(R)` (if M == me, emits RosterRemovedSelf), or
+    /// `roster_remove_member` (emits RosterMemberRemoved). SEC-5 strip.
     pub roster_remove: Option<RosterRemoveRef>,
-    /// `ONBOARD-3` join-wire: `Some(sig)` (`min:rost_join`) ⇒ отправитель
-    /// вступил по ссылке и просит владельца завести его в roster, названный
-    /// парным `channel_id`. Применяет [`crate::roster_join`]. SEC-5 strip.
+    /// `ONBOARD-3` join-wire: `Some(sig)` (`min:rost_join`) ⇒ the sender
+    /// joined via a link and asks the owner to enrol them in the roster named
+    /// by the paired `channel_id`. Applies [`crate::roster_join`]. SEC-5 strip.
     pub roster_join_sig: Option<[u8; min_lxmf::ROSTER_JOIN_SIG_LEN]>,
-    /// GROUP-FS F3/F4: `true` ⇒ peer запросил у нас KeyPackage
-    /// (`min:kp_req`). node.rs резолвит через singleton-Identity в
+    /// GROUP-FS F3/F4: `true` ⇒ the peer requested a KeyPackage from us
+    /// (`min:kp_req`). node.rs resolves it through the singleton Identity in
     /// GroupRegistry → `Identity::keypackage()` → `build_kp_response`
-    /// обратно. SEC-5 strip: unverified ⇒ false (atтакер не может
-    /// форс'ить нас выдать KP).
+    /// and replies. SEC-5 strip: unverified ⇒ false (an attacker cannot
+    /// make us issue a KP).
     pub kp_request: bool,
-    /// GROUP-FS F3/F4: `Some(kp_bytes)` ⇒ peer ответил нам своим
+    /// GROUP-FS F3/F4: `Some(kp_bytes)` ⇒ the peer answered us with its own
     /// KeyPackage (`min:kp_resp`). node.rs lookup pending-invite state
-    /// по source_hash → `Session::add_member(kp_bytes)` → Welcome+merge
-    /// commit → отправка `build_mls_welcome`. SEC-5 strip: unverified ⇒
-    /// None (форж от non-Bob → group compromise).
+    /// by source_hash → `Session::add_member(kp_bytes)` → Welcome+merge
+    /// commit → sending `build_mls_welcome`. SEC-5 strip: unverified ⇒
+    /// None (a forgery from a non-Bob leads to group compromise).
     pub kp_response: Option<Vec<u8>>,
-    /// GROUP-FS F4: `Some(welcome_bytes)` ⇒ owner шлёт нам MLS Welcome
+    /// GROUP-FS F4: `Some(welcome_bytes)` ⇒ the owner sends us an MLS Welcome
     /// (`min:mls_welcome`). node.rs `Session::join_from_welcome` →
     /// `mls_group_save` → `NodeEvent::GroupCreated`. SEC-5 strip.
     pub mls_welcome: Option<Vec<u8>>,
-    /// GROUP-FS F6: `Some(commit_bytes)` ⇒ owner/admin шлёт нам MLS Commit
-    /// (`min:mls_commit`). node.rs `Session::apply_commit` → продвинуть
-    /// epoch локальной группы. SEC-5 strip: unverified ⇒ `None` (атакер
-    /// не может форс'ить apply_commit от чужой подписью; OpenMLS
-    /// внутренне валидирует epoch+sender, но wire-layer должен НЕ
-    /// допускать unverified-payload до OpenMLS).
+    /// GROUP-FS F6: `Some(commit_bytes)` ⇒ the owner/admin sends us an MLS Commit
+    /// (`min:mls_commit`). node.rs `Session::apply_commit` → advance the
+    /// epoch of the local group. SEC-5 strip: unverified ⇒ `None` (an attacker
+    /// cannot force apply_commit with a foreign signature; OpenMLS
+    /// internally validates epoch+sender, but the wire layer must NOT
+    /// let an unverified payload reach OpenMLS).
     pub mls_commit: Option<Vec<u8>>,
     /// GROUP-FS F5: `Some(GroupMessageRef{group_id, ciphertext})` ⇒
-    /// application-сообщение группы (`min:mls_app_msg`). node.rs lookup
-    /// сессии в `GroupRegistry` → `Session::decrypt` → эмит
+    /// group application message (`min:mls_app_msg`). node.rs looks up the
+    /// session in `GroupRegistry` → `Session::decrypt` → emits
     /// `GroupMessageReceived`. SEC-5 strip: unverified ⇒ `None`.
-    /// MLS-внутренняя sender-authentication (PrivateMessage) даёт
-    /// independent verify; LXMF transport-verify здесь защищает только
-    /// от подмены указателя на сессию (group_id) — снять группу и
-    /// прицепить чужой ciphertext под отсутствующей подписью атакер
-    /// не сможет.
+    /// MLS-internal sender authentication (PrivateMessage) gives an
+    /// independent verify; LXMF transport-verify here only protects
+    /// against swapping the session pointer (group_id): an attacker cannot
+    /// drop the group and attach a foreign ciphertext under a missing
+    /// signature.
     pub group_msg: Option<min_lxmf::GroupMessageRef>,
     /// GROUP-FS F6 S4: `Some(WelcomeRelayRef{target, welcome})` ⇒
-    /// owner просит нас (current member) форварднуть `welcome` к
-    /// `target`. SEC-5 strip: unverified ⇒ `None` (forge-protection 1-й
-    /// уровень — атакер не должен мочь форс'ить нас распакурочивать
-    /// нашу адресную книгу через relay). 2-й уровень — relay-receiver
-    /// проверяет own group-membership через peek_group_id внутри
-    /// welcome_bytes (`apply_commit_for_group` не падает только если
-    /// мы тот же group_id знаем).
+    /// the owner asks us (a current member) to forward `welcome` to
+    /// `target`. SEC-5 strip: unverified ⇒ `None` (forgery protection, level 1 —
+    /// an attacker must not be able to make us unpack
+    /// our address book via the relay). Level 2 — the relay receiver
+    /// checks own group membership via peek_group_id inside
+    /// welcome_bytes (`apply_commit_for_group` does not fail only if
+    /// we know the same group_id).
     pub welcome_relay: Option<min_lxmf::WelcomeRelayRef>,
-    /// GROUP-FS F8 S2: `Some(group_id_bytes)` ⇒ peer прислал нам hint
-    /// «X (sender_hash) покинул(а) группу» (`min:mls_left`). UI hint
-    /// только — receiver НЕ делает auto-Commit (Proposal'ы в `min-ratchet`
-    /// не обрабатываются, см. `GROUP-SELF-REMOVE-NO-PROPOSAL`).
-    /// node.rs lookup `group_id` → если current member → emit
-    /// `GroupMemberLeft`. SEC-5 strip: unverified ⇒ `None` (форж от
-    /// non-member недопустим как auto-trigger UI hint'ов).
+    /// GROUP-FS F8 S2: `Some(group_id_bytes)` ⇒ the peer sent us a hint
+    /// 'X (sender_hash) left the group' (`min:mls_left`). UI hint only —
+    /// the receiver does NOT auto-Commit (Proposals in `min-ratchet`
+    /// are not handled, see `GROUP-SELF-REMOVE-NO-PROPOSAL`).
+    /// node.rs looks up `group_id` → if current member → emit
+    /// `GroupMemberLeft`. SEC-5 strip: unverified ⇒ `None` (a forgery from a
+    /// non-member is not allowed to act as an auto-trigger for UI hints).
     pub mls_left: Option<Vec<u8>>,
-    /// GROUP-FS F9 S3: `Some(group_id_bytes)` ⇒ кто-то отправил
-    /// `min:mls_kicked` (owner шлёт удалённому участнику). Receiver
-    /// (kicked-side) mark'ает `previous_membership=true` + drop'ает
-    /// local entry. SEC-5 strip: unverified ⇒ `None` (защита от форжа
-    /// «вас исключили» от non-member).
+    /// GROUP-FS F9 S3: `Some(group_id_bytes)` ⇒ someone sent
+    /// `min:mls_kicked` (the owner sends it to a removed participant). Receiver
+    /// (kicked side) marks `previous_membership=true` and drops the
+    /// local entry. SEC-5 strip: unverified ⇒ `None` (protection against a forged
+    /// 'you were removed' from a non-member).
     pub mls_kicked: Option<Vec<u8>>,
-    /// GROUP-FS F10 S4: `Some(32-byte token)` ⇒ scanner отправил
-    /// `min:qr_invite` приняв QR-invite. Inviter-handler валидирует token
-    /// против `GroupRegistry::pending_qr_tokens`; при match — consume
+    /// GROUP-FS F10 S4: `Some(32-byte token)` ⇒ the scanner sent
+    /// `min:qr_invite` after accepting a QR invite. The inviter handler validates the
+    /// token against `GroupRegistry::pending_qr_tokens`; on a match, consume it
     /// (one-shot) + trigger AddGroupMember(source_hash). SEC-5 strip:
-    /// unverified ⇒ `None` (защита от форжа «я принял ваш invite»).
+    /// unverified ⇒ `None` (protection against a forged 'I accepted your invite').
     pub qr_invite_token: Option<Vec<u8>>,
-    /// SCRSEC-2 A: `Some(true/false)` ⇒ peer прислал screen-policy (`min:noss`).
-    /// node.rs эмитит `ScreenPolicyReceived`, НЕ inbox_insert. SEC-5 strip:
-    /// unverified ⇒ `None` (нельзя форжем навязать чужой клиент FLAG_SECURE).
+    /// SCRSEC-2 A: `Some(true/false)` ⇒ the peer sent a screen policy (`min:noss`).
+    /// node.rs emits `ScreenPolicyReceived`, NOT inbox_insert. SEC-5 strip:
+    /// unverified ⇒ `None` (a forgery must not impose FLAG_SECURE on a foreign client).
     pub noss: Option<bool>,
-    /// FWD-POLICY (единица 15): `Some(true/false)` ⇒ peer прислал политику
-    /// «не выноси мои сообщения из чата» (`min:nofwd`, тот же пакет, что
+    /// FWD-POLICY (item 15): `Some(true/false)` ⇒ the peer sent a policy
+    /// 'do not take my messages out of the chat' (`min:nofwd`, the same packet as
     /// `noss`). SEC-5 strip: unverified ⇒ `None`.
     pub nofwd: Option<bool>,
-    /// MSGR-PROFILE: `Some(bytes)` ⇒ peer прислал микро-аватар (`min:avatar`).
-    /// node.rs эмитит `AvatarReceived`, НЕ inbox_insert. SEC-5 strip:
-    /// unverified ⇒ `None` (нельзя форжем подменить фото контакта).
+    /// MSGR-PROFILE: `Some(bytes)` ⇒ the peer sent a micro-avatar (`min:avatar`).
+    /// node.rs emits `AvatarReceived`, NOT inbox_insert. SEC-5 strip:
+    /// unverified ⇒ `None` (a forgery must not replace a contact's photo).
     pub avatar: Option<Vec<u8>>,
-    /// SCRSEC-2 уведомление: `true` ⇒ peer сделал скриншот (`min:ss_taken`).
-    /// node.rs эмитит `ScreenshotTaken`, НЕ inbox_insert. SEC-5 strip:
-    /// unverified ⇒ `false` (нельзя форжем приписать пиру скриншот).
+    /// SCRSEC-2 notification: `true` ⇒ the peer took a screenshot (`min:ss_taken`).
+    /// node.rs emits `ScreenshotTaken`, NOT inbox_insert. SEC-5 strip:
+    /// unverified ⇒ `false` (a forgery must not attribute a screenshot to the peer).
     pub ss_taken: bool,
     /// GROUP-ROLES S6c: `Some(MemberBlockRef)` ⇒ verified signed
-    /// `min:member_block` (admin-block/unblock, синк между узлами).
-    /// node.rs проверяет `can(actor, Kick, target)`+иерархию против ролей,
-    /// которые даёт `F`, LWW по подписанному ts; при успехе apply+persist+emit
-    /// `GroupMemberBlocked`/`GroupMemberUnblocked`, иначе fail-closed drop.
+    /// `min:member_block` (admin block/unblock, synced between nodes).
+    /// node.rs checks `can(actor, Kick, target)` + hierarchy against the roles
+    /// given by `F`, LWW by the signed ts; on success applies, persists and emits
+    /// `GroupMemberBlocked`/`GroupMemberUnblocked`, otherwise fail-closed drop.
     /// SEC-5 strip: unverified ⇒ `None`.
     pub member_block: Option<min_lxmf::MemberBlockRef>,
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: `Some(GroupMetaFragRef)` ⇒
-    /// verified `min:group_meta_frag` — один фрагмент опаковой нарезки
-    /// более крупного group-meta сообщения (Welcome/Commit/burst). node.rs
-    /// (`handle_incoming_group_meta`) буферизует по `(source, blob_id)` и,
-    /// собрав все `total` штук, восстанавливает исходный signed-wire и
-    /// заново прогоняет его через `parse`/`verify`/диспетчер. SEC-5 strip:
-    /// unverified ⇒ `None` (иначе атакер мог бы скармливать произвольные
-    /// чанки в сборку под чужим source).
+    /// verified `min:group_meta_frag` — one fragment of an opaque split of a
+    /// larger group-meta message (Welcome/Commit/burst). node.rs
+    /// (`handle_incoming_group_meta`) buffers by `(source, blob_id)` and,
+    /// once all `total` pieces are collected, restores the original signed wire and
+    /// re-runs it through `parse`/`verify`/dispatcher. SEC-5 strip:
+    /// unverified ⇒ `None` (otherwise an attacker could feed arbitrary
+    /// chunks into the assembly under a foreign source).
     pub group_meta_frag: Option<min_lxmf::GroupMetaFragRef>,
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: `Some(invite_blob)` ⇒ a roster
     /// owner pushed us an invite (`min:rost_inv`) instead of a QR code or
@@ -1695,43 +1695,43 @@ pub struct LxmfOutcome {
     /// never open (`lxmf.group_nack`). Unverified is dropped (`from_parsed`):
     /// a forged NACK could otherwise pull a resend.
     pub group_nack: Option<min_lxmf::GroupNack>,
-    /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ это сообщение
-    /// пришло через Resource-over-Link (крупное вложение). UI матчит rhash
-    /// против `NodeEvent::ResourceReceiveProgress.rhash_hex`, чтобы рисовать
-    /// прогресс-бар на ChatMsg. `None` ⇒ opportunistic single-packet путь
-    /// (мелкое вложение или текст; прогресс-бар не нужен).
+    /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ this message
+    /// arrived via Resource-over-Link (a large attachment). The UI matches rhash
+    /// against `NodeEvent::ResourceReceiveProgress.rhash_hex` to draw the
+    /// progress bar on the ChatMsg. `None` ⇒ the opportunistic single-packet path
+    /// (a small attachment or text; no progress bar needed).
     pub resource_rhash_hex: Option<String>,
-    /// UX-D-3: пакет шёл через ретрансляторы (`DataPacket.hops > 0`). UI
-    /// рисует «↔↔» иконку на bubble. Source — receive-side opportunistic
-    /// path; Resource-over-Link сейчас всегда `false`
-    /// (задача `UX-D-3-resource-via-relay`).
+    /// UX-D-3: the packet went through relays (`DataPacket.hops > 0`). The UI
+    /// draws a '↔↔' icon on the bubble. Source — the receive-side opportunistic
+    /// path; Resource-over-Link is currently always `false`
+    /// (task `UX-D-3-resource-via-relay`).
     pub via_relay: bool,
-    /// FT-net4 bug-2/7 (Resource-over-Link follow-up): входящий signed-LXMF,
-    /// собранный по Resource-over-Link (`ingest_link_lxmf`), ушёл в sealed
-    /// spool из-за locked-DEK (фон) — `Some(source_hash)`. node.rs тогда НЕ
-    /// эмитит `LxmfReceived` (доедет на drain), а шлёт контент-less
-    /// `BackgroundMessageSpooled`. `None` ⇒ не спулилось (зеркало
-    /// `DataOutcome::spooled_sender` для opportunistic-пути).
+    /// FT-net4 bug-2/7 (Resource-over-Link follow-up): an incoming signed LXMF,
+    /// assembled over Resource-over-Link (`ingest_link_lxmf`), went into the sealed
+    /// spool because of a locked DEK (background) — `Some(source_hash)`. node.rs then does NOT
+    /// emit `LxmfReceived` (it arrives on drain), but sends a content-less
+    /// `BackgroundMessageSpooled`. `None` ⇒ it was not spooled (mirror of
+    /// `DataOutcome::spooled_sender` for the opportunistic path).
     pub spooled_sender: Option<[u8; ADDRESS_LEN]>,
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: это сообщение УЖЕ лежит в
-    /// inbox'е — доехала вторая копия (пересылка delivery-тика при потерянном
-    /// ACK либо офлайн-конверт через propagation-ноду поверх уже доставленной
-    /// прямой). Строки не добавилось (`inbox_insert_full` → `Ok(None)` по
-    /// UNIQUE-индексу на `msg_hash`), и `LxmfReceived` node.rs не эмитит —
-    /// иначе пользователь увидел бы сообщение дважды.
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: this message is ALREADY in the
+    /// inbox — a second copy arrived (a delivery-tick resend after a lost
+    /// ACK, or an offline envelope via a propagation node on top of an already delivered
+    /// direct one). No row was added (`inbox_insert_full` → `Ok(None)` on the
+    /// UNIQUE index on `msg_hash`), and node.rs does not emit `LxmfReceived` —
+    /// otherwise the user would see the message twice.
     ///
-    /// **Подтверждение приёма при этом обязано уйти:** отправитель молчания не
-    /// отличит от потери и будет повторять до самого TTL очереди.
+    /// **The delivery acknowledgement must still be sent:** a sender cannot tell
+    /// silence from loss and will keep retrying until the queue TTL.
     pub duplicate: bool,
 }
 
 impl LxmfOutcome {
-    /// SEC-5: единственная точка построения `LxmfOutcome` из распарсенного
-    /// `LxmfMessage`. При `verified=false` plaintext-поля (content/title/
-    /// reply_quote/image/files) НЕ пробрасываются наверх caller'у — защита
-    /// от content-injection якобы от контакта (активный MITM до шифрования
-    /// announce). Сохраняются только metadata (source_hash/timestamp/
-    /// verified) — caller видит «пришло unverified от X», но не его тело.
+    /// SEC-5: the only place that builds an `LxmfOutcome` from a parsed
+    /// `LxmfMessage`. With `verified=false` the plaintext fields (content/title/
+    /// reply_quote/image/files) are NOT passed up to the caller — protection
+    /// against content injection purportedly from a contact (an active MITM before the
+    /// announce is encrypted). Only metadata (source_hash/timestamp/
+    /// verified) is kept — the caller sees 'arrived unverified from X' but not its body.
     pub fn from_parsed(lxmf: min_lxmf::LxmfMessage, verified: bool) -> Self {
         if verified {
             Self {
@@ -1831,18 +1831,18 @@ impl LxmfOutcome {
     }
 }
 
-/// Результат `handle_incoming_link_request`. `Some` — link зарегистрирован
-/// в LinkRegistry; `None` — LR не к нашему destination, пропущен.
+/// Result of `handle_incoming_link_request`. `Some` — the link is registered
+/// in the LinkRegistry; `None` — the LR is not for our destination, skipped.
 #[derive(Debug, Clone)]
 pub struct LinkOutcome {
     pub link_id: [u8; 16],
     pub role: LinkRole,
-    /// `LINK-COUNT-UNCAPPED`: сессия, вытесненная капом непрошеных Link'ов
-    /// ради этой. `None` — место было.
+    /// `LINK-COUNT-UNCAPPED`: a session evicted by the cap on unsolicited Links
+    /// to make room for this one. `None` — there was room.
     ///
-    /// Возвращается наружу, потому что снять спутников умершего Link'а
-    /// (`resource_links`, `bundle_served`, `sync_links`, ratchet-привязку)
-    /// может только `node_loop` — он ими и владеет. Кап на реестр без этой
-    /// уборки был бы бесполезен: карты продолжили бы расти.
+    /// Returned outward because a dead Link's companions (`resource_links`,
+    /// `bundle_served`, `sync_links`, the ratchet binding) can only be cleared by
+    /// `node_loop` — it owns them. A cap on the registry without this cleanup
+    /// would be useless: the maps would keep growing.
     pub evicted_link_id: Option<[u8; 16]>,
 }
