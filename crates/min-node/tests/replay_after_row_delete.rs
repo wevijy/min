@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `DELIV-REPLAY-AFTER-ROW-DELETE`: доставленное сообщение НЕ приходит заново
-//! после того, как строка `inbox` удалена.
+//! `DELIV-REPLAY-AFTER-ROW-DELETE`: a delivered message does NOT come back again
+//! after the `inbox` row has been deleted.
 //!
-//! Почему тест устроен именно так. Единственным дедупом opportunistic-пути был
-//! UNIQUE-индекс по `inbox.msg_hash` (миграция 0022), а ключ этого индекса
-//! живёт ВНУТРИ строки. Пока строка на месте, повтор ловится ею — поэтому
-//! сцена «подали пакет дважды» ничего не доказывает и прошла бы и до правки.
-//! Доказывает только сцена «доставили → УДАЛИЛИ строку → подали тот же пакет»:
-//! ключ дедупа исчез вместе со строкой, и пакет проходил заново.
+//! Why the test is built exactly this way. The only dedup of the opportunistic path was
+//! the UNIQUE index on `inbox.msg_hash` (migration 0022), and the key of this index
+//! lives INSIDE the row. While the row is in place, a repeat is caught by it — so
+//! the scene 'the packet was submitted twice' proves nothing, and would have passed
+//! even before the fix.
+//! Only the scene 'delivered → the ROW was DELETED → the same packet submitted' proves it:
+//! the dedup key disappeared together with the row, and the packet passed again.
 //!
-//! Удаляют строку три пути, и каждый проверяется отдельно:
-//!   * TTL эфемерных     — `Store::purge_expired`   (`ephemeral.rs`)
-//!   * удаление переписки — `Store::forget_contact` (`contact.rs`)
-//!   * retention-кап      — `Store::inbox_gc`       (`inbox.rs`)
+//! Three paths delete the row, and each is checked separately:
+//!   * TTL of ephemerals  — `Store::purge_expired`   (`ephemeral.rs`)
+//!   * deleting a conversation — `Store::forget_contact` (`contact.rs`)
+//!   * retention cap      — `Store::inbox_gc`       (`inbox.rs`)
 //!
-//! Различающая сила теста показана контрфактом `counterfactual_*`: та же
-//! сцена со свежим (пустым) `NonceTracker` воспроизводит СТАРОЕ поведение —
-//! сообщение воскресает. Без этой руки «зелено» не отличить от «сцена не
-//! исполнилась».
+//! The discriminating power of the test is shown by the counterfactual `counterfactual_*`: the same
+//! scene with a fresh (empty) `NonceTracker` reproduces the OLD behaviour —
+//! the message comes back to life. Without this arm, 'green' cannot be told apart from 'the scene
+//! did not execute'.
 
 mod common;
 
@@ -40,8 +41,8 @@ fn no_stamp_gate() -> PropagationGate {
     })
 }
 
-/// Нода + отправитель с ПРОВЕРЯЕМЫМ ключом: сообщение обязано дойти до inbox,
-/// иначе сцена меряет удержание непроверяемого источника, а не replay.
+/// A node + a sender with a VERIFIABLE key: the message must reach the inbox,
+/// otherwise the scene measures retention of an unverifiable source, not replay.
 struct Scene {
     store: Store,
     node: PrivateIdentity,
@@ -78,9 +79,9 @@ fn scene() -> Scene {
 }
 
 impl Scene {
-    /// Пакет строится ОДИН раз и подаётся повторно теми же байтами — это и
-    /// есть captured-replay. Пере-шифрование дало бы новый nonce и мерило бы
-    /// не тот механизм.
+    /// The packet is built ONCE and submitted again with the same bytes — this is
+    /// the captured replay. Re-encryption would give a new nonce and would measure
+    /// a different mechanism.
     fn packet(&self, body: &[u8], ts: f64) -> DataPacket {
         let raw = min_lxmf::build_with_ttl(&self.alice, self.node_lxmf.hash, ts, body, None);
         common::seal_under_scene_pair(&self.node.public(), &self.alice_lxmf.hash, &raw)
@@ -111,8 +112,8 @@ impl Scene {
     }
 }
 
-/// Общее тело: доставить → убедиться, что строка есть → удалить её переданным
-/// способом → подать ТОТ ЖЕ пакет → строка не воскресает.
+/// Common body: deliver → check that the row is there → delete it by the passed
+/// method → submit THE SAME packet → the row does not come back to life.
 fn assert_no_resurrection(delete: impl FnOnce(&mut Scene)) {
     let mut sc = scene();
     let mut tracker = NonceTracker::new();
@@ -163,10 +164,10 @@ fn replay_after_inbox_gc_does_not_resurrect() {
     });
 }
 
-/// КОНТРФАКТ. Тот же сценарий, но реплей подаётся в ПУСТОЙ tracker — ровно то
-/// состояние, в котором путь жил до правки (трекера на нём не было вовсе).
-/// Сообщение воскресает. Эта рука доказывает, что три теста выше зелены
-/// благодаря механизму, а не потому, что сцена не исполнилась.
+/// COUNTERFACTUAL. The same scenario, but the replay is submitted to an EMPTY tracker — exactly the
+/// state in which the path lived before the fix (there was no tracker on it at all).
+/// The message comes back to life. This arm proves that the three tests above are green
+/// thanks to the mechanism, and not because the scene did not execute.
 #[test]
 fn counterfactual_tracker_without_memory_does_resurrect() {
     let mut sc = scene();
@@ -184,7 +185,7 @@ fn counterfactual_tracker_without_memory_does_resurrect() {
     assert_eq!(sc.inbox_len(), 0, "pair_seen holds without the tracker");
     sc.store.pair_seen_purge_expired(u64::MAX).unwrap();
 
-    // Свежий tracker = нет памяти о nonce = старое поведение.
+    // A fresh tracker = no memory of the nonce = the old behaviour.
     sc.deliver(&pkt, &mut NonceTracker::new());
     assert_eq!(
         sc.inbox_len(),
@@ -194,8 +195,8 @@ fn counterfactual_tracker_without_memory_does_resurrect() {
     );
 }
 
-/// Защита от пере-блокировки: replay-кэш обязан резать ТОЛЬКО повтор тех же
-/// байтов. Второе, другое сообщение от того же отправителя проходит.
+/// Protection against over-blocking: the replay cache must cut ONLY a repeat of the same
+/// bytes. A second, different message from the same sender passes.
 #[test]
 fn distinct_message_after_replay_still_delivered() {
     let sc = scene();
@@ -204,7 +205,7 @@ fn distinct_message_after_replay_still_delivered() {
     let second = sc.packet(b"second", 1701.0);
 
     sc.deliver(&first, &mut tracker);
-    sc.deliver(&first, &mut tracker); // replay — режется
+    sc.deliver(&first, &mut tracker); // replay — cut
     sc.deliver(&second, &mut tracker);
 
     assert_eq!(sc.inbox_len(), 2, "разные сообщения обязаны дойти оба");
@@ -227,7 +228,7 @@ fn replay_beyond_cache_ttl_does_not_resurrect() {
     expire_row(&mut sc);
     assert_eq!(sc.inbox_len(), 0);
 
-    // Внутри окна — режется.
+    // Inside the window — cut.
     sc.deliver_at(
         &pkt,
         &mut tracker,
@@ -248,19 +249,20 @@ fn replay_beyond_cache_ttl_does_not_resurrect() {
     );
 }
 
-/// TASK-224: ВТОРАЯ ГРАНИЦА ТОГО ЖЕ ОКНА, held by `pair_seen` as well. Строка обещает `min(1 час, 10k вытесняющих
-/// nonce'ов)` — границы ДВЕ. Выше замерена временная; здесь ёмкостная, и
-/// именно она на нагруженном узле срабатывает раньше.
+/// TASK-224: the SECOND BOUND OF THE SAME WINDOW, held by `pair_seen` as well. The row promises
+/// `min(1 hour, 10k evicting nonces)` — there are TWO bounds. The time one was measured
+/// above; here the capacity one, and
+/// it is the one that fires first on a loaded node.
 ///
-/// Почему через `NonceTracker::new()`, а не `NonceCache::new(3, …)`: юнит
-/// `nonce_cache::tests::capacity_overflow_evicts_oldest` берёт ёмкость 3
-/// руками — он доказывает МЕХАНИЗМ вытеснения, но про ёмкость прод-пути не
-/// говорит ничего. Здесь кэш строит тот же конструктор, что зовёт `node_loop`.
+/// Why via `NonceTracker::new()` and not `NonceCache::new(3, …)`: the unit
+/// `nonce_cache::tests::capacity_overflow_evicts_oldest` takes capacity 3
+/// by hand — it proves the MECHANISM of eviction, but says nothing about the prod capacity.
+/// Here the cache is built by the same constructor that `node_loop` calls.
 ///
-/// Вытесняющие nonce'ы подаются прямо в tracker, а не пакетами: ключ кэша —
-/// 32-байтовый HMAC-tag Token'а, и откуда он взялся, кэшу безразлично.
-/// 10k настоящих доставок стоили бы 10k гибридных шифрований ради ровно того
-/// же состояния.
+/// The evicting nonces are fed straight into the tracker, not as packets: the cache key is the
+/// 32-byte HMAC tag of the Token, and where it came from does not matter to the cache.
+/// 10k real deliveries would cost 10k hybrid encryptions for exactly the same
+/// state.
 #[test]
 fn replay_beyond_cache_capacity_does_not_resurrect() {
     let mut sc = scene();
@@ -275,12 +277,13 @@ fn replay_beyond_cache_capacity_does_not_resurrect() {
     expire_row(&mut sc);
     assert_eq!(sc.inbox_len(), 0, "заготовка: строка обязана быть удалена");
 
-    // Пока nonce в кэше — режется. Часы почти не двигаем: мерим ЁМКОСТЬ, а
-    // не TTL, и обе руки не должны мерить одно и то же.
+    // While the nonce is in the cache — it is cut. We barely move the clock: we measure
+    // CAPACITY, and
+    // not the TTL, and the two arms must not measure the same thing.
     sc.deliver_at(&pkt, &mut tracker, min_node::Clock::virtual_paused(t0 + 1));
     assert_eq!(sc.inbox_len(), 0, "внутри ёмкости replay обязан резаться");
 
-    // `cap` чужих nonce'ов вытесняют самый старый — а самый старый наш.
+    // `cap` foreign nonces evict the oldest — and the oldest is ours.
     for i in 0..cap {
         let mut other = [0u8; 32];
         other[..8].copy_from_slice(&(i as u64).to_be_bytes());
@@ -305,18 +308,18 @@ fn replay_beyond_cache_capacity_does_not_resurrect() {
     );
 }
 
-/// ТРИПВАЙР НА ЦЕНУ — и единственная рука в файле, которая краснеет от смены
-/// САМОГО ЧИСЛА.
+/// TRIPWIRE ON THE COST — and the only arm in the file that turns red on a change of
+/// the NUMBER ITSELF.
 ///
-/// Обе руки выше берут константы ПО ИМЕНИ и потому переживают смену их
-/// значения: поменяй TTL или ёмкость — они пересчитают сцену под новое число
-/// и останутся зелёными. Это правильно, они сторожат МЕХАНИЗМ. Но тогда
-/// обещание «смена константы заставит назвать новую цену» не исполняет ни
-/// одна из них.
+/// Both arms above take the constants BY NAME, and therefore survive a change of their
+/// value: change the TTL or the capacity — they recompute the scene for the new number
+/// and remain green. That is right, they guard the MECHANISM. But then the
+/// promise 'changing a constant will force naming the new cost' is executed by none
+/// of them.
 ///
-/// Исполняет эта: слева константа, справа литерал. Цена растёт на КАЖДЫЙ
-/// принятый пакет, поэтому «просто поднять» здесь нельзя — можно только
-/// поднять и назвать вслух.
+/// This one executes it: a constant on the left, a literal on the right. The cost grows for EVERY
+/// accepted packet, so 'just raise it' is not allowed here — one may only
+/// raise it and name it aloud.
 #[test]
 fn replay_window_bounds_are_pinned_by_number() {
     assert_eq!(

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S4c2 load-bearing gate: **secure session (PQXDH→MLS) через два
-//! ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ loopback-TCP сокетов.**
+//! A-S4c2 load-bearing gate: **secure session (PQXDH→MLS) over two
+//! FULL `node_loop`s over REAL loopback TCP sockets.**
 //!
-//! Параллель `attachment_e2e.rs` (R4b-integ): `NodeCommand::EstablishSecureSession`
+//! A parallel of `attachment_e2e.rs` (R4b-integ): `NodeCommand::EstablishSecureSession`
 //! → direct-Link initiator → `LinkProof` → BUNDLE_REQUEST → RESPONSE_AND_KP
-//! → WELCOME → обе стороны `NodeEvent::SecureSessionEstablished`.
-//! Затем `NodeCommand::SendLxmfSecure` → wire app-message → node-B
-//! `NodeEvent::LxmfReceived` **байт-в-байт**, node-A `SendStatus::Sending`.
-//! НЕ имитировано — настоящий TCP+HDLC+DataPacket+Link-handshake+MLS-ratchet
-//! через живой `select!`.
+//! → WELCOME → both sides get `NodeEvent::SecureSessionEstablished`.
+//! Then `NodeCommand::SendLxmfSecure` → wire app message → node-B
+//! `NodeEvent::LxmfReceived` **byte-for-byte**, node-A `SendStatus::Sending`.
+//! NOT simulated — the real TCP+HDLC+DataPacket+Link-handshake+MLS-ratchet
+//! through a live `select!`.
 //!
 //! node-B = `serve()` (responder), node-A = `connect_persistent()` (initiator).
 
@@ -46,10 +46,10 @@ enum BMsg {
     Lxmf {
         content: Vec<u8>,
         verified: bool,
-        /// `PKT-F12-mtu-policy`: `Some` ⇒ тело приехало Resource'ом. Это
-        /// единственный различитель транспорта, видимый снаружи: по одному
-        /// факту доставки на loopback-TCP пути не отличить (TCP несёт и
-        /// переросший пакет целиком).
+        /// `PKT-F12-mtu-policy`: `Some` ⇒ the body arrived as a Resource. This is the
+        /// only transport discriminator visible from outside: by a single
+        /// delivery fact on the loopback-TCP path it cannot be told apart (TCP carries
+        /// even an outgrown packet whole).
         rhash: Option<String>,
     },
 }
@@ -69,9 +69,9 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     let store_b = Store::open(tmp_db("b"), None).unwrap();
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
-    // `PKT-F12-mtu-policy` шаг 9: Bob тоже должен уметь ОТПРАВИТЬ длинное
-    // тело — обратное направление проверяет другую половину проводки
-    // (Resource-контекст на стороне инициатора Link'а).
+    // `PKT-F12-mtu-policy` step 9: Bob must also be able to SEND a long
+    // body — the reverse direction checks the other half of the wiring
+    // (the Resource context on the initiator side of the Link).
     let (cmd_b_tx, cmd_b_rx) = mpsc::channel::<NodeCommand>(16);
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -153,7 +153,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
 
-    // 1. Wait для path HIT (alice знает bob).
+    // 1. Wait for path HIT (alice knows bob).
     let saw_bob = async {
         loop {
             match eva_rx.recv().await {
@@ -169,9 +169,9 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         .await
         .expect("path HIT bob");
 
-    // 2. Wait для bob узнаёт alice (identity-binding precond).
+    // 2. Wait for bob to learn alice (identity-binding precond).
     let saw_alice = async {
-        // Никаких loop'ов — первое сообщение должно быть AliceAnnounced.
+        // No loops — the first message must be AliceAnnounced.
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
             Some(BMsg::SecureEstablished { .. }) => {
@@ -186,7 +186,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         .await
         .expect("alice announce принят bob'ом");
 
-    // 3. Alice инициирует secure session.
+    // 3. Alice initiates a secure session.
     cmd_tx
         .send(NodeCommand::EstablishSecureSession {
             dest_hash: bob_dest_hash,
@@ -194,7 +194,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         .await
         .unwrap();
 
-    // 4. Обе стороны должны видеть SecureSessionEstablished.
+    // 4. Both sides must see SecureSessionEstablished.
     // node-A: Initiator role, peer=bob.
     let alice_established = async {
         loop {
@@ -229,7 +229,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
                 Some(BMsg::SecureFailed { reason, .. }) => {
                     panic!("bob SecureSessionFailed: {reason}");
                 }
-                Some(BMsg::AliceAnnounced) => continue, // дренаж периодических announce
+                Some(BMsg::AliceAnnounced) => continue, // drain periodic announces
                 Some(BMsg::Lxmf { .. }) => panic!("LXMF до establish?"),
                 None => panic!("bob coll closed"),
             }
@@ -239,7 +239,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         .await
         .expect("bob SecureSessionEstablished");
 
-    // 5. Alice шлёт secure LXMF.
+    // 5. Alice sends secure LXMF.
     let secure_content = b"hello from secure session";
     cmd_tx
         .send(NodeCommand::SendLxmfSecure {
@@ -255,7 +255,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         .await
         .unwrap();
 
-    // 6. Bob должен получить LxmfReceived с правильным content (byte-equal).
+    // 6. Bob must receive LxmfReceived with the correct content (byte-equal).
     let bob_lxmf = async {
         loop {
             match b_rx.recv().await {
@@ -284,16 +284,16 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         verified,
         "secure LXMF подпись verified (source в path_table)"
     );
-    // `PKT-F12-mtu-policy`: короткое тело обязано остаться на single-packet —
-    // иначе шаг 8 ниже доказывал бы не выбор транспорта, а «всё через Resource».
+    // `PKT-F12-mtu-policy`: a short body must stay single-packet —
+    // otherwise step 8 below would prove not the transport choice but 'all via Resource'.
     assert!(
         rhash.is_none(),
         "короткое тело идёт single-packet, не Resource'ом"
     );
 
-    // 7. PQ-BODY-1 P1a parity: ttl+reply secure-сообщение доходит byte-equal —
-    // тот же `build_with_attachments`, что opportunistic ⇒ симметричный wire
-    // (receive-side парсит ttl/reply без изменений).
+    // 7. PQ-BODY-1 P1a parity: a secure message with ttl+reply arrives byte-equal —
+    // the same `build_with_attachments` as opportunistic ⇒ a symmetric wire
+    // (the receive side parses ttl/reply without changes).
     let parity_content = b"secure ttl+reply body";
     cmd_tx
         .send(NodeCommand::SendLxmfSecure {
@@ -322,17 +322,17 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         .expect("bob LxmfReceived (parity ttl+reply)");
     assert_eq!(pc, parity_content, "P1a: ttl+reply secure body byte-equal");
 
-    // 8. `PKT-F12-mtu-policy`, ОБРАТНОЕ направление — **идёт первым намеренно.**
-    // Bob (responder Link'а) шлёт длинное тело Alice (инициатору). Принимающей
-    // стороне нужен Resource-контекст, а у инициатора ratchet-Link'а его не
-    // заводили вовсе: симметрия «пир вправе прислать Resource» стояла у
-    // responder'а и у PQ-Link'а, но не здесь — входящий ADV отбрасывался бы
-    // молча.
+    // 8. `PKT-F12-mtu-policy`, REVERSE direction — **deliberately goes first.**
+    // Bob (the Link's responder) sends a long body to Alice (the initiator). The receiving
+    // side needs a Resource context, and the ratchet Link's initiator never
+    // set one up at all: the symmetry 'a peer may send a Resource' held on the
+    // responder and on the PQ Link, but not here — an incoming ADV would be dropped
+    // silently.
     //
-    // Порядок load-bearing: если сперва отправить длинное тело от Alice, она
-    // заведёт себе контекст САМА (отправитель делает это по дороге), и
-    // недостающая симметрия перестанет быть видна — контрфакт проверен, при
-    // обратном порядке шагов правку можно снять, и тест всё равно проходит.
+    // The order is load-bearing: if Alice sent the long body first, she would create
+    // the context herself (the sender does it on the way), and the missing symmetry
+    // would stop being visible — the counterfactual was checked: with the reverse order of steps,
+    // the fix could be removed and the test would still pass.
     let back_content = vec![b'R'; 4096];
     cmd_b_tx
         .send(NodeCommand::SendLxmfSecure {
@@ -372,19 +372,19 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         "PKT-F12-mtu-policy: обратное длинное тело тоже едет Resource'ом"
     );
 
-    // 9. Прямое направление: **длинное тело больше НЕ приговор.** Прежде этот
-    // шаг фиксировал `Failed{too large}` — гейт `SECURE_BODY_LXMF_MAX` был
-    // отказом. Теперь он выбирает ТРАНСПОРТ: тело едет Resource'ом поверх того
-    // же secure-Link'а.
+    // 9. Forward direction: **a long body is NO LONGER a verdict.** Previously this
+    // step recorded `Failed{too large}` — the `SECURE_BODY_LXMF_MAX` gate was
+    // a refusal. Now it selects the TRANSPORT: the body travels as a Resource over the
+    // same secure Link.
     //
-    // Криптокласс проверяется не на слово: Bob получает тело только если
-    // расшифровал MLS-шифротекст своей сессией (Resource везёт `0xC5||ver||ct`,
-    // а не открытый LXMF). Дошло byte-equal ⇒ длинный текст едет НЕ слабее
-    // короткого.
+    // The crypto class is checked not on trust: Bob gets the body only if it decrypted the
+    // MLS ciphertext with its session (the Resource carries `0xC5||ver||ct`, not an open
+    // LXMF). Delivered byte-equal ⇒ the long text travels NO weaker than the
+    // short one.
     //
-    // `resource_rhash_hex = Some` — единственный внешний различитель
-    // транспорта: на loopback-TCP переросший single-packet тоже дошёл бы,
-    // так что сам факт доставки ничего не доказывает.
+    // `resource_rhash_hex = Some` is the only external transport discriminator:
+    // on loopback TCP an outgrown single-packet would also arrive, so the bare fact of
+    // delivery proves nothing.
     let long_content = vec![b'L'; 4096]; // >> SECURE_BODY_LXMF_MAX (440)
     cmd_tx
         .send(NodeCommand::SendLxmfSecure {
@@ -423,7 +423,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         "PKT-F12-mtu-policy: длинное тело обязано ехать Resource'ом, \
          а не переросшим single-packet"
     );
-    // Отправитель не должен видеть отказа — старый `Failed{too large}` снят.
+    // The sender must not see a refusal — the old `Failed{too large}` is removed.
     let long_receipt = async {
         loop {
             match eva_rx.recv().await {
@@ -450,12 +450,12 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     bcoll.abort();
 }
 
-/// A-S4c2-miss-resume: `EstablishSecureSession` вызывается, когда path к peer
-/// ещё НЕ известен (MISS на t=0 — `path_table` alice пуст до первого announce).
-/// Прежде это давало мгновенный `SecureSessionFailed{no path}`; теперь нода
-/// шлёт PathRequest, ставит dest в `pending_secure_establish` и **resume'ит**
-/// establish на `AnnounceReceived`. Обе стороны должны прийти к
-/// `SecureSessionEstablished` (HIT-путь покрыт sibling-тестом выше).
+/// A-S4c2-miss-resume: `EstablishSecureSession` is called when the path to the peer
+/// is NOT yet known (MISS at t=0 — alice's `path_table` is empty until the first announce).
+/// Previously this gave an instant `SecureSessionFailed{no path}`; now the node
+/// sends a PathRequest, puts dest into `pending_secure_establish` and **resumes**
+/// the establish on `AnnounceReceived`. Both sides must reach
+/// `SecureSessionEstablished` (the HIT path is covered by the sibling test above).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secure_session_2node_miss_then_resume() {
     let _ = tracing_subscriber::fmt()
@@ -536,9 +536,9 @@ async fn secure_session_2node_miss_then_resume() {
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
 
-    // MISS: establish НЕМЕДЛЕННО — path_table alice пуст на t=0 (до первого
-    // announce bob'а). Нода шлёт PathRequest и ставит pending_secure_establish;
-    // resume сработает на AnnounceReceived(bob).
+    // MISS: establish IMMEDIATELY — alice's path_table is empty at t=0 (before the first
+    // announce from bob). The node sends a PathRequest and sets pending_secure_establish;
+    // the resume fires on AnnounceReceived(bob).
     cmd_tx
         .send(NodeCommand::EstablishSecureSession {
             dest_hash: bob_dest_hash,
@@ -546,7 +546,7 @@ async fn secure_session_2node_miss_then_resume() {
         .await
         .unwrap();
 
-    // node-A → Established (через MISS→PathRequest→announce(bob)→resume).
+    // node-A → Established (via MISS→PathRequest→announce(bob)→resume).
     let alice_established = async {
         loop {
             match eva_rx.recv().await {
@@ -596,15 +596,15 @@ async fn secure_session_2node_miss_then_resume() {
     bcoll.abort();
 }
 
-/// PQ-BODY-1 P1b load-bearing gate: **флип дефолта** — обычный
-/// `NodeCommand::SendLxmf` (НЕ `SendLxmfSecure`, `channel_id_hex==None`, БЕЗ
-/// предварительного `EstablishSecureSession`) для 1-1 dest'а роутится через
-/// secure-MLS: node_loop авто-establish'ит Link и доставляет тело поверх
-/// ratchet'а. Проверяем: (a) отправка САМА триггерит
-/// `SecureSessionEstablished` (auto-establish — раньше это делал только явный
-/// `EstablishSecureSession`); (b) bob получает тело byte-equal (флаш очереди
-/// на Established через `secure_flush_tick`). Если бы флип не работал —
-/// сообщение ушло бы opportunistic'ом БЕЗ `SecureSessionEstablished`.
+/// PQ-BODY-1 P1b load-bearing gate: **the default flip** — an ordinary
+/// `NodeCommand::SendLxmf` (NOT `SendLxmfSecure`, `channel_id_hex==None`, WITHOUT a
+/// preliminary `EstablishSecureSession`) for a 1-1 dest is routed through
+/// secure MLS: node_loop auto-establishes the Link and delivers the body over the
+/// ratchet. We check: (a) the send ITSELF triggers
+/// `SecureSessionEstablished` (auto-establish — previously only the explicit
+/// `EstablishSecureSession` did this); (b) bob receives the body byte-equal (queue flush
+/// on Established via `secure_flush_tick`). If the flip did not work —
+/// the message would have gone opportunistically WITHOUT `SecureSessionEstablished`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secure_default_flip_1to1_auto_establish_and_deliver() {
     let alice = PrivateIdentity::generate();
@@ -692,7 +692,7 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
 
-    // 1. Path HIT (alice знает bob) — precond для HIT auto-establish.
+    // 1. Path HIT (alice knows bob) — precondition for HIT auto-establish.
     let saw_bob = async {
         loop {
             match eva_rx.recv().await {
@@ -708,7 +708,7 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
         .await
         .expect("path HIT bob");
 
-    // 2. Bob узнаёт alice (identity-binding precond для secure handshake).
+    // 2. Bob learns alice (identity-binding precond for the secure handshake).
     let saw_alice = async {
         loop {
             match b_rx.recv().await {
@@ -722,7 +722,7 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
         .await
         .expect("alice announce принят bob'ом");
 
-    // 3. ФЛИП: обычный SendLxmf (channel None) БЕЗ EstablishSecureSession.
+    // 3. FLIP: an ordinary SendLxmf (channel None) WITHOUT EstablishSecureSession.
     let body = b"default send goes secure now";
     cmd_tx
         .send(NodeCommand::SendLxmf {
@@ -740,8 +740,8 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
         .await
         .unwrap();
 
-    // 4. Отправка САМА подняла secure session (флип: раньше нужен был явный
-    //    EstablishSecureSession). node-A видит Established как Initiator.
+    // 4. The send ITSELF raised the secure session (the flip: previously an explicit
+    //    EstablishSecureSession was needed). node-A sees Established as Initiator.
     let alice_established = async {
         loop {
             match eva_rx.recv().await {
@@ -763,7 +763,7 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
         .await
         .expect("auto-establish от SendLxmf (флип)");
 
-    // 5. Тело доходит byte-equal через ratchet (флаш очереди на Established).
+    // 5. The body arrives byte-equal through the ratchet (queue flush on Established).
     let got = async {
         loop {
             match b_rx.recv().await {

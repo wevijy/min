@@ -1,36 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PKT-F10b-UPLOAD-REJECT-SILENT`: **отказ в заливке доезжает до клиента.**
+//! `PKT-F10b-UPLOAD-REJECT-SILENT`: **the upload rejection reaches the client.**
 //!
-//! Коды отказа у `/get` появились раньше (`PKT-F10d` G1, `SyncStatus`), но у
-//! заливки не было даже канала: `ingest_propagation_envelope` возвращал `bool`,
-//! который умирал в `tracing`. Клиент видел ровно то же, что при обрыве связи, —
-//! и «нода не берёт бесплатно» было неотличимо от «не долетело».
+//! Fail codes on `/get` appeared earlier (`PKT-F10d` G1, `SyncStatus`), but the
+//! upload did not even have a channel: `ingest_propagation_envelope` returned a `bool`,
+//! which died in `tracing`. The client saw exactly what it sees on a dropped link, and
+//! 'the node does not take it for free' was indistinguishable from 'it did not arrive'.
 //!
-//! # Сцена
+//! # Scene
 //!
-//! Два полных `node_loop`, оба конца настоящие:
-//!   node-C — propagation-нода (TCP-server), `enforce_stamps = true`,
-//!            `allow_unstamped_from` = рычаг сцены;
-//!   node-A — клиент (TCP-client), `upload_auth = "identify"` ⇒ грузит
-//!            неоплаченный `ver=3` и называется по `LINKIDENTIFY`. Адресат B в
-//!            сети не существует никогда, поэтому единственный путь сообщения —
-//!            офлайн-плечо: delivery-тик → `try_pq_offline_propagation` →
-//!            Link+Resource на C.
+//! Two full `node_loop`s, both ends real:
+//!   node-C is the propagation node (TCP server), `enforce_stamps = true`,
+//!            `allow_unstamped_from` = the scene's lever;
+//!   node-A is the client (TCP client), `upload_auth = "identify"` ⇒ uploads
+//!            an unpaid `ver=3` and identifies itself via `LINKIDENTIFY`. Recipient B never exists
+//!            on the network, so the only message path is the offline arm:
+//!            delivery tick → `try_pq_offline_propagation` →
+//!            Link+Resource to C.
 //!
-//! # Контрфакт встроен в сцену, а не приписан к ней
+//! # The counterfactual is built into the scene, not attached to it
 //!
-//! Между двумя руками меняется **ровно один рычаг** — стоит ли ключ A в
-//! `allow_unstamped_from` ноды. Всё остальное (тот же клиент, тот же конверт
-//! `ver=3`, тот же транспорт, тот же `enforce_stamps = true`) совпадает байт в
-//! байт. Поэтому отказ в первой руке отвечает за неоплату, а не за путь заливки:
-//! во второй руке тот же самый путь заканчивается сохранённым конвертом.
+//! Between the two arms exactly ONE lever changes — whether A's key is in the node's
+//! `allow_unstamped_from`. Everything else (the same client, the same envelope
+//! `ver=3`, the same transport, the same `enforce_stamps = true`) matches byte
+//! for byte. So the refusal in the first arm is due to non-payment, not the upload path:
+//! in the second arm the same path ends with the envelope stored.
 //!
-//! # Проверяются ОБА конца
+//! # BOTH ends are checked
 //!
-//! «Отказ отправлен» прошло бы и при сломанном «отказ услышан», поэтому
-//! утверждение первой руки — не про пакет на wire, а про `SendStatus::Failed`
-//! с ТОЧНОЙ причиной, дошедший до UI-канала клиента; хранилище ноды при этом
-//! пусто. Вторая рука держит обратное: причина не эмитится, конверт лежит.
+//! 'Refusal sent' would pass even if 'refusal heard' were broken, so the claim of the first
+//! arm is not about the packet on the wire, but about `SendStatus::Failed`
+//! with the EXACT reason, delivered to the client's UI channel; the node's storage
+//! is empty meanwhile. The second arm holds the opposite: the reason is not emitted,
+//! the envelope sits there.
 
 use std::time::Duration;
 
@@ -46,28 +47,28 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Тестовая цена PoW. Ни одна рука её не платит (`upload_auth = identify`), но
-/// нода обязана быть настроена осмысленно: продуктовые 13 бит в e2e — налог.
+/// Test PoW cost. No arm pays it (`upload_auth = identify`), but
+/// the node must be configured sensibly: the production 13 bits in e2e is a tax.
 const UPLOAD_STAMP_COST: u32 = 4;
 
-/// Сколько ждём исхода заливки. Складывается из визитки C (1 с), ACK-дедлайна
-/// строки (1 с) и тика очереди (1 с) с запасом на loopback-handshake.
+/// How long we wait for the upload outcome. It sums up C's card (1 s), the ACK deadline
+/// of the row (1 s) and the queue tick (1 s), with a margin for the loopback handshake.
 ///
-/// **Число выбрано замером, а не на глаз** (3 прогона подряд, все зелёные):
-/// отвергающая рука отдаёт вердикт за ~4 с, то есть окно держит ×6 запаса.
-/// Контрольная рука выжигает его целиком — «отказа не было» проверяемо только
-/// временем, и поэтому файл идёт ~30 с.
+/// **The number was chosen by measurement, not by eye** (3 runs in a row, all green):
+/// the rejecting arm delivers its verdict in ~4 s, so the window holds a ×6 margin.
+/// The control arm burns it in full — 'no refusal happened' is checkable only by
+/// time, and that is why the file takes ~30 s.
 const VERDICT_WAIT: Duration = Duration::from_secs(25);
 
-/// Сколько наблюдаем сцену ПОСЛЕ терминального статуса. Шесть тиков очереди
-/// (`tick_interval_secs = 1`) — столько шансов даётся повторной заливке
-/// показаться. См. `Verdict::statuses`.
+/// How long we observe the scene AFTER the terminal status. 6 queue ticks
+/// (`tick_interval_secs = 1`) — that many chances are given to a repeated upload
+/// to show up. See `Verdict::statuses`.
 const SETTLE_WAIT: Duration = Duration::from_secs(6);
 
-/// Первый ТЕРМИНАЛЬНЫЙ статус, который клиент узнал про свою заливку.
-/// `Delivered` здесь — не успех, а именно та ложь, ради которой существует
-/// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: транспортный proof самой ноды,
-/// выданный за вручение адресату.
+/// The first TERMINAL status that the client learned about its upload.
+/// `Delivered` here is not success, but exactly the lie for which
+/// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF` exists: the node's own transport proof,
+/// passed off as delivery to the recipient.
 #[derive(Debug, PartialEq, Eq)]
 enum Terminal {
     Failed(String),
@@ -75,30 +76,30 @@ enum Terminal {
     Delivered,
 }
 
-/// Что клиент узнал про свою заливку, что осталось на ноде и что записано
-/// в его собственной очереди.
+/// What the client learned about its upload, what remained on the node, and what is recorded
+/// in its own queue.
 struct Verdict {
-    /// Первый терминальный `SendReceipt` про НАШ send_id.
+    /// The first terminal `SendReceipt` about OUR send_id.
     terminal: Option<Terminal>,
-    /// Сколько конвертов легло в очередь ноды для B.
+    /// How many envelopes landed in the node's queue for B.
     stored_for_bob: usize,
-    /// Статус строки очереди у A после того, как всё улеглось. Читается из
-    /// БД, а не из события: `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF` держал
-    /// строку `delivered_lxmf` НАВСЕГДА (поправка жила только в транзиентном
-    /// UI-событии, потому что `outbox_mark_dead_unless_queued` берёт лишь
-    /// `msg_hash IS NULL`, а secure-очередь его проставляет).
+    /// The queue row status at A after everything has settled. Read from the
+    /// DB, not from the event: `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF` held the
+    /// row `delivered_lxmf` FOREVER (the correction lived only in the transient
+    /// UI event, because `outbox_mark_dead_unless_queued` takes only
+    /// `msg_hash IS NULL`, while the secure queue sets it).
     outbox_status: Option<min_store::outbox::Status>,
-    /// Все статусы НАШЕЙ заливки в порядке появления, включая нетерминальные.
+    /// All statuses of OUR upload in order of appearance, including non-terminal ones.
     ///
-    /// `PROP-UPLOAD-REPEATS-STORED-ENVELOPE` различается ТОЛЬКО
-    /// последовательностью: повторная заливка уже принятого конверта — это
-    /// второй `Sending` ПОСЛЕ `StoredOnNode`. По одному терминальному статусу
-    /// (что и ловили обе руки до сих пор) она неотличима от нормы.
+    /// `PROP-UPLOAD-REPEATS-STORED-ENVELOPE` is distinguished ONLY by
+    /// the sequence: a repeated upload of an already accepted envelope is
+    /// a second `Sending` AFTER `StoredOnNode`. By a single terminal status
+    /// (what both arms caught so far) it is indistinguishable from the norm.
     statuses: Vec<String>,
 }
 
-/// Стабильное имя статуса для последовательности. Причину `Failed` не
-/// разворачиваем: здесь важен вид события, а не его текст.
+/// A stable name for the status in the sequence. The `Failed` reason is not
+/// expanded: what matters here is the kind of event, not its text.
 fn status_name(status: &SendStatus) -> String {
     match status {
         SendStatus::Queued => "Queued",
@@ -113,11 +114,12 @@ fn status_name(status: &SendStatus) -> String {
     .to_string()
 }
 
-/// Обе руки целиком: единственный параметр — впущен ли ключ A оператором ноды.
+/// Both arms as a whole: the single parameter is whether A's key was admitted
+/// by the node operator.
 async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
-    let alice = PrivateIdentity::generate(); // A — клиент-отправитель
-    let bob = PrivateIdentity::generate(); // B — адресат, в сети не появляется
-    let node = PrivateIdentity::generate(); // C — propagation-нода
+    let alice = PrivateIdentity::generate(); // A — the sending client
+    let bob = PrivateIdentity::generate(); // B — the recipient, never appears on the network
+    let node = PrivateIdentity::generate(); // C — the propagation node
 
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let bob_dest = bob_lxmf.hash;
@@ -125,13 +127,13 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
     let c_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
     let c_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
 
-    // Хеш ЯДРА ключей A — ровно то, что доказывает `LINKIDENTIFY` и что нода
-    // ищет в `allow_unstamped_from` (не адрес: он считается с ML-DSA-ключом).
+    // The hash of A's KEY CORE — exactly what `LINKIDENTIFY` proves and what the node
+    // looks up in `allow_unstamped_from` (not the address: it is computed with the ML-DSA key).
     let alice_core_hash = PublicIdentity::from_bytes(&alice.public_bytes())
         .unwrap()
         .hash();
 
-    // --- node-C: propagation-нода, анти-спам включён ---
+    // --- node-C: propagation node, anti-spam enabled ---
     let c_db = tmp_db("c");
     let mut c_config = Config::default();
     c_config.announce.self_interval_secs = 1;
@@ -162,8 +164,8 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
     };
     let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
 
-    // --- node-A: клиент. Знает B по визитке (с офлайн пре-ключом), но в сети
-    //     B нет ⇒ прямой путь не сложится ни разу. ---
+    // --- node-A: client. Knows B by card (with an offline prekey), but on the network
+    //     B is absent ⇒ the direct path never forms even once. ---
     let a_db = tmp_db("a");
     {
         let s = Store::open(&a_db, None).unwrap();
@@ -175,8 +177,8 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
             next_hop: None,
             hops: 0,
             last_seen_ms: min_store::now_ms(),
-            // Без пре-ключа офлайн-плечо честно откажется собираться
-            // (`OfflineDecline::NoPrekey`) и сцены бы не было.
+            // Without a prekey the offline arm honestly declines to assemble
+            // (`OfflineDecline::NoPrekey`) and there would be no scene.
             prekey: Some(min_store::known_dest::PeerPrekey {
                 x25519_pub: bob.public().encryption_pub_bytes(),
                 mlkem_ek: bob_ek.to_vec(),
@@ -188,11 +190,11 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
     let mut a_config = Config::default();
     a_config.announce.self_interval_secs = 1;
     a_config.propagation.node_dest_hex = Some(hex::encode(c_prop.hash));
-    // Платим ИМЕНЕМ, а не работой: конверт уезжает `ver=3`, а право на него
-    // даёт (или не даёт) список оператора — тот самый рычаг сцены.
+    // Pay BY NAME, not by work: the envelope goes out as `ver=3`, and the right to it
+    // is granted (or not) by the operator's list — that very lever of the scene.
     a_config.propagation.upload_auth = UploadAuth::Identify;
-    // Офлайн-плечо должно сработать на первом же тике: сцена про отказ ноды,
-    // а не про лестницу повторов.
+    // The offline arm must fire on the very first tick: the scene is about the node's refusal,
+    // not about the ladder of retries.
     a_config.outbox.tick_interval_secs = 1;
     a_config.outbox.unacked_deadline_secs = 1;
     a_config.outbox.offline_handoff_after_attempts = 0;
@@ -218,9 +220,9 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
         .expect("A connect to C");
     let ja = tokio::spawn(async move { node_loop(a_client, ctx_a).await });
 
-    // A обязан сначала услышать propagation-визитку C: без неё
-    // `offline_target` честно отказывается (`NodeUnreachable`) и заливки не
-    // будет вовсе.
+    // A must first hear C's propagation card: without it
+    // `offline_target` honestly declines (`NodeUnreachable`) and there will be
+    // no upload at all.
     let wait_prop_announce = async {
         loop {
             match eva_rx.recv().await {
@@ -253,9 +255,9 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
         .await
         .expect("команда отправки ушла в node_loop");
 
-    // Ждём ПЕРВЫЙ терминальный статус, каким бы он ни был. Ловить только
-    // `Failed` значило бы не увидеть главного дефекта: успешная рука отдавала
-    // `Delivered`, и тест, который его не ищет, читает ложь как молчание.
+    // Wait for the FIRST terminal status, whatever it is. Catching only
+    // `Failed` would miss the main defect: the successful arm returned
+    // `Delivered`, and a test that does not look for it reads the lie as silence.
     let mut statuses: Vec<String> = Vec::new();
     let terminal = {
         let seen = &mut statuses;
@@ -282,14 +284,14 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
         tokio::time::timeout(VERDICT_WAIT, wait_terminal).await.ok()
     };
 
-    // Дать книжке очереди улечься — и увидеть, что происходит ПОСЛЕ
-    // терминального статуса: повторная заливка начинается именно там, а прежний
-    // `sleep` её только пережидал, ничего не записывая.
+    // Let the queue's book settle — and see what happens AFTER the
+    // terminal status: the repeated upload starts exactly there, and the previous
+    // `sleep` merely waited through it, recording nothing.
     //
-    // Окно выбрано по частоте механизма, а не на глаз: тик очереди в сцене — 1 с
-    // (`tick_interval_secs = 1`), значит за `SETTLE_WAIT` повтор получает шесть
-    // попыток. Меньше одной попытки окно быть не имеет права — тогда «повтора не
-    // было» означало бы «не успели посмотреть».
+    // The window is chosen by the mechanism's frequency, not by eye: the queue tick
+    // in the scene is 1 s (`tick_interval_secs = 1`), so `SETTLE_WAIT` gives a repeat six
+    // tries. A window under one try has no right to exist: then 'no repeat happened'
+    // would mean 'there was no time to look'.
     if terminal.is_some() {
         let seen = &mut statuses;
         let settle = async {
@@ -332,8 +334,8 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
     }
 }
 
-/// Основная рука: A не впущен оператором, платить работой не стал ⇒ нода
-/// обязана НАЗВАТЬ причину, а не промолчать.
+/// Main arm: A is not admitted by the operator and did not pay with work ⇒ the node
+/// must NAME the reason, not stay silent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unpaid_upload_is_refused_with_a_named_reason_the_uploader_receives() {
     let verdict = upload_scene(false).await;
@@ -359,9 +361,9 @@ async fn an_unpaid_upload_is_refused_with_a_named_reason_the_uploader_receives()
     );
 }
 
-/// Контрфакт: тот же клиент, тот же неоплаченный `ver=3`, тот же путь заливки —
-/// сменился ОДИН рычаг, список оператора. Отказа быть не должно, конверт должен
-/// лечь. Без этой руки правка «шли отказ всегда» прошла бы предыдущий тест.
+/// Counterfactual: the same client, the same unpaid `ver=3`, the same upload path —
+/// ONE lever changed, the operator's list. There must be no refusal, the envelope must
+/// land. Without this arm, a patch 'always send a refusal' would pass the previous test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_same_unpaid_upload_is_accepted_when_the_operator_let_the_uploader_in() {
     let verdict = upload_scene(true).await;
@@ -370,9 +372,9 @@ async fn the_same_unpaid_upload_is_accepted_when_the_operator_let_the_uploader_i
         verdict.stored_for_bob, 1,
         "конверт впущенного загружающего лёг в очередь ноды"
     );
-    // Главное утверждение единицы: адресат B в этой сцене НЕ СУЩЕСТВУЕТ в сети
-    // ни разу, значит доставки не было ни в каком смысле. `Delivered` здесь —
-    // ложь по построению сцены, а не спорная трактовка.
+    // The unit's main claim: recipient B in this scene does NOT EXIST on the network
+    // not once, so there was no delivery in any sense. `Delivered` here is
+    // a lie by construction of the scene, not a debatable interpretation.
     assert_eq!(
         verdict.terminal,
         Some(Terminal::StoredOnNode),
@@ -385,11 +387,11 @@ async fn the_same_unpaid_upload_is_accepted_when_the_operator_let_the_uploader_i
         "и в БД та же правда, иначе повтор пойдёт по ложному следу"
     );
 
-    // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: конверт, который нода уже приняла
-    // на хранение, не имеет права уехать второй раз. Утверждение — про
-    // ПОСЛЕДОВАТЕЛЬНОСТЬ, а не про счётчик: `stored_for_bob == 1` выше не
-    // различает повтор, если нода дедуплицирует его у себя, а трафик и работа
-    // отправителя при этом потрачены.
+    // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: an envelope the node has already accepted
+    // for storage has no right to leave a second time. The claim is about the
+    // SEQUENCE, not the counter: `stored_for_bob == 1` above does not
+    // distinguish a repeat if the node deduplicates it on its side, while traffic
+    // and the sender's work have been spent meanwhile.
     let sendings = verdict
         .statuses
         .iter()

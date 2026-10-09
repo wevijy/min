@@ -1,37 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PKT-F10d` **G1**: клиент забирает свою почту с propagation-ноды сам.
+//! `PKT-F10d` **G1**: the client collects its own mail from the propagation node itself.
 //!
-//! До этой правки хранимое уезжало **только пушем**: нода ждала announce
-//! получателя и сама инициировала к нему Link. Значит доставка требовала, чтобы
-//! нода могла дотянуться до получателя **в обратную сторону**, — ровно того
-//! совпадения, ради снятия которого нода и нужна. Получателю при этом было
-//! нечем ни повторить попытку, ни спросить «есть ли для меня что-нибудь».
+//! Before this fix, stored mail left **only by push**: the node waited for the announce
+//! of the recipient and initiated a Link to it itself. So delivery required that
+//! the node could reach the recipient **in the reverse direction** — exactly the
+//! coincidence that the node exists to remove. The recipient, meanwhile, had
+//! no way to retry or to ask 'is there anything for me'.
 //!
-//! # Контрфакт встроен в сцену, а не приписан к ней
+//! # Counterfactual built into the scene, not attached to it
 //!
-//! B **никогда не анонсится**: `announce.rate_cap_percent = 0` — потолок
-//! bandwidth на announce'ы равен нулю, и `AnnounceRateLimiter::can_send`
-//! отвергает каждый. Следствия:
-//! - `path_table` ноды C про B пуст ⇒ ветка пуша (`deliver_propagation_queue`
-//!   на `AnnounceReceived`) **не может исполниться в принципе**;
-//! - значит всё, что доедет до B, доехало клиентским синком, и ничем иным.
+//! B **is never announced**: `announce.rate_cap_percent = 0` — the ceiling on
+//! bandwidth for announces is zero, and `AnnounceRateLimiter::can_send`
+//! rejects every one. Consequences:
+//! - `path_table` of node C about B is empty ⇒ the push branch (`deliver_propagation_queue`
+//!   on `AnnounceReceived`) **cannot run in principle**;
+//! - so everything that reaches B arrived via the client's sync, and by nothing else.
 //!
-//! Проверяется это не только косвенно: тест утверждает, что C **ни разу** не
-//! поднял Link как Initiator (единственный initiator-Link чистой ноды — это
-//! пуш), и что B видел фазы синка (`Offered{available:2, wanted:2}`).
+//! This is checked not only indirectly: the test asserts that C **never** raised a Link
+//! as Initiator (the only initiator-Link of a clean node is the push), and that B saw
+//! the sync phases (`Offered{available:2, wanted:2}`).
 //!
-//! Связку «адрес ↔ ключи» для авторизации C берёт из пред-засеянного
-//! `known_dest` (визитка, услышанная когда-то раньше). Это честная цена
-//! механизма: клиент, чьей визитки нода не слышала никогда, получит `NotFound`
-//! и должен сначала анонсироваться.
+//! The address-to-keys binding for authorization is taken by C from the pre-seeded
+//! `known_dest` (a card heard some time earlier). This is the honest price of the
+//! mechanism: a client whose card the node never heard gets `NotFound`
+//! and must announce itself first.
 //!
-//! Топология — зеркало `pq_offline_delivery_open_e2e.rs`:
-//!   node-C = propagation-нода (TCP-server), store пред-засеян ДВУМЯ ver=3
-//!            конвертами для B и визиткой B; анонсится штатно (быстрый
-//!            интервал);
-//!   node-B = получатель (TCP-client), announce'ы выключены, `node_dest_hex` =
-//!            propagation-адрес C; по команде `SyncPropagation` поднимает Link
-//!            к C, называется, просит список и тела.
+//! The topology mirrors `pq_offline_delivery_open_e2e.rs`:
+//!   node-C = propagation node (TCP server), store pre-seeded with TWO ver=3
+//!            envelopes for B and B's card; it announces as usual (fast
+//!            interval);
+//!   node-B = recipient (TCP client), announces disabled, `node_dest_hex` =
+//!            propagation address of C; on the `SyncPropagation` command it raises a Link
+//!            to C, identifies itself, and asks for the list and the bodies.
 
 use std::time::Duration;
 
@@ -48,10 +48,10 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
-/// `transient_id` живого ingest'а: первые 16 байт `SHA-256(конверт)`
-/// (`propagation::ingest_propagation_envelope`). Синк адресует именно эту
-/// ширину, поэтому пред-засев обязан её повторить, а не звать
-/// `min_lxmf::transient_id` (32 байта, мёртвый батч-путь).
+/// `transient_id` of the live ingest: the first 16 bytes of `SHA-256(envelope)`
+/// (`propagation::ingest_propagation_envelope`). The sync addresses exactly this
+/// width, so the pre-seed must repeat it, rather than call
+/// `min_lxmf::transient_id` (32 bytes, a dead batch path).
 fn envelope_tid(envelope: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     Sha256::digest(envelope)[..16].to_vec()
@@ -59,16 +59,16 @@ fn envelope_tid(envelope: &[u8]) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
-    let bob = PrivateIdentity::generate(); // B — получатель, молчит в эфир
-    let alice = PrivateIdentity::generate(); // A — исходный отправитель
+    let bob = PrivateIdentity::generate(); // B — the recipient, silent on the air
+    let alice = PrivateIdentity::generate(); // A — the original sender
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let bob_dest = bob_lxmf.hash;
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
 
-    // ДВА конверта, а не один — и это не «для полноты». Синк отдаёт всё
-    // запрошенное по ОДНОМУ Link'у, а `delete-on-proof` пуша сносил весь
-    // Resource-контекст Link'а по первому же proof'у. С одним конвертом сцена
-    // этого не показывает: сносить после единственной передачи нечего.
+    // TWO envelopes, not one — and this is not 'for completeness'. The sync hands out
+    // everything requested over ONE Link, and the push's `delete-on-proof` tore down the whole
+    // Resource context of the Link on the first proof. With a single envelope the scene
+    // does not show this: there is nothing to tear down after a single transfer.
     let (_bob_dk, bob_mlkem_ek) =
         min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
     let seal = |body: &[u8]| {
@@ -90,7 +90,7 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         .map(|(i, c)| seal(&min_lxmf::build(&alice, bob_dest, 1_700.0 + i as f64, c)))
         .collect();
 
-    // --- node-C: propagation-нода. Store: конверт для B + визитка B. ---
+    // --- node-C: propagation node. Store: envelope for B + card of B. ---
     let node = PrivateIdentity::generate();
     let c_lxmf = Destination::single_input(&node.public(), "lxmf", &["delivery"]).unwrap();
     let c_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
@@ -108,8 +108,8 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
                 )
                 .unwrap());
         }
-        // Связка «адрес B ↔ его ключи»: без неё нода не сможет проверить,
-        // что за почтой пришёл владелец, и честно ответит NotFound.
+        // The binding 'address B ↔ its keys': without it the node cannot verify
+        // that the owner came for the mail, and will honestly answer NotFound.
         s.known_dest_upsert(&KnownDest {
             dest_hash: bob_dest,
             identity_pub: bob.public().hybrid_bytes().expect("hybrid pub"),
@@ -143,11 +143,11 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
     };
     let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
 
-    // --- node-B: получатель. Announce'ы выключены (контрфакт), нода настроена. ---
+    // --- node-B: recipient. Announces disabled (counterfactual), node configured. ---
     let b_db = tmp_db("b");
     {
         let s = Store::open(&b_db, None).unwrap();
-        // Личность A — иначе `min_lxmf::verify` не пройдёт и SEC-5 срежет тело.
+        // A's identity — otherwise `min_lxmf::verify` would fail and SEC-5 would cut the body.
         s.known_dest_upsert(&KnownDest {
             dest_hash: alice_lxmf.hash,
             identity_pub: alice.public().hybrid_bytes().expect("hybrid pub"),
@@ -159,8 +159,8 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         .unwrap();
     }
     let mut b_config = Config::default();
-    // Контрфакт: ноль байт бюджета на announce ⇒ B молчит в эфир, C про его
-    // путь не узнаёт, пуш исполниться не может.
+    // Counterfactual: zero bytes of announce budget ⇒ B is silent on the air, C does
+    // not learn its path, and the push cannot run.
     b_config.announce.rate_cap_percent = 0.0;
     b_config.propagation.node_dest_hex = Some(hex::encode(c_prop.hash));
 
@@ -185,8 +185,8 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         .expect("bob connect to C");
     let jb = tokio::spawn(async move { node_loop(b_client, ctx_b).await });
 
-    // B должен сначала услышать визитку propagation-адреса C — иначе ему
-    // некуда слать LinkRequest (и синк честно ответит NoNode).
+    // B must first hear the propagation address card of C — otherwise it has
+    // nowhere to send a LinkRequest (and the sync would honestly answer NoNode).
     let wait_c_prop_announce = async {
         loop {
             match evb_rx.recv().await {
@@ -207,8 +207,8 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         .await
         .expect("команда синка ушла в node_loop");
 
-    // Ждём тело. По пути собираем фазы синка — они и показывают, что
-    // отработал именно offer/want, а не что-то ещё.
+    // Wait for the bodies. Along the way we collect the sync phases — they show that
+    // exactly the offer/want exchange ran, and not something else.
     let mut offered: Option<(u32, u32)> = None;
     let mut received: Vec<Vec<u8>> = Vec::new();
     let wait_recv = async {
@@ -253,20 +253,20 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         "нода предложила оба конверта и оба же отдала — фазы offer/want отработали"
     );
 
-    // Settle-запас для proof→delete на C перед снятием.
-    // `TEST-SLEEP-W2` (замер 2026-08-10): НЕ карго-культ. Без этого запаса
-    // тест зелёный 2 из 3 — сторожит гонку proof→delete против ассерта
-    // «очередь C пуста» ниже. Оставлен как есть; правильная замена — опрос
-    // самого условия, а не запас, но это отдельная правка.
-    // Settle-запас для proof→delete на C перед снятием.
+    // Settle margin for proof→delete on C before the pickup.
+    // `TEST-SLEEP-W2` (measured 2026-08-10): NOT cargo cult. Without this margin the
+    // test is green 2 times out of 3 — it guards the race proof→delete against the assert
+    // 'the queue of C is empty' below. Left as is; the proper replacement is polling
+    // the condition itself, not a margin, but that is a separate change.
+    // Settle margin for proof→delete on C before the pickup.
     tokio::time::sleep(Duration::from_secs(2)).await;
     cancel_c.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
 
-    // Контрфакт, проверенный по событиям C: единственный initiator-Link чистой
-    // propagation-ноды — это пуш. Его не было.
+    // Counterfactual, checked by C's events: the only initiator-Link of a clean
+    // propagation node is the push. There was none.
     let mut c_initiator_links = 0usize;
     while let Ok(ev) = evc_rx.try_recv() {
         if let NodeEvent::LinkEstablished {
@@ -282,8 +282,8 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         "нода не инициировала ни одного Link — значит почту забрал клиент, а не пуш"
     );
 
-    // Delete-on-proof работает и на клиентском плече: конверт отдан по
-    // Resource'у, proof получен, запись удалена.
+    // Delete-on-proof also works on the client leg: the envelope was handed over via
+    // a Resource, the proof was received, the record deleted.
     let store_c = Store::open(&c_db, None).unwrap();
     let q = store_c
         .propagation_list_for_dest(&bob_dest)
@@ -298,39 +298,40 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
     std::fs::remove_dir_all(b_db.parent().unwrap()).ok();
 }
 
-/// `PKT-F10d-G1-SYNC-CAP`: очередь ГЛУБЖЕ одного ответа забирается целиком за
-/// один вызов синка.
+/// `PKT-F10d-G1-SYNC-CAP`: a queue DEEPER than one response is collected entirely in
+/// one sync call.
 ///
-/// # Что мерялось
+/// # What was measured
 ///
-/// Сцена — та же, что выше, но очередь на 18 конвертов при потолке ответа
-/// `MAX_SYNC_IDS = 16`. До правки клиент получал ровно одно `Offered{16,16}`,
-/// забирал 16 тел и снимал синк: остаток лежал на ноде до **следующего**
-/// вызова `sync_propagation`, а узнать о нём было нечем — `available` считался
-/// из уже обрезанного списка, поэтому «16 из 18» и «16 из 16» выглядели
-/// одинаково. Теперь страниц две, и обе — точные числа: `(16,16)` и `(2,2)`.
+/// The scene is the same as above, but the queue holds 18 envelopes with a response cap
+/// `MAX_SYNC_IDS = 16`. Before the fix the client got exactly one `Offered{16,16}`,
+/// took 16 bodies and closed the sync: the remainder stayed on the node until the **next**
+/// `sync_propagation` call, and there was no way to learn of it — `available` was computed
+/// from the already truncated list, so '16 of 18' and '16 of 16' looked
+/// the same. Now there are two pages, and both are exact numbers: `(16,16)` and `(2,2)`.
 ///
-/// # Контрфакт
+/// # Counterfactual
 ///
-/// Он в самих числах: сцена отличается от контрольной (тест выше, очередь на 2
-/// конверта — одна неполная страница, продолжения нет) ровно глубиной очереди.
-/// Если продолжение не работает, второе `Offered` не приходит вовсе и тест
-/// висит на 16 телах из 18; если нода не сдвигает страницу (не исключает
-/// летящее по Link'у), второе `Offered` приходит как `{16,0}` — те же 16 id, и
-/// клиент честно завершает синк, не запросив ничего нового. Оба провала
-/// различимы по значениям, а не по факту падения.
+/// It is in the numbers themselves: the scene differs from the control (the test above,
+/// a queue of 2
+/// envelopes — one incomplete page, no continuation) exactly by the queue depth.
+/// If the continuation does not work, the second `Offered` does not come at all and the test
+/// hangs on 16 bodies out of 18; if the node does not shift the page (does not exclude
+/// what is in flight on the Link), the second `Offered` arrives as `{16,0}`: the same 16 ids, and
+/// the client honestly completes the sync without requesting anything new. Both failures are
+/// distinguishable by values, not by the fact of failing.
 ///
-/// Пуш по-прежнему исполниться не может (B не анонсится, `rate_cap_percent=0`).
+/// The push still cannot run (B is not announced, `rate_cap_percent=0`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
-    /// Глубина очереди: полная страница `MAX_SYNC_IDS` + остаток. Остаток
-    /// маленький намеренно — он проверяет ГРАНИЦУ страницы, а не пропускную
-    /// способность Resource-плеча (её меряет `resource_e2e`).
+    /// Queue depth: a full page `MAX_SYNC_IDS` + the remainder. The remainder
+    /// is deliberately small — it checks the BOUNDARY of the page, not the throughput
+    /// of the Resource leg (that is measured by `resource_e2e`).
     const QUEUE_DEPTH: usize = 18;
-    /// Потолок одного ответа. Дублировать
-    /// `min_node::propagation_sync::MAX_SYNC_IDS` числом нельзя — тест обязан
-    /// падать, если потолок изменится, а не молча проверять «какие-то две
-    /// страницы».
+    /// The ceiling of one response. Duplicating
+    /// `min_node::propagation_sync::MAX_SYNC_IDS` as a number is not allowed — the test must
+    /// fail if the ceiling changes, rather than silently checking 'some two
+    /// pages'.
     const PAGE: u32 = min_node::propagation_sync::MAX_SYNC_IDS as u32;
 
     let drained = drain_seeded_queue(QUEUE_DEPTH, "deep").await;
@@ -533,7 +534,7 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
         .await
         .expect("B услышал propagation-визитку C");
 
-    // РОВНО ОДНА команда синка на всю очередь — в этом и вся правка.
+    // EXACTLY ONE sync command for the whole queue — that is the whole fix.
     let started = tokio::time::Instant::now();
     cmd_tx
         .send(NodeCommand::SyncPropagation)

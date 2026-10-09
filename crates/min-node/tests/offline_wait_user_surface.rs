@@ -1,56 +1,57 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `PREKEY-NO-USER-SURFACE` + `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`:
-//! **что видно СНАРУЖИ, пока письмо ждёт адресата, и ПОЧЕМУ оно ждёт.**
+//! **What is visible OUTSIDE while the message waits for the recipient, and WHY it waits.**
 //!
-//! Запись бэклога говорит: «пре-ключа нет, письмо ждёт возвращения адресата»
-//! видно только в логе и счётчике `offline_seal_no_prekey`, а наружу это
-//! обычный `Queued`. Прибор проверяет ровно это утверждение и заодно — цену
-//! той формулировки, в которой оно сказано.
+//! The backlog entry says: 'no prekey, the message waits for the recipient to come back'
+//! is visible only in the log and in the `offline_seal_no_prekey` counter, and outwardly it
+//! is a plain `Queued`. The instrument checks exactly this claim and, at the same time, the cost
+//! of the wording in which it is stated.
 //!
-//! # Сцена
+//! # Scene
 //!
-//! Взята готовая двухузловая сцена `propagation_upload_reject_e2e`: A —
-//! клиент, C — propagation-нода (впустила A в `allow_unstamped_from`, чтобы
-//! PoW не участвовал в замере), B — адресат, которого в сети НЕТ ни разу.
-//! Единственный путь сообщения — офлайн-плечо, и оно либо собирается, либо
-//! честно отказывается.
+//! Takes the ready-made two-node scene `propagation_upload_reject_e2e`: A is the
+//! client, C is the propagation node (it admits A via `allow_unstamped_from`, so that
+//! PoW does not take part in the measurement), B is the recipient, who is NEVER on the network.
+//! The only message path is the offline arm, and it either assembles or
+//! honestly declines.
 //!
-//! # Одна ось на шесть положений
+//! # One axis for six positions
 //!
-//! Базовая рука [`Arm::Ready`] — плечо собирается. Каждая из пяти остальных
-//! убирает из неё РОВНО ОДИН пререквизит, и вместе они перечисляют все пять
-//! причин отказа (`OfflineDecline`):
+//! The base arm [`Arm::Ready`] is the arm that assembles. Each of the other five
+//! removes EXACTLY ONE prerequisite from it, and together they list all five
+//! decline reasons (`OfflineDecline`):
 //!
-//! * [`Arm::NoNode`] — нет propagation-ноды в конфиге. Это **дефолт свежего
-//!   телефона**: `node_dest_hex` по умолчанию `None`
-//!   (`config.rs`), а Android пишет его в `config.toml` только когда
-//!   пользователь вручную вставил адрес узла (`NodeConfig.toml`).
-//! * [`Arm::NodeUnreachable`] — нода названа адресом, который никто не анонсит.
-//! * [`Arm::NodeDeclines`] — нода слышна и сказала визиткой «почту не храню».
-//! * [`Arm::RecipientUnknown`] — об адресате не известно ключей.
-//! * [`Arm::NoPrekey`] — нода есть, а офлайн пре-ключа адресата нет. Это
-//!   случай, который называет запись.
+//! * [`Arm::NoNode`] — there is no propagation node in the config. This is the **default of a fresh
+//!   phone**: `node_dest_hex` defaults to `None`
+//!   (`config.rs`), and Android writes it to `config.toml` only when
+//!   the user manually pasted the node address (`NodeConfig.toml`).
+//! * [`Arm::NodeUnreachable`] — the node is named by an address that nobody announces.
+//! * [`Arm::NodeDeclines`] — the node is audible and said in its card 'I do not store mail'.
+//! * [`Arm::RecipientUnknown`] — no keys are known for the recipient.
+//! * [`Arm::NoPrekey`] — the node exists, but the recipient has no offline prekey. This is
+//!   the case the backlog entry names.
 //!
-//! Всё остальное у шести рук совпадает, включая TCP-соединение A→C и ожидание
-//! propagation-визитки C: снимается один рычаг, а не сцена.
+//! Everything else is the same across the six arms, including the TCP connection A→C and the wait
+//! for C's propagation card: one lever is removed, not the scene.
 //!
-//! Порядок рук — порядок проверок в `offline_target`, и он существен. Причины
-//! проверяются цепочкой, ранняя маскирует поздние: чтобы рука `NoPrekey`
-//! мерила пре-ключ, все предыдущие пререквизиты обязаны быть на месте.
+//! The arm order is the check order in `offline_target`, and it matters. The reasons
+//! are checked in a chain, and an early one masks the later ones: for the `NoPrekey` arm
+//! to measure the prekey, all earlier prerequisites must be in place.
 //!
-//! # Что именно меряется
+//! # What exactly is measured
 //!
-//! Не «дошло ли», а **что узнал наблюдатель за окном** [`OBSERVE`]: полный
-//! список `SendStatus`, доехавших до UI-канала по нашему `send_id`; статус
-//! строки в БД; **все пять** счётчиков причин отказа. Пять, а не один: ноль в
-//! чужой клетке отвечает на вопрос «какая причина» ровно столько же, сколько
-//! ненулевое число в своей, и приёмка — «ненулевой ровно один» — без остальных
-//! четырёх не формулируется. Базовая рука в наборе обязательна: она
-//! показывает, что канал вообще способен доносить разные исходы.
+//! Not 'whether it arrived', but **what the observer learned during the window**
+//! [`OBSERVE`]: the full
+//! list of `SendStatus` values that reached the UI channel for our `send_id`; the status
+//! of the row in the DB; **all five** decline-reason counters. Five, not one: a zero in
+//! another cell answers the question 'which reason' exactly as much as
+//! a non-zero number in its own, and the acceptance 'exactly one non-zero' cannot be
+//! stated without the other four. The base arm in the set is mandatory: it
+//! shows that the channel is capable of carrying different outcomes at all.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of the file (binary/example/test), not a
+// debug trace. The rule 'only tracing in libraries' (workspace lint
+// print_stdout) does not apply to it, so it is lifted locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::sync::Arc;
@@ -68,43 +69,43 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Окно наблюдения после команды отправки. Базовая рука укладывается в ~4 с
-/// (замер соседней сцены `propagation_upload_reject_e2e`), поэтому 12 с — ×3
-/// запаса для неё и одновременно больше десяти тиков очереди для отказных:
-/// «событий не было» проверяемо только временем.
+/// The observation window after the send command. The base arm fits in ~4 s
+/// (measured on the neighbouring scene `propagation_upload_reject_e2e`), so 12 s is ×3
+/// the margin for it and at the same time more than ten queue ticks for the decline arms:
+/// 'no events happened' is checkable only by time.
 const OBSERVE: Duration = Duration::from_secs(12);
 
-/// Тестовая цена PoW. Ни одна рука её не платит (`upload_auth = identify`),
-/// но нода обязана быть настроена осмысленно.
+/// Test PoW cost. No arm pays it (`upload_auth = identify`),
+/// but the node must still be configured sensibly.
 const UPLOAD_STAMP_COST: u32 = 4;
 
-/// Положение единственного рычага сцены.
+/// Position of the scene's single lever.
 ///
-/// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: рук стало шесть, по одной на
-/// каждую причину отказа плюс базовая. Порядок вариантов — порядок проверок в
-/// `offline_target`, и он существен: ранняя причина маскирует поздние, так что
-/// «убрать ровно один пререквизит» для поздней руки значит оставить все ранние
-/// на месте.
+/// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: there are now six arms, one for each
+/// decline reason plus the base. The variant order is the check order in
+/// `offline_target`, and it matters: an early reason masks the later ones, so
+/// 'remove exactly one prerequisite' for a late arm means keeping all the early ones
+/// in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Arm {
-    /// Базовая: нода настроена, слышна, принимает почту; адресат известен, и
-    /// офлайн пре-ключ у него есть.
+    /// Base: the node is configured, audible and accepts mail; the recipient is known, and
+    /// it has an offline prekey.
     Ready,
-    /// Из базовой убрана нода — дефолт свежей установки.
+    /// The node is removed from the base — the default of a fresh install.
     NoNode,
-    /// Нода названа адресом, который в сети никто не анонсит.
+    /// The node is named by an address that nobody on the network announces.
     NodeUnreachable,
-    /// Нода слышна и объявила в визитке, что почту не хранит.
+    /// The node is audible and declared in its card that it does not store mail.
     NodeDeclines,
-    /// Об адресате не известно даже ключей — записи в адресной книге нет.
+    /// Not even keys are known for the recipient — there is no entry in the address book.
     RecipientUnknown,
-    /// Из базовой убран пре-ключ — случай, который называет запись.
+    /// The prekey is removed from the base — the case the backlog entry names.
     NoPrekey,
 }
 
 impl Arm {
-    /// Имя счётчика, который рука обязана поднять. `None` у базовой: у неё
-    /// плечо собирается, и подниматься не должно ничему.
+    /// Name of the counter the arm must raise. `None` for the base: it
+    /// assembles, and nothing should be raised.
     fn expected(self) -> Option<&'static str> {
         match self {
             Arm::Ready => None,
@@ -115,7 +116,7 @@ impl Arm {
             Arm::NoPrekey => Some("no_prekey"),
         }
     }
-    /// Адрес ноды в конфиге A: настоящий C, никем не анонсированный или никакой.
+    /// The node address in A's config: the real C, not announced by anyone, or none.
     fn node_dest_hex(self, real: &str, unheard: &str) -> Option<String> {
         match self {
             Arm::NoNode => None,
@@ -123,8 +124,8 @@ impl Arm {
             _ => Some(real.to_string()),
         }
     }
-    /// Хранит ли C чужую почту. Флаг едет в её PN-визитке, поэтому A узнаёт
-    /// отказ из эфира, а не из своего конфига.
+    /// Whether C stores others' mail. The flag travels in its PN card, so A learns
+    /// of the refusal over the air, not from its own config.
     fn node_stores_mail(self) -> bool {
         self != Arm::NodeDeclines
     }
@@ -136,7 +137,7 @@ impl Arm {
     }
 }
 
-/// Пять счётчиков причин на конец окна — в порядке проверок `offline_target`.
+/// The five reason counters at the end of the window — in the check order of `offline_target`.
 type Declines = [(&'static str, u64); 5];
 
 fn declines_of(s: &min_node::MetricsSnapshot) -> Declines {
@@ -149,22 +150,22 @@ fn declines_of(s: &min_node::MetricsSnapshot) -> Declines {
     ]
 }
 
-/// Что узнал наблюдатель за окном.
+/// What the observer learned during the window.
 #[derive(Debug)]
 struct Seen {
-    /// Все `SendStatus` по нашему `send_id`, по порядку прихода.
+    /// All `SendStatus` values for our `send_id`, in arrival order.
     statuses: Vec<&'static str>,
-    /// Статус строки очереди у A после окна — то, что переживёт перезапуск.
+    /// The queue row status at A after the window — what survives a restart.
     outbox_status: Option<min_store::outbox::Status>,
-    /// Все пять счётчиков причин на конец окна. Пятью, а не одним, потому
-    /// что вопрос руки — «какая причина», и ноль в чужой клетке отвечает на
-    /// него ровно столько же, сколько ненулевое число в своей.
+    /// All five reason counters at the end of the window. Five, not one, because
+    /// the arm's question is 'which reason', and a zero in another cell answers
+    /// it exactly as much as a non-zero number in its own.
     declines: Declines,
-    /// Сколько конвертов для B легло в очередь ноды C.
+    /// How many envelopes for B landed in node C's queue.
     stored_for_bob: usize,
 }
 
-/// Имя варианта — сравнивать наблюдения, а не разбирать полезную нагрузку.
+/// The variant name: compare observations, rather than parse the payload.
 fn name(s: &SendStatus) -> &'static str {
     match s {
         SendStatus::Queued => "Queued",
@@ -192,9 +193,9 @@ async fn observe(arm: Arm) -> Seen {
         .unwrap()
         .hash();
 
-    // Адрес, который в сети не анонсит никто: рычаг руки `NodeUnreachable`.
-    // Личность настоящая, просто её узел не поднят — так путь к ней не
-    // появится ни от кого, включая релеи.
+    // An address that nobody on the network announces: the lever of the `NodeUnreachable` arm.
+    // The identity is real, its node is just not up — so no path to it
+    // appears from anyone, including relays.
     let unheard = Destination::single_input(
         &PrivateIdentity::generate().public(),
         "lxmf",
@@ -203,7 +204,7 @@ async fn observe(arm: Arm) -> Seen {
     .unwrap()
     .hash;
 
-    // --- C: propagation-нода. Рычаг у неё один — хранит ли она почту ---
+    // --- C: the propagation node. It has one lever — whether it stores mail ---
     let c_db = tmp_db("c");
     let mut c_config = Config::default();
     c_config.announce.self_interval_secs = 1;
@@ -230,7 +231,7 @@ async fn observe(arm: Arm) -> Seen {
     };
     let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
 
-    // --- A: клиент. Знает B по визитке; пре-ключ — рычаг. ---
+    // --- A: the client. Knows B by card; the prekey is the lever. ---
     let a_db = tmp_db("a");
     if arm.recipient_known() {
         let s = Store::open(&a_db, None).unwrap();
@@ -283,10 +284,10 @@ async fn observe(arm: Arm) -> Seen {
         .expect("A connect to C");
     let ja = tokio::spawn(async move { node_loop(a_client, ctx_a).await });
 
-    // Ждём визитку C во ВСЕХ руках, включая те, где A на неё не смотрит:
-    // снимается рычаг руки, а не готовность сцены. Визитку C шлёт по
-    // `my_propagation_dest`, а флаг «храню почту» кладёт в неё содержимым, —
-    // поэтому рука `NodeDeclines` ждёт её ровно так же, как базовая.
+    // Wait for C's card in ALL arms, including those where A does not look at it:
+    // the arm's lever is removed, not the scene's readiness. C sends its card via
+    // `my_propagation_dest`, and it puts the 'store mail' flag into its content, so
+    // the `NodeDeclines` arm waits for it exactly as the base does.
     let wait_prop_announce = async {
         loop {
             match eva_rx.recv().await {
@@ -319,8 +320,8 @@ async fn observe(arm: Arm) -> Seen {
         .await
         .expect("команда отправки ушла в node_loop");
 
-    // Окно выжигается ЦЕЛИКОМ во всех руках: «больше ничего не пришло» —
-    // утверждение о времени, и обрывать его на первом статусе нельзя.
+    // The window is run to completion in ALL arms: 'nothing more arrived' is
+    // a claim about time, and it must not be cut short at the first status.
     let mut statuses: Vec<&'static str> = Vec::new();
     let deadline = tokio::time::Instant::now() + OBSERVE;
     loop {
@@ -368,11 +369,11 @@ async fn observe(arm: Arm) -> Seen {
     }
 }
 
-/// Ровно один счётчик причин ненулевой, и это тот, который назвала рука.
+/// Exactly one reason counter is non-zero, and it is the one the arm named.
 ///
-/// Обязательная приёмка разложения: остаток означал бы, что отказ ушёл мимо
-/// разложения или попал сразу в две клетки. Проверяется на КАЖДОЙ руке,
-/// включая базовую, где ненулевых не должно быть вовсе.
+/// Mandatory acceptance of the decomposition: a remainder would mean that the refusal went past
+/// the decomposition or landed in two cells at once. Checked on EVERY arm,
+/// including the base, where there must be no non-zero counters at all.
 fn only_reason(arm: Arm, seen: &Seen) {
     let hot: Vec<&str> = seen
         .declines
@@ -395,8 +396,8 @@ fn only_reason(arm: Arm, seen: &Seen) {
     }
 }
 
-/// Шесть рук одним блоком: их надо сравнивать друг с другом, а не с числом
-/// в голове, поэтому наблюдения печатаются целиком.
+/// Six arms in one block: they must be compared with each other, not with a number
+/// in one's head, so the observations are printed in full.
 ///
 /// Arms share nothing — each has its own C listener on port 0, its own
 /// stores and identities — so they burn their [`OBSERVE`] windows side by
@@ -419,9 +420,9 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
     println!("рука RecipientUnknown : {unknown:?}");
     println!("рука NoPrekey         : {no_prekey:?}");
 
-    // --- Контроль: канал доносит РАЗНЫЕ исходы --------------------------
-    // Без этой руки совпадение отказных читалось бы как «прибор не смотрит»,
-    // а не как «состояния одинаковы».
+    // --- Control: the channel carries DIFFERENT outcomes ---------------------
+    // Without this arm, a match among the refusals would read as 'the instrument is not looking',
+    // not as 'the states are the same'.
     assert!(
         ready.statuses.contains(&"StoredOnNode"),
         "базовая рука обязана донести исход собравшегося плеча: {ready:?}"
@@ -435,27 +436,27 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
         "плечо собралось — ждать нечего; иначе статус выдавался бы всем подряд: {ready:?}"
     );
 
-    // --- `PREKEY-NO-USER-SURFACE`: состояние выходит наружу -------------
-    // Рука, которую называет запись бэклога.
+    // --- `PREKEY-NO-USER-SURFACE`: the state surfaces outward ---------------
+    // The arm the backlog entry names.
     assert!(
         no_prekey.statuses.contains(&"WaitingForPeer"),
         "«пре-ключа нет» обязано выйти наружу, а не только в лог и счётчик: {no_prekey:?}"
     );
-    // Рука, которой запись НЕ называет, — и она же стоит по умолчанию на
-    // свежем телефоне (`node_dest_hex = None`). До правки обе давали ровно
-    // `["Queued"]`, то есть лечение, привязанное к пре-ключу, этой руке не
-    // досталось бы вовсе.
+    // The arm the entry does NOT name — and it is also the default on a
+    // fresh phone (`node_dest_hex = None`). Before the fix, both gave exactly
+    // `["Queued"]`, so the cure tied to the prekey would not reach this arm
+    // at all.
     assert!(
         no_node.statuses.contains(&"WaitingForPeer"),
         "«ноды нет» — дефолт установки, и ждёт письмо ровно так же: {no_node:?}"
     );
 
-    // --- `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: причина названа -------
-    // До разложения ноль в единственном счётчике читался как «плечо не
-    // отказывало», хотя отказать оно умеет пятью способами. Теперь у каждой
-    // руки своя клетка, и чужие обязаны молчать: ноль в клетке `no_prekey`
-    // на руке `NoNode` — это «до пре-ключа не дошли», и перепутать его с
-    // «с пре-ключами порядок» нельзя, только если считать все пять.
+    // --- `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: the reason is named ---------
+    // Before the decomposition, a zero in the single counter read as 'the arm did not
+    // refuse', although it can refuse in five ways. Now each
+    // arm has its own cell, and the others must stay silent: a zero in the `no_prekey` cell
+    // on the `NoNode` arm means 'never reached the prekey', and it must not be confused with
+    // 'the prekey order is fine'; this is possible only if all five are counted.
     only_reason(Arm::Ready, &ready);
     only_reason(Arm::NoNode, &no_node);
     only_reason(Arm::NodeUnreachable, &unreachable);
@@ -463,8 +464,9 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
     only_reason(Arm::RecipientUnknown, &unknown);
     only_reason(Arm::NoPrekey, &no_prekey);
 
-    // Ни одна отказная рука не должна донести конверт до ноды — иначе рычаг
-    // снял не то, что назван, и счётчик считал бы отказ несостоявшегося плеча.
+    // No decline arm may deliver the envelope to the node — otherwise the lever
+    // removed something other than what is named, and the counter would count the refusal
+    // of an arm that never assembled.
     for (arm, seen) in [
         ("NoNode", &no_node),
         ("NodeUnreachable", &unreachable),
@@ -478,12 +480,12 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
         );
     }
 
-    // --- Долговременная половина ----------------------------------------
-    // Строка остаётся `in_flight` — статуса «ждём адресата» в `outbox.status`
-    // нет и быть не может. Отличает её отметка `waiting_peer_since_ms`,
-    // заведённая `OFFLINE-WAIT-NOT-DURABLE`; здесь пришпилен именно статус,
-    // потому что рука меряет наружную поверхность, а пару «статус + отметка»
-    // разбирают юниты `min-ffi`.
+    // --- The long-term half ----------------------------------------
+    // The row stays `in_flight` — a 'waiting for recipient' status in `outbox.status`
+    // does not exist and cannot. It is told apart by the marker `waiting_peer_since_ms`,
+    // set up by `OFFLINE-WAIT-NOT-DURABLE`; here the status itself is pinned,
+    // because the arm measures the outward surface, and the pair 'status + marker'
+    // is parsed by the `min-ffi` unit tests.
     assert_eq!(
         no_node.outbox_status,
         Some(min_store::outbox::Status::InFlight),

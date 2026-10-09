@@ -1,41 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S1 S5 — 2-node loopback integ-test для receive-side обработки
-//! restore-LR с чужим `restore_marker`'ом.
+//! A-S1 S5 — 2-node loopback integ test for the receive-side handling of
+//! restore-LR with a foreign `restore_marker`.
 //!
-//! ## Что проверяется и почему это ровно наоборот прежнего
+//! ## What is checked, and why this is exactly the opposite of the former behaviour
 //!
-//! Этот тест писался как проверка drift-detection: responder, получив
-//! `LinkRequest` с `restore_marker { epoch = наш, fingerprint = испорченный }`,
-//! эмитил `NodeEvent::SessionDesyncDetected` для UI-prompt'а.
+//! This test was written as a drift-detection check: the responder, on receiving
+//! a `LinkRequest` with `restore_marker { epoch = ours, fingerprint = corrupted }`,
+//! emitted `NodeEvent::SessionDesyncDetected` for the UI prompt.
 //!
-//! A-S1-RESTORE-SCAN-PREAUTH: сценарий теста и есть эксплойт. «Инициатор»
-//! здесь — свежий TCP-клиент, который НИЧЕГО не доказал: он не участник
-//! сессии, у него нет ключей Alice, он лишь прислал 24 байта. `LinkRequest`
-//! в принципе не несёт долговременной идентичности инициатора
-//! (`link_initiator.rs` кладёт в оба ключевых поля свежий
-//! `PrivateIdentity::generate()`), а `epoch` — маленькое целое, подбираемое
-//! перебором. Прежнее поведение означало: любой сосед по интерфейсу поднимает
-//! пользователю диалог «сессия с Alice разъехалась», а `ResetRatchet` по
-//! этому диалогу сносит ИСПРАВНУЮ сессию.
+//! A-S1-RESTORE-SCAN-PREAUTH: the test scenario is itself the exploit. The 'initiator'
+//! here is a fresh TCP client that proved NOTHING: it is not a participant in the
+//! session, it has no Alice keys, it merely sent 24 bytes. A `LinkRequest`
+//! in principle carries no long-term identity of the initiator
+//! (`link_initiator.rs` puts a fresh `PrivateIdentity::generate()` into both key fields),
+//! and `epoch` is a small integer, guessable by brute force. The former behaviour meant that
+//! any neighbour on the interface raises a dialog for the user, 'the session with Alice
+//! diverged', and `ResetRatchet` from this dialog tears down a session that is fine.
+//! That is, a HEALTHY session.
 //!
-//! Поэтому теперь тест утверждает обратное: B остаётся молчаливым — ни на
-//! wire (LP не отправляется), ни в UI (события нет).
+//! Therefore the test now asserts the opposite: B stays silent — neither on the
+//! wire (no LP is sent), nor in the UI (no event).
 //!
-//! ## Сценарий
+//! ## Scenario
 //!
-//! 1. Поднять node-B (responder) + node-A (initiator) поверх loopback-TCP.
-//! 2. Дождаться mutual `AnnounceReceived` (path HIT обеих сторон).
-//! 3. Alice инициирует `EstablishSecureSession{bob}`; обе стороны видят
-//!    `SecureSessionEstablished` (save-before-emit инвариант доказан в
-//!    `ratchet_session.rs:430-433` и `:493`).
-//! 4. Cancel node-A; дождаться join_a finish → DB-файл Alice свободен.
-//! 5. Открыть Alice's `Store` напрямую с диска, прочитать `mls_state[bob_dest]`,
-//!    rebuild `Session::from_snapshot`, взять `state_fingerprint`.
-//! 6. Создать `LinkRequest` с `restore_marker { epoch=real_epoch,
-//!    fingerprint = real_fp XOR 0xFF[0] }` — broadcast'нуть его свежим
-//!    `TcpClient` к B.
-//! 7. Assert: B НЕ эмитит `SessionDesyncDetected`, и B сохраняет исправную
-//!    persisted-сессию с Alice (её никто не подтолкнул удалить).
+//! 1. Bring up node-B (responder) + node-A (initiator) over loopback TCP.
+//! 2. Wait for a mutual `AnnounceReceived` (path HIT on both sides).
+//! 3. Alice initiates `EstablishSecureSession{bob}`; both sides see
+//!    `SecureSessionEstablished` (the save-before-emit invariant is proven in
+//!    `ratchet_session.rs:430-433` and `:493`).
+//! 4. Cancel node-A; wait for join_a to finish → Alice's DB file is free.
+//! 5. Open Alice's `Store` directly from disk, read `mls_state[bob_dest]`,
+//!    rebuild `Session::from_snapshot`, take `state_fingerprint`.
+//! 6. Create a `LinkRequest` with `restore_marker { epoch=real_epoch,
+//!    fingerprint = real_fp XOR 0xFF[0] }` — broadcast it via a fresh
+//!    `TcpClient` to B.
+//! 7. Assert: B does NOT emit `SessionDesyncDetected`, and B keeps the healthy
+//!    persisted session with Alice (nobody nudged it to delete).
 
 use min_identity::ADDRESS_LEN;
 use std::time::Duration;
@@ -78,8 +78,8 @@ enum BMsg {
     },
 }
 
-/// Сообщения коллектора node-B для happy-resume теста (S3c). Отдельный enum
-/// от [`BMsg`] — расширение общего сломало бы exhaustive-match drift-теста.
+/// Messages of the node-B collector for the happy-resume test (S3c). A separate enum
+/// from [`BMsg`] — extending the shared one would break the exhaustive match of the drift test.
 #[derive(Debug)]
 enum B2Msg {
     AliceAnnounced,
@@ -96,29 +96,29 @@ enum B2Msg {
     },
 }
 
-/// A-S1 S3c (S5 happy-path): restart node-A → re-establish через restore-LR →
-/// обе стороны resume'ят persisted session БЕЗ BUNDLE, затем secure app-message
-/// проходит через возобновлённый ratchet.
+/// A-S1 S3c (S5 happy path): restart node-A → re-establish via restore-LR →
+/// both sides resume the persisted session WITHOUT BUNDLE, then a secure app message
+/// passes through the resumed ratchet.
 ///
-/// ## Сценарий
-/// 1. Establish A↔B (vanilla BUNDLE) — обе видят `SecureSessionEstablished`,
-///    persist'ят `mls_state`.
-/// 2. Cancel node-A, дождаться join → DB Alice свободна; persisted session жива.
-/// 3. **Restart** node-A: свежий client + `Store::open(тот же alice_db)`.
-/// 4. Re-announce → Alice снова видит path HIT bob, bob снова alice-announce.
-/// 5. `EstablishSecureSession{bob}` снова → теперь restore-режим (store держит
+/// ## Scenario
+/// 1. Establish A↔B (vanilla BUNDLE) — both see `SecureSessionEstablished`,
+///    persist `mls_state`.
+/// 2. Cancel node-A, wait for join → Alice's DB is free; persisted session alive.
+/// 3. **Restart** node-A: fresh client + `Store::open(same alice_db)`.
+/// 4. Re-announce → Alice again sees path HIT bob, bob again gets alice-announce.
+/// 5. `EstablishSecureSession{bob}` again → now restore mode (the store keeps the
 ///    session) → restore-LR.
-/// 6. Assert обе стороны `SecureSessionEstablished` **в пределах < RATCHET_LINK_
-///    TTL** (resume near-instant; vanilla-fallback занял бы > 10s ⇒ tight timeout
-///    = доказательство resume-пути, а не timeout→BUNDLE).
+/// 6. Assert both sides `SecureSessionEstablished` **within < RATCHET_LINK_
+///    TTL** (resume is near-instant; vanilla fallback would take > 10s ⇒ tight timeout
+///    = proof of the resume path, not timeout→BUNDLE).
 /// 7. `SendLxmfSecure` Alice→Bob → bob `LxmfReceived` byte-equal + verified ⇒
-///    возобновлённый MLS-ratchet шифрует/дешифрует корректно.
+///    the resumed MLS ratchet encrypts/decrypts correctly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_then_restore_lr_resumes_session_no_bundle() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    // PrivateIdentity не Clone — захватываем приватные байты, чтобы воссоздать
-    // ту же identity для node-A после рестарта (mirror загрузки .identity с диска).
+    // PrivateIdentity is not Clone — we capture the private bytes to recreate
+    // the same identity for node-A after the restart (mirrors loading .identity from disk).
     let alice_priv: [u8; 64] = *alice.private_bytes();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
@@ -126,7 +126,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     let bob_dest_hash = bob_lxmf.hash;
     let alice_db = tmp_db("a-resume");
 
-    // --- node-B (responder, server) — живёт весь тест ---
+    // --- node-B (responder, server) — lives for the whole test ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let bob_addr = server.local_addr.to_string();
     let store_b = Store::open(tmp_db("b-resume"), None).unwrap();
@@ -177,7 +177,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         }
     });
 
-    // Хелпер: дождаться от node-A событие SecureSessionEstablished{bob, Initiator}.
+    // Helper: wait from node-A for the SecureSessionEstablished{bob, Initiator} event.
     async fn wait_alice_established(
         rx: &mut mpsc::Receiver<NodeEvent>,
         bob_dest_hash: [u8; ADDRESS_LEN],
@@ -231,7 +231,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         }
     }
 
-    // ===== Phase 1: первичный establish (vanilla BUNDLE) =====
+    // ===== Phase 1: initial establish (vanilla BUNDLE) =====
     let alice_client = connect_persistent(&bob_addr, None)
         .await
         .expect("alice connect #1");
@@ -260,7 +260,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     )
     .await
     .expect("path HIT bob #1");
-    // Bob должен знать alice (identity-binding precond для verify).
+    // Bob must know alice (identity-binding precondition for verify).
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             match b_rx.recv().await {
@@ -292,12 +292,12 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     .await
     .expect("bob Established #1 (vanilla)");
 
-    // ===== Phase 2: cancel node-A (persisted session остаётся на диске) =====
+    // ===== Phase 2: cancel node-A (the persisted session stays on disk) =====
     cancel_a.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(10), join_a)
         .await
         .expect("node-A join after cancel");
-    // Sanity: alice persisted session с bob есть на диске.
+    // Sanity: alice's persisted session with bob exists on disk.
     {
         let ro = Store::open(&alice_db, None).expect("reopen alice");
         assert!(
@@ -306,7 +306,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         );
     }
 
-    // ===== Phase 3: RESTART node-A на том же store → restore-режим =====
+    // ===== Phase 3: RESTART node-A on the same store → restore mode =====
     let alice_client2 = connect_persistent(&bob_addr, None)
         .await
         .expect("alice connect #2 (restart)");
@@ -343,10 +343,10 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         .await
         .unwrap();
 
-    // Tight timeout: resume = near-instant (один LR/LP round-trip). Если бы
-    // restore НЕ сматчился, initiator ждал бы RATCHET_LINK_TTL (10s) и только
-    // потом fallback'нулся на vanilla → Established пришёл бы > 10s. Окно 9s ⇒
-    // прохождение доказывает resume-путь (S3c), а не timeout→BUNDLE.
+    // Tight timeout: resume = near-instant (one LR/LP round-trip). If the
+    // restore did NOT match, the initiator would wait RATCHET_LINK_TTL (10s) and only
+    // then fall back to vanilla → Established would arrive > 10s. A 9s window ⇒
+    // passing proves the resume path (S3c), not timeout→BUNDLE.
     tokio::time::timeout(
         Duration::from_secs(9),
         wait_alice_established(&mut eva_rx2, bob_dest_hash),
@@ -360,7 +360,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
     .await
     .expect("bob Established #2 via RESUME");
 
-    // ===== Phase 4: secure app-message через возобновлённый ratchet =====
+    // ===== Phase 4: secure app message through the resumed ratchet =====
     let secure_content = b"resumed-session message";
     cmd_tx2
         .send(NodeCommand::SendLxmfSecure {
@@ -414,7 +414,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
-    // Захватить long-term public до move bob в ctx_b — нужен для restore-LR.
+    // Capture the long-term public key before moving bob into ctx_b — needed for restore-LR.
     let bob_long_term_pub = bob.public().to_bytes();
 
     let alice_db = tmp_db("a");
@@ -507,7 +507,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
     };
     let join_a = tokio::spawn(async move { node_loop(alice_client, ctx_a).await });
 
-    // 1. Alice ждёт path HIT к Bob.
+    // 1. Alice waits for path HIT to Bob.
     let saw_bob = async {
         loop {
             match eva_rx.recv().await {
@@ -523,7 +523,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         .await
         .expect("path HIT bob");
 
-    // 2. Bob ждёт announce от Alice (identity-binding precond).
+    // 2. Bob waits for an announce from Alice (identity-binding precondition).
     let saw_alice = async {
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
@@ -541,7 +541,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         .await
         .expect("alice announce принят bob'ом");
 
-    // 3. Alice инициирует secure session.
+    // 3. Alice initiates a secure session.
     cmd_tx
         .send(NodeCommand::EstablishSecureSession {
             dest_hash: bob_dest_hash,
@@ -549,7 +549,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         .await
         .unwrap();
 
-    // 4. Alice видит SecureSessionEstablished (Initiator role).
+    // 4. Alice sees SecureSessionEstablished (Initiator role).
     let alice_established = async {
         loop {
             match eva_rx.recv().await {
@@ -571,7 +571,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         .await
         .expect("alice SecureSessionEstablished");
 
-    // 4b. Bob видит SecureSessionEstablished (Responder role).
+    // 4b. Bob sees SecureSessionEstablished (Responder role).
     let bob_established = async {
         loop {
             match b_rx.recv().await {
@@ -595,14 +595,14 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         .await
         .expect("bob SecureSessionEstablished");
 
-    // 5. Cancel node-A — освобождает alice's DB файл.
+    // 5. Cancel node-A — frees alice's DB file.
     cancel_a.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(10), join_a)
         .await
         .expect("node-A join after cancel");
 
-    // 6. Прочитать alice's mls_state[bob_dest] напрямую с диска,
-    //    rebuild Session, взять state_fingerprint.
+    // 6. Read alice's mls_state[bob_dest] directly from disk,
+    //    rebuild Session, take state_fingerprint.
     let store_a_ro = Store::open(&alice_db, None).expect("reopen alice store");
     let row = store_a_ro
         .mls_state_load(&bob_dest_hash)
@@ -612,9 +612,9 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
     let real_fp = sess.state_fingerprint();
     drop(store_a_ro);
 
-    // 7. Build corrupted restore-LR: epoch правильный, fingerprint XOR'нут.
-    //    Ровно то, что подделает посторонний: epoch перебирается, fingerprint
-    //    не угадывается — значит доказательства нет и сигнала быть не должно.
+    // 7. Build a corrupted restore-LR: epoch correct, fingerprint XOR'ed.
+    //    Exactly what a stranger would forge: the epoch is enumerable, the fingerprint
+    //    is not guessable — so there is no proof and no signal should appear.
     let mut bad_fingerprint = [0u8; 16];
     bad_fingerprint.copy_from_slice(&real_fp.fingerprint);
     bad_fingerprint[0] ^= 0xFF;
@@ -625,8 +625,8 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
     // Dest = bob's lxmf destination hash, responder long-term = bob's identity.
     let built = build_restore_link_request(bob_dest_hash, bob_long_term_pub, corrupted);
 
-    // 8. Открыть свежий TCP-клиент к Bob, отправить broken restore-LR.
-    //    (alice's old client помер вместе с join_a.)
+    // 8. Open a fresh TCP client to Bob, send the broken restore-LR.
+    //    (alice's old client died together with join_a.)
     let fake_client = connect_persistent(&bob_addr, None)
         .await
         .expect("fake-initiator connect");
@@ -636,9 +636,9 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         .await
         .expect("send restore-LR");
 
-    // 9. Assert: bob МОЛЧИТ. Ждём окна, заведомо большего, чем прежний путь
-    //    (там событие приходило сразу по разбору LR) — и ловим Desync как
-    //    провал теста, а не как ожидаемый результат.
+    // 9. Assert: bob STAYS SILENT. We wait for a window clearly larger than the old path
+    //    (there the event arrived right after parsing the LR) — and we catch Desync as
+    //    a test failure, not as an expected result.
     let desync = async {
         loop {
             match b_rx.recv().await {
@@ -667,13 +667,13 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         );
     }
 
-    // Shutdown node-B — освобождает его DB-файл для проверки ниже.
+    // Shut down node-B — frees its DB file for the check below.
     drop(fake_client);
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
     bcoll.abort();
 
-    // 10. И сессия на месте: подсказывать пользователю нечего, удалять нечего.
+    // 10. And the session is in place: there is nothing to suggest to the user, nothing to delete.
     let store_b_ro = Store::open(&bob_db, None).expect("reopen bob store");
     let row = store_b_ro
         .mls_state_load(&alice_dest_hash)
