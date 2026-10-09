@@ -56,10 +56,10 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * GROUP-FS F11-S5: минимальный экран чата MLS-группы. LazyColumn сообщений +
- * композер. Persist-cross-restart есть: `groupHistory` FFI поверх
- * `group_inbox` подгружается в `state.groupMessages[gid]` при открытии.
- * Member list / admin actions — F11-S6 (overflow в header).
+ * GROUP-FS F11-S5: a minimal chat screen for an MLS group. LazyColumn of messages +
+ * composer. Persistence across restart exists: `groupHistory` FFI over
+ * `group_inbox` is loaded into `state.groupMessages[gid]` on opening.
+ * Member list / admin actions — F11-S6 (overflow in the header).
  *
  * Source-of-truth: `state.groupMessages[gid]` (mirror channelPosts).
  */
@@ -78,33 +78,33 @@ fun GroupChatScreen(
     var showAddMember by remember { mutableStateOf(false) }
     // GROUP-ROLES S7: members+roles sheet.
     var showMembers by remember { mutableStateOf(false) }
-    // F8 S4: state-флаги для Remove + Leave диалогов.
+    // F8 S4: state flags for the Remove + Leave dialogs.
     var showRemoveMember by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
-    // F11 S3 / F10 admin-block: separate-флаги для Block + Unblock диалогов.
+    // F11 S3 / F10 admin-block: separate flags for the Block + Unblock dialogs.
     var showBlockMember by remember { mutableStateOf(false) }
     var showUnblockMember by remember { mutableStateOf(false) }
-    // F10 S4b: показ свежего invite-QR.
+    // F10 S4b: show the fresh invite QR.
     var showInviteQr by remember { mutableStateOf(false) }
-    // TASK-182 п. 13: «Без уведомлений» for this group.
+    // TASK-182 item 13: "Without notifications" for this group.
     var muted by remember(gid) { mutableStateOf(nodeVm.isChatMuted(FeedItem.groupKey(gid))) }
-    // F11-S6: только owner/admin может приглашать. На welcomed-нам пути роль
-    // Member (см. GroupReducer) — соответствующие пункты прячем.
-    // GROUP-ROLES S7: своя роль авторитетна (GroupRolesSnapshot синкает её в
-    // GroupStore). canInvite учитывает openness: Member вправе инвайтить лишь
-    // в open-группе. Rust enforce'ит повторно в любом случае.
+    // F11-S6: only the owner/admin may invite. On the welcomed-us path the role is
+    // Member (see GroupReducer) — the corresponding items are hidden.
+    // GROUP-ROLES S7: one's own role is authoritative (GroupRolesSnapshot syncs it into
+    // GroupStore). canInvite takes openness into account: a Member may invite only
+    // in an open group. Rust enforces it again in any case.
     val role = remember(gid, state.groups, state.groupMemberRoles) { nodeVm.groupRole(gid) }
     val groupIsOpen = state.groupOpen[gid] ?: false
     // The roles snapshot also says whether only the inviter has
     // confirmed this group; ask for it when the chat opens.
     LaunchedEffect(gid) { nodeVm.loadGroupRoles(gid) }
     val canInvite = org.min.android.GroupPerms.canInvite(role, groupIsOpen)
-    // F8 S4: после GroupLeft event NodeViewModel выкидывает gid из
-    // state.groups — это сигнал navigate-back. Защита от false-positive
-    // на initial composition (state.groups ещё пуст / gid не успел
-    // подтянуться): запоминаем «группа хотя бы раз появлялась»
-    // — только после этого триггерим onBack(). Без этого track-flag'а
-    // юзер с ровно одной группой залипает после leave (advisor F8 fix).
+    // F8 S4: after the GroupLeft event NodeViewModel removes the gid from
+    // state.groups — this is the navigate-back signal. A guard against a false positive
+    // on the initial composition (state.groups is still empty / the gid has not yet
+    // come up): we remember "the group has appeared at least once"
+    // — only after that do we trigger onBack(). Without this tracking flag
+    // a user with exactly one group gets stuck after leaving (advisor F8 fix).
     val groupStillExists = state.groups.any { it.groupIdHex == gid }
     var hasBeenPresent by remember { mutableStateOf(false) }
     LaunchedEffect(groupStillExists) {
@@ -112,9 +112,9 @@ fun GroupChatScreen(
         if (hasBeenPresent && !groupStillExists) onBack()
     }
 
-    // FT-net4-6: открытие клавиатуры доводит список до низа. Padding НЕ
-    // трогаем (root уже инсетит safeDrawing вместе с ime — иначе пустая
-    // полоса, FT-net bug-3).
+    // FT-net4-6: opening the keyboard brings the list to the bottom. Padding is NOT
+    // touched (the root already insets safeDrawing together with ime — otherwise an empty
+    // strip, FT-net bug-3).
     // TASK-190: new messages are followed only from the bottom or when mine;
     // the first open jumps instead of animating through the history.
     FollowNewest(
@@ -128,9 +128,9 @@ fun GroupChatScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        // FT-net bug-3: ime/nav-инсеты НЕ здесь — root инсетит safeDrawing
-        // вместе с клавиатурой (TASK-190). Дубль imePadding+navigationBarsPadding
-        // давал пустую полосу (как ChatScreen).
+        // FT-net bug-3: ime/nav insets are NOT here — the root insets safeDrawing
+        // together with the keyboard (TASK-190). A duplicate imePadding+navigationBarsPadding
+        // gave an empty strip (as in ChatScreen).
     ) {
         ScreenHeader(
             title = groupName,
@@ -156,7 +156,7 @@ fun GroupChatScreen(
                     },
                     onAddMember = { showAddMember = true },
                     onInviteQr = {
-                        // F10 S4b: token one-shot; каждый показ — новый QR.
+                        // F10 S4b: token one-shot; each showing is a new QR.
                         nodeVm.generateInviteToken(gid)
                         showInviteQr = true
                     },
@@ -171,9 +171,9 @@ fun GroupChatScreen(
                 )
             },
         )
-        // F11-S2: rejoin-banner. NodeViewModel выставляет rejoinAt=now при
-        // welcomed-Welcome с previousMembership=true (F9 sticky). Owner и
-        // fresh-join не имеют ts ⇒ banner не показывается.
+        // F11-S2: rejoin banner. NodeViewModel sets rejoinAt=now on a
+        // welcomed Welcome with previousMembership=true (F9 sticky). The owner and
+        // a fresh join have no timestamp ⇒ the banner is not shown.
         val rejoinAt = state.groupRejoinAt[gid]
         if (rejoinAt != null) {
             val timeStr = rememberClockTime(rejoinAt)
@@ -211,8 +211,8 @@ fun GroupChatScreen(
     }
 
     if (showAddMember) {
-        // Скрываем уже-членов из списка кандидатов. knownMembers — это
-        // другие; меня самого добавить нельзя (Rust hard-fail на сервер-side).
+        // Hide the already-members from the candidates list. knownMembers are
+        // the others; one cannot add oneself (Rust hard-fails on the server side).
         val knownSet = nodeVm.groupKnownMembers(gid).toSet()
         val candidates = state.chats
             .distinctBy { it.peerHashHex }
@@ -229,10 +229,10 @@ fun GroupChatScreen(
     }
 
     if (showMembers) {
-        // GROUP-ROLES S7: self-строка + известные члены, роли из authoritative
-        // snapshot (`state.groupMemberRoles`, дефолт Member до прихода). Kick =
-        // тот же removeGroupMember (owner/admin remove). loadGroupRoles уже
-        // дёрнут при открытии меню.
+        // GROUP-ROLES S7: the self row + known members, roles from the authoritative
+        // snapshot (`state.groupMemberRoles`, default Member until it arrives). Kick =
+        // the same removeGroupMember (owner/admin remove). loadGroupRoles is already
+        // triggered when the menu is opened.
         val me = nodeVm.selfDestHashHex()?.lowercase()
         val roleMap = state.groupMemberRoles[gid] ?: emptyMap()
         val rows = buildList {
@@ -261,8 +261,8 @@ fun GroupChatScreen(
     }
 
     if (showRemoveMember) {
-        // F8 S4: список ИЗВЕСТНЫХ членов как кандидатов на удаление.
-        // Имена через contactName fallback на hex-prefix (как Bubble).
+        // F8 S4: the list of KNOWN members as candidates for removal.
+        // Names via contactName with a hex-prefix fallback (as in Bubble).
         val members = nodeVm.groupKnownMembers(gid)
             .map { it to (nodeVm.contactName(it) ?: it.take(8)) }
         RemoveGroupMemberDialog(
@@ -282,16 +282,16 @@ fun GroupChatScreen(
             onConfirm = {
                 showLeaveConfirm = false
                 nodeVm.leaveGroup(gid)
-                // nav-back делает LaunchedEffect(groupStillExists), когда
-                // GroupLeft event обновит state.groups.
+                // nav-back is done by LaunchedEffect(groupStillExists), when the
+                // GroupLeft event updates state.groups.
             },
         )
     }
 
     if (showBlockMember) {
-        // F10 S2 / F11 S3: блокируем известных членов И/ИЛИ контактов
-        // (admin-block может быть pre-emptive для не-членов). Тоже из chats:
-        // dedup по peerHashHex, исключаем уже-блокированных и нас самих.
+        // F10 S2 / F11 S3: block the known members AND/OR contacts
+        // (an admin block may be pre-emptive for non-members). Also from chats:
+        // dedup by peerHashHex, excluding the already blocked and ourselves.
         val blockedSet = state.groupBlocked[gid] ?: emptySet()
         val candidates = state.chats
             .distinctBy { it.peerHashHex }
@@ -365,8 +365,8 @@ private fun GroupChatMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
     ) {
-        // GROUP-ROLES S7: «Участники» виден всем (просмотр ролей);
-        // действия внутри гейтятся по своей роли.
+        // GROUP-ROLES S7: "Members" is visible to everyone (viewing roles);
+        // actions inside are gated by one's own role.
         DropdownMenuItem(
             text = { Text(stringResource(R.string.group_members_title)) },
             leadingIcon = { MenuIcon(MinIcons.Users) },
@@ -540,11 +540,11 @@ private fun RemoveGroupMemberDialog(
 }
 
 /**
- * GROUP-ROLES S7: список членов группы с ролями (authoritative snapshot) и
- * affordances. `members` = (dest_hash-hex, имя, роль); `selfDestHex`/`selfRole`
- * — наша строка (без действий над собой). Действия видны лишь там, где
- * [org.min.android.GroupPerms] их разрешает; Rust enforce'ит повторно
- * (fail-closed), поэтому UI-сторона — только подсказка.
+ * GROUP-ROLES S7: the list of group members with roles (authoritative snapshot) and
+ * affordances. `members` = (dest_hash-hex, name, role); `selfDestHex`/`selfRole`
+ * — our row (no actions over oneself). Actions are visible only where
+ * [org.min.android.GroupPerms] allows them; Rust enforces again
+ * (fail-closed), so the UI side is only a hint.
  */
 @Composable
 internal fun MembersRolesDialog(
@@ -666,7 +666,7 @@ internal fun MembersRolesDialog(
     )
 }
 
-/** GROUP-ROLES S7: локализованная подпись роли (её же читает GroupsScreen). */
+/** GROUP-ROLES S7: localized role label (the same one GroupsScreen reads). */
 @Composable
 internal fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
     org.min.android.GroupRole.Owner -> stringResource(R.string.groups_role_owner)

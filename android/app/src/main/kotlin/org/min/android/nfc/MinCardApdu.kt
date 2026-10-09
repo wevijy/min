@@ -2,92 +2,92 @@
 package org.min.android.nfc
 
 /**
- * ONBOARD-1-NFC: APDU-протокол обмена визитками по касанию.
+ * ONBOARD-1-NFC: APDU protocol for exchanging cards by tap.
  *
- * Почему вообще APDU, а не «просто передать буфер». Android Beam (NDEF push
- * телефон-в-телефон) удалён в Android 14 / API 34 — `setNdefPushMessage`,
- * `setNdefPushMessageCallback`, `invokeBeam`, `isNdefPushEnabled` и
- * `setBeamPushUris*` перечислены в официальном api-diff 34 как **Removed
- * Methods**. У проекта `targetSdk 35`, поэтому живой путь ровно один: HCE
- * (`HostApduService`) на показывающей стороне + reader mode на считывающей,
- * обмен APDU поверх ISO-DEP. Роли асимметричны не по нашему выбору.
+ * Why APDU at all rather than "just transfer a buffer". Android Beam (NDEF push
+ * phone-to-phone) was removed in Android 14 / API 34 — `setNdefPushMessage`,
+ * `setNdefPushMessageCallback`, `invokeBeam`, `isNdefPushEnabled` and
+ * `setBeamPushUris*` are listed in the official api-diff 34 as **Removed
+ * Methods**. The project has `targetSdk 35`, so the one live path is HCE
+ * (`HostApduService`) on the showing side + reader mode on the reading side,
+ * with APDU exchange over ISO-DEP. The roles are asymmetric not by our choice.
  *
- * ## Протокол
+ * ## Protocol
  *
- * Визитка (~7 КБ) не влезает в один APDU: короткий APDU отдаёт максимум
- * 256 байт данных за ответ, а extended-length поддерживается не везде.
- * Поэтому две команды:
+ * A card (~7 KB) does not fit into one APDU: a short APDU returns at most
+ * 256 bytes of data per response, and extended length is not supported everywhere.
+ * Hence two commands:
  *
  * 1. `SELECT AID` — `00 A4 04 00 08 <AID> 00`.
- *    Ответ: [PROTOCOL_VERSION] ‖ `total_len` (u32 BE) ‖ `chunk_size` (u16 BE)
- *    ‖ [SW_OK]. Если сторона не в режиме «показать» — [SW_NOT_ARMED].
- * 2. `READ` — `80 B0 <idx_hi> <idx_lo> 00`, индекс чанка в P1‖P2.
- *    Ответ: байты чанка ‖ [SW_OK]. Индекс вне диапазона — [SW_BAD_INDEX].
+ *    Response: [PROTOCOL_VERSION] ‖ `total_len` (u32 BE) ‖ `chunk_size` (u16 BE)
+ *    ‖ [SW_OK]. If the side is not in "show" mode — [SW_NOT_ARMED].
+ * 2. `READ` — `80 B0 <idx_hi> <idx_lo> 00`, the chunk index in P1‖P2.
+ *    Response: chunk bytes ‖ [SW_OK]. An index out of range — [SW_BAD_INDEX].
  *
- * ## Почему чтение ИНДЕКСИРОВАННОЕ, а не потоковое
+ * ## Why the read is INDEXED rather than streaming
  *
- * Единственное состояние у отдающей стороны — неизменный снимок визитки.
- * Обрыв поля (телефон увели) не оставляет полусессии: считывающий просто
- * перечитывает нужные чанки. Потоковый «дай следующий» потребовал бы
- * курсора, а курсор пришлось бы чинить после каждого обрыва — а обрыв на
- * NFC норма, а не отказ.
+ * The only state on the giving side is the immutable snapshot of the card.
+ * A field drop (the phone pulled away) leaves no half-session: the reader simply
+ * re-reads the needed chunks. A streaming "give me the next" would require a
+ * cursor, and the cursor would have to be repaired after every drop — and a drop on
+ * NFC is normal, not a failure.
  *
- * Весь этот файл — чистый Kotlin без `android.*`: он и есть то, что можно
- * проверить без второго аппарата (`MinCardApduTest`).
+ * This whole file is plain Kotlin without `android.*`: it is what can be
+ * verified without a second device (`MinCardApduTest`).
  */
 object MinCardApdu {
 
     /**
-     * AID визитки: `F0` ‖ "MINCARD". Первый ниббл `F` — proprietary-диапазон
-     * ISO 7816-5 (не требует регистрации в RID).
+     * Card AID: `F0` ‖ "MINCARD". The first nibble `F` is the proprietary range of
+     * ISO 7816-5 (no registration in RID is required).
      */
     val AID: ByteArray = byteArrayOf(
         0xF0.toByte(), 0x4D, 0x49, 0x4E, 0x43, 0x41, 0x52, 0x44,
     )
 
-    /** Версия протокола обмена (не версия самой визитки — та своя, в Rust). */
+    /** Version of the exchange protocol (not the card's own version — that one lives in Rust). */
     const val PROTOCOL_VERSION: Int = 1
 
     /**
-     * Байт данных в одном ответе. 240 < 256 (потолок короткого APDU) с запасом
-     * на реализации, которые режут ответ раньше. ~7 КБ визитки = 30 обменов,
-     * это доли секунды на ISO-DEP.
+     * Data bytes in one response. 240 < 256 (the short APDU ceiling) with a margin
+     * for implementations that cut the response earlier. A ~7 KB card = 30 exchanges,
+     * a fraction of a second over ISO-DEP.
      */
     const val CHUNK_SIZE: Int = 240
 
-    /** Длина заголовка из ответа на SELECT: ver(1) ‖ total(4) ‖ chunk(2). */
+    /** Header length from the SELECT response: ver(1) ‖ total(4) ‖ chunk(2). */
     const val HEADER_LEN: Int = 7
 
     /**
-     * Потолок принимаемой визитки. Считывающая сторона аллоцирует буфер по
-     * ЧУЖОМУ числу, поэтому число обязано быть ограничено: без потолка
-     * враждебная метка заказывает нам OOM одним ответом на SELECT.
+     * Ceiling for an accepted card. The reading side allocates a buffer from
+     * a FOREIGN number, so the number must be bounded: without a ceiling a
+     * hostile tag orders an OOM from us with a single SELECT response.
      */
     const val MAX_CARD_BYTES: Int = 64 * 1024
 
     // -- Status words (ISO 7816-4) -----------------------------------------
 
-    /** `90 00` — успех. */
+    /** `90 00` — success. */
     const val SW_OK: Int = 0x9000
 
     /**
-     * `69 85` — «conditions of use not satisfied»: HCE-сервис зарегистрирован
-     * всегда, но визитку отдаёт ТОЛЬКО когда пользователь нажал «показать».
-     * Дефолт — отказ: иначе телефон раздавал бы визитку любому ридеру рядом,
-     * пока экран включён.
+     * `69 85` — "conditions of use not satisfied": the HCE service is always registered,
+     * but it hands out the card ONLY when the user has pressed "show".
+     * The default is refusal: otherwise the phone would hand the card to any reader nearby
+     * while the screen is on.
      */
     const val SW_NOT_ARMED: Int = 0x6985
 
-    /** `6B 00` — индекс чанка вне диапазона. */
+    /** `6B 00` — chunk index out of range. */
     const val SW_BAD_INDEX: Int = 0x6B00
 
-    /** `6D 00` — неизвестная INS. */
+    /** `6D 00` — unknown INS. */
     const val SW_INS_NOT_SUPPORTED: Int = 0x6D00
 
-    /** `6E 00` — неизвестный CLA. */
+    /** `6E 00` — unknown CLA. */
     const val SW_CLA_NOT_SUPPORTED: Int = 0x6E00
 
-    /** `6F 00` — отдающая сторона сломалась; ридеру это «повтори позже». */
+    /** `6F 00` — the giving side broke; to the reader this means "retry later". */
     const val SW_FAILED: Int = 0x6F00
 
     // -- Command APDUs ------------------------------------------------------
@@ -100,13 +100,13 @@ object MinCardApdu {
     private const val CLA_PROPRIETARY: Byte = 0x80.toByte()
     private const val INS_READ: Byte = 0xB0.toByte()
 
-    /** `SELECT AID` — первая команда ридера. */
+    /** `SELECT AID` — the reader's first command. */
     fun selectApdu(): ByteArray =
         byteArrayOf(CLA_ISO, INS_SELECT, P1_SELECT_BY_NAME, P2_FIRST_OCCURRENCE, AID.size.toByte()) +
             AID +
             byteArrayOf(0x00)
 
-    /** Это `SELECT` нашего AID? Хвостовой Le не обязателен. */
+    /** Is this a `SELECT` of our AID? A trailing Le is not required. */
     fun isSelectOurAid(apdu: ByteArray): Boolean {
         if (apdu.size < 5 + AID.size) return false
         if (apdu[0] != CLA_ISO || apdu[1] != INS_SELECT) return false
@@ -118,7 +118,7 @@ object MinCardApdu {
         return true
     }
 
-    /** `READ` чанка с индексом [index] (0-based, помещается в P1‖P2). */
+    /** `READ` of the chunk with index [index] (0-based, fits into P1‖P2). */
     fun readApdu(index: Int): ByteArray {
         require(index in 0..0xFFFF) { "chunk index out of APDU range: $index" }
         return byteArrayOf(
@@ -131,10 +131,10 @@ object MinCardApdu {
     }
 
     /**
-     * Индекс чанка, если [apdu] — наша команда `READ`; иначе `null`.
+     * The chunk index if [apdu] is our `READ` command; otherwise `null`.
      *
-     * `null` НЕ значит «плохой индекс»: значит «это вообще не READ». Различие
-     * нужно вызывающему, чтобы ответить `6D00`/`6E00`, а не `6B00`.
+     * `null` does NOT mean "bad index": it means "this is not READ at all". The distinction is
+     * needed by the caller to answer `6D00`/`6E00` rather than `6B00`.
      */
     fun readIndex(apdu: ByteArray): Int? {
         if (apdu.size < 4) return null
@@ -142,13 +142,13 @@ object MinCardApdu {
         return ((apdu[2].toInt() and 0xFF) shl 8) or (apdu[3].toInt() and 0xFF)
     }
 
-    /** CLA команды — чтобы отличить «чужой CLA» от «наш CLA, чужая INS». */
+    /** The command's CLA — to tell "a foreign CLA" from "our CLA, a foreign INS". */
     fun isOurCla(apdu: ByteArray): Boolean =
         apdu.isNotEmpty() && (apdu[0] == CLA_PROPRIETARY || apdu[0] == CLA_ISO)
 
     // -- Response APDUs -----------------------------------------------------
 
-    /** Заголовок для ответа на SELECT. */
+    /** Header for the SELECT response. */
     fun header(totalLength: Int, chunkSize: Int = CHUNK_SIZE): ByteArray {
         require(totalLength >= 0) { "totalLength must be >= 0" }
         require(chunkSize in 1..256) { "chunkSize out of APDU range: $chunkSize" }
@@ -163,12 +163,12 @@ object MinCardApdu {
         )
     }
 
-    /** Разобранный заголовок SELECT-ответа. */
+    /** Parsed header of the SELECT response. */
     data class Header(val version: Int, val totalLength: Int, val chunkSize: Int)
 
     /**
-     * Разобрать тело ответа на SELECT. `null` — чужая версия, битая длина или
-     * числа вне допустимого (в т.ч. визитка больше [MAX_CARD_BYTES]).
+     * Parse the SELECT response body. `null` — a foreign version, a broken length or
+     * numbers outside the allowed range (including a card larger than [MAX_CARD_BYTES]).
      */
     fun parseHeader(body: ByteArray): Header? {
         if (body.size != HEADER_LEN) return null
@@ -184,14 +184,14 @@ object MinCardApdu {
         return Header(version, total, chunk)
     }
 
-    /** Успешный ответ: данные ‖ `90 00`. */
+    /** Successful response: data ‖ `90 00`. */
     fun ok(data: ByteArray): ByteArray = data + byteArrayOf(0x90.toByte(), 0x00)
 
-    /** Ответ без данных: только status word. */
+    /** Response without data: only the status word. */
     fun statusOnly(sw: Int): ByteArray =
         byteArrayOf(((sw shr 8) and 0xFF).toByte(), (sw and 0xFF).toByte())
 
-    /** Status word ответа; `null` — ответ короче двух байт (обрыв поля). */
+    /** Status word of the response; `null` — a response shorter than two bytes (field drop). */
     fun statusOf(response: ByteArray): Int? {
         if (response.size < 2) return null
         val hi = response[response.size - 2].toInt() and 0xFF
@@ -199,15 +199,15 @@ object MinCardApdu {
         return (hi shl 8) or lo
     }
 
-    /** Тело ответа без status word; `null` — ответ короче двух байт. */
+    /** Response body without the status word; `null` — a response shorter than two bytes. */
     fun bodyOf(response: ByteArray): ByteArray? {
         if (response.size < 2) return null
         return response.copyOfRange(0, response.size - 2)
     }
 
-    // -- Чанкинг ------------------------------------------------------------
+    // -- Chunking ------------------------------------------------------------
 
-    /** Сколько чанков в визитке длины [totalLength]. */
+    /** How many chunks in a card of length [totalLength]. */
     fun chunkCount(totalLength: Int, chunkSize: Int = CHUNK_SIZE): Int {
         require(chunkSize > 0) { "chunkSize must be > 0" }
         if (totalLength <= 0) return 0
@@ -215,8 +215,8 @@ object MinCardApdu {
     }
 
     /**
-     * Чанк [index] визитки [payload]; `null` — индекс вне диапазона.
-     * Последний чанк короче остальных ровно на остаток.
+     * Chunk [index] of the card [payload]; `null` — index out of range.
+     * The last chunk is shorter than the others by exactly the remainder.
      */
     fun chunkOf(payload: ByteArray, index: Int, chunkSize: Int = CHUNK_SIZE): ByteArray? {
         if (index < 0) return null

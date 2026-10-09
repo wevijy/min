@@ -9,17 +9,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * MSGR-APPLOCK A2 — vault-логика (pure JVM через шов). Крипто-ядро =
- * [AppLockCryptoTest], реальный Keystore = instrumented. Здесь:
- * атомарный enable-flow, verify-делегация, толерантность к порче,
- * биометрия-требует-PIN, политика на границе vault'а.
+ * MSGR-APPLOCK A2 — vault logic (pure JVM via the seam). The crypto core is
+ * [AppLockCryptoTest], the real Keystore is instrumented. Here:
+ * the atomic enable flow, verify delegation, tolerance to corruption,
+ * biometrics-requires-PIN, policy at the vault boundary.
  *
  * BUG-NEW-5: persistent failed-attempts counter + increment-before-sleep
  * (ADB-loop bypass closure).
  */
 class AppLockVaultTest {
 
-    /** In-memory [LockStore] + счётчик `write` (проверка атомарности). */
+    /** In-memory [LockStore] + a `write` counter (checks atomicity). */
     private class FakeStore : LockStore {
         val strings = mutableMapOf<String, String?>()
         val bools = mutableMapOf<String, Boolean>()
@@ -40,7 +40,7 @@ class AppLockVaultTest {
         }
     }
 
-    /** Тривиальный обратимый sealer (крипто не тестируем здесь). */
+    /** Trivial reversible sealer (crypto is not tested here). */
     private class FakeSealer : ByteSealer {
         override fun seal(plaintext: ByteArray): String =
             "fake:" + plaintext.joinToString(",") { it.toInt().toString() }
@@ -52,7 +52,7 @@ class AppLockVaultTest {
         }
     }
 
-    /** Рекордер задержек (не спит реально → тесты быстрые). */
+    /** Delay recorder (does not really sleep → tests are fast). */
     private class DelayRecorder {
         val calls = mutableListOf<Long>()
         val sleeper: suspend (Long) -> Unit = { ms -> calls += ms }
@@ -94,7 +94,7 @@ class AppLockVaultTest {
         val (s, _, v) = vault()
         v.setPin("4815")
         assertTrue(v.enableBiometric("4815"))
-        // искусственно подкрутим счётчик чтобы убедиться, что disable его обнуляет
+        // artificially bump the counter to make sure disable resets it
         s.ints[AppLockVault.KEY_FAILED] = 7
         assertTrue(v.isBiometricEnabled())
         assertTrue(v.disable("4815"))
@@ -108,7 +108,7 @@ class AppLockVaultTest {
     @Test
     fun enable_flow_only_setPin_enables() = runTest {
         val (_, _, v) = vault()
-        // Конструирование и попытка биометрии БЕЗ PIN не включают замок.
+        // Constructing and attempting biometrics WITHOUT a PIN do not enable the lock.
         assertFalse(v.enableBiometric("1111"))
         assertFalse("enabled НЕ истинно без PIN", v.isEnabled())
         assertFalse("биометрия требует заданного PIN", v.isBiometricEnabled())
@@ -171,10 +171,10 @@ class AppLockVaultTest {
 
     @Test
     fun failed_attempts_persist_across_vault_recreation() = runTest {
-        // Сценарий: настроили PIN, ввели неверный ×3 — счётчик в prefs = 3.
-        // Затем пересоздаём vault поверх ТОГО ЖЕ store (симулируем
-        // `am force-stop` + re-spawn) — следующая verify должна получить
-        // throttleDelayMs(3) ПЕРЕД hash-проверкой, счётчик станет 4.
+        // Scenario: a PIN is set, a wrong one is entered ×3 — the counter in prefs = 3.
+        // Then the vault is recreated over THE SAME store (simulating
+        // `am force-stop` + re-spawn) — the next verify must get
+        // throttleDelayMs(3) BEFORE the hash check, and the counter becomes 4.
         val store = FakeStore()
         val d1 = DelayRecorder()
         val v1 = AppLockVault(store, FakeSealer(), d1.sleeper)
@@ -182,10 +182,10 @@ class AppLockVaultTest {
         repeat(3) { assertFalse(v1.verify("0000")) }
         assertEquals("после 3 промахов счётчик в prefs = 3", 3, store.ints[AppLockVault.KEY_FAILED])
 
-        // Pre-spawn задержки: 0 (prior=0), 1s (prior=1), 5s (prior=2).
+        // Pre-spawn delays: 0 (prior=0), 1s (prior=1), 5s (prior=2).
         assertEquals(listOf(0L, 1_000L, 5_000L), d1.calls)
 
-        // Симулируем рестарт процесса — новый vault поверх того же store.
+        // Simulating a process restart — a new vault over the same store.
         val d2 = DelayRecorder()
         val v2 = AppLockVault(store, FakeSealer(), d2.sleeper)
         assertEquals(
@@ -194,7 +194,7 @@ class AppLockVaultTest {
             v2.failedAttempts(),
         )
         assertFalse(v2.verify("0000"))
-        // Pre-verify sleep = throttleDelayMs(3) = 30s. Recorder фиксирует.
+        // Pre-verify sleep = throttleDelayMs(3) = 30s. The recorder captures it.
         assertEquals(listOf(30_000L), d2.calls)
         assertEquals(
             "после ещё одной неудачи счётчик = 4",
@@ -205,27 +205,27 @@ class AppLockVaultTest {
 
     @Test
     fun verify_increments_before_sleep_so_force_stop_cannot_reset() = runTest {
-        // Ключевая инварианта против ADB-loop: increment COMMIT'ится ДО
-        // sleep'а. Используем sleeper, который "падает" (throw) — это
-        // моделирует kill процесса во время задержки. Счётчик должен быть
-        // уже увеличен, persistent в prefs.
+        // The key invariant against an ADB loop: the increment is COMMITTED BEFORE the
+        // sleep. We use a sleeper that "falls" (throws) — this
+        // models a process kill during the delay. The counter must already be
+        // incremented, persistent in prefs.
         val store = FakeStore()
-        // Sleeper, который через 1 вызов имитирует force-stop (throw).
+        // A sleeper that simulates force-stop on call 1 (throws).
         val failingSleeper: suspend (Long) -> Unit = { _ ->
             throw RuntimeException("simulated force-stop during sleep")
         }
         val v = AppLockVault(store, FakeSealer(), failingSleeper)
         v.setPin("7777")
-        // Первая попытка — prior=0, sleep(0) уже не бросает (см. реализацию:
-        // default sleeper не делает delay при ms<=0; но наш failingSleeper
-        // бросает всегда). Используем prior>=1 чтобы реалистично моделировать.
-        // Установим счётчик руками = 1 → sleep(1000) → throw.
+        // First attempt — prior=0, sleep(0) does not throw yet
+        // (see the implementation: the default sleeper does not delay when ms<=0;
+        // but our failingSleeper throws always). Use prior>=1 to model realistically.
+        // Set the counter by hand = 1 → sleep(1000) → throw.
         store.ints[AppLockVault.KEY_FAILED] = 1
         try {
             v.verify("0000")
             error("ожидался throw из sleeper'а")
         } catch (_: RuntimeException) {
-            // ok — это симуляция force-stop'а
+            // ok — this simulates a force-stop
         }
         assertEquals(
             "increment произошёл ДО sleep'а (ADB-loop bypass закрыт)",
@@ -279,20 +279,20 @@ class AppLockVaultTest {
         val before = s.writes
         v.forgotPinReset()
         assertEquals("forgotPinReset = один write (как disable)", before + 1, s.writes)
-        // Замок снят ровно как disable'ом — эскейп из приложения остаётся.
+        // The lock is lifted exactly like disable — the escape from the app remains.
         assertFalse(v.isEnabled())
         assertFalse(v.hasCredential())
         assertFalse(v.isBiometricEnabled())
         assertEquals(0, v.failedAttempts())
-        // …но гейт мнемоники закрыт: именно это и обходилось одним тапом.
+        // …but the mnemonic gate is closed: that is exactly what was bypassed with one tap.
         assertEquals(
             "сброс без доказанного владения ⇒ фраза не показывается",
             AppLockVault.SecretAccess.DENIED,
             v.secretAccess(),
         )
 
-        // Новый PIN НЕ снимает метку: иначе «Забыли PIN?» → задать 0000 →
-        // показать фразу восстанавливало бы обход целиком.
+        // A new PIN does NOT lift the mark: otherwise "Forgot PIN?" → set 0000 →
+        // showing the phrase would restore the bypass entirely.
         v.setPin("2468")
         assertEquals(AppLockVault.SecretAccess.GATED, v.secretAccess())
         assertTrue(v.disable("2468"))
@@ -305,8 +305,8 @@ class AppLockVaultTest {
 
     @Test
     fun settings_disable_keeps_the_mnemonic_open() = runTest {
-        // Контрфакт к предыдущему тесту: disable из Settings стоит ЗА гейтом
-        // (в UI туда не попасть, не введя PIN), поэтому метку не ставит.
+        // Counter-factual to the previous test: disable from Settings sits BEHIND the gate
+        // (you cannot get there in the UI without entering the PIN), so it does not set the mark.
         val (_, _, v) = vault()
         v.setPin("5150")
         assertTrue(v.disable("5150"))
@@ -320,7 +320,7 @@ class AppLockVaultTest {
             v.setPin("9631")
             v.forgotPinReset()
         }
-        // Рестарт процесса — метка persistent, а не полем инстанса.
+        // Process restart — the mark is persistent, not a field of the instance.
         assertEquals(
             AppLockVault.SecretAccess.DENIED,
             AppLockVault(store, FakeSealer()).secretAccess(),

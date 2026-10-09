@@ -2,9 +2,9 @@
 package org.min.android
 
 /**
- * Минимальный key-value backing для [ContactStore]. App-реализация —
- * поверх `SharedPreferences`; тест — in-memory. Изоляция ради plain-JVM
- * unit-теста (как [ContactHash]/[ConnStatus]).
+ * Minimal key-value backing for [ContactStore]. The app implementation is
+ * on top of `SharedPreferences`; the test uses an in-memory one. Kept apart for a plain-JVM
+ * unit test (like [ContactHash]/[ConnStatus]).
  */
 interface ContactPrefs {
     fun getString(key: String): String?
@@ -13,10 +13,10 @@ interface ContactPrefs {
 }
 
 /**
- * Персистентная адресная книга: alias (человеческое имя) по LXMF
- * dest-hash. Имя — **device-local UI-метка** (не сетевой артефакт;
- * advisor) — переживает рестарт, чтобы чаты не показывались hex-
- * заглушкой. Пустое/`null` имя удаляет запись.
+ * Persistent address book: an alias (a human-readable name) per LXMF
+ * dest-hash. The name is a **device-local UI label** (not a network artifact;
+ * advisor) — it survives a restart, so that chats are not shown as a hex
+ * placeholder. An empty/`null` name deletes the record.
  */
 class ContactStore(private val prefs: ContactPrefs) {
 
@@ -32,54 +32,54 @@ class ContactStore(private val prefs: ContactPrefs) {
     private fun cachedStatusKey(hash: String) = "contact.$hash.cached_status"
     private fun unverifiedAckKey(hash: String) = "contact.$hash.unverified_ack"
 
-    /** Сохранённый alias, либо `null` если не задан. */
+    /** The stored alias, or `null` if not set. */
     fun nameFor(hash: String): String? = prefs.getString(key(hash))
 
     /**
-     * FT-net3 bug-3a: последнее имя пира из его announce (`app_data`).
-     * Отдельно от user-alias [nameFor] — это сетевой артефакт, не ручная
-     * метка. Используется как fallback в `nameFor`, чтобы после рестарта
-     * чат не показывался hex-заглушкой до прихода нового announce (volatile
-     * `nearbyMap` пуст на старте). Sealed at-rest (SEC-1c).
+     * FT-net3 bug-3a: the peer's last name from its announce (`app_data`).
+     * Separate from the user alias [nameFor] — this is a network artifact, not a manual
+     * label. Used as a fallback in `nameFor`, so that after a restart the
+     * chat is not shown as a hex placeholder until a new announce arrives (the volatile
+     * `nearbyMap` is empty at startup). Sealed at rest (SEC-1c).
      */
     fun cachedName(hash: String): String? = prefs.getString(cachedNameKey(hash))
 
     /**
-     * Сохранить/очистить cached announce-имя (blank/null — удалить).
+     * Save/clear the cached announce name (blank/null — delete).
      *
-     * `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`: запись была безусловной, а
-     * зовётся она из редьюсера на **каждый** входящий announce, темп которых
-     * задаёт сеть. Каждая — это GCM-seal под Keystore-ключом плюс коммит
-     * prefs, и почти всегда тем же значением. Сравнение перед записью снимает
-     * темп; сама запись остаётся ровно там, где значение действительно
-     * поменялось.
+     * `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`: the write was unconditional, and it is called
+     * from the reducer on **every** incoming announce, the pace of which
+     * is set by the network. Each one is a GCM seal under the Keystore key plus a prefs commit,
+     * almost always with the same value. The comparison before the write removes the
+     * pace; the write itself stays exactly where the value has really
+     * changed.
      */
     fun setCachedName(hash: String, name: String?) {
         setIfChanged(cachedNameKey(hash), name?.trim())
     }
 
     /**
-     * MSGR-PROFILE: последний статус пира из его announce (`app_data`
-     * profile-v1 `status_text`). Как [cachedName] — сетевой артефакт (не
-     * ручная метка), sealed at-rest (SEC-1c). `null` если пир не задал
-     * статус или прислал legacy plain-name announce.
+     * MSGR-PROFILE: the peer's last status from its announce (`app_data`
+     * profile-v1 `status_text`). Like [cachedName], a network artifact (not a
+     * manual label), sealed at rest (SEC-1c). `null` if the peer did not set a
+     * status or sent a legacy plain-name announce.
      */
     fun cachedStatus(hash: String): String? = prefs.getString(cachedStatusKey(hash))
 
     /**
-     * Сохранить/очистить cached announce-статус (blank/null — удалить).
-     * Сравнение перед записью — см. [setCachedName].
+     * Save/clear the cached announce status (blank/null — delete).
+     * The comparison before the write — see [setCachedName].
      */
     fun setCachedStatus(hash: String, status: String?) {
         setIfChanged(cachedStatusKey(hash), status?.trim())
     }
 
     /**
-     * Записать значение, только если оно отличается от лежащего.
+     * Write the value only if it differs from the stored one.
      *
-     * Чтение стоит один unseal, запись — seal плюс коммит; на пути, который
-     * дёргает сеть, разница между «всегда две записи» и «обычно два чтения»
-     * и есть лечение `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`.
+     * A read costs one unseal, a write — a seal plus a commit; on the path that
+     * drives the network, the difference between "always two writes" and "usually two reads"
+     * is the cure for `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`.
      */
     private fun setIfChanged(key: String, value: String?) {
         val current = prefs.getString(key)
@@ -91,15 +91,15 @@ class ContactStore(private val prefs: ContactPrefs) {
     }
 
     /**
-     * SEC-15 TOFU: подтвердил ли пользователь отправку ЭТОМУ (пока
-     * неверифицированному) контакту. `true` после «Отправить всё равно» в
-     * подтверждающем диалоге — чтобы не переспрашивать на каждое сообщение.
-     * Привязан к **dest-hash**; QR-верификация делает флаг неактуальным
-     * (verified-контакт диалог не показывает). Sealed at-rest (SEC-1c).
+     * SEC-15 TOFU: whether the user confirmed sending to THIS (still unverified)
+     * contact. `true` after "Send anyway" in the confirmation
+     * dialog — so as not to ask again for every message.
+     * Bound to the **dest-hash**; QR verification makes the flag irrelevant
+     * (a verified contact does not show the dialog). Sealed at rest (SEC-1c).
      */
     fun unverifiedAck(hash: String): Boolean = prefs.getString(unverifiedAckKey(hash)) == "1"
 
-    /** Пометить/снять ack отправки неверифицированному контакту. */
+    /** Mark/unmark the send ack for an unverified contact. */
     fun setUnverifiedAck(hash: String, ack: Boolean) {
         if (ack) {
             prefs.putString(unverifiedAckKey(hash), "1")
@@ -108,7 +108,7 @@ class ContactStore(private val prefs: ContactPrefs) {
         }
     }
 
-    /** Задать/обновить alias. `null`/blank (после trim) — удалить запись. */
+    /** Set/update the alias. `null`/blank (after trim) — delete the record. */
     fun setName(hash: String, name: String?) {
         val trimmed = name?.trim()
         if (trimmed.isNullOrEmpty()) {
@@ -119,16 +119,16 @@ class ContactStore(private val prefs: ContactPrefs) {
     }
 
     /**
-     * MSGR-VERIFY: подтверждена ли идентичность контакта out-of-band
-     * (сверка safety-number / личный QR-скан). Флаг привязан к
-     * **dest-hash**, не к имени: ротация identity = другой dest-hash =
-     * заново `false` (нельзя унаследовать доверие на сменённый ключ).
-     * Независим от lifecycle имени — dest-hash криптографически коммитит
-     * pubkey, удаление UI-метки крипто-факт не меняет.
+     * MSGR-VERIFY: whether the identity of the contact is confirmed out-of-band
+     * (safety-number comparison / personal QR scan). The flag is bound to the
+     * **dest-hash**, not to the name: an identity rotation = another dest-hash =
+     * `false` again (trust cannot be inherited by a changed key).
+     * Independent of the name's lifecycle — the dest-hash cryptographically commits to the
+     * pubkey, so deleting the UI label does not change the crypto fact.
      */
     fun isVerified(hash: String): Boolean = prefs.getString(verifiedKey(hash)) == "1"
 
-    /** Пометить/снять verified для dest-hash. Хранится sealed (SEC-1c). */
+    /** Mark/unmark verified for a dest-hash. Stored sealed (SEC-1c). */
     fun setVerified(hash: String, verified: Boolean) {
         if (verified) {
             prefs.putString(verifiedKey(hash), "1")
@@ -138,16 +138,16 @@ class ContactStore(private val prefs: ContactPrefs) {
     }
 
     /**
-     * MSGR-EPHEMERAL E1b: per-chat TTL «исчезающих» сообщений в секундах,
-     * либо `null` если выключено. Привязан к **dest-hash** (как verified):
-     * ротация identity = другой dest-hash = заново выкл. Битое/непол.
-     * значение → `null` (guard, без исключения). Хранится sealed at-rest
-     * (SEC-1c) — backing prefs обёрнут [SealingContactPrefs] в NodeViewModel.
+     * MSGR-EPHEMERAL E1b: per-chat TTL of "disappearing" messages in seconds,
+     * or `null` if disabled. Bound to the **dest-hash** (like verified):
+     * an identity rotation = another dest-hash = off again. A broken/incomplete
+     * value → `null` (guard, no exception). Stored sealed at rest
+     * (SEC-1c) — the backing prefs are wrapped in [SealingContactPrefs] in NodeViewModel.
      */
     fun ttlSeconds(hash: String): Int? =
         prefs.getString(ttlKey(hash))?.toIntOrNull()?.takeIf { it > 0 }
 
-    /** Задать TTL (сек) для dest-hash. `null`/≤0 — выключить (удалить ключ). */
+    /** Set the TTL (sec) for a dest-hash. `null`/≤0 — disable (delete the key). */
     fun setTtlSeconds(hash: String, secs: Int?) {
         if (secs != null && secs > 0) {
             prefs.putString(ttlKey(hash), secs.toString())
@@ -157,16 +157,16 @@ class ContactStore(private val prefs: ContactPrefs) {
     }
 
     /**
-     * MSGR-BLOCK (mute-only): заглушены ли уведомления о пропущенных
-     * сообщениях от dest-hash. Привязан к **dest-hash** (как verified):
-     * ротация identity = другой dest-hash = заново НЕ заглушено.
-     * Сообщения по-прежнему принимаются (mute ≠ block) — гасится лишь
-     * missed-нотификация ([MinService.onInboundLxmf]). Sealed at-rest
-     * (SEC-1c) — backing prefs обёрнут [SealingContactPrefs] в NodeViewModel.
+     * MSGR-BLOCK (mute-only): whether notifications about missed
+     * messages from a dest-hash are muted. Bound to the **dest-hash** (like verified):
+     * an identity rotation = another dest-hash = NOT muted again.
+     * Messages are still accepted (mute ≠ block); only the
+     * missed notification ([MinService.onInboundLxmf]) is silenced. Sealed at rest
+     * (SEC-1c) — the backing prefs are wrapped in [SealingContactPrefs] in NodeViewModel.
      */
     fun isMuted(hash: String): Boolean = prefs.getString(mutedKey(hash)) == "1"
 
-    /** Пометить/снять mute для dest-hash. Хранится sealed (SEC-1c). */
+    /** Mark/unmark mute for a dest-hash. Stored sealed (SEC-1c). */
     fun setMuted(hash: String, muted: Boolean) {
         if (muted) {
             prefs.putString(mutedKey(hash), "1")
@@ -176,20 +176,20 @@ class ContactStore(private val prefs: ContactPrefs) {
     }
 
     /**
-     * MSGR-BLOCK (полный block, vs mute-only): входящие сообщения от
-     * этого dest-hash скрываются из UI-чатов (не показываются в
-     * `chats`/`messages`). Decrypt всё ещё происходит (нужен для PROOF/
-     * стабильности транспорта; mesh-протокол НЕ обходится), но Bubble
-     * не появляется и preview не обновляется. Привязан к **dest-hash**:
-     * ротация identity = другой dest-hash = заново НЕ заблокирован
-     * (нельзя унаследовать блок на сменённый ключ, как verified).
-     * Sealed at-rest (SEC-1c) — backing prefs обёрнут [SealingContactPrefs].
-     * Mute (≠ block): `isMuted` гасит только notif при пропуске; block
-     * скрывает чат полностью.
+     * MSGR-BLOCK (full block, vs mute-only): incoming messages from
+     * this dest-hash are hidden from the UI chats (not shown in
+     * `chats`/`messages`). Decryption still happens (needed for PROOF/
+     * transport stability; the mesh protocol is NOT bypassed), but the Bubble
+     * does not appear and the preview is not updated. Bound to the **dest-hash**:
+     * an identity rotation = another dest-hash = NOT blocked again
+     * (a block cannot be inherited onto a changed key, like verified).
+     * Sealed at rest (SEC-1c) — the backing prefs are wrapped in [SealingContactPrefs].
+     * Mute (≠ block): `isMuted` only silences the notification on a miss; block
+     * hides the chat completely.
      */
     fun isBlocked(hash: String): Boolean = prefs.getString(blockedKey(hash)) == "1"
 
-    /** Пометить/снять block для dest-hash. Хранится sealed (SEC-1c). */
+    /** Mark/unmark block for a dest-hash. Stored sealed (SEC-1c). */
     fun setBlocked(hash: String, blocked: Boolean) {
         if (blocked) {
             prefs.putString(blockedKey(hash), "1")
@@ -199,34 +199,34 @@ class ContactStore(private val prefs: ContactPrefs) {
     }
 
     /**
-     * SCRSEC-2 A: попросил ли ЭТОТ собеседник (по своему тоглу A) не делать
-     * скриншоты нашего чата (`min:noss`). Привязан к **dest-hash** (как
-     * verified/muted): ротация identity = другой dest-hash = заново НЕ просил.
-     * При `true` UI ставит FLAG_SECURE на экран чата с этим пиром. Sealed
-     * at-rest (SEC-1c) — backing prefs обёрнут [SealingContactPrefs].
+     * SCRSEC-2 A: whether THIS counterpart (via their own toggle A) asked not to take
+     * screenshots of our chat (`min:noss`). Bound to the **dest-hash** (like
+     * verified/muted): an identity rotation = another dest-hash = NOT asked again.
+     * When `true` the UI sets FLAG_SECURE on the chat screen with this peer. Sealed
+     * at rest (SEC-1c) — the backing prefs are wrapped in [SealingContactPrefs].
      */
     fun peerNoScreenshot(hash: String): Boolean = prefs.getString(nossKey(hash)) == "1"
 
     /**
-     * FWD-POLICY (единица 15): попросил ли ЭТОТ собеседник не выносить его
-     * сообщения из чата (`min:nofwd`, тот же пакет политики, что `noss`).
-     * При `true` UI прячет действия, копирующие его сообщение наружу
-     * (сегодня — «Сохранить в избранное»). Привязано к dest-hash, как всё
-     * остальное; sealed at-rest (SEC-1c).
+     * FWD-POLICY (unit 15): whether THIS counterpart asked not to move its
+     * messages out of the chat (`min:nofwd`, the same policy package as `noss`).
+     * When `true` the UI hides actions that copy its message outward
+     * (today — "Save to favourites"). Bound to the dest-hash, as everything
+     * else; sealed at rest (SEC-1c).
      */
     fun peerNoForward(hash: String): Boolean = prefs.getString(nofwdKey(hash)) == "1"
 
     /**
-     * MSGR-PROFILE (единица 16): микро-аватар собеседника (WebP-байты из
-     * `min:avatar`). Привязан к dest-hash, как всё остальное; sealed at-rest
-     * (SEC-1c). Битая base64 читается как «фото нет» — не роняем список.
+     * MSGR-PROFILE (unit 16): the counterpart's micro-avatar (WebP bytes from
+     * `min:avatar`). Bound to the dest-hash, as everything else; sealed at rest
+     * (SEC-1c). Broken base64 is read as "no photo" — we do not crash the list.
      */
     fun peerAvatar(hash: String): ByteArray? {
         val raw = prefs.getString(avatarKey(hash)) ?: return null
         return runCatching { java.util.Base64.getDecoder().decode(raw) }.getOrNull()
     }
 
-    /** Сохранить/снять аватар пира (из `AvatarReceived`). */
+    /** Save/clear the peer's avatar (from `AvatarReceived`). */
     fun setPeerAvatar(hash: String, bytes: ByteArray?) {
         if (bytes == null || bytes.isEmpty()) {
             prefs.remove(avatarKey(hash))
@@ -235,7 +235,7 @@ class ContactStore(private val prefs: ContactPrefs) {
         }
     }
 
-    /** Сохранить/снять nofwd-политику пира (из `ScreenPolicyReceived`). */
+    /** Save/clear the peer's nofwd policy (from `ScreenPolicyReceived`). */
     fun setPeerNoForward(hash: String, noForward: Boolean) {
         if (noForward) {
             prefs.putString(nofwdKey(hash), "1")
@@ -244,7 +244,7 @@ class ContactStore(private val prefs: ContactPrefs) {
         }
     }
 
-    /** Сохранить/снять noss-политику пира (из `ScreenPolicyReceived`). */
+    /** Save/clear the peer's noss policy (from `ScreenPolicyReceived`). */
     fun setPeerNoScreenshot(hash: String, noScreenshot: Boolean) {
         if (noScreenshot) {
             prefs.putString(nossKey(hash), "1")
@@ -254,11 +254,11 @@ class ContactStore(private val prefs: ContactPrefs) {
     }
 
     /**
-     * UX-D-slice3: полностью забыть контакт — снести ВСЕ device-local
-     * метки по dest-hash (alias/cached-name/verified/ttl/mute/block/noss).
-     * Парный к Rust `NodeApi.forget_contact` (тот чистит inbox/outbox/
-     * known_destinations/path_table/ratchet); здесь — Android-сторона.
-     * Idempotent: отсутствующие ключи `remove`-ятся без ошибки.
+     * UX-D-slice3: fully forget a contact — wipe ALL device-local
+     * labels by dest-hash (alias/cached-name/verified/ttl/mute/block/noss).
+     * Paired with Rust `NodeApi.forget_contact` (which clears inbox/outbox/
+     * known_destinations/path_table/ratchet); here is the Android side.
+     * Idempotent: absent keys are `remove`d without error.
      */
     fun forget(hash: String) {
         prefs.remove(key(hash))
