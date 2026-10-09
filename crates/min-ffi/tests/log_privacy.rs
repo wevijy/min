@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `FFI-SEC13-NAME-LEAKS-TO-LOG` — SEC-13 убирает человекочитаемое имя
-//! identity из имён файлов; лог не имеет права возвращать его обратно.
+//! `FFI-SEC13-NAME-LEAKS-TO-LOG`: SEC-13 removes the human-readable name
+//! of an identity from file names; the log must not bring it back.
 //!
-//! Прибор: собственный `tracing::Subscriber`, складывающий поля каждого
-//! события в строку. `tracing-subscriber` не нужен (и не в зависимостях
-//! min-ffi на хосте) — `Subscriber`/`Visit` живут в самом `tracing`.
+//! Instrument: our own `tracing::Subscriber` that folds the fields of each
+//! event into a string. `tracing-subscriber` is not needed (and is not in the dependencies
+//! of min-ffi on the host): `Subscriber`/`Visit` live in `tracing` itself.
 
 use min_ffi::NodeApi;
 use std::path::PathBuf;
@@ -53,8 +53,8 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
-/// Переименовать hashed-файлы identity обратно в legacy-вид `{name}.{ext}` —
-/// это ровно та сцена, на которой `migrate_legacy_pair_if_needed` работает.
+/// Rename the hashed identity files back to the legacy form `{name}.{ext}`:
+/// this is exactly the scene on which `migrate_legacy_pair_if_needed` runs.
 fn downgrade_to_legacy_names(dir: &std::path::Path, name: &str) -> usize {
     let mut moved = 0;
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -72,13 +72,13 @@ fn downgrade_to_legacy_names(dir: &std::path::Path, name: &str) -> usize {
 
 #[test]
 fn sec13_legacy_migration_does_not_log_identity_name() {
-    // Имя нарочно неотличимо от hex НЕ является: буквы вне [0-9a-f]
-    // гарантируют, что совпадение с hashed-стемом невозможно.
+    // The name deliberately is NOT indistinguishable from hex: letters outside [0-9a-f]
+    // guarantee that a match with the hashed stem is impossible.
     const NAME: &str = "zzprobe-identity-name";
     let dir = temp_dir("sec13");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x77u8; 32])).unwrap();
     api.identity_create(NAME.into(), false, false).unwrap();
-    // identity + seed (DEK задан ⇒ sealed-entropy пишется).
+    // identity + seed (DEK set ⇒ sealed entropy is written).
     assert_eq!(
         downgrade_to_legacy_names(&dir, NAME),
         2,
@@ -91,7 +91,7 @@ fn sec13_legacy_migration_does_not_log_identity_name() {
     });
     let lines = capture.0.lock().unwrap().clone();
 
-    // Справка об исполнении: путь миграции ПРОЙДЕН, обе ветки.
+    // Proof of execution: the migration path was TRAVERSED, both branches.
     let migrated_id = lines
         .iter()
         .filter(|l| l.contains("migrated legacy identity filename"))
@@ -106,7 +106,7 @@ fn sec13_legacy_migration_does_not_log_identity_name() {
         "обе ветки миграции обязаны исполниться, события: {lines:?}"
     );
 
-    // Собственно находка: имени identity в логе быть не должно.
+    // The actual finding: the identity name must not be in the log.
     let leaking: Vec<&String> = lines.iter().filter(|l| l.contains(NAME)).collect();
     assert!(
         leaking.is_empty(),

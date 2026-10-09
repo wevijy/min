@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT` — после `lock_dek()` открытие
-//! `messages.db` обязано ОТКАЗАТЬ, а не уйти в passthrough.
+//! `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: after `lock_dek()` opening
+//! `messages.db` MUST refuse, not fall through to passthrough.
 //!
-//! До фикса `dek_copy()` отдавал `None` и для «DEK не задан» (legacy
-//! plaintext), и для «DEK стёрт `lock_dek()`»; `Store::open(path, None)`
-//! в обоих случаях открывал БД в passthrough. Два наблюдаемых следствия,
-//! оба воспроизводятся здесь:
-//!   * запись (`roster_accept` — identity не читает, значит fail-closed
-//!     на identity его не прикрывает) кладёт имя в SQLite **открытым
-//!     текстом**;
-//!   * чтение (`history`) отдаёт `Ok` с ciphertext'ом, пропущенным через
-//!     `from_utf8_lossy`, вместо честного отказа.
+//! Before the fix `dek_copy()` returned `None` both for "DEK not set" (legacy
+//! plaintext) and for "DEK wiped by `lock_dek()`"; `Store::open(path, None)`
+//! in both cases opened the DB in passthrough. Two observable consequences,
+//! both reproduced here:
+//!   * a write (`roster_accept` does not read the identity, so fail-closed
+//!     on the identity does not cover it) puts the name into SQLite **in
+//!     plaintext**;
+//!   * a read (`history`) returns `Ok` with the ciphertext passed through
+//!     `from_utf8_lossy`, instead of an honest refusal.
 
 use min_ffi::{FfiError, FfiRosterPolicy, NodeApi};
 use std::path::PathBuf;
@@ -27,8 +27,8 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
-/// Есть ли `needle` в сыром файле БД (страницы SQLite хранят колонку как
-/// есть — незапечатанное имя видно `grep`'ом).
+/// Whether `needle` occurs in the raw DB file (SQLite pages store the column as-is:
+/// an unsealed name is visible to `grep`).
 fn db_contains(db_path: &std::path::Path, needle: &[u8]) -> bool {
     let bytes = std::fs::read(db_path).unwrap();
     bytes.windows(needle.len()).any(|w| w == needle)
@@ -48,8 +48,8 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
         .unwrap()
         .invite_bytes;
 
-    // Положительный контроль: путь ИСПОЛНЯЕТСЯ при живом DEK, имя ложится
-    // запечатанным — в сыром файле его нет.
+    // Positive control: the path IS executed with a live DEK, the name lands
+    // sealed: it is absent from the raw file.
     api.roster_accept("bob".into(), invite.clone())
         .await
         .unwrap();
@@ -68,7 +68,7 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
 
     api.lock_dek().await.unwrap();
 
-    // Тот же путь при залоченном DEK: отказ, а не passthrough-запись.
+    // The same path with a locked DEK: a refusal, not a passthrough write.
     let err = api.roster_accept("bob".into(), invite).await.unwrap_err();
     assert!(
         matches!(err, FfiError::DekLocked),
@@ -88,12 +88,12 @@ async fn store_read_after_lock_dek_is_refused() {
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x22u8; 32])).unwrap();
     api.identity_create("bob".into(), false, false).unwrap();
     api.saved_add("bob".into(), "заметка".into()).unwrap();
-    // Контроль: под живым DEK строка читается и путь исполнен.
+    // Control: under a live DEK the row reads back and the path is executed.
     assert_eq!(api.history("bob".into(), 10).unwrap().len(), 1);
 
     api.lock_dek().await.unwrap();
 
-    // До фикса возвращалось `Ok` с ciphertext'ом через `from_utf8_lossy`.
+    // Before the fix it returned `Ok` with the ciphertext through `from_utf8_lossy`.
     let err = api.history("bob".into(), 10).unwrap_err();
     assert!(
         matches!(err, FfiError::DekLocked),
@@ -128,8 +128,8 @@ async fn unlock_dek_restores_store_access() {
 
 #[tokio::test]
 async fn absent_dek_is_not_locked_legacy_plaintext_still_works() {
-    // Контрфакт различения: `Absent` (legacy, DEK никогда не задавали)
-    // обязан продолжать работать — иначе фикс ломает legacy-режим.
+    // Counterfactual for the distinction: `Absent` (legacy, DEK never set)
+    // must keep working, otherwise the fix breaks legacy mode.
     let dir = temp_dir("absent");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("dave".into(), false, false).unwrap();

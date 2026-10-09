@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ONBOARD-PQ-BOUND-NOT-IN-UI`: `is_pq_bound()` жил только внутри Rust —
-//! UI не мог показать, подтянут ли PQ-ключ пира.
+//! `ONBOARD-PQ-BOUND-NOT-IN-UI`: `is_pq_bound()` lived only inside Rust,
+//! so the UI could not show whether a peer's PQ key had been fetched.
 //!
-//! Главное в этих тестах — что состояний ТРИ. Булев ответ схлопнул бы
-//! «ключ ещё не подтянут» и «мы про пира ничего не знаем» в одно `false`,
-//! а это разные экраны: в первом случае ждать, во втором — знакомиться.
-//! Поэтому здесь есть отдельная рука на попарную различимость: три теста по
-//! одному состоянию прошли бы и на реализации, всегда отдающей одно и то же.
+//! The main point of these tests is that there are THREE states. A boolean answer would collapse
+//! "key not fetched yet" and "we know nothing about the peer" into one `false`,
+//! and those are different screens: in the first case wait, in the second get acquainted.
+//! Hence there is a separate pairwise-distinguishability check here: three tests on
+//! one state would also pass on an implementation that always returns the same thing.
 
 use min_ffi::{NodeApi, PqBinding};
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
@@ -27,9 +27,9 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 const DEK: [u8; 32] = [0x42; 32];
 
-/// Завести пира в `known_destinations` с ЗАДАННЫМ представлением ключа:
+/// Put a peer into `known_destinations` with the GIVEN representation of the key:
 /// hybrid (`stored_bytes`) ⇒ Bound, core-only (`to_bytes`) ⇒ CoreOnly.
-/// Пишем в тот же файл, который откроет FFI-метод.
+/// We write into the same file that the FFI method will open.
 fn seed_peer(dir: &Path, identity: &str, hybrid: bool) -> [u8; ADDRESS_LEN] {
     let idir = dir.join(identity);
     std::fs::create_dir_all(&idir).unwrap();
@@ -73,8 +73,8 @@ fn hybrid_peer_reads_as_bound() {
     );
 }
 
-/// Core-only — это НЕ «пир без PQ», а «бандл ещё не подтянут». Отдельное
-/// состояние ровно потому, что оно временное и само пройдёт.
+/// Core-only is NOT "a peer without PQ" but "the bundle has not been fetched yet". A separate
+/// state precisely because it is temporary and will resolve by itself.
 #[test]
 fn core_only_peer_reads_as_core_only() {
     let dir = temp_dir("core");
@@ -97,10 +97,10 @@ fn absent_peer_reads_as_unknown() {
     );
 }
 
-/// Собственно контракт: три состояния попарно различимы. Без этой руки
-/// реализация «всегда Unknown» прошла бы ровно один тест из трёх выше, а
-/// «всегда Bound» — другой, и по отдельности это выглядело бы как частичная
-/// поломка, а не как отсутствие различителя.
+/// The contract itself: the three states are pairwise distinguishable. Without this check an
+/// implementation "always Unknown" would pass exactly one of the three tests above, and
+/// "always Bound" another, and separately this would look like a partial
+/// breakage rather than a missing discriminator.
 #[test]
 fn the_three_states_are_pairwise_distinct() {
     let dir = temp_dir("triple");
@@ -125,9 +125,9 @@ fn the_three_states_are_pairwise_distinct() {
     );
 }
 
-/// Порядок и длина ответа обязаны совпадать со входом, а неизвестный пир —
-/// давать `Unknown`, а не выпадать. Пропуск сдвинул бы индексы, и UI молча
-/// приписал бы состояние соседней строке списка.
+/// The order and length of the answer must match the input, and an unknown peer must
+/// yield `Unknown` rather than be dropped. Skipping would shift the indices, and the UI would
+/// silently attribute the state to a neighbouring list row.
 #[test]
 fn batch_preserves_order_and_length_with_unknowns_interleaved() {
     let dir = temp_dir("order");
@@ -162,9 +162,9 @@ fn batch_of_nothing_is_empty_not_an_error() {
     assert!(api.pq_bindings("alice".into(), vec![]).unwrap().is_empty());
 }
 
-/// Битый hex — ошибка ВЫЗЫВАЮЩЕГО, а не «неизвестный пир». Подменять его на
-/// `Unknown` значило бы спрятать опечатку в коде UI под видом легитимного
-/// состояния, поэтому метод отказывает целиком.
+/// Malformed hex is an error of the CALLER, not an "unknown peer". Replacing it with
+/// `Unknown` would mean hiding a typo in UI code under the guise of a legitimate
+/// state, so the method refuses the whole call.
 #[test]
 fn malformed_hex_is_rejected_not_silently_unknown() {
     let dir = temp_dir("badhex");
@@ -173,7 +173,7 @@ fn malformed_hex_is_rejected_not_silently_unknown() {
     assert!(api.pq_binding("alice".into(), "не-хекс".into()).is_err());
     assert!(api.pq_bindings("alice".into(), vec!["zz".into()]).is_err());
 
-    // И в середине списка — тоже отказ, а не тихий Unknown на этой позиции.
+    // And in the middle of the list too: a refusal, not a silent Unknown at that position.
     let peer = seed_peer(&dir, "alice", true);
     assert!(api
         .pq_bindings(

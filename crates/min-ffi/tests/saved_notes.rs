@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Единица 12 («Избранное»): заметка себе через FFI, **без запущенного узла**.
+//! Unit 12 ("Favorites"): a note to oneself via FFI, **without a running node**.
 //!
-//! Это и есть предмет теста, а не деталь оформления: без единого включённого
-//! транспорта `node_loop` не стартует, `dispatch_command` отдаёт `NotRunning`
-//! и запись до БД не доходит (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`).
-//! Заметка обязана переживать это состояние, поэтому её путь store-direct —
-//! как у `history`, а не командный.
+//! This is the subject of the test, not a detail of presentation: without a single enabled
+//! transport `node_loop` does not start, `dispatch_command` returns `NotRunning`,
+//! and the write never reaches the DB (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`).
+//! A note must survive this state, therefore its path is store-direct,
+//! as for `history`, not command-based.
 
 use min_ffi::{MsgStatus, NodeApi};
 use std::path::PathBuf;
@@ -30,9 +30,9 @@ fn api_with_identity(tag: &str) -> (std::sync::Arc<NodeApi>, PathBuf) {
     (api, dir)
 }
 
-/// Адрес чата «Избранное» обязан совпадать с тем, что UI зовёт «мой адрес».
-/// Non-circular: одна сторона — новый `saved_chat_hash`, другая — давно
-/// существующий `identity_load`, и оба пути независимы в коде.
+/// The address of the "Favorites" chat must match what the UI calls "my address".
+/// Non-circular: one side is the new `saved_chat_hash`, the other the long-existing
+/// `identity_load`, and the two paths are independent in the code.
 #[test]
 fn saved_chat_hash_is_my_own_delivery_address() {
     let (api, _dir) = api_with_identity("addr");
@@ -45,7 +45,7 @@ fn saved_chat_hash_is_my_own_delivery_address() {
     );
 }
 
-/// Основной путь: заметка сохраняется и читается БЕЗ запущенного узла.
+/// Main path: a note is saved and read WITHOUT a running node.
 #[test]
 fn note_survives_with_the_node_never_started() {
     let (api, _dir) = api_with_identity("add");
@@ -70,8 +70,8 @@ fn note_survives_with_the_node_never_started() {
     assert_eq!(item.send_id.as_deref(), Some(send_id.as_str()));
 }
 
-/// Заметка находится обычным поиском по сообщениям — тем же, что и всё
-/// остальное. Ради этого «Избранное» и живёт в `outbox`, а не в своей таблице.
+/// A note is found by the ordinary message search, the same as everything
+/// else. That is why "Favorites" lives in `outbox` and not in its own table.
 #[test]
 fn note_is_found_by_the_ordinary_search() {
     let (api, _dir) = api_with_identity("search");
@@ -84,7 +84,7 @@ fn note_is_found_by_the_ordinary_search() {
     assert!(hits[0].text.contains("роутера"));
 }
 
-/// Удаление: своя заметка уходит, чужой `send_id` не трогает ничего.
+/// Deletion: one's own note is removed, a foreign `send_id` touches nothing.
 #[test]
 fn delete_removes_the_note_and_refuses_a_foreign_id() {
     let (api, _dir) = api_with_identity("del");
@@ -107,8 +107,8 @@ fn delete_removes_the_note_and_refuses_a_foreign_id() {
     assert_eq!(left[0].text, "вторая");
 }
 
-/// Пустая заметка отвергается на входе — иначе тап мимо кнопки заводит
-/// пустую строку в ленте, которую нечем отличить от битой.
+/// An empty note is rejected on input, otherwise a tap beside the button creates an
+/// empty string in the feed that cannot be told apart from a broken one.
 #[test]
 fn blank_note_is_refused() {
     let (api, _dir) = api_with_identity("blank");

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Integration-тесты identity surface FFI на нативном таргете.
-//! Kotlin-сторона тестируется отдельно (Phase 4).
+//! Integration tests of the FFI identity surface on the native target.
+//! The Kotlin side is tested separately (Phase 4).
 
 use min_ffi::{recovery_unwrap_dek, recovery_wrap_dek, FfiError, NodeApi};
 use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 
-/// Уникальный temp-каталог per-test (избегаем коллизий при параллельном `cargo test`).
+/// A unique temp directory per test (avoids collisions under a parallel `cargo test`).
 fn temp_dir(tag: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
     p.push(format!(
@@ -97,9 +97,9 @@ fn identity_load_missing_returns_not_found() {
 
 #[test]
 fn legacy_named_identity_migrates_on_load() {
-    // SEC-13: pre-existing `{name}.identity` (legacy filename) на первом
-    // identity_load переименовывается атомарно в hashed-stem. Содержимое
-    // и hash идентичны (rename, не reseal).
+    // SEC-13: a pre-existing `{name}.identity` (legacy filename) at the first
+    // identity_load is renamed atomically to the hashed stem. The content
+    // and the hash are identical (rename, not reseal).
     use min_identity::storage::save_identity;
     use min_identity::PrivateIdentity;
 
@@ -111,13 +111,13 @@ fn legacy_named_identity_migrates_on_load() {
     save_identity(&legacy_path, &id, false).unwrap();
     let want_hash = id.hash();
 
-    // load через FFI триггерит миграцию (identity_path → migrate +
+    // load through FFI triggers the migration (identity_path → migrate +
     // hashed_stem).
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     let info = api.identity_load(name.clone()).unwrap();
     assert_eq!(info.identity_hash_hex, hex::encode(want_hash));
 
-    // Legacy путь больше не должен существовать; hashed — должен.
+    // The legacy path must no longer exist; the hashed one must.
     assert!(!legacy_path.exists(), "legacy filename must be renamed");
     let any_identity: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -140,9 +140,9 @@ fn legacy_named_identity_migrates_on_load() {
 
 #[test]
 fn install_salt_file_is_created_and_stable() {
-    // SEC-13: `.identity_salt` создаётся при первом identity_create и
-    // НЕ перегенерируется при повторных вызовах (иначе пути менялись бы
-    // и identity нельзя было бы найти).
+    // SEC-13: `.identity_salt` is created on the first identity_create and
+    // is NOT regenerated on repeated calls (otherwise the paths would change
+    // and the identity could not be found).
     let dir = temp_dir("salt-stable");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("a".to_string(), false, false).unwrap();
@@ -169,9 +169,9 @@ fn install_salt_file_is_created_and_stable() {
 
 #[test]
 fn identity_rename_moves_identity_seed_and_db() {
-    // С device-DEK: создаём identity (пишет `.identity` + sealed `.seed`),
-    // вручную кладём `<old>/messages.db`, переименовываем и проверяем перенос
-    // всех трёх артефактов + сохранение identity-hash (rename, не reseed).
+    // With a device DEK: create the identity (writes `.identity` + sealed `.seed`),
+    // manually put `<old>/messages.db`, rename, and check the transfer of
+    // all three artifacts + preservation of the identity hash (rename, not reseed).
     let dir = temp_dir("rename-move");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![3u8; 32])).unwrap();
 
@@ -191,13 +191,13 @@ fn identity_rename_moves_identity_seed_and_db() {
         "rename сохраняет ключ (не генерирует новый identity)"
     );
 
-    // Новое имя грузится; старое — NotFound.
+    // The new name loads; the old one gives NotFound.
     let loaded = api.identity_load("alice2".to_string()).unwrap();
     assert_eq!(loaded.identity_hash_hex, created.identity_hash_hex);
     let err = api.identity_load("alice".to_string()).unwrap_err();
     assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
 
-    // Sealed-мнемоника читается под новым именем (`.seed` переехал).
+    // The sealed mnemonic reads back under the new name (`.seed` moved).
     let phrase_after = api.identity_mnemonic("alice2".to_string()).unwrap();
     assert_eq!(
         phrase_after,
@@ -205,7 +205,7 @@ fn identity_rename_moves_identity_seed_and_db() {
         "перенесённый `.seed` отдаёт ту же фразу"
     );
 
-    // messages.db переехал; старый каталог исчез.
+    // messages.db moved; the old directory is gone.
     assert_eq!(
         std::fs::read(dir.join("alice2").join("messages.db")).unwrap(),
         b"sqlite-bytes"
@@ -238,7 +238,7 @@ fn identity_rename_onto_existing_is_already_exists() {
         .identity_rename("alice".to_string(), "bob".to_string())
         .unwrap_err();
     assert!(matches!(err, FfiError::AlreadyExists(_)), "got {err:?}");
-    // Источник не тронут после отказа.
+    // The source is untouched after the refusal.
     assert!(api.identity_load("alice".to_string()).is_ok());
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -295,8 +295,8 @@ fn identity_create_returns_mnemonic_load_does_not() {
 
 #[test]
 fn no_dek_means_no_recoverable_mnemonic() {
-    // Честная граница: без device-DEK sealed-entropy не персистится
-    // (plaintext entropy at-rest недопустим).
+    // Honest boundary: without a device DEK the sealed entropy is not persisted
+    // (plaintext entropy at rest is not allowed).
     let dir = temp_dir("mnem-nodek");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
     api.identity_create("bob".to_string(), false, false)
@@ -316,7 +316,7 @@ fn sealed_entropy_roundtrips_with_dek() {
         .unwrap();
     let phrase = created.mnemonic.clone().expect("mnemonic on create");
 
-    // Повторный показ из sealed `.seed` — byte-identical фраза.
+    // Re-showing from the sealed `.seed` gives a byte-identical phrase.
     let again = api.identity_mnemonic("carol".to_string()).unwrap();
     assert_eq!(
         again, phrase,
@@ -364,8 +364,8 @@ fn identity_create_rejects_path_separator_in_name() {
 
 #[test]
 fn recovery_wrap_unwrap_roundtrips_via_ffi() {
-    // S4-инвариант B2: DEK после re-auth БАЙТ-идентичен (identity/
-    // messages.db читаются без re-encrypt).
+    // S4 invariant B2: the DEK after re-auth is BYTE-identical (identity/
+    // messages.db are read without re-encrypt).
     let dek = (0u8..32).collect::<Vec<u8>>();
     let blob = recovery_wrap_dek(dek.clone(), "re-auth-pass-9chars".to_string()).unwrap();
     assert_ne!(blob, dek, "blob не должен быть сырым DEK");

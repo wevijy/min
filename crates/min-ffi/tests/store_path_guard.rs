@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `FFI-OPEN-STORE-CREATES-ON-READ` — `store_path` не звал
-//! `validate_identity_name` (в отличие от `identity_file_path`/`seed_file_path`),
-//! поэтому читающий FFI-вызов с сепаратором в имени заводил каталог и полную
-//! пустую `messages.db` **вне** `config_dir`.
+//! `FFI-OPEN-STORE-CREATES-ON-READ`: `store_path` did not call
+//! `validate_identity_name` (unlike `identity_file_path`/`seed_file_path`),
+//! so a read-side FFI call with a separator in the name created the directory and a full
+//! empty `messages.db` **outside** `config_dir`.
 
 use min_ffi::{FfiError, NodeApi};
 use std::path::PathBuf;
@@ -22,13 +22,13 @@ fn temp_dir(tag: &str) -> PathBuf {
 #[test]
 fn read_path_validates_identity_name_before_touching_the_filesystem() {
     let root = temp_dir("traversal");
-    // config_dir вложен, чтобы `..` целился в наблюдаемую точку.
+    // config_dir is nested so that `..` targets an observable point.
     let cfg = root.join("cfg");
     std::fs::create_dir_all(&cfg).unwrap();
     let api = NodeApi::new(cfg.to_string_lossy().into_owned(), Some(vec![0x45u8; 32])).unwrap();
     api.identity_create("alice".into(), false, false).unwrap();
 
-    // Контроль сцены: боевой путь ИСПОЛНЯЕТСЯ и стор для него заводится.
+    // Scene control: the real path IS executed and the store is created for it.
     assert!(api.history("alice".into(), 10).unwrap().is_empty());
     assert!(
         cfg.join("alice").join("messages.db").exists(),

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! IDEXPORT #3-S2 — integration: export → parse → apply на нативном
-//! таргете. Доказывает **AND-gate** (открывает только пара «пароль +
-//! мнемоника»; ни один фактор в одиночку не открывает), инвариант
-//! dest_hash после restore и читаемость sealed messages.db под
-//! backup-DEK. Kotlin-сторона (UI/Keystore-handoff) — S3.
+//! IDEXPORT #3-S2 — integration: export → parse → apply on the native
+//! target. Proves the **AND-gate** (only the pair "passphrase +
+//! mnemonic" opens it; no single factor opens it alone), the invariant
+//! dest_hash after restore and the readability of the sealed messages.db under the
+//! backup DEK. The Kotlin side (UI/Keystore handoff) is S3.
 
 use min_ffi::{backup_export, backup_import_apply, backup_import_parse, FfiError, NodeApi};
 use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 
-/// ≥14 символов, 4 класса — с запасом проходит политику (пол ≥12/≥2).
+/// ≥14 characters, 4 classes: comfortably passes the policy (floor ≥12/≥2).
 const PASS: &str = "S3cure-Backup-Pass!2026";
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -32,8 +32,8 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
     let created = api.identity_create("alice".into(), false, false).unwrap();
     let phrase = created.mnemonic.clone().expect("create returns mnemonic");
 
-    // Реальный Tier-2 row под device-DEK — доказывает, что backup-DEK
-    // расшифровывает sealed messages.db ПОСЛЕ restore (ядро ценности #3).
+    // A real Tier-2 row under the device DEK: proves that the backup DEK
+    // decrypts the sealed messages.db AFTER restore (the core value of #3).
     {
         let db_path = src.join("alice").join("messages.db");
         std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
@@ -58,7 +58,7 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
     assert!(blob.starts_with(b"MNB1"), "backup envelope marker");
     assert_eq!(blob[4], 2, "экспорт выпускает только AND-gate раскладку");
 
-    // ── рука 1: оба фактора — единственная, что восстанавливает ──
+    // ── arm 1: both factors — the only pair that restores ──
     let dst = temp_dir("dst-both");
     let parsed = backup_import_parse(blob.clone(), PASS.into(), phrase.clone()).unwrap();
     assert_eq!(parsed.name, "alice");
@@ -66,14 +66,14 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
     assert_eq!(parsed.dek, dek, "DEK-handoff: байт-идентичен исходному");
     backup_import_apply(dst.to_string_lossy().into_owned(), parsed, false).unwrap();
 
-    // identity открывается под backup-DEK; инвариант dest_hash держится.
+    // The identity opens under the backup DEK; the dest_hash invariant holds.
     let rapi = NodeApi::new(dst.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
     let loaded = rapi.identity_load("alice".into()).unwrap();
     assert_eq!(loaded.identity_hash_hex, created.identity_hash_hex);
     assert_eq!(loaded.destination_hash_hex, created.destination_hash_hex);
-    // Мнемоника повторно показывается байт-идентично (restored .seed).
+    // The mnemonic is shown again byte-identically (restored .seed).
     assert_eq!(rapi.identity_mnemonic("alice".into()).unwrap(), phrase);
-    // Tier-2 messages.db читается под backup-DEK.
+    // The Tier-2 messages.db reads under the backup DEK.
     {
         let store =
             min_store::Store::open(dst.join("alice").join("messages.db"), Some([0x33u8; 32]))
@@ -83,8 +83,8 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
         assert_eq!(rows[0].content, b"secret-body".to_vec());
     }
 
-    // ── рука 2: верная мнемоника + НЕ тот пароль (утёкший файл) ──
-    // Ровно сценарий, ради которого построен AND-gate.
+    // ── arm 2: the correct mnemonic + NOT the right password (a leaked file) ──
+    // Exactly the scenario the AND-gate was built for.
     let leaked =
         backup_import_parse(blob.clone(), "Wrong-Pass-9999!".into(), phrase.clone()).unwrap_err();
     assert!(
@@ -92,14 +92,14 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
         "файл + мнемоника без пароля не читаются: {leaked:?}"
     );
 
-    // ── рука 3: верный пароль + пустые слова ──
+    // ── arm 3: the correct password + empty words ──
     let no_words = backup_import_parse(blob.clone(), PASS.into(), String::new()).unwrap_err();
     assert!(
         matches!(&no_words, FfiError::InvalidArgument(_)),
         "без слов не открывается: {no_words:?}"
     );
 
-    // ── рука 4: пустой пароль + верные слова ──
+    // ── arm 4: an empty password + the correct words ──
     let no_pass = backup_import_parse(blob, String::new(), phrase).unwrap_err();
     assert!(
         matches!(&no_pass, FfiError::InvalidArgument(m) if m.contains("passphrase or mnemonic")),
@@ -113,9 +113,9 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
 
 #[test]
 fn sec17_high_security_24word_backup_roundtrips() {
-    // SEC-17: end-to-end 24-слов identity через FFI. Bundle = V2 (по
-    // entropy.len()==32). identity_hash инвариантен после restore;
-    // sealed entropy сохраняется как 32-байт под backup-DEK.
+    // SEC-17: end-to-end 24-word identity via FFI. Bundle = V2 (by
+    // entropy.len()==32). identity_hash is invariant after restore;
+    // the sealed entropy is kept as 32 bytes under the backup DEK.
     let src = temp_dir("hs-src");
     let dek = vec![0xAAu8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
@@ -149,7 +149,7 @@ fn sec17_high_security_24word_backup_roundtrips() {
     let rapi = NodeApi::new(dst.to_string_lossy().into_owned(), Some(dek)).unwrap();
     let loaded = rapi.identity_load("hs_user".into()).unwrap();
     assert_eq!(loaded.identity_hash_hex, created.identity_hash_hex);
-    // 24-слов phrase repeatable via stored .seed (32-byte entropy).
+    // 24-word phrase repeatable via stored .seed (32-byte entropy).
     assert_eq!(rapi.identity_mnemonic("hs_user".into()).unwrap(), phrase);
 
     std::fs::remove_dir_all(&src).ok();
@@ -172,12 +172,12 @@ fn wrong_secret_rejected_as_invalid_argument() {
 
     let phrase = api.identity_mnemonic("z".into()).unwrap();
 
-    // Верная мнемоника, битый пароль.
+    // Correct mnemonic, broken password.
     let e1 =
         backup_import_parse(blob.clone(), "Wrong-Pass-9999!".into(), phrase.clone()).unwrap_err();
     assert!(matches!(e1, FfiError::InvalidArgument(_)), "got {e1:?}");
 
-    // Верный пароль, валидная по checksum, но ЧУЖАЯ мнемоника.
+    // Correct password, valid by checksum, but a FOREIGN mnemonic.
     let e2 = backup_import_parse(
         blob.clone(),
         PASS.into(),
@@ -188,8 +188,8 @@ fn wrong_secret_rejected_as_invalid_argument() {
     .unwrap_err();
     assert!(matches!(e2, FfiError::InvalidArgument(_)), "got {e2:?}");
 
-    // Контроль: та же сцена с ОБОИМИ верными факторами открывается —
-    // значит отказы выше про секрет, а не про сломанный blob.
+    // Control: the same scene with BOTH correct factors opens —
+    // so the refusals above are about the secret, not about a broken blob.
     backup_import_parse(blob, PASS.into(), phrase).unwrap();
 
     std::fs::remove_dir_all(&src).ok();
@@ -197,8 +197,8 @@ fn wrong_secret_rejected_as_invalid_argument() {
 
 #[test]
 fn passphrase_policy_floor_is_twelve_chars_two_classes() {
-    // Порог назван автором 2026-08-18 («можно 12 или 14»), взят меньший.
-    // Замер пола — в docblock `ensure_strong_backup_passphrase`.
+    // The user set the threshold on 2026-08-18 ("12 or 14 is fine"); the smaller was taken.
+    // The floor measurement is in the docblock of `ensure_strong_backup_passphrase`.
     let src = temp_dir("weak");
     let dek = vec![2u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
@@ -213,7 +213,7 @@ fn passphrase_policy_floor_is_twelve_chars_two_classes() {
         )
     };
 
-    // рука: пароль → принят?
+    // arm: password → accepted?
     for (pw, want_ok, why) in [
         ("short1!", false, "7 символов — короче пола"),
         ("abcdefghij1", false, "11 символов — ступенью ниже пола"),
@@ -225,8 +225,8 @@ fn passphrase_policy_floor_is_twelve_chars_two_classes() {
         assert_eq!(export(pw).is_ok(), want_ok, "{pw:?}: {why}");
     }
 
-    // Прежняя политика (≥14/≥3) отвергала бы эти два — ослабление
-    // осознанное и проверяемое, а не побочный эффект.
+    // The previous policy (≥14/≥3) would reject these two: the loosening
+    // is deliberate and verifiable, not a side effect.
     assert!(export("abcdefghijk1").is_ok());
     assert!(export("Passw0rd-2026").is_ok());
 
@@ -256,8 +256,8 @@ fn apply_refuses_existing_then_force_overwrites() {
     let err = backup_import_apply(dst.to_string_lossy().into_owned(), p2, false).unwrap_err();
     assert!(matches!(err, FfiError::AlreadyExists(_)), "got {err:?}");
 
-    // force=true перезаписывает чисто; identity тот же (детерминирован
-    // entropy) — dest_hash инвариант держится.
+    // force=true overwrites cleanly; the identity is the same (deterministic in
+    // entropy) — the dest_hash invariant holds.
     let p3 = backup_import_parse(blob, PASS.into(), phrase).unwrap();
     backup_import_apply(dst.to_string_lossy().into_owned(), p3, true).unwrap();
     let rapi = NodeApi::new(dst.to_string_lossy().into_owned(), Some(dek)).unwrap();
@@ -270,17 +270,17 @@ fn apply_refuses_existing_then_force_overwrites() {
     std::fs::remove_dir_all(&dst).ok();
 }
 
-/// `BACKUP-NAME-LEN-ASYMMETRIC-EXPORT` — потолок `BACKUP_NAME_MAX = 256`
-/// проверялся только при РАЗБОРЕ бандла. Экспорт принимал имя любой длины
-/// ⇒ выпускал копию, которую отвергал собственный импорт (257…65535), а
-/// с 65536 `as u16` усекал длину имени и граница «имя/БД» уезжала.
+/// `BACKUP-NAME-LEN-ASYMMETRIC-EXPORT`: the ceiling `BACKUP_NAME_MAX = 256`
+/// was checked only when PARSING a bundle. Export accepted a name of any length
+/// ⇒ it issued a copy its own import rejected (257…65535), and
+/// at 65536, `as u16` truncated the name length and the name/DB boundary shifted.
 #[test]
 fn export_refuses_name_that_import_would_reject() {
     let dir = temp_dir("namelen");
     let dek = vec![0x5Au8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
 
-    // Ровно на потолке — контроль сцены: путь export→parse ИСПОЛНЯЕТСЯ.
+    // Exactly at the ceiling — a scene control: the export→parse path IS executed.
     let at_cap = "n".repeat(256);
     let phrase = api
         .identity_create(at_cap.clone(), false, false)
@@ -297,8 +297,8 @@ fn export_refuses_name_that_import_would_reject() {
     let parsed = backup_import_parse(blob, PASS.into(), phrase).unwrap();
     assert_eq!(parsed.name, at_cap, "256 символов — законная граница");
 
-    // На символ выше потолка экспорт обязан отказать здесь, а не отдать
-    // бандл, который потом не откроется.
+    // One character above the ceiling the export must refuse here, not hand out
+    // a bundle that will not open later.
     let over_cap = "n".repeat(257);
     api.identity_create(over_cap.clone(), false, false).unwrap();
     let err = backup_export(

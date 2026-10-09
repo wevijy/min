@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: пост в канал, в roster-группу
-//! и в MLS-группу, сочинённый при выключенных транспортах.
+//! `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: a post to a channel, to a roster group
+//! and to an MLS group, composed while the transports are off.
 //!
-//! Сцена та же, что у закрытой `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
-//! (`tests/offline_queue.rs`): узла нет вовсе, командный путь отдаёт
-//! `NotRunning` до любой записи в БД. Здесь замеряется, что теряется у трёх
-//! оставшихся отправителей — `roster_post` (обе ветки) и `send_group_message`.
+//! The scene is the same as for the closed `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
+//! (`tests/offline_queue.rs`): there is no node at all, the command path returns
+//! `NotRunning` before any write to the DB. Here we measure what is lost in the three
+//! remaining senders — `roster_post` (both branches) and `send_group_message`.
 //!
-//! Тесты остаются зелёными и после лечения: семантику этих трёх методов
-//! менять не планируется — как и `send_lxmf`, они честно отказывают, когда
-//! отправлять нечем. Меняется то, появится ли у вызывающего куда сложить
-//! написанное.
+//! The tests stay green after the fix too: the semantics of these three methods
+//! are not planned to change — like `send_lxmf`, they honestly refuse when there is
+//! nothing to send with. What changes is whether the caller gets somewhere to put
+//! what was written.
 //!
-//! **Каждая рука доказывает, что дошла до отказа по своей ветке**, а не
-//! свернула раньше: `roster_post` у владельца пустого roster'а возвращает
-//! `Ok` с пустым fan-out'ом ДО обращения к узлу, и такая рука зеленела бы,
-//! ничего не проверив.
+//! **Each arm proves it reached the refusal on its own branch**, rather than
+//! returning earlier: `roster_post` for an owner of an empty roster returns
+//! `Ok` with an empty fan-out BEFORE contacting the node, and such an arm would turn green
+//! without checking anything.
 
 use min_ffi::{FfiError, FfiRosterPolicy, FfiRosterRole, NodeApi, NodeEvent};
 use std::path::PathBuf;
@@ -48,12 +48,12 @@ fn rt() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// ЗАМЕР: пост владельца канала при выключенных транспортах не оставляет
-/// **ничего** — ни строки отправки, ни поста в ленте канала.
+/// MEASUREMENT: a channel owner's post, with the transports off, leaves
+/// **nothing** behind — neither a send row nor a post in the channel feed.
 ///
-/// Ветка владельца доходит до узла только когда есть кому раздавать, поэтому
-/// участник в roster'е заведён и пересчитан: без него `roster_post` вернул бы
-/// `Ok` с пустым fan-out'ом, и рука зеленела бы мимо механизма.
+/// The owner's branch reaches the node only when there is someone to fan out to, so a
+/// participant is added to the roster and counted: without them `roster_post` would return
+/// `Ok` with an empty fan-out, and the arm would turn green without touching the mechanism.
 #[test]
 fn channel_post_without_a_running_node_is_lost() {
     let (api, dir) = api_with_identity("channel", "alice");
@@ -78,9 +78,9 @@ fn channel_post_without_a_running_node_is_lost() {
     )
     .expect("участник добавляется store-direct");
 
-    // Счётчик рассмотренного, и считается ровно та величина, по которой
-    // ветвится код: `roster_create` заводит владельца членом, а fan-out его
-    // отфильтровывает. Пустой остаток вернул бы `Ok` до обращения к узлу.
+    // Counter of what was examined, counting exactly the quantity the code
+    // branches on: `roster_create` makes the owner a member, and the fan-out
+    // filters them out. An empty remainder would return `Ok` before the node is contacted.
     let alice_hybrid = api
         .identity_load("alice".to_string())
         .unwrap()
@@ -123,11 +123,11 @@ fn channel_post_without_a_running_node_is_lost() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// ЗАМЕР: пост участника (не владельца) в roster-группу теряется так же.
+/// MEASUREMENT: a participant's (not the owner's) post to a roster group is lost the same way.
 ///
-/// Ветка другая — один LXMF владельцу с `rel_from`, а не fan-out, — поэтому
-/// мерится отдельно. Роль проверена до отправки: с `my_role == Owner` рука
-/// ушла бы в ветку выше и мерила бы не то.
+/// The branch is different — one LXMF to the owner with `rel_from`, not a fan-out — so it
+/// is measured separately. The role is checked before sending: with `my_role == Owner` the arm
+/// would go into the branch above and would measure the wrong thing.
 #[tokio::test]
 async fn group_member_post_without_a_running_node_is_lost() {
     let (owner, dir_o) = api_with_identity("grp-owner", "bob");
@@ -146,7 +146,7 @@ async fn group_member_post_without_a_running_node_is_lost() {
         .expect("invite принимается store-direct");
     let rid = joined.roster_id_hex.clone();
 
-    // Счётчик рассмотренного: ветка именно member-side.
+    // Counter of what was examined: the branch is specifically the member side.
     assert_eq!(
         joined.my_role,
         FfiRosterRole::Member,
@@ -184,13 +184,13 @@ async fn group_member_post_without_a_running_node_is_lost() {
     std::fs::remove_dir_all(&dir_m).ok();
 }
 
-/// ЗАМЕР: сообщение в MLS-группу, написанное после выключения транспортов.
+/// MEASUREMENT: a message to an MLS group, written after the transports were turned off.
 ///
-/// Группу нельзя ни создать, ни узнать её `group_id` при выключенном
-/// транспорте — `create_group` тоже командный. Поэтому сцена собрана в
-/// пользовательском порядке: сеть есть → группа создана → сеть выключена →
-/// пользователь пишет. «Группа из одного» — ровно тот сценарий, которым
-/// описан релизный срез v1.
+/// The group cannot be created, nor its `group_id` learned, with the transport off —
+/// `create_group` is also a command. Therefore the scene is assembled in the
+/// user's order: network present → group created → network off →
+/// the user writes. A "group of one" is exactly the scenario that
+/// the v1 release slice describes.
 #[test]
 fn mls_group_message_after_transport_off_is_lost() {
     let (api, dir) = api_with_identity("mls", "alice");
@@ -207,8 +207,8 @@ fn mls_group_message_after_transport_off_is_lost() {
             .await
             .expect("create_group принимается запущенным узлом");
 
-        // Счётчик рассмотренного: `group_id` берётся из события, а не
-        // выдумывается. Без него рука мерила бы отказ на разборе hex'а.
+        // Counter of what was examined: `group_id` is taken from the event, not
+        // invented. Without it the arm would measure a refusal in parsing the hex.
         let mut group_id_hex = None;
         for _ in 0..40 {
             match tokio::time::timeout(Duration::from_secs(5), api.recv_event()).await {
@@ -231,7 +231,7 @@ fn mls_group_message_after_transport_off_is_lost() {
             .expect("история группы читается")
             .len();
 
-        // Пользователь выключает транспорты: узел останавливается.
+        // The user turns the transports off: the node stops.
         api.stop().await.expect("alice stop");
 
         let err = api

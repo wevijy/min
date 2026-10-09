@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-//! NET-RENDEZVOUS item 3: fail-closed `id`-проверка узла на пути, которым
-//! реально пользуется Android (`NodeApi::start_combined`), а не только на
-//! пути `min-cli` (`crates/min-node/tests/rendezvous_id_verification.rs`).
+//! NET-RENDEZVOUS item 3: fail-closed `id` check of the node on the path that
+//! Android actually uses (`NodeApi::start_combined`), not only on the
+//! `min-cli` path (`crates/min-node/tests/rendezvous_id_verification.rs`).
 //!
-//! Тот же механизм (`resolve_via_path_request_with_retries`), но здесь
-//! проверяется, что его вызывает именно `start_combined`, и что fail-closed
-//! означает буквально "node_loop не запущен" — а не только `Err` из вызова.
+//! The same mechanism (`resolve_via_path_request_with_retries`), but here we
+//! check that exactly `start_combined` calls it, and that fail-closed
+//! literally means "node_loop is not running", not just an `Err` from the call.
 //!
-//! Bob — реальный узел через `NodeApi::start_listen` (полный `node_loop`,
-//! единственный способ ответить на PathRequest собственным self-announce'ом).
-//! Alice — `NodeApi::start_combined` с `expect_id_hex`.
+//! Bob is a real node via `NodeApi::start_listen` (the full `node_loop`,
+//! the only way to answer a PathRequest with its own self-announce).
+//! Alice is `NodeApi::start_combined` with `expect_id_hex`.
 //!
-//! Два случая:
-//! - `id` совпадает с dest_hash Bob'а → `start_combined` резолвится,
-//!   Alice реально подключена (справка об исполнении: повторный `start_*`
-//!   валится `AlreadyRunning`, не тихо проходит).
-//! - `id` — случайный, никем не занятый hash → `start_combined` возвращает
-//!   `Err`, И у Alice не остаётся полузапущенного node_loop (справка об
-//!   исполнении: `stop()` после этого возвращает `NotRunning`, а не `Ok(())`
-//!   живого узла — иначе fail-closed был бы фикцией, отчёт об ошибке при
-//!   реально работающем незащищённом соединении).
+//! Two cases:
+//! - `id` matches Bob's dest_hash → `start_combined` resolves,
+//!   Alice is really connected (execution proof: a repeated `start_*`
+//!   fails with `AlreadyRunning`, it does not silently pass).
+//! - `id` is a random hash that nobody occupies → `start_combined` returns
+//!   `Err`, AND Alice is left with no half-started node_loop (execution
+//!   proof: `stop()` afterwards returns `NotRunning`, not `Ok(())` for a
+//!   live node — otherwise fail-closed would be a fiction, an error report
+//!   over a really working unprotected connection).
 //!
-//! Запускается как обычный `#[test]` (не `#[tokio::test]`) — `NodeApi::new`
-//! заводит свой Tokio runtime, вызов изнутри уже существующего runtime ломает
-//! ("Cannot start a runtime from within a runtime"), см. `ffi_lifecycle.rs`.
+//! It runs as an ordinary `#[test]` (not `#[tokio::test]`) — `NodeApi::new`
+//! creates its own Tokio runtime, and calling it from inside an existing runtime breaks
+//! ("Cannot start a runtime from within a runtime"), see `ffi_lifecycle.rs`.
 
 use std::path::PathBuf;
 
@@ -41,9 +41,9 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
-/// Заглушить периодический self-announce Bob'а — иначе тест позеленел бы и
-/// без PathRequest-ответа (announce сам долетел бы до Alice в узком окне
-/// теста). Та же изоляция, что в `rendezvous_id_verification.rs`.
+/// Silence Bob's periodic self-announce — otherwise the test would turn green even
+/// without a PathRequest answer (the announce itself would reach Alice in the narrow window
+/// of the test). The same isolation as in `rendezvous_id_verification.rs`.
 fn write_slow_announce_config(dir: &std::path::Path) {
     std::fs::write(
         dir.join("config.toml"),
@@ -104,8 +104,8 @@ fn start_combined_expect_id_matching_dest_connects() {
             "id из ссылки, совпавший с dest_hash Bob'а, должен подтвердиться: {result:?}"
         );
 
-        // Справка об исполнении: узел реально запущен (не только Ok(_)) —
-        // второй старт обязан упасть AlreadyRunning, а не тихо пройти.
+        // Execution proof: the node really runs (not just Ok(_)): a second
+        // start must fail with AlreadyRunning, and must not silently pass.
         let err = alice
             .start_combined(
                 "alice".to_string(),
@@ -157,8 +157,8 @@ fn start_combined_expect_id_unrelated_dest_fails_closed_without_half_open_loop()
             .await
             .expect("bob start_listen");
 
-        // Hash, для которого никто на линии не отвечает: не dest Bob'а, и Bob
-        // не relay'ит announce'ы третьих лиц в этом сценарии (их и нет).
+        // A hash that nobody on the line answers: not Bob's dest, and Bob
+        // does not relay third-party announces in this scenario (there are none).
         let unrelated_hash_hex = "42".repeat(min_identity::ADDRESS_LEN);
 
         let result = alice
@@ -181,9 +181,9 @@ fn start_combined_expect_id_unrelated_dest_fails_closed_without_half_open_loop()
             result.expect_err("не относящийся к делу id обязан не подтвердиться, а не пройти");
         assert!(matches!(err, FfiError::Transport(_)), "got {err:?}");
 
-        // Контрфакт fail-closed: НЕ half-open. Если бы connect_persistent
-        // всё же был вызван (или node_loop как-то стартовал до проверки),
-        // stop() здесь вернул бы Ok(()) живого узла вместо NotRunning.
+        // Counterfactual for fail-closed: NOT half-open. If connect_persistent
+        // had still been called (or node_loop had started somehow before the check),
+        // stop() here would return Ok(()) for a live node instead of NotRunning.
         let stop_err = alice.stop().await.unwrap_err();
         assert!(matches!(stop_err, FfiError::NotRunning), "got {stop_err:?}");
 
