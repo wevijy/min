@@ -1,17 +1,17 @@
--- BUNDLE-B-LAZY-PULL: намерение «мне понадобится офлайн пре-ключ этого пира».
+-- BUNDLE-B-LAZY-PULL: intent "I will need this peer's offline prekey."
 --
--- Часть Б PQ-бандла (4963 Б) нужна РОВНО одному потребителю — запечатыванию
--- офлайн-конверта (`known_dest_prekey` → `offline_target`). Тянет её тот, кто
--- СОБИРАЕТСЯ писать; тому, кто лишь проверяет подпись входящего, она не нужна
--- никогда. Эта таблица и хранит «собираюсь».
+-- Part B of the PQ bundle (4963 B) is needed by EXACTLY one consumer — sealing
+-- an offline envelope (`known_dest_prekey` → `offline_target`). It is pulled by whoever
+-- is GOING TO write; for one who only verifies an incoming signature it is never
+-- needed. This table holds the "going to" intent.
 --
--- Почему отдельная таблица, а не колонка в `known_destinations`:
---   1. намерение появляется РАНЬШЕ записи о пире — QR-add несёт один
---      `dest_hash`, ключей ещё нет, а `known_destinations.identity_pub`
+-- Why a separate table rather than a column in `known_destinations`:
+--   1. the intent appears BEFORE the peer record — QR-add carries a single
+--      `dest_hash`, keys do not exist yet, and `known_destinations.identity_pub`
 --      NOT NULL;
---   2. hybrid-ветка `known_dest_upsert` — `INSERT OR REPLACE`, то есть
---      DELETE+INSERT: колонка обнулялась бы при КАЖДОЙ привязке бандла,
---      ровно тем же способом, каким когда-то терялся `mlkem_prekey`.
+--   2. the hybrid branch of `known_dest_upsert` is `INSERT OR REPLACE`, i.e.
+--      DELETE+INSERT: the column would be zeroed on EVERY bundle binding, in
+--      exactly the way `mlkem_prekey` was once lost.
 CREATE TABLE IF NOT EXISTS prekey_wanted (
     dest_hash    BLOB PRIMARY KEY,
     marked_at_ms INTEGER NOT NULL

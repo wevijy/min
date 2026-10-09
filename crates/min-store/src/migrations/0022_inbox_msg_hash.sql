@@ -1,18 +1,18 @@
--- PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: дедуп входящих 1-1 по `msg_hash`.
+-- PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: dedup of incoming 1-1 by `msg_hash`.
 --
--- `msg_hash` = `truncated_hash(подписанный LXMF-wire)` — ровно тот ключ, по
--- которому отправитель сопоставляет delivery-ACK со строкой очереди
--- (`outbox.msg_hash`). Одно и то же сообщение, доехавшее двумя путями (прямая
--- пересылка delivery-тика при потерянном ACK; прямая доставка + офлайн-конверт
--- через propagation-ноду), даёт БАЙТ-ИДЕНТИЧНЫЙ wire — `lxmf_timestamp`
--- фиксируется один раз на сообщение, а Ed25519 детерминирован, — то есть и
--- одинаковый `msg_hash`.
+-- `msg_hash` = `truncated_hash(signed LXMF-wire)` — exactly the key by
+-- which the sender matches a delivery ACK to a queue row
+-- (`outbox.msg_hash`). The same message arriving by two paths (direct
+-- resend of a delivery tick when the ACK was lost; direct delivery + offline envelope
+-- via a propagation node) yields a BYTE-IDENTICAL wire — `lxmf_timestamp`
+-- is fixed once per message, and Ed25519 is deterministic — so the same
+-- `msg_hash` too.
 --
--- Индекс частичный (`WHERE msg_hash IS NOT NULL`): строки, записанные до этой
--- миграции, и любые будущие пути без хэша остаются вне дедупа, а не
--- схлопываются друг с другом в одну «NULL-строку».
+-- The index is partial (`WHERE msg_hash IS NOT NULL`): rows written before this
+-- migration, and any future paths without a hash, stay outside dedup instead of
+-- collapsing into one "NULL row".
 --
--- Прецедент того же лечения рядом: channel-post'ы дедуплятся
+-- Precedent for the same fix nearby: channel posts are deduplicated by
 -- `UNIQUE(roster_id, source_hash, lxmf_ts)` + `INSERT OR IGNORE`
 -- (`roster_post_insert`).
 
