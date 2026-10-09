@@ -7456,7 +7456,7 @@ struct TrackedUpload {
 /// is kept as an expression of policy, not as a working branch: should a one-off row appear
 /// here, it must be buried correctly. The acceptance, on the other hand, is terminal in the
 /// other direction and does NOT mean delivery to the addressee: only "the envelope lies on
-/// the node". What the queue's ledger does with that is decided by
+/// the node". What the queue's bookkeeping does with that is decided by
 /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`; here there is only the parsing of the verdict.
 fn apply_upload_verdict(
     store: &min_store::Store,

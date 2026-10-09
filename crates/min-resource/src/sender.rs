@@ -963,7 +963,7 @@ mod tests {
     /// grid: the deadlines of odd attempts fall on half a second, while the tick
     /// runs once a second. Therefore the pin is double: a literal tripwire and the frame
     /// `[ideal, ideal + MAX_RETRIES * WATCHDOG_MAX_SLEEP)`, which explains the
-    /// difference. The ledger said "≈96 s" = `MAX_RETRIES * PART_RTX_TIMEOUT`, without
+    /// difference. The earlier estimate said "≈96 s" = `MAX_RETRIES * PART_RTX_TIMEOUT`, without
     /// the first window.
     ///
     /// The second half of the test is the counterfactual invariant: knocks ride INSIDE the same
