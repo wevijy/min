@@ -3555,6 +3555,55 @@ async fn n2_control_honest_responder_upgrades() {
     peer.node.stop();
 }
 
+/// Audit 2026-10-09, pq N-1: R has switched, M4 has not reached I yet, and R's
+/// first ordinary packet under `base'` arrives at I in `AwaitDone`. Pins what
+/// happens to it: dropped, and the upgrade still finishes once M4 lands. The counter-arm sends the same packet under `base` first, so a
+/// zero for the `base'` packet is not a dead counter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn n_audit_base_prime_packet_before_m4_is_dropped_at_i() {
+    let mut peer = node_as_i(true);
+    peer.open().await;
+    let (mut link, m1_len) = peer.accept().await;
+    let m1 = peer.take_m1(&mut link, m1_len, m1_len).await;
+    let (fin, m2) = respond_to(&link, &m1, &peer.me, &peer.propagation);
+    let got = peer
+        .exchange_m2(&mut link, &m2, fin.expected_m3_len())
+        .await;
+    let Got::Message(m3) = got else {
+        panic!("no M3: {got:?}")
+    };
+    let base = *link.base.clone();
+    let (outcome, m4) = lu::responder_on_m3(fin, &m3, &base).expect("M3 verifies");
+
+    // Counter-arm: under `base` the quarantine opens it and counts it.
+    link.send(&peer.node, min_packet::CONTEXT_NONE, b"under base")
+        .await;
+    peer.node.barrier().await;
+    let under_base = peer.node.snapshot().link_pq_quarantine_drops;
+    assert_eq!(under_base, 1, "the counter sees a packet it can open");
+
+    link.switch(&outcome.base);
+    link.send(&peer.node, min_packet::CONTEXT_NONE, b"under base'")
+        .await;
+    peer.node.barrier().await;
+    let m = peer.node.snapshot();
+    let under_base_prime = m.link_pq_quarantine_drops - under_base;
+    // Today I holds only `base` here, so the `base'` packet is dropped
+    // without a count (TASK-270, pq N-1); flip this when it is counted.
+    assert_eq!(
+        under_base_prime, 0,
+        "a `base'` packet in AwaitDone is not opened"
+    );
+    assert_eq!(m.link_pq_upgrade_ok, 0, "I is still in AwaitDone");
+
+    link.send(&peer.node, CTX, &m4).await;
+    let (_, who) = peer.node.upgraded().await;
+    assert_eq!(who, peer.propagation.hash);
+    peer.node.barrier().await;
+    assert_eq!(peer.node.snapshot().link_pq_upgrade_ok, 1);
+    peer.node.stop();
+}
+
 /// N16 (b): the responder's part A proves another address. The unverified
 /// card is forgotten — a second attempt has no key of R at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
