@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `TCP-SERVER-SHARED-EVENT-CHANNEL` — замер, которого у строки не было.
+//! `TCP-SERVER-SHARED-EVENT-CHANNEL` — a measurement that the line did not have before.
 //!
-//! Все подключённые пиры кладут события в ОДИН канал на
-//! [`SERVER_EVENTS_CAPACITY`] слотов (`tcp_server::serve`). `drain_frames`
-//! клал туда через `try_send` и при переполнении молча дропал, поэтому слоты
-//! были общим ресурсом без доли на источник: их забирал тот, кто успел
-//! первым, и пакеты остальных пропадали.
+//! All connected peers put events into ONE channel of
+//! [`SERVER_EVENTS_CAPACITY`] slots (`tcp_server::serve`). `drain_frames`
+//! put them there via `try_send` and silently dropped on overflow, so the slots
+//! were a shared resource with no share per source: they were taken by whoever managed
+//! first, and the packets of the others were lost.
 //!
-//! Строка была заведена рассуждением («⚠️ Замера нет»), и посылка проверяется
-//! здесь. Наблюдаемое выбрано так, чтобы быть детерминированным в ОБОИХ
-//! исходах: не «повезло ли тихому пиру поймать свободный слот» (это лотерея),
-//! а **сколько из поданных пакетов дошло наверх**. Пир, подавший больше, чем
-//! в канале слотов, при `try_send` терял разницу по построению.
+//! The line was opened by reasoning ("⚠️ There is no measurement"), and the premise is checked
+//! here. The observable is chosen so as to be deterministic in BOTH
+//! outcomes: not "did the quiet peer get lucky catching a free slot" (that is a lottery),
+//! but **how many of the submitted packets reached the top**. A peer that submitted more than
+//! the channel's slots loses the difference by construction with `try_send`.
 
 use std::time::Duration;
 
@@ -22,23 +22,23 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
-/// Потолок ожидания схождения. Не сон, а дедлайн: фиксированный сон
-/// превращает медленную машину во флаки.
+/// Cap on the convergence wait. Not a sleep, but a deadline: a fixed sleep
+/// turns a slow machine into a flaky one.
 const CONVERGENCE_DEADLINE: Duration = Duration::from_secs(30);
 
-/// Метка шумного пира в теле кадра.
+/// The noisy peer's tag in the frame body.
 const NOISY_TAG: u8 = 0xAA;
-/// Метка тихого пира.
+/// The quiet peer's tag.
 const QUIET_TAG: u8 = 0xBB;
-/// Сколько кадров подаёт тихий пир.
+/// How many frames the quiet peer submits.
 const QUIET_FRAMES: usize = 8;
 
-/// Кадр, который `try_parse_packet` принимает и превращает в
-/// `IncomingPacket::PreauthFragment`: маркер + 20-байтовый заголовок, у
-/// которого старшие байты `seq`/`total` нулевые. Крипто не нужно — сцена про
-/// очередь событий, а не про разбор. Источник различается ПО ТЕЛУ, а не по
-/// адресу: адрес пришлось бы возвращать из задачи, и рука зависела бы от
-/// порядка её запуска.
+/// A frame that `try_parse_packet` accepts and turns into
+/// `IncomingPacket::PreauthFragment`: a marker + a 20-byte header, in which
+/// the high bytes of `seq`/`total` are zero. No crypto is needed — the scene is about
+/// the event queue, not about parsing. The source is distinguished BY BODY, not by
+/// address: the address would have to be returned from the task, and the arm would depend on
+/// the order of its start.
 fn parseable_frame(tag: u8) -> Vec<u8> {
     let mut raw = vec![PREAUTH_FRAG_MARKER];
     let mut header = [0u8; 20];
@@ -49,11 +49,11 @@ fn parseable_frame(tag: u8) -> Vec<u8> {
     hdlc_encode(&raw)
 }
 
-/// Кадры пишет отдельная задача: под backpressure сервер перестаёт читать
-/// сокет, и `write_all` в теле теста заблокировал бы сам приём.
+/// A separate task writes the frames: under backpressure the server stops reading
+/// the socket, and `write_all` in the test body would block the receive itself.
 ///
-/// Возвращает и хендл (чтобы держать соединение открытым), и сигнал «все
-/// кадры записаны» — он и есть различитель застоя ниже.
+/// Returns both the handle (to keep the connection open) and a signal "all
+/// frames written" — that is the stall discriminator below.
 fn spawn_writer(
     addr: std::net::SocketAddr,
     tag: u8,
@@ -68,52 +68,52 @@ fn spawn_writer(
         }
         sock.flush().await.expect("flush");
         let _ = done_tx.send(());
-        // Держим соединение открытым, пока рука разгребает канал.
+        // Keep the connection open while the arm drains the channel.
         tokio::time::sleep(CONVERGENCE_DEADLINE).await;
     });
     (handle, done_rx)
 }
 
-/// Шумный пир не имеет права съесть слоты тихого — и не имеет права
-/// потерять свои.
+/// The noisy peer has no right to eat the quiet one's slots — and has no right to
+/// lose its own.
 ///
-/// Справка об исполнении — счёт РАССМОТРЕННОГО в обе стороны: `examined`
-/// (сколько событий разобрано), `noisy` и `quiet` (сколько пакетов дошло от
-/// каждого). Ноль у `quiet` без `examined` читался бы как «никто не слал».
+/// Execution proof — a count of what was EXAMINED in both directions: `examined`
+/// (how many events were parsed), `noisy` and `quiet` (how many packets arrived from
+/// each). A zero for `quiet` without `examined` would read as "nobody sent".
 #[tokio::test]
 async fn a_flood_neither_starves_the_other_peer_nor_loses_its_own_packets() {
     let mut server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr;
 
-    // Шумный подаёт вчетверо больше, чем слотов в общем канале, — при
-    // `try_send` разница терялась по построению, без всякой лотереи.
+    // The noisy one submits four times more than there are slots in the shared channel — with
+    // `try_send` the difference was lost by construction, with no lottery at all.
     let noisy_frames = SERVER_EVENTS_CAPACITY * 4;
     let (noisy_task, noisy_done) = spawn_writer(addr, NOISY_TAG, noisy_frames);
     let (quiet_task, _quiet_done) = spawn_writer(addr, QUIET_TAG, QUIET_FRAMES);
 
-    // ПРЕДУСЛОВИЕ сцены, без которого механизма не видно: потребитель должен
-    // отстать от производителя. Пока рука не разгребает канал, `try_send`
-    // упирается в потолок и всё сверх него теряется НАВСЕГДА — перепосылки
-    // на этом слое нет.
+    // A PRECONDITION of the scene, without which the mechanism is not visible: the consumer must
+    // fall behind the producer. While the arm does not drain the channel, `try_send`
+    // hits the cap and everything beyond it is lost FOREVER — there is no resend
+    // at this layer.
     //
-    // Ждём не «сколько-нибудь», а различитель: «шумный дописал всё».
-    // Досыл через `try_send` не тормозится ничем, поэтому там этот сигнал
-    // приходит сразу и означает, что все 4×1024 кадра уже прошли через
-    // потолок в 1024 слота. Под backpressure он не придёт вовсе — там
-    // отсечка по `STALL`, и это единственное место руки, зависящее от
-    // времени. Промах в эту сторону односторонний: короткий `STALL` может
-    // лишь ослабить контрфакт, но не сделать зелёным потерявшее пакеты
-    // дерево.
+    // We wait not for "some amount", but for the discriminator: "the noisy one has finished writing
+    // everything".
+    // The top-up via `try_send` is not slowed by anything, so there this signal
+    // arrives at once and means that all 4×1024 frames have already passed through
+    // the cap of 1024 slots. Under backpressure it does not arrive at all — there
+    // is a cutoff by `STALL`, and this is the only place in the arm that depends on
+    // time. A miss in this direction is one-sided: a short `STALL` can
+    // only weaken the counterfactual, but it cannot turn a tree that lost packets green.
     const STALL: Duration = Duration::from_millis(300);
     const SETTLE: Duration = Duration::from_millis(300);
     tokio::select! {
         _ = noisy_done => {}
         _ = tokio::time::sleep(STALL) => {}
     }
-    // Записанное в сокет ещё не значит «сервером прочитанное»: буфер ядра на
-    // loopback вмещает весь флуд целиком, поэтому сигнал «дописал» приходит
-    // раньше, чем сервер до этих байт добрался. `SETTLE` — время на то,
-    // чтобы он до них добрался и упёрся в потолок канала.
+    // Written to the socket does not yet mean "read by the server": the kernel buffer on
+    // loopback holds the whole flood in full, so the "finished writing" signal arrives
+    // before the server has reached those bytes. `SETTLE` is the time for it to
+    // reach them and hit the channel cap.
     tokio::time::sleep(SETTLE).await;
 
     let mut noisy = 0usize;

@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `IFAC-SIZE-CONFIG-UNDERFLOW`: размер IFAC-токена приезжает из конфига в
-//! БИТАХ и делится на 8 без верхней границы (`min-node/src/config.rs`
+//! `IFAC-SIZE-CONFIG-UNDERFLOW`: the IFAC token size arrives from the config in
+//! BITS and is divided by 8 with no upper bound (`min-node/src/config.rs`
 //! `InterfaceConfig::ifac_size_bytes`, `Some(bits) if bits >= 8 => bits / 8`).
-//! Токен вырезается из Ed25519-подписи как `signature[64 - ifac_size..]`, то
-//! есть при `ifac_size > 64` индекс уходит в underflow: в debug — паника
-//! переполнения, в release — обёртка `usize` и паника уже на срезе.
+//! The token is cut from the Ed25519 signature as `signature[64 - ifac_size..]`, so
+//! when `ifac_size > 64` the index underflows: in debug — an overflow panic,
+//! in release — a `usize` wrap and a panic already on the slice.
 //!
-//! Величина не с провода, а из конфига — поэтому это не атака, а отсутствующая
-//! валидация: `ifac_size = 1000` в `config.toml` роняет узел на ПЕРВОМ же
-//! пакете в любую сторону.
+//! The value does not come from the wire but from the config — so this is not an attack,
+//! but a missing
+//! validation: `ifac_size = 1000` in `config.toml` takes the node down on the FIRST
+//! packet in either direction.
 
 use min_transport::ifac::{clamp_ifac_size, IFAC_MAX_SIZE_BYTES, IFAC_MIN_SIZE_BYTES};
 use min_transport::{apply_inbound, apply_outbound, derive_ifac_key, unwrap_inbound, IfacContext};
 
-/// Заведомо валидный «пакет»: два байта заголовка + тело.
+/// A known-valid "packet": two header bytes + body.
 const RAW: &[u8] = &[0x00, 0x01, 0xde, 0xad, 0xbe, 0xef, 0x42];
 
-/// Границы диапазона названы числами, а не выведены из кода под тестом.
+/// The range bounds are named as numbers, not derived from the code under test.
 ///
-/// 64 — длина Ed25519-подписи, из которой вырезается токен; 1 — RNS
-/// `IFAC_MIN_SIZE` (`Reticulum.py:148`). Литералы стоят здесь намеренно:
-/// привязка по имени к константе следовала бы за её сменой молча.
+/// 64 — the length of the Ed25519 signature the token is cut from; 1 — RNS
+/// `IFAC_MIN_SIZE` (`Reticulum.py:148`). The literals are here on purpose:
+/// binding by name to the constant would silently follow its change.
 #[test]
 fn the_ifac_size_range_is_pinned_to_the_signature_length() {
     assert_eq!(IFAC_MIN_SIZE_BYTES, 1);
@@ -37,13 +38,13 @@ fn the_ifac_size_range_is_pinned_to_the_signature_length() {
     );
 }
 
-/// Сцена такая же, как у боевого пути: контекст собирается из конфига
-/// (`Config::resolve_ifac` → `IfacContext::new`), а размер приезжает уже в
-/// байтах. `ifac_size = 1000` бит ⇒ 125 байт ⇒ `64 - 125`.
+/// The scene is the same as the production path: the context is built from the config
+/// (`Config::resolve_ifac` → `IfacContext::new`), and the size already arrives in
+/// bytes. `ifac_size = 1000` bits ⇒ 125 bytes ⇒ `64 - 125`.
 ///
-/// Справка об исполнении: рука утверждает, что ПРОШЛА обе стороны обёртки —
-/// поэтому проверяется не «не упало», а что распакованное равно исходному и
-/// что кадр действительно был обёрнут (длина выросла, старший бит стоит).
+/// Execution proof: the arm asserts that BOTH sides of the wrapper were PASSED —
+/// so what is checked is not "did not fail", but that the unpacked value equals the original and
+/// that the frame was actually wrapped (length grew, the high bit is set).
 #[test]
 fn an_out_of_range_config_size_wraps_and_unwraps_instead_of_panicking() {
     const OVERSIZE_BYTES: usize = 1000 / 8; // 125
@@ -62,13 +63,13 @@ fn an_out_of_range_config_size_wraps_and_unwraps_instead_of_panicking() {
     assert_eq!(unwrapped, RAW, "round-trip прошёл целиком");
 }
 
-/// Свободные функции берут размер параметром, минуя [`IfacContext`], —
-/// у них та же граница, иначе она бы держалась только на одном входе.
+/// The free functions take the size as a parameter, bypassing [`IfacContext`] —
+/// they have the same bound, otherwise it would hold only on one entry point.
 #[test]
 fn the_free_functions_carry_the_same_bound() {
     let key = derive_ifac_key(Some("min-test-net"), None);
 
-    // Зажатый размер даёт байт-в-байт то же, что явные 64.
+    // A clamped size gives byte-for-byte the same as an explicit 64.
     let via_oversize = min_transport::wrap_outbound(RAW, &key, 125);
     let via_max = min_transport::wrap_outbound(RAW, &key, IFAC_MAX_SIZE_BYTES);
     assert_eq!(via_oversize, via_max, "зажатие эквивалентно потолку");
@@ -79,14 +80,14 @@ fn the_free_functions_carry_the_same_bound() {
         "RX с тем же out-of-range размером снимает обёртку"
     );
 
-    // И нулевой размер тоже не роняет: 0 → 1.
+    // And a zero size does not crash either: 0 → 1.
     let via_zero = min_transport::wrap_outbound(RAW, &key, 0);
     let via_one = min_transport::wrap_outbound(RAW, &key, IFAC_MIN_SIZE_BYTES);
     assert_eq!(via_zero, via_one);
 }
 
-/// Не-регресс: у размеров ВНУТРИ диапазона обёртка не меняется ни на байт.
-/// Без этой руки «зажатие» нельзя отличить от «сломали всем».
+/// Non-regression: for sizes INSIDE the range the wrapper does not change by a single byte.
+/// Without this arm, "clamping" cannot be told apart from "broke everything".
 #[test]
 fn in_range_sizes_are_untouched() {
     let key = derive_ifac_key(None, Some("passphrase"));

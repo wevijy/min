@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `BLE-SEND-RESERVE-TIMEOUT-MULTIPLIES-PER-FRAGMENT`: докблок `send_packet_to`
-//! обещал «зависнуть нельзя — каждое ожидание ограничено `SEND_ENQUEUE_TIMEOUT`».
-//! Ограничено было КАЖДОЕ, а не вызов: `timeout` стоял внутри цикла
-//! резервирования, по одному пермиту на фрагмент, поэтому верхняя граница
-//! одного `send_to` равнялась `chunks.len() × SEND_ENQUEUE_TIMEOUT`.
+//! `BLE-SEND-RESERVE-TIMEOUT-MULTIPLIES-PER-FRAGMENT`: the `send_packet_to` doc block
+//! promised "it cannot hang — each wait is bounded by `SEND_ENQUEUE_TIMEOUT`".
+//! It was EACH wait that was bounded, not the call: the `timeout` sat inside the reserve
+//! loop, one permit per fragment, so the upper bound of one
+//! `send_to` was `chunks.len() × SEND_ENQUEUE_TIMEOUT`.
 //!
-//! Обе ручки держит сосед: число фрагментов задаёт объявленный им GATT-MTU
-//! (при минимальных 23 Б полезная нагрузка 18 Б, и 500-байтовый пакет режется
-//! на 28 чанков), а темп слива — его connection-интервал, который по спеке
-//! доходит до 4 с. При таком темпе **каждый отдельный `reserve` укладывается в
-//! 5 с, то есть страж не срабатывает ни разу**, а сумма вешает `node_loop`,
-//! который ждёт `send_to` прямо в своей петле.
+//! Both handles are held by the neighbour: the fragment count is set by the GATT-MTU it declares
+//! (at a minimum of 23 B the payload is 18 B, and a 500-byte packet is cut
+//! into 28 chunks), and the drain pace is set by its connection interval, which per the spec
+//! reaches up to 4 s. At such a pace **each individual `reserve` fits within
+//! 5 s, i.e. the guard never fires**, and the sum hangs `node_loop`, which
+//! waits for `send_to` directly in its loop.
 //!
-//! Сцена детерминированная: виртуальные часы (`start_paused`) — величина стойла
-//! не зависит от загрузки машины.
+//! The scene is deterministic: virtual clock (`start_paused`) — the stall magnitude
+//! does not depend on machine load.
 
 use min_identity::ADDRESS_LEN;
 use min_transport::ble::transport_handle::BLE_OUTBOUND_QUEUE_DEPTH;
@@ -27,12 +27,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Верх диапазона BLE connection-интервала (докблок `capacity_bps`: 7.5 мс…4 с).
-/// Меньше [`SEND_ENQUEUE_TIMEOUT`] ⇒ таймаут НА ИТЕРАЦИЮ не срабатывает никогда.
+/// The upper end of the BLE connection-interval range (`capacity_bps` doc block: 7.5 ms…4 s).
+/// Less than [`SEND_ENQUEUE_TIMEOUT`] ⇒ the per-iteration timeout never fires.
 const SLOW_DRAIN_PERIOD: Duration = Duration::from_secs(4);
 
 const PEER: [u8; ADDRESS_LEN] = [0x77; ADDRESS_LEN];
-/// Реальный потолок Reticulum-пакета.
+/// The real ceiling of a Reticulum packet.
 const PACKET_LEN: usize = 500;
 
 #[tokio::test(start_paused = true)]
@@ -48,7 +48,7 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
         mut outbound_rx,
     } = port;
 
-    // Сосед объявляет минимальный по спеке GATT-MTU — максимум фрагментов.
+    // The neighbour declares the minimum spec GATT-MTU — the maximum number of fragments.
     inbound_tx
         .send(BleInbound::PeerConnected {
             peer: PEER,
@@ -67,7 +67,7 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
     let chunks_per_packet = PACKET_LEN.div_ceil(MIN_BLE_MTU as usize - HEADER_SIZE);
     assert_eq!(chunks_per_packet, 28, "арифметика сцены разошлась с файлом");
 
-    // Забиваем очередь, ничего не сливая: столько пакетов уезжает целиком.
+    // Fill the queue without draining anything: this many packets go out whole.
     let packet = vec![0xAB; PACKET_LEN];
     let addr = TransportAddr::Ble(PEER);
     let prefill = BLE_OUTBOUND_QUEUE_DEPTH / chunks_per_packet;
@@ -82,7 +82,7 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
             .expect("пустая очередь обязана принять пакет");
     }
 
-    // Радио сливает по одному слоту раз в SLOW_DRAIN_PERIOD.
+    // The radio drains one slot every SLOW_DRAIN_PERIOD.
     let drained = Arc::new(AtomicUsize::new(0));
     let drained_task = Arc::clone(&drained);
     let drain = tokio::spawn(async move {
@@ -97,7 +97,7 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
         }
     });
 
-    // Третьему пакету свободных мест не хватает: он ждёт слива.
+    // The third packet lacks free slots: it waits for the drain.
     let started = tokio::time::Instant::now();
     let err = handle
         .send_to(addr, packet.clone())
@@ -111,9 +111,9 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
         ErrorKind::TimedOut,
         "затор временный ⇒ различитель «повторяй позже»"
     );
-    // Справка об исполнении: путь ДЕЙСТВИТЕЛЬНО ждал (а не отказал сразу по
-    // ёмкости) и радио за это время слило хотя бы один слот — значит отдельные
-    // `reserve` в свой таймаут укладывались, и прежний код не отказал бы вовсе.
+    // Execution evidence: the path DID wait (rather than refusing at once on
+    // capacity), and the radio drained at least one slot in that time — so the individual
+    // `reserve`s did fit within their timeout, and the old code would not have refused at all.
     assert!(
         elapsed >= SEND_ENQUEUE_TIMEOUT,
         "ожидание не исполнялось: {elapsed:?}"
@@ -122,7 +122,7 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
         drained.load(Ordering::Relaxed) >= 1,
         "сцена не слила ни одного слота — отдельный reserve упирался в таймаут"
     );
-    // Собственно граница: ОДИН таймаут на вызов, а не 28.
+    // The actual bound: ONE timeout per call, not 28.
     assert!(
         elapsed < SEND_ENQUEUE_TIMEOUT * 2,
         "верхняя граница send_to умножилась на число фрагментов: {elapsed:?}"

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Data plane: unicast IPv6 UDP socket на порту `DEFAULT_DATA_PORT (42671)`.
+//! Data plane: unicast IPv6 UDP socket on port `DEFAULT_DATA_PORT (42671)`.
 //!
-//! В отличие от TCP-транспорта (Шаг 3a), Reticulum packet'ы здесь идут **без HDLC-обвязки** —
-//! UDP сам message-oriented, граница датаграммы = граница пакета.
+//! Unlike the TCP transport (Step 3a), Reticulum packets here travel **without HDLC framing** —
+//! UDP is message-oriented itself: the datagram boundary is the packet boundary.
 //!
-//! Reference: `RNS/Interfaces/AutoInterface.py:incoming_announce` и связанные методы для unicast TX.
+//! Reference: `RNS/Interfaces/AutoInterface.py:incoming_announce` and related unicast TX methods.
 
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
@@ -20,48 +20,48 @@ use tracing::{trace, warn};
 use crate::ifac::{apply_inbound, IfacContext, IfacVerifyBudget};
 use crate::tcp_client::{try_parse_packet, IncomingPacket};
 
-/// PQ-hybrid announce (S8c: 2016B identity ‖ ML-DSA-65 sig) даёт data-пакеты
-/// до ~5.5 КБ. Буфер 4096 обрезал UDP-датаграмму на recv (UDP отбрасывает
-/// хвост) → announce-парс падал «слишком короткий буфер: 4096, минимум 5428».
-/// Берём 64 КБ (= TCP `MAX_PENDING_FRAME`; UDP datagram max 65507) — ни один
-/// валидный пакет не усекается.
+/// A PQ-hybrid announce (S8c: 2016B identity ‖ ML-DSA-65 sig) gives data packets
+/// up to ~5.5 KB. A 4096 buffer truncated the UDP datagram on recv (UDP drops the
+/// tail) → the announce parse failed with "buffer too short: 4096, minimum 5428".
+/// We take 64 KB (= TCP `MAX_PENDING_FRAME`; UDP datagram max 65507) — no
+/// valid packet is truncated.
 const RECV_BUF: usize = 64 * 1024;
 
-/// Почему кадр не доехал наверх.
+/// Why a frame did not reach the upper layer.
 ///
-/// Различать причины обязательно, и не ради красоты: они **меняются
-/// местами**. Сосед с IFAC-сегментом, говорящий на приёмник БЕЗ сегмента,
-/// даёт [`DataDrop::Unparseable`], а не [`DataDrop::IfacMismatch`] — потому
-/// что `ifac::apply_inbound` без контекста пропускает байты как есть, и
-/// падает уже разбор (пятый случай в
-/// `udp_data_plane_delivers_only_inside_one_ifac_segment`). Один счётчик «на
-/// IFAC» показал бы в этой конфигурации ноль и тем поставил бы НЕВЕРНЫЙ
-/// диагноз: «сегмент ни при чём», хотя дело ровно в нём.
+/// Distinguishing the causes is mandatory, and not for beauty: they **swap
+/// places**. A neighbour with an IFAC segment, talking to a receiver WITHOUT a segment,
+/// yields [`DataDrop::Unparseable`], not [`DataDrop::IfacMismatch`] — because
+/// `ifac::apply_inbound` without a context passes the bytes through as is, and
+/// the parse fails (the fifth case in
+/// `udp_data_plane_delivers_only_inside_one_ifac_segment`). A single "per-IFAC" counter would
+/// show zero in this configuration and thereby give a WRONG diagnosis:
+/// "the segment is irrelevant", although the matter is exactly in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataDrop {
-    /// Токен сегмента не сошёлся: мы в IFAC, а кадр — не наш.
+    /// The segment token did not match: we are in IFAC, and the frame is not ours.
     IfacMismatch,
-    /// Байты пришли, но пакетом не оказались.
+    /// The bytes arrived, but were not a packet.
     Unparseable,
-    /// `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: источник не может быть соседом по
-    /// L2 — он не link-local и не loopback.
+    /// `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: the source cannot be a neighbour at
+    /// L2 — it is neither link-local nor loopback.
     ForeignSource,
-    /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`: источник по форме сосед, но в
-    /// таблице пиров его нет либо он пришёл с другого интерфейса.
+    /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`: the source is neighbour-shaped, but it is
+    /// not in the peer table, or it came from another interface.
     UnknownSource,
-    /// `IFAC-AMPLIFIER`: интерфейс исчерпал [`crate::ifac::IfacVerifyBudget`]
-    /// за окно — кадр погашен ДО HKDF+Ed25519, без решения о токене.
+    /// `IFAC-AMPLIFIER`: the interface exhausted [`crate::ifac::IfacVerifyBudget`]
+    /// within the window — the frame was dropped BEFORE HKDF+Ed25519, without a token decision.
     IfacBudgetExhausted,
 }
 
-/// Учёт молчаливых дропов data-плеча.
+/// Accounting of silent drops of the data path.
 ///
-/// **Прибор здесь — `warn!`, а не число.** Полевой симптом «соседи видны, а
-/// трафик не ходит» человек читает в логе; счётчик, который никто не
-/// экспортирует, ему не помогает (ср. `tcp_server::dropped_frames` — есть,
-/// и за пределами крейта его не читает ничто). Числа живут здесь ради того,
-/// чтобы одноразовость предупреждения и его ПРИЧИНУ можно было проверить
-/// тестом, а не ради телеметрии; выдавать их за телеметрию не надо.
+/// **The instrument here is `warn!`, not a number.** The field symptom "neighbours are visible, but
+/// traffic does not flow" is read by a human in the log; a counter nobody
+/// exports does not help them (cf. `tcp_server::dropped_frames` — it exists, and outside
+/// the crate nothing reads it). The numbers live here so that the one-shot nature of the warning
+/// and its CAUSE can be checked by a test.
+/// They are not telemetry: do not present them as such.
 #[derive(Debug, Default)]
 pub struct DataDropCounts {
     ifac_mismatch: AtomicU64,
@@ -77,17 +77,17 @@ pub struct DataDropCounts {
 }
 
 impl DataDropCounts {
-    /// Учесть дроп и решить, говорить ли вслух. `Some(текст)` — сказать,
-    /// `None` — молчать, случай уже не первый.
+    /// Count the drop and decide whether to speak aloud. `Some(text)` — say it,
+    /// `None` — stay silent, the case is not the first one.
     ///
-    /// Решение живёт ЗДЕСЬ и больше нигде — единственным местом оно сделано
-    /// нарочно. У одноразового предупреждения две половины: «сказал на
-    /// первом» и «промолчал на втором», и вторая зеленеет сама, если мерить
-    /// её ростом счётчика (он растёт в обоих случаях). Различает их только
-    /// то, что решение можно позвать напрямую и посчитать `Some`'ы.
+    /// The decision lives HERE and nowhere else — the only place where it is made
+    /// deliberately. A one-shot warning has two halves: "said it on the
+    /// first" and "stayed silent on the second", and the second turns green by itself if measured
+    /// by the growth of the counter (it grows in both cases). Only the fact that the decision
+    /// can be called directly and its `Some`s counted tells them apart.
     ///
-    /// `ifac_configured` меняет ТЕКСТ, а не решение: у [`DataDrop::Unparseable`]
-    /// диагноз противоположный в зависимости от того, есть ли сегмент у нас.
+    /// `ifac_configured` changes the TEXT, not the decision: for [`DataDrop::Unparseable`]
+    /// the diagnosis is opposite depending on whether we have a segment.
     fn diagnose(&self, kind: DataDrop, ifac_configured: bool) -> Option<&'static str> {
         let (seen, spoken) = match kind {
             DataDrop::IfacMismatch => (&self.ifac_mismatch, &self.ifac_mismatch_spoken),
@@ -127,23 +127,23 @@ impl DataDropCounts {
                 "auto_iface: кадр прошёл IFAC-сегмент, но пакетом не оказался — похоже \
                  на повреждение или на чужую версию формата"
             }
-            // Асимметрия не косметическая: без своего сегмента `apply_inbound`
-            // пропускает байты как есть, поэтому сосед С сегментом попадает
-            // СЮДА, а не в ветку `IfacMismatch`.
+            // The asymmetry is not cosmetic: without its own segment `apply_inbound`
+            // passes the bytes through as is, so a neighbour WITH a segment lands
+            // HERE, not in the `IfacMismatch` branch.
             //
-            // `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` (вылечено): раньше байт
-            // `flags` чужого кадра приезжал в разбор замаскированным, 6.93%
-            // кадров разбирались мусорным пакетом и при `transport.mode = on`
-            // уезжали дальше в свою сеть. Теперь гейт
-            // `ifac::has_ifac_wrapped_bit` в `try_parse_packet` гасит их до
-            // разбора, и сюда попадают ВСЕ, кроме одного случая из 128:
-            // замаскированный первый байт совпал с `PREAUTH_FRAG_MARKER`, и
-            // кадр уехал наверх фрагментом (релею он недоступен —
-            // `node.rs` на `IncomingPacket::PreauthFragment` не делает ничего).
-            // Прежний текст обещал оператору «не дойдут ни одни» — это было
-            // неверно и осталось неверным, и трипвайр
-            // `the_operator_is_not_told_that_nothing_gets_through` держит фразу
-            // мёртвой по литералу.
+            // `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` (cured): previously the `flags`
+            // byte of a foreign frame arrived at the parse masked, 6.93%
+            // of frames were parsed as garbage packets and, with `transport.mode = on`,
+            // went on into their own network. Now the gate
+            // `ifac::has_ifac_wrapped_bit` in `try_parse_packet` drops them before
+            // parsing, and everything except one case in 128 arrives here:
+            // the masked first byte matched `PREAUTH_FRAG_MARKER`, and the
+            // frame went up as a fragment (it is unavailable to relays —
+            // `node.rs` does nothing on `IncomingPacket::PreauthFragment`).
+            // The former text promised the operator "not one will get through" — this was
+            // wrong and remains wrong, and the tripwire
+            // `the_operator_is_not_told_that_nothing_gets_through` keeps the phrase
+            // dead by its literal.
             (DataDrop::Unparseable, false) => {
                 "auto_iface: кадр соседа не разобрался, а IFAC-сегмент у нас не \
                  настроен — вероятнее всего сегмент настроен у СОСЕДА. Сосед \
@@ -165,7 +165,7 @@ impl DataDropCounts {
         })
     }
 
-    /// Сколько дропов этой причины случилось.
+    /// How many drops of this cause happened.
     pub fn count(&self, kind: DataDrop) -> u64 {
         match kind {
             DataDrop::IfacMismatch => self.ifac_mismatch.load(Ordering::Relaxed),
@@ -176,8 +176,8 @@ impl DataDropCounts {
         }
     }
 
-    /// Сколько РАЗ по этой причине было сказано вслух. Пара к [`Self::count`]:
-    /// расхождение между ними и есть «предупредили один раз, а случилось N».
+    /// How many TIMES this cause was said aloud. A pair to [`Self::count`]:
+    /// the discrepancy between them is "warned once, but N happened".
     pub fn spoken(&self, kind: DataDrop) -> u64 {
         match kind {
             DataDrop::IfacMismatch => self.ifac_mismatch_spoken.load(Ordering::Relaxed),
@@ -191,28 +191,28 @@ impl DataDropCounts {
     }
 }
 
-/// Построить unicast IPv6 UDP-сокет на `port` для приёма data-пакетов.
+/// Build a unicast IPv6 UDP socket on `port` for receiving data packets.
 ///
-/// В отличие от discovery-сокета: НЕТ multicast join, НЕТ MULTICAST_IF (unicast send'ы
-/// используют scope_id внутри `SocketAddrV6` вместо global default-iface). SO_REUSEPORT
-/// сохранён — два Min на одной машине должны иметь возможность bind'нуть один и тот же
-/// data port (приём по dest-IP различает их).
+/// Unlike the discovery socket: there is NO multicast join, NO MULTICAST_IF (unicast sends
+/// use the scope_id inside `SocketAddrV6` instead of the global default iface). SO_REUSEPORT
+/// is kept — two Min instances on one machine must be able to bind the same
+/// data port (receiving by dest-IP tells them apart).
 ///
-/// # `port == 0` reuse-опций НЕ получает
+/// # `port == 0` does NOT get the reuse options
 ///
-/// `DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`: reuse ставился безусловно, и два
-/// процесса, которым ядро выдало ОДИН эфемерный порт, образовывали reuseport-
-/// группу — датаграммы делились между ними. Замер на 200 кадрах: `RA=1 RP=1`
-/// даёт слушателю/вору **105/95**, `RA=1 RP=0` — **0/200**, `RA=0 RP=0` —
-/// отказ `EADDRINUSE`. Столкновения эфемерных портов обычны (8 процессов ×
-/// 2000 сокетов дали 3137 портов, где сидел больше одного сокета), а
-/// положительное плечо теста шлёт ровно одну датаграмму ⇒ терялась примерно
-/// каждая вторая, но только когда рядом работали другие процессы; в одиночку
-/// «0 падений из 5».
+/// `DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`: reuse was set unconditionally, and two
+/// processes which the kernel had given ONE ephemeral port formed a reuseport
+/// group — datagrams were split between them. A measurement on 200 frames: `RA=1 RP=1`
+/// gives the listener/thief **105/95**, `RA=1 RP=0` — **0/200**, `RA=0 RP=0` —
+/// an `EADDRINUSE` refusal. Collisions of ephemeral ports are common (8 processes ×
+/// 2000 sockets gave 3137 ports where more than one socket sat), and
+/// the positive arm of the test sends exactly one datagram ⇒ roughly
+/// every second one was lost, but only when other processes were running alongside;
+/// alone it was "0 failures out of 5".
 ///
-/// Просьба про «два Min на одной машине» относится к ЯВНОМУ порту: там reuse
-/// нужен и оставлен. Эфемерный порт по определению никем не назначен, делить
-/// его не с кем, и общий он только по случайности.
+/// The request about "two Min on one machine" concerns an EXPLICIT port: there reuse
+/// is needed and kept. An ephemeral port by definition is assigned to nobody, there is no one
+/// to share it with, and it is shared only by chance.
 pub fn build_data_socket(port: u16) -> io::Result<UdpSocket> {
     let sock = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_only_v6(true)?;
@@ -230,24 +230,24 @@ pub fn build_data_socket(port: u16) -> io::Result<UdpSocket> {
     UdpSocket::from_std(std_sock)
 }
 
-/// Решение приёмного гейта data-плеча по одному источнику.
+/// The decision of the data-plane receive gate for a single source.
 ///
-/// `None` — источник принят; `Some(kind)` — кадр гасится с этой причиной.
+/// `None` — the source is accepted; `Some(kind)` — the frame is dropped with this cause.
 ///
-/// Чистая функция, потому что настоящий UDP не умеет предъявить половину
-/// сцены: адрес вне link-local и вне loopback на loopback-стенде взять
-/// неоткуда, а именно он и есть механизм `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`.
-/// Чтобы отображение без вызова не читалось как покрытие
-/// (`TRANSPORT-LOG-SEAM-UNOBSERVED`), рядом стоит рука на настоящем сокете:
-/// она предъявляет ту половину, которую предъявить можно (несовпадение
-/// `scope_id`), и тем доказывает, что цикл эту функцию ЗОВЁТ.
+/// A pure function, because real UDP cannot present half of
+/// the scene: an address outside link-local and outside loopback cannot be taken on a loopback
+/// testbed, and that is exactly the mechanism of `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`.
+/// So that the mapping without the call does not read as coverage
+/// (`TRANSPORT-LOG-SEAM-UNOBSERVED`), next to it stands an arm on a real socket:
+/// it presents the half that can be presented (a mismatch of
+/// `scope_id`), and thereby proves that the loop calls this function.
 ///
-/// - `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED` — форма адреса
+/// - `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED` — the address form
 ///   ([`super::group::is_link_neighbour_source`]).
-/// - `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` — членство в таблице пиров, зеркало
-///   `AutoInterface.py:592-594` (`spawned_interfaces`), плюс сверка области:
-///   тот же `fe80::` адрес, приехавший с другого интерфейса (docker-мост,
-///   tun), — это не тот сосед.
+/// - `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` — membership in the peer table, a mirror of
+///   `AutoInterface.py:592-594` (`spawned_interfaces`), plus a check of the scope:
+///   the same `fe80::` address arriving from another interface (docker bridge,
+///   tun) — is not that neighbour.
 pub(crate) fn source_verdict(
     sender: Ipv6Addr,
     scope_id: u32,
@@ -262,30 +262,30 @@ pub(crate) fn source_verdict(
     None
 }
 
-/// Loop: recv UDP, drop self-echo, снимаем IFAC, парсим через `try_parse_packet`,
-/// эмитим вверх.
+/// Loop: recv UDP, drop self-echo, strip IFAC, parse via `try_parse_packet`,
+/// emit upward.
 ///
-/// Self-echo на data port'у возможен если кто-то по ошибке шлёт нам наш же адрес
-/// (например, в multi-instance dev workflow). Фильтруем явно. Адрес читаем из
-/// `watch` (`IFACE-AUTO-LIMITS` п.3) — с замороженным при старте значением
-/// после смены адреса фильтр перестал бы срабатывать. `own_addrs` — one per
+/// A self-echo on the data port is possible if someone by mistake sends us our own
+/// address (for example, in a multi-instance dev workflow). We filter it explicitly. Read it
+/// from `watch` (`IFACE-AUTO-LIMITS` item 3) — with a value frozen at startup,
+/// after an address change the filter would stop firing. `own_addrs` — one per
 /// adopted interface (`IFACE-AUTO-SINGLE-INTERFACE-ONLY`): the socket is
 /// shared, and any of our addresses is ours.
 ///
-/// `ifac` (`IFACE-AUTO-LIMITS` п.1): `None` — байты как есть, wire-поведение
-/// не меняется; `Some` — кадр без валидного токена сегмента отбрасывается
-/// молча, как в reference (`Transport.py:1390-1420`).
+/// `ifac` (`IFACE-AUTO-LIMITS` item 1): `None` — bytes as is, the wire behaviour
+/// does not change; `Some` — a frame without a valid segment token is dropped
+/// silently, as in the reference (`Transport.py:1390-1420`).
 ///
-/// `IFAC-AMPLIFIER`: когда `ifac` настроен, вход в дорогую проверку
-/// (`apply_inbound` с `Some`, HKDF+Ed25519) ограничен `ifac_budget` — одним на
-/// интерфейс, живёт в стеке этого цикла, никуда не расшаривается. Бюджет,
-/// как и `drops`, конструирует вызывающий (production — `IfacVerifyBudget::
-/// default()`, тесты — тесные ёмкости: настоящий UDP не гарантирует доставку
-/// при частоте выше той, что успевает вычитывать приёмник, и тысяча кадров в
-/// проверке большой ёмкости теряла их уже на уровне сокета, до всякого
-/// бюджета). Бюджет заряжается ТОЛЬКО на кадрах, реально попадающих в дорогой
-/// путь: дешёвый гейт по источнику (`source_verdict`) стоит раньше и его не
-/// трогает.
+/// `IFAC-AMPLIFIER`: when `ifac` is configured, entry into the expensive check
+/// (`apply_inbound` with `Some`, HKDF+Ed25519) is limited by `ifac_budget` — one per
+/// interface, lives in this loop's stack, is shared with nothing. The budget,
+/// like `drops`, is constructed by the caller (production — `IfacVerifyBudget::
+/// default()`, tests — tight capacities: real UDP does not guarantee delivery
+/// at a rate above what the receiver manages to read, and a thousand frames in
+/// a check of large capacity lost them already at the socket level, before any
+/// budget). The budget is charged ONLY on frames that actually reach the expensive
+/// path: the cheap source gate (`source_verdict`) stands earlier and does not
+/// touch it.
 ///
 /// `confirmations` (`TASK-204`): every frame that passed all the gates above
 /// and parsed reports its `(sender, scope_id)` to the supervisor, which then
@@ -318,21 +318,21 @@ pub(crate) async fn recv_loop(
             continue;
         };
         let sender = *src_v6.ip();
-        // BUG-2: scope_id берём прямо из source-адреса (точный ifindex датаграммы)
-        // и кладём в tuple — потребитель не делает второй .await на live_peers
-        // lookup, recv() становится genuinely cancel-safe.
+        // BUG-2: take scope_id directly from the source address (the exact ifindex of the datagram)
+        // and put it into the tuple — the consumer does not make a second .await on the live_peers
+        // lookup, recv() becomes genuinely cancel-safe.
         let scope_id = src_v6.scope_id();
         if own_addrs.iter().any(|own| *own.borrow() == sender) {
             trace!("data: self-echo dropped");
             continue;
         }
 
-        // Гейт по источнику стоит ДО `apply_inbound` намеренно: он не читает
-        // ни ключей, ни HKDF-потока, а IFAC-разбор читает оба.
+        // The source gate stands BEFORE `apply_inbound` deliberately: it does not read
+        // keys or the HKDF stream, while the IFAC parse reads both.
         let known_scope = {
-            // Таблицу спрашиваем только у источника, прошедшего дешёвую
-            // проверку формы, — иначе флуд с маршрутизируемых адресов брал бы
-            // блокировку на каждую датаграмму.
+            // We ask the table only about a source that passed the cheap
+            // shape check — otherwise a flood from routable addresses would take the
+            // lock on every datagram.
             if super::group::is_link_neighbour_source(sender) {
                 live_peers.read().await.get(&sender).copied()
             } else {
@@ -347,11 +347,11 @@ pub(crate) async fn recv_loop(
             continue;
         }
 
-        // `IFAC-AMPLIFIER`: бюджет — последний дешёвый гейт перед HKDF+Ed25519.
-        // Не токен ещё не проверен (это и оплачивает дорогой путь ниже), а
-        // ПРАВО войти в дорогой путь вообще — источник уже прошёл link-locality
-        // и таблицу пиров, но ей можно вложить чужой сегмент так же дёшево,
-        // как свой (`IFAC-AMPLIFIER`).
+        // `IFAC-AMPLIFIER`: the budget — the last cheap gate before HKDF+Ed25519.
+        // The token is not verified yet (that is what the expensive path below pays for), but
+        // the RIGHT to enter the expensive path at all — the source already passed link-locality
+        // and the peer table, yet a foreign segment can be put into it as cheaply
+        // as one's own (`IFAC-AMPLIFIER`).
         if ifac_configured && !ifac_budget.try_consume(Instant::now()) {
             if let Some(diag) = drops.diagnose(DataDrop::IfacBudgetExhausted, ifac_configured) {
                 warn!(%sender, scope_id, len = n, "{diag}");
@@ -385,12 +385,12 @@ pub(crate) async fn recv_loop(
     }
 }
 
-/// Послать готовый кадр unicast'ом одному пиру.
+/// Send a ready frame by unicast to one peer.
 ///
-/// `bytes` — уже прошедшие `ifac::apply_outbound` (`IFACE-AUTO-LIMITS` п.1).
-/// Обёртка сознательно НЕ здесь: для одних и тех же байт и ключа она
-/// детерминирована, а `broadcast` зовёт эту функцию по разу на пира — считать
-/// одну и ту же подпись N раз незачем.
+/// `bytes` — already passed through `ifac::apply_outbound` (`IFACE-AUTO-LIMITS` item 1).
+/// The wrapper is deliberately NOT here: for the same bytes and key it is
+/// deterministic, and `broadcast` calls this function once per peer — computing
+/// the same signature N times is pointless.
 pub(crate) async fn send_to(
     sock: &UdpSocket,
     addr: Ipv6Addr,
@@ -418,20 +418,20 @@ mod tests {
     use min_packet::AnnouncePacket;
 
     use super::*;
-    // TX-обёртку в проде делает `AutoInterfaceHandle` (один раз на broadcast),
-    // а не `send_to`, поэтому здесь она нужна только тесту.
+    // The TX wrapper in production is made by `AutoInterfaceHandle` (once per broadcast),
+    // not by `send_to`, so here it is needed only by the test.
     use crate::ifac::apply_outbound;
 
-    /// `DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`: эфемерный порт больше не
-    /// делится ни с кем. Различитель — `EADDRINUSE` на втором bind'е ТОГО ЖЕ
-    /// порта: пока reuse ставился безусловно, второй bind проходил, и ядро
-    /// делило датаграммы между двумя сокетами (замер: 105/95 из 200).
+    /// `DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`: the ephemeral port is no longer
+    /// shared with anyone. The discriminator is `EADDRINUSE` on the second bind of THE SAME
+    /// port: while reuse was set unconditionally, the second bind went through, and the kernel
+    /// split datagrams between two sockets (measurement: 105/95 out of 200).
     #[tokio::test]
     async fn ephemeral_data_port_is_not_shared() {
         let a = build_data_socket(0).expect("bind A");
         let port = a.local_addr().expect("local_addr").port();
-        // Справка об исполнении: порт действительно назначен ядром, то есть
-        // рука проверяет эфемерную ветку, а не «не упало» на нуле.
+        // Execution evidence: the port is really assigned by the kernel, i.e.
+        // the arm checks the ephemeral branch, not "did not crash" on zero.
         assert_ne!(port, 0, "ядро обязано было назначить порт");
 
         let stolen = build_data_socket(port);
@@ -446,13 +446,13 @@ mod tests {
         );
     }
 
-    /// Положительный контроль: на ЯВНОМ порту reuse остался — два Min на
-    /// одной машине обязаны уживаться (докблок `build_data_socket`). Без этой
-    /// руки лечение выше нельзя отличить от «сняли reuse везде».
+    /// Positive control: on an EXPLICIT port reuse remained — two Min on one
+    /// machine must coexist (the `build_data_socket` doc block). Without this arm the cure
+    /// above cannot be distinguished from "reuse was removed everywhere".
     #[tokio::test]
     async fn explicit_data_port_stays_shareable() {
-        // Свободный порт добываем эфемерным сокетом и отпускаем; гонку с
-        // соседями закрываем повтором, а не надеждой.
+        // A free port is obtained with an ephemeral socket and released; the race with
+        // neighbours is closed by retrying, not by hope.
         for attempt in 0..8 {
             let probe = build_data_socket(0).expect("probe bind");
             let port = probe.local_addr().expect("local_addr").port();
@@ -499,29 +499,29 @@ mod tests {
         assert_eq!(*v6.ip(), loopback);
     }
 
-    /// IFAC-сегмент с заданным именем сети (тот же вид, что в `tests/ifac_e2e.rs`).
+    /// An IFAC segment with the given network name (the same kind as in `tests/ifac_e2e.rs`).
     fn seg(name: &str) -> IfacContext {
         IfacContext::new(Some(name), Some("pw"), 16)
     }
 
-    /// Таблица живых пиров сцены: loopback с `scope_id = 0`.
+    /// The live peer table of the scene: loopback with `scope_id = 0`.
     ///
-    /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` поставил гейт «источник обязан быть
-    /// известным пиром», а обе стороны здешних сцен сидят на `::1` со
-    /// `scope_id = 0` — ровно то, что кладёт сюда `send_to`. Без этой строки
-    /// каждая сцена файла мерила бы новый гейт вместо своего механизма.
+    /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` put the gate "the source must be a
+    /// known peer", while both sides of the scenes here sit on `::1` with
+    /// `scope_id = 0` — exactly what `send_to` puts here. Without this line
+    /// every scene of the file would measure the new gate instead of its own mechanism.
     fn loopback_peers() -> super::super::LivePeers {
         let mut map = std::collections::HashMap::new();
         map.insert("::1".parse::<Ipv6Addr>().unwrap(), 0u32);
         Arc::new(tokio::sync::RwLock::new(map))
     }
 
-    /// Одна отправка announce'а через РЕАЛЬНЫЙ UDP по loopback: `send_to` с
-    /// одной стороны, `recv_loop` — с другой. `true` — пакет доехал наверх как
+    /// One send of an announce over REAL UDP via loopback: `send_to` from
+    /// one side, `recv_loop` on the other. `true` — the packet got up as
     /// `Announce`.
     ///
-    /// Своё эхо `recv_loop` режет по адресу отправителя, а обе стороны здесь
-    /// на `::1`, поэтому «свой» адрес в watch — заведомо чужой `fe80::dead`.
+    /// `recv_loop` cuts its own echo by the sender's address, and both sides here
+    /// are on `::1`, so the "own" address in watch is necessarily a foreign `fe80::dead`.
     async fn delivered_over_udp(
         tx_ifac: Option<IfacContext>,
         rx_ifac: Option<IfacContext>,
@@ -532,9 +532,9 @@ mod tests {
         delivered_over_udp_raw(tx_ifac, rx_ifac, raw).await
     }
 
-    /// То же, но кадр задаётся вызывающим. Нужно там, где сцена обязана быть
-    /// ВОСПРОИЗВОДИМОЙ: случайный announce на редком исходе неразличим с
-    /// «не выпало» (`IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES`).
+    /// The same, but the frame is set by the caller. Needed where the scene must be
+    /// REPRODUCIBLE: a random announce on a rare outcome is indistinguishable from
+    /// "not dropped" (`IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES`).
     async fn delivered_over_udp_raw(
         tx_ifac: Option<IfacContext>,
         rx_ifac: Option<IfacContext>,
@@ -543,8 +543,8 @@ mod tests {
         delivered_over_udp_with_peers(tx_ifac, rx_ifac, raw, loopback_peers()).await
     }
 
-    /// То же, но таблицу живых пиров задаёт вызывающий — этим и различаются
-    /// руки `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`.
+    /// The same, but the live peer table is set by the caller — this is what distinguishes the
+    /// arms of `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`.
     async fn delivered_over_udp_with_peers(
         tx_ifac: Option<IfacContext>,
         rx_ifac: Option<IfacContext>,
@@ -583,17 +583,17 @@ mod tests {
             confirm_tx,
         ));
 
-        // Обёртка — там же, где её делает `AutoInterfaceHandle`: до `send_to`.
+        // The wrapper — in the same place where `AutoInterfaceHandle` makes it: before `send_to`.
         let framed = apply_outbound(tx_ifac.as_ref(), &raw);
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();
         send_to(&sender, loopback, 0, listener_port, &framed)
             .await
             .expect("send");
 
-        // Доставка по loopback — суб-миллисекундная и без потерь. Берём то же
-        // окно, что проверено на TCP-матрице (`tests/ifac_e2e.rs:47`): для
-        // доставленных кейсов оно не стоит ничего (возврат по первому пакету),
-        // а дропнутые оно отделяет от «машина под нагрузкой и не успела».
+        // Loopback delivery is sub-millisecond and lossless. We take the same
+        // window as verified on the TCP matrix (`tests/ifac_e2e.rs:47`): for
+        // delivered cases it costs nothing (return on the first packet), while
+        // it separates drops from "the machine under load was too slow".
         const DELIVERY_WINDOW: Duration = Duration::from_millis(1500);
         let outcome = tokio::time::timeout(DELIVERY_WINDOW, packets_rx.recv()).await;
         task.abort();
@@ -627,15 +627,15 @@ mod tests {
         assert_eq!(confirmed, None, "and a refused frame confirms nothing");
     }
 
-    /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` на настоящем сокете.
+    /// `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE` on a real socket.
     ///
-    /// Три руки на ОДНОЙ сцене, различитель — только содержимое таблицы пиров:
-    /// байты, сокеты, адрес источника и IFAC у всех трёх одинаковы.
-    /// · пусто → кадр не доезжает (эталон: `AutoInterface.py:592-594`);
-    /// · источник с ДРУГОЙ областью → тоже не доезжает (тот же адрес с
-    ///   другого интерфейса — не тот сосед);
-    /// · источник с той же областью → доезжает, и это положительный контроль:
-    ///   без него «не доехало» было бы неотличимо от сломанного стенда.
+    /// Three arms on ONE scene, the discriminator is only the contents of the peer table:
+    /// bytes, sockets, the source address and IFAC are the same for all three.
+    /// · empty → the frame does not arrive (reference: `AutoInterface.py:592-594`);
+    /// · a source with a DIFFERENT scope → also does not arrive (the same address from
+    ///   another interface is not that neighbour);
+    /// · a source with the same scope → arrives, and this is the positive control:
+    ///   without it "did not arrive" would be indistinguishable from a broken testbed.
     #[tokio::test]
     async fn the_data_plane_takes_frames_only_from_a_discovered_peer() {
         let id = PrivateIdentity::generate();
@@ -666,12 +666,12 @@ mod tests {
         );
     }
 
-    /// Полное перечисление решений гейта, включая половину, которую
-    /// loopback-стенд предъявить не может.
+    /// The full enumeration of gate decisions, including the half that the
+    /// loopback testbed cannot present.
     ///
-    /// Справка об исполнении — счётчик рассмотренного: сцена обязана
-    /// перебрать все свои случаи, иначе «ни один не упал» читалось бы как
-    /// «все проверены».
+    /// Execution evidence — the counter of examined cases: the scene must
+    /// go through all its cases, otherwise "none failed" would read as
+    /// "all were checked".
     #[test]
     fn the_source_gate_names_a_cause_for_every_kind_of_stranger() {
         let ll: Ipv6Addr = "fe80::1".parse().unwrap();
@@ -680,16 +680,16 @@ mod tests {
         let ula: Ipv6Addr = "fd00::1".parse().unwrap();
 
         let scene: [(Ipv6Addr, u32, Option<u32>, Option<DataDrop>); 7] = [
-            // Форма адреса — `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`. Обе руки
-            // отвергаются ДАЖЕ будучи в таблице: форма проверяется первой.
+            // Address form — `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`. Both arms
+            // are refused EVEN when in the table: the form is checked first.
             (routable, 0, Some(0), Some(DataDrop::ForeignSource)),
             (ula, 3, Some(3), Some(DataDrop::ForeignSource)),
-            // Членство — `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`.
+            // Membership — `AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`.
             (ll, 3, None, Some(DataDrop::UnknownSource)),
             (loopback, 0, None, Some(DataDrop::UnknownSource)),
-            // Область: адрес известен, интерфейс другой.
+            // Scope: the address is known, the interface is different.
             (ll, 4, Some(3), Some(DataDrop::UnknownSource)),
-            // Принимаются только эти два.
+            // Only these two are accepted.
             (ll, 3, Some(3), None),
             (loopback, 0, Some(0), None),
         ];
@@ -711,19 +711,19 @@ mod tests {
         );
     }
 
-    /// Семя, при котором кадр соседа С сегментом маскируется в СТРУКТУРНО
-    /// ВАЛИДНЫЙ `Announce` на приёмнике БЕЗ сегмента.
+    /// The seed at which a frame from a neighbour WITH a segment is masked into a
+    /// STRUCTURALLY VALID `Announce` on a receiver WITHOUT a segment.
     ///
-    /// Найдено перебором (`search_a_seed_that_masks_into_an_announce` ниже):
-    /// рассмотрено 15300 семян, у 937 из них замаскированный байт `flags` дал
-    /// «Announce+Single», и ровно одно прошло `AnnouncePacket::from_bytes`
-    /// целиком. Само значение в имени не зашито — имя переживёт значение.
+    /// Found by enumeration (`search_a_seed_that_masks_into_an_announce` below):
+    /// 15300 seeds were examined, 937 of them gave a masked `flags` byte of
+    /// "Announce+Single", and exactly one passed `AnnouncePacket::from_bytes`
+    /// in full. The value itself is not baked into the name — the name outlives the value.
     const ANNOUNCE_MASK_SEED: u64 = 15_299;
 
-    /// Кадр соседа, ПОЛНОСТЬЮ определяемый семенем. Случайности в цепочке не
-    /// остаётся: identity выводится из семени, `AnnouncePacket::build`
-    /// детерминирован при фиксированных `random_hash`/`app_data`,
-    /// Ed25519-подпись детерминирована, `derive_ifac_key` — тоже.
+    /// A neighbour's frame, FULLY determined by the seed. Nothing random remains in the chain:
+    /// the identity is derived from the seed, `AnnouncePacket::build`
+    /// is deterministic with fixed `random_hash`/`app_data`,
+    /// the Ed25519 signature is deterministic, and `derive_ifac_key` is as well.
     fn seeded_announce_raw(seed: u64) -> Vec<u8> {
         let mut secret = [0u8; 64];
         let mut enc = Vec::from(&b"min-ifac-search-enc"[..]);
@@ -738,13 +738,13 @@ mod tests {
         AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes()
     }
 
-    /// Чем найдено [`ANNOUNCE_MASK_SEED`]. Не проверка — инструмент: держится
-    /// рядом с константой, чтобы её можно было пере-найти после любой правки
-    /// формата announce'а или IFAC-обёртки (тогда прежнее семя перестанет
-    /// давать `Announce`, и это увидит `a_constructed_frame_...` выше).
-    // Печать здесь — НАЗНАЧЕНИЕ этой функции (поиск отдаёт семя человеку), а
-    // не отладочный след. Правило «в библиотеке только tracing»
-    // (workspace-линт print_stdout) к ней не относится, поэтому снято адресно.
+    /// What [`ANNOUNCE_MASK_SEED`] was found by. Not a check — an instrument: it is kept
+    /// next to the constant, so that it can be re-found after any change
+    /// to the announce format or the IFAC wrapper (then the former seed will stop
+    /// giving an `Announce`, and `a_constructed_frame_...` above will see it).
+    // Printing here is the PURPOSE of this function (the search hands the seed to a human), and
+    // not a debug trace. The rule "only tracing in the library"
+    // (the workspace lint print_stdout) does not apply to it, so it is lifted by address.
     #[allow(clippy::print_stdout)]
     #[test]
     #[ignore = "поиск, не проверка: печатает семя для ANNOUNCE_MASK_SEED"]
@@ -756,9 +756,9 @@ mod tests {
         for seed in 0..BUDGET {
             let framed = apply_outbound(Some(&theirs), &seeded_announce_raw(seed)).into_owned();
             let f = framed[0];
-            // Счётчик рассмотренного по ПРОМЕЖУТОЧНОМУ переходу: сколько кадров
-            // дали flags-байт «Announce+Single». Ноль здесь означал бы, что
-            // перебор ищет не то, а не что искомого нет.
+            // The counter of examined items by the INTERMEDIATE step: how many frames
+            // gave the flags byte "Announce+Single". Zero here would mean that
+            // the search is looking for the wrong thing, not that the sought one is absent.
             if f != 0xFF && (f & 0b11) == 0b01 && ((f >> 2) & 0b11) == 0b00 {
                 flags_hit += 1;
             }
@@ -780,9 +780,9 @@ mod tests {
         );
     }
 
-    /// Посылка [`ANNOUNCE_MASK_SEED`]: семя вообще что-то определяет, и
-    /// определяет однозначно. Без этой пары найденное семя было бы не
-    /// константой, а совпадением одного прогона.
+    /// The premise of [`ANNOUNCE_MASK_SEED`]: the seed determines something at all, and
+    /// determines it unambiguously. Without this pair the found seed would not be a
+    /// constant, but a coincidence of one run.
     #[test]
     fn the_seeded_frame_is_byte_stable() {
         for seed in [0u64, 1, ANNOUNCE_MASK_SEED] {
@@ -799,18 +799,18 @@ mod tests {
         );
     }
 
-    /// `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`, приёмка на UDP-плоскости.
-    /// Приёмник БЕЗ сегмента чужой кадр ОТБРАКОВЫВАЕТ. Рука та же, что
-    /// сторожила отсутствие гейта, и с тем же построенным кадром: сцена
-    /// детерминированная, поэтому исход читается без частот.
+    /// `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`, acceptance on the UDP plane.
+    /// A receiver WITHOUT a segment REJECTS a foreign frame. The arm is the same one that
+    /// guarded the absence of the gate, with the same built frame: the scene is
+    /// deterministic, so the outcome is read without frequencies.
     ///
-    /// Три утверждения, и каждое различает свой диагноз:
-    /// 1. семя не протухло — кадр по-прежнему СТРУКТУРНО валидный `Announce`
-    ///    (`AnnouncePacket::from_bytes` минует гейт, он стоит выше, в
-    ///    `try_parse_packet`); красное здесь = сменился формат, НЕ «гейт»;
-    /// 2. `try_parse_packet` его больше не отдаёт;
-    /// 3. по настоящему UDP он больше не доезжает — при положительном
-    ///    контроле теми же байтами и теми же сокетами, но без обёртки.
+    /// Three claims, and each distinguishes its own diagnosis:
+    /// 1. the seed has not gone stale — the frame is still a STRUCTURALLY valid `Announce`
+    ///    (`AnnouncePacket::from_bytes` passes the gate, which stands higher, in
+    ///    `try_parse_packet`); red here = the format changed, NOT "the gate";
+    /// 2. `try_parse_packet` no longer returns it;
+    /// 3. over real UDP it no longer arrives — the positive control with the same bytes and
+    ///    the same sockets, but without the wrapper, is the control.
     #[tokio::test]
     async fn a_constructed_frame_no_longer_crosses_into_a_receiver_without_a_segment() {
         let raw = seeded_announce_raw(ANNOUNCE_MASK_SEED);
@@ -836,9 +836,9 @@ mod tests {
             !delivered_over_udp_raw(Some(seg("alpha")), None, raw.clone()).await,
             "чужой кадр всё ещё доезжает наверх по UDP"
         );
-        // ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ: те же байты, те же сокеты, тот же `recv_loop`,
-        // разница ровно одна — обёртки нет. Без него «не доехало» было бы
-        // неотличимо от сломанного водопровода.
+        // POSITIVE CONTROL: the same bytes, the same sockets, the same `recv_loop`,
+        // the difference is exactly one — no wrapper. Without it "did not arrive" would be
+        // indistinguishable from a broken pipeline.
         assert!(
             delivered_over_udp_raw(None, None, raw).await,
             "ПРИБОР СЛОМАН: необёрнутый кадр тоже не доезжает — предыдущее \
@@ -846,10 +846,10 @@ mod tests {
         );
     }
 
-    /// `IFACE-AUTO-LIMITS` п.1 на data-плече AutoInterface: та же матрица
-    /// членства в сегменте, что у TCP (`tests/ifac_e2e.rs`), но по настоящему
-    /// UDP. Смешанный режим ОБЯЗАН не доставлять — иначе IFAC на Wi-Fi ничего
-    /// не разделяет; одинаковый — обязан.
+    /// `IFACE-AUTO-LIMITS` item 1 on the data plane of AutoInterface: the same matrix
+    /// of segment membership as for TCP (`tests/ifac_e2e.rs`), but over real
+    /// UDP. A mixed mode MUST NOT deliver — otherwise IFAC on Wi-Fi separates nothing;
+    /// an identical one — MUST.
     #[tokio::test]
     async fn udp_data_plane_delivers_only_inside_one_ifac_segment() {
         assert!(
@@ -868,15 +868,15 @@ mod tests {
             !delivered_over_udp(None, Some(seg("alpha"))).await,
             "узел без IFAC на IFAC-приёмнике: нет 0x80-флага — дроп"
         );
-        // Пятое утверждение прошло два круга. Изначально здесь стояло
-        // `!delivered` с объяснением «обёрнутые байты не распарсятся» —
-        // объяснение было ложным (гейта не существовало, кадр гас лишь потому,
-        // что замаскированный `flags` ОБЫЧНО не разбирался: 6.93% разбирались),
-        // и утверждение было флейком 1 на 2500. Замер это вскрыл, утверждение
-        // перевернули на `delivered` с ПОСТРОЕННЫМ кадром. Теперь гейт есть
-        // (`IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`), и знак вернулся — но уже
-        // с настоящим механизмом за спиной, а не с догадкой. Детерминированно:
-        // сцена построенная, а не разыгранная.
+        // The fifth claim went through two rounds. Initially here stood
+        // `!delivered` with the explanation "wrapped bytes will not parse" —
+        // the explanation was false (there was no gate, and the frame died only because
+        // the masked `flags` USUALLY did not parse: 6.93% did parse),
+        // and the claim was a flake of 1 in 2500. A measurement uncovered this, the claim
+        // was flipped to `delivered` with a BUILT frame. Now the gate exists
+        // (`IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`), and the sign is back — but now
+        // with a real mechanism behind it, not a guess. Deterministic:
+        // the scene is built, not played out.
         assert!(
             !delivered_over_udp_raw(
                 Some(seg("alpha")),
@@ -889,11 +889,11 @@ mod tests {
         );
     }
 
-    /// `IFAC-DROP-SILENT`. Одноразовое предупреждение состоит из ДВУХ
-    /// утверждений — «сказал на первом» и «промолчал на втором», — и вторая
-    /// половина зеленеет сама, если мерить её ростом счётчика: он растёт в
-    /// обоих случаях. Здесь считаются `Some`'ы решения, поэтому «говорит
-    /// каждый раз» отличимо от «сказал один раз».
+    /// `IFAC-DROP-SILENT`. A one-shot warning consists of TWO
+    /// claims — "said it on the first" and "stayed silent on the second" — and the second turns
+    /// green by itself if measured by the growth of the counter: it grows in both
+    /// cases. Here the `Some`s of the decision are counted, so "speaks every time" is
+    /// distinguishable from "said it once".
     #[test]
     fn the_diagnosis_speaks_once_and_then_keeps_counting_silently() {
         let counts = DataDropCounts::default();
@@ -912,7 +912,7 @@ mod tests {
         assert_eq!(counts.count(DataDrop::IfacMismatch), 5, "случилось пять");
         assert_eq!(counts.spoken(DataDrop::IfacMismatch), 1, "сказано один раз");
 
-        // Причины независимы: своя первая — своё предупреждение.
+        // The causes are independent: its own first — its own warning.
         assert_eq!(counts.spoken(DataDrop::Unparseable), 0);
         assert!(counts.diagnose(DataDrop::Unparseable, true).is_some());
         assert_eq!(counts.spoken(DataDrop::Unparseable), 1);
@@ -923,9 +923,9 @@ mod tests {
         );
     }
 
-    /// Диагноз у `Unparseable` ПРОТИВОПОЛОЖНЫЙ в зависимости от того, есть ли
-    /// сегмент у нас: с сегментом это повреждение, без сегмента — почти
-    /// наверняка сегмент у соседа. Одинаковый текст увёл бы человека не туда.
+    /// The diagnosis for `Unparseable` is OPPOSITE depending on whether we have a
+    /// segment: with a segment it is corruption, without a segment — almost certainly
+    /// the neighbour has a segment. An identical text would lead a person astray.
     #[test]
     fn an_unparseable_frame_is_diagnosed_by_whether_we_have_a_segment() {
         let with = DataDropCounts::default();
@@ -941,17 +941,17 @@ mod tests {
         assert!(b.contains("СОСЕДА"), "без сегмента: {b}");
     }
 
-    /// Литерал-трипвайр на текст, который БОЕВОЙ УЗЕЛ говорит оператору.
+    /// A literal tripwire on the text that the PRODUCTION NODE tells the operator.
     ///
-    /// `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES`: фраза «данные от него не
-    /// дойдут ни одни» замерена и оказалась ложной — 1732 кадра из 25000
-    /// (6.93%) разбираются как валидный пакет и уезжают НАВЕРХ, а при
-    /// `transport.mode = on` узел рассылает часть из них дальше в свою сеть
-    /// (155 фактических `broadcast_except` на 715 разобранных).
+    /// `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES`: the phrase "none of its messages will
+    /// get through" was measured and found false — 1732 frames out of 25000
+    /// (6.93%) parse as a valid packet and go UP, and with
+    /// `transport.mode = on` the node relays some of them further into its own network
+    /// (155 actual `broadcast_except` out of 715 parsed).
     ///
-    /// Проверка идёт по ЛИТЕРАЛУ, а не по имени константы: тест, который
-    /// следует за значением, от смены значения не краснеет и потому ничего
-    /// не сторожит.
+    /// The check runs on the LITERAL, not on the name of a constant: a test that
+    /// follows the value does not turn red when the value changes, and so guards
+    /// nothing.
     #[test]
     fn the_operator_is_not_told_that_nothing_gets_through() {
         let counts = DataDropCounts::default();
@@ -976,14 +976,14 @@ mod tests {
         );
     }
 
-    /// Сколько ждать, пока цикл досчитает кадры. Полторы секунды на единицы
-    /// кадров по loopback — с запасом; при этом истечение дедлайна означает
-    /// сломанный прибор, а не медленную машину, и трактуется именно так.
+    /// How long to wait for the loop to count the frames. One and a half seconds for units of
+    /// frames over loopback — with a margin; the expiry of the deadline means
+    /// a broken instrument, not a slow machine, and is treated exactly so.
     const COUNT_DEADLINE: Duration = Duration::from_millis(1500);
 
-    /// Один announce от узла с сегментом `tx_ifac`, уже в том виде, в каком
-    /// он уходит на провод. Каждый вызов — новая identity, поэтому и байты
-    /// каждый раз другие.
+    /// One announce from a node with a `tx_ifac` segment, already in the form in which
+    /// it goes onto the wire. Each call is a new identity, so the bytes too
+    /// are different each time.
     fn wrapped_announce(tx_ifac: Option<&IfacContext>) -> Vec<u8> {
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
@@ -991,30 +991,30 @@ mod tests {
         apply_outbound(tx_ifac, &raw).into_owned()
     }
 
-    /// Что сделает с кадром приёмник с сегментом `rx_ifac`: `Some` — кадр
-    /// уедет наверх пакетом, `None` — будет посчитан дропом. Тот же
-    /// водопровод, что в [`recv_loop`], только без сети.
+    /// What the receiver with a `rx_ifac` segment will do with the frame: `Some` — the frame
+    /// goes up as a packet, `None` — it is counted as a drop. The same
+    /// pipeline as in [`recv_loop`], only without the network.
     fn receiver_outcome(rx_ifac: Option<&IfacContext>, framed: &[u8]) -> Option<IncomingPacket> {
         apply_inbound(rx_ifac, framed.to_vec()).and_then(|raw| try_parse_packet(&raw))
     }
 
-    /// Сколько раз перестраивать кадр, пока приёмник не станет его дропать.
-    /// После гейта бита IFAC-обёртки приёмник без сегмента разбирает 1 кадр
-    /// из 128 ⇒ 64 подряд разобранных — это 128^-64: исчерпание бюджета
-    /// означает сломанную посылку, а не невезение.
+    /// How many times to rebuild the frame until the receiver starts dropping it.
+    /// After the IFAC wrapper bit gate, a receiver without a segment parses 1 frame
+    /// out of 128 ⇒ 64 in a row parsed — that is 128^-64: exhausting the budget
+    /// means a broken premise, not bad luck.
     const DROP_SCENE_ATTEMPTS: u32 = 64;
 
-    /// Кадр, который приёмник с `rx_ifac` ГАРАНТИРОВАННО дропнет, и число
-    /// потраченных на его поиск попыток.
+    /// A frame that the receiver with `rx_ifac` is GUARANTEED to drop, and the number of
+    /// attempts spent searching for it.
     ///
-    /// `DATA-TEST-SOCKETS-SHARE-A-PORT`: наугад построенный кадр этого не
-    /// гарантирует, и дефект был именно здесь — не в сокетах и не в цикле.
-    /// Прежде IFAC-обёртка маскировала байт `flags` (`ifac.rs`), приёмник БЕЗ
-    /// своего сегмента отдавал кадр парсеру как есть, и 6.9% кадров уезжали
-    /// НАВЕРХ, в счётчик дропов не попадая. После гейта
-    /// `ifac::has_ifac_wrapped_bit` так уезжает только 1 кадр из 128 (тот, у
-    /// которого замаскированный первый байт совпал с `PREAUTH_FRAG_MARKER`) —
-    /// поэтому перестроение сцены всё ещё нужно, просто срабатывает реже.
+    /// `DATA-TEST-SOCKETS-SHARE-A-PORT`: a frame built at random does not guarantee this,
+    /// and the defect was exactly here — not in the sockets and not in the loop.
+    /// Previously the IFAC wrapper masked the `flags` byte (`ifac.rs`), the receiver WITHOUT
+    /// its own segment handed the frame to the parser as is, and 6.9% of frames went
+    /// UP, without landing in the drop counter. After the gate
+    /// `ifac::has_ifac_wrapped_bit` only 1 frame in 128 goes that way (the one
+    /// whose masked first byte matched `PREAUTH_FRAG_MARKER`) —
+    /// so rebuilding the scene is still needed, it just triggers less often.
     fn droppable_frame(
         tx_ifac: Option<&IfacContext>,
         rx_ifac: Option<&IfacContext>,
@@ -1031,18 +1031,18 @@ mod tests {
         );
     }
 
-    /// Приёмка `DATA-TEST-SOCKETS-SHARE-A-PORT`. Обе половины со счётчиком
-    /// рассмотренного: зелёная рука обязана утверждать, что ИСПОЛНИЛА
-    /// переход, а не что не упала.
+    /// Acceptance of `DATA-TEST-SOCKETS-SHARE-A-PORT`. Both halves with a counter of
+    /// examined items: a green arm must assert that it EXECUTED
+    /// the transition, not that it did not crash.
     ///
-    /// Первая: всё, что отдаёт [`droppable_frame`], приёмник дропает —
-    /// иначе счёт кадров выйдет нулём, как оно и выходило.
-    /// Вторая: ветка отбраковки ДОСТИЖИМА. Ждать её выпадения больше нельзя:
-    /// после гейта бита IFAC-обёртки приёмник без сегмента разбирает 1 чужой
-    /// кадр из 128, и на 200 сценах ноль отбраковок выпадает уже с
-    /// вероятностью 21% — зелёное на такой руке означало бы «не видно», а не
-    /// «нечего было отбраковывать». Поэтому кадр, который приёмник РАЗБЕРЁТ,
-    /// теперь строится, а не разыгрывается.
+    /// First: everything that [`droppable_frame`] yields is dropped by the receiver —
+    /// otherwise the frame count would come out zero, as it did.
+    /// Second: the rejection branch is REACHABLE. Waiting for it to fall out is no longer allowed:
+    /// after the IFAC wrapper bit gate a receiver without a segment parses 1 foreign
+    /// frame out of 128, and over 200 scenes zero rejections fall out already with
+    /// a probability of 21% — green on such an arm would mean "not visible", rather than
+    /// "nothing was to be rejected". Therefore the frame that the receiver WILL parse
+    /// is now built, not drawn at random.
     #[test]
     fn the_drop_scene_refuses_a_frame_the_receiver_would_parse() {
         const SCENES: u32 = 200;
@@ -1057,8 +1057,8 @@ mod tests {
             );
         }
 
-        // Кадр, который приёмник РАЗБЕРЁТ: маркер плюс структурно валидный
-        // заголовок фрагмента. Одного маркера мало — различитель двойной
+        // A frame the receiver WILL parse: the marker plus a structurally valid
+        // fragment header. A marker alone is too little — the discriminator is double
         // (`IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`).
         let mut parseable = wrapped_announce(Some(&theirs));
         assert!(
@@ -1066,9 +1066,9 @@ mod tests {
             "сцена короче заголовка фрагмента — проверять нечего"
         );
         parseable[0] = crate::tcp_client::PREAUTH_FRAG_MARKER;
-        parseable[1 + crate::preauth_frag::HS_ID_LEN] = 0; // старший байт seq
+        parseable[1 + crate::preauth_frag::HS_ID_LEN] = 0; // high byte of seq
         parseable[1 + crate::preauth_frag::HS_ID_LEN + 1] = 0; // seq = 0
-        parseable[1 + crate::preauth_frag::HS_ID_LEN + 2] = 0; // старший байт total
+        parseable[1 + crate::preauth_frag::HS_ID_LEN + 2] = 0; // high byte of total
         parseable[1 + crate::preauth_frag::HS_ID_LEN + 3] = 1; // total = 1
         assert!(
             receiver_outcome(None, &parseable).is_some(),
@@ -1077,11 +1077,11 @@ mod tests {
         );
     }
 
-    /// Прогнать `frames` кадров через настоящий `recv_loop` по UDP и вернуть
-    /// счётчики, дождавшись, пока цикл их досчитает.
+    /// Run `frames` frames through the real `recv_loop` over UDP and return the
+    /// counters, waiting until the loop has counted them.
     ///
-    /// Не дождавшись — ПАДАЕТ, а не отдаёт что успело: частичный счёт
-    /// неотличим от неверной раскладки причин, и вызывающий об этом не знает.
+    /// If it does not wait — it PANICS, rather than handing back what it managed: a partial count
+    /// is indistinguishable from a wrong distribution of causes, and the caller does not know that.
     async fn drops_over_udp(
         tx_ifac: Option<IfacContext>,
         rx_ifac: Option<IfacContext>,
@@ -1091,8 +1091,8 @@ mod tests {
         let listener = Arc::new(build_data_socket(0).expect("bind listener"));
         let listener_port = listener.local_addr().unwrap().port();
 
-        // Сцена строится ДО цикла: кадр обязан БЫТЬ дропом на этом приёмнике,
-        // иначе хелпер меряет не то (`DATA-TEST-SOCKETS-SHARE-A-PORT`).
+        // The scene is built BEFORE the loop: the frame MUST be a drop at this receiver,
+        // otherwise the helper measures the wrong thing (`DATA-TEST-SOCKETS-SHARE-A-PORT`).
         let (framed, _) = droppable_frame(tx_ifac.as_ref(), rx_ifac.as_ref());
 
         let (_addr_tx, addr_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
@@ -1116,11 +1116,11 @@ mod tests {
                 .expect("send");
         }
 
-        // Ждём, пока цикл досчитает, а не спим наугад: иначе «не досчитал» и
-        // «не считает вовсе» были бы одним наблюдением.
-        // Счёт снимается ПЕРЕД проверкой дедлайна, а не только внутри цикла:
-        // иначе истёкший к первой же проверке дедлайн доложил бы ноль, ничего
-        // не прочитав, — та же неразличимость, только на один уровень глубже.
+        // We wait for the loop to finish counting, rather than sleeping blindly: otherwise "has not
+        // counted" and "is not counting at all" would be one observation.
+        // The count is taken BEFORE the deadline check, not only inside the loop:
+        // otherwise a deadline expired by the first check would report zero, having
+        // read nothing — the same indistinguishability, one level deeper.
         let deadline = tokio::time::Instant::now() + COUNT_DEADLINE;
         let counted = loop {
             let counted = drops.count(DataDrop::IfacMismatch) + drops.count(DataDrop::Unparseable);
@@ -1131,15 +1131,15 @@ mod tests {
         };
         task.abort();
 
-        // `IFAC-DROP-TEST-DEADLINE-INDISTINGUISHABLE`: выход по счёту и выход
-        // по дедлайну обязаны различаться ЗДЕСЬ, а не в вызывающем.
+        // `IFAC-DROP-TEST-DEADLINE-INDISTINGUISHABLE`: an exit by count and an exit
+        // by deadline MUST be distinguished HERE, not in the caller.
         //
-        // Раньше хелпер отдавал частичный счёт, и ноль недождавшегося прибора
-        // приезжал в `assert_eq!` вызывающего — красный гейт говорил «раскладка
-        // по причинам неверна» там, где цикл просто не успел. Один такой прогон
-        // под полной нагрузкой workspace'а чуть не стоил объявленной регрессии
-        // в чужом коммите: инструмент, врущий диагнозом, портит все замеры
-        // после себя, а не только свой.
+        // Previously the helper handed back a partial count, and the zero of an instrument that
+        // had not waited reached the caller's `assert_eq!` — a red gate said "the distribution by
+        // causes is wrong" where the loop had simply not managed. One such run under the full load
+        // of the workspace nearly cost a declared regression in someone else's commit:
+        // an instrument lying with its diagnosis spoils every measurement after itself,
+        // not only its own.
         assert!(
             counted >= frames,
             "ПРИБОР НЕ ДОЖДАЛСЯ: {counted} кадров из {frames} за {COUNT_DEADLINE:?}. \
@@ -1149,14 +1149,14 @@ mod tests {
         drops
     }
 
-    /// Шов: цикл обязан вести дропы ЧЕРЕЗ решение, а не мимо него. Если
-    /// перестанет — оба числа станут нулями, и это видно.
+    /// The seam: the loop MUST route drops THROUGH the decision, not around it. If it
+    /// stops doing so, both numbers become zeros, and that is visible.
     ///
-    /// И главное здесь — раскладка по причинам. Сосед С сегментом, говорящий
-    /// на приёмник БЕЗ сегмента, попадает в `Unparseable`, а не в
-    /// `IfacMismatch`: `apply_inbound` без контекста пропускает байты как
-    /// есть. Один счётчик «на IFAC» показал бы в этой конфигурации ноль и
-    /// сказал бы «сегмент ни при чём» — ровно наоборот.
+    /// And the main thing here is the distribution by causes. A neighbour WITH a segment, talking
+    /// to a receiver WITHOUT a segment, lands in `Unparseable`, not in
+    /// `IfacMismatch`: `apply_inbound` without a context passes the bytes through as
+    /// is. One counter "for IFAC" would show zero in this configuration and
+    /// would say "the segment is irrelevant" — exactly the opposite.
     #[tokio::test]
     async fn the_loop_routes_drops_through_the_diagnosis_and_splits_them_by_cause() {
         let mismatched = drops_over_udp(Some(seg("alpha")), Some(seg("beta")), 3).await;
@@ -1190,18 +1190,18 @@ mod tests {
         );
     }
 
-    /// `IFAC-AMPLIFIER`: `CAPACITY + K` кадров ОДНОГО честного (своего)
-    /// сегмента дают ровно `CAPACITY` доставленных и `K` погашенных бюджетом
-    /// — не разбором токена (токен у всех кадров сходится, `IfacMismatch`
-    /// остаётся 0). Различает «бюджет работает» от «кадры теряются по
-    /// какой-то другой причине» именно этот счётчик, а не факт недостачи.
+    /// `IFAC-AMPLIFIER`: `CAPACITY + K` frames of ONE honest (own) segment give exactly
+    /// `CAPACITY` delivered and `K` dropped by the budget — not by token parsing (the token
+    /// of all frames matches, `IfacMismatch` stays 0). It is this counter, and not the fact
+    /// of the shortfall, that distinguishes "the budget works" from "frames are lost for some
+    /// other reason".
     ///
-    /// Ёмкость здесь — тестовая (5), не продакшн `IFAC_VERIFY_BUDGET_CAPACITY`
-    /// (1000): настоящий UDP не гарантирует доставку при отправке быстрее,
-    /// чем приёмник вычитывает сокет, и на тысяче кадров подряд по loopback
-    /// часть терялась уже на уровне ядра, до всякого бюджета, — тот же класс
-    /// хрупкости, которого остальные руки этого файла избегают, держа `FRAMES`
-    /// в единицах-десятках.
+    /// The capacity here is a test one (5), not the production `IFAC_VERIFY_BUDGET_CAPACITY`
+    /// (1000): real UDP does not guarantee delivery when sending faster than
+    /// the receiver reads the socket, and on a thousand frames in a row over loopback
+    /// some were lost already at the kernel level, before any budget — the same class of
+    /// fragility that the other arms of this file avoid by keeping `FRAMES`
+    /// in the tens.
     #[tokio::test]
     async fn ifac_budget_caps_admission_into_the_expensive_path_then_recovers() {
         const CAPACITY: u32 = 5;
@@ -1235,9 +1235,9 @@ mod tests {
                 .expect("send");
         }
 
-        // Справка об исполнении: ждём, пока цикл реально досчитает до ёмкости
-        // бюджета, а не спим наугад — иначе «не досчитал» и «бюджет не
-        // сработал» были бы одним и тем же наблюдением.
+        // Execution evidence: we wait until the loop really counts up to the capacity
+        // of the budget, rather than sleeping blindly — otherwise "did not count up" and
+        // "the budget did not fire" would be one and the same observation.
         let mut delivered = 0u32;
         while delivered < CAPACITY {
             match tokio::time::timeout(Duration::from_secs(5), packets_rx.recv()).await {

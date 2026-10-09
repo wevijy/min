@@ -1,30 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — тот же прибор, теперь приёмка.
+//! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — the same instrument, now as acceptance.
 //!
-//! Прибор строился как ЗАМЕР: узел БЕЗ IFAC-сегмента получает кадр соседа
-//! С сегментом, `apply_inbound(None, ..)` отдаёт байты как есть, разбор идёт
-//! по ЗАМАСКИРОВАННОМУ байту `flags`, и 6.93% кадров уезжают наверх мусорным
-//! пакетом. После лечения (гейт `ifac::has_ifac_wrapped_bit` в
-//! `try_parse_packet`) тому же прибору задаётся ТОТ ЖЕ вопрос — сколько
-//! кадров из N уезжает наверх и чем они оказываются.
+//! The instrument was built as a MEASUREMENT: a node WITHOUT an IFAC segment receives a frame of a
+//! neighbour
+//! WITH a segment, `apply_inbound(None, ..)` hands the bytes over as is, parsing goes
+//! by the MASKED `flags` byte, and 6.93% of frames go upward as junk
+//! packets. After the fix (the gate `ifac::has_ifac_wrapped_bit` in
+//! `try_parse_packet`) the same instrument is asked THE SAME question — how many
+//! of N frames go upward and what they turn out to be.
 //!
-//! Ожидаемый остаток назван до прогона и не «примерно»: наверх обязаны
-//! уезжать РОВНО те кадры, у которых замаскированный первый байт совпал с
-//! `PREAUTH_FRAG_MARKER`. Пока маркер был `0xFF`, он нёс бит обёртки законно,
-//! ветка маркера стояла ВЫШЕ гейта, и остаток был 1 из 128 по построению
-//! маски: замер 2026-08-25 дал `199` из `25000`. После
-//! `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` маркер — `0x0A`, замаскированный байт
-//! (`| 0x80`) совпасть с ним не может ни при каком ключе, гейт стоит первым,
-//! и остаток — **0 из 25000** (замер 2026-08-26 этим же прибором). Ни одного
-//! релеемого пакета.
+//! The expected remainder is named before the run and is not "approximately": upward must go
+//! EXACTLY those frames whose masked first byte matched
+//! `PREAUTH_FRAG_MARKER`. While the marker was `0xFF`, it carried the wrapper bit legitimately,
+//! the marker branch sat ABOVE the gate, and the remainder was 1 in 128 by construction
+//! of the mask: the measurement of 2026-08-25 gave `199` out of `25000`. After
+//! `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` the marker is `0x0A`, and the masked byte
+//! (`| 0x80`) cannot match it under any key, the gate sits first,
+//! and the remainder is **0 of 25000** (measurement of 2026-08-26 with this same instrument). Not
+//! one
+//! relayable packet.
 //!
-//! Счётчик рассмотренного печатается: N скормлено, K уехало наверх, разбивка
-//! по вариантам, плюс счётчик гашений. Ноль без этой пары читался бы как
-//! «прибор не исполнил переход».
+//! The examined counter is printed: N fed, K gone upward, breakdown
+//! by variant, plus the suppression counter. Zero without this pair would read as
+//! "the instrument did not execute the transition".
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (замерный стенд), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of the file (a measurement rig), not a
+// debug trace. The rule "only tracing in the library" (the workspace lint
+// print_stdout) does not apply to it, so it is lifted by address, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::{Destination, PrivateIdentity};
@@ -33,12 +35,12 @@ use min_transport::foreign_segment_frames_dropped;
 use min_transport::ifac::{apply_inbound, apply_outbound, IfacContext};
 use min_transport::tcp_client::{try_parse_packet, IncomingPacket, PREAUTH_FRAG_MARKER};
 
-/// Сколько кадров скормить прибору. То же N, что в исходном офлайн-замере
-/// (1731 из 25000), чтобы числа были сравнимы напрямую.
+/// How many frames to feed the instrument. The same N as in the original offline measurement
+/// (1731 of 25000), so that the numbers are directly comparable.
 const FRAMES: usize = 25_000;
 
-/// Один announce соседа С сегментом — ровно в том виде, в каком он уходит на
-/// провод (`AutoInterfaceHandle::broadcast` → `apply_outbound` → `send_to`).
+/// One announce of a neighbour WITH a segment — exactly in the form in which it goes onto
+/// the wire (`AutoInterfaceHandle::broadcast` → `apply_outbound` → `send_to`).
 fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
@@ -57,16 +59,16 @@ struct Census {
     link_proof: usize,
     proof: usize,
     preauth_fragment: usize,
-    // Разбивка `Data` — она решает, какая ветка узла исполнится.
+    // The `Data` breakdown — it decides which branch of the node will execute.
     data_target_link: usize,
     data_target_single: usize,
     data_transport_id_some: usize,
     data_hops_under_max: usize,
     data_ratchet_context: usize,
-    /// Кадры, чей замаскированный первый байт совпал с `PREAUTH_FRAG_MARKER`.
-    /// Остаток обязан состоять РОВНО из них — не «примерно столько же».
+    /// Frames whose masked first byte matched `PREAUTH_FRAG_MARKER`.
+    /// The remainder must consist of EXACTLY those — not "approximately as many".
     marker_first_byte: usize,
-    /// Прирост счётчика гашений за перепись.
+    /// The increment of the suppression counter over the census.
     gated: u64,
 }
 
@@ -80,7 +82,7 @@ fn census(frames: usize) -> Census {
         if framed[0] == PREAUTH_FRAG_MARKER {
             c.marker_first_byte += 1;
         }
-        // Приёмник БЕЗ своего сегмента: байты как есть.
+        // A receiver WITHOUT its own segment: bytes as is.
         let Some(raw) = apply_inbound(None, framed) else {
             continue;
         };
@@ -104,8 +106,8 @@ fn census(frames: usize) -> Census {
                 if d.transport_id.is_some() {
                     c.data_transport_id_some += 1;
                 }
-                // `min_node::relay::MAX_HOPS` = 128; min-transport на min-node
-                // не смотрит, поэтому число здесь литералом и названо в отчёте.
+                // `min_node::relay::MAX_HOPS` = 128; min-transport does not look at
+                // min-node, so the number is a literal here and is named in the report.
                 if d.hops < 128 {
                     c.data_hops_under_max += 1;
                 }
@@ -120,29 +122,30 @@ fn census(frames: usize) -> Census {
     c
 }
 
-/// Перепись. Печатает счётчик рассмотренного; утверждения — те, что отличают
-/// «гейт работает» от «прибор молчит».
+/// The census. Prints the counter of what was examined; the assertions are those that distinguish
+/// "the gate works" from "the instrument is silent".
 ///
-/// **Замер ДО лечения 2026-08-25** (`FRAMES` кадров): разобралось 1732 (6.93%),
-/// из них `Data` 1523, `PreauthFragment` 199, `Announce` 10; `transport_id`
-/// был у всех 1523 (`wrap_outbound` форсит бит обёртки, и чужой кадр всегда
-/// читался как HEADER_2 «уже отрелеенный»), `hops < MAX_HOPS` у 788 —
-/// замаскированный байт `hops` равномерно случаен, отсюда ровно половина.
+/// **Measurement BEFORE the fix 2026-08-25** (`FRAMES` frames): 1732 parsed (6.93%),
+/// of them `Data` 1523, `PreauthFragment` 199, `Announce` 10; `transport_id`
+/// was present in all 1523 (`wrap_outbound` forces the wrapper bit, and a foreign frame always
+/// was read as HEADER_2 "already relayed"), `hops < MAX_HOPS` in 788 —
+/// the masked `hops` byte is uniformly random, hence exactly half.
 ///
-/// **После лечения гейтом** наверх уезжали только `PreauthFragment`'ы, и их
-/// число СОВПАДАЛО с числом кадров, у которых первый байт равен
-/// `PREAUTH_FRAG_MARKER` (199 из 25000). Это не оценка доли, а тождество:
-/// остаток разложен без остатка.
+/// **After the fix with the gate** only `PreauthFragment`s went upward, and their
+/// number MATCHED the number of frames whose first byte equals
+/// `PREAUTH_FRAG_MARKER` (199 of 25000). This is not an estimate of a share, but an identity:
+/// the remainder is fully accounted for.
 ///
-/// **После смены маркера** (`IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`) тождество
-/// держится на нуле: `0x0A` не имеет бита обёртки, а маскирование ставит его
-/// безусловно, поэтому совпадений нет ни при каком ключе сегмента. Тождество
-/// оставлено как есть, но рядом стоит отдельное утверждение про ноль — иначе
-/// `0 == 0` выполнялось бы и у сломанного прибора; за «прибор жив» отвечает
-/// счётчик гашений.
+/// **After the marker change** (`IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`) the identity
+/// holds at zero: `0x0A` has no wrapper bit, and masking sets it
+/// unconditionally, so there are no matches under any segment key. The identity
+/// is left as it is, but next to it stands a separate assertion about zero — otherwise
+/// `0 == 0` would hold for a broken instrument too; "the instrument is alive" is answered by
+/// the suppression counter.
 ///
-/// `#[ignore]` из-за цены: перепись — стенд, а сторожит явление обычный тест
-/// [`foreign_frames_no_longer_reach_a_real_socket`]. Запуск:
+/// `#[ignore]` because of the cost: the census is a rig, and the phenomenon is guarded by the
+/// ordinary test
+/// [`foreign_frames_no_longer_reach_a_real_socket`]. Run:
 /// `cargo test -p min-transport --test ifac_foreign_frames -- --ignored --nocapture`.
 #[test]
 #[ignore = "стенд ~70 с; сторожит явление foreign_frames_no_longer_reach_a_real_socket"]
@@ -197,27 +200,27 @@ fn foreign_frames_census() {
     );
 }
 
-/// Прибор №1b: тот же вопрос на НАСТОЯЩИХ сокетах.
+/// Instrument #1b: the same question on REAL sockets.
 ///
-/// Полный боевой водопровод TCP (`serve` ↔ `TcpAnnounceClient`), настоящий
-/// сокет, HDLC-кадрирование, `apply_inbound`/`try_parse_packet`, канал
-/// событий сервера. Сервер БЕЗ сегмента, клиент С сегментом.
+/// The full production TCP plumbing (`serve` ↔ `TcpAnnounceClient`), a real
+/// socket, HDLC framing, `apply_inbound`/`try_parse_packet`, the
+/// server event channel. The server WITHOUT a segment, the client WITH a segment.
 ///
-/// До лечения сервер отдавал наверх 151 пакет из 2000 (7.55%). После — обязан
-/// отдавать только `PreauthFragment`'ы.
+/// Before the fix the server handed up 151 packets of 2000 (7.55%). After — it must
+/// hand up only `PreauthFragment`s.
 ///
-/// **Положительный контроль в той же руке**: второй клиент, БЕЗ сегмента,
-/// шлёт на тот же сервер и обязан быть услышан весь. Без него «ноль пакетов»
-/// было бы неотличимо от мёртвого водопровода.
+/// **A positive control in the same arm**: a second client, WITHOUT a segment,
+/// sends to the same server and must be heard in full. Without it, "zero packets"
+/// would be indistinguishable from a dead plumbing.
 #[tokio::test]
 async fn foreign_frames_no_longer_reach_a_real_socket() {
     use min_transport::{serve, ServerEvent, TcpAnnounceClient};
 
-    /// Сколько обёрнутых кадров отправить. При остатке 1/128 ждём ≈16
-    /// preauth-фрагментов — но утверждение стоит не на этом числе, а на
-    /// тождестве «уехало наверх == погашено гейтом + уехало, всего SENT».
+    /// How many wrapped frames to send. With a remainder of 1/128 we expect ≈16
+    /// preauth fragments — but the assertion does not rest on this number, but on
+    /// the identity "gone upward == suppressed by the gate + gone, total SENT".
     const SENT: usize = 2000;
-    /// Сколько кадров пошлёт положительный контроль.
+    /// How many frames the positive control will send.
     const CONTROL: usize = 20;
 
     fn announce_for(app_data: &[u8]) -> AnnouncePacket {
@@ -226,8 +229,8 @@ async fn foreign_frames_no_longer_reach_a_real_socket() {
         AnnouncePacket::build(&id, &dest, [3u8; 10], app_data)
     }
 
-    /// Собрать пакеты одного клиента до его отключения. `None` — канал
-    /// событий сервера умер раньше исхода.
+    /// Collect the packets of one client until its disconnection. `None` — the channel
+    /// of server events died before the outcome.
     async fn collect(server: &mut min_transport::ServerHandle) -> Option<[usize; 7]> {
         let mut by_kind = [0usize; 7];
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(120), async {
@@ -257,7 +260,7 @@ async fn foreign_frames_no_longer_reach_a_real_socket() {
     let mut server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr.to_string();
 
-    // --- рука: клиент С сегментом на сервер БЕЗ сегмента
+    // --- arm: client WITH a segment to a server WITHOUT a segment
     let before = foreign_segment_frames_dropped();
     let theirs = IfacContext::new(Some("alpha"), Some("pw"), 16);
     let mut client = TcpAnnounceClient::connect(&addr, Some(theirs))
@@ -277,7 +280,7 @@ async fn foreign_frames_no_longer_reach_a_real_socket() {
     let gated = foreign_segment_frames_dropped() - before;
     let passed_up: usize = foreign.iter().sum();
 
-    // --- положительный контроль: клиент БЕЗ сегмента на тот же сервер
+    // --- positive control: client WITHOUT a segment to the same server
     let mut plain = TcpAnnounceClient::connect(&addr, None)
         .await
         .expect("control connect");

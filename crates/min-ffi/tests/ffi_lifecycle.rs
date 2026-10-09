@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Lifecycle тест Phase 2: start_listen → внешний TCP-client шлёт announce →
+//! Lifecycle test, Phase 2: start_listen → an external TCP client sends an announce →
 //! recv_event → stop → restart.
 //!
-//! Запускается как обычный `#[test]` (без `#[tokio::test]`), потому что
-//! `NodeApi::new` создаёт свой Tokio runtime, и вызов из tokio-context
-//! ломается ошибкой "Cannot start a runtime from within a runtime".
+//! Runs as an ordinary `#[test]` (without `#[tokio::test]`), because
+//! `NodeApi::new` creates its own Tokio runtime, and calling it from a tokio context
+//! fails with the error "Cannot start a runtime from within a runtime".
 
 use min_identity::ADDRESS_LEN;
 use std::path::{Path, PathBuf};
@@ -17,9 +17,9 @@ use min_packet::AnnouncePacket;
 use min_store::Store;
 use min_transport::tcp_client::TcpAnnounceClient;
 
-/// Положить в `config_dir/config.toml` агрессивно короткий announce-интервал.
-/// Используется в тестах с двумя NodeApi, где default 10s между announce'ами
-/// под нагрузкой cargo-параллелизма не успевает в 2s recv-таймаут.
+/// Put an aggressively short announce interval into `config_dir/config.toml`.
+/// Used in the tests with two NodeApi, where the default 10s between announces
+/// under cargo parallelism load does not make the 2s recv timeout.
 fn write_fast_announce_config(dir: &Path) {
     std::fs::write(
         dir.join("config.toml"),
@@ -40,7 +40,7 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
-/// `recv_event` с таймаутом — тест не должен висеть навечно если что-то сломалось.
+/// `recv_event` with a timeout — the test must not hang forever if something broke.
 async fn recv_with_timeout(api: &NodeApi, timeout: Duration) -> Option<NodeEvent> {
     tokio::time::timeout(timeout, api.recv_event())
         .await
@@ -49,7 +49,7 @@ async fn recv_with_timeout(api: &NodeApi, timeout: Duration) -> Option<NodeEvent
         .flatten()
 }
 
-/// Сделать announce под именем `name` и отправить через свежий TCP-клиент.
+/// Make an announce under the name `name` and send it through a fresh TCP client.
 async fn send_announce_to(addr: &str, name: &str) {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
@@ -61,10 +61,10 @@ async fn send_announce_to(addr: &str, name: &str) {
     );
     let mut client = TcpAnnounceClient::connect(addr, None).await.unwrap();
     client.send_announce(&packet).await.unwrap();
-    // Дать серверу прочитать пакет перед close (TCPClient half-shutdown иначе).
-    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3, но не снимаем —
-    // сторожит half-shutdown TCP-клиента, а это гонка ядра, которую три
-    // прогона на одной машине не воспроизводят. Самый хрупкий тест репо.
+    // Let the server read the packet before close (else: a TCPClient half-shutdown).
+    // `TEST-SLEEP-W2` (measurement 2026-08-10): without it 3 of 3 pass, but we keep it —
+    // it guards the TCP client's half-shutdown, a kernel race that three
+    // runs on one machine do not reproduce. The most fragile test in the repo.
     tokio::time::sleep(Duration::from_millis(200)).await;
     client.close().await.ok();
 }
@@ -125,9 +125,9 @@ fn lifecycle_start_announce_recv_stop_restart() {
             } = ev
             {
                 assert_eq!(app_data, "bob-mobile");
-                // ANNOUNCE-A5: визитка незнакомца не даёт проверенной
-                // identity — её принесёт PQ-бандл, а его здесь никто не
-                // запрашивал. Контакт идентифицирует адрес, он есть всегда.
+                // ANNOUNCE-A5: a stranger's card does not give a verified
+                // identity — the PQ bundle would bring it, and nobody here
+                // requested it. A contact is identified by its address, which is always present.
                 assert!(identity_hash_hex.is_none());
                 assert_eq!(destination_hash_hex.len(), ADDRESS_LEN * 2);
                 got_announce = true;
@@ -206,7 +206,7 @@ fn start_auto_blocked_when_listen_is_running() {
         .await
         .unwrap();
 
-        // Любая комбинация start_listen/start_combined должна валиться AlreadyRunning.
+        // Any combination of start_listen/start_combined must fail with AlreadyRunning.
         let err = api
             .start_combined(
                 "alice".to_string(),
@@ -245,13 +245,13 @@ fn stop_without_running_returns_not_running() {
 }
 
 // ---------------------------------------------------------------------------
-// Regression-тесты для известных лимитов Phase 2 (known limits 1-4,
-// пронумерованы в комментариях ниже) — должны падать на текущем коде,
-// зеленеть после фикса.
+// Regression tests for the known limits of Phase 2 (known limits 1-4,
+// numbered in the comments below) — they must fail on the current code and
+// turn green after the fix.
 // ---------------------------------------------------------------------------
 
-/// known-limit (3): recv_event должен вернуть None после stop, но сейчас
-/// канал общий (events_tx живёт в NodeApi) — повисает до таймаута.
+/// known-limit (3): recv_event must return None after stop, but right now the
+/// channel is shared (events_tx lives in NodeApi) — it hangs until the timeout.
 #[test]
 fn recv_event_returns_none_after_stop() {
     let dir = temp_dir("recv-after-stop");
@@ -275,8 +275,8 @@ fn recv_event_returns_none_after_stop() {
         .unwrap();
         api.stop().await.expect("stop failed");
 
-        // После stop канал должен быть закрыт → Ok(None).
-        // На баге recv_event повиснет → timeout → Err.
+        // After stop the channel must be closed → Ok(None).
+        // On the bug recv_event hangs → timeout → Err.
         let result = tokio::time::timeout(Duration::from_secs(2), api.recv_event()).await;
         assert!(
             matches!(result, Ok(Ok(None))),
@@ -287,9 +287,9 @@ fn recv_event_returns_none_after_stop() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// known-limit (4): TOCTOU в start_listen. 4 concurrent старта должны дать
-/// ровно один успех; на баге часть может пройти второй check и leak'нуть
-/// orphan node_loop. Loop 50 итераций повышает шанс поймать гонку.
+/// known-limit (4): TOCTOU in start_listen. 4 concurrent starts must yield
+/// exactly one success; on the bug some may pass the second check and leak an
+/// orphan node_loop. A loop of 50 iterations raises the chance of catching the race.
 #[test]
 fn concurrent_start_listen_returns_already_running() {
     let dir = temp_dir("toctou");
@@ -338,9 +338,9 @@ fn concurrent_start_listen_returns_already_running() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// known-limit (3) follow-on: после restart первый recv_event не должен
-/// возвращать события от предыдущего сеанса. На баге события из общего
-/// канала "переживают" stop, и Kotlin Flow увидит призрак.
+/// known-limit (3) follow-on: after a restart the first recv_event must not
+/// return events from the previous session. On the bug, events from the shared
+/// channel "survive" stop, and the Kotlin Flow would see a ghost.
 #[test]
 fn restart_does_not_replay_old_events() {
     let dir = temp_dir("restart-replay");
@@ -363,13 +363,13 @@ fn restart_does_not_replay_old_events() {
             )
             .await
             .unwrap();
-        // Засоряем канал (consumer не читает) — события сядут в буфер.
+        // Clog the channel (the consumer does not read) — the events will sit in the buffer.
         for _ in 0..10 {
             send_announce_to(&addr, "stale-spam").await;
         }
         api.stop().await.expect("stop failed");
 
-        // Рестарт без новых announce'ов.
+        // Restart without new announces.
         let _addr2 = api
             .start_listen(
                 "alice".to_string(),
@@ -379,7 +379,7 @@ fn restart_does_not_replay_old_events() {
             .await
             .expect("restart failed");
 
-        // Канал должен быть пуст. recv_event ждёт → timeout = успех.
+        // The channel must be empty. recv_event waits → timeout = success.
         let result = tokio::time::timeout(Duration::from_millis(500), api.recv_event()).await;
         api.stop().await.ok();
         assert!(
@@ -391,20 +391,20 @@ fn restart_does_not_replay_old_events() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-// Тест fan-out для recv_event сознательно НЕ добавлен:
-// single-consumer контракт mpsc + Mutex<Receiver> — намеренный, fan-out
-// решается на Kotlin стороне через SharedFlow.
+// The fan-out test for recv_event was deliberately NOT added:
+// the single-consumer contract of mpsc + Mutex<Receiver> is intentional, fan-out
+// is solved on the Kotlin side via SharedFlow.
 
 // ---------------------------------------------------------------------------
-// Phase 2c: start_client — persistent TCP-клиент через node_loop.
+// Phase 2c: start_client — a persistent TCP client via node_loop.
 // ---------------------------------------------------------------------------
 
-/// Два NodeApi в одном процессе: alice listen, bob client → к alice.
-/// Bob должен получить AnnounceReceived от alice (self-announce каждые 10s
-/// по дефолту; тест сжимает интервал до 1s через config.toml — иначе
-/// под высоким параллелизмом cargo test'а 2s recv-таймаут может не дождаться
-/// первый announce, который приходит сразу на старте, но второй — только
-/// через 10s).
+/// Two NodeApi in one process: alice listens, bob is a client → to alice.
+/// Bob must receive AnnounceReceived from alice (self-announce every 10s
+/// by default; the test compresses the interval to 1s via config.toml — otherwise
+/// under heavy cargo test parallelism the 2s recv timeout may not wait for the
+/// first announce, which arrives right at startup, while the second — only
+/// after 10s).
 #[test]
 fn start_client_connects_and_receives_announce_from_listener() {
     let dir_a = temp_dir("client-alice");
@@ -435,7 +435,7 @@ fn start_client_connects_and_receives_announce_from_listener() {
             .await
             .expect("alice start_listen");
 
-        // Bob client → alice. resolved_peer должен совпасть с alice_addr.
+        // Bob client → alice. resolved_peer must match alice_addr.
         let resolved = bob
             .start_client(
                 "bob".to_string(),
@@ -449,9 +449,9 @@ fn start_client_connects_and_receives_announce_from_listener() {
             "resolved peer должен == alice's listen addr"
         );
 
-        // Bob должен получить (a) PeerConnected (мы только что подключились)
-        // и (b) AnnounceReceived от alice (alice шлёт self-announce каждые
-        // 10s по дефолту, но и первый tick через сразу). Дадим до 15s.
+        // Bob must receive (a) PeerConnected (we have just connected)
+        // and (b) AnnounceReceived from alice (alice sends a self-announce every
+        // 10s by default, but also a first tick right away). Give up to 15s.
         let mut got_announce = false;
         for _ in 0..10 {
             let ev = recv_with_timeout(&bob, Duration::from_secs(2))
@@ -474,13 +474,13 @@ fn start_client_connects_and_receives_announce_from_listener() {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 3a: send_lxmf к known peer'у — happy path E2E.
+// Phase 3a: send_lxmf to a known peer — happy path E2E.
 // ---------------------------------------------------------------------------
 
-/// Полный цикл `send_lxmf` через known-path. alice listen, bob client →
-/// announce-exchange приводит alice в PathTable bob'а. Затем bob.send_lxmf
-/// эмитит `Queued + Sending`, alice получает `LxmfReceived { verified }`,
-/// bob получает `Delivered{Packet}` и `Delivered{Lxmf}` PROOF'ы.
+/// The full `send_lxmf` cycle via the known path. alice listens, bob is a client →
+/// the announce exchange brings alice into bob's PathTable. Then bob.send_lxmf
+/// emits `Queued + Sending`, alice gets `LxmfReceived { verified }`,
+/// bob gets the `Delivered{Packet}` and `Delivered{Lxmf}` PROOFs.
 #[test]
 fn send_lxmf_to_known_peer_emits_receipts() {
     let dir_a = temp_dir("sendlxmf-alice");
@@ -520,7 +520,7 @@ fn send_lxmf_to_known_peer_emits_receipts() {
             .await
             .expect("bob start_client");
 
-        // 1) Bob ждёт announce от alice → PathTable заполнится.
+        // 1) Bob waits for an announce from alice → PathTable gets filled.
         let mut bob_saw_alice_announce = false;
         for _ in 0..10 {
             let ev = recv_with_timeout(&bob, Duration::from_secs(2))
@@ -542,7 +542,7 @@ fn send_lxmf_to_known_peer_emits_receipts() {
             "bob did not receive alice's announce in 10 events"
         );
 
-        // 2) Bob отправляет LXMF. send_lxmf не блокирует — вернёт send_id.
+        // 2) Bob sends the LXMF. send_lxmf does not block — it returns send_id.
         let send_id = bob
             .send_lxmf(
                 None,
@@ -558,14 +558,14 @@ fn send_lxmf_to_known_peer_emits_receipts() {
             .expect("send_lxmf returned error");
         assert!(!send_id.is_empty(), "send_id must be non-empty");
 
-        // 3) Bob получает Queued + Sending receipt'ы.
+        // 3) Bob gets the Queued + Sending receipts.
         //
-        // ANNOUNCE-A5: между ними теперь ЛЕГИТИМНО стоит первый контакт —
-        // подтяжка PQ-бандла (Link + Resource) и только затем handshake. В
-        // поток событий попадают `LinkEstablished`/`AnnounceReceived`/
-        // `SecureSessionEstablished`, поэтому «шесть событий» перестало быть
-        // осмысленным бюджетом: ждём по СМЫСЛУ (оба receipt'а) с общим
-        // дедлайном, а не по количеству чужих событий.
+        // ANNOUNCE-A5: between them the first contact now LEGITIMATELY stands —
+        // the PQ bundle fetch (Link + Resource), and only then the handshake. In the
+        // event stream `LinkEstablished`/`AnnounceReceived`/`SecureSessionEstablished`
+        // appear, so "six events" no longer makes a meaningful budget: we wait by
+        // MEANING (both receipts) with a common deadline, not by the count of foreign
+        // events.
         let mut bob_got_queued = false;
         let mut bob_got_sending = false;
         for _ in 0..40 {
@@ -593,18 +593,18 @@ fn send_lxmf_to_known_peer_emits_receipts() {
             "bob did not see Queued+Sending (queued={bob_got_queued}, sending={bob_got_sending})"
         );
 
-        // 4) Alice должна получить LxmfReceived, verified=true.
+        // 4) Alice must get LxmfReceived, verified=true.
         //
-        // `RELAY-DOES-NOT-CHECK-MTU` (R): бюджет здесь был по той же причине,
-        // что у шага 3 выше, и её же ремонтом — считать по СМЫСЛУ, не по
-        // числу чужих событий. Негабаритные handshake-стадии
-        // (BUNDLE_REQUEST/RESPONSE_AND_KP/WELCOME) теперь едут Resource'ом
-        // поверх уже поднятого Link'а, сверх уже штатного Resource-пула
-        // PQ-бандла (ANNOUNCE-A5) — и каждый Resource-transfer сыплет
-        // `ResourceReceiveProgress` по 20% (5 событий на трансфер). Прежних 15
-        // «чужих» событий бюджет не переживает: замер (RUST_LOG-трасса,
-        // однократный прогон) насчитал 14 до какого-либо LxmfReceived —
-        // 60 даёт запас вдвое сверху при том же per-recv таймауте.
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): the budget here was for the same reason as
+        // step 3 above, and the same repair applies: count by MEANING, not by the
+        // number of foreign events. The oversized handshake stages
+        // (BUNDLE_REQUEST/RESPONSE_AND_KP/WELCOME) now travel as a Resource
+        // over the already-raised Link, on top of the standard Resource pool of the
+        // PQ bundle (ANNOUNCE-A5) — and each Resource transfer emits
+        // `ResourceReceiveProgress` in 20% steps (5 events per transfer). The former 15
+        // "foreign" events budget does not survive: a measurement (RUST_LOG trace,
+        // a single run) counted 14 before any LxmfReceived —
+        // 60 gives a twofold margin on top, with the same per-recv timeout.
         let mut alice_got_lxmf = false;
         for _ in 0..60 {
             let ev = recv_with_timeout(&alice, Duration::from_secs(2))
@@ -627,13 +627,13 @@ fn send_lxmf_to_known_peer_emits_receipts() {
         }
         assert!(alice_got_lxmf, "alice did not receive LXMF");
 
-        // 5) PQ-BODY-1 P1b: 1-1 тело теперь идёт secure-MLS (auto-establish
-        //    Link) вместо opportunistic single-packet. Alice выше получила LXMF
-        //    (шаг 4 — доставка работает), но secure-путь терминирует на
-        //    `Sending`: Reticulum proof-back (`Delivered{Packet}`/`{Lxmf}`) на
-        //    Link НЕ поднят — secure delivery-proof = отдельный слайс (carry).
-        //    Поэтому Delivered-ассерт снят; happy-path секьюрной доставки
-        //    подтверждён шагами 3 (Queued+Sending) и 4 (alice LxmfReceived).
+        // 5) PQ-BODY-1 P1b: the 1-1 body now goes via secure MLS (auto-establish
+        //    Link) instead of opportunistic single-packet. Alice above did receive the LXMF
+        //    (step 4 — delivery works), but the secure path terminates at
+        //    `Sending`: the Reticulum proof-back (`Delivered{Packet}`/`{Lxmf}`) on the
+        //    Link is NOT raised — the secure delivery proof is a separate slice (carry).
+        //    Therefore the Delivered assert is removed; the secure delivery happy path is
+        //    confirmed by steps 3 (Queued+Sending) and 4 (alice LxmfReceived).
 
         bob.stop().await.expect("bob stop");
         alice.stop().await.expect("alice stop");
@@ -643,16 +643,16 @@ fn send_lxmf_to_known_peer_emits_receipts() {
     std::fs::remove_dir_all(&dir_b).ok();
 }
 
-/// PQ-BODY-1 P1b: 1-1 к неизвестному dest больше НЕ идёт opportunistic
-/// pathfinder'ом (`Resolving`→`Failed{NoPath}`). Флип: тело маршрутизируется
-/// secure-MLS → node эмитит `Queued`, шлёт PathRequest и ждёт resolve для
-/// авто-establish Link'а. Пути нет ⇒ fail-closed: НИ `Sending`, НИ `Delivered`
-/// на wire. Терминальный `Failed` теперь по secure-establish-timeout (~30s,
-/// вне окна теста), поэтому проверяем инвариант fail-closed, а не `NoPath`.
+/// PQ-BODY-1 P1b: a 1-1 to an unknown dest NO LONGER goes opportunistic through the
+/// pathfinder (`Resolving`→`Failed{NoPath}`). The flip: the body is routed
+/// secure-MLS → the node emits `Queued`, sends a PathRequest and waits for the resolve
+/// for the auto-establish of the Link. No path ⇒ fail-closed: NEITHER `Sending` NOR `Delivered`
+/// on the wire. The terminal `Failed` is now by secure-establish timeout (~30s,
+/// outside the test window), so we check the fail-closed invariant rather than `NoPath`.
 #[test]
 fn send_lxmf_unknown_dest_1to1_fail_closed_no_opportunistic_leak() {
     let dir = temp_dir("pathfinder-nopath");
-    // Подсадим короткие таймеры через config.toml перед NodeApi::new'ом.
+    // Set short timers via config.toml before NodeApi::new.
     std::fs::write(
         dir.join("config.toml"),
         r#"
@@ -684,7 +684,7 @@ retries = 1
         .await
         .unwrap();
 
-        // Случайный destination_hash — никто его не объявлял, path-table пуст.
+        // A random destination_hash — nobody announced it, the path table is empty.
         let random_dest = "0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
         let send_id = api
             .send_lxmf(
@@ -700,10 +700,10 @@ retries = 1
             .await
             .expect("send_lxmf returned error");
 
-        // Fail-closed: единственный ожидаемый ранний receipt — `Queued`.
-        // Никакого opportunistic `Sending`/`Delivered` (тела на wire нет, пока
-        // не поднят secure Link). `Resolving`/терминальный `Failed` по
-        // secure-establish-timeout вне окна теста — их не ждём.
+        // Fail-closed: the only expected early receipt is `Queued`.
+        // No opportunistic `Sending`/`Delivered` (there is no body on the wire until
+        // a secure Link is up). `Resolving`/the terminal `Failed` by
+        // secure-establish timeout is outside the test window — we do not wait for them.
         let mut got_queued = false;
         for _ in 0..8 {
             let Some(ev) = recv_with_timeout(&api, Duration::from_secs(1)).await else {
@@ -727,7 +727,7 @@ retries = 1
         }
         assert!(got_queued, "no Queued event");
 
-        // stop() не должен висеть после pathfinder exhaustion.
+        // stop() must not hang after the pathfinder exhaustion.
         let stop_result = tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
         assert!(
             matches!(stop_result, Ok(Ok(()))),
@@ -738,13 +738,13 @@ retries = 1
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// PQ-BODY-1 P1b: два конкурентных 1-1 `send_lxmf` на ОДИН неизвестный dest.
-/// Оба идут secure-MLS. Первый заводит `pending_secure_establish` + PathRequest;
-/// второй (idempotent establish-guard) НЕ плодит второй LinkRequest — оба
-/// коалесцируются в очередь `pending_secure_send[dest]` и ждут один resolve.
-/// Пути нет ⇒ оба fail-closed: только `Queued`, никакого opportunistic
-/// `Sending`/`Delivered`. Терминальный `Failed` по secure-establish-timeout
-/// (~30s) вне окна теста.
+/// PQ-BODY-1 P1b: two concurrent 1-1 `send_lxmf` to ONE unknown dest.
+/// Both go secure-MLS. The first sets up `pending_secure_establish` + a PathRequest;
+/// the second (the idempotent establish guard) does NOT spawn a second LinkRequest — both
+/// coalesce into the queue `pending_secure_send[dest]` and wait for one resolve.
+/// No path ⇒ both fail-closed: only `Queued`, no opportunistic
+/// `Sending`/`Delivered`. The terminal `Failed` by secure-establish timeout
+/// (~30s) is outside the test window.
 #[test]
 fn send_lxmf_concurrent_unknown_dest_1to1_both_fail_closed() {
     let dir = temp_dir("pathfinder-concurrent");
@@ -779,7 +779,7 @@ retries = 1
         .await
         .unwrap();
 
-        // Один и тот же неизвестный destination для обоих сообщений.
+        // The same unknown destination for both messages.
         let dest = "0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
         let send_id_a = api
             .send_lxmf(
@@ -809,8 +809,8 @@ retries = 1
             .expect("send_lxmf B returned error");
         assert_ne!(send_id_a, send_id_b, "send_id'ы должны быть различны");
 
-        // Оба send_id должны получить `Queued` и НИ один — opportunistic
-        // `Sending`/`Delivered` (fail-closed коалесцированного establish'а).
+        // Both send_ids must get `Queued` and NEITHER — an opportunistic
+        // `Sending`/`Delivered` (fail-closed of the coalesced establish).
         let mut queued_a = false;
         let mut queued_b = false;
         for _ in 0..8 {
@@ -849,14 +849,14 @@ retries = 1
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// BUG-1 (precondition Шага 4.5): empty-payload MISS-строка НЕ должна
-/// добиваться `outbox_tick`'ом как `Failed{lost-during-resolution}` во время
-/// резолва. PQ-BODY-1 P1b усиливает инвариант структурно: secure-routed 1-1
-/// сразу промоутит строку в `in_flight`, а `outbox_tick` обрабатывает только
-/// `pending` ⇒ reap невозможен by construction. `[outbox] tick_interval_secs=1`
-/// даёт tick'и @1s,2s в окне; ассертим ОТСУТСТВИЕ `lost-during-resolution` и
-/// отсутствие opportunistic-leak. Штатный `NoPath` для 1-1 больше не эмитится
-/// (терминал = secure-establish-timeout ~30s, вне окна теста).
+/// BUG-1 (precondition of Step 4.5): an empty-payload MISS row must NOT be
+/// finished by `outbox_tick` as `Failed{lost-during-resolution}` during the
+/// resolution. PQ-BODY-1 P1b strengthens the invariant structurally: a secure-routed 1-1
+/// immediately promotes the row into `in_flight`, and `outbox_tick` handles only
+/// `pending` ⇒ a reap is impossible by construction. `[outbox] tick_interval_secs=1`
+/// gives ticks at @1s,2s in the window; we assert the ABSENCE of `lost-during-resolution` and
+/// the absence of an opportunistic leak. The standard `NoPath` for 1-1 is no longer emitted
+/// (the terminal = secure-establish timeout ~30s, outside the test window).
 #[test]
 fn send_lxmf_unknown_dest_not_killed_by_outbox_tick_during_resolution() {
     let dir = temp_dir("bug1-outbox-tick-race");
@@ -909,9 +909,9 @@ tick_interval_secs = 1
             .await
             .expect("send_lxmf returned error");
 
-        // Крутим ~8s (покрывает outbox_tick@1s,2s в окне резолва). Проверяем:
-        // есть `Queued`, нет `Failed{lost-during-resolution}` (in_flight строку
-        // не reap'нул tick) и нет opportunistic `Sending`/`Delivered`.
+        // Spin ~8s (covers outbox_tick@1s,2s in the resolution window). We check:
+        // there is a `Queued`, no `Failed{lost-during-resolution}` (the in_flight row
+        // was not reaped by the tick) and no opportunistic `Sending`/`Delivered`.
         let mut got_queued = false;
         for _ in 0..10 {
             let Some(ev) = recv_with_timeout(&api, Duration::from_secs(1)).await else {
@@ -951,7 +951,7 @@ tick_interval_secs = 1
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// `send_lxmf` без работающего узла → `NotRunning`.
+/// `send_lxmf` without a running node → `NotRunning`.
 #[test]
 fn send_lxmf_when_idle_returns_not_running() {
     let dir = temp_dir("sendlxmf-idle");
@@ -984,7 +984,7 @@ fn send_lxmf_when_idle_returns_not_running() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Невалидный `recipient_hash_hex` отвергается до постановки в очередь.
+/// An invalid `recipient_hash_hex` is rejected before it is queued.
 #[test]
 fn send_lxmf_rejects_bad_recipient_hash() {
     let dir = temp_dir("sendlxmf-badhex");
@@ -1007,7 +1007,7 @@ fn send_lxmf_rejects_bad_recipient_hash() {
         .await
         .unwrap();
 
-        // Слишком короткий hex.
+        // Too short a hex.
         let err = api
             .send_lxmf(
                 None,
@@ -1023,7 +1023,7 @@ fn send_lxmf_rejects_bad_recipient_hash() {
             .unwrap_err();
         assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
 
-        // Нечётный hex.
+        // An odd-length hex.
         let err = api
             .send_lxmf(
                 None,
@@ -1046,14 +1046,14 @@ fn send_lxmf_rejects_bad_recipient_hash() {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 3c: startup replay — synthetic in_flight row подкладывается в outbox
-// до старта node_loop.
+// Phase 3c: startup replay — a synthetic in_flight row is planted in the outbox
+// before node_loop starts.
 // ---------------------------------------------------------------------------
 
-/// Сесть напрямую в `<config_dir>/<name>/messages.db` и вставить outbox-строку
-/// со статусом `in_flight`. Используется synthetic-row тестом
-/// startup-replay'а — устраняет race «bob1 sent + stopped до Delivered»,
-/// который проявлялся бы в e2e версии.
+/// Sit directly in `<config_dir>/<name>/messages.db` and insert an outbox row
+/// with status `in_flight`. Used by the synthetic-row test of the
+/// startup replay — it removes the "bob1 sent + stopped before Delivered" race,
+/// which would show up in the e2e version.
 fn inject_in_flight_outbox_row(
     config_dir: &Path,
     identity_name: &str,
@@ -1140,9 +1140,9 @@ fn outbox_replay_after_restart_retires_a_classic_row() {
     std::fs::remove_dir_all(&dir_b).ok();
 }
 
-/// Schema v1 row (legacy, без `send_id`) при replay'е получает auto-generated
-/// `snd-replay-...` id и emit'ится через `SendReceipt`. Test проверяет:
-/// (a) replay не падает при NULL send_id; (b) emitted send_id персистится в DB.
+/// A Schema v1 row (legacy, without `send_id`) on replay gets an auto-generated
+/// `snd-replay-...` id and is emitted via `SendReceipt`. The test checks:
+/// (a) replay does not fail on a NULL send_id; (b) the emitted send_id is persisted in the DB.
 #[test]
 fn outbox_replay_generates_send_id_for_legacy_rows() {
     let dir = temp_dir("replay-legacy");
@@ -1152,7 +1152,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     api.identity_create("alice".to_string(), false, false)
         .unwrap();
 
-    // Открываем store напрямую, вставляем legacy row (`outbox_insert` без send_id).
+    // We open the store directly, insert a legacy row (`outbox_insert` without send_id).
     let store_dir = dir.join("alice");
     std::fs::create_dir_all(&store_dir).unwrap();
     let store_path = store_dir.join("messages.db");
@@ -1161,7 +1161,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     let outbox_id = store
         .outbox_insert([0xAA; ADDRESS_LEN], b"legacy payload", now_ms)
         .unwrap();
-    // Подделываем in_flight для симуляции pre-restart in_flight выхода.
+    // We fake in_flight to simulate a pre-restart in_flight exit.
     assert!(store.outbox_promote_to_in_flight(outbox_id).unwrap());
     drop(store);
 
@@ -1180,9 +1180,9 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
         .await
         .unwrap();
 
-        // Должен прийти Queued с auto-generated send_id (префикс `snd-replay-`).
-        // Дальнейшие события не валидируем: строка вида `DataPacket` уходит в
-        // dead с `Failed` (TASK-170 §8).
+        // A Queued with an auto-generated send_id (prefix `snd-replay-`) must arrive.
+        // We do not validate further events: a row of the `DataPacket` kind goes into
+        // dead with `Failed` (TASK-170 §8).
         let mut got_queued = false;
         let mut replay_send_id: Option<String> = None;
         for _ in 0..6 {
@@ -1206,7 +1206,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
         api.stop().await.unwrap();
     });
 
-    // Verify send_id персистится в DB (схема v2 — UPDATE через outbox_set_send_id).
+    // Verify send_id is persisted in the DB (schema v2 — UPDATE via outbox_set_send_id).
     let store = Store::open(&store_path, None).unwrap();
     let entry = store.outbox_get(outbox_id).unwrap().unwrap();
     assert!(
@@ -1222,8 +1222,8 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// `start_client` на недоступный peer должен вернуть `Transport` ошибку,
-/// state остаётся idle (после неудачи можно повторно вызвать).
+/// `start_client` to an unreachable peer must return a `Transport` error,
+/// the state stays idle (after a failure it can be called again).
 #[test]
 fn start_client_refused_returns_transport_error() {
     let dir = temp_dir("client-refused");
@@ -1237,7 +1237,7 @@ fn start_client_refused_returns_transport_error() {
         .unwrap();
 
     test_rt.block_on(async {
-        // Порт 1 на loopback гарантированно refused (privileged + не bound).
+        // Port 1 on loopback is guaranteed refused (privileged + not bound).
         let err = api
             .start_client(
                 "bob".to_string(),
@@ -1248,7 +1248,7 @@ fn start_client_refused_returns_transport_error() {
             .unwrap_err();
         assert!(matches!(err, FfiError::Transport(_)), "got {err:?}");
 
-        // State не залип: повторный stop должен быть NotRunning, не висеть.
+        // The state is not stuck: a repeated stop must be NotRunning, not hang.
         let err2 = api.stop().await.unwrap_err();
         assert!(matches!(err2, FfiError::NotRunning), "got {err2:?}");
     });
@@ -1284,7 +1284,7 @@ fn history_returns_merged_inbox_outbox_sorted() {
     let items: Vec<HistoryItem> = api.history("alice".to_string(), 100).unwrap();
     assert_eq!(items.len(), 2);
 
-    // Отсортировано по timestamp ASC: inbox(1000) затем outbox(2000).
+    // Sorted by timestamp ASC: inbox(1000) and then outbox(2000).
     let inb = &items[0];
     assert!(!inb.mine);
     assert_eq!(inb.peer_hash_hex, "01".repeat(ADDRESS_LEN));
@@ -1315,11 +1315,11 @@ fn history_skips_legacy_null_content_outbox_row() {
     std::fs::create_dir_all(&store_dir).unwrap();
     {
         let store = Store::open(store_dir.join("messages.db"), None).unwrap();
-        // Legacy: outbox без plaintext (content NULL) — должна быть исключена.
+        // Legacy: outbox without plaintext (content NULL) — must be excluded.
         store
             .outbox_insert([9u8; ADDRESS_LEN], b"legacy-wire", 500)
             .unwrap();
-        // v3: с plaintext — должна попасть.
+        // v3: with plaintext — must be included.
         store
             .outbox_insert_with_send_id("sid-v3", [7u8; ADDRESS_LEN], b"wire", None, b"kept", 1500)
             .unwrap();

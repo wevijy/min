@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`, лечение: пост, сочинённый при
-//! выключенных транспортах, переживает отказ и уезжает, когда сеть вернулась.
+//! `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`, the fix: a post composed while
+//! the transports were off survives the refusal and goes out once the network is back.
 //!
-//! Замер потери — соседний файл `offline_group_and_channel.rs`; он остаётся
-//! зелёным: семантику `roster_post` и `send_group_message` мы не меняем, они
-//! по-прежнему честно отказывают. Меняется то, что у вызывающего появляется
-//! куда сложить написанное — `queue_roster_post_offline` /
-//! `queue_group_message_offline`, store-direct, как `queue_lxmf_offline` у 1-1.
+//! The loss measurement lives in the neighbouring file `offline_group_and_channel.rs`; it stays
+//! green: we do not change the semantics of `roster_post` and `send_group_message`, they
+//! still honestly refuse. What changes is that the caller now gets somewhere to put
+//! what was written: `queue_roster_post_offline` /
+//! `queue_group_message_offline`, store-direct, like `queue_lxmf_offline` for 1-1.
 //!
-//! **Дом ждущей строки — чат, а не `outbox`** (решение автора 2026-09-03):
-//! `group_inbox` у MLS-группы, `roster_posts` у канала и roster-группы. У
-//! группового поста нет одного адресата, а `outbox.dest_hash` объявлен
-//! `NOT NULL` — пост полез бы в ленту 1-1 со случайным человеком.
+//! **The home of a waiting row is the chat, not `outbox`** (decision 2026-09-03):
+//! `group_inbox` for an MLS group, `roster_posts` for a channel and a roster group. A
+//! group post has no single addressee, while `outbox.dest_hash` is declared
+//! `NOT NULL` — the post would land in the 1-1 feed with a random person.
 //!
-//! **Каждая рука доказывает, что дошла до отказа по СВОЕЙ ветке.** Веток три:
-//! `send_group_message`, `roster_post` у владельца (fan-out по участникам) и
-//! `roster_post` у участника (одна копия владельцу с `rel_from`). У владельца
-//! пустого roster'а `roster_post` возвращает `Ok` ДО обращения к узлу, поэтому
-//! рука, забывшая завести получателя, зеленела бы мимо механизма — состав
-//! участников здесь пересчитан, а не подразумевается.
+//! **Each arm proves it reached the refusal on ITS OWN branch.** There are three branches:
+//! `send_group_message`, `roster_post` by the owner (fan-out over the participants), and
+//! `roster_post` by a participant (one copy to the owner with `rel_from`). For the owner of an
+//! empty roster `roster_post` returns `Ok` BEFORE the node is contacted, so an
+//! arm that forgot to add a recipient would turn green without touching the mechanism — the
+//! participants here are counted, not assumed.
 
 use min_ffi::{FfiError, FfiRosterPolicy, FfiRosterRole, NodeApi, NodeEvent};
 use std::path::PathBuf;
@@ -51,11 +51,11 @@ fn rt() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// Дождаться первой квитанции отправки и вернуть её `send_id`.
+/// Wait for the first send receipt and return its `send_id`.
 ///
-/// Справка об исполнении: квитанция приходит только на команду, реально
-/// принятую `node_loop`. Её отсутствие означает, что дренаж до узла не дошёл,
-/// и это ровно тот случай, который рука обязана отличить от «всё хорошо».
+/// Execution proof: a receipt arrives only for a command really
+/// accepted by `node_loop`. Its absence means the drain did not reach the node,
+/// and that is exactly the case the arm must tell apart from "all good".
 async fn first_send_receipt(api: &NodeApi, budget: usize) -> Option<(String, min_ffi::SendStatus)> {
     for _ in 0..budget {
         match tokio::time::timeout(Duration::from_secs(5), api.recv_event()).await {
@@ -69,12 +69,12 @@ async fn first_send_receipt(api: &NodeApi, budget: usize) -> Option<(String, min
     None
 }
 
-/// ВЕТКА 1 — `send_group_message` (MLS-группа).
+/// BRANCH 1: `send_group_message` (the MLS group).
 ///
-/// Сцена в пользовательском порядке: сеть есть → группа создана → сеть
-/// выключена → пользователь пишет. Отказ по своей ветке доказан вызовом
-/// самого `send_group_message`: он обязан вернуть `NotRunning` до всякой
-/// записи, и только после этого в дело вступает очередь.
+/// The scene in the user's order: network present → group created → network
+/// off → the user writes. The refusal on its own branch is proven by calling
+/// `send_group_message` itself: it must return `NotRunning` before any
+/// write, and only after that does the queue come into play.
 #[test]
 fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
     let (api, dir) = api_with_identity("mls", "alice");
@@ -91,8 +91,8 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
             .await
             .expect("create_group принимается запущенным узлом");
 
-        // Счётчик рассмотренного: `group_id` берётся из события, а не
-        // выдумывается. Без него рука мерила бы отказ на разборе hex'а.
+        // Counter of what was examined: `group_id` is taken from the event, not
+        // invented. Without it the arm would measure a refusal in parsing the hex.
         let mut group_id_hex = None;
         for _ in 0..40 {
             match tokio::time::timeout(Duration::from_secs(5), api.recv_event()).await {
@@ -110,14 +110,14 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
         let group_id_hex =
             group_id_hex.expect("узел не сообщил о созданной группе — сцена не собралась");
 
-        // Пользователь выключает транспорты.
+        // The user turns the transports off.
         api.stop().await.expect("alice stop");
         let before = api
             .group_history("alice".to_string(), group_id_hex.clone(), 50)
             .expect("история группы читается")
             .len();
 
-        // Справка об исполнении: дошли до отказа ПО СВОЕЙ ветке.
+        // Execution proof: the refusal came ON ITS OWN branch.
         let err = api
             .send_group_message(
                 None,
@@ -131,7 +131,7 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
             "ожидали NotRunning (ветка send_group_message), получили {err:?}"
         );
 
-        // Лечение: то же сообщение через очередь.
+        // The fix: the same message through the queue.
         let send_id = api
             .queue_group_message_offline(
                 "alice".to_string(),
@@ -158,7 +158,7 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
             "строка обязана называть себя ждущей — иначе UI соврёт про доставку"
         );
 
-        // Сеть возвращается — узел обязан разобрать очередь сам.
+        // The network returns — the node must drain the queue itself.
         api.start_listen(
             "alice".to_string(),
             "127.0.0.1:0".to_string(),
@@ -167,8 +167,8 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
         .await
         .expect("alice listen again");
 
-        // Справка об исполнении: квитанция пришла под ТЕМ ЖЕ `send_id` ⇒
-        // дренаж забрал именно нашу строку и отдал её узлу.
+        // Execution proof: the receipt arrived under the SAME `send_id` ⇒
+        // the drain took exactly our row and handed it to the node.
         let (receipt_id, receipt_status) = first_send_receipt(&api, 40)
             .await
             .expect("узел не прислал квитанции — дренаж до него не дошёл");
@@ -176,9 +176,9 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
             receipt_id, send_id,
             "узел получил не наше отложенное сообщение группы"
         );
-        // Различитель сцены: группа обязана пережить рестарт узла. Не переживи
-        // она — узел отвергнет сообщение до записи в историю, и рука мерила бы
-        // не дренаж, а потерю MLS-состояния.
+        // The scene discriminator: the group must survive a node restart. If it did not,
+        // the node would reject the message before writing it to history, and the arm would measure
+        // not the drain but the loss of MLS state.
         assert!(
             !matches!(
                 receipt_status,
@@ -186,11 +186,11 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
             ),
             "узел не узнал группу после рестарта: {receipt_status:?}"
         );
-        // ЗАМЕР 2026-09-03: у «группы из одного» узел отвечает
-        // `Failed { "no known members yet (pending invites)" }` и своей строки
-        // истории НЕ пишет. Это и есть довод против удаления ждущей строки:
-        // удалив её, мы потеряли бы сообщение целиком в том самом срезе, ради
-        // которого строка бэклога заведена.
+        // MEASUREMENT 2026-09-03: for a "group of one" the node replies
+        // `Failed { "no known members yet (pending invites)" }` and does NOT
+        // write its own history row. This is the argument against deleting the waiting row:
+        // deleting it would lose the message entirely in the very slice for which
+        // the backlog row was created.
         assert!(
             matches!(
                 receipt_status,
@@ -219,11 +219,11 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// ВЕТКА 2 — `roster_post` у владельца канала (fan-out по участникам).
+/// BRANCH 2: `roster_post` by the channel owner (fan-out over the participants).
 ///
-/// Ветка владельца доходит до узла только когда есть кому раздавать, поэтому
-/// участник в roster'е заведён и пересчитан: без него `roster_post` вернул бы
-/// `Ok` с пустым fan-out'ом, и рука зеленела бы мимо механизма.
+/// The owner's branch reaches the node only when there is someone to fan out to, so a
+/// participant is added to the roster and counted: without them `roster_post` would return
+/// `Ok` with an empty fan-out, and the arm would turn green without touching the mechanism.
 #[test]
 fn queued_channel_post_goes_out_when_the_transport_comes_back() {
     let (api, dir) = api_with_identity("channel", "alice");
@@ -248,9 +248,9 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
     )
     .expect("участник добавляется store-direct");
 
-    // Счётчик рассмотренного, и считается ровно та величина, по которой
-    // ветвится код: `roster_create` заводит владельца членом, а fan-out его
-    // отфильтровывает. Пустой остаток вернул бы `Ok` до обращения к узлу.
+    // Counter of what was examined, counting exactly the quantity the code
+    // branches on: `roster_create` makes the owner a member, and the fan-out
+    // filters them out. An empty remainder would return `Ok` before the node is contacted.
     let alice_hybrid = api
         .identity_load("alice".to_string())
         .unwrap()
@@ -268,7 +268,7 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
 
     let test_rt = rt();
     test_rt.block_on(async {
-        // Справка об исполнении: дошли до отказа ПО СВОЕЙ ветке (владельца).
+        // Execution proof: the refusal came ON ITS OWN branch (the owner's).
         let err = api
             .roster_post(
                 "alice".to_string(),
@@ -306,7 +306,7 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
             "в очередь отправки пост пока не попадал — узла не было"
         );
 
-        // Сеть возвращается.
+        // The network returns.
         api.start_listen(
             "alice".to_string(),
             "127.0.0.1:0".to_string(),
@@ -315,8 +315,8 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
         .await
         .expect("alice listen");
 
-        // Справка об исполнении: узел принял команду отправки — значит дренаж
-        // построил fan-out по ЭТОЙ ветке и дошёл до узла.
+        // Execution proof: the node accepted the send command — so the drain
+        // built the fan-out along THIS branch and reached the node.
         let (receipt, _) = first_send_receipt(&api, 40)
             .await
             .expect("узел не получил ни одной копии отложенного поста");
@@ -346,11 +346,11 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// ВЕТКА 3 — `roster_post` у участника roster-группы (одна копия владельцу).
+/// BRANCH 3: `roster_post` by a participant of a roster group (one copy to the owner).
 ///
-/// Ветка другая — не fan-out, а один LXMF владельцу с `rel_from`, — поэтому
-/// мерится отдельно. Роль проверена до отправки: с `my_role == Owner` рука
-/// ушла бы в ветку выше и мерила бы не то.
+/// This branch is different — not a fan-out but one LXMF to the owner with `rel_from` — so
+/// it is measured separately. The role is checked before sending: with `my_role == Owner` the arm
+/// would go into the branch above and would measure the wrong thing.
 #[tokio::test(flavor = "multi_thread")]
 async fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
     let (owner, dir_o) = api_with_identity("grp-owner", "bob");
@@ -369,7 +369,7 @@ async fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
         .expect("invite принимается store-direct");
     let rid = joined.roster_id_hex.clone();
 
-    // Счётчик рассмотренного: ветка именно member-side.
+    // Counter of what was examined: the branch is specifically the member side.
     assert_eq!(
         joined.my_role,
         FfiRosterRole::Member,
@@ -378,7 +378,7 @@ async fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
     assert_eq!(joined.policy, FfiRosterPolicy::Group);
 
     {
-        // Справка об исполнении: дошли до отказа ПО СВОЕЙ ветке (участника).
+        // Execution proof: the refusal came ON ITS OWN branch (the participant's).
         let err = member
             .roster_post(
                 "alice".to_string(),

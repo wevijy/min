@@ -1,40 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `min-ffi` — UniFFI bindings для `min-node`.
+//! `min-ffi` — UniFFI bindings for `min-node`.
 //!
 //! Phase 1: identity API (sync).
 //! Phase 2: async lifecycle (`start_listen` + `stop` + `recv_event`).
 //!
-//! ## Контракт `config_dir`
+//! ## `config_dir` contract
 //!
-//! `config_dir` — **уже app-scoped** путь, переданный caller'ом:
+//! `config_dir` — an **already app-scoped** path, passed in by the caller:
 //! - Android: `Context.filesDir.absolutePath` (= `/data/data/<pkg>/files/`).
-//! - CLI/desktop: например `~/.config/min`.
+//! - CLI/desktop: for example `~/.config/min`.
 //!
-//! `min-ffi` НЕ добавляет суффикс `min/` сам. Раскладка файлов:
-//! `<config_dir>/<name>.identity` для приватного ключа,
-//! `<config_dir>/<name>/messages.db` для SQLite store.
+//! `min-ffi` does NOT add a `min/` suffix itself. File layout:
+//! `<config_dir>/<name>.identity` for the private key,
+//! `<config_dir>/<name>/messages.db` for the SQLite store.
 //!
 //! ## Runtime
 //!
-//! Tokio Runtime создаётся в sync `new()` и хранится в `Option`. На `Drop`
-//! используется `shutdown_background()` — без этого drop NodeApi из tokio
-//! context (например, из Kotlin coroutine) приводит к панике
+//! The Tokio Runtime is created in the sync `new()` and kept in an `Option`. On `Drop`,
+//! `shutdown_background()` is used — without it, dropping NodeApi from a tokio
+//! context (for example, from a Kotlin coroutine) panics with
 //! `Cannot drop a runtime in a context where blocking is not allowed`.
 
 use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// WIDTH-DRIFT S2: ширина протокольного адреса в байтах — единственный экспорт
-/// этого числа через FFI-границу.
+/// WIDTH-DRIFT S2: width of the protocol address in bytes — the only export
+/// of this number across the FFI boundary.
 ///
-/// `identity_hash` / `destination_hash` / `transport_id` / BLE `peer_id` имеют
-/// ровно такую ширину; hex-представление вдвое длиннее. Kotlin обязан брать
-/// значение отсюда, а не держать свой литерал: до WIDTH-DRIFT пять Kotlin-
-/// сайтов застряли на 16 байтах после расширения адреса до 24 (`A1b`), и
-/// заметить это было негде — компилятор за границу не смотрит.
+/// `identity_hash` / `destination_hash` / `transport_id` / BLE `peer_id` have
+/// exactly this width; the hex representation is twice as long. Kotlin must take
+/// the value from here instead of keeping its own literal: before WIDTH-DRIFT, five Kotlin-
+/// sites were stuck at 16 bytes after the address was widened to 24 (`A1b`), and
+/// there was no way to notice this: the compiler does not look across the boundary.
 ///
-/// Единый источник — [`min_identity::ADDRESS_LEN`].
+/// Single source: [`min_identity::ADDRESS_LEN`].
 #[uniffi::export]
 pub fn address_len() -> u32 {
     ADDRESS_LEN as u32
@@ -72,31 +72,31 @@ pub use channels::{ChannelCursorEntry, HostedChannelInfo, PulledChannelPost};
 pub use tls::{install_platform_tls, PlatformTlsConnector, PlatformTlsEngine, TlsEngineError};
 
 const IDENTITY_EXT: &str = "identity";
-/// IDEXPORT base-2: sealed-entropy файл (отдельный at-rest-домен) рядом
-/// с identity-файлом — позволяет повторно показать backup-мнемонику.
+/// IDEXPORT base-2: sealed-entropy file (separate at-rest domain) alongside
+/// the identity file — lets the backup mnemonic be shown again.
 const SEED_EXT: &str = "seed";
-/// SEC-13: per-install salt-файл `.identity_salt` в `config_dir`.
-/// Имена identity-файлов = `hex(sha256(salt||name)[..8]).identity` — `ls`
-/// каталога не раскрывает human-name. Salt не секрет (защищает только от
-/// rainbow-table без install-time access); живёт рядом с identity, на
-/// первом доступе создаётся атомарно. Pre-existing `{name}.identity` /
-/// `{name}.seed` мигрируются на первый load (rename → новое hash-имя).
+/// SEC-13: per-install salt file `.identity_salt` in `config_dir`.
+/// Identity file names are `hex(sha256(salt||name)[..8]).identity` — `ls`
+/// of the directory does not reveal the human-readable name. The salt is not a secret (it only
+/// guards against a rainbow table without install-time access); it lives next to the identity and
+/// is created atomically on first access. Pre-existing `{name}.identity` /
+/// `{name}.seed` are migrated on the first load (rename → new hash name).
 const IDENTITY_NAME_SALT_FILE: &str = ".identity_salt";
 const IDENTITY_NAME_SALT_LEN: usize = 16;
 const IDENTITY_NAME_HASH_BYTES: usize = 8;
 const MNEMONIC_AT_REST_DOMAIN: &[u8] = b"min-identity-mnemonic-at-rest-v1";
-/// SEC-1 HKDF domain-separation для identity-key envelope. Tier-2
-/// messages.db возьмёт другую строку → тот же device-DEK изолированно.
+/// SEC-1 HKDF domain separation for the identity-key envelope. Tier-2
+/// messages.db uses a different string → the same device-DEK stays isolated.
 const ID_AT_REST_DOMAIN: &[u8] = b"min-identity-at-rest-v1";
 /// Places bound into the at-rest AAD, so the identity key and the mnemonic
 /// entropy cannot stand in for each other even under one domain mix-up.
 const ID_AT_REST_PLACE: &[u8] = b"identity.private";
 const MNEMONIC_AT_REST_PLACE: &[u8] = b"identity.entropy";
 const LXMF_ASPECTS: &[&str] = &[DELIVERY_ASPECT];
-/// Канал событий. При полном буфере `try_send` дропает event и пишет warn.
+/// Event channel. When the buffer is full, `try_send` drops the event and logs a warning.
 const EVENTS_BUFFER: usize = 256;
-/// Канал команд FFI → node_loop. `send_lxmf` использует `try_send` —
-/// при переполнении возвращает `FfiError::Transport`, caller дольжен retry.
+/// FFI → node_loop command channel. `send_lxmf` uses `try_send` —
+/// on overflow it returns `FfiError::Transport`; the caller must retry.
 const COMMANDS_BUFFER: usize = 64;
 
 /// NET-RENDEZVOUS item 3: per-attempt timeout for the `expect_id_hex` probe
@@ -109,18 +109,18 @@ const COMMANDS_BUFFER: usize = 64;
 /// follows (TASK-207) gets its own window of the same length.
 const NODE_ID_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// SEC-13: считать (или создать на лету при first-install) per-install
-/// salt из `<config_dir>/.identity_salt`. Salt не секрет — защищает только
-/// от rainbow-table при доступе к каталогу без install-time access.
+/// SEC-13: read (or, on first install, create on the fly) the per-install
+/// salt from `<config_dir>/.identity_salt`. The salt is not a secret; it only protects
+/// against a rainbow table when the directory is accessed without install-time access.
 fn name_salt(config_dir: &std::path::Path) -> Result<[u8; IDENTITY_NAME_SALT_LEN], FfiError> {
     let salt_path = config_dir.join(IDENTITY_NAME_SALT_FILE);
     if let Ok(buf) = std::fs::read(&salt_path) {
         if let Ok(arr) = <[u8; IDENTITY_NAME_SALT_LEN]>::try_from(buf.as_slice()) {
             return Ok(arr);
         }
-        // Битый/неверный размер — перегенерим (read-only fallback всё равно
-        // ничего полезного не даст: legacy fallback миграции тут не нужен,
-        // т.к. файл-маркер сам генерим мы).
+        // Corrupt or wrong-sized — regenerate it (the read-only fallback would give nothing
+        // useful anyway: the legacy migration fallback is not needed here, since we
+        // generate the marker file ourselves).
     }
     use rand::Rng;
     let mut buf = [0u8; IDENTITY_NAME_SALT_LEN];
@@ -129,9 +129,9 @@ fn name_salt(config_dir: &std::path::Path) -> Result<[u8; IDENTITY_NAME_SALT_LEN
     Ok(buf)
 }
 
-/// SEC-13: 16-hex-char стем = `hex(sha256(salt || name)[..8])`. 8 байт
-/// = 64 бит уникальности достаточно для каталога с few-of-identities
-/// (collision-resistance birthday ≈ 2³² — на устройство неактуально).
+/// SEC-13: 16-hex-char stem = `hex(sha256(salt || name)[..8])`. 8 bytes
+/// = 64 bits of uniqueness, enough for a directory with a few identities
+/// (birthday collision resistance ≈ 2³² — irrelevant on a device).
 fn hashed_stem(salt: &[u8], name: &str) -> String {
     let mut h = Sha256::new();
     h.update(salt);
@@ -140,37 +140,37 @@ fn hashed_stem(salt: &[u8], name: &str) -> String {
     hex::encode(&d[..IDENTITY_NAME_HASH_BYTES])
 }
 
-/// SEC-13: путь identity-файла под hashed-стем (после миграции legacy).
+/// SEC-13: path of the identity file under the hashed stem (after legacy migration).
 fn identity_file_path(config_dir: &std::path::Path, name: &str) -> Result<PathBuf, FfiError> {
     validate_identity_name(name)?;
     let salt = name_salt(config_dir)?;
     Ok(config_dir.join(format!("{}.{}", hashed_stem(&salt, name), IDENTITY_EXT)))
 }
 
-/// SEC-13: путь sealed-entropy файла (SEED_EXT) под hashed-стем.
+/// SEC-13: path of the sealed-entropy file (SEED_EXT) under the hashed stem.
 fn seed_file_path(config_dir: &std::path::Path, name: &str) -> Result<PathBuf, FfiError> {
     validate_identity_name(name)?;
     let salt = name_salt(config_dir)?;
     Ok(config_dir.join(format!("{}.{}", hashed_stem(&salt, name), SEED_EXT)))
 }
 
-/// SEC-13: одноразовая миграция `{name}.identity`/`{name}.seed` → hashed.
-/// Атомарный rename (одна ФС → одна inode); если нового файла нет и
-/// legacy есть — переименовать. Безопасно при отсутствии legacy.
+/// SEC-13: one-time migration `{name}.identity`/`{name}.seed` → hashed.
+/// Atomic rename (one filesystem → one inode); if the new file is absent and
+/// the legacy one exists, rename it. Safe when there is no legacy file.
 ///
-/// `FFI-SEC13-NAME-LEAKS-TO-LOG`: в логе печатается ТОЛЬКО hashed-стем.
-/// Прежнее поле `from = %legacy_id.display()` несло `{name}.{ext}`, то есть
-/// возвращало в logcat ровно то человекочитаемое имя, ради убирания которого
-/// SEC-13 и делался. Тот же класс уже осознан в `min-node` («app_data несёт
-/// display-name (PII) — логируем только длину»).
+/// `FFI-SEC13-NAME-LEAKS-TO-LOG`: only the hashed stem is printed to the log.
+/// The earlier field `from = %legacy_id.display()` carried `{name}.{ext}`, i.e. it
+/// returned to logcat exactly the human-readable name that SEC-13 existed to remove.
+/// The same class is already recognized in `min-node` ("app_data carries the
+/// display-name (PII) — we log only its length").
 fn migrate_legacy_pair_if_needed(config_dir: &std::path::Path, name: &str) -> Result<(), FfiError> {
     let io = |e: std::io::Error| FfiError::Io(e.to_string());
     let new_id = identity_file_path(config_dir, name)?;
     let new_seed = seed_file_path(config_dir, name)?;
     let legacy_id = config_dir.join(format!("{name}.{IDENTITY_EXT}"));
     let legacy_seed = config_dir.join(format!("{name}.{SEED_EXT}"));
-    // Стем один на пару файлов и уже не содержит имени; берём его из
-    // готового пути, чтобы не читать salt-файл ещё раз.
+    // The stem is one per pair of files and no longer contains the name; take it
+    // from the ready path so the salt file is not read again.
     let stem = new_id
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -215,17 +215,17 @@ pub enum FfiError {
     NotRunning,
     #[error("node is already running")]
     AlreadyRunning,
-    /// Pathfinder исчерпал попытки — путь к destination не разрешён.
-    /// Эта ошибка **не возвращается** из `send_lxmf` (он queued-возврат),
-    /// а используется как маркер reason'а в `SendStatus::Failed`.
-    /// Документирована для Kotlin-стороны: matching `reason == "NoPath"`
-    /// или `status_kind == Failed && reason.startsWith("NoPath")`.
+    /// The pathfinder exhausted its attempts — no path to the destination was resolved.
+    /// This error is **not returned** from `send_lxmf` (it returns a queued result),
+    /// but is used as the reason marker in `SendStatus::Failed`.
+    /// Documented for the Kotlin side: matching `reason == "NoPath"`
+    /// or `status_kind == Failed && reason.startsWith("NoPath")`.
     #[error("no path to destination")]
     NoPath,
     /// SEC-9 `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: `lock_dek()`
-    /// стёр device-DEK, а операция требует sealed-доступа к `messages.db`.
-    /// Отличается от «DEK не задан вовсе» (legacy plaintext), где вызов
-    /// проходит. Kotlin-сторона трактует это как «нужен re-unlock».
+    /// erased the device-DEK, but the operation requires sealed access to `messages.db`.
+    /// It differs from "no DEK set at all" (legacy plaintext), where the call
+    /// goes through. The Kotlin side treats this as "re-unlock needed".
     #[error("device DEK is locked")]
     DekLocked,
     /// `ONBOARD-1`: the intro card's pre-key is past its grace window, so the
@@ -260,7 +260,7 @@ impl From<StorageError> for FfiError {
 
 impl From<at_rest::AtRestError> for FfiError {
     fn from(err: at_rest::AtRestError) -> Self {
-        // Неверный DEK/домен/порча/версия — целостность ключа нарушена.
+        // Wrong DEK/domain/corruption/version — the key's integrity is broken.
         FfiError::Identity(err.to_string())
     }
 }
@@ -287,9 +287,9 @@ impl From<recovery::RecoveryError> for FfiError {
     fn from(err: recovery::RecoveryError) -> Self {
         use recovery::RecoveryError as R;
         match err {
-            // Неверный пароль / порча — единственный «нормальный» отказ
-            // re-auth. Kotlin-сторона трактует ЛЮБОЙ err `recovery_unwrap_
-            // dek` как «не тот пароль» (gate + throttle, S4).
+            // Wrong password / corruption — the only "normal" failure of the
+            // re-auth. The Kotlin side treats ANY err from `recovery_unwrap_
+            // dek` as "wrong password" (gate + throttle, S4).
             R::WrongPassword => FfiError::InvalidArgument("wrong recovery password".into()),
             R::NotRecovery | R::UnsupportedVersion(_) => FfiError::InvalidArgument(err.to_string()),
             R::Kdf(m) => FfiError::Identity(format!("argon2: {m}")),
@@ -297,13 +297,13 @@ impl From<recovery::RecoveryError> for FfiError {
     }
 }
 
-/// IDEXPORT #1 — запечатать device-DEK под recovery-паролём (S4 logout-flow:
-/// Kotlin держит сырой DEK из Keystore → blob в `min_prefs`). Свободная
-/// FFI-функция (чистая крипта, без `NodeApi`-стейта).
+/// IDEXPORT #1 — seal the device-DEK under the recovery password (S4 logout flow:
+/// the Kotlin side holds the raw DEK from Keystore → blob in `min_prefs`). A free
+/// FFI function (pure crypto, no `NodeApi` state).
 #[uniffi::export]
 pub fn recovery_wrap_dek(dek: Vec<u8>, password: String) -> Result<Vec<u8>, FfiError> {
-    // SEC-4-cleanup #2: обнуляем входной DEK-буфер при drop (Vec heap
-    // переживёт scope иначе — security-critical для plaintext DEK на FFI-границе).
+    // SEC-4-cleanup #2: zero the input DEK buffer on drop (the Vec heap would
+    // otherwise outlive the scope; security-critical for plaintext DEK at the FFI boundary).
     let dek = Zeroizing::new(dek);
     let key = <[u8; 32]>::try_from(dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("DEK must be exactly 32 bytes".into()))?;
@@ -311,9 +311,9 @@ pub fn recovery_wrap_dek(dek: Vec<u8>, password: String) -> Result<Vec<u8>, FfiE
     recovery::wrap(&key, &password).map_err(FfiError::from)
 }
 
-/// IDEXPORT #1 — распечатать recovery-blob паролём → DEK (S4 re-auth:
-/// Kotlin затем re-wrap'ит DEK обратно под Keystore, КРИТ-инвариант B2).
-/// Любая ошибка = «неверный пароль» для gate'а.
+/// IDEXPORT #1 — unseal the recovery blob with the password → DEK (S4 re-auth:
+/// the Kotlin side then re-wraps the DEK under Keystore, critical invariant B2).
+/// Any error means "wrong password" for the gate.
 #[uniffi::export]
 pub fn recovery_unwrap_dek(blob: Vec<u8>, password: String) -> Result<Vec<u8>, FfiError> {
     recovery::unwrap(&blob, &password)
@@ -322,15 +322,15 @@ pub fn recovery_unwrap_dek(blob: Vec<u8>, password: String) -> Result<Vec<u8>, F
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// IDEXPORT #3 — зашифрованный AND-gate backup (passphrase И мнемоника)
+// IDEXPORT #3 — encrypted AND-gate backup (passphrase AND mnemonic)
 // ──────────────────────────────────────────────────────────────────────
 
 impl From<backup::BackupError> for FfiError {
     fn from(err: backup::BackupError) -> Self {
         use backup::BackupError as B;
         match err {
-            // AND-gate: который из двух неверен — blob не знает (одно
-            // плечо, один HMAC), и UI обязан сказать «пароль ИЛИ слова».
+            // AND-gate: the blob does not know which of the two is wrong (one
+            // arm, one HMAC), so the UI must say "password OR words".
             B::WrongSecrets => {
                 FfiError::InvalidArgument("wrong backup passphrase or mnemonic".into())
             }
@@ -342,28 +342,28 @@ impl From<backup::BackupError> for FfiError {
     }
 }
 
-/// Версия РАСКЛАДКИ inner-bundle. Внешний конверт `MNB1`
-/// ([`min_crypto::backup`]) версионирует крипто-параметры независимо.
-/// Bundle хранит ТОЛЬКО entropy (не сырые ключи) ⇒ identity на restore
-/// ре-деривируется `min_identity::mnemonic::derive_seeds` — смена
-/// деривации ОБЯЗАНА бампнуть эти байты (формат ↔ алгоритм связаны).
+/// The version of the inner-bundle LAYOUT. The outer `MNB1` envelope
+/// ([`min_crypto::backup`]) versions the crypto parameters independently.
+/// The bundle stores ONLY entropy (not raw keys) ⇒ the identity is re-derived on restore
+/// via `min_identity::mnemonic::derive_seeds` — any change to the derivation MUST bump
+/// these bytes (format and algorithm are coupled).
 ///
-/// **V1** (legacy, 128-бит entropy): `ver(1) || entropy(16) || dek(32)
-/// || name_len(u16 BE) || name || db` — байт-идентичен pre-SEC-17 для
-/// 12-слов identity (regression-safe).
+/// **V1** (legacy, 128-bit entropy): `ver(1) || entropy(16) || dek(32)
+/// || name_len(u16 BE) || name || db` — byte-identical to pre-SEC-17 for
+/// 12-word identities (regression-safe).
 ///
-/// **V2** (SEC-17 high-security, переменная entropy): `ver(2) ||
+/// **V2** (SEC-17 high-security, variable entropy): `ver(2) ||
 /// entropy_len(u8) || entropy(N) || dek(32) || name_len(u16 BE) || name
-/// || db`. `entropy_len` валидируется на decode (16/32 разрешены).
+/// || db`. `entropy_len` is validated on decode (16/32 are allowed).
 const BACKUP_BUNDLE_VER_V1: u8 = 1;
 const BACKUP_BUNDLE_VER_V2: u8 = 2;
-/// Пол политики backup-пароля (см. `ensure_strong_backup_passphrase`).
-/// Зеркалится Kotlin'ом (`BackupPasswordPolicy`) — defense-in-depth.
+/// Floor of the backup-passphrase policy (see `ensure_strong_backup_passphrase`).
+/// Mirrored by Kotlin (`BackupPasswordPolicy`) — defense in depth.
 const BACKUP_PASS_MIN_LEN: usize = 12;
 const BACKUP_PASS_MIN_CLASSES: usize = 2;
-/// Длина, с которой требование разнообразия снимается: фраза из слов
-/// набирается одними строчными и правилу классов не удовлетворяет, хотя
-/// стойка. Число из замера — см. `ensure_strong_backup_passphrase`.
+/// Length from which the diversity requirement is waived: a phrase of words
+/// typed in lowercase only fails the class rule although it is strong.
+/// The number comes from a measurement — see `ensure_strong_backup_passphrase`.
 const BACKUP_PASS_LEN_WAIVES_CLASSES: usize = 20;
 /// Most common password roots (`BACKUP-PASS-NO-DICTIONARY-CHECK`): a
 /// passphrase whose letters, lowercased and stripped of digits and symbols,
@@ -408,13 +408,13 @@ const BACKUP_PASS_COMMON_ROOTS: &[&str] = &[
     "любовь",
     "солнышко",
 ];
-/// Кап имени identity в bundle (anti-DoS на decode: HMAC уже валиден,
-/// но дешёвая страховка от сюрприза-аллокации на битом-но-валидном blob).
+/// Cap on the identity name in the bundle (anti-DoS on decode: the HMAC is already valid,
+/// but this is cheap insurance against a surprise allocation on a corrupt-but-valid blob).
 const BACKUP_NAME_MAX: usize = 256;
 /// V1 header: `ver(1) || entropy(16) || dek(32) || name_len(u16)` = 51.
 const BACKUP_BUNDLE_HEAD_V1: usize = 1 + mnemonic::ENTROPY_LEN + 32 + 2;
-/// V2 header MIN (без entropy байт): `ver(1) || entropy_len(1) || dek(32)
-/// || name_len(u16)` = 36; полный = 36 + entropy_len.
+/// V2 header MIN (without the entropy bytes): `ver(1) || entropy_len(1) || dek(32)
+/// || name_len(u16)` = 36; full = 36 + entropy_len.
 const BACKUP_BUNDLE_HEAD_V2_MIN: usize = 1 + 1 + 32 + 2;
 
 /// TASK-177: what [`NodeApi::forget_rolled_back_states`] found.
@@ -556,28 +556,28 @@ pub async fn probe_node(peer: TcpPeer) -> bool {
     }
 }
 
-/// Результат phase-1 ([`backup_import_parse`]) — расшифрованное
-/// содержимое ДО записи на диск. Несёт чувствительные `dek`/`entropy`
-/// (неизбежно для two-phase: устраняет brick-окно между записью файлов
-/// и сохранением DEK в Keystore — Kotlin кладёт `dek` в Keystore МЕЖДУ
-/// parse и apply).
+/// Result of phase 1 ([`backup_import_parse`]) — the decrypted
+/// contents BEFORE they are written to disk. It carries sensitive `dek`/`entropy`
+/// (unavoidable for two-phase: it closes the brick window between writing the files
+/// and storing the DEK in Keystore — the Kotlin side puts `dek` into Keystore BETWEEN
+/// parse and apply).
 #[derive(Debug, uniffi::Record)]
 pub struct BackupContent {
-    /// M2: UI показывает dest_hash и ждёт подтверждения до apply.
+    /// M2: the UI shows dest_hash and waits for confirmation before apply.
     pub identity: IdentityInfo,
     pub name: String,
-    /// Device-DEK из backup. Kotlin ОБЯЗАН записать его в Keystore как
-    /// device-DEK ПЕРЕД [`backup_import_apply`] — иначе messages.db
-    /// нечитаем (brick, тот же класс что #1 re-wrap-инвариант).
+    /// Device-DEK from the backup. Kotlin MUST write it to Keystore as the
+    /// device-DEK BEFORE [`backup_import_apply`] — otherwise messages.db is
+    /// unreadable (brick, the same class as the #1 re-wrap invariant).
     pub dek: Vec<u8>,
-    /// 16B BIP39-entropy: `.seed` + ре-деривация identity на apply.
+    /// 16B BIP39 entropy: `.seed` + re-derivation of the identity on apply.
     pub entropy: Vec<u8>,
-    /// messages.db verbatim (пусто = store ещё не создавался).
+    /// messages.db verbatim (empty = the store has not been created yet).
     pub db: Vec<u8>,
 }
 
 fn validate_identity_name(name: &str) -> Result<(), FfiError> {
-    // SEC: "."/".." — path-traversal (config_dir/../x) мимо фильтра сепараторов.
+    // SEC: "."/".." — path traversal (config_dir/../x) bypassing the separator filter.
     if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
         return Err(FfiError::InvalidArgument(format!(
             "identity name must be non-empty and not contain path separators: {name:?}"
@@ -586,49 +586,52 @@ fn validate_identity_name(name: &str) -> Result<(), FfiError> {
     Ok(())
 }
 
-/// Политика backup-пароля. Порог выбран **замером**, а не на глаз.
+/// Backup-passphrase policy. The threshold was chosen by **measurement**, not by eye.
 ///
-/// В AND-gate (V2) сценарий, ради которого сменён формат, — «файл утёк И
-/// мнемоника известна». В нём вся стойкость держится ровно на пароле:
-/// атакующий платит один Argon2id (`m=19456, t=2, p=1`) за догадку.
-/// Замер на десктопе — **87 догадок/с на ядро**; отсюда время перебора
-/// ПОЛА политики (самого слабого пароля, который она пропустит):
+/// In the AND-gate (V2), the scenario the format was changed for is "the file leaked AND
+/// the mnemonic is known". Here all the strength rests on the password alone:
+/// the attacker pays one Argon2id (`m=19456, t=2, p=1`) per guess.
+/// Measured on a desktop: **87 guesses/s per core**; hence the time to brute-force the
+/// FLOOR of the policy (the weakest password it lets through):
 ///
-/// | пол политики | 1 ядро | ферма 10^4 ядер |
+/// | policy floor | 1 core | farm of 10^4 cores |
 /// |---|---|---|
-/// | ≥10 симв., ≥2 класса | 697 368 лет | 70 лет |
-/// | **≥12 симв., ≥2 класса (взято)** | 10^9 лет | **90 379 лет** |
-/// | ≥14 симв., ≥3 класса (было) | 10^15 лет | 10^11 лет |
+/// | ≥10 chars, ≥2 classes | 697 368 years | 70 years |
+/// | **≥12 chars, ≥2 classes (taken)** | 10^9 years | **90 379 years** |
+/// | ≥14 chars, ≥3 classes (was) | 10^15 years | 10^11 years |
 ///
-/// Взято **≥12 символов + ≥2 из 4 классов** — из двух порогов, названных
-/// автором 2026-08-18 («можно 12 или 14»), меньший: цель ослабления —
-/// запоминаемость.
+/// **Taken: ≥12 characters + ≥2 of 4 classes** — the lower of the two thresholds the
+/// user named on 2026-08-18 ("12 or 14"); the aim of relaxing it was
+/// memorability.
 ///
-/// **Пол политики — не главный риск, и замер это показал.** То, что люди
-/// вводят на самом деле, стоит куда меньше собственной длины:
+/// **The policy floor is not the main risk, and the measurement showed it.** What people
+/// actually type costs far less than its own length:
 ///
-/// | что вводят | вариантов | ферма 10^4 ядер |
+/// | what people type | variants | farm of 10^4 cores |
 /// |---|---|---|
-/// | «Пароль123!» — слово + суффикс | 10^9 | **10 минут** |
-/// | 3 слова из словаря 10k | 10^12 | 7 дней |
-/// | 4 слова из словаря 10k | 10^16 | 191 год |
+/// | "Password123!" — a word + suffix | 10^9 | **10 minutes** |
+/// | 3 words from a 10k dictionary | 10^12 | 7 days |
+/// | 4 words from a 10k dictionary | 10^16 | 191 years |
 ///
-/// «Пароль123!» — 11 символов и 3 класса, то есть счётчик классов его
-/// пропускал бы и при прежней политике. Значит правило разнообразия не
-/// защищает, а подталкивает ровно к такой форме. Поэтому подсказка в UI
-/// зовёт набирать СЛОВА.
+/// "Password123!" — 11 characters and 3 classes, i.e. the class counter would let it through
+/// even under the previous policy. So the diversity rule does not protect; it pushes toward
+/// exactly this shape. Hence the hint in the UI
+/// asks the user to type WORDS.
 ///
-/// И поэтому же требование классов **снимается с длины 20**: фраза из
-/// четырёх слов набирается одними строчными («horsebatterystapleclip»),
-/// правилу не удовлетворяет и была бы отвергнута — а стоит 191 год против
-/// 10 минут у пароля, который правило пропускает. Порог 20 взят из той же
-/// таблицы: он отсекает трёхсловные фразы (~16 символов, 7 дней) и
-/// пропускает четырёхсловные. Словарный оценщик (zxcvbn) НЕ тянем; вместо
-/// него отвергается частое слово, добитое цифрами и символами до пола
+/// And for the same reason the class requirement is **waived from length 20**: a phrase of
+/// four words is typed in lowercase only ("horsebatterystapleclip"), does not satisfy the
+/// rule and would be rejected — yet it costs 191 years, against 10 minutes for a password
+/// the rule lets through.
+/// The threshold 20 is taken from the same table: it cuts out three-word phrases (~16
+/// characters, 7 days) and
+/// lets four-word ones through. The dictionary estimator (zxcvbn) is NOT pulled in;
+/// instead a common word
+/// padded with digits or symbols up to the floor is rejected
+/// (`BACKUP_PASS_COMMON_ROOTS`).
 /// (`BACKUP_PASS_COMMON_ROOTS`).
 ///
-/// Обратное направление (есть файл и пароль, нет мнемоники) упирается в
-/// 2^128 и от этой политики не зависит.
+/// The reverse direction (a file and a password but no mnemonic) hits
+/// 2^128 and does not depend on this policy.
 fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
     let len = p.chars().count();
     let lower = p.chars().any(|c| c.is_lowercase());
@@ -663,8 +666,8 @@ fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
     Ok(())
 }
 
-/// SEC-17: encode V1 (16-байт entropy) или V2 (32-байт). 12-слов
-/// идентичен pre-SEC-17 layout (regression-safe).
+/// SEC-17: encode V1 (16-byte entropy) or V2 (32-byte). The 12-word
+/// layout is identical to pre-SEC-17 (regression-safe).
 fn backup_bundle_encode(
     entropy: &[u8],
     dek: &[u8; 32],
@@ -672,12 +675,12 @@ fn backup_bundle_encode(
     db: &[u8],
 ) -> Result<Vec<u8>, FfiError> {
     let name_b = name.as_bytes();
-    // `BACKUP-NAME-LEN-ASYMMETRIC-EXPORT`: потолок `BACKUP_NAME_MAX` стоял
-    // ТОЛЬКО в decode (`:491`, `:535`), а `validate_identity_name` длину не
-    // смотрит вовсе. 257…65535 давали бандл, который отвергал собственный
-    // импорт; с 65536 `name_b.len() as u16` молча усекался и граница
-    // «имя/БД» внутри бандла уезжала. Для мессенджера, где backup —
-    // единственный путь восстановления identity, это тихая потеря аккаунта.
+    // `BACKUP-NAME-LEN-ASYMMETRIC-EXPORT`: the `BACKUP_NAME_MAX` ceiling was in
+    // decode ONLY (`:491`, `:535`), while `validate_identity_name` did not check the
+    // length at all. 257…65535 produced a bundle that rejected its own import; at
+    // 65536, `name_b.len() as u16` was silently truncated and the "name/DB" boundary
+    // inside the bundle shifted. For a messenger, where backup is the only path to
+    // restoring an identity, this is a silent loss of the account.
     if name_b.len() > BACKUP_NAME_MAX {
         return Err(FfiError::InvalidArgument(format!(
             "backup bundle name too long ({} > {BACKUP_NAME_MAX})",
@@ -708,11 +711,11 @@ fn backup_bundle_encode(
             out.extend_from_slice(db);
             Ok(out)
         }
-        // PROD-FFI-PANIC: вместо `panic!` (барьер UniFFI такую панику ловит,
-        // но отдаёт её нетипизированным `InternalException`, а не `FfiError`)
-        // возвращаем ошибку вызывающему.
-        // Реальный путь (`backup_export`) уже валидирует длину выше (:507),
-        // так что это defense-in-depth, а не достижимая ветка в проде.
+        // PROD-FFI-PANIC: instead of `panic!` (the UniFFI barrier does catch such a panic,
+        // but surfaces it as an untyped `InternalException`, not as `FfiError`)
+        // we return an error to the caller.
+        // The real path (`backup_export`) already validates the length above (:507),
+        // so this is defense in depth, not a reachable branch in production.
         other => Err(FfiError::InvalidArgument(format!(
             "backup_bundle_encode: unsupported entropy length {other} (expected 16 or 32)"
         ))),
@@ -721,7 +724,7 @@ fn backup_bundle_encode(
 
 #[derive(Debug)]
 struct BundleParts {
-    /// SEC-17: variable len (16 для V1, 16/32 для V2).
+    /// SEC-17: variable length (16 for V1, 16/32 for V2).
     entropy: Vec<u8>,
     dek: [u8; 32],
     name: String,
@@ -818,15 +821,15 @@ fn backup_bundle_decode_v2(buf: &[u8]) -> Result<BundleParts, FfiError> {
     })
 }
 
-/// IDEXPORT #3 export — собрать **AND-gate** backup identity `name`.
-/// `device_dek` (Kotlin из Keystore) распечатывает `<name>.seed`.
-/// Восстановление требует И backup-пароля, И мнемоники identity: утёкший
-/// файл бесполезен без пароля владельца. Цена — потеря пароля убивает
-/// копию даже при целой мнемонике (решение автора 2026-08-12).
+/// IDEXPORT #3 export — build the **AND-gate** backup of identity `name`.
+/// `device_dek` (from Keystore on the Kotlin side) unseals `<name>.seed`.
+/// Restore requires BOTH the backup passphrase AND the identity's mnemonic: a leaked
+/// file is useless without the owner's passphrase. The cost: losing the passphrase kills
+/// the copy even with an intact mnemonic (decision of 2026-08-12).
 ///
-/// **Контракт:** узел для `name` ДОЛЖЕН быть остановлен (или применён
-/// T5 `journal_mode=DELETE`) — `messages.db` читается как файл, WAL-хвост
-/// иначе не попадёт (T5 закрывает это до S4-smoke; S2-unit без писателя).
+/// **Contract:** the node for `name` MUST be stopped (or have T5 `journal_mode=DELETE`
+/// applied) — `messages.db` is read as a file, otherwise the WAL tail
+/// would not be included (T5 closes this before S4-smoke; S2-unit has no writer).
 #[uniffi::export]
 pub fn backup_export(
     config_dir: String,
@@ -836,16 +839,16 @@ pub fn backup_export(
 ) -> Result<Vec<u8>, FfiError> {
     validate_identity_name(&name)?;
     ensure_strong_backup_passphrase(&passphrase)?;
-    // SEC-4-cleanup #2: оборачиваем FFI-input DEK в Zeroizing — Vec heap
-    // обнулится при drop (FFI-border plaintext leak otherwise).
+    // SEC-4-cleanup #2: wrap the FFI-input DEK in Zeroizing — the Vec heap
+    // is zeroed on drop (otherwise a plaintext leak at the FFI border).
     let device_dek = Zeroizing::new(device_dek);
     let dek = <[u8; 32]>::try_from(device_dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into()))?;
     let dek = Zeroizing::new(dek);
     let base = PathBuf::from(&config_dir);
 
-    // SEC-13: hashed-stem path + миграция legacy `{name}.seed`/`.identity`
-    // если backup_export запущен впервые после апгрейда.
+    // SEC-13: hashed-stem path + migration of the legacy `{name}.seed`/`.identity`
+    // if backup_export runs for the first time after an upgrade.
     migrate_legacy_pair_if_needed(&base, &name)?;
     let seed_path = seed_file_path(&base, &name)?;
     if !seed_path.exists() {
@@ -861,8 +864,8 @@ pub fn backup_export(
         MNEMONIC_AT_REST_DOMAIN,
         MNEMONIC_AT_REST_PLACE,
     )?;
-    // SEC-17: entropy переменной длины (16 для legacy 12-слов, 32 для
-    // high-security 24-слов). backup_bundle_encode определяет V1/V2 по len.
+    // SEC-17: variable-length entropy (16 for legacy 12-word, 32 for
+    // high-security 24-word). backup_bundle_encode picks V1/V2 by length.
     if entropy_v.len() != mnemonic::ENTROPY_LEN && entropy_v.len() != mnemonic::ENTROPY_LEN_HS {
         return Err(FfiError::Identity(format!(
             "sealed entropy bad len {} (expected 16 or 32)",
@@ -871,9 +874,9 @@ pub fn backup_export(
     }
 
     let db_path = base.join(&name).join("messages.db");
-    // SEC: снапшот через VACUUM INTO (уважает SQLite-блокировки) — прямой
-    // fs::read при живом узле мог отдать torn-state mid-transaction
-    // (backup с битой/неполной БД).
+    // SEC: snapshot via VACUUM INTO (respects SQLite locks) — a direct
+    // fs::read on a live node could return a torn state mid-transaction
+    // (a backup with a broken or incomplete DB).
     let db = if db_path.exists() {
         min_store::db_snapshot_bytes(&db_path, Some(&dek))
             .map_err(|e| FfiError::Io(e.to_string()))?
@@ -891,10 +894,10 @@ fn phrase_entropy(phrase: &str) -> Result<Vec<u8>, FfiError> {
         .map_err(|e| FfiError::InvalidArgument(format!("invalid mnemonic: {e}")))
 }
 
-/// IDEXPORT #3 restore phase-1 — расшифровать backup БЕЗ записи на диск.
-/// Kotlin: показать `identity` (M2 fingerprint-confirm) → записать
-/// `dek` в Keystore → [`backup_import_apply`]. Two-phase устраняет
-/// brick-окно DEK-handoff.
+/// IDEXPORT #3 restore phase 1 — decrypt the backup WITHOUT writing to disk.
+/// Kotlin: show `identity` (M2 fingerprint confirm) → write
+/// `dek` to Keystore → [`backup_import_apply`]. Two-phase removes the
+/// brick window of the DEK handoff.
 #[uniffi::export]
 pub fn backup_import_parse(
     blob: Vec<u8>,
@@ -904,8 +907,8 @@ pub fn backup_import_parse(
     let entropy = phrase_entropy(&mnemonic)?;
     let bundle = backup::unwrap(&blob, &passphrase, &entropy)?;
     let parts = backup_bundle_decode(&bundle)?;
-    // SEC-17: derive_seeds принимает slice (16 или 32) — HKDF естественно
-    // даёт разные seed'ы для разных длин IKM (natural domain-sep).
+    // SEC-17: derive_seeds accepts a slice (16 or 32) — HKDF naturally
+    // yields different seeds for different IKM lengths (natural domain separation).
     let (sign_seed, enc_seed) = mnemonic::derive_seeds(&parts.entropy);
     let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
     Ok(BackupContent {
@@ -917,13 +920,13 @@ pub fn backup_import_parse(
     })
 }
 
-/// IDEXPORT #3 restore phase-2 — записать восстановленную identity.
-/// Вызывать ПОСЛЕ записи `content.dek` в Keystore. Порядок записи:
-/// **db → seed → identity ПОСЛЕДНИМ** (наличие `<name>.identity` =
-/// маркер «restore завершён»; краш до него ⇒ next boot = first-install,
-/// чистый повтор import без brick-guard-тупика). `force=false` +
-/// существующий `<name>.identity` → `AlreadyExists` (политика
-/// replace/add решается в UI, S3).
+/// IDEXPORT #3 restore phase 2 — write the restored identity.
+/// Call AFTER writing `content.dek` to Keystore. Write order:
+/// **db → seed → identity LAST** (the presence of `<name>.identity` is the
+/// "restore complete" marker; a crash before it ⇒ next boot = first install,
+/// a clean retry of import without the brick-guard deadlock). `force=false` +
+/// existing `<name>.identity` → `AlreadyExists` (the replace/add policy is decided
+/// in the UI, S3).
 #[uniffi::export]
 pub fn backup_import_apply(
     config_dir: String,
@@ -933,7 +936,7 @@ pub fn backup_import_apply(
     validate_identity_name(&content.name)?;
     let dek = <[u8; 32]>::try_from(content.dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("backup DEK must be exactly 32 bytes".into()))?;
-    // SEC-17: entropy переменной длины (16 для V1 legacy, 32 для V2 HS).
+    // SEC-17: variable-length entropy (16 for V1 legacy, 32 for V2 HS).
     let entropy_len = content.entropy.len();
     if entropy_len != mnemonic::ENTROPY_LEN && entropy_len != mnemonic::ENTROPY_LEN_HS {
         return Err(FfiError::InvalidArgument(format!(
@@ -943,25 +946,25 @@ pub fn backup_import_apply(
     let entropy: &[u8] = &content.entropy;
     let base = PathBuf::from(&config_dir);
 
-    // SEC-13: hashed-stem paths. На restore-сценарии legacy не должно быть
-    // (wipeIdentityFiles перед restore удаляет всё *.identity/*.seed); если
-    // вдруг есть (краш-после-decode) — миграция всё равно выполнится через
-    // identity_path() семантику. Здесь — прямой helper (нет &self).
+    // SEC-13: hashed-stem paths. A legacy file must not exist on the restore path
+    // (wipeIdentityFiles deletes all *.identity/*.seed before restore); if
+    // one does exist (a crash after decode), migration still runs via the
+    // identity_path() semantics. Here — a direct helper (no &self).
     migrate_legacy_pair_if_needed(&base, &content.name)?;
     let id_path = identity_file_path(&base, &content.name)?;
     if id_path.exists() && !force {
         return Err(FfiError::AlreadyExists(id_path.display().to_string()));
     }
 
-    // 1) messages.db verbatim. Пусто ⇒ пропускаем (Store::open создаст).
-    // Store-папка остаётся под human-name (`<name>/messages.db`) — leak
-    // того же уровня, что и `<name>.identity`, но Store API (Store::open
-    // через store_path) не имеет SEC-13 в скоупе этой итерации (carry).
+    // 1) messages.db verbatim. Empty ⇒ skip (Store::open will create it).
+    // The store folder stays under the human-readable name (`<name>/messages.db`) — a leak
+    // of the same level as `<name>.identity`, but the Store API (Store::open
+    // via store_path) has no SEC-13 in scope of this iteration (carry).
     if !content.db.is_empty() {
         let db_path = base.join(&content.name).join("messages.db");
         NodeApi::atomic_write_0600(&db_path, &content.db)?;
     }
-    // 2) seed = entropy под backup-DEK (MNEMONIC_AT_REST_DOMAIN).
+    // 2) seed = entropy under the backup DEK (MNEMONIC_AT_REST_DOMAIN).
     let seed_path = seed_file_path(&base, &content.name)?;
     let seed_blob = at_rest::seal(
         entropy,
@@ -970,13 +973,13 @@ pub fn backup_import_apply(
         MNEMONIC_AT_REST_PLACE,
     );
     NodeApi::atomic_write_0600(&seed_path, &seed_blob)?;
-    // 3) identity ПОСЛЕДНИМ = commit-marker (re-derive из entropy,
+    // 3) identity LAST = commit marker (re-derived from entropy,
     //    model-A; derive_seeds V1/V2 ↔ BACKUP_BUNDLE_VER).
     let (sign_seed, enc_seed) = mnemonic::derive_seeds(entropy);
     let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
-    // SEC-4: private_bytes() = Zeroizing<[u8;64]>; локальное связывание
-    // удерживает Zeroizing-обёртку до конца оператора (зануление при
-    // drop), `&id_priv[..]` коэрсит в &[u8] для at_rest::seal.
+    // SEC-4: private_bytes() = Zeroizing<[u8;64]>; the local binding
+    // keeps the Zeroizing wrapper until the end of the statement (zeroed on
+    // drop), `&id_priv[..]` coerces to &[u8] for at_rest::seal.
     let id_priv = id.private_bytes();
     let id_blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
     NodeApi::atomic_write_0600(&id_path, &id_blob)?;
@@ -990,58 +993,58 @@ pub struct IdentityInfo {
     pub destination_hash_hex: String,
     pub public_key_hex: String,
     /// S8c dest_hash binding: 2016B hybrid identity (64B core ‖ 1952B ML-DSA-65
-    /// pub) в hex (4032 символа). Нужен там, где сторона должна реконструировать
-    /// BOUND identity, чей `hash()` == адрес: roster member-identity, path-table
-    /// seed. `public_key_hex` (64B core) остаётся для BLE-auth/Link (Ed25519/
-    /// X25519 контексты, адрес не считают).
+    /// pub) in hex (4032 characters). Needed where a side must reconstruct a
+    /// BOUND identity whose `hash()` == the address: roster member-identity,
+    /// path-table seed. `public_key_hex` (64B core) remains for BLE-auth/Link (Ed25519/
+    /// X25519 contexts; the address is not derived from them).
     pub hybrid_identity_hex: String,
-    /// IDEXPORT base-2: 12-словная backup-мнемоника. `Some` ТОЛЬКО при
-    /// `identity_create` (модель A) — UI обязан показать сразу (M4).
-    /// `None` при `identity_load` (повторно — через `identity_mnemonic`).
+    /// IDEXPORT base-2: 12-word backup mnemonic. `Some` ONLY on
+    /// `identity_create` (model A) — the UI must show it immediately (M4).
+    /// `None` on `identity_load` (again — via `identity_mnemonic`).
     pub mnemonic: Option<String>,
 }
 
-/// SEC-BLE: публичные ключи identity, раздельно. Нужны Kotlin-стороне
-/// `BleRadioManager` для challenge/response handshake. Проверка
-/// **двусторонняя с 2026-09-01** (`SEC-BLE-SYMMETRIC-AUTH` закрыта): central
-/// челленджит peripheral, peripheral встречным nonce'ом челленджит central и
-/// не ставит `Authed`, пока тот не докажет заявленный id. До этой даты здесь
-/// стояло «односторонняя», и это было верно — слово «mutual» вернулось в
-/// текст не по невнимательности, а потому что механизм появился.
-/// `ed25519_pub` идёт в AUTH_RESPONSE payload (peripheral), а получатель
-/// (central) пересчитывает `SHA256(x25519_pub || ed25519_pub)[:16]` для
-/// сверки с identity-hash, объявленным в Identity-char. Без X25519 нельзя
-/// закрыть identity-substitution attack.
+/// SEC-BLE: public keys of the identity, separately. The Kotlin side needs them in
+/// `BleRadioManager` for the challenge/response handshake. The check is
+/// **two-way since 2026-09-01** (`SEC-BLE-SYMMETRIC-AUTH` closed): the central
+/// challenges the peripheral, the peripheral challenges the central with its own nonce and
+/// does not set `Authed` until the central proves the id it claims. Until that date this doc
+/// said "one-way", and that was correct — the word "mutual" came back into the
+/// text not out of carelessness but because the mechanism now exists.
+/// `ed25519_pub` goes into the AUTH_RESPONSE payload (peripheral), and the receiver
+/// (central) recomputes `SHA256(x25519_pub || ed25519_pub)[:16]` to compare it with the
+/// identity hash announced in the Identity characteristic. Without X25519 the
+/// identity-substitution attack cannot be closed.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct IdentityPublicKeys {
-    /// 32 байта raw Ed25519 verifying-key (`PublicIdentity::sign_pub_bytes`).
+    /// 32 bytes of raw Ed25519 verifying key (`PublicIdentity::sign_pub_bytes`).
     pub ed25519_pub: Vec<u8>,
-    /// 32 байта raw X25519 public-key (`PublicIdentity::encryption_pub_bytes`).
+    /// 32 bytes of raw X25519 public key (`PublicIdentity::encryption_pub_bytes`).
     pub x25519_pub: Vec<u8>,
 }
 
-/// ONBOARD-1-NFC: что дала принятая визитка. Пир к этому моменту уже лежит в
-/// `known_destinations` — проверенным и с офлайновым пре-ключом.
+/// ONBOARD-1-NFC: what the accepted intro card yielded. By this point the peer already sits in
+/// `known_destinations` — verified, and with an offline pre-key.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct IntroCardPeer {
-    /// LXMF-адрес пира: 48 hex-символов (24 байта, `ADDRESS_LEN`).
-    /// Визитка его не «сообщает», а ДОКАЗЫВАЕТ — ключи в ней пересчитываются
-    /// в этот адрес, иначе приём отвергается.
+    /// LXMF address of the peer: 48 hex characters (24 bytes, `ADDRESS_LEN`).
+    /// The card does not "report" it but PROVES it — the keys in it are recomputed
+    /// into this address, otherwise the receipt is rejected.
     pub dest_hash_hex: String,
-    /// Непроверяемая UI-метка из визитки (может быть пустой) — ровно того же
-    /// сорта, что `name=` в контакт-QR. Именем адрес не подтверждается.
+    /// Unverified UI label from the card (may be empty) — exactly the same kind as
+    /// the `name=` in a contact QR. The address is not confirmed by the name.
     pub display_name: String,
 }
 
-/// SEC-BLE: domain-separator для challenge-response подписи.
-/// Bind sig к min/BLE/v1 контексту — чтобы подпись с этого канала нельзя
-/// было воспроизвести как валидную в любом другом протоколе, где Ed25519
-/// ключ той же identity подписывает что-то ещё (announce, MLS, …).
+/// SEC-BLE: domain separator for the challenge-response signature.
+/// Binds the sig to the min/BLE/v1 context, so that a signature from this channel cannot be
+/// replayed as valid in any other protocol where the Ed25519 key of the same identity
+/// signs something else (announce, MLS, …).
 const BLE_AUTH_SIG_DOMAIN: &[u8] = b"min-ble-auth-v1";
 
-/// Полезная нагрузка подписи: `domain || ed_pub(32) || x25519_pub(32) || nonce(32)`.
-/// Bind ключей внутрь — чтобы attacker не мог пересадить sig в сценарий с другой
-/// claimed identity (relay-style). Длина фиксированная: dom_len + 32+32+nonce_len.
+/// Signature payload: `domain || ed_pub(32) || x25519_pub(32) || nonce(32)`.
+/// Binds the keys inside, so an attacker cannot move the sig into a scenario with another
+/// claimed identity (relay-style). The length is fixed: dom_len + 32+32+nonce_len.
 fn ble_auth_sig_payload(ed_pub: &[u8; 32], x25519_pub: &[u8; 32], nonce: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(BLE_AUTH_SIG_DOMAIN.len() + 32 + 32 + nonce.len());
     out.extend_from_slice(BLE_AUTH_SIG_DOMAIN);
@@ -1051,29 +1054,29 @@ fn ble_auth_sig_payload(ed_pub: &[u8; 32], x25519_pub: &[u8; 32], nonce: &[u8]) 
     out
 }
 
-/// SEC-BLE: stateless Ed25519 verify для challenge-response handshake.
+/// SEC-BLE: stateless Ed25519 verify for the challenge-response handshake.
 ///
-/// Central-сторона BLE-радио передаёт сюда:
-/// - `peer_ed25519_pub` (32B) из AUTH_RESPONSE,
-/// - `peer_x25519_pub`  (32B) из AUTH_RESPONSE (для bound payload + sub-check),
-/// - `nonce` (32B), который сама сгенерировала и записала в AUTH_CHALLENGE,
-/// - `signature` (64B) из AUTH_RESPONSE.
+/// The central side of the BLE radio passes in here:
+/// - `peer_ed25519_pub` (32B) from AUTH_RESPONSE,
+/// - `peer_x25519_pub`  (32B) from AUTH_RESPONSE (for the bound payload + sub-check),
+/// - `nonce` (32B), which it generated itself and wrote into AUTH_CHALLENGE,
+/// - `signature` (64B) from AUTH_RESPONSE.
 ///
-/// Возвращает `true` если подпись валидна над
-/// `BLE_AUTH_SIG_DOMAIN || ed_pub || x25519_pub || nonce` (см.
+/// Returns `true` if the signature is valid over
+/// `BLE_AUTH_SIG_DOMAIN || ed_pub || x25519_pub || nonce` (see
 /// [`ble_auth_sig_payload`]).
 ///
-/// **Отвечает ровно на «пир владеет этой парой ключей» и ни на что больше.**
-/// Привязка пары к объявленному адресу — отдельный вопрос и отдельный вызов,
-/// [`NodeApi::ble_identity_binding`]: она требует store'а, а эта функция
-/// stateless. Раньше здесь стояло обещание, что второй шаг делает Kotlin по
-/// `SHA256(x25519 || ed)[:16]` — **обе половины были ложны** (после `S8c` в
-/// хеш входит ещё и ML-DSA, а ширина 24), и именно этот комментарий держал
-/// `BLE-AUTH-HASH-PQ-MISMATCH` живым: он выглядел спецификацией.
+/// **Answers exactly "the peer owns this key pair" and nothing more.**
+/// Binding the pair to the declared address is a separate question and a separate call,
+/// [`NodeApi::ble_identity_binding`]: it requires the store, and this function is
+/// stateless. Earlier this doc promised that Kotlin does the second step via
+/// `SHA256(x25519 || ed)[:16]` — **both halves were false** (after `S8c` the hash also includes
+/// ML-DSA, and the width is 24), and it was exactly this comment that kept
+/// `BLE-AUTH-HASH-PQ-MISMATCH` alive: it looked like a specification.
 ///
-/// Ошибки `InvalidArgument` — если длины ключей/sig/nonce не сошлись;
-/// **успешный return `false` =** валидный input, но подпись плохая
-/// (= drop peer на Kotlin-стороне).
+/// `InvalidArgument` errors — if the key/sig/nonce lengths did not match;
+/// **a successful return of `false` =** valid input, but a bad signature
+/// (= drop the peer on the Kotlin side).
 #[uniffi::export]
 pub fn identity_verify_ble_auth(
     peer_ed25519_pub: Vec<u8>,
@@ -1106,9 +1109,9 @@ pub fn identity_verify_ble_auth(
         ))
     })?;
 
-    // Восстановить PublicIdentity из (X25519 || Ed25519) — единственный
-    // путь дойти до Ed25519 verify через крейт-API (PublicIdentity::verify
-    // под капотом строит verify_strict). Любой parse-error = invalid input.
+    // Recover the PublicIdentity from (X25519 || Ed25519) — the only
+    // path to Ed25519 verify through the crate API (PublicIdentity::verify
+    // builds verify_strict under the hood). Any parse error = invalid input.
     let pub_bytes = min_identity::join_core_public(&xk, &ed);
     let public = PublicIdentity::from_bytes(&pub_bytes)
         .map_err(|e| FfiError::InvalidArgument(format!("invalid public key: {e}")))?;
@@ -1117,39 +1120,39 @@ pub fn identity_verify_ble_auth(
     Ok(public.verify(&payload, &sig))
 }
 
-/// `BLE-IDENTITY-CHAR-WORLD-READABLE` плечо (б): pub-часть эфемерной пары +
-/// подпись, возвращены атомарно одним вызовом [`ble_ephemeral_sign`].
+/// `BLE-IDENTITY-CHAR-WORLD-READABLE` arm (b): the pub part of the ephemeral pair +
+/// signature, returned atomically in one call of [`ble_ephemeral_sign`].
 ///
-/// Атомарность — не стиль: раздельные вызовы (сгенерировать пару отдельно от
-/// подписи) дали бы РАЗНУЮ пару на каждый вызов под тем же nonce, и sig
-/// перестал бы соответствовать ed_pub/x25519_pub в одном сообщении.
+/// Atomicity is not style: separate calls (generating the pair separately from
+/// signing) would give a DIFFERENT pair on each call under the same nonce, and the sig would
+/// stop matching ed_pub/x25519_pub in one message.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct BleEphemeralSignature {
-    /// 32 байта raw Ed25519 verifying-key одноразовой пары.
+    /// 32 bytes of raw Ed25519 verifying key of the one-time pair.
     pub ed_pub: Vec<u8>,
-    /// 32 байта raw X25519 public-key одноразовой пары.
+    /// 32 bytes of raw X25519 public key of the one-time pair.
     pub x25519_pub: Vec<u8>,
-    /// 64-байтовая подпись над `ble_auth_sig_payload(ed_pub, x25519_pub, nonce)`.
+    /// 64-byte signature over `ble_auth_sig_payload(ed_pub, x25519_pub, nonce)`.
     pub sig: Vec<u8>,
 }
 
-/// `BLE-IDENTITY-CHAR-WORLD-READABLE` плечо (б): подписать BLE-auth
-/// challenge/peer-nonce ОДНОРАЗОВОЙ, эфемерной на это рукопожатие парой
-/// ключей — вместо долгоживущей identity ([`NodeApi::identity_sign_ble_auth`]).
+/// `BLE-IDENTITY-CHAR-WORLD-READABLE` arm (b): sign the BLE-auth
+/// challenge/peer-nonce with a ONE-TIME, ephemeral key pair made for this handshake —
+/// instead of the long-lived identity ([`NodeApi::identity_sign_ble_auth`]).
 ///
-/// Stateless: генерирует свежую Ed25519+X25519 пару, подписывает тот же
-/// bound payload, что и долгоживущая identity
-/// (`BLE_AUTH_SIG_DOMAIN || ed_pub || x25519_pub || nonce`, см.
-/// [`ble_auth_sig_payload`]), возвращает pub-часть и подпись — приватный
-/// ключ нигде не сохраняется и выбрасывается вместе с возвратом из функции.
+/// Stateless: it generates a fresh Ed25519+X25519 pair and signs the same
+/// bound payload as the long-lived identity
+/// (`BLE_AUTH_SIG_DOMAIN || ed_pub || x25519_pub || nonce`, see
+/// [`ble_auth_sig_payload`]), and returns the pub part and the signature — the private
+/// key is never stored and is discarded together with the return from the function.
 ///
-/// Годится stateless-форма ровно потому, что каждая сторона подписывает
-/// РОВНО один раз за GATT-соединение (peripheral — отвечая на
-/// `AUTH_CHALLENGE`, central — отвечая на встречный `peer_nonce`): хранить
-/// пару между вызовами незачем, а связывать её со старым долгоживущим
-/// identity-hash больше не для чего — привязка к объявленному адресу
-/// ([`NodeApi::ble_identity_binding`]) на эфемерных ключах тождественно
-/// `UnknownPeer` и на Kotlin-стороне не зовётся вовсе.
+/// The stateless form is fit precisely because each side signs
+/// EXACTLY once per GATT connection (the peripheral, answering the
+/// `AUTH_CHALLENGE`; the central, answering the peer's `peer_nonce`): there is no point in
+/// storing the pair between calls, and nothing is left to bind it to the old long-lived
+/// identity hash — the binding to the declared address
+/// ([`NodeApi::ble_identity_binding`]) on ephemeral keys is identically
+/// `UnknownPeer` and is never called on the Kotlin side at all.
 #[uniffi::export]
 pub fn ble_ephemeral_sign(nonce: Vec<u8>) -> Result<BleEphemeralSignature, FfiError> {
     if nonce.len() != 32 {
@@ -1171,42 +1174,42 @@ pub fn ble_ephemeral_sign(nonce: Vec<u8>) -> Result<BleEphemeralSignature, FfiEr
     })
 }
 
-/// Итог сверки объявленного по BLE адреса с парой ключей из `AUTH_RESPONSE`
+/// Result of comparing the address declared over BLE with the key pair from `AUTH_RESPONSE`
 /// ([`NodeApi::ble_identity_binding`]).
 ///
-/// **Исходов три, а не два, и это часть контракта.** Булев ответ позволил бы
-/// вызывающему схлопнуть «сверять не с чем» в «сверка прошла» — ровно та
-/// ошибка, из-за которой `BLE-AUTH-HASH-PQ-MISMATCH` и появился.
+/// **There are three outcomes, not two, and this is part of the contract.** A boolean answer
+/// would let the caller collapse "nothing to compare against" into "the comparison passed" —
+/// exactly the error that gave rise to `BLE-AUTH-HASH-PQ-MISMATCH`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum BleIdentityBinding {
-    /// ML-DSA-ключ пира нам известен, и `SHA-256(x‖ed‖mldsa)[:ADDRESS_LEN]`
-    /// сошёлся с объявленным адресом. Пир — тот, за кого себя выдаёт.
+    /// The peer's ML-DSA key is known to us, and `SHA-256(x‖ed‖mldsa)[:ADDRESS_LEN]`
+    /// matched the declared address. The peer is who it claims to be.
     Verified,
-    /// Проверенной (PQ-bound) identity этого адреса у нас нет ⇒ **сверять не с
-    /// чем**. Не «ок»: пир остаётся непроверенным, права у него те же, что у
-    /// незнакомой визитки (линк есть, путь пишется, личность закроет бандл).
+    /// We have no verified (PQ-bound) identity for this address ⇒ **nothing to compare
+    /// against**. Not "ok": the peer stays unverified, with the same rights as an
+    /// unknown intro card (a link exists, the path gets written, the bundle closes the identity).
     UnknownPeer,
-    /// Пир известен, и предъявленная пара ключей адресу НЕ соответствует ⇒
-    /// подмена известного пира. Единственный исход, обязывающий рвать связь.
+    /// The peer is known, and the presented key pair does NOT match the address ⇒
+    /// substitution of a known peer. The only outcome that obliges tearing the link down.
     Mismatch,
 }
 
-/// `ONBOARD-PQ-BOUND-NOT-IN-UI`: получен ли постквантовый ключ пира.
+/// `ONBOARD-PQ-BOUND-NOT-IN-UI`: whether the peer's post-quantum key has been received.
 ///
-/// **Исходов три, а не два, и это часть контракта** — тот же довод, что у
-/// [`BleIdentityBinding`]. Булев ответ схлопнул бы «ключ ещё не подтянут» и
-/// «мы про этого пира не знаем ничего» в одно `false`, а для человека это
-/// разные экраны и разные действия: в первом случае ждать, во втором —
-/// знакомиться заново.
+/// **There are three outcomes, not two, and this is part of the contract** — the same argument
+/// [`BleIdentityBinding`]. A boolean answer would collapse "the key not fetched yet" and
+/// "we know nothing about this peer" into one `false`, while for a human these are
+/// different screens and different actions: in the first case wait, in the second —
+/// get acquainted again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PqBinding {
-    /// Гибридный ключ пира получен: адрес закоммичен PQ-частью.
+    /// The peer's hybrid key was received: the address is committed by the PQ part.
     Bound,
-    /// Путь знаем, запись core-only — PQ-бандл ещё НЕ подтянут (A3/A4).
-    /// Не «пир без PQ», а «пока нет»: состояние временное и само пройдёт.
+    /// The path is known, the record is core-only — the PQ bundle is NOT fetched yet (A3/A4).
+    /// Not "a peer without PQ" but "not yet": the state is temporary and resolves itself.
     CoreOnly,
-    /// Записи о пире нет вовсе. Отличается от [`Self::CoreOnly`] тем, что
-    /// ждать нечего — announce от него к нам не приходил.
+    /// There is no record of the peer at all. It differs from [`Self::CoreOnly`] in that
+    /// there is nothing to wait for — no announce from it has reached us.
     Unknown,
 }
 
@@ -1239,147 +1242,147 @@ impl From<min_node::GroupCopy> for GroupCopy {
     }
 }
 
-/// Статус исходящего сообщения для history-readback. Зеркалит Android
-/// `MsgStatus` (Kotlin маппит как уже делает для `SendStatus`).
+/// Status of an outgoing message for history readback. Mirrors the Android
+/// `MsgStatus` (Kotlin maps it as it already does for `SendStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum MsgStatus {
     Sending,
-    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: конверт принят
-    /// propagation-нодой НА ХРАНЕНИЕ. Между `Sending` и `Delivered` и ни в
-    /// коем случае не `Delivered`: адресат конверт ещё не получал, а узнать об
-    /// этом отправителю офлайн-пути неоткуда. Рисовать это отдельным значком
-    /// («одна галочка») — 📱-остаток; сегодня UI показывает как `Sending`.
+    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: the envelope was accepted by the
+    /// propagation node FOR STORAGE. Between `Sending` and `Delivered`, and in no case
+    /// `Delivered`: the addressee has not received the envelope yet, and the sender has no way
+    /// to learn this while offline. Drawing it as a separate mark ("one tick") is a 📱-leftover;
+    /// the UI currently shows it as `Sending`.
     StoredOnNode,
     Delivered,
     Failed,
-    /// Единица 12 («Избранное»): заметка себе. По проводу не ехала, поэтому
-    /// у неё НЕТ состояния доставки — UI обязан не рисовать ни галочек, ни
-    /// часов. Отдельное значение, а не `Delivered`: перепись чужого статуса
-    /// была бы ложью в данных ровно того класса, что снимали единицы 9 и 10.
+    /// Item 12 ("Favourites"): a note to self. It did not travel over the wire, so
+    /// it has NO delivery state — the UI must draw neither ticks nor clocks. A separate value,
+    /// not `Delivered`: overwriting someone else's status would be a lie in the data of exactly the
+    /// class that items 9 and 10 removed.
     Local,
-    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: сообщение написано при
-    /// выключенных транспортах и лежит в очереди до их включения. Не
-    /// `Sending`: ничего никуда не летит и лететь не по чему — узел не
-    /// запущен. Не `Failed`: письмо живо и уедет само, как только появится
-    /// хоть один транспорт.
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: the message was written while transports
+    /// are disabled and sits in the queue until they are enabled. Not `Sending`: nothing
+    /// is going anywhere and there is nothing to fly over — the node is not running. Not
+    /// `Failed`: the mail is alive and will go out by itself as soon as
+    /// any transport is up.
     AwaitingTransport,
-    /// `OFFLINE-WAIT-NOT-DURABLE`: адресат недостижим, и сдать письмо
-    /// некому — ни пре-ключа, ни propagation-ноды. Зеркало живого
-    /// [`SendStatus::WaitingForPeer`], но поднятое из БД, а не из события.
+    /// `OFFLINE-WAIT-NOT-DURABLE`: the addressee is unreachable and there is no one to hand
+    /// the mail to — neither a pre-key nor a propagation node. A mirror of the live
+    /// [`SendStatus::WaitingForPeer`], but restored from the DB rather than from an event.
     ///
-    /// Заведено потому, что до него это состояние существовало ТОЛЬКО в
-    /// живом событии: история чата собирается из `outbox`, где ждущая строка
-    /// неотличима от отправляемой (обе `in_flight`), и после рестарта пузырь
-    /// показывал «отправляется» весь остаток backoff'а — до часа.
+    /// It was introduced because until now this state existed ONLY in the live event:
+    /// the chat history is assembled from `outbox`, where a waiting row is
+    /// indistinguishable from one being sent (both `in_flight`), and after a restart the bubble
+    /// showed "sending" for the whole remainder of the backoff — up to an hour.
     ///
-    /// Выводится из ПАРЫ (статус не терминален И `waiting_peer_since_ms`
-    /// стоит), а не из одной отметки: доставленная строка вправе унести
-    /// отметку с собой, и чтение по одной колонке соврало бы у неё.
+    /// It is derived from the PAIR (status is not terminal AND `waiting_peer_since_ms`
+    /// is set), not from a single mark: a delivered row is entitled to carry the mark with it, and
+    /// reading a single column would give a wrong answer for it.
     WaitingForPeer,
 }
 
-/// F5-group-history-ffi: одна строка истории группы из `group_inbox`
-/// (incoming MLS app-msg + outgoing SendGroupMessage в одной таблице,
-/// `mine` discriminator). Android маппит в `GroupChatMsg` (mine→справа,
-/// !mine→слева). Sender = LXMF dest_hash отправителя (16B hex).
+/// F5-group-history-ffi: one row of group history from `group_inbox`
+/// (incoming MLS app-msg + outgoing SendGroupMessage in one table,
+/// `mine` discriminator). Android maps it to `GroupChatMsg` (mine→right,
+/// !mine→left). Sender = LXMF dest_hash of the sender (16B hex).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct GroupHistoryItem {
     pub group_id_hex: String,
     pub sender_hex: String,
-    /// `true` = own outgoing (после успешного SendGroupMessage);
-    /// `false` = incoming (decrypt из mls_app_msg).
+    /// `true` = own outgoing (after a successful SendGroupMessage);
+    /// `false` = incoming (decrypt from mls_app_msg).
     pub mine: bool,
-    /// UTF-8 plaintext сообщения (тот же, что emit'нут в
+    /// UTF-8 plaintext of the message (the same one emitted in
     /// `NodeEvent::GroupMessageReceived.plaintext`).
     pub text: String,
     pub ts_ms: i64,
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: `true` ⇒ сообщение
-    /// написано при выключенных транспортах и в сеть ещё не уходило. UI обязан
-    /// отличать его от отправленного: пузырь стоит в чате, но «доставлено» о
-    /// нём соврало бы.
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: `true` ⇒ the message was written
+    /// while transports were off and has not yet gone out to the network. The UI must
+    /// distinguish it from the sent ones: the bubble stands in the chat, but "delivered"
+    /// would lie about it.
     pub pending: bool,
 }
 
-/// Одна строка истории чата (inbox или outbox) из on-device `messages.db`.
-/// Android группирует по `peer_hash_hex` и восстанавливает чаты при старте.
+/// One row of chat history (inbox or outbox) from the on-device `messages.db`.
+/// Android groups by `peer_hash_hex` and restores the chats on startup.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct HistoryItem {
     /// outbox.dest_hash / inbox.from_hash, hex (LXMF dest = `ADDRESS_LEN`
-    /// = 24 байта ⇒ 48 символов).
+    /// = 24 bytes ⇒ 48 characters).
     pub peer_hash_hex: String,
-    /// true = отправленное (outbox), false = принятое (inbox).
+    /// true = sent (outbox), false = received (inbox).
     pub mine: bool,
     pub text: String,
     pub title: Option<String>,
     pub timestamp_ms: i64,
-    /// Осмыслен только при `mine=true`; для inbox = `Delivered` (заглушка).
+    /// Meaningful only when `mine=true`; for inbox = `Delivered` (placeholder).
     pub status: MsgStatus,
     pub send_id: Option<String>,
-    /// Inbox всегда verified (вставляются только verified, handlers.rs).
+    /// Inbox is always verified (only verified rows get inserted, handlers.rs).
     pub verified: bool,
     pub read: bool,
-    /// MSGR-REPLY-persist (v7): snapshot цитаты, на которую отвечает
-    /// данное сообщение. `None` = не reply. Wire/store byte-symmetric с
-    /// `NodeEvent::LxmfReceived.reply_quote` (live-rx) — Android маппит
-    /// единообразно в `ChatMsg.replyQuote`.
+    /// MSGR-REPLY-persist (v7): snapshot of the quote this message replies to.
+    /// `None` = not a reply. Wire/store byte-symmetric with
+    /// `NodeEvent::LxmfReceived.reply_quote` (live-rx) — Android maps it
+    /// uniformly into `ChatMsg.replyQuote`.
     pub reply_quote: Option<String>,
-    /// MSGR-READ (v8): wall-clock момент применения incoming read-receipt'а
-    /// (`outbox.read_at_ms`). `Some` ⇒ UI рисует ✓✓ blue. `None` ⇒
-    /// не прочитано. Inbox-строки всегда `None` (Min трактует входящие
-    /// как прочитанные при первом открытии чата локально, без штатной
-    /// `inbox.read` колонки в HistoryItem).
+    /// MSGR-READ (v8): wall-clock moment the incoming read receipt was applied
+    /// (`outbox.read_at_ms`). `Some` ⇒ the UI draws ✓✓ blue. `None` ⇒
+    /// unread. Inbox rows are always `None` (Min treats incoming messages
+    /// as read when the chat is first opened locally, without a standard
+    /// `inbox.read` column in HistoryItem).
     pub read_at_ms: Option<i64>,
-    /// MSGR-REACT (v9): sender-set LXMF wire-timestamp (секунды, f64) —
-    /// identifier строки для wire-реакций. UI передаёт в `send_reaction`
-    /// как `target_ts_f64`. `None` = legacy/pre-v8 строка (нельзя
-    /// реагировать). Identical на обеих сторонах (см. MSGR-READ S2).
+    /// MSGR-REACT (v9): sender-set LXMF wire timestamp (seconds, f64) —
+    /// the row identifier for wire reactions. The UI passes it to `send_reaction`
+    /// as `target_ts_f64`. `None` = legacy/pre-v8 row (cannot
+    /// react). Identical on both sides (see MSGR-READ S2).
     pub lxmf_timestamp_f64: Option<f64>,
-    /// MSGR-REACT (v9): emoji реакции ТЕКУЩЕГО устройства (моя). `None`
-    /// если я не реагировал/снял. UI рисует chip под бабблом.
+    /// MSGR-REACT (v9): emoji of the reaction of the CURRENT device (mine). `None`
+    /// if I did not react or removed it. The UI draws a chip under the bubble.
     pub reaction_mine_emoji: Option<String>,
-    /// MSGR-REACT (v9): emoji реакции peer'а. `None` если peer не
-    /// реагировал/снял. UI рисует chip под бабблом.
+    /// MSGR-REACT (v9): emoji of the peer's reaction. `None` if the peer did not
+    /// react or removed it. The UI draws a chip under the bubble.
     pub reaction_theirs_emoji: Option<String>,
-    /// MSGR-EDITDEL (v12): новый text после edit (UTF-8). UI заменяет
-    /// `text` в Bubble + рисует «(ред.)» лейбл. `None` = не редактировалось.
+    /// MSGR-EDITDEL (v12): new text after the edit (UTF-8). The UI replaces
+    /// `text` in the Bubble and draws an "(edited)" label. `None` = not edited.
     pub edit_content: Option<String>,
     pub edit_at_ms: Option<i64>,
-    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ удалено, UI placeholder.
+    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ deleted, the UI shows a placeholder.
     pub deleted_at_ms: Option<i64>,
-    /// MSGR-ATTACH persist (v17): format-тег ("png"/"jpg"). `ChatMsg.imageType`.
-    /// Наличие ⇒ у строки есть картинка (байты грузятся лениво — см. ниже).
+    /// MSGR-ATTACH persist (v17): format tag ("png"/"jpg"). `ChatMsg.imageType`.
+    /// Presence ⇒ the row has an image (bytes are loaded lazily — see below).
     pub image_type: Option<String>,
-    /// MSGR-FILE persist (v17): имя файла-вложения (UTF-8 lossy). `ChatMsg.fileName`.
+    /// MSGR-FILE persist (v17): attachment file name (UTF-8 lossy). `ChatMsg.fileName`.
     pub file_name: Option<String>,
-    /// PROD-ANDROID-ATTACH-RAM: размер картинки в байтах (без чтения blob).
-    /// `history()` БОЛЬШЕ НЕ несёт сами байты (OOM на ≤500 строк) — UI рисует
-    /// placeholder по `image_type`/`image_size` и грузит байты лениво через
-    /// [`NodeApi::attachment_for`]. `None` = картинки нет.
+    /// PROD-ANDROID-ATTACH-RAM: image size in bytes (without reading the blob).
+    /// `history()` NO LONGER carries the bytes themselves (OOM on ≤500 rows) — the UI
+    /// draws a placeholder by `image_type`/`image_size` and loads the bytes lazily via
+    /// [`NodeApi::attachment_for`]. `None` = no image.
     pub image_size: Option<u32>,
-    /// PROD-ANDROID-ATTACH-RAM: размер файла в байтах. См. `image_size`.
+    /// PROD-ANDROID-ATTACH-RAM: file size in bytes. See `image_size`.
     pub file_size: Option<u32>,
 }
 
-/// MSGR-SEARCH: одно совпадение глобального поиска по телам сообщений. Android
-/// группирует/листает по `peer_hash_hex` и открывает чат при тапе; `text` —
-/// расшифрованное тело совпавшего сообщения для превью.
+/// MSGR-SEARCH: one match of the global search over message bodies. Android
+/// groups/pages by `peer_hash_hex` and opens the chat on tap; `text` is the
+/// decrypted body of the matched message for the preview.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct SearchHit {
-    /// inbox.from_hash / outbox.dest_hash, hex (ключ чата, как `HistoryItem`).
+    /// inbox.from_hash / outbox.dest_hash, hex (the chat key, like `HistoryItem`).
     pub peer_hash_hex: String,
-    /// true = моё (outbox), false = входящее (inbox).
+    /// true = mine (outbox), false = incoming (inbox).
     pub mine: bool,
-    /// Расшифрованное тело совпавшего сообщения (UTF-8 lossy) — для превью.
+    /// Decrypted body of the matched message (UTF-8 lossy) — for the preview.
     pub text: String,
-    /// received_at_ms / created_at_ms — UI сортирует/показывает время.
+    /// received_at_ms / created_at_ms — the UI sorts and shows the time.
     pub timestamp_ms: i64,
-    /// Идентификатор строки в чате (`MSGR-READ/REACT`) для перехода к
-    /// конкретному сообщению. `None` = legacy-строка без wire-ts.
+    /// Row identifier in the chat (`MSGR-READ/REACT`) for navigating to the
+    /// specific message. `None` = legacy row without a wire ts.
     pub lxmf_timestamp_f64: Option<f64>,
 }
 
-/// PROD-ANDROID-ATTACH-RAM: лениво загруженные байты вложения одной строки
-/// (`NodeApi::attachment_for`). Картинка ИЛИ файл (одно за раз по UX).
+/// PROD-ANDROID-ATTACH-RAM: lazily loaded attachment bytes of one row
+/// (`NodeApi::attachment_for`). An image OR a file (one at a time per UX).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AttachmentBlob {
     pub image_bytes: Option<Vec<u8>>,
@@ -1388,15 +1391,15 @@ pub struct AttachmentBlob {
     pub file_bytes: Option<Vec<u8>>,
 }
 
-/// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet и
-/// delivered_lxmf схлопываются в Delivered (как live-receipt в NodeViewModel).
+/// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet and
+/// delivered_lxmf collapse into Delivered (as the live receipt in NodeViewModel).
 ///
-/// `OFFLINE-WAIT-NOT-DURABLE`: берёт ПАРУ, а не один статус. «Ждём адресата»
-/// в `outbox.status` не записано и записано быть не может — строка при этом
-/// честно `in_flight`/`pending`; отличает её отметка `waiting_peer_since_ms`.
-/// Пара обязательна в обе стороны: без статуса доставленная строка с
-/// оставшейся отметкой заявила бы ожидание, без отметки ждущая неотличима от
-/// отправляемой — то есть ровно исходный дефект.
+/// `OFFLINE-WAIT-NOT-DURABLE`: takes a PAIR, not a single status. "Waiting for the addressee"
+/// is not recorded in `outbox.status` and cannot be; the row is honestly
+/// `in_flight`/`pending`; the `waiting_peer_since_ms` mark distinguishes it.
+/// The pair is required in both directions: without the status, a delivered row with a
+/// leftover mark would claim waiting; without the mark, a waiting row is indistinguishable
+/// from one being sent — that is, exactly the original defect.
 fn map_status(s: min_store::outbox::Status, waiting_peer_since_ms: Option<i64>) -> MsgStatus {
     use min_store::outbox::Status;
     match s {
@@ -1412,41 +1415,40 @@ fn map_status(s: min_store::outbox::Status, waiting_peer_since_ms: Option<i64>) 
     }
 }
 
-/// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: снять с ожидания сообщения,
-/// написанные при выключенных транспортах, и поставить их в очередь команд
-/// стартующего узла.
+/// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: take off hold the messages
+/// written while transports were off and put them into the command queue of the
+/// starting node.
 ///
-/// **Почему командой, а не отправкой отсюда.** Решение, каким путём едет
-/// сообщение, принимает диспетчер `node_loop`: 1-1 (`channel_id_hex == None`)
-/// уходит secure-MLS и **не имеет** opportunistic-фолбэка (PQ-BODY-1 P1b),
-/// channel-пост идёт прежним путём. Копия этого решения здесь разошлась бы с
-/// оригиналом на ближайшей правке; первая версия этой правки ровно так и
-/// увела 1-1 мимо secure-роутинга — сообщение уходило в эфир, а адресат его
-/// не видел.
+/// **Why as a command, not a send from here.** The decision of which path the
+/// message takes is made by the `node_loop` dispatcher: 1-1 (`channel_id_hex == None`)
+/// goes via secure MLS and **has no** opportunistic fallback (PQ-BODY-1 P1b);
+/// a channel post takes the old path. A copy of this decision here would diverge from the
+/// original at the next edit; the first version of this fix did exactly that and
+/// sent 1-1 past secure routing — the message went out over the air and the addressee
+/// did not see it.
 ///
-/// **Почему DELETE до `try_send`.** Индекс `send_id` уникален; send-путь
-/// заведёт свою строку под тем же идентификатором, и оставленная запись
-/// упёрлась бы в constraint — сообщение молча не сохранилось бы. Обратный
-/// порядок стоил бы дубля в ленте у каждого сообщения.
+/// **Why DELETE before `try_send`.** The `send_id` index is unique; the send path
+/// will create its own row under the same identifier, and a leftover record would
+/// hit a constraint — the message would silently not be saved. The reverse order would cost a
+/// duplicate in every message's feed.
 ///
-/// `AWAITING-TRANSPORT-DRAIN-CAP-64`: перенесено в `min_node::node_loop`
-/// (`min-node/src/node.rs::drain_awaiting_transport_at_startup`) — узел сам
-/// владеет `store` и диспетчером, разбор идёт напрямую через `handle_command`
-/// внутри `min-node`, минуя канал команд, и предела `COMMANDS_BUFFER`
-/// (64 строки) больше нет. Абзац — надгробие удалённой отсюда функции
-/// `drain_awaiting_transport`: поиск по её имени приводит сюда, к новому месту.
+/// `AWAITING-TRANSPORT-DRAIN-CAP-64`: moved into `min_node::node_loop`
+/// (`min-node/src/node.rs::drain_awaiting_transport_at_startup`) — the node itself
+/// owns `store` and the dispatcher, the processing goes directly through `handle_command`
+/// inside `min-node`, bypassing the command channel, and the `COMMANDS_BUFFER` limit
+/// (64 rows) no longer applies. This paragraph is a tombstone for the function removed from here:
+/// `drain_awaiting_transport`: a search by its name leads here, to the new location.
 ///
-/// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: отдать узлу сообщения
-/// MLS-групп, написанные при выключенных транспортах.
+/// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: hand the node the messages of
+/// MLS groups written while transports were off.
 ///
-/// Строка не удаляется, а лишь теряет пометку — как и у roster-постов.
-/// Удаление напрашивалось (узел на отправке пишет свою строку истории,
-/// `group_inbox_insert` с `mine = 1`, и две одинаковых были бы поломкой), но
-/// **замер 2026-09-03 его отверг**: до этой записи у узла четыре ранних
-/// выхода, и один из них — `no known members yet (pending invites)`, то есть
-/// «группа из одного», названный срез v1. На той сцене удаление давало
-/// `group_history` = 0 строк вместо 1: ровно ту потерю, ради которой строка и
-/// заводилась.
+/// The row is not deleted, only loses its marker — as with roster posts.
+/// Deletion was tempting (the node writes its own history row on send,
+/// `group_inbox_insert` with `mine = 1`, and two identical ones would be a bug), but
+/// **the measurement of 2026-09-03 rejected it**: before this write the node has four early
+/// exits, one of which is `no known members yet (pending invites)`, that is, a
+/// "one-member group", the v1 slice named. On that scene deletion gave
+/// `group_history` = 0 rows instead of 1: exactly the loss the row was created to prevent.
 ///
 /// `GROUP-HISTORY-DOUBLE-ROW-ON-DRAINED-POST`: the marker is NOT taken off
 /// here. The node's `SendGroupMessage` arm does it, and the fact that a marker
@@ -1470,8 +1472,8 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
     let mut sent = 0usize;
     for entry in entries {
         let Some(send_id) = entry.pending_send_id.clone() else {
-            // Выборка идёт по `pending_send_id IS NOT NULL`, так что сюда не
-            // попасть; молчать всё равно нельзя — строка застряла бы навсегда.
+            // The query selects by `pending_send_id IS NOT NULL`, so this cannot be reached;
+            // staying silent is still wrong — the row would be stuck forever.
             tracing::warn!(
                 group_inbox_id = entry.id,
                 "ждущая строка группы без идентификатора — пропуск"
@@ -1484,7 +1486,7 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
             plaintext: entry.plaintext,
         };
         if commands_tx.try_send(cmd).is_err() {
-            // Строка не снята — уйдёт следующим стартом узла.
+            // The row is not cleared — it goes out on the node's next start.
             tracing::warn!(
                 sent,
                 total,
@@ -1497,22 +1499,22 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
     tracing::info!(sent, total, "разобраны ждущие сообщения групп");
 }
 
-/// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: разослать посты каналов и
-/// roster-групп, написанные при выключенных транспортах.
+/// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: broadcast the posts of channels and
+/// roster groups written while transports were off.
 ///
-/// Команды строит [`build_roster_post_commands`] — тот же экземпляр решения
-/// «чья ветка», которым пользуется [`NodeApi::roster_post`]. `send_id` у копий
-/// новые: сколько их будет, знает только состав участников на момент возврата
-/// сети, и знать это заранее нельзя.
+/// The commands are built by [`build_roster_post_commands`] — the same instance of the
+/// "whose branch" decision used by [`NodeApi::roster_post`]. The `send_id`s of the copies
+/// are new: only the member list at the moment the network returns knows how many there
+/// will be, and that cannot be known in advance.
 ///
-/// Пометка снимается `UPDATE`, а не удалением строки: свою копию roster-поста
-/// узел не пишет (`roster_post_insert` вызывается только на входящий пост), и
-/// удаление стёрло бы единственный экземпляр написанного.
+/// The mark is cleared with an `UPDATE`, not by deleting the row: the node does not write
+/// its own copy of the roster post (`roster_post_insert` is called only for an incoming post),
+/// and deletion would erase the only instance of what was written.
 ///
-/// Пометка снимается и когда рассылать некому (roster из одного владельца):
-/// это ровно тот исход, который онлайн-`roster_post` отдаёт как `Ok` с пустым
-/// fan-out'ом. Оставить пост ждущим значило бы показывать «ожидает сети» до
-/// первого участника.
+/// The mark is also cleared when there is no one to send to (a roster of a single owner):
+/// that is exactly the outcome the online `roster_post` returns as `Ok` with an empty
+/// fan-out. Leaving the post waiting would mean showing "waiting for the network" until the
+/// first member.
 fn drain_pending_roster_posts(
     store: &min_store::Store,
     me: &PrivateIdentity,
@@ -1572,7 +1574,7 @@ fn drain_pending_roster_posts(
             enqueued += 1;
         }
         if enqueued == 0 && wanted > 0 {
-            // Ни одна копия не поставилась — пост остаётся ждущим целиком.
+            // No copy was enqueued — the post stays waiting as a whole.
             tracing::warn!(
                 sent,
                 total,
@@ -1581,9 +1583,9 @@ fn drain_pending_roster_posts(
             break;
         }
         if enqueued < wanted {
-            // Частичный успех оставляем успехом — как это делает
-            // `roster_post` (HUNT-C5): повторная рассылка ВСЕМ дала бы дубли
-            // тем, кому копия уже ушла.
+            // Partial success is kept as success, the way
+            // `roster_post` does it (HUNT-C5): re-sending to ALL would give duplicates
+            // to those who already received their copy.
             tracing::warn!(
                 enqueued,
                 wanted,
@@ -1600,37 +1602,37 @@ fn drain_pending_roster_posts(
     tracing::info!(sent, total, "разобраны ждущие посты roster'ов");
 }
 
-/// Одна готовая копия roster-поста: команда плюс то, что о ней нужно знать
-/// отправляющему (идентификатор для квитанции и адресат для «кому не ушло»).
+/// One ready copy of a roster post: the command plus what the sender needs to know about it
+/// (the identifier for the receipt and the addressee for "not delivered to whom").
 struct RosterPostCopy {
     send_id: String,
-    /// LXMF dest-hash получателя этой копии — по нему UI резолвит имя, когда
-    /// копия не поставилась в очередь команд.
+    /// LXMF dest-hash of this copy's recipient — the UI resolves the name by it when
+    /// the copy was not enqueued to the command channel.
     dest_hash: [u8; ADDRESS_LEN],
     cmd: CoreCommand,
 }
 
-/// Я ли владелец этого roster'а. Роль хранится локально, но сверяется с
-/// `owner_identity` строки: одного `my_role` мало, если roster переписали.
+/// Whether I am the owner of this roster. The role is stored locally but is checked against the
+/// row's `owner_identity`: `my_role` alone is not enough if the roster was rewritten.
 fn roster_am_owner(row: &min_store::roster::RosterRow, priv_id: &PrivateIdentity) -> bool {
     row.my_role == RosterRole::Owner && row.owner_identity == priv_id.public_hybrid_bytes()
 }
 
-/// Команды одной публикации в roster: у владельца — по копии каждому
-/// участнику кроме себя (`rel_from = None`, владелец и есть автор), у
-/// участника — одна копия владельцу с `rel_from = свой Ed25519`, которую
-/// владелец потом ретранслирует остальным (`prepare_relay_packets`, G-S1).
-/// Пустой результат ⇒ раздавать некому: roster состоит из одного владельца.
+/// Commands for one publication to the roster: for the owner — one copy to each
+/// member except itself (`rel_from = None`, the owner is the author); for a
+/// member — one copy to the owner with `rel_from = its own Ed25519`, which the
+/// owner then relays to the others (`prepare_relay_packets`, G-S1).
+/// An empty result ⇒ there is no one to deliver to: the roster consists of one owner.
 ///
-/// Вынесено из [`NodeApi::roster_post`] ради ОДНОГО экземпляра решения «чья
-/// ветка». `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: те же команды строит
-/// startup-drain для постов, написанных без транспорта, и вторая копия этого
-/// решения разошлась бы с первой на ближайшей правке — ровно так первая
-/// версия `drain_awaiting_transport` увела 1-1 мимо secure-роутинга.
+/// Extracted from [`NodeApi::roster_post`] for the sake of ONE instance of the decision "whose
+/// branch". `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: the same commands are built by the
+/// startup drain for posts written without transport, and a second copy of this decision would
+/// diverge from the first at the next edit — exactly how the first version of
+/// `drain_awaiting_transport` sent 1-1 past secure routing.
 ///
-/// G-S1: `rel_from` — 32B Ed25519 verifying-key участника (ровно 64 hex).
-/// Hybrid-байты владельца сюда НЕ годятся: `parse_rel_from_slice` отбросил бы
-/// их по длине, и атрибуция терялась бы безмолвно.
+/// G-S1: `rel_from` — the 32B Ed25519 verifying key of the member (exactly 64 hex).
+/// The owner's hybrid bytes do NOT fit here: `parse_rel_from_slice` would reject them
+/// by length, and the attribution would be lost silently.
 fn build_roster_post_commands(
     store: &min_store::Store,
     priv_id: &PrivateIdentity,
@@ -1680,8 +1682,8 @@ fn build_roster_post_commands(
     }
 }
 
-/// Сторона Link-сессии. Сейчас узел эмитит только Responder
-/// (initiator-side keepalive не wired).
+/// Side of the Link session. Right now the node emits only Responder
+/// (initiator-side keepalive is not wired).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum LinkRole {
     Initiator,
@@ -1697,8 +1699,8 @@ impl From<CoreLinkRole> for LinkRole {
     }
 }
 
-/// FFI-зеркало `min_packet::ProofKind`. `Packet` — Layer-3 receipt (узел получил
-/// и расшифровал), `Lxmf` — application-level (LXMF-парсер + verify прошли).
+/// FFI mirror of `min_packet::ProofKind`. `Packet` — Layer-3 receipt (the node received
+/// and decrypted), `Lxmf` — application level (the LXMF parser + verify passed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiProofKind {
     Packet,
@@ -1714,25 +1716,26 @@ impl From<CoreProofKind> for FfiProofKind {
     }
 }
 
-/// FFI-зеркало `min_node::SendStatus`. `Delivered` приходит дважды —
-/// отдельно для Packet и Lxmf PROOF. Caller может игнорировать Packet-вариант,
-/// если интересует только финальный application-ack.
+/// FFI mirror of `min_node::SendStatus`. `Delivered` arrives twice —
+/// separately for the Packet and Lxmf PROOF. The caller may ignore the Packet variant
+/// if it is interested only in the final application ack.
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum SendStatus {
     Queued,
     Resolving,
     Sending,
-    /// Конверт принят propagation-нодой на хранение (её прикладной вердикт,
-    /// НЕ транспортный proof). Терминальный статус офлайн-пути: следующего
-    /// события по этой строке не будет — вручение адресату отправителю не
-    /// сообщает никто.
+    /// The envelope was accepted by the propagation node for storage (its application verdict,
+    /// NOT a transport proof). A terminal status of the offline path: no further
+    /// event for this row will come: no one tells the sender about the hand-over
+    /// to the addressee.
     StoredOnNode,
-    /// `PREKEY-NO-USER-SURFACE`: прямой путь не сложился, офлайн-плечо не
-    /// собралось — письмо ждёт возвращения адресата. Не ошибка и не конец:
-    /// строка живёт в очереди до `queue_ttl_secs` (7 суток) и уедет сама.
-    /// UI обязан отличать это от `Sending`: раньше оба выглядели часами «в
-    /// пути», и разницы между «отправляем прямо сейчас» и «ждём неделю» у
-    /// пользователя не было.
+    /// `PREKEY-NO-USER-SURFACE`: the direct path did not come together, the offline leg did not
+    /// come together either — the mail waits for the addressee to return.
+    /// Not an error and not an end:
+    /// the row lives in the queue until `queue_ttl_secs` (7 days) and goes out by itself.
+    /// The UI must distinguish this from `Sending`: previously both looked like hours "in
+    /// transit", and the user saw no difference between "sending right now" and
+    /// "waiting a week".
     WaitingForPeer,
     Delivered {
         kind: FfiProofKind,
@@ -1756,18 +1759,18 @@ impl From<CoreSendStatus> for SendStatus {
     }
 }
 
-/// MSGR-ATTACH/FILE R4b: одно вложение для FFI/Kotlin. Для image
-/// `name` = тип ("png"/"jpg"/"webp"); для файла `name` = имя файла.
-/// `bytes` — сырой контент (Kotlin `ByteArray`).
+/// MSGR-ATTACH/FILE R4b: one attachment for FFI/Kotlin. For an image,
+/// `name` = type ("png"/"jpg"/"webp"); for a file, `name` = file name.
+/// `bytes` — raw content (Kotlin `ByteArray`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Attachment {
     pub name: String,
     pub bytes: Vec<u8>,
 }
 
-/// Шаг 6 S3: outbound BLE-чанк ИЗ ядра К Kotlin-радио. Kotlin
-/// long-poll'ит `recv_ble_outbound` и пишет `chunk` пиру `to`
-/// (identity-hash шириной `ADDRESS_LEN` = 24 байта, D2) через GATT.
+/// Step 6 S3: outbound BLE chunk FROM the core TO the Kotlin radio. Kotlin
+/// long-polls `recv_ble_outbound` and writes `chunk` to the peer `to`
+/// (identity hash of width `ADDRESS_LEN` = 24 bytes, D2) over GATT.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct BleOutboundChunk {
     pub to: Vec<u8>,
@@ -1776,13 +1779,13 @@ pub struct BleOutboundChunk {
 
 // ──────────────── ROSTER R-S3: FFI-shapes (MSGR-CHANNEL/GROUP) ────────────────
 
-/// Mirror `min_store::roster::RosterPolicy` для UniFFI.
+/// Mirror of `min_store::roster::RosterPolicy` for UniFFI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiRosterPolicy {
     Group,
 }
 
-/// Mirror `min_store::roster::RosterRole` для UniFFI.
+/// Mirror of `min_store::roster::RosterRole` for UniFFI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiRosterRole {
     Owner,
@@ -1790,26 +1793,26 @@ pub enum FfiRosterRole {
     Member,
 }
 
-/// Возврат `roster_create` — id + invite-blob (caller-стороне сразу есть что
-/// отдать в QR-share, без отдельного `roster_share` вызова).
+/// Return value of `roster_create` — the id and the invite blob, so the caller has right away
+/// something to hand to QR share, without a separate `roster_share` call).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RosterCreatedInfo {
     pub roster_id_hex: String,
     pub invite_bytes: Vec<u8>,
 }
 
-/// Запись roster'а для FFI/UI.
+/// Roster record for FFI/UI.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RosterInfo {
     pub roster_id_hex: String,
-    /// Hex hybrid-identity владельца: [`min_identity::HYBRID_PUBLIC_LEN`] байт
-    /// (X25519 ‖ Ed25519 ‖ ML-DSA-65 pub) = 4032 символа. Ключевой материал,
-    /// **не адрес** — адресовать owner'а этим нельзя, см.
+    /// Hex hybrid identity of the owner: [`min_identity::HYBRID_PUBLIC_LEN`] bytes
+    /// (X25519 ‖ Ed25519 ‖ ML-DSA-65 pub) = 4032 characters. Key material,
+    /// **not an address** — you cannot address the owner with it, see
     /// [`RosterInfo::owner_dest_hash_hex`].
     pub owner_identity_hex: String,
-    /// ROSTER-DESTHASH: LXMF delivery-dest владельца ([`ADDRESS_LEN`] байт,
-    /// hex) — **адрес**, на который уходит `send_roster_leave`. Считает Rust
-    /// ([`lxmf_dest_hash_hex`]); UI берёт готовым и ничего не пересчитывает.
+    /// ROSTER-DESTHASH: the owner's LXMF delivery dest ([`ADDRESS_LEN`] bytes,
+    /// hex) — the **address** that `send_roster_leave` goes to. Computed by Rust
+    /// ([`lxmf_dest_hash_hex`]); the UI takes it ready-made and recomputes nothing.
     pub owner_dest_hash_hex: String,
     pub name: String,
     pub policy: FfiRosterPolicy,
@@ -1818,47 +1821,48 @@ pub struct RosterInfo {
     pub joined_at_ms: i64,
 }
 
-/// Запись участника roster'а.
+/// Roster member record.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RosterMemberInfo {
-    /// Hex hybrid-identity участника: [`min_identity::HYBRID_PUBLIC_LEN`] байт
-    /// = 4032 символа. Ключевой материал, **не адрес**; для адресации есть
+    /// Hex hybrid identity of the member: [`min_identity::HYBRID_PUBLIC_LEN`] bytes
+    /// = 4032 characters. Key material, **not an address**; for addressing there is
     /// [`RosterMemberInfo::member_dest_hash_hex`].
     pub member_identity_hex: String,
-    /// ROSTER-DESTHASH: LXMF delivery-dest участника ([`ADDRESS_LEN`] байт,
-    /// hex) — **адрес**, на который уходит `send_roster_remove`. Считает Rust
-    /// ([`lxmf_dest_hash_hex`]); UI берёт готовым и ничего не пересчитывает.
+    /// ROSTER-DESTHASH: the member's LXMF delivery dest ([`ADDRESS_LEN`] bytes,
+    /// hex) — the **address** that `send_roster_remove` goes to. Computed by Rust
+    /// ([`lxmf_dest_hash_hex`]); the UI takes it ready-made and recomputes nothing.
     pub member_dest_hash_hex: String,
     pub role: FfiRosterRole,
     pub added_at_ms: i64,
 }
 
-/// HUNT-C5: результат [`NodeApi::roster_post`] owner-fan-out'а.
+/// HUNT-C5: result of the owner fan-out of [`NodeApi::roster_post`].
 ///
-/// `send_ids` — по одному на успешно поставленную в очередь отправку (caller
-/// коррелирует с `SendReceipt`). `skipped_members` — **LXMF dest_hash** (hex,
-/// 48 символов = `ADDRESS_LEN` 24 байта) участников, которым fan-out НЕ поставился из-за переполнения
-/// command-буфера (`try_send` Full): пост до них не дошёл и авто-ретрая нет ⇒
-/// UI резолвит имя по dest_hash и показывает «кому не доставлено»
-/// (`HUNT-C5-residual`). Пусто = доставлено всем. Member-side пост (не-owner)
-/// всегда даёт `skipped_members` пустым (одна отправка owner'у; частичного
-/// fan-out там нет).
+/// `send_ids` — one per send successfully enqueued (the caller
+/// correlates with `SendReceipt`). `skipped_members` — **LXMF dest_hash** (hex,
+/// 48 characters = `ADDRESS_LEN` 24 bytes) of the members the fan-out did NOT reach because
+/// the command buffer was full (`try_send` Full): the post did not reach them, and
+/// there is no retry ⇒
+/// the UI resolves the name by dest_hash and shows "who did not get it"
+/// (`HUNT-C5-residual`). Empty = delivered to everyone. A member-side post (non-owner)
+/// always gives an empty `skipped_members` (a single send to the owner; there is no partial
+/// fan-out there).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RosterPostOutcome {
     pub send_ids: Vec<String>,
     pub skipped_members: Vec<String>,
 }
 
-/// GROUP-ROLES S7: одна `(member, role)` пара в [`NodeEvent::GroupRolesSnapshot`].
-/// `dest_hash_hex` — LXMF dest-hash члена (hex, lowercase); `role` —
-/// стабильный wire-байт `Role::to_u8` (0=Owner/1=Admin/2=Member).
+/// GROUP-ROLES S7: one `(member, role)` pair in [`NodeEvent::GroupRolesSnapshot`].
+/// `dest_hash_hex` — the member's LXMF dest-hash (hex, lowercase); `role` —
+/// the stable wire byte `Role::to_u8` (0=Owner/1=Admin/2=Member).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct GroupMemberRole {
     pub dest_hash_hex: String,
     pub role: u8,
 }
 
-/// R-S4: один persisted channel-post (history hydrate для UI-4).
+/// R-S4: one persisted channel post (history hydrate for UI-4).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ChannelPostInfo {
     pub roster_id_hex: String,
@@ -1866,8 +1870,8 @@ pub struct ChannelPostInfo {
     pub content: String,
     pub lxmf_timestamp_f64: f64,
     pub received_at_ms: i64,
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: `true` ⇒ пост написан при
-    /// выключенных транспортах и ещё не разослан. См. [`GroupHistoryItem::pending`].
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: `true` ⇒ the post was written while
+    /// transports were off and has not yet been broadcast. See [`GroupHistoryItem::pending`].
     pub pending: bool,
 }
 
@@ -1892,24 +1896,24 @@ pub struct DiscoveredChannelInfo {
     pub owner_lxmf_hex: Option<String>,
 }
 
-/// FFI-уровневое событие. Аналог `min_node::NodeEvent` с UTF-8 lossy
-/// decoded строками вместо `Vec<u8>` (Kotlin work с `String` приятнее).
+/// FFI-level event. An analogue of `min_node::NodeEvent` with UTF-8 lossy
+/// decoded strings instead of `Vec<u8>` (Kotlin works with `String` more pleasantly).
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum NodeEvent {
     AnnounceReceived {
         destination_hash_hex: String,
-        /// ANNOUNCE-A5: `null`, пока PQ-бандл пира не подтянут — слим-визитка
-        /// ML-DSA-ключа не несёт, а без него адрес не пересчитывается.
-        /// Контакт идентифицируется `destination_hash_hex`, он есть всегда.
+        /// ANNOUNCE-A5: `null` until the peer's PQ bundle is fetched — the slim card
+        /// carries no ML-DSA key, and without it the address cannot be recomputed.
+        /// The contact is identified by `destination_hash_hex`, which is always present.
         identity_hash_hex: Option<String>,
-        /// `app_data` reference RNS, обычно — отображаемое имя узла.
-        /// MSGR-PROFILE: декодированное display-name пира (из profile-v1
-        /// app_data либо legacy plain-name fallback). Kotlin кладёт в
+        /// RNS `app_data` reference, usually the node's display name.
+        /// MSGR-PROFILE: the peer's decoded display name (from profile-v1
+        /// app_data or the legacy plain-name fallback). Kotlin puts it in
         /// `ContactStore.cachedName`.
         app_data: String,
-        /// MSGR-PROFILE: статус пира из announce (profile-v1). Пуст, если
-        /// пир не задал статус или прислал legacy plain-name announce.
-        /// Kotlin кладёт в `ContactStore.cachedStatus`.
+        /// MSGR-PROFILE: the peer's status from the announce (profile-v1). Empty if
+        /// the peer set no status or sent a legacy plain-name announce.
+        /// Kotlin puts it in `ContactStore.cachedStatus`.
         status_text: String,
         /// A wrapped node's current address, if its announce
         /// named one. Android probes it ([`probe_node`]) before rewriting the
@@ -1922,19 +1926,19 @@ pub enum NodeEvent {
         title: String,
         content: String,
         verified: bool,
-        /// MSGR-REPLY R2: цитата-сниппет (`None` = обычное сообщение).
+        /// MSGR-REPLY R2: quote snippet (`None` = an ordinary message).
         reply_quote: Option<String>,
-        /// MSGR-ATTACH R4b: изображение (`name`=тип). `None` нет.
+        /// MSGR-ATTACH R4b: image (`name`=type). `None` means none.
         image: Option<Attachment>,
-        /// MSGR-FILE R4b: файлы-вложения (`name`=имя файла).
+        /// MSGR-FILE R4b: file attachments (`name`=file name).
         files: Vec<Attachment>,
-        /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ сообщение
-        /// пришло через Resource-over-Link (крупное вложение). Android
-        /// сохраняет в `ChatMsg.rhashHex` и матчит против
-        /// `ResourceReceiveProgress.rhash_hex` для отрисовки прогресс-бара.
+        /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ the message
+        /// arrived via Resource-over-Link (a large attachment). Android
+        /// saves it into `ChatMsg.rhashHex` and matches it against
+        /// `ResourceReceiveProgress.rhash_hex` to draw the progress bar.
         resource_rhash_hex: Option<String>,
-        /// UX-D-3: пакет шёл через ретрансляторы (transport hops > 0).
-        /// Android рисует «↔↔» иконку на bubble.
+        /// UX-D-3: the packet travelled through relays (transport hops > 0).
+        /// Android draws a "↔↔" icon on the bubble.
         via_relay: bool,
     },
     PeerConnected {
@@ -1943,78 +1947,78 @@ pub enum NodeEvent {
     PeerDisconnected {
         addr: String,
     },
-    /// Link-сессия установлена. Сейчас всегда `role=Responder` (initiator
-    /// keepalive не wired — известный лимит Phase 2, задача Task #31).
+    /// Link session established. Right now it is always `role=Responder` (initiator-side
+    /// keepalive is not wired — a known Phase 2 limit, Task #31).
     LinkEstablished {
         link_id_hex: String,
         role: LinkRole,
     },
-    /// G7: initiator идентифицировался через LINK_IDENTIFY proof. UI/app может
-    /// lock'нуть TOFU-binding (carry — UI consumer не wired).
+    /// G7: the initiator identified itself via a LINK_IDENTIFY proof. UI/app may
+    /// lock the TOFU binding (carry — UI consumer not wired).
     LinkIdentified {
         link_id_hex: String,
         /// X25519_pub(32) ‖ Ed25519_pub(32) — 128 hex chars.
         pubkey64_hex: String,
     },
-    /// Прогресс/итог исходящего LXMF (Stage-4 Phase 3a). `send_id` ↔
-    /// строка, возвращённая из `send_lxmf()`.
+    /// Progress/result of an outgoing LXMF (Stage-4 Phase 3a). `send_id` ↔
+    /// the row returned from `send_lxmf()`.
     SendReceipt {
         send_id: String,
         status: SendStatus,
     },
-    /// A-S4c2: PQXDH→MLS secure session с пиром установлен. UI поднимает
-    /// shield (A-S4d). `dest_hex` = LXMF dest пира в hex.
+    /// A-S4c2: PQXDH→MLS secure session with the peer established. The UI raises the
+    /// shield (A-S4d). `dest_hex` = the peer's LXMF dest in hex.
     SecureSessionEstablished {
         dest_hex: String,
         role: LinkRole,
     },
-    /// A-S4c2: secure session НЕ установлен (timeout/identity-binding/
-    /// MLS-error/LP rejected). UI снимает «устанавливается…».
+    /// A-S4c2: the secure session was NOT established (timeout/identity-binding/
+    /// MLS error/LP rejected). The UI removes "establishing…".
     SecureSessionFailed {
         dest_hex: String,
         reason: String,
     },
-    /// MSGR-ATTACH-progress: прогресс отправки крупного вложения
+    /// MSGR-ATTACH-progress: send progress of a large attachment
     /// (Resource-over-Link, sender-side). `progress ∈ [0.0..1.0]`. UI
-    /// показывает LinearProgressIndicator в Bubble отправителя.
+    /// shows a LinearProgressIndicator in the sender's Bubble.
     ResourceSendProgress {
         send_id: String,
         progress: f32,
     },
-    /// MSGR-ATTACH-progress-rx: прогресс ПРИЁМА крупного вложения
+    /// MSGR-ATTACH-progress-rx: RECEIVE progress of a large attachment
     /// (Resource-over-Link, recipient-side). `progress ∈ [0.0..1.0]`.
-    /// У receiver'а нет send_id, ключ = `rhash_hex` (32 hex chars).
-    /// UI рисует placeholder при первом событии, удаляет при следующем
-    /// LxmfReceived от того же source (когда payload собрался).
+    /// The receiver has no send_id; the key is `rhash_hex` (32 hex chars).
+    /// The UI draws a placeholder on the first event and removes it on the next
+    /// LxmfReceived from the same source (when the payload has assembled).
     ResourceReceiveProgress {
         rhash_hex: String,
         progress: f32,
     },
-    /// MSGR-READ: incoming read-receipt применён — UI должен пометить
-    /// outbox-сообщения к `peer_hash_hex` с `lxmf_timestamp <=
-    /// read_to_f64` как прочитанные (✓✓ blue в Bubble). `count` =
-    /// число помеченных строк (0 = idempotent re-mark).
+    /// MSGR-READ: an incoming read receipt was applied — the UI must mark the
+    /// outbox messages for `peer_hash_hex` with `lxmf_timestamp <=
+    /// read_to_f64` as read (✓✓ blue in the Bubble). `count` =
+    /// the number of marked rows (0 = idempotent re-mark).
     ReadReceiptApplied {
         peer_hash_hex: String,
         read_to_f64: f64,
         count: u64,
     },
-    /// MSGR-REACT (fresh-outbox-ts fix): сразу после `outbox_set_lxmf_
-    /// timestamp` UI получает Rust-exact wire-ts свежеотправленного
-    /// сообщения. UI патчит `ChatMsg.lxmfTimestampF64` по `send_id` —
-    /// после этого React на свеже-отправленное (peer→моё И self-react)
-    /// работает live без рестарта app.
+    /// MSGR-REACT (fresh-outbox-ts fix): right after `outbox_set_lxmf_
+    /// timestamp` the UI receives the Rust-exact wire ts of the freshly sent
+    /// message. The UI patches `ChatMsg.lxmfTimestampF64` by `send_id` —
+    /// after that, reactions to the freshly sent message (peer→mine AND self-react)
+    /// work live without an app restart.
     OutboxLxmfTimestampSet {
         send_id: String,
         ts_f64: f64,
     },
-    /// MSGR-REACT: реакция применена к outbox/inbox-строке — UI рисует
-    /// emoji-чип под бабблом с `lxmf_timestamp == target_ts_f64`.
-    /// `side` определяет какой slot: Mine (наша реакция, local-echo
-    /// SendReaction либо чужая в редком self-react кейсе) либо Theirs
-    /// (peer'ова). `emoji=""` ⇒ unreact (UI убирает чип). `count`=0 ⇒
-    /// store не нашёл target_ts (legacy/pre-v9 row); UI обычно показывает
-    /// оптимистично.
+    /// MSGR-REACT: a reaction was applied to an outbox/inbox row — the UI draws
+    /// an emoji chip under the bubble with `lxmf_timestamp == target_ts_f64`.
+    /// `side` determines the slot: Mine (our reaction, local echo
+    /// SendReaction, or someone else's in the rare self-react case) or Theirs
+    /// (the peer's). `emoji=""` ⇒ unreact (the UI removes the chip). `count`=0 ⇒
+    /// the store did not find the target_ts (legacy/pre-v9 row); the UI usually
+    /// shows it optimistically.
     ReactionApplied {
         peer_hash_hex: String,
         target_ts_f64: f64,
@@ -2022,27 +2026,27 @@ pub enum NodeEvent {
         side: ReactionSide,
         count: u64,
     },
-    /// MSGR-CHANNEL C-S2: принят channel-post. `source_hash_hex` =
-    /// dest-hash owner'а (verified sender == roster.owner_identity на
-    /// Rust-стороне). UI рисует пост в roster-view (НЕ в DM). Empty
-    /// content = legal post (Telegram-стиль: один эмодзи может быть
-    /// «фото»+caption-only — пока не поддерживаем). content = UTF-8
-    /// текст; стрипнутые из verified=false помещаются СЮДА не попадают
-    /// (LxmfOutcome::from_parsed обнуляет channel_id для !verified).
+    /// MSGR-CHANNEL C-S2: a channel post was accepted. `source_hash_hex` =
+    /// the owner's dest-hash (verified sender == roster.owner_identity on the
+    /// Rust side). The UI draws the post in the roster view (NOT in a DM). Empty
+    /// content = a legal post (Telegram style: a single emoji may be a
+    /// "photo" + caption-only — not supported yet). content = UTF-8
+    /// text; posts stripped of verified=false do NOT land HERE
+    /// (LxmfOutcome::from_parsed zeroes channel_id for !verified).
     ChannelPostReceived {
         roster_id_hex: String,
         source_hash_hex: String,
         timestamp_unix: f64,
         content: String,
-        /// MSGR-GROUP G-S1: hex Ed25519 pubkey оригинального автора если
-        /// post пришёл через owner-relay (group-policy). UI рисует «Bob:».
-        /// `None` для прямых owner-постов / каналов.
+        /// MSGR-GROUP G-S1: hex Ed25519 pubkey of the original author if the
+        /// post arrived via owner-relay (group policy). The UI draws "Bob:".
+        /// `None` for direct owner posts / channels.
         relayed_from_hex: Option<String>,
     },
-    /// MSGR-EDITDEL B3: peer редактирует своё сообщение к нам. UI обновляет
-    /// Bubble с `lxmf_timestamp_f64 == target_ts_f64` от `peer_hash_hex`:
-    /// заменить text на `new_content` + показать «(ред.)» лейбл.
-    /// `count`=0 ⇒ store не нашёл target (legacy/pre-v12 row).
+    /// MSGR-EDITDEL B3: the peer edits its message to us. The UI updates the
+    /// Bubble with `lxmf_timestamp_f64 == target_ts_f64` from `peer_hash_hex`:
+    /// replace the text with `new_content` and show the "(edited)" label.
+    /// `count`=0 ⇒ the store did not find the target (legacy/pre-v12 row).
     EditApplied {
         peer_hash_hex: String,
         target_ts_f64: f64,
@@ -2050,76 +2054,76 @@ pub enum NodeEvent {
         edit_at_ms: i64,
         count: u64,
     },
-    /// MSGR-EDITDEL B3: peer удаляет своё сообщение к нам. UI заменяет
-    /// Bubble placeholder'ом «(удалено)»; original content всё ещё в
-    /// store (carry — tombstone-wipe возможен позже).
+    /// MSGR-EDITDEL B3: the peer deletes its message to us. The UI replaces the
+    /// Bubble with a placeholder "(deleted)"; the original content is still in the
+    /// store (carry — a tombstone wipe is possible later).
     DeleteApplied {
         peer_hash_hex: String,
         target_ts_f64: f64,
         deleted_at_ms: i64,
         count: u64,
     },
-    /// MSGR-TYPING: peer прислал typing-marker. UI показывает «X печатает…»
-    /// 8 секунд; каждый новый event продлевает таймер. Verified-only.
+    /// MSGR-TYPING: the peer sent a typing marker. The UI shows "X is typing…"
+    /// for 8 seconds; each new event extends the timer. Verified-only.
     TypingReceived {
         peer_hash_hex: String,
     },
-    /// SCRSEC-2 A: peer прислал screen-policy. UI персистит per-conversation
-    /// и FLAG_SECURE'ит экран чата с этим пиром. Verified-only.
+    /// SCRSEC-2 A: the peer sent a screen policy. The UI persists it per conversation
+    /// and FLAG_SECUREs the chat screen with this peer. Verified-only.
     ScreenPolicyReceived {
         peer_hash_hex: String,
         no_screenshot: bool,
-        /// FWD-POLICY (единица 15): второй флаг того же policy-сообщения —
-        /// peer просит не выносить его сообщения из чата. UI прячет действия,
-        /// которые копируют чужое сообщение наружу (сегодня это «Сохранить в
-        /// избранное»). Старый клиент флага не шлёт ⇒ `false`.
+        /// FWD-POLICY (item 15): the second flag of the same policy message —
+        /// the peer asks not to take its messages out of the chat. The UI hides actions
+        /// that copy someone else's message outward (today that is "Save to
+        /// favourites"). An old client does not send the flag ⇒ `false`.
         no_forward: bool,
     },
-    /// MSGR-PROFILE (единица 16): peer прислал свой микро-аватар (WebP,
-    /// ≤ `min_lxmf::MAX_AVATAR_BYTES`). UI кладёт его в карточку контакта и
-    /// рисует вместо инициала. Verified-only.
+    /// MSGR-PROFILE (item 16): the peer sent its micro-avatar (WebP,
+    /// ≤ `min_lxmf::MAX_AVATAR_BYTES`). The UI puts it on the contact card and
+    /// draws it instead of the initial. Verified-only.
     AvatarReceived {
         peer_hash_hex: String,
         avatar: Vec<u8>,
     },
-    /// SCRSEC-2 уведомление: peer сделал скриншот нашего чата. UI показывает
-    /// строку «N сделал скриншот». Verified-only.
+    /// SCRSEC-2 notification: the peer took a screenshot of our chat. The UI shows
+    /// a "N took a screenshot" line. Verified-only.
     ScreenshotTaken {
         peer_hash_hex: String,
     },
-    /// FT-net4 bug-2/7 (sealed inbound spool, M4): входящее DM ушло в sealed
-    /// spool, пока DEK залочен (приложение свёрнуто). Контент НЕ несём (доедет
-    /// на drain после unlock) — только `source_hash_hex` для контент-less
-    /// нотификации «новое сообщение [от X]». MinService (FGS) постит её в фоне.
+    /// FT-net4 bug-2/7 (sealed inbound spool, M4): an incoming DM went into the sealed
+    /// spool while the DEK was locked (the app is backgrounded). The content is NOT carried
+    /// (it arrives on drain after unlock) — only `source_hash_hex`, for a content-less
+    /// notification "new message [from X]". MinService (FGS) posts it in the background.
     BackgroundMessageSpooled {
         source_hash_hex: String,
     },
-    /// GROUP-leave-wire S2: owner получил от member'а сигнал «я выхожу».
-    /// node.rs уже выполнил `roster_remove_member`. UI обновляет список.
-    /// `member_source_hash_hex` = truncated 16B dest_hash отправителя.
+    /// GROUP-leave-wire S2: the owner received a "I am leaving" signal from a member.
+    /// node.rs has already run `roster_remove_member`. The UI updates the list.
+    /// `member_source_hash_hex` = truncated 16B dest_hash of the sender.
     RosterMemberLeft {
         roster_id_hex: String,
         member_source_hash_hex: String,
     },
-    /// `ONBOARD-3` join-wire: owner проверил подпись инвайта в join-request'е
-    /// и завёл вступившего по ссылке членом (node.rs уже выполнил
-    /// `roster_add_member`). UI обновляет список members.
-    /// `member_source_hash_hex` = truncated 16B dest_hash вступившего.
+    /// `ONBOARD-3` join-wire: the owner checked the invite signature in the join request
+    /// and entered the one who joined via the link as a member (node.rs has already run
+    /// `roster_add_member`). The UI updates the members list.
+    /// `member_source_hash_hex` = truncated 16B dest_hash of the joiner.
     RosterMemberJoined {
         roster_id_hex: String,
         member_source_hash_hex: String,
     },
-    /// GROUP-remove-wire S2: owner roster'а удалил member M; этот event
-    /// эмитится у member'а **не равного M** (другой участник). node.rs уже
-    /// выполнил `roster_remove_member`. UI обновляет список members.
-    /// `member_identity_hex` = 64B pubkey исключённого (128 hex char).
+    /// GROUP-remove-wire S2: the owner of a roster removed member M; this event
+    /// is emitted at a member **not equal to M** (another participant). node.rs has already
+    /// run `roster_remove_member`. The UI updates the members list.
+    /// `member_identity_hex` = 64B pubkey of the excluded one (128 hex chars).
     RosterMemberRemoved {
         roster_id_hex: String,
         member_identity_hex: String,
     },
-    /// GROUP-remove-wire S2: меня удалили из roster R. node.rs выполнил
-    /// `roster_delete(R)` локально. UI закрывает RosterViewScreen и
-    /// скрывает roster из списка.
+    /// GROUP-remove-wire S2: I was removed from roster R. node.rs ran
+    /// `roster_delete(R)` locally. The UI closes RosterViewScreen and
+    /// hides the roster from the list.
     RosterRemovedSelf {
         roster_id_hex: String,
     },
@@ -2134,70 +2138,70 @@ pub enum NodeEvent {
         policy: FfiRosterPolicy,
         invite_bytes: Vec<u8>,
     },
-    /// GROUP-FS F4: MLS-группа создана локально (через `create_group`-команду
-    /// либо через handle_welcome от owner'а). `group_id_hex` = `Session::
-    /// group_id_bytes` (hex). `members_hex` — известные на этот момент
-    /// LXMF dest-хеши членов (hex, включая нас). Owner после create_group:
-    /// `members=[me]`; member после Welcome: `members=[owner, me]`.
+    /// GROUP-FS F4: an MLS group was created locally (via the `create_group` command
+    /// or via handle_welcome from the owner). `group_id_hex` = `Session::
+    /// group_id_bytes` (hex). `members_hex` — the LXMF dest hashes of the members known
+    /// at this moment (hex, including us). The owner after create_group:
+    /// `members=[me]`; a member after Welcome: `members=[owner, me]`.
     ///
-    /// F11-S1: `previous_membership` — sticky-флаг (rejoin distinction).
-    /// `true` ⇒ rejoin (был tombstone от F9 leave/remove); `false` ⇒
-    /// fresh-join либо owner. UI: при `true` рисует разделитель «новые
-    /// сообщения с [этого Welcome]».
+    /// F11-S1: `previous_membership` — a sticky flag (rejoin distinction).
+    /// `true` ⇒ rejoin (there was a tombstone from F9 leave/remove); `false` ⇒
+    /// fresh join or owner. UI: with `true` it draws a separator "new
+    /// messages since [this Welcome]".
     GroupCreated {
         group_id_hex: String,
         members_hex: Vec<String>,
         previous_membership: bool,
     },
-    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение в группу пришло
-    /// от того, чьего ключа в пине нет, и узел **не вступил**. UI показывает
-    /// строку вопроса: кто прислал (`sender_hex`), в какую группу и чьим
-    /// именем она названа. Ответ — `answer_group_invite`; `GroupCreated`
-    /// придёт только после «да».
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation to a group came from
+    /// someone whose key is not pinned, and the node **did not join**. The UI shows a
+    /// question line: who sent it (`sender_hex`), which group it is and the name it
+    /// is called by. The answer is `answer_group_invite`; `GroupCreated`
+    /// arrives only after "yes".
     ///
-    /// **Уведомления на это событие не порождать** — это часть правила, а не
-    /// оформление: уведомление остаётся за приглашением по QR, иначе
-    /// посторонний получал бы шторку человека за цену одного сообщения.
+    /// **Do not generate notifications for this event** — it is part of the rule, not
+    /// decoration: the notification stays with the QR invitation, otherwise a
+    /// stranger would get a person's shade for the price of a single message.
     GroupInviteOffered {
         sender_hex: String,
         group_id_hex: String,
         owner_dest_hex: String,
-        /// Всегда `true` на этом пути: без пина адрес из binding'а ничем не
-        /// связан со стоящим рядом ключом. UI пишет «владелец не подтверждён»
-        /// и держит пометку всё время жизни группы.
+        /// Always `true` on this path: without a pin the address from the binding is not
+        /// linked to the key next to it. The UI writes "owner not confirmed"
+        /// and keeps the mark for the whole life of the group.
         owner_unverified: bool,
-        /// Сколько прежних приглашений от этого же отправителя эта строка
-        /// заместила (на отправителя приходится ровно одна строка).
+        /// How many earlier invitations from this same sender this row
+        /// superseded (a sender has exactly one row).
         superseded: u32,
     },
-    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашения от отправителей,
-    /// которым в очереди вопросов места нет, не показываются вовсе. Это
-    /// единственная агрегатная строка под списком; `count` — сколько РАЗНЫХ
-    /// отправителей отклонено в текущем окне. Самим отправителям не уходит
-    /// ничего: отказ, который отвечает, подтверждал бы, что адрес живой.
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: invitations from senders for whom
+    /// there is no room in the question queue are not shown at all. This is the
+    /// only aggregate row under the list; `count` — how many DISTINCT
+    /// senders were refused in the current window. Nothing is sent to the senders
+    /// themselves: a refusal that replied would confirm that the address is alive.
     GroupInvitesRefused {
         count: u64,
     },
-    /// GROUP-FS F4: pending-invite истёк (1h TTL). UI рисует «не удалось
-    /// пригласить X». Внутри этого часа `kp_req` повторялся автоматически
-    /// (тик 5 с), так что истечение = адресат не ответил ни разу.
+    /// GROUP-FS F4: a pending invite expired (1h TTL). The UI draws "could not
+    /// invite X". Within that hour `kp_req` was repeated automatically
+    /// (every 5 s tick), so expiry = the addressee never replied at all.
     GroupMemberInviteFailed {
         group_id_hex: String,
         member_source_hash_hex: String,
         reason: String,
     },
-    /// GROUP-FS F5: входящее application-сообщение группы расшифровано.
-    /// UI находит чат по `group_id_hex`, рисует от `sender_hex` UTF-8
-    /// `plaintext`. MLS-внутренний sender-verify уже выполнен; LXMF
-    /// transport-verify дополнительно защищает указатель на сессию.
+    /// GROUP-FS F5: an incoming group application message was decrypted.
+    /// The UI finds the chat by `group_id_hex` and draws the UTF-8
+    /// `plaintext` from `sender_hex`. The MLS-internal sender verify is already done; the LXMF
+    /// transport verify additionally protects the pointer to the session.
     GroupMessageReceived {
         group_id_hex: String,
         sender_hex: String,
         plaintext: Vec<u8>,
     },
-    /// GROUP-FS F6 S2: новый член добавлен в группу (owner-side).
-    /// UI рисует «Y добавил{ся,ась} в группу». `new_epoch` — текущая
-    /// epoch для диагностики/F9 rejoin distinction.
+    /// GROUP-FS F6 S2: a new member was added to the group (owner side).
+    /// UI draws "Y was added to the group". `new_epoch` — the current
+    /// epoch, for diagnostics / the F9 rejoin distinction.
     GroupMemberAdded {
         group_id_hex: String,
         member_dest_hash_hex: String,
@@ -2205,64 +2209,64 @@ pub enum NodeEvent {
     },
     /// `GROUP-CONTROL-NO-APPLY-ACK`: `member_dest_hash_hex` confirmed
     /// (`min:group_ack`) it applied the Welcome/Commit we sent it. UI
-    /// transition (decision 2026-09-14): "Приглашён" (`GroupMemberAdded`) →
-    /// "В группе" (this event) — exactly two states, no intermediate.
+    /// transition (decision 2026-09-14): "Invited" (`GroupMemberAdded`) →
+    /// "In group" (this event) — exactly two states, no intermediate.
     GroupMemberJoinConfirmed {
         group_id_hex: String,
         member_dest_hash_hex: String,
         epoch: u64,
     },
-    /// GROUP-FS F6 S2: receiver-side эмит после `apply_commit` —
-    /// существующий член продвинулся к новой epoch'е. UI: «состав
-    /// группы обновлён» (конкретное add/remove diff = F11 carry).
+    /// GROUP-FS F6 S2: receiver-side emit after `apply_commit` —
+    /// an existing member advanced to the new epoch. UI: "group membership
+    /// updated" (the concrete add/remove diff is an F11 carry).
     GroupCommitApplied {
         group_id_hex: String,
         new_epoch: u64,
     },
-    /// GROUP-FS F8 S1: член удалён из группы (owner-side эмит после
-    /// `remove_member` + Commit fan-out). UI рисует «X удалил Y» +
-    /// дропает удалённого из своего GroupStore. Удалённый сам узнаёт
-    /// через `GroupCommitApplied` (forward-secrecy: его MLS-сессия
-    /// прекращает расшифровывать новые сообщения).
+    /// GROUP-FS F8 S1: a member was removed from the group (owner-side emit after
+    /// `remove_member` + Commit fan-out). UI draws "X removed Y" and
+    /// drops the removed member from its own GroupStore. The removed member learns
+    /// it via `GroupCommitApplied` (forward secrecy: its MLS session
+    /// stops decrypting new messages).
     GroupMemberRemoved {
         group_id_hex: String,
         member_dest_hash_hex: String,
         new_epoch: u64,
     },
-    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: `remove_group_member` отказано,
-    /// состав группы НЕ изменился.
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: `remove_group_member` was refused,
+    /// the group membership did NOT change.
     ///
-    /// UI обязан вернуть строку участника в исходное состояние и показать
-    /// `reason`. До этого события отказ жил только в Rust-логе: кнопка
-    /// «удалить» не делала ничего и молчала об этом.
+    /// UI must return the member's row to its original state and show the
+    /// `reason`. Until this event the refusal lived only in the Rust log: the button
+    /// "remove" did nothing and stayed silent about it.
     ///
-    /// `reason` — человекочитаемый текст, ветвиться по нему нельзя.
-    /// Практически причин три: credential участника нам неизвестен (мы его не
-    /// приглашали и вступили не по его Welcome'у), участник — владелец
-    /// группы, участник — мы сами (для себя есть `leave_group`).
+    /// `reason` is human-readable text; do not branch on it.
+    /// In practice there are three causes: the member's credential is unknown to us (we did not
+    /// invite them and joined not via their Welcome), the member is the group's owner,
+    /// the member is us (for ourselves there is `leave_group`).
     GroupMemberRemoveFailed {
         group_id_hex: String,
         member_dest_hash_hex: String,
         reason: String,
     },
-    /// GROUP-FS F8 S2: self leave-эмит. Локальный state дропнут; UI
-    /// должен убрать чат из списка + `GroupStore.forget(group_id)`.
+    /// GROUP-FS F8 S2: self-leave emit. The local state is dropped; the UI
+    /// must remove the chat from the list + `GroupStore.forget(group_id)`.
     GroupLeft {
         group_id_hex: String,
     },
-    /// GROUP-FS F8 S2: receiver-side эмит на incoming `min:mls_left` hint
-    /// от уходящего члена. UI рисует «X покинул(а) группу» (НЕ MLS-Commit;
-    /// epoch group'ы у meta-получателя не продвигается — нужен следующий
-    /// owner Remove). `member_identity_hash_hex` = identity-уровень
-    /// (зеркало `GroupMessageReceived.sender_hex`).
+    /// GROUP-FS F8 S2: receiver-side emit on an incoming `min:mls_left` hint
+    /// from a departing member. The UI draws "X left the group" (NOT an MLS Commit;
+    /// the group's epoch is not advanced for the meta recipient — the next
+    /// owner Remove is needed). `member_identity_hash_hex` = identity level
+    /// (mirror of `GroupMessageReceived.sender_hex`).
     GroupMemberLeft {
         group_id_hex: String,
         member_identity_hash_hex: String,
     },
-    /// GROUP-FS F9 S3: kicked-side эмит на incoming `min:mls_kicked` hint
-    /// от owner'а. Локальный state дропнут (tombstone-leave); UI должен
-    /// убрать чат из списка + `GroupStore.forget(group_id)` + (опц.)
-    /// показать toast «вы удалены из X». Mirror `GroupLeft` self-action.
+    /// GROUP-FS F9 S3: kicked-side emit on an incoming `min:mls_kicked` hint
+    /// from the owner. The local state is dropped (tombstone-leave); the UI must
+    /// remove the chat from the list + `GroupStore.forget(group_id)` + (optionally)
+    /// show a toast "you were removed from X". Mirror of the `GroupLeft` self-action.
     GroupKicked {
         group_id_hex: String,
     },
@@ -2282,25 +2286,25 @@ pub enum NodeEvent {
         member_dest_hash_hex: String,
         status: GroupCopy,
     },
-    /// Роль `target_dest_hash_hex` по состоянию группы сменилась на
-    /// `new_role` (0=Owner/1=Admin/2=Member) после применённого commit'а.
-    /// UI обновляет roster-бейдж участника. Отвергнутые commit'ы сюда не
-    /// приходят.
+    /// The role of `target_dest_hash_hex` in the group state changed to
+    /// `new_role` (0=Owner/1=Admin/2=Member) after an applied commit.
+    /// The UI updates the member's roster badge. Rejected commits never
+    /// arrive here.
     GroupRoleChanged {
         group_id_hex: String,
         target_dest_hash_hex: String,
         new_role: u8,
     },
-    /// GROUP-ROLES S7: snapshot-ответ на [`NodeApi::request_group_roles`].
-    /// `members` — роли запрошенных членов, как их читает `F` над текущим
-    /// состоянием группы; `open` — openness группы (Member вправе инвайтить ⇔ open).
-    /// `my_invite_role` (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5) — наша
-    /// собственная invite-авторизованная роль ПРЯМО СЕЙЧАС (wire-байт,
-    /// 0=Owner/1=Admin/2=Member) — то, что `F` даёт ключу нашего листа.
-    /// UI гидрирует per-member бейджи и считает
-    /// affordances (`GroupPerms.canInvite`) по нему, а не по `members[self]`.
-    /// Unknown group ⇒ пустой `members` + `open=false` + `my_invite_role=2`.
-    /// Live-дельты — `GroupRoleChanged`.
+    /// GROUP-ROLES S7: snapshot reply to [`NodeApi::request_group_roles`].
+    /// `members` — the roles of the requested members, as `F` reads them over the current
+    /// group state; `open` — the group's openness (a Member may invite ⇔ open).
+    /// `my_invite_role` (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5) — our own
+    /// invite-authorized role RIGHT NOW (wire byte,
+    /// 0=Owner/1=Admin/2=Member) — what `F` gives our leaf key.
+    /// The UI hydrates per-member badges and computes
+    /// affordances (`GroupPerms.canInvite`) from it, not from `members[self]`.
+    /// Unknown group ⇒ empty `members` + `open=false` + `my_invite_role=2`.
+    /// Live deltas are `GroupRoleChanged`.
     GroupRolesSnapshot {
         group_id_hex: String,
         members: Vec<GroupMemberRole>,
@@ -2310,8 +2314,8 @@ pub enum NodeEvent {
         /// the chat shows the banner while this holds.
         only_inviter_vouches: bool,
     },
-    /// GROUP-FS F10 S1: ack после `block_group_member`. UI добавляет
-    /// `member_dest_hash_hex` в локальный blocklist (incremental cache).
+    /// GROUP-FS F10 S1: ack after `block_group_member`. The UI adds
+    /// `member_dest_hash_hex` to the local blocklist (incremental cache).
     /// `inserted=false` ⇒ state did not change here: an idempotent repeat or a
     /// [`NodeApi::request_group_blocklist`] hydration. The UI adds the member
     /// either way (Set semantics); ignoring it would lose the hydration.
@@ -2320,88 +2324,88 @@ pub enum NodeEvent {
         member_dest_hash_hex: String,
         inserted: bool,
     },
-    /// GROUP-FS F10 S1: ack после `unblock_group_member`. Зеркало
+    /// GROUP-FS F10 S1: ack after `unblock_group_member`. Mirror of
     /// [`Self::GroupMemberBlocked`].
     GroupMemberUnblocked {
         group_id_hex: String,
         member_dest_hash_hex: String,
         removed: bool,
     },
-    /// GROUP-FS F10 S2: `add_group_member` отвергнут потому что target
-    /// заблокирован в этой группе. UI: «нельзя пригласить — пользователь
-    /// заблокирован». Mirror `GroupMemberInviteFailed`-style.
+    /// GROUP-FS F10 S2: `add_group_member` was rejected because the target is
+    /// blocked in this group. UI: "cannot invite — the user is blocked".
+    /// Mirror of the `GroupMemberInviteFailed`-style.
     GroupMemberBlockedReject {
         group_id_hex: String,
         member_dest_hash_hex: String,
     },
-    /// GROUP-FS F10 S4: ack после `generate_invite_token`. UI собирает QR
+    /// GROUP-FS F10 S4: ack after `generate_invite_token`. The UI builds the QR
     /// `min://invite?gid=<group_id_hex>&inviter=<self_hex>&key=<inviter_key_hex>&token=<token_hex>`.
     ///
-    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key_hex` — 64 hex-символа
-    /// Ed25519-ключа подписи этого узла. Без него сканирующий не может
-    /// отличить группу приглашающего от группы, сфабрикованной от его имени.
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key_hex` — 64 hex characters of the
+    /// Ed25519 signing key of this node. Without it the scanner cannot
+    /// tell the inviter's group from a group fabricated in their name.
     InviteTokenGenerated {
         group_id_hex: String,
         inviter_key_hex: String,
         token_hex: String,
     },
-    /// GROUP-FS F10 S4: incoming `min:qr_invite` validated на owner-side.
-    /// kp_req к scanner'у отправлен; UI получит обычный `GroupMemberAdded`,
-    /// scanner — `GroupCreated` (welcomed-path) после Welcome. Event служит
-    /// logging-only (UI rarely shows этот хинт).
+    /// GROUP-FS F10 S4: an incoming `min:qr_invite` validated on the owner side.
+    /// kp_req to the scanner was sent; the UI gets the usual `GroupMemberAdded`,
+    /// the scanner gets `GroupCreated` (welcomed path) after the Welcome. The event serves
+    /// logging only (the UI rarely shows this hint).
     QrInviteAccepted {
         group_id_hex: String,
         scanner_dest_hash_hex: String,
     },
-    /// `PKT-F10d` **G1**: ход подтяжки почты с propagation-ноды
+    /// `PKT-F10d` **G1**: a mail-pull pass from a propagation node
     /// ([`NodeApi::sync_propagation`]).
     ///
-    /// Плоский вид core-энума `PropagationSyncStatus` — UniFFI не носит
-    /// вложенные enum'ы с данными через границу дёшево, а UI всё равно
-    /// показывает одну строку состояния. `state` — **стабильные** строки,
-    /// Kotlin матчит по ним:
-    /// - `"no_node"` — забирать неоткуда (нода не настроена, путь неизвестен,
-    ///   либо она объявила, что почту не хранит); причина в `reason`;
-    /// - `"linking"` — поднимаем Link к ноде;
-    /// - `"requested"` — список запрошен;
-    /// - `"offered"` — нода ответила: `available` предложено в этой странице,
-    ///   `wanted` из них запрошено. Страниц за один синк может быть несколько
-    ///   (`"requested"` → `"offered"` повторяются), пока очередь не кончится;
-    ///   `available > wanted` — часть предложенного уже запрашивалась в этом
-    ///   синке (концом это не является), а `wanted = 0` — гарантированный
-    ///   конец: просить больше нечего;
-    /// - `"failed"` — отказ ноды или обрыв, причина в `reason`.
+    /// A flat view of the core enum `PropagationSyncStatus` — UniFFI does not carry
+    /// nested enums with data across the boundary cheaply, and the UI shows one status line
+    /// anyway. `state` — **stable** strings;
+    /// Kotlin matches on them:
+    /// - `"no_node"` — nothing to pull from (the node is not configured, its path is unknown,
+    ///   or it declared that it does not store mail); the reason is in `reason`;
+    /// - `"linking"` — setting up a Link to the node;
+    /// - `"requested"` — the list was requested;
+    /// - `"offered"` — the node replied: `available` offered in this page,
+    ///   `wanted` of them requested. There may be several pages per sync
+    ///   (`"requested"` → `"offered"` repeat) until the queue runs out;
+    ///   `available > wanted` — part of what was offered was already requested in this
+    ///   sync (this is not the end), and `wanted = 0` — a guaranteed
+    ///   end: there is nothing more to ask for;
+    /// - `"failed"` — a refusal from the node or a dropped connection; the reason is in `reason`.
     ///
-    /// Терминального «синк завершён» нет намеренно: тела приезжают отдельными
-    /// Resource'ами и появляются обычными [`NodeEvent::LxmfReceived`].
+    /// There is deliberately no terminal "sync complete": the bodies arrive as
+    /// separate Resources and appear as ordinary [`NodeEvent::LxmfReceived`].
     PropagationSyncState {
         state: String,
         available: u32,
         wanted: u32,
         reason: String,
     },
-    /// A-S1 S4a: responder обнаружил MLS-state drift через restore-LR.
-    /// UI должен показать «Сессия с этим контактом рассинхронизирована.
-    /// Сбросить и начать заново?» и (по Reset) вызвать
-    /// [`NodeApi::reset_ratchet`] с тем же `peer_credential_pk_hex`.
-    /// Эпохи приведены для диагностики (UI может показать «N vs N»).
+    /// A-S1 S4a: the responder detected MLS state drift via a restore-LR.
+    /// The UI must show "The session with this contact is out of sync.
+    /// Reset and start over?" and (on Reset) call
+    /// [`NodeApi::reset_ratchet`] with the same `peer_credential_pk_hex`.
+    /// The epochs are given for diagnostics (the UI may show "N vs N").
     SessionDesyncDetected {
         peer_credential_pk_hex: String,
         own_epoch: u64,
         peer_epoch: u64,
     },
-    /// `PROP-ACK-MVP`: announce propagation-ноды — зеркало
-    /// [`min_node::NodeEvent::PropagationNodeAnnounced`]. Отдельно от
-    /// `AnnounceReceived`, чтобы Kotlin мог построить список нод БЕЗ
-    /// авто-выбора первой услышанной.
+    /// `PROP-ACK-MVP`: announce of a propagation node — a mirror of
+    /// [`min_node::NodeEvent::PropagationNodeAnnounced`]. Separate from
+    /// `AnnounceReceived`, so that Kotlin can build the list of nodes WITHOUT
+    /// auto-selecting the first one heard.
     PropagationNodeAnnounced {
         destination_hash_hex: String,
-        /// Узел принимает почту прямо сейчас; `false` — показать бейдж «не
-        /// принимает почту сейчас», выбор не блокировать.
+        /// The node accepts mail right now; `false` — show a "does not accept
+        /// mail now" badge, do not block the choice.
         enabled: bool,
-        /// Стоимость PoW в битах, которую узел требует за заливку.
+        /// The PoW cost in bits the node requires for an upload.
         stamp_cost: u32,
-        /// Имя узла для UI. Может быть пустым.
+        /// The node's name for the UI. May be empty.
         name: String,
     },
     /// `CHANNEL-S4`: the found channels changed — an announce,
@@ -2483,8 +2487,8 @@ pub enum NodeEvent {
     },
 }
 
-/// MSGR-REACT: какой из двух reaction-слотов в строке. Зеркало
-/// [`min_store::ReactionSide`] для UniFFI binding (Kotlin enum).
+/// MSGR-REACT: which of the two reaction slots in the row. A mirror of
+/// [`min_store::ReactionSide`] for the UniFFI binding (Kotlin enum).
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReactionSide {
     Mine,
@@ -2500,17 +2504,17 @@ impl From<min_store::ReactionSide> for ReactionSide {
     }
 }
 
-/// Конвертация core-event → FFI-event. `None` зарезервирован для core-
-/// вариантов без FFI-mirror'а (на текущий момент таких нет — все события
-/// проходят); `recv_event` всё равно фильтрует `None`'ы прозрачно как
-/// forward-compat страховку для будущих internal-only вариантов.
+/// Conversion core event → FFI event. `None` is reserved for core
+/// variants without an FFI mirror (at present there are none — all events
+/// pass through); `recv_event` filters out `None`s transparently anyway, as
+/// forward-compat insurance for future internal-only variants.
 fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
     let ev = match core {
-        // ANNOUNCE-A3b: подтяжка PQ-ключей пира — внутреннее дело протокола.
-        // UI про неё знать не обязан (пользователь не выбирает, качать ли
-        // ключи), поэтому это первые варианты БЕЗ FFI-зеркала — ровно тот
-        // случай, под который `None` здесь и зарезервирован. Потребитель —
-        // A4 (ленивая подтяжка) внутри `node_loop`.
+        // ANNOUNCE-A3b: fetching the peer's PQ keys is an internal protocol matter.
+        // The UI need not know about it (the user does not choose whether to download
+        // the keys), so these are the first variants WITHOUT an FFI mirror — exactly the
+        // case `None` is reserved for here. The consumer is
+        // A4 (lazy fetch) inside `node_loop`.
         CoreEvent::PqBundleBound { .. }
         | CoreEvent::PqPrekeyBound { .. }
         | CoreEvent::PqBundleFailed { .. } => return None,
@@ -2634,8 +2638,8 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             identity_hash,
             app_data,
         } => {
-            // MSGR-PROFILE: app_data — profile-v1 (name+status) либо legacy
-            // plain-name; decode различает по тегу и делает fallback.
+            // MSGR-PROFILE: app_data — profile-v1 (name+status) or legacy
+            // plain-name; decode tells them apart by tag and falls back.
             let profile = min_node::profile::decode(&app_data);
             NodeEvent::AnnounceReceived {
                 destination_hash_hex: hex::encode(destination_hash),
@@ -3013,9 +3017,9 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id_hex: hex::encode(&group_id),
             scanner_dest_hash_hex: hex::encode(scanner_dest_hash),
         },
-        // `PKT-F10d` G1: плоский вид `PropagationSyncStatus`. Строки состояния
-        // задаются ЗДЕСЬ и являются контрактом с Kotlin — менять их нельзя,
-        // не поправив UI.
+        // `PKT-F10d` G1: flat view of `PropagationSyncStatus`. The status lines
+        // are defined HERE and are a contract with Kotlin — do not change them
+        // without fixing the UI.
         CoreEvent::PropagationSyncState { status } => {
             use min_node::PropagationSyncStatus as S;
             let (state, available, wanted, reason) = match status {
@@ -3056,11 +3060,11 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
     Some(ev)
 }
 
-/// `PROP-ACK-MVP`: `convert_core_event` — приёмка FFI-конвертации напрямую, без
-/// node_loop (функция не `pub`, поэтому тест внутри крейта, как
-/// `logcat_filter_tests` выше, а не в `tests/*` — интеграционный тест не видит
-/// приватную функцию, а делать её публичной ради теста было бы более широким
-/// диффом, чем нужно).
+/// `PROP-ACK-MVP`: `convert_core_event` — acceptance of the FFI conversion directly, without
+/// node_loop (the function is not `pub`, so the test lives inside the crate, like
+/// `logcat_filter_tests` above, not in `tests/*` — an integration test cannot see a
+/// private function, and making it public just for the test would be a wider diff
+/// than needed).
 #[cfg(test)]
 mod convert_core_event_propagation_node_tests {
     use super::*;
@@ -3117,11 +3121,11 @@ mod convert_core_event_propagation_node_tests {
         }
     }
 
-    /// Контрфакт по счётчику вариантов: обычный `AnnounceReceived` (без
-    /// PN-визитки, разбор которой живёт в `min-node`, не здесь) обязан
-    /// продолжать конвертироваться в СВОЙ вариант, а не в
-    /// `PropagationNodeAnnounced` — конвертация 1:1, новая ветка ничего не
-    /// отбирает у соседней.
+    /// Counterfactual on the variant count: an ordinary `AnnounceReceived` (without
+    /// a PN card, whose parsing lives in `min-node`, not here) must keep
+    /// converting into ITS OWN variant, not into
+    /// `PropagationNodeAnnounced` — the conversion is 1:1, and the new branch takes
+    /// nothing away from its neighbour.
     #[test]
     fn announce_received_still_converts_to_its_own_variant() {
         let destination_hash = [0x22u8; ADDRESS_LEN];
@@ -3163,105 +3167,105 @@ mod convert_core_event_propagation_node_tests {
     }
 }
 
-/// Состояние одного активного запуска node_loop. Хранится в `Mutex<Option<...>>`
-/// внутри `NodeApi`: `None` = NotRunning, `Some(...)` = AlreadyRunning.
+/// State of one active node_loop run. Stored in a `Mutex<Option<...>>`
+/// inside `NodeApi`: `None` = NotRunning, `Some(...)` = AlreadyRunning.
 ///
-/// `PANIC-IN-BACKGROUND-TASK-IS-SILENT`: прежняя редакция держала здесь ещё
-/// два "keep-alive" sender'а (`events_tx`/`receipts_tx`), единственная цель
-/// которых была не давать mpsc-каналам закрыться раньше `stop()`. Эффект был
-/// побочный и вредный: `node_loop` — единственный держатель ДРУГОГО клона тех
-/// же sender'ов (`ctx.events_tx`, см. `finalize_start`), и он дропает свой
-/// клон при ЛЮБОМ завершении задачи (`cancel()`, ошибка, паника — unwind
-/// дропает стек, включая `ctx`). Второй клон в `RunState` переживал это и
-/// держал канал открытым до явного `stop()`, поэтому `recv_event` не
-/// получала `None` и не бросала ошибку, пока паникнувший `node_loop` не
-/// заметит вызывающий вручную. Проверено: `EventSink` внутри `node_loop`
-/// нигде не клонируется (`grep -n "events_tx.clone\|EventSink::new"
-/// crates/min-node/src/node.rs` — 0 совпадений), поэтому лишний клон не
-/// защищал от преждевременного закрытия ни в одном легитимном сценарии —
-/// только маскировал незапрошенный. `join` — единственный способ отличить
-/// «канал закрылся, потому что позвали `stop()`» от «`node_loop` умер сам»:
-/// см. `NodeApi::event_channel_closed`.
+/// `PANIC-IN-BACKGROUND-TASK-IS-SILENT`: the earlier revision also held here two more
+/// "keep-alive" senders (`events_tx`/`receipts_tx`), whose sole purpose was to keep
+/// the mpsc channels from closing before `stop()`. The effect was a side effect and harmful:
+/// side-effecting and harmful: `node_loop` is the only holder of ANOTHER clone of those
+/// same senders (`ctx.events_tx`, see `finalize_start`), and it drops its own
+/// clone on ANY task end (`cancel()`, an error, a panic — unwinding
+/// drops the stack, including `ctx`). The second clone in `RunState` survived this and
+/// kept the channel open until an explicit `stop()`, so `recv_event` did not
+/// get `None` and raised no error while a panicked `node_loop` went unnoticed
+/// until the caller checked by hand. Verified: `EventSink` inside `node_loop`
+/// is never cloned (`grep -n "events_tx.clone\|EventSink::new"`
+/// in `crates/min-node/src/node.rs` — 0 matches), so the extra clone did not
+/// protect against premature closing in any legitimate scenario —
+/// it only masked an unrequested one. `join` is the only way to tell
+/// "the channel closed because `stop()` was called" from "`node_loop` died itself":
+/// see `NodeApi::event_channel_closed`.
 struct RunState {
     cancel: CancellationToken,
     join: JoinHandle<Result<(), std::convert::Infallible>>,
-    /// Канал команд → `node_loop`. `send_lxmf` пушит `NodeCommand::SendLxmf`
-    /// через `try_send`.
+    /// Command channel → `node_loop`. `send_lxmf` pushes `NodeCommand::SendLxmf`
+    /// via `try_send`.
     commands_tx: mpsc::Sender<CoreCommand>,
 }
 
-/// SEC-9 состояние device-DEK. Не FFI-тип (внутренний): наружу разница
-/// видна как `Ok`/[`FfiError::DekLocked`].
+/// SEC-9 state of the device-DEK. Not an FFI type (internal): outwardly the difference
+/// is visible as `Ok`/[`FfiError::DekLocked`].
 ///
 /// `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: `Option<Zeroizing<[u8;32]>>`
-/// не различал два разных `None` — «DEK никогда не задавали» (legacy
-/// plaintext at-rest, законный режим) и «DEK стёрт `lock_dek()`». Оба уходили
-/// в `Store::open(path, None)`, то есть в passthrough, и залоченное
-/// приложение писало имена/тела в SQLite открытым текстом.
+/// did not tell apart two different `None`s — "DEK was never set" (legacy
+/// plaintext at-rest, a legitimate mode) and "DEK erased by `lock_dek()`". Both went
+/// into `Store::open(path, None)`, that is into passthrough, and the locked
+/// app wrote names/bodies to SQLite as plaintext.
 enum DekState {
     /// `NodeApi::new(_, None)` — legacy plaintext at-rest.
     Absent,
-    /// Ключ в RAM.
+    /// Key in RAM.
     Unlocked(Zeroizing<[u8; 32]>),
-    /// `lock_dek()` сработал; до `unlock_dek()` sealed-доступ закрыт.
+    /// `lock_dek()` fired; until `unlock_dek()` sealed access is closed.
     Locked,
 }
 
 #[derive(uniffi::Object)]
 pub struct NodeApi {
     config_dir: PathBuf,
-    /// SEC-1 device-DEK (32B, AES-256). `Some` → identity-файл sealed
+    /// SEC-1 device DEK (32B, AES-256). `Some` → identity file sealed
     /// at-rest (`min_crypto::at_rest`); `None` → legacy plaintext
-    /// (backward-compat). Передаётся caller'ом 1× в [`NodeApi::new`]
-    /// (Android: распакованный из Keystore — Slice 3).
+    /// (backward-compat). Passed in by the caller 1× into [`NodeApi::new`]
+    /// (Android: unwrapped from Keystore — Slice 3).
     ///
-    /// SEC-9: обёрнут в `Mutex<Option<Zeroizing<[u8;32]>>>` для session-
-    /// scoped DEK-TTL: `lock_dek()` обнуляет heap-копию (Zeroizing::drop
-    /// стирает), `unlock_dek()` восстанавливает. Bundle SEC-4-cleanup #2:
-    /// поле было `Option<[u8;32]>` (зануление только в `Drop`); теперь
-    /// Zeroizing-managed между lock/unlock циклами.
+    /// SEC-9: wrapped in `Mutex<Option<Zeroizing<[u8;32]>>>` for session-
+    /// scoped DEK-TTL: `lock_dek()` zeroes the heap copy (Zeroizing::drop
+    /// erases it), `unlock_dek()` restores it. Bundle SEC-4-cleanup #2:
+    /// the field was `Option<[u8;32]>` (zeroing only in `Drop`); now
+    /// Zeroizing-managed between lock/unlock cycles.
     ///
-    /// `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: тип — [`DekState`], а не
-    /// `Option`, потому что `None` сливал «DEK не задан» и «DEK заблокирован»,
-    /// а `Store::open(path, None)` на обоих открывал БД в passthrough.
+    /// `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: the type is [`DekState`], not
+    /// `Option`, because `None` merged "DEK not set" and "DEK locked",
+    /// and `Store::open(path, None)` opened the DB in passthrough for both.
     dek: std::sync::Mutex<DekState>,
-    /// Tokio runtime для spawn'а node_loop'а. В `Option` — для
-    /// `shutdown_background()` в `Drop`.
+    /// Tokio runtime for spawning node_loop. In an `Option` — for
+    /// `shutdown_background()` in `Drop`.
     runtime: std::sync::Mutex<Option<Runtime>>,
-    /// Состояние активного запуска. `None` = idle.
+    /// State of the active run. `None` = idle.
     state: Mutex<Option<RunState>>,
-    /// Receiver канала событий. **Отдельный mutex** от `state` — чтобы
-    /// `stop()` не deadlock'ался с висящим `recv_event` (recv держит этот
-    /// lock через await, stop работает с `state`, lock'ы не пересекаются).
+    /// Receiver of the event channel. **A separate mutex** from `state`, so that
+    /// `stop()` does not deadlock with a hanging `recv_event` (recv holds this
+    /// lock across await, stop works with `state`, the locks do not overlap).
     events_rx: Mutex<Option<mpsc::Receiver<CoreEvent>>>,
-    /// PROD-FFI-DROP-PATHS #2: reliable-полоса (unbounded) для
-    /// `SendReceipt`/`BackgroundMessageSpooled` — `recv_event` дренит её
-    /// biased-приоритетом перед droppable `events_rx`. Закрывается вместе с
-    /// `events_rx` на `stop()` (оба клона sender'а в `RunState` дропаются).
+    /// PROD-FFI-DROP-PATHS #2: reliable lane (unbounded) for
+    /// `SendReceipt`/`BackgroundMessageSpooled` — `recv_event` drains it
+    /// with biased priority ahead of the droppable `events_rx`. It is closed together with
+    /// `events_rx` on `stop()` (both sender clones in `RunState` are dropped).
     receipts_rx: Mutex<Option<mpsc::UnboundedReceiver<CoreEvent>>>,
-    /// Шаг 6 S3: BLE inbound — Kotlin-радио пушит peer-события и сырые
-    /// GATT-чанки. Sender (Clone) ставится `start_ble`, перетирается
-    /// следующим `start_ble` (старый converter-task тогда завершается).
+    /// Step 6 S3: BLE inbound — the Kotlin radio pushes peer events and raw
+    /// GATT chunks. The sender (Clone) is set by `start_ble` and is overwritten
+    /// by the next `start_ble` (the old converter task then ends).
     ble_inbound: Mutex<Option<mpsc::Sender<BleInbound>>>,
-    /// Шаг 6 S3: BLE outbound — single-consumer (как `events_rx`,
-    /// отдельный mutex от `state`: `stop()` не должен deadlock'ить
-    /// висящий `recv_ble_outbound`). Канал закрывается сам, когда
-    /// `node_loop`-task завершится (handle drop → outbound_tx drop).
+    /// Step 6 S3: BLE outbound — single consumer (like `events_rx`,
+    /// a separate mutex from `state`: `stop()` must not deadlock on a
+    /// hanging `recv_ble_outbound`). The channel closes by itself when
+    /// the `node_loop` task ends (handle drop → outbound_tx drop).
     ble_outbound: Mutex<Option<mpsc::Receiver<min_transport::BleOutbound>>>,
-    /// PROD-OBS-CRASH Part 2: lifetime-счётчики rx/tx/dropped/spooled. Один
-    /// Arc на процесс (NodeApi = app-scoped singleton) ⇒ переживает start/stop;
-    /// инъектится в каждый `EventSink` через `with_metrics`, snapshot'ится
-    /// методом [`NodeApi::metrics`] для on-device диагностики тихой потери.
+    /// PROD-OBS-CRASH Part 2: lifetime counters rx/tx/dropped/spooled. One
+    /// Arc per process (NodeApi = app-scoped singleton) ⇒ survives start/stop;
+    /// injected into each `EventSink` via `with_metrics`, snapshotted by
+    /// the [`NodeApi::metrics`] method for on-device diagnosis of silent loss.
     metrics: Arc<Metrics>,
-    /// `FFI-CONFIG-ERRORS-SWALLOWED`: чем кончилась ПОСЛЕДНЯЯ загрузка
-    /// `config.toml`. `None` — подмены не было (файл разобран, либо его нет,
-    /// что законно и означает «все дефолты»). `Some` — узел поднялся на
-    /// дефолтах, а настройки пользователя не применены.
+    /// `FFI-CONFIG-ERRORS-SWALLOWED`: how the LAST load of
+    /// `config.toml` ended. `None` — no substitution happened (the file was parsed, or absent,
+    /// which is legitimate and means "all defaults"). `Some` — the node came up on
+    /// defaults, and the user's settings were not applied.
     ///
-    /// Поле, а не событие: `warn!` в logcat читает разработчик, а не
-    /// владелец телефона, и до 2026-09-01 факт подмены наружу не выходил
-    /// вовсе. Sync-`Mutex` (не tokio) — пишется из `spawn_blocking`-плеча и
-    /// читается синхронным геттером, `await` под lock'ом не берётся.
+    /// A field, not an event: a `warn!` in logcat is read by the developer, not by
+    /// the phone's owner, and until 2026-09-01 the fact of the substitution never surfaced
+    /// at all. A sync `Mutex` (not tokio) — written from the `spawn_blocking` arm and
+    /// read by a synchronous getter; `await` is not held under the lock.
     config_fallback: std::sync::Mutex<Option<ConfigFallback>>,
     /// META-1: delivery (propagation) node hash handed over by the app, laid
     /// over `config.toml` in [`Self::prepare_node`]. Android keeps the hash
@@ -3270,50 +3274,50 @@ pub struct NodeApi {
     propagation_node_hex: std::sync::Mutex<Option<String>>,
 }
 
-/// `FFI-CONFIG-ERRORS-SWALLOWED`: причина, по которой узел работает не на том
-/// конфиге, который просил пользователь.
+/// `FFI-CONFIG-ERRORS-SWALLOWED`: the reason why the node runs on a different
+/// config than the one the user asked for.
 ///
-/// **Почему не текст одной строкой.** `kind` — машинный различитель
-/// ([`NodeApi::config_error_kind`], те же три ветки `ConfigError`), по нему
-/// Kotlin выбирает формулировку и подсказку; `detail` — техническая строка
-/// от загрузчика для «подробностей».
+/// **Why not a single line of text.** `kind` is a machine discriminator
+/// ([`NodeApi::config_error_kind`], the same three `ConfigError` branches), by it
+/// Kotlin picks the wording and the hint; `detail` is the technical string
+/// from the loader for the "details" view.
 ///
-/// **Про секреты.** `detail` — это `Display` самого `ConfigError`, а он
-/// намеренно узкий: `read`/`malformed` печатают только путь
-/// (`min-node/src/config.rs:805,814`), `unsupported` — путь и
-/// [`min_node::config::IfacUnsupported`], который перечисляет сегменты ПО
-/// ИМЕНИ и passphrase в себя не берёт (`config.rs:854-856`). Разбор TOML
-/// с куском строки живёт в `#[source]` и сюда не попадает.
+/// **About secrets.** `detail` is the `Display` of `ConfigError` itself, and it
+/// is deliberately narrow: `read`/`malformed` print only the path
+/// (`min-node/src/config.rs:805,814`), `unsupported` prints the path and
+/// [`min_node::config::IfacUnsupported`], which lists the segments BY
+/// NAME and does not take the passphrase in (`config.rs:854-856`). Parsing TOML
+/// with a piece of the line lives in `#[source]` and does not get here.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ConfigFallback {
     /// `"read"` | `"malformed"` | `"unsupported"`.
     pub kind: String,
-    /// Техническая причина от загрузчика (без секретов, см. докблок типа).
+    /// Technical reason from the loader (no secrets, see the type doc block).
     pub detail: String,
-    /// Путь к файлу, который не применился.
+    /// Path to the file that was not applied.
     pub path: String,
 }
 
-/// Дефолт-фильтр logcat-слоя для dev-сборки (`debug_assertions` включены).
-/// FT-net bug-1 diagnostics: discovery-логи `min_transport`
-/// (`"discovery started"` с ifname/mcast-адресом, `"peer alive"`) нужны в
-/// `adb logcat -s min` при 2-device проверке «устройства не видят друг друга».
+/// Default logcat-layer filter for the dev build (`debug_assertions` enabled).
+/// FT-net bug-1 diagnostics: `min_transport` discovery logs
+/// (`"discovery started"` with ifname/mcast address, `"peer alive"`) are needed in
+/// `adb logcat -s min` during a 2-device check of "devices do not see each other".
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const ANDROID_LOG_FILTER_DEV: &str = "info,min_transport=debug,min_node=debug";
 
-/// Дефолт-фильтр logcat-слоя для release-сборки.
+/// Default filter of the logcat layer for the release build.
 ///
-/// `FFI-RELEASE-LOGS-TO-LOGCAT`: прежде [`ANDROID_LOG_FILTER_DEV`] ставился
-/// безусловно, и релизная сборка сыпала в logcat `source_hash`/`link_id` на
-/// уровне `info`. `MinApp.onCreate` обещает «ноль логов в logcat» — обещание
-/// держал только Timber (Kotlin), Rust-половина его нарушала. `RUST_LOG`
-/// по-прежнему переопределяет (на устройстве не задаётся, в эмуляторе — да).
+/// `FFI-RELEASE-LOGS-TO-LOGCAT`: previously [`ANDROID_LOG_FILTER_DEV`] was set
+/// unconditionally, and the release build spilled `source_hash`/`link_id` into logcat at
+/// `info` level. `MinApp.onCreate` promises "zero logs in logcat" — a promise
+/// was kept only by Timber (Kotlin); the Rust half broke it. `RUST_LOG`
+/// still overrides it (not set on a device, set in the emulator).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const ANDROID_LOG_FILTER_RELEASE: &str = "off";
 
-/// Какой из двух дефолтов взять. Вынесено в функцию от булева входа, чтобы
-/// **обе** ветки проверялись хост-тестом: `cfg!(debug_assertions)` под
-/// `cargo test` всегда true, и inline-`if` был бы непроверяем.
+/// Which of the two defaults to take. Factored into a function of a boolean input so that
+/// **both** branches are checked by a host test: `cfg!(debug_assertions)` under
+/// `cargo test` is always true, and an inline `if` would be untestable.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn android_log_filter_default(debug_build: bool) -> &'static str {
     if debug_build {
@@ -3327,10 +3331,10 @@ fn android_log_filter_default(debug_build: bool) -> &'static str {
 mod logcat_filter_tests {
     use super::*;
 
-    /// `FFI-RELEASE-LOGS-TO-LOGCAT`: release-сборка не сажает в logcat ни
-    /// одного уровня. Обе ветки проверяются явно — `cfg!(debug_assertions)`
-    /// под `cargo test` всегда `true`, поэтому inline-`if` в
-    /// `init_android_tracing` был бы непроверяем ни одним хост-тестом.
+    /// `FFI-RELEASE-LOGS-TO-LOGCAT`: the release build puts no level at all into logcat.
+    /// Both branches are checked explicitly — `cfg!(debug_assertions)`
+    /// under `cargo test` is always `true`, so the inline `if` in
+    /// `init_android_tracing` would be untestable by any host test.
     #[test]
     fn release_default_filter_is_off() {
         assert_eq!(
@@ -3340,8 +3344,8 @@ mod logcat_filter_tests {
         );
     }
 
-    /// Контроль сцены: dev-ветка НЕ глушится — иначе тест выше проходил бы
-    /// на константе, одинаковой для обеих сборок.
+    /// Scene check: the dev branch is NOT silenced — otherwise the test above would pass
+    /// on a constant that is the same for both builds.
     #[test]
     fn dev_default_filter_keeps_discovery_diagnostics() {
         let dev = android_log_filter_default(true);
@@ -3357,10 +3361,10 @@ mod logcat_filter_tests {
     }
 }
 
-/// FT-net bug-1 diagnostics: один раз направляем `tracing` → Android logcat
-/// (tag `min`). Дефолт-фильтр — [`android_log_filter_default`]
-/// (release: `off`); переопределяется `RUST_LOG`.
-/// minSdk 26 ⇒ `paranoid-android` без `api-30` (базовый `__android_log_write`).
+/// FT-net bug-1 diagnostics: route `tracing` → Android logcat once
+/// (tag `min`). Default filter — [`android_log_filter_default`]
+/// (release: `off`); overridden by `RUST_LOG`.
+/// minSdk 26 ⇒ `paranoid-android` without `api-30` (the base `__android_log_write`).
 #[cfg(target_os = "android")]
 fn init_android_tracing() {
     use std::sync::Once;
@@ -3373,26 +3377,26 @@ fn init_android_tracing() {
         let layer = paranoid_android::layer("min")
             .with_ansi(false)
             .with_filter(filter);
-        // `try_init` — не паникуем, если subscriber уже стоит (двойной new()).
+        // `try_init` — do not panic if a subscriber is already set (a double new()).
         let _ = tracing_subscriber::registry().with(layer).try_init();
     });
 }
 
-/// На не-android (хост-тесты / `min-cli`) — no-op: CLI ставит свой fmt-subscriber.
+/// On non-android (host tests / `min-cli`) — a no-op: the CLI sets up its own fmt subscriber.
 #[cfg(not(target_os = "android"))]
 fn init_android_tracing() {}
 
-/// PROD-OBS-CRASH Part 2: snapshot lifetime-счётчиков узла для on-device
-/// диагностики (канал тихой потери `FT-net4-2/7`). `u64` → Kotlin `ULong`.
+/// PROD-OBS-CRASH Part 2: snapshot of the node's lifetime counters for on-device
+/// diagnosis (the silent-loss channel `FT-net4-2/7`). `u64` → Kotlin `ULong`.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct NodeMetrics {
-    /// Доставленные приложению входящие LXMF (live + drain из spool).
+    /// Incoming LXMF delivered to the app (live + drain from the spool).
     pub rx_messages: u64,
-    /// Исходящие wire-broadcast'ы.
+    /// Outgoing wire broadcasts.
     pub tx_messages: u64,
-    /// UI-события, потерянные при переполнении bounded-полосы.
+    /// UI events lost on overflow of the bounded lane.
     pub dropped_events: u64,
-    /// Входящие, отложенные в spool из-за заблокированного DEK.
+    /// Incoming messages deferred to the spool because the DEK was locked.
     pub spooled_messages: u64,
 }
 
@@ -3400,13 +3404,13 @@ pub struct NodeMetrics {
 impl NodeApi {
     #[uniffi::constructor]
     pub fn new(config_dir: String, dek: Option<Vec<u8>>) -> Result<Arc<Self>, FfiError> {
-        // FT-net bug-1 diagnostics: один раз направляем tracing → logcat
-        // (no-op на не-android). NodeApi — app-scoped singleton ⇒ вызов
-        // на старте процесса, до discovery.
+        // FT-net bug-1 diagnostics: route tracing → logcat once
+        // (no-op on non-android). NodeApi is an app-scoped singleton ⇒ the call
+        // at process start, before discovery.
         init_android_tracing();
-        // DEK приходит из НАШЕГО Android Keystore (Slice 3) — всегда ровно
-        // 32B (AES-256). Неверная длина = баг вызывающего → FfiError
-        // (паника вместо этого дала бы `InternalException` без названной причины).
+        // The DEK comes from OUR Android Keystore (Slice 3) — always exactly
+        // 32B (AES-256). A wrong length = a caller bug → FfiError
+        // (a panic instead would give an `InternalException` without a named cause).
         let dek = dek
             .map(|d| {
                 <[u8; 32]>::try_from(d.as_slice()).map_err(|_| {
@@ -3414,10 +3418,10 @@ impl NodeApi {
                 })
             })
             .transpose()?;
-        // Кэп worker'ов на 2 — мобильному устройству избыточный параллелизм
-        // не нужен (узел в основном I/O-bound), а в parallel тестах
-        // `num_cpus`-default уровня раздул бы общее число worker'ов до
-        // сотен и приводил к флэйкам на ожиданиях через `recv_event`.
+        // Worker cap of 2 — a mobile device does not need excess parallelism
+        // (the node is mostly I/O-bound), while in parallel tests
+        // a `num_cpus` default would inflate the total worker count to
+        // hundreds and cause flakes on waits via `recv_event`.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -3439,39 +3443,40 @@ impl NodeApi {
             config_fallback: std::sync::Mutex::new(None),
             propagation_node_hex: std::sync::Mutex::new(None),
         });
-        // `FFI-CONFIG-ERRORS-SWALLOWED`: прочитать конфиг СРАЗУ, а не ждать
-        // первого `start_*`. Иначе у экрана нет ответа на «применились ли мои
-        // настройки» ровно в тот момент, когда приложение открылось и узел
-        // ещё не запущен, — то есть в самом частом. Стоимость — один разбор
-        // маленького TOML на процесс; посадку не меняет (значение только
-        // запоминается), а каждый `start_*` его потом обновляет.
+        // `FFI-CONFIG-ERRORS-SWALLOWED`: read the config IMMEDIATELY, rather than waiting for
+        // the first `start_*`. Otherwise the screen has no answer to "were my
+        // settings applied" at exactly the moment the app opened and the node
+        // is not yet running — that is, in the most common case. The cost is one parse
+        // of a small TOML per process; it does not change the startup outcome (the value is only
+        // remembered), and each `start_*` updates it afterwards.
         let _ = api.load_config();
         Ok(api)
     }
 
-    /// `FFI-CONFIG-ERRORS-SWALLOWED`: применились ли настройки пользователя.
+    /// `FFI-CONFIG-ERRORS-SWALLOWED`: whether the user's settings were applied.
     ///
-    /// `None` — применились (или файла нет, что и означает «все дефолты»).
-    /// `Some` — узел РАБОТАЕТ, но на дефолтах: `config.toml` не разобрался, и
-    /// то, что в нём просили (relay-режим, propagation-нода, IFAC), сейчас
-    /// выключено. Молчать об этом нельзя — до 2026-09-01 факт уходил только в
-    /// `warn!`, то есть никуда.
+    /// `None` — applied (or the file is absent, which means "all defaults").
+    /// `Some` — the node IS RUNNING, but on defaults: `config.toml` did not parse, and
+    /// what it asked for (relay mode, propagation node, IFAC) is now
+    /// switched off. Staying silent about this is not allowed — until 2026-09-01 the fact went only
+    /// into a
+    /// `warn!`, that is, nowhere.
     ///
-    /// Отдаётся геттером, а не событием: значение переживает start/stop и
-    /// читается экраном в любой момент, тогда как событие пришлось бы поймать
-    /// ровно в момент старта. Обновляется на каждой загрузке конфига
-    /// (`prepare_node` в каждом `start_*`, плюс `ble_power_mode`), поэтому
-    /// исправленный пользователем файл плашку снимает.
+    /// It is exposed via a getter, not an event: the value survives start/stop and
+    /// the screen reads it at any moment, whereas an event would have to be caught
+    /// exactly at the moment of startup. It is updated on every config load
+    /// (`prepare_node` in every `start_*`, plus `ble_power_mode`), so
+    /// a file corrected by the user clears the banner.
     ///
-    /// Вариант 4 (`Config::resolve_ifac() -> Result`, 6 сайтов → `Transport`)
-    /// это НЕ заменяет и не отменяет: он отказывает в точке употребления,
-    /// когда узел уже поднялся на дефолтах, а здесь называется причина.
+    /// Variant 4 (`Config::resolve_ifac() -> Result`, 6 sites → `Transport`)
+    /// this does NOT replace or cancel it: it refuses at the point of use,
+    /// when the node has already come up on defaults, whereas here the reason is named.
     pub fn config_fallback(&self) -> Option<ConfigFallback> {
         match self.config_fallback.lock() {
             Ok(guard) => guard.clone(),
-            // Poison'нутый mutex = сказать нечего, но молчать хуже, чем
-            // ошибиться в сторону тревоги: это ровно тот случай, ради
-            // которого строка заведена.
+            // A poisoned mutex = nothing to say, but staying silent is worse than
+            // erring toward alarm: this is exactly the case that this line was
+            // added for.
             Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
@@ -3488,9 +3493,9 @@ impl NodeApi {
         *guard = hex;
     }
 
-    /// PROD-OBS-CRASH Part 2: snapshot счётчиков rx/tx/dropped/spooled
-    /// (lifetime процесса). Не требует активного node — счётчики на `NodeApi`,
-    /// переживают start/stop.
+    /// PROD-OBS-CRASH Part 2: snapshot of the rx/tx/dropped/spooled counters
+    /// (process lifetime). Does not require an active node — the counters live on `NodeApi`,
+    /// they survive start/stop.
     pub fn metrics(&self) -> NodeMetrics {
         let m = self.metrics.snapshot();
         NodeMetrics {
@@ -3503,10 +3508,10 @@ impl NodeApi {
 
     // ---- Identity (sync, Phase 1) ----
 
-    /// Создать identity. SEC-17: `high_security=true` → 256-бит entropy
-    /// (24-слов BIP39). `false` = 128-бит default (12-слов, байт-идентично
-    /// pre-SEC-17). Curve-bound seeds остаются ≈128-бит — выигрыш в
-    /// floor'е backup-плеча arm-M' под Grover (2⁶⁴ → 2¹²⁸).
+    /// Create an identity. SEC-17: `high_security=true` → 256-bit entropy
+    /// (24 words, BIP39). `false` = 128-bit default (12 words, byte-identical to
+    /// pre-SEC-17). Curve-bound seeds stay ≈128-bit — the gain in
+    /// the floor of the backup leg arm-M' under Grover (2⁶⁴ → 2¹²⁸).
     pub fn identity_create(
         &self,
         name: String,
@@ -3520,10 +3525,10 @@ impl NodeApi {
             PrivateIdentity::generate_with_mnemonic()
         };
         self.write_identity(&path, &id, force)?;
-        // Персист sealed entropy → backup-мнемоника повторно показуема
-        // (M4 / IdentityScreen «Показать» / downstream #3). Только при
-        // device-DEK: plaintext entropy at-rest недопустим (честно: без
-        // DEK мнемоника отдаётся лишь сейчас, повторно не восстановима).
+        // Persist the sealed entropy → the backup mnemonic can be shown again
+        // (M4 / IdentityScreen "Show" / downstream #3). Only with
+        // a device DEK: plaintext entropy at-rest is not allowed (honestly: without
+        // a DEK the mnemonic is handed out only now and cannot be recovered again).
         self.write_sealed_entropy(&name, &phrase, force)?;
         build_identity_info(&name, &id, Some(phrase))
     }
@@ -3537,26 +3542,26 @@ impl NodeApi {
         build_identity_info(&name, &id, None)
     }
 
-    /// FT-4: переименовать identity (`old_name` → `new_name`). Имя — первичный
-    /// ключ: hashed-стем файла `<hashed_stem(name)>.{identity,seed}` и каталог
-    /// стора `<config_dir>/<name>/messages.db` деривятся из имени. Sealed-blob
-    /// **name-agnostic** (HKDF-домен — константа `ID_AT_REST_DOMAIN`, имя не в
-    /// AAD/KDF) — поэтому это чистый file-level rename, без decrypt/reseal.
+    /// FT-4: rename an identity (`old_name` → `new_name`). The name is the primary
+    /// key: the hashed stem of the file `<hashed_stem(name)>.{identity,seed}` and the directory
+    /// of the store `<config_dir>/<name>/messages.db` are derived from the name. Sealed blob
+    /// **name-agnostic** (the HKDF domain is the constant `ID_AT_REST_DOMAIN`, the name is not in
+    /// AAD/KDF) — so this is a pure file-level rename, without decrypt/reseal.
     ///
-    /// Переносимые артефакты: `.identity` + `.seed` (hashed-стем) + каталог
-    /// `<name>/` (messages.db, plaintext-имя; SEC-13 на стор-каталог — carry).
+    /// Portable artifacts: `.identity` + `.seed` (hashed stem) + the directory
+    /// `<name>/` (messages.db, plaintext name; SEC-13 for the store directory — carry).
     ///
-    /// КОНТРАКТ (caller): не должно быть активного писателя в
-    /// `<old_name>/messages.db` — останови node для этой identity до вызова.
-    /// На одной ФС rename каталога атомарен и сохраняет inode (открытый fd
-    /// node'а следует за переносом), но повторный `open_store(old_name)` после
-    /// rename пересоздаст пустой stale-каталог — поэтому после rename активной
-    /// identity node перезапускается под новым именем (Android-сторона).
+    /// CONTRACT (caller): there must be no active writer on
+    /// `<old_name>/messages.db` — stop the node for this identity before the call.
+    /// On one filesystem a directory rename is atomic and keeps the inode (an open fd
+    /// of the node follows the move), but a repeated `open_store(old_name)` after
+    /// the rename will recreate an empty stale directory — therefore after renaming the active
+    /// identity the node restarts under the new name (Android side).
     ///
-    /// Ошибки: `InvalidArgument` (плохое имя), `NotFound` (нет `old_name`),
-    /// `AlreadyExists` (целевой `.identity`/каталог занят). Частичный сбой
-    /// rename'а откатывается best-effort (не транзакция, но без потери данных
-    /// на одной ФС).
+    /// Errors: `InvalidArgument` (bad name), `NotFound` (no `old_name`),
+    /// `AlreadyExists` (the target `.identity`/directory is taken). A partial failure
+    /// of the rename is rolled back best-effort (not a transaction, but without data loss
+    /// on one filesystem).
     pub fn identity_rename(
         &self,
         old_name: String,
@@ -3567,8 +3572,8 @@ impl NodeApi {
         if old_name == new_name {
             return self.identity_load(new_name);
         }
-        // Привести legacy `{old}.identity`/`.seed` к hashed-стему, чтобы
-        // источник rename совпал с identity_file_path(old).
+        // Bring the legacy `{old}.identity`/`.seed` to the hashed stem, so that
+        // the rename source matches identity_file_path(old).
         migrate_legacy_pair_if_needed(&self.config_dir, &old_name)?;
 
         let old_id = identity_file_path(&self.config_dir, &old_name)?;
@@ -3588,16 +3593,16 @@ impl NodeApi {
         }
 
         let io = |e: std::io::Error| FfiError::Io(e.to_string());
-        // 1) identity-файл (presence-marker) — первым.
+        // 1) the identity file (presence marker) — first.
         std::fs::rename(&old_id, &new_id).map_err(io)?;
-        // 2) seed (может отсутствовать у legacy/imported identity).
+        // 2) seed (may be absent for a legacy/imported identity).
         if old_seed.exists() {
             if let Err(e) = std::fs::rename(&old_seed, &new_seed) {
                 let _ = std::fs::rename(&new_id, &old_id); // rollback (1)
                 return Err(FfiError::Io(e.to_string()));
             }
         }
-        // 3) messages.db каталог (может отсутствовать, если чат ещё не открыт).
+        // 3) the messages.db directory (may be absent if the chat has not been opened yet).
         if old_db_dir.exists() {
             if let Err(e) = std::fs::rename(&old_db_dir, &new_db_dir) {
                 if new_seed.exists() {
@@ -3611,9 +3616,9 @@ impl NodeApi {
         build_identity_info(&new_name, &id, None)
     }
 
-    /// Повторно показать backup-мнемонику (identity создана моделью A и
-    /// есть device-DEK). Legacy/imported (нет `.seed`) → `NotFound`.
-    /// FFI-exported (в `#[uniffi::export]`-impl рядом с identity_load).
+    /// Show the backup mnemonic again (the identity was created with model A and
+    /// there is a device DEK). Legacy/imported (no `.seed`) → `NotFound`.
+    /// FFI-exported (in the `#[uniffi::export]` impl next to identity_load).
     pub fn identity_mnemonic(&self, name: String) -> Result<String, FfiError> {
         let path = self.seed_path(&name)?;
         if !path.exists() {
@@ -3621,7 +3626,7 @@ impl NodeApi {
                 "{name}: no recoverable mnemonic (legacy/imported identity)"
             )));
         }
-        // SEC-9: dek_unlocked() — короткий Mutex lock; locked ⇒ DekLocked.
+        // SEC-9: dek_unlocked() — a short Mutex lock; locked ⇒ DekLocked.
         let dek = self
             .dek_unlocked()?
             .ok_or_else(|| FfiError::Identity("sealed mnemonic, но DEK не предоставлен".into()))?;
@@ -3633,8 +3638,8 @@ impl NodeApi {
             MNEMONIC_AT_REST_DOMAIN,
             MNEMONIC_AT_REST_PLACE,
         )?;
-        // SEC-17: entropy переменной длины (16 либо 32). entropy_to_phrase
-        // принимает slice — выдаёт 12 или 24 слов соответственно.
+        // SEC-17: entropy of variable length (16 or 32). entropy_to_phrase
+        // takes a slice — yields 12 or 24 words respectively.
         if entropy_bytes.len() != mnemonic::ENTROPY_LEN
             && entropy_bytes.len() != mnemonic::ENTROPY_LEN_HS
         {
@@ -3646,10 +3651,10 @@ impl NodeApi {
         Ok(mnemonic::entropy_to_phrase(&entropy_bytes))
     }
 
-    /// SEC-BLE: получить публичные ключи identity, раздельно (Ed25519 + X25519).
-    /// Kotlin BLE peripheral использует эти 64 байта в AUTH_RESPONSE payload
-    /// (sig(64) || ed_pub(32) || x25519_pub(32)). Identity подгружается с диска
-    /// и распечатывается device-DEK'ом точно так же, как в `identity_load`.
+    /// SEC-BLE: get the identity's public keys, separately (Ed25519 + X25519).
+    /// The Kotlin BLE peripheral uses these 64 bytes in the AUTH_RESPONSE payload
+    /// (sig(64) || ed_pub(32) || x25519_pub(32)). The identity is loaded from disk
+    /// and unsealed with the device DEK exactly as in `identity_load`.
     pub fn identity_public_keys(&self, name: String) -> Result<IdentityPublicKeys, FfiError> {
         let path = self.identity_path(&name)?;
         if !path.exists() {
@@ -3663,18 +3668,18 @@ impl NodeApi {
         })
     }
 
-    /// ONBOARD-1-NFC: собрать СВОЮ визитку для носителя «из рук в руки».
+    /// ONBOARD-1-NFC: assemble YOUR OWN contact card for a "hand to hand" carrier.
     ///
-    /// В ней всё, чем знакомство и является: адрес, core-ключи, часть А
-    /// (адрес становится проверяемым) и часть Б (офлайновый пре-ключ). По
-    /// эфиру это едет тремя разными путями и в разное время — часть Б только
-    /// от ЖИВОГО пира; у носителя без потолка ёмкости делить нечего.
+    /// It contains everything that an introduction is: the address, core keys, part A
+    /// (the address becomes verifiable) and part B (an offline pre-key). Over
+    /// the air this travels by three different paths and at different times — part B only
+    /// from a LIVE peer; a carrier with no capacity ceiling has nothing to share out.
     ///
-    /// `display_name` — непроверяемая UI-метка (как `name=` в контакт-QR),
-    /// режется до 64 Б по границе символа. Байты визитки НЕ секретны: это
-    /// публичный материал, тот же, что уходит по запросу бандла.
+    /// `display_name` — an unverified UI label (like `name=` in the contact QR),
+    /// truncated to 64 B at a character boundary. The card's bytes are NOT secret: this is
+    /// public material, the same that goes out on a bundle request.
     ///
-    /// Узел для вызова не нужен — читаются identity-файл и файл офлайн-слотов.
+    /// The node is not needed for the call — the identity file and the offline-slot file are read.
     ///
     /// `PREKEY-ROTATION` S2: part B signs the current epoch of the node's own
     /// prekey slots (the store's sidecar). Missing slots are created here and
@@ -3705,15 +3710,15 @@ impl NodeApi {
         ))
     }
 
-    /// ONBOARD-1-NFC: принять визитку пира — проверить и положить в
-    /// `known_destinations` вместе с офлайновым пре-ключом.
+    /// ONBOARD-1-NFC: accept a peer's card — verify it and put it into
+    /// `known_destinations` together with the offline pre-key.
     ///
-    /// Отказ (`InvalidArgument`) означает «эти байты не визитка ЭТОГО адреса»
-    /// и ничего не пишет: и часть А, и часть Б сверяются с адресом ДО записи.
-    /// Запись видна живому узлу сразу — `known_destinations` он читает по
-    /// требованию, а не кеширует на старте.
+    /// A refusal (`InvalidArgument`) means "these bytes are not a card of THIS address"
+    /// and writes nothing: both part A and part B are checked against the address BEFORE the write.
+    /// The record is visible to the live node at once — it reads `known_destinations` on
+    /// demand, rather than caching it at startup.
     ///
-    /// Возвращает адрес пира (48 hex-символов) и его непроверяемую метку.
+    /// Returns the peer's address (48 hex characters) and its unverified label.
     pub fn intro_card_import(
         &self,
         identity: String,
@@ -3729,15 +3734,15 @@ impl NodeApi {
         })
     }
 
-    /// SEC-BLE: подписать BLE-auth challenge собственной Ed25519-частью identity.
+    /// SEC-BLE: sign the BLE-auth challenge with the identity's own Ed25519 part.
     ///
-    /// `name` — имя identity (та же, что в `start_ble`). `nonce` — 32-байтовый
-    /// challenge, который peer прислал в AUTH_CHALLENGE WRITE. Возвращает
-    /// 64-байтовую Ed25519 подпись над bound-payload
+    /// `name` — the identity name (the same as in `start_ble`). `nonce` — the 32-byte
+    /// challenge the peer sent in AUTH_CHALLENGE WRITE. Returns
+    /// the 64-byte Ed25519 signature over the bound payload
     /// `BLE_AUTH_SIG_DOMAIN || own_ed_pub || own_x25519_pub || nonce`
-    /// (см. [`ble_auth_sig_payload`]); тот же payload пересоберёт verifier
-    /// из [`identity_verify_ble_auth`]. Bind ключей внутрь sig'а закрывает
-    /// relay другой identity'и поверх того же канала.
+    /// (see [`ble_auth_sig_payload`]); the same payload is rebuilt by the verifier
+    /// from [`identity_verify_ble_auth`]. Binding the keys inside the signature closes
+    /// a relay of another identity over the same channel.
     pub fn identity_sign_ble_auth(
         &self,
         name: String,
@@ -3761,28 +3766,28 @@ impl NodeApi {
         Ok(id.sign(&payload).to_vec())
     }
 
-    /// `BLE-AUTH-HASH-PQ-MISMATCH`: сверить объявленный пиром адрес с парой
-    /// ключей, предъявленной в `AUTH_RESPONSE`.
+    /// `BLE-AUTH-HASH-PQ-MISMATCH`: check the address declared by the peer against the key pair
+    /// presented in `AUTH_RESPONSE`.
     ///
-    /// **Метод, а не свободная функция рядом с [`identity_verify_ble_auth`],
-    /// по необходимости:** сверять адрес можно, только зная ML-DSA-ключ пира,
-    /// а он живёт в store'е — вместе с DEK'ом и именем identity.
+    /// **A method, not a free function next to [`identity_verify_ble_auth`],
+    /// out of necessity:** the address can be checked only knowing the peer's ML-DSA key,
+    /// and that lives in the store — together with the DEK and the identity name.
     ///
-    /// Правило то же, что на слое визиток (`handle_incoming_announce`), и это
-    /// не совпадение, а решение: делать BLE строже визиток нечем помочь —
-    /// атакующему для той же записи в path-table достаточно прислать визитку,
-    /// BLE ему не нужен. Знаем PQ-bound identity адреса ⇒ считаем
-    /// `SHA-256(x‖ed‖mldsa)[:ADDRESS_LEN]` от ПРЕДЪЯВЛЕННОЙ пары и требуем
-    /// совпадения. Не знаем ⇒ [`BleIdentityBinding::UnknownPeer`], пир идёт
-    /// дальше непроверенным, личность закроет бандл (A4).
+    /// The rule is the same as at the card layer (`handle_incoming_announce`), and this is
+    /// not a coincidence but a decision: making BLE stricter than cards is no help —
+    /// for an attacker, sending a card is enough to get the same entry in the path table,
+    /// BLE is not needed for that. If we know the address's PQ-bound identity ⇒ we compute
+    /// `SHA-256(x‖ed‖mldsa)[:ADDRESS_LEN]` from the PRESENTED pair and require
+    /// a match. If we do not know it ⇒ [`BleIdentityBinding::UnknownPeer`], the peer goes
+    /// on unverified, and the bundle (A4) will close the identity.
     ///
-    /// Адрес считается через `PublicIdentity::hash()`, а не своей `sha2`-цепочкой:
-    /// вторая копия уравнения адреса — это то, как `BLE-AUTH-HASH-PQ-MISMATCH`
-    /// и возник (Kotlin считал `SHA256(x‖ed)`, класс A1).
+    /// The address is computed via `PublicIdentity::hash()`, not via its own `sha2` chain:
+    /// a second copy of the address equation is how `BLE-AUTH-HASH-PQ-MISMATCH`
+    /// arose (Kotlin computed `SHA256(x‖ed)`, class A1).
     ///
-    /// Подпись здесь НЕ проверяется — это шаг [`identity_verify_ble_auth`], и он
-    /// обязателен: без него сверка говорит лишь «адрес и ключи из одного
-    /// комплекта», но не «пир этими ключами владеет».
+    /// The signature is NOT checked here — that is the step [`identity_verify_ble_auth`], and it is
+    /// mandatory: without it the check says only "the address and keys are from one
+    /// set", but not "the peer owns these keys".
     pub fn ble_identity_binding(
         &self,
         identity: String,
@@ -3809,16 +3814,16 @@ impl NodeApi {
         else {
             return Ok(BleIdentityBinding::UnknownPeer);
         };
-        // `bound_identity_on_disk` уже отфильтровала по `is_pq_bound`, так что
-        // ветка недостижима. Но паниковать в FFI на инварианте чужого крейта
-        // нельзя, а «нет ключа» честно читается как «сверять не с чем».
+        // `bound_identity_on_disk` has already filtered by `is_pq_bound`, so
+        // the branch is unreachable. But panicking in FFI on another crate's invariant
+        // is not allowed, and "no key" honestly reads as "nothing to check against".
         let Some(mldsa) = known.mldsa_public() else {
             return Ok(BleIdentityBinding::UnknownPeer);
         };
 
         let core = min_identity::join_core_public(&xk, &ed);
-        // Разбор пары может не пройти (не-canonical точка) — это тоже подмена,
-        // а не «сверять не с чем»: адрес-то объявлен известный.
+        // Parsing the pair may fail (a non-canonical point) — this is also a substitution,
+        // not "nothing to check against": the address is declared as a known one.
         let Ok(candidate) = PublicIdentity::from_core_and_mldsa(&core, mldsa) else {
             return Ok(BleIdentityBinding::Mismatch);
         };
@@ -3831,9 +3836,9 @@ impl NodeApi {
 
     // ──────────────── ROSTER R-S3 — owner-managed channels/groups ────────────
 
-    /// Создать новый roster (owner = текущая identity). Возвращает hex id
-    /// и invite-blob (caller → QR / share-button). `name` записывается
-    /// sealed под Tier-2 DEK (если задан).
+    /// Create a new roster (owner = the current identity). Returns the hex id
+    /// and the invite blob (caller → QR / share button). `name` is recorded
+    /// sealed under the Tier-2 DEK (if set).
     pub fn roster_create(
         &self,
         identity: String,
@@ -3856,21 +3861,22 @@ impl NodeApi {
         })
     }
 
-    /// Принять invite (subscribe-side): валидирует sig владельца, сохраняет
-    /// roster локально как `my_role=member` и `ONBOARD-3` — просит владельца
-    /// завести себя членом, вернув ему подпись из того же invite'а.
+    /// Accept an invite (subscribe side): validates the owner's sig, stores
+    /// the roster locally as `my_role=member` and `ONBOARD-3` — asks the owner
+    /// to make it a member, returning that signature from the same invite to them.
     ///
-    /// Без второй половины вступление одностороннее: фан-аут постов владелец
-    /// строит по `roster_list_members` СВОЕЙ базы, где вступившего по ссылке
-    /// нет, — канал виден, постов нет.
+    /// Without the second half the join is one-sided: the owner builds the post fan-out
+    /// from `roster_list_members` of ITS OWN database, where the member who joined by link
+    /// is absent — the channel is visible, there are no posts.
     ///
-    /// Просьба — best-effort: узел может быть не поднят, а roster у себя мы
-    /// уже записали, и терять запись из-за этого нельзя. Отказ уходит в лог,
-    /// вступление остаётся `Ok`.
+    /// The request is best-effort: the node may not be up, while we have already recorded
+    /// the roster ourselves, and losing the record because of this is not allowed. A refusal goes
+    /// to the log,
+    /// the join stays `Ok`.
     ///
-    /// PROD-ASYNC-BLOCKING-IO (C4): SQLite open/migrate + два запроса —
-    /// синхронный FS прямо на tokio-воркере; уводим на blocking-пул тем же
-    /// паттерном, что `roster_post`.
+    /// PROD-ASYNC-BLOCKING-IO (C4): SQLite open/migrate + two queries —
+    /// synchronous FS right on a tokio worker; we move it to the blocking pool with the same
+    /// pattern as `roster_post`.
     pub async fn roster_accept(
         &self,
         identity: String,
@@ -3920,7 +3926,7 @@ impl NodeApi {
         Ok(info)
     }
 
-    /// Все roster'ы текущей identity (owned + joined), DESC по `joined_at_ms`.
+    /// All rosters of the current identity (owned + joined), DESC by `joined_at_ms`.
     pub fn roster_list(&self, identity: String) -> Result<Vec<RosterInfo>, FfiError> {
         let store = self.open_store(&identity)?;
         let rows = store
@@ -3929,7 +3935,7 @@ impl NodeApi {
         rows.iter().map(row_to_info).collect()
     }
 
-    /// Члены roster'а; владельцу нужен для fan-out (C-S1), member'у — для UI.
+    /// Members of the roster; the owner needs it for fan-out (C-S1), the member — for the UI.
     pub fn roster_members(
         &self,
         identity: String,
@@ -3953,9 +3959,9 @@ impl NodeApi {
             .collect()
     }
 
-    /// Добавить участника (owner/admin only — permission проверяет UI;
-    /// сам Rust не знает кто сейчас юзер). Дубликат `(roster, member)`
-    /// silently ignored (idempotent через INSERT OR IGNORE).
+    /// Add a member (owner/admin only — the UI checks permission;
+    /// Rust itself does not know who the current user is). A duplicate `(roster, member)`
+    /// silently ignored (idempotent via INSERT OR IGNORE).
     pub fn roster_add_member(
         &self,
         identity: String,
@@ -3972,7 +3978,7 @@ impl NodeApi {
         Ok(())
     }
 
-    /// Снять участника.
+    /// Remove a member.
     pub fn roster_remove_member(
         &self,
         identity: String,
@@ -3988,8 +3994,8 @@ impl NodeApi {
         Ok(())
     }
 
-    /// Удалить roster (каскадно снимает member'ов). Owner-driven: для канала =
-    /// «закрыть»; для группы UI должен сначала уведомить members.
+    /// Delete a roster (cascades to remove members). Owner-driven: for a channel =
+    /// "close"; for a group the UI must first notify the members.
     pub fn roster_delete(&self, identity: String, roster_id_hex: String) -> Result<(), FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
         let store = self.open_store(&identity)?;
@@ -3999,17 +4005,17 @@ impl NodeApi {
         Ok(())
     }
 
-    /// MSGR-CHANNEL C-S1: запостить в roster от имени owner'а. Fan-out:
-    /// по одному LXMF на каждого member'а ≠ owner; каждая копия несёт
-    /// `fields[0xFD]["min:channel"]=roster_id_hex` (C-S2 на приёмнике
-    /// валидирует sender == owner и эмитит `ChannelPostReceived`).
+    /// MSGR-CHANNEL C-S1: post to the roster on behalf of the owner. Fan-out:
+    /// one LXMF per each member ≠ owner; each copy carries
+    /// `fields[0xFD]["min:channel"]=roster_id_hex` (C-S2 on the receiver
+    /// validates sender == owner and emits `ChannelPostReceived`).
     ///
-    /// Постит любой участник (group); owner-only канал снят.
+    /// Any member can post (group); the owner-only channel restriction is removed.
     ///
-    /// Возвращает [`RosterPostOutcome`]: `send_ids` (по одному на отправку,
-    /// corr. с `SendReceipt`) + `skipped_members` (HUNT-C5: `member_identity_hex`
-    /// тех, кому fan-out не поставился из-за Full-буфера — UI показывает «кому
-    /// не доставлено»). Empty roster ⇒ оба пустые. Тотальный Full ⇒ `Err`.
+    /// Returns [`RosterPostOutcome`]: `send_ids` (one per send,
+    /// corr. with `SendReceipt`) + `skipped_members` (HUNT-C5: `member_identity_hex`
+    /// of those for whom fan-out was not queued because of a Full buffer — the UI shows "to whom
+    /// not delivered"). Empty roster ⇒ both empty. Total Full ⇒ `Err`.
     pub async fn roster_post(
         &self,
         identity: String,
@@ -4017,12 +4023,12 @@ impl NodeApi {
         content: String,
     ) -> Result<RosterPostOutcome, FfiError> {
         let rid = parse_roster_id_hex(&roster_id_hex)?;
-        // PROD-ASYNC-BLOCKING-IO (C4): identity-decrypt (argon2/AES-класс) +
-        // SQLite open/migrate + roster_get — синхронный FS/SQLite прямо на
-        // tokio-воркере голодал бы второй воркер (node_loop) на холодном
-        // вызове. Уводим на blocking-пул тем же паттерном, что `prepare_node`:
-        // owned id_path/store_path/dek → 'static-замыкание, возвращаем готовые
-        // (PrivateIdentity, Store, RosterRow), затем `.await`.
+        // PROD-ASYNC-BLOCKING-IO (C4): identity-decrypt (argon2/AES class) +
+        // SQLite open/migrate + roster_get — synchronous FS/SQLite right on
+        // a tokio worker would starve the second worker (node_loop) on a cold
+        // call. We move it to the blocking pool with the same pattern as `prepare_node`:
+        // owned id_path/store_path/dek → a 'static closure, returning the ready
+        // (PrivateIdentity, Store, RosterRow), then `.await`.
         let id_path = self.identity_path(&identity)?;
         let store_path = self.store_path(&identity)?;
         let dek = self.dek_unlocked()?;
@@ -4042,35 +4048,36 @@ impl NodeApi {
         let copies =
             build_roster_post_commands(&store, &priv_id, &row, &rid, &roster_id_hex, &content)?;
         if copies.is_empty() {
-            // Раздавать некому (roster из одного владельца) — до узла ветка не
-            // доходит, и это не отказ.
+            // Nobody to hand out to (a roster of just the owner) — the branch does not reach
+            // the node,
+            // and this is not a refusal.
             return Ok(RosterPostOutcome {
                 send_ids: Vec::new(),
                 skipped_members: Vec::new(),
             });
         }
         let mut send_ids = Vec::new();
-        // HUNT-C5: `member_identity_hex` участников, которым fan-out не поставился
-        // (Full-буфер). Наполняется только на owner-пути; отдаётся в UI.
+        // HUNT-C5: `member_identity_hex` of members for whom fan-out was not queued
+        // (Full buffer). Filled only on the owner path; handed to the UI.
         let mut skipped_members: Vec<String> = Vec::new();
         let guard = self.state.lock().await;
         let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
         let total = copies.len();
         for (idx, copy) in copies.into_iter().enumerate() {
-            // C5: НЕ рвём fan-out на первой `Full`. Ранний `?` бросал бы
-            // первую `Full` наружу, теряя уже-накопленные send_id'ы →
-            // caller видит «пост не отправлен» → ретрай → повторный фанаут
-            // ВСЕМ → дубли у members, которым уже поставилось. Full →
-            // warn + skip (не теряя доставленных); Closed → NotRunning
-            // (узел лёг — жёсткий выход, дальнейший fan-out бессмыслен).
+            // C5: we do NOT break the fan-out on the first `Full`. An early `?` would throw
+            // the first `Full` outward, losing the already-accumulated send_ids →
+            // the caller sees "post not sent" → retry → a repeated fan-out
+            // to ALL → duplicates for members for whom it was already queued. Full →
+            // warn + skip (without losing the delivered ones); Closed → NotRunning
+            // (the node went down — a hard exit, a further fan-out is pointless).
             match state.commands_tx.try_send(copy.cmd) {
                 Ok(()) => send_ids.push(copy.send_id),
                 Err(mpsc::error::TrySendError::Closed(_)) => {
                     return Err(FfiError::NotRunning);
                 }
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    // dest_hash (не identity-pubkey): UI резолвит имя через
-                    // contact-store по dest_hash.
+                    // dest_hash (not the identity pubkey): the UI resolves the name via
+                    // the contact store by dest_hash.
                     skipped_members.push(hex::encode(copy.dest_hash));
                     tracing::warn!(
                         member_idx = idx,
@@ -4081,11 +4088,11 @@ impl NodeApi {
                 }
             }
         }
-        // C5: тотальный провал (НИ один member не поставился) →
-        // `Transport`-ошибка, чтобы caller знал (узел перегружен, повтор
-        // позже). Частичный успех → `Ok(outcome)`: UI видит доставленные И
-        // `skipped_members` (HUNT-C5-residual: «кому не доставлено»), НЕ
-        // провоцируя полный ретрай-фанаут (дубли доставленным).
+        // C5: total failure (NOT ONE member was queued) →
+        // a `Transport` error, so the caller knows (the node is overloaded, retry
+        // later). Partial success → `Ok(outcome)`: the UI sees the delivered AND
+        // `skipped_members` (HUNT-C5-residual: "to whom not delivered"), NOT
+        // provoking a full retry fan-out (duplicates for the delivered ones).
         if send_ids.is_empty() && !skipped_members.is_empty() {
             return Err(FfiError::Transport(
                 "command buffer full: no roster members enqueued".into(),
@@ -4097,9 +4104,9 @@ impl NodeApi {
         })
     }
 
-    /// R-S4: history-load постов roster'а. Sender-verified строки из
-    /// `roster_posts` (sealed `content`); UI вызывает на mount экрана
-    /// RosterViewScreen чтобы переживать рестарт.
+    /// R-S4: history load of the roster's posts. Sender-verified rows from
+    /// `roster_posts` (sealed `content`); the UI calls it on mount of the screen
+    /// RosterViewScreen to survive a restart.
     pub fn roster_posts(
         &self,
         identity: String,
@@ -4201,10 +4208,10 @@ impl NodeApi {
             .await
     }
 
-    /// A-S4-group-wire S3 (D4): owner блокирует автора в канале (per-roster
-    /// модерация). `author_ed25519_hex` = 64-hex Ed25519 verifying-key
-    /// (rel_from в roster-view). node применит block-check при re-fan-out —
-    /// заблокированный автор больше не ретранслируется членам. Idempotent.
+    /// A-S4-group-wire S3 (D4): the owner blocks an author in the channel (per-roster
+    /// moderation). `author_ed25519_hex` = 64-hex Ed25519 verifying key
+    /// (rel_from in roster-view). The node applies the block check on re-fan-out —
+    /// a blocked author is no longer relayed to members. Idempotent.
     pub fn roster_block_author(
         &self,
         identity: String,
@@ -4219,8 +4226,8 @@ impl NodeApi {
             .map_err(|e| FfiError::Store(e.to_string()))
     }
 
-    /// A-S4-group-wire S3: снять блок автора (idempotent — снятие
-    /// несуществующего блока не ошибка).
+    /// A-S4-group-wire S3: lift the author block (idempotent — lifting
+    /// a non-existent block is not an error).
     pub fn roster_unblock_author(
         &self,
         identity: String,
@@ -4236,8 +4243,8 @@ impl NodeApi {
             .map_err(|e| FfiError::Store(e.to_string()))
     }
 
-    /// A-S4-group-wire S3: список заблокированных авторов (64-hex Ed25519),
-    /// новые сверху — для UI-модерации канала.
+    /// A-S4-group-wire S3: list of blocked authors (64-hex Ed25519),
+    /// newest first — for the channel's UI moderation.
     pub fn roster_blocked_authors(
         &self,
         identity: String,
@@ -4251,8 +4258,8 @@ impl NodeApi {
         Ok(rows.into_iter().map(hex::encode).collect())
     }
 
-    /// Сгенерировать свежий invite-blob для уже-owned roster'а (для повторной
-    /// раздачи). Требует, чтобы текущая identity была owner'ом — иначе
+    /// Generate a fresh invite blob for an already-owned roster (for repeated
+    /// distribution). Requires the current identity to be the owner — otherwise
     /// `InvalidArgument`.
     pub fn roster_share(
         &self,
@@ -4276,18 +4283,18 @@ impl NodeApi {
             .map_err(|e| FfiError::InvalidArgument(format!("invite encode: {e}")))
     }
 
-    /// Единица 12 («Избранное»): сохранить заметку себе. Строка ложится в
-    /// `outbox` со статусом `local` и адресом СВОЕЙ же LXMF-доставки, поэтому
-    /// «Избранное» — обычный 1:1-чат для `history`/`search_messages`, а не
-    /// четвёртая сущность ленты и не новая таблица.
+    /// Unit 12 ("Favourites"): save a note to yourself. The row goes into
+    /// `outbox` with status `local` and the address of ITS OWN LXMF delivery, so
+    /// "Favourites" is an ordinary 1:1 chat for `history`/`search_messages`, not
+    /// a fourth feed entity and not a new table.
     ///
-    /// Путь store-direct, как `history`: **node loop не нужен**. Это не
-    /// удобство, а требование — заметка обязана сохраняться на выключенном
-    /// транспорте, иначе она унаследует `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
-    /// (без единого включённого транспорта узел не стартует, и запись через
-    /// `dispatch_command` не доходит до БД вовсе).
+    /// The store-direct path, like `history`: **the node loop is not needed**. This is not
+    /// a convenience but a requirement — the note must be saved on a disabled
+    /// transport, otherwise it would inherit `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
+    /// (without a single enabled transport the node does not start, and the write via
+    /// `dispatch_command` does not reach the DB at all).
     ///
-    /// Возвращает `send_id` заметки — по нему её потом удаляет
+    /// Returns the note's `send_id` — by it the note is later deleted
     /// [`Self::saved_delete`].
     pub fn saved_add(&self, identity: String, text: String) -> Result<String, FfiError> {
         if text.trim().is_empty() {
@@ -4308,9 +4315,9 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// Единица 12: удалить заметку по `send_id`. `false` = такой заметки нет
-    /// (в том числе если `send_id` указывает на настоящее сообщение — гейт
-    /// `status = 'local'` стоит в самом DELETE, а не здесь).
+    /// Unit 12: delete a note by `send_id`. `false` = there is no such note
+    /// (including when `send_id` points to a real message — the gate
+    /// `status = 'local'` sits in the DELETE itself, not here).
     pub fn saved_delete(&self, identity: String, send_id: String) -> Result<bool, FfiError> {
         let store_path = self.store_path(&identity)?;
         let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
@@ -4320,20 +4327,20 @@ impl NodeApi {
             .map_err(|e| FfiError::Store(e.to_string()))
     }
 
-    /// Единица 12: адрес чата «Избранное» = собственный LXMF-адрес доставки.
-    /// Тот же самый, что отдаёт `identity_load().destination_hash_hex`, — и
-    /// это заморожено тестом: разъедься они, заметки уехали бы в чат, которого
-    /// нет на экране.
+    /// Unit 12: the "Favourites" chat address = the own LXMF delivery address.
+    /// The same one that `identity_load().destination_hash_hex` returns — and
+    /// this is frozen by a test: if they diverged, the notes would go to a chat that is
+    /// not on the screen.
     pub fn saved_chat_hash(&self, identity: String) -> Result<String, FfiError> {
         Ok(hex::encode(self.saved_dest_hash(&identity)?))
     }
 
-    /// `ONBOARD-PQ-BOUND-NOT-IN-UI`: PQ-связанность одного пира.
+    /// `ONBOARD-PQ-BOUND-NOT-IN-UI`: PQ binding of a single peer.
     ///
-    /// Read-only путь: живой узел НЕ нужен, ответ целиком лежит в
-    /// `known_destinations` (`KnownDest::is_pq_bound` различает
-    /// `HYBRID_PUBLIC_LEN` от `CORE_PUBLIC_LEN`), а третье состояние даёт
-    /// отсутствие строки. Синхронный — это чтение store, а не команда узлу.
+    /// Read-only path: the live node is NOT needed, the answer lies entirely in
+    /// `known_destinations` (`KnownDest::is_pq_bound` distinguishes
+    /// `HYBRID_PUBLIC_LEN` from `CORE_PUBLIC_LEN`), and a third state is given by
+    /// the absence of a row. Synchronous — this is a store read, not a command to the node.
     pub fn pq_binding(
         &self,
         identity: String,
@@ -4344,17 +4351,17 @@ impl NodeApi {
         binding_of(&store, peer_hash).map_err(|e| FfiError::Store(e.to_string()))
     }
 
-    /// Пакетный вариант [`Self::pq_binding`] для списка контактов: один
-    /// переход через FFI и ОДНО открытие store'а на весь список вместо
-    /// открытия на строку.
+    /// Batch variant of [`Self::pq_binding`] for a list of contacts: one
+    /// trip through FFI and ONE opening of the store for the whole list instead of
+    /// opening per row.
     ///
-    /// **Порядок ответа соответствует порядку входа, длина совпадает.**
-    /// Неизвестный пир даёт [`PqBinding::Unknown`], а не пропуск: пропуск
-    /// сдвинул бы индексы, и UI молча приписал бы состояние соседней строке.
+    /// **The order of the response matches the order of the input, the length matches.**
+    /// An unknown peer gives [`PqBinding::Unknown`], not a skip: a skip would
+    /// shift the indices, and the UI would silently attribute the state to a neighbouring row.
     ///
-    /// Битый hex — это ошибка ВЫЗЫВАЮЩЕГО, а не «неизвестный пир», поэтому
-    /// метод отказывает целиком, а не подменяет его на `Unknown`: подмена
-    /// спрятала бы опечатку в коде UI под видом легитимного состояния.
+    /// Malformed hex is an error of the CALLER, not an "unknown peer", so
+    /// the method refuses as a whole rather than substituting `Unknown`: the substitution
+    /// would hide a typo in the UI code under the guise of a legitimate state.
     pub fn pq_bindings(
         &self,
         identity: String,
@@ -4371,11 +4378,11 @@ impl NodeApi {
             .collect()
     }
 
-    /// Перестроить историю чатов из on-device `messages.db`. Node loop НЕ
-    /// обязан работать — read-only путь, открывает Store напрямую. `limit` —
-    /// кап на каждую таблицу (inbox/outbox) отдельно. Возвращает плоский
-    /// список, отсортированный по `timestamp_ms` ASC; Android группирует по
-    /// `peer_hash_hex`. Пустой/несуществующий store → `Ok(vec![])`.
+    /// Rebuild the chat history from the on-device `messages.db`. The node loop does NOT
+    /// have to be running — read-only path, it opens the Store directly. `limit` —
+    /// a cap per table (inbox/outbox) separately. Returns a flat
+    /// list sorted by `timestamp_ms` ASC; Android groups by
+    /// `peer_hash_hex`. Empty/nonexistent store → `Ok(vec![])`.
     pub fn history(&self, identity: String, limit: u32) -> Result<Vec<HistoryItem>, FfiError> {
         let store_path = self.store_path(&identity)?;
         let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
@@ -4409,8 +4416,8 @@ impl NodeApi {
                     .map(|c| String::from_utf8_lossy(&c).into_owned()),
                 edit_at_ms: e.edit_at_ms,
                 deleted_at_ms: e.deleted_at_ms,
-                // PROD-ANDROID-ATTACH-RAM: только метаданные+размер; байты
-                // грузятся лениво через attachment_for (lite-list без blob).
+                // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
+                // are loaded lazily via attachment_for (lite-list without blob).
                 image_type: e.image_type,
                 file_name: e
                     .file_name
@@ -4423,7 +4430,7 @@ impl NodeApi {
             .outbox_list_lite(n)
             .map_err(|e| FfiError::Store(e.to_string()))?
         {
-            // outbox_list уже фильтрует content IS NOT NULL.
+            // outbox_list already filters content IS NOT NULL.
             let content = e.content.unwrap_or_default();
             items.push(HistoryItem {
                 peer_hash_hex: hex::encode(e.dest_hash),
@@ -4447,8 +4454,8 @@ impl NodeApi {
                     .map(|c| String::from_utf8_lossy(&c).into_owned()),
                 edit_at_ms: e.edit_at_ms,
                 deleted_at_ms: e.deleted_at_ms,
-                // PROD-ANDROID-ATTACH-RAM: только метаданные+размер; байты
-                // грузятся лениво через attachment_for (lite-list без blob).
+                // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
+                // are loaded lazily via attachment_for (lite-list without blob).
                 image_type: e.image_type,
                 file_name: e
                     .file_name
@@ -4461,12 +4468,12 @@ impl NodeApi {
         Ok(items)
     }
 
-    /// MSGR-SEARCH: глобальный подстроковый (case-insensitive) поиск по телам
-    /// сообщений всех 1:1-чатов. Read-only путь как `history()` — открывает
-    /// Store напрямую, node loop не нужен. Decode-on-query над Tier-2 sealed
-    /// (расшифровка в момент запроса). `limit` — максимум совпадений; пустой
-    /// запрос → `Ok(vec![])`. Возвращает свежие-первыми. На locked-Store
-    /// (`SEC-9`) вернёт `FfiError::Store` (поиск честно отклонён, без plaintext).
+    /// MSGR-SEARCH: global substring (case-insensitive) search over the bodies
+    /// of messages in all 1:1 chats. Read-only path like `history()` — it opens the
+    /// Store directly, the node loop is not needed. Decode-on-query over Tier-2 sealed
+    /// (decryption at the moment of the query). `limit` — the maximum number of matches; an empty
+    /// query → `Ok(vec![])`. Returns the freshest first. On a locked Store
+    /// (`SEC-9`) it returns `FfiError::Store` (the search is honestly refused, without plaintext).
     pub fn search_messages(
         &self,
         identity: String,
@@ -4491,12 +4498,12 @@ impl NodeApi {
             .collect())
     }
 
-    /// Единица 13: тот же поиск, но ВНУТРИ одного чата. Сужение делает Store
-    /// (до отсечения по `limit`) — фильтровать глобальную выдачу на стороне
-    /// UI нельзя: `limit` режет её по времени поверх всех чатов, и совпадение
-    /// нужного чата пропадает, стоит соседнему чату набрать `limit` свежих
-    /// (замер `arm_before_narrowing_outside_loses_the_chat` в min-store).
-    /// `peer_hash_hex` — тот же ключ чата, что у `history()`.
+    /// Unit 13: the same search, but INSIDE one chat. The narrowing is done by the Store
+    /// (before the cut by `limit`) — filtering the global result on the
+    /// UI side is not allowed: `limit` cuts it by time across all chats, and the match of the
+    /// needed chat disappears as soon as a neighbouring chat fills `limit` with fresh entries
+    /// (measurement `arm_before_narrowing_outside_loses_the_chat` in min-store).
+    /// `peer_hash_hex` — the same chat key as for `history()`.
     pub fn search_messages_in_chat(
         &self,
         identity: String,
@@ -4523,11 +4530,11 @@ impl NodeApi {
             .collect())
     }
 
-    /// PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения ОДНОЙ строки
-    /// истории по `(peer_hash_hex, mine, lxmf_ts_f64)`. `mine=true` → outbox,
-    /// иначе inbox (резолвер `(dest/from_hash, lxmf_timestamp_f64)` — тот же,
-    /// что у edit/react). `Ok(None)` если строки нет (pre-v17 / NULL lxmf_ts).
-    /// UI зовёт это off-Main при рендере картинки/▶voice (PROD-ANDROID-CONC).
+    /// PROD-ANDROID-ATTACH-RAM: lazily load the bytes of the attachment of ONE row of
+    /// the history by `(peer_hash_hex, mine, lxmf_ts_f64)`. `mine=true` → outbox,
+    /// otherwise inbox (resolver `(dest/from_hash, lxmf_timestamp_f64)` — the same
+    /// as for edit/react). `Ok(None)` if the row is absent (pre-v17 / NULL lxmf_ts).
+    /// The UI calls this off-Main when rendering a picture / ▶voice (PROD-ANDROID-CONC).
     pub fn attachment_for(
         &self,
         identity: String,
@@ -4555,11 +4562,11 @@ impl NodeApi {
         }))
     }
 
-    /// F5-group-history-ffi: история application-сообщений группы из
-    /// on-device `messages.db` (mirror [`Self::history`] для 1:1 чатов). Node
-    /// loop НЕ обязан работать — read-only путь. Возвращает строки
-    /// отсортированные по `ts_ms` ASC (incoming + outgoing вперемешку в
-    /// порядке появления). Пустой/несуществующий store → `Ok(vec![])`.
+    /// F5-group-history-ffi: history of application messages of a group from the
+    /// on-device `messages.db` (mirror of [`Self::history`] for 1:1 chats). The node
+    /// loop does NOT have to run — read-only path. Returns the rows
+    /// sorted by `ts_ms` ASC (incoming + outgoing mixed in the
+    /// order they appeared). Empty/nonexistent store → `Ok(vec![])`.
     pub fn group_history(
         &self,
         identity: String,
@@ -4590,22 +4597,23 @@ impl NodeApi {
 
     // ---- Lifecycle (async, Phase 2) ----
 
-    /// Запустить TCP-listener-узел. `addr` — `host:port`, `port=0` = ephemeral.
-    /// Возвращает фактический local address (важно при `:0` для тестов).
+    /// Start a TCP-listener node. `addr` — `host:port`, `port=0` = ephemeral.
+    /// Returns the actual local address (important with `:0` for tests).
     pub async fn start_listen(
         &self,
         identity: String,
         addr: String,
         aspect: String,
     ) -> Result<String, FfiError> {
-        // Держим guard через всё тело — без этого TOCTOU между check и spawn.
+        // Hold the guard through the whole body — without this there is a TOCTOU between
+        // check and spawn.
         let mut guard = self.state.lock().await;
         if guard.is_some() {
             return Err(FfiError::AlreadyRunning);
         }
 
         // PROD-ASYNC-BLOCKING-IO: blocking read_identity+Store::open+load_config
-        // вынесены в spawn_blocking (воркер не голодает; guard цел = TOCTOU).
+        // moved into spawn_blocking (the worker does not starve; guard intact = TOCTOU).
         let (me, store, config) = self.prepare_node(&identity).await?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
@@ -4633,9 +4641,9 @@ impl NodeApi {
         Ok(local_addr)
     }
 
-    /// Запустить TCP-client-узел: подключиться к удалённому listener'у persistent.
-    /// `peer_addr` — `host:port` известного сервера. Возвращает фактический
-    /// peer-адрес (после DNS-resolve, важно для тестов с loopback `:0`).
+    /// Start a TCP-client node: connect to a remote persistent listener.
+    /// `peer_addr` — `host:port` of the known server. Returns the actual
+    /// peer address (after DNS resolve, important for tests with loopback `:0`).
     pub async fn start_client(
         &self,
         identity: String,
@@ -4648,7 +4656,7 @@ impl NodeApi {
         }
 
         // PROD-ASYNC-BLOCKING-IO: blocking read_identity+Store::open+load_config
-        // вынесены в spawn_blocking (воркер не голодает; guard цел = TOCTOU).
+        // moved into spawn_blocking (the worker does not starve; guard intact = TOCTOU).
         let (me, store, config) = self.prepare_node(&identity).await?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
@@ -4676,21 +4684,21 @@ impl NodeApi {
         Ok(resolved_peer)
     }
 
-    /// Шаг 6 S3: запустить узел поверх BLE-транспорта. BLE-радио живёт
-    /// на Kotlin-стороне — Rust сокеты не открывает.
-    /// Транспорт = [`start_ble_transport`].
+    /// Step 6 S3: start the node on top of the BLE transport. The BLE radio lives
+    /// on the Kotlin side — Rust does not open sockets.
+    /// Transport = [`start_ble_transport`].
     ///
-    /// Kotlin после `start_ble`: advertise свой identity (возврат
-    /// `ble://<hex>`, ADDRESS_LEN байт), на connect → [`Self::ble_peer_connected`], сырые
-    /// GATT-нотификации → [`Self::ingest_ble_chunk`], а исходящие тянет
-    /// long-poll'ом [`Self::recv_ble_outbound`] и пишет через GATT.
+    /// Kotlin after `start_ble`: advertises its own identity (returns
+    /// `ble://<hex>`, ADDRESS_LEN bytes), on connect → [`Self::ble_peer_connected`], raw
+    /// GATT notifications → [`Self::ingest_ble_chunk`], and outgoing ones are pulled by
+    /// long-poll [`Self::recv_ble_outbound`] and written via GATT.
     pub async fn start_ble(&self, identity: String, aspect: String) -> Result<String, FfiError> {
         let mut guard = self.state.lock().await;
         if guard.is_some() {
             return Err(FfiError::AlreadyRunning);
         }
 
-        // PROD-ASYNC-BLOCKING-IO: blocking prep вынесен в spawn_blocking.
+        // PROD-ASYNC-BLOCKING-IO: blocking prep moved into spawn_blocking.
         let (me, store, config) = self.prepare_node(&identity).await?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
@@ -4714,41 +4722,41 @@ impl NodeApi {
         Ok(format!("ble://{own_id_hex}"))
     }
 
-    /// ANDROID-TCP-CLIENT (additive): запустить узел с ПРОИЗВОЛЬНОЙ комбинацией
-    /// транспортов в ОДНОМ `node_loop` — TCP-client `и` Wi-Fi(AutoInterface) `и`
-    /// BLE одновременно (`MultiTransport[Iface::Client?, Iface::Auto?, Iface::Ble?]`).
-    /// Снимает взаимоисключение TCP↔Wi-Fi/BLE: подключение к фикс-узлу больше не
-    /// гасит локальный mesh — пакет с любого iface релеится на остальные (G9
+    /// ANDROID-TCP-CLIENT (additive): start the node with an ARBITRARY combination of
+    /// transports in ONE `node_loop` — TCP-client `and` Wi-Fi(AutoInterface) `and`
+    /// BLE at the same time (`MultiTransport[Iface::Client?, Iface::Auto?, Iface::Ble?]`).
+    /// Removes the mutual exclusion TCP↔Wi-Fi/BLE: connecting to a fixed node no longer
+    /// shuts down the local mesh — a packet from any iface is relayed to the others (G9
     /// anti-loop).
     ///
-    /// Обобщает [`start_client`]/[`start_ble`]:
-    /// `tcp_peers`/`wifi`/`ble` независимы. `wifi=true` требует `device` (имя
-    /// интерфейса). Fallible-половины (TCP connect, Wi-Fi link-local) стартуют
-    /// ДО инфаллибельной BLE — ошибка не оставляет полузапущенный node_loop.
-    /// Пустая комбинация (всё false, ни одного живого сервера) = `InvalidArgument` (off-
-    /// ветку Kotlin не зовёт FFI вовсе). Возврат `ble://<hex>` (ADDRESS_LEN байт):
-    /// Kotlin `spawnBleRadio` использует его лишь когда `ble`.
+    /// Generalizes [`start_client`]/[`start_ble`]:
+    /// `tcp_peers`/`wifi`/`ble` are independent. `wifi=true` requires `device` (interface
+    /// name). The fallible halves (TCP connect, Wi-Fi link-local) start
+    /// BEFORE the infallible BLE — an error does not leave a half-started node_loop.
+    /// An empty combination (all false, no live server) = `InvalidArgument` (the off-
+    /// branch Kotlin does not call the FFI at all). Returns `ble://<hex>` (ADDRESS_LEN bytes):
+    /// Kotlin `spawnBleRadio` uses it only when `ble`.
     ///
-    /// Серверов несколько, все работают параллельно; как каждый
-    /// подключается и почему недоступный не роняет старт — [`connect_tcp_peer`].
+    /// Several servers, all work in parallel; how each one
+    /// connects and why an unavailable one does not break the start — [`connect_tcp_peer`].
     ///
-    /// NET-RENDEZVOUS item 3: [`TcpPeer::expect_id_hex`] — `id=` из ссылки `min://node?…`
-    /// (Kotlin `NodeUri.id`), если она была дана. Fail-closed, тот же
-    /// механизм, что `min-cli run --expect-id`
+    /// NET-RENDEZVOUS item 3: [`TcpPeer::expect_id_hex`] — `id=` from the link `min://node?…`
+    /// (Kotlin `NodeUri.id`), if it was given. Fail-closed, the same
+    /// mechanism as `min-cli run --expect-id`
     /// (`resolve_via_path_request_with_retries`, [`min_node::pathfinder`]):
-    /// адрес сверяется с частью А PQ-бандла по Link'у (TASK-207), так что
-    /// подменивший IP MITM без приватных ключей адрес не подделает.
+    /// the address is checked against part A of the PQ bundle over the Link (TASK-207), so
+    /// a MITM who substituted the IP without private keys cannot forge the address.
     ///
-    /// Точка зацепа: `Iface::Client` заворачивает [`TcpClientHandle`] (соединение с
-    /// фоновым handler-task'ом внутри), а не `TcpAnnounceClient` — тем
-    /// `resolve_via_path_request_with_retries` управлять не может (нужен
-    /// `&mut TcpAnnounceClient` с прямым `send`/`recv`). Поэтому проверка идёт
-    /// ОТДЕЛЬНЫМ короткоживущим `TcpAnnounceClient`-пробником ДО
-    /// `connect_supervised`: не подтвердились за [`NODE_ID_VERIFY_TIMEOUT`] —
-    /// пробник закрывается, `connect_supervised` не зовётся вовсе, и ошибка
-    /// возвращается раньше [`Self::finalize_start`] — тем же путём, что уже
-    /// используют fallible-половины TCP/Wi-Fi (см. выше): полузапущенного
-    /// `node_loop` не остаётся.
+    /// Hook point: `Iface::Client` wraps [`TcpClientHandle`] (a connection with a
+    /// background handler task inside), not `TcpAnnounceClient` — which
+    /// `resolve_via_path_request_with_retries` cannot control (it needs a
+    /// `&mut TcpAnnounceClient` with direct `send`/`recv`). Therefore the check goes through a
+    /// SEPARATE short-lived `TcpAnnounceClient` probe BEFORE
+    /// `connect_supervised`: if not confirmed within [`NODE_ID_VERIFY_TIMEOUT`] —
+    /// the probe closes, `connect_supervised` is not called at all, and the error is
+    /// returned earlier than [`Self::finalize_start`] — by the same route that
+    /// the fallible halves of TCP/Wi-Fi already use (see above): no half-started
+    /// `node_loop` is left behind.
     ///
     /// [`start_client`]: NodeApi::start_client
     /// [`start_ble`]: NodeApi::start_ble
@@ -4772,15 +4780,15 @@ impl NodeApi {
             return Err(FfiError::AlreadyRunning);
         }
 
-        // PROD-ASYNC-BLOCKING-IO: blocking prep вынесен в spawn_blocking.
+        // PROD-ASYNC-BLOCKING-IO: blocking prep moved into spawn_blocking.
         let (me, store, config) = self.prepare_node(&identity).await?;
         let aspect_refs: Vec<&str> = vec![aspect.as_str()];
         let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP, &aspect_refs)
             .map_err(|e| FfiError::Identity(e.to_string()))?;
         let own_id_hex = hex::encode(me.public().hash());
 
-        // Собираем iface'ы условно. Порядок: fallible (TCP connect, Wi-Fi
-        // link-local) ДО инфаллибельного BLE — ранний Err не плодит висячий port.
+        // Assemble the ifaces conditionally. Order: fallible (TCP connect, Wi-Fi
+        // link-local) BEFORE the infallible BLE — an early Err does not leak a dangling port.
         let mut ifaces: Vec<Iface> = Vec::new();
 
         for peer in &tcp_peers {
@@ -4795,7 +4803,7 @@ impl NodeApi {
             })?;
             let (own_addr, ifindex) = find_link_local(device)
                 .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
-            // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа из `[auto_iface]`.
+            // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: the group from `[auto_iface]`.
             let cfg = discovery_config_for(
                 &config.auto_iface_group_id(),
                 device.to_string(),
@@ -4805,17 +4813,17 @@ impl NodeApi {
             let ifac = config
                 .resolve_ifac()
                 .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
-            // `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: `start_auto_interface` берёт
-            // `Vec<DiscoveryConfig>`, но `device` здесь ВСЕГДА явный (см. guard
-            // выше) — авто-детект всех пригодных, в отличие от `run_auto`
-            // (min-cli), в этот путь не входит: FFI-вызывающий (Android UI)
-            // сам называет интерфейс, и один явный `cfg` остаётся одним.
+            // `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: `start_auto_interface` takes
+            // `Vec<DiscoveryConfig>`, but `device` here is ALWAYS explicit (see the guard
+            // above) — auto-detection of all suitable ones, unlike `run_auto`
+            // (min-cli), is not part of this path: the FFI caller (Android UI)
+            // names the interface itself, and one explicit `cfg` remains one.
             let handle = start_auto_interface(vec![cfg], ifac)
                 .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
             ifaces.push(Iface::Auto(handle));
         }
 
-        // BLE (инфаллибельно) — последним, чтобы port создавался только при успехе.
+        // BLE (infallible) — last, so that the port is created only on success.
         let ble_port = if ble {
             let (handle, port) = start_ble_transport();
             ifaces.push(Iface::Ble(handle));
@@ -4845,17 +4853,17 @@ impl NodeApi {
         Ok(format!("ble://{own_id_hex}"))
     }
 
-    /// Шаг 6 S5 (D7): BLE battery-профиль из конфига
+    /// Step 6 S5 (D7): BLE battery profile from the config
     /// (`[ble] power_mode`, default `balanced`). Kotlin
-    /// `BleRadioManager` мапит в Scan/AdvertiseSettings-режимы.
-    /// Sync — чистое чтение конфига, без node-state.
+    /// `BleRadioManager` maps it to Scan/AdvertiseSettings modes.
+    /// Sync — a pure config read, without node state.
     pub fn ble_power_mode(&self) -> String {
         self.load_config().ble.power_mode.as_str().to_string()
     }
 
-    /// Запросить остановку. Если узел не запущен — `NotRunning`. Дожидается
-    /// завершения task'а через `JoinHandle`. Дроп `RunState` закрывает
-    /// broadcast-канал — все `recv_event` получат `None`.
+    /// Request a stop. If the node is not running — `NotRunning`. Waits for the
+    /// task to finish via `JoinHandle`. Dropping `RunState` closes the
+    /// broadcast channel — all `recv_event` calls get `None`.
     ///
     /// `node_loop` has no failure exit (`Infallible`); only its panic is an
     /// error here.
@@ -4868,22 +4876,21 @@ impl NodeApi {
         }
     }
 
-    /// Long-poll события из канала. `Ok(None)` — узел не запущен (канал ещё
-    /// не открыт) либо был штатно остановлен через `stop()`. `Err` —
-    /// `node_loop` завершился САМ, до `stop()` (паника или внутренняя
-    /// ошибка) — `PANIC-IN-BACKGROUND-TASK-IS-SILENT`. Kotlin Flow дёргает
-    /// в цикле; `Err` здесь — единственный сигнал вызывающему, что узел умер
-    /// незапрошенно (без него `Ok(None)` неотличим от «пока нет событий»).
+    /// Long-poll of events from the channel. `Ok(None)` — the node is not running (channel not yet
+    /// opened) or was stopped normally via `stop()`. `Err` — the
+    /// `node_loop` finished ON ITS OWN, before `stop()` (a panic or an internal
+    /// error) — `PANIC-IN-BACKGROUND-TASK-IS-SILENT`. The Kotlin Flow calls it
+    /// in a loop; `Err` here is the only signal to the caller that the node died
+    /// unrequested (without it `Ok(None)` is indistinguishable from "no events yet").
     ///
-    /// **Single-consumer контракт.** Внутри держит lock на receiver через
-    /// `Mutex` — два одновременных `recv_event()` приведут ко взаимной
-    /// блокировке (второй call ждёт первый). Caller обязан гарантировать
-    /// единственного слушателя (один Kotlin Flow). Для fan-out — multicast'ить
-    /// уже на Kotlin стороне (`SharedFlow`).
+    /// **Single-consumer contract.** Internally it holds the receiver lock via a
+    /// `Mutex` — two simultaneous `recv_event()` calls would deadlock (the second waits for the
+    /// first). The caller must guarantee a single listener (one Kotlin Flow). For fan-out —
+    /// multicast it already on the Kotlin side (`SharedFlow`).
     ///
-    /// Lock на `events_rx`/`receipts_rx` держится всё время вызова; на
-    /// `state` берётся лишь `try_lock` внутри [`Self::event_channel_closed`]
-    /// — не блокирующе, поэтому висящий `recv_event` не deadlock'ит `stop()`.
+    /// The lock on `events_rx`/`receipts_rx` is held the whole time of the call; on
+    /// `state` only `try_lock` is taken inside [`Self::event_channel_closed`]
+    /// — non-blocking, so a hanging `recv_event` does not deadlock `stop()`.
     pub async fn recv_event(&self) -> Result<Option<NodeEvent>, FfiError> {
         let mut eguard = self.events_rx.lock().await;
         let mut rguard = self.receipts_rx.lock().await;
@@ -4891,15 +4898,15 @@ impl NodeApi {
             (Some(e), Some(r)) => (e, r),
             _ => return Ok(None),
         };
-        // PROD-FFI-DROP-PATHS #2: дренируем две полосы. `biased` отдаёт
-        // приоритет reliable receipts-полосе (статусы доставки/spool не
-        // отстают за всплеском droppable событий). Обе полосы закрываются
-        // синхронно — `node_loop` держит единственный клон каждого sender'а
-        // (`finalize_start`) и дропает оба клона вместе при своём
-        // завершении, любом. Loop: пропускаем `None`'ы из
-        // `convert_core_event` (core-event без FFI-mirror'а, напр.
+        // PROD-FFI-DROP-PATHS #2: we drain two lanes. `biased` gives
+        // priority to the reliable receipts lane (delivery statuses/spool do not
+        // lag behind a burst of droppable events). Both lanes are closed
+        // synchronously — `node_loop` holds the only clone of each sender
+        // (`finalize_start`) and drops both clones together when it
+        // finishes, for any reason. Loop: skip the `None`s from
+        // `convert_core_event` (a core event without an FFI mirror, e.g.
         // `SessionDesyncDetected`). Cancel-safety: `recv` cancel-safe;
-        // select! не теряет сообщение.
+        // select! does not lose a message.
         loop {
             let core = tokio::select! {
                 biased;
@@ -4917,18 +4924,17 @@ impl NodeApi {
         }
     }
 
-    /// Оба mpsc-канала событий закрылись (0 sender'ов). Различает, ПОЧЕМУ:
-    /// `stop()` синхронно забирает `RunState` (`state.take()`) ДО
-    /// `cancel()`/`join`, поэтому к моменту, когда её собственный дроп
-    /// `RunState` и последующий выход `node_loop` закроют канал, `self.state`
-    /// уже `None`. Если же в момент закрытия `self.state` всё ещё держит
-    /// `RunState` — значит `stop()` никто не звал, и `node_loop` закрыл
-    /// канал сам: паника (unwind дропает `ctx`) либо возврат `Err` изнутри
-    /// цикла. `PANIC-IN-BACKGROUND-TASK-IS-SILENT`: раньше оба случая
-    /// давали неотличимый `None`.
+    /// Both mpsc event channels have closed (0 senders). Distinguishes WHY:
+    /// `stop()` synchronously takes `RunState` (`state.take()`) BEFORE
+    /// `cancel()`/`join`, so by the time its own drop of `RunState` and the later exit of
+    /// `node_loop` close the channel, `self.state` is already `None`. If, at the moment of closing,
+    /// `self.state` still holds `RunState` — then `stop()` was not called, and `node_loop` closed
+    /// the channel itself: a panic (unwind drops `ctx`) or an `Err` return from inside the
+    /// loop. `PANIC-IN-BACKGROUND-TASK-IS-SILENT`: previously both cases
+    /// gave an indistinguishable `None`.
     ///
-    /// `try_lock`, не `lock().await`: если `stop()` прямо сейчас держит
-    /// `state`, закрытие — её работа, ждать нечего.
+    /// `try_lock`, not `lock().await`: if `stop()` is holding `state` right now, the closing
+    /// is its job, there is nothing to wait for.
     async fn event_channel_closed(&self) -> Result<Option<NodeEvent>, FfiError> {
         let Ok(mut guard) = self.state.try_lock() else {
             return Ok(None);
@@ -4943,16 +4949,16 @@ impl NodeApi {
         }
     }
 
-    /// Постановить LXMF-сообщение в очередь отправки. Возвращает `send_id`
-    /// (либо `send_id_hint`, если он задан; иначе сгенерированный).
+    /// Enqueue an LXMF message for sending. Returns `send_id`
+    /// (or `send_id_hint`, if given; otherwise a generated one).
     ///
-    /// Метод **не блокирует** — всю доставку (path-lookup, build, transport)
-    /// выполняет `node_loop`. Caller следит за прогрессом через `recv_event` —
-    /// `NodeEvent::SendReceipt { send_id, status }` придёт в порядке
-    /// `Queued → Sending → Delivered{Packet} → Delivered{Lxmf}` или `Failed`.
+    /// The method does **not block** — all delivery (path lookup, build, transport)
+    /// is performed by `node_loop`. The caller follows progress via `recv_event` —
+    /// `NodeEvent::SendReceipt { send_id, status }` arrives in the order
+    /// `Queued → Sending → Delivered{Packet} → Delivered{Lxmf}` or `Failed`.
     ///
-    /// Phase 3a known limit: если `recipient_hash` неизвестен PathTable —
-    /// сразу `Failed { reason: "NoPath" }` (pathfinder в Phase 3b).
+    /// Phase 3a known limit: if `recipient_hash` is unknown to PathTable —
+    /// immediately `Failed { reason: "NoPath" }` (pathfinder in Phase 3b).
     #[allow(clippy::too_many_arguments)]
     pub async fn send_lxmf(
         &self,
@@ -4962,8 +4968,8 @@ impl NodeApi {
         content: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
-        // MSGR-ATTACH R4b: image (`name`=тип png/jpg/webp); files
-        // (`name`=имя). Малое → opportunistic; большое → честный
+        // MSGR-ATTACH R4b: image (`name`=type png/jpg/webp); files
+        // (`name`=name). Small → opportunistic; large → an honest
         // Failed (Resource-over-Link = R4b-integ carry).
         image: Option<Attachment>,
         files: Vec<Attachment>,
@@ -4987,28 +4993,27 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: положить сообщение в очередь
-    /// «ждёт транспорта» — когда [`Self::send_lxmf`] отказал `NotRunning`.
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: put the message into the
+    /// "waiting for transport" queue — when [`Self::send_lxmf`] refused with `NotRunning`.
     ///
-    /// Пока не включён ни один транспорт, `node_loop` не запускается вовсе
-    /// (Android: `MinService.applyTransport`, ветка «else off»), и командный
-    /// путь отдаёт `NotRunning` ДО любой записи в БД. Раньше на этом
-    /// написанное пользователем заканчивалось: в `messages.db` не появлялось
-    /// ничего, и перезапуск приложения стирал сообщение начисто — при том что
-    /// интерфейс обещал «уйдёт позже».
+    /// While no transport is enabled, `node_loop` is not started at all
+    /// (Android: `MinService.applyTransport`, the "else off" branch), and the command
+    /// path returns `NotRunning` BEFORE any write to the DB. Previously what the user had written
+    /// ended here: nothing appeared in `messages.db`, and restarting the app wiped the message
+    /// clean, even though the interface promised "it will go later".
     ///
-    /// Путь store-direct, как у [`Self::saved_add`] и [`Self::history`]: узел
-    /// не нужен и не может быть нужен — его нет. Строка встаёт статусом
-    /// `awaiting_transport`, её не видит ни один двигатель очереди, а на
-    /// ближайшем старте узла startup-drain прогоняет её через обычный
-    /// send-путь под ТЕМ ЖЕ `send_id` (пузырь в UI не раздваивается).
+    /// Store-direct path, like [`Self::saved_add`] and [`Self::history`]: the node
+    /// is not needed and cannot be needed — it does not exist. The row gets status
+    /// `awaiting_transport`, no queue engine sees it, and at the nearest node start the
+    /// startup drain pushes it through the usual send path under the SAME `send_id`
+    /// (the bubble in the UI does not split in two).
     ///
-    /// Собирать здесь LXMF-кадр нельзя, и это не экономия: кадр требует
-    /// публичного ключа адресата и живого пути, а путь живёт в узле, которого
-    /// нет. Поэтому `payload` пуст, а всё нужное для сборки (текст, заголовок,
-    /// TTL, цитата, вложение) лежит в своих колонках.
+    /// The LXMF frame cannot be assembled here, and this is not economy: the frame needs
+    /// the recipient's public key and a live path, and the path lives in the node, which
+    /// is absent. Therefore `payload` is empty, and everything needed for assembly (text, header,
+    /// TTL, quote, attachment) lies in its own columns.
     ///
-    /// Возвращает `send_id` — тот же, что вернул бы `send_lxmf`.
+    /// Returns the `send_id` — the same one `send_lxmf` would return.
     #[allow(clippy::too_many_arguments)]
     pub fn queue_lxmf_offline(
         &self,
@@ -5035,8 +5040,8 @@ impl NodeApi {
         let title_bytes = title.into_bytes();
         let content_bytes = content.into_bytes();
         let quote_bytes = reply_quote.map(|q| q.into_bytes());
-        // Как на send-пути узла: персистится ПЕРВЫЙ файл (UX — одно вложение
-        // за раз), картинка отдельной парой колонок.
+        // As on the node's send path: the FIRST file is persisted (UX — one attachment
+        // at a time), the picture in a separate pair of columns.
         let first_file = files.first();
         store
             .outbox_insert_awaiting_transport(min_store::outbox::OutboxInsertFull {
@@ -5051,13 +5056,13 @@ impl NodeApi {
                 },
                 content: &content_bytes,
                 now_ms,
-                // Тот же расчёт, что у `min_node::ttl_deadline`: TTL считается
-                // от момента написания, а не от момента отправки — иначе
-                // сообщение, пролежавшее в очереди неделю, получило бы у
-                // адресата свежий срок жизни.
+                // The same calculation as `min_node::ttl_deadline`: the TTL is counted
+                // from the moment of writing, not from the moment of sending — otherwise a
+                // message that lay in the queue for a week would get a fresh lifetime at
+                // the recipient.
                 expires_at_ms: ttl_secs.map(|s| now_ms + (s as i64) * 1000),
                 reply_quote: quote_bytes.as_deref(),
-                // Wire-timestamp появится, когда кадр реально соберут.
+                // The wire timestamp will appear once the frame is really assembled.
                 lxmf_timestamp_f64: None,
                 image_bytes: image.as_ref().map(|a| a.bytes.as_slice()),
                 image_type: image.as_ref().map(|a| a.name.as_str()),
@@ -5068,23 +5073,23 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: положить сообщение
-    /// MLS-группы в очередь «ждёт транспорта» — когда
-    /// [`Self::send_group_message`] отказал `NotRunning`.
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: put the message of an
+    /// MLS group into the "waiting for transport" queue — when
+    /// [`Self::send_group_message`] refused with `NotRunning`.
     ///
-    /// Та же сцена, что у [`Self::queue_lxmf_offline`], и тот же store-direct
-    /// путь: узла нет, командный путь отказывает ДО любой записи в БД.
-    /// Отличается только дом ждущей строки. У 1-1 это `outbox`, у группы —
-    /// `group_inbox`, то есть история той самой группы: у группового поста нет
-    /// одного адресата, а `outbox.dest_hash` объявлен `NOT NULL`, и подставить
-    /// туда чей-нибудь адрес значило бы показать пост в ленте 1-1 с этим
-    /// человеком. Решение автора 2026-09-03.
+    /// The same scene as [`Self::queue_lxmf_offline`], and the same store-direct
+    /// path: no node, the command path refuses BEFORE any write to the DB.
+    /// It differs only in the home of the waiting row. For 1-1 it is `outbox`, for a group —
+    /// `group_inbox`, that is, the history of that same group: a group post has no
+    /// single recipient, and `outbox.dest_hash` is declared `NOT NULL`, and substituting
+    /// someone's address there would mean showing the post in the 1-1 feed with that
+    /// person. Decision 2026-09-03.
     ///
-    /// Сообщение сразу видно в истории группы с пометкой `pending` — пузырь
-    /// стоит там, где его написали, и не врёт про доставку.
+    /// The message is immediately visible in the group history with a `pending` mark — the bubble
+    /// stands where it was written and does not lie about delivery.
     ///
-    /// Возвращает `send_id` — тот же, что вернул бы `send_group_message`, и
-    /// именно под ним startup-drain отдаст сообщение узлу.
+    /// Returns the `send_id` — the same one `send_group_message` would return, and
+    /// it is under this one that the startup drain hands the message to the node.
     pub fn queue_group_message_offline(
         &self,
         identity: String,
@@ -5098,9 +5103,9 @@ impl NodeApi {
             return Err(FfiError::InvalidArgument("empty message".into()));
         }
         let send_id = send_id_hint.unwrap_or_else(generate_send_id);
-        // Тот же отправитель, что проставит узел после реальной отправки
-        // (`my_lxmf_dest_hash(me)`), — иначе строка до и после разбора
-        // выглядела бы пришедшей от разных людей.
+        // The same sender that the node sets after the real send
+        // (`my_lxmf_dest_hash(me)`) — otherwise the row before and after parsing
+        // would look like it came from different people.
         let sender = self.saved_dest_hash(&identity)?;
         let store = self.open_store(&identity)?;
         store
@@ -5115,18 +5120,18 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: положить пост в канал или
-    /// roster-группу в очередь «ждёт транспорта» — когда [`Self::roster_post`]
-    /// отказал `NotRunning`.
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: put a post into a channel or
+    /// roster group into the "waiting for transport" queue — when [`Self::roster_post`]
+    /// refused with `NotRunning`.
     ///
-    /// Дом ждущей строки — `roster_posts`, лента этого самого канала: причина
-    /// та же, что у [`Self::queue_group_message_offline`], и здесь она даже
-    /// жёстче — у поста владельца адресатов столько же, сколько участников.
+    /// The home of the waiting row is `roster_posts`, the feed of this very channel: the reason
+    /// is the same as for [`Self::queue_group_message_offline`], and here it is even stricter —
+    /// the owner's post has as many recipients as there are members.
     ///
-    /// Возвращает идентификатор ЖДУЩЕЙ СТРОКИ, а не будущей отправки. Разослан
-    /// пост будет по копии на участника, у каждой свой `send_id`, и знать их
-    /// заранее нельзя: состав участников на момент возврата сети может быть
-    /// уже другим.
+    /// Returns the identifier of the WAITING ROW, not of a future send. The post will be
+    /// sent as one copy per member, each with its own `send_id`, and they cannot be known
+    /// in advance: the membership at the moment of the network's return may already be
+    /// different.
     pub fn queue_roster_post_offline(
         &self,
         identity: String,
@@ -5150,9 +5155,9 @@ impl NodeApi {
                 &rid,
                 &source_hash,
                 content.as_bytes(),
-                // Тот же источник времени, что и `received_at_ms`: у ленты
-                // сортировка по wire-ts, и разъехавшиеся часы поставили бы
-                // собственный пост не туда, куда его положил пользователь.
+                // The same time source as `received_at_ms`: the feed
+                // is sorted by wire-ts, and drifted clocks would place
+                // our own post not where the user put it.
                 now_ms as f64 / 1000.0,
                 now_ms,
                 &send_id,
@@ -5161,11 +5166,11 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// MSGR-EDITDEL B4: запросить edit нашего outbox-row + отправить
-    /// meta-msg peer'у. `target_ts_f64` идентифицирует строку (то же
-    /// что `HistoryItem.lxmf_timestamp_f64`). Recipient apply'ит к
-    /// своему inbox через B3 dispatcher. Возврат — send_id (для
-    /// корреляции с SendReceipt).
+    /// MSGR-EDITDEL B4: request an edit of our outbox row + send a
+    /// meta-msg to the peer. `target_ts_f64` identifies the row (the same
+    /// as `HistoryItem.lxmf_timestamp_f64`). The recipient applies it to
+    /// its inbox via the B3 dispatcher. Returns the send_id (for
+    /// correlation with SendReceipt).
     pub async fn send_edit(
         &self,
         peer_hash_hex: String,
@@ -5184,7 +5189,7 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// MSGR-EDITDEL B4: delete нашего outbox-row + meta-msg peer'у.
+    /// MSGR-EDITDEL B4: delete our outbox row + send a meta-msg to the peer.
     pub async fn send_delete(
         &self,
         peer_hash_hex: String,
@@ -5201,49 +5206,49 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// A-S4d: инициировать PQXDH→MLS secure session к пиру (HIT-only).
-    /// Kotlin вызывает по тапу на Shield-индикатор chat-header'а.
-    /// Idempotent: уже Established / Pending = no-op в core. Завершение
-    /// придёт через `NodeEvent::SecureSessionEstablished/Failed`.
+    /// A-S4d: initiate a PQXDH→MLS secure session with the peer (HIT-only).
+    /// Kotlin calls it on a tap on the Shield indicator of the chat header.
+    /// Idempotent: already Established / Pending = no-op in core. Completion
+    /// arrives via `NodeEvent::SecureSessionEstablished/Failed`.
     pub async fn establish_secure_session(&self, dest_hash_hex: String) -> Result<(), FfiError> {
         let dest_hash = parse_dest_hash(&dest_hash_hex)?;
         self.dispatch_command(CoreCommand::EstablishSecureSession { dest_hash })
             .await
     }
 
-    /// FT-1: bootstrap identity-обмена при добавлении контакта через QR.
-    /// QR несёт только dest_hash (без pub-ключа), поэтому core делает
-    /// immediate self-announce (peer выучит наш pub-key → сможет
-    /// верифицировать наши входящие) + PathRequest на `dest_hash` (мы
-    /// выучим path/identity peer'а — он ответит self-announce'ом). Без
-    /// этого первое сообщение QR-контакту парк'ится в MISS до следующего
-    /// периодического announce-тика. Kotlin вызывает в `onConfirm`
-    /// NewChatDialog после QR-скана. Idempotent; light-weight (НЕ Link).
+    /// FT-1: bootstrap of identity exchange when adding a contact via QR.
+    /// The QR carries only dest_hash (without the pub key), so core does an
+    /// immediate self-announce (the peer learns our pub key → can
+    /// verify our incoming messages) + PathRequest for `dest_hash` (we
+    /// learn the path/identity of the peer — it answers with a self-announce). Without
+    /// this, the first message to a QR contact parks in MISS until the next
+    /// periodic announce tick. Kotlin calls it in `onConfirm` of
+    /// NewChatDialog after the QR scan. Idempotent; light-weight (NOT a Link).
     pub async fn resolve_contact(&self, dest_hash_hex: String) -> Result<(), FfiError> {
         let dest_hash = parse_dest_hash(&dest_hash_hex)?;
         self.dispatch_command(CoreCommand::ResolveContact { dest_hash })
             .await
     }
 
-    /// Contact-delete S3: hard-wipe всех per-peer-1:1 состояний по
-    /// `peer_hash_hex` (16B dest_hash в hex). Чистит inbox/outbox/
+    /// Contact-delete S3: hard-wipe of all per-peer 1:1 states by
+    /// `peer_hash_hex` (16B dest_hash in hex). Clears inbox/outbox/
     /// known_destinations (Store) + in-memory `path_table` + running
-    /// `ratchet_registry`. **Не трогает** `mls_state` (отдельный
-    /// `reset_ratchet`) и `nonce_journal` (global replay protection).
-    /// Idempotent. Android `ContactStore` (alias/QR/verified) чистится
-    /// caller'ом (Kotlin) — здесь только Rust-state.
+    /// `ratchet_registry`. **Does NOT touch** `mls_state` (a separate
+    /// `reset_ratchet`) nor `nonce_journal` (global replay protection).
+    /// Idempotent. The Android `ContactStore` (alias/QR/verified) is cleared by the
+    /// caller (Kotlin) — here only the Rust state.
     pub async fn forget_contact(&self, peer_hash_hex: String) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         self.dispatch_command(CoreCommand::ForgetContact { peer_hash })
             .await
     }
 
-    /// A-S1 S4a: сбросить persisted MLS-state для пира — удаляет строку
-    /// `mls_state` по `peer_credential_pk_hex` (= тот же hex что пришёл в
-    /// `NodeEvent::SessionDesyncDetected`). Idempotent: silent ok если
-    /// строки уже нет. **Не инициирует** новый handshake автоматически;
-    /// UI должен отдельно вызвать `establish_secure_session(dest_hash)`
-    /// если нужен fresh BUNDLE_REQUEST.
+    /// A-S1 S4a: reset the persisted MLS state for a peer — deletes the row
+    /// `mls_state` by `peer_credential_pk_hex` (= the same hex that came in
+    /// `NodeEvent::SessionDesyncDetected`). Idempotent: silently ok if the
+    /// row is already gone. **Does NOT initiate** a new handshake automatically;
+    /// the UI must separately call `establish_secure_session(dest_hash)`
+    /// if a fresh BUNDLE_REQUEST is needed.
     pub async fn reset_ratchet(&self, peer_credential_pk_hex: String) -> Result<(), FfiError> {
         let peer_credential_pk = hex::decode(&peer_credential_pk_hex)
             .map_err(|_| FfiError::InvalidArgument("peer_credential_pk_hex: not hex".into()))?;
@@ -5294,10 +5299,10 @@ impl NodeApi {
         })
     }
 
-    /// MSGR-READ: high-level helper для UI «пользователь открыл чат с
-    /// peer'ом». Достаёт cursor (MAX lxmf_timestamp_f64 из inbox по
-    /// peer'у) и шлёт read-receipt. Inbox пуст ⇒ no-op (нечего «читать»).
-    /// Скрывает cursor-механику от Kotlin (UI просто говорит «открыл чат»).
+    /// MSGR-READ: high-level helper for the UI "the user opened a chat with
+    /// the peer". Fetches the cursor (MAX lxmf_timestamp_f64 from the inbox for
+    /// the peer) and sends the read receipt. Empty inbox ⇒ no-op (nothing to "read").
+    /// Hides the cursor mechanics from Kotlin (the UI just says "opened the chat").
     pub async fn mark_chat_read(
         &self,
         identity: String,
@@ -5311,7 +5316,7 @@ impl NodeApi {
             .inbox_max_lxmf_timestamp(peer_hash)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let Some(read_to_f64) = cursor else {
-            return Ok(()); // пустой inbox от peer'а — нечего acknowledge'ить
+            return Ok(()); // an empty inbox from the peer — nothing to acknowledge
         };
         self.dispatch_command(CoreCommand::SendReadReceipt {
             peer_hash,
@@ -5320,13 +5325,13 @@ impl NodeApi {
         .await
     }
 
-    /// MSGR-REACT: отправить emoji-реакцию на сообщение peer'а или
-    /// своё собственное (self-react). `target_ts_f64` = `HistoryItem.
-    /// lxmf_timestamp_f64` целевой строки (UI берёт прямо из ChatMsg).
-    /// `emoji=""` ⇒ unreact (clear slot). node_loop делает local-echo
-    /// синхронно (UI обновляется через `ReactionApplied` событие сразу,
-    /// не ждёт delivery), затем HIT-only wire-send (no path ⇒ silent
-    /// drop). Команда async, статуса не возвращает (волатильная meta).
+    /// MSGR-REACT: send an emoji reaction to a message from the peer or to
+    /// one's own message (self-react). `target_ts_f64` = `HistoryItem.
+    /// lxmf_timestamp_f64` of the target row (the UI takes it straight from ChatMsg).
+    /// `emoji=""` ⇒ unreact (clear slot). node_loop does local echo
+    /// synchronously (the UI is updated via the `ReactionApplied` event at once,
+    /// without waiting for delivery), then a HIT-only wire send (no path ⇒ silent
+    /// drop). The command is async, returns no status (volatile meta).
     pub async fn send_reaction(
         &self,
         peer_hash_hex: String,
@@ -5342,17 +5347,17 @@ impl NodeApi {
         .await
     }
 
-    /// MSGR-TYPING (meta-LXMF): пнуть пиру typing-marker. Send-side
-    /// debounce ≥5s между отправками контролируется UI (Android-стороной);
-    /// здесь fire-and-forget HIT-only. Receiver видит → 8s indicator.
+    /// MSGR-TYPING (meta-LXMF): ping the peer with a typing marker. Send-side
+    /// debounce ≥5s between sends is controlled by the UI (Android side);
+    /// here it is fire-and-forget HIT-only. The receiver sees it → 8s indicator.
     pub async fn send_typing(&self, peer_hash_hex: String) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         self.dispatch_command(CoreCommand::SendTyping { peer_hash })
             .await
     }
 
-    /// SCRSEC-2 A (screen-policy): сообщить пиру текущее состояние тогла A
-    /// (`no_screenshot`). Шлётся на открытии чата + при флипе тогла.
+    /// SCRSEC-2 A (screen-policy): tell the peer the current state of toggle A
+    /// (`no_screenshot`). Sent on opening the chat + when the toggle flips.
     /// HIT-only opportunistic; path-miss → silent drop.
     pub async fn send_screen_policy(
         &self,
@@ -5369,10 +5374,10 @@ impl NodeApi {
         .await
     }
 
-    /// MSGR-PROFILE (единица 16): послать пиру свой микро-аватар. Потолок
-    /// (`avatar_max_bytes`) — геометрия ОДНОГО пакета, а не вкус: Resource-путь
-    /// в v1 не построен, значит фото обязано уехать одним opportunistic-
-    /// пакетом. Перебор потолка узел не отправит вовсе (громкий warn).
+    /// MSGR-PROFILE (unit 16): send the peer our micro-avatar. The ceiling
+    /// (`avatar_max_bytes`) is the geometry of ONE packet, not a matter of taste: the Resource path
+    /// is not built in v1, so the photo must arrive in one opportunistic-
+    /// packet. If the ceiling is exceeded, the node will not send at all (loud warn).
     pub async fn send_avatar(
         &self,
         peer_hash_hex: String,
@@ -5383,13 +5388,13 @@ impl NodeApi {
             .await
     }
 
-    /// MSGR-PROFILE: потолок аватара на проводе в байтах — чтобы Kotlin жал
-    /// картинку под ТУ ЖЕ границу, а не под свою копию числа.
+    /// MSGR-PROFILE: the avatar ceiling on the wire in bytes — so that Kotlin squeezes
+    /// the picture to THE SAME boundary, not to its own copy of the number.
     pub fn avatar_max_bytes(&self) -> u32 {
         min_node::MAX_AVATAR_BYTES as u32
     }
 
-    /// SCRSEC-2 уведомление: сообщить пиру «я сделал скриншот нашего чата».
+    /// SCRSEC-2 notification: tell the peer "I took a screenshot of our chat".
     /// HIT-only opportunistic (mirror send_typing).
     pub async fn send_screenshot_taken(&self, peer_hash_hex: String) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
@@ -5397,13 +5402,13 @@ impl NodeApi {
             .await
     }
 
-    /// GROUP-leave-wire S2: послать owner'у roster'а R сигнал «я выхожу».
-    /// Caller (Android) уже выполнил локально `roster_delete(R)`; здесь
-    /// только wire-нотификация. HIT-only opportunistic; path-miss → silent.
+    /// GROUP-leave-wire S2: send the owner of roster R a signal "I am leaving".
+    /// Caller (Android) has already run `roster_delete(R)` locally; here only
+    /// the wire notification. HIT-only opportunistic; path miss → silent.
     ///
-    /// `owner_hash_hex` — **LXMF delivery-dest** владельца
-    /// ([`RosterInfo::owner_dest_hash_hex`]), не identity-hash: по нему идёт
-    /// поиск в `path_table`, и по нему же приёмная сторона сверяет
+    /// `owner_hash_hex` — the owner's **LXMF delivery-dest**
+    /// ([`RosterInfo::owner_dest_hash_hex`]), not the identity hash: it is used for
+    /// the lookup in `path_table`, and the receiving side verifies against
     /// `lxmf.source_hash`.
     pub async fn send_roster_leave(
         &self,
@@ -5418,15 +5423,15 @@ impl NodeApi {
         .await
     }
 
-    /// GROUP-remove-wire S2: owner посылает исключённому member'у сигнал
-    /// «ты удалён из roster R». Caller (Android) уже выполнил локально
+    /// GROUP-remove-wire S2: the owner sends the excluded member a signal
+    /// "you are removed from roster R". Caller (Android) has already run locally
     /// `roster_remove_member`. HIT-only; path-miss → silent.
     ///
-    /// `member_hash_hex` — **LXMF delivery-dest** исключённого
-    /// ([`RosterMemberInfo::member_dest_hash_hex`]), не identity-hash.
-    /// `member_identity_hex` принимается и в hybrid-, и в core-форме и
-    /// приводится к core-64 (`wire_member_identity_hex`) — на провод едет
-    /// только она.
+    /// `member_hash_hex` — the excluded member's **LXMF delivery-dest**
+    /// ([`RosterMemberInfo::member_dest_hash_hex`]), not the identity hash.
+    /// `member_identity_hex` is accepted in both the hybrid and the core form and
+    /// is reduced to core-64 (`wire_member_identity_hex`) — onto the wire goes
+    /// only it.
     pub async fn send_roster_remove(
         &self,
         member_hash_hex: String,
@@ -5473,16 +5478,16 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// GROUP-FS F11-S1: создать MLS-группу с собой как owner'ом. `name`
-    /// — UI-метка (хранится только на стороне Kotlin GroupStore, не в
-    /// wire/MLS). `initial_members_hex` — LXMF dest-хеши (`ADDRESS_LEN`
-    /// = 24 байта ⇒ 48 символов hex)
-    /// будущих членов; node_loop генерирует pending-invite TTL=1h и шлёт
-    /// `min:kp_req` opportunistic HIT-only. Группа существует сразу после
-    /// `CreateGroup` (epoch=1, `members=[me]`); добавление членов идёт
-    /// асинхронно через kp_resp + Welcome. Возврат `()` — `group_id`
-    /// придёт в ближайшем `NodeEvent::GroupCreated`. См.
-    /// `NodeCommand::CreateGroup` за полной семантикой.
+    /// GROUP-FS F11-S1: create an MLS group with oneself as the owner. `name`
+    /// — a UI label (stored only on the Kotlin GroupStore side, not in the
+    /// wire/MLS). `initial_members_hex` — LXMF dest hashes (`ADDRESS_LEN`
+    /// = 24 bytes ⇒ 48 hex characters)
+    /// of future members; node_loop generates a pending invite with TTL=1h and sends
+    /// `min:kp_req` opportunistic HIT-only. The group exists right after
+    /// `CreateGroup` (epoch=1, `members=[me]`); adding members proceeds
+    /// asynchronously via kp_resp + Welcome. Returns `()` — the `group_id`
+    /// arrives in the next `NodeEvent::GroupCreated`. See
+    /// `NodeCommand::CreateGroup` for the full semantics.
     pub async fn create_group(
         &self,
         name: String,
@@ -5499,13 +5504,13 @@ impl NodeApi {
         .await
     }
 
-    /// GROUP-FS F11-S1: добавить нового члена в существующую MLS-группу.
-    /// `group_id_hex` — `Session::group_id_bytes` (hex; пришёл в
+    /// GROUP-FS F11-S1: add a new member to an existing MLS group.
+    /// `group_id_hex` — `Session::group_id_bytes` (hex; arrived in
     /// `GroupCreated`/`GroupMemberAdded`). `member_dest_hash_hex` — LXMF
-    /// dest-hash приглашаемого. Caller (UI) уже проверил role policy
-    /// (owner/admin). node_loop регистрирует pending-invite TTL=1h и шлёт
-    /// `min:kp_req`. UI прогресс через `GroupMemberAdded` /
-    /// `GroupMemberInviteFailed`. См. `NodeCommand::AddGroupMember`.
+    /// dest-hash of the invitee. The caller (UI) has already checked the role policy
+    /// (owner/admin). node_loop registers a pending invite with TTL=1h and sends
+    /// `min:kp_req`. UI progress via `GroupMemberAdded` /
+    /// `GroupMemberInviteFailed`. See `NodeCommand::AddGroupMember`.
     pub async fn add_group_member(
         &self,
         group_id_hex: String,
@@ -5521,12 +5526,12 @@ impl NodeApi {
         .await
     }
 
-    /// GROUP-FS F11-S1: отправить application-сообщение в MLS-группу.
-    /// MLS encrypt → fan-out по одному LXMF на каждого known member'а
-    /// (HIT-only opportunistic). Path-miss к конкретному члену = silent
-    /// drop (epoch не страдает; member дёрнет pathfinder сам, увидев
-    /// следующий Commit). Возврат — `send_id` для корреляции с будущим
-    /// `SendReceipt`. См. `NodeCommand::SendGroupMessage`.
+    /// GROUP-FS F11-S1: send an application message to an MLS group.
+    /// MLS encrypt → fan-out with one LXMF per each known member
+    /// (HIT-only opportunistic). A path miss to a specific member = silent
+    /// drop (the epoch is not harmed; the member will trigger the pathfinder itself on seeing
+    /// the next Commit). Returns the `send_id` for correlation with the future
+    /// `SendReceipt`. See `NodeCommand::SendGroupMessage`.
     pub async fn send_group_message(
         &self,
         send_id_hint: Option<String>,
@@ -5545,22 +5550,22 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// GROUP-FS F8 S3: удалить члена из существующей MLS-группы.
+    /// GROUP-FS F8 S3: remove a member from an existing MLS group.
     /// `group_id_hex` — `Session::group_id_bytes` (hex);
-    /// `member_dest_hash_hex` — LXMF dest-hash удаляемого. node_loop делает
-    /// `Session::remove_member_by_identity` + Commit fan-out HIT-only к
-    /// оставшимся.
+    /// `member_dest_hash_hex` — the LXMF dest-hash of the one to remove. node_loop does
+    /// `Session::remove_member_by_identity` + Commit fan-out HIT-only to
+    /// the remaining ones.
     ///
-    /// Удалить можно того, чей MLS-credential нам известен: приглашённого
-    /// нами лично (`kp_resp`) либо владельца группы (пара заводится на
-    /// вступлении, из owner binding'а Welcome'а, но само удаление владельца
-    /// запрещено). Прочих участников — нельзя, и это НЕ ошибка вызова:
-    /// `Ok(())` здесь означает лишь «команда принята».
+    /// One can remove only someone whose MLS credential is known to us: one invited
+    /// by us personally (`kp_resp`) or the group owner (the pair is recorded at
+    /// joining, from the owner binding of the Welcome, but removing the owner itself is
+    /// forbidden). Other participants — cannot, and this is NOT a call error:
+    /// `Ok(())` here means only "command accepted".
     ///
-    /// Исход приходит событием: успех — [`NodeEvent::GroupMemberRemoved`],
-    /// отказ — [`NodeEvent::GroupMemberRemoveFailed`]. Ждать надо обоих;
-    /// молчания в ответ на эту команду быть не должно.
-    /// См. `NodeCommand::RemoveGroupMember`.
+    /// The outcome arrives as an event: success — [`NodeEvent::GroupMemberRemoved`],
+    /// refusal — [`NodeEvent::GroupMemberRemoveFailed`]. One must wait for both;
+    /// there must be no silence in response to this command.
+    /// See `NodeCommand::RemoveGroupMember`.
     pub async fn remove_group_member(
         &self,
         group_id_hex: String,
@@ -5576,14 +5581,14 @@ impl NodeApi {
         .await
     }
 
-    /// GROUP-ROLES S4: admin-действие смены роли участника (promote/demote).
+    /// GROUP-ROLES S4: admin action changing a member's role (promote/demote).
     /// `group_id_hex` — `Session::group_id_bytes` (hex); `target_dest_hash_hex`
-    /// — LXMF dest-hash участника; `new_role` = `Role::to_u8`
-    /// (0=Owner/1=Admin/2=Member). node_loop строит commit нового
-    /// реестра ролей (`GroupRegistry::change_role`), при успехе emit
-    /// `GroupRoleChanged` и fan-out commit'а остальным членам. На reject
-    /// (не-авторизован / `V` отказал / reserved-байт / unknown group) — log
-    /// без события. См. `NodeCommand::ChangeGroupRole`.
+    /// — LXMF dest-hash of the member; `new_role` = `Role::to_u8`
+    /// (0=Owner/1=Admin/2=Member). node_loop builds a commit of the new
+    /// role registry (`GroupRegistry::change_role`); on success it emits
+    /// `GroupRoleChanged` and fans out the commit to the remaining members. On reject
+    /// (not authorized / `V` refused / reserved byte / unknown group) — log
+    /// without an event. See `NodeCommand::ChangeGroupRole`.
     pub async fn change_group_role(
         &self,
         group_id_hex: String,
@@ -5601,12 +5606,12 @@ impl NodeApi {
         .await
     }
 
-    /// GROUP-ROLES S7: запросить snapshot ролей членов группы для UI-гидрации.
+    /// GROUP-ROLES S7: request a snapshot of the group members' roles for UI hydration.
     /// `member_dest_hashes_hex` — UI-known dest_hashes (lowercase hex). node_loop
-    /// читает авторитетный `role_of` каждого + openness и эмитит
-    /// [`NodeEvent::GroupRolesSnapshot`]. Async fire-and-forget — ответ
-    /// приходит событием, не через return (command→event, NodeCommand=Clone).
-    /// Неизвестная Rust'у группа ⇒ пустой snapshot. См.
+    /// reads the authoritative `role_of` of each + the openness and emits
+    /// [`NodeEvent::GroupRolesSnapshot`]. Async fire-and-forget — the reply
+    /// arrives as an event, not via return (command→event, NodeCommand=Clone).
+    /// A group unknown to Rust ⇒ an empty snapshot. See
     /// `NodeCommand::RequestGroupRoles`.
     pub async fn request_group_roles(
         &self,
@@ -5639,37 +5644,38 @@ impl NodeApi {
             .await
     }
 
-    /// `PKT-F10d` **G1**: «забери мою почту» с propagation-ноды.
+    /// `PKT-F10d` **G1**: "fetch my mail" from a propagation node.
     ///
-    /// До неё хранимое на ноде уезжало **только пушем**: нода ждала announce
-    /// получателя и сама тянулась к нему Link'ом. Значит доставка требовала,
-    /// чтобы нода дотянулась в обратную сторону, — а получателю было нечем ни
-    /// повторить попытку, ни узнать, лежит ли для него что-нибудь.
+    /// Before this, what was stored on the node left **only by push**: the node waited
+    /// for the announce
+    /// of the recipient and itself reached out to it over a Link. So delivery required
+    /// the node to reach out in the reverse direction — and the recipient had no way to
+    /// retry, nor to learn whether anything was waiting for it.
     ///
-    /// Аргументов нет: куда идти, знает `propagation.node_dest_hex` в конфиге
-    /// узла; чью почту забирать — собственный delivery-адрес. Fire-and-forget:
-    /// ход синка приходит [`NodeEvent::PropagationSyncState`], сами сообщения —
-    /// обычными [`NodeEvent::LxmfReceived`].
+    /// There are no arguments: where to go is known from `propagation.node_dest_hex` in the config
+    /// of the node; whose mail to fetch — the own delivery address. Fire-and-forget:
+    /// the sync progress arrives as [`NodeEvent::PropagationSyncState`], the messages themselves as
+    /// ordinary [`NodeEvent::LxmfReceived`].
     ///
-    /// Ответ ноды едет одним пакетом, поэтому в одной странице не больше
-    /// `min_node::propagation_sync::MAX_SYNC_IDS` конвертов — но вызов
-    /// забирает очередь ЦЕЛИКОМ: получив полную страницу, клиент сам просит
-    /// следующую (`PKT-F10d-G1-SYNC-CAP`), пока очередь не кончится либо не
-    /// упрётся в `MAX_SYNC_ROUNDS` страниц за сессию. Повторный вызов нужен
-    /// только после отказа (`state = "failed"`, причина в `reason`).
+    /// The node's reply travels in one packet, so one page holds no more than
+    /// `min_node::propagation_sync::MAX_SYNC_IDS` envelopes — but the call
+    /// takes the queue IN FULL: on receiving a full page, the client itself requests
+    /// the next one (`PKT-F10d-G1-SYNC-CAP`), until the queue runs out or does not
+    /// hit `MAX_SYNC_ROUNDS` pages per session. A repeated call is needed
+    /// only after a refusal (`state = "failed"`, the reason in `reason`).
     pub async fn sync_propagation(&self) -> Result<(), FfiError> {
         self.dispatch_command(CoreCommand::SyncPropagation).await
     }
 
-    /// GROUP-FS F8 S3: добровольно покинуть MLS-группу. Local-drop +
-    /// best-effort `min:mls_left` hint оставшимся через path_table.
-    /// Honest-boundary: нативного SelfRemove мы не шлём (блокер НЕ в
-    /// openmls — `leave_group`/`leave_group_via_self_remove` там публичны, а
-    /// в `min-ratchet` нет обработки Proposal'ов, см.
-    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`), поэтому epoch остальных НЕ
-    /// продвигается автоматически; owner должен вручную сделать
-    /// `remove_group_member`, чтобы убрать leaf ушедшего. UI на self-side получает
-    /// `GroupLeft`, на peer-side — `GroupMemberLeft`. См.
+    /// GROUP-FS F8 S3: voluntarily leave an MLS group. Local drop +
+    /// best-effort `min:mls_left` hint to the remaining ones via path_table.
+    /// Honest boundary: we do not send a native SelfRemove (the blocker is NOT in
+    /// openmls — `leave_group`/`leave_group_via_self_remove` there are public, and
+    /// `min-ratchet` has no Proposal handling, see
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`), therefore the epoch of the others is NOT
+    /// advanced automatically; the owner must manually do
+    /// `remove_group_member` to remove the departed leaf. The UI on the self side gets
+    /// `GroupLeft`, on the peer side — `GroupMemberLeft`. See
     /// `NodeCommand::LeaveGroup`.
     pub async fn leave_group(&self, group_id_hex: String) -> Result<(), FfiError> {
         let group_id = hex::decode(group_id_hex.trim())
@@ -5678,12 +5684,12 @@ impl NodeApi {
             .await
     }
 
-    /// GROUP-FS F10 S1: добавить `member_dest_hash_hex` в admin-block list
-    /// группы. Не per-node-local: GROUP-ROLES S6c рассылает действие signed
-    /// `min:member_block`'ом и сводит копии LWW-регистром. Idempotent.
-    /// Эффект: последующие `min:kp_req` от этого dest_hash silent-drop;
-    /// `add_group_member` с этим dest_hash → `GroupMemberBlockedReject`.
-    /// UI ack через `NodeEvent::GroupMemberBlocked`.
+    /// GROUP-FS F10 S1: add `member_dest_hash_hex` to the group's admin block list.
+    /// Not per-node-local: GROUP-ROLES S6c distributes the action signed as a
+    /// `min:member_block` and merges the copies by an LWW register. Idempotent.
+    /// Effect: subsequent `min:kp_req` from this dest_hash are silently dropped;
+    /// `add_group_member` with this dest_hash → `GroupMemberBlockedReject`.
+    /// UI ack via `NodeEvent::GroupMemberBlocked`.
     pub async fn block_group_member(
         &self,
         group_id_hex: String,
@@ -5699,8 +5705,8 @@ impl NodeApi {
         .await
     }
 
-    /// GROUP-FS F10 S1: убрать `member_dest_hash_hex` из admin-block list.
-    /// Зеркало [`Self::block_group_member`], idempotent.
+    /// GROUP-FS F10 S1: remove `member_dest_hash_hex` from the admin block list.
+    /// Mirror of [`Self::block_group_member`], idempotent.
     pub async fn unblock_group_member(
         &self,
         group_id_hex: String,
@@ -5716,9 +5722,9 @@ impl NodeApi {
         .await
     }
 
-    /// GROUP-FS F10 S4: запросить новый 32-байт QR-invite token. Owner-side.
+    /// GROUP-FS F10 S4: request a new 32-byte QR invite token. Owner side.
     /// Ack: `NodeEvent::InviteTokenGenerated{group_id_hex, token_hex}`. UI
-    /// собирает QR-URL `min://invite?gid=...&inviter=<self_hex>&token=<token_hex>`.
+    /// assembles the QR-URL `min://invite?gid=...&inviter=<self_hex>&token=<token_hex>`.
     pub async fn generate_invite_token(&self, group_id_hex: String) -> Result<(), FfiError> {
         let group_id = hex::decode(group_id_hex.trim())
             .map_err(|e| FfiError::InvalidArgument(format!("group_id_hex not valid hex: {e}")))?;
@@ -5726,15 +5732,15 @@ impl NodeApi {
             .await
     }
 
-    /// GROUP-FS F10 S4: scanner-side accept. Сканер передаёт token из QR-кода
-    /// inviter'у. Inviter валидирует token + триггерит AddGroupMember(self).
-    /// UI ждёт `GroupCreated` (welcomed-path) либо тишину (token unknown/expired).
+    /// GROUP-FS F10 S4: scanner-side accept. The scanner passes the token from the QR code
+    /// to the inviter. The inviter validates the token + triggers AddGroupMember(self).
+    /// The UI waits for `GroupCreated` (welcomed path) or silence (token unknown/expired).
     ///
-    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key_hex` (64 hex) и
-    /// `group_id_hex` — поля `key` и `gid` того же QR. **Оба обязательны и
-    /// оба отвергаются пустыми.** Это и есть место, где «gid не назван»
-    /// становится отказом, а не тихо пропущенной сверкой: пропусти её здесь —
-    /// и пин перестал бы держать «куда», оставаясь при этом на вид взведённым.
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`: `inviter_key_hex` (64 hex) and
+    /// `group_id_hex` — the `key` and `gid` fields of the same QR. **Both are required and
+    /// both are rejected when empty.** This is exactly the place where "gid not named"
+    /// becomes a refusal rather than a quietly skipped check: skip it here —
+    /// and the pin would stop holding "where to", while still looking set.
     pub async fn accept_invite_by_qr(
         &self,
         inviter_dest_hash_hex: String,
@@ -5781,12 +5787,12 @@ impl NodeApi {
         .await
     }
 
-    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: ответ человека на строку
-    /// вопроса (`NodeEvent::GroupInviteOffered`). `accept = true` вступает по
-    /// тем самым байтам Welcome'а, которые узел придержал; `false` забывает
-    /// их и возвращает в пул KeyPackage, который это приглашение держало.
-    /// Отправителю не уходит ничего ни в том, ни в другом случае. Строки для
-    /// `sender_hex` уже нет (истекла или отвечена) ⇒ тихий no-op.
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: the person's answer to the question line
+    /// (`NodeEvent::GroupInviteOffered`). `accept = true` joins by the
+    /// very Welcome bytes that the node held back; `false` forgets
+    /// them and returns to the pool the KeyPackage that this invitation held.
+    /// Nothing is sent to the sender in either case. If the row for
+    /// `sender_hex` is already gone (expired or answered) ⇒ a silent no-op.
     pub async fn answer_group_invite(
         &self,
         sender_hex: String,
@@ -5797,13 +5803,13 @@ impl NodeApi {
             .await
     }
 
-    /// A-S4d: отправить LXMF поверх Established secure session.
-    /// Strict-explicit: нет session ⇒ caller получит SendStatus::Failed
-    /// через `NodeEvent::SendReceipt` (НЕ молчаливый fallback).
-    /// PQ-BODY-1 P1a: полный паритет 1-1 тела с `send_lxmf`
-    /// (ttl/reply/image/files). `PKT-F12-mtu-policy`: крупное вложение едет
-    /// Resource'ом поверх secure-Link'а (тем же MLS-шифротекстом), НЕ
-    /// opportunistic-fallback'ом; `Failed` остался за потолком Resource'а.
+    /// A-S4d: send an LXMF over an Established secure session.
+    /// Strict-explicit: no session ⇒ the caller gets SendStatus::Failed
+    /// via `NodeEvent::SendReceipt` (NOT a silent fallback).
+    /// PQ-BODY-1 P1a: full 1-1 body parity with `send_lxmf`
+    /// (ttl/reply/image/files). `PKT-F12-mtu-policy`: a large attachment travels
+    /// as a Resource over the secure Link (with the same MLS ciphertext), NOT
+    /// an opportunistic fallback; `Failed` stayed above the Resource ceiling.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_lxmf_secure(
         &self,
@@ -5832,34 +5838,34 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// SEC-9: APPLOCK lock — обнулить DEK heap-копию И заблокировать
-    /// живой `min_store::Store` в `node_loop`'е. Idempotent.
-    /// Caller (Kotlin `AppContainer.lock`) должен ВСЕГДА звать этот метод,
-    /// даже если процесс не активен: обнуление self.dek = honest accounting
-    /// (DEK не переживает locked-screen seizure ⇒ at-rest Tier-2 цел).
-    /// `NotRunning` НЕ-fatal — caller игнорирует (нет live node_loop → нет
-    /// reactive пути, который надо гейтить).
+    /// SEC-9: APPLOCK lock — zero the DEK heap copy AND lock the
+    /// live `min_store::Store` in `node_loop`. Idempotent.
+    /// Caller (Kotlin `AppContainer.lock`) must ALWAYS call this method,
+    /// even if the process is not active: zeroing self.dek = honest accounting
+    /// (the DEK does not survive a locked-screen seizure ⇒ at-rest Tier-2 intact).
+    /// `NotRunning` is NOT fatal — the caller ignores it (no live node_loop → no
+    /// reactive path that needs gating).
     ///
     /// SEC-9 dispatch-race (accepted residual, 2026-07-15): `store.lock()`
-    /// срабатывает только когда `node_loop` дренит `DekLock`, поэтому DEK
-    /// остаётся в RAM на длину command-dispatch окна после возврата отсюда
-    /// (граница = loop drain-latency; дольше под длинным inbound `.await`).
-    /// Это НЕ at-rest утечка: записи в окне идут через `seal_col` (sealed
-    /// живым DEK, Tier-2), confidentiality на диске идентична post-lock spool.
-    /// Остаток = маргинальная RAM-резидентность DEK против live RAM-extraction
-    /// противника, который равно захватил бы устройство *разлоченным* (макс.
-    /// резидентность); process-kill покрыт `Zeroizing` Drop. Zero-window фикс
-    /// (shared `AtomicBool` в seal/open) диспропорционален — записи уже
-    /// зашифрованы.
+    /// fires only when `node_loop` drains `DekLock`, therefore the DEK
+    /// stays in RAM for the length of the command-dispatch window after returning from here
+    /// (the bound = loop drain latency; longer under a long inbound `.await`).
+    /// This is NOT an at-rest leak: writes in the window go through `seal_col` (sealed
+    /// by the live DEK, Tier-2); on-disk confidentiality is identical to the post-lock spool.
+    /// The remainder = marginal RAM residency of the DEK against a live RAM-extraction
+    /// adversary who would equally seize the device *unlocked* (max
+    /// residency); a process kill is covered by the `Zeroizing` Drop. A zero-window fix
+    /// (a shared `AtomicBool` in seal/open) is disproportionate — the writes are already
+    /// encrypted.
     pub async fn lock_dek(&self) -> Result<(), FfiError> {
-        // Сначала обнуляем FFI-side копию (sync), чтобы любой будущий
-        // dek_unlocked() отдавал DekLocked. Mutex lock короткий; замена
-        // на `Locked` дропает `Zeroizing` ⇒ ключ стёрт.
+        // First zero the FFI-side copy (sync), so that any future
+        // dek_unlocked() returns DekLocked. The Mutex lock is short; replacing
+        // with `Locked` drops the `Zeroizing` ⇒ the key is wiped.
         if let Ok(mut guard) = self.dek.lock() {
             *guard = DekState::Locked;
         }
-        // Затем сигналим live node_loop'у (если запущен). NotRunning =
-        // best-effort: caller всё равно хотел lock — heap-копия уже стёрта.
+        // Then signal the live node_loop (if running). NotRunning =
+        // best-effort: the caller wanted the lock anyway — the heap copy is already wiped.
         let guard = self.state.lock().await;
         if let Some(state) = guard.as_ref() {
             state
@@ -5875,25 +5881,25 @@ impl NodeApi {
         Ok(())
     }
 
-    /// SEC-9: APPLOCK unlock — восстановить DEK и разблокировать живой Store.
-    /// Caller передаёт DEK байтами (Kotlin re-unseal'ит из Keystore). Длина
-    /// ровно 32 = AES-256 (red-line); иной размер → Err.
+    /// SEC-9: APPLOCK unlock — restore the DEK and unlock the live Store.
+    /// The caller passes the DEK as bytes (Kotlin re-unseals it from the Keystore). Length
+    /// exactly 32 = AES-256 (red line); any other size → Err.
     pub async fn unlock_dek(&self, dek: Vec<u8>) -> Result<(), FfiError> {
-        // SEC-4-cleanup #2: обернуть FFI-input в Zeroizing, чтобы Vec
-        // heap-buffer был zeroize'д при drop (FFI-border plaintext DEK).
+        // SEC-4-cleanup #2: wrap the FFI input in Zeroizing, so that the Vec
+        // heap buffer is zeroized on drop (the FFI-border plaintext DEK).
         let dek = Zeroizing::new(dek);
         let dek_arr = <[u8; 32]>::try_from(dek.as_slice())
             .map_err(|_| FfiError::InvalidArgument("SEC-9 DEK must be exactly 32 bytes".into()))?;
-        // Сначала восстанавливаем FFI-side копию (sync), чтобы dek_copy()
-        // вернул Some.
+        // First restore the FFI-side copy (sync), so that dek_copy()
+        // returns Some.
         if let Ok(mut guard) = self.dek.lock() {
             *guard = DekState::Unlocked(Zeroizing::new(dek_arr));
         }
-        // Затем сигналим live node_loop'у. NotRunning = best-effort.
-        // PROD-FFI-DROP-PATHS: reliable `send().await`, НЕ `try_send` — потеря
-        // DekUnlock при полном буфере оставляла бы store locked ⇒ дроп всех
-        // входящих. node_loop дренит commands_rx независимо от `self.state`
-        // (его держим здесь) ⇒ backpressure, без deadlock.
+        // Then signal the live node_loop. NotRunning = best-effort.
+        // PROD-FFI-DROP-PATHS: reliable `send().await`, NOT `try_send` — losing
+        // DekUnlock on a full buffer would leave the store locked ⇒ dropping all
+        // inbound. node_loop drains commands_rx independently of `self.state`
+        // (we hold it here) ⇒ backpressure, without deadlock.
         let guard = self.state.lock().await;
         if let Some(state) = guard.as_ref() {
             state
@@ -5907,13 +5913,13 @@ impl NodeApi {
         Ok(())
     }
 
-    /// FT-net4 bug-2/7 (sealed inbound spool, M3): Privacy-тоггл «Доставка
-    /// в фоне». `true` ⇒ входящее при locked-DEK копится в sealed spool и
-    /// доезжает на unlock (`drain_inbound_spool`); `false` ⇒ прежний
-    /// hard-lock (drop). Android — источник истины (prefs
-    /// `KEY_BACKGROUND_DELIVERY`); re-push на каждом старте узла + при смене
-    /// тогла. Fire-and-forget по образцу `lock_dek`; NotRunning =
-    /// best-effort (узел подхватит на следующем re-push при старте).
+    /// FT-net4 bug-2/7 (sealed inbound spool, M3): the Privacy toggle "Background
+    /// delivery". `true` ⇒ inbound messages while the DEK is locked accumulate in the
+    /// sealed spool and are delivered on unlock (`drain_inbound_spool`); `false` ⇒ the previous
+    /// hard lock (drop). Android is the source of truth (prefs
+    /// `KEY_BACKGROUND_DELIVERY`); re-push at every node start + on change of the
+    /// toggle. Fire-and-forget, modeled on `lock_dek`; NotRunning =
+    /// best-effort (the node will pick it up on the next re-push at startup).
     pub async fn set_background_delivery(&self, enabled: bool) -> Result<(), FfiError> {
         let guard = self.state.lock().await;
         if let Some(state) = guard.as_ref() {
@@ -5930,24 +5936,24 @@ impl NodeApi {
         Ok(())
     }
 
-    /// MSGR-DELIVERY (SIM-FIND-8): ручной повтор недоставленного сообщения.
+    /// MSGR-DELIVERY (SIM-FIND-8): manual retry of an undelivered message.
     ///
-    /// Воскрешает СУЩЕСТВУЮЩУЮ строку очереди по `send_id` — тот же пузырь в
-    /// UI, тот же транспорт, что у оригинала. Раньше кнопка «Повторить» звала
-    /// обычный `send_lxmf`, из-за чего повтор secure-сообщения молча уходил
-    /// opportunistic-путём. Статус приедет обычными `SendReceipt`-событиями.
+    /// Revives an EXISTING queue row by `send_id` — the same bubble in the
+    /// UI, the same transport as the original. Previously the "Retry" button called
+    /// the ordinary `send_lxmf`, so a retry of a secure message silently went out
+    /// via the opportunistic path. The status will arrive as ordinary `SendReceipt` events.
     pub async fn outbox_resend(&self, send_id: String) -> Result<(), FfiError> {
         self.dispatch_command(CoreCommand::ResendOutbox { send_id })
             .await
     }
 
-    /// MSGR-DELIVERY (SIM-FIND-8): Privacy-тоггл «Досылка в фоне» —
-    /// зеркало [`Self::set_background_delivery`] для ИСХОДЯЩИХ. `true` ⇒
-    /// очередь неподтверждённых сообщений досылается и при свёрнутом
-    /// приложении (пересылается сохранённый шифротекст, device-DEK не нужен);
-    /// `false` ⇒ повторы ждут возвращения в приложение. Android — источник
-    /// истины (prefs), re-push на старте узла + при смене тогла.
-    /// Fire-and-forget, как у соседа.
+    /// MSGR-DELIVERY (SIM-FIND-8): the Privacy toggle "Resend in background" —
+    /// the mirror of [`Self::set_background_delivery`] for OUTGOING messages. `true` ⇒
+    /// the queue of unconfirmed messages is resent even when the app is
+    /// minimized (the stored ciphertext is forwarded, the device DEK is not needed);
+    /// `false` ⇒ retries wait for the app to be returned to. Android is the source of
+    /// truth (prefs), re-push at node start + on change of the toggle.
+    /// Fire-and-forget, like its neighbour.
     pub async fn set_background_resend(&self, enabled: bool) -> Result<(), FfiError> {
         let guard = self.state.lock().await;
         if let Some(state) = guard.as_ref() {
@@ -5964,12 +5970,12 @@ impl NodeApi {
         Ok(())
     }
 
-    /// MSGR-PROFILE: обновить self-статус в live announce `app_data`.
-    /// Fire-and-forget по образцу `set_background_delivery`: команда
-    /// перехватывается в `node_loop`, пересобирает `announce_app_data`, и
-    /// следующий announce-тик несёт новый статус пирам. Android — источник
-    /// истины (`ProfileStore`); push после старта узла + при редактировании.
-    /// `NotRunning` = best-effort (узел подхватит статус на следующем push).
+    /// MSGR-PROFILE: update the self status in the live announce `app_data`.
+    /// Fire-and-forget, modeled on `set_background_delivery`: the command
+    /// is intercepted in `node_loop`, rebuilds `announce_app_data`, and
+    /// the next announce tick carries the new status to peers. Android is the source of
+    /// truth (`ProfileStore`); push after node start + on editing.
+    /// `NotRunning` = best-effort (the node will pick up the status on the next push).
     pub async fn set_profile_status(&self, status: String) -> Result<(), FfiError> {
         let guard = self.state.lock().await;
         if let Some(state) = guard.as_ref() {
@@ -6022,10 +6028,10 @@ impl NodeApi {
         Ok(())
     }
 
-    /// Kotlin: BLE-пир подключён, GATT-MTU согласован. `peer_id` —
-    /// ровно [`ADDRESS_LEN`] байт identity-hash (D2; Kotlin читает
-    /// Identity-char или
-    /// принимает 16B первым пакетом — так устроен connect-flow `ble-reticulum`).
+    /// Kotlin: a BLE peer is connected, the GATT-MTU is negotiated. `peer_id` —
+    /// exactly [`ADDRESS_LEN`] bytes of the identity hash (D2; Kotlin reads
+    /// the Identity char or
+    /// accepts 16B as the first packet — that is how the `ble-reticulum` connect flow is built).
     pub async fn ble_peer_connected(&self, peer_id: Vec<u8>, mtu: u16) -> Result<(), FfiError> {
         let peer = ble_peer_id(&peer_id)?;
         let mtu = ble_mtu(mtu)?;
@@ -6033,28 +6039,28 @@ impl NodeApi {
             .await
     }
 
-    /// Kotlin: BLE-пир отключён (все его адреса; identity-level D2).
+    /// Kotlin: a BLE peer is disconnected (all its addresses; identity level D2).
     pub async fn ble_peer_disconnected(&self, peer_id: Vec<u8>) -> Result<(), FfiError> {
         let peer = ble_peer_id(&peer_id)?;
         self.push_ble_inbound(BleInbound::PeerDisconnected { peer })
             .await
     }
 
-    /// Kotlin: сырой GATT-чанк от пира (после identity-handshake).
-    /// Реассембли + parse — в ядре (D1: Rust владеет фрагментацией).
+    /// Kotlin: a raw GATT chunk from the peer (after the identity handshake).
+    /// Reassembly + parse — in the core (D1: Rust owns the fragmentation).
     pub async fn ingest_ble_chunk(&self, peer_id: Vec<u8>, chunk: Vec<u8>) -> Result<(), FfiError> {
         let from = ble_peer_id(&peer_id)?;
         self.push_ble_inbound(BleInbound::Chunk { from, chunk })
             .await
     }
 
-    /// Long-poll исходящий BLE-чанк (ядро → Kotlin-радио). `None` —
-    /// узел остановлен / не BLE-режим (канал закрыт).
+    /// Long-poll for an outgoing BLE chunk (core → Kotlin radio). `None` —
+    /// the node is stopped / not in BLE mode (the channel is closed).
     ///
-    /// **Single-consumer контракт** (как [`recv_event`]): держит lock
-    /// на `ble_outbound` через await — один Kotlin-loop. Lock берётся
-    /// ТОЛЬКО на `ble_outbound`, не на `state` (иначе висящий вызов
-    /// deadlock'нул бы `stop()`).
+    /// **Single-consumer contract** (like [`recv_event`]): holds the lock
+    /// on `ble_outbound` across the await — one Kotlin loop. The lock is taken
+    /// ONLY on `ble_outbound`, not on `state` (otherwise a hanging call
+    /// would deadlock `stop()`).
     ///
     /// [`recv_event`]: NodeApi::recv_event
     pub async fn recv_ble_outbound(&self) -> Option<BleOutboundChunk> {
@@ -6166,23 +6172,23 @@ impl NodeApi {
             *self.ble_outbound.lock().await = Some(port.outbound_rx);
         }
 
-        // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: разбор написанного, пока не
-        // было включено ни одного транспорта, теперь делает сам `node_loop`
-        // (`AWAITING-TRANSPORT-DRAIN-CAP-64` — см. `drain_awaiting_transport_at_startup`
-        // в `min-node`), сразу после конструирования `NodeLoopState`, до
-        // главного `select!`. Здесь эта строка больше не нужна: `node_loop`
-        // диспетчирует напрямую, минуя канал команд и его предел.
+        // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: draining what was written while not
+        // a single transport was enabled, is now done by `node_loop` itself
+        // (`AWAITING-TRANSPORT-DRAIN-CAP-64` — see `drain_awaiting_transport_at_startup`
+        // in `min-node`), right after constructing `NodeLoopState`, before the
+        // main `select!`. This line is no longer needed here: `node_loop`
+        // dispatches directly, bypassing the command channel and its limit.
         //
-        // `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: то же самое для двух
-        // оставшихся отправителей — `send_group_message` и обеих веток
-        // `roster_post`. Ждущие строки живут в чатах (`group_inbox` /
-        // `roster_posts`), а не в `outbox`, поэтому и разбираются отдельно.
-        // ⚠️ Эти два по-прежнему идут через канал команд и делят его
-        // `COMMANDS_BUFFER` (64) — 1-1 больше не отъедает часть бюджета
-        // (см. выше), но сам предел для группы/roster остаётся: у него
-        // тот же класс проблемы, что чинил `AWAITING-TRANSPORT-DRAIN-CAP-64`,
-        // просто не тот же экземпляр. Этой правкой не расширено, отдельной
-        // задачей остаток пока не заведён.
+        // `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: the same for the two
+        // remaining senders — `send_group_message` and both branches of
+        // `roster_post`. The waiting rows live in chats (`group_inbox` /
+        // `roster_posts`), not in `outbox`, so they are drained separately too.
+        // ⚠️ These two still go through the command channel and share its
+        // `COMMANDS_BUFFER` (64) — 1-1 no longer takes part of the budget
+        // (see above), but the limit itself for groups/rosters remains: it has
+        // the same class of problem that `AWAITING-TRANSPORT-DRAIN-CAP-64` fixed,
+        // just not the same instance. This edit did not extend it; a separate
+        // task for the remainder has not been opened yet.
         drain_pending_group_messages(&ctx.store, &commands_tx);
         drain_pending_roster_posts(&ctx.store, &ctx.me, &commands_tx);
 
@@ -6196,14 +6202,14 @@ impl NodeApi {
         Ok(())
     }
 
-    /// REFACTOR-1: единый helper для всех `NodeApi` send-методов — взять lock
-    /// на `state`, проверить `Running`, non-blocking `try_send` команды в
-    /// `commands_tx`. Семантика ошибок идентична inline-варианту: `Full →
+    /// REFACTOR-1: a single helper for all `NodeApi` send methods — take the lock
+    /// on `state`, check `Running`, non-blocking `try_send` of the command into
+    /// `commands_tx`. Error semantics are identical to the inline variant: `Full →
     /// Transport("command buffer full")`, `Closed → NotRunning`. Helper
-    /// возвращает `NotRunning` если узел не запущен; lock-aware методы с
-    /// best-effort семантикой (`lock_dek`/`unlock_dek`) держат собственный
-    /// `if let Some(state)` и НЕ используют этот helper.
-    /// Единица 12: собственный LXMF dest-hash по имени identity.
+    /// returns `NotRunning` if the node is not running; lock-aware methods with
+    /// best-effort semantics (`lock_dek`/`unlock_dek`) hold their own
+    /// `if let Some(state)` and do NOT use this helper.
+    /// Unit 12: the own LXMF dest-hash by identity name.
     fn saved_dest_hash(&self, identity: &str) -> Result<[u8; ADDRESS_LEN], FfiError> {
         let path = self.identity_path(identity)?;
         if !path.exists() {
@@ -6227,11 +6233,11 @@ impl NodeApi {
         Ok(())
     }
 
-    /// Шаг 6 S3: Kotlin-радио → ядро. Один inbound `BleInbound`
-    /// (non-blocking `try_send` — backpressure-drop как UDP). В
-    /// приватном (НЕ `#[uniffi::export]`) блоке: `BleInbound` —
-    /// foreign-тип, не uniffi-liftable; экспортируемые обёртки
-    /// (`ble_peer_connected`/`ingest_ble_chunk`/…) берут uniffi-типы.
+    /// Step 6 S3: Kotlin radio → core. One inbound `BleInbound`
+    /// (non-blocking `try_send` — backpressure drop like UDP). In
+    /// a private (NOT `#[uniffi::export]`) block: `BleInbound` is
+    /// a foreign type, not uniffi-liftable; the exported wrappers
+    /// (`ble_peer_connected`/`ingest_ble_chunk`/…) take uniffi types.
     async fn push_ble_inbound(&self, ev: BleInbound) -> Result<(), FfiError> {
         let guard = self.ble_inbound.lock().await;
         let tx = guard.as_ref().ok_or(FfiError::NotRunning)?;
@@ -6243,19 +6249,19 @@ impl NodeApi {
         })
     }
 
-    /// SEC-13: путь identity-файла под hashed-стем. Перед возвратом
-    /// выполняет idempotent миграцию legacy `{name}.identity`/`.seed`
-    /// (rename → hashed) — один раз на первый load после апгрейда.
+    /// SEC-13: path of the identity file under the hashed stem. Before returning,
+    /// it performs an idempotent migration of the legacy `{name}.identity`/`.seed`
+    /// (rename → hashed) — once, on the first load after the upgrade.
     fn identity_path(&self, name: &str) -> Result<PathBuf, FfiError> {
         migrate_legacy_pair_if_needed(&self.config_dir, name)?;
         identity_file_path(&self.config_dir, name)
     }
 
-    /// SEC-1: атомарная запись `bytes` с правами 0600 — пишем в `<path>.tmp`
-    /// (0600 + fsync) затем `rename` (атомарно на одной ФС). Краш при
-    /// миграции legacy→sealed НЕ оставит обрезанный/битый key-файл (read-
-    /// legacy-then-overwrite — опасный шаг; tmp+rename делает его безопасным).
-    /// Parent dir создаётся с 0700.
+    /// SEC-1: atomic write of `bytes` with mode 0600 — we write to `<path>.tmp`
+    /// (0600 + fsync) and then `rename` (atomic on one filesystem). A crash during
+    /// a legacy→sealed migration will NOT leave a truncated/broken key file (read-
+    /// legacy-then-overwrite is a dangerous step; tmp+rename makes it safe).
+    /// The parent dir is created with 0700.
     fn atomic_write_0600(path: &std::path::Path, bytes: &[u8]) -> Result<(), FfiError> {
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -6285,23 +6291,23 @@ impl NodeApi {
         std::fs::rename(&tmp, path).map_err(io)
     }
 
-    /// Сохранить identity: sealed под device-DEK (если задан) либо legacy
-    /// plaintext. `force=false` + существующий файл → `AlreadyExists`
-    /// (семантика как у `save_identity` — тихая перезапись = потерянный ключ).
+    /// Save an identity: sealed under the device DEK (if set) or legacy
+    /// plaintext. `force=false` + an existing file → `AlreadyExists`
+    /// (semantics as in `save_identity` — a silent overwrite = a lost key).
     fn write_identity(
         &self,
         path: &std::path::Path,
         id: &PrivateIdentity,
         force: bool,
     ) -> Result<(), FfiError> {
-        // SEC-9: dek_unlocked() читает Mutex'д значение под коротким lock'ом.
-        // `Locked` ⇒ отказ, а НЕ ветка `None` (plaintext-запись ключа).
+        // SEC-9: dek_unlocked() reads the Mutex'd value under a short lock.
+        // `Locked` ⇒ refusal, NOT the `None` branch (a plaintext key write).
         match self.dek_unlocked()? {
             Some(dek) => {
                 if path.exists() && !force {
                     return Err(FfiError::AlreadyExists(path.display().to_string()));
                 }
-                // SEC-4: см. id_priv-binding выше в init_with_mnemonic.
+                // SEC-4: see the id_priv binding above in init_with_mnemonic.
                 let id_priv = id.private_bytes();
                 let blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
                 Self::atomic_write_0600(path, &blob)
@@ -6310,17 +6316,17 @@ impl NodeApi {
         }
     }
 
-    /// Загрузить identity, автоопределяя формат (маркер `MNK1` → sealed,
-    /// иначе 64B legacy plaintext). Если файл legacy, а DEK задан — молча
-    /// мигрировать (re-seal атомарно, `tracing::info!`): один раз при
-    /// первом запуске после апгрейда.
+    /// Load an identity, auto-detecting the format (marker `MNK1` → sealed,
+    /// otherwise 64B legacy plaintext). If the file is legacy and a DEK is set — silently
+    /// migrate (re-seal atomically, `tracing::info!`): once, on
+    /// the first launch after the upgrade.
     fn read_identity(&self, path: &std::path::Path) -> Result<PrivateIdentity, FfiError> {
         Self::read_identity_with_dek(path, self.dek_copy())
     }
 
-    /// PROD-ASYNC-BLOCKING-IO: версия `read_identity` без `&self` — принимает
-    /// уже снятую байт-копию DEK ⇒ вызывается из `spawn_blocking`-замыкания
-    /// (`'static`, не держит Mutex'ы узла на блокирующем пуле).
+    /// PROD-ASYNC-BLOCKING-IO: a version of `read_identity` without `&self` — it takes
+    /// an already taken byte copy of the DEK ⇒ it is called from a `spawn_blocking` closure
+    /// (`'static`, does not hold the node's Mutexes on the blocking pool).
     fn read_identity_with_dek(
         path: &std::path::Path,
         dek_opt: Option<[u8; 32]>,
@@ -6336,12 +6342,12 @@ impl NodeApi {
             })?;
             return Ok(PrivateIdentity::from_private_bytes(&arr));
         }
-        // legacy plaintext: ровно 64B (X25519||Ed25519).
+        // legacy plaintext: exactly 64B (X25519||Ed25519).
         let arr = <[u8; 64]>::try_from(buf.as_slice())
             .map_err(|_| FfiError::Identity(format!("identity bad size {}", buf.len())))?;
         let id = PrivateIdentity::from_private_bytes(&arr);
         if let Some(dek) = dek_opt.as_ref() {
-            // SEC-4: см. id_priv-binding выше.
+            // SEC-4: see the id_priv binding above.
             let id_priv = id.private_bytes();
             let blob = at_rest::seal(&id_priv[..], dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
             Self::atomic_write_0600(path, &blob)?;
@@ -6353,20 +6359,20 @@ impl NodeApi {
         Ok(id)
     }
 
-    /// SEC-13: путь sealed-entropy файла под hashed-стем. Миграция
-    /// legacy `{name}.seed` идёт совместно с `.identity` (через
-    /// `migrate_legacy_pair_if_needed`); тут отдельный rename не нужен.
+    /// SEC-13: path of the sealed-entropy file under the hashed stem. Migration
+    /// of the legacy `{name}.seed` goes together with `.identity` (via
+    /// `migrate_legacy_pair_if_needed`); a separate rename is not needed here.
     fn seed_path(&self, name: &str) -> Result<PathBuf, FfiError> {
         migrate_legacy_pair_if_needed(&self.config_dir, name)?;
         seed_file_path(&self.config_dir, name)
     }
 
-    /// Запечатать 128-бит entropy мнемоники под device-DEK (отдельный
-    /// at-rest-домен `MNEMONIC_AT_REST_DOMAIN`). Без DEK — no-op (честно:
-    /// plaintext entropy at-rest недопустим; мнемоника отдана лишь на create).
+    /// Seal the 128-bit mnemonic entropy under the device DEK (a separate
+    /// at-rest domain `MNEMONIC_AT_REST_DOMAIN`). Without a DEK — no-op (honestly:
+    /// plaintext entropy at-rest is not allowed; the mnemonic is handed out only on create).
     fn write_sealed_entropy(&self, name: &str, phrase: &str, force: bool) -> Result<(), FfiError> {
-        // SEC-9: dek_unlocked() — короткий Mutex lock; `Locked` ⇒ отказ,
-        // а НЕ тихий no-op ветки `None`.
+        // SEC-9: dek_unlocked() — a short Mutex lock; `Locked` ⇒ refusal,
+        // NOT a silent no-op of the `None` branch.
         let Some(dek) = self.dek_unlocked()? else {
             return Ok(());
         };
@@ -6385,21 +6391,21 @@ impl NodeApi {
         Self::atomic_write_0600(&path, &blob)
     }
 
-    /// Путь к `messages.db` идентичности `name`.
+    /// Path to the `messages.db` of identity `name`.
     ///
-    /// `FFI-OPEN-STORE-CREATES-ON-READ`: метод не звал `validate_identity_name`
-    /// (в отличие от `identity_file_path`/`seed_file_path`) и безусловно делал
-    /// `create_dir_all` ⇒ любой ЧИТАЮЩИЙ FFI-вызов с опечаткой в имени молча
-    /// заводил каталог и полную пустую БД со всеми миграциями. Валидация на
-    /// боевом пути происходила случайно — через `prepare_node`, который зовёт
-    /// `identity_path` раньше; 17 сайтов через `open_store` не звали вовсе.
-    /// Без валидации `history("../evil")` создавал каталог и БД **вне**
+    /// `FFI-OPEN-STORE-CREATES-ON-READ`: the method did not call `validate_identity_name`
+    /// (unlike `identity_file_path`/`seed_file_path`) and unconditionally did
+    /// `create_dir_all` ⇒ any READING FFI call with a typo in the name silently
+    /// created a directory and a full empty DB with all migrations. Validation on the
+    /// production path happened by chance — via `prepare_node`, which calls
+    /// `identity_path` earlier; 17 sites via `open_store` did not call it at all.
+    /// Without validation `history("../evil")` created a directory and a DB **outside**
     /// `config_dir`.
     ///
-    /// ⚠️ Остаток: валидное, но незнакомое имя (опечатка `alcie`) по-прежнему
-    /// заводит пустой стор — контракт «несуществующий store → `Ok(vec![])`»
-    /// заморожен `ffi_lifecycle::history_empty_when_no_store` и меняет
-    /// поведение 17 FFI-методов вместе с Kotlin-стороной.
+    /// ⚠️ Remainder: a valid but unknown name (typo `alcie`) still
+    /// creates an empty store — the contract "nonexistent store → `Ok(vec![])`"
+    /// is frozen by `ffi_lifecycle::history_empty_when_no_store` and changes
+    /// the behaviour of 17 FFI methods together with the Kotlin side.
     fn store_path(&self, name: &str) -> Result<PathBuf, FfiError> {
         validate_identity_name(name)?;
         let dir = self.config_dir.join(name);
@@ -6407,35 +6413,35 @@ impl NodeApi {
         Ok(dir.join("messages.db"))
     }
 
-    /// ROSTER R-S3 — открыть `messages.db` под текущей identity с device-DEK
-    /// (если задан). Используется FFI-методами roster_*; node_loop держит
-    /// собственный Store внутри `min_node::NodeContext`.
+    /// ROSTER R-S3 — open `messages.db` under the current identity with the device DEK
+    /// (if set). Used by the roster_* FFI methods; node_loop holds
+    /// its own Store inside `min_node::NodeContext`.
     fn open_store(&self, identity: &str) -> Result<min_store::Store, FfiError> {
         let path = self.store_path(identity)?;
         min_store::Store::open(&path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))
     }
 
-    /// Загрузить `config.toml` из `<config_dir>/config.toml`. Отсутствие
-    /// файла → default (silent). Ошибка парсинга → warn + default, чтобы
-    /// бытовая опечатка не блокировала запуск узла.
+    /// Load `config.toml` from `<config_dir>/config.toml`. Absence of the
+    /// file → default (silent). A parse error → warn + default, so that
+    /// an everyday typo does not block the node from starting.
     ///
-    /// `FFI-CONFIG-ERRORS-SWALLOWED`: факт подмены запоминается в
-    /// [`NodeApi::config_fallback`], иначе он остаётся только в logcat.
+    /// `FFI-CONFIG-ERRORS-SWALLOWED`: the fact of substitution is remembered in
+    /// [`NodeApi::config_fallback`], otherwise it stays only in logcat.
     fn load_config(&self) -> min_node::config::Config {
         let (config, fallback) = Self::load_config_reporting(&self.config_dir.join("config.toml"));
         self.remember_config_fallback(fallback);
         config
     }
 
-    /// `FFI-CONFIG-ERRORS-SWALLOWED`: та же посадка, что была (`warn` +
-    /// дефолт, узел стартует — решение автора 2026-09-01, fail-closed
-    /// отвергнут), но теперь она ВОЗВРАЩАЕТ факт подмены, а не только
-    /// печатает его.
+    /// `FFI-CONFIG-ERRORS-SWALLOWED`: the same fallback as before (`warn` +
+    /// default, the node starts — the decision 2026-09-01, fail-closed
+    /// rejected), but now it RETURNS the fact of substitution, not only
+    /// prints it.
     ///
-    /// Пара, а не `Result`: вызывающему всегда нужен конфиг — и на подмене
-    /// тоже. `Result` заставил бы каждого решать заново, стартовать ли, и
-    /// ровно так вернулся бы отвергнутый fail-closed.
+    /// A pair, not a `Result`: the caller always needs the config — and on a substitution
+    /// too. A `Result` would force everyone to decide again whether to start, and
+    /// exactly this way the rejected fail-closed would come back.
     fn load_config_reporting(
         path: &std::path::Path,
     ) -> (min_node::config::Config, Option<ConfigFallback>) {
@@ -6458,26 +6464,26 @@ impl NodeApi {
         }
     }
 
-    /// Запомнить исход последней загрузки. Пишется и `None` — иначе
-    /// исправленный пользователем конфиг оставлял бы плашку висеть навсегда.
+    /// Remember the outcome of the last load. `None` is written too — otherwise
+    /// a config corrected by the user would leave the banner hanging forever.
     fn remember_config_fallback(&self, fallback: Option<ConfigFallback>) {
         if let Ok(mut guard) = self.config_fallback.lock() {
             *guard = fallback;
         }
     }
 
-    /// `NODE-CONFIG-ERRORS-UNTYPED`: короткое имя причины отказа — различитель
-    /// «опечатка в файле» против «файл просит неподдержанного», взятый по
-    /// ЗНАЧЕНИЮ ошибки, а не по подстроке в её тексте.
+    /// `NODE-CONFIG-ERRORS-UNTYPED`: the short name of the refusal reason — the discriminator
+    /// "typo in the file" versus "the file asks for something unsupported", taken by
+    /// the VALUE of the error, not by a substring of its text.
     ///
-    /// Разбор исчерпывающий намеренно: новый вариант `ConfigError` не уедет
-    /// молча в ветку «прочее» — он здесь не соберётся.
+    /// The parsing is exhaustive on purpose: a new `ConfigError` variant will not slip
+    /// silently into the "other" branch — it will not compile here.
     ///
-    /// ⚠️ Посадку НЕ меняет. `load_config_reporting` как подменял конфиг
-    /// дефолтом, так и подменяет — развилка `FFI-CONFIG-ERRORS-SWALLOWED`
-    /// решена автором 2026-09-01 в пользу варианта 3 («сказать в
-    /// интерфейсе»), и этот различитель — то, ЧТО там говорится: он уходит
-    /// в [`ConfigFallback::kind`] и наружу через
+    /// ⚠️ It does NOT change the fallback. `load_config_reporting` substituted the config
+    /// with defaults before and still does — the fork `FFI-CONFIG-ERRORS-SWALLOWED`
+    /// was decided on 2026-09-01 in favour of option 3 ("say it in the
+    /// interface"), and this discriminator is WHAT is said there: it goes
+    /// into [`ConfigFallback::kind`] and out via
     /// [`NodeApi::config_fallback`].
     fn config_error_kind(err: &min_node::config::ConfigError) -> &'static str {
         use min_node::config::ConfigError;
@@ -6488,13 +6494,13 @@ impl NodeApi {
         }
     }
 
-    /// PROD-ASYNC-BLOCKING-IO: подготовить узел (identity + Store + config) на
-    /// блокирующем пуле через `spawn_blocking`. На 2-воркерном мобильном
-    /// рантайме синхронный SQLite-migrate / identity-decrypt прямо на воркере
-    /// = голодание исполнителя; `spawn_blocking` освобождает воркер на время
-    /// блокирующей FS/SQLite-работы (вызывающий `start_*` держит `self.state`,
-    /// но воркер yield'ит на `.await` ⇒ TOCTOU-инвариант guard'а цел, а
-    /// голодание снято). Path-деривация (мелкий stat/mkdir) остаётся на воркере.
+    /// PROD-ASYNC-BLOCKING-IO: prepare the node (identity + Store + config) on the
+    /// blocking pool via `spawn_blocking`. On a 2-worker mobile
+    /// runtime a synchronous SQLite migrate / identity decrypt right on the worker
+    /// = starvation of the executor; `spawn_blocking` frees the worker for the time
+    /// of the blocking FS/SQLite work (the calling `start_*` holds `self.state`,
+    /// but the worker yields at `.await` ⇒ the guard's TOCTOU invariant is intact, and
+    /// the starvation is removed). Path derivation (a small stat/mkdir) stays on the worker.
     async fn prepare_node(
         &self,
         identity: &str,
@@ -6515,8 +6521,8 @@ impl NodeApi {
         })
         .await
         .map_err(|e| FfiError::Io(format!("prepare_node join: {e}")))??;
-        // `FFI-CONFIG-ERRORS-SWALLOWED`: запоминаем ПОСЛЕ join'а — в замыкании
-        // `self` нет по построению (оно `move` и переживает воркер).
+        // `FFI-CONFIG-ERRORS-SWALLOWED`: we remember AFTER the join — the closure
+        // has no `self` by construction (it is `move` and outlives the worker).
         self.remember_config_fallback(fallback);
         Ok((me, store, self.with_app_overrides(config)))
     }
@@ -6534,14 +6540,14 @@ impl NodeApi {
         config
     }
 
-    /// SEC-9: получить байт-копию текущего DEK для передачи в
-    /// `min_store::Store::open` (сигнатура `Option<[u8; 32]>` by value).
-    /// Mutex держится коротко — копия делается под lock'ом, lock сразу
-    /// отпускается. Если `lock_dek()` уже сработал → `None`.
+    /// SEC-9: get a byte copy of the current DEK to pass to
+    /// `min_store::Store::open` (signature `Option<[u8; 32]>` by value).
+    /// The Mutex is held briefly — the copy is made under the lock, which
+    /// is released at once. If `lock_dek()` has already fired → `None`.
     ///
-    /// Зовётся ТОЛЬКО с fail-closed путей, где `None` уже означает отказ
-    /// (`read_identity_with_dek`, `identity_mnemonic`: sealed-файл без DEK →
-    /// `Err`). Там, где `None` означает «работать в открытую», нужен
+    /// Called ONLY from fail-closed paths, where `None` already means refusal
+    /// (`read_identity_with_dek`, `identity_mnemonic`: a sealed file without a DEK →
+    /// `Err`). Where `None` means "work in the open", use
     /// [`Self::dek_unlocked`].
     fn dek_copy(&self) -> Option<[u8; 32]> {
         match self.dek.lock() {
@@ -6553,11 +6559,11 @@ impl NodeApi {
         }
     }
 
-    /// SEC-9 `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: DEK для операций,
-    /// где `None` означает «passthrough / открытым текстом» — прежде всего
-    /// `min_store::Store::open`. Различает законный legacy-режим
-    /// (`Absent` → `Ok(None)`) и стёртый ключ (`Locked` → `Err`), которые
-    /// `dek_copy()` сливал в один `None`.
+    /// SEC-9 `FFI-DEK-NONE-CONFLATES-LOCKED-AND-ABSENT`: a DEK for operations
+    /// where `None` means "passthrough / in plaintext" — above all
+    /// `min_store::Store::open`. It distinguishes the legitimate legacy mode
+    /// (`Absent` → `Ok(None)`) from a wiped key (`Locked` → `Err`), which
+    /// `dek_copy()` merged into one `None`.
     fn dek_unlocked(&self) -> Result<Option<[u8; 32]>, FfiError> {
         match self.dek.lock() {
             Ok(g) => match &*g {
@@ -6565,7 +6571,7 @@ impl NodeApi {
                 DekState::Absent => Ok(None),
                 DekState::Locked => Err(FfiError::DekLocked),
             },
-            // Poison'нутый mutex = состояние DEK неизвестно ⇒ fail-closed.
+            // A poisoned mutex = DEK state unknown ⇒ fail-closed.
             Err(_) => Err(FfiError::DekLocked),
         }
     }
@@ -6584,18 +6590,18 @@ impl NodeApi {
 
 impl Drop for NodeApi {
     fn drop(&mut self) {
-        // IDEXPORT #1 (advisor #4): DEK зануляется при drop — иначе
-        // «zeroize DEK in-memory» при logout = ложь. S3 resettable-holder
-        // дропает Arc<NodeApi> на logout → этот Drop стирает ключ.
-        // SEC-9: поле теперь Mutex<DekState> — Drop Zeroizing'а сам
-        // зануляет; явная замена на `Locked` гарантирует выполнение
-        // даже если Mutex poison'нут (best-effort).
+        // IDEXPORT #1 (advisor #4): the DEK is zeroed on drop — otherwise
+        // "zeroize DEK in-memory" at logout would be a lie. The S3 resettable holder
+        // drops the Arc<NodeApi> on logout → this Drop wipes the key.
+        // SEC-9: the field is now Mutex<DekState> — the Zeroizing Drop itself
+        // zeroes it; an explicit replacement with `Locked` guarantees execution
+        // even if the Mutex is poisoned (best-effort).
         if let Ok(mut guard) = self.dek.lock() {
             *guard = DekState::Locked;
         }
-        // shutdown_background: если NodeApi дроп'нут из tokio context (Kotlin
-        // coroutine), обычный Runtime::drop паникует. background-вариант
-        // не блокирует и не паникует. Worst case — фоновые tasks дотянутся.
+        // shutdown_background: if NodeApi is dropped from a tokio context (Kotlin
+        // coroutine), the ordinary Runtime::drop panics. The background variant
+        // neither blocks nor panics. Worst case — background tasks will finish up.
         if let Ok(mut guard) = self.runtime.lock() {
             if let Some(rt) = guard.take() {
                 rt.shutdown_background();
@@ -6604,11 +6610,11 @@ impl Drop for NodeApi {
     }
 }
 
-/// Стабильный URL-формат адреса peer'а для FFI. Не полагаемся на `Debug`
-/// (он не стабилен между релизами std/min-transport):
+/// A stable URL format of the peer address for FFI. We do not rely on `Debug`
+/// (it is not stable across std/min-transport releases):
 /// - TCP → `tcp://127.0.0.1:54321`
-/// - UDP → `udp://[fe80::1%eth0_index]:port` (link-local IPv6 со scope_id).
-/// - BLE → `ble://<hex>` ([`ADDRESS_LEN`]-байтовый identity-hash, D2; НЕ MAC).
+/// - UDP → `udp://[fe80::1%eth0_index]:port` (link-local IPv6 with scope_id).
+/// - BLE → `ble://<hex>` ([`ADDRESS_LEN`]-byte identity hash, D2; NOT a MAC).
 fn fmt_transport_addr(addr: &TransportAddr) -> String {
     match addr {
         TransportAddr::Tcp(sock) => format!("tcp://{sock}"),
@@ -6619,10 +6625,10 @@ fn fmt_transport_addr(addr: &TransportAddr) -> String {
     }
 }
 
-/// Распарсить hex-строку destination_hash в `[u8; ADDRESS_LEN]`. Ошибка → `InvalidArgument`.
-/// Одна точка, где `KnownDest` превращается в [`PqBinding`]. Обе публичные
-/// формы (одиночная и пакетная) обязаны отвечать ОДИНАКОВО, поэтому правило
-/// живёт здесь в единственном экземпляре.
+/// Parse a hex string destination_hash into `[u8; ADDRESS_LEN]`. Error → `InvalidArgument`.
+/// One point where `KnownDest` becomes a [`PqBinding`]. Both public
+/// forms (single and batch) must answer IDENTICALLY, so the rule
+/// lives here in a single instance.
 fn binding_of(
     store: &min_store::Store,
     peer_hash: [u8; ADDRESS_LEN],
@@ -6657,8 +6663,8 @@ fn parse_card_hash(hex_str: &str) -> Result<[u8; 32], FfiError> {
         .ok_or_else(|| FfiError::InvalidArgument("card hash must be 64 hex chars".into()))
 }
 
-/// Шаг 6 S3: валидировать сырой BLE peer-id (Kotlin шлёт `Vec<u8>`) —
-/// ровно [`ADDRESS_LEN`] байт identity-hash (D2).
+/// Step 6 S3: validate the raw BLE peer id (Kotlin sends `Vec<u8>`) —
+/// exactly [`ADDRESS_LEN`] bytes of identity hash (D2).
 fn ble_peer_id(bytes: &[u8]) -> Result<[u8; ADDRESS_LEN], FfiError> {
     if bytes.len() != ADDRESS_LEN {
         return Err(FfiError::InvalidArgument(format!(
@@ -6671,20 +6677,20 @@ fn ble_peer_id(bytes: &[u8]) -> Result<[u8; ADDRESS_LEN], FfiError> {
     Ok(out)
 }
 
-/// `BLE-FFI-MTU-UNVALIDATED-PANIC-ABORT`: валидировать GATT-MTU, пришедший
-/// от Kotlin-радио.
+/// `BLE-FFI-MTU-UNVALIDATED-PANIC-ABORT`: validate the GATT-MTU that arrived
+/// from the Kotlin radio.
 ///
-/// Место стража здесь, а не «где-нибудь». MTU уходит в карту `peers` и оттуда —
-/// в `BleFragmenter::new`, который на `mtu <= HEADER_SIZE` **паникует**
-/// (документированный инвариант, не runtime-вход). До `PROD-FFI-PANIC` в
-/// release стоял `panic = "abort"`, и непроверенное число с этой границы
-/// роняло бы процесс целиком; сегодня барьер UniFFI такую панику ловит, но
-/// отдаёт её `InternalException`'ом вместо названной причины отказа.
-/// Kotlin-плечо своё значение зажимает
+/// The guard belongs here, not "somewhere". The MTU goes into the `peers` map and from there —
+/// into `BleFragmenter::new`, which on `mtu <= HEADER_SIZE` **panics**
+/// (a documented invariant, not a runtime input). Before `PROD-FFI-PANIC`, in
+/// release `panic = "abort"` was set, and an unchecked number from this boundary
+/// would bring the whole process down; today the UniFFI barrier catches such a panic, but
+/// hands it over as an `InternalException` instead of a named refusal reason.
+/// The Kotlin side clamps its own value
 /// (`BleRadioManager.negotiatedMtu`/`onMtuChanged` → `coerceIn(MIN_MTU, MAX_MTU)`),
-/// но валидация, живущая только на дальней половине шва, не валидация:
-/// экспортированный `ble_peer_connected` зовут снаружи Kotlin'а те же тесты и
-/// любой будущий клиент FFI.
+/// but validation living only on the far half of the seam is not validation:
+/// the exported `ble_peer_connected` is called from outside Kotlin by the same tests and
+/// any future FFI client.
 fn ble_mtu(mtu: u16) -> Result<u16, FfiError> {
     if !(MIN_BLE_MTU..=MAX_BLE_MTU).contains(&mtu) {
         return Err(FfiError::InvalidArgument(format!(
@@ -6694,9 +6700,9 @@ fn ble_mtu(mtu: u16) -> Result<u16, FfiError> {
     Ok(mtu)
 }
 
-/// Сгенерировать псевдо-уникальный `send_id`. Не криптостойкий — нужна лишь
-/// уникальность в рамках одного `NodeApi`-инстанса для корреляции
-/// `SendReceipt`. Формат: `snd-<unix_ms>-<rand>`.
+/// Generate a pseudo-unique `send_id`. Not cryptographically strong — only
+/// uniqueness within a single `NodeApi` instance is needed, for the correlation of
+/// `SendReceipt`. Format: `snd-<unix_ms>-<rand>`.
 fn generate_send_id() -> String {
     use rand::Rng;
     let unix_ms = std::time::SystemTime::now()
@@ -6708,8 +6714,8 @@ fn generate_send_id() -> String {
     format!("snd-{unix_ms}-{}", hex::encode(rnd))
 }
 
-/// Wall-clock unix-ms (для timestamp'ов roster/member). Single source of truth
-/// для ROSTER R-S3: clamp на 0 при невозможном backdrift (UNIX_EPOCH в будущем).
+/// Wall-clock unix-ms (for roster/member timestamps). Single source of truth
+/// for ROSTER R-S3: clamp to 0 on an impossible backdrift (UNIX_EPOCH in the future).
 fn current_time_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -6764,8 +6770,8 @@ fn parse_roster_id_hex(s: &str) -> Result<[u8; 16], FfiError> {
     })
 }
 
-/// A-S4-group-wire S3: 64-hex Ed25519 verifying-key (= rel_from автора в
-/// roster-view) → 32B. Канон blocked_identity для per-roster block-списка.
+/// A-S4-group-wire S3: 64-hex Ed25519 verifying key (= the author's rel_from in
+/// roster-view) → 32B. The canonical blocked_identity for the per-roster block list.
 fn parse_ed25519_hex(s: &str) -> Result<[u8; 32], FfiError> {
     let v = hex::decode(s).map_err(|e| FfiError::InvalidArgument(format!("ed25519_hex: {e}")))?;
     <[u8; 32]>::try_from(v.as_slice()).map_err(|_| {
@@ -6774,8 +6780,8 @@ fn parse_ed25519_hex(s: &str) -> Result<[u8; 32], FfiError> {
 }
 
 /// S8c: member identity = hybrid (2016B = core 64 + ML-DSA-65 pub 1952).
-/// Android поставляет полную bound-identity контакта (из его announce) ⇒
-/// roster хранит 2016B, адресуем binding-хешем.
+/// Android supplies the contact's full bound identity (from its announce) ⇒
+/// the roster stores 2016B, addressed by a binding hash.
 fn parse_member_identity_hex(s: &str) -> Result<Vec<u8>, FfiError> {
     const HYBRID_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
     let v = hex::decode(s)
@@ -6789,21 +6795,21 @@ fn parse_member_identity_hex(s: &str) -> Result<Vec<u8>, FfiError> {
     Ok(v)
 }
 
-/// ROSTER-DESTHASH: адрес участника/владельца roster'а — его **LXMF
-/// delivery-dest** ([`ADDRESS_LEN`] байт), а НЕ `PublicIdentity::hash()`.
+/// ROSTER-DESTHASH: the address of a roster member/owner — its **LXMF
+/// delivery-dest** ([`ADDRESS_LEN`] bytes), and NOT `PublicIdentity::hash()`.
 ///
-/// Почему именно delivery-dest: `path_table` ключуется адресами из announce'ов
-/// (`Destination::single_input(id, "lxmf", ["delivery"]).hash`), и приёмная
-/// сторона сверяет `lxmf.source_hash` — тоже delivery-dest
-/// (`min-lxmf::lxmf_source_hash`). Identity-hash той же ширины в path-table не
-/// найдётся никогда, а компилятор подстановку не заметит: обе величины —
+/// Why specifically the delivery-dest: `path_table` is keyed by addresses from announces
+/// (`Destination::single_input(id, "lxmf", ["delivery"]).hash`), and the receiving
+/// side checks `lxmf.source_hash` — also the delivery-dest
+/// (`min-lxmf::lxmf_source_hash`). An identity hash of the same width will never
+/// be found in the path table, and the compiler will not notice the substitution: both values are
 /// `[u8; ADDRESS_LEN]`.
 ///
-/// Функция существует, чтобы формула жила в одном месте на Rust-стороне.
-/// Kotlin-зеркало (`ui/rosters/RosterHash.kt`, снято этим коммитом) считало
-/// `SHA-256(pubkey)[..16]` и требовало 128-символьный hex — на живом
-/// hybrid-identity (4032 символа) оно возвращало `null`, и wire-сигналы
-/// `send_roster_remove` / `send_roster_leave` не уходили ни разу.
+/// The function exists so that the formula lives in one place on the Rust side.
+/// The Kotlin mirror (`ui/rosters/RosterHash.kt`, removed by this commit) computed
+/// `SHA-256(pubkey)[..16]` and required a 128-character hex — on a live
+/// hybrid identity (4032 characters) it returned `null`, and the wire signals
+/// `send_roster_remove` / `send_roster_leave` were never sent.
 fn lxmf_dest_hash_hex(identity_bytes: &[u8]) -> Result<String, FfiError> {
     let pub_id = PublicIdentity::from_hybrid_bytes(identity_bytes)
         .map_err(|e| FfiError::Identity(format!("roster identity: {e}")))?;
@@ -6812,12 +6818,12 @@ fn lxmf_dest_hash_hex(identity_bytes: &[u8]) -> Result<String, FfiError> {
     Ok(dest.hex_hash())
 }
 
-/// GROUP-remove-wire: по проводу едет **core-64** identity исключённого
-/// ([`min_identity::CORE_PUBLIC_LEN`] байт = 128 hex) — ровно столько парсит
-/// приёмная сторона (`min-node::parse_member_identity_hex`, гейт `len != 128`).
-/// Store при этом держит hybrid ([`min_identity::HYBRID_PUBLIC_LEN`]), и именно
-/// его отдаёт UI в `RosterMemberInfo` ⇒ нормализуем здесь, а не у caller'а:
-/// формат провода не должен зависеть от того, что оказалось под рукой у UI.
+/// GROUP-remove-wire: the **core-64** identity of the excluded member goes over the wire
+/// ([`min_identity::CORE_PUBLIC_LEN`] bytes = 128 hex) — exactly that much is parsed by
+/// the receiving side (`min-node::parse_member_identity_hex`, the gate `len != 128`).
+/// The Store, however, holds the hybrid ([`min_identity::HYBRID_PUBLIC_LEN`]), and it is exactly
+/// that the UI hands out in `RosterMemberInfo` ⇒ we normalize here, not at the caller:
+/// the wire format must not depend on what happened to be at hand in the UI.
 fn wire_member_identity_hex(s: &str) -> Result<String, FfiError> {
     let v = hex::decode(s)
         .map_err(|e| FfiError::InvalidArgument(format!("member_identity_hex: {e}")))?;
@@ -6852,8 +6858,8 @@ fn build_identity_info(
 
 #[cfg(test)]
 mod backup_tests {
-    //! IDEXPORT #3 — приватные helper'ы (codec + force-strong). Public
-    //! FFI-поток (export→parse→apply) покрыт `tests/backup_roundtrip.rs`.
+    //! IDEXPORT #3 — private helpers (codec + force-strong). Public
+    //! The FFI flow (export→parse→apply) is covered by `tests/backup_roundtrip.rs`.
     use super::*;
 
     fn ent() -> [u8; mnemonic::ENTROPY_LEN] {
@@ -6866,21 +6872,21 @@ mod backup_tests {
 
     #[test]
     fn backup_passphrase_policy_floor() {
-        // Пол политики: ровно 12 символов, ровно 2 класса.
+        // Policy floor: exactly 12 characters, exactly 2 classes.
         assert!(ensure_strong_backup_passphrase("abcdefghijk1").is_ok());
-        // 11 символов — ступенью ниже пола.
+        // 11 characters — one step below the floor.
         assert!(ensure_strong_backup_passphrase("abcdefghij1").is_err());
-        // 12+ символов, но ОДИН класс.
+        // 12+ characters, but ONE class.
         assert!(ensure_strong_backup_passphrase("abcdefghijkl").is_err());
-        // ...и он же, доросший до 20 — фраза из слов, требование снято.
+        // ...and the same, grown to 20 — a phrase of words, the requirement lifted.
         assert!(ensure_strong_backup_passphrase("horsebatterystapleclip").is_ok());
-        // 19 символов одного класса — на символ ниже снятия.
+        // 19 characters of one class — one character below the lifting threshold.
         assert!(ensure_strong_backup_passphrase("abcdefghijklmnopqrs").is_err());
-        // Ослабление против прежних >=14/>=3 — осознанное и проверяемое:
-        // эти два прежняя политика отвергала, нынешняя принимает.
+        // The relaxation compared with the former >=14/>=3 — deliberate and verifiable:
+        // the former policy rejected these two, the current one accepts them.
         assert!(ensure_strong_backup_passphrase("Abc1!Abc1!Abc").is_ok());
         assert!(ensure_strong_backup_passphrase("Abcdefghijklmn").is_ok());
-        // Длина считается по символам (Unicode), не по байтам.
+        // Length is counted in characters (Unicode), not in bytes.
         assert!(ensure_strong_backup_passphrase("Пароль1!Пароль").is_ok());
         assert!(ensure_strong_backup_passphrase("Пароль12").is_err());
         // Classes are Unicode-aware and a space is a symbol, as in Kotlin:
@@ -6932,8 +6938,8 @@ mod backup_tests {
     #[test]
     fn bundle_v2_roundtrips_with_32byte_entropy() {
         // SEC-17: V2 layout — `ver(2) || entropy_len(1) || entropy(N)
-        // || dek(32) || name_len(u16) || name || db`. Decode инвариантен
-        // к длине, encode определяется по entropy.len().
+        // || dek(32) || name_len(u16) || name || db`. Decode is invariant
+        // to length; encode is determined by entropy.len().
         let mut e32 = [0u8; mnemonic::ENTROPY_LEN_HS];
         for (i, b) in e32.iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(11).wrapping_add(5);
@@ -6951,10 +6957,10 @@ mod backup_tests {
 
     #[test]
     fn bundle_v1_layout_byte_identical_for_16byte_entropy() {
-        // SEC-17 regression: 12-слов путь обязан давать байт-идентичный
-        // pre-SEC-17 V1 layout (иначе backup'ы пользователей, созданные
-        // до апгрейда, не сойдутся при load). Контракт: первый байт = 1
-        // (не 2); следом 16 байт entropy БЕЗ entropy_len-байта.
+        // SEC-17 regression: the 12-word path must produce a byte-identical
+        // pre-SEC-17 V1 layout (otherwise backups created by users
+        // before the upgrade will not match on load). Contract: the first byte = 1
+        // (not 2); followed by 16 bytes of entropy WITHOUT an entropy_len byte.
         let e = ent();
         let dek = [0x42u8; 32];
         let blob = backup_bundle_encode(&e, &dek, "alice", b"x").unwrap();
@@ -6964,10 +6970,10 @@ mod backup_tests {
 
     #[test]
     fn bundle_encode_rejects_bad_entropy_len() {
-        // PROD-FFI-PANIC: неподдерживаемая длина entropy → `Err`, не `panic!`
-        // (паника на границе ловится, но приходит `InternalException`'ом).
+        // PROD-FFI-PANIC: an unsupported entropy length → `Err`, not `panic!`
+        // (a panic at the boundary is caught, but arrives as an `InternalException`).
         let dek = [0x42u8; 32];
-        let bad = [0u8; 24]; // ни 16 (V1), ни 32 (V2)
+        let bad = [0u8; 24]; // neither 16 (V1) nor 32 (V2)
         assert!(matches!(
             backup_bundle_encode(&bad, &dek, "alice", b"x").unwrap_err(),
             FfiError::InvalidArgument(_)
@@ -6980,12 +6986,12 @@ mod backup_tests {
         let dek = [1u8; 32];
         let good = backup_bundle_encode(&e, &dek, "bob", b"x").unwrap();
 
-        // обрезанный заголовок V1
+        // truncated V1 header
         assert!(matches!(
             backup_bundle_decode(&good[..BACKUP_BUNDLE_HEAD_V1 - 1]).unwrap_err(),
             FfiError::InvalidArgument(_)
         ));
-        // неподдерживаемая версия
+        // unsupported version
         let mut bad_ver = good.clone();
         bad_ver[0] = 0xFF;
         assert!(matches!(
@@ -7000,7 +7006,7 @@ mod backup_tests {
             backup_bundle_decode(&huge).unwrap_err(),
             FfiError::InvalidArgument(_)
         ));
-        // имя с path-сепаратором отбивается (path-traversal)
+        // a name with a path separator is rejected (path traversal)
         let evil = backup_bundle_encode(&e, &dek, "../escape", b"").unwrap();
         assert!(matches!(
             backup_bundle_decode(&evil).unwrap_err(),
@@ -7081,8 +7087,8 @@ mod intro_card_error_tests {
 
 #[cfg(test)]
 mod width_tests {
-    //! WIDTH-DRIFT S2: FFI-экспорт ширины адреса. Non-circular: сверяется с
-    //! `min_identity::ADDRESS_LEN`, а не с числовым литералом.
+    //! WIDTH-DRIFT S2: FFI export of the address width. Non-circular: it is checked against
+    //! `min_identity::ADDRESS_LEN`, not against a numeric literal.
     use super::*;
 
     #[test]
@@ -7092,8 +7098,8 @@ mod width_tests {
 
     #[test]
     fn ble_peer_id_accepts_exactly_exported_width() {
-        // Ширина, которую Kotlin получает из `address_len()`, обязана быть той
-        // же, что принимает BLE-приём. Раньше Kotlin слал 16B → InvalidArgument.
+        // The width Kotlin gets from `address_len()` must be the same
+        // as what BLE reception accepts. Previously Kotlin sent 16B → InvalidArgument.
         let n = address_len() as usize;
         assert!(ble_peer_id(&vec![0u8; n]).is_ok());
         assert!(ble_peer_id(&vec![0u8; n - 1]).is_err());
@@ -7103,9 +7109,9 @@ mod width_tests {
 
 #[cfg(test)]
 mod roster_dest_hash_tests {
-    //! ROSTER-DESTHASH: адрес, которым UI адресует wire-сигналы roster'а.
-    //! Non-circular: ожидаемое значение строится независимым путём
-    //! (`Destination::single_input`), а не тем же хелпером.
+    //! ROSTER-DESTHASH: the address by which the UI addresses the roster's wire signals.
+    //! Non-circular: the expected value is built by an independent path
+    //! (`Destination::single_input`), not by the same helper.
     use super::*;
 
     fn lxmf_dest_of(id: &PrivateIdentity) -> String {
@@ -7121,10 +7127,10 @@ mod roster_dest_hash_tests {
 
         assert_eq!(got, lxmf_dest_of(&id), "адрес = LXMF delivery-dest");
         assert_eq!(got.len(), ADDRESS_LEN * 2);
-        // Контрфакт к мёртвому Kotlin-зеркалу: оно считало identity-hash
-        // (`SHA-256(pubkey)[..ADDRESS_LEN]`). Величина той же ширины, но в
-        // path_table её нет — сигнал ушёл бы «в никуда», и компилятор
-        // подстановку не поймал бы (обе — `[u8; ADDRESS_LEN]`).
+        // Counter-example to the dead Kotlin mirror: it computed the identity hash
+        // (`SHA-256(pubkey)[..ADDRESS_LEN]`). A value of the same width, but in
+        // path_table it is absent — the signal would go "nowhere", and the compiler
+        // would not catch the substitution (both are `[u8; ADDRESS_LEN]`).
         assert_ne!(
             got,
             id.public().hex_hash(),
@@ -7134,15 +7140,15 @@ mod roster_dest_hash_tests {
 
     #[test]
     fn dest_hash_rejects_core_only_identity() {
-        // Core-only (64B) identity не bound к ML-DSA ⇒ её `hash()` — не адрес
-        // (см. `PublicIdentity::hash` doc). Молча посчитать «что-то» нельзя.
+        // A core-only (64B) identity is not bound to ML-DSA ⇒ its `hash()` is not an address
+        // (see the `PublicIdentity::hash` doc). It cannot silently compute "something".
         let id = PrivateIdentity::generate();
         assert!(lxmf_dest_hash_hex(&id.public().to_bytes()).is_err());
     }
 
     #[test]
     fn roster_records_carry_addressable_dest_hash() {
-        // Сквозь store: и owner-, и member-запись отдают готовый адрес.
+        // Through the store: both the owner and the member record return a ready address.
         let owner = PrivateIdentity::generate();
         let member = PrivateIdentity::generate();
         let store = min_store::Store::open_in_memory().unwrap();
@@ -7166,14 +7172,14 @@ mod roster_dest_hash_tests {
         let row = store.roster_get(&rid).unwrap().unwrap();
         let info = row_to_info(&row).unwrap();
         assert_eq!(info.owner_dest_hash_hex, lxmf_dest_of(&owner));
-        // Ключевой материал и адрес — разные поля разной длины; их путаница и
-        // была дефектом (UI брал identity-hex за адрес).
+        // Key material and address are fields of different lengths; confusing them and
+        // was the defect (the UI took the identity hex for the address).
         assert_eq!(
             info.owner_identity_hex.len(),
             min_identity::HYBRID_PUBLIC_LEN * 2,
         );
 
-        // `roster_create` заводит owner'а членом сам ⇒ ищем именно приглашённого.
+        // `roster_create` adds the owner as a member itself ⇒ we look for exactly the invitee.
         let members = store.roster_list_members(&rid).unwrap();
         let m = members
             .iter()
@@ -7185,8 +7191,8 @@ mod roster_dest_hash_tests {
 
     #[test]
     fn wire_member_identity_is_core_64_from_either_form() {
-        // Приёмная сторона (`min-node::parse_member_identity_hex`) парсит ровно
-        // 128 hex; store отдаёт hybrid 4032 — нормализация обязана быть здесь.
+        // The receiving side (`min-node::parse_member_identity_hex`) parses exactly
+        // 128 hex; the store returns a hybrid 4032 — normalization must be here.
         let id = PrivateIdentity::generate();
         let core_hex = hex::encode(id.public().to_bytes());
         let hybrid_hex = hex::encode(id.public_hybrid_bytes());
@@ -7203,25 +7209,25 @@ mod roster_dest_hash_tests {
 
 #[cfg(test)]
 mod waiting_peer_pair_tests {
-    //! `OFFLINE-WAIT-NOT-DURABLE`: чтение по ПАРЕ (статус + отметка).
+    //! `OFFLINE-WAIT-NOT-DURABLE`: reading by the PAIR (status + mark).
     //!
-    //! Отметка `waiting_peer_since_ms` снимается ровно на одном переходе —
-    //! hand-off собрался. На терминальных выходах (доставлено, легло на ноду,
-    //! умерло) её никто не чистит: лишний UPDATE на каждом успехе стоил бы
-    //! дороже, чем условие в одной функции. Значит, статус без отметки лжёт
-    //! так же, как отметка без статуса, и обе половины нужны здесь.
+    //! The `waiting_peer_since_ms` mark is cleared on exactly one transition —
+    //! the hand-off is assembled. On terminal exits (delivered, parked on the node,
+    //! died) nobody clears it: an extra UPDATE on every success would cost
+    //! more than a condition in one function. So a status without a mark lies
+    //! just as a mark without a status does, and both halves are needed here.
     use super::*;
     use min_store::outbox::Status;
 
     #[test]
     fn a_waiting_row_is_told_apart_from_a_sending_one() {
-        // Собственно дефект: обе строки `in_flight`, различает только отметка.
+        // The defect itself: both rows are `in_flight`, only the mark tells them apart.
         assert_eq!(map_status(Status::InFlight, None), MsgStatus::Sending);
         assert_eq!(
             map_status(Status::InFlight, Some(1)),
             MsgStatus::WaitingForPeer
         );
-        // `pending` — та же пара по ту сторону тика очереди.
+        // `pending` — the same pair on the other side of the queue tick.
         assert_eq!(map_status(Status::Pending, None), MsgStatus::Sending);
         assert_eq!(
             map_status(Status::Pending, Some(1)),
@@ -7231,8 +7237,8 @@ mod waiting_peer_pair_tests {
 
     #[test]
     fn a_stale_mark_never_outvotes_a_terminal_status() {
-        // Именно этот случай наступает в реальности: письмо ждало адресата,
-        // потом доехало, а отметка осталась лежать.
+        // This very case happens in reality: a letter waited for the addressee,
+        // then arrived, and the mark was left lying there.
         for terminal in [
             Status::DeliveredPacket,
             Status::DeliveredLxmf,
@@ -7249,52 +7255,53 @@ mod waiting_peer_pair_tests {
 }
 
 #[cfg(test)]
-// Печать здесь — справка об ИСПОЛНЕНИИ замера (какую ветку прошёл загрузчик),
-// а не отладочный след в библиотеке; workspace-линт `print_stdout` снят
-// адресно на этот модуль.
+// Printing here is a note on the EXECUTION of the measurement (which branch the loader took),
+// not a debug trace in the library; the workspace lint `print_stdout` is lifted
+// specifically for this module.
 #[allow(clippy::print_stdout)]
 mod ifac_two_segment_android_path_tests {
-    //! Замер к `IFAC-SEGMENT-CHOSEN-AT-RANDOM`: что получает УЗЕЛ на
-    //! Android-пути, когда в `config.toml` два IFAC-сегмента.
+    //! The measurement for `IFAC-SEGMENT-CHOSEN-AT-RANDOM`: what the NODE receives on
+    //! the Android path when `config.toml` has two IFAC segments.
     //!
-    //! Прибор ставится на `NodeApi::load_config_reporting` — ровно ту
-    //! функцию, через которую конфиг приходит в `prepare_node` и в
-    //! `ble_power_mode`. Вопрос не «падает ли», а «какой конфиг доехал»: она
-    //! ловит ЛЮБУЮ ошибку разбора и подменяет её дефолтом, поэтому отказ
-    //! `load_or_default` наверх не выходит.
+    //! The instrument is set on `NodeApi::load_config_reporting` — exactly the
+    //! function through which the config arrives in `prepare_node` and in
+    //! `ble_power_mode`. The question is not "does it crash" but "which config arrived": it
+    //! catches ANY parse error and substitutes it with the default, so the refusal
+    //! of `load_or_default` does not propagate upward.
     //!
-    //! ⚠️ **Посадка та же, но она больше не молчит.** Развилка
-    //! `FFI-CONFIG-ERRORS-SWALLOWED` решена автором 2026-09-01: вариант 3,
-    //! «сказать в интерфейсе»; fail-closed отвергнут («отказ запускаться
-    //! вовсе — может быть неправильным фиксом»). Поэтому подмена дефолтом
-    //! осталась, а третья половина руки требует, чтобы на ТОЙ ЖЕ сцене факт
-    //! подмены был виден снаружи — через [`NodeApi::config_fallback`].
-    //! Уберут сообщение — рука покраснеет.
+    //! ⚠️ **The fallback is the same, but it no longer stays silent.** The fork
+    //! `FFI-CONFIG-ERRORS-SWALLOWED` was decided on 2026-09-01: option 3,
+    //! "say it in the interface"; fail-closed rejected ("refusing to start
+    //! at all — may be the wrong fix"). So the default substitution
+    //! remains, and the third half of the arm requires that on the SAME scene the fact
+    //! of substitution is visible from outside — via [`NodeApi::config_fallback`].
+    //! If the message is removed, the arm turns red.
     //!
-    //! **Замер на `cbfd654`, по 10 запусков на состояние:**
+    //! **Measurement on `cbfd654`, 10 runs per state:**
     //!
-    //! | состояние | `branch` | `delivered_sections` | `ifac` | прогонов |
+    //! | state | `branch` | `delivered_sections` | `ifac` | runs |
     //! |---|---|---|---|---|
-    //! | до `validate_ifac` | `Ok`  | 2 | `on` (сегмент выбран монеткой) | 10/10 |
-    //! | после              | `Err` | 0 | `off` (весь IFAC снят)         | 10/10 |
+    //! | before `validate_ifac` | `Ok`  | 2 | `on` (segment chosen by a coin toss) | 10/10 |
+    //! | after              | `Err` | 0 | `off` (all IFAC removed)         | 10/10 |
     //!
-    //! **Контраст с `min-cli` (`main.rs:185`):** там тот же отказ идёт через
-    //! `?`, и узел НЕ стартует. Различитель снят контролем на ОДНОМ сегменте —
-    //! с одним конфиг проезжает и падение случается позже, на отсутствующей
-    //! identity; с двумя падение происходит на конфигурационном гейте. То есть
-    //! лечение достигает цели на CLI и не достигает на Android.
+    //! **Contrast with `min-cli` (`main.rs:185`):** there the same refusal goes through
+    //! `?`, and the node does NOT start. The discriminator was removed by the control on ONE
+    //! segment —
+    //! with one config it passes through and the crash happens later, on the missing
+    //! identity; with two, the crash happens at the config gate. That is,
+    //! the cure reaches its goal on the CLI and does not reach it on Android.
     //!
-    //! **Почему это не горит:** такой `config.toml` само приложение породить
-    //! не может. `android/app/src/main/kotlin/org/min/android/NodeConfig.kt:38-54`
-    //! (`toml()`) умеет ровно две секции — `[propagation]` и `[transport]`;
-    //! секции `[interface.*]` там нет вовсе (`grep -c 'interface\.'` = 0), а
-    //! `write()` (`:57-58`) перезаписывает файл ЦЕЛИКОМ через `writeText`.
-    //! Текст заморожен с обеих сторон: `NodeConfigTest.toml_matches_rust_contract`
-    //! и `min_node::config::tests::android_writer_toml_parses`. Без root'а
-    //! `filesDir` снаружи не правится.
+    //! **Why this is not on fire:** such a `config.toml` the app itself cannot produce.
+    //! `android/app/src/main/kotlin/org/min/android/NodeConfig.kt:38-54`
+    //! (`toml()`) emits exactly two sections — `[propagation]` and `[transport]`;
+    //! there is no `[interface.*]` section at all (`grep -c 'interface\.'` = 0), and
+    //! `write()` (`:57-58`) overwrites the file ENTIRELY via `writeText`.
+    //! The text is frozen on both sides: `NodeConfigTest.toml_matches_rust_contract`
+    //! and `min_node::config::tests::android_writer_toml_parses`. Without root,
+    //! `filesDir` cannot be edited from outside.
     use super::*;
 
-    /// Сцена: два интерфейса, у обоих IFAC включён.
+    /// Scene: two interfaces, both with IFAC enabled.
     const TWO_IFAC_SEGMENTS: &str = r#"
 [interface.wlan0]
 mode = "full"
@@ -7317,11 +7324,11 @@ passphrase = "SECRET-BRAVO"
         ));
         std::fs::write(&path, TWO_IFAC_SEGMENTS).expect("write scene");
 
-        // Половина 1 — какую ветку выберет загрузчик.
+        // Half 1 — which branch the loader will pick.
         let raw = min_node::config::Config::load_or_default(&path);
         let branch = if raw.is_err() { "Err" } else { "Ok" };
 
-        // Половина 2 — что РЕАЛЬНО доехало до узла.
+        // Half 2 — what ACTUALLY arrived at the node.
         let (delivered, fallback) = NodeApi::load_config_reporting(&path);
         let sections = delivered.interface.len();
         let ifac = if matches!(delivered.resolve_ifac(), Ok(Some(_))) {
@@ -7330,18 +7337,19 @@ passphrase = "SECRET-BRAVO"
             "off"
         };
 
-        // Справка о сцене — по ТЕКСТУ файла, а не через разбор: `min-ffi` не
-        // тянет `toml`, а добавлять зависимость ради замера нельзя. Тот же
-        // текст разбирается в две IFAC-секции руками `min-node`
-        // (`config::tests::ifac_segments`), здесь фиксируется, что на диск
-        // легла именно эта сцена.
+        // The scene note — by the TEXT of the file, not via parsing: `min-ffi` does not
+        // pull in `toml`, and adding a dependency for the sake of a measurement is not allowed. The
+        // same
+        // text is parsed into two IFAC sections by hand in `min-node`
+        // (`config::tests::ifac_segments`); here it is recorded that exactly this scene
+        // landed on disk.
         let scene_sections = TWO_IFAC_SEGMENTS.matches("[interface.").count();
         let scene_ifac_material = TWO_IFAC_SEGMENTS.matches("network_name = ").count();
         let on_disk = std::fs::read_to_string(&path).expect("read back");
         let _ = std::fs::remove_file(&path);
 
-        // Половина 3 — виден ли факт подмены снаружи (решение автора,
-        // вариант 3). До 2026-09-01 здесь было нечего смотреть.
+        // Half 3 — whether the substitution fact is visible from outside (the decision,
+        // option 3). Before 2026-09-01 there was nothing to look at here.
         let reported = fallback
             .as_ref()
             .map(|f| f.kind.as_str())
@@ -7359,10 +7367,10 @@ passphrase = "SECRET-BRAVO"
             "обе секции обязаны нести IFAC-материал"
         );
 
-        // Односторонне: цепочка утверждается ровно в измеренной посадке
-        // `Err` -> дефолт -> IFAC снят. Сделает кто-нибудь `min-ffi`
-        // fail-closed (или вернёт `warn`+файл) — рука покраснеет, и посадку
-        // придётся менять ГЛЯДЯ на замер, а не молча.
+        // One-sided: the chain is asserted exactly in the measured fallback
+        // `Err` -> default -> IFAC removed. If someone makes `min-ffi`
+        // fail-closed (or returns `warn`+file) — the arm turns red, and the fallback
+        // will have to be changed LOOKING AT the measurement, not silently.
         assert_eq!(
             branch, "Err",
             "два IFAC-сегмента обязаны отвергаться загрузчиком"
@@ -7393,16 +7401,16 @@ passphrase = "SECRET-BRAVO"
         );
     }
 
-    /// Красная рука варианта 3, целиком по БОЕВОМУ пути: `NodeApi` с этим
-    /// файлом в `config_dir`, загрузка боевыми экспортами
-    /// (`new` → `load_config`, затем `ble_power_mode`), чтение через
-    /// экспортированный `config_fallback`.
+    /// The red arm of option 3, entirely via the PRODUCTION path: `NodeApi` with this
+    /// file in `config_dir`, loaded via the production exports
+    /// (`new` → `load_config`, then `ble_power_mode`), reading via
+    /// the exported `config_fallback`.
     ///
-    /// Утверждает ИСПОЛНЕНИЕ перехода, а не отсутствие падения: четыре
-    /// состояния, из которых два обязаны различаться, и КОНТРОЛЬ — узел над
-    /// валидным конфигом обязан молчать. Без контроля «сказал» неотличимо от
-    /// «кричит всегда». До лечения средняя ступень давала `None`, то есть
-    /// совпадала с контролем.
+    /// Asserts the EXECUTION of the transition, not the absence of a crash: four
+    /// states, two of which must differ, and a CONTROL — a node over
+    /// a valid config must stay silent. Without a control, "said" is indistinguishable from
+    /// "shouts always". Before the cure the middle step gave `None`, that is
+    /// it matched the control.
     #[test]
     fn the_node_says_out_loud_that_it_ignored_the_config() {
         let broken = scene_dir("broken");
@@ -7412,14 +7420,14 @@ passphrase = "SECRET-BRAVO"
             .expect("write control");
 
         let api = NodeApi::new(broken.to_string_lossy().into_owned(), None).expect("NodeApi");
-        // Ступень 1 — узел ещё не запускали, а вопрос «применились ли мои
-        // настройки» уже имеет ответ.
+        // Step 1 — the node has not been started yet, but the question "were my
+        // settings applied" already has an answer.
         let at_construction = api.config_fallback().map(|f| f.kind);
-        // Ступень 2 — боевой экспорт, конфиг он перечитывает сам.
+        // Step 2 — the production export, it re-reads the config itself.
         let _ = api.ble_power_mode();
         let after_load = api.config_fallback().map(|f| f.kind);
 
-        // Ступень 3 — пользователь исправил файл, оставил один сегмент.
+        // Step 3 — the user fixed the file, leaving one segment.
         std::fs::write(
             broken.join("config.toml"),
             "[interface.wlan0]\nmode = \"full\"\n",
@@ -7428,7 +7436,7 @@ passphrase = "SECRET-BRAVO"
         let _ = api.ble_power_mode();
         let after_fix = api.config_fallback().map(|f| f.kind);
 
-        // Контроль — отдельный узел над валидным конфигом.
+        // Control — a separate node over a valid config.
         let ok_api = NodeApi::new(control.to_string_lossy().into_owned(), None).expect("NodeApi");
         let control_kind = ok_api.config_fallback().map(|f| f.kind);
 
@@ -7460,8 +7468,8 @@ passphrase = "SECRET-BRAVO"
         );
     }
 
-    /// Каталог сцены. Отдельный на каждое состояние — `NodeApi` держит путь,
-    /// а не содержимое, и две сцены в одном каталоге мешали бы друг другу.
+    /// The scene directory. A separate one for each state — `NodeApi` holds the path,
+    /// not the content, and two scenes in one directory would interfere with each other.
     fn scene_dir(tag: &str) -> std::path::PathBuf {
         let mut dir = std::env::temp_dir();
         dir.push(format!(
@@ -7475,36 +7483,36 @@ passphrase = "SECRET-BRAVO"
 }
 
 #[cfg(test)]
-// Печать здесь — справка об ИСПОЛНЕНИИ различителя (какую ветку вернул
-// загрузчик на каждом входе), а не отладочный след в библиотеке;
-// workspace-линт `print_stdout` снят адресно на этот модуль.
+// Printing here is a note on the EXECUTION of the discriminator (which branch returned
+// the loader on each input), not a debug trace in the library;
+// the workspace lint `print_stdout` is lifted specifically for this module.
 #[allow(clippy::print_stdout)]
 mod config_error_kind_tests {
-    //! `NODE-CONFIG-ERRORS-UNTYPED`: может ли ВЫЗЫВАЮЩАЯ сторона отличить
-    //! бытовую опечатку в `config.toml` от конфига, который просит
-    //! неподдержанного, — по ЗНАЧЕНИЮ ошибки, а не по подстроке в её тексте.
+    //! `NODE-CONFIG-ERRORS-UNTYPED`: can the CALLING side tell apart
+    //! an everyday typo in `config.toml` from a config that asks for
+    //! something unsupported — by the VALUE of the error, not by a substring of its text.
     //!
-    //! Различитель нужен РАНЬШЕ развилки `FFI-CONFIG-ERRORS-SWALLOWED`:
-    //! fail-closed на всех ошибках сразу упирается в «бытовая опечатка не
-    //! должна блокировать запуск узла», а `warn`+default оставляет замеренный
-    //! регресс (`ifac_two_segment_android_path_tests`). Развилку эта рука НЕ
-    //! решает и посадку НЕ трогает — она показывает ровно то, что решать
-    //! теперь есть чем.
+    //! The discriminator is needed BEFORE the fork `FFI-CONFIG-ERRORS-SWALLOWED`:
+    //! fail-closed on all errors immediately runs into "an everyday typo must not
+    //! block the node from starting", while `warn`+default leaves the measured
+    //! regression (`ifac_two_segment_android_path_tests`). This arm does NOT
+    //! decide the fork and does NOT touch the fallback: it shows exactly what there
+    //! now is to decide it with.
     //!
-    //! Прибор ставится на `NodeApi::config_error_kind` — ту же функцию, через
-    //! которую боевой `load_config_reporting` и печатает `kind` в `warn!`, и
-    //! кладёт его в [`ConfigFallback::kind`] для экрана. То есть
-    //! рука меряет боевой разбор, а не свою копию `match`.
+    //! The instrument is set on `NodeApi::config_error_kind` — the same function through
+    //! which the production `load_config_reporting` prints `kind` in `warn!`, and
+    //! puts it into [`ConfigFallback::kind`] for the screen. That is,
+    //! the arm measures the production parse, not its own copy of `match`.
     use super::*;
     use min_node::config::ConfigError;
 
-    /// Вход 1 — **опечатка**: секция названа `[trasnport]`. Файл валидный
-    /// TOML, но `deny_unknown_fields` его отвергает: ровно бытовой промах
-    /// пальцами, из-за которого узел стартовать не обязан отказываться.
+    /// Input 1 — **a typo**: the section is named `[trasnport]`. The file is valid
+    /// TOML, but `deny_unknown_fields` rejects it: exactly an everyday slip
+    /// of the fingers, because of which the node is not obliged to refuse to start.
     const TYPO_SCENE: &str = "[trasnport]\nmode = \"on\"\n";
 
-    /// Вход 2 — **неподдержанное**: два IFAC-сегмента. Ни одной опечатки,
-    /// файл разбирается целиком, но просит того, чего узел не умеет
+    /// Input 2 — **unsupported**: two IFAC segments. Not a single typo,
+    /// the file parses in full, but asks for what the node cannot do
     /// (`Config::validate_ifac`, `3c56ab7`).
     const UNSUPPORTED_SCENE: &str = r#"
 [interface.wlan0]
@@ -7516,9 +7524,9 @@ mode = "full"
 network_name = "bravo"
 "#;
 
-    /// Контроль — валидный конфиг. Без него «оба входа дали Err» не отличается
-    /// от сломанного прибора (например промах путём: несуществующий путь
-    /// `load_or_default` возвращает `Ok(default)`).
+    /// Control — a valid config. Without it, "both inputs gave Err" is not distinguishable
+    /// from a broken instrument (for example a miss by path: a nonexistent path
+    /// `load_or_default` returns `Ok(default)`).
     const VALID_SCENE: &str = "[transport]\nmode = \"on\"\n";
 
     fn write_scene(tag: &str, body: &str) -> std::path::PathBuf {
@@ -7532,9 +7540,9 @@ network_name = "bravo"
         path
     }
 
-    /// Прогнать сцену боевым загрузчиком и классифицировать боевым
-    /// различителем. `Ok` отдаётся как `"ok"`, чтобы контроль считался тем же
-    /// счётчиком, что и отказы.
+    /// Run the scene through the production loader and classify it with the production
+    /// discriminator. `Ok` is returned as `"ok"`, so that the control is counted by the same
+    /// counter as the refusals.
     fn kind_of(tag: &str, body: &str) -> &'static str {
         let path = write_scene(tag, body);
         let loaded = min_node::config::Config::load_or_default(&path);
@@ -7568,8 +7576,8 @@ network_name = "bravo"
         );
     }
 
-    /// Различитель обязан работать по ЗНАЧЕНИЮ, а не по тексту. Рука берёт
-    /// вариант напрямую: смена формулировки сообщения её не трогает.
+    /// The discriminator must work by VALUE, not by text. The arm takes
+    /// the variant directly: changing the wording of the message does not affect it.
     #[test]
     fn discriminator_is_the_variant_not_the_text() {
         let path = write_scene("variant", UNSUPPORTED_SCENE);
@@ -7586,65 +7594,65 @@ network_name = "bravo"
     }
 }
 
-/// `RELEASE-ABORT-MAKES-CATCH-UNWIND-INERT`: зонд для красной руки барьера
-/// `PROD-FFI-PANIC`. Экспорт настоящий (тот же `#[uniffi::export]`, тот же
-/// сгенерированный scaffolding), но существует ТОЛЬКО под `cfg(test)` — в
-/// cdylib, который уезжает в APK, его нет, и bindgen его не видит.
+/// `RELEASE-ABORT-MAKES-CATCH-UNWIND-INERT`: a probe for the red arm of the barrier
+/// `PROD-FFI-PANIC`. The export is real (the same `#[uniffi::export]`, the same
+/// generated scaffolding), but it exists ONLY under `cfg(test)` — in the
+/// cdylib that ships in the APK it is absent, and bindgen does not see it.
 ///
-/// Нужен потому, что барьер нельзя доказать чтением: «паника не пересекает
-/// границу» — утверждение о поведении, и закрывается оно вызовом, у которого
-/// паника внутри, а снаружи — статус.
+/// It is needed because the barrier cannot be proved by reading: "a panic does not cross
+/// the boundary" is a claim about behaviour, and it is closed by a call in which
+/// the panic is inside and a status comes out.
 #[cfg(test)]
 #[uniffi::export]
 pub fn ffi_panic_barrier_probe() -> u32 {
     panic!("{PANIC_BARRIER_MARKER}");
 }
 
-/// Маркер, по которому красная рука узнаёт СВОЮ панику, а не чужую ошибку.
+/// The marker by which the red arm recognises ITS OWN panic, not someone else's error.
 #[cfg(test)]
 const PANIC_BARRIER_MARKER: &str = "PROD-FFI-PANIC probe: паника внутри экспорта";
 
 #[cfg(test)]
-// Печать здесь — справка об ИСПОЛНЕНИИ перехода (какой код статуса вернула
-// граница), а не отладочный след; workspace-линт `print_stdout` снят адресно.
+// Printing here is a note on the EXECUTION of the transition (which status code the
+// boundary returned), not a debug trace; the workspace lint `print_stdout` is lifted specifically.
 #[allow(clippy::print_stdout)]
 mod ffi_panic_barrier_tests {
-    //! `RELEASE-ABORT-MAKES-CATCH-UNWIND-INERT`: барьер `PROD-FFI-PANIC`.
+    //! `RELEASE-ABORT-MAKES-CATCH-UNWIND-INERT`: the `PROD-FFI-PANIC` barrier.
     //!
-    //! **Что здесь доказывается.** Не «unwind включён» (это утверждение о
-    //! конфигурации, и оно ничего не говорит о поведении), а: паника,
-    //! случившаяся ВНУТРИ вызова через FFI-границу, наружу уходит статусом,
-    //! процесс продолжает жить и досчитывает утверждения после вызова.
+    //! **What is proved here.** Not "unwind is enabled" (this is a claim about
+    //! configuration, and it says nothing about behaviour), but: a panic
+    //! that happened INSIDE a call across the FFI boundary comes out as a status,
+    //! the process keeps living and counts the assertions after the call.
     //!
-    //! **Почему барьер перечисляющий, а не выборочный.** Обёртку вокруг тела
-    //! ставит не человек, а макрос: `#[uniffi::export]` разворачивается в
+    //! **Why the barrier is enumerating, not selective.** The wrapper around the body
+    //! is placed not by a human but by a macro: `#[uniffi::export]` expands into
     //! `::uniffi::rust_call(call_status, || { … })`
-    //! (`uniffi_macros-0.32.2/src/export/scaffolding.rs:250`; у async тот же
-    //! вызов поллит future, `rustfuture/future.rs:96`), а `rust_call` — это
+    //! (`uniffi_macros-0.32.2/src/export/scaffolding.rs:250`; for async the same
+    //! call polls the future, `rustfuture/future.rs:96`), and `rust_call` is
     //! `panic::catch_unwind` (`uniffi_core-0.32.2/src/ffi/rustcalls.rs:207`).
-    //! Экспорт БЕЗ барьера написать нельзя: барьер приходит вместе с
-    //! атрибутом. Поэтому здесь не список экспортов (он протухнет к
-    //! следующему), а зонд на механизм плюс трипвайр на единственное, чем
-    //! этот механизм обесточивается разом, — `panic` в `[profile.release]`.
+    //! An export WITHOUT the barrier cannot be written: the barrier comes with the
+    //! attribute. So here there is no list of exports (it will go stale by the
+    //! next one), but a probe of the mechanism plus a tripwire on the one thing by which
+    //! this mechanism is de-energised at once — `panic` in `[profile.release]`.
     //!
-    //! **Счётчик рассмотренного (снят командой, в тесте не живёт):**
-    //! `grep -c '#\[uniffi::export\]' crates/min-ffi/src/lib.rs` и разбор
-    //! блоков дали 7 свободных функций + 85 методов `NodeApi` = 92 экспорта;
-    //! у всех 92 обёртка одна и та же и приходит из макроса.
+    //! **Counter of what was examined (taken by a command, does not live in the test):**
+    //! `grep -c '#\[uniffi::export\]' crates/min-ffi/src/lib.rs` and the parse of
+    //! the blocks gave 7 free functions + 85 `NodeApi` methods = 92 exports;
+    //! all 92 have one and the same wrapper, which comes from the macro.
     use super::*;
     use uniffi::RustCallStatusCode;
 
-    /// Красная рука. Утверждает ИСПОЛНЕНИЕ перехода: `reached_after_call`
-    /// печатается только если строка после вызова вообще выполнилась, а
-    /// `code=2` бывает ровно на панике — успех даёт `0`, `Err` из тела даёт
-    /// `1`. До лечения (`panic = "abort"`) этот вызов не возвращался вовсе:
-    /// процесс умирал внутри, и печатать было бы некому.
+    /// The red arm. Asserts the EXECUTION of the transition: `reached_after_call`
+    /// is printed only if the line after the call was executed at all, and
+    /// `code=2` occurs exactly on a panic — success gives `0`, an `Err` from the body gives
+    /// `1`. Before the cure (`panic = "abort"`) this call did not return at all:
+    /// the process died inside, and there would have been no one to print.
     #[test]
     fn a_panic_inside_an_export_leaves_the_border_as_a_status() {
         let mut status = uniffi::RustCallStatus::default();
 
-        // Тот самый символ, который зовёт Kotlin: сгенерирован макросом для
-        // `ffi_panic_barrier_probe`, а не написан здесь руками.
+        // The very symbol that Kotlin calls: generated by the macro for
+        // `ffi_panic_barrier_probe`, not written here by hand.
         let returned = uniffi_min_ffi_fn_func_ffi_panic_barrier_probe(&mut status);
 
         let code = match status.code {
@@ -7653,8 +7661,8 @@ mod ffi_panic_barrier_tests {
             RustCallStatusCode::UnexpectedError => 2,
             RustCallStatusCode::Cancelled => 3,
         };
-        // `error_buf` на этой ветке — сериализованная строка сообщения
-        // (`rustcalls.rs:228-240`), владеет ею вызывающий.
+        // `error_buf` on this branch is the serialized message string
+        // (`rustcalls.rs:228-240`), owned by the caller.
         let buf = std::mem::ManuallyDrop::into_inner(status.error_buf);
         let message = String::from_utf8(buf.destroy_into_vec()).expect("сообщение — UTF-8");
 
@@ -7678,13 +7686,13 @@ mod ffi_panic_barrier_tests {
         );
     }
 
-    /// Литерал-трипвайр на единственный рычаг, обесточивающий все 92 барьера
-    /// разом. Сторожит ЗНАЧЕНИЕ в `[profile.release]`, а не имя настройки:
-    /// вернувший `abort` увидит красное здесь, а не в отладке гибели процесса
-    /// на устройстве. Тест читает файл, потому что `cfg!` про профиль
-    /// вызывающего ничего не знает — тесты собираются с unwind всегда
-    /// (cargo игнорирует `panic` для test-профиля), и любая проверка «изнутри»
-    /// ответила бы `unwind` даже при `abort` в файле.
+    /// A literal tripwire on the single lever that de-energises all 92 barriers
+    /// at once. It guards the VALUE in `[profile.release]`, not the name of the setting:
+    /// whoever restores `abort` will see red here, not in debugging a process death
+    /// on the device. The test reads the file, because `cfg!` knows nothing about the profile
+    /// of the caller — tests are always built with unwind
+    /// (cargo ignores `panic` for the test profile), and any check "from inside"
+    /// would answer `unwind` even with `abort` in the file.
     #[test]
     fn the_release_profile_still_unwinds() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -7697,7 +7705,7 @@ mod ffi_panic_barrier_tests {
             .split("[profile.release]")
             .nth(1)
             .expect("секция [profile.release] исчезла из манифеста");
-        // Секция кончается на следующем заголовке таблицы в начале строки.
+        // The section ends at the next table header at the start of a line.
         let release = match release.find("\n[") {
             Some(i) => &release[..i],
             None => release,
@@ -7727,25 +7735,25 @@ mod ffi_panic_barrier_tests {
     }
 }
 
-/// `PANIC-IN-BACKGROUND-TASK-IS-SILENT`: до фикса `recv_event` не отличала
-/// «`stop()` закрыл канал» от «`node_loop` умер сам» — обе давали
-/// неотличимый `None`, и вызывающий (Kotlin) висел вечно, ожидая событие,
-/// которое никогда не придёт.
+/// `PANIC-IN-BACKGROUND-TASK-IS-SILENT`: before the fix, `recv_event` did not distinguish
+/// "`stop()` closed the channel" from "`node_loop` died by itself" — both gave
+/// an indistinguishable `None`, and the caller (Kotlin) hung forever, waiting for an event
+/// that would never come.
 ///
-/// **Почему стенд без сети/identity/транспорта — не подмена предмета.**
-/// `recv_event`/`event_channel_closed` работают только с каналами, `state`
-/// (`RunState`) и `JoinHandle` — им всё равно, что именно исполняется в
-/// заспавненной задаче. Задача здесь держит ровно те клоны `events_tx`/
-/// `receipts_tx`, что держал бы настоящий `node_loop` через `EventSink`
-/// (`finalize_start`), и роняется по-настоящему (`panic!`, реальный unwind,
-/// реальный `JoinError`) — это тот же механизм, тестируемый на минимальном
-/// стенде, а не пересказ ожидаемого поведения.
+/// **Why a bench without network/identity/transport is not a substitute for the subject.**
+/// `recv_event`/`event_channel_closed` work only with channels, `state`
+/// (`RunState`) and `JoinHandle` — they do not care what exactly runs in
+/// the spawned task. The task here holds exactly the clones `events_tx`/
+/// `receipts_tx` that a real `node_loop` would hold via `EventSink`
+/// (`finalize_start`), and it crashes for real (`panic!`, a real unwind,
+/// a real `JoinError`) — it is the same mechanism, tested on a minimal
+/// bench, not a restatement of the expected behaviour.
 #[cfg(test)]
 mod event_channel_closed_tests {
     use super::*;
 
-    /// `NodeApi` без рантайма/identity — годится, только когда `recv_event`
-    /// вызывается на runtime'е самого теста (`rt.block_on`), а не через
+    /// `NodeApi` without runtime/identity — suitable only when `recv_event`
+    /// is called on the test's own runtime (`rt.block_on`), not via
     /// `self.runtime`/`finalize_start`.
     fn bare_api() -> NodeApi {
         NodeApi {
@@ -7794,12 +7802,12 @@ mod event_channel_closed_tests {
         assert_eq!(hex_of(&api).as_deref(), Some("aa"));
     }
 
-    /// Красная рука. Утверждает ИСПОЛНЕНИЕ перехода: `recv_event` обязана
-    /// вернуться (не зависнуть до таймаута) и вернуть `Err`, когда задача на
-    /// месте `node_loop` паникует ДО того, как кто-либо позвал `stop()`.
-    /// На прежнем коде (`RunState` с keep-alive `events_tx`/`receipts_tx`)
-    /// внешний `timeout` истекает — паника задачи никак не закрывает канал,
-    /// потому что второй клон каждого sender'а пережидает её в `RunState`.
+    /// The red arm. Asserts the EXECUTION of the transition: `recv_event` must
+    /// return (not hang until the timeout) and return `Err` when the task in
+    /// the place of `node_loop` panics BEFORE anyone has called `stop()`.
+    /// On the previous code (`RunState` with keep-alive `events_tx`/`receipts_tx`)
+    /// the outer `timeout` expires — the task's panic does not close the channel in any way,
+    /// because the second clone of each sender outlives it in `RunState`.
     #[test]
     fn recv_event_reports_node_loop_death_before_stop() {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -7816,9 +7824,9 @@ mod event_channel_closed_tests {
             let (commands_tx, _commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
             let cancel = CancellationToken::new();
 
-            // Стенд-ин для node_loop: держит ровно те клоны, что держал бы
-            // настоящий (через `EventSink` в `finalize_start`), и роняется —
-            // без сети/identity/транспорта, которые предмету теста не нужны.
+            // A stand-in for node_loop: holds exactly the clones that a
+            // real one would (via `EventSink` in `finalize_start`), and crashes —
+            // without network/identity/transport, which the subject of the test does not need.
             let join = tokio::spawn(async move {
                 let _keep_channels_open_until_panic = (events_tx, receipts_tx);
                 panic!("simulated node_loop crash — event_channel_closed_tests");
@@ -7851,12 +7859,12 @@ mod event_channel_closed_tests {
                 other => panic!("expected Err(FfiError::Transport(..)) с паникой, got {other:?}"),
             }
 
-            // `state` уже забран `event_channel_closed`: повторный вызов не
-            // обязан снова докладывать о той же смерти (иначе Kotlin увидел
-            // бы бесконечный поток ошибок вместо одного терминального
-            // сигнала) — он либо тихо получает `Ok(None)` (канал закрыт,
-            // `state` пуст), либо истекает по таймауту (то же самое, другим
-            // прибором).
+            // `state` has already been taken by `event_channel_closed`: a repeated call must not
+            // report the same death again (otherwise Kotlin would see
+            // an endless stream of errors instead of one terminal
+            // signal) — it either quietly receives `Ok(None)` (channel closed,
+            // `state` empty), or expires by timeout (the same thing, by another
+            // instrument).
             let second =
                 tokio::time::timeout(std::time::Duration::from_millis(200), api.recv_event()).await;
             assert!(
@@ -7867,30 +7875,30 @@ mod event_channel_closed_tests {
     }
 }
 
-/// `FFI-OPENS-STORE-BEHIND-NODE`: сторож числа прямых открытий `min_store::Store`
-/// в этом файле, минуя `node_loop`/`NodeLoopState`.
+/// `FFI-OPENS-STORE-BEHIND-NODE`: the guard on the number of direct openings of `min_store::Store`
+/// in this file, bypassing `node_loop`/`NodeLoopState`.
 ///
-/// Аудит 2026-09-10 разобрал каждый такой сайт по факту (не по признаку «это
-/// write»): пересекается ли он хоть с одним полем `NodeLoopState`, читаемым
-/// или записываемым КОНКРЕТНЫМ обработчиком `node.rs` на входящем wire-событии.
-/// Пять сайтов (`saved_add`, `saved_delete`, `queue_lxmf_offline`,
-/// `queue_group_message_offline`, `queue_roster_post_offline`) исключены
-/// безусловно — это уже принятые решения `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
-/// / `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: узла может не быть вовсе, и
-/// командный путь тогда отказывает ДО записи в БД. Восемь оставшихся write-сайтов
+/// The audit of 2026-09-10 went through each such site on the facts (not by the sign "this
+/// is a write"): whether it intersects at least one field of `NodeLoopState`, read
+/// or written by a SPECIFIC handler of `node.rs` on an incoming wire event.
+/// Five sites (`saved_add`, `saved_delete`, `queue_lxmf_offline`,
+/// `queue_group_message_offline`, `queue_roster_post_offline`) are excluded
+/// unconditionally — these are already accepted decisions of `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
+/// / `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: the node may not exist at all, and
+/// the command path then refuses BEFORE the write to the DB. The eight remaining write sites
 /// (`intro_card_import`, `roster_create`, `roster_accept`, `roster_add_member`,
 /// `roster_remove_member`, `roster_delete`, `roster_block_author`,
-/// `roster_unblock_author`) проверены по отдельности:
-/// - `intro_card_import` пишет `known_destinations` — читают его
-///   `offline_target_inner`/`authorize_sync_dest` (`node.rs`), обе берут
-///   `store: &min_store::Store` НАПРЯМУЮ, не через `NodeLoopState`.
-/// - Все `roster_*`-сайты пишут таблицы `rosters`/`roster_members`/
-///   `roster_blocked_authors` — читают их `apply_incoming_roster_leave`,
+/// `roster_unblock_author`) were checked individually:
+/// - `intro_card_import` writes `known_destinations` — it is read by
+///   `offline_target_inner`/`authorize_sync_dest` (`node.rs`), both take
+///   `store: &min_store::Store` DIRECTLY, not via `NodeLoopState`.
+/// - All `roster_*` sites write the tables `rosters`/`roster_members`/
+///   `roster_blocked_authors` — they are read by `apply_incoming_roster_leave`,
 ///   `apply_incoming_roster_remove`, `apply_incoming_roster_join`
-///   (`roster_join.rs`) и `prepare_relay_packets` (`node.rs`), и ВСЕ четыре
-///   тоже берут `store: &min_store::Store` напрямую в сигнатуре — ни одна не
-///   видит `NodeLoopState` вовсе, значит пересекаться с его полем не может по
-///   построению.
+///   (`roster_join.rs`) and `prepare_relay_packets` (`node.rs`), and ALL four
+///   also take `store: &min_store::Store` directly in the signature — not one of them
+///   sees `NodeLoopState` at all, so it cannot intersect with its field
+///   by construction.
 ///
 /// `PREKEY-ROTATION` S2 (2026-09-14) added one site, `intro_card_export`. It
 /// touches no table, only the own-prekey sidecar next to the database, which
@@ -7900,28 +7908,28 @@ mod event_channel_closed_tests {
 /// create branch meets a running node only if that boot save failed — a named
 /// residual, not a reason to route through `NodeCommand`.
 ///
-/// Итог: маршрутизация через `NodeCommand` сегодня не нужна НИ ОДНОМУ прямому
-/// открытию. Этот тест не переоткрывает тот вывод — он ловит **будущий** сайт,
-/// добавленный молча: число ниже меняется ⇒ тест красный ⇒ новый сайт обязан
-/// пройти тот же вопрос (пересекается ли он с полем `NodeLoopState`), а не
-/// проскочить мимо решения.
+/// Result: routing via `NodeCommand` is today not needed for ANY direct
+/// opening. This test does not re-open that conclusion — it catches a **future** site
+/// added silently: the number below changes ⇒ the test goes red ⇒ the new site must
+/// go through the same question (whether it intersects with a field of `NodeLoopState`), and not
+/// slip past the decision.
 #[cfg(test)]
 mod store_open_boundary_tests {
     const LIB_RS: &str = include_str!("lib.rs");
 
-    /// Имя этого модуля, буквально — граница, по которой отрезается ЕГО
-    /// СОБСТВЕННЫЙ текст перед счётом. Без среза счёт включал бы сам себя:
-    /// проза выше и тестовые литералы `the_parser_itself_finds_…` неизбежно
-    /// называют искомые подстроки, чтобы описать и проверить разбор.
+    /// The name of this module, literally — the boundary by which ITS OWN
+    /// text is cut off before the count. Without the slice the count would include itself:
+    /// the prose above and the test literals `the_parser_itself_finds_…` inevitably
+    /// name the sought substrings, in order to describe and check the parse.
     const SELF_MARKER: &str = "mod store_open_boundary_tests";
 
-    /// Известное число прямых открытий на 2026-09-14 (PREKEY-ROTATION S2: +1,
-    /// `intro_card_export`; 30 на 2026-09-10) (`self.open_store(` +
-    /// `min_store::Store::open(`, вне комментариев, вне этого модуля) —
-    /// включает саму реализацию `open_store` (один `min_store::Store::open(`
-    /// в её теле). Снято прибором (`direct_store_open_site_count_is_pinned`
-    /// сам и есть прибор) — 31 из устной прикидки не сошлось с ним же с
-    /// первого раза (спутаны два разных grep-паттерна), поправлено по замеру.
+    /// The known number of direct openings on 2026-09-14 (PREKEY-ROTATION S2: +1,
+    /// `intro_card_export`; 30 on 2026-09-10) (`self.open_store(` +
+    /// `min_store::Store::open(`, outside comments, outside this module) —
+    /// includes the `open_store` implementation itself (one `min_store::Store::open(`
+    /// in its body). Taken by the instrument (`direct_store_open_site_count_is_pinned`
+    /// is itself the instrument) — 31 from an oral estimate did not match it, even from
+    /// the first try (two different grep patterns were confused), corrected by measurement.
     ///
     /// 2026-09-26, CHANNEL-S4: +2, `channels_discovered` (read) and
     /// `channel_introduce` (write). `NodeLoopState` holds no mirror of
@@ -7939,7 +7947,7 @@ mod store_open_boundary_tests {
     /// the same `state` lock a start takes.
     const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 36;
 
-    /// Продакшен-текст файла БЕЗ этого модуля — см. `SELF_MARKER`.
+    /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
     fn production_source() -> &'static str {
         match LIB_RS.find(SELF_MARKER) {
             Some(idx) => &LIB_RS[..idx],
@@ -7947,10 +7955,10 @@ mod store_open_boundary_tests {
         }
     }
 
-    /// Считает вхождения вне строк-комментариев (`//...`/`///...`). Не снимает
-    /// комментарий, следующий ПОСЛЕ кода на той же строке, — в продакшен-части
-    /// файла такого вхождения нет ни у одного сайта (иначе счёт разошёлся бы с
-    /// пином и тест ниже это поймал бы).
+    /// Counts occurrences outside comment lines (`//...`/`///...`). Does not strip
+    /// a comment that follows code on the same line — in the production part
+    /// of the file no site has such an occurrence (otherwise the count would diverge from
+    /// the pin and the test below would catch it).
     fn count_direct_open_calls(src: &str) -> usize {
         src.lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -7961,9 +7969,9 @@ mod store_open_boundary_tests {
             .sum()
     }
 
-    /// Сначала прибор, потом замер: разборщик, который не находит НИЧЕГО (или
-    /// считает комментарии), сделал бы пин ниже вечно-зелёным вне зависимости
-    /// от реального числа сайтов.
+    /// First the instrument, then the measurement: a parser that finds NOTHING (or
+    /// counts comments) would make the pin below forever-green regardless of
+    /// the real number of sites.
     #[test]
     fn the_parser_itself_finds_what_is_there_and_nothing_where_there_is_none() {
         let call_a = ["self.open_store", "(&id)?;"].concat();

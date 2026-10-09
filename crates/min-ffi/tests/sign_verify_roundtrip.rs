@@ -7,14 +7,14 @@
 //! challenges back" — that is no longer true: `peripheralOnPeerProof` runs
 //! the same verify + id-binding over the central before `Authed`.
 //!
-//! Покрывает stateful path (`NodeApi::identity_sign_ble_auth` +
-//! `NodeApi::identity_public_keys`) и stateless verifier
-//! (`identity_verify_ble_auth`). Сценарии: happy-path, tampered sig,
+//! Covers the stateful path (`NodeApi::identity_sign_ble_auth` +
+//! `NodeApi::identity_public_keys`) and the stateless verifier
+//! (`identity_verify_ble_auth`). Scenarios: happy path, tampered sig,
 //! wrong peer ed_pub, wrong x25519 pub (bound payload), wrong nonce,
-//! неверные длины аргументов, layout-invariant identity-hash.
+//! wrong argument lengths, layout-invariant identity-hash.
 //!
-//! Без BLE/Android-зависимостей — pure Rust, чтобы workspace-gate ловил
-//! регрессии до Android-сборки.
+//! No BLE/Android dependencies: pure Rust, so the workspace gate catches
+//! regressions before the Android build.
 
 use min_ffi::{
     ble_ephemeral_sign, identity_verify_ble_auth, BleIdentityBinding, FfiError, NodeApi,
@@ -23,7 +23,7 @@ use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Уникальный temp-каталог per-test (избегаем коллизий при параллельном `cargo test`).
+/// A unique temp directory per test (avoids collisions under a parallel `cargo test`).
 fn temp_dir(tag: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
     p.push(format!(
@@ -36,11 +36,11 @@ fn temp_dir(tag: &str) -> PathBuf {
     p
 }
 
-/// Поднять NodeApi в свежей tempdir + создать одну identity. Возвращает
+/// Bring up a NodeApi in a fresh tempdir + create one identity. Returns
 /// (api, name, x25519_pub, ed25519_pub, tempdir).
 fn fresh_api_with_identity(tag: &str) -> (Arc<NodeApi>, String, Vec<u8>, Vec<u8>, PathBuf) {
     let dir = temp_dir(tag);
-    // DEK обязателен в продакшн-пути — фиксированный 32B для теста (sealed at-rest).
+    // DEK is required in the production path — a fixed 32B for the test (sealed at rest).
     let dek = vec![0xa1u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     let name = "sec_ble_test".to_string();
@@ -81,7 +81,7 @@ fn ble_auth_wrong_ed_pub_rejected() {
     let (api, name, x_pub, _ed_pub, dir) = fresh_api_with_identity("wrong-ed");
     let nonce = vec![0x42u8; 32];
     let sig = api.identity_sign_ble_auth(name, nonce.clone()).unwrap();
-    // Заведомо валидный, но чужой Ed25519 pub из второй identity.
+    // A deliberately valid but foreign Ed25519 pub from a second identity.
     let (other_api, _, _, other_ed_pub, other_dir) = fresh_api_with_identity("wrong-ed-attacker");
     drop(other_api);
     std::fs::remove_dir_all(&other_dir).ok();
@@ -95,7 +95,7 @@ fn ble_auth_wrong_x25519_pub_rejected() {
     let (api, name, _x_pub, ed_pub, dir) = fresh_api_with_identity("wrong-x");
     let nonce = vec![0x42u8; 32];
     let sig = api.identity_sign_ble_auth(name, nonce.clone()).unwrap();
-    // Чужой X25519 pub: bound payload изменится → sig fail.
+    // A foreign X25519 pub: the bound payload changes → sig fail.
     let (other_api, _, other_x_pub, _, other_dir) = fresh_api_with_identity("wrong-x-attacker");
     drop(other_api);
     std::fs::remove_dir_all(&other_dir).ok();
@@ -152,16 +152,16 @@ fn ble_auth_bad_key_length_errors() {
 
 #[test]
 fn ble_auth_identity_hash_recompute_matches() {
-    // Самый важный layout-инвариант: identity_hash, который peer объявит в
-    // Identity-char READ, ДОЛЖЕН совпасть с binding-hash, пересчитанным из
+    // The most important layout invariant: the identity_hash that the peer declares in
+    // the Identity-char READ MUST match the binding hash recomputed from
     // AUTH_RESPONSE. S8c: hash = SHA256(x25519 ‖ ed25519 ‖ ML-DSA-65 pub)[:ADDRESS_LEN]
-    // (ML-DSA вшит в адрес). Если перепутать порядок ключей — тест упадёт и
-    // закроет identity-substitution.
+    // (ML-DSA is baked into the address). If the key order is mixed up, the test fails and
+    // closes the identity substitution.
     use sha2::{Digest, Sha256};
     let (api, name, x_pub, ed_pub, dir) = fresh_api_with_identity("layout");
     let info = api.identity_load(name).unwrap();
     let claimed_hash_hex = info.identity_hash_hex.clone();
-    // ML-DSA pub берём из hybrid identity (байты 64..2016).
+    // The ML-DSA pub is taken from the hybrid identity (bytes 64..2016).
     let hybrid = hex::decode(&info.hybrid_identity_hex).unwrap();
     let mldsa_pub = &hybrid[64..];
 
@@ -178,15 +178,15 @@ fn ble_auth_identity_hash_recompute_matches() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-// ─────────── BLE-AUTH-HASH-PQ-MISMATCH: привязка адреса к паре ключей ───────────
+// ─────────── BLE-AUTH-HASH-PQ-MISMATCH: binding of the address to the key pair ───────────
 //
-// Подпись (выше) отвечает «пир владеет этой парой». Здесь — второй, независимый
-// вопрос: «принадлежит ли пара объявленному адресу». Раньше на него отвечал
-// Kotlin формулой `SHA256(x‖ed)`, которая адресом не является (класс A1), и
-// потому central отвергал ЛЮБОГО пира.
+// The signature (above) answers "the peer owns this pair". Here is a second, independent
+// question: "does the pair belong to the declared address". Previously this was answered by
+// Kotlin with the formula `SHA256(x‖ed)`, which is not an address (class A1), and
+// therefore central rejected ANY peer.
 
-/// Запомнить пира так, как это делает `bind_bundle_part_a`: PQ-bound строка в
-/// `known_destinations` того самого store'а, который откроет FFI-метод.
+/// Remember a peer the way `bind_bundle_part_a` does it: a PQ-bound row in
+/// `known_destinations` of the very store that the FFI method will open.
 fn remember_peer(dir: &std::path::Path, identity: &str, hybrid: &[u8], hash: [u8; ADDRESS_LEN]) {
     let db = dir.join(identity).join("messages.db");
     std::fs::create_dir_all(db.parent().unwrap()).unwrap();
@@ -203,8 +203,8 @@ fn remember_peer(dir: &std::path::Path, identity: &str, hybrid: &[u8], hash: [u8
         .unwrap();
 }
 
-/// Завести вторую identity в том же `NodeApi` и отдать всё, чем пир
-/// представляется по BLE: (адрес, hybrid-байты, x25519, ed25519).
+/// Create a second identity in the same `NodeApi` and return everything the peer
+/// presents itself with over BLE: (address, hybrid bytes, x25519, ed25519).
 fn peer_material(api: &NodeApi, name: &str) -> ([u8; ADDRESS_LEN], Vec<u8>, Vec<u8>, Vec<u8>) {
     api.identity_create(name.to_string(), false, false)
         .expect("peer identity");
@@ -218,10 +218,10 @@ fn peer_material(api: &NodeApi, name: &str) -> ([u8; ADDRESS_LEN], Vec<u8>, Vec<
 
 #[test]
 fn ble_binding_known_peer_with_swapped_keypair_is_rejected() {
-    // Дефект в чистом виде: атакующий предъявляет СВОЮ пару ключей под чужим,
-    // известным нам адресом. Верной подписью он владеет (пара его собственная),
-    // поэтому шаг `identity_verify_ble_auth` его пропустит — отвергнуть обязана
-    // именно привязка.
+    // The defect in pure form: the attacker presents THEIR OWN key pair under a foreign,
+    // address known to us. They do hold a valid signature (the pair is their own),
+    // so the `identity_verify_ble_auth` step lets it pass; it is the binding that must
+    // reject it.
     let (api, me, _x, _ed, dir) = fresh_api_with_identity("swap");
     let (victim_hash, victim_hybrid, _vx, _ved) = peer_material(&api, "victim");
     let (_ahash, _ahybrid, attacker_x, attacker_ed) = peer_material(&api, "attacker");
@@ -240,8 +240,8 @@ fn ble_binding_known_peer_with_swapped_keypair_is_rejected() {
 
 #[test]
 fn ble_binding_known_peer_with_own_keys_verifies() {
-    // Контрольная рука к тесту выше. Без неё `Mismatch` не доказывал бы ничего:
-    // проверка, отвергающая всех подряд, — ровно тот дефект, который мы чиним.
+    // A control check for the test above. Without it `Mismatch` would prove nothing:
+    // a check that rejects everyone is exactly the defect we are fixing.
     let (api, me, _x, _ed, dir) = fresh_api_with_identity("verified");
     let (peer_hash, peer_hybrid, peer_x, peer_ed) = peer_material(&api, "peer");
     remember_peer(&dir, &me, &peer_hybrid, peer_hash);
@@ -259,11 +259,11 @@ fn ble_binding_known_peer_with_own_keys_verifies() {
 
 #[test]
 fn ble_binding_stranger_is_unknown_peer_and_never_verified() {
-    // Вариант B: незнакомца сверять НЕ с чем, и это отдельный исход. Двузначный
-    // ответ позволил бы вызывающему прочитать его как «ок» — та самая ошибка.
+    // Variant B: a stranger has NOTHING to check against; that is a separate outcome. A
+    // two-valued answer would let the caller read it as "ok" — the very same mistake.
     let (api, me, _x, _ed, dir) = fresh_api_with_identity("stranger");
     let (stranger_hash, _hybrid, stranger_x, stranger_ed) = peer_material(&api, "stranger");
-    // Намеренно НЕ зовём remember_peer: пир нам не знаком.
+    // Deliberately do NOT call remember_peer: the peer is not known to us.
 
     let verdict = api
         .ble_identity_binding(me, hex::encode(stranger_hash), stranger_ed, stranger_x)
@@ -279,9 +279,9 @@ fn ble_binding_stranger_is_unknown_peer_and_never_verified() {
 
 #[test]
 fn ble_binding_core_only_peer_is_unknown_not_verified() {
-    // Визитка после A5 всегда core-only, и такая строка на диске ЕСТЬ, но
-    // ML-DSA в ней нет ⇒ сверять по-прежнему нечем. Граница варианта B проходит
-    // не по «слышали ли мы пира», а по «есть ли у нас его PQ-ключ».
+    // The card after A5 is always core-only, and such a row IS on disk, but
+    // there is no ML-DSA in it ⇒ there is still nothing to check against. The boundary of
+    // variant B runs not by "did we hear of the peer" but by "do we hold its PQ key".
     let (api, me, _x, _ed, dir) = fresh_api_with_identity("coreonly");
     let (peer_hash, peer_hybrid, peer_x, peer_ed) = peer_material(&api, "peer");
     remember_peer(&dir, &me, &peer_hybrid[..64], peer_hash);
@@ -299,11 +299,11 @@ fn ble_binding_core_only_peer_is_unknown_not_verified() {
 
 #[test]
 fn old_kotlin_formula_can_never_match_an_address() {
-    // Механизм дефекта, запиненный числом, а не рассуждением: Kotlin считал
-    // `SHA256(x‖ed)[:ADDRESS_LEN]` и сравнивал с адресом, в который после S8c
-    // входит ещё и ML-DSA. Совпасть эти значения не могут, поэтому central
-    // отвергал ВСЕХ — включая честных пиров. Тест держит эту разницу видимой:
-    // если кто-то вернёт unbound-хеш «для простоты», он упадёт здесь.
+    // The defect mechanism, pinned by a number rather than by reasoning: Kotlin computed
+    // `SHA256(x‖ed)[:ADDRESS_LEN]` and compared it with the address, into which after S8c
+    // ML-DSA also goes. These values cannot match, so central
+    // rejected ALL — including honest peers. The test keeps this difference visible:
+    // if someone returns the unbound hash "for simplicity", it will fail here.
     use sha2::{Digest, Sha256};
     let (api, _me, _x, _ed, dir) = fresh_api_with_identity("oldformula");
     let (peer_hash, _hybrid, peer_x, peer_ed) = peer_material(&api, "peer");
@@ -320,9 +320,9 @@ fn old_kotlin_formula_can_never_match_an_address() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// `BLE-IDENTITY-CHAR-WORLD-READABLE` плечо (б): `ble_ephemeral_sign`
-/// возвращает подпись, верифицируемую тем же stateless-verifier'ом, что и
-/// долгоживущий путь — bound payload не меняется, меняется только чья пара.
+/// The `BLE-IDENTITY-CHAR-WORLD-READABLE` arm (b): `ble_ephemeral_sign`
+/// returns a signature verifiable by the same stateless verifier as
+/// the long-lived path — the bound payload does not change, only whose pair it is.
 #[test]
 fn ble_ephemeral_sign_produces_a_signature_that_verifies() {
     let nonce = vec![0x7au8; 32];
@@ -336,9 +336,9 @@ fn ble_ephemeral_sign_produces_a_signature_that_verifies() {
     assert!(ok, "ephemeral sig must verify against its own pub keys");
 }
 
-/// Ключевое свойство одноразовости: N независимых вызовов дают N различных
-/// пар — иначе это была бы долгоживущая identity под другим именем.
-/// Справка об исполнении: `distinct` считается против `N`, не «не упало».
+/// The key property of one-timeness: N independent calls give N different
+/// pairs — otherwise this would be a long-lived identity under another name.
+/// Execution proof: `distinct` is counted against `N`, not "did not fail".
 #[test]
 fn ble_ephemeral_sign_mints_a_distinct_keypair_per_call() {
     const N: usize = 20;
@@ -365,8 +365,8 @@ fn ble_ephemeral_sign_mints_a_distinct_keypair_per_call() {
     );
 }
 
-/// Длина nonce всё ещё проверяется — тот же контракт, что у долгоживущего
-/// `identity_sign_ble_auth` и у `identity_verify_ble_auth`.
+/// The nonce length is still checked — the same contract as for the long-lived
+/// `identity_sign_ble_auth` and for `identity_verify_ble_auth`.
 #[test]
 fn ble_ephemeral_sign_rejects_bad_nonce_length() {
     let err = ble_ephemeral_sign(vec![0u8; 31]).unwrap_err();

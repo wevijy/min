@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: сообщение, сочинённое при
-//! выключенных транспортах.
+//! `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: a message composed while
+//! the transports are off.
 //!
-//! Сцена: узла нет вовсе — Android не запускает `node_loop`, пока не включён
-//! ни один транспорт (`MinService.applyTransport`, ветка «else off»). В этом
-//! состоянии командный путь (`dispatch_command`) отдаёт `NotRunning` **до**
-//! любой записи в БД, поэтому написанное пользователем не сохранялось нигде.
+//! Scene: there is no node at all — Android does not start `node_loop` until
+//! any transport is enabled (`MinService.applyTransport`, the "else off" branch). In this
+//! state the command path (`dispatch_command`) returns `NotRunning` **before**
+//! any write to the DB, so what the user wrote was saved nowhere.
 //!
-//! Контрольная рука на той же сцене — заметка «Избранного»
-//! (`tests/saved_notes.rs`): она store-direct и переживает выключенный
-//! транспорт. Отсюда и форма лечения: очередь «ждёт транспорта» пишется тем
-//! же store-direct путём, а узел разбирает её на старте.
+//! A control arm on the same scene is a "Favorites" note
+//! (`tests/saved_notes.rs`): it is store-direct and survives a switched-off
+//! transport. Hence the shape of the fix: the "waiting for transport" queue is written by the
+//! same store-direct path, and the node drains it on start.
 
 use min_ffi::{FfiError, MsgStatus, NodeApi, NodeEvent, SendStatus};
 use std::collections::BTreeMap;
@@ -18,22 +18,22 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Стена ожидания в `queued_message_is_delivered_after_the_transport_comes_back`
-/// — на каждый из двух циклов (квитанции bob'а, доставка alice).
+/// The waiting wall in `queued_message_is_delivered_after_the_transport_comes_back`
+/// — for each of the two cycles (bob's receipts, alice's delivery).
 ///
-/// Число снято замером, а не выбрано: 288 одновременных прогонов бинаря на
-/// 24 ядрах (12-кратная пересадка) дали максимум **10.6 с** от рестарта
-/// транспорта до `LxmfReceived`, при медиане 1.3 с; на 192 одновременных —
-/// максимум 7.1 с. Стена в 60 с это 5.7 максимума и называет «доставка не
-/// успела», а не «сцена досмотрела N кадров». Худший случай пары циклов —
-/// 120 с, меньше прежних 200 с у одного только цикла bob'а (40 событий по
-/// 5 с). Постоянной печати статистики здесь нет — `print_stdout`/`print_stderr`
-/// запрещены на весь workspace, — поэтому число пересчитывается временной
-/// печатью `delivered_ms`, как оно и снималось.
+/// The number was taken by measurement, not chosen: 288 simultaneous runs of the binary on
+/// 24 cores (12-fold oversubscription) gave a maximum of **10.6 s** from the transport
+/// restart to `LxmfReceived`, with a median of 1.3 s; on 192 simultaneous runs —
+/// a maximum of 7.1 s. A 60 s wall is 5.7× that maximum and names "delivery did not make it
+/// in time", not "the scene looked through N frames". The worst case of the pair of cycles
+/// is 120 s, less than the former 200 s for the bob cycle alone (40 events at
+/// 5 s each). There is no permanent statistics printing here: `print_stdout`/`print_stderr`
+/// are forbidden across the whole workspace, so the number is re-measured with a temporary
+/// print of `delivered_ms`, which is how it was taken.
 const DELIVERY_WAIT: Duration = Duration::from_secs(60);
 
-/// Имя варианта события — и только оно: `Debug` у [`NodeEvent`] несёт тела
-/// сообщений и адреса, а в отчёт прибора нужен вид, а не содержимое.
+/// The name of the event variant — and only it: `Debug` of [`NodeEvent`] carries the bodies
+/// of messages and addresses, while the instrument's report needs the kind, not the content.
 fn kind(ev: &NodeEvent) -> String {
     format!("{ev:?}")
         .split(|c: char| !c.is_alphanumeric())
@@ -74,7 +74,7 @@ fn api_with_identity(tag: &str) -> (ScratchDir, Arc<NodeApi>) {
     (ScratchDir(dir), api)
 }
 
-/// Чужой LXMF-адрес доставки: 24 байта, отличный от собственного.
+/// A foreign LXMF delivery address: 24 bytes, different from one's own.
 fn peer_hash_hex() -> String {
     hex::encode([0x7Au8; min_identity::ADDRESS_LEN])
 }
@@ -86,11 +86,11 @@ fn rt() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// ЗАМЕР (до правки): обычная отправка без узла не оставляет в БД **ничего**.
+/// MEASUREMENT (before the fix): an ordinary send without a node leaves **nothing** in the DB.
 ///
-/// Тест остаётся зелёным и после лечения: семантику `send_lxmf` мы не меняем —
-/// она по-прежнему честно отказывает, когда отправлять нечем. Меняется то, что
-/// у вызывающего появляется куда сложить написанное.
+/// The test stays green after the fix too: we do not change the semantics of `send_lxmf` —
+/// it still honestly refuses when there is nothing to send with. What changes is that the
+/// caller gets somewhere to put what was written.
 #[test]
 fn plain_send_without_a_running_node_persists_nothing() {
     let (_dir, api) = api_with_identity("plain");
@@ -117,8 +117,8 @@ fn plain_send_without_a_running_node_persists_nothing() {
     );
 }
 
-/// ПРАВКА: та же сцена через очередь «ждёт транспорта» — строка есть, текст
-/// цел, статус не врёт про доставку.
+/// FIX: the same scene through the "waiting for transport" queue — the row exists, the text
+/// is intact, the status does not lie about delivery.
 #[test]
 fn queued_message_survives_with_the_node_never_started() {
     let (_dir, api) = api_with_identity("queue");
@@ -153,9 +153,9 @@ fn queued_message_survives_with_the_node_never_started() {
     assert_eq!(item.send_id.as_deref(), Some(send_id.as_str()));
 }
 
-/// Очередь переживает перезапуск процесса: второй `NodeApi` над тем же
-/// каталогом видит ту же строку. Без этого «сохранили» означало бы «до первого
-/// свайпа из списка задач».
+/// The queue survives a process restart: a second `NodeApi` over the same directory sees the
+/// same row. Without this, "saved" would mean "until the first swipe in the
+/// task list".
 #[test]
 fn queued_message_survives_a_process_restart() {
     let (dir, api) = api_with_identity("restart");
@@ -182,8 +182,8 @@ fn queued_message_survives_a_process_restart() {
     assert_eq!(hist[0].send_id.as_deref(), Some(send_id.as_str()));
 }
 
-/// Вложение и цитата тоже обязаны пережить выключенный транспорт: терять
-/// картинку молча — та же потеря данных, только тише.
+/// An attachment and a quote must also survive a switched-off transport: silently losing
+/// a picture is the same data loss, only quieter.
 #[test]
 fn queued_message_keeps_the_quote_and_the_attachment() {
     let (_dir, api) = api_with_identity("attach");
@@ -211,36 +211,36 @@ fn queued_message_keeps_the_quote_and_the_attachment() {
     assert_eq!(hist[0].image_size, Some(4));
 }
 
-/// Главная проверка лечения: узел стартовал — очередь уехала адресату.
+/// The main check of the fix: the node starts — the queue went to the addressee.
 ///
-/// Сцена собрана в том порядке, в каком её видит пользователь: сперва
-/// собеседник известен (визитка услышана), затем транспорт выключается,
-/// сообщение пишется «в пустоту», и только потом сеть возвращается.
-/// `known_destinations` переживает остановку узла, поэтому на старте путь
-/// известен и разбор очереди идёт быстрым путём (HIT) — без гонки с
-/// path-request'ом.
+/// The scene is assembled in the order the user sees it: first
+/// the counterpart is known (the card was heard), then the transport is switched off,
+/// the message is written "into the void", and only then the network returns.
+/// `known_destinations` survives the node stop, so on start the path
+/// is known and the queue drain takes the fast path (HIT) — without a race with the
+/// path-request.
 ///
-/// `OFFLINE-QUEUE-TEST-STARVES-UNDER-LOAD` (2026-09-21): гонка жила **в
-/// сцене**, и прод-код не тронут. Оба предела сцены были счётчиками событий,
-/// а число событий здесь задаёт не сцена.
+/// `OFFLINE-QUEUE-TEST-STARVES-UNDER-LOAD` (2026-09-21): the race lived **in the
+/// scene**, and the production code was not touched. Both limits of the scene were
+/// event counters, but the number of events is not set by the scene here.
 ///
-/// 1. Цикл доставки читал 30 событий и сдавался. Прибор в момент отказа
-///    (`alice_rx_messages`, `alice_dropped_events`, гистограмма по видам)
-///    показал `rx=0`, `dropped=0` и **19 `ResourceReceiveProgress` из 30
-///    прочитанных**: бюджет тратился на прогресс-кадры ТОЙ передачи, которую
-///    рука ждёт, а сообщение в этот момент ещё летело. Чтение «полоса
-///    переполнилась» опровергнуто тем же прибором — `dropped_events=0`.
-/// 2. Цикл квитанций объявлял крахом любой статус, кроме `Queued`/`Sending`,
-///    и под нагрузкой падал на `WaitingForPeer` — а тот определён как «не
-///    терминален и не ошибка» (`min-node/src/events.rs`).
+/// 1. The delivery cycle read 30 events and gave up. The instrument at the moment of refusal
+///    (`alice_rx_messages`, `alice_dropped_events`, the histogram by kind)
+///    showed `rx=0`, `dropped=0` and **19 `ResourceReceiveProgress` out of the 30
+///    read**: the budget was spent on progress frames of THE transfer that the arm
+///    is waiting for, while the message was still in flight. The reading "the band
+///    overflowed" was refuted by the same instrument: `dropped_events=0`.
+/// 2. The receipt cycle declared a crash for any status other than `Queued`/`Sending`,
+///    and under load it fell on `WaitingForPeer` — which is defined as "neither terminal
+///    nor an error" (`min-node/src/events.rs`).
 ///
-/// Счёт снят прогоном бинаря целиком, `--test-threads=2`, на 24 ядрах.
-/// Исходное дерево — 2 красных из 96 одновременных. Контрфакты на 288
-/// одновременных, по одному на лечение: предел в 30 событий возвращён —
-/// **270 красных из 288**; `WaitingForPeer` снова терминален — **123 из
-/// 288**. Это же дерево — 0 из 96 и 0 из 288. Что предел был тесен, а не
-/// просто невезуч, видно по замеру: доставки стоило дождаться более чем 30
-/// событий в 269 прогонах из 288.
+/// The count was taken by running the binary in full, `--test-threads=2`, on 24 cores.
+/// The original tree: 2 red out of 96 simultaneous runs. Counterfactuals on 288
+/// simultaneous runs, one per fix: the 30-event limit restored — **270 red out of 288**;
+/// `WaitingForPeer` terminal again: **123 out of 288**. The same tree gives 0 out of 96
+/// and 0 out of 288. That the limit was tight, not merely unlucky, is shown by the
+/// measurement: waiting for delivery took more than 30 events in
+/// 269 of the 288 runs.
 #[test]
 fn queued_message_is_delivered_after_the_transport_comes_back() {
     let dir_a = temp_dir("e2e-alice");
@@ -266,7 +266,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
 
     let test_rt = rt();
     test_rt.block_on(async {
-        // 1. Транспорт включён, визитка alice услышана → путь запомнен на диск.
+        // 1. Transport enabled, alice's card heard → the path is remembered on disk.
         let addr = alice
             .start_listen(
                 "alice".to_string(),
@@ -295,19 +295,19 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
         }
         assert!(heard, "bob не услышал визитку alice — сцена не собралась");
 
-        // 2. Пользователь выключает все транспорты: узел останавливается.
+        // 2. The user switches off all transports: the node stops.
         bob.stop().await.expect("bob stop");
 
-        // Выгребаем накопленное у alice (визитки bob'а за время шага 1), чтобы
-        // ниже её лента содержала только события доставки. Иначе бюджет
-        // ожидания уходит на разбор старого хвоста, и «не пришло» означало бы
-        // «не досмотрели», а не «не доехало».
+        // Drain what alice has accumulated (bob's cards during step 1), so that
+        // below her feed contains only delivery events. Otherwise the waiting budget
+        // goes to parsing the old tail, and "not arrived" would mean
+        // "not looked through" rather than "not delivered".
         while tokio::time::timeout(Duration::from_millis(300), alice.recv_event())
             .await
             .is_ok()
         {}
 
-        // 3. Пишет сообщение в этом состоянии.
+        // 3. Writes a message in this state.
         let send_id = bob
             .queue_lxmf_offline(
                 "bob".to_string(),
@@ -322,16 +322,16 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
             )
             .expect("очередь принимает при остановленном узле");
 
-        // 4. Транспорт возвращается — узел обязан разобрать очередь сам.
+        // 4. The transport returns — the node must drain the queue itself.
         bob.start_client("bob".to_string(), addr, "delivery".to_string())
             .await
             .expect("bob client restart");
 
-        // Ждём по СМЫСЛУ, а не по числу событий: между `Queued` и `Sending`
-        // легитимно стоит первый контакт по ANNOUNCE-A5 (подтяжка PQ-бандла
-        // через Link+Resource). Порядок ожидания — как в `ffi_lifecycle`:
-        // сперва обе квитанции отправителя, и только потом чтение получателя,
-        // иначе события alice выгребаются вхолостую, пока bob ещё жмёт руку.
+        // Wait by MEANING, not by the number of events: between `Queued` and `Sending`
+        // the first contact over ANNOUNCE-A5 (fetching the PQ bundle
+        // via Link+Resource) legitimately stands. The wait order is as in `ffi_lifecycle`:
+        // first both sender receipts, and only then the receiver's read,
+        // otherwise alice's events are drained in vain while bob is still shaking hands.
         let restarted_at = std::time::Instant::now();
         let mut queued = false;
         let mut sending = false;
@@ -363,18 +363,18 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 match status {
                     SendStatus::Queued => queued = true,
                     SendStatus::Sending => sending = true,
-                    // Доставка состоялась ⇒ отправка тем более была; ждать
-                    // `Sending` после неё значило бы ждать прошлого.
+                    // Delivery took place ⇒ sending was all the more so; waiting for
+                    // `Sending` after it would mean waiting for the past.
                     SendStatus::Delivered { .. } => sending = true,
-                    // НЕ падение и не конец — так эти два статуса и определены
-                    // (`min-node/src/events.rs`, §`WaitingForPeer`): строка
-                    // остаётся в очереди и уедет, когда адресат появится.
-                    // Под нагрузкой первый контакт не складывается с первой
-                    // попытки, и объявлять это крахом — читать транзиентное
-                    // состояние как терминальное.
+                    // NOT a failure and not an end — that is how these two statuses are defined
+                    // (`min-node/src/events.rs`, §`WaitingForPeer`): the row
+                    // stays in the queue and goes out when the addressee appears.
+                    // Under load the first contact does not come together with the first
+                    // attempt, and declaring this a crash would read a transient
+                    // state as terminal.
                     SendStatus::Resolving | SendStatus::WaitingForPeer => waiting_for_peer += 1,
-                    // Терминальные: дальше по этой строке событий не будет,
-                    // и это другой диагноз, чем «не успело».
+                    // Terminal ones: no further events on this row will follow,
+                    // and this is a different diagnosis than "did not make it in time".
                     other => panic!(
                         "отложенное сообщение ушло в терминальный статус: {other:?} \
                          (events_read={bob_events_read} waiting_for_peer={waiting_for_peer})"
@@ -393,13 +393,13 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
             restarted_at.elapsed().as_millis()
         );
 
-        // Ждём по СМЫСЛУ, а не по числу событий — как в цикле bob'а выше.
-        // Прежний предел «30 событий подряд» тратился на `ResourceReceiveProgress`
-        // ТОЙ САМОЙ передачи, которую рука ждёт: доставка едет Resource-over-Link,
-        // и число её прогресс-кадров задаёт нарезка, а не сцена. Под нагрузкой
-        // кадров больше, поэтому бюджет кончался раньше доставки — замер у
-        // `DELIVERY_WAIT`. Предел здесь — стена времени: она называет
-        // «доставка не успела за N секунд», а не «сцена досмотрела 30 кадров».
+        // Wait by MEANING, not by the number of events — as in bob's cycle above.
+        // The former limit of "30 events in a row" was spent on `ResourceReceiveProgress`
+        // of THE SAME transfer that the arm waits for: delivery travels as Resource-over-Link,
+        // and the number of its progress frames is set by chunking, not by the scene. Under
+        // load there are more frames, so the budget ran out before delivery — measured at
+        // `DELIVERY_WAIT`. The limit here is a wall of time: it names
+        // "delivery did not make it in N seconds", not "the scene looked through 30 frames".
         let alice_unread_ms = restarted_at.elapsed().as_millis();
         let wait_started = std::time::Instant::now();
         let mut delivered = false;
@@ -409,11 +409,11 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
             let left = DELIVERY_WAIT.saturating_sub(wait_started.elapsed());
             let ev = match tokio::time::timeout(left, alice.recv_event()).await {
                 Ok(Ok(Some(ev))) => ev,
-                // Тишина до стены — не отказ сама по себе: выходим из цикла и
-                // отчитываемся прибором ниже, вместе со всем прочитанным.
+                // Silence until the wall is not a refusal in itself: we exit the loop and
+                // report with the instrument below, together with everything read.
                 Err(_elapsed) => break,
-                // Канал закрыт / узел умер сам — ждать больше нечего, и это
-                // другой диагноз, чем «не успело».
+                // The channel closed / the node died by itself: nothing left to wait for, and
+                // this is a different diagnosis than "did not make it in time".
                 Ok(Ok(None)) => panic!(
                     "alice: канал событий закрыт до доставки \
                      (events_read={alice_events_read} kinds={alice_kinds:?})"
@@ -438,10 +438,10 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
             }
         }
         if !delivered {
-            // Диагноз снимается прибором, а не рассуждением: `rx_messages`
-            // считается в `emit` ДО `try_send`, то есть «дошло и разобрано»
-            // независимо от того, доехало ли событие до потребителя;
-            // `dropped_events` — переполнения bounded-полосы.
+            // The diagnosis is taken by the instrument, not by reasoning: `rx_messages`
+            // is counted in `emit` BEFORE `try_send`, i.e. "arrived and decoded"
+            // regardless of whether the event reached the consumer;
+            // `dropped_events` — overflows of the bounded band.
             let am = alice.metrics();
             let bm = bob.metrics();
             alice.stop().await.ok();
@@ -466,9 +466,9 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
         bob.stop().await.ok();
         alice.stop().await.ok();
 
-        // 5. Строка больше не «ждёт транспорта» — её забрал обычный send-путь.
-        // Читаем после остановки: `history` открывает вторую связь с той же
-        // БД, и живой узел держит запись (`database is locked`).
+        // 5. The row no longer "waits for transport" — the ordinary send path took it.
+        // We read after the stop: `history` opens a second connection to the same
+        // DB, and a live node holds the lock (`database is locked`).
         let hist = bob.history("bob".to_string(), 50).unwrap();
         let row = hist
             .iter()

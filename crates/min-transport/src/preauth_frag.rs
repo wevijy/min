@@ -1,92 +1,92 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Generic pre-auth fragmenter — транспорт-агностичный codec для
-//! фрагментации PQ Link-handshake (S6-A, слайс A1).
+//! Generic pre-auth fragmenter — a transport-agnostic codec for
+//! fragmenting the PQ Link handshake (S6-A, slice A1).
 //!
-//! Зачем отдельный от [`crate::ble::fragment`]: BLE-фрагментер byte-exact
-//! golden-locked против `ble-reticulum` (BLE-interop red-line) и ключует
-//! буфер `(sender_id, total)` со СБРОСОМ всего буфера на конфликте — это
-//! 1-пакетный teardown чужого in-flight handshake от неаутентифицированного
-//! источника. Pre-Link PQ-handshake (ML-KEM-1024 EK/CT 1568B ≫ MTU)
-//! аутентифицируется ТОЛЬКО после сборки + verify LinkProof-подписи ⇒
-//! reassembly идёт ДО auth и должен быть DoS-устойчив by construction.
+//! Why separate from [`crate::ble::fragment`]: the BLE fragmenter is byte-exact
+//! golden-locked against `ble-reticulum` (BLE-interop red-line) and keys
+//! the buffer by `(sender_id, total)` with a FULL RESET of the buffer on conflict — this is
+//! a 1-packet teardown of a foreign in-flight handshake from an unauthenticated
+//! source. The pre-Link PQ handshake (ML-KEM-1024 EK/CT 1568B ≫ MTU)
+//! is authenticated ONLY after assembly + verification of the LinkProof signature ⇒
+//! reassembly runs BEFORE auth and must be DoS-resilient by construction.
 //!
-//! Отличия от BLE-фрагментера (advisor-checkpoint S6-A, R1/R4):
-//! - **Ключ буфера = `hs_id` (16B)**, не `(sender, total)` ⇒ нет
-//!   cross-handshake poisoning (фраг handshake X не отравит Y).
-//! - **drop-not-wipe** на dup-seq-конфликте: отвергаем ОДИН фрагмент
-//!   ([`FragError::DuplicateConflict`]), буфер НЕ стираем. Реальный
-//!   integrity-gate — Ed25519-verify собранного bundle (A3/A4), поэтому
-//!   неверный фраг просто не даст собрать валидный bundle, а не рушит
-//!   жертве сборку.
-//! - **Структурные bounds** (pre-auth memory): clamp `total` ≤
-//!   [`MAX_FRAGMENTS`], cap собранного размера [`MAX_REASSEMBLY_BYTES`],
-//!   глобальный потолок числа одновременных буферов
+//! Differences from the BLE fragmenter (advisor checkpoint S6-A, R1/R4):
+//! - **Buffer key = `hs_id` (16B)**, not `(sender, total)` ⇒ no
+//!   cross-handshake poisoning (a fragment of handshake X cannot poison Y).
+//! - **drop-not-wipe** on a duplicate-seq conflict: we reject ONE fragment
+//!   ([`FragError::DuplicateConflict`]), the buffer is NOT wiped. The real
+//!   integrity gate is the Ed25519 verification of the assembled bundle (A3/A4), so
+//!   a bad fragment merely prevents a valid bundle from being assembled, rather than breaking
+//!   the victim's assembly.
+//! - **Structural bounds** (pre-auth memory): clamp `total` ≤
+//!   [`MAX_FRAGMENTS`], a cap on the assembled size [`MAX_REASSEMBLY_BYTES`],
+//!   a global cap on the number of concurrent buffers
 //!   ([`ReassemblerLimits::max_buffers`]).
 //!
-//! Per-source cap + TTL + stateless-cookie + handshake-dedup = слайс A2
-//! (нужны source-атрибуция и часы — слой ПОВЕРХ этого примитива).
+//! Per-source cap + TTL + stateless cookie + handshake dedup = slice A2
+//! (it needs source attribution and clocks — a layer ON TOP of this primitive).
 //!
-//! Wire-заголовок: `[hs_id:16][seq:u16 BE][total:u16 BE][payload]`,
-//! [`HEADER_SIZE`] = 20. `seq` 0-based; `total` = число фрагментов.
+//! Wire header: `[hs_id:16][seq:u16 BE][total:u16 BE][payload]`,
+//! [`HEADER_SIZE`] = 20. `seq` is 0-based; `total` is the number of fragments.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 use thiserror::Error;
 
-/// Длина идентификатора handshake'а (ключ реассембли).
+/// Length of the handshake identifier (the reassembly key).
 pub const HS_ID_LEN: usize = 16;
-/// Идентификатор handshake'а: случайные 16B, выбираются инициатором,
-/// эхо-ятся responder'ом; общий для всех фрагментов LR/LP одного обмена.
+/// Handshake identifier: random 16B, chosen by the initiator,
+/// echoed by the responder; shared by all LR/LP fragments of one exchange.
 pub type HandshakeId = [u8; HS_ID_LEN];
 
-/// Размер заголовка: `hs_id(16) + seq(2 BE) + total(2 BE)`.
+/// Header size: `hs_id(16) + seq(2 BE) + total(2 BE)`.
 pub const HEADER_SIZE: usize = HS_ID_LEN + 2 + 2;
 
-/// Потолок числа фрагментов (clamp pre-auth). Легитимный максимум:
-/// PQ-bundle ~1640B при BLE MTU 185 → payload 165B/фраг → ≤10 фрагментов;
-/// 64 даёт запас под будущие большие bundle'ы (PQ-подписи S8) и при этом
-/// режет attacker-controlled `total=65535` memory-knob.
+/// Cap on the number of fragments (pre-auth clamp). Legitimate maximum:
+/// PQ bundle ~1640B at BLE MTU 185 → payload 165B/fragment → ≤10 fragments;
+/// 64 leaves headroom for future larger bundles (PQ signatures S8) and at the same time
+/// cuts off the attacker-controlled `total=65535` memory knob.
 pub const MAX_FRAGMENTS: u16 = 64;
 
-/// Потолок собранного пакета (pre-auth memory-bound на буфер). PQ-bundle
-/// = 1601/1618B; 8 KiB даёт запас и при этом не даёт раздуть один буфер.
+/// Cap on the assembled packet (pre-auth memory bound per buffer). PQ bundle
+/// = 1601/1618B; 8 KiB leaves headroom and at the same time does not let one buffer balloon.
 pub const MAX_REASSEMBLY_BYTES: usize = 8 * 1024;
 
-/// Потолок числа одновременных reassembly-буферов (глобальный, structural).
-/// Per-source-атрибуция = A2; здесь — грубый общий потолок против взрыва
-/// числа hs_id-ключей.
+/// Cap on the number of concurrent reassembly buffers (global, structural).
+/// Per-source attribution = A2; here it is a coarse shared cap against an explosion of
+/// hs_id keys.
 pub const DEFAULT_MAX_BUFFERS: usize = 256;
 
-/// Смещение старшего байта `seq` внутри фрагмента.
+/// Offset of the high byte of `seq` within the fragment.
 const SEQ_HIGH_OFFSET: usize = HS_ID_LEN;
-/// Смещение старшего байта `total` внутри фрагмента.
+/// Offset of the high byte of `total` within the fragment.
 const TOTAL_HIGH_OFFSET: usize = HS_ID_LEN + 2;
 
-/// Структурный признак pre-auth фрагмента: оба старших байта `seq`/`total`
-/// нулевые.
+/// Structural marker of a pre-auth fragment: both high bytes of `seq`/`total`
+/// are zero.
 ///
-/// Это НЕ эвристика, а следствие клампов приёмника: `total > MAX_FRAGMENTS`
-/// отвергается ([`FragError::TooManyFragments`]), `seq >= total` тоже
-/// ([`FragError::SeqOutOfRange`]), а `MAX_FRAGMENTS` = 64 ⇒ оба значения
-/// всегда влезают в младший байт. Фрагмент с занятым старшим байтом до буфера
-/// не доходит ни при каком входе, поэтому проверка не отбрасывает ничего
-/// законного.
+/// This is NOT a heuristic but a consequence of the receiver's clamps: `total > MAX_FRAGMENTS`
+/// is rejected ([`FragError::TooManyFragments`]), and so is `seq >= total`
+/// ([`FragError::SeqOutOfRange`]), and `MAX_FRAGMENTS` = 64 ⇒ both values
+/// always fit in the low byte. A fragment with a set high byte never reaches the buffer
+/// for any input, so the check discards nothing
+/// legitimate.
 ///
-/// Зачем наружу: с тех пор как marker-байт перестал быть структурно
-/// невозможным `flags`-байтом (см. `PREAUTH_FRAG_MARKER`), различитель стал
-/// двойным — маркер И эта проверка. Живёт она здесь, рядом с форматом, а не у
-/// вызывающего: предсказатель, оторванный от предсказываемого, разъезжается с
-/// ним на первой же правке заголовка.
+/// Why it is exposed: since the marker byte stopped being a structurally
+/// impossible `flags` byte (see `PREAUTH_FRAG_MARKER`), the discriminator became
+/// double — the marker AND this check. It lives here, next to the format, not with the
+/// caller: a predictor torn away from what it predicts drifts out of step with
+/// it at the first edit of the header.
 pub fn header_high_bytes_are_free(fragment: &[u8]) -> bool {
     fragment.len() >= HEADER_SIZE
         && fragment[SEQ_HIGH_OFFSET] == 0
         && fragment[TOTAL_HIGH_OFFSET] == 0
 }
 
-/// Прочитать `hs_id` из заголовка фрагмента без полного приёма. `None`,
-/// если фрагмент короче заголовка. Используется guard-слоем (A2) для
-/// per-source/dedup-учёта до делегации в [`PreauthReassembler`].
+/// Read `hs_id` from the fragment header without a full reception. `None`
+/// if the fragment is shorter than the header. Used by the guard layer (A2) for
+/// per-source/dedup accounting before delegation to [`PreauthReassembler`].
 pub fn peek_hs_id(fragment: &[u8]) -> Option<HandshakeId> {
     if fragment.len() < HEADER_SIZE {
         return None;
@@ -96,17 +96,17 @@ pub fn peek_hs_id(fragment: &[u8]) -> Option<HandshakeId> {
     Some(hs_id)
 }
 
-/// Резалка пакета на generic-фрагменты. Без состояния (per-payload-size).
+/// Splitter of a packet into generic fragments. Stateless (per payload size).
 #[derive(Debug, Clone, Copy)]
 pub struct PreauthFragmenter {
     payload_size: usize,
 }
 
 impl PreauthFragmenter {
-    /// `mtu` — потолок размера одного фрагмента на wire (вкл. заголовок).
+    /// `mtu` — cap on the size of one fragment on the wire (including the header).
     ///
     /// # Panics
-    /// Если `mtu <= HEADER_SIZE` (payload не вмещается — конфиг-баг).
+    /// If `mtu <= HEADER_SIZE` (the payload does not fit — a config bug).
     pub fn new(mtu: usize) -> Self {
         assert!(
             mtu > HEADER_SIZE,
@@ -117,19 +117,19 @@ impl PreauthFragmenter {
         }
     }
 
-    /// Полезная нагрузка на фрагмент = `mtu − HEADER_SIZE`.
+    /// Payload per fragment = `mtu − HEADER_SIZE`.
     pub fn payload_size(&self) -> usize {
         self.payload_size
     }
 
-    /// Режет `payload` на фрагменты под `hs_id`.
+    /// Splits `payload` into fragments under `hs_id`.
     ///
-    /// Пустой `payload` ⇒ 0 фрагментов (граница, не wire-кейс — PQ-bundle
-    /// всегда непуст).
+    /// An empty `payload` ⇒ 0 fragments (a boundary, not a wire case — a PQ bundle
+    /// is never empty).
     ///
     /// # Panics
-    /// Если требуется > [`MAX_FRAGMENTS`] (caller обязан резать payload,
-    /// помещающийся в потолок — это не runtime-вход извне).
+    /// If > [`MAX_FRAGMENTS`] is required (the caller must cut the payload
+    /// to fit under the cap — this is not a runtime input from outside).
     pub fn fragment(&self, hs_id: HandshakeId, payload: &[u8]) -> Vec<Vec<u8>> {
         let num_fragments = payload.len().div_ceil(self.payload_size);
         assert!(
@@ -157,30 +157,30 @@ impl PreauthFragmenter {
     }
 }
 
-/// Ошибки разбора/реассембли pre-auth-фрагмента. Все — НЕразрушающие для
-/// буфера (кроме отсутствия буфера вообще): отвергают ОДИН фрагмент.
+/// Errors of parsing/reassembling a pre-auth fragment. All of them are non-destructive for
+/// the buffer (other than the buffer being absent altogether): each rejects ONE fragment.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FragError {
-    /// Фрагмент короче 20-байтового заголовка.
+    /// Fragment shorter than the 20-byte header.
     #[error("фрагмент {0}B < HEADER_SIZE")]
     HeaderTooShort(usize),
-    /// `total == 0` — некорректный заголовок.
+    /// `total == 0` — an invalid header.
     #[error("total == 0")]
     ZeroTotal,
-    /// `seq >= total` — seq вне диапазона.
+    /// `seq >= total` — seq out of range.
     #[error("seq {seq} >= total {total}")]
     SeqOutOfRange { seq: u16, total: u16 },
-    /// `total` превышает [`MAX_FRAGMENTS`] (pre-auth clamp).
+    /// `total` exceeds [`MAX_FRAGMENTS`] (pre-auth clamp).
     #[error("total {total} > MAX_FRAGMENTS {max}")]
     TooManyFragments { total: u16, max: u16 },
-    /// Тот же `seq` пришёл с ДРУГИМИ данными. Фрагмент отвергнут, буфер
-    /// СОХРАНЁН (drop-not-wipe): integrity решает Ed25519-verify bundle'а.
+    /// The same `seq` arrived with DIFFERENT data. The fragment is rejected, the buffer
+    /// is KEPT (drop-not-wipe): integrity is decided by the Ed25519 verification of the bundle.
     #[error("duplicate seq {seq} с конфликтующими данными — фрагмент отвергнут")]
     DuplicateConflict { hs_id: HandshakeId, seq: u16 },
-    /// Сборка превысила бы [`MAX_REASSEMBLY_BYTES`]. Фрагмент отвергнут.
+    /// Assembly would exceed [`MAX_REASSEMBLY_BYTES`]. The fragment is rejected.
     #[error("буфер переполнен (> {0}B)")]
     BufferOverflow(usize),
-    /// Достигнут потолок одновременных буферов — новый hs_id отвергнут.
+    /// The cap on concurrent buffers has been reached — the new hs_id is rejected.
     #[error("исчерпан потолок буферов ({0})")]
     CapacityExhausted(usize),
 }
@@ -188,17 +188,17 @@ pub enum FragError {
 #[derive(Debug)]
 struct Buffer {
     total: u16,
-    /// Сумма длин уже принятых payload'ов (для [`MAX_REASSEMBLY_BYTES`]).
+    /// Sum of the lengths of the payloads already accepted (for [`MAX_REASSEMBLY_BYTES`]).
     bytes: usize,
     fragments: BTreeMap<u16, Vec<u8>>,
 }
 
-/// Конфиг bounds реассемблера.
+/// Reassembler bounds config.
 #[derive(Debug, Clone, Copy)]
 pub struct ReassemblerLimits {
-    /// Глобальный потолок числа одновременных hs_id-буферов.
+    /// Global cap on the number of concurrent hs_id buffers.
     pub max_buffers: usize,
-    /// Потолок собранного размера на буфер.
+    /// Cap on the assembled size per buffer.
     pub max_reassembly_bytes: usize,
 }
 
@@ -211,8 +211,8 @@ impl Default for ReassemblerLimits {
     }
 }
 
-/// Сборщик пакетов из generic pre-auth-фрагментов. Буфер ключуется
-/// `hs_id` ⇒ нет cross-handshake-poisoning.
+/// Packet assembler from generic pre-auth fragments. The buffer is keyed by
+/// `hs_id` ⇒ no cross-handshake poisoning.
 #[derive(Debug)]
 pub struct PreauthReassembler {
     buffers: HashMap<HandshakeId, Buffer>,
@@ -237,19 +237,19 @@ impl PreauthReassembler {
         }
     }
 
-    /// Число живых буферов (A2-cap/TTL будет читать это).
+    /// Number of live buffers (the A2 cap/TTL will read this).
     pub fn buffer_count(&self) -> usize {
         self.buffers.len()
     }
 
-    /// Удалить буфер по hs_id (вызовет A2 по TTL / при teardown Link).
+    /// Remove the buffer by hs_id (called by A2 on TTL / on Link teardown).
     pub fn drop_handshake(&mut self, hs_id: &HandshakeId) {
         self.buffers.remove(hs_id);
     }
 
-    /// Принять один фрагмент. `Ok(Some(packet))` — собран целиком (буфер
-    /// удалён); `Ok(None)` — ждём ещё (или benign-дубликат с теми же
-    /// данными). `Err` — фрагмент отвергнут, буфер (если был) сохранён.
+    /// Accept one fragment. `Ok(Some(packet))` — assembled whole (the buffer
+    /// is removed); `Ok(None)` — still waiting (or a benign duplicate with the same
+    /// data). `Err` — the fragment is rejected, the buffer (if any) is kept.
     pub fn receive_fragment(&mut self, fragment: &[u8]) -> Result<Option<Vec<u8>>, FragError> {
         if fragment.len() < HEADER_SIZE {
             return Err(FragError::HeaderTooShort(fragment.len()));
@@ -273,7 +273,7 @@ impl PreauthReassembler {
             return Err(FragError::SeqOutOfRange { seq, total });
         }
 
-        // Новый hs_id под потолком?
+        // A new hs_id under the cap?
         if !self.buffers.contains_key(&hs_id) && self.buffers.len() >= self.limits.max_buffers {
             return Err(FragError::CapacityExhausted(self.limits.max_buffers));
         }
@@ -284,18 +284,18 @@ impl PreauthReassembler {
             fragments: BTreeMap::new(),
         });
 
-        // total-mismatch для существующего hs_id: НЕ доверяем перезаписи
-        // (pre-auth) — отвергаем фрагмент, буфер с первым total сохраняем.
+        // total mismatch for an existing hs_id: we do NOT trust an overwrite
+        // (pre-auth) — we reject the fragment and keep the buffer with the first total.
         if buf.total != total {
             return Err(FragError::DuplicateConflict { hs_id, seq });
         }
 
         match buf.fragments.get(&seq) {
             Some(existing) if existing.as_slice() == data => {
-                return Ok(None); // benign-дубликат
+                return Ok(None); // benign duplicate
             }
             Some(_) => {
-                // конфликт: drop-not-wipe — отвергаем фрагмент, буфер цел.
+                // conflict: drop-not-wipe — we reject the fragment, the buffer stays intact.
                 return Err(FragError::DuplicateConflict { hs_id, seq });
             }
             None => {
@@ -326,13 +326,13 @@ mod tests {
     const HS_A: HandshakeId = [0xAA; HS_ID_LEN];
     const HS_B: HandshakeId = [0xBB; HS_ID_LEN];
 
-    /// Round-trip: фрагментация + сборка восстанавливает payload byte-exact.
+    /// Round trip: fragmentation + assembly restores the payload byte-exact.
     #[test]
     fn fragment_reassemble_roundtrip() {
         let payload: Vec<u8> = (0..1601u32).map(|i| (i % 251) as u8).collect();
         let fr = PreauthFragmenter::new(185); // BLE MTU
         let frags = fr.fragment(HS_A, &payload);
-        // 1601 / (185-20)=165 → ceil = 10 фрагментов.
+        // 1601 / (185-20)=165 → ceil = 10 fragments.
         assert_eq!(frags.len(), 10);
 
         let mut reasm = PreauthReassembler::new();
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(reasm.buffer_count(), 0);
     }
 
-    /// Out-of-order доставка собирается корректно.
+    /// Out-of-order delivery assembles correctly.
     #[test]
     fn out_of_order_reassembly() {
         let payload: Vec<u8> = (0..500u32).map(|i| i as u8).collect();
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(out.as_deref(), Some(payload.as_slice()));
     }
 
-    /// Два разных hs_id не мешают друг другу (нет cross-poisoning).
+    /// Two different hs_ids do not interfere with each other (no cross poisoning).
     #[test]
     fn distinct_handshakes_isolated() {
         let fr = PreauthFragmenter::new(60);
@@ -370,7 +370,7 @@ mod tests {
         let fb = fr.fragment(HS_B, &pb);
 
         let mut reasm = PreauthReassembler::new();
-        // чередуем
+        // interleave
         let max = fa.len().max(fb.len());
         let mut done_a = None;
         let mut done_b = None;
@@ -390,20 +390,20 @@ mod tests {
         assert_eq!(done_b, Some(pb));
     }
 
-    /// drop-not-wipe: конфликтующий дубликат отвергается, буфер ЖИВ и
-    /// затем собирается корректными фрагментами.
+    /// drop-not-wipe: a conflicting duplicate is rejected, the buffer is ALIVE and
+    /// then assembled from the correct fragments.
     #[test]
     fn duplicate_conflict_drops_fragment_keeps_buffer() {
         let fr = PreauthFragmenter::new(40);
         let payload: Vec<u8> = (0..100u32).map(|i| i as u8).collect();
-        let frags = fr.fragment(HS_A, &payload); // 100/20=5 фрагментов
+        let frags = fr.fragment(HS_A, &payload); // 100/20=5 fragments
         assert!(frags.len() >= 3);
 
         let mut reasm = PreauthReassembler::new();
-        // принимаем фрагмент 0
+        // accept fragment 0
         assert_eq!(reasm.receive_fragment(&frags[0]).unwrap(), None);
 
-        // инжектируем seq=0 с другими данными — DuplicateConflict, буфер цел.
+        // inject seq=0 with other data — DuplicateConflict, the buffer stays intact.
         let mut poison = frags[0].clone();
         let last = poison.len() - 1;
         poison[last] ^= 0xFF;
@@ -414,9 +414,9 @@ mod tests {
                 seq: 0
             })
         );
-        assert_eq!(reasm.buffer_count(), 1); // НЕ стёрт
+        assert_eq!(reasm.buffer_count(), 1); // NOT wiped
 
-        // достраиваем валидными фрагментами — собирается.
+        // complete it with valid fragments — it assembles.
         let mut out = None;
         for f in &frags[1..] {
             out = reasm.receive_fragment(f).unwrap();
@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(out.as_deref(), Some(payload.as_slice()));
     }
 
-    /// benign-дубликат (те же данные) игнорируется без ошибки.
+    /// A benign duplicate (the same data) is ignored without an error.
     #[test]
     fn benign_duplicate_ignored() {
         let fr = PreauthFragmenter::new(40);
@@ -432,7 +432,7 @@ mod tests {
         let frags = fr.fragment(HS_A, &payload);
         let mut reasm = PreauthReassembler::new();
         assert_eq!(reasm.receive_fragment(&frags[0]).unwrap(), None);
-        assert_eq!(reasm.receive_fragment(&frags[0]).unwrap(), None); // повтор
+        assert_eq!(reasm.receive_fragment(&frags[0]).unwrap(), None); // repeat
         assert_eq!(reasm.buffer_count(), 1);
     }
 
@@ -448,7 +448,7 @@ mod tests {
     #[test]
     fn zero_total_and_seq_out_of_range() {
         let mut frag = vec![0u8; HEADER_SIZE + 1];
-        // hs_id=0..16, seq=0, total=0 (уже нули)
+        // hs_id=0..16, seq=0, total=0 (already zeros)
         let mut reasm = PreauthReassembler::new();
         assert_eq!(reasm.receive_fragment(&frag), Err(FragError::ZeroTotal));
         // seq>=total path: total=1, seq=1
@@ -475,8 +475,8 @@ mod tests {
         );
     }
 
-    /// total-mismatch для того же hs_id отвергается (pre-auth: не доверяем
-    /// перезаписи), первый буфер сохранён.
+    /// A total mismatch for the same hs_id is rejected (pre-auth: we do not trust
+    /// an overwrite), the first buffer is kept.
     #[test]
     fn total_mismatch_rejected() {
         let fr = PreauthFragmenter::new(40);
@@ -484,7 +484,7 @@ mod tests {
         let mut reasm = PreauthReassembler::new();
         reasm.receive_fragment(&frags[0]).unwrap();
 
-        // тот же hs_id, другой total
+        // the same hs_id, a different total
         let mut other = vec![0u8; HEADER_SIZE + 1];
         other[..HS_ID_LEN].copy_from_slice(&HS_A);
         other[HS_ID_LEN + 3] = 9; // total=9, seq=0
@@ -498,8 +498,8 @@ mod tests {
         assert_eq!(reasm.buffer_count(), 1);
     }
 
-    /// Глобальный потолок буферов: новый hs_id сверх лимита отвергнут,
-    /// существующие продолжают приниматься.
+    /// Global buffer cap: a new hs_id beyond the limit is rejected,
+    /// existing ones continue to be accepted.
     #[test]
     fn capacity_exhausted_for_new_handshakes() {
         let fr = PreauthFragmenter::new(40);
@@ -516,34 +516,34 @@ mod tests {
         reasm.receive_fragment(&f1[0]).unwrap();
         assert_eq!(reasm.buffer_count(), 2);
 
-        // третий hs_id — отвергнут
+        // the third hs_id — rejected
         assert_eq!(
             reasm.receive_fragment(&f2[0]),
             Err(FragError::CapacityExhausted(2))
         );
-        // но существующий hs_id всё ещё принимает
+        // but the existing hs_id is still accepted
         assert_eq!(reasm.receive_fragment(&f0[1]).unwrap(), None);
     }
 
-    /// max_reassembly_bytes: переполнение буфера отвергает фрагмент.
+    /// max_reassembly_bytes: overflowing the buffer rejects the fragment.
     #[test]
     fn buffer_overflow_rejected() {
-        let fr = PreauthFragmenter::new(HEADER_SIZE + 100); // payload 100B/фраг
+        let fr = PreauthFragmenter::new(HEADER_SIZE + 100); // payload 100B/fragment
         let limits = ReassemblerLimits {
             max_reassembly_bytes: 150,
             ..Default::default()
         };
         let mut reasm = PreauthReassembler::with_limits(limits);
-        let frags = fr.fragment(HS_A, &vec![9u8; 300]); // 3 фрагмента ×100B
+        let frags = fr.fragment(HS_A, &vec![9u8; 300]); // 3 fragments x 100B
         assert_eq!(reasm.receive_fragment(&frags[0]).unwrap(), None); // 100B
-                                                                      // второй довёл бы до 200 > 150 → overflow
+                                                                      // the second would bring it to 200 > 150 → overflow
         assert_eq!(
             reasm.receive_fragment(&frags[1]),
             Err(FragError::BufferOverflow(150))
         );
     }
 
-    /// drop_handshake удаляет буфер.
+    /// drop_handshake removes the buffer.
     #[test]
     fn drop_handshake_clears_buffer() {
         let fr = PreauthFragmenter::new(40);

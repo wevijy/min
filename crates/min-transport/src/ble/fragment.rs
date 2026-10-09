@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! BLE-фрагментация — clean-room порт `ble-reticulum` `BLEFragmentation`
-//! (MIT) на Rust. Шаг 6 S1.
+//! BLE fragmentation — a clean-room port of `ble-reticulum` `BLEFragmentation`
+//! (MIT) to Rust. Step 6 S1.
 //!
-//! BLE GATT MTU (20–512) < `RNS_MTU=500` ⇒ Reticulum-пакет режется на
-//! фрагменты с 5-байтовым заголовком и собирается обратно. Wire-формат
-//! byte-exact против golden из РЕАЛЬНОГО исходника (см.
+//! BLE GATT MTU (20–512) < `RNS_MTU=500` ⇒ a Reticulum packet is cut into
+//! fragments with a 5-byte header and reassembled. Wire format
+//! byte-exact against the golden from the REAL source (see
 //! `tests/interop/gen_ble_fragment_vectors.py` + `ble_fragment_compat.rs`)
 //! — BLE-interop red-line.
 //!
-//! Заголовок (источник `struct.pack("!BHH", type, seq, total)`):
+//! Header (source `struct.pack("!BHH", type, seq, total)`):
 //! `[type:u8][seq:u16 BE][total:u16 BE][payload]`, `HEADER_SIZE=5`.
 //! `payload_size = mtu − 5`; `num_fragments = ceil(len / payload_size)`;
-//! single-fragment ⇒ `START` (ветка `i==0` выигрывает); `seq` 0-based;
+//! single-fragment ⇒ `START` (the `i==0` branch wins); `seq` 0-based;
 //! `total = num_fragments`.
 
 use min_identity::ADDRESS_LEN;
@@ -21,94 +21,94 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
-/// Размер заголовка фрагмента: `type(1) + seq(2 BE) + total(2 BE)`.
+/// Fragment header size: `type(1) + seq(2 BE) + total(2 BE)`.
 pub const HEADER_SIZE: usize = 5;
-/// Первый (или единственный) фрагмент.
+/// First (or only) fragment.
 pub const TYPE_START: u8 = 0x01;
-/// Промежуточный фрагмент.
+/// Intermediate fragment.
 pub const TYPE_CONTINUE: u8 = 0x02;
-/// Последний фрагмент.
+/// Last fragment.
 pub const TYPE_END: u8 = 0x03;
-/// `total` — поле u16 ⇒ потолок числа фрагментов (источник:
-/// `if num_fragments > 65535`). Недостижимо для Reticulum-пакетов
-/// (≤500B, минимальный payload при MTU=23 → ≤28 фрагментов).
+/// `total` is a u16 field ⇒ a ceiling on the number of fragments (source:
+/// `if num_fragments > 65535`). Unreachable for Reticulum packets
+/// (≤500B, minimum payload at MTU=23 → ≤28 fragments).
 pub const MAX_FRAGMENTS: usize = 65535;
 
-/// Потолок одновременных partial-буферов реассемблера (общий на все пиры
-/// одного converter-task). Без него аутентифицированный пир, оставаясь
-/// connected, пинит до ~65534 незавершённых буферов, шля START-only
-/// фрагменты с уникальными `total` (C3, resource-DoS). Сверено с
-/// `preauth_frag::DEFAULT_MAX_BUFFERS` (256) — здесь ниже, т.к. BLE-mesh
-/// держит единицы одновременных пиров, легит in-flight ≈ 1 на пира.
+/// Ceiling on simultaneous partial reassembly buffers (shared by all peers of
+/// one converter task). Without it an authenticated peer, staying
+/// connected, pins up to ~65534 incomplete buffers by sending START-only
+/// fragments with unique `total` (C3, resource DoS). Checked against
+/// `preauth_frag::DEFAULT_MAX_BUFFERS` (256) — lower here, since the BLE mesh
+/// holds a handful of simultaneous peers; legit in-flight ≈ 1 per peer.
 pub const MAX_PARTIAL_BUFFERS: usize = 64;
 
-/// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`: потолок partial-буферов ОДНОГО
-/// пира. [`MAX_PARTIAL_BUFFERS`] считает карту целиком (`buffers.len()`),
-/// поэтому один пир, набрав 64 незавершённых буфера, отказывал в приёме
-/// **всем остальным**: страж от resource-DoS сам становился инструментом
-/// вытеснения. Глобальный потолок бережёт память узла, этот — долю соседа.
+/// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`: the ceiling of partial buffers of ONE
+/// peer. [`MAX_PARTIAL_BUFFERS`] counts the whole map (`buffers.len()`),
+/// so one peer, by collecting 64 incomplete buffers, refused reception from
+/// **all the others**: the guard against resource DoS itself became a tool
+/// of eviction. The global ceiling protects node memory; this one, a neighbour's share.
 ///
-/// 8, а не 1: докблок [`MAX_PARTIAL_BUFFERS`] называет легит in-flight ≈1 на
-/// пира, но `total` входит в ключ буфера, и пакеты разного размера, идущие
-/// внахлёст, законно дают несколько ключей. 64/8 = 8 пиров нужно, чтобы
-/// заполнить карту целиком, — при [`crate::ble::MAX_BLE_PEERS`] это заведомо
-/// меньше, чем пиров.
+/// 8, not 1: the doc block of [`MAX_PARTIAL_BUFFERS`] names legit in-flight ≈1 per
+/// peer, but `total` is part of the buffer key, and packets of different sizes, sent
+/// back to back, legitimately produce several keys. 64/8 = 8 peers are needed to
+/// fill the map entirely — with [`crate::ble::MAX_BLE_PEERS`] that is certainly
+/// fewer than the peers.
 pub const MAX_PARTIAL_BUFFERS_PER_PEER: usize = 8;
 
-/// Потолок собранного размера ОДНОГО буфера. `total` (u16) допускает до 65535
-/// фрагментов; при крупном GATT-MTU (до 512) один буфер иначе раздулся бы до
-/// ~65535×507 ≈ 33 МБ, а с [`MAX_PARTIAL_BUFFERS`]=64 — до ~2 ГБ (memory-DoS
-/// от аутентифицированного пира START-only фрагментами). Выровнено с
-/// `auto_iface::RECV_BUF` (64 КиБ) = потолок принимаемого узлом пакета: любой
-/// легит Min-пакет заведомо меньше (визитка после `ANNOUNCE-A5` — 187 Б;
-/// прежняя оценка «PQ-hybrid announce ~5.4 КБ» устарела вместе с монолитным
-/// announce). Зеркало
-/// `preauth_frag::MAX_REASSEMBLY_BYTES` (там 8 КиБ — только handshake-фрагменты;
-/// здесь data-plane несёт полные пакеты, поэтому выше).
+/// Ceiling on the assembled size of ONE buffer. `total` (u16) allows up to 65535
+/// fragments; with a large GATT-MTU (up to 512) one buffer would otherwise bloat to
+/// ~65535×507 ≈ 33 MB, and with [`MAX_PARTIAL_BUFFERS`]=64 — up to ~2 GB (memory DoS
+/// from an authenticated peer with START-only fragments). Aligned with
+/// `auto_iface::RECV_BUF` (64 KiB) = the ceiling of a packet accepted by the node: any
+/// legit Min packet is certainly smaller (a business card after `ANNOUNCE-A5` — 187 B;
+/// the earlier estimate "PQ-hybrid announce ~5.4 KB" became obsolete with the monolithic
+/// announce). A mirror of
+/// `preauth_frag::MAX_REASSEMBLY_BYTES` (there 8 KiB — handshake fragments only;
+/// here the data plane carries full packets, hence higher).
 pub const MAX_REASSEMBLY_BYTES: usize = 64 * 1024;
 
-/// TTL незавершённого буфера от СОЗДАНИЯ записи. По истечении `sweep`
-/// выселяет его, не дожидаясь `PeerDisconnected` (C3 — slow-drip не
-/// продлевает аренду памяти). ~30s покрывает медленный BLE-GATT
-/// reassembly-RTT с запасом (сверено с `multi::TUNNEL_TTL`).
+/// TTL of an incomplete buffer from the CREATION of the record. On expiry `sweep`
+/// evicts it without waiting for `PeerDisconnected` (C3 — slow drip does not
+/// extend the memory lease). ~30s covers a slow BLE-GATT reassembly RTT with a margin
+/// (checked against `multi::TUNNEL_TTL`).
 pub const PARTIAL_BUFFER_TTL: Duration = Duration::from_secs(30);
 
-/// `BLE-REASM-CHIMERA-ON-LOSS`: допустимый разрыв между СОСЕДНИМИ фрагментами
-/// одного пакета. Больше — буфер считается брошенным, и пришедший фрагмент
-/// начинает новый пакет.
+/// `BLE-REASM-CHIMERA-ON-LOSS`: the permissible gap between ADJACENT fragments of
+/// one packet. Beyond it the buffer is considered abandoned, and the arriving fragment
+/// starts a new packet.
 ///
-/// Зачем отдельно от [`PARTIAL_BUFFER_TTL`] (30 с): тот про возраст буфера и
-/// про память, этот — про склейку. Фрагменты одного пакета уходят в радио
-/// подряд одним вызовом отправки, поэтому секундный разрыв между ними означает
-/// не «медленно», а «прежний пакет уже не доедет».
+/// Why separate from [`PARTIAL_BUFFER_TTL`] (30 s): that one is about the age of the buffer and
+/// memory, this one is about splicing. Fragments of one packet go to the radio
+/// back to back in one send call, so a one-second gap between them means
+/// not "slow" but "the previous packet will no longer arrive".
 ///
-/// **2 секунды — с запасом к худшему случаю BLE**, а не «на глаз»: минимальный
-/// GATT-MTU 23 даёт payload 18 Б, то есть 500-байтовый пакет режется на 28
-/// фрагментов; при connection-интервале 30 мс и одной нотификации на интервал
-/// это ≈840 мс на весь пакет. Правило закрывает не всё: два пакета, посланные
-/// подряд ВНУТРИ этого окна, при потере последнего фрагмента у первого
-/// по-прежнему склеиваются — идентификатора пакета на проводе нет, и локально
-/// этот случай неразличим ничем (остаток закреплён тестом
+/// **2 seconds — with a margin for the BLE worst case**, not "by eye": the minimum
+/// GATT-MTU 23 gives a payload of 18 B, i.e. a 500-byte packet is cut into 28
+/// fragments; at a connection interval of 30 ms and one notification per interval
+/// this is ≈840 ms for the whole packet. The rule does not cover everything: two packets
+/// sent back to back WITHIN this window, if the last fragment of the first is lost, still
+/// get spliced — there is no packet identifier on the wire, and locally this case is
+/// indistinguishable by anything (the remainder is pinned by the test
 /// `back_to_back_packets_within_the_window_still_merge_known_residue`).
 pub const INTER_FRAGMENT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Идентификатор отправителя для реассембли. Шаг 6: 16-байтовый
-/// identity-hash пира (D2 — peer ключуется по identity, НЕ MAC).
+/// Sender identifier for reassembly. Step 6: a 16-byte
+/// identity hash of the peer (D2 — the peer is keyed by identity, NOT by MAC).
 pub type SenderId = [u8; ADDRESS_LEN];
 
-/// Резалка пакета на BLE-фрагменты. Без состояния (per-MTU).
+/// The packet cutter for BLE fragments. Stateless (per-MTU).
 #[derive(Debug, Clone, Copy)]
 pub struct BleFragmenter {
     payload_size: usize,
 }
 
 impl BleFragmenter {
-    /// `mtu` — согласованный GATT-MTU (минимум 23 по BLE-спеке ⇒
+    /// `mtu` — the negotiated GATT-MTU (minimum 23 per the BLE spec ⇒
     /// `payload_size ≥ 18 > 0`).
     ///
     /// # Panics
-    /// Если `mtu <= HEADER_SIZE` (payload не вмещается — конфиг-баг,
-    /// не runtime-вход).
+    /// If `mtu <= HEADER_SIZE` (the payload does not fit — a config bug,
+    /// not a runtime input).
     pub fn new(mtu: u16) -> Self {
         let mtu = mtu as usize;
         assert!(
@@ -120,23 +120,23 @@ impl BleFragmenter {
         }
     }
 
-    /// Полезная нагрузка на фрагмент = `mtu − HEADER_SIZE`.
+    /// Payload per fragment = `mtu − HEADER_SIZE`.
     pub fn payload_size(&self) -> usize {
         self.payload_size
     }
 
-    /// Режет `packet` на фрагменты (заголовок + срез).
+    /// Cuts `packet` into fragments (header + slice).
     ///
-    /// Пустой `packet` ⇒ 0 фрагментов (faithful-mirror источника:
-    /// `ceil(0/p)=0`). Reticulum wire-пакеты всегда непусты (≥ header)
-    /// — это граница, не wire-кейс.
+    /// An empty `packet` ⇒ 0 fragments (faithful mirror of the source:
+    /// `ceil(0/p)=0`). Reticulum wire packets are never empty (≥ header)
+    /// — this is a boundary, not a wire case.
     ///
     /// # Panics
-    /// Если требуется > [`MAX_FRAGMENTS`] (`total` не влезает в u16;
-    /// зеркалит error-path источника; недостижимо для Reticulum-MTU).
+    /// If more than [`MAX_FRAGMENTS`] is required (`total` does not fit into u16;
+    /// mirrors the source's error path; unreachable for Reticulum MTUs).
     pub fn fragment_packet(&self, packet: &[u8]) -> Vec<Vec<u8>> {
         let packet_size = packet.len();
-        // ceil-деление: (size + p - 1) / p; для size==0 ⇒ 0.
+        // ceil division: (size + p - 1) / p; for size==0 ⇒ 0.
         let num_fragments = packet_size.div_ceil(self.payload_size);
         assert!(
             num_fragments <= MAX_FRAGMENTS,
@@ -170,64 +170,64 @@ impl BleFragmenter {
     }
 }
 
-/// Ошибки разбора/реассембли фрагмента.
+/// Errors of fragment parsing and reassembly.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FragError {
-    /// Фрагмент короче 5-байтового заголовка.
+    /// A fragment shorter than the 5-byte header.
     #[error("фрагмент {0}B < HEADER_SIZE")]
     HeaderTooShort(usize),
-    /// `total == 0` — некорректный заголовок.
+    /// `total == 0` — an invalid header.
     #[error("total == 0")]
     ZeroTotal,
-    /// `seq >= total` — seq вне диапазона пакета.
+    /// `seq >= total` — seq outside the packet range.
     #[error("seq {seq} >= total {total}")]
     SeqOutOfRange { seq: u16, total: u16 },
-    /// Тот же `seq` пришёл с ДРУГИМИ данными — буфер сброшен (источник:
+    /// The same `seq` arrived with DIFFERENT data — the buffer is reset (source:
     /// duplicate-with-different-data ⇒ discard + raise).
     #[error("duplicate seq {0} с конфликтующими данными — буфер сброшен")]
     DuplicateConflict(u16),
-    /// Достигнут потолок [`MAX_PARTIAL_BUFFERS`] — новый `total`-ключ
-    /// отвергнут (C3 resource-DoS guard).
+    /// The [`MAX_PARTIAL_BUFFERS`] ceiling is reached — a new `total` key
+    /// is rejected (C3 resource-DoS guard).
     #[error("partial-buffer cap {0} reached")]
     CapacityExhausted(usize),
-    /// Сборка буфера превысила бы [`MAX_REASSEMBLY_BYTES`] — фрагмент
-    /// отвергнут, буфер сброшен (memory-DoS guard).
+    /// Assembling the buffer would exceed [`MAX_REASSEMBLY_BYTES`] — the fragment is
+    /// rejected, the buffer is reset (memory-DoS guard).
     #[error("reassembly {have}+{add}B > cap {cap}B")]
     ReassemblyTooLarge { have: usize, add: usize, cap: usize },
 }
 
 #[derive(Debug)]
 struct Buffer {
-    /// Момент СОЗДАНИЯ записи в карте — база TTL для `sweep` (C3).
+    /// The moment the record was CREATED in the map — the TTL base for `sweep` (C3).
     ///
-    /// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`: не «первого фрагмента
-    /// текущего пакета». Сброс по [`INTER_FRAGMENT_TIMEOUT`] ниже намеренно
-    /// **сохраняет** это поле: иначе базу TTL обнуляет сам атакующий — роняя
-    /// фрагмент чаще, чем раз в [`INTER_FRAGMENT_TIMEOUT`], он каждый раз
-    /// проходит через сброс, и `sweep` не выселяет запись никогда.
+    /// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`: not "the first fragment of the
+    /// current packet". The reset by [`INTER_FRAGMENT_TIMEOUT`] below deliberately
+    /// **keeps** this field: otherwise the attacker zeroes the TTL base itself — sending
+    /// fragments more often than once per [`INTER_FRAGMENT_TIMEOUT`], it passes through
+    /// the reset every time, and `sweep` never evicts the record.
     started: Instant,
-    /// `BLE-REASM-CHIMERA-ON-LOSS`: момент ПОСЛЕДНЕГО принятого фрагмента —
-    /// база [`INTER_FRAGMENT_TIMEOUT`]. Отдельно от `started`: тот про
-    /// возраст буфера целиком, этот — про разрыв между соседними фрагментами.
+    /// `BLE-REASM-CHIMERA-ON-LOSS`: the moment of the LAST accepted fragment —
+    /// the base of [`INTER_FRAGMENT_TIMEOUT`]. Separate from `started`: that one is about the
+    /// age of the whole buffer, this one is about the gap between adjacent fragments.
     last_seen: Instant,
     fragments: BTreeMap<u16, Vec<u8>>,
-    /// Сумма длин уже принятых payload'ов — для [`MAX_REASSEMBLY_BYTES`]
-    /// (растущий счётчик, чтобы не пересчитывать по `fragments` на каждый вход).
+    /// Sum of the lengths of the payloads already accepted — for [`MAX_REASSEMBLY_BYTES`]
+    /// (a growing counter, so as not to recompute from `fragments` on every input).
     bytes: usize,
 }
 
-/// Сборщик пакетов из BLE-фрагментов.
+/// Packet assembler from BLE fragments.
 ///
-/// Буфер ключуется `(sender_id, total)`. Источник ключует
-/// `(sender_id, seq // total, total)`, но при корректном входе
-/// `seq < total` ⇒ `seq // total == 0` всегда — эквивалентно
-/// `(sender_id, total)`. Ограничение источника (один in-flight пакет
-/// на `(sender, total)`) сохранено осознанно (faithful-boundary).
+/// The buffer is keyed by `(sender_id, total)`. The source keys by
+/// `(sender_id, seq // total, total)`, but for a correct input
+/// `seq < total` ⇒ `seq // total == 0` always — equivalent to
+/// `(sender_id, total)`. The source's restriction (one in-flight packet
+/// per `(sender, total)`) is kept deliberately (faithful boundary).
 ///
-/// Structural bounds (C3): [`MAX_PARTIAL_BUFFERS`]-потолок на число
-/// одновременных partial-буферов + [`PARTIAL_BUFFER_TTL`] с выселением
-/// через [`BleReassembler::sweep`] — незавершённые буферы не пинятся до
-/// `PeerDisconnected` (см. `clear_peer`).
+/// Structural bounds (C3): a [`MAX_PARTIAL_BUFFERS`] ceiling on the number of
+/// simultaneous partial buffers + [`PARTIAL_BUFFER_TTL`] with eviction via
+/// [`BleReassembler::sweep`] — incomplete buffers are not pinned until
+/// `PeerDisconnected` (see `clear_peer`).
 #[derive(Debug, Default)]
 pub struct BleReassembler {
     buffers: HashMap<(SenderId, u16), Buffer>,
@@ -238,12 +238,12 @@ impl BleReassembler {
         Self::default()
     }
 
-    /// Принять один фрагмент. `Ok(Some(packet))` — пакет собран целиком;
-    /// `Ok(None)` — ждём ещё (или дубликат с теми же данными —
-    /// игнорируется как в источнике).
+    /// Accept one fragment. `Ok(Some(packet))` — the packet is fully assembled;
+    /// `Ok(None)` — we are waiting for more (or a duplicate with the same data —
+    /// ignored, as in the source).
     ///
-    /// Часы (`Instant::now()`) для TTL берутся автоматически; тесты, где
-    /// нужен инжектируемый clock, зовут [`Self::receive_fragment_at`].
+    /// The clock (`Instant::now()`) for the TTL is taken automatically; tests that
+    /// need an injectable clock call [`Self::receive_fragment_at`].
     pub fn receive_fragment(
         &mut self,
         fragment: &[u8],
@@ -252,8 +252,8 @@ impl BleReassembler {
         self.receive_fragment_at(fragment, sender_id, Instant::now())
     }
 
-    /// Как [`Self::receive_fragment`], но с инжектируемыми часами `now`
-    /// (детерминированный тест TTL/cap). Прод зовёт обёртку.
+    /// Like [`Self::receive_fragment`], but with an injectable clock `now`
+    /// (a deterministic TTL/cap test). Production calls the wrapper.
     pub fn receive_fragment_at(
         &mut self,
         fragment: &[u8],
@@ -277,9 +277,9 @@ impl BleReassembler {
 
         let key = (sender_id, total);
 
-        // C3: потолок одновременных partial-буферов. Новый `total`-ключ
-        // сверх cap отвергается; существующие буферы достраиваются как
-        // прежде (аналог `preauth_frag` CapacityExhausted).
+        // C3: ceiling on simultaneous partial buffers. A new `total` key
+        // beyond the cap is rejected; existing buffers are completed as
+        // before (analogue of `preauth_frag` CapacityExhausted).
         if !self.buffers.contains_key(&key) {
             if self.buffers.len() >= MAX_PARTIAL_BUFFERS {
                 tracing::debug!(
@@ -288,9 +288,9 @@ impl BleReassembler {
                 );
                 return Err(FragError::CapacityExhausted(MAX_PARTIAL_BUFFERS));
             }
-            // `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`: доля одного пира.
-            // Без неё потолок выше проверялся по всей карте, и один пир
-            // вытеснял остальных, оставаясь в своём праве.
+            // `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`: the share of one peer.
+            // Without it the ceiling was checked against the whole map, and one peer
+            // evicted the others while staying within its rights.
             if self.buffer_count_for_peer(sender_id) >= MAX_PARTIAL_BUFFERS_PER_PEER {
                 tracing::debug!(
                     cap = MAX_PARTIAL_BUFFERS_PER_PEER,
@@ -307,12 +307,12 @@ impl BleReassembler {
             bytes: 0,
         });
 
-        // `BLE-REASM-CHIMERA-ON-LOSS`, второй различитель — ВРЕМЯ. Фрагменты
-        // одного пакета уходят в радио подряд, одним вызовом отправки; разрыв
-        // в секунды означает, что прежний пакет уже не доедет, а пришедшее —
-        // начало следующего. Без этого правила чужой ПОСЛЕДНИЙ фрагмент
-        // садится ровно в дыру от своего потерянного последнего, и локально
-        // эти два случая неразличимы ничем, кроме паузы.
+        // `BLE-REASM-CHIMERA-ON-LOSS`, the second discriminator — TIME. Fragments of one
+        // packet go to the radio back to back, in one send call; a gap of
+        // seconds means the previous packet will no longer arrive, and what came is the
+        // start of the next one. Without this rule a foreign LAST fragment
+        // lands exactly in the hole of its own lost last one, and locally
+        // these two cases are indistinguishable by anything but the pause.
         if now.saturating_duration_since(buf.last_seen) > INTER_FRAGMENT_TIMEOUT
             && !buf.fragments.is_empty()
         {
@@ -322,7 +322,7 @@ impl BleReassembler {
                 "ble: разрыв между фрагментами — прежний буфер сброшен"
             );
             *buf = Buffer {
-                // `started` переживает сброс — см. докблок поля.
+                // `started` survives the reset — see the field's doc block.
                 started: buf.started,
                 last_seen: now,
                 fragments: BTreeMap::new(),
@@ -332,17 +332,17 @@ impl BleReassembler {
 
         match buf.fragments.get(&seq) {
             Some(existing) if existing.as_slice() == data => {
-                // дубликат с теми же данными — игнорируем.
+                // a duplicate with the same data — ignore it.
                 return Ok(None);
             }
             Some(_) => {
-                // дубликат с другими данными — сброс буфера + ошибка.
+                // a duplicate with other data — buffer reset + error.
                 self.buffers.remove(&key);
                 return Err(FragError::DuplicateConflict(seq));
             }
             None => {
-                // memory-DoS guard: новый фрагмент не должен раздуть буфер
-                // сверх MAX_REASSEMBLY_BYTES (total=65535 × крупный MTU).
+                // memory-DoS guard: a new fragment must not bloat the buffer
+                // beyond MAX_REASSEMBLY_BYTES (total=65535 × large MTU).
                 if buf.bytes + data.len() > MAX_REASSEMBLY_BYTES {
                     let have = buf.bytes;
                     self.buffers.remove(&key);
@@ -358,10 +358,10 @@ impl BleReassembler {
             }
         }
 
-        // Второй конъюнкт `(0..total).all(contains_key)` снят как тождественно
-        // истинный: `seq >= total` отвергается выше, ключ буфера содержит
-        // `total`, ключи карты уникальны ⇒ `len == total` уже влечёт полноту.
-        // Был O(n log n) скан на каждый собранный пакет.
+        // The second conjunct `(0..total).all(contains_key)` was removed as tautologically
+        // true: `seq >= total` is rejected above, the buffer key contains
+        // `total`, map keys are unique ⇒ `len == total` already implies completeness.
+        // It was an O(n log n) scan for every assembled packet.
         if buf.fragments.len() == total as usize {
             // _reassemble: ordered concat 0..total.
             let mut packet = Vec::with_capacity(buf.bytes);
@@ -374,20 +374,20 @@ impl BleReassembler {
         Ok(None)
     }
 
-    /// Удалить все partial-буферы для `peer`. Вызывается из
-    /// converter-task при `PeerDisconnected`, чтобы partial-фрагменты
-    /// давно дисконнект-нутых пиров не копились в HashMap
+    /// Remove all partial buffers for `peer`. Called from the
+    /// converter task on `PeerDisconnected`, so that partial fragments of
+    /// long-disconnected peers do not accumulate in the HashMap
     /// (SEC-2, fix BleReassembler leak).
     pub fn clear_peer(&mut self, peer: SenderId) {
         self.buffers.retain(|(p, _), _| *p != peer);
     }
 
-    /// Выселить незавершённые буферы старше [`PARTIAL_BUFFER_TTL`] (по
-    /// времени создания записи — `Buffer::started`, которое сброс по
-    /// [`INTER_FRAGMENT_TIMEOUT`] намеренно не трогает). Зовётся из converter-task
-    /// (`transport_handle`), чтобы slow-drip partial'ы не пинили память до
-    /// `PeerDisconnected` (C3 resource-DoS). Успешная сборка удаляет буфер
-    /// раньше, поэтому здесь остаются только реально незавершённые.
+    /// Evict incomplete buffers older than [`PARTIAL_BUFFER_TTL`] (by the
+    /// creation time of the record — `Buffer::started`, which the reset by
+    /// [`INTER_FRAGMENT_TIMEOUT`] deliberately does not touch). Called from the converter task
+    /// (`transport_handle`), so that slow-drip partials do not pin memory until
+    /// `PeerDisconnected` (C3 resource DoS). A successful assembly removes the buffer
+    /// earlier, so only the really incomplete ones remain here.
     pub fn sweep(&mut self, now: Instant) {
         let before = self.buffers.len();
         self.buffers
@@ -398,9 +398,9 @@ impl BleReassembler {
         }
     }
 
-    /// Сколько partial-буферов для `peer` сейчас в памяти. Читается
-    /// [`MAX_PARTIAL_BUFFERS_PER_PEER`]-стражем и тестами; скан по карте
-    /// дёшев — она ограничена [`MAX_PARTIAL_BUFFERS`].
+    /// How many partial buffers for `peer` are currently in memory. Read by the
+    /// [`MAX_PARTIAL_BUFFERS_PER_PEER`] guard and tests; a scan of the map is
+    /// cheap — it is bounded by [`MAX_PARTIAL_BUFFERS`].
     pub(crate) fn buffer_count_for_peer(&self, peer: SenderId) -> usize {
         self.buffers.keys().filter(|(p, _)| *p == peer).count()
     }
@@ -410,38 +410,38 @@ impl BleReassembler {
 mod tests {
     use super::*;
 
-    /// SEC-2: `clear_peer` удаляет partial-буферы только указанного
-    /// пира и не трогает чужие.
+    /// SEC-2: `clear_peer` removes the partial buffers of the specified
+    /// peer only and does not touch others'.
     #[test]
     fn clear_peer_removes_only_target_peer_buffers() {
         let peer_a: SenderId = [0xAA; ADDRESS_LEN];
         let peer_b: SenderId = [0xBB; ADDRESS_LEN];
         let mut reasm = BleReassembler::new();
 
-        // Заполняем partial для A: START фрагмент пакета 0..3 (total=3, seq=0).
-        // payload может быть любым — пакет не достроится без seq=1,2.
+        // Fill a partial for A: START fragment of packet 0..3 (total=3, seq=0).
+        // The payload can be anything — the packet will not complete without seq=1,2.
         let frag_a_start = build_fragment(TYPE_START, 0, 3, &[0xA0, 0xA1]);
         assert_eq!(reasm.receive_fragment(&frag_a_start, peer_a), Ok(None));
 
-        // Ещё один partial для A с другим total — создаст второй buffer-ключ.
+        // Another partial for A with a different total — creates a second buffer key.
         let frag_a_other = build_fragment(TYPE_START, 0, 5, &[0xA2]);
         assert_eq!(reasm.receive_fragment(&frag_a_other, peer_a), Ok(None));
 
-        // Partial для B: START total=2.
+        // Partial for B: START total=2.
         let frag_b_start = build_fragment(TYPE_START, 0, 2, &[0xB0]);
         assert_eq!(reasm.receive_fragment(&frag_b_start, peer_b), Ok(None));
 
         assert_eq!(reasm.buffer_count_for_peer(peer_a), 2);
         assert_eq!(reasm.buffer_count_for_peer(peer_b), 1);
 
-        // Чистим A.
+        // Clean up A.
         reasm.clear_peer(peer_a);
 
-        // A пуст, B нетронут.
+        // A is empty, B is untouched.
         assert_eq!(reasm.buffer_count_for_peer(peer_a), 0);
         assert_eq!(reasm.buffer_count_for_peer(peer_b), 1);
 
-        // B всё ещё может собрать пакет: догоняем seq=1 (TYPE_END).
+        // B can still assemble a packet: catch up with seq=1 (TYPE_END).
         let frag_b_end = build_fragment(TYPE_END, 1, 2, &[0xB1]);
         assert_eq!(
             reasm.receive_fragment(&frag_b_end, peer_b),
@@ -450,23 +450,23 @@ mod tests {
         assert_eq!(reasm.buffer_count_for_peer(peer_b), 0);
     }
 
-    /// `BLE-REASM-CHIMERA-ON-LOSS`: два пакета ОДНОГО размера от одного пира
-    /// не имеют права дополнить друг друга, если радио потеряло у каждого
-    /// разные фрагменты.
+    /// `BLE-REASM-CHIMERA-ON-LOSS`: two packets of ONE size from one peer
+    /// have no right to complement each other if the radio lost different
+    /// fragments from each.
     ///
-    /// Сцена детерминированная и построенная, а не выпавшая: буфер ключуется
-    /// `(sender_id, total)`, отдельного идентификатора пакета на проводе нет,
-    /// поэтому недостающий фрагмент пакета A может приехать из пакета B.
-    /// Конфликт по одинаковому `seq` реассемблер ловит и сегодня — а вот
-    /// НЕПЕРЕСЕКАЮЩИЕСЯ наборы (у A уцелели 0 и 1, у B — только 2) собирались
-    /// в химеру, которая уходила дальше по стеку как настоящий пакет.
+    /// The scene is deterministic and constructed, not accidental: the buffer is keyed by
+    /// `(sender_id, total)`, there is no separate packet identifier on the wire,
+    /// so a missing fragment of packet A can arrive from packet B.
+    /// The reassembler catches a conflict on the same `seq` even today — but
+    /// NON-overlapping sets (A kept 0 and 1, B only 2) were assembled
+    /// into a chimera that went further up the stack as a genuine packet.
     #[test]
     fn interleaved_packets_of_equal_total_do_not_form_a_chimera() {
         let peer: SenderId = [0xCC; ADDRESS_LEN];
         let mut reasm = BleReassembler::new();
         let t0 = Instant::now();
 
-        // Пакет A (total=3): доехали 0 и 1, фрагмент 2 съело радио.
+        // Packet A (total=3): 0 and 1 arrived, fragment 2 was eaten by the radio.
         assert_eq!(
             reasm.receive_fragment_at(&build_fragment(TYPE_START, 0, 3, &[0xA0]), peer, t0),
             Ok(None)
@@ -480,10 +480,10 @@ mod tests {
             Ok(None)
         );
 
-        // Пакет B (total=3) — СЛЕДУЮЩАЯ отправка, через паузу: его 0 и 1 съело
-        // радио, доехал только последний. Раньше он садился в дыру от A.
-        // Пауза отсчитывается от ПОСЛЕДНЕГО принятого фрагмента (t0+30 мс),
-        // а не от начала буфера — иначе окно закрывается на 30 мс раньше.
+        // Packet B (total=3) — the NEXT send, after a pause: its 0 and 1 were eaten by the
+        // radio, only the last one arrived. Previously it would land in A's hole.
+        // The pause is counted from the LAST accepted fragment (t0+30 ms),
+        // not from the start of the buffer — otherwise the window closes 30 ms earlier.
         let out = reasm.receive_fragment_at(
             &build_fragment(TYPE_END, 2, 3, &[0xB2]),
             peer,
@@ -494,17 +494,17 @@ mod tests {
             "склеен пакет из фрагментов ДВУХ разных: {out:?}"
         );
 
-        // Огрызок первого пакета не пережил паузу: буфер начат заново и держит
-        // ровно один фрагмент НОВОГО пакета, а не смесь двух.
+        // The first packet's remnant did not survive the pause: the buffer restarted and holds
+        // exactly one fragment of the NEW packet, not a mix of the two.
         assert_eq!(reasm.buffer_count_for_peer(peer), 1);
     }
 
-    /// `BLE-REASM-CHIMERA-ON-LOSS`, дыра В СЕРЕДИНЕ: чужой фрагмент не имеет
-    /// права её заполнить — различитель тот же, пауза.
+    /// `BLE-REASM-CHIMERA-ON-LOSS`, a hole IN THE MIDDLE: a foreign fragment has no
+    /// right to fill it — the discriminator is the same, the pause.
     ///
-    /// Порядок различителем быть НЕ может: сборка out-of-order документирована
-    /// эталоном (`ble_fragment_compat::reassemble_out_of_order_and_types`) и
-    /// входит в BLE-interop red-line — попытка требовать порядок ломает её.
+    /// The order CANNOT be the discriminator: out-of-order assembly is documented by the
+    /// reference (`ble_fragment_compat::reassemble_out_of_order_and_types`) and
+    /// is part of the BLE-interop red line — requiring order breaks it.
     #[test]
     fn middle_gap_is_not_filled_by_a_foreign_fragment_after_a_pause() {
         let peer: SenderId = [0xDD; ADDRESS_LEN];
@@ -524,7 +524,7 @@ mod tests {
             Ok(None),
             "out-of-order внутри одного пакета обязан собираться — это red-line"
         );
-        // seq=1 своего пакета съело радио; через паузу приходит seq=1 ЧУЖОГО.
+        // The radio ate seq=1 of its own packet; after the pause a FOREIGN seq=1 arrives.
         let out = reasm.receive_fragment_at(
             &build_fragment(TYPE_CONTINUE, 1, 3, &[0xB1]),
             peer,
@@ -534,11 +534,11 @@ mod tests {
         assert_eq!(reasm.buffer_count_for_peer(peer), 1, "начат новый буфер");
     }
 
-    /// Что правило НЕ закрывает, зафиксировано тестом, а не умолчанием: два
-    /// пакета подряд внутри [`INTER_FRAGMENT_TIMEOUT`] при потере последнего
-    /// фрагмента у первого по-прежнему склеиваются. Идентификатора пакета на
-    /// проводе нет, локально этот случай неотличим от продолжения — закрытие
-    /// требует поля в заголовке, то есть решения по BLE-wire.
+    /// What the rule does NOT close is fixed by a test, not by default: two
+    /// packets back to back within [`INTER_FRAGMENT_TIMEOUT`] still get spliced
+    /// if the last fragment of the first is lost. There is no packet identifier on the
+    /// wire; locally this case is indistinguishable from a continuation — closing it
+    /// requires a field in the header, i.e. a decision on the BLE wire.
     #[test]
     fn back_to_back_packets_within_the_window_still_merge_known_residue() {
         let peer: SenderId = [0xEE; ADDRESS_LEN];
@@ -549,7 +549,7 @@ mod tests {
             reasm.receive_fragment_at(&build_fragment(TYPE_START, 0, 2, &[0xA0]), peer, t0),
             Ok(None)
         );
-        // Последний фрагмент A потерян; фрагмент B приходит сразу же.
+        // The last fragment of A is lost; fragment B arrives right after.
         let out = reasm.receive_fragment_at(
             &build_fragment(TYPE_END, 1, 2, &[0xB1]),
             peer,
@@ -562,7 +562,7 @@ mod tests {
         );
     }
 
-    /// `clear_peer` на пустом/незнакомом пире — no-op.
+    /// `clear_peer` on an empty/unknown peer — no-op.
     #[test]
     fn clear_peer_unknown_is_noop() {
         let mut reasm = BleReassembler::new();
@@ -570,20 +570,20 @@ mod tests {
         assert_eq!(reasm.buffer_count_for_peer([0x42; ADDRESS_LEN]), 0);
     }
 
-    /// C3: cap на partial-буферы — новый `total`-ключ сверх
-    /// [`MAX_PARTIAL_BUFFERS`] отвергнут; существующий ключ достраивается.
+    /// C3: cap on partial buffers — a new `total` key beyond
+    /// [`MAX_PARTIAL_BUFFERS`] is rejected; an existing key is completed.
     ///
-    /// Карту наполняют РАЗНЫЕ пиры: с
-    /// [`MAX_PARTIAL_BUFFERS_PER_PEER`] один пир до глобального потолка не
-    /// достаёт, и это ровно то, что чинила
+    /// The map is filled by DIFFERENT peers: with
+    /// [`MAX_PARTIAL_BUFFERS_PER_PEER`] one peer cannot exhaust the global ceiling,
+    /// and this is exactly what the fix for
     /// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`.
     #[test]
     fn cap_rejects_new_total_keys_over_limit() {
         let t0 = Instant::now();
         let mut reasm = BleReassembler::new();
 
-        // Заполняем глобальный cap уникальными total-ключами (START seq=0 —
-        // никогда не достроятся без остальных seq), по доле на пира.
+        // Fill the global cap with unique total keys (START seq=0 —
+        // never completed without the rest of the seqs), per-peer share.
         let peers_needed = MAX_PARTIAL_BUFFERS.div_ceil(MAX_PARTIAL_BUFFERS_PER_PEER);
         let mut opened = 0usize;
         for p in 0..peers_needed {
@@ -600,7 +600,7 @@ mod tests {
         }
         assert_eq!(opened, MAX_PARTIAL_BUFFERS);
 
-        // Новый пир с новым total сверх глобального cap — отвергнут.
+        // A new peer with a new total beyond the global cap — rejected.
         let newcomer: SenderId = [0xFE; ADDRESS_LEN];
         let over = build_fragment(TYPE_START, 0, 0xFFFF, &[0x00]);
         assert_eq!(
@@ -609,8 +609,8 @@ mod tests {
         );
         assert_eq!(reasm.buffer_count_for_peer(newcomer), 0);
 
-        // Существующий ключ (total=2 у первого пира) по-прежнему принимает
-        // фрагменты и достраивается — cap не блокирует уже открытые буферы.
+        // The existing key (total=2 of the first peer) still accepts
+        // fragments and completes — the cap does not block already open buffers.
         let first: SenderId = [0xC0; ADDRESS_LEN];
         let end = build_fragment(TYPE_END, 1, 2, &[0x11]);
         assert_eq!(
@@ -619,14 +619,14 @@ mod tests {
         );
     }
 
-    /// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`, половина первая: потолок
-    /// считался по ВСЕЙ карте, поэтому один пир, набрав 64 незавершённых
-    /// буфера, отказывал в приёме настоящему соседу. Сцена именно про
-    /// вытеснение: сначала жадный пир упирается в СВОЙ потолок, потом сосед
-    /// приходит на пустое место.
+    /// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`, first half: the ceiling
+    /// was computed over the WHOLE map, so one peer, having collected 64 incomplete
+    /// buffers, refused reception to a genuine neighbour. The scene is precisely about
+    /// eviction: first the greedy peer hits ITS OWN ceiling, then the neighbour
+    /// arrives at the free space.
     ///
-    /// Справка об исполнении: счётчики буферов сняты по обоим пирам, и жадный
-    /// остановлен ровно на [`MAX_PARTIAL_BUFFERS_PER_PEER`], а не на
+    /// Execution evidence: the buffer counters are taken for both peers, and the greedy one
+    /// is stopped exactly at [`MAX_PARTIAL_BUFFERS_PER_PEER`], not at
     /// [`MAX_PARTIAL_BUFFERS`].
     #[test]
     fn one_peer_cannot_spend_the_whole_map_and_evict_a_real_neighbour() {
@@ -635,8 +635,8 @@ mod tests {
         let t0 = Instant::now();
         let mut reasm = BleReassembler::new();
 
-        // Жадный пир пытается открыть столько буферов, сколько вмещает вся
-        // карта. Принято должно быть ровно MAX_PARTIAL_BUFFERS_PER_PEER.
+        // The greedy peer tries to open as many buffers as the whole
+        // map holds. Exactly MAX_PARTIAL_BUFFERS_PER_PEER must be accepted.
         let mut accepted = 0usize;
         let mut refused = 0usize;
         for total in 2..(2 + MAX_PARTIAL_BUFFERS as u16) {
@@ -657,7 +657,7 @@ mod tests {
             MAX_PARTIAL_BUFFERS_PER_PEER
         );
 
-        // Настоящий сосед приходит после — и место для него есть.
+        // The genuine neighbour comes after — and there is room for it.
         let start = build_fragment(TYPE_START, 0, 2, &[0xB0]);
         let end = build_fragment(TYPE_END, 1, 2, &[0xB1]);
         assert_eq!(reasm.receive_fragment_at(&start, neighbour, t0), Ok(None));
@@ -668,16 +668,16 @@ mod tests {
         );
     }
 
-    /// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`, половина вторая: базу TTL
-    /// сбрасывал сам атакующий. Сброс по [`INTER_FRAGMENT_TIMEOUT`] заменял
-    /// буфер целиком, вместе с `started`, поэтому пир, роняющий фрагмент чуть
-    /// чаще, чем раз в 2 с, держал слот бессрочно — `sweep` не выселял его
-    /// никогда.
+    /// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`, second half: the TTL base
+    /// was reset by the attacker itself. The reset by [`INTER_FRAGMENT_TIMEOUT`] replaced
+    /// the buffer as a whole, along with `started`, so a peer dropping a fragment a bit more
+    /// often than once per 2 s held the slot indefinitely — `sweep` did not evict it
+    /// ever.
     ///
-    /// Справка об исполнении для «путь пройден»: каждый дрип несёт seq=0 с
-    /// РАЗНЫМИ данными. Не сработай сброс — второй такой фрагмент вернул бы
-    /// [`FragError::DuplicateConflict`]; `Ok(None)` на каждом шаге и есть
-    /// доказательство, что ветка сброса исполнялась (12 раз).
+    /// Execution evidence for "the path was traversed": each drip carries seq=0 with
+    /// DIFFERENT data. Had the reset not fired, the second such fragment would return
+    /// [`FragError::DuplicateConflict`]; `Ok(None)` at each step is the
+    /// proof that the reset branch was executed (12 times).
     #[test]
     fn a_dripping_peer_cannot_reset_the_ttl_of_its_own_buffer() {
         let peer: SenderId = [0x33; ADDRESS_LEN];
@@ -702,7 +702,7 @@ mod tests {
         }
         assert!(resets >= 1, "сцена не прогнала ни одного сброса");
         assert_eq!(reasm.buffer_count_for_peer(peer), 1);
-        // Возраст ЗАПИСИ больше TTL, хотя последний фрагмент пришёл только что.
+        // The age of the RECORD exceeds the TTL, although the last fragment has just arrived.
         assert!(now.saturating_duration_since(t0) > PARTIAL_BUFFER_TTL);
 
         reasm.sweep(now);
@@ -713,31 +713,31 @@ mod tests {
         );
     }
 
-    /// C3: `sweep` выселяет протухший незавершённый буфер, но не трогает
-    /// свежий (TTL по времени создания записи).
+    /// C3: `sweep` evicts a stale incomplete buffer but does not touch
+    /// a fresh one (TTL by the creation time of the record).
     #[test]
     fn sweep_evicts_stale_keeps_fresh() {
         let peer: SenderId = [0xDD; ADDRESS_LEN];
         let t0 = Instant::now();
         let mut reasm = BleReassembler::new();
 
-        // Старый partial в t0.
+        // An old partial at t0.
         let stale = build_fragment(TYPE_START, 0, 3, &[0xA0]);
         assert_eq!(reasm.receive_fragment_at(&stale, peer, t0), Ok(None));
 
-        // Свежий partial (другой total-ключ) спустя TTL.
+        // A fresh partial (another total key) after the TTL.
         let t_fresh = t0 + PARTIAL_BUFFER_TTL;
         let fresh = build_fragment(TYPE_START, 0, 4, &[0xB0]);
         assert_eq!(reasm.receive_fragment_at(&fresh, peer, t_fresh), Ok(None));
         assert_eq!(reasm.buffer_count_for_peer(peer), 2);
 
-        // Sweep спустя TTL+1s от t0: старый (age > TTL) выселен,
-        // свежий (age = 1s) жив.
+        // Sweep after TTL+1s from t0: the old one (age > TTL) is evicted,
+        // the fresh one (age = 1s) survives.
         reasm.sweep(t_fresh + Duration::from_secs(1));
         assert_eq!(reasm.buffer_count_for_peer(peer), 1);
     }
 
-    /// C3: успешная сборка в пределах лимитов не сломана (регресс-guard).
+    /// C3: a successful assembly within the limits is not broken (regression guard).
     #[test]
     fn assembly_within_limits_unbroken() {
         let peer: SenderId = [0xEE; ADDRESS_LEN];
@@ -754,15 +754,15 @@ mod tests {
         assert_eq!(reasm.buffer_count_for_peer(peer), 0);
     }
 
-    /// memory-DoS guard: буфер, чья сборка превышает MAX_REASSEMBLY_BYTES,
-    /// отвергается на переполняющем фрагменте и сбрасывается.
+    /// memory-DoS guard: a buffer whose assembly exceeds MAX_REASSEMBLY_BYTES
+    /// is rejected on the overflowing fragment and reset.
     #[test]
     fn reassembly_over_cap_rejected_and_buffer_dropped() {
         let peer: SenderId = [0xDD; ADDRESS_LEN];
         let t0 = Instant::now();
         let mut reasm = BleReassembler::new();
 
-        // Два фрагмента по 40 КБ (total=2): второй перевалит 64 КБ.
+        // Two fragments of 40 KB (total=2): the second will exceed 64 KB.
         let big = vec![0xAB; 40 * 1024];
         let f0 = build_fragment(TYPE_START, 0, 2, &big);
         let f1 = build_fragment(TYPE_END, 1, 2, &big);
@@ -777,7 +777,7 @@ mod tests {
                 cap: MAX_REASSEMBLY_BYTES,
             })
         );
-        // Буфер сброшен (не остался пиниться в памяти).
+        // The buffer is reset (it was not left pinned in memory).
         assert_eq!(reasm.buffer_count_for_peer(peer), 0);
     }
 

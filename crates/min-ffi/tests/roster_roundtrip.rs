@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! ROSTER R-S3 — FFI surface integration: create / accept / list / members /
-//! delete на нативном таргете (Kotlin-сторона = отдельная фаза).
+//! delete on the native target (the Kotlin side is a separate phase).
 
 use min_ffi::{FfiError, FfiRosterPolicy, FfiRosterRole, NodeApi};
 use std::path::PathBuf;
@@ -40,7 +40,7 @@ fn create_channel_returns_invite_blob_owner_role() {
     assert_eq!(list[0].policy, FfiRosterPolicy::Group);
     assert_eq!(list[0].my_role, FfiRosterRole::Owner);
 
-    // Owner = первый member.
+    // Owner = the first member.
     let members = api
         .roster_members("alice".into(), created.roster_id_hex.clone())
         .unwrap();
@@ -56,7 +56,7 @@ async fn accept_invite_cross_identity_makes_subscriber_member_role() {
     let dir = temp_dir("accept");
     let dek = vec![0x55u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    // Создаём две identity: alice (owner-канала) и bob (подписчик).
+    // Create two identities: alice (the channel owner) and bob (a subscriber).
     api.identity_create("alice".into(), false, false).unwrap();
     api.identity_create("bob".into(), false, false).unwrap();
 
@@ -64,7 +64,7 @@ async fn accept_invite_cross_identity_makes_subscriber_member_role() {
         .roster_create("alice".into(), "news".into(), FfiRosterPolicy::Group)
         .unwrap();
 
-    // Bob принимает invite — у него roster появляется с my_role=Member.
+    // Bob accepts the invite: he now has the roster with my_role=Member.
     let info = api
         .roster_accept("bob".into(), created.invite_bytes.clone())
         .await
@@ -73,11 +73,11 @@ async fn accept_invite_cross_identity_makes_subscriber_member_role() {
     assert_eq!(info.my_role, FfiRosterRole::Member);
     assert_eq!(info.name, "news");
 
-    // У alice по-прежнему owner.
+    // Alice is still the owner.
     let alist = api.roster_list("alice".into()).unwrap();
     assert_eq!(alist[0].my_role, FfiRosterRole::Owner);
 
-    // У bob — только что accepted.
+    // Bob's is just accepted.
     let blist = api.roster_list("bob".into()).unwrap();
     assert_eq!(blist.len(), 1);
     assert_eq!(blist[0].roster_id_hex, created.roster_id_hex);
@@ -97,7 +97,7 @@ async fn accept_tampered_invite_rejected() {
         .roster_create("alice".into(), "test".into(), FfiRosterPolicy::Group)
         .unwrap();
     let mut tampered = created.invite_bytes.clone();
-    // Флипаем байт в name-области (после header 79B).
+    // Flip a byte in the name area (after the 79-byte header).
     tampered[80] ^= 0x01;
     let err = api.roster_accept("bob".into(), tampered).await.unwrap_err();
     assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
@@ -119,7 +119,7 @@ fn add_remove_member_by_hex_idempotent() {
         .unwrap();
     let sub = api.identity_load("subscriber".into()).unwrap();
 
-    // Изначально 1 member (owner).
+    // Initially 1 member (the owner).
     assert_eq!(
         api.roster_members("owner".into(), created.roster_id_hex.clone())
             .unwrap()
@@ -172,20 +172,21 @@ async fn share_by_owner_succeeds_and_by_member_fails() {
     let created = api
         .roster_create("alice".into(), "club".into(), FfiRosterPolicy::Group)
         .unwrap();
-    // Bob accept'нул — это уже member-копия (тот же roster_id).
+    // Bob accepted: this is already a member copy (the same roster_id).
     api.roster_accept("bob".into(), created.invite_bytes.clone())
         .await
         .unwrap();
 
-    // Alice (owner) делает свежий invite.
+    // Alice (owner) makes a fresh invite.
     let fresh = api
         .roster_share("alice".into(), created.roster_id_hex.clone())
         .unwrap();
     assert!(fresh.starts_with(b"MRI1"));
-    // Original и fresh могут совпадать (детерминированы по owner+created_at+name),
-    // НО важна только успешность операции.
+    // The original and the fresh one may coincide (they are deterministic in
+    // owner+created_at+name),
+    // but only the success of the operation matters.
 
-    // Bob (member) пытается выпустить invite — отказ (не owner).
+    // Bob (member) tries to issue an invite: a refusal (not the owner).
     let err = api
         .roster_share("bob".into(), created.roster_id_hex.clone())
         .unwrap_err();
@@ -223,7 +224,7 @@ fn delete_cascades_members() {
     api.roster_delete("alice".into(), created.roster_id_hex.clone())
         .unwrap();
     assert!(api.roster_list("alice".into()).unwrap().is_empty());
-    // members тоже снесены (FK CASCADE).
+    // members are removed too (FK CASCADE).
     assert!(api
         .roster_members("alice".into(), created.roster_id_hex)
         .unwrap()
@@ -247,8 +248,8 @@ async fn post_on_unknown_roster_returns_not_found() {
 
 #[tokio::test]
 async fn post_by_owner_with_no_members_returns_empty_send_ids() {
-    // Roster без участников: fan-out пуст; даже без running-node это
-    // НЕ доходит до state.lock (loop по members сразу пуст ⇒ Ok(vec![])).
+    // A roster without participants: the fan-out is empty; even without a running node this
+    // does NOT reach state.lock (the loop over members is empty right away ⇒ Ok(vec![])).
     let dir = temp_dir("post-empty");
     let dek = vec![0xEEu8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
@@ -256,7 +257,7 @@ async fn post_by_owner_with_no_members_returns_empty_send_ids() {
     let created = api
         .roster_create("alice".into(), "solo".into(), FfiRosterPolicy::Group)
         .unwrap();
-    // Никого не добавляли → только owner в members. fan-out исключает owner.
+    // Nobody was added → only the owner is in members. The fan-out excludes the owner.
     let outcome = api
         .roster_post(
             "alice".into(),
@@ -274,9 +275,9 @@ async fn post_by_owner_with_no_members_returns_empty_send_ids() {
 
 #[tokio::test]
 async fn post_by_owner_with_members_but_node_off_returns_not_running() {
-    // Permission gate пройден (owner), members есть, но node не запущен
-    // ⇒ try_send падает Closed → mapped в NotRunning. Доказывает что мы
-    // ДОШЛИ до wire-fan-out (не отрезаны permission-гейтом).
+    // The permission gate is passed (owner), members exist, but the node is not running
+    // ⇒ try_send fails with Closed → mapped to NotRunning. This proves that we
+    // REACHED the wire fan-out (were not cut off by the permission gate).
     let dir = temp_dir("post-notrun");
     let dek = vec![0xFFu8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();

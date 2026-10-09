@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `BLE-OUTBOUND-QUEUE-SHARED-PEER-CONTROLLED-MTU`: очередь «ядро → радио» одна
-//! на всех пиров, а сколько мест в ней займёт ОДИН пакет, задаёт объявленный
-//! соседом GATT-MTU.
+//! `BLE-OUTBOUND-QUEUE-SHARED-PEER-CONTROLLED-MTU`: the "core → radio" queue is one
+//! for all peers, and how many slots ONE packet will occupy is set by the GATT-MTU
+//! declared by the neighbour.
 //!
-//! Поправка к посылке записи: очереди у `BleRadioManager` нет. Её `startOutboundPump`
-//! (`BleRadioManager.kt:211-247`) тянет по одному чанку long-poll'ом
-//! `recvBleOutbound` и пишет его fire-and-forget (`writeCharacteristic` /
-//! `notifyCharacteristicChanged`, `:250-284`) — грепом по файлу не находится ни
-//! `ArrayDeque`, ни `Channel`, ни иного накопителя. Очередь ровно одна и живёт
-//! в Rust: `mpsc::channel::<BleOutbound>(BLE_OUTBOUND_QUEUE_DEPTH)`
-//! (`ble/transport_handle.rs`). Механизм от этого не исчезает, но чинится он на
-//! Rust-стороне.
+//! A correction to the record's premise: `BleRadioManager` has no queue. Its `startOutboundPump`
+//! (`BleRadioManager.kt:211-247`) pulls one chunk at a time via long-poll
+//! `recvBleOutbound` and writes it fire-and-forget (`writeCharacteristic` /
+//! `notifyCharacteristicChanged`, `:250-284`) — a grep of the file finds neither
+//! `ArrayDeque`, nor `Channel`, nor any other accumulator. The queue is exactly one and lives
+//! in Rust: `mpsc::channel::<BleOutbound>(BLE_OUTBOUND_QUEUE_DEPTH)`
+//! (`ble/transport_handle.rs`). The mechanism does not go away, but it is fixed on the
+//! Rust side.
 //!
-//! **Лечение — резерв на каждого пира** (решение автора 2026-09-01, после того
-//! как замер ниже назвал цену бездействия числом). За каждым соседом держится
-//! доля общей очереди, считаемая от ЧИСЛА АКТИВНЫХ ПИРОВ; сосед, объявивший
-//! малый MTU, больше не может выбрать чужие места. Цена принята осознанно и
-//! тоже замерена — `the_reserve_costs_the_ceiling_and_the_number_is_named`.
+//! **The cure — a reserve per peer** (the decision of 2026-09-01, after the measurement
+//! below named the cost of inaction as a number). Behind each neighbour stands
+//! a share of the shared queue, computed from the NUMBER OF ACTIVE PEERS; a neighbour that declared
+//! a small MTU can no longer take others' slots. The price was accepted knowingly and
+//! was also measured — `the_reserve_costs_the_ceiling_and_the_number_is_named`.
 //!
-//! Что резерв НЕ лечит: порядок обхода `fanout` по-прежнему из `HashMap`, то
-//! есть при отказе не определено, кто откажет первым. После резерва это уже не
-//! про справедливость (доля у каждого своя независимо от порядка), а только про
-//! порядок диагностики.
+//! What the reserve does NOT cure: the `fanout` walk order is still from the `HashMap`, i.e.
+//! on refusal it is undefined who refuses first. After the reserve this is no longer
+//! about fairness (each has its own share regardless of order), only about the
+//! order of diagnostics.
 
 use min_identity::ADDRESS_LEN;
 use min_transport::ble::transport_handle::{
@@ -35,26 +35,26 @@ use min_transport::{
 use std::time::Duration;
 
 const PEER: [u8; ADDRESS_LEN] = [0x91; ADDRESS_LEN];
-/// Потолок Reticulum-пакета.
+/// The Reticulum packet ceiling.
 const PACKET_LEN: usize = 500;
-/// Числа сегодняшнего дня, выписанные РУКАМИ, а не взятые из тех констант,
-/// которыми считает код: тест, идущий за константой, от смены её значения не
-/// краснеет. Проверяются против неё в [`the_budget_numbers_are_what_we_think`].
+/// Today's numbers, written out BY HAND, not taken from the constants
+/// the code computes with: a test following a constant does not fail when it changes.
+/// They are checked against it in [`the_budget_numbers_are_what_we_think`].
 const WORST_CHUNKS_BY_HAND: usize = 28;
 const QUEUE_DEPTH_BY_HAND: usize = 896;
 
-/// Литерал-трипвайр на весь файл. Отдельным тестом, а не преамбулой в каждом:
-/// проверяемое одно и то же, а падать оно обязано с одним внятным диагнозом.
+/// A literal tripwire for the whole file. A separate test, not a preamble in each:
+/// the thing checked is the same, but it must fail with a single clear diagnosis.
 #[test]
 fn the_budget_numbers_are_what_we_think() {
     assert_eq!(MIN_BLE_MTU, 23);
     assert_eq!(DEFAULT_BLE_MTU, 185);
     assert_eq!(MAX_BLE_MTU, 517);
     assert_eq!(MAX_BLE_PEERS, 32);
-    // 500 Б при payload 23−5=18 ⇒ 28 фрагментов.
+    // 500 B at payload 23−5=18 ⇒ 28 fragments.
     assert_eq!(PACKET_LEN.div_ceil(MIN_BLE_MTU as usize - HEADER_SIZE), 28);
     assert_eq!(WORST_CHUNKS_PER_PACKET, WORST_CHUNKS_BY_HAND);
-    // Резерв — один худший пакет на каждого из 32 пиров ⇒ 32×28 = 896.
+    // The reserve — one worst packet for each of 32 peers ⇒ 32×28 = 896.
     assert_eq!(PER_PEER_RESERVE, WORST_CHUNKS_BY_HAND);
     assert_eq!(BLE_OUTBOUND_QUEUE_DEPTH, QUEUE_DEPTH_BY_HAND);
     assert_eq!(MAX_BLE_PEERS * WORST_CHUNKS_BY_HAND, QUEUE_DEPTH_BY_HAND);
@@ -87,7 +87,7 @@ async fn one_packet_at_the_worst_legal_mtu_claims_a_named_share_of_the_shared_qu
         .await
         .expect("пустая очередь обязана принять пакет");
 
-    // Справка об исполнении: считаем реально уехавшие чанки, а не «не упало».
+    // Execution evidence: we count the chunks that actually went out, not "did not crash".
     let mut queued = 0usize;
     while let Ok(Some(out)) =
         tokio::time::timeout(Duration::from_millis(200), outbound_rx.recv()).await
@@ -97,39 +97,39 @@ async fn one_packet_at_the_worst_legal_mtu_claims_a_named_share_of_the_shared_qu
     }
     assert_eq!(queued, WORST_CHUNKS_BY_HAND);
 
-    // Собственно граница: худший законный пакет обязан помещаться в долю
-    // ОДНОГО пира при полном составе соседей. Не поместись он — резерв стал бы
-    // запретом слать, а не гарантией места.
+    // The actual bound: the worst legal packet must fit into the share of
+    // ONE peer with the full set of neighbours. If it did not fit, the reserve would become
+    // a ban on sending rather than a guarantee of room.
     assert!(
         queued <= PER_PEER_RESERVE,
         "худший пакет {queued} чанков не влезает в долю пира {PER_PEER_RESERVE}"
     );
 }
 
-/// Резерв: **ни один сосед не теряет кадр из-за чужого MTU**.
+/// The reserve: **no neighbour loses a frame because of another's MTU**.
 ///
-/// Прибор: три пира, один broadcast, очередь никто не драйнит (радио молчит —
-/// это и есть худший законный случай). Считается, скольким пирам кадр реально
-/// уехал, а не «не упало».
+/// Instrument: three peers, one broadcast, no one drains the queue (the radio is silent —
+/// this is precisely the worst legal case). It counts to how many peers the frame really
+/// went out, not "did not crash".
 ///
-/// До резерва этот же прибор на этой же сцене давал **2 из 3** (56 из 64 мест
-/// занимали первые двое, третьему нужно было ещё 28) — замер 2026-09-01, он и
-/// был красной рукой этой правки.
+/// Before the reserve, the same instrument on this same scene gave **2 of 3** (56 of 64 slots
+/// were taken by the first two, the third needed 28 more) — measurement of 2026-09-01; it was
+/// the red arm of this fix.
 ///
-/// Контрфактная рука обязательна и стоит рядом: та же тройка при дефолтном
-/// MTU. Она отделяет «резерв работает» от «просто стало больше мест»: числа
-/// чанков в очереди у рук РАЗНЫЕ (84 против 9), то есть сцена различает MTU, а
-/// вырожденный «всем всегда да» удовлетворил бы обе одинаково.
+/// A counterfactual arm is mandatory and stands next to it: the same trio at the default
+/// MTU. It separates "the reserve works" from "there are simply more slots": the
+/// chunk counts in the queue differ between the arms (84 vs 9): the scene tells MTUs apart, while a
+/// degenerate "always yes to everyone" would satisfy both equally.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_connected_peer_keeps_its_reserved_share_of_the_queue() {
-    /// При дефолтном MTU 185 тот же пакет — 3 чанка.
+    /// At the default MTU 185 the same packet is 3 chunks.
     const DEFAULT_CHUNKS_PER_PACKET: usize = 3;
     assert_eq!(
         PACKET_LEN.div_ceil(DEFAULT_BLE_MTU as usize - HEADER_SIZE),
         DEFAULT_CHUNKS_PER_PACKET
     );
 
-    // Рука 1: худший законный MTU — тот самый случай, на котором ломалось.
+    // Arm 1: the worst legal MTU — exactly the case on which it broke.
     let (sent_worst, queued_worst, dropped_worst) = broadcast_to_three(MIN_BLE_MTU).await;
     assert_eq!(
         sent_worst, 3,
@@ -142,7 +142,7 @@ async fn every_connected_peer_keeps_its_reserved_share_of_the_queue() {
     );
     assert_eq!(dropped_worst, 0, "обделённых быть не должно");
 
-    // Рука 2 (контрфакт): тот же пакет, те же три пира, дефолтный MTU.
+    // Arm 2 (counterfactual): the same packet, the same three peers, default MTU.
     let (sent_default, queued_default, dropped_default) = broadcast_to_three(DEFAULT_BLE_MTU).await;
     assert_eq!(
         sent_default, 3,
@@ -152,11 +152,11 @@ async fn every_connected_peer_keeps_its_reserved_share_of_the_queue() {
     assert_eq!(dropped_default, 0);
 }
 
-/// Поднять транспорт с тремя пирами одного `mtu`, разослать один пакет и
-/// вернуть `(кому уехало, сколько чанков в очереди, сколько дропов)`.
+/// Raise a transport with three peers of one `mtu`, broadcast one packet, and
+/// return `(to whom it went, how many chunks are in the queue, how many drops)`.
 ///
-/// Очередь драйнится **после** broadcast'а: во время него радио обязано
-/// молчать, иначе мерился бы темп слива, а не доля очереди.
+/// The queue is drained **after** the broadcast: during it the radio must
+/// stay silent, otherwise what would be measured is the drain pace, not the queue share.
 async fn broadcast_to_three(mtu: u16) -> (usize, usize, u64) {
     let (handle, port) = start_ble_transport();
     let BleRadioPort {
@@ -198,35 +198,35 @@ async fn broadcast_to_three(mtu: u16) -> (usize, usize, u64) {
     (sent, queued, handle.dropped_frames())
 }
 
-/// **Цена резерва, названная числом.** Резерв обязан стоить потолка суммарных
-/// доставок — иначе это не резерв, а просто увеличенная очередь.
+/// **The price of the reserve, named as a number.** The reserve must cost the ceiling of total
+/// deliveries — otherwise it is not a reserve, but just an enlarged queue.
 ///
-/// Сцена подобрана так, чтобы цена была видна ОДНИМ прогоном, без второй
-/// сборки: два соседа с РАЗНЫМ аппетитом. `slow` на минимальном MTU берёт 28
-/// мест за кадр, `fast` на максимальном — 1. Доля у обоих одна и та же
-/// (`BLE_OUTBOUND_QUEUE_DEPTH / 2` = 448), поэтому `slow` выбирает свою за
-/// 16 кадров, а `fast` за те же 16 кадров тратит 16 мест.
+/// The scene is chosen so that the price is visible in ONE run, without a second
+/// build: two neighbours with DIFFERENT appetites. `slow` at minimum MTU takes 28
+/// slots per frame, `fast` at maximum MTU — 1. The share is the same for both
+/// (`BLE_OUTBOUND_QUEUE_DEPTH / 2` = 448), so `slow` fills its own in
+/// 16 frames, while `fast` spends 16 slots over the same 16 frames.
 ///
-/// Дальше и лежит цена: на 17-м кадре `slow` получает отказ, **хотя в очереди
-/// свободно больше, чем ему нужно**. Без резерва этот кадр уехал бы — потолок
-/// `slow` был бы 896/28 = 32 кадра вместо 16. Ровно за это заплачено, и
-/// заплачено сознательно.
+/// Further on lies the price: at frame 17 `slow` gets a refusal, **although the queue has
+/// more free than it needs**. Without the reserve this frame would have gone out — the ceiling
+/// of `slow` would be 896/28 = 32 frames instead of 16. That is what was paid for, and
+/// it was paid knowingly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_reserve_costs_the_ceiling_and_the_number_is_named() {
     const SLOW: [u8; ADDRESS_LEN] = [0xD4; ADDRESS_LEN];
     const FAST: [u8; ADDRESS_LEN] = [0xE5; ADDRESS_LEN];
-    /// Доля при двух подключённых соседях.
+    /// The share with two connected neighbours.
     const SHARE_OF_TWO: usize = QUEUE_DEPTH_BY_HAND / 2;
-    /// Сколько худших кадров помещается в долю: 448 / 28.
+    /// How many worst-case frames fit into the share: 448 / 28.
     const SLOW_CEILING_UNDER_RESERVE: usize = SHARE_OF_TWO / WORST_CHUNKS_BY_HAND;
-    /// Сколько их уехало бы, будь потолком вся очередь: 896 / 28.
+    /// How many of them would have gone out, had the whole queue been the ceiling: 896 / 28.
     const SLOW_CEILING_WITHOUT_RESERVE: usize = QUEUE_DEPTH_BY_HAND / WORST_CHUNKS_BY_HAND;
 
     assert_eq!(SHARE_OF_TWO, 448);
     assert_eq!(SLOW_CEILING_UNDER_RESERVE, 16);
     assert_eq!(SLOW_CEILING_WITHOUT_RESERVE, 32);
-    // На максимальном MTU пакет — один чанк; без этого «аппетиты разные» было
-    // бы словом, а не свойством сцены.
+    // At maximum MTU a packet is one chunk; without this, "the appetites differ" would be
+    // a word, not a property of the scene.
     assert_eq!(PACKET_LEN.div_ceil(MAX_BLE_MTU as usize - HEADER_SIZE), 1);
 
     let (handle, port) = start_ble_transport();
@@ -248,8 +248,8 @@ async fn the_reserve_costs_the_ceiling_and_the_number_is_named() {
     }
     assert_eq!(handle.peer_count().await, 2, "сцена не собралась");
 
-    // Радио молчит весь цикл: очередь между кадрами не пустеет, а именно это и
-    // делает резерв наблюдаемым.
+    // The radio is silent the whole cycle: the queue does not empty between frames, and this
+    // is precisely what makes the reserve observable.
     let mut rounds_with_both = 0usize;
     let mut first_partial_round = None;
     for round in 1..=SLOW_CEILING_UNDER_RESERVE + 1 {
@@ -261,8 +261,8 @@ async fn the_reserve_costs_the_ceiling_and_the_number_is_named() {
         }
     }
 
-    // Справка об исполнении: цикл реально прогнал столько кадров, сколько
-    // обещал, и отказ случился НЕ на первом.
+    // Execution evidence: the cycle really ran as many frames as it promised, and the refusal
+    // happened NOT on the first one.
     assert_eq!(
         rounds_with_both, SLOW_CEILING_UNDER_RESERVE,
         "оба пира получали кадр ровно пока хватало доли slow'а"
@@ -273,7 +273,7 @@ async fn the_reserve_costs_the_ceiling_and_the_number_is_named() {
         "на 17-м кадре обязан отказать ровно один пир — slow, выбравший долю"
     );
 
-    // И вот цена: сколько мест стояло свободными в момент отказа.
+    // And here is the price: how many slots stood free at the moment of refusal.
     let mut queued_slow = 0usize;
     let mut queued_fast = 0usize;
     while let Ok(Some(out)) =
@@ -303,6 +303,6 @@ async fn the_reserve_costs_the_ceiling_and_the_number_is_named() {
          кадру нужно {WORST_CHUNKS_BY_HAND} — если места не хватало, отказал бы и \
          прежний код, и резерв тут ни при чём"
     );
-    // Потолок slow'а срезан ВДВОЕ — это и есть заплаченное.
+    // slow's ceiling is halved — and that is what was paid.
     assert_eq!(SLOW_CEILING_WITHOUT_RESERVE / SLOW_CEILING_UNDER_RESERVE, 2);
 }

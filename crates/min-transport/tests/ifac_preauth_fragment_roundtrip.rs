@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-//! ПРИЁМКА лечения `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: preauth-фрагмент
-//! переживает свой собственный IFAC-сегмент.
+//! ACCEPTANCE of the fix for `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: a preauth fragment
+//! survives its own IFAC segment.
 //!
-//! **Чем этот файл был.** Замером дефекта: `wrap_outbound` ставит бит
-//! IFAC-обёртки безусловно (`raw[0] | 0x80`, `ifac.rs:154`), а `unwrap_inbound`
-//! снимает его так же безусловно (`unmasked[0] & 0x7F`, `:213`). Для кадра, у
-//! которого бит стоял ИЗНАЧАЛЬНО, это не круговая операция: маркер `0xFF`
-//! восстанавливался как `0x7F`, подпись считалась уже по другим байтам, токен
-//! не сходился, и кадр гиб внутри своего же сегмента. Замер: **0 фрагментов
-//! из 3** с сегментом против 3 из 3 без него.
+//! **What this file used to be.** A measurement of the defect: `wrap_outbound` sets the bit
+//! of the IFAC wrapper unconditionally (`raw[0] | 0x80`, `ifac.rs:154`), and `unwrap_inbound`
+//! clears it just as unconditionally (`unmasked[0] & 0x7F`, `:213`). For a frame that
+//! had the bit set ORIGINALLY, this is not a round-trip operation: the marker `0xFF`
+//! was restored as `0x7F`, the signature was computed over other bytes already, the token
+//! did not match, and the frame died inside its own segment. Measurement: **0 fragments
+//! of 3** with a segment versus 3 of 3 without it.
 //!
-//! **Что изменилось.** Ветка C: маркер переехал на `0x0A` (бита 7 нет), а
-//! различитель pre-auth стал двойным — маркер И структурные нули заголовка
-//! (`preauth_frag::header_high_bytes_are_free`). IFAC не тронут ни одной
-//! строкой, поэтому гейт чужого сегмента и golden-векторы остались зелёными.
-//! Замер после лечения: **3 из 3** с сегментом.
+//! **What changed.** Branch C: the marker moved to `0x0A` (no bit 7), and
+//! the pre-auth discriminator became double — the marker AND the structural zeros of the header
+//! (`preauth_frag::header_high_bytes_are_free`). IFAC was not touched by a single
+//! line, so the foreign-segment gate and the golden vectors stayed green.
+//! Measurement after the fix: **3 of 3** with a segment.
 //!
-//! Рука осталась сквозной — настоящие `serve` и `connect_persistent`,
-//! настоящий сокет, боевой `PreauthFragmenter` и боевой marker-байт
-//! (`min_node::pq_link::frame_fragment`). Две руки, обе читаются, различаются
-//! РОВНО одним: есть ли у обеих сторон IFAC-сегмент. В каждой руке —
-//! положительный контроль тем же сокетом, иначе «доехало» неотличимо от
-//! «сокет работал».
+//! The arm stayed end-to-end — the real `serve` and `connect_persistent`,
+//! a real socket, the production `PreauthFragmenter` and the production marker byte
+//! (`min_node::pq_link::frame_fragment`). Two arms, both read, differ
+//! by EXACTLY one thing: whether both sides have an IFAC segment. In each arm —
+//! a positive control over the same socket, otherwise "arrived" is indistinguishable from
+//! "the socket worked".
 
-// Печать — назначение файла (замерный стенд), а не отладочный след.
+// Printing is the purpose of the file (a measurement rig), not a debug trace.
 #![allow(clippy::print_stdout)]
 
 use std::time::Duration;
@@ -34,7 +34,7 @@ use min_transport::preauth_frag::PreauthFragmenter;
 use min_transport::tcp_client::{connect_persistent, PREAUTH_FRAG_MARKER};
 use min_transport::{serve, IfacContext, IncomingPacket, ServerEvent};
 
-/// Столько фрагментов даёт `PAYLOAD` при `MTU`.
+/// How many fragments `PAYLOAD` gives at `MTU`.
 const FRAGMENTS: usize = 3;
 const MTU: usize = 400;
 const PAYLOAD: usize = 900;
@@ -43,8 +43,8 @@ fn seg(name: &str) -> IfacContext {
     IfacContext::new(Some(name), Some("pw"), 16)
 }
 
-/// Боевые байты фрагмента: тот же `PreauthFragmenter`, что зовёт
-/// `min_node::pq_link::frame_fragment`, плюс marker-байт впереди.
+/// Production fragment bytes: the same `PreauthFragmenter` that calls
+/// `min_node::pq_link::frame_fragment`, plus the marker byte in front.
 fn framed_fragments() -> Vec<Vec<u8>> {
     PreauthFragmenter::new(MTU)
         .fragment([9u8; 16], &vec![0xA7u8; PAYLOAD])
@@ -64,13 +64,13 @@ struct Arm {
     other: usize,
 }
 
-/// Послать `FRAGMENTS` фрагментов и один announce-контроль через настоящий
-/// TCP; вернуть, что увидел приёмник.
+/// Send `FRAGMENTS` fragments and one announce control via the real
+/// TCP; return what the receiver saw.
 ///
-/// Контроль идёт ПОСЛЕДНИМ и по тому же сокету: поток TCP упорядочен, а
-/// сервер разбирает кадры по одному, поэтому его приход означает, что все
-/// фрагменты выше уже дообработаны. Без него ноль фрагментов был бы
-/// неотличим от «сокет не доехал».
+/// The control goes LAST and over the same socket: the TCP stream is ordered, and
+/// the server parses frames one by one, so its arrival means that all
+/// the fragments above have already been processed. Without it, zero fragments would be
+/// indistinguishable from "the socket did not deliver".
 async fn arm(server_ifac: Option<IfacContext>, client_ifac: Option<IfacContext>) -> Arm {
     let mut server = serve("127.0.0.1:0", server_ifac).await.expect("serve bind");
     let addr = server.local_addr.to_string();

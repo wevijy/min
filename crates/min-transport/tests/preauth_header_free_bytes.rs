@@ -1,40 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Страж второй половины различителя pre-auth фрагмента.
+//! Guard of the second half of the pre-auth fragment discriminator.
 //!
-//! После `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` маркер `PREAUTH_FRAG_MARKER`
-//! переехал с `0xFF` на `0x0A`, потому что бит 7 первого байта принадлежит
-//! IFAC-обёртке и она его не возвращает. Цена переезда: маркер перестал быть
-//! структурно невозможным `flags`-байтом — `PacketFlags::pack` биективно
-//! накрывает все 128 значений `0x00..0x7F`, свободных среди них нет. Поэтому
-//! различитель стал двойным: маркер И нулевые старшие байты `seq`/`total`
+//! After `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` the `PREAUTH_FRAG_MARKER`
+//! moved from `0xFF` to `0x0A`, because bit 7 of the first byte belongs to
+//! the IFAC wrapper and it does not give it back. The price of the move: the marker stopped being
+//! a structurally impossible `flags` byte — `PacketFlags::pack` bijectively
+//! covers all 128 values `0x00..0x7F`, none of them is free. Therefore
+//! the discriminator became double: the marker AND the zero high bytes of `seq`/`total`
 //! (`preauth_frag::header_high_bytes_are_free`).
 //!
-//! **Этот файл сторожит вторую половину.** Она держится не на договорённости,
-//! а на клампах приёмника (`MAX_FRAGMENTS` = 64, `SeqOutOfRange`,
-//! `TooManyFragments`): пока они стоят, оба значения влезают в младший байт, и
-//! занять старший снаружи нельзя. Ослабнет любой из клампов — покраснеет
-//! соответствующая половина, и это сигнал, что различитель `try_parse_packet`
-//! начал пропускать чужое.
+//! **This file guards the second half.** It holds not on an agreement,
+//! but on the receiver's clamps (`MAX_FRAGMENTS` = 64, `SeqOutOfRange`,
+//! `TooManyFragments`): while they stand, both values fit into the low byte, and
+//! the high one cannot be occupied from outside. If any of the clamps weakens — the
+//! corresponding half will turn red, and this is a signal that the `try_parse_packet` discriminator
+//! has started letting foreign data through.
 //!
-//! Первым прогоном эти же руки служили прибором выбора ветки лечения:
-//! пред-регистрация читала «все нули ⇒ место есть ⇒ идём веткой C, не трогая
-//! IFAC». Обе руки были зелёными, ветка выбрана.
+//! In the first run these same arms served as an instrument for choosing the fix branch:
+//! the pre-registration read "all zeros ⇒ there is room ⇒ go with branch C, not touching
+//! IFAC". Both arms were green, the branch was chosen.
 //!
-//! Обе руки несут счётчик рассмотренного: ноль проверенных фрагментов обязан
-//! читаться как «прибор не работал», а не как «нарушений нет».
+//! Both arms carry a counter of what was examined: zero verified fragments must
+//! read as "the instrument did not work", not as "there are no violations".
 
 use min_transport::preauth_frag::{
     FragError, PreauthFragmenter, PreauthReassembler, HEADER_SIZE, HS_ID_LEN, MAX_FRAGMENTS,
 };
 
-/// Смещения старших байтов `seq` и `total` внутри фрагмента.
+/// Offsets of the high bytes of `seq` and `total` within the fragment.
 const SEQ_HI: usize = HS_ID_LEN;
 const TOTAL_HI: usize = HS_ID_LEN + 2;
 
-/// Производящая половина: ни один ВЫПУЩЕННЫЙ фрагмент не ставит старшие байты.
+/// The producing half: no EMITTED fragment sets the high bytes.
 ///
-/// Перебор идёт по числу фрагментов от 1 до `MAX_FRAGMENTS` включительно —
-/// то есть по всему легальному диапазону, а не по паре примеров.
+/// The enumeration runs over the number of fragments from 1 to `MAX_FRAGMENTS` inclusive —
+/// that is, over the whole legal range, not over a couple of examples.
 #[test]
 fn every_emitted_fragment_leaves_both_header_high_bytes_zero() {
     let fragmenter = PreauthFragmenter::new(64);
@@ -45,7 +45,7 @@ fn every_emitted_fragment_leaves_both_header_high_bytes_zero() {
     let mut nonzero = Vec::new();
 
     for num_fragments in 1..=MAX_FRAGMENTS as usize {
-        // Ровно `num_fragments` фрагментов: последний непуст.
+        // Exactly `num_fragments` fragments: the last one is non-empty.
         let payload = vec![0x5Au8; (num_fragments - 1) * payload_size + 1];
         let fragments = fragmenter.fragment(hs_id, &payload);
         assert_eq!(
@@ -62,8 +62,8 @@ fn every_emitted_fragment_leaves_both_header_high_bytes_zero() {
         }
     }
 
-    // Справка об исполнении: сумма 1+2+…+64. Без неё «нарушений нет»
-    // неотличимо от «цикл не крутился».
+    // Execution proof: the sum 1+2+…+64. Without it "no violations"
+    // is indistinguishable from "the loop did not spin".
     let expected = MAX_FRAGMENTS as usize * (MAX_FRAGMENTS as usize + 1) / 2;
     assert_eq!(
         examined, expected,
@@ -76,11 +76,11 @@ fn every_emitted_fragment_leaves_both_header_high_bytes_zero() {
     );
 }
 
-/// Приёмная половина: ненулевой старший байт не может дойти до буфера ни при
-/// каком входе, потому что подразумевает `seq` либо `total` ≥ 256 > 64.
+/// The receiving half: a non-zero high byte cannot reach the buffer under any
+/// input, because it implies `seq` or `total` ≥ 256 > 64.
 ///
-/// Это и делает место свободным **структурно**: его нельзя занять снаружи,
-/// пока стоят клампы `TooManyFragments` и `SeqOutOfRange`.
+/// This is what makes the place free **structurally**: it cannot be occupied from outside,
+/// while the `TooManyFragments` and `SeqOutOfRange` clamps stand.
 #[test]
 fn receiver_rejects_every_fragment_that_uses_the_header_high_bytes() {
     let hs_id = [0x11u8; HS_ID_LEN];
@@ -88,12 +88,12 @@ fn receiver_rejects_every_fragment_that_uses_the_header_high_bytes() {
     let mut examined = 0usize;
     let mut accepted = Vec::new();
 
-    // Перебор старшего байта целиком: 1..=255 для каждой из двух позиций.
+    // Enumerate the high byte in full: 1..=255 for each of the two positions.
     for hi in 1..=u8::MAX {
         for pos in [SEQ_HI, TOTAL_HI] {
             let mut frag = vec![0u8; HEADER_SIZE + 4];
             frag[..HS_ID_LEN].copy_from_slice(&hs_id);
-            // Валидная база: seq = 0, total = 1 — сама по себе принимается.
+            // A valid base: seq = 0, total = 1 — it is accepted by itself.
             frag[HS_ID_LEN + 1] = 0;
             frag[HS_ID_LEN + 3] = 1;
             frag[pos] = hi;
@@ -118,8 +118,8 @@ fn receiver_rejects_every_fragment_that_uses_the_header_high_bytes() {
         accepted.len()
     );
 
-    // Положительный контроль: прибор умеет и принимать, иначе «всё отвергнуто»
-    // означало бы сломанный вход, а не сторожащие клампы.
+    // Positive control: the instrument can also accept, otherwise "everything rejected"
+    // would mean a broken input, not the guarding clamps.
     let mut control = PreauthReassembler::new();
     let mut ok = vec![0u8; HEADER_SIZE + 4];
     ok[..HS_ID_LEN].copy_from_slice(&hs_id);

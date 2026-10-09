@@ -1,45 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `IFAC-AMPLIFIER` — замер ДО кода, пересчёт от актуального потолка кадра.
+//! `IFAC-AMPLIFIER` — a measurement BEFORE the code, recomputed from the current frame cap.
 //!
-//! Реконструирует метод замера 2026-08-23 (guard-cost vs full-verify-cost
-//! через `apply_inbound`) на кадрах у ГРАНИЦЫ текущего `IFAC_MAX_FRAME_LEN`
-//! (`ifac.rs:71`, 255*32=8160 Б), а не только 19/500 Б, как раньше — старый
-//! замер был слеп по обе стороны от порога `IFAC-OVERSIZE-FRAME-PANICS-HKDF`
+//! Reconstructs the measurement method of 2026-08-23 (guard-cost vs full-verify-cost
+//! via `apply_inbound`) on frames at the BOUNDARY of the current `IFAC_MAX_FRAME_LEN`
+//! (`ifac.rs:71`, 255*32=8160 B), not only 19/500 B as before — the old
+//! measurement was blind on both sides of the `IFAC-OVERSIZE-FRAME-PANICS-HKDF` threshold
 //! (the earlier instrument is not in the tree — its 25.8/29.3 µs were
 //! recorded without a committed probe).
 //!
-//! Оставлен в дереве (не одноразовый скрипт) — тем же приёмом, что
-//! `min-sim/examples/ifac_amplification.rs`: числа, на которые опирается
+//! Kept in the tree (not a one-off script) — by the same method as
+//! `min-sim/examples/ifac_amplification.rs`: the numbers the
 //! `IFAC_VERIFY_BUDGET_CAPACITY` (`crates/min-transport/src/ifac.rs`),
-//! обязаны оставаться воспроизводимыми, а не жить только в отчёте агента.
+//! design relies on must stay reproducible, not live only in an agent's report.
 //!
-//! # Что замерено (эта машина, `--release`, медиана 20 000 вызовов, ГОРЯЧО)
+//! # What was measured (this machine, `--release`, median of 20 000 calls, HOT)
 //!
-//! Абсолютные µs — машинно-зависимы (не совпадают с 2026-08-23 дословно,
-//! порядок величины и ФОРМА — совпадают, это и проверяется). Форма ГЛАВНОЕ:
-//! старый вывод «цена кадра почти плоская» был снят только на 19→500 Б (рост
-//! 26×, +13%) и НЕ РАСПРОСТРАНЯЕТСЯ на границу 8160 Б — там HKDF-expand
-//! (255 блоков HMAC-SHA256 против 1 на 19 Б) начинает доминировать:
+//! Absolute µs are machine-dependent (they do not match 2026-08-23 verbatim,
+//! the order of magnitude and the SHAPE match, and that is what is checked).
+//! The shape is the MAIN point:
+//! the old conclusion "the cost of a frame is almost flat" was taken only on 19→500 B (growth
+//! 26×, +13%) and DOES NOT EXTEND to the 8160 B boundary — there HKDF-expand
+//! (255 HMAC-SHA256 blocks against 1 at 19 B) starts to dominate:
 //!
-//! | кадр | full-verify | guard-only |
+//! | frame | full-verify | guard-only |
 //! |---|---|---|
-//! | 19 Б   | 10.3 µs | 30 нс (короткий) |
-//! | 500 Б  | 13.2 µs | — |
-//! | 8160 Б (потолок) | 57.1 µs | 30 нс (high-bit на макс. длине) |
+//! | 19 B    | 10.3 µs | 30 ns (short) |
+//! | 500 B   | 13.2 µs | — |
+//! | 8160 B (cap) | 57.1 µs | 30 ns (high bit at max length) |
 //!
-//! Усиление дешёвый-гейт→дорогая-проверка: **344×** на 19 Б, **1903×** на
-//! потолке (было «≈2300×» на 500 Б при старом приборе — тот же порядок
-//! величины, другая машина). На-байт-атакующего: 542.6 нс/Б (19 Б) против
-//! 7.0 нс/Б (8160 Б) — минимальный кадр в **77.5×** злее НА БАЙТ (было 23×);
-//! пропускная способность защитника — 96 993 max-cost-verify/с на малых
-//! кадрах, 17 514/с на кадрах у потолка (было «≈38.7 тыс./с» единой цифрой).
+//! Amplification cheap-gate→expensive-check: **344×** at 19 B, **1903×** at the
+//! cap (it was "≈2300×" at 500 B with the old instrument — the same order of
+//! magnitude, another machine). Per-byte attacker: 542.6 ns/B (19 B) against
+//! 7.0 ns/B (8160 B) — the minimal frame is **77.5×** nastier PER BYTE (it was 23×);
+//! the defender's throughput — 96 993 max-cost-verify/s on small
+//! frames, 17 514/s on frames at the cap (it was "≈38.7 thousand/s" as a single figure).
 //!
-//! `#[ignore]`: таймингованный прогон не место в обычном гейте (не проверяет
-//! инвариант, только печатает числа). Запуск:
+//! `#[ignore]`: a timing run is not a place for the ordinary gate (it does not check
+//! an invariant, it only prints numbers). Run:
 //! `cargo test -p min-transport --release --test ifac_cost_probe -- --ignored --nocapture`
 
-// Печать в stdout — назначение файла (замерный стенд), тем же приёмом, что
-// `min-sim/examples/ifac_amplification.rs` и `min-node/src/stamp.rs:186`.
+// Printing to stdout is the purpose of the file (a measurement rig), by the same method as
+// `min-sim/examples/ifac_amplification.rs` and `min-node/src/stamp.rs:186`.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::time::Instant;
@@ -54,7 +55,7 @@ fn ctx() -> IfacContext {
     IfacContext::new(Some("alpha"), Some("pw"), IFAC_SIZE_BYTES)
 }
 
-/// Собрать обёрнутый (валидный) кадр заданной длины НА ПРОВОДЕ.
+/// Build a wrapped (valid) frame of the given length ON THE WIRE.
 fn wrapped_frame(wire_len: usize) -> Vec<u8> {
     let c = ctx();
     let raw_len = wire_len - IFAC_SIZE_BYTES;
@@ -62,9 +63,9 @@ fn wrapped_frame(wire_len: usize) -> Vec<u8> {
     apply_outbound(Some(&c), &raw).into_owned()
 }
 
-/// Медиана времени одного вызова `apply_inbound`, наносекунды.
-/// `builder` строит новый вход на каждую итерацию (frame потребляется по
-/// значению), `black_box` не даёт компилятору выкинуть вызов.
+/// Median time of one `apply_inbound` call, in nanoseconds.
+/// `builder` builds a new input on every iteration (the frame is consumed by
+/// value), `black_box` stops the compiler from dropping the call.
 fn median_ns(mut builder: impl FnMut() -> Vec<u8>, c: &IfacContext) -> f64 {
     let mut samples = Vec::with_capacity(ITERS);
     for _ in 0..WARMUP {
@@ -88,17 +89,17 @@ fn median_ns(mut builder: impl FnMut() -> Vec<u8>, c: &IfacContext) -> f64 {
 fn ifac_cost_at_current_ceiling() {
     let c = ctx();
 
-    // ── guard-only cost: слишком короткий кадр (первый дешёвый страж) ──
+    // ── guard-only cost: a too-short frame (the first cheap guard) ──
     let guard_short_ns = median_ns(|| vec![0u8; 5], &c);
 
-    // ── guard-only cost: полноразмерный кадр без high-bit (третий страж,
-    //    после проверки длины <= IFAC_MAX_FRAME_LEN) ──
+    // ── guard-only cost: a full-size frame without the high bit (the third guard,
+    //    after the length check <= IFAC_MAX_FRAME_LEN) ──
     let mut max_wrapped = wrapped_frame(IFAC_MAX_FRAME_LEN);
-    max_wrapped[0] &= 0x7F; // снять high-bit
+    max_wrapped[0] &= 0x7F; // clear the high bit
     let guard_highbit_max_ns = median_ns(move || max_wrapped.clone(), &c);
 
-    // ── full verify cost на трёх точках: 19 Б (замер 2026-08-23), 500 Б
-    //    (тот же замер), IFAC_MAX_FRAME_LEN=8160 Б (актуальный потолок) ──
+    // ── full verify cost at three points: 19 B (measurement 2026-08-23), 500 B
+    //    (the same measurement), IFAC_MAX_FRAME_LEN=8160 B (the current cap) ──
     let full_19_ns = median_ns(|| wrapped_frame(19), &c);
     let full_500_ns = median_ns(|| wrapped_frame(500), &c);
     let full_max_ns = median_ns(|| wrapped_frame(IFAC_MAX_FRAME_LEN), &c);
@@ -126,7 +127,7 @@ fn ifac_cost_at_current_ceiling() {
     println!("throughput_per_core_max_fps={:.0}", 1e9 / full_max_ns);
     println!("MARKER_IFAC_COST_PROBE_END");
 
-    // Справка об исполнении: цикл реально исполнялся указанное число раз.
+    // Execution proof: the loop really ran the stated number of times.
     assert!(full_19_ns > 0.0);
     assert!(full_max_ns > 0.0);
 }

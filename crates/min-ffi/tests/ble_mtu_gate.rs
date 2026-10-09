@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `BLE-FFI-MTU-UNVALIDATED-PANIC-ABORT`: FFI-граница пропускала GATT-MTU
-//! соседа внутрь, не посмотрев на него.
+//! `BLE-FFI-MTU-UNVALIDATED-PANIC-ABORT`: the FFI boundary let a peer's GATT-MTU
+//! through without looking at it.
 //!
-//! Исходная гипотеза «MTU ≤ 5 из радио уронит процесс» была ОПРОВЕРГНУТА: оба
-//! Kotlin-пути своё значение зажимают (`BleRadioManager.negotiatedMtu` и
-//! `onMtuChanged` → `coerceIn(MIN_MTU, MAX_MTU)`). Осталось **место** стража:
-//! валидация держалась на дальней половине шва — `assert` в
-//! `BleFragmenter::new`, а release тогда стоял на `panic = "abort"`.
-//! Экспортированный `ble_peer_connected` зовут не только Kotlin-радио, и
-//! страж на входе стоит дешевле, чем доверие к чужому `coerceIn`.
+//! The original hypothesis "an MTU ≤ 5 from the radio will crash the process" was REFUTED: both
+//! Kotlin paths clamp their value (`BleRadioManager.negotiatedMtu` and
+//! `onMtuChanged` → `coerceIn(MIN_MTU, MAX_MTU)`). What remains is the **place** of the guard:
+//! validation relied on the far half of the seam: an `assert` in
+//! `BleFragmenter::new`, and release was then built with `panic = "abort"`.
+//! The exported `ble_peer_connected` is called not only by the Kotlin radio, and
+//! a guard at the entry is cheaper than trusting someone else's `coerceIn`.
 //!
-//! Различитель именно на границе: узел здесь не запущен, поэтому непроверенное
-//! значение доходит до `push_ble_inbound` и возвращает `NotRunning`. Отказ
-//! `InvalidArgument` может прийти ТОЛЬКО от проверки аргумента.
+//! The discriminator is exactly at the boundary: no node runs here, so an unchecked
+//! value reaches `push_ble_inbound` and returns `NotRunning`. A
+//! `InvalidArgument` refusal can come ONLY from the argument check.
 
 use min_ffi::{FfiError, NodeApi};
 use min_identity::ADDRESS_LEN;
@@ -43,7 +43,7 @@ fn the_ffi_border_refuses_an_mtu_outside_the_ble_range() {
         .unwrap();
 
     rt.block_on(async {
-        // Значения, на которых фрагментер паникует (payload ≤ 0), и соседние.
+        // Values on which the fragmenter panics (payload ≤ 0), and their neighbours.
         let refused: Vec<u16> = vec![0, 1, 5, 6, MIN_BLE_MTU - 1, MAX_BLE_MTU + 1, u16::MAX];
         let mut refusals = 0usize;
         for mtu in &refused {
@@ -55,11 +55,11 @@ fn the_ffi_border_refuses_an_mtu_outside_the_ble_range() {
                 other => panic!("MTU {mtu} прошёл границу: {other:?}"),
             }
         }
-        // Справка об исполнении: перебран весь список, а не первый элемент.
+        // Proof of execution: the whole list was iterated, not just the first element.
         assert_eq!(refusals, refused.len());
 
-        // Законные значения границу проходят и упираются уже в состояние узла
-        // (он не запущен) — то есть страж не «отказывает всем».
+        // Legitimate values pass the boundary and hit the node state
+        // (it is not running), i.e. the guard does not "refuse everyone".
         let accepted: Vec<u16> = vec![MIN_BLE_MTU, 185, MAX_BLE_MTU];
         let mut passed = 0usize;
         for mtu in &accepted {
@@ -72,9 +72,9 @@ fn the_ffi_border_refuses_an_mtu_outside_the_ble_range() {
     });
 }
 
-/// Литерал-трипвайр: граница диапазона обязана оставлять место под
-/// BLE-заголовок фрагмента. Тест сторожит ЧИСЛО, а не имя константы —
-/// иначе он последует за ней и от смены значения не покраснеет.
+/// A literal tripwire: the bounds of the range must leave room for the
+/// BLE header of the fragment. The test guards the NUMBER, not the constant's name,
+/// otherwise it would follow the constant and would not turn red when the value changes.
 #[test]
 fn the_accepted_floor_leaves_room_for_the_fragment_header() {
     assert_eq!(MIN_BLE_MTU, 23, "минимальный ATT_MTU по BLE-спеке");
