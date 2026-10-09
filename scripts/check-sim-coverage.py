@@ -78,8 +78,8 @@ def documented_zeros() -> set[str]:
             zeros.add(ctx)
     # Parsing the table is a mechanism too, and its silence is indistinguishable from "all zero".
     if seen < 20:
-        sys.exit(f"check-sim-coverage: разобрано лишь {seen} строк таблицы — "
-                 f"формат уехал, проверка недействительна")
+        sys.exit(f"check-sim-coverage: only {seen} table rows parsed — "
+                 f"the format drifted, the check is invalid")
     return zeros
 
 
@@ -91,7 +91,7 @@ def measure() -> dict[str, int]:
             ["cargo", "run", "-q", "-p", "min-sim", "--example", "run_scenario", "--", str(toml)],
             cwd=TREE, capture_output=True, text=True)
         if run.returncode != 0:
-            sys.exit(f"check-sim-coverage: сцена {toml.name} не прогналась:\n{run.stderr[-400:]}")
+            sys.exit(f"check-sim-coverage: scene {toml.name} did not run:\n{run.stderr[-400:]}")
         summary = json.loads((TREE / "target" / "sim-out" / "summary.json").read_text())
         for ctx, n in summary["transport"]["tx_by_ctx"].items():
             total[ctx] = total.get(ctx, 0) + n
@@ -100,18 +100,18 @@ def measure() -> dict[str, int]:
 
 def main() -> int:
     zeros = documented_zeros()
-    print(f"check-sim-coverage: {len(SCENARIOS)} сцен, {len(zeros)} клеток объявлены нулевыми")
+    print(f"check-sim-coverage: {len(SCENARIOS)} scenes, {len(zeros)} cells declared zero")
     measured = measure()
     broken = sorted((ctx, measured[ctx]) for ctx in zeros if measured.get(ctx, 0) > 0)
     if broken:
-        print("check-sim-coverage: таблица УСТАРЕЛА — эти клетки объявлены нулём, "
-              "а механизм исполняется:", file=sys.stderr)
+        print("check-sim-coverage: the table is STALE — these cells are declared zero, "
+              "but the mechanism runs:", file=sys.stderr)
         for ctx, n in broken:
-            print(f"    {ctx}: {n} передач", file=sys.stderr)
-        print("  Перемерить и обновить docs/sim-coverage-matrix.md "
-              "(§2 таблица и §3 объяснения нулей).", file=sys.stderr)
+            print(f"    {ctx}: {n} transmissions", file=sys.stderr)
+        print("  Re-measure and update docs/sim-coverage-matrix.md "
+              "(§2 table and §3 zero explanations).", file=sys.stderr)
         return 1
-    print(f"check-sim-coverage: все {len(zeros)} объявленных нулей — нули в замере")
+    print(f"check-sim-coverage: all {len(zeros)} declared zeros are zeros in the measurement")
     return 0
 
 

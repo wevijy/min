@@ -62,20 +62,20 @@ def main() -> int:
     found = read_lockfiles()
     if not found:
         print(
-            "check-maven-cve: gradle.lockfile не найден.\n"
-            "  Замок включается в android/build.gradle.kts и пишется прогоном:\n"
+            "check-maven-cve: gradle.lockfile not found.\n"
+            "  Locking is enabled in android/build.gradle.kts and written by running:\n"
             "    cd android && ./gradlew assembleDebug --write-locks",
             file=sys.stderr,
         )
         return 2
 
     coords = sorted(found)
-    print(f"check-maven-cve: {len(coords)} координат из {len(set().union(*found.values()))} lock-файлов")
+    print(f"check-maven-cve: {len(coords)} coordinates from {len(set().union(*found.values()))} lock files")
 
     try:
         results = query_osv(coords)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        print(f"check-maven-cve: OSV недоступен ({exc}) — проверка НЕ выполнена", file=sys.stderr)
+        print(f"check-maven-cve: OSV unavailable ({exc}) — the check was NOT performed", file=sys.stderr)
         return 2
 
     hits = 0
@@ -88,9 +88,9 @@ def main() -> int:
         print(f"  CVE  {name}:{version}  ->  {', '.join(ids)}   [{where}]")
 
     if hits:
-        print(f"check-maven-cve: находок {hits}", file=sys.stderr)
+        print(f"check-maven-cve: findings {hits}", file=sys.stderr)
         return 1
-    print("check-maven-cve: находок 0")
+    print("check-maven-cve: findings 0")
     return 0
 
 

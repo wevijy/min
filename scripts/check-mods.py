@@ -122,7 +122,7 @@ def main() -> int:
             if any(c in tracked for c in candidates):
                 continue
             if rev:
-                why = "нет в этом коммите"
+                why = "not in this commit"
             elif any(os.path.exists(c) for c in candidates):
                 why = "on disk but NOT in the index"
             else:

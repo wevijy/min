@@ -109,9 +109,9 @@ allow-wildcard-paths = true
 # Min is a civilian messenger. Reticulum as a protocol (Public Domain)
 # is reimplemented locally; python-rns is read as a specification.
 deny = [
-  { crate = "reticulum", reason = "zero-Beechat: реализуем протокол сами" },
+  { crate = "reticulum", reason = "zero-Beechat: we implement the protocol ourselves" },
   { crate = "reticulum-rs", reason = "zero-Beechat" },
-  { crate = "kaonic", reason = "zero-Beechat: тактическое радио" },
+  { crate = "kaonic", reason = "zero-Beechat: tactical radio" },
   { crate = "kaonic-commservice", reason = "zero-Beechat" },
   { crate = "rns-vpn-rs", reason = "zero-Beechat" },
   { crate = "rns-tun-rs", reason = "zero-Beechat" },
