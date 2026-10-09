@@ -14,17 +14,17 @@
 //! # Instrument (exists WITHOUT edits in the node)
 //!
 //! * **Which arm executed.** Both arms have their own log in `node.rs`: Resource —
-//! `info!` "group metadata went out as a Resource over a raised Link",
-//! chunking — `debug!` "group metadata chunked" with the `parts` field. Both
-//! are read by a `tracing` subscriber, as in `welcome_relay_cost.rs`. Without them
-//! a zero in the arm's frames is indistinguishable from "the arm never executed".
+//!   `info!` "group metadata went out as a Resource over a raised Link",
+//!   chunking — `debug!` "group metadata chunked" with the `parts` field. Both
+//!   are read by a `tracing` subscriber, as in `welcome_relay_cost.rs`. Without them
+//!   a zero in the arm's frames is indistinguishable from "the arm never executed".
 //! * **How many frames went onto the air.** `SummaryJson.transport.tx_by_ctx` —
-//! transmissions per mechanism, counted ONCE PER TRANSMISSION (broadcast = 1),
-//! i.e. exactly "packets", not "deliveries". Chunking lives in `Lxmf`
-//! (`CONTEXT_NONE`), Resource in `resource_*`.
+//!   transmissions per mechanism, counted ONCE PER TRANSMISSION (broadcast = 1),
+//!   i.e. exactly "packets", not "deliveries". Chunking lives in `Lxmf`
+//!   (`CONTEXT_NONE`), Resource in `resource_*`.
 //! * **Fan-out.** The number of meta objects sent by the owner is counted
-//! separately (the burst counter + the number of calls of each arm), so that
-//! the claim "the fan-out shrinks" is checked, not taken on faith.
+//!   separately (the burst counter + the number of calls of each arm), so that
+//!   the claim "the fan-out shrinks" is checked, not taken on faith.
 //!
 //! # Pre-registration of the reading (written BEFORE the first run)
 //!
@@ -32,18 +32,18 @@
 //! Ratio `Q = K / S`. The `ROADMAP.md` estimate claims `Q ≈ 14`.
 //!
 //! 1. **`Q >= 7`** (half the estimate and above) ⇒ the "14×" estimate by order of
-//! magnitude is CONFIRMED: Resource is indeed several times dearer, the number in
-//! `ROADMAP.md` may stay, with the multiplier refined by measurement.
+//!    magnitude is CONFIRMED: Resource is indeed several times dearer, the number in
+//!    `ROADMAP.md` may stay, with the multiplier refined by measurement.
 //! 2. **`Q <= 2`** ⇒ the "14×" estimate is REFUTED: the gap from 14 is not in the precision
-//! of the multiplier, but in the sign of the claim. The number from `ROADMAP.md` is subject to
-//! withdrawal, and together with it the argument "Resource is too expensive".
+//!    of the multiplier, but in the sign of the claim. The number from `ROADMAP.md` is subject to
+//!    withdrawal, and together with it the argument "Resource is too expensive".
 //! 3. **`2 < Q < 7`** ⇒ the estimate is overstated, but the direction is right: Resource
-//! is dearer, just not 14 times. The number is replaced by the measured one.
+//!    is dearer, just not 14 times. The number is replaced by the measured one.
 //! 4. **Arm did not execute** (its log counter = 0 on all seeds) ⇒ on this
-//! scene the ratio does NOT EXIST, and this is not zero: `Q` without a denominator or
-//! without a numerator is not a number. The outcome is honest and requires naming WHAT the scene
-//! lacks
-//! for the arm to execute.
+//!    scene the ratio does NOT EXIST, and this is not zero: `Q` without a denominator or
+//!    without a numerator is not a number. The outcome is honest and requires naming WHAT the scene
+//!    lacks
+//!    for the arm to execute.
 //!
 //! The thresholds 7 and 2 are named BEFORE the run. They were not tuned to the result: 7 is
 //! "the estimate is right at least by half", 2 is "Resource is not dearer than chunking by more
@@ -109,25 +109,25 @@
 //! # Limits of the measurement
 //!
 //! * **The scene is warm by construction.** `welcome_relay_mesh6` declares
-//! `workload = "none"`, there are no 1-1 sessions in it, and arm R is unreachable. This is
-//! a zero WITH PROOF OF EXECUTION, not "not visible": `R = 0` on all 20
-//! runs of the cold arms (`S-cold` and `ble-S-cold` × 5 seeds × 2 runs)
-//! with **136 434 node events considered**, and in the same runs
-//! arm S executed 1073 times. The counter "Resource `start_send` did not start"
-//! is also 0 there, i.e. the refusal is not a collision but the absence of a session.
-//! The warm-up (5 1-1 sends of the owner at seconds 20..28)
-//! is the only lever separating arm R from arm S.
+//!   `workload = "none"`, there are no 1-1 sessions in it, and arm R is unreachable. This is
+//!   a zero WITH PROOF OF EXECUTION, not "not visible": `R = 0` on all 20
+//!   runs of the cold arms (`S-cold` and `ble-S-cold` × 5 seeds × 2 runs)
+//!   with **136 434 node events considered**, and in the same runs
+//!   arm S executed 1073 times. The counter "Resource `start_send` did not start"
+//!   is also 0 there, i.e. the refusal is not a collision but the absence of a session.
+//!   The warm-up (5 1-1 sends of the owner at seconds 20..28)
+//!   is the only lever separating arm R from arm S.
 //! * **The address book is seeded** (`known_peers`, all 30 pairs) — this is a condition
-//! of ATTRIBUTION, not an ornament: the reply to a PQ-bundle request travels by the same
-//! Resource. With seeding `PqBundleReq = 0` in all arms, and the control
-//! arm gives **0 resource frames**, i.e. all `resource_*` in the warm arm
-//! belong to the meta. No subtraction was needed.
+//!   of ATTRIBUTION, not an ornament: the reply to a PQ-bundle request travels by the same
+//!   Resource. With seeding `PqBundleReq = 0` in all arms, and the control
+//!   arm gives **0 resource frames**, i.e. all `resource_*` in the warm arm
+//!   belong to the meta. No subtraction was needed.
 //! * **Both arms are measured in ONE run** of the warm scene (both execute there:
-//! R = 190, S = 120), not on two different scenes.
+//!   R = 190, S = 120), not on two different scenes.
 //! * **The payload of the arms differs by ~8%** (4334 B against 4014 B per object), so
-//! next to `Q` per object there is always `Q` per byte.
+//!   next to `Q` per object there is always `Q` per byte.
 //! * `SIM-DET-RNG`: runs of one binary do not coincide, so
-//! three runs are published, not one.
+//!   three runs are published, not one.
 //!
 //! # How to run
 //!

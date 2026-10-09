@@ -116,20 +116,20 @@ impl LinkModel {
     /// `latency_ms` and `bandwidth_bps` and will not move the zero by an inch.
     ///
     /// 1. **MTU, and it is first.** `SDU == LINK_MDU`, so `resource_part` on the
-    /// wire weighs 475 B (`HEADER_MINSIZE_LINK` 19 + `LINK_ENVELOPE_OVERHEAD`
-    /// 42 + `LINK_MDU` 414) against a 255 B frame, and with `MtuPolicy::Drop` it
-    /// dies in `net.rs` on the comparison `len > link.mtu`: BEFORE delay, bandwidth
-    /// and loss. Deterministic, no seed and no time. Measurement:
-    /// `mtu_drop` on the parts **101 of 101**, `ok` on the parts zero, although the
-    /// 187 B business card passes 30 times. The PQ bundle is built from the parts ⇒ it does not
-    /// move ⇒ `ctx.ratchet = 0`.
+    ///    wire weighs 475 B (`HEADER_MINSIZE_LINK` 19 + `LINK_ENVELOPE_OVERHEAD`
+    ///    42 + `LINK_MDU` 414) against a 255 B frame, and with `MtuPolicy::Drop` it
+    ///    dies in `net.rs` on the comparison `len > link.mtu`: BEFORE delay, bandwidth
+    ///    and loss. Deterministic, no seed and no time. Measurement:
+    ///    `mtu_drop` on the parts **101 of 101**, `ok` on the parts zero, although the
+    ///    187 B business card passes 30 times. The PQ bundle is built from the parts ⇒ it does not
+    ///    move ⇒ `ctx.ratchet = 0`.
     /// 2. **Capacity, and it is NOT MEASURED by this measurement.** `mtu_drop 101/101`
-    /// proves the first wall and says nothing about what lies behind it.
-    /// A counterfactual with exactly one lever swapped (`--set link.mtu=65536`,
-    /// the same 500 ms / 5 kbit/s / 5%) reveals that it exists: `Ratchet`
-    /// appears and takes 55.9% of the air, delivery is still 0.000, but now with
-    /// occupancy 59.5%, collisions 4.4% and 131 frames dropped out of 371.
-    /// This is a reading of the counterfactual scene, not of the combat preset.
+    ///    proves the first wall and says nothing about what lies behind it.
+    ///    A counterfactual with exactly one lever swapped (`--set link.mtu=65536`,
+    ///    the same 500 ms / 5 kbit/s / 5%) reveals that it exists: `Ratchet`
+    ///    appears and takes 55.9% of the air, delivery is still 0.000, but now with
+    ///    occupancy 59.5%, collisions 4.4% and 131 frames dropped out of 371.
+    ///    This is a reading of the counterfactual scene, not of the combat preset.
     pub fn preset_lora() -> Self {
         Self {
             latency_ms: 500,
