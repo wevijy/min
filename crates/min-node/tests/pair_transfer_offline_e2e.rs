@@ -40,13 +40,13 @@ async fn a_pair_body_from_an_unknown_sender_waits_with_its_held_message() {
 
 /// `alice_known`: B's store holds A's identity, so A's signature checks.
 async fn scene(alice_known: bool) {
-    let bob = PrivateIdentity::generate(); // B — офлайн-получатель (потом онлайн)
-    let alice = PrivateIdentity::generate(); // A — исходный отправитель конверта
+    let bob = PrivateIdentity::generate(); // B — the offline recipient (later online)
+    let alice = PrivateIdentity::generate(); // A — the original sender of the envelope
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let bob_dest = bob_lxmf.hash;
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
 
-    // Тело A→B — полный подписанный LXMF-wire (как строит sender в P3-C.2).
+    // The A→B body — the full signed LXMF wire (as the sender builds it in P3-C.2).
     let content = b"pq-offline-hello-from-alice".to_vec();
     let lxmf_raw = min_lxmf::build(&alice, bob_dest, 1_700.0, &content);
 
@@ -70,7 +70,7 @@ async fn scene(alice_known: bool) {
     .expect("seal to the live slot");
     let tid = min_lxmf::transient_id(&envelope);
 
-    // --- node-C: propagation-нода (server), pre-seeded ver=3 конвертом для B ---
+    // --- node-C: propagation node (server), pre-seeded with a ver=3 envelope for B ---
     let c_db = tmp_db("c");
     {
         let s = Store::open(&c_db, None).unwrap();
@@ -102,7 +102,7 @@ async fn scene(alice_known: bool) {
     };
     let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
 
-    // --- node-B: получатель (client). Store засеян identity A → verify пройдёт.
+    // --- node-B: recipient (client). Store seeded with identity A → verify will pass.
     if alice_known {
         let s = Store::open(&b_db, None).unwrap();
         s.known_dest_upsert(&KnownDest {
@@ -156,7 +156,7 @@ async fn scene(alice_known: bool) {
             "the held message does not go up"
         );
     } else {
-        // Ждём, пока B откроет ver=3 конверт и эмитит LxmfReceived с телом A→B.
+        // Wait until B opens the ver=3 envelope and emits LxmfReceived with the A→B body.
         let wait_recv = async {
             loop {
                 match evb_rx.recv().await {
