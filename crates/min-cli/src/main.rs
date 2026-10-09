@@ -44,7 +44,7 @@ use tracing_subscriber::EnvFilter;
 /// Canonical config path on desktop: `$XDG_CONFIG_HOME/min/config.toml`.
 fn xdg_config_path() -> Result<PathBuf> {
     let base =
-        dirs::config_dir().ok_or_else(|| anyhow::anyhow!("не удалось определить config dir"))?;
+        dirs::config_dir().ok_or_else(|| anyhow::anyhow!("failed to determine config dir"))?;
     Ok(base.join("min").join("config.toml"))
 }
 
@@ -52,7 +52,7 @@ fn xdg_config_path() -> Result<PathBuf> {
 #[command(
     name = "min",
     version,
-    about = "Min — privacy-first mesh-мессенджер (Шаг 1c CLI)"
+    about = "Min — privacy-first mesh messenger (Step 1c CLI)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -346,9 +346,9 @@ async fn main() -> Result<()> {
             }
             (None, None, true) => run_auto(identity, device, aspect, seconds, cfg.clone()).await,
             (None, None, false) => Err(anyhow::anyhow!(
-                "одно из --server, --listen или --auto обязательно"
+                "one of --server, --listen or --auto is required"
             )),
-            _ => unreachable!("clap conflicts_with_all предотвращает комбинации"),
+            _ => unreachable!("clap conflicts_with_all prevents combinations"),
         },
         Command::Send {
             identity,
@@ -380,7 +380,7 @@ async fn main() -> Result<()> {
 fn identity_path(name: &str) -> Result<PathBuf> {
     let base = dirs::config_dir()
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .context("не удалось определить config-директорию")?;
+        .context("failed to determine config directory")?;
     Ok(base.join("min").join(format!("{name}.identity")))
 }
 
@@ -526,7 +526,7 @@ fn load_or_create_tls_identity(name: &str, host: &str) -> Result<TlsIdentity> {
 fn store_path(name: &str) -> Result<PathBuf> {
     let base = dirs::config_dir()
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .context("не удалось определить config-директорию")?;
+        .context("failed to determine config directory")?;
     let dir = base.join("min").join(name);
     std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {}", dir.display()))?;
     Ok(dir.join("messages.db"))
@@ -541,9 +541,9 @@ fn check_mnemonic_sink(stdout_is_terminal: bool, allow_non_tty: bool) -> Result<
         return Ok(());
     }
     Err(anyhow::anyhow!(
-        "stdout не терминал: 12-словная мнемоника уехала бы в лог, \
-         а identity без неё не восстановить. Запустите в терминале либо \
-         передайте --allow-non-tty, если вывод пишется осознанно."
+        "stdout is not a terminal: the 12-word mnemonic would go to the log, \
+         and the identity cannot be restored without it. Run it in a terminal or \
+         pass --allow-non-tty if the output is written deliberately."
     ))
 }
 
@@ -552,7 +552,7 @@ fn identity_create(name: String, force: bool, allow_non_tty: bool) -> Result<()>
     let path = identity_path(&name)?;
     let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
     save_identity(&path, &id, force)
-        .with_context(|| format!("сохранение identity в {}", path.display()))?;
+        .with_context(|| format!("saving identity to {}", path.display()))?;
     println!("created identity: {}", id.public().hex_hash());
     println!("path: {}", path.display());
     // CLI = dev tool without a device DEK: sealed-entropy is NOT persisted
@@ -574,7 +574,7 @@ fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Resu
         Some(n) => {
             let path = identity_path(&n)?;
             let id = load_identity(&path)
-                .with_context(|| format!("загрузка identity из {}", path.display()))?;
+                .with_context(|| format!("loading identity from {}", path.display()))?;
             (id, format!("loaded from {}", path.display()))
         }
         None => (
@@ -615,10 +615,10 @@ fn node_link(
     cfg: &Config,
 ) -> Result<()> {
     if port == 0 {
-        anyhow::bail!("--port обязателен и должен быть в диапазоне 1..65535 (§3.8.2 п.1)");
+        anyhow::bail!("--port is required and must be in the range 1..65535 (§3.8.2 item 1)");
     }
     if host.trim().is_empty() {
-        anyhow::bail!("--host не может быть пустым");
+        anyhow::bail!("--host must not be empty");
     }
 
     let path = identity_path(&identity_name)?;
@@ -659,14 +659,14 @@ fn node_link(
     // on which stand A silently delivered nothing.
     if cfg.transport.mode != min_node::config::TransportMode::On {
         eprintln!(
-            "warning: transport.mode != \"on\" — узел не отдаёт path другим \
-             участникам, ссылка как rendezvous бесполезна (§3.8.8)"
+            "warning: transport.mode != \"on\" — the node does not serve the path to other \
+             peers, so the link is useless as a rendezvous (§3.8.8)"
         );
     }
     if !cfg.propagation.enabled {
         eprintln!(
-            "note: propagation.enabled = false — `id` в ссылку не включён \
-             (роль почтового узла выключена, §3.8.1)"
+            "note: propagation.enabled = false — `id` is not included in the link \
+             (the mailbox node role is disabled, §3.8.1)"
         );
     }
     Ok(())
@@ -739,10 +739,10 @@ fn parse_expect_id(raw: Option<String>) -> Result<Option<[u8; ADDRESS_LEN]>> {
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let bytes = hex::decode(&raw).context("--expect-id не hex")?;
+    let bytes = hex::decode(&raw).context("--expect-id is not hex")?;
     if bytes.len() != ADDRESS_LEN {
         anyhow::bail!(
-            "--expect-id должен быть {ADDRESS_LEN} байт ({} hex chars), получено {}",
+            "--expect-id must be {ADDRESS_LEN} bytes ({} hex chars), got {}",
             ADDRESS_LEN * 2,
             bytes.len()
         );
@@ -898,10 +898,10 @@ async fn run_client(
             Ok(responder) => info!(
                 id = %hex::encode(expect),
                 identity = %responder.hex_hash(),
-                "NET-RENDEZVOUS: узел подтверждён — id из ссылки совпал с ответившим"
+                "NET-RENDEZVOUS: node confirmed — the id from the link matched the responder"
             ),
             Err(e) => anyhow::bail!(
-                "узел не подтверждён: dest_hash {} из ссылки не ответил за {id_timeout:?}: {e}",
+                "node not confirmed: dest_hash {} from the link did not answer within {id_timeout:?}: {e}",
                 hex::encode(expect)
             ),
         }
@@ -1040,7 +1040,7 @@ async fn run_auto(
                 .with_context(|| format!("find link-local IPv6 on {name}"))?;
             vec![(name, addr, idx)]
         }
-        None => find_all_auto_interfaces().context("подобрать интерфейсы для AutoInterface")?,
+        None => find_all_auto_interfaces().context("pick interfaces for AutoInterface")?,
     };
 
     // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: the group comes from `[auto_iface]`, not from
@@ -1107,7 +1107,7 @@ fn format_propagation_stats(
 ) -> String {
     let oldest = match stats.oldest_received_at_ms {
         Some(ms) => ms.to_string(),
-        None => "-- (очередь пуста)".to_string(),
+        None => "-- (queue empty)".to_string(),
     };
     format!(
         "propagation queue\n\
@@ -1165,27 +1165,21 @@ async fn link_initiator(
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
 
-    let to_bytes = hex::decode(&to_hex).context("--to не hex")?;
+    let to_bytes = hex::decode(&to_hex).context("--to is not hex")?;
     if to_bytes.len() != ADDRESS_LEN {
-        anyhow::bail!(
-            "--to должен быть {ADDRESS_LEN} байт, получено {}",
-            to_bytes.len()
-        );
+        anyhow::bail!("--to must be {ADDRESS_LEN} bytes, got {}", to_bytes.len());
     }
     let mut to_dest = [0u8; ADDRESS_LEN];
     to_dest.copy_from_slice(&to_bytes);
 
-    let to_pub_bytes = hex::decode(&to_pub_hex).context("--to-pub не hex")?;
+    let to_pub_bytes = hex::decode(&to_pub_hex).context("--to-pub is not hex")?;
     if to_pub_bytes.len() != 64 {
-        anyhow::bail!(
-            "--to-pub должен быть 64 байта, получено {}",
-            to_pub_bytes.len()
-        );
+        anyhow::bail!("--to-pub must be 64 bytes, got {}", to_pub_bytes.len());
     }
     let mut to_pub_arr = [0u8; 64];
     to_pub_arr.copy_from_slice(&to_pub_bytes);
     PublicIdentity::from_bytes(&to_pub_arr)
-        .map_err(|e| anyhow::anyhow!("--to-pub не валидный PublicIdentity: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("--to-pub is not a valid PublicIdentity: {e}"))?;
 
     let built = build_direct_link_request(to_dest, to_pub_arr);
     let lr = built.lr;
@@ -1220,7 +1214,7 @@ async fn link_initiator(
     let lp = loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            anyhow::bail!("timeout: LRPROOF не получен за {timeout_secs} сек");
+            anyhow::bail!("timeout: LRPROOF not received within {timeout_secs} s");
         }
         let remaining = deadline - now;
         match client.recv_packet(remaining).await? {
@@ -1228,7 +1222,7 @@ async fn link_initiator(
             Some(IncomingPacket::LinkProof(lp)) => {
                 tracing::debug!(
                     received_link_id = %hex::encode(lp.link_id),
-                    "LP с чужим link_id, пропускаем (broadcast от responder'а на все peer'ы)"
+                    "LP with a foreign link_id, skipping (broadcast from the responder to all peers)"
                 );
             }
             Some(_) => continue, // announce/data — ignore
@@ -1275,7 +1269,7 @@ async fn link_initiator(
         .await
         .context("send link data")?;
     println!(
-        "link_msg    : {} bytes plaintext отправлено через Link",
+        "link_msg    : {} bytes plaintext sent via Link",
         plaintext.len()
     );
 
@@ -1296,10 +1290,10 @@ async fn send(
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
 
-    let to_bytes = hex::decode(&to_hex).context("--to не hex")?;
+    let to_bytes = hex::decode(&to_hex).context("--to is not hex")?;
     if to_bytes.len() != ADDRESS_LEN {
         anyhow::bail!(
-            "--to должен быть {ADDRESS_LEN} байт ({} hex chars), получено {}",
+            "--to must be {ADDRESS_LEN} bytes ({} hex chars), got {}",
             ADDRESS_LEN * 2,
             to_bytes.len()
         );
@@ -1492,11 +1486,11 @@ mod tests {
         assert!(report.contains(&hex::encode(link_id)), "link_id: {report}");
         assert!(
             !report.contains(&hex::encode(key)),
-            "session key утёк в stdout: {report}"
+            "session key leaked into stdout: {report}"
         );
         assert!(
             !report.contains(&hex::encode(&key[..8])),
-            "превью ключа утекло в stdout: {report}"
+            "key preview leaked into stdout: {report}"
         );
     }
 
@@ -1504,12 +1498,15 @@ mod tests {
     /// is made before generation: there is no way to recover the phrase after it.
     #[test]
     fn mnemonic_sink_refuses_non_tty() {
-        assert!(check_mnemonic_sink(true, false).is_ok(), "терминал");
-        assert!(check_mnemonic_sink(true, true).is_ok(), "терминал + флаг");
-        assert!(check_mnemonic_sink(false, true).is_ok(), "явное разрешение");
+        assert!(check_mnemonic_sink(true, false).is_ok(), "terminal");
+        assert!(check_mnemonic_sink(true, true).is_ok(), "terminal + flag");
+        assert!(
+            check_mnemonic_sink(false, true).is_ok(),
+            "explicit permission"
+        );
         assert!(
             check_mnemonic_sink(false, false).is_err(),
-            "не-TTY без --allow-non-tty обязан быть отказом"
+            "non-TTY without --allow-non-tty must be refused"
         );
     }
 
@@ -1542,7 +1539,7 @@ mod tests {
             oldest_received_at_ms: None,
         };
         let report = format_propagation_stats(false, 0, &stats);
-        assert!(report.contains("очередь пуста"), "{report}");
+        assert!(report.contains("queue empty"), "{report}");
     }
 
     // NET-RENDEZVOUS item 1: `min-cli node-link`.

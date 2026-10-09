@@ -252,10 +252,14 @@ mod tests {
         assert_eq!(
             unicast_discovery_port(DEFAULT_DISCOVERY_PORT),
             Some(29717),
-            "эталон слушает реверс на 29717 (`AutoInterface.py:173,256-269,482`); \
-             если число меняется — оно перестаёт сходиться с rnsd"
+            "the reference listens for the reverse on 29717 (`AutoInterface.py:173,256-269,482`); \
+             if the number changes, it stops matching rnsd"
         );
-        assert_eq!(unicast_discovery_port(u16::MAX), None, "за 65535 порта нет");
+        assert_eq!(
+            unicast_discovery_port(u16::MAX),
+            None,
+            "no port beyond 65535"
+        );
     }
 
     /// Golden — sha256("reticulum")[:32 hex] = first 16 bytes = eac4d70bfb1c16e45e39485e31e1f5cc.
@@ -337,16 +341,16 @@ mod tests {
         ];
         for a in accepted {
             let addr: Ipv6Addr = a.parse().unwrap();
-            assert!(is_link_neighbour_source(addr), "{a} обязан приниматься");
+            assert!(is_link_neighbour_source(addr), "{a} must be accepted");
         }
         for a in refused {
             let addr: Ipv6Addr = a.parse().unwrap();
-            assert!(!is_link_neighbour_source(addr), "{a} обязан отвергаться");
+            assert!(!is_link_neighbour_source(addr), "{a} must be rejected");
         }
         assert_eq!(
             accepted.len() + refused.len(),
             10,
-            "рассмотрено 10 источников: расхождение значит, что сцену урезали"
+            "10 sources examined: a mismatch means the scene was trimmed"
         );
     }
 

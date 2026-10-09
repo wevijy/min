@@ -485,7 +485,7 @@ mod tests {
         let entry = t.get(&dest.hash).unwrap();
         assert!(
             entry.is_pq_bound(),
-            "PQ-ключ пира не должен теряться от слим-визитки"
+            "a peer's PQ key must not be lost from a slim card"
         );
         assert_eq!(entry.identity_hash(), Some(dest.identity_hash));
         // The path fields were updated — the announce did its job.
@@ -576,22 +576,25 @@ mod tests {
         t.record_at(&a_ann, a.public(), t0);
         t.record_at(&b_ann, b.public(), t0 + Duration::from_secs(10));
         assert_eq!(t.len(), 2);
-        assert_eq!(t.evictions(), 0, "до переполнения эвиктов нет");
+        assert_eq!(t.evictions(), 0, "no evictions before overflow");
 
         // Inserting the third → cap exceeded → the oldest (a) is evicted.
         t.record_at(&c_ann, c.public(), t0 + Duration::from_secs(20));
-        assert_eq!(t.len(), 2, "cap соблюдён");
-        assert!(t.get(&a_dest.hash).is_none(), "oldest (a) вытеснена");
+        assert_eq!(t.len(), 2, "cap respected");
+        assert!(t.get(&a_dest.hash).is_none(), "oldest (a) evicted");
         assert!(t.get(&b_dest.hash).is_some());
         assert!(t.get(&c_dest.hash).is_some());
-        assert_eq!(t.evictions(), 1, "P0: вытеснение посчитано");
+        assert_eq!(t.evictions(), 1, "P0: eviction counted");
 
         // Refresh of the existing dest (b) — evicts nothing, the size stays the same.
         let b_ann2 = AnnouncePacket::build(&b, &b_dest, [1u8; 10], b"b-v2");
         t.record_at(&b_ann2, b.public(), t0 + Duration::from_secs(30));
         assert_eq!(t.len(), 2);
-        assert!(t.get(&c_dest.hash).is_some(), "c НЕ эвиктнут refresh'ем b");
-        assert_eq!(t.evictions(), 1, "refresh не инкрементит счётчик");
+        assert!(
+            t.get(&c_dest.hash).is_some(),
+            "c NOT evicted by the refresh of b"
+        );
+        assert_eq!(t.evictions(), 1, "refresh does not increment the counter");
     }
 
     #[test]
@@ -626,7 +629,7 @@ mod tests {
         assert!(t.remove(&a_dest.hash));
         assert_eq!(t.len(), 1);
         assert!(t.get(&a_dest.hash).is_none());
-        assert!(t.get(&b_dest.hash).is_some(), "сосед b нетронут");
+        assert!(t.get(&b_dest.hash).is_some(), "neighbour b untouched");
         // Idempotent: a repeated remove → false, the size does not change.
         assert!(!t.remove(&a_dest.hash));
         assert_eq!(t.len(), 1);
@@ -660,21 +663,27 @@ mod tests {
         let mut replayed = genuine.clone();
         replayed.hops = 0;
         replayed.transport_id = Some([0xEE; ADDRESS_LEN]);
-        assert!(replayed.verify(None).is_ok(), "подпись повтора безупречна");
+        assert!(
+            replayed.verify(None).is_ok(),
+            "the replay's signature is valid"
+        );
 
         let accepted = t.record_at(&replayed, alice.public(), t0 + Duration::from_secs(30));
-        assert!(!accepted, "повтор уже слышанной визитки принимать нельзя");
+        assert!(
+            !accepted,
+            "a replay of an already-heard card must not be accepted"
+        );
         let entry = t.get(&dest.hash).unwrap();
         assert_eq!(
             entry.transport_id,
             Some([0xAA; ADDRESS_LEN]),
-            "next-hop остался тем, что назвала настоящая визитка"
+            "next-hop is still the one named by the genuine card"
         );
         assert_eq!(entry.hops, 2);
         assert_eq!(
             entry.last_seen, t0,
-            "отвергнутая визитка не освежает last_seen — иначе потоком повторов \
-             можно было бы удержать чужую запись от TTL-gc"
+            "a rejected card does not refresh last_seen — otherwise a stream of replays \
+             could keep someone else's entry alive past TTL-gc"
         );
     }
 
@@ -758,14 +767,14 @@ mod tests {
             t.record_at(&a, alice.public(), t0);
         }
         let ring = t.by_destination.get(&dest.hash).unwrap().blobs.len();
-        assert_eq!(ring, MAX_RANDOM_BLOBS, "кольцо держит потолок RNS");
+        assert_eq!(ring, MAX_RANDOM_BLOBS, "the ring holds the RNS ceiling");
 
         let later = AnnouncePacket::build(&alice, &dest, emitted_at(5_001, 0), b"y");
         assert!(t.record_at(&later, alice.public(), t0));
         assert_eq!(
             t.by_destination.get(&dest.hash).unwrap().blobs.len(),
             1,
-            "выросла метка — прошлые блобы больше не нужны"
+            "the label grew — past blobs are no longer needed"
         );
     }
 
@@ -805,10 +814,13 @@ mod tests {
         assert_eq!(
             entry.public_identity.to_bytes(),
             alice_core.to_bytes(),
-            "ключ адресата подменён core-only визиткой — это и есть утечка"
+            "the destination key was replaced by a core-only card — that is the leak"
         );
         assert_ne!(entry.public_identity.to_bytes(), attacker_core.to_bytes());
-        assert_eq!(entry.app_data, b"eve", "путевые поля при этом обновились");
+        assert_eq!(
+            entry.app_data, b"eve",
+            "path fields were updated in the process"
+        );
     }
 
     // ─── PATH-LRU-HAS-NO-PROTECTED-CLASS ────────────────────────────────────
@@ -840,14 +852,14 @@ mod tests {
         assert!(!t.get(&f_dest.hash).unwrap().is_pq_bound());
 
         t.record_at(&n_ann, fresh.public(), t0 + Duration::from_secs(20));
-        assert_eq!(t.len(), 2, "cap соблюдён");
+        assert_eq!(t.len(), 2, "cap respected");
         assert!(
             t.get(&c_dest.hash).is_some(),
-            "проверенный контакт пережил вытеснение, хотя он старейший"
+            "a verified contact survived eviction although it is the oldest"
         );
         assert!(
             t.get(&f_dest.hash).is_none(),
-            "вытеснена непроверенная запись"
+            "an unverified entry was evicted"
         );
         assert_eq!(t.evictions(), 1);
     }
@@ -874,7 +886,7 @@ mod tests {
         t.seed(dest.hash, seeded);
         assert!(
             !t.record_at(&ann, alice.public(), t0 + Duration::from_secs(1)),
-            "после seed'а старая визитка по-прежнему повтор"
+            "after seed, the old card is still a replay"
         );
     }
 }

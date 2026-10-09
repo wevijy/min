@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(
             Arc::strong_count(&alive),
             BACKGROUND_TASKS + 1,
-            "контроль: все {BACKGROUND_TASKS} задач обязаны быть живы ДО дропа"
+            "control: all {BACKGROUND_TASKS} tasks must be alive BEFORE the drop"
         );
 
         drop(handle);
@@ -459,7 +459,7 @@ mod tests {
         while Arc::strong_count(&alive) > 1 {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "через 5 с после дропа живы ещё {} задач(и) — handle их отцепил, а не погасил",
+                "5 s after the drop {} task(s) still alive — the handle detached them rather than stopping them",
                 Arc::strong_count(&alive) - 1
             );
             tokio::time::sleep(Duration::from_millis(5)).await;

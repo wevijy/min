@@ -169,8 +169,8 @@ pub fn find_all_auto_interfaces() -> io::Result<Vec<(String, Ipv6Addr, u32)>> {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!(
-                "нет интерфейса, пригодного для AutoInterface: из {:?} ни один не \
-                 подошёл (нужен up, не loopback, не точка-точка, с link-local IPv6)",
+                "no interface suitable for AutoInterface: none of {:?} \
+                 qualified (needs up, not loopback, not point-to-point, with link-local IPv6)",
                 seen
             ),
         ));
@@ -178,7 +178,7 @@ pub fn find_all_auto_interfaces() -> io::Result<Vec<(String, Ipv6Addr, u32)>> {
     info!(
         chosen = ?chosen.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         candidates = ?seen,
-        "AutoInterface: интерфейсы приняты автоматически (все пригодные)"
+        "AutoInterface: interfaces accepted automatically (all suitable ones)"
     );
     Ok(chosen
         .into_iter()
@@ -389,9 +389,9 @@ impl InterfaceLabel {
             return String::new();
         }
         format!(
-            "; рядом есть пригодные интерфейсы, которые мы НЕ слушаем: {}. \
-             Интерфейс выбирается один раз при старте и не пересматривается — \
-             чтобы взять другой, укажите --device и перезапустите узел",
+            "; there are suitable interfaces nearby that we do NOT listen on: {}. \
+             The interface is chosen once at startup and is not re-evaluated — \
+             to take another one, specify --device and restart the node",
             self.others.join(", ")
         )
     }
@@ -405,14 +405,14 @@ impl InterfaceLabel {
         let chosen = &self.chosen;
         if self.others.is_empty() {
             format!(
-                "auto_iface: собственный multicast на {chosen} не вернулся НИ РАЗУ — \
-                 похоже, его режет сетевое железо или firewall; соседи на этом \
-                 интерфейсе найдены не будут"
+                "auto_iface: own multicast on {chosen} did not return EVEN ONCE — \
+                 likely the network hardware or firewall is dropping it; neighbours on this \
+                 interface will not be found"
             )
         } else {
             format!(
-                "auto_iface: собственный multicast на {chosen} не вернулся НИ РАЗУ. \
-                 Дело может быть в сетевом железе или firewall{}",
+                "auto_iface: own multicast on {chosen} did not return EVEN ONCE. \
+                 The cause may be the network hardware or firewall{}",
                 self.others_clause()
             )
         }
@@ -421,7 +421,7 @@ impl InterfaceLabel {
     /// The echo was there and then disappeared.
     pub fn carrier_lost(&self) -> String {
         format!(
-            "auto_iface: несущая на {} потеряна (нет своего multicast-эха){}",
+            "auto_iface: carrier on {} lost (no own multicast echo){}",
             self.chosen,
             self.others_clause()
         )
@@ -429,7 +429,7 @@ impl InterfaceLabel {
 
     /// The echo came back.
     pub fn carrier_recovered(&self) -> String {
-        format!("auto_iface: несущая на {} восстановлена", self.chosen)
+        format!("auto_iface: carrier on {} restored", self.chosen)
     }
 
     /// The interface no longer has a link-local address.
@@ -439,10 +439,10 @@ impl InterfaceLabel {
     /// until restart.
     pub fn address_vanished(&self) -> String {
         format!(
-            "auto_iface: у {} больше нет link-local адреса (интерфейс в down или \
-             обновление в процессе); анонсируем последний известный. Интерфейс не \
-             пересматривается: если он не вернётся, узел останется глухим до \
-             перезапуска{}",
+            "auto_iface: {} has no link-local address anymore (interface down or \
+             update in progress); announcing the last known one. The interface is not \
+             re-evaluated: if it does not come back, the node stays deaf until \
+             restart{}",
             self.chosen,
             self.others_clause()
         )
@@ -456,7 +456,7 @@ impl InterfaceLabel {
     /// the log must tell them apart.
     pub fn ifindex_changed(&self, from: u32, to: u32) -> String {
         format!(
-            "auto_iface: у {} сменился ifindex ({from} → {to}) при том же адресе —              интерфейс пере-создан (re-plug, пере-подъём линка, netns). Сокеты              привязаны к старому индексу при старте и не пересоздаются: на этом              интерфейсе узел нем и глух до перезапуска{}",
+            "auto_iface: {} changed ifindex ({from} → {to}) with the same address —              the interface was re-created (re-plug, link re-up, netns). Sockets              are bound to the old index at startup and are not re-created: on this              interface the node is mute and deaf until restart{}",
             self.chosen,
             self.others_clause()
         )
@@ -518,8 +518,8 @@ pub(crate) fn spawn_address_refresh(
                 Some(AddressEvent::Changed { from, to }) => {
                     warn!(
                         %ifname, %from, %to,
-                        "auto_iface: сменился собственный link-local адрес; \
-                         peering hash пересчитан, соседи переоткроют нас в течение PEERING_TIMEOUT"
+                        "auto_iface: own link-local address changed; \
+                         peering hash recomputed, neighbours will reopen to us within PEERING_TIMEOUT"
                     );
                     Some(to)
                 }
@@ -528,7 +528,7 @@ pub(crate) fn spawn_address_refresh(
                     None
                 }
                 Some(AddressEvent::Restored { to }) => {
-                    info!(%ifname, %to, "auto_iface: link-local адрес вернулся");
+                    info!(%ifname, %to, "auto_iface: link-local address returned");
                     Some(to)
                 }
                 None => None,
@@ -568,25 +568,25 @@ mod tests {
 
         assert!(
             msg.contains("eth0"),
-            "выбранный интерфейс обязан быть назван: {msg}"
+            "the chosen interface must be named: {msg}"
         );
         assert!(
             !msg.to_lowercase().contains("wi-fi"),
-            "выбран eth0, а фраза говорит про Wi-Fi: {msg}"
+            "eth0 was chosen, but the phrase talks about Wi-Fi: {msg}"
         );
         assert!(
-            !msg.contains("рядом"),
-            "прочих кандидатов нет — обещать их нечем: {msg}"
+            !msg.contains("nearby"),
+            "there are no other candidates — nothing to promise about them: {msg}"
         );
         assert!(
             !msg.trim_end().ends_with(':') && !msg.contains(": ."),
-            "фраза оборвалась на перечислении, которого нет: {msg}"
+            "the phrase broke off into an enumeration that does not exist: {msg}"
         );
         // A single candidate is the only case where the cause can be asserted: there is simply no
         // other interface to blame it on.
         assert!(
             msg.contains("firewall"),
-            "без прочих кандидатов гипотеза про железо/firewall уместна: {msg}"
+            "without other candidates the hardware/firewall hypothesis is apt: {msg}"
         );
     }
 
@@ -600,12 +600,12 @@ mod tests {
         assert!(msg.contains("eth0"), "{msg}");
         assert!(msg.contains("wlan0") && msg.contains("enp3s0"), "{msg}");
         assert!(
-            !msg.contains("похоже, его режет"),
-            "с рабочим соседом рядом утверждать причину нельзя: {msg}"
+            !msg.contains("likely the network hardware"),
+            "with a working neighbour nearby the cause cannot be asserted: {msg}"
         );
         assert!(
-            msg.contains("не пересматривается"),
-            "человеку нужно знать, что перезапуск обязателен: {msg}"
+            msg.contains("not re-evaluated"),
+            "the person needs to know that a restart is mandatory: {msg}"
         );
     }
 
@@ -626,19 +626,19 @@ mod tests {
         ] {
             assert!(empty.contains("wlan0"), "{what}: {empty}");
             assert!(
-                !empty.contains("рядом"),
-                "{what}: обещан список при пустом списке: {empty}"
+                !empty.contains("nearby"),
+                "{what}: a list promised for an empty list: {empty}"
             );
             assert!(full.contains("eth0"), "{what}: {full}");
             assert!(
-                full.contains("рядом"),
-                "{what}: прочие есть, а не названы: {full}"
+                full.contains("nearby"),
+                "{what}: others exist but are not named: {full}"
             );
         }
 
         assert!(
-            alone.address_vanished().contains("до перезапуска"),
-            "«анонсируем последний известный» без этого читается как временная мера"
+            alone.address_vanished().contains("until restart"),
+            "«announcing the last known one» without this reads as a temporary measure"
         );
     }
 
@@ -683,7 +683,7 @@ mod tests {
         let label = InterfaceLabel::from_candidates(chosen, &candidates);
         assert!(
             label.others.is_empty(),
-            "p2p-туннель и tun не пригодны ни для выбора, ни для фразы: {:?}",
+            "p2p tunnel and tun are not suitable either for choosing or for the phrase: {:?}",
             label.others
         );
 
@@ -799,7 +799,7 @@ mod tests {
         assert_eq!(
             chosen,
             vec!["wlan0", "eth0"],
-            "оба пригодных взяты, порядок — ранг, потом имя, а не порядок ввода"
+            "both suitable ones were taken; the order is rank, then name, not input order"
         );
 
         // Control arm: unsuitable ones (`lo`, a p2p tunnel) do not get in under
@@ -890,7 +890,7 @@ mod tests {
         let mut watcher = LinkLocalWatcher::new(addr("fe80::1"));
 
         assert_eq!(watcher.observe(&absent()), Some(AddressEvent::Vanished));
-        assert_eq!(watcher.current(), None, "адреса сейчас нет");
+        assert_eq!(watcher.current(), None, "no address now");
         // Event on transition — the second empty probe stays silent.
         assert_eq!(watcher.observe(&absent()), None);
 
@@ -899,7 +899,7 @@ mod tests {
             Some(AddressEvent::Restored {
                 to: addr("fe80::9")
             }),
-            "возврат — это Restored, а не Changed: обвинять в смене нечего"
+            "a return is Restored, not Changed: nothing to blame on a change"
         );
         assert_eq!(watcher.current(), Some(addr("fe80::9")));
     }
@@ -933,7 +933,7 @@ mod tests {
         assert_eq!(
             *rx.borrow(),
             initial,
-            "пустой зонд не имеет права затирать адрес"
+            "an empty probe has no right to overwrite the address"
         );
         drop(rx);
         task.abort();
@@ -954,7 +954,7 @@ mod tests {
         assert_eq!(
             watcher.observe(&probe),
             None,
-            "адрес не менялся — обвинять в смене адреса нечего"
+            "the address did not change — nothing to blame on an address change"
         );
     }
 
@@ -987,7 +987,7 @@ mod tests {
         assert_eq!(
             ifindex_change(3, &found_at("fe80::1", 0)),
             None,
-            "ноль означает «не знаю», а не «сменился на ноль»"
+            "zero means «unknown», not «changed to zero»"
         );
         // And it must not read as a change even when the known index is itself 0.
         assert_eq!(ifindex_change(0, &found_at("fe80::1", 0)), None);
@@ -1006,35 +1006,38 @@ mod tests {
         let msg = alone.ifindex_changed(3, 7);
 
         assert!(msg.contains("wlan0"), "{msg}");
-        assert!(msg.contains('3') && msg.contains('7'), "оба индекса: {msg}");
+        assert!(
+            msg.contains('3') && msg.contains('7'),
+            "both indices: {msg}"
+        );
         assert_ne!(
             msg,
             alone.address_vanished(),
-            "две разные неисправности обязаны идти разными фразами"
+            "two different faults must come with different phrases"
         );
         assert!(
-            !msg.contains("нет link-local"),
-            "адрес на месте — фраза про пропавший адрес здесь ложь: {msg}"
+            !msg.contains("no link-local"),
+            "the address is in place — the phrase about a vanished address is false here: {msg}"
         );
         assert!(
-            msg.contains("до перезапуска"),
-            "сокеты не пересоздаются, человеку нужно знать цену: {msg}"
+            msg.contains("until restart"),
+            "sockets are not re-created, the person needs to know the cost: {msg}"
         );
         assert_ne!(
             alone.ifindex_changed(3, 7),
             alone.ifindex_changed(3, 8),
-            "фраза обязана нести ЧИСЛА, а не факт события"
+            "the phrase must carry NUMBERS, not the fact of the event"
         );
         assert_ne!(alone.ifindex_changed(3, 7), alone.ifindex_changed(4, 7));
 
         // The same branch "no others / others present" as in all phrases with a tail.
         assert!(
-            !msg.contains("рядом"),
-            "обещан список при пустом списке: {msg}"
+            !msg.contains("nearby"),
+            "a list promised for an empty list: {msg}"
         );
         let crowded = label("wlan0", &["eth0"]).ifindex_changed(3, 7);
         assert!(
-            crowded.contains("eth0") && crowded.contains("рядом"),
+            crowded.contains("eth0") && crowded.contains("nearby"),
             "{crowded}"
         );
     }

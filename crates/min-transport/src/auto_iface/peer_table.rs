@@ -216,8 +216,8 @@ impl CarrierDetector {
             (false, true) => {
                 debug_assert!(
                     !self.loss_suspected,
-                    "инвариант carrier_lost ⇒ !loss_suspected сломан: доклад о \
-                     потере оставил подозрение живым"
+                    "invariant carrier_lost ⇒ !loss_suspected broken: the report of \
+                     loss left the suspicion alive"
                 );
                 self.carrier_lost = false;
                 Some(CarrierEvent::Recovered)
@@ -631,16 +631,20 @@ mod tests {
         }
         assert_eq!(table.evicted(), 0, "a confirmed peer is never displaced");
 
-        assert_eq!(offered, MAX_PEERS + extra, "поданы все источники сцены");
+        assert_eq!(offered, MAX_PEERS + extra, "all scene sources were offered");
         assert_eq!(
             connected, MAX_PEERS,
-            "заведено ровно столько, сколько разрешает потолок"
+            "exactly as many were admitted as the ceiling allows"
         );
-        assert_eq!(table.len(), MAX_PEERS, "таблица не растёт выше потолка");
+        assert_eq!(
+            table.len(),
+            MAX_PEERS,
+            "the table does not grow above the ceiling"
+        );
         assert_eq!(
             table.rejected(),
             extra as u64,
-            "отказы посчитаны: {offered} подано, {connected} заведено"
+            "refusals counted: {offered} offered, {connected} admitted"
         );
 
         // The second half of the harm is reflection: the target of the reverse announce is named by
@@ -648,7 +652,7 @@ mod tests {
         let outcome = table.tick(now + super::super::group::REVERSE_PEERING_INTERVAL * 2);
         assert!(
             outcome.reverse_targets.len() <= MAX_PEERS,
-            "целей реверса {} при потолке {MAX_PEERS}",
+            "reverse targets {} with ceiling {MAX_PEERS}",
             outcome.reverse_targets.len()
         );
     }
@@ -704,7 +708,7 @@ mod tests {
         assert_eq!(
             table.rejected(),
             0,
-            "ровно до потолка отказов быть не должно"
+            "there must be no refusals up to the ceiling"
         );
         assert_eq!(table.evicted(), 0, "nor any displacement");
     }
@@ -851,7 +855,7 @@ mod tests {
             interface: 0,
             at: t0,
         });
-        assert!(event.is_none(), "своё эхо — не сосед");
+        assert!(event.is_none(), "our own echo is not a neighbour");
         assert!(table.is_empty());
 
         // And here is what was missing before: the echo was heard, so the carrier is alive, and
@@ -860,7 +864,7 @@ mod tests {
         assert_eq!(
             table.tick(t_silent).sole_carrier(),
             None,
-            "первый тик подозревает"
+            "the first tick suspects"
         );
         let out = table.tick(t_silent + PEER_JOB_INTERVAL);
         assert_eq!(out.sole_carrier(), Some(CarrierEvent::Lost));
@@ -884,7 +888,7 @@ mod tests {
         assert_eq!(
             table.tick(suspected).sole_carrier(),
             None,
-            "первый тик за окном только подозревает"
+            "the first tick past the window only suspects"
         );
         assert_eq!(
             table.tick(suspected + PEER_JOB_INTERVAL).sole_carrier(),
@@ -924,7 +928,7 @@ mod tests {
         assert_eq!(
             table.tick(suspected).sole_carrier(),
             None,
-            "переход в подозрение исполнен: окно вышло, эха не было"
+            "the transition to suspicion happened: the window passed, no echo"
         );
 
         // The address probe caught up, the echo was recognised — BEFORE the confirming tick.
@@ -938,7 +942,7 @@ mod tests {
         assert_eq!(
             table.tick(suspected + PEER_JOB_INTERVAL).sole_carrier(),
             None,
-            "ложный NeverHeard: эхо вернулось, а диагноз всё равно вынесен"
+            "false NeverHeard: the echo came back, yet the diagnosis was issued anyway"
         );
         // From here on it is an ordinary live carrier, not "never heard".
         assert_eq!(
@@ -960,7 +964,7 @@ mod tests {
         assert_eq!(
             table.tick(suspected + PEER_JOB_INTERVAL).sole_carrier(),
             Some(CarrierEvent::NeverHeard),
-            "различитель — вернувшееся эхо, а не выключенный вердикт"
+            "the discriminator is the returned echo, not a disabled verdict"
         );
     }
 
@@ -995,18 +999,18 @@ mod tests {
 
         assert!(
             noticed < recovered,
-            "без подтверждения доклад приходится на {noticed:?}, а эхо              возвращается в {recovered:?} — ровно тот дефект, ради которого              подтверждение и есть"
+            "without confirmation the report falls at {noticed:?}, and the echo              returns at {recovered:?} — exactly the defect that              confirmation exists for"
         );
         assert!(
             noticed + confirm_delay >= recovered,
-            "подтверждение больше не покрывает раннюю смену адреса: замечаем              в {noticed:?}, докладываем через {confirm_delay:?}, а эхо              возвращается только в {recovered:?}"
+            "confirmation no longer covers an early address change: we notice              at {noticed:?}, we report after {confirm_delay:?}, and the echo              returns only at {recovered:?}"
         );
 
         let slack = (noticed + confirm_delay) - recovered;
         assert_eq!(
             slack,
             Duration::from_millis(3300),
-            "запас изменился — пересчитать допущение о латентности зонда"
+            "the margin changed — recompute the probe latency assumption"
         );
     }
 
@@ -1023,7 +1027,7 @@ mod tests {
         assert_eq!(
             table.tick(t_silent).sole_carrier(),
             None,
-            "первый молчаливый тик только подозревает"
+            "the first silent tick only suspects"
         );
         let t_lost = t_silent + PEER_JOB_INTERVAL;
         assert_eq!(table.tick(t_lost).sole_carrier(), Some(CarrierEvent::Lost));
@@ -1031,7 +1035,7 @@ mod tests {
         assert_eq!(
             table.tick(t_lost + Duration::from_secs(4)).sole_carrier(),
             None,
-            "событие обязано быть на ПЕРЕХОД, а не на каждый тик"
+            "the event must be on a TRANSITION, not on every tick"
         );
 
         let t_back = t_lost + Duration::from_secs(10);
@@ -1061,7 +1065,7 @@ mod tests {
             assert_eq!(
                 table.tick(t).sole_carrier(),
                 None,
-                "несущая жива на тике {i}, жаловаться не на что"
+                "carrier alive at tick {i}, nothing to complain about"
             );
         }
     }
@@ -1093,12 +1097,12 @@ mod tests {
         let suspect_at = t0 + Duration::from_millis(6600);
         assert!(
             suspect_at.duration_since(t0) > MCAST_ECHO_TIMEOUT,
-            "сцена обязана ДОХОДИТЬ до шва: без этого тест зелен по недосмотру"
+            "the scene must REACH the seam: without this the test is green by oversight"
         );
         assert_eq!(
             table.tick(suspect_at).sole_carrier(),
             None,
-            "молчание замечено, но адрес мог смениться — доклад преждевременен"
+            "silence noticed, but the address may have changed — the report is premature"
         );
 
         // The refresh task noticed the change, the announce went out with the new token, the echo
@@ -1112,7 +1116,7 @@ mod tests {
         assert_eq!(
             table.tick(suspect_at + PEER_JOB_INTERVAL).sole_carrier(),
             None,
-            "эхо вернулось до подтверждения — несущая не терялась"
+            "the echo returned before confirmation — the carrier was not lost"
         );
     }
 
@@ -1133,7 +1137,7 @@ mod tests {
         assert_eq!(
             table.tick(suspect_at + PEER_JOB_INTERVAL).sole_carrier(),
             Some(CarrierEvent::Lost),
-            "эхо так и не вернулось — это настоящая потеря, её обязаны назвать"
+            "the echo never returned — this is a real loss, and it must be named"
         );
     }
 
@@ -1171,7 +1175,7 @@ mod tests {
         assert_eq!(
             table.tick(second).sole_carrier(),
             None,
-            "подозрение пережило восстановление — второй раз доложили с одного тика"
+            "the suspicion survived recovery — reported a second time from the same tick"
         );
         assert_eq!(
             table.tick(second + PEER_JOB_INTERVAL).sole_carrier(),
@@ -1214,7 +1218,7 @@ mod tests {
         assert_eq!(
             table.tick(silent).sole_carrier(),
             None,
-            "подозрение пережило снятие — следующее молчание доложено с одного тика"
+            "the suspicion survived the clearing — the next silence was reported from one tick"
         );
         assert_eq!(
             table.tick(silent + PEER_JOB_INTERVAL).sole_carrier(),
@@ -1259,14 +1263,14 @@ mod tests {
 
         assert!(
             noticed + confirm_delay >= recovered,
-            "подтверждение больше не покрывает окно смены адреса: замечаем в \
-             {noticed:?}, докладываем через {confirm_delay:?}, а эхо возвращается \
-             только в {recovered:?}"
+            "confirmation no longer covers the address-change window: we notice in \
+             {noticed:?}, we report after {confirm_delay:?}, and the echo returns \
+             only at {recovered:?}"
         );
         assert!(
             noticed < recovered,
-            "без подтверждения доклад приходится на {noticed:?}, а эхо возвращается \
-             в {recovered:?} — ровно тот дефект, ради которого подтверждение и есть"
+            "without confirmation the report falls at {noticed:?}, and the echo returns \
+             at {recovered:?} — exactly the defect that confirmation exists for"
         );
 
         // The margin is named as a number, not a word: the next reader must see
@@ -1275,7 +1279,7 @@ mod tests {
         assert_eq!(
             slack,
             Duration::from_millis(3300),
-            "запас изменился — пересчитать допущение о латентности зонда"
+            "the margin changed — recompute the probe latency assumption"
         );
     }
 

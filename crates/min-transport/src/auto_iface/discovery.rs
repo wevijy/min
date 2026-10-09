@@ -252,7 +252,7 @@ pub fn build_unicast_socket(discovery_port: u16) -> io::Result<UdpSocket> {
     let port = unicast_discovery_port(discovery_port).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("discovery_port={discovery_port}: порта discovery_port+1 не существует"),
+            format!("discovery_port={discovery_port}: port discovery_port+1 does not exist"),
         )
     })?;
 
@@ -615,15 +615,15 @@ async fn rebuild_mcast_leg_on_ifindex_change(
                 info!(
                     ifname = %cfg.ifname,
                     ifindex = new_index,
-                    "auto_iface: multicast-плечо пересобрано на новом ifindex"
+                    "auto_iface: multicast leg rebuilt on the new ifindex"
                 );
             }
             Err(e) => warn!(
                 error = ?e,
                 ifname = %cfg.ifname,
                 ifindex = new_index,
-                "auto_iface: пересобрать multicast-сокет не удалось; плечо осталось на \
-                 старом индексе и останется немым до следующей смены"
+                "auto_iface: failed to rebuild the multicast socket; the leg stayed on \
+                 the old index and will stay mute until the next change"
             ),
         }
     }
@@ -828,9 +828,12 @@ mod tests {
         let mut buf = [0u8; PEERING_HASH_LEN];
         let (n, _) = tokio::time::timeout(Duration::from_secs(2), sock.recv_from(&mut buf))
             .await
-            .expect("анонса не дождались")
+            .expect("the announcement did not arrive")
             .expect("recv");
-        assert_eq!(n, PEERING_HASH_LEN, "анонс — ровно 32 байта peering hash");
+        assert_eq!(
+            n, PEERING_HASH_LEN,
+            "announcement — exactly 32 bytes of peering hash"
+        );
         buf
     }
 
@@ -852,7 +855,7 @@ mod tests {
         assert_eq!(
             next_token(&receiver).await,
             token_of("fe80::1"),
-            "первый анонс — hash стартового адреса"
+            "first announcement — hash of the starting address"
         );
 
         addr_tx
@@ -872,10 +875,13 @@ mod tests {
             if token == new_token {
                 break;
             }
-            assert_eq!(token, old_token, "анонс не от одного из двух адресов");
+            assert_eq!(
+                token, old_token,
+                "announcement not from one of the two addresses"
+            );
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "анонс так и не переключился на новый адрес"
+                "announcement never switched to the new address"
             );
         }
         task.abort();
@@ -892,7 +898,7 @@ mod tests {
 
         let expected = token_of("fe80::1");
         for i in 0..3 {
-            assert_eq!(next_token(&receiver).await, expected, "анонс {i}");
+            assert_eq!(next_token(&receiver).await, expected, "announcement {i}");
         }
         task.abort();
     }
@@ -912,7 +918,7 @@ mod tests {
     async fn start_listens_for_reverse_announces_on_the_unicast_port() {
         let ifindex = match if_nametoindex("lo").or_else(|_| if_nametoindex("lo0")) {
             Ok(i) => i,
-            Err(e) => panic!("нет loopback-интерфейса: {e}"),
+            Err(e) => panic!("no loopback interface: {e}"),
         };
 
         // A free pair of adjacent ports: `start` takes both itself, so
@@ -931,7 +937,7 @@ mod tests {
                 break;
             }
         }
-        let base = base.expect("не нашли свободную пару соседних портов");
+        let base = base.expect("no free pair of adjacent ports was found");
 
         let cfg = DiscoveryConfig {
             group_id: super::super::group::DEFAULT_GROUP_ID.to_vec(),
@@ -946,7 +952,7 @@ mod tests {
         };
         let mut handle = match start(vec![cfg], Arc::new(InterfaceLabel::probe("lo"))) {
             Ok(h) => h,
-            Err(e) => panic!("discovery не поднялся на lo: {e}"),
+            Err(e) => panic!("discovery did not come up on lo: {e}"),
         };
 
         let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
@@ -959,11 +965,11 @@ mod tests {
             .expect("send reverse");
         let event = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
             .await
-            .expect("реверс на discovery_port+1 не был услышан вовсе")
-            .expect("канал событий жив");
+            .expect("the reverse on discovery_port+1 was not heard at all")
+            .expect("event channel alive");
         assert!(
             matches!(event, DiscoveryEvent::PeerAlive { addr, .. } if addr == Ipv6Addr::LOCALHOST),
-            "получили {event:?}"
+            "got {event:?}"
         );
 
         // Second half, the control: the mcast port did not go deaf meanwhile. Without it,
@@ -974,11 +980,11 @@ mod tests {
             .expect("send on discovery_port");
         let event = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
             .await
-            .expect("discovery_port перестал слышать")
-            .expect("канал событий жив");
+            .expect("discovery_port stopped hearing")
+            .expect("event channel alive");
         assert!(
             matches!(event, DiscoveryEvent::PeerAlive { addr, .. } if addr == Ipv6Addr::LOCALHOST),
-            "получили {event:?}"
+            "got {event:?}"
         );
 
         handle.mcast_recv_task.abort();
@@ -1018,11 +1024,11 @@ mod tests {
         sender.send_to(&mine, &dest).await.expect("send own token");
         let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await
-            .expect("токен собственного адреса обязан приниматься")
-            .expect("канал жив");
+            .expect("own address token must be accepted")
+            .expect("channel alive");
         assert!(
             matches!(event, DiscoveryEvent::PeerAlive { addr, .. } if addr == loopback),
-            "получили {event:?}"
+            "got {event:?}"
         );
 
         // The token of a FOREIGN address — exactly what the old `reverse_hash_for` sent.
@@ -1037,7 +1043,7 @@ mod tests {
         let outcome = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await;
         assert!(
             outcome.is_err(),
-            "токен адреса получателя обязан отбрасываться, получили {outcome:?}"
+            "token of the recipient address must be dropped, got {outcome:?}"
         );
         task.abort();
     }
@@ -1165,8 +1171,8 @@ mod tests {
             .expect("send self echo");
         let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await
-            .expect("self-echo обязан быть услышан")
-            .expect("канал жив");
+            .expect("self-echo must be heard")
+            .expect("channel alive");
         assert!(
             matches!(event, DiscoveryEvent::SelfEcho { interface: 1, .. }),
             "the echo must name the second interface (`IFACE-AUTO-MULTI-REMAINDER` (4)): \

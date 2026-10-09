@@ -105,27 +105,27 @@ impl DataDropCounts {
         spoken.fetch_add(1, Ordering::Relaxed);
         Some(match (kind, ifac_configured) {
             (DataDrop::ForeignSource, _) => {
-                "auto_iface: датаграмма пришла с адреса, который соседом по L2 быть не \
-                 может (не link-local и не loopback) — data-сокет слушает [::], поэтому \
-                 до него достаёт VPN/tun/тетеринг/docker-мост, а при маршрутизируемом \
-                 IPv6 и внешняя сеть. Кадр погашен на границе, до разбора"
+                "auto_iface: datagram arrived from an address that an L2 neighbour cannot have \
+                 (not link-local and not loopback) — the data socket listens on [::], so \
+                 it is reachable via a VPN/tun/tethering/docker bridge, and with routable \
+                 IPv6 the external network. The frame is dropped at the boundary, before parsing"
             }
             (DataDrop::UnknownSource, _) => {
-                "auto_iface: датаграмма от адреса, которого нет в таблице пиров (либо он \
-                 пришёл не с того интерфейса, на котором был обнаружен). До этого гейта \
-                 любой отправитель мог вкладывать кадры прямо в маршрутный слой, минуя \
-                 discovery. Если это настоящий сосед — он появится сам, как только его \
-                 peering-анонс будет принят"
+                "auto_iface: datagram from an address not in the peer table (or it \
+                 arrived on a different interface from the one it was discovered on). Before this gate \
+                 any sender could inject frames straight into the routing layer, bypassing \
+                 discovery. If this is a real neighbour, it will appear by itself as soon as its \
+                 peering announcement is accepted"
             }
             (DataDrop::IfacMismatch, _) => {
-                "auto_iface: кадр соседа не прошёл IFAC-сегмент — он в другом сегменте \
-                 сети, либо в другом сегменте мы. Сосед при этом остаётся ВИДЕН \
-                 (peering-плечо сегментом не закрывается), а данные от него будут \
-                 отбрасываться все до одного"
+                "auto_iface: the neighbour's frame did not pass the IFAC segment — it is in another segment \
+                 network, or we are in another segment. The neighbour remains VISIBLE \
+                 (the peering leg is not closed by the segment), but its data will be \
+                 dropped, every one of them"
             }
             (DataDrop::Unparseable, true) => {
-                "auto_iface: кадр прошёл IFAC-сегмент, но пакетом не оказался — похоже \
-                 на повреждение или на чужую версию формата"
+                "auto_iface: frame passed the IFAC segment but is not a packet — likely \
+                 corruption or a foreign format version"
             }
             // The asymmetry is not cosmetic: without its own segment `apply_inbound`
             // passes the bytes through as is, so a neighbour WITH a segment lands
@@ -145,22 +145,22 @@ impl DataDropCounts {
             // `the_operator_is_not_told_that_nothing_gets_through` keeps the phrase
             // dead by its literal.
             (DataDrop::Unparseable, false) => {
-                "auto_iface: кадр соседа не разобрался, а IFAC-сегмент у нас не \
-                 настроен — вероятнее всего сегмент настроен у СОСЕДА. Сосед \
-                 останется ВИДЕН, а его сообщения не дойдут; настройте сегмент \
-                 так же, как у него, либо снимите у обоих. Сам этот счётчик при \
-                 этом ЗАНИЖЕН примерно на один кадр из 128: у чужого кадра \
-                 замаскирован первый байт, и когда он совпадает с маркером \
-                 preauth-фрагмента, кадр уезжает наверх фрагментом и считается \
-                 не здесь. Дальше в сеть такой кадр не уходит"
+                "auto_iface: the neighbour's frame did not parse, and our IFAC segment is not \
+                 configured — most likely the segment is configured at the NEIGHBOUR. The neighbour \
+                 will stay VISIBLE, but its messages will not arrive; configure the segment \
+                 the same way it is at the neighbour, or remove it from both. This counter \
+                 is UNDERCOUNTED by about one frame in 128: a foreign frame's \
+                 first byte is masked, and when it matches the marker \
+                 of a preauth fragment, the frame goes up as a fragment and is counted \
+                 not here. Such a frame does not go further into the network"
             }
             (DataDrop::IfacBudgetExhausted, _) => {
-                "auto_iface: интерфейс исчерпал бюджет непроверенных IFAC-кадров за окно \
-                 (`IFAC_VERIFY_BUDGET_CAPACITY`/`IFAC_VERIFY_BUDGET_WINDOW`) — кадр погашен \
-                 ДО дорогой проверки (HKDF+Ed25519), без решения о токене. Это защита от \
-                 CPU-амплификации (`IFAC-AMPLIFIER`): на активном честном сегменте бюджет \
-                 рассчитан не срабатывать; постоянное срабатывание — сигнал о флуде на этом \
-                 интерфейсе, а не о повреждённом трафике соседа"
+                "auto_iface: the interface exhausted its budget of unverified IFAC frames for the window \
+                 (`IFAC_VERIFY_BUDGET_CAPACITY`/`IFAC_VERIFY_BUDGET_WINDOW`) — the frame is dropped \
+                 BEFORE the expensive check (HKDF+Ed25519), without a token decision. This protects against \
+                 CPU amplification (`IFAC-AMPLIFIER`): on an active honest segment the budget \
+                 is sized not to trigger; persistent triggering signals a flood on this \
+                 interface, not corrupted traffic from the neighbour"
             }
         })
     }
@@ -343,7 +343,7 @@ pub(crate) async fn recv_loop(
             if let Some(diag) = drops.diagnose(kind, ifac_configured) {
                 warn!(%sender, scope_id, len = n, "{diag}");
             }
-            trace!(%sender, scope_id, len = n, ?kind, "data: источник отвергнут гейтом");
+            trace!(%sender, scope_id, len = n, ?kind, "data: source rejected by the gate");
             continue;
         }
 
@@ -356,7 +356,7 @@ pub(crate) async fn recv_loop(
             if let Some(diag) = drops.diagnose(DataDrop::IfacBudgetExhausted, ifac_configured) {
                 warn!(%sender, scope_id, len = n, "{diag}");
             }
-            trace!(%sender, scope_id, len = n, "data: бюджет IFAC-верификации исчерпан");
+            trace!(%sender, scope_id, len = n, "data: IFAC verification budget exhausted");
             continue;
         }
 
@@ -364,7 +364,7 @@ pub(crate) async fn recv_loop(
             if let Some(diag) = drops.diagnose(DataDrop::IfacMismatch, ifac_configured) {
                 warn!(%sender, len = n, "{diag}");
             }
-            trace!(%sender, len = n, "data: IFAC-токен не сошёлся, кадр не наш");
+            trace!(%sender, len = n, "data: IFAC token mismatch, frame is not ours");
             continue;
         };
 
@@ -432,17 +432,17 @@ mod tests {
         let port = a.local_addr().expect("local_addr").port();
         // Execution evidence: the port is really assigned by the kernel, i.e.
         // the arm checks the ephemeral branch, not "did not crash" on zero.
-        assert_ne!(port, 0, "ядро обязано было назначить порт");
+        assert_ne!(port, 0, "the kernel must have assigned a port");
 
         let stolen = build_data_socket(port);
         let err = match stolen {
-            Ok(_) => panic!("второй bind эфемерного порта {port} обязан быть отвергнут"),
+            Ok(_) => panic!("a second bind to ephemeral port {port} must be rejected"),
             Err(e) => e,
         };
         assert_eq!(
             err.kind(),
             io::ErrorKind::AddrInUse,
-            "ожидался EADDRINUSE, получено {err:?}"
+            "expected EADDRINUSE, got {err:?}"
         );
     }
 
@@ -463,13 +463,13 @@ mod tests {
             let second = build_data_socket(port);
             assert!(
                 second.is_ok(),
-                "явный порт обязан оставаться разделяемым (попытка {attempt}): {:?}",
+                "an explicit port must stay shareable (attempt {attempt}): {:?}",
                 second.err()
             );
             drop(first);
             return;
         }
-        panic!("за 8 попыток не нашлось свободного явного порта");
+        panic!("no free explicit port found in 8 attempts");
     }
 
     #[tokio::test]
@@ -646,7 +646,7 @@ mod tests {
             Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
         assert!(
             !delivered_over_udp_with_peers(None, None, raw.clone(), empty).await,
-            "источника нет в таблице пиров — кадр обязан гаснуть до маршрутного слоя"
+            "the source is not in the peer table — the frame must be dropped before the routing layer"
         );
 
         let wrong_scope: super::super::LivePeers = {
@@ -656,13 +656,13 @@ mod tests {
         };
         assert!(
             !delivered_over_udp_with_peers(None, None, raw.clone(), wrong_scope).await,
-            "тот же адрес с другой областью — не тот сосед"
+            "same address with another scope — not the same neighbour"
         );
 
         assert!(
             delivered_over_udp_with_peers(None, None, raw, loopback_peers()).await,
-            "ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ: известный пир с той же областью обязан доезжать, \
-             иначе две руки выше ничего не доказывают"
+            "POSITIVE CONTROL: a known peer with the same scope must get through, \
+             otherwise the two arms above prove nothing"
         );
     }
 
@@ -699,15 +699,15 @@ mod tests {
             assert_eq!(
                 source_verdict(addr, scope_id, known),
                 expected,
-                "источник {addr} scope={scope_id} known={known:?}"
+                "source {addr} scope={scope_id} known={known:?}"
             );
             examined += 1;
         }
-        assert_eq!(examined, scene.len(), "перебраны все случаи сцены");
+        assert_eq!(examined, scene.len(), "all scene cases were enumerated");
         assert_eq!(
             scene.iter().filter(|(.., v)| v.is_none()).count(),
             2,
-            "принимающих случаев ровно два — если станет больше, гейт ослаб"
+            "exactly two accepting cases — if there are more, the gate has weakened"
         );
     }
 
@@ -747,7 +747,7 @@ mod tests {
     // (the workspace lint print_stdout) does not apply to it, so it is lifted by address.
     #[allow(clippy::print_stdout)]
     #[test]
-    #[ignore = "поиск, не проверка: печатает семя для ANNOUNCE_MASK_SEED"]
+    #[ignore = "search, not a check: prints a seed for ANNOUNCE_MASK_SEED"]
     fn search_a_seed_that_masks_into_an_announce() {
         const BUDGET: u64 = 200_000;
         let theirs = seg("alpha");
@@ -764,10 +764,10 @@ mod tests {
             }
             match try_parse_packet(&framed) {
                 Some(IncomingPacket::Announce(_)) => {
-                    println!("НАЙДЕНО: seed = {seed}, flags = 0x{f:02x}");
-                    println!("рассмотрено семян: {}", seed + 1);
-                    println!("из них flags Announce+Single: {flags_hit}");
-                    println!("из них разобралось чем-либо: {any_parse}");
+                    println!("FOUND: seed = {seed}, flags = 0x{f:02x}");
+                    println!("seeds examined: {}", seed + 1);
+                    println!("of which flags Announce+Single: {flags_hit}");
+                    println!("of which parsed as anything: {any_parse}");
                     return;
                 }
                 Some(_) => any_parse += 1,
@@ -775,8 +775,8 @@ mod tests {
             }
         }
         panic!(
-            "на {BUDGET} семян ни одного Announce: flags-попаданий {flags_hit}, \
-             разборов {any_parse}"
+            "no Announce in {BUDGET} seeds: flags hits {flags_hit}, \
+             parses {any_parse}"
         );
     }
 
@@ -789,13 +789,13 @@ mod tests {
             assert_eq!(
                 seeded_announce_raw(seed),
                 seeded_announce_raw(seed),
-                "семя {seed} дало два разных кадра — константа ничего не значит"
+                "seed {seed} produced two different frames — the constant means nothing"
             );
         }
         assert_ne!(
             seeded_announce_raw(0),
             seeded_announce_raw(1),
-            "разные семена дали один кадр — семя ни на что не влияет"
+            "different seeds produced one frame — the seed has no effect"
         );
     }
 
@@ -818,31 +818,31 @@ mod tests {
 
         assert!(
             min_packet::AnnouncePacket::from_bytes(&framed).is_ok(),
-            "семя {ANNOUNCE_MASK_SEED} перестало давать структурно валидный \
-             Announce — пере-найдите его `search_a_seed_that_masks_into_an_announce`; \
-             это НЕ про гейт"
+            "seed {ANNOUNCE_MASK_SEED} no longer yields a structurally valid \
+             Announce — re-find it with `search_a_seed_that_masks_into_an_announce`; \
+             this is NOT about the gate"
         );
         assert!(
             crate::ifac::has_ifac_wrapped_bit(&framed),
-            "у обёрнутого кадра пропал бит IFAC-обёртки — гейту не за что взяться"
+            "the wrapped frame lost its IFAC wrapper bit — the gate has nothing to act on"
         );
         assert!(
-            try_parse_packet(&apply_inbound(None, framed).expect("без сегмента — как есть"))
+            try_parse_packet(&apply_inbound(None, framed).expect("without a segment — as is"))
                 .is_none(),
-            "чужой кадр всё ещё разбирается на приёмнике БЕЗ сегмента"
+            "the foreign frame is still parsed by the receiver WITHOUT a segment"
         );
 
         assert!(
             !delivered_over_udp_raw(Some(seg("alpha")), None, raw.clone()).await,
-            "чужой кадр всё ещё доезжает наверх по UDP"
+            "the foreign frame still reaches the upper layer over UDP"
         );
         // POSITIVE CONTROL: the same bytes, the same sockets, the same `recv_loop`,
         // the difference is exactly one — no wrapper. Without it "did not arrive" would be
         // indistinguishable from a broken pipeline.
         assert!(
             delivered_over_udp_raw(None, None, raw).await,
-            "ПРИБОР СЛОМАН: необёрнутый кадр тоже не доезжает — предыдущее \
-             утверждение читать нельзя"
+            "INSTRUMENT BROKEN: the unwrapped frame does not get through either — the previous \
+             assertion must not be read"
         );
     }
 
@@ -854,19 +854,19 @@ mod tests {
     async fn udp_data_plane_delivers_only_inside_one_ifac_segment() {
         assert!(
             delivered_over_udp(None, None).await,
-            "none↔none: дефолт обязан остаться wire-совместимым"
+            "none↔none: the default must stay wire-compatible"
         );
         assert!(
             delivered_over_udp(Some(seg("alpha")), Some(seg("alpha"))).await,
-            "одинаковый сегмент обязан доставлять"
+            "an identical segment must deliver"
         );
         assert!(
             !delivered_over_udp(Some(seg("alpha")), Some(seg("beta"))).await,
-            "разные сегменты: токен не сойдётся — дроп"
+            "different segments: the token will not match — drop"
         );
         assert!(
             !delivered_over_udp(None, Some(seg("alpha"))).await,
-            "узел без IFAC на IFAC-приёмнике: нет 0x80-флага — дроп"
+            "node without IFAC on an IFAC receiver: no 0x80 flag — drop"
         );
         // The fifth claim went through two rounds. Initially here stood
         // `!delivered` with the explanation "wrapped bytes will not parse" —
@@ -884,8 +884,8 @@ mod tests {
                 seeded_announce_raw(ANNOUNCE_MASK_SEED)
             )
             .await,
-            "узел БЕЗ сегмента снова принимает кадр соседа С сегментом: гейт \
-             бита IFAC-обёртки перестал работать на UDP-плоскости"
+            "a node WITHOUT a segment again accepts a neighbour's frame WITH a segment: the gate \
+             IFAC wrapper bit stopped working on the UDP plane"
         );
     }
 
@@ -900,17 +900,17 @@ mod tests {
 
         assert!(
             counts.diagnose(DataDrop::IfacMismatch, true).is_some(),
-            "первый случай обязан быть сказан вслух"
+            "the first case must be reported aloud"
         );
         for i in 2..=5 {
             assert!(
                 counts.diagnose(DataDrop::IfacMismatch, true).is_none(),
-                "случай {i} обязан молчать — иначе лог зашумит и его выключат"
+                "case {i} must stay silent — otherwise the log gets noisy and it gets turned off"
             );
         }
 
-        assert_eq!(counts.count(DataDrop::IfacMismatch), 5, "случилось пять");
-        assert_eq!(counts.spoken(DataDrop::IfacMismatch), 1, "сказано один раз");
+        assert_eq!(counts.count(DataDrop::IfacMismatch), 5, "five occurred");
+        assert_eq!(counts.spoken(DataDrop::IfacMismatch), 1, "reported once");
 
         // The causes are independent: its own first — its own warning.
         assert_eq!(counts.spoken(DataDrop::Unparseable), 0);
@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(
             counts.count(DataDrop::IfacMismatch),
             5,
-            "чужая причина не смеет трогать этот счётчик"
+            "a foreign cause must not touch this counter"
         );
     }
 
@@ -931,14 +931,16 @@ mod tests {
         let with = DataDropCounts::default();
         let without = DataDropCounts::default();
 
-        let a = with.diagnose(DataDrop::Unparseable, true).expect("сказано");
+        let a = with
+            .diagnose(DataDrop::Unparseable, true)
+            .expect("reported");
         let b = without
             .diagnose(DataDrop::Unparseable, false)
-            .expect("сказано");
+            .expect("reported");
 
-        assert_ne!(a, b, "диагнозы обязаны различаться");
-        assert!(a.contains("повреждение"), "с сегментом: {a}");
-        assert!(b.contains("СОСЕДА"), "без сегмента: {b}");
+        assert_ne!(a, b, "diagnoses must differ");
+        assert!(a.contains("corruption"), "with segment: {a}");
+        assert!(b.contains("NEIGHBOUR"), "without segment: {b}");
     }
 
     /// A literal tripwire on the text that the PRODUCTION NODE tells the operator.
@@ -957,22 +959,22 @@ mod tests {
         let counts = DataDropCounts::default();
         let text = counts
             .diagnose(DataDrop::Unparseable, false)
-            .expect("первый случай обязан быть сказан вслух");
+            .expect("the first case must be reported aloud");
 
         assert!(
-            !text.contains("не дойдут ни одни"),
-            "узел обещает оператору полную отсечку, которой ЗАМЕРЕНО нет: \
-             примерно один чужой кадр из 128 уезжает наверх \
-             preauth-фрагментом (`ifac_foreign_frame_gate.rs`): {text}"
+            !text.contains("none of them will arrive"),
+            "the node promises the operator a complete cut-off that has NOT been MEASURED: \
+             about one foreign frame in 128 goes up \
+             as a preauth fragment (`ifac_foreign_frame_gate.rs`): {text}"
         );
         assert!(
-            text.contains("ЗАНИЖЕН"),
-            "текст обязан назвать последствие — что этот счётчик неполон: {text}"
+            text.contains("UNDERCOUNTED"),
+            "the text must name the consequence — that this counter is incomplete: {text}"
         );
         assert!(
-            text.contains("один кадр из 128"),
-            "текст обязан назвать РАЗМЕР остатка: без него «ЗАНИЖЕН» не \
-             отличает нынешние доли процента от прежних 6.93%: {text}"
+            text.contains("one frame in 128"),
+            "the text must name the SIZE of the remainder: without it «UNDERCOUNTED» does not \
+             tell the current fraction of a percent from the former 6.93%: {text}"
         );
     }
 
@@ -1026,8 +1028,8 @@ mod tests {
             }
         }
         panic!(
-            "сцена не построилась за {DROP_SCENE_ATTEMPTS} попыток: посылка о кадре \
-             неверна, и любые числа после этого читать нельзя"
+            "the scene did not build in {DROP_SCENE_ATTEMPTS} attempts: the premise about the frame \
+             is wrong, and no numbers after this may be read"
         );
     }
 
@@ -1052,8 +1054,8 @@ mod tests {
             let (framed, _) = droppable_frame(Some(&theirs), None);
             assert!(
                 receiver_outcome(None, &framed).is_none(),
-                "сцена отдала кадр, который приёмник разберёт: он уедет наверх \
-                 пакетом, и счёт дропов выйдет нулём"
+                "the scene produced a frame the receiver will parse: it will go up \
+                 as a packet, and the drop count will be zero"
             );
         }
 
@@ -1063,7 +1065,7 @@ mod tests {
         let mut parseable = wrapped_announce(Some(&theirs));
         assert!(
             parseable.len() > crate::preauth_frag::HEADER_SIZE,
-            "сцена короче заголовка фрагмента — проверять нечего"
+            "the scene is shorter than the fragment header — nothing to check"
         );
         parseable[0] = crate::tcp_client::PREAUTH_FRAG_MARKER;
         parseable[1 + crate::preauth_frag::HS_ID_LEN] = 0; // high byte of seq
@@ -1072,8 +1074,8 @@ mod tests {
         parseable[1 + crate::preauth_frag::HS_ID_LEN + 3] = 1; // total = 1
         assert!(
             receiver_outcome(None, &parseable).is_some(),
-            "предикат сцены не отличает кадр, который приёмник РАЗБЕРЁТ, — \
-             значит первая половина ничего не сторожит"
+            "the scene predicate does not tell apart a frame the receiver WILL parse — \
+             so the first half guards nothing"
         );
     }
 
@@ -1142,9 +1144,9 @@ mod tests {
         // not only its own.
         assert!(
             counted >= frames,
-            "ПРИБОР НЕ ДОЖДАЛСЯ: {counted} кадров из {frames} за {COUNT_DEADLINE:?}. \
-             Это НЕ про раскладку причин — цикл не успел досчитать, и любые числа \
-             ниже читать нельзя"
+            "INSTRUMENT DID NOT FINISH: {counted} frames out of {frames} within {COUNT_DEADLINE:?}. \
+             This is NOT about the cause breakdown — the loop did not finish counting, and any numbers \
+             below must not be read"
         );
         drops
     }
@@ -1163,30 +1165,30 @@ mod tests {
         assert_eq!(
             mismatched.count(DataDrop::IfacMismatch),
             3,
-            "три кадра чужого сегмента — три дропа"
+            "three frames of a foreign segment — three drops"
         );
         assert_eq!(
             mismatched.spoken(DataDrop::IfacMismatch),
             1,
-            "сказать обязано один раз, а не три"
+            "must be reported once, not three times"
         );
         assert_eq!(
             mismatched.count(DataDrop::Unparseable),
             0,
-            "чужой сегмент до разбора не доходит"
+            "a foreign segment does not reach parsing"
         );
 
         let theirs_only = drops_over_udp(Some(seg("alpha")), None, 3).await;
         assert_eq!(
             theirs_only.count(DataDrop::Unparseable),
             3,
-            "сегмент у соседа, а не у нас — это НЕ IfacMismatch"
+            "the segment is at the neighbour, not at us — this is NOT IfacMismatch"
         );
         assert_eq!(theirs_only.spoken(DataDrop::Unparseable), 1);
         assert_eq!(
             theirs_only.count(DataDrop::IfacMismatch),
             0,
-            "без своего контекста токен не проверяется вовсе"
+            "without its own context the token is not checked at all"
         );
     }
 
@@ -1249,22 +1251,22 @@ mod tests {
 
         assert_eq!(
             delivered, CAPACITY,
-            "ровно ёмкость бюджета обязана дойти наверх"
+            "exactly the budget capacity must reach the top"
         );
         assert_eq!(
             drops.count(DataDrop::IfacBudgetExhausted),
             u64::from(OVER_BUDGET),
-            "остаток за ёмкостью обязан быть погашен бюджетом, а не потерян молча"
+            "the remainder beyond the capacity must be dropped by the budget, not silently lost"
         );
         assert_eq!(
             drops.spoken(DataDrop::IfacBudgetExhausted),
             1,
-            "предупредить обязано один раз, а не на каждый погашенный кадр"
+            "must warn once, not for every dropped frame"
         );
         assert_eq!(
             drops.count(DataDrop::IfacMismatch),
             0,
-            "это отказ по бюджету, не по токену — токен у всех кадров сходится"
+            "this is a budget refusal, not a token one — the token matches for all frames"
         );
     }
 }

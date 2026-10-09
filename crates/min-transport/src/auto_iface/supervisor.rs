@@ -140,7 +140,7 @@ async fn send_reverse_announces(
         let Some(dest) = reverse_dest(peer_addr, scope_id, discovery_port) else {
             warn!(
                 discovery_port,
-                "реверс-анонс невозможен: порта discovery_port+1 не существует"
+                "reverse announcement impossible: port discovery_port+1 does not exist"
             );
             return sent;
         };
@@ -262,9 +262,9 @@ pub fn start(
                             since_last_tick = rejected_now - rejections_reported,
                             total = rejected_now,
                             cap = MAX_PEERS,
-                            "auto_iface: таблица пиров заполнена, новые соседи отвергаются — \
-                             либо в сегменте больше узлов, чем потолок, либо кто-то называет \
-                             новые адреса источника"
+                            "auto_iface: peer table full, new neighbours rejected — \
+                             either the segment has more nodes than the ceiling, or someone is naming \
+                             new source addresses"
                         );
                         rejections_reported = rejected_now;
                     }
@@ -341,14 +341,14 @@ mod tests {
                 assert_eq!(
                     bound,
                     base + 1,
-                    "боевой unicast-сокет обязан слушать discovery_port+1"
+                    "the production unicast socket must listen on discovery_port+1"
                 );
                 return (decoy, listener, base);
             }
         }
         panic!(
-            "не нашли свободную пару соседних портов за 64 попытки — \
-             либо машина забита, либо build_unicast_socket сел на занятый порт"
+            "no free pair of adjacent ports in 64 attempts — \
+             either the machine is saturated, or build_unicast_socket landed on a busy port"
         );
     }
 
@@ -420,20 +420,20 @@ mod tests {
         assert_eq!(
             delivered,
             vec![Ipv6Addr::LOCALHOST],
-            "заготовка: отправка обязана удаться, иначе сцена ничего не проверяет"
+            "scaffold: the send must succeed, otherwise the scene checks nothing"
         );
 
         // First half: it arrived on `base + 1`, and it is our token, not garbage.
         let mut buf = [0u8; PEERING_HASH_LEN];
         let (n, _) = tokio::time::timeout(Duration::from_secs(2), listener.recv_from(&mut buf))
             .await
-            .expect("реверс не пришёл на discovery_port+1")
-            .expect("recv на unicast-сокете");
+            .expect("reverse did not arrive on discovery_port+1")
+            .expect("recv on unicast socket");
         assert_eq!(n, PEERING_HASH_LEN);
         assert_eq!(
             buf,
             own_announce_token(DEFAULT_GROUP_ID, ours),
-            "реверс несёт токен НАШЕГО адреса"
+            "reverse carries the token of OUR address"
         );
 
         // Second half: nothing arrived on `base` in the same time.
@@ -442,7 +442,7 @@ mod tests {
             tokio::time::timeout(Duration::from_millis(300), decoy.recv_from(&mut stray)).await;
         assert!(
             idle.is_err(),
-            "на discovery_port прилетела датаграмма ({idle:?}) — реверс ушёл туда, где эталон глух"
+            "a datagram arrived on discovery_port ({idle:?}) — the reverse went where the reference is deaf"
         );
     }
 
@@ -461,19 +461,23 @@ mod tests {
             u16::MAX,
         )
         .await;
-        assert!(delivered.is_empty(), "отправлять было некуда");
+        assert!(delivered.is_empty(), "there was nowhere to send");
     }
 
     /// The default scene, named by number: from 29716 the reverse goes to 29717.
     #[test]
     fn the_default_reverse_destination_is_the_reference_unicast_port() {
         let dest = reverse_dest("fe80::2".parse().unwrap(), 3, DEFAULT_DISCOVERY_PORT)
-            .expect("29716 + 1 существует");
+            .expect("29716 + 1 exists");
         assert_eq!(dest.port(), 29717, "`AutoInterface.py:173,482`");
         let SocketAddr::V6(v6) = dest else {
-            panic!("реверс обязан быть v6: {dest:?}")
+            panic!("reverse must be v6: {dest:?}")
         };
-        assert_eq!(v6.scope_id(), 3, "link-local без scope_id никуда не уедет");
+        assert_eq!(
+            v6.scope_id(),
+            3,
+            "link-local without scope_id will go nowhere"
+        );
     }
 
     /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: two interfaces have their own link-local
