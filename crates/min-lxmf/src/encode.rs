@@ -439,7 +439,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     let fields_count = u32::from(has_files) + u32::from(has_image) + u32::from(!meta.is_empty());
     rmp::encode::write_map_len(&mut buf, fields_count).expect("write_map_len fields");
     if fields_count == 0 {
-        return buf; // байт-идентично прежнему build (regression-safe)
+        return buf; // byte-identical to the old build (regression-safe)
     }
 
     // Key order = ASCENDING field id (0x05 < 0x06 < 0xFD) —

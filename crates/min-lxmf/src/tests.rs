@@ -197,7 +197,7 @@ fn decode_forward_compat_malformed_0xfd_and_unknown_keys() {
     rmp::encode::write_str(&mut f, "garbage-not-a-map").unwrap();
     let m = parse(&wire_with_fields(b"x", &f)).unwrap();
     assert_eq!(m.ttl_secs, None);
-    assert_eq!(m.content, b"x"); // payload по-прежнему распарсен
+    assert_eq!(m.content, b"x"); // the payload is still parsed
 
     // (b) only foreign fields (FIELD_TELEMETRY=0x02 with bin) → None, does not fail.
     let mut g = Vec::new();
@@ -239,11 +239,11 @@ fn reply_roundtrip_cap_and_combo() {
     );
 
     // char-safe cap: >120 characters → exactly 120 (not a byte slice of UTF-8).
-    let long: String = "д".repeat(300); // 2-байтные кодпоинты
+    let long: String = "д".repeat(300); // 2-byte code points
     let wl = build_with_fields(&a, d, 1.0, b"b", None, Some(&long));
     let got = parse(&wl).unwrap().reply_quote.unwrap();
     assert_eq!(got.chars().count(), MAX_REPLY_CHARS);
-    assert!(got.chars().all(|c| c == 'д')); // не порвали кодпоинт
+    assert!(got.chars().all(|c| c == 'д')); // no code point was split
 
     // None/empty ⇒ byte-identical to build() (regression-safe).
     let plain = build(&a, d, 1.0, b"b");
@@ -572,7 +572,7 @@ fn channel_id_non_hex_chars_dropped_at_decode() {
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_str(&mut f, "min:channel").unwrap();
-    rmp::encode::write_str(&mut f, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ").unwrap(); // 32 не-hex
+    rmp::encode::write_str(&mut f, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ").unwrap(); // 32 non-hex
     assert_eq!(parse(&wire_with_fields(b"x", &f)).unwrap().channel_id, None);
 }
 
@@ -581,7 +581,7 @@ fn channel_id_invalid_input_to_encode_drops_silently() {
     // The sender passed bad hex → the encoder dropped the field (does NOT panic).
     let alice = PrivateIdentity::generate();
     let bob_dest = make_dest(&PrivateIdentity::generate().public());
-    let bad = "not-hex-at-all-1234567890123456"; // 32 char но не hex
+    let bad = "not-hex-at-all-1234567890123456"; // 32 chars but not hex
     let w = build_channel_post(&alice, bob_dest, 1.0, b"x", bad);
     let m = parse(&w).unwrap();
     assert_eq!(
@@ -2203,9 +2203,9 @@ fn no_mls_kicked_key_byte_identical_to_pre_f9() {
 
 #[test]
 fn build_member_block_roundtrip_and_signed() {
-    let alice = PrivateIdentity::generate(); // актор (owner/admin)
-    let dest = [5u8; DESTINATION_LEN]; // адресат fan-out'а
-    let target = [0x11u8; DESTINATION_LEN]; // кого блокируют
+    let alice = PrivateIdentity::generate(); // actor (owner/admin)
+    let dest = [5u8; DESTINATION_LEN]; // fan-out recipient
+    let target = [0x11u8; DESTINATION_LEN]; // the one being blocked
     let gid = b"sample-mls-group-id-bytes".to_vec();
     // block=true
     let w = build_member_block(&alice, dest, 7.0, &gid, &target, true);
@@ -2264,7 +2264,7 @@ fn member_block_golden_bytes() {
         DESTINATION_LEN as u8, // bin8 target_dest_hash
     ];
     expected.extend_from_slice(&target);
-    expected.push(0xC3); // msgpack bool true, НЕ str/uint
+    expected.push(0xC3); // msgpack bool true, NOT str/uint
     assert!(
         w.windows(expected.len()).any(|s| s == expected.as_slice()),
         "golden byte-exact member_block-фрагмент не найден в wire"
@@ -2337,7 +2337,7 @@ fn member_block_non_bool_dropped_at_decode() {
     rmp::encode::write_array_len(&mut f, 3).unwrap();
     rmp::encode::write_bin(&mut f, b"gid").unwrap();
     rmp::encode::write_bin(&mut f, &[1u8; DESTINATION_LEN]).unwrap();
-    rmp::encode::write_uint(&mut f, 1).unwrap(); // НЕ bool
+    rmp::encode::write_uint(&mut f, 1).unwrap(); // NOT bool
     let wire = wire_with_fields(b"", &f);
     let m = parse(&wire).expect("parse не падает");
     assert!(m.member_block.is_none(), "non-bool blocked → None");
@@ -2444,7 +2444,7 @@ fn min_keys_in_code(src: &str) -> std::collections::BTreeSet<String> {
     for line in src.lines() {
         let t = line.trim_start();
         if t.starts_with("//") {
-            continue; // doc и обычные комментарии не считаются обработкой
+            continue; // doc and plain comments do not count as handling
         }
         let code = t.split("//").next().unwrap_or(t);
         let b = code.as_bytes();

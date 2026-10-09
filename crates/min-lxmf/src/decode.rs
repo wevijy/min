@@ -133,7 +133,7 @@ pub(crate) fn decode_payload(
 pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>, caps: GroupMetaCaps) -> MinFields {
     let mut out = MinFields::default();
     let Some(n) = peek_map_len(cursor) else {
-        return out; // не map ⇒ fields отсутствуют (LXMF всегда map)
+        return out; // not a map ⇒ no fields (LXMF is always a map)
     };
     for _ in 0..n {
         // FIELD keys = int; a desync is unacceptable → return what we have.
