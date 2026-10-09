@@ -7,37 +7,37 @@ import org.junit.Test
 import org.min.android.MainSourceTree
 
 /**
- * `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD` — поле, через которое проходит
- * ключевой материал, обязано просить IME не запоминать введённое.
+ * `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD` — a field through which key material passes
+ * must ask the IME not to remember what is typed.
  *
- * Замер, с которого строка заведена: `PasswordVisualTransformation` стояла на
- * пяти полях, `KeyboardOptions(keyboardType = …Password)` — на двух, и оба
- * были цифровыми PIN'ами. Четыре буквенно-цифровых секрета (backup-пароль,
- * recovery-пароль на двух экранах и BIP39-мнемоника) маскировались только
- * визуально, а поле мнемоники не имело ни маскировки, ни `keyboardOptions`
- * вовсе. Разница существенна: `PasswordVisualTransformation` меняет ОТРИСОВКУ
- * и не выставляет `TYPE_TEXT_VARIATION_PASSWORD`, а обучение и подсказки
- * сторонняя клавиатура отключает именно по нему.
+ * The measurement that the entry is based on: `PasswordVisualTransformation` was on
+ * five fields, `KeyboardOptions(keyboardType = …Password)` — on two, and both
+ * were numeric PINs. Four alphanumeric secrets (the backup password, the
+ * recovery password on two screens and the BIP39 mnemonic) were masked only
+ * visually, and the mnemonic field had neither masking nor `keyboardOptions`
+ * at all. The difference matters: `PasswordVisualTransformation` changes the RENDERING
+ * and does not set `TYPE_TEXT_VARIATION_PASSWORD`, and learning / suggestions in a
+ * third-party keyboard are switched off exactly by that flag.
  *
- * Правило перечисляющее, а не про названные сайты: новое поле с маскировкой
- * покраснеет здесь само. Прибор — исходный текст ([MainSourceTree]): атрибут
- * `@Composable`-вызова в plain-JVM исполнением не снять.
+ * The rule enumerates, rather than naming sites: a new masked field
+ * will turn red here by itself. The instrument is the source text ([MainSourceTree]): the
+ * `@Composable` call attribute cannot be read by executing it in a plain JVM.
  *
- * Чего этот тест НЕ утверждает: как конкретная IME поступает с
- * `TYPE_TEXT_VARIATION_PASSWORD`. Это её решение, и оно `UNCONFIRMED` —
- * проверяется только на устройстве с конкретной клавиатурой.
+ * What this test does NOT assert: how a particular IME treats
+ * `TYPE_TEXT_VARIATION_PASSWORD`. That is its decision, and it is `UNCONFIRMED` —
+ * it is checked only on a device with that particular keyboard.
  */
 class SecretInputPolicyTest {
 
     private data class FieldCall(val where: String, val args: String)
 
-    /** Открывающая скобка каждого вызова `*TextField(` в main-исходниках. */
+    /** The opening bracket of each `*TextField(` call in the main sources. */
     private val callHead = Regex("""\b(?:Outlined|Basic)?TextField\s*\(""")
 
     /**
-     * Разобрать каждый вызов текстового поля в его балансированный список
-     * аргументов. Возвращает разобранные вызовы и число неразобранных: второе
-     * обязано быть нулём, иначе «нарушений нет» значит «парсер не дошёл».
+     * Parse each text-field call into its balanced list of
+     * arguments. Returns the parsed calls and the count of unparsed ones: the second
+     * must be zero, otherwise "no violations" would mean "the parser did not get through".
      */
     private fun parseFields(): Pair<List<FieldCall>, Int> {
         val parsed = mutableListOf<FieldCall>()
@@ -67,9 +67,9 @@ class SecretInputPolicyTest {
 
     @Test
     fun the_parser_sees_every_text_field_in_the_tree() {
-        // Мощность против независимого счёта: сколько голов вызова видно в
-        // маске — столько и должно быть разобрано. Расхождение читать как
-        // «балансировщик не дошёл», а не как «полей стало меньше».
+        // Power against an independent count: as many call heads as are visible in the
+        // mask must be parsed. A mismatch is read as "the balancer did not get through",
+        // not as "there are fewer fields now".
         val (parsed, unbalanced) = parseFields()
         val heads = MainSourceTree.files().sumOf { file ->
             Regex("""TextField\s*\(""").findAll(MainSourceTree.masked(file.readText())).count()
@@ -84,11 +84,11 @@ class SecretInputPolicyTest {
         val (parsed, _) = parseFields()
         val masked = parsed.filter { it.args.contains("PasswordVisualTransformation()") }
 
-        // Счётчик рассмотренного: ноль замаскированных полей значил бы, что
-        // шаблон устарел, а не что секретов в дереве нет.
+        // The count of what was examined: zero masked fields would mean that the
+        // template is outdated, not that there are no secrets in the tree.
         assertTrue("ни одного поля с маскировкой — шаблон устарел", masked.isNotEmpty())
-        // …и он же — против независимого счёта по всему тексту: сайт, не
-        // попавший ни в один разобранный вызов, здесь и вскроется.
+        // …and it is also checked against an independent count over the whole text: a site
+        // that did not get into any parsed call will be exposed here.
         val standalone = MainSourceTree.files().sumOf { file ->
             MainSourceTree.countOf(
                 MainSourceTree.masked(file.readText()),
@@ -108,9 +108,9 @@ class SecretInputPolicyTest {
 
     @Test
     fun the_mnemonic_field_asks_the_ime_not_to_learn_although_it_is_not_masked() {
-        // Единственный секрет, которого правило выше не видит ПО ПОСТРОЕНИЮ:
-        // 24 слова вслепую не вводятся, поэтому маскировки у поля нет и не
-        // будет, — а мастер-секретом identity фраза быть не перестаёт.
+        // The only secret that the rule above does not see BY CONSTRUCTION:
+        // 24 words are not typed blind, so the field has no masking and will not have any,
+        // but the phrase remains the identity's master secret.
         val (parsed, _) = parseFields()
         val mnemonic = parsed.filter { it.args.contains("R.string.backup_mnem_label") }
         assertEquals("поле ввода мнемоники в дереве ровно одно: $mnemonic", 1, mnemonic.size)

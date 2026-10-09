@@ -191,7 +191,7 @@ fun Bubble(
                     // does not understand the `produceState` overload with keys — narrowed by five
                     // hand-rolled cases (without a key it does not fail; with a key it fails
                     // for any type and any form of call).
-                    // any form of call). The key is required in substance: re-decode
+                    // The key is required in substance: re-decode
                     // when the bubble changes. We silence the rule, rather than drop the key.
                     @Suppress("ProduceStateDoesNotAssignValue")
                     val imgBytes: ByteArray? = if (msg.imageBytes != null) {

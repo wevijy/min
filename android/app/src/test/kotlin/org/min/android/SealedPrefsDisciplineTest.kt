@@ -7,28 +7,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `SEALED-PREFS-DISCIPLINE-UNENFORCED` — перечисляющая проверка «все
- * потребители [ContactPrefs] обёрнуты [SealingContactPrefs]».
+ * `SEALED-PREFS-DISCIPLINE-UNENFORCED` — an enumerating check "all
+ * consumers of [ContactPrefs] are wrapped in [SealingContactPrefs]".
  *
- * Такой проверки не было вовсе. Единственный сканирующий тест
- * (`PrefSealerInstrumentedTest`) смотрит изолированный `sec1c_itest_prefs`, а
- * не боевой `min_prefs`, — «страж есть» и «страж сторожит нужный файл» здесь
- * разные утверждения. Сырое
- * обращение к тому же файлу штатно по дизайну (`MinApp` держит там флаги
- * онбординга и тогглы), поэтому запрет на сам файл поставить нельзя —
- * проверяемо ровно то, что **каждая** реализация `ContactPrefs` уходит в
- * приложение через запечатывающий декоратор.
+ * Such a check did not exist at all. The only scanning test
+ * (`PrefSealerInstrumentedTest`) looks at the isolated `sec1c_itest_prefs`, and
+ * not at the production `min_prefs` — "the guard exists" and "the guard watches the right file"
+ * are different claims here. A raw
+ * access to the same file is normal by design (`MinApp` keeps the onboarding flags
+ * and toggles there), so a ban on the file itself cannot be set — what can be checked is exactly
+ * that **every** implementation of `ContactPrefs` goes into the
+ * app through the sealing decorator.
  *
- * Прибор — исходный текст, а не рантайм: сайты создаются в `MinApp`,
- * `MinService`, двух ViewModel'ях и на экране идентичности, и собрать их все
- * в plain-JVM нечем.
+ * The instrument is the source text, not the runtime: the sites are created in `MinApp`,
+ * `MinService`, two ViewModels and on the identity screen, and there is no way to assemble them
+ * all in a plain JVM.
  */
 class SealedPrefsDisciplineTest {
 
     private fun mainSources(): List<File> {
-        // Рабочий каталог Gradle-теста = каталог модуля (`android/app`), но не
-        // будем на это полагаться молча: если каталога нет, тест обязан
-        // покраснеть, а не «ничего не найти».
+        // The Gradle test's working directory is the module directory (`android/app`), but
+        // we will not silently rely on that: if the directory is missing, the test must
+        // turn red, not "find nothing".
         val candidates = listOf(
             File("src/main/kotlin"),
             File("app/src/main/kotlin"),
@@ -54,7 +54,7 @@ class SealedPrefsDisciplineTest {
             val text = file.readText()
             for (m in anonymous.findAll(text)) {
                 sites++
-                // Декоратор оборачивает сайт прямо на месте создания:
+                // The decorator wraps the site right at the place of creation:
                 // `SealingContactPrefs(\n  object : ContactPrefs { ... }, PrefSealer)`.
                 val lookBack = text.substring(maxOf(0, m.range.first - 200), m.range.first)
                 if (!lookBack.contains("SealingContactPrefs(")) {
@@ -63,25 +63,26 @@ class SealedPrefsDisciplineTest {
                 }
             }
         }
-        // Счётчик рассмотренного: ноль сайтов значил бы «шаблон не знает формы»,
-        // а не «нарушений нет».
+        // The count of what was examined: zero sites would mean "the template does not know the
+        // shape",
+        // not "there are no violations".
         assertTrue("не найдено ни одного потребителя ContactPrefs — шаблон устарел", sites > 0)
         assertEquals("сырой потребитель ContactPrefs (значения лягут на диск открытым текстом): $unwrapped", emptyList<String>(), unwrapped)
     }
 
     @Test
     fun the_only_named_implementation_is_the_decorator_itself() {
-        // Именованный класс, реализующий ContactPrefs, обошёл бы проверку выше
-        // по построению: он не `object : ContactPrefs`.
+        // A named class implementing ContactPrefs would get past the check above
+        // by construction: it is not an `object : ContactPrefs`.
         //
-        // Различать надо реализацию от потребителя: `class ContactStore(private
-        // val prefs: ContactPrefs)` берёт интерфейс параметром, а не наследует
-        // его. Признак реализации — `ContactPrefs` в списке супертипов, то есть
-        // после двоеточия, которое стоит ЗА списком параметров конструктора
-        // (`) : ContactPrefs`) либо сразу за именем (`object X : ContactPrefs`).
-        // Первая редакция шаблона этого не различала и объявила реализациями
-        // четырёх потребителей — прибор, дающий правдоподобный ответ, тоже
-        // подлежит проверке.
+        // The implementation must be told apart from the consumer: `class ContactStore(private
+        // val prefs: ContactPrefs)` takes the interface as a parameter, it does not inherit
+        // it. The mark of an implementation is `ContactPrefs` in the supertype list, that is,
+        // after the colon that stands AFTER the constructor parameter list
+        // (`) : ContactPrefs`) or right after the name (`object X : ContactPrefs`).
+        // The first revision of the template did not tell them apart and declared four
+        // consumers to be implementations — an instrument that gives a plausible answer is
+        // also subject to checking.
         val implWithCtor = Regex("""(?:class|object)\s+(\w+)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*:\s*([^{\n]*)""")
         val implNoCtor = Regex("""(?:class|object)\s+(\w+)\s*(?:<[^>]*>)?\s*:\s*([^{\n]*)""")
         val found = mutableSetOf<String>()
@@ -98,8 +99,9 @@ class SealedPrefsDisciplineTest {
                 }
             }
         }
-        // Счётчик рассмотренного: ноль объявлений значил бы «шаблон не знает
-        // формы», а не «реализаций нет».
+        // The count of what was examined: zero declarations would mean "the template does not know
+        // the
+        // shape", not "there are no implementations".
         assertTrue("не разобрано ни одного объявления — шаблон устарел", declarations > 20)
         assertEquals(
             "новая именованная реализация ContactPrefs (разобрано объявлений: $declarations): " +

@@ -45,17 +45,17 @@ import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 
 /**
- * ONBOARD-1-NFC: экран обмена визитками по касанию.
+ * ONBOARD-1-NFC: the tap-to-exchange screen for contact cards.
  *
- * Экран намеренно тонкий: вся логика в [NfcExchangeViewModel], здесь только
- * роли и текст. UI мигрирует отдельной веткой (`ui-redesign`), и NFC-состояние,
- * размазанное по composable'ам, пришлось бы писать заново после переезда.
+ * The screen is deliberately thin: all logic is in [NfcExchangeViewModel], here are only
+ * the roles and the text. The UI is migrating in a separate branch (`ui-redesign`), and NFC state,
+ * smeared across composables, would have to be rewritten after the move.
  *
- * Разбит на под-composable'ы не ради красоты: большой `@Composable` вылезает
- * за dex-лимит в 256 регистров и падает `VerifyError` при загрузке класса.
+ * It is split into sub-composables not for beauty: a big `@Composable` runs past the dex
+ * limit of 256 registers and fails with `VerifyError` when the class loads.
  *
- * `safeDrawingPadding`/`imePadding` тут НЕ ставятся — корень `MainActivity`
- * уже инсетит, дубль даёт пустую полосу.
+ * `safeDrawingPadding` / `imePadding` are NOT applied here — the root of `MainActivity`
+ * already insets, and a duplicate gives an empty stripe.
  */
 @Composable
 fun NfcExchangeScreen(
@@ -67,19 +67,19 @@ fun NfcExchangeScreen(
     val ui by vm.state.collectAsState()
     val activity = checkNotNull(LocalActivity.current)
 
-    // Доступность NFC меняется из системных настроек, пока мы открыты ⇒
-    // пересчёт при входе, а не один раз при создании VM. Уход с экрана
-    // обязан снять ОБЕ роли: иначе телефон продолжит раздавать визитку.
+    // NFC availability changes from the system settings while we are open ⇒
+    // recompute on entry, not once at VM creation. Leaving the screen
+    // must drop BOTH roles: otherwise the phone would keep handing out the card.
     DisposableEffect(Unit) {
         vm.refreshAvailability()
         onDispose { vm.releaseAll(activity) }
     }
 
-    // ONBOARD-1: сюда же ведёт `min://intro` deep-link (MinNavGraph). Тот же
-    // `vm.importLink`, что и у ручного паста ниже — второй проверки формата
-    // здесь не заводим. `rememberSaveable`-флаг переживает Activity-recreate
-    // (ротация, lock/unlock): route-аргумент `introLink` восстановится из
-    // backstack и без флага импорт повторился бы на каждом recreate.
+    // ONBOARD-1: the `min://intro` deep link (MinNavGraph) also leads here. The same
+    // `vm.importLink` as the manual paste below — we do not add a second format check
+    // here. The `rememberSaveable` flag survives an Activity recreate
+    // (rotation, lock/unlock): the route argument `introLink` is restored from the
+    // backstack, and without the flag the import would repeat on every recreate.
     var introLinkHandled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(introLink) {
         if (introLink != null && !introLinkHandled) {
@@ -123,9 +123,9 @@ fun NfcExchangeScreen(
                 NfcState.READY -> NfcRoles(ui = ui, vm = vm, activity = activity)
             }
 
-            // ONBOARD-1: ссылка стоит ВНЕ `when (ui.nfc)` намеренно — она и
-            // нужна ровно там, где касание недоступно. Гейт по NFC сделал бы
-            // единственный полный носитель недостижимым на аппарате без радио.
+            // ONBOARD-1: the link sits OUTSIDE `when (ui.nfc)` on purpose — it is needed exactly
+            // where the tap is unavailable. Gating it by NFC would make the only full carrier
+            // unreachable on a device without a radio.
             IntroLinkSection(vm = vm)
 
             ui.notice?.let { NfcNoticeRow(notice = it, onOpenChat = onOpenChat) }
@@ -133,7 +133,7 @@ fun NfcExchangeScreen(
     }
 }
 
-/** Кнопки ролей и подсказка про жест. */
+/** The role buttons and the gesture hint. */
 @Composable
 private fun NfcRoles(
     ui: NfcExchangeUi,
@@ -186,7 +186,7 @@ private fun NfcRoles(
     }
 }
 
-/** Активная роль: что делать руками + выход из режима. */
+/** The active role: what to do by hand + exit from the mode. */
 @Composable
 private fun NfcActiveRole(status: String, onStop: () -> Unit) {
     // TASK-190: "showing", "reading", progress — announced as they change.
@@ -202,7 +202,7 @@ private fun NfcActiveRole(status: String, onStop: () -> Unit) {
     }
 }
 
-/** NFC недоступен — деградация на QR/ссылку, а не отказ экрана. */
+/** NFC unavailable — fall back to QR / link, not a screen refusal. */
 @Composable
 private fun NfcUnavailable(message: String, action: Pair<String, () -> Unit>?) {
     Text(
@@ -219,16 +219,16 @@ private fun NfcUnavailable(message: String, action: Pair<String, () -> Unit>?) {
 }
 
 /**
- * ONBOARD-1: второй носитель той же визитки — текстовая ссылка.
+ * ONBOARD-1: the second carrier of the same card — a text link.
  *
- * Отдельный composable, а не блок в теле экрана: большой `@Composable`
- * вылезает за dex-лимит в 256 регистров и падает `VerifyError` при загрузке
- * класса (та же причина, по которой разбит остальной экран).
+ * A separate composable, not a block in the body of the screen: a big `@Composable`
+ * runs past the dex limit of 256 registers and fails with `VerifyError` when the
+ * class loads (the same reason the rest of the screen is split).
  *
- * Поле ввода на `remember`, НЕ на `rememberSaveable`: saveable уезжает в
- * `Bundle` активности, и `PlaintextUiStatePolicyTest` перечисляет там каждое
- * имя поимённо. Ссылка публична, но заводить ей запись в реестре ради поля,
- * которое не жалко потерять при повороте, незачем.
+ * The input field uses `remember`, NOT `rememberSaveable`: a saveable goes into the
+ * activity's `Bundle`, and `PlaintextUiStatePolicyTest` enumerates each name there
+ * by name. The link is public, but there is no reason to register it in the registry for a field
+ * whose loss on rotation would not matter.
  */
 @Composable
 private fun IntroLinkSection(vm: NfcExchangeViewModel) {
@@ -274,7 +274,7 @@ private fun IntroLinkSection(vm: NfcExchangeViewModel) {
     }
 }
 
-/** Исход последнего касания. Строки резолвятся здесь, а не в VM. */
+/** The outcome of the last tap. The strings are resolved here, not in the VM. */
 @Composable
 private fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit) {
     when (notice) {

@@ -35,11 +35,11 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * U6 FT-9: хаб «Приватность». Собирает три прежде разрозненных пункта
- * настроек: блокировку приложения и список заблокированных контактов
- * (навигация в существующие экраны) плюс тоггл защиты экрана (перенесён
- * как есть из [SettingsScreen]). [LocalContext] здесь — та же
- * `MainActivity`, поэтому `applyScreenSecurity()` резолвится.
+ * U6 FT-9: the "Privacy" hub. It collects three previously scattered settings items:
+ * the app lock and the list of blocked contacts
+ * (navigation into the existing screens) plus the screen-protection toggle (moved
+ * as is from [SettingsScreen]). [LocalContext] here is the same
+ * `MainActivity`, so `applyScreenSecurity()` resolves.
  */
 @Composable
 fun PrivacySettingsScreen(
@@ -48,18 +48,18 @@ fun PrivacySettingsScreen(
     onOpenBlocked: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    // SCRSEC-2: A (попросить собеседников, default ON) + B (скрыть свой
-    // экран, default OFF) — независимые тогглы.
+    // SCRSEC-2: A (ask the counterparts, default ON) + B (hide my own
+    // screen, default OFF) — independent toggles.
     var askNoss by remember { mutableStateOf(MinApp.from(ctx).askNoScreenshot) }
     var selfScr by remember { mutableStateOf(MinApp.from(ctx).selfScreenSecurity) }
-    // FT-net4 bug-2/7: «Доставка в фоне» (default ON).
+    // FT-net4 bug-2/7: "Delivery in background" (default ON).
     var bgDelivery by remember { mutableStateOf(MinApp.from(ctx).backgroundDelivery) }
-    // MSGR-DELIVERY: «Досылка в фоне» (исходящие) + «Отметки о прочтении».
+    // MSGR-DELIVERY: "Resend in background" (outgoing) + "Read receipts".
     var bgResend by remember { mutableStateOf(MinApp.from(ctx).backgroundResend) }
     var readReceipts by remember { mutableStateOf(MinApp.from(ctx).sendReadReceipts) }
-    // MSGR-TYPING: «неписалка» (единица 14) — соседняя строка к нечиталке.
+    // MSGR-TYPING: "Don't send typing" (unit 14) — the row next to the read-receipt toggle.
     var typingMarkers by remember { mutableStateOf(MinApp.from(ctx).sendTypingMarkers) }
-    // FWD-POLICY (единица 15): «не выносить мои сообщения из чата» (default OFF).
+    // FWD-POLICY (unit 15): "do not take my messages out of the chat" (default OFF).
     var askNoFwd by remember { mutableStateOf(MinApp.from(ctx).askNoForward) }
     Column(
         modifier = Modifier
@@ -83,8 +83,8 @@ fun PrivacySettingsScreen(
                 R.string.s_ask_noss_sub,
                 askNoss,
             ) { on ->
-                // A: только persist; политика уедет пиру при следующем
-                // открытии чата (ChatScreen → onChatOpened → sendScreenPolicy).
+                // A: persist only; the policy will reach the peer at the next
+                // opening of the chat (ChatScreen → onChatOpened → sendScreenPolicy).
                 MinApp.from(ctx).askNoScreenshot = on
                 askNoss = on
             }
@@ -95,7 +95,7 @@ fun PrivacySettingsScreen(
                 R.string.s_scrsec_sub,
                 selfScr,
             ) { on ->
-                // B: локальный FLAG_SECURE — применяем сразу (база окна).
+                // B: the local FLAG_SECURE — applied at once (the window base).
                 MinApp.from(ctx).selfScreenSecurity = on
                 (ctx as? MainActivity)?.setScreenSecure(false)
                 selfScr = on
@@ -107,7 +107,7 @@ fun PrivacySettingsScreen(
                 R.string.s_bg_delivery_sub,
                 bgDelivery,
             ) { on ->
-                // FT-net4 bug-2/7: persist + сразу протолкнуть в живой узел.
+                // FT-net4 bug-2/7: persist + push it into the live node at once.
                 MinApp.from(ctx).backgroundDelivery = on
                 MinApp.from(ctx).setBackgroundDeliveryAsync(on)
                 bgDelivery = on
@@ -119,7 +119,7 @@ fun PrivacySettingsScreen(
                 R.string.s_bg_resend_sub,
                 bgResend,
             ) { on ->
-                // MSGR-DELIVERY: зеркало «Доставки в фоне» для исходящих.
+                // MSGR-DELIVERY: a mirror of "Delivery in background" for outgoing.
                 MinApp.from(ctx).backgroundResend = on
                 MinApp.from(ctx).setBackgroundResendAsync(on)
                 bgResend = on
@@ -131,8 +131,8 @@ fun PrivacySettingsScreen(
                 R.string.s_read_receipts_sub,
                 readReceipts,
             ) { on ->
-                // MSGR-DELIVERY: гейт стоит на отправке (NodeViewModel), живой
-                // узел уведомлять не нужно — команду мы просто не пошлём.
+                // MSGR-DELIVERY: the gate sits on sending (NodeViewModel), the live
+                // node does not need notifying — we simply will not send the command.
                 MinApp.from(ctx).sendReadReceipts = on
                 readReceipts = on
             }
@@ -143,9 +143,10 @@ fun PrivacySettingsScreen(
                 R.string.s_typing_sub,
                 typingMarkers,
             ) { on ->
-                // MSGR-TYPING: гейт отправки стоит в NodeViewModel, показ
-                // чужого индикатора — в ChatScreen; узел уведомлять не о чем,
-                // команду мы просто не пошлём.
+                // MSGR-TYPING: the send gate sits in NodeViewModel, and the display of
+                // someone else's indicator sits in ChatScreen; there is nothing to notify the node
+                // about,
+                // so we simply will not send the command.
                 MinApp.from(ctx).sendTypingMarkers = on
                 typingMarkers = on
             }
@@ -156,8 +157,8 @@ fun PrivacySettingsScreen(
                 R.string.s_ask_nofwd_sub,
                 askNoFwd,
             ) { on ->
-                // Только persist: политика уедет пиру при следующем открытии
-                // чата тем же пакетом, что просьба про скриншоты (mirror A).
+                // Persist only: the policy will reach the peer at the next opening of a
+                // chat, in the same package as the screenshot request (mirror of A).
                 MinApp.from(ctx).askNoForward = on
                 askNoFwd = on
             }
@@ -165,7 +166,7 @@ fun PrivacySettingsScreen(
     }
 }
 
-/** Строка-переход (тот же стиль, что в [SettingsScreen]). */
+/** The navigation row (the same style as in [SettingsScreen]). */
 @Composable
 private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: Int, sub: Int, onClick: () -> Unit) {
     MinRow(
@@ -177,7 +178,7 @@ private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: 
     )
 }
 
-/** Toggle-строка с тем же left-icon-боксом. */
+/** A toggle row with the same left-icon box. */
 @Composable
 private fun ToggleRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,

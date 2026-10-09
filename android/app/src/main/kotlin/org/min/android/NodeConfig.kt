@@ -4,57 +4,56 @@ package org.min.android
 import java.io.File
 
 /**
- * Запись `config.toml`, который читает Rust-FFI (`min-node::Config::
- * load_or_default`) при каждом `start_*`. Путь = `<filesDir>/config.toml`
- * (тот же, что `NodeApi(filesDir.absolutePath)`).
+ * The record of `config.toml`, which the Rust FFI (`min-node::Config::
+ * load_or_default`) reads on every `start_*`. Path = `<filesDir>/config.toml`
+ * (the same as `NodeApi(filesDir.absolutePath)`).
  *
- * Единица 10: тоггл «передавать чужие сообщения» → `[transport] mode`.
- * META-1: хеш propagation-ноды (Шаг 4.5 Phase 5) сюда больше НЕ пишется —
- * файл лежит на диске открытым, а хеш выдаёт, чей узел доставки у
- * пользователя; он запечатан в prefs и идёт в ядро через FFI
- * (`NodeApi.setPropagationNodeHex`). Остальные секции опциональны
- * (`#[serde(default)]` на Rust-стороне) → минимальный TOML корректен.
- * Полный rebuild файла из текущих настроек покрывает и установку, и
- * очистку (ничего не задано → пустой файл → Rust defaults).
+ * Unit 10: the toggle "relay other people's messages" → `[transport] mode`.
+ * META-1: the hash of the propagation node (Step 4.5 Phase 5) is NO LONGER written here —
+ * the file lies on disk in the open, and the hash reveals whose delivery node the
+ * user has; it is sealed in prefs and goes to the core through FFI
+ * (`NodeApi.setPropagationNodeHex`). The other sections are optional
+ * (`#[serde(default)]` on the Rust side), so a minimal TOML is valid.
+ * A full rebuild of the file from the current settings covers both installing and
+ * clearing (nothing set → an empty file → Rust defaults).
  *
- * [toml] — чистая (unit-тестируемая без Android); [write] — I/O-обёртка.
+ * [toml] is pure (unit-testable without Android); [write] is the I/O wrapper.
  */
 object NodeConfig {
 
     const val FILE_NAME = "config.toml"
 
     /**
-     * Собрать содержимое `config.toml` из текущих настроек.
+     * Build the contents of `config.toml` from the current settings.
      *
-     * Файл перезаписывается ЦЕЛИКОМ, поэтому все настройки, которые в нём
-     * живут, обязаны приходить сюда одним вызовом: параметр добавляется в
-     * сигнатуру, а не читается из prefs внутри — иначе очередной вызов с
-     * одной настройкой молча стёр бы соседнюю (компилятор перечисляет
-     * места вызова, вместо того чтобы это ловил пользователь).
+     * The file is overwritten WHOLE, so all the settings that live in it
+     * must come here in one call: a parameter is added to the signature rather than read from
+     * prefs inside — otherwise another call with one setting would silently erase a neighbour
+     * (the compiler enumerates the call sites, instead of the user catching it).
      *
-     * Выключенный релей — ОТСУТСТВИЕ секции `[transport]`, а не `mode =
-     * "off"`: Rust-дефолт и так `Off`, и пустой файл обязан означать ровно
-     * «все дефолты». Точный текст заморожен с обеих сторон, см.
-     * [NodeConfigTest.toml_matches_rust_contract] и Rust-тест
+     * A disabled relay is the ABSENCE of a `[transport]` section, not `mode =
+     * "off"`: the Rust default is `Off` anyway, and an empty file must mean exactly
+     * "all defaults". The exact text is frozen on both sides, see
+     * [NodeConfigTest.toml_matches_rust_contract] and the Rust test
      * `config::tests::android_writer_toml_parses`.
      */
     fun toml(relayForwarding: Boolean): String =
         if (relayForwarding) "[transport]\nmode = \"on\"\n" else ""
 
-    /** Перезаписать `<filesDir>/config.toml` из настроек (idempotent). */
+    /** Overwrite `<filesDir>/config.toml` from the settings (idempotent). */
     fun write(filesDir: File, relayForwarding: Boolean) {
         File(filesDir, FILE_NAME).writeText(toml(relayForwarding))
     }
 
     /**
-     * Валиден ли hex destination-hash ноды: ровно [AddressWidth.HEX_CHARS]
-     * hex-символов. Для UX-валидации поля (Rust `node_dest()` defensive, но
-     * молчаливый None при опечатке = плохой UX). Пустую строку валидатор НЕ
-     * принимает — «очистка» проверяется отдельно вызывающим
+     * Is a node's hex destination hash valid: exactly [AddressWidth.HEX_CHARS]
+     * hex characters. For UX validation of the field (Rust `node_dest()` is defensive, but
+     * a silent None on a typo = bad UX). The validator does NOT accept an empty string —
+     * "clearing" is checked separately by the caller
      * (`blank || isValidNodeHex`).
      *
-     * WIDTH-DRIFT S1: здесь стояло `== 32` (16 байт) — после расширения
-     * адреса до 24 байт узел нельзя было добавить вручную вообще.
+     * WIDTH-DRIFT S1: this used to say `== 32` (16 bytes) — after the widening of the
+     * address to 24 bytes, a node could not be added by hand at all.
      */
     fun isValidNodeHex(s: String): Boolean {
         val t = s.trim()

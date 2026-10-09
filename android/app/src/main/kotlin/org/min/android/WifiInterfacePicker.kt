@@ -5,33 +5,33 @@ import java.net.Inet6Address
 import java.net.NetworkInterface
 
 /**
- * ANDROID-IFACE-PICKER-DUPLICATED-IN-KOTLIN: единственное место, где
- * выбирается сетевой интерфейс для AutoInterface.
+ * ANDROID-IFACE-PICKER-DUPLICATED-IN-KOTLIN: the only place where
+ * the network interface for AutoInterface is chosen.
  *
- * Раньше выбор жил в двух копиях — `MinService` (reapply-путь) и
- * `NodeViewModel` (тоггл транспорта), — причём докблок второй прямо называл
- * себя копией. Копия расходится молча: правка в одной ветке оставляет вторую
- * на старом поведении, а разница видна только на устройстве с несколькими
- * интерфейсами. Устройство `device` не персистится (link-local меняется),
- * поэтому деривится на месте обеими сторонами — тем больше причин иметь одну
- * реализацию.
+ * Previously the choice lived in two copies — `MinService` (the reapply path) and
+ * `NodeViewModel` (the transport toggle) — and the doc block of the second openly called
+ * itself a copy. A copy diverges silently: an edit in one branch leaves the second
+ * on the old behaviour, and the difference shows only on a device with several
+ * interfaces. The device is not persisted (its link-local address changes), so it is derived
+ * on the spot by both sides — all the more reason to have one
+ * implementation.
  *
- * Разделение на [chooseInterfaceName] и [pickWifiInterface] сделано ради
- * проверяемости: перечисление интерфейсов — системный вызов, которого в
- * plain-JVM нет, а вот **правило выбора** проверяется юнитом и раньше не
- * было покрыто ничем.
+ * The split into [chooseInterfaceName] and [pickWifiInterface] is made for
+ * testability: enumerating the interfaces is a system call, which does not exist in a
+ * plain JVM, but the **selection rule** is checked by a unit test and until now was not
+ * covered by anything.
  */
 
-/** Кандидат для выбора: имя интерфейса и признак наличия link-local IPv6. */
+/** A candidate for selection: the interface name and a sign of a link-local IPv6 address. */
 data class WifiCandidate(val name: String, val hasLinkLocalV6: Boolean)
 
 /**
- * Правило выбора: первый кандидат с fe80::*, при прочих равных — `wlan*`
- * вперёд. Чистая функция, чтобы правило можно было проверить.
+ * The selection rule: the first candidate with fe80::*, all else equal — `wlan*`
+ * first. A pure function, so that the rule can be checked.
  *
- * Порядок стабильный: `sortedByDescending` в Kotlin — устойчивая сортировка,
- * поэтому среди одинаково приоритетных побеждает тот, кто раньше в списке,
- * а не случайный.
+ * The order is stable: `sortedByDescending` in Kotlin is a stable sort, so
+ * among equally prioritised candidates the one earlier in the list wins,
+ * not a random one.
  */
 fun chooseInterfaceName(candidates: List<WifiCandidate>): String? =
     candidates
@@ -41,11 +41,11 @@ fun chooseInterfaceName(candidates: List<WifiCandidate>): String? =
         ?.name
 
 /**
- * Первый up/non-loopback интерфейс с fe80::* (Wi-Fi `wlan*` приоритетно).
+ * The first up / non-loopback interface with fe80::* (Wi-Fi `wlan*` takes priority).
  *
- * `null` — подходящего нет (обычно Wi-Fi выключен). Ошибки перечисления
- * гасятся в `null` намеренно: на этом пути отсутствие интерфейса и отказ
- * перечисления ведут к одному и тому же решению вызывающего — не поднимать
+ * `null` — no suitable one (usually Wi-Fi is off). Enumeration errors are
+ * swallowed into `null` on purpose: on this path the absence of an interface and a refusal of
+ * enumeration lead to the same decision by the caller — not to bring up
  * AutoInterface.
  */
 fun pickWifiInterface(): String? = runCatching {

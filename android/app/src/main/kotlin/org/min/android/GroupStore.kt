@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
-/** Роль текущего юзера в MLS-группе. UI-soft policy (MLS сам ролей не знает). */
+/** The current user's role in an MLS group. A UI-soft policy (MLS itself knows no roles). */
 enum class GroupRole(val wire: String) {
     Owner("owner"),
     Admin("admin"),
     Member("member");
 
-    /** GROUP-ROLES S7: стабильный wire-байт (зеркало `roles::Role::to_u8`). */
+    /** GROUP-ROLES S7: a stable wire byte (a mirror of `roles::Role::to_u8`). */
     fun toU8(): UByte = when (this) {
         Owner -> 0u
         Admin -> 1u
@@ -21,7 +21,7 @@ enum class GroupRole(val wire: String) {
             else -> Member
         }
 
-        /** GROUP-ROLES S7: из FFI wire-байта (`Role::to_u8`); unknown ⇒ Member (fail-safe). */
+        /** GROUP-ROLES S7: from the FFI wire byte (`Role::to_u8`); unknown ⇒ Member (fail-safe). */
         fun fromU8(b: UByte): GroupRole = when (b.toInt()) {
             0 -> Owner
             1 -> Admin
@@ -31,19 +31,19 @@ enum class GroupRole(val wire: String) {
 }
 
 /**
- * GROUP-FS F11-S2: device-local UI-метаданные MLS-группы (name, member-list,
- * role). MLS не передаёт UI-имя через Welcome — каждый member называет
- * группу у себя сам, как в Signal до 2020. Привязка по `group_id_hex`
- * (lowercase). Sealed at-rest через [SealingContactPrefs] (SEC-1c) —
- * имя группы и список членов = PII.
+ * GROUP-FS F11-S2: device-local UI metadata of an MLS group (name, member list,
+ * role). MLS does not carry the UI name through the Welcome — each member names the
+ * group on its own side, as in Signal before 2020. Keyed by `group_id_hex`
+ * (lowercase). Sealed at rest via [SealingContactPrefs] (SEC-1c) —
+ * the group name and the member list are PII.
  *
- * Reuses [ContactPrefs] interface (тот же sealing-шов), чтобы не дублировать
+ * Reuses the [ContactPrefs] interface (the same sealing seam), so as not to duplicate
  * SealingContactPrefs.
  *
- * `allGroupIds()` поддерживается через отдельный csv-индекс `groups.index`
- * (atomicity caveat: если процесс упадёт между записью имени и обновлением
- * индекса — данные останутся, но группа не покажется в списке; перезапись
- * имени её восстановит).
+ * `allGroupIds()` is supported through a separate csv index `groups.index`
+ * (atomicity caveat: if the process dies between writing the name and updating the
+ * index, the data survives but the group will not show in the list; rewriting the
+ * name will restore it).
  */
 class GroupStore(private val prefs: ContactPrefs) {
 
@@ -62,10 +62,10 @@ class GroupStore(private val prefs: ContactPrefs) {
      */
     private val pendingNamesKey = "groups.pending_names.queue"
 
-    /** Сохранённое имя группы, либо `null` (тогда UI рисует hex prefix). */
+    /** The saved group name, or `null` (then the UI draws the hex prefix). */
     fun nameFor(groupIdHex: String): String? = prefs.getString(nameKey(groupIdHex))
 
-    /** Задать/обновить имя. `null`/blank (после trim) — удалить запись. */
+    /** Set / update the name. `null` / blank (after trim) — delete the entry. */
     fun setName(groupIdHex: String, name: String?) {
         val trimmed = name?.trim()
         if (trimmed.isNullOrEmpty()) {
@@ -76,19 +76,19 @@ class GroupStore(private val prefs: ContactPrefs) {
         }
     }
 
-    /** Роль текущего юзера в группе. По умолчанию `Member`. */
+    /** The current user's role in the group. Defaults to `Member`. */
     fun roleFor(groupIdHex: String): GroupRole =
         GroupRole.fromWire(prefs.getString(roleKey(groupIdHex)))
 
-    /** Установить роль. Owner — для созданной нами группы, Member — для Welcome'нутой. */
+    /** Set the role. Owner — for a group we created, Member — for a Welcome'd one. */
     fun setRole(groupIdHex: String, role: GroupRole) {
         prefs.putString(roleKey(groupIdHex), role.wire)
         addToIndex(groupIdHex)
     }
 
     /**
-     * Известные на UI-стороне члены группы (LXMF dest-hash в hex, lowercase).
-     * Обновляется по `NodeEvent::GroupCreated` (initial) + `GroupMemberAdded`
+     * Members of the group known on the UI side (LXMF dest-hash in hex, lowercase).
+     * Updated by `NodeEvent::GroupCreated` (initial) + `GroupMemberAdded`
      * (incremental). Insertion-ordered, dedup.
      */
     fun knownMembers(groupIdHex: String): List<String> {
@@ -96,7 +96,7 @@ class GroupStore(private val prefs: ContactPrefs) {
         return csv.split(',').filter { it.isNotBlank() }
     }
 
-    /** Добавить члена. Idempotent (dedup). Hex нормализуется в lowercase. */
+    /** Add a member. Idempotent (dedup). The hex is normalised to lowercase. */
     fun addKnownMember(groupIdHex: String, memberHashHex: String) {
         val norm = memberHashHex.trim().lowercase()
         if (norm.isEmpty()) return
@@ -107,7 +107,7 @@ class GroupStore(private val prefs: ContactPrefs) {
         }
     }
 
-    /** Удалить члена (F8 leave/remove). */
+    /** Remove a member (F8 leave / remove). */
     fun removeKnownMember(groupIdHex: String, memberHashHex: String) {
         val norm = memberHashHex.trim().lowercase()
         val current = LinkedHashSet(knownMembers(groupIdHex))
@@ -120,13 +120,13 @@ class GroupStore(private val prefs: ContactPrefs) {
         }
     }
 
-    /** Все известные `group_id_hex` (для главного экрана списка групп). */
+    /** All known `group_id_hex` values (for the main group list screen). */
     fun allGroupIds(): List<String> {
         val csv = prefs.getString(indexKey) ?: return emptyList()
         return csv.split(',').filter { it.isNotBlank() }
     }
 
-    /** Полностью забыть группу (F8 leave): wipes name + role + members + index entry. */
+    /** Fully forget a group (F8 leave): wipes name + role + members + index entry. */
     fun forget(groupIdHex: String) {
         val g = gid(groupIdHex)
         prefs.remove(nameKey(g))
