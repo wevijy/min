@@ -1,7 +1,7 @@
-# SIM-CAMPAIGN-1 Q5: ring-5, все узлы relay, workload 0→2. Узел 1 (короткий
-# путь 0-1-2) offline 90–150 s; альтернативный flood-путь 0-4-3-2 остаётся.
-# Вопрос: доставка ПРОДОЛЖАЕТСЯ через альтернативный путь или только
-# восстанавливается после online? Sweep: --set seed=1,2,3.
+# SIM-CAMPAIGN-1 Q5: ring-5, all nodes relay, workload 0→2. Node 1 (short
+# path 0-1-2) offline 90–150 s; the alternative flood path 0-4-3-2 remains.
+# Question: does delivery CONTINUE via the alternative path, or is it only
+# restored after coming back online? Sweep: --set seed=1,2,3.
 schema_version = 1
 name = "churn_ring5"
 seed = 1

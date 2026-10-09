@@ -3,14 +3,14 @@
 # requires-python = ">=3.12"
 # dependencies = ["pandas"]
 # ///
-"""SIM-CAMPAIGN-1 (G2): trace-производные метрики прогонов run_scenario.
+"""SIM-CAMPAIGN-1 (G2): trace-derived metrics of run_scenario runs.
 
-Каждый аргумент — run-директория с summary.json + trace.ndjson. Считает
-то, чего нет в summary: time-to-first-delivery, announce-конвергенцию,
-timeline недоставленных сообщений, recovery после link_up, offered
-utilization линков (нужен --trace packets).
+Each argument — a run directory with summary.json + trace.ndjson. Computes
+what is absent from the summary: time-to-first-delivery, announce convergence,
+the timeline of undelivered messages, recovery after link_up, offered
+utilization of links (needs --trace packets).
 
-Пример::
+Example::
 
     uv run viz/trace_metrics.py target/sim-out/q3/L* --csv target/sim-out/q3.csv
     uv run viz/trace_metrics.py target/sim-out/q5/churn* --details
@@ -34,7 +34,7 @@ def load_trace(run_dir: Path) -> list[dict]:
 
 
 def announce_convergence(events: list[dict], summary: dict) -> dict[tuple[int, int], int]:
-    """t первого announce_rx: (узел-наблюдатель, узел-источник) → t_ms."""
+    """t of the first announce_rx: (observer node, source node) → t_ms."""
     dest_to_node = {m["dest_hash"]: m["id"] for m in summary["node_meta"]}
     first: dict[tuple[int, int], int] = {}
     for ev in events:
@@ -48,7 +48,7 @@ def announce_convergence(events: list[dict], summary: dict) -> dict[tuple[int, i
 
 
 def link_utilization(events: list[dict], summary: dict) -> pd.DataFrame:
-    """Offered utilization по направленным линкам (только --trace packets)."""
+    """Offered utilization over directed links (only --trace packets)."""
     bw = {}
     for e in summary["edges"]:
         bw[(e["a"], e["b"])] = e["link"]["bandwidth_bps"]
@@ -110,7 +110,7 @@ def analyze_run(run_dir: Path, details: bool) -> dict | None:
     conv_ends = [conv.get((0, n - 1)), conv.get((n - 1, 0))]
     conv_end_max = max((c for c in conv_ends if c is not None), default=None)
 
-    # Recovery после каждого link_up: первый delivered, отправленный после t_up.
+    # Recovery after each link_up: the first delivered, sent after t_up.
     recoveries = []
     for up in link_ups:
         t_up = up["t"]
@@ -121,7 +121,7 @@ def analyze_run(run_dir: Path, details: bool) -> dict | None:
         ]
         recoveries.append(min(cands) - t_up if cands else None)
 
-    # Самое длинное окно «шлём, но ничего не доставляется».
+    # The longest window of "sending, but nothing is delivered".
     deliv_times = sorted(d["t"] for d in delivered.values())
     sent_times = sorted(s["t"] for s in sends.values())
     blackout = 0

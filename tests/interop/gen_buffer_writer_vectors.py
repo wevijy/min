@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Golden-векторы RNS `RawChannelWriter` (Шаг S4b).
+"""Golden vectors of RNS `RawChannelWriter` (Step S4b).
 
-Источник истины — РЕАЛЬНЫЙ python-rns `RNS.Buffer.RawChannelWriter`:
-драйвим его mock-каналом, ловим для каждого `write()`-вызова точные
-байты `message.pack()` (== wire `StreamDataMessage`) и возвращённый
-`processed_length`. Зеркало петли `BufferedWriter`: пишем
-`input[cursor:]`, сдвигаем cursor на processed; в конце EOF-сентинел
-(`close()` `Buffer.py:278-279` = `_eof=True; write(b"")`; sleep по
-RTT — non-wire I/O драйвера, опускаем).
+Source of truth — the REAL python-rns `RNS.Buffer.RawChannelWriter`:
+we drive it with a mock channel, catching for each `write()` call the exact
+bytes of `message.pack()` (== wire `StreamDataMessage`) and the returned
+`processed_length`. A mirror of the `BufferedWriter` loop: we write
+`input[cursor:]`, advancing the cursor by processed; at the end the EOF sentinel
+(`close()` `Buffer.py:278-279` = `_eof=True; write(b"")`; sleep by
+RTT — non-wire I/O of the driver, omitted).
 
-Запуск (тем же интерпретатором, где python-rns):
+Run (with the same interpreter where python-rns is):
     ~/.local/share/uv/tools/rns/bin/python \
         tests/interop/gen_buffer_writer_vectors.py \
         > tests/interop/buffer_writer_vectors.json
 
-Red-line: Rust `RawChannelWriter::write_chunk` обязан в той же петле
-эмитить байт-в-байт те же `pack_hex` и тот же `processed`.
-Все входы детерминированы.
+Red line: Rust `RawChannelWriter::write_chunk` must in the same loop
+emit byte-for-byte the same `pack_hex` and the same `processed`.
+All inputs are deterministic.
 """
 
 import json
@@ -26,10 +26,10 @@ from RNS.Buffer import RawChannelWriter
 
 
 class MockChannel:
-    """Минимальный канал: `.mdu` (нужен `__init__`) + сбор `send`."""
+    """Minimal channel: `.mdu` (needed by `__init__`) + collection of `send`."""
 
     def __init__(self) -> None:
-        self.mdu = 431  # = RNS.Link.MDU (write() его не использует — для realism)
+        self.mdu = 431  # = RNS.Link.MDU (write() does not use it — for realism)
         self.sent: list = []
 
     def send(self, message) -> None:
@@ -38,7 +38,7 @@ class MockChannel:
 
 STREAM_ID = 7
 
-# (name, input bytes) — спред по всем веткам write():
+# (name, input bytes) — spread over all write() branches:
 SCENARIOS: list[tuple[str, bytes]] = [
     ("short_raw", b"hi"),
     ("boundary_33", bytes(i % 7 for i in range(33))),
@@ -57,12 +57,12 @@ for name, data in SCENARIOS:
     writer = RawChannelWriter(STREAM_ID, MockChannel())
     messages = []
     cursor = 0
-    # Петля как BufferedWriter: пока есть вход — write(остаток).
+    # The loop as in BufferedWriter: while there is input — write(remainder).
     while cursor < len(data):
         before = len(writer._channel.sent)
         processed = writer.write(data[cursor:])
         if processed in (0, None):
-            # LINK_NOT_READY у нас не бывает (mock); 0 ⇒ нет прогресса.
+            # LINK_NOT_READY never happens for us (mock); 0 ⇒ no progress.
             raise RuntimeError(f"{name}: no progress (processed={processed})")
         msg = writer._channel.sent[before]
         messages.append(
@@ -74,7 +74,7 @@ for name, data in SCENARIOS:
             }
         )
         cursor += processed
-    # EOF-сентинел (то, что делает close() для провода).
+    # EOF sentinel (what close() does for the wire).
     writer._eof = True
     before = len(writer._channel.sent)
     writer.write(bytes())

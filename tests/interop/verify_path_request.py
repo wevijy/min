@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cross-test path-request wire-format Rust min-packet ↔ reference python-rns 1.2.5.
 
-Принимает на stdin вывод `cargo run -p min-packet --example dump_path_request`.
-Воспроизводит computation в Python и сверяет:
-- path-request destination_hash (через RNS.Destination("rnstransport","path","request"));
-- разбор payload (target_hash, [transport_id], tag) согласно `Transport.path_request_handler`;
+Accepts on stdin the output of `cargo run -p min-packet --example dump_path_request`.
+Reproduces the computation in Python and checks:
+- path-request destination_hash (via RNS.Destination("rnstransport","path","request"));
+- payload parsing (target_hash, [transport_id], tag) per `Transport.path_request_handler`;
 - header flags (0x08 = HEADER_1 | BROADCAST | PLAIN<<2 | DATA);
-- общую длину пакета.
+- total packet length.
 
-Запуск:
+Run:
     ~/.local/share/uv/tools/rns/bin/python verify_path_request.py < dump.txt
 """
 
@@ -109,7 +109,7 @@ def main() -> int:
         if parsed_tag != rust_tag:
             fails.append(f"tag mismatch: rust={rust_tag.hex()} parsed={parsed_tag.hex()}")
 
-    # === результат ===
+    # === result ===
     if fails:
         print("FAIL:")
         for f in fails:

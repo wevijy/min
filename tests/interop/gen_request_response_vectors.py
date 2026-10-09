@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""G8 REQUEST/RESPONSE payload golden-vector generator — авторитетный
-ground-truth из РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг 6.5 G8 (gap-G8,
-закрывает PROP-WIRE-COMPAT, interop с Sideband/Columba).
+"""G8 REQUEST/RESPONSE payload golden-vector generator — authoritative
+ground truth from the REAL python-rns 1.2.5. RNS-Step 6.5 G8 (gap-G8,
+closes PROP-WIRE-COMPAT, interop with Sideband/Columba).
 
-Источник байт-в-байт:
+Byte-for-byte source:
   REQUEST (Link.py:489-497):
     request_path_hash = RNS.Identity.truncated_hash(path.encode("utf-8"))  # 16B SHA-256
     unpacked_request  = [time.time(), request_path_hash, data]
@@ -16,14 +16,14 @@ ground-truth из РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг 6.5 G8 (gap-G8
     packed_response = umsgpack.packb([request_id, response])
     RNS.Packet(self, packed_response, context=RNS.Packet.RESPONSE=0x0A)
 
-т.е. wire-payload — `RNS.vendor.umsgpack.packb(<array>)`:
+i.e. the wire payload — `RNS.vendor.umsgpack.packb(<array>)`:
   - REQUEST:  [f64_time, bytes16, <data>]   (3-element array)
   - RESPONSE: [bytes16,  <response>]        (2-element array)
 
-`<data>`/`<response>` — opaque msgpack-сериализуемое (None/bytes; полные dict/list
-вне scope codec'а — see honest-boundary в Rust doc).
+`<data>`/`<response>` — opaque msgpack-serializable (None/bytes; full dict/list
+outside the codec's scope — see honest-boundary in the Rust doc).
 
-Запуск: ~/.local/share/uv/tools/rns/bin/python \
+Run: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_request_response_vectors.py \
             > tests/interop/request_response_vectors.json
 """
@@ -69,8 +69,8 @@ def resp_vec(label: str, request_id: bytes, response) -> dict:
 
 
 def main() -> None:
-    # Зафиксированный request_id для response-векторов (детерминированно
-    # из пути «/status»). Для test-голден стабильность важнее реализма.
+    # Fixed request_id for response vectors (deterministic
+    # from the path "/status"). For test goldens, stability matters more than realism.
     REQ_ID = trunc(b"/status:fixed-request-id-seed")
 
     root = {

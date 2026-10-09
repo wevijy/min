@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Interop тест Token-шифрования: round-trip Rust ↔ Python через RNS.Identity.
+"""Interop test of Token encryption: round-trip Rust ↔ Python via RNS.Identity.
 
-Запуск через bash-обёртку: Python генерирует priv-bytes для двух сторон,
-Rust шифрует/расшифровывает, Python верифицирует.
+Run via a bash wrapper: Python generates priv-bytes for two sides,
+Rust encrypts/decrypts, Python verifies.
 """
 
 from __future__ import annotations
@@ -53,9 +53,9 @@ def main() -> int:
     bob_prv = os.urandom(64)
     bob = RNS.Identity(create_keys=False)
     assert bob.load_private_key(bob_prv)
-    bob_pub = bob.get_public_key()  # для encrypt нужен PublicIdentity
+    bob_pub = bob.get_public_key()  # for encrypt a PublicIdentity is needed
 
-    # Создаём peer-side identity для encrypt
+    # Create the peer-side identity for encrypt
     bob_peer = RNS.Identity(create_keys=False)
     bob_peer.load_public_key(bob_pub)
 
