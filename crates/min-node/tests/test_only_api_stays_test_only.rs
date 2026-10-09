@@ -119,7 +119,7 @@ fn test_only_api_has_no_production_call_sites() {
     }
     assert!(
         files.len() > 20,
-        "сцена не собралась: найдено {} исходников — гейт бы прошёл вхолостую",
+        "the scene did not assemble: {} sources found — the gate would pass for nothing",
         files.len()
     );
 
@@ -152,10 +152,9 @@ fn test_only_api_has_no_production_call_sites() {
 
     assert!(
         offenders.is_empty(),
-        "в продакшн-коде появились вызовы тест-инструментов:\n  {}\n\n\
-         Если вызов намеренный — значит функция перестала быть тест-\
-         инструментом, и решать это надо строкой бэклога \
-         (`WELCOME-BUILDERS-TEST-ONLY`), а не молча.",
+        "test-only tooling calls appeared in production code:\n  {}\n\n\
+         If the call is intended, the function is no longer test-only tooling, and that must be \
+         settled by a backlog line (`WELCOME-BUILDERS-TEST-ONLY`), not silently.",
         offenders.join("\n  ")
     );
 }
@@ -171,10 +170,10 @@ fn the_gate_actually_detects_a_call_site() {
     let prod = production_part(sample);
     assert!(
         prod.contains("seal_group_message("),
-        "продакшн-половина обязана содержать вызов из продакшн-части"
+        "the production half must contain a call from the production part"
     );
     assert!(
         !prod.contains("open_group_message("),
-        "вызов из тест-модуля обязан быть отсечён"
+        "a call from the test module must be cut off"
     );
 }

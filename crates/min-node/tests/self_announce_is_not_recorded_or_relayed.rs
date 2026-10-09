@@ -67,7 +67,7 @@ impl Transport for RecordingTransport {
 fn card(owner: &PrivateIdentity, dest: &Destination) -> AnnouncePacket {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .expect("часы")
+        .expect("clock")
         .as_secs();
     let mut random_hash = [0u8; 10];
     random_hash[0] = 0x11;
@@ -157,7 +157,7 @@ async fn arm(whose: Whose) -> Arm {
             packet: Box::new(IncomingPacket::Announce(incoming)),
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     // Marker barrier: events are handled one at a time, so `PeerConnected`
     // means the announce has already been processed. Without it both zeros would read
@@ -165,7 +165,7 @@ async fn arm(whose: Whose) -> Arm {
     transport_tx
         .send(TransportEvent::PeerConnected(neighbour))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     let mut recorded = 0usize;
     let hit = tokio::time::timeout(Duration::from_secs(30), async {
@@ -181,7 +181,10 @@ async fn arm(whose: Whose) -> Arm {
         false
     })
     .await;
-    assert!(matches!(hit, Ok(true)), "маркер-барьер не дошёл: {hit:?}");
+    assert!(
+        matches!(hit, Ok(true)),
+        "the barrier marker did not arrive: {hit:?}"
+    );
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(10), join).await;
@@ -214,20 +217,20 @@ async fn a_card_about_our_own_address_is_neither_recorded_nor_relayed() {
 
     assert_eq!(
         stranger.recorded, 1,
-        "контрольная рука не записала чужую визитку — сцена не исполняет арм \
-         announce, нули соседней руки читать нельзя"
+        "the control arm did not record the foreign card — the scene does not run the announce arm, \
+         so the zeros of the neighboring arm must not be read"
     );
     assert_eq!(
         stranger.relayed, 1,
-        "контрольная рука не ретранслировала чужую визитку — гейт релея \
-         срабатывает по другой причине, и рука мерит не тот предмет"
+        "the control arm did not relay the foreign card — the relay gate fires for another reason, \
+         so the arm measures the wrong subject"
     );
     assert_eq!(
         ours.recorded, 0,
-        "визитка о своём адресе занята слот таблицы"
+        "the card about our own address occupies a table slot"
     );
     assert_eq!(
         ours.relayed, 0,
-        "визитка о своём адресе ушла в эфир повторно"
+        "the card about our own address went out on the air again"
     );
 }

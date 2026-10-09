@@ -49,12 +49,12 @@ fn sweeper_takes_our_stale_entries_and_leaves_everything_else() {
     let removed = sweep_stale_scene_dirs(&root, SystemTime::now() + Duration::from_secs(3600));
     assert_eq!(
         removed, 2,
-        "сборщик обязан взять ровно два наших входа (каталог и файл), взял {removed}"
+        "the sweeper must take exactly our two entries (directory and file), it took {removed}"
     );
-    assert!(!stale_dir.exists(), "наш каталог не убран");
-    assert!(!stale_file.exists(), "наш файл не убран");
-    assert!(foreign_dir.exists(), "стёрт ЧУЖОЙ каталог");
-    assert!(foreign_file.exists(), "стёрт ЧУЖОЙ файл");
+    assert!(!stale_dir.exists(), "our directory was not removed");
+    assert!(!stale_file.exists(), "our file was not removed");
+    assert!(foreign_dir.exists(), "a FOREIGN directory was erased");
+    assert!(foreign_file.exists(), "a FOREIGN file was erased");
 
     // --- arm 2: our entries in place, cutoff in the PAST ⇒ nothing is dead.
     let stale_dir = touch_dir(&root, "min-somescene-1-2-3");
@@ -62,10 +62,13 @@ fn sweeper_takes_our_stale_entries_and_leaves_everything_else() {
     let removed = sweep_stale_scene_dirs(&root, SystemTime::now() - Duration::from_secs(3600));
     assert_eq!(
         removed, 0,
-        "сборщик взял свежее: отсечка по времени не работает (взял {removed})"
+        "the sweeper took a fresh entry: the time cutoff does not work (took {removed})"
     );
-    assert!(stale_dir.exists(), "убран СВЕЖИЙ каталог — улика падения");
-    assert!(stale_file.exists(), "убран СВЕЖИЙ файл");
+    assert!(
+        stale_dir.exists(),
+        "a FRESH directory was removed — a clue to the failure"
+    );
+    assert!(stale_file.exists(), "a FRESH file was removed");
 
     // The default cutoff is one day: the sweeper does not see the evidence of
     // today's failure by construction.
@@ -81,6 +84,6 @@ fn sweeper_survives_a_root_that_is_not_there() {
     assert_eq!(
         sweep_stale_scene_dirs(&root, SystemTime::now()),
         0,
-        "уборка не имеет права ронять зелёный тест"
+        "the cleanup must not be allowed to fail a green test"
     );
 }

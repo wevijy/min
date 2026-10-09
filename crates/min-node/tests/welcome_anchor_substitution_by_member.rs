@@ -130,11 +130,11 @@ fn build_scene() -> Scene {
             &mut bob_store,
         )
         .unwrap();
-    assert!(bob_reg.am_member_of(&gid), "Bob — участник группы");
+    assert!(bob_reg.am_member_of(&gid), "Bob is a group member");
     assert_eq!(
         bob_reg.role_of(&gid, &bob_dest),
         Some(min_node::roles::Role::Member),
-        "Bob именно РЯДОВОЙ участник (не owner, не admin)",
+        "Bob is specifically a plain member (not owner, not admin)",
     );
 
     // Alice adds Carol → welcome_for_carol.
@@ -156,7 +156,7 @@ fn build_scene() -> Scene {
     assert_eq!(
         carol_reg.expected_welcome_owner_count(),
         0,
-        "сцена не-QR: TOFU-ожиданий нет, держат только binding и подписант",
+        "non-QR scene: there are no TOFU expectations, only the binding and the signer hold",
     );
 
     Scene {
@@ -237,20 +237,20 @@ async fn a_member_carrying_the_owners_welcome_does_not_become_owner() {
 
     let bob_pub = scene.bob.public();
     let handled = feed_carol(&mut scene, &wire, &bob_pub).await;
-    assert!(handled, "welcome arm сработал (сообщение потреблено)");
+    assert!(handled, "welcome arm fired (message consumed)");
     assert!(
         scene.carol_reg.am_member_of(&scene.gid),
-        "Carol вступает по байтам владельца, кто бы их ни нёс",
+        "Carol joins by the owner's bytes, whoever carries them",
     );
     assert_eq!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
         Some(scene.alice_dest),
-        "владелец взят из owner binding = Alice, а не из переносчика",
+        "the owner is taken from the owner binding = Alice, not from the carrier",
     );
     assert_ne!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
         Some(scene.bob_dest),
-        "Bob не стал владельцем, донеся чужой Welcome",
+        "Bob did not become the owner by delivering a foreign Welcome",
     );
 }
 
@@ -271,15 +271,15 @@ async fn the_owners_welcome_on_the_same_scene_joins() {
 
     let alice_pub = scene.alice.public();
     let handled = feed_carol(&mut scene, &wire, &alice_pub).await;
-    assert!(handled, "welcome arm сработал");
+    assert!(handled, "welcome arm fired");
     assert!(
         scene.carol_reg.am_member_of(&scene.gid),
-        "контроль: Welcome владельца принимается",
+        "control: the owner's Welcome is accepted",
     );
     assert_eq!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
         Some(scene.alice_dest),
-        "контроль: владелец из owner binding = Alice",
+        "control: the owner from the owner binding = Alice",
     );
 }
 
@@ -295,16 +295,16 @@ async fn the_check_that_fires_is_named_owner_binding() {
     let err = scene
         .carol_reg
         .handle_welcome(&scene.carol, &welcome, None, &mut scene.carol_store)
-        .expect_err("Welcome, подписанный не владельцем, обязан быть отвергнут");
+        .expect_err("a Welcome signed by a non-owner must be rejected");
     let text = err.to_string();
     assert!(
         text.contains("owner binding"),
-        "отказ пришёл ИМЕННО от сверки подписанта с owner binding, а не \
-         откуда-то ещё; фактический текст: {text}",
+        "the refusal came SPECIFICALLY from checking the signer against the owner binding, not from \
+         somewhere else; actual text: {text}",
     );
     assert!(
         !scene.carol_reg.am_member_of(&scene.gid),
-        "после отказа Carol в группе не состоит",
+        "after the refusal Carol is not in the group",
     );
 }
 
@@ -330,10 +330,10 @@ async fn relay_form_addressed_to_us_is_closed_by_the_same_check() {
 
     let bob_pub = scene.bob.public();
     let handled = feed_carol(&mut scene, &wire, &bob_pub).await;
-    assert!(handled, "relay arm сработал");
+    assert!(handled, "relay arm fired");
     assert!(
         !scene.carol_reg.am_member_of(&scene.gid),
-        "залповая форма закрыта той же сверкой подписанта, а не отдельной проверкой",
+        "the burst form is closed by the same signer check, not by a separate check",
     );
 
     // In-arm control: the same relay form carrying the owner's bytes joins,
@@ -349,10 +349,10 @@ async fn relay_form_addressed_to_us_is_closed_by_the_same_check() {
     )
     .expect("fits the cap");
     let handled = feed_carol(&mut scene, &owners, &bob_pub).await;
-    assert!(handled, "relay arm сработал (контроль)");
+    assert!(handled, "relay arm fired (control)");
     assert_eq!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
         Some(scene.alice_dest),
-        "контроль: та же форма с байтами владельца вступает, владелец Alice",
+        "control: the same form with the owner's bytes joins, the owner is Alice",
     );
 }

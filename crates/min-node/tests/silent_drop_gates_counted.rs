@@ -180,13 +180,13 @@ async fn gate_delta(mode: TransportMode, packets: Vec<IncomingPacket>) -> Gates 
                 packet: Box::new(packet),
             })
             .await
-            .expect("node_loop жив");
+            .expect("node_loop is alive");
     }
 
     transport_tx
         .send(TransportEvent::PeerConnected(from))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     let barrier = tokio::time::timeout(Duration::from_secs(60), async {
         while let Some(ev) = events_rx.recv().await {
@@ -199,8 +199,8 @@ async fn gate_delta(mode: TransportMode, packets: Vec<IncomingPacket>) -> Gates 
     .await;
     assert!(
         matches!(barrier, Ok(true)),
-        "маркер-барьер не дошёл ({barrier:?}): узел НЕ дообработал {fed} пакетов, \
-         и дельту счётчиков читать нельзя"
+        "the barrier marker did not arrive ({barrier:?}): the node did NOT finish processing {fed} packets, \
+         so the counter delta must not be read"
     );
 
     cancel.cancel();
@@ -252,7 +252,7 @@ async fn nothing_fed_moves_no_gate() {
     assert_eq!(
         d,
         Gates::zero(),
-        "узел без единого пакета сдвинул счётчик — значит он считает фон, а не гейт"
+        "a node without a single packet moved the counter — so it counts background, not the gate"
     );
 }
 
@@ -261,11 +261,14 @@ async fn nothing_fed_moves_no_gate() {
 async fn address_gate_is_counted() {
     let d = gate_delta(TransportMode::Off, vec![data_to_stranger(0)]).await;
     println!("address_gate: {d:?}");
-    assert_eq!(d.not_our_dest, 1, "адресный гейт не сдвинул свой счётчик");
+    assert_eq!(
+        d.not_our_dest, 1,
+        "the address gate did not move its own counter"
+    );
     assert_eq!(
         (d.no_live_link, d.preauth_guard, d.relay_hop_limit),
         (0, 0, 0),
-        "вход дотянулся не только до своего гейта — атрибуция дельты неверна"
+        "the input reached more than its own gate — the delta attribution is wrong"
     );
 }
 
@@ -274,11 +277,14 @@ async fn address_gate_is_counted() {
 async fn no_live_link_gate_is_counted() {
     let d = gate_delta(TransportMode::Off, vec![data_to_unknown_link()]).await;
     println!("no_live_link_gate: {d:?}");
-    assert_eq!(d.no_live_link, 1, "гейт «нет live link» не сдвинул счётчик");
+    assert_eq!(
+        d.no_live_link, 1,
+        "the no-live-link gate did not move the counter"
+    );
     assert_eq!(
         (d.not_our_dest, d.preauth_guard, d.relay_hop_limit),
         (0, 0, 0),
-        "вход дотянулся не только до своего гейта — атрибуция дельты неверна"
+        "the input reached more than its own gate — the delta attribution is wrong"
     );
 }
 
@@ -297,13 +303,13 @@ async fn preauth_guard_rejection_is_counted() {
     println!("preauth_guard: {d:?}");
     assert_eq!(
         d.preauth_guard, 1,
-        "первый фрагмент обязан пройти, второй — быть отвергнутым dedup'ом; \
-         счётчик не сдвинулся"
+        "the first fragment must pass, the second must be rejected by dedup; \
+         the counter did not move"
     );
     assert_eq!(
         (d.not_our_dest, d.no_live_link, d.relay_hop_limit),
         (0, 0, 0),
-        "вход дотянулся не только до своего гейта — атрибуция дельты неверна"
+        "the input reached more than its own gate — the delta attribution is wrong"
     );
 }
 
@@ -317,10 +323,13 @@ async fn preauth_guard_rejection_is_counted() {
 async fn relay_hop_limit_is_counted() {
     let d = gate_delta(TransportMode::On, vec![data_to_stranger(128)]).await;
     println!("relay_hop_limit (mode=On): {d:?}");
-    assert_eq!(d.relay_hop_limit, 1, "hop-гейт релея не сдвинул счётчик");
+    assert_eq!(
+        d.relay_hop_limit, 1,
+        "the relay hop gate did not move the counter"
+    );
     assert_eq!(
         d.not_our_dest, 1,
-        "тот же пакет обязан погаснуть и на адресном гейте — счёт без остатка"
+        "the same packet must also be dropped at the address gate — the count must add up exactly"
     );
     assert_eq!((d.no_live_link, d.preauth_guard), (0, 0));
 
@@ -332,6 +341,6 @@ async fn relay_hop_limit_is_counted() {
     assert_eq!(
         (off.relay_hop_limit, off.not_our_dest),
         (0, 1),
-        "при выключенном релее hop-гейт не исполняется, адресный исполняется"
+        "with the relay disabled the hop gate does not run, the address gate does"
     );
 }

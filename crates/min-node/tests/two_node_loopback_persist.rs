@@ -219,7 +219,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         loop {
             match rx.recv().await {
                 Some(B2Msg::SecureEstablished { dest, role }) => {
-                    assert_eq!(dest, alice_dest_hash, "bob видит alice");
+                    assert_eq!(dest, alice_dest_hash, "bob sees alice");
                     assert_eq!(role, LinkRole::Responder, "bob = Responder");
                     break;
                 }
@@ -302,7 +302,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         let ro = Store::open(&alice_db, None).expect("reopen alice");
         assert!(
             ro.mls_state_load(&bob_dest_hash).unwrap().is_some(),
-            "alice persisted session с bob после Established #1"
+            "alice persisted session with bob after Established #1"
         );
     }
 
@@ -352,7 +352,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         wait_alice_established(&mut eva_rx2, bob_dest_hash),
     )
     .await
-    .expect("alice Established #2 via RESUME (<9s ⇒ не vanilla-fallback)");
+    .expect("alice Established #2 via RESUME (<9s ⇒ not vanilla fallback)");
     tokio::time::timeout(
         Duration::from_secs(9),
         wait_bob_established(&mut b_rx, alice_dest_hash),
@@ -382,7 +382,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
                 Some(B2Msg::LxmfGot { content, verified }) => break (content, verified),
                 Some(B2Msg::SecureFailed { reason }) => panic!("unexpected SecureFailed: {reason}"),
                 Some(_) => continue,
-                None => panic!("bob coll closed до LxmfReceived"),
+                None => panic!("bob collector closed before LxmfReceived"),
             }
         }
     };
@@ -391,11 +391,11 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
         .expect("bob LxmfReceived (resumed secure path)");
     assert_eq!(
         content, secure_content,
-        "secure LXMF byte-equal через возобновлённый MLS-ratchet"
+        "secure LXMF byte-equal through the resumed MLS ratchet"
     );
     assert!(
         verified,
-        "secure LXMF подпись verified (alice в path_table)"
+        "secure LXMF signature verified (alice in path_table)"
     );
 
     // Shutdown.
@@ -528,18 +528,18 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
             Some(BMsg::SecureEstablished { .. }) => {
-                panic!("Established до EstablishSecureSession?")
+                panic!("Established before EstablishSecureSession?")
             }
             Some(BMsg::SecureFailed { reason, .. }) => panic!("SecureFailed: {reason}"),
             Some(BMsg::Desync { .. }) => {
-                panic!("Desync до Establish? фактически невозможен")
+                panic!("Desync before Establish? practically impossible")
             }
-            None => panic!("node-B коллектор закрыт"),
+            None => panic!("node-B collector closed"),
         }
     };
     tokio::time::timeout(Duration::from_secs(15), saw_alice)
         .await
-        .expect("alice announce принят bob'ом");
+        .expect("alice announce accepted by bob");
 
     // 3. Alice initiates a secure session.
     cmd_tx
@@ -576,7 +576,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         loop {
             match b_rx.recv().await {
                 Some(BMsg::SecureEstablished { dest, role }) => {
-                    assert_eq!(dest, alice_dest_hash, "bob видит alice как peer");
+                    assert_eq!(dest, alice_dest_hash, "bob sees alice as a peer");
                     assert_eq!(role, LinkRole::Responder, "bob = Responder");
                     break;
                 }
@@ -585,7 +585,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
                     panic!("bob SecureSessionFailed: {reason}")
                 }
                 Some(BMsg::Desync { .. }) => {
-                    panic!("Desync до Establish? фактически невозможен")
+                    panic!("Desync before Establish? practically impossible")
                 }
                 None => panic!("bob coll closed"),
             }
@@ -607,7 +607,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
     let row = store_a_ro
         .mls_state_load(&bob_dest_hash)
         .expect("mls_state_load")
-        .expect("alice persisted session с bob после Established (save-before-emit)");
+        .expect("alice persisted session with bob after Established (save-before-emit)");
     let sess = RatchetSession::from_snapshot(&row.blob).expect("rebuild session");
     let real_fp = sess.state_fingerprint();
     drop(store_a_ro);
@@ -650,7 +650,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
                 Some(BMsg::AliceAnnounced) => continue,
                 Some(BMsg::SecureEstablished { .. }) => continue,
                 Some(BMsg::SecureFailed { reason, .. }) => {
-                    panic!("неожиданный SecureFailed: {reason}")
+                    panic!("unexpected SecureFailed: {reason}")
                 }
                 None => break (Vec::new(), 0, 0),
             }
@@ -660,7 +660,7 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
         tokio::time::timeout(Duration::from_secs(5), desync).await
     {
         panic!(
-            "неаутентифицированный LR поднял SessionDesyncDetected: peer={} own_epoch={}              peer_epoch={} — это путь к ResetRatchet поверх исправной сессии",
+            "an unauthenticated LR raised SessionDesyncDetected: peer={} own_epoch={}              peer_epoch={} — this is the path to ResetRatchet on top of a healthy session",
             hex::encode(&cred_pk),
             own_epoch,
             peer_epoch
@@ -678,11 +678,11 @@ async fn unauthenticated_restore_lr_stays_silent_on_wire_and_in_ui() {
     let row = store_b_ro
         .mls_state_load(&alice_dest_hash)
         .expect("mls_state_load")
-        .expect("bob всё ещё держит persisted-сессию с alice");
+        .expect("bob still holds the persisted session with alice");
     let sess = RatchetSession::from_snapshot(&row.blob).expect("rebuild bob session");
     assert_eq!(
         sess.state_fingerprint().epoch,
         real_fp.epoch,
-        "state bob'а не тронут чужим маркером"
+        "bob's state is not touched by a foreign marker"
     );
 }

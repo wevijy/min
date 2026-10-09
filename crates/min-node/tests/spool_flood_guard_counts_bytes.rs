@@ -60,17 +60,19 @@ fn scene() -> Scene {
         table
             .get(&sender_lxmf.hash)
             .is_some_and(|e| e.public_identity.is_pq_bound()),
-        "заготовка: отправитель обязан быть привязанным, иначе сработает \
-         удержание, а не спул"
+        "setup: the sender must be bound, otherwise the hold fires instead of the spool"
     );
 
     let mut store = min_store::Store::open_in_memory().expect("store");
     store.lock();
-    assert!(store.is_locked(), "заготовка: DEK свёрнут — путь спула жив");
+    assert!(
+        store.is_locked(),
+        "setup: DEK collapsed — the spool path is alive"
+    );
     assert_eq!(
         store.spool_count().expect("spool_count"),
         0,
-        "справка об исполнении: до прогона спул пуст"
+        "proof of execution: the spool is empty before the run"
     );
     Scene {
         me,
@@ -111,7 +113,7 @@ impl Scene {
                 true,
                 None,
             );
-            assert!(out.is_some(), "сообщение {i} обязано разобраться");
+            assert!(out.is_some(), "message {i} must parse");
             parsed += 1;
         }
         parsed
@@ -138,14 +140,14 @@ fn an_attachment_reaches_the_spool_whole() {
     assert_eq!(
         s.flood(MESSAGES, ATTACHMENT),
         MESSAGES,
-        "справка об исполнении: подан весь поток"
+        "proof of execution: the whole stream was submitted"
     );
 
     let rows = s.store.spool_count().expect("spool_count");
     let bytes = s.spool_bytes();
     assert_eq!(
         rows, MESSAGES as i64,
-        "справка об исполнении: в спул легли ровно поданные сообщения"
+        "proof of execution: exactly the submitted messages landed in the spool"
     );
     let per_row = bytes / rows as usize;
     println!("MEASURE вложение={ATTACHMENT} B × {MESSAGES} ⇒ строк={rows} байт={bytes}");
@@ -156,8 +158,7 @@ fn an_attachment_reaches_the_spool_whole() {
     );
     assert!(
         per_row > ATTACHMENT,
-        "вложение обязано доехать до спула целиком, а не быть срезанным — \
-         {per_row} байт на строку"
+        "the attachment must reach the spool whole, not be truncated — {per_row} B per row"
     );
 }
 
@@ -172,8 +173,8 @@ fn a_flood_of_attachments_is_bounded_in_bytes() {
     assert_eq!(
         s.flood(MESSAGES, ATTACHMENT),
         MESSAGES,
-        "справка об исполнении: подан весь поток — отказ произошёл в страже, \
-         а не в разборе"
+        "proof of execution: the whole stream was submitted — the refusal happened in the guard, \
+         not in parsing"
     );
 
     let rows = s.store.spool_count().expect("spool_count");
@@ -186,16 +187,16 @@ fn a_flood_of_attachments_is_bounded_in_bytes() {
     );
     assert!(
         rows < MESSAGES as i64,
-        "страж обязан был отказать: легло {rows} из {MESSAGES}"
+        "the guard must have refused: {rows} of {MESSAGES} landed"
     );
     assert!(
         rows < MAX_SPOOL_ROWS_MIRROR,
-        "отказ пришёл раньше потолка строк — значит от байтовой оси, \
-         а не от старой"
+        "the refusal came before the row ceiling — so it comes from the byte axis, \
+         not from the old one"
     );
     assert!(
         bytes <= MAX_SPOOL_BYTES_MIRROR + rows as usize * 512,
-        "бюджет обязан держаться: {bytes} байт"
+        "the budget must hold: {bytes} B"
     );
 }
 
@@ -205,7 +206,11 @@ fn a_flood_of_attachments_is_bounded_in_bytes() {
 fn small_messages_still_get_the_whole_row_budget() {
     let s = scene();
     let n = MAX_SPOOL_ROWS_MIRROR as usize;
-    assert_eq!(s.flood(n, 0), n, "справка об исполнении: подан весь поток");
+    assert_eq!(
+        s.flood(n, 0),
+        n,
+        "proof of execution: the whole stream was submitted"
+    );
     let rows = s.store.spool_count().expect("spool_count");
     let bytes = s.spool_bytes();
     println!(
@@ -215,7 +220,7 @@ fn small_messages_still_get_the_whole_row_budget() {
     );
     assert_eq!(
         rows, MAX_SPOOL_ROWS_MIRROR,
-        "поведение мелких сообщений правка менять не должна"
+        "the behaviour of small messages must not change with this edit"
     );
 
     // And item 501 is still rejected — the old axis is in place.
@@ -223,7 +228,7 @@ fn small_messages_still_get_the_whole_row_budget() {
     assert_eq!(
         s.store.spool_count().expect("spool_count"),
         MAX_SPOOL_ROWS_MIRROR,
-        "потолок строк никуда не делся"
+        "the row ceiling is still in place"
     );
 }
 
@@ -251,7 +256,7 @@ fn where_the_attachment_ceiling_actually_is() {
             None,
             &[("f.bin".to_string(), vec![7u8; n])],
         );
-        let m = min_lxmf::parse(&wire).expect("сообщение разбирается в любом случае");
+        let m = min_lxmf::parse(&wire).expect("the message is parsed in any case");
         println!(
             "MEASURE attach={n} wire={} files={} first_len={:?}",
             wire.len(),
@@ -261,9 +266,12 @@ fn where_the_attachment_ceiling_actually_is() {
         assert_eq!(
             m.files.len(),
             expect_files,
-            "порог MAX_BIN_OR_STR_BYTES сдвинулся — пересчитать потолок спула"
+            "the MAX_BIN_OR_STR_BYTES threshold moved — recompute the spool ceiling"
         );
         probed += 1;
     }
-    assert_eq!(probed, 3, "справка об исполнении: сняты все три точки");
+    assert_eq!(
+        probed, 3,
+        "proof of execution: all three points were measured"
+    );
 }

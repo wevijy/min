@@ -187,13 +187,13 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
                     destination_hash, ..
                 }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("node-A events закрылся до bob-announce"),
+                None => panic!("node-A events closed before bob-announce"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(15), saw_bob)
         .await
-        .expect("node-A должен получить announce node-B (path HIT)");
+        .expect("node-A must receive the node-B announce (path HIT)");
 
     // The node-A event collector: the log is kept CONTINUOUSLY, not drained from the
     // channel at the end. Progress events go into `Band::Droppable`, and an overflow of the
@@ -238,13 +238,13 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         // No loops — the first message must be the announce.
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
-            Some(BMsg::Lxmf { .. }) => panic!("LXMF до отправки команд?!"),
-            None => panic!("node-B коллектор закрылся до alice-announce"),
+            Some(BMsg::Lxmf { .. }) => panic!("LXMF before the commands were sent?!"),
+            None => panic!("node-B collector closed before alice-announce"),
         }
     };
     tokio::time::timeout(Duration::from_secs(15), saw_alice)
         .await
-        .expect("node-B должен получить announce node-A (verify)");
+        .expect("node-B must receive the node-A announce (verify)");
 
     // 3. TWO attachments in a row to one peer — exactly the discriminator of the record.
     let img1 = make_image(0xA77AC4ED, SHORT_LEN);
@@ -278,7 +278,7 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
                     }
                 }
                 Some(BMsg::AliceAnnounced) => continue,
-                None => panic!("node-B коллектор закрылся, доехало {} из 2", got.len()),
+                None => panic!("node-B collector closed, {} of 2 arrived", got.len()),
             }
         }
         got
@@ -286,20 +286,20 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
     let got = tokio::time::timeout(Duration::from_secs(90), both)
         .await
         .expect(
-            "node-B получил НЕ ОБА вложения: proof первой передачи снёс \
-             Resource-контекст Link'а вместе со второй",
-        );
+        "node-B received NOT BOTH attachments: the proof of the first transfer wiped the Link's \
+             Resource context along with the second",
+    );
     for (kind, _, rhash) in &got {
         assert_eq!(kind, "png");
         assert!(
             rhash.is_some(),
-            "вложение обязано ехать Resource'ом — иначе сцена меряет не тот транспорт"
+            "the attachment must travel as a Resource — otherwise the scene measures the wrong transport"
         );
     }
     let bodies: Vec<&Vec<u8>> = got.iter().map(|(_, b, _)| b).collect();
     assert!(
         bodies.contains(&&img1) && bodies.contains(&&img2),
-        "оба тела обязаны прийти byte-equal: {:?}",
+        "both bodies must arrive byte-equal: {:?}",
         bodies.iter().map(|b| b.len()).collect::<Vec<_>>()
     );
 
@@ -314,15 +314,15 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
     //    but not run).
     tokio::time::timeout(Duration::from_secs(30), a_done_rx.recv())
         .await
-        .expect("обе отправки обязаны получить Delivered у отправителя")
-        .expect("коллектор node-A закрылся до второго Delivered");
+        .expect("both sends must get Delivered at the sender")
+        .expect("node-A collector closed before the second Delivered");
 
     let log = a_log.lock().unwrap().clone();
     let failed: Vec<&AEvt> = log
         .iter()
         .filter(|e| matches!(e, AEvt::Failed(..)))
         .collect();
-    assert!(failed.is_empty(), "отправки провалились: {failed:?}");
+    assert!(failed.is_empty(), "sends failed: {failed:?}");
     let d1 = log
         .iter()
         .position(|e| e == &AEvt::Delivered("attach-1".to_string()));
@@ -352,21 +352,21 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
     // 2.72 s).
     assert_eq!(
         m.resource_tx_started, 2,
-        "стартовало {} tracked-передач вместо двух: тело второго вложения \
-         переслано с нуля, потому что proof первой снёс её отправителя",
+        "{} tracked transfers started instead of two: the body of the second attachment was resent \
+         from scratch, because the proof of the first wiped its sender",
         m.resource_tx_started
     );
 
     match (p2, d1) {
         (Some(p), Some(d)) => assert!(
             p < d,
-            "передачи НЕ пересеклись: первый прогресс второй отправки ({p}) стоит \
-             ПОСЛЕ приговора первой ({d}). Сцена не воспроизвела предмет строки — \
-             зелень читать нельзя. Журнал: {log:?}"
+            "the transfers did NOT overlap: the first progress of the second send ({p}) comes AFTER the \
+             verdict of the first ({d}). The scene did not reproduce the subject of the line — \
+             the green must not be read. Log: {log:?}"
         ),
         other => panic!(
-            "не с чем сверять сосуществование (прогресс#2 / доставка#1): {other:?}; \
-             журнал: {log:?} — рука не исполнила проверяемый переход"
+            "nothing to check coexistence against (progress#2 / delivery#1): {other:?}; \
+             log: {log:?} — the arm did not execute the checkable transition"
         ),
     }
 
