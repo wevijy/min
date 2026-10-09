@@ -97,19 +97,23 @@ other people. This is the milestone that gates publication.*
 
 - **A local pre-push gate** — written and in place: `.githooks/pre-push` runs
   `scripts/gate.sh rust` (`fmt`, module check, SPDX headers, task files,
-  secret scan, `clippy -D warnings`, `test --workspace`). It has never fired: `git remote -v` is
+  licenses, secret scan, `clippy -D warnings`, `test --workspace`), then
+  `scripts/gate.sh supply`. It has never fired: `git remote -v` is
   empty, so the hook waits on exactly the remote CI waits on. What is left of
   this item is `.github/workflows/**` (`PROD-CI-GATE`), not the local gate.
 - **Supply-chain checks locally** — partly done. `deny.toml` is in place and
   `scripts/gate.sh deny` / `supply` run `cargo deny` and the Maven CVE check;
   the secret scan runs on every commit, and `.gitleaks.toml` is verified to
-  distinguish a real secret from the project's own test vectors. Two gaps
-  remain: there is no `cargo audit` step at all, and neither `deny` nor
-  `supply` is wired into `pre-push`, which runs `gate.sh rust` only.
+  distinguish a real secret from the project's own test vectors. One gap
+  remains: there is no `cargo audit` step at all. `deny` and `supply` are
+  wired into `pre-push`.
 - **Depth of the protocol** — the reliability layer stops being shallower than
   the reference:
-  - **`PKT-F2`** — port `cache_request`: today, when an expected packet does
-    not arrive, the only remedy is repeating the whole request.
+  - ~~**`PKT-F2`**~~ — port `cache_request`: **closed as not applicable**
+    (`f77ce3d0`). `cache_request` is addressed by the hash of a packet the
+    requester has not received, and neither available mechanism (LRRTT,
+    LINKIDENTIFY) supplies that hash, so the port would serve neither of the
+    two consumers named in the backlog line.
   - **`PKT-F13`** — `min-channel` is byte-exact against the reference and
     wired to nothing.
 
