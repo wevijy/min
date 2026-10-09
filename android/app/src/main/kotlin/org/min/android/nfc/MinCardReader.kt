@@ -111,14 +111,14 @@ class MinCardReader(
             // A pass without a single new chunk means that it will not get
             // better: the giving side has either changed its card or dropped out.
             if (assembler.receivedCount == before) {
-                return NfcReadOutcome.Interrupted("нет прогресса")
+                return NfcReadOutcome.Interrupted("no progress")
             }
             if (++passes >= maxPasses) {
-                return NfcReadOutcome.Interrupted("слишком много попыток")
+                return NfcReadOutcome.Interrupted("too many attempts")
             }
         }
 
-        val card = assembler.payload() ?: return NfcReadOutcome.Interrupted("сборка")
+        val card = assembler.payload() ?: return NfcReadOutcome.Interrupted("assembly")
         return NfcReadOutcome.Success(card)
     }
 

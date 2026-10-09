@@ -70,7 +70,7 @@ class VoiceRecorder(private val ctx: Context) {
         val file = runCatching {
             File.createTempFile("voice_", ".${profile.ext}", ctx.cacheDir)
         }.getOrElse {
-            failures += "${profile.ext}: temp-файл — ${it.message}"
+            failures += "${profile.ext}: temp file — ${it.message}"
             return false
         }
         @Suppress("DEPRECATION")

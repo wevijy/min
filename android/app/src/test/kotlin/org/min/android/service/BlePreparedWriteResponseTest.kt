@@ -84,17 +84,17 @@ class BlePreparedWriteResponseTest {
             val body = bodyAt(at)
             val guardAt = mask.indexOf(guard, body.first)
             if (guardAt !in body) {
-                offenders += "$name: диспозиция не спрошена в теле"
+                offenders += "$name: disposition not checked in the body"
                 continue
             }
             val branch = bodyAt(guardAt).let { mask.substring(it.first, it.last + 1) }
             when {
                 !branch.contains("GATT_REQUEST_NOT_SUPPORTED") ->
-                    offenders += "$name: отказ без GATT_REQUEST_NOT_SUPPORTED"
+                    offenders += "$name: refusal without GATT_REQUEST_NOT_SUPPORTED"
                 !branch.contains("sendResponse") ->
-                    offenders += "$name: статус есть, а sendResponse нет"
+                    offenders += "$name: status present but no sendResponse"
                 !branch.contains("return") ->
-                    offenders += "$name: отказ без return — фрагмент дойдёт до обработки"
+                    offenders += "$name: refusal without return — the fragment reaches processing"
                 else -> Unit
             }
         }
