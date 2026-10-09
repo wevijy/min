@@ -7,9 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Обратимый не-крипто [ValueSealer] для plain-JVM (Keystore недоступен).
- * Маркер `"F:"` моделирует «свой формат»; его отсутствие → `null` —
- * имитация крипто-провала на чужом/битом blob.
+ * A reversible non-crypto [ValueSealer] for plain JVM (the Keystore is unavailable).
+ * The marker `"F:"` models "its own format"; its absence → `null` —
+ * a simulation of a crypto failure on a foreign/broken blob.
  */
 private class FakeSealer : ValueSealer {
     override fun seal(plaintext: String): String = "F:$plaintext"
@@ -17,7 +17,7 @@ private class FakeSealer : ValueSealer {
         if (blob.startsWith("F:")) blob.removePrefix("F:") else null
 }
 
-/** In-memory нижний слой (в app — SharedPreferences). */
+/** The in-memory lower layer (in the app — SharedPreferences). */
 private class FakeInnerPrefs : ContactPrefs {
     val map = HashMap<String, String>()
     override fun getString(key: String): String? = map[key]
@@ -30,9 +30,9 @@ private class FakeInnerPrefs : ContactPrefs {
 }
 
 /**
- * SEC-1c: декоратор запечатывания адресной книги. Крипто-примитив
- * (Keystore) верифицируется on-device; здесь — decorator-логика и
- * legacy-миграция на [ValueSealer]-шве (честная граница, как SEC-1 Tier-2).
+ * SEC-1c: the decorator that seals the address book. The crypto primitive
+ * (Keystore) is verified on the device; here — the decorator logic and the
+ * legacy migration on the [ValueSealer] seam (an honest boundary, as with SEC-1 Tier-2).
  */
 class SealingContactPrefsTest {
 
@@ -41,36 +41,36 @@ class SealingContactPrefsTest {
         val inner = FakeInnerPrefs()
         val sealed = SealingContactPrefs(inner, FakeSealer())
         sealed.putString("contact.h", "Alice")
-        // На «диске» — sentinel + запечатанный body, не голый ключ-value.
-        // (Крипто-непрозрачность боевого sealer доказывает on-device proof,
-        // fake обратим намеренно.)
+        // On the "disk" — a sentinel + a sealed body, not a bare key-value.
+        // (The crypto opacity of the production sealer is proven by the on-device proof;
+        // the fake is deliberately reversible.)
         val onDisk = inner.map["contact.h"]!!
         assertTrue(onDisk.startsWith("s1c:"))
         assertEquals("s1c:F:Alice", onDisk)
-        // Чтение прозрачно возвращает исходник.
+        // A read transparently returns the source.
         assertEquals("Alice", sealed.getString("contact.h"))
     }
 
     @Test
     fun legacy_plaintext_is_migrated_on_read() {
         val inner = FakeInnerPrefs()
-        // Имитация записи ДО SEC-1c: plaintext напрямую, без sentinel.
+        // A simulation of a write BEFORE SEC-1c: plaintext directly, without a sentinel.
         inner.putString("contact.h", "Bob")
         val sealed = SealingContactPrefs(inner, FakeSealer())
-        // Первое чтение: отдаёт исходник И переписывает запечатанным.
+        // The first read: returns the source AND rewrites it sealed.
         assertEquals("Bob", sealed.getString("contact.h"))
         assertEquals("s1c:F:Bob", inner.map["contact.h"])
-        // Повторное чтение идёт уже по sealed-пути — тот же результат.
+        // A repeated read already goes through the sealed path — the same result.
         assertEquals("Bob", sealed.getString("contact.h"))
     }
 
     @Test
     fun corrupt_sealed_value_returns_null_not_throw() {
         val inner = FakeInnerPrefs()
-        // Sentinel есть, но body не в формате FakeSealer → unseal=null.
+        // The sentinel is there, but the body is not in the FakeSealer format → unseal=null.
         inner.putString("contact.h", "s1c:garbage")
         val sealed = SealingContactPrefs(inner, FakeSealer())
-        assertNull(sealed.getString("contact.h")) // treat-missing, без throw
+        assertNull(sealed.getString("contact.h")) // treat as missing, no throw
     }
 
     @Test
@@ -91,7 +91,7 @@ class SealingContactPrefsTest {
 
     @Test
     fun contactstore_semantics_hold_through_seal_layer() {
-        // Существующие ContactStore-инварианты не ломаются под декоратором.
+        // The existing ContactStore invariants do not break under the decorator.
         val store = ContactStore(SealingContactPrefs(FakeInnerPrefs(), FakeSealer()))
         store.setName("aabbccddeeff00112233445566778899", "  Dave  ")
         assertEquals("Dave", store.nameFor("aabbccddeeff00112233445566778899")) // trim
@@ -103,7 +103,7 @@ class SealingContactPrefsTest {
     fun persists_across_new_decorator_same_inner() {
         val inner = FakeInnerPrefs()
         ContactStore(SealingContactPrefs(inner, FakeSealer())).setName("h", "Eve")
-        // Новый декоратор+стор над тем же нижним слоем — имитация рестарта.
+        // A new decorator + store over the same lower layer — a simulation of a restart.
         assertEquals("Eve", ContactStore(SealingContactPrefs(inner, FakeSealer())).nameFor("h"))
     }
 

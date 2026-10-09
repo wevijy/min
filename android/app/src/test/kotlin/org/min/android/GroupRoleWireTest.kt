@@ -6,18 +6,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `KOTLIN-RUST-CONST-DUPLICATES-UNGUARDED` — детектор расхождения байта роли
- * через границу Rust↔Kotlin.
+ * `KOTLIN-RUST-CONST-DUPLICATES-UNGUARDED` — a detector of a mismatch of the role byte
+ * across the Rust↔Kotlin boundary.
  *
- * `GroupRole.toU8()` ([GroupStore]) — вторая копия `Role::to_u8`
- * (`crates/min-node/src/roles.rs`), и едет она по FFI в `changeGroupRole` и
- * `GroupRolesSnapshot`. Компилятор за FFI-границу не смотрит, а расхождение
- * проявилось бы **не отказом**: `GroupRole.fromU8` fail-safe'ит неизвестный
- * байт в `Member`, то есть владелец группы тихо стал бы участником.
+ * `GroupRole.toU8()` ([GroupStore]) is a second copy of `Role::to_u8`
+ * (`crates/min-node/src/roles.rs`), and it travels over FFI into `changeGroupRole` and
+ * `GroupRolesSnapshot`. The compiler does not look across the FFI boundary, and a mismatch
+ * would show up **not as a refusal**: `GroupRole.fromU8` fail-safes an unknown
+ * byte into `Member`, i.e. the group owner would silently become a participant.
  *
- * Соответствие приезжает из самого Rust-исходника
- * (`BuildConfig.RUST_ROLE_WIRE_BYTES`, парсится в `app/build.gradle.kts`),
- * поэтому третьей копии числа здесь нет — есть сверка двух имеющихся.
+ * The correspondence comes from the Rust source itself
+ * (`BuildConfig.RUST_ROLE_WIRE_BYTES`, parsed in `app/build.gradle.kts`),
+ * so there is no third copy of the numbers here — there is a cross-check of the two existing ones.
  */
 class GroupRoleWireTest {
 
@@ -33,9 +33,10 @@ class GroupRoleWireTest {
     @Test
     fun every_rust_variant_maps_to_the_same_byte_in_kotlin() {
         val rust = rustMapping()
-        // Мощность против независимого счёта: разобранных пар должно быть
-        // столько же, сколько запятых+1 в исходной строке (шаблон мог не
-        // взять форму ветки — это «парсер не знает формы», а не «ролей меньше»).
+        // Power against an independent count: the parsed pairs must be
+        // as many as the commas+1 in the source string (the template could have
+        // missed the shape of a branch — that is "the parser does not know the shape", not "fewer
+        // roles").
         assertEquals(
             "разобрано пар меньше, чем их в BuildConfig: ${BuildConfig.RUST_ROLE_WIRE_BYTES}",
             BuildConfig.RUST_ROLE_WIRE_BYTES.count { it == ',' } + 1,
@@ -59,9 +60,9 @@ class GroupRoleWireTest {
 
     @Test
     fun the_two_sides_know_the_same_set_of_roles() {
-        // Односторонней сверки мало: новая роль в Rust без пары в Kotlin
-        // приехала бы как `Member`, новая в Kotlin — уехала бы байтом,
-        // которого Rust не знает.
+        // A one-sided cross-check is not enough: a new role in Rust without a pair in Kotlin
+        // would arrive as `Member`, a new one in Kotlin would go out as a byte
+        // that Rust does not know.
         assertEquals(
             GroupRole.values().map { it.name }.toSortedSet(),
             rustMapping().keys.toSortedSet(),
