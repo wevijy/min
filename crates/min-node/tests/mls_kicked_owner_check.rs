@@ -68,11 +68,11 @@ fn happy_path_owner_kick_accepted() {
     assert_eq!(
         reg.group_owner_dest_hash(&gid),
         Some(owner_dh),
-        "create_group должен зафиксировать owner_dest_hash"
+        "create_group must record owner_dest_hash"
     );
     assert!(
         mls_kicked_check_passes(&reg, &gid, owner_dh),
-        "kicked от owner'а должен пройти check"
+        "kicked from the owner must pass check"
     );
     assert_eq!(reg.group_count(), 1, "registry intact");
 }
@@ -91,11 +91,15 @@ fn forge_path_non_owner_kick_rejected() {
     let attacker = [0xAAu8; ADDRESS_LEN];
     assert!(
         !mls_kicked_check_passes(&reg, &gid, attacker),
-        "kicked от non-owner'а должен быть отвергнут (SEC-1 P1)"
+        "kicked from a non-owner must be rejected (SEC-1 P1)"
     );
     // Group state is untouched — the registry still has our group.
-    assert_eq!(reg.group_count(), 1, "registry intact после forge attempt");
-    assert!(reg.am_member_of(&gid), "membership не должно быть тронуто");
+    assert_eq!(
+        reg.group_count(),
+        1,
+        "registry intact after the forge attempt"
+    );
+    assert!(reg.am_member_of(&gid), "membership must not be touched");
 }
 
 #[test]
@@ -135,17 +139,17 @@ fn welcome_without_inviter_hint_still_records_the_bound_owner() {
     assert_eq!(
         bob_reg.group_owner_dest_hash(&gid),
         Some(real_owner_dh),
-        "владелец взят из owner binding, подсказка не нужна"
+        "the owner is taken from the owner binding, no hint needed"
     );
 
     assert!(
         mls_kicked_check_passes(&bob_reg, &gid, real_owner_dh),
-        "kicked от владельца из binding проходит check"
+        "kicked from the owner in the binding passes check"
     );
     let attacker = [0xBBu8; ADDRESS_LEN];
     assert!(
         !mls_kicked_check_passes(&bob_reg, &gid, attacker),
-        "forge от не-владельца drop'ается"
+        "a forge from a non-owner is dropped"
     );
 
     // Bob's group state is untouched.
@@ -191,15 +195,15 @@ fn welcomed_member_records_inviter_as_owner() {
     assert_eq!(
         bob_reg.group_owner_dest_hash(&gid),
         Some(owner_dh),
-        "welcomed-member записал inviter как owner"
+        "the welcomed member recorded the inviter as owner"
     );
     assert!(
         mls_kicked_check_passes(&bob_reg, &gid, owner_dh),
-        "kicked от owner'а проходит check"
+        "kicked from the owner passes check"
     );
     let attacker = [0xCCu8; ADDRESS_LEN];
     assert!(
         !mls_kicked_check_passes(&bob_reg, &gid, attacker),
-        "kicked от attacker'а отвергается"
+        "kicked from the attacker is rejected"
     );
 }

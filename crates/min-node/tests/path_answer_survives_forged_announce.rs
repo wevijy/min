@@ -93,7 +93,7 @@ impl Transport for RecordingTransport {
 fn victim_card(victim: &PrivateIdentity, dest: &Destination, nonce: u8) -> AnnouncePacket {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .expect("часы")
+        .expect("clock")
         .as_secs();
     let mut random_hash = [0u8; 10];
     random_hash[0] = nonce;
@@ -116,7 +116,7 @@ async fn barrier(
 ) {
     tx.send(TransportEvent::PeerConnected(from))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
     let hit = tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(ev) = rx.recv().await {
             if matches!(ev, NodeEvent::PeerConnected { .. }) {
@@ -126,7 +126,10 @@ async fn barrier(
         false
     })
     .await;
-    assert!(matches!(hit, Ok(true)), "маркер-барьер не дошёл: {hit:?}");
+    assert!(
+        matches!(hit, Ok(true)),
+        "the barrier marker did not arrive: {hit:?}"
+    );
 }
 
 /// Run the node and return how many answers to `PathRequest` about the victim it
@@ -195,7 +198,7 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
             ))),
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
     barrier(&transport_tx, &mut events_rx, neighbour).await;
 
     // 2. A foreign `PathRequest` about the victim — creates a deferred answer for the grace.
@@ -208,7 +211,7 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
             ))),
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     // 3. The only lever of the scene.
     match in_grace {
@@ -222,7 +225,7 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
                     packet: Box::new(IncomingPacket::Announce(forged)),
                 })
                 .await
-                .expect("node_loop жив");
+                .expect("node_loop is alive");
         }
         InGrace::GenuineCard => {
             transport_tx
@@ -235,7 +238,7 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
                     ))),
                 })
                 .await
-                .expect("node_loop жив");
+                .expect("node_loop is alive");
         }
     }
     barrier(&transport_tx, &mut events_rx, neighbour).await;
@@ -265,16 +268,16 @@ async fn a_forged_card_does_not_cancel_the_deferred_path_answer() {
 
     assert_eq!(
         quiet, 1,
-        "контрольная рука не выпустила ответ — сцена не исполняет арм F15, \
-         остальные два числа читать нельзя"
+        "the control arm did not release the answer — the scene does not run the F15 arm, \
+         the other two numbers cannot be read"
     );
     assert_eq!(
         forged, 1,
-        "визитка с негодной подписью сняла наш отложенный ответ"
+        "a card with a bad signature cancelled our deferred answer"
     );
     assert_eq!(
         genuine, 0,
-        "настоящая визитка обязана снимать ответ — иначе лечение выродилось в \
-         «никогда не снимать»"
+        "a genuine card must cancel the answer — otherwise the cure degenerated into \
+         'never cancel'"
     );
 }

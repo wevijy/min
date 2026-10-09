@@ -145,9 +145,9 @@ async fn assert_clean_shutdown(join: JoinHandle<Result<(), std::convert::Infalli
     let outcome = tokio::time::timeout(Duration::from_secs(3), join).await;
     match outcome {
         Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(e))) => panic!("node_loop вернул Err: {e:?}"),
-        Ok(Err(join_err)) => panic!("node_loop паника/abort: {join_err:?}"),
-        Err(_) => panic!("node_loop завис — cancel не завершил loop за 3s"),
+        Ok(Ok(Err(e))) => panic!("node_loop returned Err: {e:?}"),
+        Ok(Err(join_err)) => panic!("node_loop panicked/aborted: {join_err:?}"),
+        Err(_) => panic!("node_loop hung — cancel did not end the loop within 3s"),
     }
 }
 

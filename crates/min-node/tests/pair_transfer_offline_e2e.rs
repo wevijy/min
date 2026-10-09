@@ -166,15 +166,18 @@ async fn scene(alice_known: bool) {
                         ..
                     }) => break (got, verified),
                     Some(_) => continue,
-                    None => panic!("B events закрыты до LxmfReceived"),
+                    None => panic!("B events closed before LxmfReceived"),
                 }
             }
         };
         let (got_content, verified) = tokio::time::timeout(Duration::from_secs(25), wait_recv)
             .await
-            .expect("B открыл ver=3 конверт и доставил LXMF в UI (P3-D)");
-        assert_eq!(got_content, content, "расшифрованное тело A→B");
-        assert!(verified, "подпись A проверена (source засеян в path_table)");
+            .expect("B opened the ver=3 envelope and delivered the LXMF to the UI (P3-D)");
+        assert_eq!(got_content, content, "the decrypted body A→B");
+        assert!(
+            verified,
+            "A's signature verified (source seeded in path_table)"
+        );
 
         // The ack goes out after the pair is recorded, in the same turn of B's
         // loop as the delivery.

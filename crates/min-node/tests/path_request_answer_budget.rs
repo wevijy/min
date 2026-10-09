@@ -155,7 +155,7 @@ async fn arm(requests: usize) -> Arm {
                 ))),
             })
             .await
-            .expect("node_loop жив");
+            .expect("node_loop is alive");
     }
 
     // Marker barrier: `node_loop` handles events strictly one by one, so
@@ -164,7 +164,7 @@ async fn arm(requests: usize) -> Arm {
     transport_tx
         .send(TransportEvent::PeerConnected(from))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
     let barrier = tokio::time::timeout(Duration::from_secs(120), async {
         while let Some(ev) = events_rx.recv().await {
             if matches!(ev, NodeEvent::PeerConnected { .. }) {
@@ -176,7 +176,7 @@ async fn arm(requests: usize) -> Arm {
     .await;
     assert!(
         matches!(barrier, Ok(true)),
-        "маркер-барьер не дошёл ({barrier:?}): узел НЕ дообработал {requests} запросов"
+        "the barrier marker did not arrive ({barrier:?}): the node did NOT finish processing {requests} requests"
     );
 
     // Let the card tick run several times AFTER the flood: the subject of the line is
@@ -206,19 +206,19 @@ async fn a_flood_of_path_requests_neither_answers_unboundedly_nor_starves_our_ow
 
     assert!(
         answers >= 1,
-        "ни одного ответа — рука не дошла до арма PathRequest, читать её ноль нельзя"
+        "no answers at all — the arm never reached the PathRequest arm, its zero cannot be read"
     );
     assert!(
         answers <= ANSWER_CAP,
-        "{FLOOD} запросов купили {answers} визиток: ведро ответов не сработало"
+        "{FLOOD} requests bought {answers} cards: the answer bucket did not fire"
     );
     assert_eq!(
         quiet.announce_tx_capped, 0,
-        "контрольная рука обязана уложиться в полосу — иначе сцена меряет не флуд, \
-         а слишком узкий канал"
+        "the control arm must fit into the lane — otherwise the scene measures not the flood \
+         but a too-narrow channel"
     );
     assert_eq!(
         flooded.announce_tx_capped, 0,
-        "наведённые ответы выжгли окно общего лимитера, и узел перестал объявлять себя"
+        "the induced answers burned the window of the shared limiter, and the node stopped announcing itself"
     );
 }

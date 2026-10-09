@@ -88,11 +88,11 @@ fn happy_path_owner_side_mls_left_from_known_member_accepted() {
 
     assert!(
         alice_reg.is_member(&gid, &bob_dh, &bob_id_hash),
-        "Bob после kp_resp должен быть в dest_hash_map (owner-side roster)"
+        "Bob after kp_resp must be in dest_hash_map (owner-side roster)"
     );
     assert!(
         mls_left_check_passes(&alice_reg, &gid, &bob_dh, &bob_id_hash),
-        "mls_left от Bob'а (known member) проходит check"
+        "mls_left from Bob (known member) passes check"
     );
 }
 
@@ -141,11 +141,11 @@ fn happy_path_welcomed_member_accepts_mls_left_from_owner() {
 
     assert!(
         bob_reg.is_member(&gid, &alice_dh, &alice_id_hash),
-        "Bob (welcomed) должен распознавать Alice через identity_hash branch"
+        "Bob (welcomed) must recognize Alice via the identity_hash branch"
     );
     assert!(
         mls_left_check_passes(&bob_reg, &gid, &alice_dh, &alice_id_hash),
-        "mls_left от owner'а (Alice) проходит check у welcomed-member"
+        "mls_left from the owner (Alice) passes check at the welcomed member"
     );
 }
 
@@ -169,20 +169,20 @@ fn forge_path_non_member_mls_left_rejected() {
     let attacker_id = [0xBBu8; ADDRESS_LEN];
     assert!(
         !alice_reg.is_member(&gid, &attacker_dest, &attacker_id),
-        "attacker не в roster ни по dest_hash, ни по identity_hash"
+        "the attacker is not in the roster by dest_hash or identity_hash"
     );
     assert!(
         !mls_left_check_passes(&alice_reg, &gid, &attacker_dest, &attacker_id),
-        "mls_left от non-member'а должен быть отвергнут (SEC-1 F8)"
+        "mls_left from a non-member must be rejected (SEC-1 F8)"
     );
     assert_eq!(
         alice_reg.group_count(),
         1,
-        "registry intact после forge attempt"
+        "registry intact after the forge attempt"
     );
     assert!(
         alice_reg.am_member_of(&gid),
-        "membership не должно быть тронуто"
+        "membership must not be touched"
     );
 }
 
@@ -205,6 +205,6 @@ fn unknown_group_id_rejected_early() {
     let attacker_id = [0xCCu8; ADDRESS_LEN];
     assert!(
         !mls_left_check_passes(&alice_reg, unknown_gid, &attacker_dest, &attacker_id),
-        "mls_left для unknown group_id — drop (am_member_of fail-early)"
+        "mls_left for an unknown group_id — dropped (am_member_of fails early)"
     );
 }

@@ -295,13 +295,13 @@ async fn observe(arm: Arm) -> Seen {
                     destination_hash, ..
                 }) if destination_hash == c_prop.hash => break,
                 Some(_) => continue,
-                None => panic!("A events закрыты до визитки C"),
+                None => panic!("A events closed before C's card"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(20), wait_prop_announce)
         .await
-        .expect("A услышал propagation-визитку C");
+        .expect("A heard C's propagation card");
 
     let send_id = "offline-surface-1".to_string();
     cmd_tx
@@ -318,7 +318,7 @@ async fn observe(arm: Arm) -> Seen {
             rel_from_hex: None,
         })
         .await
-        .expect("команда отправки ушла в node_loop");
+        .expect("the send command went to node_loop");
 
     // The window is run to completion in ALL arms: 'nothing more arrived' is
     // a claim about time, and it must not be cut short at the first status.
@@ -384,13 +384,13 @@ fn only_reason(arm: Arm, seen: &Seen) {
     match arm.expected() {
         None => assert!(
             hot.is_empty(),
-            "{arm:?}: плечо собралось, а причины отказа посчитаны: {:?}",
+            "{arm:?}: the shoulder was assembled, but the refusal reasons were counted: {:?}",
             seen.declines
         ),
         Some(want) => assert_eq!(
             hot,
             vec![want],
-            "{arm:?}: ожидалась ровно одна причина `{want}`, счётчики {:?}",
+            "{arm:?}: exactly one reason `{want}` was expected, counters {:?}",
             seen.declines
         ),
     }
@@ -425,22 +425,22 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
     // not as 'the states are the same'.
     assert!(
         ready.statuses.contains(&"StoredOnNode"),
-        "базовая рука обязана донести исход собравшегося плеча: {ready:?}"
+        "the base arm must deliver the outcome of the assembled shoulder: {ready:?}"
     );
     assert!(
         ready.stored_for_bob >= 1,
-        "и конверт обязан реально лечь на ноду, иначе базовая рука бутафорская: {ready:?}"
+        "and the envelope must really land on the node, otherwise the base arm is a prop: {ready:?}"
     );
     assert!(
         !ready.statuses.contains(&"WaitingForPeer"),
-        "плечо собралось — ждать нечего; иначе статус выдавался бы всем подряд: {ready:?}"
+        "the shoulder is assembled — nothing to wait for; otherwise the status would be shown to everyone: {ready:?}"
     );
 
     // --- `PREKEY-NO-USER-SURFACE`: the state surfaces outward ---------------
     // The arm the backlog entry names.
     assert!(
         no_prekey.statuses.contains(&"WaitingForPeer"),
-        "«пре-ключа нет» обязано выйти наружу, а не только в лог и счётчик: {no_prekey:?}"
+        "'no pre-key' must surface to the user, not only to the log and a counter: {no_prekey:?}"
     );
     // The arm the entry does NOT name — and it is also the default on a
     // fresh phone (`node_dest_hex = None`). Before the fix, both gave exactly
@@ -448,7 +448,7 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
     // at all.
     assert!(
         no_node.statuses.contains(&"WaitingForPeer"),
-        "«ноды нет» — дефолт установки, и ждёт письмо ровно так же: {no_node:?}"
+        "'no node' is the install default and waits for a letter in exactly the same way: {no_node:?}"
     );
 
     // --- `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: the reason is named ---------
@@ -476,7 +476,7 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
     ] {
         assert_eq!(
             seen.stored_for_bob, 0,
-            "{arm}: плечо отказало, а конверт всё-таки лёг на ноду: {seen:?}"
+            "{arm}: the shoulder refused, yet the envelope still landed on the node: {seen:?}"
         );
     }
 
@@ -489,11 +489,11 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
     assert_eq!(
         no_node.outbox_status,
         Some(min_store::outbox::Status::InFlight),
-        "статус строки не тот, на котором держится чтение по паре"
+        "the row status is not the one the pair-read relies on"
     );
     assert_eq!(
         no_prekey.outbox_status,
         Some(min_store::outbox::Status::InFlight),
-        "статус строки не тот, на котором держится чтение по паре"
+        "the row status is not the one the pair-read relies on"
     );
 }

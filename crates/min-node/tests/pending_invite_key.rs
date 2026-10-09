@@ -37,12 +37,15 @@ fn a_second_invite_to_another_group_does_not_kill_the_first() {
     let gid_second = alice_reg
         .create_group(&alice, &[bob_dest], &mut alice_store, T0 + 1_000)
         .expect("group 2");
-    assert_ne!(gid_first, gid_second, "предпосылка сцены: группы разные");
+    assert_ne!(
+        gid_first, gid_second,
+        "scene precondition: the groups are different"
+    );
 
     assert_eq!(
         alice_reg.pending_count(),
         2,
-        "второе приглашение затёрло первое ещё до всякого ответа",
+        "the second invite overwrote the first before any answer",
     );
 
     // Both invitations must trigger `kp_req` — otherwise the overwritten one simply
@@ -54,7 +57,10 @@ fn a_second_invite_to_another_group_does_not_kill_the_first() {
         (bob_dest, gid_second.clone()),
     ];
     want.sort();
-    assert_eq!(due, want, "ретрай kp_req знает не про обе группы");
+    assert_eq!(
+        due, want,
+        "the kp_req retry does not know about both groups"
+    );
 
     // Bob answers once (it has one KeyPackage — memo by source).
     let bob_kp = bob_reg
@@ -63,21 +69,21 @@ fn a_second_invite_to_another_group_does_not_kill_the_first() {
     let out = alice_reg
         .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
         .expect("handle_kp_response")
-        .expect("pending-invite найден");
+        .expect("pending-invite found");
 
     assert_eq!(
         out.group_id, gid_first,
-        "ответ потреблён не тем приглашением: FIFO обязан отдать его старшему",
+        "the answer was consumed by the wrong invite: FIFO must hand it to the older one",
     );
     assert_eq!(
         alice_reg.pending_count(),
         1,
-        "второе приглашение обязано остаться висеть",
+        "the second invite must remain pending",
     );
     let left = alice_reg.pending_invites_due(T0 + 4_000, /* interval_ms = */ 0);
     assert_eq!(
         left,
         vec![(bob_dest, gid_second)],
-        "осталось не то приглашение",
+        "the wrong invite remained",
     );
 }

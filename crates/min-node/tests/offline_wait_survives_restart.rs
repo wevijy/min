@@ -148,8 +148,8 @@ async fn await_mark(db: &std::path::Path, send_id: &str) -> i64 {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "отметка ожидания так и не появилась за {WAIT_MARK:?} — сцена не \
-             дошла до отказа офлайн-плеча, и мерить нечего"
+            "the wait mark never appeared within {WAIT_MARK:?} — the scene did \
+             not reach the offline-shoulder refusal, so there is nothing to measure"
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -230,7 +230,7 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
     assert_eq!(
         mark_of(&db, &send_id),
         None,
-        "отметки не должно быть до того, как письмо вообще отправлено"
+        "the mark must not exist before the letter is even sent"
     );
 
     a.commands
@@ -247,7 +247,7 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
             rel_from_hex: None,
         })
         .await
-        .expect("команда отправки ушла в node_loop");
+        .expect("the send command went to node_loop");
 
     let before_restart = await_mark(&db, &send_id).await;
     a.cancel.cancel();
@@ -260,7 +260,7 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
         let id = s
             .outbox_get_by_send_id(&send_id)
             .unwrap()
-            .expect("строка на месте")
+            .expect("row in place")
             .id;
         // After the offline arm's refusal the row sits `in_flight` — exactly what
         // `outbox_reschedule_unacked` requires. The side effect `attempts += 1` here
@@ -268,8 +268,8 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
         // the nearest event.
         assert!(
             s.outbox_reschedule_unacked(id, min_store::now_ms() + t.as_millis() as i64)
-                .expect("остаток backoff'а выставлен"),
-            "строка не in_flight — сцена не та, что описана"
+                .expect("the remaining backoff is set"),
+            "the row is not in_flight — the scene is not the one described"
         );
     }
 
@@ -308,29 +308,29 @@ async fn the_database_is_right_at_boot_while_the_event_waits_out_the_backoff() {
     assert_eq!(
         boot3,
         Some(before3),
-        "отметка не пережила рестарт (или подновилась) — пузырь соврёт ровно \
-         как до правки"
+        "the mark did not survive the restart (or was refreshed) — the bubble lies \
+         exactly as before the fix"
     );
-    assert_eq!(boot8, Some(before8), "то же при T = 8 с");
+    assert_eq!(boot8, Some(before8), "the same at T = 8 s");
 
     // --- Measurement of the window of the old path ----------------------------------------
     // It also explains why the fix is needed: the event does not lie, it simply
     // arrives late, and "late" is a quantity, not an epithet.
-    let w3 = w3.expect("переэмит обязан прийти хотя бы со следующей попыткой");
-    let w8 = w8.expect("то же при T = 8 с");
+    let w3 = w3.expect("the re-emit must arrive at least with the next attempt");
+    let w8 = w8.expect("the same at T = 8 s");
     assert!(
         w3 >= Duration::from_secs(2),
-        "окно при T = 3 с схлопнулось до {w3:?} — значит попытка сработала не \
-         по backoff'у, и рука меряет не то"
+        "the window at T = 3 s collapsed to {w3:?} — so the attempt fired not \
+         by backoff, and the arm measures the wrong thing"
     );
     assert!(
         w8 > w3,
-        "окно не растёт вместе с остатком backoff'а ({w8:?} против {w3:?}) — \
-         значит это константа, и «до часа» из бэклога ничем не подтверждено"
+        "the window does not grow with the remaining backoff ({w8:?} vs {w3:?}) — \
+         so this is a constant, and the 'one hour' from the backlog is unconfirmed"
     );
     assert!(
         w8 >= Duration::from_secs(6),
-        "окно при T = 8 с всего {w8:?}"
+        "the window at T = 8 s is only {w8:?}"
     );
 }
 
@@ -405,7 +405,7 @@ async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
             rel_from_hex: None,
         })
         .await
-        .expect("команда отправки");
+        .expect("the send command");
     let marked = await_mark(&db, &send_id).await;
     a.cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), a.join).await;
@@ -451,7 +451,7 @@ async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
     assert_eq!(
         mark_of(&db, &send_id),
         Some(marked),
-        "отметка исчезла раньше hand-off'а — рука мерит не снятие"
+        "the mark disappeared before the hand-off — the arm measures not the removal"
     );
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
@@ -477,13 +477,13 @@ async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
 
     assert!(
         stored,
-        "hand-off так и не собрался — сцена не дошла до перехода, ради \
-         которого написана"
+        "the hand-off never happened — the scene did not reach the transition \
+         it was written for"
     );
     assert_eq!(
         mark_of(&db, &send_id),
         None,
-        "hand-off собрался, а отметка осталась: следующий рестарт покажет \
-         «ждём адресата» у письма, которое уже на ноде"
+        "the hand-off happened but the mark remained: the next restart would show \
+         'waiting for the recipient' on a letter that is already on the node"
     );
 }

@@ -44,7 +44,7 @@ fn session_decrypt_recovers_from_openmls_aead_panic() {
     let res = bob.decrypt(&ct_bad);
     assert!(
         res.is_err(),
-        "tampered AEAD-tag должен вернуть Err, не panic'нуть; res={res:?}",
+        "a tampered AEAD tag must return Err, not panic; res={res:?}",
     );
 
     // Liveness: after the panic recovery Bob's session remains usable.
@@ -99,9 +99,9 @@ fn registry_apply_commit_recovers_from_openmls_panic() {
     }));
     assert!(
         panic_result.is_ok(),
-        "apply_commit_for_group panic'нул на crafted bytes — SEC-1 P0 regression",
+        "apply_commit_for_group panicked on crafted bytes — SEC-1 P0 regression",
     );
 
     // Sanity: the registry remains usable after the crafted input.
-    assert_eq!(reg.group_count(), 1, "группа не должна была быть дропнута");
+    assert_eq!(reg.group_count(), 1, "the group must not have been dropped");
 }

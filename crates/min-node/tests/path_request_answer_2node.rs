@@ -144,7 +144,7 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
     };
     tokio::time::timeout(Duration::from_secs(10), saw_bob)
         .await
-        .expect("Alice должна узнать Bob'а через PathRequest-answer");
+        .expect("Alice must learn Bob via a PathRequest answer");
 
     cancel_a.cancel();
     cancel_b.cancel();
