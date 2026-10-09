@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Поиск собственного link-local адреса + ifindex для заданного `ifname`.
+//! Find the link-local address and ifindex of our own interface for a given `ifname`.
 //!
-//! Под капотом — crate `if-addrs` (cross-platform обёртка над `getifaddrs(3)` на POSIX
-//! и `GetAdaptersAddresses` на Windows). Это семантически то же что делает python-rns
-//! (`RNS/Interfaces/util/netinfo.py` форкнутая копия `netifaces`), только без unsafe FFI
-//! в нашем коде.
+//! Under the hood: the `if-addrs` crate (a cross-platform wrapper over `getifaddrs(3)` on POSIX
+//! and `GetAdaptersAddresses` on Windows). Semantically this is the same as what python-rns
+//! does (`RNS/Interfaces/util/netinfo.py`, a forked copy of `netifaces`), only without unsafe FFI
+//! in our code.
 
 use std::io;
 use std::net::Ipv6Addr;
@@ -16,11 +16,11 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-/// Найти первый `fe80::*` адрес и ifindex для интерфейса `ifname`.
+/// Find the first `fe80::*` address and ifindex for interface `ifname`.
 ///
-/// Зеркало алгоритма `AutoInterface.__init__` (строки 232-245 reference RNS):
-/// итерируем AF_INET6 адреса, берём первый starts_with("fe80:"). Если ни одного нет —
-/// ошибка `NotFound`.
+/// Mirrors the algorithm of `AutoInterface.__init__` (lines 232-245 of reference RNS):
+/// iterate over AF_INET6 addresses and take the first that starts_with("fe80:"). If there is none,
+/// the result is a `NotFound` error.
 pub fn find_link_local(ifname: &str) -> io::Result<(Ipv6Addr, u32)> {
     let interfaces = get_if_addrs()?;
     for iface in interfaces {
@@ -44,29 +44,29 @@ pub fn find_link_local(ifname: &str) -> io::Result<(Ipv6Addr, u32)> {
     ))
 }
 
-/// `IFACE-AUTO-LIMITS` п.2: интерфейс, пригодный для AutoInterface — то есть
-/// уже отобранный по наличию link-local IPv6.
+/// `IFACE-AUTO-LIMITS` item 2: an interface suitable for AutoInterface, i.e. one
+/// already selected for having a link-local IPv6 address.
 ///
-/// Отдельный тип, а не кортеж, ровно ради одного: **правило выбора обязано
-/// быть чистой функцией**, которую можно проверить тестом на синтетическом
-/// списке. Иначе оно проверяется только машиной, на которой его писали, и
-/// «работает у меня» становится всем доказательством.
+/// A separate type rather than a tuple, for exactly one reason: **the selection rule must
+/// be a pure function** that can be checked by a test on a synthetic
+/// list. Otherwise it is verified only on the machine where it was written, and
+/// "works on my machine" becomes the whole proof.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IfaceCandidate {
     pub name: String,
     pub addr: Ipv6Addr,
     pub index: u32,
-    /// `IFF_POINTOPOINT`. VPN/туннель: L2-сегмента, по которому ищут соседей,
-    /// у него нет.
+    /// `IFF_POINTOPOINT`. VPN/tunnel: it has no L2 segment on which
+    /// neighbours are searched for.
     pub is_p2p: bool,
     pub is_loopback: bool,
     pub is_down: bool,
 }
 
-/// Имена, которые пропускаем всегда. Список — зеркало эталона
-/// (`AutoInterface.ALL_IGNORE_IFS` + `ANDROID_IGNORE_IFS`), но **префиксами**:
-/// у эталона перечислены `rmnet0`..`rmnet7` поимённо, и на аппаратах с
-/// `rmnet_data0` его фильтр промахивается.
+/// Names that are always skipped. The list mirrors the reference
+/// (`AutoInterface.ALL_IGNORE_IFS` + `ANDROID_IGNORE_IFS`), but as **prefixes**:
+/// the reference enumerates `rmnet0`..`rmnet7` by name, and on devices with
+/// `rmnet_data0` its filter misses.
 const IGNORED_IFACE_PREFIXES: &[&str] = &["lo", "dummy", "tun", "rmnet"];
 
 /// Order of the adopted interfaces: Wi-Fi → wired → everything else (bridges,
@@ -81,10 +81,10 @@ fn iface_rank(name: &str) -> u8 {
     }
 }
 
-/// Годится ли кандидат в AutoInterface. Отдельным именем — потому что
-/// пригодность спрашивают ДВОЕ: сам выбор и сообщения о том, чего мы не
-/// слушаем. Разъехавшись, они начали бы называть «пригодным» разное, и
-/// диагноз «рядом есть рабочий интерфейс» перестал бы что-либо значить.
+/// Whether a candidate is suitable for AutoInterface. It has its own name because
+/// suitability is asked by TWO parties: the selection itself and the messages about what we
+/// do not listen to. If they diverged, they would start calling different things "suitable", and
+/// the diagnosis "a working interface is nearby" would stop meaning anything.
 pub fn is_suitable(c: &IfaceCandidate) -> bool {
     !c.is_loopback
         && !c.is_down
@@ -122,7 +122,7 @@ pub fn select_all_auto_interfaces(candidates: &[IfaceCandidate]) -> Vec<&IfaceCa
     out
 }
 
-/// Собрать кандидатов из системы: интерфейсы, у которых есть link-local IPv6.
+/// Collect candidates from the system: interfaces that have a link-local IPv6 address.
 pub fn list_iface_candidates() -> io::Result<Vec<IfaceCandidate>> {
     let mut out: Vec<IfaceCandidate> = Vec::new();
     for iface in get_if_addrs()? {
@@ -135,9 +135,9 @@ pub fn list_iface_candidates() -> io::Result<Vec<IfaceCandidate>> {
         let Some(index) = iface.index else {
             continue;
         };
-        // Один интерфейс — одна запись: у него может быть несколько
-        // link-local адресов (privacy-extensions), а нам нужен первый, как и
-        // эталону.
+        // One interface, one entry: it may have several
+        // link-local addresses (privacy extensions), and we need the first one, as the
+        // reference does.
         if out.iter().any(|c| c.name == iface.name) {
             continue;
         }
@@ -153,15 +153,14 @@ pub fn list_iface_candidates() -> io::Result<Vec<IfaceCandidate>> {
     Ok(out)
 }
 
-/// `IFACE-AUTO-LIMITS` п.2 + `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: find EVERY
+/// `IFACE-AUTO-LIMITS` item 2 + `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: find EVERY
 /// interface suitable for AutoInterface **without the user's help** — a thin
 /// wrapper over [`select_all_auto_interfaces`] on the system's candidates.
 ///
-/// Before п.2 the node required an explicit `--device <ifname>`, named by
+/// Before item 2 the node required an explicit `--device <ifname>`, named by
 /// someone who knows network interface names. What was adopted, and out of
 /// what, goes to the log at `info`: without it "no neighbours visible" cannot
-/// be told from "we listen on the wrong interface", and the two are cured
-/// differently.
+/// be told from "we listen on the wrong interface", and the two are cured differently.
 pub fn find_all_auto_interfaces() -> io::Result<Vec<(String, Ipv6Addr, u32)>> {
     let candidates = list_iface_candidates()?;
     let seen: Vec<&str> = candidates.iter().map(|c| c.name.as_str()).collect();
@@ -187,69 +186,68 @@ pub fn find_all_auto_interfaces() -> io::Result<Vec<(String, Ipv6Addr, u32)>> {
         .collect())
 }
 
-/// `IFACE-AUTO-LIMITS` п.3: что случилось с нашим собственным link-local
-/// адресом между двумя зондами.
+/// `IFACE-AUTO-LIMITS` item 3: what happened to our own link-local
+/// address between two probes.
 ///
-/// Три исхода, и различать их обязательно — как и у
-/// [`CarrierEvent`](super::peer_table::CarrierEvent), лечатся они по-разному.
-/// `Changed` — обычная жизнь DHCPv6 / смены сети / ротации privacy-extension:
-/// сеть цела, а мы всё это время рассылали peering hash СТАРОГО адреса, и
-/// соседи его молча отбрасывали (`discovery.rs` считает ожидаемый hash из
-/// адреса отправителя датаграммы). `Vanished` — у интерфейса адреса нет
-/// вовсе: он ушёл в down или обновление ещё в процессе; чинится не тем же.
+/// Three outcomes, and they must be told apart — as with
+/// [`CarrierEvent`](super::peer_table::CarrierEvent), they are cured differently.
+/// `Changed` — the ordinary life of DHCPv6 / network change / privacy-extension rotation:
+/// the network is intact, but all this time we were sending the peering hash of the OLD
+/// address, and neighbours silently dropped it (`discovery.rs` computes the expected hash from
+/// the source address of the datagram). `Vanished` — the interface has no address at all:
+/// it went down, or an update is still in progress; it is not cured the same way.
 ///
-/// Событие эмитится на ПЕРЕХОД, а не на каждый зонд: иначе `Vanished` забьёт
-/// лог каждые 4 с и настоящая смена адреса в нём потеряется.
+/// The event is emitted on the TRANSITION, not on every probe: otherwise `Vanished` would fill
+/// the log every 4 s and a real address change would be lost in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddressEvent {
-    /// Адрес интерфейса сменился. До закрытия п.3 это была молчаливая смерть
-    /// discovery, неотличимая от «соседей рядом нет».
+    /// The interface address has changed. Before item 3 closed, this was a silent death of
+    /// discovery, indistinguishable from "no neighbours nearby".
     Changed { from: Ipv6Addr, to: Ipv6Addr },
-    /// Link-local у интерфейса больше нет. Последний известный адрес мы
-    /// сознательно НЕ забываем (зеркало reference: `AutoInterface.py:405-446`
-    /// при пустом ответе `list_addresses` тоже оставляет `adopted_interfaces`
-    /// как есть) — иначе анонсировать было бы нечего.
+    /// The interface no longer has a link-local address. We deliberately do NOT forget the last
+    /// known address (mirrors the reference: `AutoInterface.py:405-446`, where an empty answer
+    /// from `list_addresses` also leaves `adopted_interfaces` as is) — otherwise there would be
+    /// nothing to announce.
     Vanished,
-    /// Адрес появился снова после [`AddressEvent::Vanished`].
+    /// The address has reappeared after [`AddressEvent::Vanished`].
     Restored { to: Ipv6Addr },
 }
 
-/// Наблюдатель за собственным link-local адресом.
+/// Watcher of our own link-local address.
 ///
-/// Зеркало блока «Check that the link-local address has not changed»
-/// (`AutoInterface.py:405-446`), но без часов и без сокетов: сравнение —
-/// чистая функция от результата зонда, поэтому смену адреса тест проигрывает
-/// детерминированно, а не ждёт настоящего DHCPv6.
+/// Mirrors the block "Check that the link-local address has not changed"
+/// (`AutoInterface.py:405-446`), but without clocks and without sockets: the comparison is
+/// a pure function of the probe result, so an address change is replayed by the test
+/// deterministically, instead of waiting for a real DHCPv6.
 ///
-/// Разница с reference по объёму работы: RNS биндит data-listener на КОНКРЕТНЫЙ
-/// link-local (`AutoInterface.py:424-441`) и вынужден пересоздавать UDP-сервер;
-/// наш `data::build_data_socket` слушает `[::]`, поэтому сокет переживает смену
-/// адреса и обновить нужно только две вещи — peering hash в анонсе и фильтр
-/// self-echo.
+/// Difference from the reference in amount of work: RNS binds the data listener to the SPECIFIC
+/// link-local (`AutoInterface.py:424-441`) and is forced to recreate the UDP server;
+/// our `data::build_data_socket` listens on `[::]`, so the socket survives an address change
+/// and only two things need updating — the peering hash in the announce and the filter self-echo.
 pub struct LinkLocalWatcher {
     current: Option<Ipv6Addr>,
 }
 
 impl LinkLocalWatcher {
-    /// Стартовое состояние — адрес, найденный при загрузке узла.
+    /// Starting state — the address found when the node loaded.
     pub fn new(initial: Ipv6Addr) -> Self {
         Self {
             current: Some(initial),
         }
     }
 
-    /// Последний известный адрес; `None` — прямо сейчас его у интерфейса нет.
+    /// Last known address; `None` — right now the interface has none.
     pub fn current(&self) -> Option<Ipv6Addr> {
         self.current
     }
 
-    /// Скормить результат очередного зонда [`find_link_local`].
+    /// Feed the result of a probe to [`find_link_local`].
     ///
-    /// Порядок разбора значим. `NotFound` — это факт об интерфейсе («адреса
-    /// нет»), а любая другая `io::Error` — сбой самого `getifaddrs(3)`, то
-    /// есть отсутствие факта. Свалить их в одну ветку значило бы на каждый
-    /// чих syscall'а объявлять адрес пропавшим и тут же восстановленным —
-    /// пара ложных событий там, где ничего не произошло.
+    /// The order of the checks matters. `NotFound` is a fact about the interface ("no address
+    /// there"), while any other `io::Error` is a failure of `getifaddrs(3)` itself, i.e. the
+    /// absence of a fact. Lumping them into one branch would mean declaring the address gone and
+    /// immediately restored on every sneeze of the syscall — a pair of false events where nothing
+    /// happened.
     pub fn observe(&mut self, probe: &io::Result<(Ipv6Addr, u32)>) -> Option<AddressEvent> {
         match probe {
             Ok((addr, _ifindex)) => match self.current {
@@ -273,108 +271,105 @@ impl LinkLocalWatcher {
                 }
                 None => None,
             },
-            // Сюда попадает и «link-local есть, а ifindex нет» (:30) — мы не
-            // знаем адреса, годного к употреблению, но и утверждать, что его
-            // не стало, оснований нет. Состояние не трогаем.
+            // This also covers "link-local present, but no ifindex" (:30) — we do not know a
+            // usable address, but we have no grounds to claim that it is gone.
+            // Leave the state alone.
             Err(_) => None,
         }
     }
 }
 
-/// `IFACE-AUTO-CARRY-FOUR` п.2: сменился ли ifindex интерфейса.
+/// `IFACE-AUTO-CARRY-FOUR` item 2: whether the interface ifindex has changed.
 ///
-/// Отдельная неисправность от «адрес пропал», и путать их нельзя. Индекс не
-/// закреплён за именем: пере-создание линка (`ip link delete` + добавление),
-/// пере-втык USB-NIC, перенос в другой netns, перезагрузка драйвера — всё это
-/// даёт ТО ЖЕ имя и ТОТ ЖЕ link-local (он выводится из MAC по EUI-64), но
-/// новый индекс. [`LinkLocalWatcher`] на таком зонде молчит совершенно
-/// законно: адрес и правда не менялся.
+/// A separate fault from "address gone", and the two must not be confused. The index is not
+/// bound to the name: re-creating the link (`ip link delete` + add), re-plugging a USB NIC,
+/// moving to another netns, a driver reload — all of these give the SAME name and the SAME
+/// link-local (it is derived from the MAC by EUI-64), but a NEW index. On such a probe
+/// [`LinkLocalWatcher`] stays silent entirely, and legitimately so: the address did not change.
 ///
-/// А сокеты закреплены за индексом — `set_multicast_if_v6(cfg.ifindex)` и
-/// `join_multicast_v6(.., cfg.ifindex)` в `discovery::build_socket` берут его
-/// один раз при старте. Что при этом происходит — замерено в netns
-/// (`unshare -Urn`, `dummy0` с закреплённым MAC, индекс 2 → 3 при неподвижном
-/// `fe80::ff:fe00:1`), а не выведено:
+/// But the sockets are bound to the index — `set_multicast_if_v6(cfg.ifindex)` and
+/// `join_multicast_v6(.., cfg.ifindex)` in `discovery::build_socket` take it
+/// once at startup. What happens then was measured in a netns
+/// (`unshare -Urn`, `dummy0` with a pinned MAC, index 2 → 3 with the same
+/// `fe80::ff:fe00:1`), not inferred:
 ///
-/// * **глух**: членство в группе уходит вместе с устройством —
-///   `/proc/net/igmp6` после пере-создания пуст, то есть приходящее по сети на
-///   новый `dummy0` до сокета не доезжает вовсе;
-/// * **нем**: `sendto` на устаревший индекс отдаёт `ENETUNREACH`;
-/// * но **не молча**: `announce_loop` докладывает `discovery announce send
-///   failed` каждые `ANNOUNCE_INTERVAL`, и через окно молчания сработает
-///   детектор несущей. Первая редакция этого коммента утверждала обратное
-///   («молча, ни один детектор такого не видит») — посылка была верна,
-///   следствие ложно.
+/// * **deaf**: group membership goes away together with the device —
+///   `/proc/net/igmp6` is empty after re-creation, i.e. traffic arriving from the network on the
+///   new `dummy0` never reaches the socket at all;
+/// * **mute**: `sendto` to the stale index returns `ENETUNREACH`;
+/// * but **not silently**: `announce_loop` reports `discovery announce send
+///   failed` every `ANNOUNCE_INTERVAL`, and after a window of silence the carrier
+///   detector fires. The first draft of this comment claimed the opposite ("silently, no
+///   detector sees it") — the premise was true, the conclusion false.
 ///
-/// Значит ценность отдельной фразы не в том, что иначе никто не заметит, а в
-/// том, что заметившие называют НЕ ТУ причину: детектор несущей скажет
-/// «режет железо или firewall», а чинится это пере-созданием сокета.
+/// So the value of a separate phrase lies not in the fact that otherwise nobody would notice,
+/// but in the fact that those who notice name the WRONG cause: the carrier detector would say
+/// "the hardware or a firewall is cutting it", while the fix is re-creating the socket.
 ///
-/// Отдельно к сведению того, кто будет писать лечение: своё эхо через
-/// `IPV6_MULTICAST_LOOP` доставляется по членству в порту, а не в устройстве —
-/// замерено там же. Сокет, потерявший членство, но сохранивший способность
-/// слать, услышал бы своё эхо и выглядел бы здоровым. `SelfEcho` в одиночку
-/// приёмкой пере-создания быть не может.
+/// Also, for the information of whoever writes the cure: our own echo via
+/// `IPV6_MULTICAST_LOOP` is delivered according to port membership, not the device —
+/// measured there too. A socket that has lost membership but kept the ability to send would
+/// hear its own echo and look healthy. `SelfEcho` alone cannot be the acceptance check
+/// for re-creating the socket.
 ///
-/// Здесь ТОЛЬКО обнаружение и фраза. Пересоздание сокетов под новый индекс —
-/// отдельная строка: оно трогает `Arc<UdpSocket>`, лежащий внутри задачи, а
-/// это другой объём и другая приёмка.
+/// Here there is ONLY detection and the phrase. Re-creating the sockets for the new index is a
+/// separate item: it touches the `Arc<UdpSocket>` held inside the task, and that is a
+/// different scope and a different acceptance.
 ///
-/// Чистая функция, а не ветка внутри `tokio::spawn`: решение, живущее только
-/// в задаче, тестом не берётся — тем же уроком, что перестроил `IFAC-DROP-SILENT`.
+/// A pure function, not a branch inside `tokio::spawn`: a decision living only inside the task
+/// cannot be covered by a test — the same lesson that rebuilt `IFAC-DROP-SILENT`.
 pub fn ifindex_change(known: u32, probe: &io::Result<(Ipv6Addr, u32)>) -> Option<u32> {
     match probe {
-        // Ноль — не индекс, а «не знаю». Отвергается ЗДЕСЬ, до всех
-        // потребителей, и это не защита от невозможного: замерено, что ядро
-        // принимает `join_multicast_v6(.., 0)` и выбирает интерфейс САМО. На
-        // машине с одним NIC оно при этом работает — то есть прячет дефект
-        // ровно там, где его удобнее всего тестировать. Один страж, а не два:
-        // второй, в цикле пересборки, был бы недостижим и сторожил бы воздух.
+        // Zero is not an index but "don't know". It is rejected HERE, before all consumers,
+        // and this is not a guard against the impossible: it was measured that the kernel
+        // accepts `join_multicast_v6(.., 0)` and chooses the interface ITSELF. On a machine with
+        // a single NIC it then works, that is, it hides the defect exactly where it is most
+        // convenient to test. One guard, not two: a second one, in the rebuild loop, would be
+        // unreachable and would guard air.
         Ok((_, 0)) => None,
         Ok((_, index)) if *index != known => Some(*index),
-        // Тот же порядок разбора, что у [`LinkLocalWatcher::observe`]: ошибка
-        // зонда — это отсутствие факта, а не факт о смене индекса.
+        // The same order of checks as [`LinkLocalWatcher::observe`]: a probe error is the
+        // absence of a fact, not a fact about an index change.
         _ => None,
     }
 }
 
-/// Статическая метка выбранного интерфейса — ТОЛЬКО для сообщений.
+/// Static label of the chosen interface — ONLY for messages.
 ///
-/// `SINGLE-IFACE-CHOICE-NOT-REVISITED`. Различие, на котором держится вся
-/// конструкция: supervisor'у и задаче обновления адреса нельзя **отслеживать**
-/// интерфейс (пере-резолвить, знать живое состояние, зависеть от него в
-/// логике) — на этом стоит [`spawn_address_refresh`]. Но НЕСТИ имя, снятое
-/// один раз в момент выбора, можно: оно не меняется за время жизни handle и
-/// ни на одно решение не влияет. Обнаружение по-прежнему у `peer_table`,
-/// здесь только фраза.
+/// `SINGLE-IFACE-CHOICE-NOT-REVISITED`. The distinction on which the whole design rests:
+/// the supervisor and the address-refresh task must not **track** the interface (re-resolve it,
+/// know its live state, depend on it in logic) — [`spawn_address_refresh`] rests on this. But
+/// CARRYING a name, taken once at the moment of choice, is allowed: it does not change during
+/// the life of the handle and affects no decision. Detection still belongs to `peer_table`;
+/// here there is only the phrase.
 ///
-/// Не превращать в источник решений. Если понадобится живое состояние
-/// соседних интерфейсов — это другой механизм и другая строка.
+/// Do not turn it into a source of decisions. If live state of neighbouring interfaces is ever
+/// needed, that is a different mechanism and a different item.
 #[derive(Debug, Clone, Default)]
 pub struct InterfaceLabel {
-    /// Имя интерфейса, на котором мы работаем.
+    /// Name of the interface we are working on.
     pub chosen: String,
-    /// Прочие ПРИГОДНЫЕ (по [`is_suitable`]) интерфейсы, которые мы не
-    /// слушаем. Пустой список и непустой дают РАЗНЫЙ диагноз, а не разный
-    /// хвост одной фразы.
+    /// Other SUITABLE (per [`is_suitable`]) interfaces that we do not
+    /// listen to. An empty list and a non-empty one give DIFFERENT diagnoses, not a different
+    /// tail of one phrase.
     pub others: Vec<String>,
 }
 
 impl InterfaceLabel {
-    /// Снять метку в момент старта: кто выбран и кто рядом остался.
+    /// Take the label at start: who was chosen and who remained nearby.
     ///
-    /// Тонкая обёртка над [`Self::from_candidates`] — ровно как
-    /// [`find_all_auto_interfaces`] над [`select_all_auto_interfaces`]. Системный вызов
-    /// здесь и только здесь, правило — там и проверяемо.
+    /// A thin wrapper over [`Self::from_candidates`] — exactly as
+    /// [`find_all_auto_interfaces`] is over [`select_all_auto_interfaces`]. The system call is
+    /// here and only here; the rule lives there and is checkable.
     pub fn probe(chosen: &str) -> Self {
         Self::from_candidates(chosen, &list_iface_candidates().unwrap_or_default())
     }
 
-    /// Метка из готового списка кандидатов. Чистая функция.
+    /// Label from a ready list of candidates. A pure function.
     ///
-    /// Пригодность спрашивается тем же [`is_suitable`], что и у выбора, и это
-    /// обязано оставаться так: «рядом есть пригодный» иначе начнёт называть
-    /// то, что [`select_all_auto_interfaces`] не взял бы никогда.
+    /// Suitability is asked with the same [`is_suitable`] as the selection, and this must stay
+    /// so: otherwise "a suitable one is nearby" would start naming what
+    /// [`select_all_auto_interfaces`] would never have taken.
     pub fn from_candidates(chosen: &str, candidates: &[IfaceCandidate]) -> Self {
         let others = candidates
             .iter()
@@ -387,8 +382,8 @@ impl InterfaceLabel {
         }
     }
 
-    /// Хвост «а рядом вот эти». Пусто, когда прочих нет — иначе фраза
-    /// оборвалась бы на двоеточии и обещала список, которого нет.
+    /// The tail "and nearby there are these". Empty when there are no others — otherwise the phrase
+    /// would break off at the colon and promise a list that does not exist.
     fn others_clause(&self) -> String {
         if self.others.is_empty() {
             return String::new();
@@ -401,11 +396,11 @@ impl InterfaceLabel {
         )
     }
 
-    /// Своё multicast-эхо не вернулось ни разу.
+    /// Our own multicast echo never came back.
     ///
-    /// Причина названа утвердительно ТОЛЬКО когда других кандидатов нет.
-    /// Иначе «режет железо или firewall» — это отправить человека искать
-    /// брандмауэр там, где рядом стоит рабочий интерфейс.
+    /// The cause is named affirmatively ONLY when there are no other candidates.
+    /// Otherwise "the hardware or a firewall is cutting it" would send a person to hunt for a
+    /// firewall where a working interface stands right beside it.
     pub fn carrier_never_heard(&self) -> String {
         let chosen = &self.chosen;
         if self.others.is_empty() {
@@ -423,7 +418,7 @@ impl InterfaceLabel {
         }
     }
 
-    /// Эхо было и пропало.
+    /// The echo was there and then disappeared.
     pub fn carrier_lost(&self) -> String {
         format!(
             "auto_iface: несущая на {} потеряна (нет своего multicast-эха){}",
@@ -432,16 +427,16 @@ impl InterfaceLabel {
         )
     }
 
-    /// Эхо вернулось.
+    /// The echo came back.
     pub fn carrier_recovered(&self) -> String {
         format!("auto_iface: несущая на {} восстановлена", self.chosen)
     }
 
-    /// У интерфейса не стало link-local адреса.
+    /// The interface no longer has a link-local address.
     ///
-    /// Здесь важно сказать, что выбор НЕ пересматривается: иначе «анонсируем
-    /// последний известный» читается как временная мера, а на деле узел
-    /// останется на мёртвом интерфейсе до перезапуска.
+    /// It matters to say that the choice is NOT revisited: otherwise "we announce the last known
+    /// one" reads as a temporary measure, while in fact the node would stay on the dead interface
+    /// until restart.
     pub fn address_vanished(&self) -> String {
         format!(
             "auto_iface: у {} больше нет link-local адреса (интерфейс в down или \
@@ -452,13 +447,13 @@ impl InterfaceLabel {
             self.others_clause()
         )
     }
-    /// У интерфейса сменился ifindex.
+    /// The interface ifindex has changed.
     ///
-    /// Своя фраза, а не хвост к [`Self::address_vanished`]: там адреса нет и
-    /// анонсировать нечем, здесь адрес на месте, анонс уходит — но в сокет,
-    /// привязанный к индексу, которого больше нет. Симптом человеку виден
-    /// один и тот же («соседи пропали»), причина и проверка — разные, и в
-    /// логе они обязаны различаться.
+    /// Its own phrase, not a tail to [`Self::address_vanished`]: there the address is gone
+    /// and there is nothing to announce; here the address is in place, the announce goes out,
+    /// but into a socket bound to an index that no longer exists. The symptom is the same one
+    /// visible to a person ("neighbours disappeared"), but the cause and the check differ, and
+    /// the log must tell them apart.
     pub fn ifindex_changed(&self, from: u32, to: u32) -> String {
         format!(
             "auto_iface: у {} сменился ifindex ({from} → {to}) при том же адресе —              интерфейс пере-создан (re-plug, пере-подъём линка, netns). Сокеты              привязаны к старому индексу при старте и не пересоздаются: на этом              интерфейсе узел нем и глух до перезапуска{}",
@@ -468,17 +463,16 @@ impl InterfaceLabel {
     }
 }
 
-/// Запустить фоновое обновление собственного link-local адреса.
+/// Start the background refresh of our own link-local address.
 ///
-/// Возвращает `watch`-канал с ТЕКУЩИМ адресом (его читают анонс и оба фильтра
-/// self-echo) и handle на задачу. В канал пишем только при `Changed`/`Restored`
-/// — при `Vanished` последнее известное значение остаётся, потому что
-/// анонсировать «ничего» нельзя.
+/// Returns a `watch` channel with the CURRENT address (read by the announce and both self-echo
+/// filters) and a handle to the task. Writes to the channel only on `Changed`/`Restored` —
+/// on `Vanished` the last known value stays, because "nothing" cannot be announced.
 ///
-/// `interval` в проде = [`PEER_JOB_INTERVAL`](super::group::PEER_JOB_INTERVAL):
-/// в reference эта проверка живёт прямо внутри `peer_jobs`
-/// (`AutoInterface.py:371-373,405`). У нас она отдельной задачей — `peer_jobs`
-/// (наш `supervisor`) не знает имени интерфейса, а зонд ещё и блокирующий.
+/// `interval` in production = [`PEER_JOB_INTERVAL`](super::group::PEER_JOB_INTERVAL):
+/// in the reference this check lives right inside `peer_jobs`
+/// (`AutoInterface.py:371-373,405`). For us it is a separate task — `peer_jobs`
+/// (our `supervisor`) does not know the interface name, and the probe is also blocking.
 pub(crate) fn spawn_address_refresh(
     ifname: String,
     initial: Ipv6Addr,
@@ -497,27 +491,27 @@ pub(crate) fn spawn_address_refresh(
         let mut known_index = initial_index;
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Первый tick у tokio мгновенный, а сверять на нём нечего: адрес
-        // только что прочитан вызывающим.
+        // The first tick of tokio is immediate, and there is nothing to compare on it: the address
+        // was just read by the caller.
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            // `get_if_addrs` — netlink round-trip, на runtime его звать нельзя.
+            // `get_if_addrs` is a netlink round-trip; it cannot be called on the runtime.
             let probe_ifname = ifname.clone();
             let Ok(probe) =
                 tokio::task::spawn_blocking(move || find_link_local(&probe_ifname)).await
             else {
-                return; // runtime гасится
+                return; // runtime is shutting down
             };
-            // Раньше адресного разбора и независимо от него: адрес при смене
-            // индекса чаще всего тот же, и `observe` вернёт `None`.
+            // Before the address parsing and independent of it: when the index changes the
+            // address is most often the same, and `observe` will return `None`.
             if let Some(new_index) = ifindex_change(known_index, &probe) {
                 warn!("{}", label.ifindex_changed(known_index, new_index));
                 known_index = new_index;
-                // `IFACE-AUTO-CARRY-2b`: обнаружение больше не заканчивается
-                // фразой — новый индекс уезжает тому, кто пересоберёт сокет.
+                // `IFACE-AUTO-CARRY-2b`: discovery no longer ends with a
+                // phrase — the new index goes to whoever rebuilds the socket.
                 if index_tx.send(new_index).is_err() {
-                    return; // discovery остановлен
+                    return; // discovery stopped
                 }
             }
             let new_addr = match watcher.observe(&probe) {
@@ -541,7 +535,7 @@ pub(crate) fn spawn_address_refresh(
             };
             if let Some(addr) = new_addr {
                 if tx.send(addr).is_err() {
-                    return; // AutoInterface остановлен
+                    return; // AutoInterface stopped
                 }
             }
         }
@@ -560,13 +554,13 @@ mod tests {
         }
     }
 
-    /// `SINGLE-IFACE-CHOICE-NOT-REVISITED`. Проверять «текст стал правильным»
-    /// бесполезно — он строка, он всегда правильный. Проверяется ПАРА:
-    /// при выбранном `eth0` слова Wi-Fi быть не должно, а при единственном
-    /// кандидате — не должно быть обещания списка, которого нет.
+    /// `SINGLE-IFACE-CHOICE-NOT-REVISITED`. Checking that "the text became correct" is
+    /// pointless — it is a string, it is always correct. A PAIR is checked:
+    /// with `eth0` chosen the word Wi-Fi must not be there, and with a single
+    /// candidate there must be no promise of a list that does not exist.
     ///
-    /// Вторая половина зеленеет сама, если забыть про ветку «кандидат один»:
-    /// фраза честно назовёт интерфейс и оборвётся на двоеточии.
+    /// The second half turns green by itself if one forgets the branch "one candidate":
+    /// the phrase honestly names the interface and breaks off at the colon.
     #[test]
     fn the_carrier_diagnosis_names_the_chosen_interface_and_never_promises_an_empty_list() {
         let alone = label("eth0", &[]);
@@ -588,17 +582,17 @@ mod tests {
             !msg.trim_end().ends_with(':') && !msg.contains(": ."),
             "фраза оборвалась на перечислении, которого нет: {msg}"
         );
-        // Единственный кандидат — единственный случай, где утверждать причину
-        // можно: другого интерфейса, на который можно свалить, просто нет.
+        // A single candidate is the only case where the cause can be asserted: there is simply no
+        // other interface to blame it on.
         assert!(
             msg.contains("firewall"),
             "без прочих кандидатов гипотеза про железо/firewall уместна: {msg}"
         );
     }
 
-    /// Вторая половина той же пары: прочие кандидаты есть — их обязано быть
-    /// видно, и утвердительный диагноз про firewall обязан смягчиться. Иначе
-    /// человек уходит искать брандмауэр там, где рядом стоит рабочий NIC.
+    /// The second half of the same pair: there are other candidates — they must be
+    /// visible, and the affirmative firewall diagnosis must soften. Otherwise the person goes
+    /// hunting for a firewall where a working NIC stands right beside it.
     #[test]
     fn the_carrier_diagnosis_names_the_interfaces_we_are_not_listening_on() {
         let msg = label("eth0", &["wlan0", "enp3s0"]).carrier_never_heard();
@@ -615,8 +609,8 @@ mod tests {
         );
     }
 
-    /// `Lost` и `Vanished` несут тот же хвост — и ту же ветку «прочих нет».
-    /// Развести их было бы легко: три фразы, а забыть ветку можно в любой.
+    /// `Lost` and `Vanished` carry the same tail, and the same "no others" branch.
+    /// Separating them would be easy (three phrases), but the branch can be forgotten in any one.
     #[test]
     fn every_phrase_that_can_list_others_also_survives_having_none() {
         let alone = label("wlan0", &[]);
@@ -648,9 +642,9 @@ mod tests {
         );
     }
 
-    /// Пригодность спрашивают ДВОЕ — выбор и фраза, — и они обязаны спрашивать
-    /// одно и то же. Разъехавшись, «рядом есть пригодный» начнёт называть то,
-    /// что `select_all_auto_interfaces` не взял бы никогда.
+    /// Suitability is asked by TWO — the selection and the phrase — and they must ask
+    /// the same thing. If they diverge, "a suitable one is nearby" will start naming what
+    /// `select_all_auto_interfaces` would never have taken.
     #[test]
     fn what_counts_as_suitable_is_one_rule_for_the_choice_and_for_the_message() {
         let candidates = vec![
@@ -683,9 +677,9 @@ mod tests {
         assert_eq!(adopted(&candidates), vec!["wlan0"]);
         let chosen = "wlan0";
 
-        // Список берётся ИЗ МЕТКИ, а не считается тестом заново: считая сам,
-        // страж сторожил бы `is_suitable` против `select_all_auto_interfaces` и
-        // проспал бы расхождение ровно там, где оно живёт — в `from_candidates`.
+        // The list is taken FROM THE LABEL and not recomputed by the test: computing it itself
+        // would make the guard watch `is_suitable` against `select_all_auto_interfaces` and would
+        // sleep through a divergence exactly where it lives, in `from_candidates`.
         let label = InterfaceLabel::from_candidates(chosen, &candidates);
         assert!(
             label.others.is_empty(),
@@ -693,8 +687,8 @@ mod tests {
             label.others
         );
 
-        // Контрольная рука: пригодный сосед в метку попадать ОБЯЗАН — иначе
-        // проверка выше зеленела бы на «метка всегда пуста».
+        // Control arm: a suitable neighbour MUST get into the label, otherwise the check above
+        // would turn green on "the label is always empty".
         let mut with_peer = candidates.clone();
         with_peer.push(IfaceCandidate {
             name: "eth0".into(),
@@ -708,15 +702,15 @@ mod tests {
         assert_eq!(label.others, vec!["eth0".to_string()]);
     }
 
-    /// `lo` (Linux) / `lo0` (macOS) обычно не имеют fe80::* — это loopback. Тест
-    /// проверяет что мы корректно возвращаем NotFound, а не panic'аем.
+    /// `lo` (Linux) / `lo0` (macOS) usually have no fe80::* — it is loopback. The test
+    /// checks that we correctly return NotFound, and do not panic.
     #[test]
     fn no_link_local_on_loopback_or_missing_iface() {
-        // `lo`/`lo0`: только `::1`/`127.0.0.1`, нет fe80::*.
+        // `lo`/`lo0`: only `::1`/`127.0.0.1`, no fe80::*.
         let err = find_link_local("lo").or_else(|_| find_link_local("lo0"));
         assert!(err.is_err());
 
-        // Несуществующий iface.
+        // Nonexistent iface.
         let err = find_link_local("definitely_not_real_iface_zzz9").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
@@ -747,9 +741,9 @@ mod tests {
         }
     }
 
-    /// Сцена снята с машины разработки: `wlan0` (Wi-Fi) + `amn0` (VPN,
-    /// `POINTOPOINT`, MTU 1376) + `lo`. Именно она и показала, что фильтра по
-    /// именам мало: `amn0` нет ни в одном списке эталона.
+    /// Scene captured on the development machine: `wlan0` (Wi-Fi) + `amn0` (VPN,
+    /// `POINTOPOINT`, MTU 1376) + `lo`. It is precisely this that showed a name filter alone is not
+    /// enough: `amn0` is in none of the reference lists.
     #[test]
     fn point_to_point_tunnel_is_never_chosen() {
         let mut lo = cand("lo");
@@ -761,15 +755,15 @@ mod tests {
         let all = vec![lo.clone(), vpn.clone(), wifi.clone()];
         assert_eq!(adopted(&all), vec!["wlan0"]);
 
-        // Контрольная рука: без Wi-Fi выбирать НЕЧЕГО — туннель не заменитель.
-        // Если бы `is_p2p` не отсеивался, здесь выбрался бы `amn0`, и узел
-        // слал бы multicast в VPN.
+        // Control arm: without Wi-Fi there is NOTHING to choose — a tunnel is no substitute.
+        // If `is_p2p` were not filtered out, `amn0` would be chosen here, and the node would
+        // send multicast into the VPN.
         let no_wifi = vec![lo, vpn];
         assert!(adopted(&no_wifi).is_empty());
     }
 
-    /// Порядок предпочтения и, главное, ДЕТЕРМИНИРОВАННОСТЬ: выбор не должен
-    /// зависеть от порядка выдачи `getifaddrs(3)`.
+    /// Order of preference and, above all, DETERMINISM: the choice must not
+    /// depend on the order in which `getifaddrs(3)` returns entries.
     #[test]
     fn choice_is_deterministic_and_prefers_wifi_then_wired() {
         let forward = vec![cand("docker0"), cand("eth0"), cand("wlan0")];
@@ -787,9 +781,9 @@ mod tests {
         assert_eq!(adopted(&bridges), vec!["br-1a2b", "docker0"]);
     }
 
-    /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: `select_all_auto_interfaces` берёт
-    /// КАЖДЫЙ пригодный, а не одного лучшего — и в том же детерминированном
-    /// порядке, что и одиночный выбор (ранг, потом имя).
+    /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: `select_all_auto_interfaces` takes
+    /// EVERY suitable one, not a single best — and in the same deterministic
+    /// order as the single choice (rank, then name).
     #[test]
     fn select_all_takes_every_suitable_interface_in_deterministic_order() {
         let mut lo = cand("lo");
@@ -808,8 +802,8 @@ mod tests {
             "оба пригодных взяты, порядок — ранг, потом имя, а не порядок ввода"
         );
 
-        // Контрольная рука: непригодные (`lo`, p2p-туннель) не попадают ни при
-        // каком порядке ввода.
+        // Control arm: unsuitable ones (`lo`, a p2p tunnel) do not get in under
+        // any input order.
         let forward = vec![vpn, cand("wlan0"), lo, cand("eth0")];
         let chosen_forward: Vec<&str> = select_all_auto_interfaces(&forward)
             .iter()
@@ -818,9 +812,9 @@ mod tests {
         assert_eq!(chosen_forward, vec!["wlan0", "eth0"]);
     }
 
-    /// Пустой список кандидатов — пустой результат, не паника и не первый
-    /// попавшийся: `select_all_auto_interfaces` не имеет любимчика на замену
-    /// `min_by`, ему просто нечего фильтровать.
+    /// An empty candidate list gives an empty result: not a panic and not the first one
+    /// that comes along. `select_all_auto_interfaces` has no favourite to fall back on like
+    /// `min_by`; it simply has nothing to filter.
     #[test]
     fn select_all_is_empty_when_nothing_is_suitable() {
         let mut lo = cand("lo");
@@ -829,8 +823,8 @@ mod tests {
         assert!(select_all_auto_interfaces(&[]).is_empty());
     }
 
-    /// Список пропускаемых имён — префиксами, а не поимённо: у эталона
-    /// перечислены `rmnet0`..`rmnet7`, и `rmnet_data0` его фильтр не ловит.
+    /// The list of skipped names is by prefixes, not by name: the reference enumerates
+    /// `rmnet0`..`rmnet7`, and its filter does not catch `rmnet_data0`.
     #[test]
     fn android_system_interfaces_are_skipped_by_prefix() {
         let mobile = vec![cand("rmnet_data0"), cand("dummy0"), cand("tun0")];
@@ -840,7 +834,7 @@ mod tests {
         assert_eq!(adopted(&with_wifi), vec!["wlan0"]);
     }
 
-    /// Интерфейс в down не кандидат, даже если имя подходящее.
+    /// An interface that is down is not a candidate, even if the name is suitable.
     #[test]
     fn interface_that_is_down_is_not_chosen() {
         let mut down = cand("wlan0");
@@ -860,9 +854,9 @@ mod tests {
         Err(io::Error::new(io::ErrorKind::NotFound, "no link-local"))
     }
 
-    /// Тот исход, ради которого п.3 и берётся: адрес сменился под нами.
-    /// Именно он раньше молча убивал discovery — соседи считают ожидаемый
-    /// peering hash из адреса ДАТАГРАММЫ, а мы анонсировали hash старого.
+    /// The outcome for which item 3 exists: the address changed under us.
+    /// It is exactly this that used to silently kill discovery — neighbours compute the expected
+    /// peering hash from the address of the DATAGRAM, while we announced the hash of the old one.
     #[test]
     fn a_new_address_is_reported_once_with_both_ends_named() {
         let mut watcher = LinkLocalWatcher::new(addr("fe80::1"));
@@ -875,13 +869,13 @@ mod tests {
             })
         );
         assert_eq!(watcher.current(), Some(addr("fe80::2")));
-        // Второй зонд того же адреса — уже не новость.
+        // A second probe of the same address — no longer news.
         assert_eq!(watcher.observe(&found("fe80::2")), None);
     }
 
-    /// Контрольная рука. Без неё наблюдатель, который всегда молчит, и
-    /// наблюдатель, который на каждый зонд кричит «сменился», дают одинаково
-    /// зелёный результат.
+    /// Control arm. Without it, an observer that always stays silent, and an observer
+    /// that shouts "changed" on every probe, give the same
+    /// green result.
     #[test]
     fn an_unchanged_address_never_reports_anything() {
         let mut watcher = LinkLocalWatcher::new(addr("fe80::1"));
@@ -897,7 +891,7 @@ mod tests {
 
         assert_eq!(watcher.observe(&absent()), Some(AddressEvent::Vanished));
         assert_eq!(watcher.current(), None, "адреса сейчас нет");
-        // Событие — на переход: второй пустой зонд молчит.
+        // Event on transition — the second empty probe stays silent.
         assert_eq!(watcher.observe(&absent()), None);
 
         assert_eq!(
@@ -910,9 +904,9 @@ mod tests {
         assert_eq!(watcher.current(), Some(addr("fe80::9")));
     }
 
-    /// Сбой самого `getifaddrs(3)` — это отсутствие факта, а не факт об
-    /// отсутствии адреса. Свалить его в `Vanished` значило бы выдавать пару
-    /// ложных событий на каждый чих syscall'а.
+    /// A failure of `getifaddrs(3)` itself is the absence of a fact, not a fact about the
+    /// absence of an address. Lumping it into `Vanished` would mean emitting a pair of
+    /// false events on every sneeze of the syscall.
     #[test]
     fn a_broken_syscall_is_not_a_missing_address() {
         let mut watcher = LinkLocalWatcher::new(addr("fe80::1"));
@@ -922,9 +916,9 @@ mod tests {
         assert_eq!(watcher.current(), Some(addr("fe80::1")));
     }
 
-    /// Реальная задача на несуществующем интерфейсе: зонд всегда `NotFound`,
-    /// значит в `watch` не должно уйти НИЧЕГО — анонсировать нам по-прежнему
-    /// нечем, кроме последнего известного адреса.
+    /// A real task on a nonexistent interface: the probe is always `NotFound`,
+    /// so NOTHING may go into `watch`: we still have nothing to announce, except the
+    /// last known address.
     #[tokio::test]
     async fn refresh_task_keeps_the_last_known_address_when_probes_find_nothing() {
         let initial = addr("fe80::1");
@@ -945,11 +939,12 @@ mod tests {
         task.abort();
     }
 
-    /// `IFACE-AUTO-CARRY-FOUR` п.2, тот исход, ради которого он берётся:
-    /// интерфейс пере-создан, адрес ТОТ ЖЕ (EUI-64 от того же MAC), индекс
-    /// новый. Проверяется пара: детектор индекса докладывает, а адресный
-    /// наблюдатель на том же зонде обязан молчать — иначе фраза в логе была
-    /// бы про смену адреса, которой не было.
+    /// `IFACE-AUTO-CARRY-FOUR` item 2, the outcome for which it exists: the interface was
+    /// re-created, the address is THE SAME (EUI-64 from the same MAC), the index is new.
+    /// A pair is checked: the index detector reports, while the address watcher on the same
+    /// probe must stay silent, otherwise the phrase in the log would be about an address change
+    /// that never happened.
+    /// that never happened.
     #[test]
     fn a_new_ifindex_under_the_same_address_is_reported_and_is_not_an_address_change() {
         let probe = found_at("fe80::1", 7);
@@ -963,9 +958,8 @@ mod tests {
         );
     }
 
-    /// Контрольная рука. Без неё детектор, который докладывает на КАЖДЫЙ зонд,
-    /// и правильный дают одинаково зелёный результат: рука выше зеленеет у
-    /// обоих.
+    /// Control arm. Without it, a detector that reports on EVERY probe and a correct one
+    /// give the same green result: the arm above turns green for both.
     #[test]
     fn an_unchanged_ifindex_never_reports_anything() {
         for _ in 0..15 {
@@ -974,10 +968,9 @@ mod tests {
         }
     }
 
-    /// Провалившийся зонд — отсутствие факта, а не смена индекса. Свалить его
-    /// в `Some` значило бы объявлять интерфейс пере-созданным на каждый чих
-    /// `getifaddrs(3)`, да ещё и подставлять в фразу индекс, которого зонд не
-    /// приносил.
+    /// A failed probe is the absence of a fact, not an index change. Lumping it into `Some`
+    /// would mean declaring the interface re-created on every sneeze of `getifaddrs(3)`,
+    /// and substituting into the phrase an index that the probe did not bring.
     #[test]
     fn a_failed_probe_is_not_an_ifindex_change() {
         assert_eq!(ifindex_change(3, &absent()), None);
@@ -985,10 +978,10 @@ mod tests {
         assert_eq!(ifindex_change(3, &broken), None);
     }
 
-    /// Рука с нулём. Она сторожит НАШ отказ, а не возврат сисколла: ядро
-    /// `join_multicast_v6(.., 0)` принимает и выбирает интерфейс само —
-    /// замерено. Значит без этого отказа сцена на одно-NIC машине прошла бы
-    /// зелёной, а узел молча уехал бы на интерфейс, которого никто не выбирал.
+    /// The zero arm. It guards OUR refusal, not the return of the syscall: the kernel
+    /// `join_multicast_v6(.., 0)` accepts it and chooses the interface itself —
+    /// measured. So without this refusal the scene on a single-NIC machine would pass
+    /// green, and the node would silently move onto an interface that nobody chose.
     #[test]
     fn ifindex_zero_is_not_an_index_and_is_refused_by_us() {
         assert_eq!(
@@ -996,17 +989,17 @@ mod tests {
             None,
             "ноль означает «не знаю», а не «сменился на ноль»"
         );
-        // И он не должен читаться как смена даже когда известный индекс сам 0.
+        // And it must not read as a change even when the known index is itself 0.
         assert_eq!(ifindex_change(0, &found_at("fe80::1", 0)), None);
-        // Контроль: настоящий индекс на том же месте по-прежнему проходит.
+        // Control: a real index in the same place still passes.
         assert_eq!(ifindex_change(0, &found_at("fe80::1", 7)), Some(7));
     }
 
-    /// Фраза проверяется ПАРОЙ, как и все остальные здесь. Первое: она обязана
-    /// отличаться от `address_vanished` — иначе разведение причин существует
-    /// только в коде, а человек в логе видит одно и то же. Второе: она обязана
-    /// СЛЕДОВАТЬ ЗА ЧИСЛАМИ — привязка по имени сторожила бы механизм, а не
-    /// значение, и фраза с зашитыми индексами прошла бы обе половины.
+    /// The phrase is checked as a PAIR, like all the others here. First: it must
+    /// differ from `address_vanished` — otherwise the separation of causes exists
+    /// only in the code, while the person sees one and the same thing in the log. Second: it must
+    /// FOLLOW THE NUMBERS — binding by name would guard the mechanism, not the value, and a phrase
+    /// with hard-coded indices would pass both halves.
     #[test]
     fn the_ifindex_diagnosis_differs_from_a_vanished_address_and_follows_the_numbers() {
         let alone = label("wlan0", &[]);
@@ -1034,7 +1027,7 @@ mod tests {
         );
         assert_ne!(alone.ifindex_changed(3, 7), alone.ifindex_changed(4, 7));
 
-        // Та же ветка «прочих нет / прочие есть», что у всех фраз с хвостом.
+        // The same branch "no others / others present" as in all phrases with a tail.
         assert!(
             !msg.contains("рядом"),
             "обещан список при пустом списке: {msg}"

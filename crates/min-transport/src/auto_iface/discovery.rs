@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Discovery socket: IPv6 multicast peer detection через peering hash.
+//! Discovery socket: IPv6 multicast peer detection via peering hash.
 //!
 //! `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: every adopted interface is served at
 //! once, and the sockets are split by direction, not by interface:
@@ -20,9 +20,9 @@
 //!
 //! Reference: `RNS/Interfaces/AutoInterface.py:peer_announce` + `discovery_handler`.
 //!
-//! Wire-format напоминание:
-//! - UDP payload = ровно 32 байта peering_hash (без HDLC, без header).
-//! - sender'a идентифицируем по `SocketAddrV6::ip()` (link-local адрес).
+//! Wire-format reminder:
+//! - UDP payload = exactly 32 bytes of peering_hash (no HDLC, no header).
+//! - the sender is identified by `SocketAddrV6::ip()` (the link-local address).
 //! - validation: `recv_hash == SHA-256(group_id || descope(sender_addr.to_string()))`.
 
 use std::io;
@@ -42,16 +42,16 @@ use super::group::{
 };
 use super::iface::{spawn_address_refresh, InterfaceLabel};
 
-/// Параметры для запуска discovery socket'а.
+/// Parameters for starting the discovery socket.
 ///
-/// `mcast_addr` — пред-вычисленный `compute_multicast_group(...)`.
-/// `ifindex` — результат `if_nametoindex(ifname)`.
-/// `own_link_local` — наш собственный `fe80::*` на этом интерфейсе (используем чтобы
-///   отфильтровать self-echo и чтобы НЕ слать announce на свой же hash). С
-///   закрытием `IFACE-AUTO-LIMITS` п.3 это только СТАРТОВОЕ значение: дальше
-///   адрес переспрашивается по `ifname` и раздаётся через `DiscoveryHandle::own`.
-/// `announce_interval` — период multicast-анонса. До п.3 поле было мёртвым:
-///   `announce_loop` брал `group::ANNOUNCE_INTERVAL` напрямую, игнорируя конфиг.
+/// `mcast_addr` — precomputed `compute_multicast_group(...)`.
+/// `ifindex` — the result of `if_nametoindex(ifname)`.
+/// `own_link_local` — our own `fe80::*` on this interface (used to
+///   filter out self-echo and to NOT send an announce to our own hash). With
+///   `IFACE-AUTO-LIMITS` item 3 closed, this is only the STARTING value; from then on
+///   the address is re-queried by `ifname` and published via `DiscoveryHandle::own`.
+/// `announce_interval` — the multicast announce period. Before item 3 this field was dead:
+///   `announce_loop` took `group::ANNOUNCE_INTERVAL` directly, ignoring the config.
 #[derive(Clone, Debug)]
 pub struct DiscoveryConfig {
     pub group_id: Vec<u8>,
@@ -63,27 +63,27 @@ pub struct DiscoveryConfig {
     pub announce_interval: Duration,
 }
 
-/// События от discovery loop'а в peer table (Task #25).
+/// Events from the discovery loop into the peer table (Task #25).
 ///
-/// "Тонкий" вариант (A): discovery только сообщает факт "услышали валидный peering_hash
-/// от такого-то IPv6 в момент `at`". Различение new/refresh — ответственность peer table.
+/// "Thin" variant (A): discovery only reports the fact "a valid peering_hash was heard
+/// from such-and-such IPv6 at instant `at`". Telling new from refresh is the peer table's job.
 #[derive(Debug, Clone)]
 pub enum DiscoveryEvent {
-    /// Валидный peering_hash принят от пира.
+    /// A valid peering_hash was accepted from a peer.
     PeerAlive {
         addr: Ipv6Addr,
         scope_id: u32,
         at: Instant,
     },
-    /// Услышали свой же multicast (loop-back от ядра).
+    /// Heard our own multicast (loop-back from the kernel).
     ///
-    /// `IFACE-AUTO-LIMITS` п.4: это не только observability. Отсутствие
-    /// собственного эха дольше `MCAST_ECHO_TIMEOUT` = несущей нет, а полное
-    /// его отсутствие с самого старта = multicast режется железом или
-    /// firewall'ом. Оба диагноза раньше были невидимы.
+    /// `IFACE-AUTO-LIMITS` item 4: this is not only observability. The absence
+    /// of our own echo for longer than `MCAST_ECHO_TIMEOUT` means no carrier, and a complete
+    /// absence since start means multicast is cut by hardware or a
+    /// firewall. Both diagnoses were invisible before.
     ///
-    /// `at` — по той же причине, что у `PeerAlive`: [`super::peer_table`]
-    /// сознательно без часов, чтобы тест мог проиграть окно детерминированно.
+    /// `at` — for the same reason as `PeerAlive`: [`super::peer_table`]
+    /// deliberately has no clock, so a test can replay the window deterministically.
     ///
     /// `interface` — the echoing interface's position in
     /// [`DiscoveryHandle::adopted`] (`IFACE-AUTO-MULTI-REMAINDER` (4)). With
@@ -97,7 +97,7 @@ pub enum DiscoveryEvent {
 /// Our own live address and ifindex on ONE adopted interface —
 /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`.
 ///
-/// Both halves can change under us (`IFACE-AUTO-LIMITS` п.3,
+/// Both halves can change under us (`IFACE-AUTO-LIMITS` item 3,
 /// `IFACE-AUTO-CARRY-2b`), so they travel as `watch` receivers, not values.
 /// The shared receive loops and the supervisor read the whole set: which
 /// interface a datagram came in on, and which of our addresses a reverse
@@ -116,8 +116,9 @@ impl OwnInterface {
     }
 }
 
-/// Handle вокруг запущенного discovery: rx-канал событий + join-handles на background задачи.
-/// `sock` экспонирован чтобы supervisor мог слать unicast реверс-announce'ы через тот же сокет.
+/// Handle around the running discovery: the rx event channel and join handles for the
+/// background tasks.
+/// `sock` is exposed so the supervisor can send unicast reverse announces through the same socket.
 pub struct DiscoveryHandle {
     pub events: mpsc::Receiver<DiscoveryEvent>,
     /// The shared multicast receive socket (one for all adopted interfaces).
@@ -137,25 +138,25 @@ pub struct DiscoveryHandle {
     /// rebuilds it on an ifindex change (`IFACE-AUTO-CARRY-2b`); aborting it
     /// aborts the loop too (`McastLeg::drop`).
     pub announce_tasks: Vec<JoinHandle<()>>,
-    /// One per adopted interface (`IFACE-AUTO-LIMITS` п.3).
+    /// One per adopted interface (`IFACE-AUTO-LIMITS` item 3).
     pub address_tasks: Vec<JoinHandle<()>>,
-    /// `IFACE-AUTO-REVERSE-PORT`: recv-цикл unicast-сокета на
-    /// `discovery_port + 1`. Без него реверсы эталона не слышны: он шлёт их
-    /// только туда (`AutoInterface.py:482`).
+    /// `IFACE-AUTO-REVERSE-PORT`: the recv loop of the unicast socket on
+    /// `discovery_port + 1`. Without it the reference's reverses are not heard: it sends them
+    /// only there (`AutoInterface.py:482`).
     pub unicast_recv_task: JoinHandle<()>,
 }
 
-/// `libc::if_nametoindex(3)` wrapper. Нужен потому что IPv6 multicast join работает
-/// с interface **index** (u32), а не именем.
-// ЕДИНСТВЕННЫЙ `unsafe` в боевом коде всего workspace'а. Workspace-линт
-// `unsafe_code` включён именно ради этого: не запретить, а обязать каждый сайт
-// назваться вслух — новый `unsafe`, добавленный не глядя, уронит гейт, а этот
-// снят адресно и с обоснованием ниже.
+/// `libc::if_nametoindex(3)` wrapper. Needed because IPv6 multicast join works
+/// with the interface **index** (u32), not the name.
+// The ONLY `unsafe` in the production code of the whole workspace. The workspace lint
+// `unsafe_code` is enabled precisely for this: not to forbid, but to oblige every site
+// to name itself aloud — a new `unsafe` added without looking would break the gate, and this one
+// is exempted by address and with the justification below.
 #[allow(unsafe_code)]
 pub fn if_nametoindex(name: &str) -> io::Result<u32> {
     let c_name = std::ffi::CString::new(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "interface name contains NUL"))?;
-    // SAFETY: c_name живёт до конца вызова; libc::if_nametoindex возвращает 0 при ошибке.
+    // SAFETY: c_name lives until the end of the call; libc::if_nametoindex returns 0 on error.
     let idx = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
     if idx == 0 {
         Err(io::Error::last_os_error())
@@ -166,9 +167,9 @@ pub fn if_nametoindex(name: &str) -> io::Result<u32> {
 
 /// Build the shared multicast RECEIVE socket for every adopted interface.
 ///
-/// Pipeline (зеркало `AutoInterface.__init__`, minus the send half):
+/// Pipeline (mirrors `AutoInterface.__init__`, minus the send half):
 /// 1. IPv6 UDP, IPV6_V6ONLY=1.
-/// 2. SO_REUSEADDR + SO_REUSEPORT — обязательно для двух Min на одной машине.
+/// 2. SO_REUSEADDR + SO_REUSEPORT — required for two Min instances on one machine.
 /// 3. IPV6_JOIN_GROUP(mcast_addr, ifindex) — once PER adopted ifindex, on this
 ///    one socket (`IFACE-AUTO-SINGLE-INTERFACE-ONLY`). The kernel keeps a
 ///    membership per (group, ifindex) pair, and delivery reports the arrival
@@ -176,8 +177,8 @@ pub fn if_nametoindex(name: &str) -> io::Result<u32> {
 ///    A join refused on one ifindex does not fail the socket
 ///    (`IFACE-AUTO-MULTI-REMAINDER` (3)): the outcome of each join comes back
 ///    in the order of `ifindexes`, and the caller decides what a refusal means.
-/// 4. bind to `[::]:port` — слушаем любые входящие на этом порту; multicast filter
-///    обеспечивает IGMP membership.
+/// 4. bind to `[::]:port` — we listen for any incoming traffic on this port; the multicast filter
+///    is provided by IGMP membership.
 ///
 /// Sending lives in [`build_announce_socket`]: `IPV6_MULTICAST_IF` is one per
 /// socket, and N interfaces need N of them.
@@ -217,7 +218,7 @@ pub fn build_socket(
 ///   option is per socket, hence one socket per interface.
 /// - IPV6_MULTICAST_LOOP=1 — the echo stays on: it comes back to the shared
 ///   receive socket with this interface's scope, and the carrier detector
-///   (`IFACE-AUTO-LIMITS` п.4) lives on it.
+///   (`IFACE-AUTO-LIMITS` item 4) lives on it.
 /// - bound to `[::]:0` WITHOUT reuse options: the socket only sends, nobody
 ///   addresses it, and an ephemeral port with `SO_REUSEPORT` is exactly the
 ///   accidental sharing measured in `DATA-TEST-UDP-SEGMENT-FLAKE-CAUSE-UNKNOWN`.
@@ -237,16 +238,16 @@ pub fn build_announce_socket(ifindex: u32) -> io::Result<UdpSocket> {
     UdpSocket::from_std(std_sock)
 }
 
-/// Построить unicast-сокет реверс-анонсов на `discovery_port + 1`.
+/// Build the unicast socket for reverse announces on `discovery_port + 1`.
 ///
-/// `IFACE-AUTO-REVERSE-PORT`. Отличий от [`build_socket`] два, и оба по делу:
-/// никакого multicast (join/loop/if этому сокету не нужны — на него приходят
-/// только адресованные нам датаграммы) и другой порт.
+/// `IFACE-AUTO-REVERSE-PORT`. It differs from [`build_socket`] in two ways, both on purpose:
+/// no multicast (join/loop/if are not needed for this socket — it receives only
+/// datagrams addressed to us) and a different port.
 ///
-/// Бинд на `[::]`, а не на `link_local%ifname` как в эталоне
-/// (`AutoInterface.py:268`) — сознательно: наш link-local меняется под нами
-/// (`IFACE-AUTO-LIMITS` п.3), и сокет, прибитый к конкретному адресу, после
-/// смены оглох бы молча. `[::]` — надмножество, оно переживает смену адреса.
+/// Bind to `[::]`, not to `link_local%ifname` as in the reference
+/// (`AutoInterface.py:268`) — deliberately: our link-local changes under us
+/// (`IFACE-AUTO-LIMITS` item 3), and a socket pinned to a specific address, after
+/// a change would go silently deaf. `[::]` is a superset; it survives an address change.
 pub fn build_unicast_socket(discovery_port: u16) -> io::Result<UdpSocket> {
     let port = unicast_discovery_port(discovery_port).ok_or_else(|| {
         io::Error::new(
@@ -269,19 +270,19 @@ pub fn build_unicast_socket(discovery_port: u16) -> io::Result<UdpSocket> {
     UdpSocket::from_std(std_sock)
 }
 
-/// Multicast destination, куда мы шлём свой peering_hash.
+/// Multicast destination where we send our peering_hash.
 fn multicast_dest(cfg: &DiscoveryConfig) -> SocketAddrV6 {
     SocketAddrV6::new(cfg.mcast_addr, cfg.discovery_port, 0, cfg.ifindex)
 }
 
-/// Peering hash, который мы анонсируем от своего имени — и в multicast-анонсе,
-/// и в unicast-реверсе (`AutoInterface.py:480` и `:494` — один и тот же токен).
+/// The peering hash we announce on our own behalf — both in the multicast announce,
+/// and in the unicast reverse (`AutoInterface.py:480` and `:494` — the same token).
 ///
-/// Считается от ТЕКУЩЕГО адреса на каждую отправку, а не один раз при старте:
-/// получатель сверяет его с `peering_hash(group_id, descope(src_addr))` из
-/// самой датаграммы (`recv_loop` ниже, зеркало `AutoInterface.py:365`), поэтому
-/// замороженный hash после смены адреса делает нас невидимыми для всех соседей
-/// сразу и без единого лога.
+/// Computed from the CURRENT address on every send, not once at start:
+/// the receiver checks it against `peering_hash(group_id, descope(src_addr))` from
+/// the datagram itself (`recv_loop` below, mirrors `AutoInterface.py:365`), so
+/// a frozen hash after an address change makes us invisible to all neighbours
+/// at once and without a single log line.
 pub(super) fn own_announce_token(group_id: &[u8], own_addr: Ipv6Addr) -> [u8; PEERING_HASH_LEN] {
     peering_hash(group_id, &descope_link_local(&own_addr.to_string()))
 }
@@ -333,7 +334,7 @@ impl WarnThrottle {
     }
 }
 
-/// Loop: каждые `announce_interval` шлём peering_hash на multicast group.
+/// Loop: every `announce_interval` we send peering_hash to the multicast group.
 ///
 /// `ifname` only names the interface in the failure warning: with several
 /// adopted interfaces a failure that does not say where is no diagnosis.
@@ -346,12 +347,12 @@ async fn announce_loop(
     ifname: String,
 ) {
     let mut ticker = tokio::time::interval(announce_interval);
-    // Первый tick срабатывает мгновенно — это нам и нужно (быстро объявиться).
+    // The first tick fires immediately — that is what we need (announce ourselves quickly).
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut send_failures = WarnThrottle::new(ANNOUNCE_SEND_WARN_INTERVAL);
     loop {
         ticker.tick().await;
-        // `borrow()` держит lock — считаем hash и отпускаем ДО await.
+        // `borrow()` holds the lock — compute the hash and release it BEFORE the await.
         let hash = own_announce_token(&group_id, *own_addr.borrow());
         match sock.send_to(&hash, SocketAddr::V6(dest)).await {
             Ok(n) if n == PEERING_HASH_LEN => {
@@ -398,19 +399,20 @@ enum Arrival {
 
 /// Classify a datagram by its source against every adopted interface.
 ///
-/// `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: сокет слушает `[::]` (причина — в
-/// `build_unicast_socket`: наш link-local меняется под нами, и сокет,
-/// прибитый к адресу, оглох бы молча), поэтому граница сегмента живёт ЗДЕСЬ.
-/// Эталон получает её от bind'а (`AutoInterface.py:292-296`, `:268-269`), мы —
-/// от источника. `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: the socket is shared by
+/// `AUTOIFACE-SOCKETS-BIND-UNSPECIFIED`: the socket listens on `[::]` (the reason is in
+/// `build_unicast_socket`: our link-local changes under us, and a socket
+/// pinned to an address would go silently deaf), so the segment boundary lives HERE.
+/// The reference gets it from the bind (`AutoInterface.py:292-296`, `:268-269`); we
+/// from the source. `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: the socket is shared by
 /// all adopted interfaces, so the boundary is "one of ours", never "any".
 ///
 /// Self-echo is judged per interface: our address counts as an echo only when
-/// it arrived on the interface that owns it. «Эхо» с чужого интерфейса — это не
-/// наше эхо, а чужая датаграмма с нашим адресом источника, и кормить ею
-/// детектор несущей нельзя. Сверяемся с ТЕКУЩИМ адресом (п.3): со старым
-/// собственное эхо перестало бы опознаваться, и детектор несущей (п.4) доложил
-/// бы `Lost` там, где сменился всего лишь адрес.
+/// it arrived on the interface that owns it. An "echo" from a foreign interface is not
+/// our echo but a foreign datagram with our source address, and feeding it
+/// to the carrier detector is not allowed. We check against the CURRENT address (item 3);
+/// with the old one,
+/// our own echo would stop being recognised, and the carrier detector (item 4) would report
+/// `Lost` where only the address had changed.
 fn classify_arrival(
     sender: Ipv6Addr,
     scope_id: u32,
@@ -438,7 +440,7 @@ fn classify_arrival(
     }
 }
 
-/// Loop: принимаем UDP datagram'ы, валидируем `recv_hash == peering_hash(group_id, sender_addr)`.
+/// Loop: we accept UDP datagrams and validate `recv_hash == peering_hash(group_id, sender_addr)`.
 ///
 /// `own` — every adopted interface ([`classify_arrival`]); one loop serves
 /// them all, because the socket under it does.
@@ -459,7 +461,7 @@ async fn recv_loop(
         };
 
         let SocketAddr::V6(src_v6) = src else {
-            continue; // не v6 — игнорим
+            continue; // not v6 — ignore
         };
 
         let sender_addr = *src_v6.ip();
@@ -485,7 +487,7 @@ async fn recv_loop(
                 );
                 continue;
             }
-            // Self-echo: ядро отдаёт нам обратно наш же multicast, потому что
+            // Self-echo: the kernel hands our own multicast back to us, because
             // IPV6_MULTICAST_LOOP=1.
             Arrival::SelfEcho(interface) => {
                 let _ = tx
@@ -508,8 +510,8 @@ async fn recv_loop(
         let addr_str = descope_link_local(&sender_addr.to_string());
         let expected = peering_hash(&group_id, &addr_str);
         if buf[..PEERING_HASH_LEN] != expected[..] {
-            // Hash mismatch — другой `group_id` или подделка. Silently drop:
-            // в reference RNS это разные "сети" живут на одном mcast address.
+            // Hash mismatch — a different `group_id` or a forgery. Silently drop:
+            // in the reference RNS these are different "networks" living on one mcast address.
             trace!(%sender_addr, "drop: peering hash mismatch");
             continue;
         }
@@ -527,11 +529,11 @@ async fn recv_loop(
 
 /// The announce loop of one interface, living and dying as ONE thing.
 ///
-/// `IFACE-AUTO-CARRY-2b`. Пересборка сокета обязана погасить ровно ту задачу,
-/// что держит старый, и ни одной чужой. Аборт задачи-владельца детей НЕ
-/// убивает — дропнутый `JoinHandle` отцепляет, а не отменяет
-/// (`IFACE-AUTO-CARRY-FOUR` п.3, тот же урок). Здесь владение явное, а `Drop`
-/// — страж на языке, а не на внимательности.
+/// `IFACE-AUTO-CARRY-2b`. Rebuilding the socket must stop exactly the task
+/// that holds the old one, and no foreign one. Aborting the owner task does NOT
+/// kill its children — a dropped `JoinHandle` detaches, it does not cancel
+/// (`IFACE-AUTO-CARRY-FOUR` item 3, the same lesson). Here ownership is explicit, and `Drop`
+/// is a guard in the language, not in attentiveness.
 struct McastLeg {
     announce: JoinHandle<()>,
 }
@@ -561,16 +563,16 @@ fn spawn_mcast_leg(
 
 /// `IFACE-AUTO-CARRY-2b`: move one interface to its new ifindex.
 ///
-/// Что при этом ломается — замерено в netns, а не выведено: членство в группе
-/// уходит вместе с устройством (`/proc/net/igmp6` пуст), а отправка на
-/// устаревший индекс отдаёт `ENETUNREACH`. Both halves are repaired here:
+/// What breaks here was measured in a netns, not inferred: group membership
+/// goes away with the device (`/proc/net/igmp6` is empty), and sending to a
+/// stale index returns `ENETUNREACH`. Both halves are repaired here:
 /// - hearing: the SHARED receive socket joins the group on the new index and
 ///   leaves the old one. The old device is gone, but the socket still holds
 ///   its membership record, which costs socket option memory; leaving frees it.
 ///   The other interfaces' memberships on the same socket are not touched.
 /// - speaking: a new send-only socket, because `IPV6_MULTICAST_IF` is taken at
-///   build time. Порядок «сначала построить, потом гасить»: обратный оставил
-///   бы интерфейс совсем без анонса, если сборка не удалась.
+///   build time. The order "build first, then stop": the reverse would leave
+///   the interface with no announce at all if the build failed.
 async fn rebuild_mcast_leg_on_ifindex_change(
     mut cfg: DiscoveryConfig,
     mut ifindex_rx: watch::Receiver<u32>,
@@ -580,9 +582,9 @@ async fn rebuild_mcast_leg_on_ifindex_change(
 ) {
     while ifindex_rx.changed().await.is_ok() {
         let new_index = *ifindex_rx.borrow_and_update();
-        // Ноль сюда не доезжает: его отвергает `ifindex_change`, и там же
-        // стоит рука. Второй страж здесь был бы недостижим — а недостижимый
-        // страж не сторожит ничего, зато читается как защита.
+        // Zero never gets here: `ifindex_change` rejects it, and the same place
+        // has the arm. A second guard here would be unreachable — and an unreachable
+        // guard guards nothing, yet reads as protection.
         let old_index = std::mem::replace(&mut cfg.ifindex, new_index);
 
         let membership = socket2::SockRef::from(&*recv_sock);
@@ -601,10 +603,10 @@ async fn rebuild_mcast_leg_on_ifindex_change(
 
         match build_announce_socket(new_index) {
             Ok(sock) => {
-                // Гашение старого плеча — отдельным `drop`, а не побочным
-                // эффектом присваивания: порядок «новое поднято, потом старое
-                // погашено» тут единственное, что держит отсутствие окна
-                // немоты, и он обязан быть виден.
+                // Stopping the old arm — via a separate `drop`, not as a side
+                // effect of the assignment: the order "new raised, then old
+                // stopped" is the only thing here that keeps the window with no
+                // deafness open, and it must stay visible.
                 let previous = std::mem::replace(
                     &mut leg,
                     spawn_mcast_leg(Arc::new(sock), &cfg, own_addr.clone()),
@@ -725,7 +727,7 @@ pub fn start(
             chosen: cfg.ifname.clone(),
             others: label.others.clone(),
         });
-        // `IFACE-AUTO-LIMITS` п.3: адрес перестаёт быть константой запуска.
+        // `IFACE-AUTO-LIMITS` item 3: the address stops being a startup constant.
         let (own_addr, own_ifindex, address_task) = spawn_address_refresh(
             cfg.ifname.clone(),
             cfg.own_link_local,
@@ -760,10 +762,10 @@ pub fn start(
         own.clone(),
         tx.clone(),
     ));
-    // Второе приёмное плечо: тот же `recv_loop`, тот же канал событий, другой
-    // сокет. Эталон делает ровно это (`discovery_handler(unicast_socket, ...,
-    // announce=False)`), и по той же причине: валидация у реверса и у анонса
-    // одна, различается только порт, на который они приходят.
+    // The second receive arm: the same `recv_loop`, the same event channel, another
+    // socket. The reference does exactly this (`discovery_handler(unicast_socket, ...,
+    // announce=False)`), and for the same reason: validation for the reverse and the announce
+    // is one and the same; only the port they arrive on differs.
     let unicast_recv_task = tokio::spawn(recv_loop(unicast_sock, group_id, own.clone(), tx));
 
     Ok(DiscoveryHandle {
@@ -784,7 +786,7 @@ mod tests {
 
     #[test]
     fn if_nametoindex_loopback_resolves() {
-        // На Linux 'lo' всегда index=1. На macOS тоже.
+        // On Linux 'lo' is always index=1. On macOS too.
         let idx = if_nametoindex("lo").or_else(|_| if_nametoindex("lo0"));
         assert!(idx.is_ok(), "expected `lo`/`lo0` to resolve to ifindex");
         assert!(idx.unwrap() > 0);
@@ -792,15 +794,15 @@ mod tests {
 
     #[test]
     fn if_nametoindex_unknown_errors() {
-        // На Linux ядро возвращает ENODEV(19), который std сегодня маппит как
-        // `Uncategorized`. Главное — что это ошибка, а не tихий 0.
+        // On Linux the kernel returns ENODEV(19), which std currently maps as
+        // `Uncategorized`. The main point: it is an error, not a silent 0.
         let result = if_nametoindex("definitely_not_a_real_iface_zzz9");
         assert!(result.is_err(), "expected error, got {result:?}");
     }
 
-    /// Анонс-цикл на loopback: `dest` — обычный unicast-сокет вместо multicast
-    /// group, поэтому проверка не требует ни multicast-capable интерфейса, ни
-    /// root (см. границу в `scripts/e2e_auto_iface.sh`).
+    /// Announce loop on loopback: `dest` is an ordinary unicast socket instead of the multicast
+    /// group, so the check requires neither a multicast-capable interface nor
+    /// root (see the boundary in `scripts/e2e_auto_iface.sh`).
     async fn spawn_announce_to_loopback(
         interval: Duration,
         initial: Ipv6Addr,
@@ -839,9 +841,9 @@ mod tests {
         )
     }
 
-    /// `IFACE-AUTO-LIMITS` п.3, ради чего всё: после смены адреса анонс обязан
-    /// нести hash НОВОГО адреса. Со старым получатель считает ожидаемый hash
-    /// из адреса нашей же датаграммы, не сходится — и молча нас выбрасывает.
+    /// `IFACE-AUTO-LIMITS` item 3, the whole point: after an address change the announce must
+    /// carry the hash of the NEW address. With the old one the receiver computes the expected hash
+    /// from the address of our own datagram, it does not match — and silently discards us.
     #[tokio::test]
     async fn the_announce_token_follows_the_current_link_local_address() {
         let (receiver, addr_tx, task) =
@@ -857,10 +859,11 @@ mod tests {
             .send("fe80::2".parse().unwrap())
             .expect("watch send");
 
-        // Ждём ПЕРЕХОДА, но чужих значений не допускаем. Считать анонсы до
-        // перехода нельзя: пока тест не читает сокет, в его буфере копится
-        // произвольное число старых датаграмм (под нагрузкой — десятки), и
-        // счётчик дал бы ложное падение. Ограничиваем временем.
+        // Wait for the TRANSITION, but accept no foreign values. Counting announces before
+        // the transition is not allowed: while the test does not read the socket, its buffer
+        // accumulates
+        // an arbitrary number of old datagrams (dozens under load), and
+        // a counter would give a false failure. We bound it by time.
         let new_token = token_of("fe80::2");
         let old_token = token_of("fe80::1");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
@@ -878,9 +881,10 @@ mod tests {
         task.abort();
     }
 
-    /// Контрольная рука. Без неё «анонс всегда пересчитывается» и «анонс
-    /// каждый раз другой» неразличимы: первый тест зеленел бы и на генераторе
-    /// случайных 32 байт.
+    /// Control arm. Without it, "the announce is always recomputed" and "the announce
+    /// is different every time" are indistinguishable: the first test would be green even on a
+    /// generator of
+    /// random 32 bytes.
     #[tokio::test]
     async fn the_announce_token_stays_put_while_the_address_does() {
         let (receiver, _addr_tx, task) =
@@ -893,17 +897,17 @@ mod tests {
         task.abort();
     }
 
-    /// `IFACE-AUTO-REVERSE-PORT`, входное плечо целиком: `start` обязан не
-    /// только ПОСТРОИТЬ unicast-сокет, но и повесить на него приём.
+    /// `IFACE-AUTO-REVERSE-PORT`, the whole input arm: `start` must not
+    /// only BUILD the unicast socket, but also attach reception to it.
     ///
-    /// Сцена бьёт по `discovery_port + 1` настоящей датаграммой и ждёт
-    /// `PeerAlive` из канала событий. Различитель ловит именно приём на
-    /// unicast-порту: та же датаграмма на `discovery_port` — вторая половина
-    /// теста — обязана дойти тоже (там multicast-сокет слушает `[::]`), а
-    /// снятый `unicast_recv_task` гасит первую и не трогает вторую.
+    /// The scene hits `discovery_port + 1` with a real datagram and waits for
+    /// `PeerAlive` from the event channel. The discriminator catches exactly the reception on
+    /// the unicast port: the same datagram on `discovery_port` — the second half of
+    /// the test — must also arrive (there the multicast socket listens on `[::]`), and
+    /// a removed `unicast_recv_task` kills the first and does not touch the second.
     ///
-    /// `lo` вместо боевого интерфейса и эфемерный порт вместо 29716: тест не
-    /// имеет права драться за 29716 с работающим на машине узлом.
+    /// `lo` instead of the production interface and an ephemeral port instead of 29716: the test
+    /// has no right to contend for 29716 with a node running on the machine.
     #[tokio::test]
     async fn start_listens_for_reverse_announces_on_the_unicast_port() {
         let ifindex = match if_nametoindex("lo").or_else(|_| if_nametoindex("lo0")) {
@@ -911,8 +915,8 @@ mod tests {
             Err(e) => panic!("нет loopback-интерфейса: {e}"),
         };
 
-        // Свободная пара соседних портов: `start` займёт оба сам, поэтому
-        // здесь только проверяем доступность и сразу отпускаем.
+        // A free pair of adjacent ports: `start` takes both itself, so
+        // here we only check availability and release at once.
         let mut base = None;
         for _ in 0..64 {
             let probe = UdpSocket::bind("[::]:0").await.expect("bind probe");
@@ -934,8 +938,8 @@ mod tests {
             mcast_addr: "ff12:0:0:0:0:0:0:1".parse().unwrap(),
             ifname: "lo".to_string(),
             ifindex,
-            // НЕ `::1`: иначе датаграмма с loopback опознается как self-echo
-            // и `PeerAlive` не наступит по совершенно другой причине.
+            // NOT `::1`: otherwise a datagram from loopback is recognised as self-echo
+            // and `PeerAlive` would not happen for a completely different reason.
             own_link_local: "fe80::dead".parse().unwrap(),
             discovery_port: base,
             announce_interval: Duration::from_secs(3600),
@@ -948,7 +952,7 @@ mod tests {
         let sender = UdpSocket::bind("[::1]:0").await.expect("bind sender");
         let token = own_announce_token(super::super::group::DEFAULT_GROUP_ID, Ipv6Addr::LOCALHOST);
 
-        // Половина первая: реверс на `base + 1` обязан быть услышан.
+        // First half: the reverse on `base + 1` must be heard.
         sender
             .send_to(&token, format!("[::1]:{}", base + 1))
             .await
@@ -962,8 +966,8 @@ mod tests {
             "получили {event:?}"
         );
 
-        // Половина вторая, контрольная: mcast-порт при этом не оглох. Без неё
-        // «слушаем +1» было бы неотличимо от «переехали на +1».
+        // Second half, the control: the mcast port did not go deaf meanwhile. Without it,
+        // "listening on +1" would be indistinguishable from "moved to +1".
         sender
             .send_to(&token, format!("[::1]:{base}"))
             .await
@@ -984,12 +988,13 @@ mod tests {
         }
     }
 
-    /// Что именно приёмник требует от токена — на настоящем UDP.
+    /// What exactly the receiver requires of the token — on real UDP.
     ///
-    /// Это контрфакт к правке реверс-анонса в `supervisor`: тот годами слал
-    /// токен ПОЛУЧАТЕЛЯ, а приёмная сторона (и наша, и `rnsd` —
-    /// `AutoInterface.py:365`) сверяет hash адреса ОТПРАВИТЕЛЯ. Первая половина
-    /// теста — как надо, вторая — ровно тот кадр, что слал старый реверс.
+    /// This is the counter-factual to the fix of the reverse announce in `supervisor`: for years
+    /// it sent
+    /// the RECEIVER's token, while the receiving side (both ours and `rnsd` —
+    /// `AutoInterface.py:365`) checks the hash of the SENDER's address. The first half
+    /// of the test is correct; the second is exactly the frame the old reverse sent.
     #[tokio::test]
     async fn a_peering_token_is_accepted_only_when_it_names_its_own_sender() {
         let listener = Arc::new(UdpSocket::bind("[::1]:0").await.expect("bind listener"));
@@ -1007,7 +1012,7 @@ mod tests {
         }];
         let task = tokio::spawn(recv_loop(listener, group_id, own, tx));
 
-        // Токен нашего собственного адреса — то, что шлёт и анонс, и реверс.
+        // The token of our own address — what both the announce and the reverse send.
         let loopback: Ipv6Addr = "::1".parse().unwrap();
         let mine = own_announce_token(super::super::group::DEFAULT_GROUP_ID, loopback);
         sender.send_to(&mine, &dest).await.expect("send own token");
@@ -1020,7 +1025,7 @@ mod tests {
             "получили {event:?}"
         );
 
-        // Токен ЧУЖОГО адреса — ровно то, что слал старый `reverse_hash_for`.
+        // The token of a FOREIGN address — exactly what the old `reverse_hash_for` sent.
         let theirs = own_announce_token(
             super::super::group::DEFAULT_GROUP_ID,
             "fe80::2".parse().unwrap(),
@@ -1153,7 +1158,7 @@ mod tests {
         let group_id = super::super::group::DEFAULT_GROUP_ID.to_vec();
         let task = tokio::spawn(recv_loop(listener, group_id, own, tx));
 
-        // Длина не важна: self-echo проверяется раньше проверки размера.
+        // Length does not matter: self-echo is checked before the size check.
         sender
             .send_to(b"any bytes, self-echo is checked before size", &dest)
             .await

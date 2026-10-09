@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Supervisor: связывает [`DiscoveryHandle`] с [`PeerTable`], шлёт реверс-announce'ы.
+//! Supervisor: links [`DiscoveryHandle`] with [`PeerTable`] and sends reverse announces.
 //!
-//! Запускает одну координирующую async task:
-//! - читает `discovery.events` (`PeerAlive`/`SelfEcho`) → `peer_table.apply_event` →
-//!   эмитит `PeerEvent::Connected` наружу;
-//! - каждые `PEER_JOB_INTERVAL` (4s) делает `peer_table.tick` → эмитит
-//!   `PeerEvent::Disconnected` и шлёт unicast peering_hash к каждому
+//! Starts one coordinating async task:
+//! - reads `discovery.events` (`PeerAlive`/`SelfEcho`) → `peer_table.apply_event` →
+//!   emits `PeerEvent::Connected` outward;
+//! - every `PEER_JOB_INTERVAL` (4s) runs `peer_table.tick` → emits
+//!   `PeerEvent::Disconnected` and sends a unicast peering_hash to each
 //!   `reverse_target`.
 //!
-//! Reverse-target unicast уходит на `[addr%scope_id]:discovery_port+1` — на
-//! unicast-порт эталона, а не на multicast-порт; см.
-//! [`super::group::unicast_discovery_port`]. Отправка идёт через **тот же**
-//! discovery-сокет (ядро различает по dest IP, source-порт ни одна из сторон
-//! не смотрит: и мы, и эталон опознаём отправителя по адресу датаграммы —
+//! The reverse-target unicast goes to `[addr%scope_id]:discovery_port+1` — to the
+//! reference's unicast port, not the multicast port; see
+//! [`super::group::unicast_discovery_port`]. Sending goes through the **same**
+//! discovery socket (the kernel tells them apart by dest IP; neither side looks at the source
+//! port: both we and the reference identify the sender by the datagram's address —
 //! `AutoInterface.py:365`).
 
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
@@ -32,10 +32,10 @@ use super::group::{
 use super::iface::InterfaceLabel;
 use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
 
-/// Handle на supervisor: события пир-таблицы наружу + JoinHandle на координатора.
+/// Handle to the supervisor: peer-table events outward + the JoinHandle of the coordinator.
 ///
-/// Background-задачи discovery'я мы сюда же переносим — все
-/// background задачи AutoInterface'а удобно держать в одном handle.
+/// We also move the discovery background tasks here — all of
+/// the AutoInterface background tasks are convenient to keep in one handle.
 pub struct SupervisorHandle {
     pub peer_events: mpsc::Receiver<PeerEvent>,
     /// Receive loop of the shared multicast socket.
@@ -43,13 +43,13 @@ pub struct SupervisorHandle {
     /// `IFACE-AUTO-CARRY-2b`: one task per adopted interface — each owns that
     /// interface's announce loop and rebuilds it on an ifindex change.
     pub announce_tasks: Vec<JoinHandle<()>>,
-    /// `IFACE-AUTO-LIMITS` п.3: фоновое обновление собственного link-local,
-    /// one per adopted interface. Живёт в discovery, а сюда переносится по
-    /// тому же правилу «все background-задачи AutoInterface в одном handle».
+    /// `IFACE-AUTO-LIMITS` item 3: the background refresh of our own link-local,
+    /// one per adopted interface. Lives in discovery, and is moved here by the
+    /// same rule: "all AutoInterface background tasks in one handle".
     pub address_tasks: Vec<JoinHandle<()>>,
-    /// `IFACE-AUTO-REVERSE-PORT`: приёмное плечо реверса — отдельный сокет на
-    /// `discovery_port + 1`. Живёт в discovery, переносится сюда по тому же
-    /// правилу «все background-задачи AutoInterface в одном handle».
+    /// `IFACE-AUTO-REVERSE-PORT`: the reverse receive arm — a separate socket on
+    /// `discovery_port + 1`. Lives in discovery, is moved here by the same
+    /// rule: "all AutoInterface background tasks in one handle".
     pub unicast_recv_task: JoinHandle<()>,
     pub coordinator_task: JoinHandle<()>,
     /// `TASK-204`: the data plane reports here every `(sender, scope_id)`
@@ -63,12 +63,12 @@ pub struct SupervisorHandle {
 /// channels of this module.
 const CONFIRMATIONS_CAPACITY: usize = 64;
 
-/// Фраза для события несущей.
+/// Phrase for a carrier event.
 ///
-/// Отображение «событие → фраза» сведено в одно место нарочно: три отдельных
-/// сайта `warn!` невозможно проверить без сабскрайбера, а одна чистая функция
-/// проверяется прямо. Уровень (`warn` против `info`) остаётся у вызывающего —
-/// это его решение, а не свойство фразы.
+/// The "event → phrase" mapping is deliberately kept in one place: three separate
+/// `warn!` sites cannot be checked without a subscriber, while one pure function
+/// is checked directly. The level (`warn` vs `info`) stays with the caller —
+/// it is its decision, not a property of the phrase.
 pub(super) fn carrier_phrase(label: &InterfaceLabel, event: CarrierEvent) -> String {
     match event {
         CarrierEvent::NeverHeard => label.carrier_never_heard(),
@@ -77,13 +77,13 @@ pub(super) fn carrier_phrase(label: &InterfaceLabel, event: CarrierEvent) -> Str
     }
 }
 
-/// Куда уходит unicast реверс-анонс для пира.
+/// Where the unicast reverse announce for a peer goes.
 ///
-/// Арифметика порта живёт ЗДЕСЬ, рядом с отправкой, а не в конфиге и не в
-/// discovery: иначе «куда шлём» и «где слушаем» стали бы двумя утверждениями
-/// под раздельной охраной, а шов между ними — без охраны вовсе.
+/// The port arithmetic lives HERE, next to the send, not in the config and not in
+/// discovery: otherwise "where we send" and "where we listen" would become two claims
+/// under separate guards, and the seam between them would have no guard at all.
 ///
-/// `None` — только при `discovery_port == 65535`, см.
+/// `None` — only when `discovery_port == 65535`, see
 /// [`unicast_discovery_port`].
 pub(super) fn reverse_dest(
     peer_addr: Ipv6Addr,
@@ -113,11 +113,11 @@ fn own_address_toward(
         .map(|(addr, _)| *addr)
 }
 
-/// Разослать unicast реверс-анонсы; вернуть адреса, до которых отправка удалась.
+/// Send unicast reverse announces; return the addresses that the send reached.
 ///
-/// Токен — НАШЕГО текущего адреса, а не адреса получателя: приёмная сторона
-/// сверяет hash с адресом отправителя датаграммы (`AutoInterface.py:365`).
-/// Реверс несёт тот же токен, что и multicast-анонс, только unicast'ом
+/// The token is OUR current address, not the receiver's address: the receiving side
+/// checks the hash against the sender address of the datagram (`AutoInterface.py:365`).
+/// The reverse carries the same token as the multicast announce, only via unicast
 /// (`AutoInterface.py:480`).
 ///
 /// `own` — `(address, ifindex)` of every adopted interface
@@ -165,13 +165,13 @@ async fn send_reverse_announces(
     sent
 }
 
-/// Запустить supervisor поверх готового [`DiscoveryHandle`].
+/// Start the supervisor on top of a ready [`DiscoveryHandle`].
 ///
-/// `sock` — тот же `Arc<UdpSocket>` что используется discovery (для unicast реверсов).
-/// `group_id` нужен чтобы для каждого реверса считать целевой peering_hash *получателя*
+/// `sock` — the same `Arc<UdpSocket>` that discovery uses (for unicast reverses).
+/// `group_id` is needed to compute, for each reverse, the target peering_hash of the *receiver*
 /// (auth payload = SHA-256(group_id || peer_addr_str)).
 ///
-/// `discovery_port` — куда слать реверсы (тот же что и mcast discovery port).
+/// `discovery_port` — where to send reverses (the same as the mcast discovery port).
 pub fn start(
     mut discovery: DiscoveryHandle,
     group_id: Vec<u8>,
@@ -200,9 +200,9 @@ pub fn start(
 
     let coordinator_task = tokio::spawn(async move {
         let mut table = PeerTable::for_interfaces(carrier_labels.len());
-        // `AUTOIFACE-PEER-TABLE-UNCAPPED`: сколько отказов уже названо вслух.
-        // Доклад идёт на тике, а не на отказе: под флудом отказ приходит на
-        // каждую датаграмму, и строка на отказ была бы вторым усилителем.
+        // `AUTOIFACE-PEER-TABLE-UNCAPPED`: how many refusals have already been reported aloud.
+        // The report goes out on a tick, not on a refusal: under a flood a refusal arrives on
+        // every datagram, and a line per refusal would be a second amplifier.
         let mut rejections_reported: u64 = 0;
         // `TASK-204`: the same, for displacements.
         let mut evictions_reported: u64 = 0;
@@ -238,11 +238,11 @@ pub fn start(
                     let now = Instant::now();
                     let outcome = table.tick(now);
 
-                    // `IFACE-AUTO-LIMITS` п.4: состояние несущей. До этой
-                    // правки `SelfEcho` доезжал сюда и выбрасывался, поэтому
-                    // «наш multicast не ходит» было неотличимо от «соседей
-                    // рядом нет» — а это ровно симптом `FT-net-1-discovery`,
-                    // и лечится он в трёх случаях по-разному.
+                    // `IFACE-AUTO-LIMITS` item 4: the carrier state. Before this
+                    // fix, `SelfEcho` arrived here and was discarded, so
+                    // "our multicast does not flow" was indistinguishable from "neighbours
+                    // nearby are absent" — and that is exactly the symptom `FT-net-1-discovery`,
+                    // and it is cured differently in three cases.
                     // The table is sized by `carrier_labels` above, so every
                     // reported position has its label.
                     for (interface, event) in outcome.carrier {
@@ -253,9 +253,9 @@ pub fn start(
                         }
                     }
 
-                    // `AUTOIFACE-PEER-TABLE-UNCAPPED`: отказ потолка иначе
-                    // молчалив, и «соседей нет» стало бы неотличимо от
-                    // «таблица забита чужими адресами».
+                    // `AUTOIFACE-PEER-TABLE-UNCAPPED`: a cap refusal otherwise
+                    // stays silent, and "no neighbours" would become indistinguishable from
+                    // "the table is full of foreign addresses".
                     let rejected_now = table.rejected();
                     if rejected_now > rejections_reported {
                         warn!(
@@ -324,19 +324,19 @@ mod tests {
     use super::super::group::{DEFAULT_DISCOVERY_PORT, DEFAULT_GROUP_ID};
     use super::*;
 
-    /// Пара соседних портов: `base` держит «ловушка» (эксклюзивный сокет без
-    /// `SO_REUSEPORT`, поэтому он — надёжный свидетель того, что на
-    /// `discovery_port` НИЧЕГО не прилетело), `base + 1` отдан боевому
-    /// unicast-сокету. Порт ищется эфемерный, а не 29716: тест не имеет права
-    /// драться за боевой порт с работающим на машине узлом.
+    /// A pair of adjacent ports: `base` is held by a "trap" (an exclusive socket without
+    /// `SO_REUSEPORT`, so it is a reliable witness that nothing arrived on
+    /// `discovery_port`), `base + 1` is given to the production
+    /// unicast socket. The port is found ephemerally, not 29716: the test has no right to
+    /// contend for the production port with a node running on the machine.
     async fn decoy_and_listener() -> (UdpSocket, UdpSocket, u16) {
         for _ in 0..64 {
             let decoy = UdpSocket::bind("[::]:0").await.expect("bind decoy");
             let base = decoy.local_addr().expect("decoy addr").port();
             if let Ok(listener) = build_unicast_socket(base) {
-                // Порт приёмника проверяем ЧИСЛОМ, а не доверием к имени
-                // функции: сокет, севший не туда, иначе прикинулся бы
-                // «занятым портом» и увёл сцену в бесконечный retry.
+                // We check the receiver's port by NUMBER, not by trust in the function's name:
+                // a socket that landed in the wrong place would otherwise pass for
+                // "a busy port" and send the scene into an endless retry.
                 let bound = listener.local_addr().expect("listener addr").port();
                 assert_eq!(
                     bound,
@@ -352,11 +352,11 @@ mod tests {
         );
     }
 
-    /// Шов «событие несущей → фраза». Три сайта `warn!` тестом не увидеть,
-    /// поэтому отображение сведено в одну функцию — и вот она проверяется.
-    /// Перепутанные местами `NeverHeard` и `Lost` дали бы человеку диагноз
-    /// «эха не было ни разу» там, где оно было и пропало, а это разные
-    /// неисправности.
+    /// The seam "carrier event → phrase". Three `warn!` sites cannot be seen by a test,
+    /// so the mapping is folded into one function — and here it is checked.
+    /// Swapping `NeverHeard` and `Lost` would give the person the diagnosis
+    /// "no echo ever" where there was one that vanished, and these are different
+    /// faults.
     #[test]
     fn each_carrier_event_renders_its_own_phrase() {
         let label = InterfaceLabel {
@@ -377,8 +377,8 @@ mod tests {
             label.carrier_recovered()
         );
 
-        // И они действительно РАЗНЫЕ — иначе равенства выше держались бы на
-        // одной и той же строке и не значили бы ничего.
+        // And they really ARE different — otherwise the equalities above would rest on
+        // the same line and would mean nothing.
         let never = carrier_phrase(&label, CarrierEvent::NeverHeard);
         let lost = carrier_phrase(&label, CarrierEvent::Lost);
         let back = carrier_phrase(&label, CarrierEvent::Recovered);
@@ -387,20 +387,22 @@ mod tests {
         assert_ne!(never, back);
     }
 
-    /// `IFACE-AUTO-REVERSE-PORT`, ради чего всё: реверс обязан уходить на
-    /// `discovery_port + 1` — туда, где эталон его слушает, — и обязан НЕ
-    /// уходить на `discovery_port`, где эталон глух (свой multicast-сокет он
-    /// биндит на multicast-адрес, `AutoInterface.py:290-296`).
+    /// `IFACE-AUTO-REVERSE-PORT`, the whole point: the reverse must go to
+    /// `discovery_port + 1` — where the reference listens for it — and must NOT
+    /// go to `discovery_port`, where the reference is deaf (it binds its own multicast socket
+    /// to the multicast address, `AutoInterface.py:290-296`).
     ///
-    /// Различитель ловит ИМЕННО порт, а не факт отправки: приёмников два, и
-    /// требуются оба исхода сразу — на боевом токен пришёл, на ловушке за то
-    /// же время не пришло ничего. «Отправка была» на этой сцене не зеленит
-    /// ничего сама по себе: датаграмма, ушедшая не туда, красит вторую
-    /// половину, а не ушедшая вовсе — первую.
+    /// The discriminator catches exactly the PORT, not the fact of sending: there are two
+    /// receivers, and
+    /// both outcomes are required at once — the token arrived on the production one, and on
+    /// the trap in the same
+    /// time nothing arrived. "The send happened" does not turn this scene green by itself:
+    /// a datagram that went to the wrong place colours the second
+    /// half, not one that was not sent at all — the first.
     ///
-    /// Приёмник тут не самодельный, а боевой [`build_unicast_socket`] —
-    /// иначе «куда шлём» и «где слушаем» остались бы двумя утверждениями под
-    /// раздельной охраной, а шов между ними без охраны.
+    /// The receiver here is not homemade but the production [`build_unicast_socket`] —
+    /// otherwise "where we send" and "where we listen" would remain two claims under
+    /// separate guards, and the seam between them without a guard.
     #[tokio::test]
     async fn a_reverse_announce_lands_on_the_unicast_port_and_never_on_the_discovery_port() {
         let (decoy, listener, base) = decoy_and_listener().await;
@@ -421,7 +423,7 @@ mod tests {
             "заготовка: отправка обязана удаться, иначе сцена ничего не проверяет"
         );
 
-        // Половина первая: пришло на `base + 1`, и это наш токен, а не мусор.
+        // First half: it arrived on `base + 1`, and it is our token, not garbage.
         let mut buf = [0u8; PEERING_HASH_LEN];
         let (n, _) = tokio::time::timeout(Duration::from_secs(2), listener.recv_from(&mut buf))
             .await
@@ -434,7 +436,7 @@ mod tests {
             "реверс несёт токен НАШЕГО адреса"
         );
 
-        // Половина вторая: на `base` за то же время не прилетело ничего.
+        // Second half: nothing arrived on `base` in the same time.
         let mut stray = [0u8; PEERING_HASH_LEN];
         let idle =
             tokio::time::timeout(Duration::from_millis(300), decoy.recv_from(&mut stray)).await;
@@ -444,8 +446,8 @@ mod tests {
         );
     }
 
-    /// Обратная половина того же: `discovery_port` подставлен на границу, где
-    /// следующего порта не существует. Отправки быть не должно, и падать тоже.
+    /// The reverse half of the same: `discovery_port` is set at the boundary, where
+    /// the next port does not exist. There must be no send, and no panic either.
     #[tokio::test]
     async fn a_reverse_announce_refuses_the_port_that_has_no_successor() {
         assert_eq!(reverse_dest(Ipv6Addr::LOCALHOST, 0, u16::MAX), None);
@@ -462,7 +464,7 @@ mod tests {
         assert!(delivered.is_empty(), "отправлять было некуда");
     }
 
-    /// Дефолтная сцена, названная числом: от 29716 реверс идёт на 29717.
+    /// The default scene, named by number: from 29716 the reverse goes to 29717.
     #[test]
     fn the_default_reverse_destination_is_the_reference_unicast_port() {
         let dest = reverse_dest("fe80::2".parse().unwrap(), 3, DEFAULT_DISCOVERY_PORT)
@@ -474,11 +476,12 @@ mod tests {
         assert_eq!(v6.scope_id(), 3, "link-local без scope_id никуда не уедет");
     }
 
-    /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: у двух интерфейсов свои link-local
-    /// адреса, и цель, услышанная на интерфейсе A, обязана получить токен
-    /// АДРЕСА A — перепутать с адресом B значит слать заведомо невалидный для
-    /// приёмной стороны кадр (та сверяет hash с адресом ОТПРАВИТЕЛЯ датаграммы,
-    /// а не с содержимым). Pure function: a loopback bench cannot address a
+    /// `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: two interfaces have their own link-local
+    /// addresses, and a target heard on interface A must receive the token
+    /// of address A — mixing it up with address B means sending a frame that is certainly
+    /// invalid for
+    /// the receiving side (it checks the hash against the address of the datagram's SENDER,
+    /// not the content). Pure function: a loopback bench cannot address a
     /// link-local target; the end-to-end half is the netns scene.
     #[test]
     fn a_reverse_announce_carries_our_address_on_the_targets_own_interface() {
@@ -508,13 +511,13 @@ mod tests {
         );
     }
 
-    /// Токен реверса зависит от НАШЕГО адреса и ни от чего больше.
+    /// The reverse token depends on OUR address and nothing else.
     ///
-    /// Прежняя формулировка (`reverse_hash_for(group_id, peer_addr)`) зашивала
-    /// hash получателя, и такой кадр приёмная сторона обязана была отбросить —
-    /// см. контрфакт `discovery::tests::
-    /// a_peering_token_is_accepted_only_when_it_names_its_own_sender`. Страховка
-    /// от асимметричной слышимости не работала вовсе и молча.
+    /// The former wording (`reverse_hash_for(group_id, peer_addr)`) baked in
+    /// the receiver's hash, and the receiving side had to discard such a frame —
+    /// see the counter-factual `discovery::tests::
+    /// a_peering_token_is_accepted_only_when_it_names_its_own_sender`. The safeguard
+    /// against asymmetric hearing did not work at all, and silently so.
     #[test]
     fn a_reverse_announce_carries_the_token_of_our_own_address() {
         let ours: Ipv6Addr = "fe80::1".parse().unwrap();
@@ -525,8 +528,8 @@ mod tests {
         assert_eq!(hex::encode(token), expected);
         assert_eq!(token.len(), PEERING_HASH_LEN);
 
-        // И он отличается от токена получателя — ровно поэтому старый реверс
-        // гарантированно не проходил валидацию.
+        // And it differs from the receiver's token — exactly why the old reverse
+        // was guaranteed not to pass validation.
         let peers_token = own_announce_token(b"reticulum", "fe80::2".parse().unwrap());
         assert_ne!(token, peers_token);
     }
