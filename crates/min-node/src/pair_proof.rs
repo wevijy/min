@@ -801,7 +801,7 @@ mod tests {
         assert_eq!(proofs.unproven(&PEER), 0);
     }
 
-    /// TASK-170 (е′): a group message to 1100 members waits for 1100
+    /// TASK-170 (e′): a group message to 1100 members waits for 1100
     /// proofs, and its plaintext is one payload shared by all: neither cap
     /// is touched, and the byte ceiling counts the plaintext once.
     #[test]

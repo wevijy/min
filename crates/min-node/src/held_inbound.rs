@@ -1,34 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящие, придержанные до привязки
-//! отправителя.
+//! `A5-OPPORTUNISTIC-HOLD-LIMITS`: incoming messages held until the sender is bound
+//! to the sender.
 //!
-//! Приём придерживает сообщение, когда отправителя нечем проверить: его
-//! подпись сверяется через `lxmf_source_hash`, а тот выводится из ПОЛНОЙ
-//! identity, которой у нас ещё нет. Отпустить придержанное можно только после
-//! `PqBundleBound` — тогда сообщение разбирается заново
+//! Reception holds a message when there is nothing to verify the sender with: its
+//! signature is checked via `lxmf_source_hash`, which is derived from the FULL
+//! identity we do not have yet. A held message can be released only after
+//! `PqBundleBound` — then the message is parsed again
 //! (`A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`).
 //!
-//! Раньше это была голая `HashMap<адрес, Vec<u8>>` в `node_loop`, и у неё было
-//! три границы, ни одна из которых не называлась вслух:
+//! Previously this was a bare `HashMap<address, Vec<u8>>` in `node_loop`, and it had
+//! three limits, none of which was named aloud:
 //!
-//! 1. **глубина на отправителя = 1, и лишнее уничтожалось перезаписью.**
-//!    `insert` затирал придержанное молча. Число здесь не произвольное:
-//!    очередь отправителя к нам (`MAX_BLOCKED_SENDS_PER_PEER`) держит до
-//!    восьми и выпускает их ЗАЛПОМ в момент, когда он привязал нас.
-//!    Восемь пришедших подряд писем оставляли у нас одно — последнее, то есть
-//!    приглашение в группу проигрывало сообщению, которое без него не
-//!    открывается;
-//! 2. **потолок отправителей 64 без срока годности.** Занявший слот
-//!    незнакомец, который так и не покажет визитку, держал его до конца
-//!    процесса. Шестьдесят четыре таких — и приём переставал придерживать
-//!    ЧТО-ЛИБО от новых собеседников, без единой записи в логе;
-//! 3. **отказ был молчалив.** У симметричной очереди отправки отказ считается
-//!    и пишется (`QUEUE-1`/`QUEUE-3`), у приёма — нет: ноль в отчёте значил
-//!    «не видно», а не «не было».
+//! 1. **depth per sender = 1, and the excess was destroyed by overwriting.**
+//!    `insert` silently overwrote the held message. The number here is not arbitrary:
+//!    the sender's queue to us (`MAX_BLOCKED_SENDS_PER_PEER`) holds up to
+//!    eight and releases them ALL AT ONCE at the moment it has bound us.
+//!    Eight letters arriving in a row left us only one — the last, so a
+//!    group invitation lost to a message that cannot be opened without it
+//!    opened without it;
+//! 2. **a ceiling of 64 senders with no expiry.** A stranger who took a slot
+//!    and never showed a card kept it until the end of the process.
+//!    Sixty-four of those — and reception stopped holding ANYTHING
+//!    from new contacts, without a single entry in the log;
+//! 3. **the refusal was silent.** The symmetric send queue counts the refusal and
+//!    writes it down (`QUEUE-1`/`QUEUE-3`), reception does not: zero in the report meant
+//!    "not visible", not "did not happen".
 //!
-//! Все три границы теперь названы константами, отказ и срок годности —
-//! наблюдаемы, а порядок придержанного сохраняется (Welcome обязан
-//! разбираться раньше сообщения, которое им открывается).
+//! All three limits are now named constants, the refusal and the expiry are
+//! observable, and the order of held messages is preserved (a Welcome must be
+//! parsed before the message it opens).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -36,110 +36,110 @@ use std::time::Duration;
 use min_identity::ADDRESS_LEN;
 use tokio::time::Instant;
 
-/// Сколько отправителей одновременно могут ждать своего бандла. Каждая запись —
-/// расшифрованный LXMF (единицы КБ).
+/// How many senders may simultaneously wait for their bundle. Each entry is
+/// a decrypted LXMF (units of KB).
 pub const MAX_HELD_SENDERS: usize = 64;
 
-/// Глубина придержанного НА ОДНОГО отправителя.
+/// The depth of held messages PER SENDER.
 ///
-/// Величина не выбрана «с запасом», а взята с другого конца того же провода:
-/// `MAX_BLOCKED_SENDS_PER_PEER` = 8 — столько отправитель имеет право держать
-/// для нас, пока не сможет нас зашифровать, и все восемь он выпускает разом.
-/// Меньше здесь означало бы уничтожать то, что он законно накопил.
+/// The value is not chosen "with a margin" but taken from the other end of the same wire:
+/// `MAX_BLOCKED_SENDS_PER_PEER` = 8 — the number the sender is entitled to hold
+/// for us until it can encrypt to us, and it releases all eight at once.
+/// Less here would mean destroying what it legitimately accumulated.
 pub const MAX_HELD_PER_SENDER: usize = 8;
 
-/// Сколько ждём визитку отправителя, прежде чем признать придержанное
-/// потерянным.
+/// How long we wait for the sender's card before declaring the held message
+/// lost.
 ///
-/// Ждём мы именно визитку: пока о пире не известно ничего, тянуть бандл не с
-/// чего (`PqReadiness::Unknown` — нет ни адреса, ни core-ключа). Период
-/// собственных визиток по умолчанию — `DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`
-/// = 240 с, поэтому срок годности взят в две таких периода: одна потерянная
-/// визитка не должна стоить сообщения.
+/// We wait for the CARD specifically: while nothing is known about the peer, there is nothing
+/// to fetch the bundle from (`PqReadiness::Unknown` — no address, no core key). The period
+/// of our own cards by default is `DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`
+/// = 240 s, so the expiry is taken as two such periods: one lost
+/// card must not cost a message.
 pub const HELD_INBOUND_TTL: Duration = Duration::from_secs(480);
 
-/// Потолок ОДНОГО придержанного сообщения.
+/// The ceiling for ONE held message.
 ///
-/// Считать границу картой «отправители × глубина» было бы враньём, пока
-/// придерживается только одиночный пакет: у него тело и так ≤ ~470 Б
-/// (`ORIGINATOR_WIRE_MAX`). Но то же правило теперь стоит и на
-/// Resource-over-Link, а там тело — до `MAX_EFFICIENT_SIZE` = 1 МБ, и
-/// «64 × 8» превратилось бы в **512 МБ**, которые вправе занять кто угодно
-/// без единой проверенной подписи.
+/// Counting the limit as a map of "senders × depth" would be a lie while only a
+/// single packet is held: its body is already ≤ ~470 B
+/// (`ORIGINATOR_WIRE_MAX`). But the same rule now also applies to
+/// Resource-over-Link, where the body goes up to `MAX_EFFICIENT_SIZE` = 1 MB, and
+/// "64 × 8" would turn into **512 MB** that anyone may occupy
+/// without a single verified signature.
 ///
-/// 8 КБ — это всё, ради чего удержание существует (kp_req, Welcome, Commit,
-/// первое app-сообщение группы, первое 1-1 письмо), с запасом; вложение от
-/// неизвестного отправителя буферизовать мы не подписывались.
+/// 8 KB is all that holding exists for (kp_req, Welcome, Commit,
+/// the first app message of a group, the first 1-1 letter), with a margin; an attachment from
+/// an unknown sender we did not sign up to buffer.
 pub const MAX_HELD_WIRE: usize = 8 * 1024;
 
-/// Потолок ВСЕГО придержанного, поверх поштучных капов.
+/// The ceiling of ALL held messages, on top of the per-item caps.
 ///
-/// Без него `MAX_HELD_WIRE × MAX_HELD_SENDERS × MAX_HELD_PER_SENDER` = 4 МБ,
-/// и все четыре занимает поток незнакомцев. Мегабайт — это ~2000 первых
-/// контактов одиночными пакетами, то есть с многократным запасом над
-/// сценой, ради которой очередь заведена.
+/// Without it `MAX_HELD_WIRE × MAX_HELD_SENDERS × MAX_HELD_PER_SENDER` = 4 MB,
+/// and all four would be occupied by a stream of strangers. A megabyte is ~2000 first
+/// contacts as single packets, i.e. with a multiple margin over
+/// the scene for which the queue exists.
 pub const MAX_HELD_BYTES: usize = 1024 * 1024;
 
-/// `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE`: доля карты, доступная
-/// отправителям, чей адрес мы **не видели ни в одной визитке**.
+/// `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE`: the share of the map available to
+/// senders whose address we have **not seen in any card**.
 ///
-/// # Зачем доля, а не общий потолок
+/// # Why a share, not a common ceiling
 ///
-/// Ключ карты — `lxmf.source_hash`, прочитанный из wire'а, чью подпись
-/// проверить не удалось (именно поэтому и придерживаем). Значит ключ выбирает
-/// **отправитель**, и цена подделки нулевая: замер
-/// (`tests/held_inbound_forged_source_flood.rs`) — **64 различных ключа карты
-/// от ОДНОГО ключа атакующего**, 64 пакетами, без единой пересчитанной
-/// подписи; хватает знать наш адрес, а он в каждой визитке. После этого
-/// карта полна на `HELD_INBOUND_TTL` = 480 с, и лог узла сам называет цену:
-/// «входящее НЕ придержано — сообщение ПОТЕРЯНО».
+/// The map's key is `lxmf.source_hash`, read from the wire whose signature
+/// could not be verified (that is exactly why we hold it). So the key is chosen by the
+/// **sender**, and the cost of forgery is zero: the measurement
+/// (`tests/held_inbound_forged_source_flood.rs`) — **64 different map keys
+/// from ONE attacker key**, in 64 packets, without a single recomputed
+/// signature; it suffices to know our address, which is in every card. After this
+/// the map is full for `HELD_INBOUND_TTL` = 480 s, and the node's log names the price itself:
+/// "incoming NOT held — the message is LOST".
 ///
-/// # Что доля защищает, а что нет — честно
+/// # What the share protects and what it does not — honestly
 ///
-/// Различитель — **слышали ли мы визитку этого адреса и сходится ли подпись
-/// письма с её ключом** ([`sender_knowledge`]). Одного «путь есть» мало
-/// (TASK-196): адреса из нашей path table видит любой сосед, и поток писем с
-/// такими `source_hash` занимал бы долю известных; восемь подделок на адрес X
-/// выбирали бы глубину очереди X. Подпись LXMF — Ed25519 core-ключом, а он в
-/// визитке есть, так что подделка под известный адрес требует его закрытого
-/// ключа, а письмо с несошедшейся подписью не придерживается вовсе.
+/// The discriminator is **whether we heard this address's card and whether the signature**
+/// **of the letter matches its key** ([`sender_knowledge`]). "A path exists" alone is not enough
+/// (TASK-196): addresses from our path table are visible to any neighbour, and a stream of letters
+/// with such `source_hash` would occupy the share of known ones; eight forgeries per address X
+/// would choose the queue depth of X. The LXMF signature is Ed25519 with the core key, and it is in
+/// the card, so forging under a known address requires its private key,
+/// and a letter with a mismatched signature is not held at all.
 ///
-/// Отправитель, чей адрес нам **вовсе неизвестен**, этой долей не защищён, и
-/// защищён быть не может: от анонима его не отличает ничто. Строка лечится
-/// в той части, в какой лечится, — поток подделанных `source_hash` больше не
-/// съедает слоты тех, чью визитку мы слышали.
+/// A sender whose address is entirely UNKNOWN to us is not protected by this share, and
+/// cannot be protected: nothing distinguishes it from an anonymous one. The line is cured
+/// to the extent that it can be — a stream of forged `source_hash` no longer
+/// eats the slots of those whose card we heard.
 pub const MAX_HELD_UNKNOWN_SENDERS: usize = 48;
 
-/// Та же доля для байтового бюджета.
+/// The same share for the byte budget.
 ///
-/// Одних слотов мало: `hold` проверяет байты ПЕРВЫМ, и на Resource-плече
-/// (тело до [`MAX_HELD_WIRE`]) 128 сообщений выбирают весь
-/// [`MAX_HELD_BYTES`] раньше, чем кончатся 64 слота. Разделять поэтому надо
-/// обе оси, иначе вторая обходит первую.
+/// Slots alone are not enough: `hold` checks bytes FIRST, and on the Resource arm
+/// (body up to [`MAX_HELD_WIRE`]) 128 messages choose the whole
+/// [`MAX_HELD_BYTES`] before the 64 slots run out. So the two axes must be separated,
+/// otherwise the second bypasses the first.
 pub const MAX_HELD_UNKNOWN_BYTES: usize = MAX_HELD_BYTES / 4 * 3;
 
-/// Известен ли нам адрес отправителя — то есть слышали ли мы его визитку.
+/// Whether we know the sender's address — that is, whether we heard its card.
 ///
-/// Отдельный тип, а не `bool`: у вызывающего рядом стоят другие булевы флаги
-/// («придержать», «проверен»), и перепутанный аргумент компилятор не поймал
-/// бы (страж, привязанный не к той
-/// половине).
+/// A separate type, not a `bool`: the caller has other boolean flags next to it
+/// ("hold", "verified"), and a swapped argument would not be caught by the compiler
+/// (a guard bound to the wrong
+/// half).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SenderKnowledge {
-    /// Путь к адресу есть: визитку этого отправителя мы слышали и проверили.
-    /// Не значит «проверен» — PQ-бандла у нас всё ещё нет, потому и держим.
+    /// A path to the address exists: we heard and verified this sender's card.
+    /// It does not mean "verified" — we still lack the PQ bundle, which is why we hold.
     PathKnown,
-    /// Об адресе не известно ничего. Ровно тот случай, в котором ключ карты
-    /// выбирает отправитель.
+    /// Nothing is known about the address. Exactly the case in which the map key
+    /// is chosen by the sender.
     Unknown,
-    /// TASK-196: ключ адреса известен из визитки, а подпись письма с ним не
-    /// сходится. Это подделка, и слота она не получает никакого.
+    /// TASK-196: the address key is known from the card, but the letter's signature with it does
+    /// not match. This is a forgery, and it gets no slot whatsoever.
     Forged,
 }
 
 impl SenderKnowledge {
-    /// Потолки, действующие для этого отправителя: `(отправителей, байт)`.
-    /// `None` — придерживать нельзя вовсе.
+    /// The ceilings in force for this sender: `(senders, bytes)`.
+    /// `None` — holding is not allowed at all.
     fn caps(self) -> Option<(usize, usize)> {
         match self {
             SenderKnowledge::PathKnown => Some((MAX_HELD_SENDERS, MAX_HELD_BYTES)),
@@ -149,12 +149,12 @@ impl SenderKnowledge {
     }
 }
 
-/// TASK-196: что мы знаем об отправителе придержанного письма `wire`.
+/// TASK-196: what we know about the sender of the held letter `wire`.
 ///
-/// Путь к `source` есть — подпись письма сверяется с core-ключом из визитки:
-/// сошлась — [`SenderKnowledge::PathKnown`], нет — [`SenderKnowledge::Forged`].
-/// Адрес тем самым к ключу не привязан (это делает только PQ-бандл), но
-/// выбрать чужой известный адрес ключом карты больше нельзя даром.
+/// A path to `source` exists: the letter's signature is checked against the card's core key:
+/// matches — [`SenderKnowledge::PathKnown`], does not — [`SenderKnowledge::Forged`].
+/// The address is thereby not bound to the key (only the PQ bundle does that), but
+/// one can no longer choose a foreign known address with the map key for free.
 pub fn sender_knowledge(
     table: &min_path::PathTable,
     source: &[u8; ADDRESS_LEN],
@@ -173,24 +173,24 @@ pub fn sender_knowledge(
     }
 }
 
-/// Что стало с попыткой придержать. Отличать отказы обязательно: «полна
-/// очередь этого отправителя» и «полна карта отправителей» лечатся разным, а
-/// одним счётчиком неразличимы (`QUEUE-1`).
+/// What happened to an attempt to hold. Distinguishing refusals is mandatory: "the queue
+/// of this sender is full" and "the map of senders is full" are cured differently, and
+/// one counter cannot tell them apart (`QUEUE-1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldOutcome {
-    /// Придержано.
+    /// Held.
     Held,
-    /// Отказ: у этого отправителя уже [`MAX_HELD_PER_SENDER`] придержанных.
+    /// Refused: this sender already has [`MAX_HELD_PER_SENDER`] held.
     RefusedDepth,
-    /// Отказ: карта держит уже [`MAX_HELD_SENDERS`] отправителей, а этот —
-    /// новый.
+    /// Refused: the map already holds [`MAX_HELD_SENDERS`] senders, and this one is
+    /// new.
     RefusedSenders,
-    /// Отказ: одно сообщение больше [`MAX_HELD_WIRE`] — вложение от
-    /// непроверяемого отправителя.
+    /// Refused: one message exceeds [`MAX_HELD_WIRE`] — an attachment from
+    /// an unverifiable sender.
     RefusedTooBig,
-    /// Отказ: суммарно придержано уже [`MAX_HELD_BYTES`].
+    /// Refused: the total held has already reached [`MAX_HELD_BYTES`].
     RefusedBytes,
-    /// Отказ: подпись не сходится с ключом из визитки адреса
+    /// Refused: the signature does not match the key from the address's card
     /// ([`SenderKnowledge::Forged`]).
     RefusedForged,
 }
@@ -198,25 +198,25 @@ pub enum HoldOutcome {
 #[derive(Debug)]
 struct HeldQueue {
     wires: Vec<Vec<u8>>,
-    /// Момент ПЕРВОГО придержанного этого отправителя. Срок годности считается
-    /// от него, а не от последнего: иначе поток от одного незнакомца продлевал
-    /// бы слот сам себе бесконечно.
+    /// The moment of the sender's FIRST held message. The expiry is counted
+    /// from it, not from the last: otherwise a stream from one stranger would extend
+    /// its slot to itself indefinitely.
     since: Instant,
 }
 
-/// Карта придержанных входящих.
+/// The map of held incoming messages.
 #[derive(Debug, Default)]
 pub struct HeldInbound {
     by_sender: HashMap<[u8; ADDRESS_LEN], HeldQueue>,
 }
 
 impl HeldInbound {
-    /// Придержать `wire` от `sender`.
+    /// Hold `wire` from `sender`.
     ///
-    /// При переполнении ОТКАЗЫВАЕМ, а не вытесняем — ни на уровне отправителя,
-    /// ни на уровне карты. Вытеснение меняло бы уже принятое в работу
-    /// сообщение на ещё не принятое, и под потоком незнакомцев приём вырождался
-    /// бы в «доходит только последнее».
+    /// On overflow we REFUSE, we do not evict — neither at the sender level
+    /// nor at the map level. Eviction would change a message already taken into work
+    /// into one not yet taken, and under a stream of strangers reception would degenerate into
+    /// "only the last one arrives".
     pub fn hold(
         &mut self,
         sender: [u8; ADDRESS_LEN],
@@ -224,9 +224,9 @@ impl HeldInbound {
         now: Instant,
         known: SenderKnowledge,
     ) -> HoldOutcome {
-        // `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE`: потолки — не одни на всех.
-        // Ключ карты выбирает отправитель, поэтому тому, о чьём адресе не
-        // известно ничего, доступна лишь ДОЛЯ обеих осей.
+        // `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE`: the ceilings are not one-for-all.
+        // The map key is chosen by the sender, so the one whose address
+        // is unknown has access only to a SHARE of both axes.
         let Some((sender_cap, byte_cap)) = known.caps() else {
             return HoldOutcome::RefusedForged;
         };
@@ -260,25 +260,25 @@ impl HeldInbound {
         }
     }
 
-    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: вернуть очередь отправителя из
-    /// долговечного зеркала при подъёме узла.
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: restore a sender's queue from the
+    /// durable mirror on node startup.
     ///
-    /// Отдельный вход, а не [`Self::hold`] в цикле, по двум причинам, и обе
-    /// молчаливые:
+    /// A separate entry point, not [`Self::hold`] in a loop, for two reasons, and both are
+    /// silent:
     ///
-    /// * `hold` датирует слот МОМЕНТОМ ВЫЗОВА — восстановление через него
-    ///   дарило бы пережившей рестарт очереди полный срок годности заново, и
-    ///   «пережило рестарт» стало бы неотличимо от «живёт вечно, если узел
-    ///   перезапускают чаще `HELD_INBOUND_TTL`»;
-    /// * отказ `hold` — это событие о ВХОДЯЩЕМ потоке, и вызывающий считает
-    ///   его в `note_held_inbound_refused`. Отказ на подъёме входящим потоком
-    ///   не является: посчитанный тем же счётчиком, он выдал бы «нас завалили
-    ///   незнакомцы» за «спул накопился за прошлые жизни процесса».
+    /// * `hold` dates the slot to the MOMENT OF THE CALL — restoring through it would
+    ///   grant a queue that survived a restart a full expiry again, and
+    ///   "survived a restart" would become indistinguishable from "lives forever if the node is
+    ///   restarted more often than `HELD_INBOUND_TTL`";
+    /// * a refusal by `hold` is an event about the INCOMING stream, and the caller counts
+    ///   it in `note_held_inbound_refused`. A refusal on startup is not an incoming-stream
+    ///   event: counted by the same counter, it would report "strangers flooded us" as
+    ///   "the spool accumulated over past process lives".
     ///
-    /// Потолки соблюдаются те же, что на приёме: лишнее ОТБРАСЫВАЕТСЯ, а не
-    /// вытесняет уже принятое. Возвращает, сколько сообщений реально легло, —
-    /// и это число не для отчёта: им вызывающий усекает зеркало до ровно того
-    /// префикса, что оказался в ОЗУ.
+    /// The same ceilings apply as at reception: the excess is DISCARDED, not
+    /// evicting what was already accepted. Returns how many messages actually landed —
+    /// and this number is not for a report: the caller uses it to trim the mirror to exactly the
+    /// prefix that ended up in RAM.
     pub fn restore(
         &mut self,
         sender: [u8; ADDRESS_LEN],
@@ -291,33 +291,34 @@ impl HeldInbound {
         if self.by_sender.len() >= MAX_HELD_SENDERS {
             return 0;
         }
-        // На первой не влезшей записи ОСТАНАВЛИВАЕМСЯ, а не перескакиваем её.
-        // Перескок оставил бы подмножество вместо начала, и зеркало стало бы
-        // нечем усечь: `held_inbound_trim_sender` умеет «оставить первые N по
-        // `id`», а «оставить вот эти пять из восьми» не умеет ни один
-        // `DELETE`, которому не передали список.
+        // On the first entry that does not fit we STOP, and do not jump over it.
+        // A jump would leave a subset instead of a beginning, and the mirror would become
+        // impossible to trim: `held_inbound_trim_sender` can "keep the first N by
+        // `id`", but "keep these five out of eight" is something no `DELETE` can do
+        // without being handed a list.
         //
-        // Цена остановки — НЕ отсрочка. Вызывающий усекает зеркало до ровно
-        // того префикса, что лёг в ОЗУ, поэтому хвост удаляется НАВСЕГДА, а не
-        // ждёт следующего подъёма. Разложим, где это правильно, а где размен:
+        // The cost of stopping is NOT a deferral. The caller trims the mirror to exactly the
+        // prefix that landed in RAM, so the tail is deleted FOREVER, not
+        // waiting for the next startup. Let us lay out where this is right and where it is a
+        // trade-off:
         //
-        // * `kept.len() >= MAX_HELD_PER_SENDER` — отказ структурный и совпадает
-        //   с потолком на приёме: сверх восьми этот отправитель и так не имел
-        //   бы права придержать. Удалять правильно;
-        // * `wire.len() > MAX_HELD_WIRE` — отказ постоянный: эта запись не
-        //   поднимется никогда, сколько раз узел ни перезапусти. Удалять её
-        //   правильно; мелкие ПОСЛЕ неё — чистая потеря, и она принята ради
-        //   того, чтобы остаток оставался префиксом;
-        // * бюджет `MAX_HELD_BYTES` исчерпан — отказ ТРАНЗИЕНТНЫЙ и зависит от
-        //   порядка загрузки: при меньшем числе отправителей ровно эти записи
-        //   влезли бы. Здесь удаление теряет то, что при другой раскладке
-        //   уцелело бы.
+        // * `kept.len() >= MAX_HELD_PER_SENDER` — a structural refusal that coincides
+        //   with the ceiling on reception: beyond eight this sender would not have had
+        //   the right to hold anyway. Deleting is right;
+        // * `wire.len() > MAX_HELD_WIRE` — a permanent refusal: this entry will never
+        //   come up, however many times the node is restarted. Deleting it is
+        //   right; the small ones AFTER it are pure loss, accepted in order that
+        //   the remainder stays a prefix;
+        // * the `MAX_HELD_BYTES` budget is exhausted — a TRANSIENT refusal that depends on
+        //   the load order: with fewer senders exactly these entries
+        //   would fit. Here deletion loses what under another arrangement
+        //   would have survived.
         //
-        // Третий подслучай оставлен как названный размен, а не как дефект:
-        // лечение (второй проход по остатку либо порядок загрузки, при котором
-        // бюджет тратится предсказуемо) стоит дороже самого исхода, а
-        // незамеренным класть его сюда значило бы обменять одно молчаливое
-        // свойство на другое.
+        // The third sub-case is left as a named trade-off, not as a defect:
+        // the cure (a second pass over the remainder, or a load order under which
+        // the budget is spent predictably) costs more than the outcome itself, and
+        // recording it unmeasured here would mean trading one silent
+        // property for another.
         let mut budget = MAX_HELD_BYTES.saturating_sub(self.bytes());
         let mut kept: Vec<Vec<u8>> = Vec::new();
         for wire in wires {
@@ -339,7 +340,7 @@ impl HeldInbound {
         n
     }
 
-    /// Забрать всё придержанное от `sender` в порядке поступления.
+    /// Take everything held from `sender` in arrival order.
     pub fn take(&mut self, sender: &[u8; ADDRESS_LEN]) -> Vec<Vec<u8>> {
         self.by_sender
             .remove(sender)
@@ -347,24 +348,24 @@ impl HeldInbound {
             .unwrap_or_default()
     }
 
-    /// Отправители, чьи сообщения ждут привязки. Нужны двигателю: пока о пире
-    /// не было известно ничего, подтяжку запустить было не с чего, и повторить
-    /// попытку обязан кто-то, кроме самого приёма.
+    /// The senders whose messages await binding. The engine needs them: while nothing
+    /// was known about the peer, there was nothing to start the fetch from, and someone other than
+    /// the reception itself must retry.
     pub fn senders(&self) -> Vec<[u8; ADDRESS_LEN]> {
         self.by_sender.keys().copied().collect()
     }
 
     /// When `sender`'s first held message came: how long its bundle has
-    /// been waited for (TASK-170 (е), the stall that sends the wait on to
+    /// been waited for (TASK-170 (e), the stall that sends the wait on to
     /// the storage node).
     pub fn since(&self, sender: &[u8; ADDRESS_LEN]) -> Option<Instant> {
         self.by_sender.get(sender).map(|q| q.since)
     }
 
-    /// Выбросить придержанное, чей срок годности вышел. Возвращает
-    /// `(отправитель, сколько сообщений выброшено)` — счётчик СООБЩЕНИЙ, а не
-    /// отправителей: «истёк один слот» и «истёк один слот с восемью письмами»
-    /// иначе неразличимы.
+    /// Discard the held messages whose expiry has passed. Returns
+    /// `(sender, how many messages were discarded)` — a counter of MESSAGES, not
+    /// senders: "one slot expired" and "one slot with eight letters expired"
+    /// would otherwise be indistinguishable.
     pub fn expire(&mut self, now: Instant, ttl: Duration) -> Vec<([u8; ADDRESS_LEN], usize)> {
         let dead: Vec<[u8; ADDRESS_LEN]> = self
             .by_sender
@@ -377,15 +378,15 @@ impl HeldInbound {
             .collect()
     }
 
-    /// Сколько отправителей сейчас в карте.
+    /// How many senders are now in the map.
     pub fn len(&self) -> usize {
         self.by_sender.len()
     }
 
-    /// Сколько байт придержано суммарно. Считается обходом, а не полем-
-    /// аккумулятором: карта мала по построению (≤ 64 × 8), а расходящийся
-    /// счётчик — это тот же класс ошибок, из-за которого пишется вся эта
-    /// единица.
+    /// How many bytes are held in total. Computed by a walk, not as a field-
+    /// accumulator: the map is small by construction (≤ 64 × 8), and a diverging
+    /// counter is the same class of error this whole unit is written to catch;
+    /// so the sum is recomputed.
     pub fn bytes(&self) -> usize {
         self.by_sender
             .values()
@@ -407,9 +408,9 @@ mod tests {
         [n; ADDRESS_LEN]
     }
 
-    /// До этого слайса второе письмо от того же незнакомца ЗАТИРАЛО первое
-    /// (`insert` по одному ключу), и порядок был обратный смыслу: приглашение
-    /// в группу проигрывало сообщению, которое без него не открывается.
+    /// Before this slice a second letter from the same stranger OVERWROTE the first
+    /// (`insert` by one key), and the order was the reverse of the intent: an invitation
+    /// to a group lost to a message which cannot be opened without it.
     #[test]
     fn a_second_message_no_longer_erases_the_first() {
         let mut held = HeldInbound::default();
@@ -430,10 +431,10 @@ mod tests {
         assert!(held.is_empty(), "забранное не остаётся в карте");
     }
 
-    /// Подъём соблюдает потолок глубины и возвращает ЧИСЛО легших: им
-    /// вызывающий усекает зеркало. Возврат проверяется вместе с содержимым —
-    /// `restore`, положивший восемь и сказавший «двенадцать», оставил бы в
-    /// зеркале четыре записи, которых нет в ОЗУ.
+    /// Startup respects the depth ceiling and returns the NUMBER that landed: the caller
+    /// trims the mirror by it. The return value is checked together with the contents —
+    /// `restore`, which took in eight and reported "twelve", would leave in the
+    /// mirror four entries that are not in RAM.
     #[test]
     fn restore_keeps_a_prefix_and_reports_its_length() {
         let mut held = HeldInbound::default();
@@ -452,9 +453,9 @@ mod tests {
         );
     }
 
-    /// Не влезшее по байтовому бюджету ОБРЫВАЕТ очередь, а не пропускается:
-    /// иначе оставленное было бы подмножеством. Контроль — первая запись,
-    /// которая влезть обязана.
+    /// An entry that does not fit the byte budget ABORTS the queue rather than being skipped:
+    /// otherwise what was kept would be a subset. The control — the first entry,
+    /// which must fit.
     #[test]
     fn restore_stops_at_the_first_wire_that_does_not_fit() {
         let mut held = HeldInbound::default();
@@ -468,9 +469,9 @@ mod tests {
         assert_eq!(held.take(&addr(1)), vec![b"small".to_vec()]);
     }
 
-    /// Возраст восстановленной очереди — ЕЁ, а не момента подъёма. Иначе
-    /// «пережила рестарт» стало бы неотличимо от «живёт вечно, если узел
-    /// перезапускают чаще срока годности».
+    /// The age of the restored queue is ITS OWN, not the moment of startup. Otherwise
+    /// "survived a restart" would be indistinguishable from "lives forever if the node is
+    /// restarted more often than its expiry".
     #[test]
     fn restore_does_not_reset_the_expiry_clock() {
         let mut held = HeldInbound::default();
@@ -485,8 +486,8 @@ mod tests {
         );
     }
 
-    /// Залп отправителя — ровно `MAX_BLOCKED_SENDS_PER_PEER`, поэтому влезать
-    /// обязаны все восемь, а девятое — осознанный отказ, а не перезапись.
+    /// A sender's burst is exactly `MAX_BLOCKED_SENDS_PER_PEER`, so ALL eight must fit,
+    /// and the ninth is a deliberate refusal, not an overwrite.
     #[test]
     fn the_whole_senders_burst_fits_and_the_ninth_is_refused() {
         let mut held = HeldInbound::default();
@@ -507,12 +508,12 @@ mod tests {
         assert_eq!(taken[0], vec![0], "отказ не тронул уже придержанное");
     }
 
-    /// Контрольная рука к потолку отправителей: он обязан отказывать НОВОМУ,
-    /// но не тому, кто уже в карте, — иначе «карта полна» читалось бы как
-    /// «приём умер целиком».
+    /// A control arm for the senders' ceiling: it must refuse a NEW one,
+    /// but not the one already in the map — otherwise "the map is full" would read as
+    /// "reception died entirely".
     ///
-    /// Плечо `PathKnown` — это потолок КАРТЫ целиком; долю неизвестных
-    /// проверяет `tests/held_inbound_forged_source_flood.rs`.
+    /// The `PathKnown` arm is the ceiling of the WHOLE map; the share of unknowns
+    /// is checked by `tests/held_inbound_forged_source_flood.rs`.
     #[test]
     fn the_sender_cap_refuses_a_newcomer_but_not_a_held_one() {
         let mut held = HeldInbound::default();
@@ -535,13 +536,13 @@ mod tests {
         assert_eq!(held.len(), MAX_HELD_SENDERS);
     }
 
-    /// Тот самый тупик: незнакомец, который так и не показал визитку, держал
-    /// слот до конца процесса. Достаточно занять долю незнакомцев — и приём
-    /// переставал придерживать что-либо от новых собеседников НАВСЕГДА.
+    /// That very dead end: a stranger who never showed a card held a
+    /// slot until the end of the process. It is enough to occupy the share of strangers, and
+    /// stopped holding anything from new contacts FOREVER.
     ///
-    /// Рука мерит именно долю неизвестных: доля и есть то, что забивает поток
-    /// с подделанным `source_hash`, а срок годности — единственное, что её
-    /// освобождает.
+    /// The arm measures exactly the share of unknowns: the share is what fills up the stream
+    /// with a forged `source_hash`, and the expiry is the only thing that
+    /// releases it.
     #[test]
     fn a_sender_who_never_shows_up_stops_holding_the_slot() {
         let mut held = HeldInbound::default();
@@ -570,8 +571,8 @@ mod tests {
         );
     }
 
-    /// Срок годности считается от ПЕРВОГО придержанного: иначе поток от одного
-    /// незнакомца продлевал бы себе слот бесконечно.
+    /// The expiry is counted from the FIRST held message: otherwise a stream from one
+    /// stranger would extend its slot to itself indefinitely.
     #[test]
     fn the_deadline_is_measured_from_the_first_message_not_the_last() {
         let mut held = HeldInbound::default();
@@ -591,10 +592,10 @@ mod tests {
         );
     }
 
-    /// Правило удержания теперь стоит и на Resource-over-Link, а там тело —
-    /// до мегабайта. Без поштучного потолка «64 отправителя × 8» означало бы
-    /// **512 МБ**, которые вправе занять кто угодно без единой проверенной
-    /// подписи.
+    /// The rule of holding now also applies to Resource-over-Link, where the body
+    /// is up to a megabyte. Without a per-item ceiling, "64 senders × 8" would mean
+    /// **512 MB** that anyone may occupy without a single verified
+    /// signature.
     #[test]
     fn an_attachment_sized_body_from_a_stranger_is_not_buffered() {
         let mut held = HeldInbound::default();
@@ -609,8 +610,8 @@ mod tests {
             HoldOutcome::RefusedTooBig
         );
         assert!(held.is_empty());
-        // Контроль: ровно потолок — влезает. Иначе тест мерил бы «не держим
-        // ничего», а не «не держим вложения».
+        // A control: exactly the ceiling — it fits. Otherwise the test would measure "we hold
+        // nothing", not "we do not hold attachments".
         assert_eq!(
             held.hold(
                 addr(1),
@@ -623,11 +624,11 @@ mod tests {
         assert_eq!(held.bytes(), MAX_HELD_WIRE);
     }
 
-    /// Поштучного потолка мало: `MAX_HELD_WIRE × 64 × 8` = 4 МБ заявки против
-    /// мегабайта бюджета.
+    /// The per-item ceiling is not enough: `MAX_HELD_WIRE × 64 × 8` = 4 MB of claim against
+    /// a megabyte of budget.
     ///
-    /// Плечо `PathKnown` — бюджет КАРТЫ целиком; долю неизвестных (3/4)
-    /// проверяет `tests/held_inbound_forged_source_flood.rs`.
+    /// The `PathKnown` arm is the budget of the WHOLE map; the share of unknowns (3/4)
+    /// is checked by `tests/held_inbound_forged_source_flood.rs`.
     #[test]
     fn the_whole_map_has_a_byte_budget_too() {
         let mut held = HeldInbound::default();
@@ -663,8 +664,8 @@ mod tests {
         );
     }
 
-    /// Двигателю нужен список тех, по кому подтяжку ещё не с чего было
-    /// запустить.
+    /// The engine needs the list of those for whom there was not yet anything to start
+    /// the fetch from.
     #[test]
     fn senders_lists_everyone_waiting() {
         let mut held = HeldInbound::default();

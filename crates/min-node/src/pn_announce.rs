@@ -1,82 +1,82 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PKT-F10d` **G6**: announce propagation-ноды несёт её собственные поля,
-//! а не профиль пользователя.
+//! `PKT-F10d` **G6**: the announce of a propagation node carries its own fields,
+//! not the user's profile.
 //!
-//! Порт `LXMRouter.get_propagation_node_app_data` (`LXMF/LXMRouter.py:306-318`)
-//! и валидатора `pn_announce_data_is_valid` (`LXMF/LXMF.py:191-216`).
+//! A port of `LXMRouter.get_propagation_node_app_data` (`LXMF/LXMRouter.py:306-318`)
+//! and of the validator `pn_announce_data_is_valid` (`LXMF/LXMF.py:191-216`).
 //!
-//! # Зачем
+//! # Why
 //!
-//! До этого propagation-destination анонсился с тем же `app_data`, что и
-//! delivery — [`crate::profile::encode`] (имя + статус + ML-KEM пре-ключ).
-//! Следствия, все три из находки G6:
-//! 1. узел не мог сказать «я больше не пропагирую» — клиенты слали бы в него
-//!    до тайм-аута;
-//! 2. **стоимость штампа клиенту не сообщалась**: он брал её из своего
-//!    конфига, и нода, поднявшая цену, молча отвергала старых клиентов
-//!    (`PKT-F10b`, §«Чего это НЕ закрывает»);
-//! 3. имени у узла не было, поэтому адрес приходилось вбивать hex'ом руками.
+//! Until now the propagation destination was announced with the same `app_data` as
+//! delivery — [`crate::profile::encode`] (name + status + ML-KEM pre-key).
+//! Consequences, all three from finding G6:
+//! 1. the node could not say "I no longer propagate" — clients would send to it
+//!    until the timeout;
+//! 2. **the stamp cost was not communicated to the client**: it took it from its own
+//!    config, and a node that raised the price silently rejected old clients
+//!    (`PKT-F10b`, §"What this does NOT close");
+//! 3. the node had no name, so the address had to be typed in by hand as hex.
 //!
-//! # Какие поля взяты, а какие нет
+//! # Which fields are taken and which are not
 //!
-//! LXMF публикует семь полей. Взяты три с половиной: **флаг работы**,
-//! **timebase**, **стоимость штампа** и **имя** (метаданные).
+//! LXMF publishes seven fields. Three and a half are taken: **the work flag**,
+//! **timebase**, **stamp cost** and **name** (metadata).
 //!
-//! Не взяты намеренно:
-//! - `propagation_per_transfer_limit` / `propagation_per_sync_limit` — мы их
-//!   **не соблюдаем** (остаток §G4: вход ограничен только размером одного
-//!   Resource). Объявлять потолок, которого нода не держит, — врать клиенту
-//!   тем же способом, каким врал `enforce_stamps` до `PKT-F10`.
-//! - `stamp_cost_flexibility` и `peering_cost` — у нас нет ни допуска по
-//!   гибкости (валидатор сравнивает с одним числом), ни пиринга (§G3).
-//!   Появятся вместе с механизмами, а не до них.
-//! - legacy-флаг LXMF (`data[0] = False`) — нам нечего им переключать.
+//! Deliberately not taken:
+//! - `propagation_per_transfer_limit` / `propagation_per_sync_limit` — we
+//!   **do not enforce** them (remainder of §G4: input is limited only by the size of one
+//!   Resource). Announcing a ceiling the node does not hold is lying to the client
+//!   in the same way `enforce_stamps` lied before `PKT-F10`.
+//! - `stamp_cost_flexibility` and `peering_cost` — we have neither a tolerance on
+//!   flexibility (the validator compares against a single number), nor peering (§G3).
+//!   They will appear together with the mechanisms, not before them.
+//! - the legacy LXMF flag (`data[0] = False`) — we have nothing to switch with it.
 //!
-//! # Формат (константы — целочисленные литералы)
+//! # Format (constants are integer literals)
 //!
 //! ```text
-//! [0]      0x03            тег PN-app_data (0x01/0x02 заняты profile v1/v2)
-//! [1]      flags           бит 0 = propagation включён; остальные 0
-//! [2..10]  u64 BE          timebase, unix-секунды часов узла
-//! [10..14] u32 BE          stamp_cost — стоимость PoW в битах
-//! [14..16] u16 BE          длина имени
+//! [0]      0x03            tag of PN-app_data (0x01/0x02 are taken by profile v1/v2)
+//! [1]      flags           bit 0 = propagation enabled; the rest 0
+//! [2..10]  u64 BE          timebase, unix seconds of the node's clock
+//! [10..14] u32 BE          stamp_cost — PoW cost in bits
+//! [14..16] u16 BE          length of the name
 //! [16..]   name            UTF-8, ≤ MAX_NODE_NAME_BYTES
 //! ```
 //!
-//! Тег `0x03` выбран так, чтобы [`crate::profile::decode`] отличал PN-визитку
-//! от профиля и не превращал её в «имя контакта» из мусорных байт.
+//! Tag `0x03` is chosen so that [`crate::profile::decode`] tells a PN card
+//! apart from a profile and does not turn it into a "contact name" from garbage bytes.
 
-/// Тег PN-`app_data`. Продолжает нумерацию [`crate::profile`] (`0x01` — profile
-/// v1, `0x02` — v2), поэтому один байт разводит все три формата.
+/// Tag of PN `app_data`. It continues the numbering of [`crate::profile`] (`0x01` — profile
+/// v1, `0x02` — v2), so a single byte separates all three formats.
 pub const PN_APP_DATA_TAG: u8 = 0x03;
 
-/// Бит «узел принимает и хранит чужую почту». Ноль ⇒ клиент не должен туда
-/// заливать (порт `node_state` из `LXMRouter.py:308`).
+/// Bit "the node accepts and stores others' mail". Zero ⇒ the client must not
+/// upload there (port of `node_state` from `LXMRouter.py:308`).
 const FLAG_PROPAGATION_ENABLED: u8 = 0x01;
 
-/// Потолок имени узла в байтах (зеркало `profile::MAX_NAME_BYTES`).
+/// Ceiling on the node name in bytes (mirror of `profile::MAX_NAME_BYTES`).
 const MAX_NODE_NAME_BYTES: usize = 128;
 
-/// Минимальная длина PN-визитки: тег + флаги + timebase + cost + len имени.
+/// Minimum length of a PN card: tag + flags + timebase + cost + name length.
 const PN_MIN_LEN: usize = 1 + 1 + 8 + 4 + 2;
 
-/// Разобранная визитка propagation-ноды.
+/// A parsed card of a propagation node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PnAnnounce {
-    /// Узел принимает почту прямо сейчас. `false` ⇒ не заливать.
+    /// The node accepts mail right now. `false` ⇒ do not upload.
     pub enabled: bool,
-    /// Unix-секунды часов узла на момент выпуска визитки.
+    /// Unix seconds of the node's clock at the moment the card was issued.
     pub timebase: u64,
-    /// Стоимость PoW в битах, которую узел требует за заливку
-    /// (`config.propagation.stamp_cost`). Клиент обязан платить **её**, а не
-    /// своё локальное число.
+    /// PoW cost in bits that the node requires for an upload
+    /// (`config.propagation.stamp_cost`). The client must pay **that**, and not
+    /// its own local number.
     pub stamp_cost: u32,
-    /// Имя узла для UI. Может быть пустым.
+    /// Node name for the UI. May be empty.
     pub name: String,
 }
 
-/// Обрезать по char-boundary (копия приёма из [`crate::profile`] — обе
-/// функции локальны своим форматам, общий helper связал бы два wire-модуля).
+/// Truncate at a char boundary (a copy of the approach from [`crate::profile`] — both
+/// functions are local to their own formats; a shared helper would couple two wire modules).
 fn truncate_bytes(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -88,7 +88,7 @@ fn truncate_bytes(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// Собрать PN-`app_data`.
+/// Assemble PN `app_data`.
 pub fn encode(enabled: bool, timebase: u64, stamp_cost: u32, name: &str) -> Vec<u8> {
     let name = truncate_bytes(name, MAX_NODE_NAME_BYTES).as_bytes();
     let mut out = Vec::with_capacity(PN_MIN_LEN + name.len());
@@ -101,10 +101,10 @@ pub fn encode(enabled: bool, timebase: u64, stamp_cost: u32, name: &str) -> Vec<
     out
 }
 
-/// Разобрать PN-`app_data`. `None` — это **не** PN-визитка (чужой тег,
-/// короткий буфер, несогласованная длина имени): вызывающий обязан считать
-/// «узел о себе ничего не сказал», а не подставлять своё число. Никогда не
-/// паникует — на вход приходит чужой announce.
+/// Parse PN `app_data`. `None` — this is **not** a PN card (a foreign tag,
+/// a short buffer, an inconsistent name length): the caller must treat it as
+/// "the node said nothing about itself", and not substitute its own number. It never
+/// panics — a foreign announce arrives at the input.
 pub fn decode(app_data: &[u8]) -> Option<PnAnnounce> {
     if app_data.len() < PN_MIN_LEN || app_data[0] != PN_APP_DATA_TAG {
         return None;
@@ -125,9 +125,9 @@ pub fn decode(app_data: &[u8]) -> Option<PnAnnounce> {
     })
 }
 
-/// Является ли буфер PN-визиткой. Дешёвая проверка тега для мест, где
-/// разбирать целиком не нужно (например, [`crate::profile::decode`], чтобы не
-/// превратить визитку узла в «имя контакта»).
+/// Whether the buffer is a PN card. A cheap tag check for places where
+/// full parsing is unnecessary (for example [`crate::profile::decode`], so as not to
+/// turn the node's card into a "contact name").
 pub fn is_pn_app_data(app_data: &[u8]) -> bool {
     app_data.first() == Some(&PN_APP_DATA_TAG)
 }
@@ -143,10 +143,10 @@ mod tests {
         assert_eq!(
             enc,
             vec![
-                0x03, 0x01, // тег, флаги
+                0x03, 0x01, // tag, flags
                 0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00, 0x00, // timebase
                 0x00, 0x00, 0x00, 0x0A, // stamp_cost = 10
-                0x00, 0x03, b'm', b'i', b'n', // имя
+                0x00, 0x03, b'm', b'i', b'n', // name
             ]
         );
     }
@@ -177,8 +177,8 @@ mod tests {
         assert_eq!(dec, src);
     }
 
-    /// Профиль пользователя не должен читаться как PN-визитка — иначе клиент
-    /// брал бы «стоимость» из случайных байт чужого имени.
+    /// A user profile must not be read as a PN card — otherwise a client would
+    /// take a "cost" from random bytes of a foreign name.
     #[test]
     fn profile_app_data_is_not_pn() {
         let profile = crate::profile::encode("alice", "hi", None);
@@ -186,7 +186,7 @@ mod tests {
         assert!(!is_pn_app_data(&profile));
     }
 
-    /// И наоборот: PN-визитка не должна превращаться в имя контакта.
+    /// And vice versa: a PN card must not turn into a contact name.
     #[test]
     fn pn_app_data_is_not_a_profile_name() {
         let pn = encode(true, 1, 10, "node-c");
@@ -200,11 +200,11 @@ mod tests {
     fn truncated_or_inconsistent_buffers_are_rejected() {
         assert!(decode(&[]).is_none());
         assert!(decode(&[0x03]).is_none());
-        // Длина имени больше остатка буфера.
+        // The name length exceeds the remainder of the buffer.
         let mut bad = encode(true, 1, 2, "abc");
         bad[15] = 0xFF;
         assert!(decode(&bad).is_none());
-        // Хвостовые байты сверх объявленного имени.
+        // Trailing bytes beyond the declared name.
         let mut trailing = encode(true, 1, 2, "abc");
         trailing.push(0xEE);
         assert!(decode(&trailing).is_none());
@@ -219,16 +219,16 @@ mod tests {
         assert!(long.starts_with(&dec.name));
     }
 
-    /// Визитка обязана влезать в один announce рядом с подписью — она едет
-    /// не отдельным пакетом.
+    /// A card must fit into one announce alongside the signature — it travels
+    /// not as a separate packet.
     #[test]
     fn pn_app_data_is_small() {
         assert_eq!(encode(true, u64::MAX, u32::MAX, "").len(), PN_MIN_LEN);
         assert!(encode(true, 1, 10, &"x".repeat(200)).len() <= PN_MIN_LEN + MAX_NODE_NAME_BYTES);
-        // `ANNOUNCE-SEND-NO-MTU-GATE`: второй продюсер `app_data` визитки —
-        // и его худший случай в бюджет провода влезает (175 + 144 = 319 при
-        // 475). Проверяется здесь, а не глазами: у профиля пользователя тот же
-        // расчёт разошёлся с бюджетом на 91 Б и стоил дефекта.
+        // `ANNOUNCE-SEND-NO-MTU-GATE`: the second producer of the card's `app_data` —
+        // and its worst case fits the wire budget (175 + 144 = 319 at
+        // 475). It is checked here, not by eye: the user profile's same calculation
+        // diverged from the budget by 91 B and was a defect.
         let worst = PN_MIN_LEN + MAX_NODE_NAME_BYTES;
         assert!(
             min_packet::announce::MIN_ANNOUNCE_LEN_HEADER1 + worst

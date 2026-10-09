@@ -48,7 +48,7 @@ use crate::propagation_sync::TRANSIENT_ID_LEN;
 ///
 /// **The latency rule alone picks 5 s**, and it is not taken. Below about a
 /// ten seconds the Link A→B follows the upload S→A so closely that the driver
-/// becomes variant F3(a) — "push on receipt" — under the name of F3(в); the
+/// becomes variant F3(a) — "push on receipt" — under the name of F3(c); the
 /// user rejected (a) precisely because an observer then ties the sender to the
 /// peer by time (risk R2). That is a decision, not a preference, and no
 /// latency number overrides it. The 5 s arm shows this from the other side
@@ -70,7 +70,7 @@ use crate::propagation_sync::TRANSIENT_ID_LEN;
 pub const PEER_SYNC_TICK_BASE_MS: u64 = 24_000;
 
 /// How far the tick may slide either way, as a fraction of
-/// [`PEER_SYNC_TICK_BASE_MS`] (decision F3(в): the tick carries a random
+/// [`PEER_SYNC_TICK_BASE_MS`] (decision F3(c): the tick carries a random
 /// shift, drawn from the node's own generator and not seeded).
 ///
 /// The shift is what an observer pays for: a fixed tick makes the Link A→B
@@ -122,7 +122,7 @@ pub const PEER_SYNC_SESSION_DEADLINE_MS: u64 = 60_000;
 /// answering rather than one that is slow.
 pub const PEER_SYNC_OFFER_DEADLINE_MS: u64 = 30_000;
 
-/// How many envelope origins side B remembers (decision F4(б): in memory, no
+/// How many envelope origins side B remembers (decision F4(b): in memory, no
 /// trace on disk, at the price of one extra round after a restart).
 ///
 /// A bound rather than a growing map: forgetting an origin costs one body
@@ -133,7 +133,7 @@ pub const PEER_ORIGIN_MEMORY: usize = 1024;
 /// One interval of the peer tick, shifted by `roll_ms`.
 ///
 /// `roll_ms` is drawn over `0..=2×`[`PEER_SYNC_TICK_JITTER_MS`] by the caller
-/// (the node's generator, F3(в)), so the interval lands in
+/// (the node's generator, F3(c)), so the interval lands in
 /// `base ± jitter` with the base in the middle. A draw outside that span is
 /// clamped rather than trusted: the shift is a privacy device, and a caller's
 /// arithmetic slip must not turn it into a long silence.
@@ -191,7 +191,7 @@ pub enum PeerSyncCounter {
     /// for. Once per round, not once per tick.
     Started,
     /// The peer has mail waiting and no card of its own has ever given this
-    /// node its key. **Decision F1(б):** no path request is sent — the route
+    /// node its key. **Decision F1(b):** no path request is sent — the route
     /// to a peer comes from its card or not at all — so this counter is the
     /// only place an operator sees a peer it cannot reach.
     NoPath,
@@ -482,7 +482,7 @@ impl PeerRounds {
     }
 }
 
-/// Which peer an envelope came from, remembered in memory only (F4(б)).
+/// Which peer an envelope came from, remembered in memory only (F4(b)).
 ///
 /// Decision F4 of §6.0 chose memory over a column in the queue: a column would
 /// leave "this envelope came from peer X" on the disk of a node that is seized,

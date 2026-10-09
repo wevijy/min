@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `min-node` — application-layer ядро Min.
+//! `min-node` — application-layer core of Min.
 //!
-//! Содержит pure-logic модули (rate-limiter, relay, link state machine, config)
-//! и (в следующих этапах) `Transport` trait + единый `node_loop`.
+//! Contains pure-logic modules (rate limiter, relay, link state machine, config)
+//! and (in later stages) the `Transport` trait + the single `node_loop`.
 //!
-//! Граница crate-а проектируется как будущий FFI-surface для UniFFI:
-//! caller (CLI или Kotlin/JNI) передаёт построенный transport и identity,
-//! `node_loop` владеет event-loop'ом и shared state'ом.
+//! The crate boundary is designed as the future FFI surface for UniFFI:
+//! the caller (CLI or Kotlin/JNI) passes in the built transport and identity,
+//! `node_loop` owns the event loop and the shared state.
 
-/// MSGR-PROFILE (единица 16): потолок микро-аватара на проводе. Реэкспорт,
-/// а не копия числа: `min-ffi` (и через него Kotlin) обязан жать картинку под
-/// ТУ ЖЕ границу, из которой считался бюджет пакета в `min-lxmf`.
+/// MSGR-PROFILE (unit 16): the ceiling on a micro-avatar on the wire. A re-export,
+/// not a copy of the number: `min-ffi` (and through it Kotlin) must compress the picture
+/// to THE SAME boundary from which the packet budget in `min-lxmf` was computed.
 pub use min_lxmf::MAX_AVATAR_BYTES;
 /// TASK-234: how many members forward a newcomer's Welcome.
 pub use min_lxmf::WELCOME_FORWARDERS;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Wire of the secure path (MLS over Link) and its size gates.
 //!
-//! The classic single-packet builders lived here until TASK-170 step 6д: a
+//! The classic single-packet builders lived here until TASK-170 step 6d: a
 //! single packet now goes only under a pair (`pair_send::seal_for_peer`,
 //! `plans/pq-pair-envelope.md` §8).
 
@@ -11,44 +11,44 @@ use tracing::warn;
 
 #[derive(Debug, Error)]
 pub enum SenderError {
-    /// `PKT-F21`: сохранённый шифротекст крупнее того, что вообще могло уехать
-    /// одним пакетом ⇒ первая отправка везла его Resource'ом, и повтор обязан
-    /// сделать то же: «путь выбран неверно», а не «пакет перерос MTU»
-    /// (обычное сообщение у гейта уже перерос, и это штатно).
+    /// `PKT-F21`: the stored ciphertext is larger than what could ever go out
+    /// in one packet ⇒ the first send carried it as a Resource, and a retry must
+    /// do the same: "the path was chosen wrongly", not "the packet outgrew the MTU"
+    /// (an ordinary message at the gate has already outgrown it, and that is normal).
     #[error("retry frame {len} B belongs to the Resource path (single-packet cap {max} B)")]
     RetryFrameBelongsToResource { len: usize, max: usize },
 }
 
-/// Потолок ТЕЛА LXMF на secure-пути (MLS-over-Link), при котором отправка
-/// падает честным `Failed` вместо тихого opportunistic-фолбэка.
+/// Ceiling of the LXMF BODY on the secure path (MLS-over-Link), at which sending
+/// fails honestly with `Failed` instead of a silent opportunistic fallback.
 ///
-/// Это гейт **вложения**, а не MTU, и имя теперь это говорит. Прежнее
-/// (`OPPORTUNISTIC_LXMF_MAX`) врало дважды: путь не opportunistic, а secure, и
-/// сравнивалось с ним не то же, что на третьем call-сайте — там литерал мерил
-/// весь wire, здесь открытый LXMF, а это разные величины (на opportunistic-пути
-/// они расходятся на 100 Б, на secure — на 206). Константа переименована, а не
-/// «обновлена», чтобы компилятор привёл ко всем сайтам: старое имя пережило
-/// миграцию `ADDRESS_LEN` 16 → 24 именно потому, что бампалось на месте.
+/// This is the **attachment** gate, not the MTU, and the name now says so. The former
+/// (`OPPORTUNISTIC_LXMF_MAX`) lied twice: the path is not opportunistic but secure, and
+/// it was compared with something other than at the third call site: there the literal measured
+/// the whole wire, here the open LXMF; these are different quantities (on the opportunistic
+/// they differ by 100 B, on the secure one by 206). The constant was renamed, not
+/// "updated", so the compiler would lead to all the sites: the old name survived the
+/// migration of `ADDRESS_LEN` 16 → 24 precisely because it was bumped in place.
 ///
-/// Число оставлено прежним намеренно. По MTU здесь влезает 268 Б тела
-/// (`mtu::LINK_MDU` − замеренные 146 Б MLS), то есть ≈141 байт текста —
-/// опустить гейт до этой границы значит отказывать в обычных сообщениях;
-/// расхождение зафиксировано тестом `secure_path_overhead_is_measured`.
+/// The number was deliberately left unchanged. By MTU, 268 B of body fit here
+/// (`mtu::LINK_MDU` − the measured 146 B of MLS), i.e. ≈141 bytes of text —
+/// lowering the gate to that boundary would mean refusing ordinary messages;
+/// the discrepancy is recorded by the test `secure_path_overhead_is_measured`.
 ///
-/// **`PKT-F12-mtu-policy`: это больше НЕ порог отказа, а точка ветвления
-/// транспорта.** Превышение уводит тело в Resource поверх того же
-/// secure-Link'а (тем же MLS-шифротекстом, криптокласс не понижается).
-/// Отказ живёт дальше — на потолке `min_resource::consts::MAX_EFFICIENT_SIZE`.
+/// **`PKT-F12-mtu-policy`: this is NO LONGER a refusal threshold, but the branch point
+/// of the transport.** Exceeding it moves the body into a Resource over the same
+/// secure Link (with the same MLS ciphertext; the cryptographic class is not lowered).
+/// The refusal lives on — at the ceiling of `min_resource::consts::MAX_EFFICIENT_SIZE`.
 pub const SECURE_BODY_LXMF_MAX: usize = 440;
 
-/// Собрать wire ratchet-пакета (MLS-over-Link): `seal_link` → `DataPacket`
-/// к `link_id` → байты.
+/// Build the wire of a ratchet packet (MLS-over-Link): `seal_link` → `DataPacket`
+/// to `link_id` → bytes.
 ///
-/// Три call-сайта в `node_loop` повторяли эти две строки дословно; сведены в
-/// одну функцию не ради краткости, а чтобы у secure-пути — сегодня основного —
-/// была ОДНА точка, где размер пакета вообще кто-то смотрит. До `PKT-F12` её
-/// не было ни одной, и накладные в 206 Б (Link-заголовок 19 + seal 42 + MLS
-/// ≈145) не попадались на глаза нигде.
+/// The three call sites in `node_loop` repeated these two lines verbatim; merged into
+/// one function not for brevity, but so that the secure path — today the main one —
+/// has ONE point where anyone looks at the packet size at all. Before `PKT-F12` there
+/// was not a single one, and the overhead of 206 B (Link header 19 + seal 42 + MLS
+/// ≈145) was not noticed anywhere.
 pub fn build_ratchet_datapacket(
     plain: &[u8],
     link_id: &[u8; 16],
@@ -70,43 +70,43 @@ pub fn build_ratchet_datapacket(
     wire
 }
 
-/// `PKT-F21`: потолок СОХРАНЁННОГО шифротекста, который ещё мог уехать одним
-/// Link-пакетом.
+/// `PKT-F21`: the ceiling of the STORED ciphertext that could still go out in one
+/// Link packet.
 ///
-/// Зеркало [`SECURE_BODY_LXMF_MAX`] на другой стороне шифрования. Первая
-/// отправка выбирает транспорт по ОТКРЫТОМУ LXMF-wire (`PKT-F12-mtu-policy`:
-/// больше гейта — Resource поверх того же secure-Link'а), а повтору из
-/// delivery-тика достаётся уже шифротекст, и открытого тела у него нет — оно
-/// лежит в sealed-колонке, ради работы при запертом DEK этот путь и существует.
-/// Поэтому граница переводится через замеренные накладные MLS, а не угадывается.
+/// A mirror of [`SECURE_BODY_LXMF_MAX`] on the other side of encryption. The first
+/// send chooses the transport by the OPEN LXMF wire (`PKT-F12-mtu-policy`:
+/// above the gate — a Resource over the same secure Link), while the retry from the
+/// delivery tick gets only the ciphertext, and it has no open body — it
+/// lives in the sealed column; this path exists precisely for working with a locked DEK.
+/// Therefore the boundary is derived via the measured MLS overhead, not guessed.
 ///
-/// Запаса тут нет намеренно: кадр выше потолка НЕ МОГ быть отправлен одним
-/// пакетом в первый раз, кадр на потолке или ниже — был. Граница точная, и
-/// слабое место у неё ровно одно — если накладные MLS уедут, тест
-/// `secure_path_overhead_is_measured` упадёт раньше, чем это станет видно на
-/// проводе.
+/// There is deliberately no margin here: a frame above the ceiling COULD NOT have been sent
+/// as one packet the first time, a frame at or below the ceiling could. The boundary is exact, and
+/// its only weak point is this — if the MLS overhead changes, the test
+/// `secure_path_overhead_is_measured` will fail before it becomes visible on the
+/// wire.
 pub const SECURE_RETRY_FRAME_MAX: usize =
     SECURE_BODY_LXMF_MAX + crate::ratchet_session::MLS_APP_OVERHEAD_MAX;
 
-/// `PKT-F21`: тот же сбор, что [`build_ratchet_datapacket`], но кадр, который
-/// первая отправка увела бы в Resource, — **отказ**, а не запись в логе.
+/// `PKT-F21`: the same assembly as [`build_ratchet_datapacket`], but a frame that the
+/// first send would have carried into a Resource — is a **refusal**, not a log entry.
 ///
-/// Нужен ровно одному читателю — повторному пути delivery-тика. Разница с
-/// прямой отправкой принципиальная: там выбор транспорта ещё впереди, здесь он
-/// уже сделан, и пустить то же тело одним Link-пакетом значит отменить его
-/// молча.
+/// It has exactly one reader — the retry path of the delivery tick. The difference from
+/// direct sending is fundamental: there the choice of transport is still ahead, here it
+/// has already been made, and sending the same body as one Link packet would silently
+/// cancel it.
 ///
-/// Наблюдаемая цена такого повтора — не «лишние фрагменты», которыми
-/// [`build_ratchet_datapacket`] сознательно пренебрегает на прямом пути. Замер `PKT-F21`
-/// (`attachment_e2e`, вложение 200 КБ): кадр 200 358 Б уходил в `broadcast`, и
-/// через 4 мс рвались ОБА loopback-TCP соединения — вместе с ними умирала
-/// идущая Resource-передача этого же сообщения. Снаружи это читалось как
-/// «первая передача встала на нуле».
+/// The observed cost of such a retry is not the "extra fragments" that
+/// [`build_ratchet_datapacket`] deliberately neglects on the direct path. Measurement `PKT-F21`
+/// (`attachment_e2e`, a 200 KB attachment): a 200 358 B frame went into `broadcast`, and
+/// after 4 ms BOTH loopback TCP connections broke — and with them died the
+/// Resource transfer of this same message in flight. From the outside it read as
+/// "the first transfer stalled at zero".
 ///
-/// Порог — [`SECURE_RETRY_FRAME_MAX`], а не бюджет `mtu`: обычное сообщение у
-/// гейта даёт 501 Б своего wire при бюджете 475 и обязано повторяться как
-/// прежде. Отвергать надо не «крупнее MTU», а «ехало Resource'ом» — разница
-/// между ними в три порядка.
+/// The threshold is [`SECURE_RETRY_FRAME_MAX`], not the `mtu` budget: an ordinary message at the
+/// gate yields 501 B of its wire against a budget of 475 and must be retried as
+/// before. What must be rejected is not "larger than the MTU" but "was carried by a
+/// Resource" — the difference between them is three orders of magnitude.
 pub fn build_ratchet_datapacket_checked(
     plain: &[u8],
     link_id: &[u8; 16],
@@ -134,26 +134,26 @@ mod tests {
     use super::*;
     use min_identity::{Destination, PrivateIdentity};
 
-    /// `PKT-F21`: жёсткий сборщик отвергает ровно то, что первая отправка
-    /// увезла бы Resource'ом, — и не трогает обычное сообщение.
+    /// `PKT-F21`: the strict assembler rejects exactly what the first send
+    /// would have carried as a Resource — and does not touch an ordinary message.
     ///
-    /// Вторая половина теста важнее первой. Наивная версия правки сравнивала
-    /// кадр с бюджетом `mtu` и роняла на нём НОРМАЛЬНОЕ сообщение у гейта: его
-    /// wire = 501 Б при бюджете 475, превышение штатное и осознанное
-    /// (`build_ratchet_datapacket`). Отвергать надо «ехало Resource'ом», а не «крупнее
-    /// MTU» — между этими двумя порогами три порядка величины.
+    /// The second half of the test matters more than the first. The naive fix compared
+    /// the frame with the `mtu` budget and dropped a NORMAL message at the gate: its
+    /// wire = 501 B against a budget of 475, and the excess is expected and deliberate
+    /// (`build_ratchet_datapacket`). One must reject "was carried by a Resource", not "larger than
+    /// the MTU" — between these two thresholds there are three orders of magnitude.
     #[test]
     fn the_checked_builder_refuses_exactly_what_resource_would_have_carried() {
         let link_id = [0x3Cu8; 16];
         let key = [0xA5u8; 64];
 
-        // Кадр на самой границе: тело у гейта плюс потолок накладных MLS.
+        // A frame at the very boundary: the gate's body plus the ceiling of MLS overhead.
         let at_cap = vec![0x11u8; SECURE_RETRY_FRAME_MAX];
         let soft = build_ratchet_datapacket(&at_cap, &link_id, 0, 0, &key);
         let hard = build_ratchet_datapacket_checked(&at_cap, &link_id, 0, 0, &key)
             .expect("кадр, который уже уезжал одним пакетом, обязан повториться так же");
-        // Побайтно сравнивать нечего — `seal_link` берёт случайный nonce;
-        // совпадать обязана ФОРМА: тот же заголовок и та же длина.
+        // Byte-by-byte comparison is pointless — `seal_link` takes a random nonce;
+        // what must match is the SHAPE: the same header and the same length.
         assert_eq!(soft.len(), hard.len(), "две политики, один формат");
         assert_eq!(soft[..19], hard[..19], "заголовок Link-пакета тот же");
         assert!(
@@ -161,8 +161,8 @@ mod tests {
             "и он ШТАТНО за бюджетом MTU — иначе тест не про то, про что кажется"
         );
 
-        // Ровно тот класс тела, ради которого `PKT-F12-mtu-policy` завёл
-        // Resource: одним Link-пакетом оно ехать не должно ни на какой попытке.
+        // Exactly the class of body for which `PKT-F12-mtu-policy` set up
+        // a Resource: it must not go as one Link packet on any attempt.
         let long = vec![0x22u8; 200_000];
         match build_ratchet_datapacket_checked(&long, &link_id, 0, 0, &key) {
             Err(SenderError::RetryFrameBelongsToResource { len, max }) => {
@@ -184,11 +184,11 @@ mod tests {
         );
     }
 
-    /// `PKT-F12`. Бюджет одиночного пакета под парой, замеренный сборкой, а
-    /// не выведенный формулой: накладные пакета ровно
-    /// [`mtu::HEADER_MINSIZE_SINGLE`] плюс [`mtu::SINGLE_ENVELOPE_OVERHEAD`]
-    /// (конверт v3, TASK-170 §4), пустое тело LXMF — 127 Б, значит на текст
-    /// остаётся 240 байт.
+    /// `PKT-F12`. The single-packet budget under the pair, measured by assembly, and
+    /// not derived by a formula: the packet overhead is exactly
+    /// [`mtu::HEADER_MINSIZE_SINGLE`] plus [`mtu::SINGLE_ENVELOPE_OVERHEAD`]
+    /// (envelope v3, TASK-170 §4), the empty LXMF body is 127 B, so 240 bytes
+    /// remain for the text.
     #[test]
     fn single_packet_text_budget_is_measured() {
         let alice = PrivateIdentity::generate();
@@ -202,7 +202,7 @@ mod tests {
             DataPacket::new(bob_dest.hash, token, min_packet::CONTEXT_NONE).to_bytes()
         };
 
-        // Накладные пакета не зависят от длины текста.
+        // The packet overhead does not depend on the text length.
         let empty_lxmf = min_lxmf::build_with_fields(&alice, bob_dest.hash, 1.0, b"", None, None);
         assert_eq!(empty_lxmf.len(), 127, "пустое LXMF-тело");
         assert_eq!(
@@ -210,7 +210,7 @@ mod tests {
             mtu::HEADER_MINSIZE_SINGLE + mtu::SINGLE_ENVELOPE_OVERHEAD,
         );
 
-        // Граница по тексту — там, где wire упирается в relay-safe бюджет.
+        // The text boundary — where the wire hits the relay-safe budget.
         let text_max = mtu::ENCRYPTED_MDU - empty_lxmf.len();
         assert_eq!(text_max, 240);
         assert_eq!(build(&vec![b'x'; text_max]).len(), mtu::ORIGINATOR_WIRE_MAX);

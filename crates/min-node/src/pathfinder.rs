@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Path-request resolver: отправить path-request, дождаться path-response (announce
-//! от relay), затем привязать адрес к ключу частью А PQ-бандла по Link'у и
-//! вернуть PQ-bound `PublicIdentity` адресата.
+//! Path-request resolver: send a path request, wait for a path response (announce
+//! from a relay), then bind the address to the key via part A of the PQ bundle over the Link, and
+//! return the PQ-bound `PublicIdentity` of the destination.
 //!
-//! Используется одноразовыми CLI-командами (`min send`), не event-loop'ом.
-//! Поэтому работает поверх [`TcpAnnounceClient`], а не [`Transport`].
+//! Used by one-shot CLI commands (`min send`), not by the event loop.
+//! Therefore it works on top of [`TcpAnnounceClient`], not [`Transport`].
 //!
 //! [`Transport`]: min_transport::Transport
 //! [`TcpAnnounceClient`]: min_transport::TcpAnnounceClient
@@ -26,11 +26,11 @@ use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use rand::{Rng, RngExt};
 use tracing::{info, warn};
 
-/// Reference: `RNS/Transport.py: PATHFINDER_R = 1` (числу retries; всего попыток = R+1).
+/// Reference: `RNS/Transport.py: PATHFINDER_R = 1` (number of retries; total attempts = R+1).
 pub(crate) const PATHFINDER_R: u32 = 1;
-/// `PATHFINDER_G = 5` сек — grace между попытками.
+/// `PATHFINDER_G = 5` s — grace period between attempts.
 pub(crate) const PATHFINDER_G: Duration = Duration::from_secs(5);
-/// `PATHFINDER_RW = 0.5` сек — random jitter, чтобы избежать sync flood'а.
+/// `PATHFINDER_RW = 0.5` s — random jitter, to avoid a sync flood.
 pub(crate) const PATHFINDER_RW_MS: u64 = 500;
 
 /// Why a path-request did not give a key bound to the address.
@@ -76,8 +76,8 @@ pub enum PathfinderError {
 
 type Result<T> = std::result::Result<T, PathfinderError>;
 
-/// Случайный tag для path-request ([`TAG_LEN`] байт). Не адрес и не хеш —
-/// nonce, поэтому при расширении адреса остаётся 16-байтовым
+/// Random tag for the path request ([`TAG_LEN`] bytes). Not an address and not a hash —
+/// a nonce, so it stays 16 bytes when the address is extended
 /// (`Identity.get_random_hash()`).
 pub(crate) fn random_tag() -> [u8; TAG_LEN] {
     let mut out = [0u8; TAG_LEN];
@@ -85,18 +85,19 @@ pub(crate) fn random_tag() -> [u8; TAG_LEN] {
     out
 }
 
-/// Resolve через path-request с retries (3e Task #34, G4).
+/// Resolve via path request with retries (3e Task #34, G4).
 ///
-/// До `PATHFINDER_R + 1 = 2` попыток. Между ними sleep `PATHFINDER_G + jitter(0..RW)`.
-/// Per-attempt timeout = `per_attempt`, отдельно на path-request и на привязку.
-/// Возвращает PQ-bound `PublicIdentity` первой удачной попытки или ошибку,
-/// если все попытки превышены.
+/// Up to `PATHFINDER_R + 1 = 2` attempts. Between them, sleep `PATHFINDER_G + jitter(0..RW)`.
+/// Per-attempt timeout = `per_attempt`, separately for the path request and the binding.
+/// Returns the PQ-bound `PublicIdentity` of the first successful attempt, or an error
+/// if all attempts are exceeded.
 ///
-/// TASK-207: announce доказывает только владение подписанным core-ключом, а
-/// адрес — хеш от core **и** ML-DSA-ключа. Relay или сосед, повторивший чужой
-/// `destination_hash` под своим ключом, проходил `verify(None)`, и `--expect-id`
-/// принимал подделку. Теперь адрес сверяется с частью А бандла, которую
-/// отдаёт владелец этого core-ключа по Link'у.
+/// TASK-207: an announce proves only ownership of the signed core key, while
+/// the address is a hash of the core **and** the ML-DSA key. A relay or a neighbour
+/// that replays another's
+/// `destination_hash` under its own key passed `verify(None)`, and `--expect-id`
+/// accepted the forgery. Now the address is checked against part A of the bundle, which
+/// the owner of this core key serves over the Link.
 pub async fn resolve_via_path_request_with_retries(
     client: &mut TcpAnnounceClient,
     target_hash: [u8; ADDRESS_LEN],
@@ -135,12 +136,12 @@ pub async fn resolve_via_path_request_with_retries(
     }
 }
 
-/// Отправить path-request на `target_hash` и дождаться announce от relay
-/// с матчем `destination_hash == target_hash`. Принимает оба context'а
-/// (NONE / PATH_RESPONSE) и оба header (HEADER_1 / HEADER_2) — `verify()` + dest-match
-/// является основным gate'ом.
+/// Send a path request for `target_hash` and wait for an announce from a relay
+/// with a match `destination_hash == target_hash`. Accepts both contexts
+/// (NONE / PATH_RESPONSE) and both headers (HEADER_1 / HEADER_2) — `verify()` + the dest match
+/// is the main gate.
 ///
-/// Возвращает только core-ключи: адрес ими не доказан (см.
+/// Returns only core keys: the address is not proven by them (see
 /// [`bind_via_part_a`]).
 pub(crate) async fn resolve_core_via_path_request(
     client: &mut TcpAnnounceClient,
@@ -177,10 +178,10 @@ pub(crate) async fn resolve_core_via_path_request(
                     );
                     continue;
                 }
-                // ANNOUNCE-A5: ML-DSA-ключа адресата здесь нет (`None`), так
-                // что проверяется только подпись, а адрес — нет. Core-ключ —
-                // лишь подсказка, с кем поднять Link; адрес к нему привязывает
-                // часть А в `bind_via_part_a` (TASK-207).
+                // ANNOUNCE-A5: the destination's ML-DSA key is not here (`None`), so only
+                // the signature is checked, not the address. The core key is merely
+                // a hint for whom to bring up a Link with; the address is bound to it by
+                // part A in `bind_via_part_a` (TASK-207).
                 let verified = announce.verify(None)?;
                 info!(
                     is_path_response = announce.is_path_response,
@@ -202,12 +203,12 @@ pub(crate) async fn resolve_core_via_path_request(
     }
 }
 
-/// TASK-207: привязать `target` к `core` частью А PQ-бандла.
+/// TASK-207: bind `target` to `core` via part A of the PQ bundle.
 ///
-/// Link поднимается к владельцу `core` (LinkProof подписан его Ed25519), по
-/// нему просится часть А для `target`, и она сверяется с адресом: адрес —
-/// хеш от core и ML-DSA-ключа, так что чужой ключ под этим адресом
-/// проверку не пройдёт. Link закрывается в любом исходе.
+/// A Link is brought up to the owner of `core` (the LinkProof is signed by its Ed25519), and
+/// part A for `target` is requested over it and checked against the address: the address is
+/// a hash of the core and ML-DSA keys, so a foreign key under this address
+/// will not pass the check. The Link is closed in every outcome.
 pub(crate) async fn bind_via_part_a(
     client: &mut TcpAnnounceClient,
     target: [u8; ADDRESS_LEN],

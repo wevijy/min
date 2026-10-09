@@ -82,7 +82,7 @@ fn a_paid_post_is_archived_once() {
     );
 }
 
-/// Acceptance arm «без штампа» of S3: a zero stamp at cost 8 is refused and
+/// Acceptance arm 'no stamp' of S3: a zero stamp at cost 8 is refused and
 /// nothing is stored. Counterfactual in the same test: with the stamp check
 /// off the same bytes are taken.
 #[test]

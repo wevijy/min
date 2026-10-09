@@ -88,19 +88,19 @@ fn ctx_label(ctx: u8) -> &'static str {
         RESOURCE_ICL_CONTEXT => "ICL",
         RESOURCE_RCL_CONTEXT => "RCL",
         other => {
-            // Печатается только при отказе счётчика класса — свежий
-            // context-байт, которого нет в перечне выше.
+            // Printed only when the class counter refuses — a fresh
+            // context byte that is absent from the list above.
             println!("  !! неизвестный context-байт {other}");
             "?"
         }
     }
 }
 
-/// Прокачать `payload` через Resource поверх ДВУХ `ResourceLinkState`
-/// (общий session key — как один Link) по FIFO без потерь и без RTT-джиттера
-/// (`step` — фиксированный шаг часов, только чтобы `now` монотонно рос).
-/// Возвращает кадры по порядку `(context, len)` и подтверждает, что тело
-/// приехало байт-в-байт.
+/// Pump `payload` through a Resource over TWO `ResourceLinkState`
+/// (a shared session key, like one Link) over a FIFO without loss and without RTT jitter
+/// (`step` — a fixed clock step, only so that `now` grows monotonically).
+/// Returns the frames in order `(context, len)` and confirms that the body
+/// arrived byte for byte.
 fn drive_to_completion(payload: &[u8], tag: u8, step: f64) -> Vec<(u8, usize)> {
     let mut a = ResourceLinkState::new(LINK_KEY);
     let mut b = ResourceLinkState::new(LINK_KEY);
@@ -129,8 +129,8 @@ fn drive_to_completion(payload: &[u8], tag: u8, step: f64) -> Vec<(u8, usize)> {
             let r = a.route(ctx, &p, now);
             to_b.extend(r.sends);
             if r.delivered.is_some() {
-                // Отправитель увидел proof — полный круг завершён, ровно то,
-                // чего ждёт вызывающий `push_group_meta_via_resource`.
+                // The sender saw the proof — the full circle is complete, exactly what
+                // the caller `push_group_meta_via_resource` is waiting for.
                 let data = assembled.expect("delivered без completed на приёмнике?!");
                 assert_eq!(data, payload, "тело обязано доехать байт-в-байт");
                 return frames;

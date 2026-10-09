@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Ролевая модель прав группы/канала: чистая политика авторизации [`Role`],
-//! [`Action`], [`can`]; этот модуль I/O не делает.
+//! Role model of group/channel rights: a pure authorization policy [`Role`],
+//! [`Action`], [`can`]; this module does no I/O.
 //!
-//! Роль — функция `F` состояния группы: её даёт реестр ролей в расширении
-//! GroupContext `0xFF50` (`min_ratchet::role_registry`), а меняет только
-//! GCE-commit, который члены проверяют (`V`) до слияния
-//! (`GROUP-ROLE-CERTS-V2`). Владелец — ключ owner-binding; кого нет
-//! ни там, ни в реестре, `F` читает как `Member`.
+//! A role is a function `F` of the group state: it is given by the role registry in the
+//! GroupContext extension `0xFF50` (`min_ratchet::role_registry`), and is changed only by a
+//! GCE commit, which members verify (`V`) before merging
+//! (`GROUP-ROLE-CERTS-V2`). The owner is the owner-binding key; anyone who is absent
+//! from both it and the registry is read by `F` as `Member`.
 //!
-//! Контекст:
-//! - RFC 9750: MLS не несёт авторизации — роли строятся на app-layer.
-//! - Прецедент модели — SimpleX Chat: owner/admin/member + иерархия «действие
-//!   применимо лишь к роли ≤ своей».
+//! Context:
+//! - RFC 9750: MLS carries no authorization — roles are built at the app layer.
+//! - The precedent for the model is SimpleX Chat: owner/admin/member + a hierarchy "an action
+//!   applies only to a role ≤ one's own".
 
-/// Роль участника в группе.
+/// Member role in a group.
 ///
-/// **Дискриминанты стабильны** — читаются из legacy blob V4–V7
-/// ([`Role::to_u8`]) и идут байтом через FFI (`ChangeGroupRole`,
-/// `GroupRoleChanged`). НЕ переупорядочивать и НЕ менять значения.
-/// `3` (Moderator) и `4` (Observer) зарезервированы под расширение SimpleX-
-/// набора; в MVP не используются (decided 2026-06-13: только owner/admin/member).
+/// **Discriminants are stable** — they are read from the legacy blob V4–V7
+/// ([`Role::to_u8`]) and go as a byte through the FFI (`ChangeGroupRole`,
+/// `GroupRoleChanged`). DO NOT reorder them and DO NOT change the values.
+/// `3` (Moderator) and `4` (Observer) are reserved for extending the SimpleX-
+/// set; not used in the MVP (decided 2026-06-13: only owner/admin/member).
 ///
-/// Порядок объявления (`Owner` первым) даёт «привилегированный сначала», но
-/// для сравнения привилегий используйте [`Role::rank`] (Owner = высшая) —
-/// числовой дискриминант инвертирован относительно привилегии умышленно
-/// (стабильность wire важнее, чем совпадение с `Ord`).
+/// The declaration order (`Owner` first) gives "privileged first", but
+/// for comparing privileges use [`Role::rank`] (Owner = highest) —
+/// the numeric discriminant is deliberately inverted relative to privilege
+/// (wire stability matters more than matching `Ord`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Owner,
@@ -33,7 +33,7 @@ pub enum Role {
 }
 
 impl Role {
-    /// Стабильный байт для blob/wire. Owner=0, Admin=1, Member=2.
+    /// Stable byte for blob/wire. Owner=0, Admin=1, Member=2.
     pub fn to_u8(self) -> u8 {
         match self {
             Role::Owner => 0,
@@ -42,8 +42,8 @@ impl Role {
         }
     }
 
-    /// Обратное к [`Role::to_u8`]. `None` для зарезервированных/неизвестных
-    /// дискриминантов (3=Moderator, 4=Observer ещё не в MVP) — caller решает
+    /// The inverse of [`Role::to_u8`]. `None` for reserved/unknown
+    /// discriminants (3=Moderator, 4=Observer, not yet in the MVP) — the caller decides
     /// fail-closed (drop blob/wire-record).
     pub fn from_u8(b: u8) -> Option<Self> {
         match b {
@@ -54,10 +54,10 @@ impl Role {
         }
     }
 
-    /// Ранг привилегии: **выше = больше прав**. Owner=2, Admin=1, Member=0.
-    /// Используется для иерархии «действие применимо к роли ≤ своей»
-    /// (SimpleX-правило). Отдельно от [`Role::to_u8`] (wire-дискриминант
-    /// инвертирован) — не смешивать.
+    /// Privilege rank: **higher = more rights**. Owner=2, Admin=1, Member=0.
+    /// Used for the hierarchy "an action applies to a role ≤ one's own"
+    /// (SimpleX rule). Separate from [`Role::to_u8`] (the wire discriminant
+    /// is inverted) — do not mix them.
     pub fn rank(self) -> u8 {
         match self {
             Role::Owner => 2,
@@ -67,8 +67,8 @@ impl Role {
     }
 }
 
-/// Привилегированное действие над группой. Стартовый набор (decided 2026-06-13),
-/// расширяемо. `PromoteDemote` покрывает и повышение, и понижение роли.
+/// A privileged action on the group. Starting set (decided 2026-06-13),
+/// extensible. `PromoteDemote` covers both promotion and demotion of a role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Invite,
@@ -78,9 +78,9 @@ pub enum Action {
     PromoteDemote,
 }
 
-/// Открытость группы — влияет на право `Member` приглашать. `Open` ⇒ любой
-/// member зовёт; `Closed` ⇒ только Owner/Admin. Persisted в blob V4; дефолт
-/// миграции = `Closed` (текущее поведение: invite owner-driven).
+/// Group openness — affects the right of `Member` to invite. `Open` ⇒ any
+/// member invites; `Closed` ⇒ only Owner/Admin. Persisted in blob V4; the default
+/// of the migration = `Closed` (current behaviour: invites are owner-driven).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Openness {
     Closed,
@@ -88,7 +88,7 @@ pub enum Openness {
 }
 
 impl Openness {
-    /// Стабильный байт для blob V4. Closed=0, Open=1.
+    /// Stable byte for blob V4. Closed=0, Open=1.
     pub fn to_u8(self) -> u8 {
         match self {
             Openness::Closed => 0,
@@ -96,7 +96,7 @@ impl Openness {
         }
     }
 
-    /// Обратное к [`Openness::to_u8`]. `None` для неизвестного байта
+    /// The inverse of [`Openness::to_u8`]. `None` for an unknown byte
     /// (caller fail-closed).
     pub fn from_u8(b: u8) -> Option<Self> {
         match b {
@@ -107,37 +107,37 @@ impl Openness {
     }
 }
 
-/// Тип группы — влияет на право `Member` писать. `Group` ⇒ пишут все члены
-/// (MLS group-ratchet); `Channel` ⇒ пишет только Owner/Admin (broadcast).
-/// НЕ хранится в blob V4 — живёт в roster SQL (`RosterPolicy`, min-store);
-/// caller подаёт его в [`can`] для write-проверки.
+/// Group type — affects the right of `Member` to write. `Group` ⇒ all members write
+/// (MLS group-ratchet); `Channel` ⇒ only Owner/Admin write (broadcast).
+/// NOT stored in blob V4 — lives in the roster SQL (`RosterPolicy`, min-store);
+/// the caller passes it into [`can`] for the write check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupKind {
     Group,
     Channel,
 }
 
-/// Контекст группы для [`can`]: открытость (invite) + тип (write).
+/// Group context for [`can`]: openness (invite) + type (write).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroupCtx {
     pub openness: Openness,
     pub kind: GroupKind,
 }
 
-/// Чистая проверка прав (матрица §3 дизайн-дока). Возвращает `true`, если
-/// `actor` вправе выполнить `action` (над `target`, если действие адресное).
+/// Pure permission check (matrix §3 of the design doc). Returns `true` if
+/// `actor` may perform `action` (on `target`, if the action is addressed).
 ///
-/// `target` обязателен для адресных действий (`Kick`, `PromoteDemote`) —
-/// `None` ⇒ `false`. Для `Invite`/`Write`/`Reaction` игнорируется.
+/// `target` is required for addressed actions (`Kick`, `PromoteDemote`) —
+/// `None` ⇒ `false`. Ignored for `Invite`/`Write`/`Reaction`.
 ///
-/// **Иерархия (SimpleX):** адресное действие применимо к роли ≤/<  ранга
-/// актора (см. таблицу). `Kick` допускает равный ранг (`≤`), `PromoteDemote`
-/// — строго ниже (`<`).
+/// **Hierarchy (SimpleX):** an addressed action applies to a role ≤/< the rank
+/// of the actor (see the table). `Kick` allows an equal rank (`≤`), `PromoteDemote`
+/// — strictly lower (`<`).
 ///
-/// **Граница слайса:** валидация *нового* значения роли (`new_role ≤ actor`,
-/// `new_role != Owner` для admin) — НЕ здесь; её добавляет receive-handler
-/// S3 поверх `can(actor, PromoteDemote, target)` (§5 дизайн-дока). Этот
-/// `can` отвечает на «вправе ли актор трогать роль target вообще».
+/// **Slice boundary:** validation of the *new* role value (`new_role ≤ actor`,
+/// `new_role != Owner` for admin) is NOT here; the S3 receive handler adds it
+/// on top of `can(actor, PromoteDemote, target)` (§5 of the design doc). This
+/// `can` answers "whether the actor may touch the target's role at all".
 pub fn can(actor: Role, action: Action, target: Option<Role>, ctx: GroupCtx) -> bool {
     match action {
         Action::Invite => match actor {
@@ -182,11 +182,11 @@ mod tests {
         for r in [Role::Owner, Role::Admin, Role::Member] {
             assert_eq!(Role::from_u8(r.to_u8()), Some(r));
         }
-        // Стабильность дискриминантов (wire-контракт).
+        // Stability of the discriminants (wire contract).
         assert_eq!(Role::Owner.to_u8(), 0);
         assert_eq!(Role::Admin.to_u8(), 1);
         assert_eq!(Role::Member.to_u8(), 2);
-        // Зарезервированные/неизвестные → None (fail-closed).
+        // Reserved/unknown → None (fail-closed).
         assert_eq!(Role::from_u8(3), None); // Moderator (reserved)
         assert_eq!(Role::from_u8(4), None); // Observer (reserved)
         assert_eq!(Role::from_u8(255), None);
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn invite_matrix() {
-        // Owner/Admin зовут всегда; Member — только в Open.
+        // Owner/Admin always invite; Member only in Open.
         for ctx in [OPEN_GROUP, CLOSED_GROUP] {
             assert!(can(Role::Owner, Action::Invite, None, ctx));
             assert!(can(Role::Admin, Action::Invite, None, ctx));
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn write_matrix() {
-        // Owner/Admin пишут всегда; Member — в group, не в channel.
+        // Owner/Admin always write; Member in a group, not in a channel.
         for ctx in [CLOSED_GROUP, CLOSED_CHANNEL] {
             assert!(can(Role::Owner, Action::Write, None, ctx));
             assert!(can(Role::Admin, Action::Write, None, ctx));
@@ -239,11 +239,11 @@ mod tests {
 
     #[test]
     fn kick_matrix_hierarchy() {
-        // Member не кикает никого.
+        // Member kicks no one.
         for t in [Role::Owner, Role::Admin, Role::Member] {
             assert!(!can(Role::Member, Action::Kick, Some(t), CLOSED_GROUP));
         }
-        // Admin кикает target ≤ Admin (Admin и Member), не Owner.
+        // Admin kicks target ≤ Admin (Admin and Member), not Owner.
         assert!(can(
             Role::Admin,
             Action::Kick,
@@ -262,17 +262,17 @@ mod tests {
             Some(Role::Owner),
             CLOSED_GROUP
         ));
-        // Owner кикает кого угодно (target ≤ Owner).
+        // Owner kicks anyone (target ≤ Owner).
         for t in [Role::Owner, Role::Admin, Role::Member] {
             assert!(can(Role::Owner, Action::Kick, Some(t), CLOSED_GROUP));
         }
-        // Адресное действие без target → false.
+        // Addressed action without target → false.
         assert!(!can(Role::Owner, Action::Kick, None, CLOSED_GROUP));
     }
 
     #[test]
     fn promote_demote_matrix_strict_hierarchy() {
-        // Member не управляет ролями.
+        // Member does not manage roles.
         for t in [Role::Owner, Role::Admin, Role::Member] {
             assert!(!can(
                 Role::Member,
@@ -281,7 +281,7 @@ mod tests {
                 CLOSED_GROUP
             ));
         }
-        // Admin управляет только строго ниже (Member), не Admin/Owner.
+        // Admin manages only strictly lower (Member), not Admin/Owner.
         assert!(can(
             Role::Admin,
             Action::PromoteDemote,
@@ -300,7 +300,7 @@ mod tests {
             Some(Role::Owner),
             CLOSED_GROUP
         ));
-        // Owner управляет Admin/Member, но не другим Owner (`<`, не `≤`).
+        // Owner manages Admin/Member, but not other Owners (`<`, not `≤`).
         assert!(can(
             Role::Owner,
             Action::PromoteDemote,
@@ -319,7 +319,7 @@ mod tests {
             Some(Role::Owner),
             CLOSED_GROUP
         ));
-        // Без target → false.
+        // Without target → false.
         assert!(!can(Role::Owner, Action::PromoteDemote, None, CLOSED_GROUP));
     }
 }
