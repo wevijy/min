@@ -68,9 +68,9 @@ import uniffi.min_ffi.FfiRosterRole
 import uniffi.min_ffi.RosterMemberInfo
 
 /**
- * UI-3 (CHANNEL/GROUP roster track) — view roster'а: feed posts +
- * композер (owner-only). Live posts из [NodeViewModel.state.channelPosts]
- * (live-only; persistence carry R-S4). 3-dot menu в header → members /
+ * UI-3 (CHANNEL/GROUP roster track) — roster view: feed posts +
+ * composer (owner-only). Live posts from [NodeViewModel.state.channelPosts]
+ * (live-only; persistence carry R-S4). 3-dot menu in the header → members /
  * invite-QR (owner) / delete (owner).
  */
 @Composable
@@ -86,12 +86,12 @@ fun RosterViewScreen(
     val scope = rememberCoroutineScope()
     val state by nodeVm.state.collectAsState()
 
-    // Узнаём свою роль через store (один shot при mount; UI-1 уже её знает
-    // но мы получаем экран по голым route-параметрам, identity не дрейфит).
+    // We learn our own role via the store (one shot at mount; UI-1 already knows it
+    // but we get the screen from bare route parameters, the identity does not drift).
     var myRole by remember { mutableStateOf<FfiRosterRole?>(null) }
-    // GROUP-leave-wire S3: адрес owner'а для sendRosterLeave. Приходит из
-    // FFI готовым (`RosterInfo.ownerDestHashHex`) — Kotlin его не выводит,
-    // см. [ownerWireTarget].
+    // GROUP-leave-wire S3: the owner's address for sendRosterLeave. It comes from
+    // FFI ready-made (`RosterInfo.ownerDestHashHex`) — Kotlin does not derive it,
+    // see [ownerWireTarget].
     var ownerDestHashHex by remember { mutableStateOf<String?>(null) }
     // TASK-190: a string resource; the technical cause goes to the log.
     var loadError by remember { mutableStateOf<Int?>(null) }
@@ -108,7 +108,7 @@ fun RosterViewScreen(
     var showLeaveConfirm by remember { mutableStateOf(false) }
     // TASK-190: relayed posts name their author through the member list.
     var edToDest by remember(rosterIdHex) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    // TASK-182 п. 13: «Без уведомлений» for this channel.
+    // TASK-182 item 13: "No notifications" for this channel.
     var muted by remember(rosterIdHex) {
         mutableStateOf(nodeVm.isChatMuted(FeedItem.channelKey(rosterIdHex.lowercase())))
     }
@@ -130,11 +130,11 @@ fun RosterViewScreen(
             // Authors keep their key prefix; the posts themselves still load.
             Timber.w(t, "roster view: member list load failed")
         }
-        // UI-4 / R-S4: hydrate posts из БД (sender-verified C-S2 history).
-        // Live ChannelPostReceived продолжит аппендиться поверх.
+        // UI-4 / R-S4: hydrate posts from the DB (sender-verified C-S2 history).
+        // The live ChannelPostReceived keeps appending on top of them.
         nodeVm.loadRosterPosts(rosterIdHex)
     }
-    // GROUP-remove-wire S3: меня удалили — экран pop'ится автоматически.
+    // GROUP-remove-wire S3: we have been removed — the screen pops automatically.
     LaunchedEffect(state.rostersRemovedSelf) {
         if (rosterIdHex in state.rostersRemovedSelf) onBack()
     }
@@ -199,11 +199,11 @@ fun RosterViewScreen(
                             onClick = { showMenu = false; showDeleteConfirm = true },
                         )
                     } else if (myRole != null) {
-                        // G-S2: member-side «выйти» — удаляет roster
-                        // локально и сигналит owner'у (GROUP-leave-wire S3,
-                        // см. [LeaveConfirmDialog]). roster_delete уже
-                        // корректно работает member-side через FK CASCADE.
-                        // TASK-182 п. 14: destructive item goes last, after a
+                        // G-S2: member-side "leave" — removes the roster
+                        // locally and signals the owner (GROUP-leave-wire S3,
+                        // see [LeaveConfirmDialog]). roster_delete already
+                        // works correctly member-side via FK CASCADE.
+                        // TASK-182 item 14: the destructive item goes last, after a
                         // divider, in the stop colour (prototype channel menu).
                         HorizontalDivider()
                         DropdownMenuItem(
@@ -246,11 +246,11 @@ fun RosterViewScreen(
                 }
             }
         }
-        // G-S1: composer показываем owner'у всегда + member'у в GROUP.
-        // Policy retrieve один раз через rosterList выше (myRole сейчас
-        // содержит только роль; нужна также policy для filter). Простой
-        // путь: composer показываем если my_role != null (любой member или
-        // owner). Permission gate в Rust окончательный.
+        // G-S1: the composer is shown to the owner always + to a member in a GROUP.
+        // The policy is retrieved once via rosterList above (myRole right now
+        // holds only the role; the policy is also needed for filtering). Simple
+        // path: the composer is shown if my_role != null (any member or
+        // owner). The permission gate in Rust is the final one.
         if (myRole != null) {
             Composer(onSend = { text -> nodeVm.postChannel(rosterIdHex, text) })
         }
@@ -261,21 +261,22 @@ fun RosterViewScreen(
             rosterIdHex = rosterIdHex,
             membersProvider = { nodeVm.rosterMembers(activeIdentity, rosterIdHex) },
             nameFor = nodeVm::contactName,
-            // `ROSTER-REMOVE-UI-COMMENT-STALE`: прежняя редакция говорила
-            // «Rust не enforce'ит, нужен wire-сигнал removed-peer'у — carry».
-            // Оба утверждения устарели. Wire-сигнал есть
-            // (`min_lxmf::RosterRemoveRef`), а приёмник
+            // `ROSTER-REMOVE-UI-COMMENT-STALE`: the previous revision said
+            // "Rust does not enforce, a wire signal to the removed peer is needed — carry".
+            // Both claims are outdated. The wire signal exists
+            // (`min_lxmf::RosterRemoveRef`), and the receiver
             // `apply_incoming_roster_remove`
-            // (`crates/min-node/src/node.rs:2286`) резолвит роль отправителя
-            // (`roster_actor_role`, owner-пин либо роль его строки; неопознан
-            // ⇒ drop) и гоняет её через ту же матрицу, что и группы:
+            // (`crates/min-node/src/node.rs:2286`) resolves the sender's role
+            // (`roster_actor_role`, owner pin or the role of its row; unidentified
+            // ⇒ drop) and runs it through the same matrix as for groups:
             // `roles::can(actor, Action::Kick, target, …)` — `node.rs:2352`.
-            // Не вправе ⇒ `warn!` + drop. Так что enforcement на проводе есть,
-            // и этот gate ему не замена.
-            // Замеченное расхождение (НЕ трогаем здесь — это поведение, не
-            // комментарий): UI строже провода. `roles::can` разрешает `Kick`
-            // и админу, а здесь исключать может только OWNER, — то есть админ
-            // видит запрет в интерфейсе, хотя его remove чужой узел бы принял.
+            // Not entitled ⇒ `warn!` + drop. So enforcement on the wire exists,
+            // and this gate is not a replacement for it.
+            // A noticed discrepancy (NOT touched here — this is behaviour, not a comment):
+            // the UI is stricter than the wire. `roles::can` allows `Kick`
+            // for an admin too, but here only the OWNER may exclude, — so an admin
+            // sees a prohibition in the interface, although the wire would have accepted its remove
+            // from another node.
             canRemove = (myRole == FfiRosterRole.OWNER),
             blockedProvider = { nodeVm.rosterBlockedAuthors(activeIdentity, rosterIdHex) },
             onBlock = { edHex ->
@@ -288,10 +289,10 @@ fun RosterViewScreen(
                 val memberHex = member.memberIdentityHex
                 val memberDest = memberWireTarget(member)
                 nodeVm.rosterRemoveMember(activeIdentity, rosterIdHex, memberHex)
-                // GROUP-remove-wire S3: уведомить removed-member'а
-                // wire-сигналом (он pop'ит свой RosterViewScreen).
-                // HIT-only — если path неизвестен, peer пропустит,
-                // но это volatile membership-sync (carry).
+                // GROUP-remove-wire S3: notify the removed member
+                // with a wire signal (it pops its own RosterViewScreen).
+                // HIT-only — if the path is unknown, the peer will skip it,
+                // but this is volatile membership sync (carry).
                 nodeVm.sendRosterRemove(memberDest, rosterIdHex, memberHex)
             },
             onDismiss = { showMembers = false },
@@ -357,8 +358,8 @@ fun RosterViewScreen(
                     deleting = true
                     scope.launch {
                         try {
-                            // Owner-side delete не требует wire (своё
-                            // локальное); member-side выход — [LeaveConfirmDialog].
+                            // Owner-side delete does not need the wire (its own
+                            // local one); member-side exit — [LeaveConfirmDialog].
                             nodeVm.rosterDelete(activeIdentity, rosterIdHex)
                             showDeleteConfirm = false
                             onBack()
@@ -390,9 +391,9 @@ fun RosterViewScreen(
                 showLeaveConfirm = false
                 scope.launch {
                     try {
-                        // GROUP-leave-wire S3: member выходит ⇒ ПЕРЕД
-                        // локальным удалением сигналим owner'у, чтобы
-                        // он снял нас из своих rosters.
+                        // GROUP-leave-wire S3: a member leaves ⇒ BEFORE the
+                        // local deletion we signal the owner, so that
+                        // it removes us from its rosters.
                         ownerDestHashHex?.let { ownerDest ->
                             nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
                         }
@@ -410,8 +411,8 @@ fun RosterViewScreen(
 }
 
 /**
- * TASK-182 п. 14: member-side «Покинуть канал». Its own wording instead of the
- * owner's «Удалить? Это снимет всех участников», which was wrong for a member:
+ * TASK-182 item 14: member-side "Leave channel". Its own wording instead of the
+ * owner's "Delete? This will remove all participants", which was wrong for a member:
  * leaving drops only the local copy (posts cascade with the roster row).
  */
 @Composable
@@ -439,9 +440,9 @@ private fun LeaveConfirmDialog(
     )
 }
 
-// UI-TELEGRAM-POLISH-V1: канал-пост в прототипе (`.msg--post`) — нейтральная
-// полноширинная карточка (surface-фон, rule-бордер) БЕЗ two-tone
-// mine/them-выравнивания: авторство несёт только строка attribution ниже.
+// UI-TELEGRAM-POLISH-V1: the channel post in the prototype (`.msg--post`) — a neutral
+// full-width card (surface background, rule border) WITHOUT the two-tone
+// mine/them alignment: authorship is carried only by the attribution row below.
 @Composable
 private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
     Row(
@@ -457,7 +458,7 @@ private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
                 .border(1.dp, MaterialTheme.minColors.border, MinShapes.post)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            // G-S1 attribution: «Bob:» если post пришёл через owner-relay.
+            // G-S1 attribution: "Bob:" if the post came via the owner relay.
             // TASK-190: the name comes from the member list and contacts
             // ([relayAuthorLabel]); an unknown author keeps the key prefix.
             authorLabel?.let { label ->
@@ -472,12 +473,12 @@ private fun PostBubble(post: ChannelPost, mine: Boolean, authorLabel: String?) {
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            // HUNT-C5-residual: тотальный провал fan-out'а — это про свой узел
-            // (перегружен, повтор осмысленен), в отличие от точечного
-            // недоступного получателя в канале (CHANNEL-POST-UNDELIVERED-
-            // MEANS-NOT-QUEUED: решение автора 2026-09-14 — маркер по
-            // отдельным адресатам не делаем, при доступной аудитории он
-            // почти всегда включён и приучает игнорировать предупреждения).
+            // HUNT-C5-residual: a total failure of the fan-out is about our own node
+            // (overloaded, a retry makes sense), unlike a point-wise
+            // unreachable recipient in a channel (CHANNEL-POST-UNDELIVERED-
+            // MEANS-NOT-QUEUED: decision of 2026-09-14 — we do not make a marker per
+            // individual addressee; with an available audience it is almost always
+            // on and teaches people to ignore warnings).
             if (mine && post.sendFailed) {
                 Text(
                     text = stringResource(R.string.channel_post_send_failed),
@@ -533,9 +534,9 @@ internal fun MembersDialog(
     nameFor: (String) -> String?,
     canRemove: Boolean,
     onRemove: suspend (RosterMemberInfo) -> Unit,
-    // A-S4-group-wire S3 (D4): owner-only модерация канала. Блок-ключ =
-    // 32B Ed25519 (64 hex) автора. blockedProvider возвращает текущий список
-    // (64-hex lowercase из hex::encode); on[Un]Block применяют изменение.
+    // A-S4-group-wire S3 (D4): owner-only moderation of the channel. Block key =
+    // 32B Ed25519 (64 hex) of the author. blockedProvider returns the current list
+    // (64-hex lowercase from hex::encode); on[Un]Block apply the change.
     blockedProvider: suspend () -> List<String>,
     onBlock: suspend (String) -> Unit,
     onUnblock: suspend (String) -> Unit,
@@ -604,14 +605,14 @@ internal fun MembersDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f),
                             )
-                            // G-S2: owner может remove'ить любого кроме self
-                            // (роль Owner на себе — нельзя выкинуть себя через
-                            // remove, для этого Delete group).
+                            // G-S2: the owner can remove anyone except self
+                            // (the Owner role on oneself — one cannot kick oneself
+                            // via remove; for that, Delete group is used).
                             if (canRemove && mem.role != FfiRosterRole.OWNER) {
-                                // A-S4-group-wire S3: block-ключ = Ed25519-
-                                // половина member_identity ([32..64] core =
-                                // hex-символы [64..128]) — совпадает с rel_from,
-                                // который owner проверяет при re-fan-out.
+                                // A-S4-group-wire S3: block key = the Ed25519
+                                // half of member_identity ([32..64] core =
+                                // hex characters [64..128]) — matches rel_from,
+                                // which the owner checks at re-fan-out.
                                 val edHex = memberEdHex(mem)
                                 if (edHex != null) {
                                     val isBlocked = edHex in blocked

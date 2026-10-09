@@ -10,57 +10,57 @@ import java.security.SecureRandom
 import org.min.android.security.getOrCreateKeystoreMasterKey
 
 /**
- * SEC-1 device-DEK provider (Slice 3). Отдаёт 32-байтовый ключ шифрования
- * данных (DEK), которым Rust (`min_crypto::at_rest`) запечатывает
+ * SEC-1 device-DEK provider (Slice 3). Returns the 32-byte encryption key
+ * of the data (DEK) with which Rust (`min_crypto::at_rest`) seals
  * `<name>.identity` at-rest.
  *
- * Схема (envelope-key, как `EncryptedSharedPreferences`/`MasterKey`, но без
- * deprecated `androidx.security` — KISS, контролируемо):
- *  - **Master-ключ** AES-256-GCM в `AndroidKeyStore` (hardware-backed: TEE,
- *    StrongBox если есть) — non-exportable, `setUserAuthenticationRequired
- *    (false)` (узел грузит identity на boot из Foreground Service без UI —
- *    passphrase/biometric-гейт конструктивно невозможен; biometric-toggle =
- *    carry [SEC-1], отдельный слайс со сменой FGS-on-boot архитектуры).
- *  - **DEK** = 32 случайных байта (`SecureRandom`), зашифрован master-ключом
- *    (AES/GCM/NoPadding) → `(iv, ciphertext)` в `min_prefs` (base64).
- *    Сам DEK на диск открыто НЕ ложится; защита = non-exportable Keystore.
+ * Scheme (envelope key, like `EncryptedSharedPreferences`/`MasterKey`, but without the
+ * deprecated `androidx.security` — KISS, controllable):
+ *  - **Master key** AES-256-GCM in `AndroidKeyStore` (hardware-backed: TEE,
+ *    StrongBox if present) — non-exportable, `setUserAuthenticationRequired
+ *    (false)` (the node loads the identity on boot from the Foreground Service without UI —
+ *    passphrase/biometric gate is structurally impossible; biometric toggle =
+ *    carry [SEC-1], a separate slice with a change of the FGS-on-boot architecture).
+ *  - **DEK** = 32 random bytes (`SecureRandom`), encrypted with the master key
+ *    (AES/GCM/NoPadding) → `(iv, ciphertext)` in `min_prefs` (base64).
+ *    The DEK itself is NOT stored on disk in the clear; protection = non-exportable Keystore.
  *
- * Threat-model: закрывает offline-извлечение диска / forensic-образ /
- * `adb backup` (уже `allowBackup=false`) / чтение filesDir другим
- * приложением. НЕ защищает от live-malware с правами процесса (тогда DEK
- * расшифровывается штатно) — осознанный trade-off за FGS-boot-прозрачность.
+ * Threat model: closes offline extraction of the disk / forensic image /
+ * `adb backup` (already `allowBackup=false`) / reading filesDir by another
+ * app. It does NOT protect against live malware with the process's rights (then the DEK
+ * is decrypted normally) — a deliberate trade-off for FGS-boot transparency.
  *
- * Восстановление: потеря Keystore-ключа (wipe/особый сброс) = identity
- * нечитаема. Для RNS-identity это = новый адрес (приемлемо threat-model;
- * carry — опц. экспорт seed). При наличии wrapped-DEK, но фейле unwrap —
- * НЕ маскируем (loud throw): тихая потеря ключа хуже явного краша.
+ * Recovery: losing the Keystore key (wipe/special reset) = the identity
+ * is unreadable. For the RNS identity this = a new address (acceptable under the threat model;
+ * carry — optional export of the seed). If there is a wrapped DEK but the unwrap fails,
+ * we do NOT mask it (loud throw): a silent key loss is worse than an explicit crash.
  */
 /**
- * IDEXPORT #1 — шов device-DEK хранилища (зеркало [ByteSealer]/[LockStore]
- * из APPLOCK). Боевой = [IdentityDek] (реальный Keystore); fake для
- * plain-JVM unit'ов flow-логики. Реальный re-wrap = instrumented
- * (прецедент SEC-1c [PrefSealer]).
+ * IDEXPORT #1 — the device-DEK storage seam (mirror of [ByteSealer]/[LockStore]
+ * from APPLOCK). Production = [IdentityDek] (the real Keystore); fake for
+ * plain-JVM unit tests of the flow logic. The real re-wrap = instrumented
+ * (precedent SEC-1c [PrefSealer]).
  */
 interface DeviceDekStore {
-    /** Загрузить расшифрованный DEK; `null` = blob отсутствует. */
+    /** Load the decrypted DEK; `null` = blob absent. */
     fun load(): ByteArray?
 
-    /** Перешифровать ДАННЫЙ DEK живым Keystore-мастером (re-auth B2). */
+    /** Re-encrypt the GIVEN DEK with the live Keystore master (re-auth B2). */
     fun store(dek: ByteArray)
 }
 
 object IdentityDek {
 
     private const val MASTER_ALIAS = "min_sec1_dek_master"
-    // internal: [RecoverySession] атомарно зануляет ИМЕННО эти ключи в
-    // едином commit'е logout'а (один prefs-файл MinApp.PREFS).
+    // internal: [RecoverySession] atomically zeroes exactly these keys in a
+    // single logout commit (one prefs file MinApp.PREFS).
     internal const val PREF_DEK_CT = "sec1_dek_ct"
     internal const val PREF_DEK_IV = "sec1_dek_iv"
     private const val DEK_LEN = 32
     private const val GCM_TAG_BITS = 128
     private const val IDENTITY_EXT = ".identity"
 
-    /** Расшифрованный DEK или `null`, если wrapped-blob отсутствует. */
+    /** The decrypted DEK or `null` if the wrapped blob is absent. */
     @Synchronized
     fun load(context: Context): ByteArray? {
         val prefs = context.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
@@ -70,10 +70,10 @@ object IdentityDek {
     }
 
     /**
-     * Перешифровать `dek` живым Keystore-мастером → новый `sec1_dek_*`
-     * (re-auth B2-инвариант: DEK байт-идентичен, identity/messages.db
-     * без re-encrypt). Мастер `min_sec1_dek_master` НЕ трогаем (advisor
-     * F: hardware-bound non-extractable, удаление = лишний failure-mode).
+     * Re-encrypt `dek` with the live Keystore master → a new `sec1_dek_*`
+     * (re-auth B2 invariant: the DEK is byte-identical, identity/messages.db
+     * without re-encryption). The master `min_sec1_dek_master` is NOT touched (advisor
+     * F: hardware-bound non-extractable, deletion = an extra failure mode).
      */
     @Synchronized
     @SuppressLint("ApplySharedPref")
@@ -93,11 +93,11 @@ object IdentityDek {
     @Synchronized
     fun getOrCreate(context: Context): ByteArray {
         load(context)?.let { return it }
-        // Blob пуст. Brick-guard (advisor edge-(b)): если identity-файлы
-        // уже есть, но flag logout'а НЕ выставлен — это повреждённый
-        // logout-write, НЕ first-install. Молча сгенерить новый random
-        // DEK = sealed identity/messages.db навсегда нечитаемы (потеря
-        // переписок). Loud-throw вместо тихого брика.
+        // The blob is empty. Brick guard (advisor edge-(b)): if identity files
+        // already exist but the logout flag is NOT set — this is a damaged
+        // logout write, NOT a first install. Silently generating a new random
+        // DEK = sealed identity/messages.db unreadable forever (loss of
+        // conversations). A loud throw instead of a silent brick.
         val prefs = context.getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)
         val identityPresent =
             context.filesDir.listFiles { f -> f.name.endsWith(IDENTITY_EXT) }
@@ -116,8 +116,8 @@ object IdentityDek {
                 "(повреждённый logout). Отказ генерировать новый DEK " +
                 "(иначе sealed identity/messages.db нечитаемы навсегда)."
         }
-        // First-install (нет identity) ИЛИ ожидаемо после logout (re-auth
-        // ещё восстановит DEK через recovery-пароль): генерируем + store.
+        // First install (no identity) OR expected after a logout (re-auth
+        // will still restore the DEK via the recovery password): generate + store.
         val dek = ByteArray(DEK_LEN).also { SecureRandom().nextBytes(it) }
         store(context, dek)
         return dek
