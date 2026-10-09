@@ -61,7 +61,7 @@ async fn propagation_delivery_resource_deletes_on_proof() {
     assert_eq!(envelope[0], 0xC0, "seal_offline_envelope → 0xC0 prefix");
     assert!(
         envelope.len() > 1500,
-        "конверт multi-part: {}",
+        "envelope multi-part: {}",
         envelope.len()
     );
 
@@ -131,13 +131,13 @@ async fn propagation_delivery_resource_deletes_on_proof() {
                     break;
                 }
                 Some(_) => continue,
-                None => panic!("C events закрыты до delivery LinkEstablished"),
+                None => panic!("C events closed before the delivery LinkEstablished"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(20), wait_link)
         .await
-        .expect("C поднял delivery-Link к B (LR/LP round-trip)");
+        .expect("C raised a delivery Link to B (LR/LP round-trip)");
 
     // The Resource ADV→REQ→parts→proof goes right after Link-up (loopback multi-part
     // < 1 s); we give a generous settle margin for proof→delete before removing C.
@@ -158,7 +158,7 @@ async fn propagation_delivery_resource_deletes_on_proof() {
         .expect("propagation_list_for_dest");
     assert!(
         q.is_empty(),
-        "delete-on-proof: конверт удалён после Resource-proof получателя (осталось {})",
+        "delete-on-proof: the envelope was deleted after the recipient's Resource proof (left {})",
         q.len()
     );
     // `PROP-SEEN-TABLE`: the live delete-on-proof site records the id as seen,

@@ -57,7 +57,7 @@ impl Transport for NoopTransport {
 fn card(owner: &PrivateIdentity, dest: &Destination, app_data: &[u8]) -> AnnouncePacket {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .expect("часы")
+        .expect("clock")
         .as_secs();
     let mut random_hash = [0u8; 10];
     random_hash[0] = 0x22;
@@ -118,14 +118,14 @@ async fn arm(app_data: Vec<u8>) -> Arm {
             packet: Box::new(IncomingPacket::Announce(incoming)),
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
     // Marker barrier: events are handled one at a time, so `PeerConnected`
     // means the announce has already been processed (same trick as in
     // `self_announce_is_not_recorded_or_relayed.rs`).
     transport_tx
         .send(TransportEvent::PeerConnected(neighbour))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     let mut announce_received = 0usize;
     let mut pn_announced = Vec::new();
@@ -152,7 +152,10 @@ async fn arm(app_data: Vec<u8>) -> Arm {
         false
     })
     .await;
-    assert!(matches!(hit, Ok(true)), "маркер-барьер не дошёл: {hit:?}");
+    assert!(
+        matches!(hit, Ok(true)),
+        "the barrier marker did not arrive: {hit:?}"
+    );
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(10), join).await;
@@ -169,17 +172,17 @@ async fn pn_visiting_card_emits_propagation_node_announced_alongside_announce_re
     let result = arm(app_data).await;
     assert_eq!(
         result.announce_received, 1,
-        "PN-визитка обязана записаться как обычный AnnounceReceived тоже"
+        "the PN card must also be recorded as an ordinary AnnounceReceived"
     );
     assert_eq!(
         result.pn_announced.len(),
         1,
-        "PN-визитка обязана дать ровно один PropagationNodeAnnounced"
+        "the PN card must yield exactly one PropagationNodeAnnounced"
     );
     let (enabled, stamp_cost, name) = &result.pn_announced[0];
-    assert!(*enabled, "enabled=true в визитке должен дойти как есть");
-    assert_eq!(*stamp_cost, 12, "stamp_cost должен дойти как есть");
-    assert_eq!(name, "min-relay-1", "name должно дойти как есть");
+    assert!(*enabled, "enabled=true in the card must arrive as is");
+    assert_eq!(*stamp_cost, 12, "stamp_cost must arrive as is");
+    assert_eq!(name, "min-relay-1", "name must arrive as is");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -187,11 +190,11 @@ async fn plain_announce_does_not_emit_propagation_node_announced() {
     let result = arm(b"just a stranger's plain app_data".to_vec()).await;
     assert_eq!(
         result.announce_received, 1,
-        "контроль: обычный announce обязан записаться — иначе 0 ниже ничего не доказывает"
+        "control: an ordinary announce must be recorded — otherwise the 0 below proves nothing"
     );
     assert_eq!(
         result.pn_announced.len(),
         0,
-        "app_data, не декодирующийся как pn_announce, не должен эмитить PropagationNodeAnnounced"
+        "app_data that does not decode as pn_announce must not emit PropagationNodeAnnounced"
     );
 }

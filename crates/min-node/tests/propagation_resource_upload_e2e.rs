@@ -72,7 +72,7 @@ async fn propagation_upload_resource_multipart_opaque() {
     assert_eq!(envelope[0], 0xC0, "seal_offline_envelope → 0xC0 prefix");
     assert!(
         envelope.len() > 1500,
-        "envelope должен быть multi-part (>single-packet MDU): {}",
+        "the envelope must be multi-part (>single-packet MDU): {}",
         envelope.len()
     );
 
@@ -181,14 +181,14 @@ async fn propagation_upload_resource_multipart_opaque() {
     let q = store_c
         .propagation_list_for_dest(&bob_dest)
         .expect("propagation_list_for_dest");
-    assert_eq!(q.len(), 1, "prop-нода C должна сохранить ровно 1 envelope");
+    assert_eq!(q.len(), 1, "the prop node C must store exactly 1 envelope");
     assert_eq!(
         q[0].payload, envelope,
-        "сохранённый payload byte-equal залитому envelope (opaque pass-through)"
+        "the stored payload is byte-equal to the uploaded envelope (opaque pass-through)"
     );
     assert_eq!(
         q[0].payload[0], 0xC0,
-        "хранится как opaque envelope (0xC0), НЕ расшифрован"
+        "stored as an opaque envelope (0xC0), NOT decrypted"
     );
     // C cannot decrypt (no B's priv) — structurally; parse_outer sees
     // only the routing dest_hash (= B).
@@ -196,6 +196,6 @@ async fn propagation_upload_resource_multipart_opaque() {
         min_crypto::propagation::parse_envelope_outer(&q[0].payload).expect("parse_envelope_outer");
     assert_eq!(
         outer.dest_hash, bob_dest,
-        "outer dest_hash = получатель B (маршрутизация), тело недоступно ноде"
+        "outer dest_hash = recipient B (routing), the body is unavailable to the node"
     );
 }

@@ -161,7 +161,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
                     destination_hash, ..
                 }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("node-A events закрылся"),
+                None => panic!("node-A events closed"),
             }
         }
     };
@@ -175,16 +175,16 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
             Some(BMsg::SecureEstablished { .. }) => {
-                panic!("Established до EstablishSecureSession?")
+                panic!("Established before EstablishSecureSession?")
             }
             Some(BMsg::SecureFailed { reason, .. }) => panic!("SecureFailed: {reason}"),
-            Some(BMsg::Lxmf { .. }) => panic!("LXMF до establish?"),
-            None => panic!("node-B коллектор закрыт"),
+            Some(BMsg::Lxmf { .. }) => panic!("LXMF before establish?"),
+            None => panic!("node-B collector is closed"),
         }
     };
     tokio::time::timeout(Duration::from_secs(15), saw_alice)
         .await
-        .expect("alice announce принят bob'ом");
+        .expect("alice's announce accepted by bob");
 
     // 3. Alice initiates a secure session.
     cmd_tx
@@ -222,7 +222,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         loop {
             match b_rx.recv().await {
                 Some(BMsg::SecureEstablished { dest, role }) => {
-                    assert_eq!(dest, alice_dest_hash, "bob видит alice как peer");
+                    assert_eq!(dest, alice_dest_hash, "bob sees alice as a peer");
                     assert_eq!(role, LinkRole::Responder, "bob = Responder");
                     break;
                 }
@@ -230,7 +230,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
                     panic!("bob SecureSessionFailed: {reason}");
                 }
                 Some(BMsg::AliceAnnounced) => continue, // drain periodic announces
-                Some(BMsg::Lxmf { .. }) => panic!("LXMF до establish?"),
+                Some(BMsg::Lxmf { .. }) => panic!("LXMF before establish?"),
                 None => panic!("bob coll closed"),
             }
         }
@@ -278,17 +278,17 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
         .expect("bob LxmfReceived (secure path)");
     assert_eq!(
         content, secure_content,
-        "secure LXMF content байт-в-байт через MLS-ratchet"
+        "secure LXMF content byte-for-byte through the MLS ratchet"
     );
     assert!(
         verified,
-        "secure LXMF подпись verified (source в path_table)"
+        "secure LXMF signature verified (source in path_table)"
     );
     // `PKT-F12-mtu-policy`: a short body must stay single-packet —
     // otherwise step 8 below would prove not the transport choice but 'all via Resource'.
     assert!(
         rhash.is_none(),
-        "короткое тело идёт single-packet, не Resource'ом"
+        "a short body travels as a single packet, not as a Resource"
     );
 
     // 7. PQ-BODY-1 P1a parity: a secure message with ttl+reply arrives byte-equal —
@@ -356,20 +356,20 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
                     ..
                 }) => break (content, resource_rhash_hex),
                 Some(_) => continue,
-                None => panic!("alice events closed (обратное длинное тело)"),
+                None => panic!("alice events closed (the reverse long body)"),
             }
         }
     };
     let (back_rx, back_rhash) = tokio::time::timeout(Duration::from_secs(30), back_got)
         .await
-        .expect("alice LxmfReceived (длинное тело от responder'а)");
+        .expect("alice LxmfReceived (long body from the responder)");
     assert_eq!(
         back_rx, back_content,
-        "PKT-F12-mtu-policy: обратное длинное тело byte-equal"
+        "PKT-F12-mtu-policy: the reverse long body is byte-equal"
     );
     assert!(
         back_rhash.is_some(),
-        "PKT-F12-mtu-policy: обратное длинное тело тоже едет Resource'ом"
+        "PKT-F12-mtu-policy: the reverse long body also travels as a Resource"
     );
 
     // 9. Forward direction: **a long body is NO LONGER a verdict.** Previously this
@@ -413,15 +413,15 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     };
     let (long_rx, long_rhash) = tokio::time::timeout(Duration::from_secs(30), long_got)
         .await
-        .expect("bob LxmfReceived (длинное тело через Resource поверх secure-Link)");
+        .expect("bob LxmfReceived (long body via Resource over the secure Link)");
     assert_eq!(
         long_rx, long_content,
-        "PKT-F12-mtu-policy: длинное тело byte-equal через MLS+Resource"
+        "PKT-F12-mtu-policy: the long body is byte-equal through MLS+Resource"
     );
     assert!(
         long_rhash.is_some(),
-        "PKT-F12-mtu-policy: длинное тело обязано ехать Resource'ом, \
-         а не переросшим single-packet"
+        "PKT-F12-mtu-policy: the long body must travel as a Resource, \
+         not as an oversized single packet"
     );
     // The sender must not see a refusal — the old `Failed{too large}` is removed.
     let long_receipt = async {
@@ -437,10 +437,10 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     };
     let status = tokio::time::timeout(Duration::from_secs(15), long_receipt)
         .await
-        .expect("alice SendReceipt для secure-long");
+        .expect("alice SendReceipt for secure-long");
     assert!(
         !matches!(status, SendStatus::Failed { .. }),
-        "PKT-F12-mtu-policy: длинное тело больше не Failed, got {status:?}"
+        "PKT-F12-mtu-policy: the long body is no longer Failed, got {status:?}"
     );
 
     cancel_a.cancel();
@@ -573,7 +573,7 @@ async fn secure_session_2node_miss_then_resume() {
         loop {
             match b_rx.recv().await {
                 Some(BMsg::SecureEstablished { dest, role }) => {
-                    assert_eq!(dest, alice_dest_hash, "bob видит alice как peer");
+                    assert_eq!(dest, alice_dest_hash, "bob sees alice as a peer");
                     assert_eq!(role, LinkRole::Responder, "bob = Responder");
                     break;
                 }
@@ -700,7 +700,7 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
                     destination_hash, ..
                 }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("node-A events закрылся"),
+                None => panic!("node-A events closed"),
             }
         }
     };
@@ -714,13 +714,13 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
             match b_rx.recv().await {
                 Some(BMsg::AliceAnnounced) => break,
                 Some(_) => continue,
-                None => panic!("node-B коллектор закрыт"),
+                None => panic!("node-B collector is closed"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(15), saw_alice)
         .await
-        .expect("alice announce принят bob'ом");
+        .expect("alice's announce accepted by bob");
 
     // 3. FLIP: an ordinary SendLxmf (channel None) WITHOUT EstablishSecureSession.
     let body = b"default send goes secure now";
@@ -761,7 +761,7 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
     };
     tokio::time::timeout(Duration::from_secs(20), alice_established)
         .await
-        .expect("auto-establish от SendLxmf (флип)");
+        .expect("auto-establish from SendLxmf (flip)");
 
     // 5. The body arrives byte-equal through the ratchet (queue flush on Established).
     let got = async {
@@ -778,8 +778,11 @@ async fn secure_default_flip_1to1_auto_establish_and_deliver() {
     let (content, verified) = tokio::time::timeout(Duration::from_secs(20), got)
         .await
         .expect("bob LxmfReceived (secure default path)");
-    assert_eq!(content, body, "P1b: тело 1-1 byte-equal через secure-MLS");
-    assert!(verified, "P1b: secure LXMF подпись verified");
+    assert_eq!(
+        content, body,
+        "P1b: the 1-1 body is byte-equal through secure MLS"
+    );
+    assert!(verified, "P1b: secure LXMF signature verified");
 
     cancel_a.cancel();
     cancel_b.cancel();

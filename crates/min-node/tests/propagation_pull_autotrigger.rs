@@ -245,13 +245,13 @@ async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
             match scene.evb_rx.recv().await {
                 Some(NodeEvent::AnnounceReceived { .. }) => break,
                 Some(_) => continue,
-                None => panic!("B events закрыты до визитки C"),
+                None => panic!("B events closed before C's card"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(20), wait_announce)
         .await
-        .expect("B услышал визитку C");
+        .expect("B heard C's card");
 
     // No NodeCommand is sent. We wait for the body — along the way we collect the phases
     // of the sync, as in propagation_pull_e2e.rs.
@@ -265,38 +265,38 @@ async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
                 }) => offered = Some((available, wanted)),
                 Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::Failed { reason },
-                }) => panic!("синк провалился: {reason}"),
+                }) => panic!("the sync failed: {reason}"),
                 Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::NoNode { reason },
-                }) => panic!("синку некуда идти: {reason}"),
+                }) => panic!("the sync has nowhere to go: {reason}"),
                 Some(NodeEvent::LxmfReceived {
                     content: got,
                     verified,
                     ..
                 }) => {
-                    assert!(verified, "подпись A проверена");
+                    assert!(verified, "A's signature verified");
                     received.push(got);
                     if received.len() == scene.contents.len() {
                         break;
                     }
                 }
                 Some(_) => continue,
-                None => panic!("B events закрыты до LxmfReceived"),
+                None => panic!("B events closed before LxmfReceived"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(30), wait_recv)
         .await
-        .expect("B забрал ОБА конверта автотриггером, без единой явной команды");
+        .expect("B collected BOTH envelopes via the autotrigger, with no explicit command");
 
     received.sort();
     let mut expected = scene.contents.clone();
     expected.sort();
-    assert_eq!(received, expected, "оба тела A→B доехали байт-в-байт");
+    assert_eq!(received, expected, "both A→B bodies arrived byte-for-byte");
     assert_eq!(
         offered,
         Some((2, 2)),
-        "нода предложила оба конверта и оба же отдала — фазы offer/want отработали"
+        "the node offered both envelopes and handed both over — the offer/want phases ran"
     );
 
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -322,7 +322,7 @@ async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
     }
     assert_eq!(
         c_initiator_links, 0,
-        "нода не должна была поднимать Link как Initiator — доставка не пушем"
+        "the node must not have raised a Link as Initiator — delivery was not a push"
     );
 
     let store_c = Store::open(&scene.c_db, None).unwrap();
@@ -331,7 +331,7 @@ async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
         .expect("propagation_list_for_dest");
     assert!(
         q.is_empty(),
-        "delete-on-proof на автотриггер-плече: осталось {} записей",
+        "delete-on-proof on the autotrigger arm: {} records left",
         q.len()
     );
 
@@ -354,13 +354,13 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
             match scene.evb_rx.recv().await {
                 Some(NodeEvent::AnnounceReceived { .. }) => break,
                 Some(_) => continue,
-                None => panic!("B events закрыты до визитки C"),
+                None => panic!("B events closed before C's card"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(20), heard_announce)
         .await
-        .expect("B услышал визитку C — контрфакт не про недостижимость");
+        .expect("B heard C's card — the control is not about unreachability");
 
     // Settle window: a real signal of 'the sync will never start' does not
     // exist (a negative fact), so we watch several
@@ -371,10 +371,10 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
         loop {
             match scene.evb_rx.recv().await {
                 Some(NodeEvent::PropagationSyncState { status }) => {
-                    panic!("автотриггер сработал БЕЗ настроенного node_dest_hex: {status:?}");
+                    panic!("the autotrigger fired WITHOUT a configured node_dest_hex: {status:?}");
                 }
                 Some(NodeEvent::LxmfReceived { .. }) => {
-                    panic!("почта доехала без настроенного node_dest_hex — пуш не должен был мочь");
+                    panic!("mail was delivered without a configured node_dest_hex — a push must not have been able to");
                 }
                 Some(_) => continue,
                 None => break,
@@ -404,7 +404,7 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
             c_initiator_links += 1;
         }
     }
-    assert_eq!(c_initiator_links, 0, "нода не поднимала Link ни разу");
+    assert_eq!(c_initiator_links, 0, "the node never raised a Link");
 
     // Structural check of the same fact: C's queue is NOT touched.
     let store_c = Store::open(&scene.c_db, None).unwrap();
@@ -414,7 +414,7 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
     assert_eq!(
         q.len(),
         2,
-        "без node_dest_hex почта обязана остаться на ноде нетронутой, а забрано {}",
+        "without node_dest_hex the mail must stay untouched on the node, but {} was taken",
         2 - q.len()
     );
 
@@ -450,7 +450,7 @@ async fn client_that_remembers_the_node_from_disk_still_pulls_on_its_first_annou
                 }) => offered = Some((available, wanted)),
                 Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::Failed { reason },
-                }) => panic!("синк провалился: {reason}"),
+                }) => panic!("the sync failed: {reason}"),
                 Some(NodeEvent::LxmfReceived { .. }) => {
                     received += 1;
                     if received == scene.contents.len() {
@@ -458,7 +458,7 @@ async fn client_that_remembers_the_node_from_disk_still_pulls_on_its_first_annou
                     }
                 }
                 Some(_) => continue,
-                None => panic!("B events закрыты до LxmfReceived"),
+                None => panic!("B events closed before LxmfReceived"),
             }
         }
     };

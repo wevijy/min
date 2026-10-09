@@ -131,7 +131,7 @@ fn anonymous_unstamped_upload_is_refused_over_link() {
     assert_eq!(
         ingest_over_link(&envelope, None, &enforcing_gate(Vec::new()), &dest),
         0,
-        "неоплаченный конверт от анонима не должен занимать место в очереди"
+        "an unpaid envelope from an anonymous sender must not take a place in the queue"
     );
 }
 
@@ -144,7 +144,7 @@ fn anonymous_stamped_upload_is_accepted_over_link() {
     assert_eq!(
         ingest_over_link(&envelope, None, &enforcing_gate(Vec::new()), &dest),
         1,
-        "оплаченный конверт проходит без всякого имени"
+        "a paid envelope passes without any name"
     );
 }
 
@@ -165,7 +165,7 @@ fn allow_listed_identified_uploader_skips_the_work() {
     assert_eq!(
         ingest_over_link(&envelope, Some(pubkey64), &gate, &dest),
         1,
-        "ключ доказан и впущен ⇒ работа не требуется"
+        "the key is proven and admitted => no work is required"
     );
 
     // The same key, but the list is empty — the name alone is not a pass.
@@ -177,6 +177,6 @@ fn allow_listed_identified_uploader_skips_the_work() {
             &dest
         ),
         0,
-        "назваться может кто угодно; пускает список, а не факт имени"
+        "anyone can claim a name; the list admits, not the fact of the name"
     );
 }

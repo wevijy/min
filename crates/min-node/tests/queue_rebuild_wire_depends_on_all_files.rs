@@ -46,7 +46,7 @@ fn dropping_files_beyond_the_first_changes_the_message_hash() {
     // really reached the wire, rather than being dropped by the builder itself.
     assert!(
         wire_both.len() > wire_only_first.len(),
-        "сцена: два файла обязаны дать более длинный wire ({} против {})",
+        "scene: two files must give a longer wire ({} against {})",
         wire_both.len(),
         wire_only_first.len()
     );
@@ -57,12 +57,12 @@ fn dropping_files_beyond_the_first_changes_the_message_hash() {
     assert_eq!(
         build(&me, dest, &both),
         wire_both,
-        "пересборка тем же списком обязана быть байт-идентичной"
+        "a rebuild from the same list must be byte-identical"
     );
 
     assert_ne!(
         min_identity::truncated_hash(&wire_both),
         min_identity::truncated_hash(&wire_only_first),
-        "потеря второго файла обязана менять msg_hash — на нём стоит ACK"
+        "losing the second file must change msg_hash — the ACK rests on it"
     );
 }

@@ -230,13 +230,13 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
                     destination_hash, ..
                 }) if destination_hash == c_prop.hash => break,
                 Some(_) => continue,
-                None => panic!("A events закрыты до визитки C"),
+                None => panic!("A events closed before C's card"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(20), wait_prop_announce)
         .await
-        .expect("A услышал propagation-визитку C");
+        .expect("A heard C's propagation card");
 
     let send_id = "upload-reject-1".to_string();
     cmd_tx
@@ -253,7 +253,7 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
             rel_from_hex: None,
         })
         .await
-        .expect("команда отправки ушла в node_loop");
+        .expect("the send command went to node_loop");
 
     // Wait for the FIRST terminal status, whatever it is. Catching only
     // `Failed` would miss the main defect: the successful arm returned
@@ -277,7 +277,7 @@ async fn upload_scene(uploader_is_allow_listed: bool) -> Verdict {
                         }
                     }
                     Some(_) => continue,
-                    None => panic!("A events закрыты до вердикта"),
+                    None => panic!("A events closed before the verdict"),
                 }
             }
         };
@@ -347,17 +347,17 @@ async fn an_unpaid_upload_is_refused_with_a_named_reason_the_uploader_receives()
                 .reason()
                 .to_string()
         )),
-        "клиент обязан УСЛЫШАТЬ отказ и назвать его причину, а не молча ждать"
+        "the client must HEAR the refusal and name its cause, not wait silently"
     );
     assert_eq!(
         verdict.stored_for_bob, 0,
-        "отвергнутый конверт в очередь ноды не лёг"
+        "the rejected envelope did not land in the node's queue"
     );
     assert_ne!(
         verdict.outbox_status,
         Some(min_store::outbox::Status::DeliveredLxmf),
-        "отвергнутая заливка не имеет права остаться `delivered_lxmf` в БД: \
-         именно эта запись переживала транзиентную поправку в UI"
+        "a rejected upload must not remain `delivered_lxmf` in the DB: \
+         this very record survived the transient fix in the UI"
     );
 }
 
@@ -370,7 +370,7 @@ async fn the_same_unpaid_upload_is_accepted_when_the_operator_let_the_uploader_i
 
     assert_eq!(
         verdict.stored_for_bob, 1,
-        "конверт впущенного загружающего лёг в очередь ноды"
+        "the envelope of the admitted uploader landed in the node's queue"
     );
     // The unit's main claim: recipient B in this scene does NOT EXIST on the network
     // not once, so there was no delivery in any sense. `Delivered` here is
@@ -378,13 +378,13 @@ async fn the_same_unpaid_upload_is_accepted_when_the_operator_let_the_uploader_i
     assert_eq!(
         verdict.terminal,
         Some(Terminal::StoredOnNode),
-        "принятая нодой заливка обязана читаться как «лежит на ноде», а не как \
-         доставка: адресат в этой сцене не появлялся вовсе"
+        "an upload accepted by the node must read as 'lying on the node', not as \
+         a delivery: the recipient never appeared in this scene at all"
     );
     assert_eq!(
         verdict.outbox_status,
         Some(min_store::outbox::Status::StoredOnNode),
-        "и в БД та же правда, иначе повтор пойдёт по ложному следу"
+        "and the DB holds the same truth, otherwise a retry would follow a false trail"
     );
 
     // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: an envelope the node has already accepted
@@ -399,7 +399,7 @@ async fn the_same_unpaid_upload_is_accepted_when_the_operator_let_the_uploader_i
         .count();
     assert_eq!(
         sendings, 1,
-        "конверт уезжает РОВНО один раз; вся последовательность: {:?}",
+        "the envelope leaves EXACTLY once; the whole sequence: {:?}",
         verdict.statuses
     );
 }

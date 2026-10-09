@@ -152,18 +152,18 @@ async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
                     destination_hash, ..
                 }) if destination_hash == asked_for => break,
                 Some(_) => continue,
-                None => panic!("B events закрыты до визитки C"),
+                None => panic!("B events closed before C's card"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(20), wait_announce)
         .await
-        .expect("B услышал визитку нужного адреса C");
+        .expect("B heard the card of the wanted address C");
 
     cmd_tx
         .send(NodeCommand::SyncPropagation)
         .await
-        .expect("команда синка ушла в node_loop");
+        .expect("the sync command went to node_loop");
 
     let mut upgraded = false;
     let wait_outcome = async {
@@ -183,13 +183,13 @@ async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
                     status: PropagationSyncStatus::NoNode { reason },
                 }) => break Some(reason),
                 Some(_) => continue,
-                None => panic!("B events закрыты до исхода синка"),
+                None => panic!("B events closed before the sync outcome"),
             }
         }
     };
     let reason = tokio::time::timeout(Duration::from_secs(90), wait_outcome)
         .await
-        .expect("исход синка назван, а не бесконечное ожидание");
+        .expect("the sync outcome is named, not an endless wait");
 
     cancel_c.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;
@@ -211,18 +211,18 @@ async fn a_node_whose_address_is_not_its_mldsa_key_gets_no_request() {
     let outcome = ask_for_mail(true).await;
     assert!(
         !outcome.requested,
-        "`/get` не должен уезжать узлу, чей адрес не выводится из его ML-DSA-ключа"
+        "`/get` must not be sent to a node whose address is not derived from its ML-DSA key"
     );
     assert!(
         !outcome.upgraded,
-        "отказ обязан случиться ДО апгрейда, а не после него"
+        "the refusal must happen BEFORE the upgrade, not after it"
     );
     let reason = outcome
         .reason
-        .expect("отрицательная рука обязана назвать причину");
+        .expect("the negative arm must name the cause");
     assert!(
         reason.contains("ResponderAddrMismatch"),
-        "причина обязана назвать несходящийся адрес отвечающего, получено: {reason}"
+        "the cause must name the mismatching address of the responder, got: {reason}"
     );
 }
 
@@ -234,11 +234,11 @@ async fn the_same_node_at_its_own_address_gets_the_request() {
     let outcome = ask_for_mail(false).await;
     assert!(
         outcome.requested,
-        "правильный адрес ⇒ `/get` уехал; получено {:?}",
+        "the correct address => `/get` went out; got {:?}",
         outcome.reason
     );
     assert!(
         outcome.upgraded,
-        "справка об исполнении: `/get` обязан уехать ПОСЛЕ смены ключа,          иначе рука зелёная потому, что путь не исполнялся"
+        "proof of execution: `/get` must go out AFTER the key change, otherwise the arm is green because the path was not executed"
     );
 }

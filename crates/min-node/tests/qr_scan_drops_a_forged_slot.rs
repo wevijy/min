@@ -116,7 +116,7 @@ impl Transport for RecordingTransport {
 fn card(signer: &PrivateIdentity, dest: &Destination, nonce: u8) -> AnnouncePacket {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .expect("часы")
+        .expect("clock")
         .as_secs();
     let mut random_hash = [0u8; 10];
     random_hash[0] = nonce;
@@ -141,7 +141,7 @@ async fn barrier(
 ) -> Vec<NodeEvent> {
     tx.send(TransportEvent::PeerConnected(from))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
     let seen = tokio::time::timeout(Duration::from_secs(30), async {
         let mut seen = Vec::new();
         while let Some(ev) = rx.recv().await {
@@ -156,7 +156,7 @@ async fn barrier(
     .await;
     match seen {
         Ok(Some(seen)) => seen,
-        other => panic!("маркер-барьер не дошёл: {other:?}"),
+        other => panic!("the barrier marker did not arrive: {other:?}"),
     }
 }
 
@@ -179,7 +179,7 @@ async fn command_barrier(cmd_tx: &mpsc::Sender<NodeCommand>, rx: &mut mpsc::Rece
             dests: Vec::new(),
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
     let seen = tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(ev) = rx.recv().await {
             if matches!(ev, NodeEvent::GroupRolesSnapshot { .. }) {
@@ -307,7 +307,7 @@ async fn run_scene(second_card: bool) -> Readings {
                 packet: Box::new(IncomingPacket::Announce(c)),
             })
             .await
-            .expect("node_loop жив");
+            .expect("node_loop is alive");
         }
     };
 
@@ -332,7 +332,7 @@ async fn run_scene(second_card: bool) -> Readings {
             token: [0x7A; 32],
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
     command_barrier(&cmd_tx, &mut events_rx).await;
     commands_certified += 1;
 
@@ -353,7 +353,7 @@ async fn run_scene(second_card: bool) -> Readings {
                 token: [0x7A; 32],
             })
             .await
-            .expect("node_loop жив");
+            .expect("node_loop is alive");
         command_barrier(&cmd_tx, &mut events_rx).await;
         commands_certified += 1;
     }
@@ -423,23 +423,23 @@ async fn a_scan_whose_key_disagrees_with_the_slot_withholds_the_token_and_drops_
     );
     assert_eq!(
         r.forged_accepted, 1,
-        "сцена не собралась: подделка не заняла пустой слот",
+        "the scene did not assemble: the forgery did not take the empty slot",
     );
     assert_eq!(
         r.genuine_accepted_while_slot_taken, 0,
-        "сцена не собралась: честная визитка при занятом слоте не должна проходить (S-a)",
+        "the scene did not assemble: an honest card must not pass while the slot is occupied (S-a)",
     );
     assert_eq!(
         r.slot_after, None,
-        "непроверенный слот не снят при расхождении ключей",
+        "the unverified slot was not cleared when the keys diverged",
     );
     assert_eq!(
         r.queued_sends, 0,
-        "токен ушёл в отправку на ключ, который человек с экрана не читал",
+        "the token went into sending to a key the person never read on screen",
     );
     assert!(
         r.prejoin_written,
-        "пин не взведён: снимок prejoin в этой сцене пишет только expect_welcome_owner",
+        "the pin is not set: the prejoin snapshot in this scene only writes expect_welcome_owner",
     );
 }
 
@@ -469,27 +469,30 @@ async fn the_honest_card_takes_the_freed_slot_and_the_retry_sends_the_token() {
         r.cmd_left_at_cancel, 0,
         "a command was still unread in cmd_tx when the node was cancelled",
     );
-    assert_eq!(r.forged_accepted, 1, "сцена не собралась");
-    assert_eq!(r.genuine_accepted_while_slot_taken, 0, "сцена не собралась");
+    assert_eq!(r.forged_accepted, 1, "the scene did not assemble");
+    assert_eq!(
+        r.genuine_accepted_while_slot_taken, 0,
+        "the scene did not assemble"
+    );
     assert_eq!(
         r.genuine_accepted_after_scan, 1,
-        "слот остался занят: честная визитка Alice не легла и после сканирования",
+        "the slot stayed occupied: Alice's honest card did not land even after the scan",
     );
     let slot = r
         .slot_after
         .clone()
-        .expect("слот занят честной визиткой Alice");
+        .expect("the slot is occupied by Alice's honest card");
     assert_eq!(
         slot, r.alice_core,
-        "слот держит чьи-то core-ключи, но не Alice",
+        "the slot holds someone's core keys, but not Alice's",
     );
     assert_ne!(
         slot, r.mallory_core,
-        "слот всё ещё держит Mallory — снятие не отработало",
+        "the slot still holds Mallory — the removal did not work",
     );
     assert_eq!(
         r.queued_sends, 1,
-        "повтор сканирования не довёл токен до отправки — пин заклинил",
+        "a repeat scan did not carry the token to sending — the pin jammed",
     );
 }
 

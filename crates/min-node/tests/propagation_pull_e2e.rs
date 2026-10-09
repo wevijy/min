@@ -194,18 +194,18 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
                     destination_hash, ..
                 }) if destination_hash == c_prop.hash => break,
                 Some(_) => continue,
-                None => panic!("B events закрыты до визитки C"),
+                None => panic!("B events closed before C's card"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(20), wait_c_prop_announce)
         .await
-        .expect("B услышал propagation-визитку C");
+        .expect("B heard C's propagation card");
 
     cmd_tx
         .send(NodeCommand::SyncPropagation)
         .await
-        .expect("команда синка ушла в node_loop");
+        .expect("the sync command went to node_loop");
 
     // Wait for the bodies. Along the way we collect the sync phases — they show that
     // exactly the offer/want exchange ran, and not something else.
@@ -219,38 +219,38 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
                 }) => offered = Some((available, wanted)),
                 Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::Failed { reason },
-                }) => panic!("синк провалился: {reason}"),
+                }) => panic!("the sync failed: {reason}"),
                 Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::NoNode { reason },
-                }) => panic!("синку некуда идти: {reason}"),
+                }) => panic!("the sync has nowhere to go: {reason}"),
                 Some(NodeEvent::LxmfReceived {
                     content: got,
                     verified,
                     ..
                 }) => {
-                    assert!(verified, "подпись A проверена");
+                    assert!(verified, "A's signature verified");
                     received.push(got);
                     if received.len() == contents.len() {
                         break;
                     }
                 }
                 Some(_) => continue,
-                None => panic!("B events закрыты до LxmfReceived"),
+                None => panic!("B events closed before LxmfReceived"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(30), wait_recv)
         .await
-        .expect("B забрал ОБА конверта синком (G1)");
+        .expect("B collected BOTH envelopes by a sync (G1)");
 
     received.sort();
     let mut expected = contents.clone();
     expected.sort();
-    assert_eq!(received, expected, "оба тела A→B доехали байт-в-байт");
+    assert_eq!(received, expected, "both A→B bodies arrived byte-for-byte");
     assert_eq!(
         offered,
         Some((2, 2)),
-        "нода предложила оба конверта и оба же отдала — фазы offer/want отработали"
+        "the node offered both envelopes and handed both over — the offer/want phases ran"
     );
 
     // Settle margin for proof→delete on C before the pickup.
@@ -279,7 +279,7 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
     }
     assert_eq!(
         c_initiator_links, 0,
-        "нода не инициировала ни одного Link — значит почту забрал клиент, а не пуш"
+        "the node did not initiate a single Link — so the client collected the mail, not a push"
     );
 
     // Delete-on-proof also works on the client leg: the envelope was handed over via
@@ -290,7 +290,7 @@ async fn client_pulls_its_mail_from_the_node_without_ever_announcing() {
         .expect("propagation_list_for_dest");
     assert!(
         q.is_empty(),
-        "delete-on-proof на pull-плече: осталось {} записей",
+        "delete-on-proof on the pull arm: {} records left",
         q.len()
     );
 
@@ -342,7 +342,7 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
             (PAGE, PAGE),
             (QUEUE_DEPTH as u32 - PAGE, QUEUE_DEPTH as u32 - PAGE)
         ],
-        "две страницы: полная (потолок ответа) и остаток — и ни одного лишнего раунда"
+        "two pages: a full one (the response ceiling) and the remainder — and not a single extra round"
     );
 }
 
@@ -526,20 +526,20 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
                     destination_hash, ..
                 }) if destination_hash == c_prop.hash => break,
                 Some(_) => continue,
-                None => panic!("B events закрыты до визитки C"),
+                None => panic!("B events closed before C's card"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(20), wait_c_prop_announce)
         .await
-        .expect("B услышал propagation-визитку C");
+        .expect("B heard C's propagation card");
 
     // EXACTLY ONE sync command for the whole queue — that is the whole fix.
     let started = tokio::time::Instant::now();
     cmd_tx
         .send(NodeCommand::SyncPropagation)
         .await
-        .expect("команда синка ушла в node_loop");
+        .expect("the sync command went to node_loop");
 
     let mut offered: Vec<(u32, u32)> = Vec::new();
     let mut received: Vec<Vec<u8>> = Vec::new();
@@ -551,23 +551,23 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
                 }) => offered.push((available, wanted)),
                 Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::Failed { reason },
-                }) => panic!("синк провалился: {reason}"),
+                }) => panic!("the sync failed: {reason}"),
                 Some(NodeEvent::PropagationSyncState {
                     status: PropagationSyncStatus::NoNode { reason },
-                }) => panic!("синку некуда идти: {reason}"),
+                }) => panic!("the sync has nowhere to go: {reason}"),
                 Some(NodeEvent::LxmfReceived {
                     content: got,
                     verified,
                     ..
                 }) => {
-                    assert!(verified, "подпись A проверена");
+                    assert!(verified, "A's signature verified");
                     received.push(got);
                     if received.len() == queue_depth {
                         break;
                     }
                 }
                 Some(_) => continue,
-                None => panic!("B events закрыты до последнего LxmfReceived"),
+                None => panic!("B events closed before the last LxmfReceived"),
             }
         }
     };
@@ -575,7 +575,7 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "одной командой синка доехало {} из {queue_depth} (страницы: {offered:?})",
+                "one sync command delivered {} of {queue_depth} (pages: {offered:?})",
                 received.len()
             )
         });
@@ -584,7 +584,7 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
     received.sort();
     let mut expected = contents.clone();
     expected.sort();
-    assert_eq!(received, expected, "все тела доехали байт-в-байт");
+    assert_eq!(received, expected, "all bodies arrived byte-for-byte");
 
     tokio::time::sleep(Duration::from_secs(2)).await;
     cancel_c.cancel();
@@ -604,7 +604,7 @@ async fn drain_seeded_queue(queue_depth: usize, tag: &str) -> Drained {
     }
     assert_eq!(
         c_initiator_links, 0,
-        "нода не инициировала ни одного Link — почту забрал клиент, а не пуш"
+        "the node did not initiate a single Link — the client collected the mail, not a push"
     );
 
     std::fs::remove_dir_all(c_db.parent().unwrap()).ok();

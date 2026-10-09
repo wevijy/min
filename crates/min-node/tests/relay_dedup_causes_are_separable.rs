@@ -33,7 +33,7 @@ struct Tally {
 #[test]
 fn compute_packet_hash_can_return_none_at_all() {
     // POSITIVE CONTROL of the instrument: without it the zeros below are unreadable.
-    assert_eq!(compute_packet_hash(&[]), None, "пустой буфер");
+    assert_eq!(compute_packet_hash(&[]), None, "empty buffer");
     let stranger = PrivateIdentity::generate();
     let dest = Destination::single_input(&stranger.public(), "lxmf", &["delivery"]).unwrap();
     let full = DataPacket::new(dest.hash, vec![0x5A; 64], 0).to_bytes();
@@ -42,7 +42,7 @@ fn compute_packet_hash_can_return_none_at_all() {
     assert_eq!(
         compute_packet_hash(cut),
         None,
-        "обрезанный кадр обязан давать None — иначе прибор не различает"
+        "a truncated frame must yield None — otherwise the instrument cannot tell them apart"
     );
     println!("положительный контроль: None получен на 2 входах из 2");
 }
@@ -72,7 +72,7 @@ fn data_relay_corpus_never_unhashable() {
                 };
                 t.parsed += 1;
                 let relayed = prepare_relayed_data(&incoming, OUR_ID)
-                    .expect("hops = 0, потолок здесь ни при чём");
+                    .expect("hops = 0, the ceiling has nothing to do with it here");
                 if compute_packet_hash(&relayed.to_bytes()).is_none() {
                     t.none += 1;
                     println!(
@@ -89,9 +89,12 @@ fn data_relay_corpus_never_unhashable() {
     );
     assert!(
         t.parsed > 0,
-        "ни один случай не разобрался — прибор не исполнился"
+        "no case was decided — the instrument did not run"
     );
-    assert_eq!(t.none, 0, "на боевом пути релея None ДОСТИЖИМ — причин две");
+    assert_eq!(
+        t.none, 0,
+        "on the live relay path None IS reachable — there are two causes"
+    );
 }
 
 #[test]
@@ -107,7 +110,7 @@ fn announce_relay_corpus_never_unhashable() {
         };
         t.parsed += 1;
         let relayed = prepare_relayed_announce(&incoming, OUR_ID)
-            .expect("hops = 0, потолок здесь ни при чём");
+            .expect("hops = 0, the ceiling has nothing to do with it here");
         if compute_packet_hash(&relayed.to_bytes()).is_none() {
             t.none += 1;
             println!("  None: app_len={app_len}");
@@ -119,9 +122,12 @@ fn announce_relay_corpus_never_unhashable() {
     );
     assert!(
         t.parsed > 0,
-        "ни один случай не разобрался — прибор не исполнился"
+        "no case was decided — the instrument did not run"
     );
-    assert_eq!(t.none, 0, "на боевом пути релея None ДОСТИЖИМ — причин две");
+    assert_eq!(
+        t.none, 0,
+        "on the live relay path None IS reachable — there are two causes"
+    );
 }
 
 /// Threshold length inside `compute_packet_hash` for HEADER_2 — **as a literal**:
@@ -156,12 +162,12 @@ fn unhashable_stays_out_of_reach_of_any_real_frame() {
     buf[0] = 0x40;
     assert!(
         compute_packet_hash(&buf).is_some(),
-        "на пороге {HASH_THRESHOLD_HEADER2} хеш обязан считаться"
+        "at the threshold {HASH_THRESHOLD_HEADER2} the hash must be counted"
     );
     assert_eq!(
         compute_packet_hash(&buf[..HASH_THRESHOLD_HEADER2 - 1]),
         None,
-        "на байт короче порога хеш обязан не считаться — порог не там, где записан"
+        "one byte shorter than the threshold the hash must not be counted — the threshold is not where it is recorded"
     );
 
     // The shortest production frame: enumerate the same space as the corpus,
@@ -183,7 +189,7 @@ fn unhashable_stays_out_of_reach_of_any_real_frame() {
                 continue;
             };
             let relayed = prepare_relayed_data(&incoming, OUR_ID)
-                .expect("hops = 0, потолок здесь ни при чём")
+                .expect("hops = 0, the ceiling has nothing to do with it here")
                 .to_bytes();
             shortest = shortest.min(relayed.len());
         }
@@ -191,10 +197,10 @@ fn unhashable_stays_out_of_reach_of_any_real_frame() {
     println!("порог {HASH_THRESHOLD_HEADER2}, кратчайший релеенный кадр {shortest} (из {examined} кандидатов)");
     assert_eq!(
         shortest, SHORTEST_RELAYED_DATA,
-        "раскладка кадра изменилась — запас до порога перевыводится заново"
+        "the frame layout changed — the margin to the threshold is derived again"
     );
     assert!(
         shortest >= HASH_THRESHOLD_HEADER2,
-        "боевой кадр стал короче порога — `Unhashable` ДОСТИЖИМ, счётчик нужен"
+        "a live frame became shorter than the threshold — `Unhashable` is REACHABLE, the counter is needed"
     );
 }
