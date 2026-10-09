@@ -58,7 +58,7 @@ async fn spawn_pair(seed: u64, link: LinkModel) -> Pair {
         duration_ms: 30_000,
         workload: Workload::None,
     };
-    let (net, mut ifaces) = scenario.build().expect("валидный Direct-сценарий");
+    let (net, mut ifaces) = scenario.build().expect("valid Direct scenario");
     let iface_b = ifaces.pop().expect("scenario builds 2 ifaces (b)");
     let iface_a = ifaces.pop().expect("scenario builds 2 ifaces (a)");
 
@@ -129,7 +129,7 @@ async fn wait_announce(rx: &mut mpsc::Receiver<NodeEvent>, dest_hash: [u8; ADDRE
                 destination_hash, ..
             }) if destination_hash == dest_hash => break,
             Some(_) => continue,
-            None => panic!("events closed до announce"),
+            None => panic!("events closed before announce"),
         }
     }
 }
@@ -141,7 +141,7 @@ async fn wait_lxmf(rx: &mut mpsc::Receiver<NodeEvent>) -> (Vec<u8>, bool) {
                 content, verified, ..
             }) => break (content, verified),
             Some(_) => continue,
-            None => panic!("events closed до LxmfReceived"),
+            None => panic!("events closed before LxmfReceived"),
         }
     }
 }
@@ -193,13 +193,13 @@ async fn loopback_delivers_lxmf_with_ideal_link() {
         wait_announce(&mut pair.eva_rx, pair.bob_dest_hash),
     )
     .await
-    .expect("alice видит bob announce");
+    .expect("alice sees bob announce");
     tokio::time::timeout(
         Duration::from_secs(15),
         wait_announce(&mut pair.evb_rx, pair.alice_dest_hash),
     )
     .await
-    .expect("bob видит alice announce");
+    .expect("bob sees alice announce");
 
     let payload = b"sim-loopback hello".to_vec();
     pair.cmd_tx
@@ -214,16 +214,19 @@ async fn loopback_delivers_lxmf_with_ideal_link() {
     let (content, verified) =
         tokio::time::timeout(Duration::from_secs(15), wait_lxmf(&mut pair.evb_rx))
             .await
-            .expect("bob получил LxmfReceived");
-    assert_eq!(content, payload, "payload byte-equal через SimNet loopback");
+            .expect("bob got LxmfReceived");
+    assert_eq!(
+        content, payload,
+        "payload byte-equal through SimNet loopback"
+    );
     assert!(
         verified,
-        "signature verified (alice уже в path_table у bob)"
+        "signature verified (alice already in bob's path_table)"
     );
 
     let report = pair.net.report();
     assert!(report.delivered >= 1, "SimReport.delivered >= 1");
-    assert_eq!(report.lost, 0, "loss_p=0.0 ⇒ ноль потерь в отчёте");
+    assert_eq!(report.lost, 0, "loss_p=0.0 ⇒ zero losses in the report");
 
     shutdown(pair).await;
 }

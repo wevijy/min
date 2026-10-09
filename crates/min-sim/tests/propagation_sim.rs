@@ -38,7 +38,7 @@ const SCENARIO: &str = include_str!("../scenarios/propagation_offline.toml");
 /// Run the scene with a point edit of an already loaded scenario (counterfactuals
 /// touch arrays — `--set` only handles scalars).
 fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> WorkloadReport {
-    let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     mutate(&mut loaded);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -50,8 +50,8 @@ fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> WorkloadReport {
             loaded: &loaded,
             trace: TraceLevel::Off,
         }))
-        .expect("прогон");
-    out.summary.e2e.expect("workload задан ⇒ e2e-отчёт есть")
+        .expect("run");
+    out.summary.e2e.expect("workload set ⇒ e2e report present")
 }
 
 /// Main arm: the recipient is absent at the moment of sending, there is no direct path to it
@@ -59,12 +59,12 @@ fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> WorkloadReport {
 #[test]
 fn offline_recipient_is_served_by_propagation_node() {
     let e2e = run_scene(|_| {});
-    assert_eq!(e2e.sent, 1, "сцена рассчитана ровно на одну отправку");
+    assert_eq!(e2e.sent, 1, "the scene is built for exactly one send");
     assert_eq!(
         e2e.delivery_ratio, 1.0,
-        "офлайн-плечо не сработало: доставлено {}/{}. Смотри цепочку в логах \
-         (RUST_LOG=min_node=info): upload на ноду (P3-C.2/P2-A) → доставка по \
-         announce адресата (P2-A.2) → открытие ver=3 (P3-D)",
+        "offline leg did not work: delivered {}/{}. Look at the chain in logs \
+         (RUST_LOG=min_node=info): upload to node (P3-C.2/P2-A) → delivery by \
+         addressee announce (P2-A.2) → opening ver=3 (P3-D)",
         e2e.delivered, e2e.sent
     );
 }
@@ -79,8 +79,8 @@ fn same_scene_without_propagation_node_delivers_nothing() {
     assert_eq!(e2e.sent, 1);
     assert_eq!(
         e2e.delivery_ratio, 0.0,
-        "контрфакт доставил {}/{}: значит сцена меряет не propagation, а какой-то \
-         другой путь (например, транспортный relay через средний узел)",
+        "counterfactual delivered {}/{}: so the scene measures not propagation but some \
+         other path (e.g. transport relay through the middle node)",
         e2e.delivered, e2e.sent
     );
 }
@@ -95,7 +95,7 @@ fn propagation_node_without_configured_client_delivers_nothing() {
             .scenario
             .propagation
             .as_mut()
-            .expect("сцена с нодой")
+            .expect("scene with a node")
             .nodes[0]
             .clients
             .clear();
@@ -103,8 +103,8 @@ fn propagation_node_without_configured_client_delivers_nothing() {
     assert_eq!(e2e.sent, 1);
     assert_eq!(
         e2e.delivery_ratio, 0.0,
-        "без `propagation.node_dest_hex` у отправителя доставка невозможна, \
-         а получилось {}/{}",
+        "without `propagation.node_dest_hex` on the sender delivery is impossible, \
+         but got {}/{}",
         e2e.delivered, e2e.sent
     );
 }
@@ -120,8 +120,8 @@ fn without_prior_acquaintance_offline_envelope_cannot_be_sealed() {
     assert_eq!(e2e.sent, 1);
     assert_eq!(
         e2e.delivery_ratio, 0.0,
-        "без прежнего контакта пре-ключа адресата нет ⇒ конверт не собрать; \
-         доставка {}/{} означает, что сцена достаёт ключ откуда-то ещё",
+        "without a prior contact there is no addressee pre-key ⇒ the envelope cannot be built; \
+         delivery {}/{} means the scene gets the key from somewhere else",
         e2e.delivered, e2e.sent
     );
 }
@@ -131,8 +131,12 @@ fn without_prior_acquaintance_offline_envelope_cannot_be_sealed() {
 /// would come back unnoticed, and the scene would silently measure emptiness.
 #[test]
 fn propagation_dest_is_wired_only_into_the_node() {
-    let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
-    let roles = loaded.scenario.propagation.clone().expect("сцена с нодой");
+    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
+    let roles = loaded
+        .scenario
+        .propagation
+        .clone()
+        .expect("scene with a node");
     assert_eq!(roles.nodes.len(), 1);
     assert_eq!(roles.nodes[0].node, NodeId(1));
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -146,12 +150,12 @@ fn propagation_dest_is_wired_only_into_the_node() {
             scenario: &loaded.scenario,
             config_fn: &config_fn,
         })
-        .expect("спавн сцены");
+        .expect("scene spawn");
         for handle in &run.nodes {
             assert_eq!(
                 handle.propagation_dest_hash.is_some(),
                 handle.id == roles.nodes[0].node,
-                "propagation-dest у узла {:?} не соответствует роли",
+                "propagation-dest of node {:?} does not match its role",
                 handle.id
             );
         }
@@ -175,7 +179,7 @@ fn propagation_dest_is_wired_only_into_the_node() {
 fn pq_sync_leg_completes_without_link_identify() {
     const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
     for seed in SEEDS {
-        let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+        let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
         loaded.scenario.seed = seed;
         let config_fn = |id: NodeId| min_sim::runner::node_config(&loaded, id);
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -188,7 +192,7 @@ fn pq_sync_leg_completes_without_link_identify() {
                 scenario: &loaded.scenario,
                 config_fn: &config_fn,
             })
-            .expect("спавн сцены");
+            .expect("scene spawn");
             run.net
                 .drop_first_pkt_with_ctx(min_sim::PktCtx::LinkIdentify);
             // Event-driven: we wait for the FIRST terminal outcome of node A's (id=0) sync —
@@ -198,7 +202,7 @@ fn pq_sync_leg_completes_without_link_identify() {
                 match run
                     .next_event()
                     .await
-                    .expect("узел A закрыл events до исхода синка")
+                    .expect("node A closed events before the sync outcome")
                 {
                     (NodeId(0), _t, min_node::NodeEvent::PropagationSyncState { status }) => {
                         match status {
@@ -224,11 +228,11 @@ fn pq_sync_leg_completes_without_link_identify() {
                 assert_eq!(
                     (*available, *wanted),
                     (0, 0),
-                    "seed {seed}: A не клиент почты на этой ноде — на странице не должно \
-                     быть записей, получено available={available} wanted={wanted}"
+                    "seed {seed}: A is not a mail client on this node — the page must not \
+                     have entries, got available={available} wanted={wanted}"
                 );
             }
-            other => panic!("seed {seed}: синк не долечен — терминальный исход {other:?}"),
+            other => panic!("seed {seed}: sync not healed — terminal outcome {other:?}"),
         }
         assert_eq!(
             identify_tx, 0,
@@ -295,7 +299,7 @@ fn tally_client_syncs(
             scenario: &loaded.scenario,
             config_fn: &config_fn,
         })
-        .expect("спавн сцены");
+        .expect("scene spawn");
         let node_dest = run.nodes[1]
             .propagation_dest_hash
             .expect("C (node 1) is the propagation node");
@@ -374,7 +378,7 @@ fn tally_client_syncs(
 /// - after: exactly one sync, completed, while A keeps hearing C's announces.
 #[test]
 fn autosync_runs_once_while_the_node_keeps_announcing() {
-    let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     let tally = tally_client_syncs(&loaded, |_, _| {}, loaded.scenario.duration_ms, None);
     assert!(
         tally.node_announces >= 10,
@@ -417,7 +421,7 @@ fn autosync_runs_again_only_after_the_path_to_the_node_was_lost() {
     let probe_ms = gc_tick_ms + 5_000;
     let node_online_ms = gc_tick_ms + 10_000;
 
-    let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     loaded.scenario.schedule.push(ScheduledEvent {
         at_ms: NODE_OFFLINE_MS,
         action: ScheduledAction::NodeOffline { id: NodeId(1) },
@@ -476,7 +480,7 @@ fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
 
     const NODE_OFFLINE_MS: u64 = 2;
     const NODE_ONLINE_MS: u64 = 15_000;
-    let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     loaded.scenario.schedule.push(ScheduledEvent {
         at_ms: NODE_OFFLINE_MS,
         action: ScheduledAction::NodeOffline { id: NodeId(1) },

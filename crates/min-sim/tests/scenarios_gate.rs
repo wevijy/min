@@ -25,22 +25,22 @@ use min_sim::load_scenario_str;
 fn all_scenarios() -> Vec<(String, String)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios");
     let mut out: Vec<(String, String)> = fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("не читается {}: {e}", dir.display()))
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
         .map(|e| e.expect("dir entry").path())
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .map(|p| {
             let name = p
                 .file_stem()
-                .expect("есть имя")
+                .expect("name present")
                 .to_string_lossy()
                 .into_owned();
-            (name, fs::read_to_string(&p).expect("сцена читается"))
+            (name, fs::read_to_string(&p).expect("scene is readable"))
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     assert!(
         !out.is_empty(),
-        "каталог сцен пуст — тест ничего не сторожит"
+        "scene directory is empty — the test guards nothing"
     );
     out
 }
@@ -52,16 +52,16 @@ fn every_radio_scenario_declares_a_medium() {
         .into_iter()
         .filter_map(|(name, text)| {
             let loaded = load_scenario_str(&text)
-                .unwrap_or_else(|e| panic!("сцена {name} не парсится: {e}"));
+                .unwrap_or_else(|e| panic!("scene {name} does not parse: {e}"));
             (loaded.is_radio_scene() && loaded.scenario.medium.is_none()).then_some(name)
         })
         .collect();
     assert!(
         offenders.is_empty(),
-        "радио-пресет без секции [medium] — эфир в модели бесконечен, и любые \
-         цифры занятости/коллизий/очереди из этих сцен недостоверны: {offenders:?}. \
-         Либо добавьте [medium] (preset = ble|wifi_adhoc|lora), либо смените \
-         пресет линка на проводной, если сцена и правда не про радио."
+        "radio preset without a [medium] section — airtime in the model is infinite, and any \
+         busy/collision/queue figures from these scenes are unreliable: {offenders:?}. \
+         Either add [medium] (preset = ble|wifi_adhoc|lora), or change \
+         the link preset to a wired one, if the scene is really not about radio."
     );
 }
 
@@ -74,19 +74,19 @@ fn the_radio_predicate_actually_selects_something() {
     let (radio, wired): (Vec<_>, Vec<_>) = all_scenarios()
         .into_iter()
         .map(|(name, text)| {
-            let loaded = load_scenario_str(&text).expect("сцена парсится");
+            let loaded = load_scenario_str(&text).expect("scene parses");
             (name, loaded.is_radio_scene())
         })
         .partition(|(_, radio)| *radio);
     assert!(
         !radio.is_empty(),
-        "ни одна сцена не признана радийной — предикат is_radio сломан, \
-         и гейт выше проверяет пустоту"
+        "no scene is recognised as radio — the is_radio predicate is broken, \
+         and the gate above checks emptiness"
     );
     assert!(
         !wired.is_empty(),
-        "радийными признаны ВСЕ сцены — предикат is_radio потерял различающую \
-         силу (проводные tcp_lan/tcp_wan обязаны в него не попадать)"
+        "ALL scenes are recognised as radio — the is_radio predicate lost its discriminating \
+         power (wired tcp_lan/tcp_wan must not fall into it)"
     );
 }
 
@@ -128,26 +128,26 @@ max_range_m = 30.0
 layout = "uniform_disc"
 radius_m = 20.0
 "#;
-    let loaded = load_scenario_str(GEOMETRIC_WITHOUT_LINK).expect("сцена парсится");
+    let loaded = load_scenario_str(GEOMETRIC_WITHOUT_LINK).expect("scene parses");
 
     // Execution evidence: the path that produces the hole is really taken —
     // `[radio.link]` is absent, and default_link became an ideal channel.
     assert!(
         loaded.positions.is_some(),
-        "сцена обязана быть геометрической, иначе тест сторожит не тот путь"
+        "the scene must be geometric, otherwise the test guards the wrong path"
     );
     assert!(
         !loaded.scenario.default_link.is_radio(),
-        "предикат по линку обязан быть ЛОЖЕН — в этом и дыра; если он стал \
-         истинным, `[radio.link]` перестал быть `serde(default)`, и находку \
-         надо перечитать"
+        "the predicate on the link must be FALSE — that is the gap; if it became \
+         true, `[radio.link]` stopped being `serde(default)`, and the finding \
+         must be re-read"
     );
-    assert_eq!(loaded.scenario.medium, None, "у сцены нет [medium]");
+    assert_eq!(loaded.scenario.medium, None, "the scene has no [medium]");
 
     assert!(
         loaded.is_radio_scene(),
-        "сцена объявила [radio], то есть меряет радио: без [medium] эфир в \
-         модели бесконечен, и цифры ёмкости недостоверны — гейт обязан её \
+        "the scene declares [radio], i.e. measures radio: without [medium] the air in \
+         the model is infinite, and the capacity figures are unreliable — the gate must \
          видеть"
     );
 
@@ -166,6 +166,6 @@ kind = "line"
 [link]
 preset = "tcp_lan"
 "#;
-    let wired = load_scenario_str(WIRED).expect("сцена парсится");
-    assert!(!wired.is_radio_scene(), "tcp_lan радийным быть не может");
+    let wired = load_scenario_str(WIRED).expect("scene parses");
+    assert!(!wired.is_radio_scene(), "tcp_lan cannot be radio");
 }

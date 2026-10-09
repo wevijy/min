@@ -70,7 +70,7 @@ struct ModeResult {
 
 fn run_mode(serialize: bool) -> ModeResult {
     set_serialize_outgoing_measurement(serialize);
-    let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -81,7 +81,7 @@ fn run_mode(serialize: bool) -> ModeResult {
             loaded: &loaded,
             trace: TraceLevel::Packets,
         }))
-        .expect("прогон");
+        .expect("run");
     set_serialize_outgoing_measurement(false);
 
     let mut adv_0_to_1_ms = Vec::new();
@@ -162,13 +162,13 @@ fn scene_reproduces_first_contact_traffic() {
     assert_eq!(
         r.adv_0_to_1_ms.len(),
         7,
-        "ожидалось ровно семь дошедших ResourceAdv 0→1 (тело + стадии PQ-хендшейка над Link'ом + M1 и M3 апгрейда), а сцена дала {}: {:?}",
+        "expected exactly seven delivered ResourceAdv 0→1 (body + PQ-handshake stages over the Link + upgrade M1 and M3), but the scene gave {}: {:?}",
         r.adv_0_to_1_ms.len(),
         r.adv_0_to_1_ms
     );
     assert_eq!(
         r.sent, 1,
-        "сцена рассчитана на одну отправку workload (period_ms > duration_ms)"
+        "the scene is built for one workload send (period_ms > duration_ms)"
     );
 }
 
@@ -179,7 +179,7 @@ fn scene_reproduces_first_contact_traffic() {
 #[test]
 fn dump_full_causal_order_diagnostic() {
     set_serialize_outgoing_measurement(false);
-    let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -190,8 +190,8 @@ fn dump_full_causal_order_diagnostic() {
             loaded: &loaded,
             trace: TraceLevel::Packets,
         }))
-        .expect("прогон");
-    println!("=== полная хронология (parallel/default) ===");
+        .expect("run");
+    println!("=== full timeline (parallel/default) ===");
     for rec in &out.trace {
         if let TraceEvent::Pkt {
             from,
@@ -229,18 +229,18 @@ fn measure_serialize_outgoing_head_of_line_cost() {
     let parallel = run_mode(false);
     let serialize = run_mode(true);
 
-    println!("=== RES-OUTGOING-NOT-SERIALIZED измерение (первый контакт) ===");
+    println!("=== RES-OUTGOING-NOT-SERIALIZED measurement (first contact) ===");
     println!(
-        "parallel (сегодня, рычаг off):  ADV 0→1 = {:?} мс; тело delivered={}/{} p50={:?} мс",
+        "parallel (today, lever off):  ADV 0→1 = {:?} ms; body delivered={}/{} p50={:?} ms",
         parallel.adv_0_to_1_ms, parallel.delivered, parallel.sent, parallel.p50_ms
     );
     println!(
-        "serialize N=1 (рычаг on):       ADV 0→1 = {:?} мс; тело delivered={}/{} p50={:?} мс",
+        "serialize N=1 (lever on):       ADV 0→1 = {:?} ms; body delivered={}/{} p50={:?} ms",
         serialize.adv_0_to_1_ms, serialize.delivered, serialize.sent, serialize.p50_ms
     );
     println!(
-        "ожидание: числа СОВПАДАЮТ (± джиттер) — тело и бандл-ответ на разных Link'ах, \
-         рычаг здесь не может сработать (см. doc файла и \
-         crates/min-node/tests/res_serialize_head_of_line_measure.rs за прямым измерением)"
+        "expectation: the numbers MATCH (± jitter) — body and bundle reply on different Links, \
+         the lever cannot work here (see the file doc and \
+         crates/min-node/tests/res_serialize_head_of_line_measure.rs for the direct measurement)"
     );
 }

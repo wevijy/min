@@ -61,7 +61,7 @@ const SCENARIO: &str = include_str!("../scenarios/opportunistic_resume.toml");
 
 /// Run the scene at a given seed; returns `(lxmf, link_request)`.
 fn run(seed: u64, toml: &str) -> (u64, u64) {
-    let mut loaded = load_scenario_str(toml).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(toml).expect("scenario parses");
     loaded.scenario.seed = seed;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -72,7 +72,7 @@ fn run(seed: u64, toml: &str) -> (u64, u64) {
         loaded: &loaded,
         trace: TraceLevel::Off,
     }));
-    let tx = &out.expect("прогон завершается").summary.transport.tx_by_ctx;
+    let tx = &out.expect("run completes").summary.transport.tx_by_ctx;
     (
         tx.get(&PktCtx::Lxmf).copied().unwrap_or(0),
         tx.get(&PktCtx::LinkRequest).copied().unwrap_or(0),
@@ -91,17 +91,17 @@ fn one_to_one_send_before_path_never_goes_clear() {
         // would mean "nothing happened", not "did not go out in plaintext".
         assert!(
             link_request > 0,
-            "seed {seed}: сцена не дошла до отправки (link_request = 0) — \
-             ноль по lxmf ничего не доказывает, чинить сцену, а не код"
+            "seed {seed}: the scene did not reach sending (link_request = 0) — \
+             zero lxmf proves nothing, fix the scene, not the code"
         );
 
         // Second half: and at the same time not a single plaintext 1-1 packet.
         assert_eq!(
             lxmf, 0,
-            "seed {seed}: 1-1 сообщение уехало ОТКРЫТЫМ ТЕКСТОМ \
-             ({lxmf} пакетов с ctx=lxmf, адресованных destination'у, а не \
-             link_id). Это тихий откат fail-closed-пути — красная линия \
-             проекта, см. events.rs:735"
+            "seed {seed}: 1-1 message went in CLEARTEXT \
+             ({lxmf} packets with ctx=lxmf, addressed to the destination, not \
+             link_id). This is a silent rollback of the fail-closed path — a red line \
+             of the project, see events.rs:735"
         );
     }
 }

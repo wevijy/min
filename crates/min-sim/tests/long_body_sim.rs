@@ -112,7 +112,7 @@ struct Outcome {
 }
 
 fn run_scene_with(mutate: impl FnOnce(&mut LoadedScenario)) -> Outcome {
-    let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     mutate(&mut loaded);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -124,8 +124,8 @@ fn run_scene_with(mutate: impl FnOnce(&mut LoadedScenario)) -> Outcome {
             loaded: &loaded,
             trace: TraceLevel::Off,
         }))
-        .expect("прогон");
-    let e2e = out.summary.e2e.expect("workload задан ⇒ e2e-отчёт есть");
+        .expect("run");
+    let e2e = out.summary.e2e.expect("workload set ⇒ e2e report present");
     Outcome {
         sent: e2e.sent,
         delivered: e2e.delivered,
@@ -158,15 +158,15 @@ fn count(o: &Outcome, ctx: PktCtx) -> u64 {
 /// the number 440: if the threshold is raised, the test will say so, rather than lie.
 #[test]
 fn scene_body_is_over_the_single_packet_gate() {
-    let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     let payload = match loaded.scenario.workload {
         min_sim::Workload::Uniform { payload_bytes, .. } => payload_bytes,
-        other => panic!("сцена рассчитана на uniform-workload, а не {other:?}"),
+        other => panic!("the scene is built for a uniform workload, not {other:?}"),
     };
     assert!(
         payload > SECURE_BODY_LXMF_MAX,
-        "payload_bytes = {payload} не превышает SECURE_BODY_LXMF_MAX = {SECURE_BODY_LXMF_MAX}: \
-         тело уедет одним пакетом, и сцена перестанет исполнять secure-Resource"
+        "payload_bytes = {payload} does not exceed SECURE_BODY_LXMF_MAX = {SECURE_BODY_LXMF_MAX}: \
+         the body goes as one packet, and the scene stops exercising the secure Resource"
     );
 }
 
@@ -178,8 +178,8 @@ fn scene_has_no_bundle_pull_to_pollute_resource_counters() {
     let o = run_scene_with(|_| {});
     assert_eq!(
         o.bundle_pulls, 0,
-        "в сцене случилась подтяжка бандла ({} шт.) — значит known_peers перестал \
-         засеваться, и Resource-счётчики больше не относятся к телу",
+        "a bundle pull happened in the scene ({} times) — so known_peers stopped \
+         seeding, and the Resource counters no longer refer to the body",
         o.bundle_pulls
     );
 }
@@ -190,7 +190,7 @@ fn scene_has_no_bundle_pull_to_pollute_resource_counters() {
 #[test]
 fn long_body_travels_by_secure_resource_over_the_air() {
     let o = run_scene_with(|_| {});
-    assert_eq!(o.ratio, 1.0, "доставлено {}/{}", o.delivered, o.sent);
+    assert_eq!(o.ratio, 1.0, "delivered {}/{}", o.delivered, o.sent);
     let (adv, part, prf) = (
         count(&o, PktCtx::ResourceAdv),
         count(&o, PktCtx::ResourcePart),
@@ -198,14 +198,14 @@ fn long_body_travels_by_secure_resource_over_the_air() {
     );
     assert!(
         adv > 0 && part > 0 && prf > 0,
-        "secure-Resource не исполнился: ADV={adv} part={part} PRF={prf}. \
-         Тело уехало каким-то другим путём (single-packet? отказ?)"
+        "secure Resource did not run: ADV={adv} part={part} PRF={prf}. \
+         The body went by some other path (single-packet? refusal?)"
     );
     // One transfer per message: otherwise the counters speak of restarts,
     // not of the body. The upper bound is generous: ADV retransmit is legitimate.
     assert!(
         adv >= o.sent,
-        "ADV ({adv}) меньше числа отправок ({}) — часть сообщений уехала не \
+        "ADV ({adv}) is less than the number of sends ({}) — some messages went not \
          Resource'ом",
         o.sent
     );
@@ -229,16 +229,16 @@ fn single_large_body_arrives_and_exercises_hashmap_update() {
             *period_ms = loaded.scenario.duration_ms + 20_000;
         }
     });
-    assert_eq!(o.sent, 1, "ожидалась ровно одна отправка, было {}", o.sent);
+    assert_eq!(o.sent, 1, "expected exactly one send, got {}", o.sent);
     assert_eq!(
         o.ratio, 1.0,
-        "32 КБ одиночной отправкой не дошли: {}/{}",
+        "32 KB single-send did not arrive: {}/{}",
         o.delivered, o.sent
     );
     assert!(
         count(&o, PktCtx::ResourceHmu) > 0,
-        "HMU не исполнился даже на 32 КБ — либо карта хешей перестала \
-         исчерпываться, либо передача пошла другим путём. tx = {:?}",
+        "HMU did not run even at 32 KB — either the hash map stopped \
+         running out, or the transfer went by another path. tx = {:?}",
         o.tx
     );
 }
@@ -270,13 +270,13 @@ fn one_send_is_one_transfer_not_a_storm_of_restarts() {
     });
     assert_eq!(
         o.sent, 1,
-        "сцена должна отправить ровно раз, было {}",
+        "the scene must send exactly once, was {}",
         o.sent
     );
     assert!(
         o.tx_started <= 3,
-        "тело поехало заново {} раз на ОДНУ отправку — гейт delivery-тика \
-         перестал держать идущую передачу. ADV в эфире: {:?}",
+        "the body re-sent {} times for ONE send — the delivery-tick gate \
+         stopped holding the ongoing transfer. ADV on air: {:?}",
         o.tx_started,
         count(&o, PktCtx::ResourceAdv)
     );
@@ -321,13 +321,13 @@ fn dense_body_needs_fast_part_rtx() {
             *period_ms = loaded.scenario.duration_ms + 20_000;
         }
     });
-    assert_eq!(o.delivered, 1, "тело обязано доехать целиком");
+    assert_eq!(o.delivered, 1, "the body must arrive whole");
     assert!(
         o.p50_ms <= 90_000,
-        "128 КБ ехали {} мс (порог 90 000). Замер трёх рук: с быстрым повтором \
-         24..46 с, без него 151..188 с и одна недоставка из пяти seed'ов. \
-         Ищи, не отвалился ли LRRTT с классического establish'а — тогда RTT \
-         линка снова неизвестен и Resource берёт консервативные 6 с \
+        "128 KB took {} ms (threshold 90 000). Measurement of three arms: with fast retry \
+         24..46 s, without it 151..188 s and one non-delivery out of five seeds. \
+         Check whether LRRTT dropped out of the classic establish — then the RTT \
+         of the link is unknown again and the Resource takes a conservative 6 s \
          (`part_rtx_timeout_for_rtt(None)`).",
         o.p50_ms
     );
@@ -358,11 +358,11 @@ fn a_long_body_costs_single_digit_multiples_of_itself_not_sevenfold() {
             *period_ms = loaded.scenario.duration_ms + 20_000;
         }
     });
-    assert_eq!(o.ratio, 1.0, "доставлено {}/{}", o.delivered, o.sent);
+    assert_eq!(o.ratio, 1.0, "delivered {}/{}", o.delivered, o.sent);
     assert!(
         o.bytes_on_wire < BODY * 4,
-        "тело {BODY} Б стоило {} Б эфира (×{:.1}) — цена вернулась к уровню \
-         до PKT-F20. Стартов передачи: {}",
+        "body {BODY} B cost {} B of air (×{:.1}) — the cost returned to the level \
+         before PKT-F20. Transfer starts: {}",
         o.bytes_on_wire,
         o.bytes_on_wire as f64 / BODY as f64,
         o.tx_started
@@ -392,16 +392,16 @@ fn dense_cadence_is_what_breaks_large_bodies_not_their_size() {
     });
     assert!(
         dense.ratio < 1.0,
-        "плотная каденция доставила всё ({}/{}) — либо канал стал быстрее, либо \
-         сцена перестала быть перегруженной, и контраст с одиночной отправкой \
-         больше ничего не показывает",
+        "dense cadence delivered everything ({}/{}) — either the channel got faster, or \
+         the scene stopped being overloaded, and the contrast with a single send \
+         shows nothing more",
         dense.delivered,
         dense.sent
     );
     // And this is NOT an honest refusal: the user does not learn of the loss.
     assert!(
         dense.delivered < dense.sent,
-        "внутренняя несогласованность отчёта: delivered {} ≥ sent {}",
+        "internal inconsistency in the report: delivered {} ≥ sent {}",
         dense.delivered,
         dense.sent
     );

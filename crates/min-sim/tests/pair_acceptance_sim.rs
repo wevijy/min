@@ -1751,7 +1751,7 @@ fn scene_held_pair() -> String {
         .collect();
     let sends = "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
                  [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n";
-    assert_eq!(SCENE_A.matches(sends).count(), 1, "scene (а) changed shape");
+    assert_eq!(SCENE_A.matches(sends).count(), 1, "scene (a) changed shape");
     SCENE_A
         .replace(
             "name = \"pair_over_relay\"",
@@ -1803,7 +1803,7 @@ fn scene_ack_over_a_link() -> String {
     assert_eq!(
         SCENE_A.matches(anchor).count(),
         1,
-        "scene (а) changed shape"
+        "scene (a) changed shape"
     );
     SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_ack_over_a_link\"")
@@ -1871,7 +1871,7 @@ fn scene_big_wait() -> String {
     let one =
         "[[schedule]]\nat_ms = 900000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n";
     let scene = scene_bundle_at_the_node_only();
-    assert_eq!(scene.matches(one).count(), 1, "scene (н) changed shape");
+    assert_eq!(scene.matches(one).count(), 1, "scene (n) changed shape");
     let four: String = (0..4)
         .map(|i| {
             format!(

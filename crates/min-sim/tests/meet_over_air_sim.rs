@@ -53,7 +53,7 @@ struct Outcome {
 /// Run the scene with a point edit of an already loaded scenario (the counterfactuals
 /// touch arrays — `--set` only handles scalars).
 fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> Outcome {
-    let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     mutate(&mut loaded);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -65,8 +65,8 @@ fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> Outcome {
             loaded: &loaded,
             trace: TraceLevel::Off,
         }))
-        .expect("прогон");
-    let e2e = out.summary.e2e.expect("workload задан ⇒ e2e-отчёт есть");
+        .expect("run");
+    let e2e = out.summary.e2e.expect("workload set ⇒ e2e report present");
     let m = &out.summary.node_metrics;
     Outcome {
         sent: e2e.sent,
@@ -83,13 +83,13 @@ fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> Outcome {
 #[test]
 fn air_met_peer_gone_offline_is_still_served_by_propagation_node() {
     let o = run_scene(|_| {});
-    assert_eq!(o.sent, 1, "сцена рассчитана ровно на одну отправку");
+    assert_eq!(o.sent, 1, "the scene is built for exactly one send");
     assert_eq!(
         o.ratio, 1.0,
-        "офлайн-плечо после знакомства по эфиру не сработало: доставлено {}/{}. \
-         Цепочка в логах (RUST_LOG=min_node=info): подтяжка частей А и Б → \
-         P3-C.2 secure timeout → PQ offline envelope → P2-A ingest на ноде → \
-         P2-A.2 доставка по announce адресата → P3-D открытие конверта",
+        "offline leg after acquaintance over the air did not work: delivered {}/{}. \
+         Chain in logs (RUST_LOG=min_node=info): pull of parts A and B → \
+         P3-C.2 secure timeout → PQ offline envelope → P2-A ingest on node → \
+         P2-A.2 delivery by addressee announce → P3-D envelope opening",
         o.delivered, o.sent
     );
     // Two bindings per side = part A (address verified) + part B (pre-key).
@@ -98,7 +98,7 @@ fn air_met_peer_gone_offline_is_still_served_by_propagation_node() {
     assert_eq!(
         (o.bound_a, o.bound_b),
         (2, 2),
-        "ожидались обе части бандла у обеих сторон, получено A={} B={}",
+        "both bundle parts expected on both sides, got A={} B={}",
         o.bound_a,
         o.bound_b
     );
@@ -109,11 +109,11 @@ fn air_met_peer_gone_offline_is_still_served_by_propagation_node() {
 /// without the acquaintance, i.e. it would stop differing from `propagation_offline`.
 #[test]
 fn scene_seeds_no_acquaintance_at_all() {
-    let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     assert!(
         loaded.scenario.known_peers.is_empty(),
-        "known_peers должен быть пуст: иначе пре-ключ приходит с диска, а не по \
-         эфиру, и сцена дублирует propagation_offline"
+        "known_peers must be empty: otherwise the pre-key comes from disk, not over \
+         the air, and the scene duplicates propagation_offline"
     );
 }
 
@@ -125,8 +125,8 @@ fn same_scene_without_propagation_node_delivers_nothing() {
     assert_eq!(o.sent, 1);
     assert_eq!(
         o.ratio, 0.0,
-        "контрфакт доставил {}/{}: значит сцена меряет не propagation, а какой-то \
-         другой путь (прямое ребро воскресло? средний узел стал relay?)",
+        "counterfactual delivered {}/{}: so the scene measures not propagation but some \
+         other path (did the direct edge come back? did the middle node become a relay?)",
         o.delivered, o.sent
     );
     // The acquaintance MUST take place here — otherwise the arm would differ from
@@ -134,8 +134,8 @@ fn same_scene_without_propagation_node_delivers_nothing() {
     assert_eq!(
         (o.bound_a, o.bound_b),
         (2, 2),
-        "рука обязана отличаться от основной ровно нодой, а знакомство в ней \
-         тоже сломалось: A={} B={}",
+        "the arm must differ from the main one by exactly the node, and the acquaintance in it \
+         also broke: A={} B={}",
         o.bound_a,
         o.bound_b
     );
@@ -159,14 +159,14 @@ fn without_meeting_over_air_the_envelope_cannot_be_sealed() {
     assert_eq!(o.sent, 1);
     assert_eq!(
         o.ratio, 0.0,
-        "без знакомства по эфиру пре-ключа адресата нет ⇒ конверт не собрать; \
-         доставка {}/{} означает, что сцена достаёт ключ откуда-то ещё",
+        "without acquaintance over the air there is no addressee pre-key ⇒ the envelope cannot be built; \
+         delivery {}/{} means the scene gets the key from somewhere else",
         o.delivered, o.sent
     );
     assert_eq!(
         (o.bound_a, o.bound_b),
         (0, 0),
-        "в этой руке привязок быть не должно вовсе, получено A={} B={}",
+        "in this arm there must be no bindings at all, got A={} B={}",
         o.bound_a,
         o.bound_b
     );

@@ -101,7 +101,7 @@ fn run_sends_at(
     cap: usize,
     announce_secs: Option<u64>,
 ) -> Measured {
-    let mut loaded: LoadedScenario = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let mut loaded: LoadedScenario = load_scenario_str(SCENARIO).expect("scenario parses");
     loaded.scenario.seed = seed;
     loaded.scenario.duration_ms = duration_ms;
     loaded.prop_max_concurrent_deliveries = Some(cap);
@@ -123,7 +123,7 @@ fn run_sends_at(
         });
     }
     loaded.scenario.schedule.sort_by_key(|ev| ev.at_ms);
-    loaded.scenario.validate().expect("сцена валидна");
+    loaded.scenario.validate().expect("scene is valid");
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -135,7 +135,7 @@ fn run_sends_at(
             loaded: &loaded,
             trace: TraceLevel::Off,
         }))
-        .expect("прогон");
+        .expect("run");
     let m = &out.summary.node_metrics;
     Measured {
         links_max: m[1].prop_delivery_links_inflight_max,
@@ -154,7 +154,7 @@ fn run_sends_at(
 /// Sweep over N in TWO arms: `cap=0` (counterfactual "no cap") and `cap=4`
 /// (the node default). Ignored by default: this is a measurement, not a gate.
 #[test]
-#[ignore = "замер: cargo test -p min-sim --test prop_fanout_cap -- --ignored --nocapture"]
+#[ignore = "measurement: cargo test -p min-sim --test prop_fanout_cap -- --ignored --nocapture"]
 fn measure_fanout_sweep() {
     println!("cap\tN\tseed\tlinks_max\tinflight_max\tdeferred\tdelivered");
     for cap in [0usize, 4] {
@@ -177,7 +177,7 @@ fn measure_fanout_sweep() {
 /// the scene window? Both arms (`cap=0` / `cap=4`) on the same cadence, otherwise
 /// two different scenes would be compared.
 #[test]
-#[ignore = "замер: cargo test -p min-sim --test prop_fanout_cap -- --ignored --nocapture"]
+#[ignore = "measurement: cargo test -p min-sim --test prop_fanout_cap -- --ignored --nocapture"]
 fn measure_cap_vs_announce_cadence() {
     println!("announce_s\tcap\tN\tseed\tinflight_max\tdeferred\tdelivered\tannounce_rx\tres_tx");
     for announce_secs in [2u64, 60, 240] {
@@ -216,16 +216,16 @@ fn uncapped_arm_fans_out_one_link_per_envelope() {
     let r = run_full(N, 1, 960_000, 0, Some(240));
     assert_eq!(
         r.links_max, r.eligible,
-        "снятый потолок обязан дать Link на КАЖДЫЙ застанный конверт разом\n{r:?}"
+        "a lifted ceiling must give a Link for EACH captured envelope at once\n{r:?}"
     );
     assert!(
         r.eligible > min_node::config::DEFAULT_MAX_CONCURRENT_DELIVERIES as u64,
-        "сцена перестала выражать веер шире потолка, и гейт ниже пуст\n{r:?}"
+        "scene stopped expressing a fan wider than the ceiling, and the gate below is empty\n{r:?}"
     );
-    assert_eq!(r.deferred, 0, "потолка нет — придерживать нечем\n{r:?}");
+    assert_eq!(r.deferred, 0, "no ceiling — nothing to hold back\n{r:?}");
     assert_eq!(
         r.delivered, N as u64,
-        "без потолка сцена доставляет всё\n{r:?}"
+        "without the ceiling the scene delivers everything\n{r:?}"
     );
 }
 
@@ -263,17 +263,17 @@ fn cap_holds_fanout_without_losing_delivery() {
     let r = run_full(N, 1, 960_000, CAP, Some(240));
     assert!(
         r.inflight_max <= CAP as u64,
-        "потолок не удержал: вели {} конвертов при cap={CAP}",
+        "ceiling did not hold: led {} envelopes at cap={CAP}",
         r.inflight_max
     );
     // Execution proof: without it "<= 4" would also be green when the cap
     // never fired, i.e. the test would guard an empty set.
     assert!(
         r.deferred > 0,
-        "потолок ни разу не сработал ⇒ первое утверждение ни о чём"
+        "ceiling never fired ⇒ the first assertion means nothing"
     );
     assert_eq!(
         r.delivered, N as u64,
-        "потолок, уронивший доставку, — провал лечения, а не успех"
+        "a ceiling that dropped delivery is a failed fix, not a success"
     );
 }

@@ -79,7 +79,7 @@ async fn announce_relays_across_line3() {
     let c_dest = run.nodes[2].dest_hash;
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let (node, _, ev) = run.next_event().await.expect("events живы");
+            let (node, _, ev) = run.next_event().await.expect("events alive");
             if node == NodeId(0) {
                 if let NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -93,7 +93,7 @@ async fn announce_relays_across_line3() {
         }
     })
     .await
-    .expect("announce C должен дойти до A через relay B за 20s");
+    .expect("announce C must reach A through relay B within 20s");
 
     run.shutdown().await;
 }
@@ -139,21 +139,21 @@ async fn line3_relay_delivers_end_to_end() {
     run.run().await.expect("workload run");
     let report = run.shutdown().await;
 
-    let e2e = report.e2e.expect("Uniform workload даёт e2e-отчёт");
+    let e2e = report.e2e.expect("Uniform workload gives an e2e report");
     assert!(
         e2e.sent >= 5,
-        "за 20s/2s должно уйти >=5 отправок, got {}",
+        "within 20s/2s at least 5 sends must go out, got {}",
         e2e.sent
     );
     assert_eq!(
         e2e.delivered, e2e.sent,
-        "идеальные линки ⇒ полная доставка A→C через relay B (ratio={})",
+        "ideal links ⇒ full delivery A→C through relay B (ratio={})",
         e2e.delivery_ratio
     );
-    let latency = e2e.latency.expect("есть сэмплы латентности");
+    let latency = e2e.latency.expect("latency samples present");
     assert!(
         latency.p50_ms >= 20,
-        "2 хопа по 10ms ⇒ p50 >= 20ms, got {}",
+        "2 hops of 10ms ⇒ p50 >= 20ms, got {}",
         latency.p50_ms
     );
 }
@@ -220,7 +220,7 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
     // B has stored it too.
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let (node, _, ev) = run.next_event().await.expect("события живы");
+            let (node, _, ev) = run.next_event().await.expect("events alive");
             if node == NodeId(0) {
                 if let NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -234,7 +234,7 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
         }
     })
     .await
-    .expect("фаза 1: визитка C должна дойти до A через B");
+    .expect("phase 1: card of C must reach A through B");
 
     // Phase 2: C leaves the network (schedule, 10 s), and A forgets all about it.
     tokio::time::sleep(Duration::from_millis(11_000)).await;
@@ -242,7 +242,7 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
         .cmd_tx
         .send(min_node::NodeCommand::ForgetContact { peer_hash: c_dest })
         .await
-        .expect("ForgetContact принят");
+        .expect("ForgetContact accepted");
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     // DRAIN the event queue. During phase 2 it accumulated the cards of C that arrived
@@ -256,11 +256,11 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
         .cmd_tx
         .send(min_sim::plain_send_lxmf("f15", c_dest, b"ping".to_vec()))
         .await
-        .expect("SendLxmf принят");
+        .expect("SendLxmf accepted");
 
     tokio::time::timeout(Duration::from_secs(25), async {
         loop {
-            let (node, _, ev) = run.next_event().await.expect("события живы");
+            let (node, _, ev) = run.next_event().await.expect("events alive");
             if node == NodeId(0) {
                 if let NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -274,7 +274,7 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
         }
     })
     .await
-    .expect("F15: путь к молчащему C обязан прийти из таблицы B");
+    .expect("F15: path to silent C must come from B's table");
 
     run.shutdown().await;
 }
@@ -320,11 +320,11 @@ async fn star4_all_to_one_via_hub() {
     run.run().await.expect("workload run");
     let report = run.shutdown().await;
 
-    let e2e = report.e2e.expect("Uniform workload даёт e2e-отчёт");
+    let e2e = report.e2e.expect("Uniform workload gives an e2e report");
     assert!(e2e.sent >= 5, "sent={}", e2e.sent);
     assert_eq!(
         e2e.delivered, e2e.sent,
-        "идеальные линки ⇒ полная доставка all-to-one (ratio={})",
+        "ideal links ⇒ full delivery all-to-one (ratio={})",
         e2e.delivery_ratio
     );
 }
@@ -367,7 +367,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
     let mut b_sees_a = false;
     tokio::time::timeout(Duration::from_secs(15), async {
         while !(a_sees_b && b_sees_a) {
-            let (node, _, ev) = run.next_event().await.expect("events живы");
+            let (node, _, ev) = run.next_event().await.expect("events alive");
             if let NodeEvent::AnnounceReceived {
                 destination_hash, ..
             } = ev
@@ -382,7 +382,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
         }
     })
     .await
-    .expect("announce-конвергенция direct-2");
+    .expect("announce convergence direct-2");
 
     // Break: packets "in flight" still arrive (by the disconnect contract) —
     // give them 2 s to settle and drain the event queue.
@@ -396,7 +396,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
     // Announce ticks every 1 s — no reception for 10 s = the channel is dead.
     let got = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let (node, _, ev) = run.next_event().await.expect("events живы");
+            let (node, _, ev) = run.next_event().await.expect("events alive");
             if node == NodeId(0) {
                 if let NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -412,14 +412,14 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
     .await;
     assert!(
         got.is_err(),
-        "после disconnect announce от B не должен доходить до A"
+        "after disconnect, announce from B must not reach A"
     );
 
     // Edge restore: the announce flow resumes.
     run.net.connect(NodeId(0), NodeId(1), wired_link());
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let (node, _, ev) = run.next_event().await.expect("events живы");
+            let (node, _, ev) = run.next_event().await.expect("events alive");
             if node == NodeId(0) {
                 if let NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -433,7 +433,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
         }
     })
     .await
-    .expect("после reconnect announce от B снова доходит до A");
+    .expect("after reconnect, announce from B reaches A again");
 
     run.shutdown().await;
 }
@@ -478,14 +478,14 @@ async fn schedule_offline_online_cycles_announce_flow() {
         scenario: &scenario,
         config_fn: &config_fn,
     })
-    .expect("spawn direct-2 со schedule");
+    .expect("spawn direct-2 with schedule");
 
     let b_dest = run.nodes[1].dest_hash;
 
     // Phase 1 (up to 20 s): the announce of B reaches A.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let (node, _, ev) = run.next_event().await.expect("events живы");
+            let (node, _, ev) = run.next_event().await.expect("events alive");
             if node == NodeId(0) {
                 if let NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -499,7 +499,7 @@ async fn schedule_offline_online_cycles_announce_flow() {
         }
     })
     .await
-    .expect("фаза 1: announce B→A до offline");
+    .expect("phase 1: announce B→A before offline");
 
     // Phase 2 (offline from 6 s to 18 s): wait until 8 s of virtual time
     // (offline has already fired), drain the queue, and see no announce for 6 s.
@@ -510,7 +510,7 @@ async fn schedule_offline_online_cycles_announce_flow() {
     {}
     let during_offline = tokio::time::timeout(Duration::from_secs(6), async {
         loop {
-            let (node, _, ev) = run.next_event().await.expect("events живы");
+            let (node, _, ev) = run.next_event().await.expect("events alive");
             if node == NodeId(0) {
                 if let NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -526,13 +526,13 @@ async fn schedule_offline_online_cycles_announce_flow() {
     .await;
     assert!(
         during_offline.is_err(),
-        "фаза 2: в offline-окне announce B не должен доходить"
+        "phase 2: in the offline window announce B must not arrive"
     );
 
     // Phase 3 (after 40 s NodeOnline): the flow resumes.
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let (node, _, ev) = run.next_event().await.expect("events живы");
+            let (node, _, ev) = run.next_event().await.expect("events alive");
             if node == NodeId(0) {
                 if let NodeEvent::AnnounceReceived {
                     destination_hash, ..
@@ -546,7 +546,7 @@ async fn schedule_offline_online_cycles_announce_flow() {
         }
     })
     .await
-    .expect("фаза 3: после NodeOnline announce B→A возобновился");
+    .expect("phase 3: after NodeOnline announce B→A resumed");
 
     run.shutdown().await;
 }
@@ -621,7 +621,7 @@ async fn determinism_run(seed: u64, loss_p: f64) -> DetFacts {
     let rx_sum: u64 = report.node_metrics.iter().map(|m| m.rx).sum();
     assert_eq!(
         rx_sum, e2e.delivered,
-        "телеметрия узлов расходится с e2e-отчётом"
+        "node telemetry diverges from the e2e report"
     );
 
     let mut plan = Vec::new();
@@ -681,9 +681,9 @@ async fn same_seed_same_send_plan() {
     let lossy_a = determinism_run(SEED, 0.1).await;
     assert_eq!(
         lossy_a.sent, expected_sent,
-        "sent обязан равняться duration_ms/period_ms — если это перестало \
-         быть тождеством, значит расписание отправок больше не метроном, и \
-         шаг 2 надо перечитывать"
+        "sent must equal duration_ms/period_ms — if this stopped \
+         being an identity, the send schedule is no longer a metronome, and \
+         step 2 must be re-read"
     );
 
     // Step 2: under loss the send PLAN is deterministic. Execution evidence —
@@ -693,13 +693,13 @@ async fn same_seed_same_send_plan() {
     assert_eq!(
         lossy_a.plan.len() as u64,
         expected_sent,
-        "трейс не увидел заявленных отправок — рука не прошла путь"
+        "the trace did not see the declared sends — the arm did not walk the path"
     );
     assert_eq!(lossy_b.sent, expected_sent);
     assert_eq!(
         lossy_a.plan, lossy_b.plan,
-        "один seed ⇒ один план отправок (workload-RNG сидирован seed'ом \
-         сцены через WORKLOAD_SEED_SALT)"
+        "one seed ⇒ one send plan (workload RNG seeded by the seed \
+         of the scene via WORKLOAD_SEED_SALT)"
     );
 
     // Step 3: positive control. Without it, step 2 would also turn green on an
@@ -707,8 +707,8 @@ async fn same_seed_same_send_plan() {
     let lossy_other = determinism_run(OTHER_SEED, 0.1).await;
     assert_ne!(
         lossy_a.plan, lossy_other.plan,
-        "другой seed обязан дать другой план: если планы совпали, workload-RNG \
-         не участвует в выборе пар и шаг 2 сторожит пустоту"
+        "another seed must give another plan: if the plans match, the workload RNG \
+         takes no part in choosing pairs and step 2 guards nothing"
     );
 
     // Step 4: loss-free. Pinned — `sent`, delivery and the plan; NOT pinned
@@ -717,22 +717,22 @@ async fn same_seed_same_send_plan() {
     let clean_b = determinism_run(SEED, 0.0).await;
     assert_eq!(
         clean_a.delivered, clean_a.sent,
-        "loss-free ⇒ delivered == sent (нет establish-timeout по real-clock)"
+        "loss-free ⇒ delivered == sent (no establish-timeout on real-clock)"
     );
     assert_eq!(
         (clean_a.sent, clean_a.delivered),
         (clean_b.sent, clean_b.delivered),
-        "loss-free ⇒ sent и доставка стабильны"
+        "loss-free ⇒ sent and delivery are stable"
     );
-    assert_eq!(clean_a.plan, clean_b.plan, "loss-free ⇒ план стабилен");
+    assert_eq!(clean_a.plan, clean_b.plan, "loss-free ⇒ plan is stable");
     let spread = (clean_a.bytes_on_wire as f64 - clean_b.bytes_on_wire as f64).abs()
         / clean_a.bytes_on_wire.max(1) as f64;
     assert!(
         spread <= BYTES_ON_WIRE_SPREAD_CEIL,
-        "разброс bytes_on_wire {spread:.4} превысил полосу \
-         {BYTES_ON_WIRE_SPREAD_CEIL}: {} против {} — равенства прибор не \
-         обещает (SIM-DET-RNG), но такой разъезд означает потерю сравнимости \
-         прогонов",
+        "bytes_on_wire spread {spread:.4} exceeded the band \
+         {BYTES_ON_WIRE_SPREAD_CEIL}: {} versus {} — the instrument does not \
+         promise equality (SIM-DET-RNG), but such a divergence means loss of comparability \
+         runs",
         clean_a.bytes_on_wire,
         clean_b.bytes_on_wire
     );

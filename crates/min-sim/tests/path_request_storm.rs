@@ -272,7 +272,7 @@ async fn run_scene(seed: u64, attack_requests: usize, interval_ms: u64) -> Storm
         scenario: &scenario,
         config_fn: &config_fn,
     })
-    .expect("сцена поднимается");
+    .expect("scene comes up");
 
     // Raw non-nodes over the same network. `add_node` registers the inbox and
     // the radio, `connect` creates the edge and sends `PeerConnected` to both sides —
@@ -312,7 +312,7 @@ async fn run_scene(seed: u64, attack_requests: usize, interval_ms: u64) -> Storm
     }
     assert_eq!(
         legit_sent, LEGIT_REQUESTS,
-        "легитимный сосед не успел отправить свою квоту — сцена короче окна"
+        "the legitimate neighbour did not manage to send its quota — the scene is shorter than the window"
     );
     tokio::time::sleep(Duration::from_millis(DRAIN_MS)).await;
 
@@ -322,7 +322,7 @@ async fn run_scene(seed: u64, attack_requests: usize, interval_ms: u64) -> Storm
     run.shutdown().await;
 
     let count_seen = |seen: &SeenTags| {
-        let seen = seen.lock().expect("наблюдатель не паникует");
+        let seen = seen.lock().expect("observer does not panic");
         legit_tags.iter().filter(|t| seen.contains(t)).count()
     };
     let legit_near = count_seen(&near_seen);
@@ -353,14 +353,14 @@ async fn observe(mut iface: min_sim::SimInterface, seen: SeenTags) {
     while let Some(ev) = iface.recv().await {
         if let TransportEvent::Packet { packet, .. } = ev {
             if let IncomingPacket::PathRequest(pr) = *packet {
-                seen.lock().expect("наблюдатель не паникует").push(pr.tag);
+                seen.lock().expect("observer does not panic").push(pr.tag);
             }
         }
     }
 }
 
 fn median(mut xs: Vec<f64>) -> f64 {
-    xs.sort_by(|a, b| a.partial_cmp(b).expect("не NaN"));
+    xs.sort_by(|a, b| a.partial_cmp(b).expect("not NaN"));
     xs[xs.len() / 2]
 }
 
@@ -382,7 +382,7 @@ fn campaign(attack_requests: usize, interval_ms: u64) -> Vec<StormRun> {
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().expect("прогон не паникует"))
+            .map(|h| h.join().expect("run does not panic"))
             .collect()
     })
 }
@@ -416,7 +416,7 @@ fn assert_instrument_alive(runs: &[StormRun]) {
     for r in runs {
         assert!(
             r.tx_total >= r.originals,
-            "прибор мёртв: передач PathRequest {} при {} оригиналах",
+            "instrument dead: PathRequest transmissions {} with {} originals",
             r.tx_total,
             r.originals
         );
@@ -449,11 +449,11 @@ fn path_request_relay_is_rate_limited_under_storm() {
     let worst = amps.iter().cloned().fold(0.0_f64, f64::max);
     assert!(
         worst <= AMPLIFICATION_CEILING_UNDER_STORM,
-        "усиление {worst:.2} ретрансляции на запрос при потолке \
-         {AMPLIFICATION_CEILING_UNDER_STORM:.2} (замер до лечения 8.00, \
-         после 0.14). Ищи путь ретрансляции PathRequest, обошедший \
-         relay::PathRequestRelayLimiter, либо порог, поднятый выше темпа \
-         сцены ({} запросов в секунду).",
+        "amplification {worst:.2} of relay per request at ceiling \
+         {AMPLIFICATION_CEILING_UNDER_STORM:.2} (measured before the fix 8.00, \
+         after 0.14). Look for a PathRequest relay path that bypassed \
+         relay::PathRequestRelayLimiter, or a threshold raised above the pace \
+         of the scene ({} requests per second).",
         1000 / ATTACK_INTERVAL_MS
     );
 
@@ -462,15 +462,15 @@ fn path_request_relay_is_rate_limited_under_storm() {
     for (seed, r) in SEEDS.iter().zip(&runs) {
         assert_eq!(
             r.legit_near, LEGIT_REQUESTS,
-            "seed {seed}: легитимный сосед того же узла получил \
-             {}/{LEGIT_REQUESTS} ретрансляций — поток одного соседа запер \
-             остальных, то есть лимитер ключуется не на соседе",
+            "seed {seed}: the legitimate neighbour of the same node received \
+             {}/{LEGIT_REQUESTS} relays — one neighbour's flow locked \
+             the others, i.e. the limiter is keyed not per neighbour",
             r.legit_near
         );
         assert_eq!(
             r.legit_far, LEGIT_REQUESTS,
-            "seed {seed}: до дальнего конца линии дошло \
-             {}/{LEGIT_REQUESTS} легитимных запросов",
+            "seed {seed}: reached the far end of the line \
+             {}/{LEGIT_REQUESTS} legitimate requests",
             r.legit_far
         );
     }
@@ -492,10 +492,10 @@ fn sub_threshold_path_requests_are_not_limited() {
     let worst = amps.iter().cloned().fold(f64::INFINITY, f64::min);
     assert!(
         worst >= AMPLIFICATION_FLOOR_SUB_THRESHOLD,
-        "усиление {worst:.2} на подпороговом темпе ({} запросов в секунду) \
-         при поле {AMPLIFICATION_FLOOR_SUB_THRESHOLD:.2}. Механизм из \
-         детектора всплеска превратился в квоту — она режет и штатный трафик, \
-         а именно этого лечение обязано не делать.",
+        "amplification {worst:.2} at sub-threshold pace ({} requests per second) \
+         with floor {AMPLIFICATION_FLOOR_SUB_THRESHOLD:.2}. The mechanism from \
+         the burst detector turned into a quota — it cuts normal traffic too, \
+         and exactly that the fix must not do.",
         1000 / SUB_THRESHOLD_INTERVAL_MS
     );
     for r in &runs {

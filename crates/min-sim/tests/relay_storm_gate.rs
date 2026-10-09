@@ -244,14 +244,14 @@ const QUEUE_DROPS_CEILING: f64 = 1000.0;
 const ANNOUNCE_SHARE_CEILING_PCT: f64 = 20.0;
 
 fn run_point(seed: u64) -> std::collections::BTreeMap<String, f64> {
-    let mut value: toml::Value = toml::from_str(SCENARIO).expect("сценарий парсится");
+    let mut value: toml::Value = toml::from_str(SCENARIO).expect("scenario parses");
     set_toml_path(&mut value, "radio.radius_m", RADIUS_M).expect("--set radius");
     set_toml_path(&mut value, "seed", &seed.to_string()).expect("--set seed");
     // A5: repeated pairs — see the header. The cost of first contact is then
     // bounded by the number of nodes, not by the number of messages.
     set_toml_path(&mut value, "workload.pairs", "all_to_one").expect("--set pairs");
     set_toml_path(&mut value, "workload.sink", "0").expect("--set sink");
-    let loaded = load_scenario_value(value).expect("сценарий валиден");
+    let loaded = load_scenario_value(value).expect("scenario is valid");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -262,7 +262,7 @@ fn run_point(seed: u64) -> std::collections::BTreeMap<String, f64> {
             loaded: &loaded,
             trace: TraceLevel::Off,
         }))
-        .expect("прогон");
+        .expect("run");
     metrics_of(&out.summary)
 }
 
@@ -275,7 +275,7 @@ fn relay_does_not_amplify_into_broadcast_storm() {
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().expect("прогон не паникует"))
+            .map(|h| h.join().expect("run does not panic"))
             .collect()
     });
 
@@ -283,24 +283,24 @@ fn relay_does_not_amplify_into_broadcast_storm() {
         .iter()
         .map(|m| {
             let sent = m["e2e.sent"];
-            assert!(sent > 0.0, "сценарий не отправил ни одного сообщения");
+            assert!(sent > 0.0, "scenario sent no message at all");
             m["medium.tx_frames"] / sent
         })
         .collect();
-    per_message.sort_by(|a, b| a.partial_cmp(b).expect("не NaN"));
+    per_message.sort_by(|a, b| a.partial_cmp(b).expect("not NaN"));
     let median = per_message[per_message.len() / 2];
-    let worst = *per_message.last().expect("SEEDS не пуст");
+    let worst = *per_message.last().expect("SEEDS is not empty");
 
     assert!(
         median <= FRAMES_PER_MESSAGE_CEILING,
-        "амплификация: медиана {median:.0} кадров на сообщение по seed'ам \
-         {SEEDS:?} (худший {worst:.0}, потолок {FRAMES_PER_MESSAGE_CEILING:.0}; \
-         замер HEAD на этой точке 23..49, S2 17..32, до слима 11..25, \
-         шторм ≈ 995). \
-         Ищи relay-арм без подавления дублей; ответ (LinkProof/Proof), \
-         вернувшийся к флуду вместо обратного пути; либо пакет Link'а, \
-         снова уходящий широковещанием вместо пути (SIM-FIND-13 S2). \
-         Разбор: cargo run -p min-sim --release --example run_scenario -- \
+        "amplification: median {median:.0} frames per message over seeds \
+         {SEEDS:?} (worst {worst:.0}, ceiling {FRAMES_PER_MESSAGE_CEILING:.0}; \
+         measured HEAD at this point 23..49, S2 17..32, before the slim 11..25, \
+         storm ≈ 995). \
+         Look for a relay arm without duplicate suppression; a reply (LinkProof/Proof), \
+         that went back to flooding instead of the return path; or a Link packet \
+         again going out as broadcast instead of by path (SIM-FIND-13 S2). \
+         Diagnosis: cargo run -p min-sim --release --example run_scenario -- \
          crates/min-sim/scenarios/ble_sparse.toml --set radio.radius_m={RADIUS_M}"
     );
 
@@ -317,9 +317,9 @@ fn relay_does_not_amplify_into_broadcast_storm() {
         .fold(0.0_f64, f64::max);
     assert!(
         worst_drops <= QUEUE_DROPS_CEILING,
-        "очередь передатчика захлебнулась: {worst_drops} кадров отброшено на \
-         худшем из seed'ов {SEEDS:?} (потолок {QUEUE_DROPS_CEILING:.0}, шторм \
-         давал 192822)"
+        "transmitter queue choked: {worst_drops} frames dropped on \
+         the worst of seeds {SEEDS:?} (ceiling {QUEUE_DROPS_CEILING:.0}, storm \
+         gave 192822)"
     );
 
     // Announce share — also by the worst seed: this is the claim "the business cards did not
@@ -331,8 +331,8 @@ fn relay_does_not_amplify_into_broadcast_storm() {
         .fold(0.0_f64, f64::max);
     assert!(
         worst_announce <= ANNOUNCE_SHARE_CEILING_PCT,
-        "доля announce в эфире {worst_announce:.2}% на худшем из seed'ов \
-         {SEEDS:?} (потолок {ANNOUNCE_SHARE_CEILING_PCT:.0}%, замеренный \
-         разброс точки 4.90..10.19%)"
+        "announce share on air {worst_announce:.2}% on the worst of seeds \
+         {SEEDS:?} (ceiling {ANNOUNCE_SHARE_CEILING_PCT:.0}%, measured \
+         point spread 4.90..10.19%)"
     );
 }

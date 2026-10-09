@@ -403,7 +403,7 @@ fn a_peer_without_a_card_is_counted_and_never_searched_for() {
     assert_eq!(
         path_requests_from(&out, node_a),
         0,
-        "A broadcast a path request while looking for its peer: F1(б) says the \
+        "A broadcast a path request while looking for its peer: F1(b) says the \
          route comes from the card, and a request tells every neighbour which \
          propagation node this one is peered with (risk R1)"
     );
