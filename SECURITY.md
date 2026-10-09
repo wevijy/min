@@ -36,8 +36,11 @@ are inherently reachable), and the deliberate limitations documented in
 
 ## Known limitations — please read before reporting
 
-Min is **not audited**. Several weaknesses are already known, documented, and
-tracked; reporting them again is not useful, but improving on the analysis is:
+Min has **not been audited externally**. An internal pre-release audit ran in
+October 2026; the findings from it that are still open and that a reporter would
+otherwise rediscover are listed here with the older ones. Several weaknesses are
+already known, documented, and tracked; reporting them again is not useful, but
+improving on the analysis is:
 
 - **Group traffic is distinguishable from one-to-one traffic, and this is
   accepted for v1.** A relay can tell the two apart without any key material
@@ -109,7 +112,11 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   metadata — who talks to whom, when, and how much. It does not let them
   read or alter content, nor pass as the peer: messages travel under the
   hybrid pair envelope or an upgraded Link, and a peer's keys come in a
-  bundle signed with Ed25519 and ML-DSA-65. Any relay on the path can drop
+  bundle signed with Ed25519 and ML-DSA-65. One carrier is an open exception:
+  a node accepts a plain LXMF Resource over a Link that was not upgraded and
+  marks its sender verified on Ed25519 alone, so an attacker who breaks
+  Ed25519 in real time can pass as a contact there. Tracked as
+  `LINK-RESOURCE-LXMF-ON-CLASSIC-LINK`. Any relay on the path can drop
   and observe the same way. A one-to-one message without a proof of
   delivery is retried, through a propagation node among other paths.
   Tracked as
@@ -136,7 +143,27 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   group states are counted but not healed; and the CLI, desktop and storage
   nodes have no anchor at all — a filesystem snapshot, a backup or a
   hosting provider can roll their whole store back unnoticed. Analysed as
-  `AT-REST-ROLLBACK`.
+  `AT-REST-ROLLBACK`. The pair registry, kept in a sidecar file next to the
+  database, has no anchor on any platform, Android included: an old genuine
+  copy brings back pair seeds that were already erased, undoing the forward
+  secrecy of pairs. Tracked as `PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`.
+- **A disk image of an Android device allows offline guessing of the recovery
+  password.** The recovery blob — the data encryption key wrapped under a key
+  derived from the password with Argon2id — sits in the app's preferences unsealed,
+  outside the set that the Keystore-backed preference sealing covers. Whoever
+  has an image of the app directory can try passwords offline, bounded only by
+  the Argon2id parameters and the password policy. App backup is disabled, so
+  taking the image needs root or a forensic extraction. Tracked as
+  `RECOVERY-BLOB-UNSEALED-IN-PREFS`.
+- **A replayed store-and-forward envelope can bring back a message that
+  expired or was deleted.** A store-and-forward envelope (version 3 or its
+  stamped form) that arrives as a Resource is deduplicated only by the stored
+  message row. Once the row is gone — the
+  message expired, or the contact was forgotten — the same envelope bytes are
+  accepted again and the message reappears with a fresh timer. Whoever kept
+  those bytes, such as the propagation node that stored them, can do this.
+  Single packets are not affected: their replay memory outlives the row.
+  Tracked as `OFFLINE-ENVELOPE-REPLAY-RESURRECTS`.
 - **Key material crossing the Kotlin/Rust FFI boundary as a `String` cannot be
   zeroed.** Several FFI entry points take or return sensitive material as
   `String` — the recovery mnemonic, wrap/unwrap passphrases, backup export and
@@ -148,6 +175,11 @@ tracked; reporting them again is not useful, but improving on the analysis is:
   implementation gap — closing it would mean rewriting these FFI signatures to
   carry `ByteArray` end to end, a protocol-level change, not a Kotlin-side fix.
   Tracked as `KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE`.
+
+The internal audit's other open findings — denial of service against the TCP
+server and against bundle serving, and reliability defects without a
+confidentiality or authenticity impact — are tracked for the release and not
+listed here.
 
 The current list is tracked as GitHub issues, once this repository is
 published.

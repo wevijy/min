@@ -420,8 +420,9 @@ pub const OFFLINE_MLKEM_KEYGEN_INFO: &[u8] = b"min/mlkem1024/keygen/v1";
 /// (zero blast radius for identity-at-rest/recovery — mirrors the ML-DSA derivation
 /// in `min-identity`).
 ///
-/// FIPS-203 keygen takes a 64-byte seed `d ‖ z`. We expand `seed` via
-/// `HKDF-SHA256-Expand(prk=seed, info=OFFLINE_MLKEM_KEYGEN_INFO, L=64)` and
+/// FIPS-203 keygen takes a 64-byte seed `d ‖ z`. We derive it with full
+/// HKDF-SHA256 — extract with no salt (`ikm=seed`), then expand with
+/// `info=OFFLINE_MLKEM_KEYGEN_INFO, L=64` — and
 /// hand it to ml-kem through the public `FromSeed` (`from_seed` internally does
 /// `seed.split()` → `d=[..32]`, `z=[32..]`). The result is deterministic, RNG does not
 /// take part.

@@ -95,7 +95,7 @@ if __name__ == "__main__":
                  "(Channel.py); StreamDataMessage.pack=struct.pack('>H',"
                  "stream_id&0x3fff|eof?0x8000|comp?0x4000)+data (Buffer.py:84-85). "
                  "SMT_STREAM_DATA=0xff00. Rust min-packet::channel must match "
-                 "byte-exact (project wire red-line). bz2 НЕ в S1.",
+                 "byte-exact (project wire red-line). bz2 is NOT in S1.",
         "smt_stream_data": StreamDataMessage.MSGTYPE,
         "envelope": [
             env_vec(0x1234, 0, b""),

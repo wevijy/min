@@ -228,7 +228,7 @@ async fn roster_remove_reaches_third_member() {
     // notification to the removed member would not go out, and the test would fail for
     // another reason (path miss) rather than the absence of the fan-out.
     wait_for(
-        "discovery: Alice видит announce Bob'а",
+        "discovery: Alice sees Bob's announce",
         &mut eva_rx,
         E2E_STAGE_TIMEOUT,
         |ev| match ev {
@@ -252,7 +252,7 @@ async fn roster_remove_reaches_third_member() {
     // (1) DISCRIMINATOR: the third member learns of the removal. On code without the
     //     fan-out nothing arrives here and the test fails on timeout.
     let carol_saw = wait_for(
-        "fan-out: Carol видит RosterMemberRemoved",
+        "fan-out: Carol sees RosterMemberRemoved",
         &mut evc_rx,
         E2E_STAGE_TIMEOUT,
         |ev| match ev {
@@ -272,7 +272,7 @@ async fn roster_remove_reaches_third_member() {
 
     // (2) Regression guard: the removed member still gets its own signal.
     wait_for(
-        "regression: Bob видит RosterRemovedSelf",
+        "regression: Bob sees RosterRemovedSelf",
         &mut evb_rx,
         E2E_STAGE_TIMEOUT,
         |ev| match ev {

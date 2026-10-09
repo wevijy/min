@@ -31,11 +31,11 @@ use std::path::{Path, PathBuf};
 const TEST_ONLY: &[(&str, &str)] = &[
     (
         "seal_group_message",
-        "групповое шифрование min-crypto: продакшн шифрует через MLS-сессию",
+        "min-crypto group encryption: production encrypts via the MLS session",
     ),
     (
         "open_group_message",
-        "пара к seal_group_message, тот же случай",
+        "the pair of seal_group_message, same case",
     ),
     (
         "export_group_info_for_test",

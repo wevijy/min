@@ -144,8 +144,8 @@ class BleIdentityLeakTest {
         val outcome = fsm.peripheralOnChallenge(addr, nonce)
 
         println(
-            "[LEAK] заявлено=${claim.size}B (${claim.toHexString()}) " +
-                "nonce=${nonce.size}B → исход=${outcome::class.simpleName}",
+            "[LEAK] claimed=${claim.size}B (${claim.toHexString()}) " +
+                "nonce=${nonce.size}B → outcome=${outcome::class.simpleName}",
         )
         assertTrue(
             "TODAY a stranger passes; once the leak is closed — this becomes Reject",
@@ -162,8 +162,8 @@ class BleIdentityLeakTest {
             BleChallengeStateMachine.RESPONSE_LEN,
         )
         println(
-            "[LEAK] отдано ${payload.size}B = подпись ${BleChallengeStateMachine.SIG_LEN}B + " +
-                "ключи ${keyTail.size}B + встречный nonce ${BleChallengeStateMachine.NONCE_LEN}B; " +
+            "[LEAK] gave ${payload.size}B = signature ${BleChallengeStateMachine.SIG_LEN}B + " +
+                "keys ${keyTail.size}B + counter nonce ${BleChallengeStateMachine.NONCE_LEN}B; " +
                 "ed=${keyTail.copyOfRange(0, 32).toHexString()} x=${keyTail.copyOfRange(32, 64).toHexString()}",
         )
         assertEquals(
@@ -176,7 +176,7 @@ class BleIdentityLeakTest {
         assertArrayEquals("our X25519 pub went out verbatim", ownXPub, keyTail.copyOfRange(32, 64))
 
         println(
-            "[LEAK] справка об исполнении: sign=${probe.sign} verify=${probe.verify}",
+            "[LEAK] proof of execution: sign=${probe.sign} verify=${probe.verify}",
         )
         assertEquals("we EXECUTED the signature over the foreign nonce (and key handout is one call)", 1, probe.sign)
         assertEquals("nothing asked about the counterpart (verify)", 0, probe.verify)
@@ -229,8 +229,8 @@ class BleIdentityLeakTest {
         }
 
         println(
-            "[LEAK] рассмотрено длин id: $idLensExamined, принято: $idLensAccepted; " +
-                "рассмотрено длин nonce: $nonceLensExamined, принято: $nonceLensAccepted",
+            "[LEAK] id lengths examined: $idLensExamined, accepted: $idLensAccepted; " +
+                "nonce lengths examined: $nonceLensExamined, accepted: $nonceLensAccepted",
         )
         assertEquals("the whole id-length axis was swept", sweep.count(), idLensExamined)
         assertEquals("the whole nonce-length axis was swept", sweep.count(), nonceLensExamined)
@@ -274,7 +274,7 @@ class BleIdentityLeakTest {
             if (outcome is BleChallengeStateMachine.ChallengeOutcome.Respond) responded++
         }
         println(
-            "[LEAK] заявленных адресов рассмотрено=$examined, прошло=$responded",
+            "[LEAK] claimed addresses examined=$examined, passed=$responded",
         )
         assertEquals("all examined", 5, examined)
         assertEquals("all passed — content is not checked", 5, responded)
@@ -315,7 +315,7 @@ class BleIdentityLeakTest {
         }
         val distinct = tails.map { it.toHexString() }.distinct()
         println(
-            "[LEAK] сессий=$sessions, различных 64-байтовых хвостов=${distinct.size} " +
+            "[LEAK] sessions=$sessions, distinct 64-byte tails=${distinct.size} " +
                 "(${distinct.first()})",
         )
         assertEquals("three sessions run", 3, sessions)
@@ -349,9 +349,9 @@ class BleIdentityLeakTest {
         val afterChallenge = fsm.peripheralOnDataChunk(addr)
 
         println(
-            "[LEAK] решения по data-chunk: до id=${beforeId::class.simpleName}, " +
-                "до челленджа=${beforeChallenge::class.simpleName}, " +
-                "после ПЕРВОГО раунда=${afterChallenge::class.simpleName}",
+            "[LEAK] data-chunk decisions: before id=${beforeId::class.simpleName}, " +
+                "before challenge=${beforeChallenge::class.simpleName}, " +
+                "after the FIRST round=${afterChallenge::class.simpleName}",
         )
         assertTrue(
             "before the write, id — drop",
@@ -406,8 +406,8 @@ class BleIdentityLeakTest {
         val distinct = labels.map { it.toHexString() }.distinct()
         val equalToOwn = labels.count { it.contentEquals(ownId) }
         println(
-            "[LEAK-A] deviceAddr рассмотрено=$n, различных меток=${distinct.size}, " +
-                "равных ownId=$equalToOwn, mint исполнен=$mintCalls",
+            "[LEAK-A] deviceAddr examined=$n, distinct labels=${distinct.size}, " +
+                "equal to ownId=$equalToOwn, mint executed=$mintCalls",
         )
         assertEquals("mint executed for each new deviceAddr", n, mintCalls)
         assertEquals("N distinct deviceAddr values give N distinct labels", n, distinct.size)
@@ -483,8 +483,8 @@ class BleIdentityLeakTest {
                 it.copyOfRange(32, 64).contentEquals(ownXPub)
         }
         println(
-            "[LEAK-B] соединений=$n, различных хвостов=${distinct.size}, " +
-                "равных долгоживущим ключам=$equalToOwnLongLived, probe.sign=$signCalls",
+            "[LEAK-B] connections=$n, distinct tails=${distinct.size}, " +
+                "equal to long-lived keys=$equalToOwnLongLived, probe.sign=$signCalls",
         )
         assertEquals("probe.sign executed once per connection", n, signCalls)
         assertEquals("N=$n connections give N distinct 64-byte tails", n, distinct.size)

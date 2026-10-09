@@ -560,8 +560,8 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     // 0.5 s), so from the second consecutive retry one step no longer suffices.
     // Before the back-off the step always covered the window, and both speeds gave 39.
     for (link, before, after, silence) in [
-        ("быстрый", fast_before, fast_after, 40usize),
-        ("медленный", slow_before, slow_after, 39usize),
+        ("fast", fast_before, fast_after, 40usize),
+        ("slow", slow_before, slow_after, 39usize),
     ] {
         for arm in [before, after] {
             assert_eq!(

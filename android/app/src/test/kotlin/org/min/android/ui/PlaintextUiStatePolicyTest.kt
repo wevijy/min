@@ -34,25 +34,25 @@ class PlaintextUiStatePolicyTest {
      * and already-public material; conversation content is not among them.
      */
     private val allowed = mapOf(
-        "ui/onboarding/OnboardingScreen.kt::step" to "индекс шага мастера",
-        "ui/onboarding/OnboardingScreen.kt::name" to "имя профиля — то же, что уходит announce'ом",
-        "ui/onboarding/OnboardingScreen.kt::highSecurity" to "тоггл",
-        "ui/chats/ChatListScreen.kt::showNewChat" to "флаг; обязан пережить уход в стороннюю CaptureActivity",
-        "ui/chats/ChatListScreen.kt::searchOpen" to "флаг «поиск развёрнут», не запрос",
-        "ui/chats/ChatListScreen.kt::folderIdx" to "индекс вкладки-фильтра",
-        "ui/chat/ChatScreen.kt::searchOpen" to "флаг «поиск развёрнут», не запрос",
-        "ui/identity/IdentityScreen.kt::showQr" to "флаг диалога",
-        "ui/identity/IdentityScreen.kt::showEditName" to "флаг диалога",
-        "ui/identity/IdentityScreen.kt::draft" to "правка имени профиля — публичный материал",
-        "ui/verify/VerifyScreen.kt::verified" to "флаг результата сверки",
-        "ui/backup/BackupPhraseCard.kt::showGate" to "флаг диалога",
-        "ui/backup/BackupPhraseCard.kt::showDenied" to "флаг диалога",
+        "ui/onboarding/OnboardingScreen.kt::step" to "wizard step index",
+        "ui/onboarding/OnboardingScreen.kt::name" to "profile name — the same one the announce carries",
+        "ui/onboarding/OnboardingScreen.kt::highSecurity" to "toggle",
+        "ui/chats/ChatListScreen.kt::showNewChat" to "flag; must survive leaving for a third-party CaptureActivity",
+        "ui/chats/ChatListScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
+        "ui/chats/ChatListScreen.kt::folderIdx" to "filter tab index",
+        "ui/chat/ChatScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
+        "ui/identity/IdentityScreen.kt::showQr" to "dialog flag",
+        "ui/identity/IdentityScreen.kt::showEditName" to "dialog flag",
+        "ui/identity/IdentityScreen.kt::draft" to "profile name edit — public material",
+        "ui/verify/VerifyScreen.kt::verified" to "verification result flag",
+        "ui/backup/BackupPhraseCard.kt::showGate" to "dialog flag",
+        "ui/backup/BackupPhraseCard.kt::showDenied" to "dialog flag",
         "ui/nfc/NfcExchangeScreen.kt::introLinkHandled" to
-            "флаг «visitka из min://intro уже импортирована», ONBOARD-1 — " +
-                "переживает recreate/rotation, иначе deep-link импортировал бы визитку повторно",
-        "navigation/MinNavGraph.kt::tab" to "имя выбранной вкладки",
-        "ui/channels/ChannelDiscoveryScreen.kt::showStrangers" to "тоггл «показывать чужие каналы»",
-        "ui/licenses/LicensesScreen.kt::openIndex" to "индекс открытой записи в публичном списке лицензий",
+            "flag \"card from min://intro already imported\", ONBOARD-1 — " +
+                "survives recreate/rotation, else the deep link would import the card again",
+        "navigation/MinNavGraph.kt::tab" to "selected tab name",
+        "ui/channels/ChannelDiscoveryScreen.kt::showStrangers" to "toggle \"show strangers' channels\"",
+        "ui/licenses/LicensesScreen.kt::openIndex" to "index of the open entry in the public license list",
     )
 
     /** Sites for which the line was introduced: content typed by a person. */

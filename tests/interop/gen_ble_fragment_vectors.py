@@ -124,7 +124,7 @@ if __name__ == "__main__":
 
     out = {
         "_source": f"torlando-tech/ble-reticulum @ {COMMIT} "
-        "(BLEFragmentation.py транскрибирован байт-в-байт, "
+        "(BLEFragmentation.py transcribed byte-for-byte, "
         "4× non-circular verified + _crosscheck)",
         "_note": "header=struct.pack('!BHH',type,seq,total); HEADER_SIZE=5; "
         "TYPE_START=0x01/CONTINUE=0x02/END=0x03; payload_size=mtu-5; "

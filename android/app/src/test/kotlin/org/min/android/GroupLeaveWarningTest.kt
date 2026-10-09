@@ -57,9 +57,9 @@ class GroupLeaveWarningTest {
             checked++
             val body = leaveBody(locale).lowercase()
             val (localWipe, owner, key) = words
-            if (!body.contains(localWipe)) offenders += "$locale: не обещает удаление локальных сообщений"
-            if (!body.contains(owner)) offenders += "$locale: не сказано, что окончательно удаляет владелец"
-            if (!body.contains(key)) offenders += "$locale: не сказано, что ключ остаётся в группе"
+            if (!body.contains(localWipe)) offenders += "$locale: does not promise deleting local messages"
+            if (!body.contains(owner)) offenders += "$locale: does not say the owner removes for good"
+            if (!body.contains(key)) offenders += "$locale: does not say the key stays in the group"
         }
         assertEquals("locales examined", locales.size, checked)
         assertEquals("leave warning is incomplete: $offenders", emptyList<String>(), offenders)

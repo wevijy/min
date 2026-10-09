@@ -1,6 +1,6 @@
 {
   "_source": "python-rns 1.2.5 real installed source",
-  "_note": "Envelope.pack=struct.pack('>HHH',msgtype,seq,len(data))+data (Channel.py); StreamDataMessage.pack=struct.pack('>H',stream_id&0x3fff|eof?0x8000|comp?0x4000)+data (Buffer.py:84-85). SMT_STREAM_DATA=0xff00. Rust min-packet::channel must match byte-exact (project wire red-line). bz2 \u041d\u0415 \u0432 S1.",
+  "_note": "Envelope.pack=struct.pack('>HHH',msgtype,seq,len(data))+data (Channel.py); StreamDataMessage.pack=struct.pack('>H',stream_id&0x3fff|eof?0x8000|comp?0x4000)+data (Buffer.py:84-85). SMT_STREAM_DATA=0xff00. Rust min-packet::channel must match byte-exact (project wire red-line). bz2 is NOT in S1.",
   "smt_stream_data": 65280,
   "envelope": [
     {

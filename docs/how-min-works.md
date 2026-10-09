@@ -444,6 +444,14 @@ and checks the stamp over the envelope bytes, not over plaintext
 (`min_node::propagation`). The stamp protects the PN's storage, not the
 radio. Stored envelopes expire after `PROP_TTL_MS` (30 days).
 
+**Finding a node.** A PN announces its `lxmf.propagation` address with a node
+card in `app_data` (`min_node::pn_announce`, tag `0x03`): an enabled flag,
+the node's timebase, its stamp cost and a name. The node raises
+`PropagationNodeAnnounced` for it, separately from a contact's announce, and
+the app lists the nodes it has heard (`PropagationNodeStore`). The user picks
+one by tapping it; the first node heard is never chosen automatically,
+because that would hand the role to whoever answers fastest.
+
 **Upload verdict.** The PN answers an upload with a verdict packet on context
 `PROPAGATION_VERDICT_CONTEXT` (0x12). An accepted upload moves the sender's
 outbox row to `stored_on_node`. That is not "delivered": the sender never
@@ -510,6 +518,28 @@ carries only public, signed bytes and sealed posts. A node hosts at most
 `MAX_HOSTED_CHANNELS` (16) channels. A card fetch must finish within
 `CARD_FETCH_TTL` (30 s). Hosted channels, posts and joined keys are stored
 and restored at node start.
+
+### 3.11 Attachments and compression
+
+**Attachments ride inside the signed LXMF.** `min_lxmf::build_with_attachments`
+puts an image in the reserved field `0x06` as `(type, bytes)` and files in
+field `0x05` as `[(filename, bytes), …]`. Both go through the same
+`encode_payload` path as the text, so the Ed25519 signature covers them. A
+message with an attachment is too large for a packet and goes as a Resource
+over a Link.
+
+**Resource compression is zstd, and conditional** (`min_resource::compress`).
+The sender compresses only when the data is at most `AUTO_COMPRESS_MAX_SIZE`
+and the result is strictly smaller; JPEG, WebP, Opus and archives therefore
+travel raw. The advertisement's `c` flag keeps its RNS meaning, but the
+algorithm behind it is zstd, not bz2, so compressed Resources are not
+byte-compatible with python-rns (part of the WIRE-CRYPTO-2 cutover).
+
+**Encoding happens on the phone** (`android/app/.../ImageAttachment.kt`,
+`ui/chat/VoiceRecorder.kt`). A photo is scaled to at most 1024 px on the
+long side, encoded both as WebP and JPEG at quality 75, and the smaller one
+is sent. A voice note is recorded as Opus in Ogg at 16 kbit/s; a device whose
+firmware refuses every Opus profile falls back to AAC in MP4.
 
 ## 4. One message, tap to wire and back
 
@@ -708,6 +738,10 @@ Measure on the side where the mechanism lives.
   content key on removal and weekly, not per post.
 - **Relaying is opt-in.** By default a node does not relay. A mesh needs
   some nodes with transport on.
+- **No NAT traversal.** Over the internet a node reaches another only through
+  a node with a reachable address (a TCP server it is configured with).
+  There is no hole punching, STUN, relay discovery or DHT; a rendezvous
+  design exists but is not built.
 - **Tail latency in simulation is not published.** It sits on the 30-second
   bundle-pull timeout and swings between runs. Delivery ratios and counters
   are the measured quantities.

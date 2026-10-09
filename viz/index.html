@@ -14,7 +14,7 @@
 
   Change the contract only with an increment of SCHEMA_VERSION (see trace.rs).
 -->
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -114,22 +114,22 @@
 <body>
 <header>
   <h1>min-sim viewer</h1>
-  <span class="meta" id="meta">нет данных</span>
+  <span class="meta" id="meta">no data</span>
   <span class="spacer"></span>
   <span class="meta" id="tracenote"></span>
-  <button id="loadbtn" title="summary.json + trace.ndjson">файлы…</button>
+  <button id="loadbtn" title="summary.json + trace.ndjson">files…</button>
   <input type="file" id="filepick" multiple accept=".json,.ndjson" hidden>
 </header>
 <div id="tiles"></div>
 <div id="main">
   <div id="graphwrap">
     <canvas id="graph"></canvas>
-    <div id="dropzone">Перетащите сюда <b>&nbsp;summary.json + trace.ndjson&nbsp;</b>
-      или откройте с <code>&nbsp;?dir=../target/sim-out/&lt;run&gt;</code></div>
+    <div id="dropzone">Drop <b>&nbsp;summary.json + trace.ndjson&nbsp;</b>
+      here, or open with <code>&nbsp;?dir=../target/sim-out/&lt;run&gt;</code></div>
   </div>
   <div id="side">
-    <div class="panel" id="inflight"><h2>В полёте (LXMF)</h2><div id="inflight-rows"></div></div>
-    <div class="panel" id="log"><h2>События ≤ t</h2><div id="log-rows"></div></div>
+    <div class="panel" id="inflight"><h2>In flight (LXMF)</h2><div id="inflight-rows"></div></div>
+    <div class="panel" id="log"><h2>Events ≤ t</h2><div id="log-rows"></div></div>
   </div>
 </div>
 <footer>
@@ -152,13 +152,13 @@
 "use strict";
 /* ---------- event categories: color by entity, fixed order ---------- */
 const CATS = [
-  { key: "pkt_ok",    label: "пакет доставлен", cssVar: "--s-blue"    },
-  { key: "announce",  label: "announce принят", cssVar: "--s-violet"  },
-  { key: "sent",      label: "LXMF отправлен",  cssVar: "--s-yellow"  },
-  { key: "delivered", label: "LXMF доставлен",  cssVar: "--st-good"   },
-  { key: "pkt_loss",  label: "потеря",          cssVar: "--st-crit"   },
+  { key: "pkt_ok",    label: "packet delivered", cssVar: "--s-blue"    },
+  { key: "announce",  label: "announce accepted", cssVar: "--s-violet"  },
+  { key: "sent",      label: "LXMF sent",       cssVar: "--s-yellow"  },
+  { key: "delivered", label: "LXMF delivered",  cssVar: "--st-good"   },
+  { key: "pkt_loss",  label: "loss",            cssVar: "--st-crit"   },
   { key: "pkt_mtu",   label: "MTU-drop",        cssVar: "--st-serious"},
-  { key: "pkt_dup",   label: "дубликат",        cssVar: "--s-aqua"    },
+  { key: "pkt_dup",   label: "duplicate",       cssVar: "--s-aqua"    },
   { key: "link",      label: "link up/down",    cssVar: "--s-magenta" },
 ];
 function catOf(ev) {
@@ -305,17 +305,17 @@ function init(summary, traceText) {
   // The threshold was raised to 6, otherwise the warning would be printed on EVERY fresh
   // artifact and would stop meaning anything.
   if (summary.schema_version > 6)
-    console.warn("viewer писался под schema_version<=4, получено", summary.schema_version);
+    console.warn("viewer was written for schema_version<=4, got", summary.schema_version);
   S.summary = summary;
   S.events = parseTrace(traceText || "");
   S.tCur = 0; S.playing = false; syncPlayBtn();
   layout(); resolveColors();
 
   $("meta").textContent =
-    `${summary.name} · seed ${summary.seed} · ${summary.nodes} узлов · ${(summary.duration_ms / 1000).toFixed(0)} s`;
+    `${summary.name} · seed ${summary.seed} · ${summary.nodes} nodes · ${(summary.duration_ms / 1000).toFixed(0)} s`;
   const hasPkt = S.events.some(e => e.ev === "pkt");
   $("tracenote").textContent = S.events.length
-    ? (hasPkt ? "" : "трейс уровня events (без пакетов)") : "трейса нет — только summary";
+    ? (hasPkt ? "" : "events-level trace (no packets)") : "no trace — summary only";
   $("dropzone").style.display = "none";
   $("scrub").max = summary.duration_ms;
   setT(0);
@@ -331,11 +331,11 @@ function renderTiles() {
   const s = S.summary, t = s.transport, e = s.e2e;
   const tile = (v, k) => `<div class="tile"><div class="v">${v}</div><div class="k">${k}</div></div>`;
   let html =
-    tile(t.delivered, "пакетов доставлено") + tile(t.lost, "пакетов потеряно") +
-    tile(fmtBytes(t.bytes_on_wire), "байт на wire");
+    tile(t.delivered, "packets delivered") + tile(t.lost, "packets lost") +
+    tile(fmtBytes(t.bytes_on_wire), "bytes on wire");
   if (t.latency) html += tile(t.latency.p50_ms + " / " + t.latency.p95_ms + " ms", "link p50 / p95");
   if (e) {
-    html += tile(e.sent, "LXMF отправлено") + tile(e.delivered, "LXMF доставлено") +
+    html += tile(e.sent, "LXMF sent") + tile(e.delivered, "LXMF delivered") +
             tile((e.delivery_ratio * 100).toFixed(1) + "%", "delivery ratio");
     if (e.latency) html += tile(e.latency.p50_ms + " / " + e.latency.p95_ms + " ms", "e2e p50 / p95");
   }
@@ -514,13 +514,13 @@ gCan.addEventListener("pointermove", e => {
     }
   }
   if (S.hoverNode) {
-    tooltip.innerHTML = `узел <b>${S.hoverNode.id}</b><br>dest ${S.hoverNode.dest_hash.slice(0, 16)}…`
-      + (S.hoverNode.pos ? `<br>pos [${S.hoverNode.pos[0]}, ${S.hoverNode.pos[1]}] м` : "");
+    tooltip.innerHTML = `node <b>${S.hoverNode.id}</b><br>dest ${S.hoverNode.dest_hash.slice(0, 16)}…`
+      + (S.hoverNode.pos ? `<br>pos [${S.hoverNode.pos[0]}, ${S.hoverNode.pos[1]}] m` : "");
   } else if (S.hoverEdge) {
     const l = S.hoverEdge.link;
-    tooltip.innerHTML = `ребро <b>${S.hoverEdge.a}–${S.hoverEdge.b}</b>` + (l ? `<br>` +
+    tooltip.innerHTML = `edge <b>${S.hoverEdge.a}–${S.hoverEdge.b}</b>` + (l ? `<br>` +
       `latency ${l.latency_ms} ms · bw ${(l.bandwidth_bps / 1e6).toFixed(1)} Mbps<br>` +
-      `loss ${JSON.stringify(l.loss)}<br>mtu ${l.mtu} (${l.mtu_policy})` : "<br>(schedule-ребро)");
+      `loss ${JSON.stringify(l.loss)}<br>mtu ${l.mtu} (${l.mtu_policy})` : "<br>(schedule edge)");
   }
   const show = S.hoverNode || S.hoverEdge;
   tooltip.style.display = show ? "block" : "none";
@@ -607,7 +607,7 @@ addEventListener("keydown", e => {
 resolveColors();
 const dirParam = new URLSearchParams(location.search).get("dir");
 if (dirParam) loadFromDir(dirParam).catch(err => {
-  $("meta").textContent = "ошибка загрузки: " + err.message;
+  $("meta").textContent = "load error: " + err.message;
 });
 </script>
 </body>

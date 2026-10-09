@@ -682,6 +682,49 @@ of the decisions has been made):
 
 ---
 
+## Pre-release audit (October 2026) — what it adds to the model
+
+> Unnumbered for the same reason as the BLE section. Added 2026-10-09 after the
+> internal pre-release audit (`AUDIT-PRE-RELEASE`). The audit is internal; an
+> external cryptographic review has not been done.
+
+The sections above face outward: someone who wants to use the network for
+harm, and a censor who wants to stop it from being used. The audit looked at
+the code itself and named three adversaries the document did not have. The
+binding list of open weaknesses is `SECURITY.md` §Known limitations; this
+section only places them in the model.
+
+**A quantum adversary who breaks Ed25519 in real time.** The wire is hybrid by
+design (X25519 ∧ ML-KEM-1024, Ed25519 ∧ ML-DSA-65), so this adversary should
+gain nothing from breaking the classical half alone. The audit found one
+carrier where it still does: a plain LXMF Resource over a Link that was not
+upgraded is accepted on Ed25519 alone (`LINK-RESOURCE-LXMF-ON-CLASSIC-LINK`).
+Announces signed only with Ed25519 stay a deliberate, documented limit.
+
+**The holder of a disk image or an old copy of the device's storage.** This is
+the adversary that at-rest sealing exists for: root, a forensic extraction, a
+filesystem snapshot, a backup. Two gaps reach it. The recovery blob sits in
+preferences unsealed, which allows offline guessing of the recovery password
+(`RECOVERY-BLOB-UNSEALED-IN-PREFS`). The pair registry has no rollback anchor,
+so an old copy brings erased pair seeds back
+(`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`).
+
+**A storage node that keeps what it carried.** A propagation node is trusted
+to deliver, not to forget. One that keeps envelope bytes can replay them after
+the message expired or the contact was forgotten, and the message comes back
+(`OFFLINE-ENVELOPE-REPLAY-RESURRECTS`).
+
+**What the audit did not find.** No input crashes a parser: a deterministic
+fuzz smoke fed 42 public wire and file parsers 5 661 684 inputs without a
+panic (`crates/min-node/tests/fuzz_smoke_parsers.rs`). This is not
+coverage-guided fuzzing; that step is still open. The cryptographic
+constructions match references that share no code with the project
+(`crates/min-crypto/tests/kat_external.rs`: RFC 5869, the XChaCha20-Poly1305
+draft, python-rns). Production code has one `unsafe` site, an
+`if_nametoindex` call.
+
+---
+
 ## TL;DR
 
 **Seven layers, implemented in parallel**, protect against accidental use of the network for military and harm-related purposes:
@@ -712,3 +755,8 @@ across the whole network; the cure is a swappable wrapper with per-node
 parameters, not a ready-made obfuscator and not TLS camouflage) and app
 distribution (there is not a single channel, and this is an open gap, named out
 loud).
+
+**The pre-release audit** (see the section above) adds three adversaries: a
+quantum attacker on Ed25519, the holder of a disk image or an old storage copy,
+and a storage node that keeps what it carried. Each has an open gap, listed in
+`SECURITY.md`; an external cryptographic review has not been done.

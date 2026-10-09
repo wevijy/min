@@ -115,9 +115,9 @@ class BackupRestoreInstrumentedTest {
 
         // ── single factors do not open it (on the live .so) ──
         for ((label, p, m) in listOf(
-            Triple("только пароль", pass, ""),
-            Triple("только слова", "", phrase),
-            Triple("слова + чужой пароль", "Wrong-Pass-9999!", phrase),
+            Triple("password only", pass, ""),
+            Triple("words only", "", phrase),
+            Triple("words + a wrong password", "Wrong-Pass-9999!", phrase),
         )) {
             try {
                 backupImportParse(blob, p, m)

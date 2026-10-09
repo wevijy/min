@@ -57,7 +57,7 @@ const DECISION_MARKERS: &[&str] = &[
     "joined group via Welcome",
     "HUNT-C2",
     "commit applied",
-    "commit из будущего",
+    "commit from the future",
 ];
 
 struct MockTransport {

@@ -221,7 +221,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
 
     // --- (1) discovery ---
     wait_for(
-        "discovery: Алиса видит announce Боба",
+        "discovery: Alice sees Bob's announce",
         &mut eva_rx,
         E2E_STAGE_TIMEOUT,
         |ev| match ev {
@@ -240,7 +240,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     //     stages below would stop being the order.
     send_dm(&cmd_tx_b, "onboard3-ping", alice_dest, b"ping").await;
     wait_for(
-        "справка: DM Боба доехал и проверен",
+        "reference: Bob's DM arrived and verified",
         &mut eva_rx,
         E2E_STAGE_TIMEOUT,
         |ev| match ev {
@@ -271,7 +271,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
         .unwrap();
     send_dm(&cmd_tx_b, "onboard3-fence", alice_dest, b"fence").await;
     wait_for(
-        "забор: DM после подделки доехал",
+        "fence: the DM after the forgery arrived",
         &mut eva_rx,
         E2E_STAGE_TIMEOUT,
         |ev| match ev {
@@ -299,7 +299,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
         .await
         .unwrap();
     let joined_roster = wait_for(
-        "владелец завёл вступившего и сообщил об этом",
+        "the owner added the joiner and reported it",
         &mut eva_rx,
         E2E_STAGE_TIMEOUT,
         |ev| match ev {
@@ -357,7 +357,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
 
     // --- (5) REQUIRED: the joiner by link receives the post ---
     let got = wait_for(
-        "пост после вступления доезжает вступившему",
+        "the post after joining reaches the joiner",
         &mut evb_rx,
         E2E_STAGE_TIMEOUT,
         |ev| match ev {

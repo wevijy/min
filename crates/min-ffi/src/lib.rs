@@ -7355,7 +7355,7 @@ passphrase = "SECRET-BRAVO"
         let reported = fallback
             .as_ref()
             .map(|f| f.kind.as_str())
-            .unwrap_or("<молчит>");
+            .unwrap_or("<silent>");
 
         println!(
             "FFI-ARM branch={branch} delivered_sections={sections} ifac={ifac} \
@@ -7609,7 +7609,7 @@ pub fn ffi_panic_barrier_probe() -> u32 {
 
 /// The marker by which the red arm recognises ITS OWN panic, not someone else's error.
 #[cfg(test)]
-const PANIC_BARRIER_MARKER: &str = "PROD-FFI-PANIC probe: паника внутри экспорта";
+const PANIC_BARRIER_MARKER: &str = "PROD-FFI-PANIC probe: panic inside an export";
 
 #[cfg(test)]
 // Printing here is a note on the EXECUTION of the transition (which status code the

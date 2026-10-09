@@ -218,12 +218,16 @@ fn passphrase_policy_floor_is_twelve_chars_two_classes() {
 
     // arm: password → accepted?
     for (pw, want_ok, why) in [
-        ("short1!", false, "7 символов — короче пола"),
-        ("abcdefghij1", false, "11 символов — ступенью ниже пола"),
-        ("abcdefghijkl", false, "12 символов, но ОДИН класс"),
-        ("abcdefghijk1", true, "ровно пол: 12 символов, 2 класса"),
-        ("Passw0rd-2026", true, "с запасом"),
-        ("S3cure-Backup-Pass!2026", true, "прежний force-strong"),
+        ("short1!", false, "7 chars — below the floor"),
+        ("abcdefghij1", false, "11 chars — one step below the floor"),
+        ("abcdefghijkl", false, "12 chars, but ONE class"),
+        (
+            "abcdefghijk1",
+            true,
+            "exactly the floor: 12 chars, 2 classes",
+        ),
+        ("Passw0rd-2026", true, "with margin"),
+        ("S3cure-Backup-Pass!2026", true, "the former force-strong"),
     ] {
         assert_eq!(export(pw).is_ok(), want_ok, "{pw:?}: {why}");
     }

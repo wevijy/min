@@ -2,10 +2,13 @@
 //! `PROP-PEER-SYNC-DRIVER` (design `PROP-PEER-SYNC`): side A of
 //! the sync between propagation nodes — the rules, without a transport.
 //!
-//! **There is no offer phase.** A pushes a body to its
-//! peer over the same upload arm a client uses, and the duplicate is caught by
-//! the peer's own queue and seen table. Nothing new goes on the wire, and
-//! `/offer` waits for the measurement of the push's cost.
+//! **The page is offered first** (`PROP-OFFER-WIRE`): A sends the page's
+//! transient ids as an `/offer` request and the peer answers with a mask of
+//! those it wants (`crate::prop_offer`), so only those are pushed. A body goes over the
+//! same upload arm a client uses, and a duplicate the mask missed is still
+//! caught by the peer's own queue and seen table. A round offers once; a peer
+//! that does not serve `/offer` is written off by
+//! [`PEER_SYNC_OFFER_DEADLINE_MS`].
 //!
 //! What a round is: a page of this node's queue, taken after the peer's cursor
 //! ([`min_store::Store::propagation_page_after`]), pushed **one body at a

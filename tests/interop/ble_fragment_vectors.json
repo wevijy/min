@@ -1,5 +1,5 @@
 {
-  "_source": "torlando-tech/ble-reticulum @ 07d941304c9a1dc3a8e58087b3b974ff3d229e56 (BLEFragmentation.py \u0442\u0440\u0430\u043d\u0441\u043a\u0440\u0438\u0431\u0438\u0440\u043e\u0432\u0430\u043d \u0431\u0430\u0439\u0442-\u0432-\u0431\u0430\u0439\u0442, 4\u00d7 non-circular verified + _crosscheck)",
+  "_source": "torlando-tech/ble-reticulum @ 07d941304c9a1dc3a8e58087b3b974ff3d229e56 (BLEFragmentation.py transcribed byte-for-byte, 4\u00d7 non-circular verified + _crosscheck)",
   "_note": "header=struct.pack('!BHH',type,seq,total); HEADER_SIZE=5; TYPE_START=0x01/CONTINUE=0x02/END=0x03; payload_size=mtu-5; num_fragments=ceil(size/payload_size); single=START; seq 0-based; total=num_fragments. Rust min-transport::ble::fragment byte-exact (BLE wire-interop red-line).",
   "header_size": 5,
   "type_start": 1,
