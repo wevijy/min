@@ -107,7 +107,7 @@ async fn group_app_message_2node_loopback() {
                     destination_hash, ..
                 }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("alice events закрыты до bob-announce"),
+                None => panic!("alice events closed before bob-announce"),
             }
         }
     })
@@ -121,12 +121,12 @@ async fn group_app_message_2node_loopback() {
                     destination_hash, ..
                 }) if destination_hash == alice_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("bob events закрыты до alice-announce"),
+                None => panic!("bob events closed before alice-announce"),
             }
         }
     })
     .await
-    .expect("bob узнаёт alice");
+    .expect("bob learns alice");
 
     // 2. Alice: CreateGroup [bob].
     cmd_tx
@@ -143,7 +143,7 @@ async fn group_app_message_2node_loopback() {
             match eva_rx.recv().await {
                 Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
                 Some(_) => continue,
-                None => panic!("alice events закрыты до GroupCreated"),
+                None => panic!("alice events closed before GroupCreated"),
             }
         }
     })
@@ -156,7 +156,7 @@ async fn group_app_message_2node_loopback() {
             match evb_rx.recv().await {
                 Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
                 Some(_) => continue,
-                None => panic!("bob events закрыты до GroupCreated"),
+                None => panic!("bob events closed before GroupCreated"),
             }
         }
     })
@@ -185,7 +185,7 @@ async fn group_app_message_2node_loopback() {
                     plaintext,
                 }) => break (group_id, sender, plaintext),
                 Some(_) => continue,
-                None => panic!("bob events закрыты до GroupMessageReceived"),
+                None => panic!("bob events closed before GroupMessageReceived"),
             }
         }
     })
@@ -210,7 +210,7 @@ async fn group_app_message_2node_loopback() {
                     break status
                 }
                 Some(_) => continue,
-                None => panic!("alice events закрыты до SendReceipt"),
+                None => panic!("alice events closed before SendReceipt"),
             }
         }
     })

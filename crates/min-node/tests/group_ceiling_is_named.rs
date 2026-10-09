@@ -171,7 +171,7 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
         assert_eq!(
             owner_reg.other_members_credentials(&gid).len(),
             members,
-            "добавление {i} (отказ: {refused}): реестр не совпал со счётом принятых"
+            "add {i} (refused: {refused}): the registry does not match the count of accepted adds"
         );
     }
 
@@ -180,9 +180,7 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     let first_refusal = rounds
         .iter()
         .find(|r| r.invite_failed.is_some())
-        .unwrap_or_else(|| {
-            panic!("группа обязана упереться в потолок внутри {ADDS_WALKED} добавлений")
-        });
+        .unwrap_or_else(|| panic!("the group must hit the ceiling within {ADDS_WALKED} adds"));
     println!(
         "first refusal at members_before={} reason={:?} delta={}",
         first_refusal.members_before, first_refusal.invite_failed, first_refusal.refused_delta
@@ -194,7 +192,7 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     assert!(
         reason.contains("commit too large")
             && reason.contains(&format!("{}", min_lxmf::MAX_COMMIT_CARRIED_BYTES)),
-        "reason обязан называть cap, и первым упирается Commit: {reason}"
+        "the reason must name the cap, and the Commit hits it first: {reason}"
     );
 
     // 2. The counter moves exactly on those additions where there is a refusal, and stands at
@@ -203,7 +201,7 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
         assert_eq!(
             r.refused_delta,
             u64::from(r.invite_failed.is_some()),
-            "members_before={}: счётчик и событие обязаны совпадать",
+            "members_before={}: the counter and the event must match",
             r.members_before
         );
     }
@@ -213,13 +211,13 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     //    checked by order of magnitude — the group must hold hundreds.
     assert!(
         first_refusal.members_before >= 550,
-        "потолок уехал вниз: первый отказ уже на {} членах",
+        "the ceiling moved down: the first refusal is already at {} members",
         first_refusal.members_before
     );
     let refusals = rounds.iter().filter(|r| r.invite_failed.is_some()).count();
     assert_eq!(
         refusals,
         rounds.len() - (first_refusal.members_before - 1),
-        "за потолком отказ обязан быть у КАЖДОГО добавления, а не у первого"
+        "beyond the ceiling the refusal must come on EVERY add, not only the first"
     );
 }

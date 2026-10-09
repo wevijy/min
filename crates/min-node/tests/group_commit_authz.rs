@@ -127,7 +127,7 @@ fn member_forged_remove_commit_rejected() {
         .session_mut(&fx.gid)
         .unwrap()
         .remove_member_by_identity(&victim)
-        .expect("carol крафтит remove-commit");
+        .expect("carol crafts a remove-commit");
 
     let epoch_before = fx.bob_reg.session_mut(&fx.gid).unwrap().current_epoch();
     let out = fx
@@ -141,15 +141,15 @@ fn member_forged_remove_commit_rejected() {
             &mut fx.bob_store,
             0,
         )
-        .expect("apply не должен ошибаться — тихий authz-drop");
+        .expect("apply must not fail — a silent authz-drop");
     assert!(
         out.is_none(),
-        "member-скрафченный Remove должен быть отклонён (can(Member,Kick)=false)"
+        "a member-crafted Remove must be rejected (can(Member,Kick)=false)"
     );
     assert_eq!(
         fx.bob_reg.session_mut(&fx.gid).unwrap().current_epoch(),
         epoch_before,
-        "отклонённый commit не двигает epoch Bob'а"
+        "a rejected commit does not advance Bob's epoch"
     );
 }
 
@@ -169,7 +169,7 @@ fn member_forged_add_commit_rejected() {
         .session_mut(&fx.gid)
         .unwrap()
         .add_member(&mallory_kp)
-        .expect("carol крафтит add-commit");
+        .expect("carol crafts an add-commit");
 
     let epoch_before = fx.bob_reg.session_mut(&fx.gid).unwrap().current_epoch();
     let out = fx
@@ -183,15 +183,15 @@ fn member_forged_add_commit_rejected() {
             &mut fx.bob_store,
             0,
         )
-        .expect("apply не должен ошибаться — тихий authz-drop");
+        .expect("apply must not fail — a silent authz-drop");
     assert!(
         out.is_none(),
-        "member-скрафченный Add должен быть отклонён (can(Member,Invite,Closed)=false)"
+        "a member-crafted Add must be rejected (can(Member,Invite,Closed)=false)"
     );
     assert_eq!(
         fx.bob_reg.session_mut(&fx.gid).unwrap().current_epoch(),
         epoch_before,
-        "отклонённый Add не двигает epoch Bob'а"
+        "a rejected Add does not advance Bob's epoch"
     );
 }
 
@@ -219,12 +219,12 @@ fn owner_remove_commit_applied() {
             0,
         )
         .expect("apply ok")
-        .expect("owner remove авторизован ⇒ Some");
+        .expect("owner remove authorized => Some");
     assert_eq!(out.new_epoch, epoch_before + 1);
     assert_eq!(
         fx.bob_reg.session_mut(&fx.gid).unwrap().current_epoch(),
         epoch_before + 1,
-        "owner-remove продвигает epoch Bob'а"
+        "owner-remove advances Bob's epoch"
     );
 }
 
@@ -236,7 +236,7 @@ fn promote_bob(fx: &mut Fx) {
     let promotion = fx
         .alice_reg
         .change_role(&fx.gid, bob_dest, Role::Admin, &mut fx.alice_store)
-        .expect("owner вправе повысить member'а")
+        .expect("the owner may promote a member")
         .expect("the role changes");
     fx.bob_reg
         .apply_commit_for_group(
@@ -272,7 +272,7 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
     assert_eq!(
         fx.alice_reg.role_of(&fx.gid, &bob_dest),
         Some(Role::Admin),
-        "предпосылка сцены: на узле Alice Bob именно Admin"
+        "scene precondition: on Alice's node Bob is Admin"
     );
 
     // Bob (Admin) crafts a commit removing Alice — MLS ALLOWS this.
@@ -282,25 +282,25 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
     let evil_commit = fx
         .bob_reg
         .session_mut(&fx.gid)
-        .expect("сессия Bob'а")
+        .expect("Bob's session")
         .remove_member_by_identity(&alice_cred)
-        .expect("Bob крафтит remove-commit против владельца");
+        .expect("Bob crafts a remove-commit against the owner");
 
     // Execution reference: the path does reach the Remove branch of the gate
     // — Alice sees her own credential among those removed.
     assert!(
         fx.alice_reg
             .session_mut(&fx.gid)
-            .expect("сессия Alice")
+            .expect("Alice's session")
             .other_members_credentials()
             .iter()
             .all(|c| c != &alice_cred),
-        "credential Alice в её собственной сессии — не 'другой член'"
+        "Alice's credential in her own session — not 'another member'"
     );
     assert_eq!(
         fx.alice_reg.member_credential(&fx.gid, &alice_owner_dest),
         None,
-        "предпосылка дефекта: своей пары в dest_hash_map нет ⇒ ветка None"
+        "defect precondition: there is no pair for self in dest_hash_map => the None branch"
     );
 
     let epoch_before = fx.alice_reg.session_mut(&fx.gid).unwrap().current_epoch();
@@ -315,19 +315,19 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
             &mut fx.alice_store,
             0,
         )
-        .expect("apply не должен ошибаться — тихий authz-drop");
+        .expect("apply must not fail — a silent authz-drop");
     assert!(
         out.is_none(),
-        "Admin не вправе кикнуть Owner'а: can(Admin, Kick, Owner) = false"
+        "an Admin may not kick the Owner: can(Admin, Kick, Owner) = false"
     );
     assert_eq!(
         fx.alice_reg.session_mut(&fx.gid).unwrap().current_epoch(),
         epoch_before,
-        "отклонённый self-removing commit не двигает epoch владельца"
+        "a rejected self-removing commit does not advance the owner's epoch"
     );
     assert!(
         fx.alice_reg.am_member_of(&fx.gid),
-        "владелец остаётся членом собственной группы"
+        "the owner remains a member of their own group"
     );
 }
 
@@ -348,9 +348,9 @@ fn admin_remove_of_member_applied_on_owner_node() {
     let commit = fx
         .bob_reg
         .session_mut(&fx.gid)
-        .expect("сессия Bob'а")
+        .expect("Bob's session")
         .remove_member_by_identity(&carol_cred)
-        .expect("Bob крафтит remove-commit против Carol");
+        .expect("Bob crafts a remove-commit against Carol");
 
     let epoch_before = fx.alice_reg.session_mut(&fx.gid).unwrap().current_epoch();
     let out = fx
@@ -365,6 +365,6 @@ fn admin_remove_of_member_applied_on_owner_node() {
             0,
         )
         .expect("apply ok")
-        .expect("admin-remove Member'а авторизован ⇒ Some");
+        .expect("admin-remove of a Member authorized => Some");
     assert_eq!(out.new_epoch, epoch_before + 1);
 }

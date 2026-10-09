@@ -67,15 +67,15 @@ fn the_welcome_records_the_owner_pair_named_by_the_binding() {
         issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
     bob_reg
         .handle_welcome(&bob, &welcome, None, &mut bob_store)
-        .expect("Боб вступает по Welcome'у владельца");
+        .expect("Bob joins via the owner's Welcome");
 
     let cred = bob_reg
         .member_credential(&gid, &alice_dest)
-        .expect("карта вступившего больше не пуста по построению");
+        .expect("the joiner's map is non-empty by construction");
     assert_eq!(
         cred,
         alice.public().sign_pub_bytes(),
-        "записан обязан быть credential создателя, то есть его Ed25519-ключ"
+        "the recorded credential must be the creator's, i.e. their Ed25519 key"
     );
 }
 
@@ -102,13 +102,13 @@ fn a_carrier_supplied_dest_records_nothing() {
 
     assert!(
         bob_reg.member_credential(&gid, &carrier_hint).is_none(),
-        "пара под значением от переносчика в карту попадать не имеет права"
+        "a pair under a value from the relay must not enter the map"
     );
     assert!(
         bob_reg
             .member_credential(&gid, &lxmf_dest(&alice))
             .is_some(),
-        "справка об исполнении: join состоялся и пара записана под dest из binding"
+        "proof of execution: join succeeded and the pair is recorded under the dest from the binding"
     );
 }
 
@@ -135,10 +135,10 @@ fn removing_someone_we_never_invited_names_the_reason() {
 
     let err = bob_reg
         .remove_member(&bob, &gid, carol_dest, &mut bob_store)
-        .expect_err("credential Кэрол нам неизвестен");
+        .expect_err("Carol's credential is unknown to us");
     assert!(
         matches!(err, GroupRegistryError::MemberCredentialUnknown { .. }),
-        "отказ обязан быть типизирован, получено: {err:?}"
+        "the refusal must be typed, got: {err:?}"
     );
 }
 
@@ -165,19 +165,19 @@ fn the_owner_cannot_be_removed_and_the_epoch_stays_put() {
     bob_reg
         .handle_welcome(&bob, &welcome, Some(alice_dest), &mut bob_store)
         .expect("join");
-    let epoch_before = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
+    let epoch_before = bob_reg.session_mut(&gid).expect("session").current_epoch();
 
     let err = bob_reg
         .remove_member(&bob, &gid, alice_dest, &mut bob_store)
-        .expect_err("владельца удалять нельзя");
+        .expect_err("the owner cannot be removed");
     assert!(
         matches!(err, GroupRegistryError::MemberIsOwner { .. }),
-        "получено: {err:?}"
+        "got: {err:?}"
     );
     assert_eq!(
-        bob_reg.session_mut(&gid).expect("сессия").current_epoch(),
+        bob_reg.session_mut(&gid).expect("session").current_epoch(),
         epoch_before,
-        "отказ обязан быть до всякой мутации — иначе это и есть раскол"
+        "the refusal must come before any mutation — otherwise this is the split"
     );
     assert_eq!(bob_reg.group_count(), 1);
 }
@@ -198,21 +198,28 @@ fn the_inviter_can_still_remove_whom_they_invited() {
         issue_welcome(&alice, &mut alice_reg, &mut alice_store, &bob, &mut bob_reg);
     assert!(
         alice_reg.member_credential(&gid, &bob_dest).is_some(),
-        "приглашавший знает credential приглашённого"
+        "the inviter knows the invitee's credential"
     );
-    let epoch_before = alice_reg.session_mut(&gid).expect("сессия").current_epoch();
+    let epoch_before = alice_reg
+        .session_mut(&gid)
+        .expect("session")
+        .current_epoch();
 
     alice_reg
         .remove_member(&alice, &gid, bob_dest, &mut alice_store)
-        .expect("удаление приглашённого обязано проходить");
+        .expect("removing the invitee must succeed");
 
     assert!(
         alice_reg.member_credential(&gid, &bob_dest).is_none(),
-        "удалённый уходит и из карты"
+        "the removed member leaves the map too"
     );
     assert!(
-        alice_reg.session_mut(&gid).expect("сессия").current_epoch() > epoch_before,
-        "Remove-Commit обязан провернуть epoch"
+        alice_reg
+            .session_mut(&gid)
+            .expect("session")
+            .current_epoch()
+            > epoch_before,
+        "the Remove-Commit must advance the epoch"
     );
 }
 
@@ -250,7 +257,7 @@ fn a_joiner_learns_the_rest_of_the_group_from_announce_verified_keys() {
         .expect("Some");
     carol_reg
         .handle_welcome(&carol, &carol_out.welcome_bytes, None, &mut carol_store)
-        .expect("Кэрол вступает");
+        .expect("Carol joins");
 
     let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
     alice_reg
@@ -265,12 +272,12 @@ fn a_joiner_learns_the_rest_of_the_group_from_announce_verified_keys() {
         .expect("Some");
     bob_reg
         .handle_welcome(&bob, &bob_out.welcome_bytes, None, &mut bob_store)
-        .expect("Боб вступает");
+        .expect("Bob joins");
 
     let carol_dest = [0xc0_u8; ADDRESS_LEN];
     assert!(
         bob_reg.member_credential(&gid, &carol_dest).is_none(),
-        "сцена подразумевает незнание — иначе тест ни о чём"
+        "the scene assumes ignorance — otherwise the test means nothing"
     );
 
     // The pair comes from outside: `dest` ↔ the Ed25519 key with which the announce is signed.
@@ -278,18 +285,18 @@ fn a_joiner_learns_the_rest_of_the_group_from_announce_verified_keys() {
     let learned = bob_reg
         .learn_member_credentials(&gid, &[(carol_dest, carol_cred.clone())], &mut bob_store)
         .expect("learn");
-    assert_eq!(learned, vec![carol_dest], "новая пара обязана быть названа");
+    assert_eq!(learned, vec![carol_dest], "the new pair must be named");
     assert_eq!(
         bob_reg.member_credential(&gid, &carol_dest),
         Some(carol_cred.as_slice()),
-        "теперь вступивший видит того, кого не приглашал"
+        "now the joiner sees someone they did not invite"
     );
 
     // A repeat of the same pair is no news, otherwise the UI would draw "added" on
     // every sneeze.
     assert!(bob_reg
         .learn_member_credentials(&gid, &[(carol_dest, carol_cred)], &mut bob_store)
-        .expect("learn повторно")
+        .expect("learn again")
         .is_empty());
 }
 
@@ -320,6 +327,9 @@ fn a_credential_that_is_not_in_the_tree_never_enters_the_map() {
             &mut bob_store,
         )
         .expect("learn");
-    assert!(learned.is_empty(), "чужой credential не должен приниматься");
+    assert!(
+        learned.is_empty(),
+        "a foreign credential must not be accepted"
+    );
     assert!(bob_reg.member_credential(&gid, &fake_dest).is_none());
 }

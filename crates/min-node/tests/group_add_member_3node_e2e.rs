@@ -298,7 +298,7 @@ async fn add_member_3node_loopback() {
     .await;
     assert_eq!(alice_added.0, alice_group_id);
     assert_eq!(alice_added.1, carol_dest);
-    assert_eq!(alice_added.2, 2, "Alice epoch 1→2 после add Carol");
+    assert_eq!(alice_added.2, 2, "Alice epoch 1→2 after add Carol");
 
     let carol_group_id = wait_for_stage(
         &mut evc_rx,
@@ -329,7 +329,10 @@ async fn add_member_3node_loopback() {
         bob_committed.0, alice_group_id,
         "Bob commit applied to same group"
     );
-    assert_eq!(bob_committed.1, 2, "Bob epoch 1→2 после Alice add Carol");
+    assert_eq!(
+        bob_committed.1, 2,
+        "Bob epoch 1→2 after Alice's add of Carol"
+    );
 
     // 4. Carol sends app-msg. Fan-out: Carol→Alice (relay) +
     //    Carol→Bob (direct peer). All on epoch=2 ⇒ both decrypt.

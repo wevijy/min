@@ -80,21 +80,21 @@ fn overlapping_invites_both_join() {
         &mut bob_reg,
         1_000,
     );
-    assert_ne!(gid_a, gid_c, "две разные группы");
+    assert_ne!(gid_a, gid_c, "two different groups");
 
     // The first Welcome — worked before too.
     let joined_a = bob_reg
         .handle_welcome(&bob, &welcome_a, None, &mut bob_store)
-        .expect("Боб вступает в группу Алисы");
+        .expect("Bob joins Alice's group");
     assert_eq!(joined_a.group_id, gid_a);
 
     // The second Welcome — this is where everything used to break.
     let joined_c = bob_reg
         .handle_welcome(&bob, &welcome_c, None, &mut bob_store)
-        .expect("Боб вступает в группу Кэрол (перекрывающееся приглашение)");
+        .expect("Bob joins Carol's group (overlapping invite)");
     assert_eq!(joined_c.group_id, gid_c);
 
-    assert_eq!(bob_reg.group_count(), 2, "Боб состоит в обеих группах");
+    assert_eq!(bob_reg.group_count(), 2, "Bob is in both groups");
 
     // Joining is not enough — one must read: an invitee who does not decrypt
     // is exactly the silent outcome of F4. We check both groups.
@@ -104,14 +104,14 @@ fn overlapping_invites_both_join() {
     ] {
         let ct = inviter_reg
             .session_mut(gid)
-            .expect("сессия приглашающего")
+            .expect("the inviter's session")
             .encrypt(tag)
             .expect("encrypt");
         let pt = bob_reg
             .session_mut(gid)
-            .expect("сессия Боба")
+            .expect("Bob's session")
             .decrypt(&ct)
-            .expect("Боб обязан расшифровать — иначе он «член», который ничего не читает");
+            .expect("Bob must decrypt — otherwise he is a 'member' who reads nothing");
         assert_eq!(pt, tag);
     }
 }
@@ -147,8 +147,8 @@ fn replayed_welcome_does_not_roll_the_group_back() {
     );
     bob_reg
         .handle_welcome(&bob, &welcome_a, Some(alice_dest), &mut bob_store)
-        .expect("Боб вступает");
-    let epoch_after_join = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
+        .expect("Bob joins");
+    let epoch_after_join = bob_reg.session_mut(&gid).expect("session").current_epoch();
 
     // Alice adds Dave — the epoch moves forward, Bob applies the commit.
     alice_reg
@@ -171,18 +171,24 @@ fn replayed_welcome_does_not_roll_the_group_back() {
             &mut bob_store,
             0,
         )
-        .expect("Боб применяет commit");
-    let epoch_now = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
-    assert!(epoch_now > epoch_after_join, "epoch обязана была уехать");
+        .expect("Bob applies the commit");
+    let epoch_now = bob_reg.session_mut(&gid).expect("session").current_epoch();
+    assert!(
+        epoch_now > epoch_after_join,
+        "the epoch was required to advance"
+    );
 
     // Replay of the original Welcome: rejected, the state did not roll back.
     let replay = bob_reg.handle_welcome(&bob, &welcome_a, Some(alice_dest), &mut bob_store);
-    assert!(replay.is_err(), "повторный Welcome в свою группу — отказ");
+    assert!(
+        replay.is_err(),
+        "a repeat Welcome into his own group — refused"
+    );
     assert_eq!(bob_reg.group_count(), 1);
     assert_eq!(
-        bob_reg.session_mut(&gid).expect("сессия").current_epoch(),
+        bob_reg.session_mut(&gid).expect("session").current_epoch(),
         epoch_now,
-        "реплей не имеет права откатить epoch на момент вступления"
+        "a replay must not roll the epoch back to the join moment"
     );
 }
 
@@ -238,13 +244,17 @@ fn rejected_welcome_does_not_burn_pending_invites() {
         1_000,
     );
     let rejected = bob_reg.handle_welcome(&bob, &welcome_m, None, &mut bob_store);
-    assert!(rejected.is_err(), "подменённый owner обязан быть отвергнут");
-    assert_eq!(bob_reg.group_count(), 0, "отказ не создаёт группу");
+    assert!(rejected.is_err(), "a substituted owner must be rejected");
+    assert_eq!(
+        bob_reg.group_count(),
+        0,
+        "the refusal does not create a group"
+    );
 
     // And here is the main point: Alice's pending invitation must stay alive.
     let joined = bob_reg
         .handle_welcome(&bob, &welcome_a, None, &mut bob_store)
-        .expect("отвергнутый чужой Welcome не имеет права убивать чужие приглашения");
+        .expect("a rejected foreign Welcome must not be allowed to kill other people's invites");
     assert_eq!(joined.group_id, gid_a);
     assert_eq!(bob_reg.group_count(), 1);
 }

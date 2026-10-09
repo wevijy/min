@@ -93,9 +93,9 @@ fn a_flood_of_garbage_buys_only_one_burst_of_work() {
     assert_eq!(
         paid_workblock + refused_before_work + other,
         FLOOD,
-        "рука исполнила {FLOOD} заливок"
+        "the arm executed {FLOOD} floods"
     );
-    assert_eq!(other, 0, "посторонних исходов на этой сцене быть не должно");
+    assert_eq!(other, 0, "there must be no stray outcomes in this scene");
 
     // The bucket capacity is derived from the same constant as the production rate, not
     // repeated as a number: a test following the constant does not turn red on a change of value,
@@ -108,12 +108,12 @@ fn a_flood_of_garbage_buys_only_one_burst_of_work() {
     );
     assert!(
         (paid_workblock as f64) <= burst,
-        "поток мусора купил {paid_workblock} workblock'ов из {FLOOD} — \
-         ведро либо отсутствует, либо шире всплеска ({burst})"
+        "the junk flood bought {paid_workblock} workblocks out of {FLOOD} — \
+         the bucket is either absent or wider than the burst ({burst})"
     );
     assert!(
         refused_before_work > 0,
-        "ни один конверт не отвергнут ДО работы — ведро не сработало"
+        "no envelope was rejected BEFORE the work — the bucket did not fire"
     );
 }
 
@@ -138,7 +138,7 @@ fn with_the_budget_removed_the_same_flood_buys_every_workblock() {
     }
     assert_eq!(
         paid_workblock, FLOOD,
-        "контрфакт: со снятым ведром платится каждый конверт"
+        "control: with the bucket removed, every envelope is paid for"
     );
 }
 
@@ -173,7 +173,7 @@ fn the_bucket_refills_with_the_clock() {
     assert_eq!(
         drained,
         IngestOutcome::Rejected(UploadReject::Throttled),
-        "всплеск выжжен — следующая заливка отвергается до работы"
+        "the burst is spent — the next flood is rejected before the work"
     );
 
     // A second later — the rate has returned the right to compute.
@@ -187,7 +187,7 @@ fn the_bucket_refills_with_the_clock() {
     assert_eq!(
         after_a_second,
         IngestOutcome::Rejected(UploadReject::InvalidStamp),
-        "за секунду накопилось {STAMP_WORK_CHECKS_PER_SEC} проверок — \
-         заливка снова доходит до workblock'а"
+        "{STAMP_WORK_CHECKS_PER_SEC} checks accumulated in a second — \
+         the flood reaches the workblock again"
     );
 }

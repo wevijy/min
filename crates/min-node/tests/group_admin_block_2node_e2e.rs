@@ -168,7 +168,7 @@ async fn admin_block_2node_loopback_reject_then_unblock_then_add() {
         _ => None,
     })
     .await;
-    assert!(inserted, "первая блокировка ⇒ inserted=true");
+    assert!(inserted, "first block => inserted=true");
 
     // 4. Alice AddGroupMember(Bob) → GroupMemberBlockedReject.
     cmd_tx_a
@@ -204,7 +204,7 @@ async fn admin_block_2node_loopback_reject_then_unblock_then_add() {
         _ => None,
     })
     .await;
-    assert!(removed, "unblock первого раза ⇒ removed=true");
+    assert!(removed, "first unblock => removed=true");
 
     // 6. Alice AddGroupMember(Bob) now succeeds — Bob GroupCreated.
     cmd_tx_a

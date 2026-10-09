@@ -75,23 +75,22 @@ fn median(mut xs: Vec<Duration>) -> Duration {
 #[test]
 fn ninety_bytes_of_garbage_reach_the_workblock() {
     let envelope = garbage_envelope();
-    assert_eq!(
-        envelope.len(),
-        90,
-        "минимальный штампованный конверт = 90 Б"
-    );
+    assert_eq!(envelope.len(), 90, "minimal stamped envelope = 90 B");
 
-    let outer = parse_envelope_outer(&envelope).expect("мусор проходит разбор заголовка");
-    assert!(outer.stamp.is_some(), "ver=4 ⇒ хвостовые 32 байта — штамп");
+    let outer = parse_envelope_outer(&envelope).expect("junk passes header parsing");
+    assert!(
+        outer.stamp.is_some(),
+        "ver=4 => the trailing 32 bytes are the stamp"
+    );
     let material = full_hash(outer.stamp_material);
     assert_eq!(
         stamp_workblock(&material).len(),
         PN_ROUNDS as usize * WB_CHUNK,
-        "workblock исполнен целиком: 1000 раундов × 256 Б"
+        "workblock executed in full: 1000 rounds x 256 B"
     );
     assert!(
         !validate_envelope_stamp(&envelope, STAMP_COST),
-        "мусор не оплачен — но вердикт приходит ПОСЛЕ workblock'а"
+        "junk is not paid for — but the verdict comes AFTER the workblock"
     );
 }
 
@@ -148,12 +147,12 @@ fn both_transcriptions_are_byte_identical_to_production() {
         assert_eq!(
             workblock_allocating(m),
             prod,
-            "материал {i}: транскрипция А"
+            "material {i}: transcription A"
         );
         assert_eq!(
             workblock_alloc_free(m),
             prod,
-            "материал {i}: транскрипция Б"
+            "material {i}: transcription B"
         );
     }
 }
@@ -175,12 +174,12 @@ fn cost_of_rejecting_garbage_vs_parsing_it() {
         let t = Instant::now();
         let verdict = validate_envelope_stamp(&envelope, STAMP_COST);
         check.push(t.elapsed());
-        assert!(!verdict, "рука исполнила отказ, а не пропуск");
+        assert!(!verdict, "the arm executed a rejection, not a pass");
 
         let t = Instant::now();
         let outer = parse_envelope_outer(&envelope);
         parse.push(t.elapsed());
-        assert!(outer.is_ok(), "рука исполнила разбор");
+        assert!(outer.is_ok(), "the arm executed the parse");
     }
     let (c, p) = (median(check), median(parse));
     println!(
@@ -217,7 +216,7 @@ fn allocations_are_not_the_constant() {
         let t = Instant::now();
         let b = workblock_alloc_free(&material);
         free.push(t.elapsed());
-        assert_eq!(a.len(), b.len(), "обе руки исполнили полный workblock");
+        assert_eq!(a.len(), b.len(), "both arms executed the full workblock");
     }
     let (a, b) = (median(alloc), median(free));
     println!("MEASURE workblock allocating  p50 = {a:?}");

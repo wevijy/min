@@ -91,10 +91,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     // 5. RACE: Carol's ct reaches Bob BEFORE Alice's Commit.
     //    Bob is still on epoch=1 ⇒ decrypt fails.
     let res = bob_reg.session_mut(&gid).unwrap().decrypt(&carol_app_ct);
-    assert!(
-        res.is_err(),
-        "Bob на epoch=1 не может decrypt'нуть epoch=2 ct"
-    );
+    assert!(res.is_err(), "Bob at epoch=1 cannot decrypt the epoch=2 ct");
 
     // 6. The node loop buffers the ct (F6 S3).
     bob_reg.buffer_app_msg(
@@ -131,9 +128,13 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
         .session_mut(&gid)
         .unwrap()
         .decrypt(&buffered[0].ciphertext)
-        .expect("re-decrypt после apply_commit");
+        .expect("re-decrypt after apply_commit");
     assert_eq!(plaintext, b"hello from carol");
-    assert_eq!(bob_reg.buffered_count(), 0, "буфер очищен после flush");
+    assert_eq!(
+        bob_reg.buffered_count(),
+        0,
+        "the buffer is cleared after flush"
+    );
 }
 
 #[test]
@@ -224,7 +225,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
     assert_eq!(
         alice_reg.outstanding_count(),
         2,
-        "Welcome + Commit для 1 existing"
+        "Welcome + Commit for 1 existing"
     );
 
     // Bob sends an app-msg at epoch=2; Alice decrypts.

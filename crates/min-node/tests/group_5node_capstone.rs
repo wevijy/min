@@ -380,7 +380,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
             _ => None,
         })
         .await;
-        assert_eq!(got, payload, "{tag}: byte-equal app-msg на epoch=5");
+        assert_eq!(got, payload, "{tag}: byte-equal app-msg at epoch=5");
     }
 
     for c in cancels {

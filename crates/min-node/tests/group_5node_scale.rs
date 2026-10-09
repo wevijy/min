@@ -349,7 +349,7 @@ async fn five_node_group_fanout() {
             },
         )
         .await;
-        assert_eq!(got, payload, "byte-equal plaintext в N=5 fan-out");
+        assert_eq!(got, payload, "byte-equal plaintext in the N=5 fan-out");
     }
 
     for c in cancels {
@@ -364,7 +364,7 @@ async fn five_node_group_fanout() {
     .await;
     assert!(
         joined.is_ok(),
-        "узловые петли не вышли за {E2E_SHUTDOWN_WAIT:?} после cancel()"
+        "node loops did not exit within {E2E_SHUTDOWN_WAIT:?} after cancel()"
     );
     discard_scene_dirs(&[db_a, db_b, db_c, db_d, db_e]);
 }
