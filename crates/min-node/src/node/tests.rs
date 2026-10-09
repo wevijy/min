@@ -127,8 +127,8 @@ mod queue1_blocked_send_drops {
         let core_only = PublicIdentity::from_bytes(&core[..]).unwrap();
         assert!(
             !core_only.is_pq_bound(),
-            "предусловие сцены: адресат обязан быть НЕ привязан, иначе ветка \
-             придержки не исполняется вовсе"
+            "scene precondition: the recipient must NOT be bound, otherwise the hold branch \
+                never runs"
         );
         (id.public().hash(), core_only)
     }
@@ -257,14 +257,14 @@ mod queue1_blocked_send_drops {
                 assert_eq!(
                     outcome,
                     OpportunisticSend::Held,
-                    "отправка #{i} влезала в кап {MAX_BLOCKED_SENDS_PER_PEER}, \
-                     но исход не `Held`"
+                    "send #{i} fit under the cap {MAX_BLOCKED_SENDS_PER_PEER}, but the outcome \
+                        is not `Held`"
                 );
             }
             match outcome {
                 OpportunisticSend::Held => held += 1,
                 OpportunisticSend::Dropped => dropped += 1,
-                OpportunisticSend::Sent => panic!("core-only адресат не может уехать в эфир"),
+                OpportunisticSend::Sent => panic!("a core-only recipient cannot go out on the air"),
             }
         }
 
@@ -273,13 +273,13 @@ mod queue1_blocked_send_drops {
         assert_eq!(m.opportunistic_dropped_overflow, 1);
         assert_eq!(
             m.opportunistic_dropped_no_path, 0,
-            "переполнение не должно попадать в счётчик потери пути — иначе две \
-             причины, лечащиеся по-разному, снова сольются"
+            "overflow must not land in the path-loss counter — otherwise two causes, cured \
+                differently, merge again"
         );
         assert_eq!(
             blocked.get(&dest).map(Vec::len),
             Some(MAX_BLOCKED_SENDS_PER_PEER),
-            "выброшенная отправка не должна оказаться в очереди"
+            "a dropped send must not end up in the queue"
         );
     }
 
@@ -324,11 +324,11 @@ mod queue1_blocked_send_drops {
         assert_eq!(
             (m.opportunistic_dropped_queue_full, m.needs_bundle_queued),
             (1, 0),
-            "переполнение по ГЛУБИНЕ не имеет права выглядеть как переполнение              по числу адресатов"
+            "overflow by DEPTH must not look like overflow              by number of recipients"
         );
         assert_eq!(
             m.opportunistic_dropped_overflow, 1,
-            "сумма обязана остаться сопоставимой с прежними прогонами кампаний"
+            "the sum must stay comparable with the earlier campaign runs"
         );
 
         // Arm 2: the number of DIFFERENT addressees (`QUEUE-3`).
@@ -361,7 +361,7 @@ mod queue1_blocked_send_drops {
         assert_eq!(
             blocked2.len(),
             MAX_BLOCKED_SEND_PEERS,
-            "заготовка: кап по адресатам обязан быть ровно выбран"
+            "scaffold: the per-recipient cap must be selected exactly"
         );
         let (extra_dest, extra_peer) = core_only_peer();
         let outcome = send_opportunistic(
@@ -388,7 +388,7 @@ mod queue1_blocked_send_drops {
         assert_eq!(
             (m2.needs_bundle_queued, m2.opportunistic_dropped_queue_full),
             (1, 0),
-            "переполнение по ЧИСЛУ АДРЕСАТОВ не имеет права выглядеть как              глубина очереди к одному пиру"
+            "overflow by the NUMBER OF RECIPIENTS must not look like              queue depth to one peer"
         );
         assert_eq!(m2.opportunistic_dropped_overflow, 0);
     }
@@ -441,12 +441,11 @@ mod queue1_blocked_send_drops {
         )
         .await;
 
-        assert!(state.blocked_sends.is_empty(), "очередь обязана быть снята");
+        assert!(state.blocked_sends.is_empty(), "the queue must be removed");
         let m = metrics.snapshot();
         assert_eq!(
             m.opportunistic_dropped_no_path, 3,
-            "считать надо ОТПРАВКИ, а не пиров: иначе «потеряли одну» и \
-             «потеряли три» неотличимы"
+            "count SENDS, not peers: otherwise 'lost one' and 'lost three' are indistinguishable"
         );
         assert_eq!(m.opportunistic_dropped_overflow, 0);
     }
@@ -722,7 +721,7 @@ mod queue1_blocked_send_drops {
             assert_eq!(
                 state.blocked_sends.get(&dest).map(Vec::len),
                 Some(3),
-                "до срока годности очередь обязана лежать на месте"
+                "before the expiry the queue must stay in place"
             );
             assert_eq!(metrics.snapshot().opportunistic_dropped_expired, 0);
         }
@@ -738,21 +737,21 @@ mod queue1_blocked_send_drops {
         .await;
         assert!(
             state.blocked_sends.is_empty(),
-            "по сроку годности очередь снята"
+            "the queue was removed on expiry"
         );
         assert_eq!(
             metrics.snapshot().opportunistic_dropped_expired,
             3,
-            "считаются ОТПРАВКИ, а не пиры"
+            "SENDS are counted, not peers"
         );
         assert_eq!(
             metrics.snapshot().opportunistic_dropped_no_path,
             0,
-            "причина не должна утечь в счётчик потери пути: это разные болезни"
+            "the reason must not leak into the path-loss counter: these are different illnesses"
         );
         assert!(
             state.blocked_since.is_empty(),
-            "метка не переживает очередь"
+            "the mark does not outlive the queue"
         );
     }
 
@@ -802,7 +801,7 @@ mod queue1_blocked_send_drops {
         assert_eq!(evicted, 1);
         assert!(
             !pending.contains_key(&oldest.unwrap()),
-            "вытеснен должен быть САМЫЙ РАННИЙ по времени постановки"
+            "the EARLIEST by enqueue time must be evicted"
         );
         assert_eq!(pending.len(), MAX_PENDING_SECURE_SEND_PEERS);
     }
@@ -839,7 +838,7 @@ mod queue1_blocked_send_drops {
         assert_eq!(
             pending[&dest].len(),
             MAX_PENDING_SECURE_SEND_PER_PEER - 1,
-            "место под входящее сообщение обязано освободиться"
+            "room for the incoming message must be freed"
         );
     }
 }
@@ -994,10 +993,13 @@ mod node_helper_tests {
         emit(&sink, rx_event());
 
         let m = metrics.snapshot();
-        assert_eq!(m.rx, 2, "оба LxmfReceived считаются как rx (до try_send)");
-        assert_eq!(m.tx, 1, "только SendStatus::Sending = tx");
+        assert_eq!(m.rx, 2, "both LxmfReceived count as rx (before try_send)");
+        assert_eq!(m.tx, 1, "only SendStatus::Sending = tx");
         assert_eq!(m.spooled, 1, "BackgroundMessageSpooled = spooled");
-        assert_eq!(m.dropped, 1, "второй rx переполнил bounded events-полосу");
+        assert_eq!(
+            m.dropped, 1,
+            "the second rx overflowed the bounded events lane"
+        );
     }
 
     // FT-net4 bug-2/7 — drain_inbound_spool (private, tests in the crate).
@@ -1026,13 +1028,13 @@ mod node_helper_tests {
         assert_eq!(
             events.len(),
             1,
-            "drain вернул событие для перенесённой строки"
+            "drain returned an event for the migrated row"
         );
 
         let inbox = store.inbox_list(10).unwrap();
-        assert_eq!(inbox.len(), 1, "drain перенёс запись в inbox");
+        assert_eq!(inbox.len(), 1, "drain moved the record to the inbox");
         assert_eq!(inbox[0].content, b"drained body");
-        assert_eq!(store.spool_count().unwrap(), 0, "spool опустошён");
+        assert_eq!(store.spool_count().unwrap(), 0, "spool emptied");
     }
 
     #[test]
@@ -1059,15 +1061,15 @@ mod node_helper_tests {
         assert_eq!(store.spool_count().unwrap(), 2);
 
         let events = super::drain_inbound_spool_sync(&store, &me);
-        assert_eq!(events.len(), 1, "только валидная строка дала событие");
+        assert_eq!(events.len(), 1, "only the valid row produced an event");
 
         assert_eq!(
             store.spool_count().unwrap(),
             0,
-            "обе строки убраны из spool"
+            "both rows removed from spool"
         );
         let inbox = store.inbox_list(10).unwrap();
-        assert_eq!(inbox.len(), 1, "только валидная строка доставлена");
+        assert_eq!(inbox.len(), 1, "only the valid row delivered");
         assert_eq!(inbox[0].content, b"good");
     }
 
@@ -1101,18 +1103,18 @@ mod node_helper_tests {
 
         let events = super::drain_inbound_spool_sync(&store, &me);
 
-        assert_eq!(events.len(), count, "каждая строка дала ровно одно событие");
+        assert_eq!(events.len(), count, "each row produced exactly one event");
         for (i, ev) in events.iter().enumerate() {
             let super::NodeEvent::LxmfReceived { content, .. } = ev else {
-                panic!("ожидался LxmfReceived, получено {ev:?}");
+                panic!("expected LxmfReceived, got {ev:?}");
             };
             assert_eq!(
                 content,
                 format!("msg-{i:03}").as_bytes(),
-                "порядок drain'а FIFO сохранён на позиции {i}"
+                "drain FIFO order preserved at position {i}"
             );
         }
-        assert_eq!(store.spool_count().unwrap(), 0, "spool опустошён");
+        assert_eq!(store.spool_count().unwrap(), 0, "spool emptied");
         assert_eq!(store.inbox_list(128).unwrap().len(), count);
     }
 
@@ -1249,7 +1251,7 @@ mod node_helper_tests {
         assert_eq!(
             pkts.len(),
             2,
-            "owner re-fans на other1+other2 (исключая self+author)",
+            "owner re-fans to other1+other2 (excluding self+author)",
         );
 
         // Attribution rides along: each copy goes to one of the other members
@@ -1340,7 +1342,7 @@ mod node_helper_tests {
         assert_eq!(
             super::prepare_relay_copies(Clock::real(), &honest, &store, &owner).len(),
             2,
-            "предусловие сцены: честный пост Mallory ретранслируется на bob+other",
+            "scene precondition: Mallory's honest post is relayed to bob+other",
         );
 
         // The same sender, the same roster, but Bob is named as the author.
@@ -1348,7 +1350,7 @@ mod node_helper_tests {
         forged.relayed_from = Some(hex::encode(bob.public().sign_pub_bytes()));
         assert!(
             super::prepare_relay_copies(Clock::real(), &forged, &store, &owner).is_empty(),
-            "член, назвавшийся другим членом, не ретранслируется",
+            "a member claiming to be another member is not relayed",
         );
 
         // The reverse: Bob's signature under a post named as Mallory's
@@ -1358,7 +1360,7 @@ mod node_helper_tests {
         swapped.relayed_from = Some(hex::encode(mallory.public().sign_pub_bytes()));
         assert!(
             super::prepare_relay_copies(Clock::real(), &swapped, &store, &owner).is_empty(),
-            "перестановка отправителя и автора — та же подделка",
+            "swapping sender and author is the same forgery",
         );
 
         // An unverified outcome is not relayed at all: the attribution rests on
@@ -1367,7 +1369,7 @@ mod node_helper_tests {
         unverified.verified = false;
         assert!(
             super::prepare_relay_copies(Clock::real(), &unverified, &store, &owner).is_empty(),
-            "непроверенный пост не ретранслируется",
+            "an unverified post is not relayed",
         );
     }
 
@@ -1404,14 +1406,14 @@ mod node_helper_tests {
         assert_eq!(
             super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).len(),
             1,
-            "до блока — re-fanout на other",
+            "before the block — re-fanout to other",
         );
 
         // The owner blocks the author → re-fanout is empty (block check BEFORE fan-out).
         store.roster_block_author(&rid, &author_ed, 100).unwrap();
         assert!(
             super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).is_empty(),
-            "заблокированный автор не ретранслируется (S3 owner-модерация)",
+            "a blocked author is not relayed (S3 owner moderation)",
         );
 
         // Unblock → the relay is restored.
@@ -1419,7 +1421,7 @@ mod node_helper_tests {
         assert_eq!(
             super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).len(),
             1,
-            "после unblock — re-fanout снова на other",
+            "after unblock — re-fanout to other again",
         );
     }
 
@@ -1559,7 +1561,7 @@ mod node_helper_tests {
             &me,
             outcome,
         );
-        let ev = rx.try_recv().expect("должно прийти событие");
+        let ev = rx.try_recv().expect("an event must arrive");
         match ev {
             NodeEvent::ChannelPostReceived {
                 roster_id_hex,
@@ -1571,9 +1573,9 @@ mod node_helper_tests {
                 assert_eq!(source_hash, owner_dest);
                 assert_eq!(content, b"hello");
             }
-            other => panic!("ожидали ChannelPostReceived, получили {other:?}"),
+            other => panic!("expected ChannelPostReceived, got {other:?}"),
         }
-        assert!(rx.try_recv().is_err(), "должно быть ровно одно событие");
+        assert!(rx.try_recv().is_err(), "there must be exactly one event");
     }
 
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: empty meta outcome carrying an
@@ -1800,14 +1802,15 @@ mod node_helper_tests {
         let later = super::delivery_backoff_ms(4);
         assert!(
             first > 0 && later > first,
-            "backoff растёт: {first} → {later}"
+            "backoff grows: {first} → {later}"
         );
         let cap = min_store::retry::MAX.as_millis() as i64;
         for attempts in [min_store::retry::MAX_ATTEMPTS, 1_000, u32::MAX] {
             let ms = super::delivery_backoff_ms(attempts);
             assert_eq!(
                 ms, cap,
-                "после исчерпания попыток идём потолочным интервалом, а не сдаёмся",
+                "after the attempts are exhausted we keep to the ceiling interval rather than \
+                    giving up",
             );
         }
     }
@@ -1863,12 +1866,12 @@ mod node_helper_tests {
         let outcome = fake_outcome_delivery_ack(peer, msg_hash);
         emit_lxmf_or_apply_receipt(Clock::real(), &sink, &store, &me, outcome);
 
-        match rx.try_recv().expect("должно прийти событие") {
+        match rx.try_recv().expect("an event must arrive") {
             NodeEvent::SendReceipt { send_id, status } => {
                 assert_eq!(send_id, "snd-1");
                 assert!(matches!(status, crate::SendStatus::Delivered { .. }));
             }
-            other => panic!("ожидали SendReceipt, получили {other:?}"),
+            other => panic!("expected SendReceipt, got {other:?}"),
         }
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().status,
@@ -1903,7 +1906,7 @@ mod node_helper_tests {
             &me,
             fake_outcome_delivery_ack([0x11u8; ADDRESS_LEN], [0xEEu8; min_lxmf::DELIVERY_ACK_LEN]),
         );
-        assert!(rx.try_recv().is_err(), "события быть не должно");
+        assert!(rx.try_recv().is_err(), "there must be no event");
     }
 
     #[test]
@@ -1929,7 +1932,7 @@ mod node_helper_tests {
         );
         assert!(
             rx.try_recv().is_err(),
-            "forged sender ⇒ silent drop, НЕ ChannelPostReceived и НЕ LxmfReceived"
+            "forged sender ⇒ silent drop, NOT ChannelPostReceived and NOT LxmfReceived"
         );
     }
 
@@ -1947,7 +1950,7 @@ mod node_helper_tests {
             &me,
             outcome,
         );
-        assert!(rx.try_recv().is_err(), "неизвестный roster ⇒ silent drop");
+        assert!(rx.try_recv().is_err(), "unknown roster ⇒ silent drop");
     }
 
     #[test]
@@ -2004,7 +2007,7 @@ mod node_helper_tests {
             &owner,
             outcome,
         );
-        match rx.try_recv().expect("должно прийти событие") {
+        match rx.try_recv().expect("an event must arrive") {
             NodeEvent::RosterMemberLeft {
                 roster_id_hex,
                 member_source_hash,
@@ -2012,7 +2015,7 @@ mod node_helper_tests {
                 assert_eq!(roster_id_hex, rid_hex);
                 assert_eq!(member_source_hash, member_dest);
             }
-            other => panic!("ожидали RosterMemberLeft, получили {other:?}"),
+            other => panic!("expected RosterMemberLeft, got {other:?}"),
         }
         let members = store.roster_list_members(&rid).unwrap();
         // Only the owner is left (he is auto-added in roster_create).
@@ -2036,7 +2039,7 @@ mod node_helper_tests {
         let stripped = LxmfOutcome::from_parsed(parsed.clone(), false);
         assert!(
             stripped.roster_leave.is_none(),
-            "SEC-5: roster_leave обнулён"
+            "SEC-5: roster_leave zeroed"
         );
         let kept = LxmfOutcome::from_parsed(parsed, true);
         assert_eq!(kept.roster_leave.as_deref(), Some(rid_hex.as_str()));
@@ -2047,10 +2050,10 @@ mod node_helper_tests {
         let stripped2 = LxmfOutcome::from_parsed(parsed2.clone(), false);
         assert!(
             stripped2.roster_remove.is_none(),
-            "SEC-5: roster_remove обнулён"
+            "SEC-5: roster_remove zeroed"
         );
         let kept2 = LxmfOutcome::from_parsed(parsed2, true);
-        let rr = kept2.roster_remove.expect("verified ветка пробрасывает");
+        let rr = kept2.roster_remove.expect("the verified branch propagates");
         assert_eq!(rr.roster_id_hex, rid_hex);
         assert_eq!(rr.member_identity_hex, mid_hex);
     }
@@ -2118,11 +2121,11 @@ mod node_helper_tests {
             &me,
             outcome,
         );
-        match rx.try_recv().expect("должно прийти событие") {
+        match rx.try_recv().expect("an event must arrive") {
             NodeEvent::RosterRemovedSelf { roster_id_hex } => {
                 assert_eq!(roster_id_hex, rid_hex);
             }
-            other => panic!("ожидали RosterRemovedSelf, получили {other:?}"),
+            other => panic!("expected RosterRemovedSelf, got {other:?}"),
         }
         // The roster is deleted locally (cascade removes members via FK).
         assert!(store.roster_get(&rid).unwrap().is_none());
@@ -2159,7 +2162,7 @@ mod node_helper_tests {
             &me,
             outcome,
         );
-        match rx.try_recv().expect("должно прийти событие") {
+        match rx.try_recv().expect("an event must arrive") {
             NodeEvent::RosterMemberRemoved {
                 roster_id_hex,
                 member_identity_hex,
@@ -2167,7 +2170,7 @@ mod node_helper_tests {
                 assert_eq!(roster_id_hex, rid_hex);
                 assert_eq!(member_identity_hex, bob_id_hex);
             }
-            other => panic!("ожидали RosterMemberRemoved, получили {other:?}"),
+            other => panic!("expected RosterMemberRemoved, got {other:?}"),
         }
         // The roster is alive, but Bob is removed; me + owner remain.
         let members = store.roster_list_members(&rid).unwrap();
@@ -2214,16 +2217,12 @@ mod node_helper_tests {
         ];
         let got = super::resolve_members_via_path_table(&pt, &creds);
 
-        assert_eq!(
-            got.len(),
-            2,
-            "резолвится ровно то, что подтверждено announce'ом"
-        );
+        assert_eq!(got.len(), 2, "resolves exactly what the announce confirmed");
         assert!(got.iter().any(|(d, c)| *d == alice_dest && c == &creds[0]));
         assert!(got.iter().any(|(d, c)| *d == bob_dest && c == &creds[1]));
         assert!(
             !got.iter().any(|(d, _)| *d == [0u8; ADDRESS_LEN]),
-            "неизвестный ключ не имеет права превратиться в адрес-заглушку"
+            "an unknown key must not turn into a placeholder address"
         );
     }
 
@@ -2291,12 +2290,12 @@ mod node_helper_tests {
             &me,
             outcome,
         );
-        match rx.try_recv().expect("admin-remove обязан применяться") {
+        match rx.try_recv().expect("admin-remove must apply") {
             NodeEvent::RosterMemberRemoved {
                 member_identity_hex,
                 ..
             } => assert_eq!(member_identity_hex, bob_id_hex),
-            other => panic!("ожидали RosterMemberRemoved, получили {other:?}"),
+            other => panic!("expected RosterMemberRemoved, got {other:?}"),
         }
         let members = store.roster_list_members(&rid).unwrap();
         assert!(members
@@ -2321,8 +2320,11 @@ mod node_helper_tests {
             &me,
             outcome,
         );
-        assert!(rx.try_recv().is_err(), "рядовой член не вправе исключать");
-        assert!(store.roster_get(&rid).unwrap().is_some(), "roster на месте");
+        assert!(
+            rx.try_recv().is_err(),
+            "an ordinary member has no right to remove"
+        );
+        assert!(store.roster_get(&rid).unwrap().is_some(), "roster in place");
     }
 
     /// The hierarchy is the same as for groups: `can(Admin, Kick, Owner)` = false.
@@ -2341,7 +2343,7 @@ mod node_helper_tests {
             &me,
             outcome,
         );
-        assert!(rx.try_recv().is_err(), "владельца админ не исключает");
+        assert!(rx.try_recv().is_err(), "admin does not remove the owner");
         assert!(store
             .roster_list_members(&rid)
             .unwrap()
@@ -2408,19 +2410,19 @@ mod node_helper_tests {
             None,
         )
         .await
-        .expect("пре-ключ известен → PQ upload");
+        .expect("pre-key known → PQ upload");
 
         assert_eq!(envelope[0], 0xC0, "0xC0 propagation prefix");
         assert_eq!(
             envelope[1],
             min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_STAMPED,
-            "дефолт = платим работой ⇒ ver=4"
+            "default = pay with work ⇒ ver=4"
         );
         assert!(
             crate::stamp::validate_envelope_stamp(&envelope, 4),
-            "штамп сходится на той стоимости, за которую заплатили"
+            "the stamp matches the cost that was paid"
         );
-        assert_eq!(broadcasts, 1, "один LinkRequest broadcast");
+        assert_eq!(broadcasts, 1, "one LinkRequest broadcast");
     }
 
     /// `PKT-F10b`, the second arm: `upload_auth = "identify"` — the envelope `ver=3`
@@ -2436,12 +2438,12 @@ mod node_helper_tests {
             None,
         )
         .await
-        .expect("пре-ключ известен → PQ upload");
+        .expect("pre-key known → PQ upload");
 
         assert_eq!(
             envelope[1],
             min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER,
-            "имя вместо работы ⇒ конверт без штампа"
+            "name instead of work ⇒ envelope without stamp"
         );
     }
 
@@ -2525,7 +2527,7 @@ mod node_helper_tests {
                 &open
             ),
             SyncStatus::NoAccess,
-            "доказать свой ключ ≠ владеть чужим адресом"
+            "proving one's own key ≠ owning someone else's address"
         );
 
         // (5) `PROP-NO-ADMISSION-NO-THROTTLE`: a private node (`AllowList`) with
@@ -2566,7 +2568,7 @@ mod node_helper_tests {
                 &private
             ),
             SyncStatus::NoAccess,
-            "приватная нода не пускает того, кого нет в allowed_uploaders"
+            "a private node does not admit anyone absent from allowed_uploaders"
         );
     }
 
@@ -2715,7 +2717,7 @@ mod node_helper_tests {
             store
                 .propagation_store(&TID, &bob_dest, &vec![0x5Cu8; 4096], 1_000, None)
                 .unwrap(),
-            "предусловие сцены: конверт лежит в очереди ноды"
+            "scene precondition: the envelope sits in the node's queue"
         );
 
         let now = Instant::now();
@@ -2773,7 +2775,7 @@ mod node_helper_tests {
                 .unwrap_or(0);
             assert_eq!(
                 in_flight, 1,
-                "раунд {round}: конверт обязан лететь ровно одной передачей —                  повторный `want` не заводит вторую"
+                "round {round}: the envelope must fly in exactly one transfer —   a repeated `want` does not open a second"
             );
         }
     }
@@ -2847,7 +2849,7 @@ mod node_helper_tests {
         });
         assert!(
             evicted.is_none(),
-            "initiator-вставка в пустой реестр не должна никого вытеснять"
+            "initiator insertion into an empty registry must not evict anyone"
         );
 
         let mut sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
@@ -2891,19 +2893,19 @@ mod node_helper_tests {
             answers += 1;
             assert!(
                 answers <= MAX_SYNC_ROUNDS as usize + 1,
-                "клиент не остановился за {} ответов — продолжение не ограничено",
+                "the client did not stop after {} responses — continuation is unbounded",
                 answers
             );
         }
         assert_eq!(
             answers,
             MAX_SYNC_ROUNDS as usize + 1,
-            "ровно {MAX_SYNC_ROUNDS} продолжений, и следующий ответ снимает синк"
+            "exactly {MAX_SYNC_ROUNDS} continuations, and the next response ends the sync"
         );
         assert_eq!(
             transport.0.load(std::sync::atomic::Ordering::Relaxed),
             MAX_SYNC_ROUNDS as usize,
-            "в эфир ушло ровно столько запросов списка, сколько разрешено раундов"
+            "exactly as many list requests went on the air as rounds allowed"
         );
     }
 
@@ -2951,8 +2953,8 @@ mod node_helper_tests {
             store
                 .prekey_wanted_is_set(dest, min_store::now_ms(), super::PREKEY_WANTED_TTL_MS)
                 .unwrap(),
-            "намерение обязано пережить отказ от догона — иначе часть Б не \
-             приедет и с обычной подтяжкой"
+            "the intent must survive the catch-up refusal — otherwise part B will not arrive \
+                even with the regular pull"
         );
 
         // (2) The identity is verified, the prekey is absent — exactly the case for which
@@ -3034,7 +3036,7 @@ mod node_helper_tests {
         assert_eq!(
             offline_target(peer_dest, &off, &store, &cfg, &None).unwrap_err(),
             OfflineDecline::NodeDeclines,
-            "узел сказал, что не пропагирует — заливать туда нечего"
+            "the node said it does not propagate — nothing to upload there"
         );
 
         // Control: the same node with `enabled = true` drops out already for a
@@ -3169,7 +3171,7 @@ mod node_helper_tests {
         assert_eq!(
             offline_target(peer_dest, &known, &store, &no_node, &None).unwrap_err(),
             OfflineDecline::NoNode,
-            "маскирование сломано: поздняя причина перебила раннюю"
+            "masking is broken: the late reason overrode the early one"
         );
         // The same one step deeper. The input differs from (2) in that the addressee
         // is known HERE: what masks it is not an empty table, but the order of the checks.
@@ -3230,11 +3232,11 @@ mod node_helper_tests {
                 Some(2),
             )
             .await
-            .expect("пре-ключ известен → PQ upload");
+            .expect("pre-key known → PQ upload");
 
             let material = {
                 let outer = min_crypto::propagation::parse_envelope_outer(&envelope)
-                    .expect("залитый конверт разбирается");
+                    .expect("the uploaded envelope is parsed");
                 crate::stamp::envelope_stamp_material(outer.stamp_material)
             };
             // Is the scene usable: at the declared and at the config price the stamps
@@ -3246,30 +3248,30 @@ mod node_helper_tests {
             }
             assert!(
                 scenes < SCENE_TRIES,
-                "{scenes} сцен подряд не различают цены 2 и 8 — при 2^-6 на сцену \
-                 это не невезение, а сломанный порог `stamp_valid`"
+                "{scenes} scenes in a row do not tell price 2 from 8 — at 2^-6 per scene this is \
+                    not bad luck but a broken `stamp_valid` threshold"
             );
         };
 
         assert_eq!(
             envelope[1],
             min_ratchet::offline_envelope::OFFLINE_ENVELOPE_VER_STAMPED,
-            "рука оплаты не менялась — по-прежнему работой"
+            "the payment arm did not change — still by work"
         );
         assert!(
             crate::stamp::validate_envelope_stamp(&envelope, 2),
-            "нода примет: работа сходится на объявленной ею стоимости"
+            "the node accepts: the work matches the cost it announced"
         );
         // Whose number was taken. The scene is already checked for distinguishability, so
         // the equality turns red on the config price ALWAYS, not in 63 cases
         // out of 64.
         let outer = min_crypto::propagation::parse_envelope_outer(&envelope)
-            .expect("залитый конверт разбирается");
+            .expect("the uploaded envelope is parsed");
         assert_eq!(
-            outer.stamp.expect("ver=4 несёт штамп"),
+            outer.stamp.expect("ver=4 carries a stamp"),
             &at_announced[..],
-            "конфигурное число проигнорировано: штамп — тот, что даёт цена 2 \
-             (сцен разыграно: {scenes})"
+            "the config number is ignored: the stamp is the one price 2 gives (scenes played: \
+                {scenes})"
         );
     }
 
@@ -3296,7 +3298,7 @@ mod node_helper_tests {
             run_pq_offline_propagation(cheap.clone(), Some(2))
                 .await
                 .is_some(),
-            "предусловие сцены: по объявленной цене 2 заливка делается"
+            "scene precondition: at the announced price 2 the upload is made"
         );
         assert!(
             run_pq_offline_propagation(
@@ -3305,11 +3307,11 @@ mod node_helper_tests {
             )
             .await
             .is_none(),
-            "цена выше потолка ⇒ заливки нет, caller скажет честный Failed"
+            "price above the ceiling ⇒ no upload, the caller reports an honest Failed"
         );
         assert!(
             run_pq_offline_propagation(cheap, Some(300)).await.is_none(),
-            "цена, при которой штампа не существует, ⇒ заливки нет"
+            "a price at which no stamp exists ⇒ no upload"
         );
     }
 
@@ -3430,22 +3432,22 @@ mod node_helper_tests {
             // The refusal must be complete: neither a waiting shoulder, nor bytes sent,
             // nor a promotion of the queue row — otherwise "not uploaded" would mean
             // "uploaded halfway".
-            assert!(state.client_legs.is_empty(), "отказ не оставляет плеча");
+            assert!(state.client_legs.is_empty(), "a refusal leaves no arm");
             assert!(
                 sent.lock().unwrap().is_empty(),
-                "отказ ничего не отправляет в транспорт"
+                "a refusal sends nothing to the transport"
             );
             let still_pending = store.outbox_list_pending(2_000_000_000_000, 10).unwrap();
             assert!(
                 still_pending.iter().any(|e| e.id == outbox_id),
-                "строка очереди осталась pending — её судьбу решит caller"
+                "the queue row stays pending — its fate is decided by the caller"
             );
             return None;
         }
 
         // Exactly one waiting upload shoulder, and the envelope is inside it: before
         // the upgrade the bytes go nowhere.
-        assert_eq!(state.client_legs.len(), 1, "одно плечо заливки");
+        assert_eq!(state.client_legs.len(), 1, "one upload arm");
         let link_id = state.client_legs.link_ids()[0];
         let envelope = match state.client_legs.take(&link_id) {
             Some(crate::client_channel::ClientLeg::Upload {
@@ -3453,25 +3455,25 @@ mod node_helper_tests {
                 outbox_id: id,
                 ..
             }) => {
-                assert_eq!(id, outbox_id, "плечо помнит свою строку очереди");
+                assert_eq!(id, outbox_id, "the arm remembers its queue row");
                 envelope
             }
-            other => panic!("ожидалось плечо заливки, получено {other:?}"),
+            other => panic!("expected the upload arm, got {other:?}"),
         };
 
         // Node C CANNOT read it (no B's dk) — structurally; B can.
         // Both `ver=3` and `ver=4` open: the stamp is not part of the AEAD tail.
         let (got_dest, body) =
-            open_offline_envelope(&bob, &bob_dk, &envelope).expect("B расшифровывает конверт");
-        assert_eq!(got_dest, bob_dest, "конверт адресован B");
-        let parsed = min_lxmf::parse(&body).expect("тело = валидный подписанный LXMF");
-        assert_eq!(parsed.content, b"offline PQ body", "контент байт-в-байт");
+            open_offline_envelope(&bob, &bob_dk, &envelope).expect("B decrypts the envelope");
+        assert_eq!(got_dest, bob_dest, "the envelope is addressed to B");
+        let parsed = min_lxmf::parse(&body).expect("body = valid signed LXMF");
+        assert_eq!(parsed.content, b"offline PQ body", "content byte-for-byte");
 
         // The outbox row is promoted to in_flight (alive, NOT mark_dead).
         let pending = store.outbox_list_pending(2_000_000_000_000, 10).unwrap();
         assert!(
             pending.iter().all(|e| e.id != outbox_id),
-            "row ушёл из pending в in_flight (durability до LP)"
+            "row moved from pending to in_flight (durability before LP)"
         );
 
         let broadcasts = sent.lock().unwrap().len();
@@ -3539,18 +3541,18 @@ mod node_helper_tests {
         assert_eq!(
             row.status,
             min_store::outbox::Status::InFlight,
-            "строка очереди пережила отказ upload-плеча"
+            "the queue row survived the upload-arm refusal"
         );
         assert_eq!(
             store.outbox_due_unacked(31_000, 10).unwrap().len(),
             1,
-            "и осталась ровно одна ждущая ACK — сама очередь"
+            "and exactly one awaiting-ACK remained — the queue itself"
         );
         // The one-off one is dead, as before.
         assert_eq!(
             store.outbox_get(one_shot).unwrap().unwrap().status,
             min_store::outbox::Status::Dead,
-            "одноразовая отправка хоронится честно"
+            "a one-shot send is honestly buried"
         );
 
         // EXACTLY one Failed went to the UI — about the one-off. The queue row
@@ -3655,13 +3657,13 @@ mod node_helper_tests {
         assert_eq!(
             state.pending_secure_send.get(&bob_dest).map(|q| q.len()),
             Some(1),
-            "сообщение встало в RAM-очередь (сессии нет)"
+            "the message went into the RAM queue (no session)"
         );
 
         // The main point: the announce of the returned B will bring up a session for this row.
         assert!(
             store.outbox_has_unacked(bob_dest).unwrap(),
-            "строка очереди видна триггеру возвращения адресата"
+            "the queue row is visible to the recipient-return trigger"
         );
 
         // And the mark — exactly the key that will arrive in the incoming delivery ACK.
@@ -3669,7 +3671,7 @@ mod node_helper_tests {
         let row = rows.iter().find(|r| r.dest_hash == bob_dest).unwrap();
         let wire_ts = row
             .lxmf_timestamp_f64
-            .expect("secure-строка несёт wire-timestamp");
+            .expect("the secure row carries a wire timestamp");
         let wire = min_lxmf::build_with_attachments(
             &me,
             bob_dest,
@@ -3687,7 +3689,7 @@ mod node_helper_tests {
                 .unwrap()
                 .map(|(id, _)| id),
             Some(row.id),
-            "ACK по хэшу подписанного тела находит именно эту строку"
+            "ACK by the signed body hash finds exactly this row"
         );
     }
 
@@ -3714,14 +3716,14 @@ mod node_helper_tests {
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().status,
             Status::InFlight,
-            "исходное состояние сцены"
+            "initial scene state"
         );
 
         apply_incoming_delivery_ack(&None, &store, mallory, msg_hash);
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().status,
             Status::InFlight,
-            "ACK от постороннего закрыл строку, адресованную Бобу"
+            "an ACK from a stranger closed the row addressed to Bob"
         );
 
         // A positive control: the path is alive, Bob's own ACK closes the row.
@@ -3729,7 +3731,7 @@ mod node_helper_tests {
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().status,
             Status::DeliveredLxmf,
-            "свой ACK строку не закрыл — тест проверяет мёртвый путь"
+            "one's own ACK did not close the row — the test checks a dead path"
         );
     }
 
@@ -3828,7 +3830,7 @@ mod receipt_lane_tests {
 
         match rrx.try_recv() {
             Ok(NodeEvent::SendReceipt { send_id, .. }) => assert_eq!(send_id, "s1"),
-            other => panic!("ожидался SendReceipt в receipts-полосе, получено {other:?}"),
+            other => panic!("expected SendReceipt in the receipts lane, got {other:?}"),
         }
         assert!(matches!(
             rrx.try_recv(),
@@ -3905,10 +3907,10 @@ mod lr_retransmit_tests {
         ]
         .into_iter()
         .min()
-        .expect("непустой список");
+        .expect("non-empty list");
         assert!(
             crate::relay::SAME_HOPS_RELAY_GAP < shortest,
-            "зазор {:?} должен быть < самого короткого ретрансмита {:?}",
+            "the gap {:?} must be < the shortest retransmit {:?}",
             crate::relay::SAME_HOPS_RELAY_GAP,
             shortest
         );
@@ -4008,7 +4010,7 @@ mod outbox_replay_resource_tests {
         assert_eq!(
             &lxmf_wire[..ADDRESS_LEN],
             &dest[..],
-            "LXMF wire начинается с dest"
+            "LXMF wire starts with dest"
         );
         in_flight_row(&store, dest, &lxmf_wire, PayloadKind::RawLxmf);
 
@@ -4018,7 +4020,7 @@ mod outbox_replay_resource_tests {
         // The row is dead — a repeated replay will not pick it up.
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
-            "resource-строка должна быть mark_dead, не pending"
+            "the resource row must be mark_dead, not pending"
         );
     }
 
@@ -4046,7 +4048,7 @@ mod outbox_replay_resource_tests {
         assert_eq!(
             envelope[0],
             min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX,
-            "envelope начинается с 0xC0-префикса"
+            "envelope starts with the 0xC0 prefix"
         );
         let store = min_store::Store::open_in_memory().unwrap();
         in_flight_row(&store, dest, &envelope, PayloadKind::PropagationEnvelope);
@@ -4056,7 +4058,7 @@ mod outbox_replay_resource_tests {
         assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
-            "envelope-строка должна быть mark_dead, не pending"
+            "the envelope row must be mark_dead, not pending"
         );
     }
 
@@ -4118,7 +4120,7 @@ mod outbox_replay_resource_tests {
         assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
-            "envelope-строка должна быть mark_dead, не pending"
+            "the envelope row must be mark_dead, not pending"
         );
     }
 }
@@ -4194,8 +4196,8 @@ mod resource_watchdog_period_tests {
         let period = RESOURCE_WATCHDOG_PERIOD.as_secs_f64();
         assert!(
             period > 0.0 && period <= min_resource::consts::MIN_PART_RTX_TIMEOUT,
-            "период {period} с грубее самого короткого part-таймаута {} с — \
-             окна ARQ округлятся вверх",
+            "period {period} s is coarser than the shortest part timeout {} s — ARQ windows will \
+                round up",
             min_resource::consts::MIN_PART_RTX_TIMEOUT
         );
     }
@@ -4207,8 +4209,8 @@ mod resource_watchdog_period_tests {
     fn resource_watchdog_is_finer_than_the_link_watchdog() {
         assert!(
             RESOURCE_WATCHDOG_PERIOD < link_state::WATCHDOG_MAX_SLEEP,
-            "Resource.WATCHDOG_MAX_SLEEP ({RESOURCE_WATCHDOG_PERIOD:?}) обязан быть \
-             строго меньше Link.WATCHDOG_MAX_SLEEP ({:?})",
+            "Resource.WATCHDOG_MAX_SLEEP ({RESOURCE_WATCHDOG_PERIOD:?}) must be strictly less \
+                than Link.WATCHDOG_MAX_SLEEP ({:?})",
             link_state::WATCHDOG_MAX_SLEEP
         );
     }
@@ -4365,7 +4367,7 @@ mod delivery_tick_establish_tests {
         assert_eq!(
             needs_establish_for(true).await.len(),
             1,
-            "строка без сессии на дедлайне — заявка на establish, а не молчание"
+            "a row without a session at the deadline is an establish request, not silence"
         );
     }
 
@@ -4376,7 +4378,7 @@ mod delivery_tick_establish_tests {
     async fn row_not_yet_due_asks_for_nothing() {
         assert!(
             needs_establish_for(false).await.is_empty(),
-            "строка до дедлайна не должна поднимать сессию"
+            "a row before the deadline must not raise a session"
         );
     }
 
@@ -4546,7 +4548,8 @@ mod delivery_tick_establish_tests {
         assert_eq!(
             uploads_after_tick_with_verdict_pending(1, true).await,
             0,
-            "пока нода не ответила по уже залитому конверту, второй заливки быть не должно"
+            "until the node answers about the already uploaded envelope, there must be no second \
+                upload"
         );
     }
 
@@ -4558,7 +4561,8 @@ mod delivery_tick_establish_tests {
         assert_eq!(
             uploads_after_tick_with_verdict_pending(1, false).await,
             1,
-            "без ожидающего вердикта строка обязана уехать — иначе гейт закрыл плечо целиком"
+            "without a pending verdict the row must go out — otherwise the gate closed the arm \
+                entirely"
         );
     }
 
@@ -4572,7 +4576,7 @@ mod delivery_tick_establish_tests {
         assert_eq!(
             uploads_after_tick(1).await,
             1,
-            "порог достигнут ⇒ строка обязана уехать на ноду"
+            "threshold reached ⇒ the row must go to the node"
         );
     }
 
@@ -4586,7 +4590,7 @@ mod delivery_tick_establish_tests {
         assert_eq!(
             uploads_after_tick(2).await,
             0,
-            "порог не достигнут — рано платить эфиром за ноду"
+            "threshold not reached — too early to pay the air for the node"
         );
     }
 }
@@ -4690,7 +4694,7 @@ mod prekey_rotation_tick_tests {
             min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let mut state = minimal_state(dest.hash);
         let mut own_prekeys = OfflinePrekeyStore::new(T0);
-        assert_eq!(own_prekeys.current().epoch, 1, "предусловие: эпоха 1");
+        assert_eq!(own_prekeys.current().epoch, 1, "precondition: epoch 1");
         let before = crate::bundle_relay::OwnCached::build(&me, &dest, &own_prekeys);
         state.bundle_relay.own = Some(before.clone());
 
@@ -4704,7 +4708,7 @@ mod prekey_rotation_tick_tests {
         assert_eq!(
             own_prekeys.current().epoch,
             2,
-            "тик обязан ротировать переждавшую срок эпоху без единого запроса части Б"
+            "the tick must rotate the epoch that outlived its term without a single part-B request"
         );
         // TASK-170 §3.0: the bundle for the storage node follows the epoch.
         let after = state.bundle_relay.own.as_ref().expect("own bundle");
@@ -4736,7 +4740,7 @@ mod prekey_rotation_tick_tests {
         assert_eq!(
             own_prekeys.current().epoch,
             1,
-            "срок не наступил — тик обязан быть no-op"
+            "the term has not arrived — the tick must be a no-op"
         );
         // TASK-170 §3.0: the same epoch is not signed again, so the node it
         // was pushed onto is not pushed again.
@@ -4787,8 +4791,8 @@ mod prop_verdict_accepted_needs_upload_proof {
             .unwrap();
         assert!(
             store.outbox_promote_to_in_flight(id).unwrap(),
-            "предусловие сцены: строка обязана быть in_flight, иначе гейт \
-             mark_stored_on_node не различает ветки"
+            "scene precondition: the row must be in_flight, otherwise the mark_stored_on_node \
+                gate does not distinguish the branches"
         );
         let mut tracked = HashMap::new();
         tracked.insert(
@@ -4825,15 +4829,16 @@ mod prop_verdict_accepted_needs_upload_proof {
         assert_eq!(
             status(&store, id),
             min_store::outbox::Status::InFlight,
-            "строка ушла из расписания по вердикту, за который байтов не платили"
+            "the row left the schedule on a verdict for which no bytes were paid"
         );
         assert!(
             tracked.contains_key(&LINK),
-            "запись заливки снята преждевременным вердиктом — честному прийти уже некуда"
+            "the upload record was removed by a premature verdict — there is no longer anywhere \
+                for an honest one to arrive"
         );
         assert!(
             rx.try_recv().is_err(),
-            "UI получил StoredOnNode на непринятую заливку"
+            "the UI received StoredOnNode for an unaccepted upload"
         );
     }
 
@@ -4853,9 +4858,12 @@ mod prop_verdict_accepted_needs_upload_proof {
         assert_eq!(
             status(&store, id),
             min_store::outbox::Status::StoredOnNode,
-            "честный Accepted не двинул строку — путь до mark_stored_on_node не исполнялся"
+            "an honest Accepted did not move the row — the path to mark_stored_on_node did not run"
         );
-        assert!(!tracked.contains_key(&LINK), "запись заливки не снята");
+        assert!(
+            !tracked.contains_key(&LINK),
+            "the upload record was not removed"
+        );
         assert!(matches!(
             rx.try_recv(),
             Ok(NodeEvent::SendReceipt {
@@ -4880,7 +4888,10 @@ mod prop_verdict_accepted_needs_upload_proof {
             LINK,
             UploadVerdict::Rejected(UploadReject::InvalidStamp),
         );
-        assert!(!tracked.contains_key(&LINK), "отказ обязан снять запись");
+        assert!(
+            !tracked.contains_key(&LINK),
+            "a refusal must remove the record"
+        );
         assert!(matches!(
             rx.try_recv(),
             Ok(NodeEvent::SendReceipt {
@@ -5056,14 +5067,14 @@ mod queue_rebuild_refuses_multi_file {
         let (rows, status) = send_with_files(vec![f("a.txt"), f("b.txt")]).await;
         assert_eq!(
             rows, 0,
-            "строка очереди легла с молча усечённым списком вложений"
+            "the queue row was stored with a silently truncated attachment list"
         );
         match status {
             Some(SendStatus::Failed { reason }) => assert_eq!(
                 reason, SECURE_MULTI_FILE_UNSUPPORTED,
-                "отказ пришёл, но по другой причине — пользователь не узнает, что чинить"
+                "the refusal came for another reason — the user will not learn what to fix"
             ),
-            other => panic!("ожидался честный отказ, получено {other:?}"),
+            other => panic!("expected an honest refusal, got {other:?}"),
         }
     }
 
@@ -5073,10 +5084,10 @@ mod queue_rebuild_refuses_multi_file {
     #[tokio::test]
     async fn one_file_still_reaches_the_queue() {
         let (rows, status) = send_with_files(vec![f("a.txt")]).await;
-        assert_eq!(rows, 1, "одиночное вложение обязано доехать до очереди");
+        assert_eq!(rows, 1, "a single attachment must reach the queue");
         assert!(
             !matches!(status, Some(SendStatus::Failed { .. })),
-            "одиночное вложение отвергнуто: {status:?}"
+            "single attachment rejected: {status:?}"
         );
     }
 }
@@ -5128,20 +5139,24 @@ mod ratchet_rx_snapshot_is_pointwise {
         let (pt, dest, sign_pub) = table_of(64);
         // Execution proof: the scene is really filled, otherwise "1 of 1"
         // would distinguish nothing from "1 of 1".
-        assert_eq!(pt.len(), 64, "сцена не наполнилась — сравнивать не с чем");
+        assert_eq!(
+            pt.len(),
+            64,
+            "the scene did not fill — nothing to compare with"
+        );
 
         let snap = ratchet_peer_pub_snapshot(&pt, Some(dest));
         assert_eq!(
             snap.len(),
             1,
-            "снимок вырос с таблицей: {} записей при {} в таблице",
+            "the snapshot grew with the table: {} entries with {} in the table",
             snap.len(),
             pt.len()
         );
         assert_eq!(
             snap.get(&dest).copied(),
             Some(sign_pub),
-            "в снимке не тот ключ — identity-binding прочитает это как MITM"
+            "the snapshot has the wrong key — identity-binding will read this as MITM"
         );
     }
 
@@ -5255,7 +5270,7 @@ mod group_meta_resource_push {
             ..
         } = &acts[0]
         else {
-            panic!("ожидался SendOnLink(BUNDLE_REQUEST)")
+            panic!("expected SendOnLink(BUNDLE_REQUEST)")
         };
         let wire = wrap_for_ratchet(
             bundle_req,
@@ -5285,7 +5300,7 @@ mod group_meta_resource_push {
             ..
         } = &bob_acts[0]
         else {
-            panic!("ожидался SendOnLink(RESPONSE_AND_KP)")
+            panic!("expected SendOnLink(RESPONSE_AND_KP)")
         };
         let wire_response = wrap_for_ratchet(
             response_kp,
@@ -5312,12 +5327,12 @@ mod group_meta_resource_push {
             alice_acts
                 .iter()
                 .any(|a| matches!(a, RatchetAction::Established { .. })),
-            "предусловие сцены не исполнено: handshake не дошёл до Established"
+            "scene precondition not met: the handshake did not reach Established"
         );
         assert_eq!(
             alice.established_link_id(&bob_dest),
             Some(link_id),
-            "предусловие сцены: узел обязан видеть Link к адресату"
+            "scene precondition: the node must see a Link to the recipient"
         );
         alice
     }
@@ -5366,7 +5381,7 @@ mod group_meta_resource_push {
             source: None,
             pq,
         });
-        assert!(evicted.is_none(), "первая сессия никого не вытесняет");
+        assert!(evicted.is_none(), "the first session evicts no one");
         reg
     }
 
@@ -5385,10 +5400,10 @@ mod group_meta_resource_push {
         let commit = incompressible(3000);
         assert!((commit.len() as u64) < min_lxmf::MAX_COMMIT_BYTES);
         let wire = min_lxmf::build_mls_commit(me, dest, 1.0, &commit).expect("fits the cap");
-        let parsed = min_lxmf::parse(&wire).expect("собранная мета обязана парситься");
+        let parsed = min_lxmf::parse(&wire).expect("the assembled meta must parse");
         assert!(
             is_segmentable_group_meta(&parsed),
-            "предусловие сцены: без этого гейта не исполнится ни одна из двух веток"
+            "scene precondition: without this gate neither of the two branches runs"
         );
         wire
     }
@@ -5561,7 +5576,7 @@ mod group_meta_resource_push {
     /// a lie in favour of the cure).
     fn target_of(frame: &[u8]) -> DataTarget {
         DataPacket::from_bytes(frame)
-            .expect("каждый кадр этих сцен — Data")
+            .expect("every frame of these scenes is Data")
             .target
     }
 
@@ -5590,12 +5605,12 @@ mod group_meta_resource_push {
         let bob_public = bob_pid.public();
         assert!(
             bob_public.is_pq_bound(),
-            "предусловие сцены: непривязанный адресат ушёл бы в очередь придержанных"
+            "scene precondition: an unbound recipient would go into the held queue"
         );
         let wire = oversize_group_meta(&alice_pid, bob_dest);
         assert!(
             wire.len() > min_packet::mtu::ORIGINATOR_WIRE_MAX,
-            "предусловие сцены: мета обязана быть за бюджетом"
+            "scene precondition: the meta must be over budget"
         );
 
         let sent = Arc::new(Mutex::new(Vec::new()));
@@ -5645,9 +5660,7 @@ mod group_meta_resource_push {
                 }
                 for (ctx, payload) in out.sends {
                     let back = DataPacket::new_for_link(link_id, payload, ctx);
-                    let tx_ctx = resource_links
-                        .get_mut(&link_id)
-                        .expect("контекст отправителя");
+                    let tx_ctx = resource_links.get_mut(&link_id).expect("sender context");
                     let fwd = tx_ctx.on_link_packet(back.context, &back.encrypted_token, 1.0);
                     for (c, p) in fwd.sends {
                         next.push(DataPacket::new_for_link(link_id, p, c).to_bytes());
@@ -5660,13 +5673,13 @@ mod group_meta_resource_push {
         assert_eq!(
             assembled.as_deref(),
             Some(&wire[..]),
-            "справка об исполнении: приёмник обязан собрать ровно отправленный wire"
+            "execution proof: the receiver must assemble exactly the sent wire"
         );
         // The threshold is not "more than one": a single-frame transfer would have no
         // part budget measured at all. The measurement of this scene — 9 frames at wire 3148 B.
         assert!(
             frames.len() >= 4,
-            "справка об исполнении: частей почти не было (кадров {}) — груз              сжался, и многочастная ветка не пройдена",
+            "execution proof: there were almost no parts (frames {}) — the payload              compressed, and the multi-part branch was not exercised",
             frames.len()
         );
         let singles = frames
@@ -5675,7 +5688,7 @@ mod group_meta_resource_push {
             .count();
         assert_eq!(
             singles, 0,
-            "нарезка исполнилась ВДОБАВОК к Resource'у — мета уехала дважды"
+            "slicing ran IN ADDITION to the Resource — the meta went out twice"
         );
         let over = frames
             .iter()
@@ -5684,7 +5697,7 @@ mod group_meta_resource_push {
         assert_eq!(
             over,
             0,
-            "кадров за бюджетом {}: {} из {} (максимум {} Б)",
+            "frames over budget {}: {} of {} (maximum {} B)",
             min_packet::mtu::ORIGINATOR_WIRE_MAX,
             over,
             frames.len(),
@@ -5722,11 +5735,11 @@ mod group_meta_resource_push {
         // group meta here at all, the carrier parse sees it.
         assert!(
             !is_segmentable_group_meta(&min_lxmf::parse(&wire).expect("parse")),
-            "предусловие сцены: потолок одиночного пакета обязан вырезать поле"
+            "scene precondition: the single-packet ceiling must cut the field"
         );
         assert!(
             is_segmentable_group_meta(&min_lxmf::parse_carried(&wire).expect("parse_carried")),
-            "предусловие сцены: разбор носителя обязан поле видеть"
+            "scene precondition: the carrier parse must see the field"
         );
         wire
     }
@@ -5773,7 +5786,7 @@ mod group_meta_resource_push {
         // one. One frame is exactly the outcome that the strict parse gives.
         assert!(
             frames.len() > 40,
-            "нарезка не исполнилась: кадров {} при wire {} Б",
+            "slicing did not run: frames {} at wire {} B",
             frames.len(),
             wire.len(),
         );
@@ -5784,7 +5797,7 @@ mod group_meta_resource_push {
         assert_eq!(
             over,
             0,
-            "кадров за бюджетом {}: {over} из {}",
+            "frames over budget {}: {over} of {}",
             min_packet::mtu::ORIGINATOR_WIRE_MAX,
             frames.len(),
         );
@@ -5837,7 +5850,7 @@ mod group_meta_resource_push {
         // `GROUP_META_FRAG_CHUNK_BYTES`.
         assert!(
             frames.len() >= 4,
-            "справка об исполнении: нарезка обязана дать несколько кадров, дала {}",
+            "execution proof: slicing must produce several frames, produced {}",
             frames.len()
         );
         let links = frames
@@ -5846,16 +5859,13 @@ mod group_meta_resource_push {
             .count();
         assert_eq!(
             links, 0,
-            "Link'а нет — LINK-адресованных кадров быть не может"
+            "there is no Link — LINK-addressed frames cannot exist"
         );
         let over = frames
             .iter()
             .filter(|f| f.len() > min_packet::mtu::ORIGINATOR_WIRE_MAX)
             .count();
-        assert_eq!(
-            over, 0,
-            "нарезка обязана держаться под бюджетом originator'а"
-        );
+        assert_eq!(over, 0, "slicing must stay under the originator's budget");
     }
 
     /// TASK-170 §7.1 through `send_opportunistic`: the seal of a send with

@@ -409,7 +409,7 @@ impl ResourceLinkState {
             tracing::warn!(
                 len = part.len(),
                 sdu = SDU,
-                "resource part длиннее SDU — дроп (INBOUND-MTU-UNENFORCED)"
+                "resource part longer than SDU — dropped (INBOUND-MTU-UNENFORCED)"
             );
             return;
         }
@@ -1713,10 +1713,10 @@ mod tests {
                 let r = a.route(ctx, &p, 0.0);
                 to_b.extend(r.sends);
             } else {
-                panic!("обе очереди пусты — transfer не сошёлся");
+                panic!("both queues empty — transfer did not converge");
             }
         }
-        panic!("петля исчерпана");
+        panic!("loop exhausted");
     }
 
     /// Like [`pump`], but with RUNNING clocks: each loop step advances time by
@@ -1745,10 +1745,10 @@ mod tests {
                 let r = a.route(ctx, &p, now);
                 to_b.extend(r.sends);
             } else {
-                panic!("обе очереди пусты — transfer не сошёлся");
+                panic!("both queues empty — transfer did not converge");
             }
         }
-        panic!("петля исчерпана");
+        panic!("loop exhausted");
     }
 
     fn send_one(
@@ -1762,7 +1762,7 @@ mod tests {
             .start_send(payload, &[tag; 4], &[tag ^ 0xFF; 4])
             .expect("start_send");
         let got = pump_with_clock(a, b, first, step);
-        assert_eq!(got, payload, "тело обязано доехать байт-в-байт");
+        assert_eq!(got, payload, "the body must arrive byte-for-byte");
     }
 
     /// An incompressible body: bz2 would collapse a one-byte pattern into one part,
@@ -1803,7 +1803,7 @@ mod tests {
                 let r = b.route(ctx, &p, 0.0);
                 assert!(
                     r.completed.is_none(),
-                    "чужим ключом тело открыться не могло — сцена не та"
+                    "the body could not open with a foreign key — wrong scene"
                 );
                 if r.sends.iter().any(|(c, pl)| {
                     *c == min_packet::RESOURCE_RCL_CONTEXT && pl.as_slice() == rhash.as_slice()
@@ -1818,14 +1818,14 @@ mod tests {
                 break;
             }
         }
-        assert!(rcl_seen, "приёмник обязан отказать явно, а не исчезнуть");
+        assert!(rcl_seen, "the receiver must refuse explicitly, not vanish");
 
         // And the refusal must be heard by the sender: its transfer has failed.
         let back = a.route(min_packet::RESOURCE_RCL_CONTEXT, &rhash, 0.0);
         assert_eq!(
             back.rejected.as_deref(),
             Some(rhash.as_slice()),
-            "RCL обязан ронять нашу передачу и быть слышен наверх"
+            "RCL must drop our transfer and be surfaced upward"
         );
     }
 
@@ -1844,16 +1844,15 @@ mod tests {
 
         assert_eq!(
             b.last_incoming_window, None,
-            "до первого приёма переносить нечего"
+            "before the first accept there is nothing to carry over"
         );
         send_one(&mut a, &mut b, &payload, 0x11, 0.0);
         let warm = b
             .last_incoming_window
-            .expect("окно первого приёма запомнено");
+            .expect("first-accept window remembered");
         assert!(
             warm > min_resource::consts::WINDOW,
-            "первый приём обязан был разогнать окно выше холодного старта \
-             {}, получено {warm}",
+            "the first accept must have ramped the window above the cold start {}, got {warm}",
             min_resource::consts::WINDOW
         );
 
@@ -1868,13 +1867,13 @@ mod tests {
             .incoming
             .values()
             .next()
-            .expect("приёмник создан")
+            .expect("receiver created")
             .window()
             .0;
         assert_eq!(
             started_at,
             warm,
-            "второй Resource обязан стартовать с окна первого, а не с холодного {}",
+            "the second Resource must start from the first one's window, not from the cold {}",
             min_resource::consts::WINDOW
         );
     }
@@ -1891,19 +1890,19 @@ mod tests {
         let (mut a, mut b) = (ResourceLinkState::new(dk), ResourceLinkState::new(dk));
         send_one(&mut a, &mut b, &payload, 0x44, 0.0);
         assert_eq!(
-            b.last_incoming_window.expect("окно запомнено"),
+            b.last_incoming_window.expect("window remembered"),
             min_resource::consts::WINDOW_MAX_SLOW,
-            "без часов окно упирается в стартовый потолок"
+            "without clocks the window hits the start ceiling"
         );
 
         // Clocks run fast (round ≪ seconds) ⇒ the rate is above RATE_FAST,
         // the cap must rise and the window must go above WINDOW_MAX_SLOW.
         let (mut a, mut b) = (ResourceLinkState::new(dk), ResourceLinkState::new(dk));
         send_one(&mut a, &mut b, &payload, 0x55, 1e-6);
-        let fast = b.last_incoming_window.expect("окно запомнено");
+        let fast = b.last_incoming_window.expect("window remembered");
         assert!(
             fast > min_resource::consts::WINDOW_MAX_SLOW,
-            "тиринг не сработал: окно {fast} не превысило стартовый потолок {}",
+            "tiering did not fire: window {fast} did not exceed the start ceiling {}",
             min_resource::consts::WINDOW_MAX_SLOW
         );
     }
@@ -2044,8 +2043,8 @@ mod tests {
             }
         }
 
-        let got = completed.expect("B собрал Resource");
-        assert_eq!(got, raw_lxmf, "signed-LXMF байт-в-байт через Resource");
+        let got = completed.expect("B assembled the Resource");
+        assert_eq!(got, raw_lxmf, "signed-LXMF byte-for-byte via Resource");
         let parsed = min_lxmf::parse(&got).expect("parse signed-LXMF");
         assert_eq!(parsed.content, b"photo");
         assert_eq!(parsed.image.as_ref().map(|(t, _)| t.as_str()), Some("png"));
@@ -2057,7 +2056,7 @@ mod tests {
         assert_eq!(
             delivered,
             Some(("snd-x".to_string(), 77)),
-            "A emit'ит Delivered с (send_id, outbox_id)"
+            "A emits Delivered with (send_id, outbox_id)"
         );
     }
 
@@ -2104,7 +2103,7 @@ mod tests {
                 // on the next window ⇒ we allow several tick rounds.
                 now += timeout + 0.5;
                 let rb = b.tick(now);
-                assert!(rb.failed_outgoing.is_empty(), "у b нет исходящих");
+                assert!(rb.failed_outgoing.is_empty(), "b has no outgoing");
                 for s in rb.sends {
                     to_a.push_back(s);
                 }
@@ -2116,14 +2115,14 @@ mod tests {
                     empty_rounds += 1;
                     assert!(
                         empty_rounds <= min_resource::consts::MAX_RETRIES as usize + 5,
-                        "tick не дал восстановления (now={now})"
+                        "tick did not recover (now={now})"
                     );
                 } else {
                     empty_rounds = 0;
                 }
             }
         }
-        panic!("петля исчерпана — recovery не сошёлся");
+        panic!("loop exhausted — recovery did not converge");
     }
 
     #[test]
@@ -2141,10 +2140,7 @@ mod tests {
             .start_send(&payload, &[1, 2, 3, 4], &[9, 8, 7, 6])
             .expect("start_send");
         let got = pump_lossy(&mut a, &mut b, adv, 3);
-        assert_eq!(
-            got, payload,
-            "потерянный part восстановлен через tick re-request"
-        );
+        assert_eq!(got, payload, "lost part recovered via tick re-request");
     }
 
     /// `SIM-FIND-13-S3`: the transport drops the advertisement ITSELF — and the transfer still
@@ -2204,26 +2200,26 @@ mod tests {
                 let ra = a.tick(now);
                 assert!(
                     ra.failed_outgoing.is_empty(),
-                    "отправка не должна провалиться: повторов ADV ещё не исчерпано (now={now})"
+                    "the send must not fail: ADV retries not yet exhausted (now={now})"
                 );
                 for s in ra.sends {
                     to_b.push_back(s);
                 }
                 assert!(
                     now < 600.0,
-                    "повтор ADV не восстановил передачу (readvertised={readvertised})"
+                    "ADV repeat did not recover the transfer (readvertised={readvertised})"
                 );
             }
         }
         assert_eq!(
             got.as_deref(),
             Some(payload.as_slice()),
-            "передача собралась после потери advertisement'а"
+            "transfer assembled after the advertisement was lost"
         );
         assert_eq!(
             readvertised, 1,
-            "получатель должен увидеть РОВНО один повтор ADV: \
-             первый потерян, второй завёл передачу"
+            "the receiver must see EXACTLY one ADV repeat: the first lost, the second opened the \
+                transfer"
         );
     }
 
@@ -2255,11 +2251,11 @@ mod tests {
                 break;
             }
         }
-        assert!(failed, "отправка обязана провалиться, а не висеть");
+        assert!(failed, "the send must fail, not hang");
         assert_eq!(
             readvertise_count,
             min_resource::consts::MAX_ADV_RETRIES as usize,
-            "повторов ADV должно быть ровно MAX_ADV_RETRIES до отказа"
+            "ADV retries must be exactly MAX_ADV_RETRIES before failure"
         );
     }
 
@@ -2297,7 +2293,7 @@ mod tests {
                 return (dropped, got);
             }
         }
-        panic!("петля исчерпана");
+        panic!("loop exhausted");
     }
 
     /// `PKT-F1`: a single lost `RESOURCE_PRF` no longer buries
@@ -2319,44 +2315,44 @@ mod tests {
             .expect("start_send");
 
         let (dropped, got) = pump_dropping_proof(&mut a, &mut b, adv);
-        assert_eq!(dropped, 1, "ровно один proof — и он потерян");
+        assert_eq!(dropped, 1, "exactly one proof — and it is lost");
         assert_eq!(
             got.as_deref(),
             Some(payload.as_slice()),
-            "данные У ПОЛУЧАТЕЛЯ"
+            "data AT THE RECEIVER"
         );
 
         // The sender does not understand silence: we tick until the first knock.
         let mut now = 0.0f64;
         let knock = loop {
             now += min_resource::consts::WATCHDOG_MAX_SLEEP;
-            assert!(now < 1000.0, "стук так и не случился");
+            assert!(now < 1000.0, "the knock never happened");
             let t = a.tick(now);
             assert!(
                 t.failed_outgoing.is_empty(),
-                "отказ не должен опережать стук"
+                "refusal must not precede the knock"
             );
             if t.proof_knocks > 0 {
-                assert_eq!(t.proof_knocks, 1, "один стук на окно");
+                assert_eq!(t.proof_knocks, 1, "one knock per window");
                 break t
                     .sends
                     .into_iter()
                     .find(|(c, _)| *c == RESOURCE_CONTEXT)
-                    .expect("стук едет как обычный part");
+                    .expect("the knock travels as an ordinary part");
             }
         };
 
         let echoed = b.route(knock.0, &knock.1, 0.0);
-        assert!(echoed.proof_echo, "приёмник в TIME_WAIT обязан ответить");
+        assert!(echoed.proof_echo, "the receiver in TIME_WAIT must answer");
         let (pctx, proof) = echoed
             .sends
             .into_iter()
             .find(|(c, _)| *c == RESOURCE_PRF_CONTEXT)
-            .expect("повторный proof");
+            .expect("repeated proof");
         assert_eq!(
             a.route(pctx, &proof, 0.0).delivered,
             Some(rhash),
-            "повторный proof обязан завершить ту же передачу"
+            "a repeated proof must complete the same transfer"
         );
 
         // Boundary: the trace lives for TIME_WAIT, no longer. Otherwise the node state would grow
@@ -2365,7 +2361,7 @@ mod tests {
         b.tick(now + min_resource::consts::PROOF_ECHO_TIME_WAIT + 1.0);
         assert!(
             !b.route(knock.0, &knock.1, 0.0).proof_echo,
-            "истёкший след отвечать не должен"
+            "an expired trace must not answer"
         );
     }
 
@@ -2411,7 +2407,7 @@ mod tests {
                 break;
             }
         }
-        assert!(completed, "получатель собрал ресурс");
+        assert!(completed, "receiver assembled the resource");
 
         let mut now = 0.0f64;
         let mut failed: Vec<(String, i64)> = Vec::new();
@@ -2422,11 +2418,11 @@ mod tests {
             knocks += t.proof_knocks;
             failed = t.failed;
         }
-        assert_eq!(knocks, 0, "рука ВЫКЛ не имеет права стучать");
+        assert_eq!(knocks, 0, "the OFF arm has no right to knock");
         assert_eq!(
             failed,
             vec![("snd-f1".to_string(), 11)],
-            "доставленная передача объявляется провалом — это и есть цена PKT-F1"
+            "a delivered transfer is declared a failure — this is the price of PKT-F1"
         );
     }
 
@@ -2482,7 +2478,7 @@ mod tests {
                 break;
             }
         }
-        let rcl = rcl.expect("приёмник обязан отвергнуть передачу через RESOURCE_RCL");
+        let rcl = rcl.expect("the receiver must reject the transfer via RESOURCE_RCL");
 
         // An RCL on a foreign hash is not our failure: inventing it in the UI would be dishonest.
         let bogus = b.outer_seal(&[0xEEu8; RESOURCE_HASH_LEN]);
@@ -2490,20 +2486,20 @@ mod tests {
             a.on_link_packet(RESOURCE_RCL_CONTEXT, &bogus, 0.0)
                 .rejected
                 .is_none(),
-            "RCL на неизвестный resource-hash не должен ронять чужую отправку"
+            "RCL for an unknown resource-hash must not drop someone else's send"
         );
 
         let out = a.on_link_packet(RESOURCE_RCL_CONTEXT, &rcl, 0.0);
         assert_eq!(
             out.rejected,
             Some(("snd-r".to_string(), 42)),
-            "RCL обязан вернуть (send_id, outbox_id) для emit'а Failed"
+            "RCL must return (send_id, outbox_id) for the Failed emit"
         );
         // The binding is removed ⇒ the teardown of the same Link will not report the failure
         // a SECOND time (a double Failed for one message).
         assert!(
             a.drain_outgoing().is_empty(),
-            "отвергнутая передача не должна оставаться в outgoing_ids"
+            "a rejected transfer must not remain in outgoing_ids"
         );
     }
 
@@ -2520,7 +2516,7 @@ mod tests {
             .expect("start_send");
 
         let out = a.route(RESOURCE_ICL_CONTEXT, &rhash, 0.0);
-        assert!(out.rejected.is_none(), "ICL — не отказ по нашей отправке");
+        assert!(out.rejected.is_none(), "ICL is not a refusal of our send");
 
         // The sender is alive ⇒ it finishes the ADV repeats and fails HONESTLY,
         // reporting its rhash upward. The shared branch removed it silently, and
@@ -2538,7 +2534,7 @@ mod tests {
         assert_eq!(
             failed,
             vec![rhash],
-            "ICL не должен был убить отправителя — провал приходит по таймауту"
+            "ICL must not have killed the sender — failure arrives by timeout"
         );
     }
 
@@ -2558,7 +2554,10 @@ mod tests {
             .start_send(&payload, &[2, 2, 2, 2], &[7, 7, 7, 7])
             .expect("start_send");
         let got = pump(&mut a, &mut b, adv);
-        assert_eq!(got, payload, "сжатый Resource собрался байт-в-байт");
+        assert_eq!(
+            got, payload,
+            "the compressed Resource assembled byte-for-byte"
+        );
     }
 
     /// `PKT-F20`/`PKT-F21`: the delivery-tick gate holds the transfer **from the moment
@@ -2589,11 +2588,11 @@ mod tests {
 
         assert!(
             a.has_outgoing_for_outbox(77),
-            "ADV ушёл ⇒ передача уже занимает эфир, и вторая копия его только делит"
+            "ADV sent ⇒ the transfer already occupies the air, and a second copy only shares it"
         );
         assert!(
             !a.has_outgoing_for_outbox(78),
-            "гейт обязан отвечать про СВОЮ строку очереди, а не про любую"
+            "the gate must answer about ITS OWN queue row, not any"
         );
 
         // The receiver accepts the announce and asks for the first window ⇒ the parts go.
@@ -2604,7 +2603,7 @@ mod tests {
 
         assert!(
             a.has_outgoing_for_outbox(77),
-            "передача пошла — гейт тем более закрыт"
+            "the transfer went out — the gate is all the more closed"
         );
     }
 
@@ -2628,7 +2627,7 @@ mod tests {
             None,
             |p| p.to_vec(),
         )
-        .expect("крошечный отправитель обязан собраться");
+        .expect("a tiny sender must assemble");
         adv.t = size as u64;
         adv.n = (size.div_ceil(SDU)) as u64;
         adv.h = vec![tag; min_packet::resource::RESOURCE_HASH_LEN];
@@ -2654,11 +2653,15 @@ mod tests {
         let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
         let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
 
-        assert_eq!(b.incoming_count(), 0, "сцена начата не с пустого приёмника");
+        assert_eq!(
+            b.incoming_count(),
+            0,
+            "the scene did not start from an empty receiver"
+        );
         assert!(
             !b.has_pending_transfers(),
-            "пустой контекст обязан читаться как свободный, иначе гейт заклинен на `true` \
-             и вторая рука зеленела бы сама собой"
+            "an empty context must read as free, otherwise the gate is stuck on `true` and the \
+                second arm would turn green by itself"
         );
 
         let adv = advertisement_declaring(4096, 0x11);
@@ -2666,22 +2669,22 @@ mod tests {
         let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &sealed, 0.0);
         assert_eq!(
             r.accepted, 1,
-            "объявление не принято — сцена не исполнилась"
+            "announcement not accepted — the scene did not run"
         );
         assert_eq!(
             b.incoming_count(),
             1,
-            "приёмник не завёл сессию: дальше мерить нечего"
+            "the receiver did not open a session: nothing further to measure"
         );
         assert!(
             b.incoming_declared_bytes() > 0,
-            "объявленные байты не учтены — снос контекста утёк бы из глобального бюджета"
+            "declared bytes not counted — the context teardown would leak from the global budget"
         );
 
         assert!(
             b.has_pending_transfers(),
-            "Link с принимаемым Resource'ом объявлен свободным: proof по исходящей \
-             половине снесёт контекст вместе с приёмником"
+            "Link with an incoming Resource declared free: a proof on the outgoing half would \
+                tear the context down together with the receiver"
         );
     }
 
@@ -2720,30 +2723,30 @@ mod tests {
 
         assert_eq!(
             accepted, MAX_INCOMING_RESOURCES,
-            "принято не столько, сколько разрешает потолок"
+            "accepted not as many as the ceiling allows"
         );
         assert_eq!(
             refused_sessions, EXTRA as u64,
-            "отказ обязан быть назван ЧИСЛОМ: без счётчика потолок виден только \
-             по отсутствию передачи, а это неотличимо от потери пакета"
+            "a refusal must be named by a NUMBER: without a counter the ceiling is visible only \
+                by the absence of a transfer, which is indistinguishable from packet loss"
         );
         assert_eq!(
             refused_other, 0,
-            "остановил поток НЕ тот потолок: крошечные объявления не должны \
-             упираться ни в бюджет байт, ни в размер"
+            "the wrong ceiling stopped the flow: tiny announcements must not hit either the byte \
+                budget or the size"
         );
         assert_eq!(
             rcls, EXTRA,
-            "на каждый отказ обязан уехать RESOURCE_RCL: молчаливый отказ \
-             отправитель выясняет ретрансмитами"
+            "every refusal must send RESOURCE_RCL: a silent refusal is discovered by the sender \
+                through retransmits"
         );
         // `LINK-BUDGET-PRODUCT`: execution evidence for the receive counter.
         // Without it its zero in the snapshot would read as "there was no attack", not
         // as "the counter was not wired".
         assert_eq!(
             accepted_counter, accepted as u64,
-            "счётчик `accepted` разошёлся с картой приёмников ({accepted_counter} \
-             против {accepted}) — проводка считает не то, что происходит"
+            "the `accepted` counter diverged from the receiver map ({accepted_counter} vs \
+                {accepted}) — the wiring counts something other than what happens"
         );
     }
 
@@ -2765,8 +2768,8 @@ mod tests {
         let attempts = fits + 3;
         assert!(
             attempts < MAX_INCOMING_RESOURCES,
-            "сцена обязана оставаться ниже потолка сессий, иначе руки мерят \
-             один и тот же потолок"
+            "the scene must stay below the session ceiling, otherwise the arms measure the same \
+                ceiling"
         );
 
         let mut refused_bytes = 0u64;
@@ -2783,33 +2786,33 @@ mod tests {
         let accepted = b.incoming_count();
         assert_eq!(
             accepted_counter, accepted as u64,
-            "счётчик `accepted` разошёлся с картой приёмников"
+            "the `accepted` counter diverged from the receiver map"
         );
         // `LINK-BUDGET-PRODUCT`: the same scene also covers the declared bytes —
         // the quantity on top of which the global budget will sit.
         assert_eq!(
             b.incoming_declared_bytes(),
             accepted * huge,
-            "объявленные байты разошлись с тем, что приняли"
+            "declared bytes diverged from what was accepted"
         );
 
         assert_eq!(
             accepted, fits,
-            "бюджет пустил не столько, сколько в него влезает"
+            "the budget let through not as much as fits into it"
         );
         assert!(
             accepted * huge <= MAX_INCOMING_BYTES && (accepted + 1) * huge > MAX_INCOMING_BYTES,
-            "принято {accepted} × {huge} Б — это не край бюджета {MAX_INCOMING_BYTES}"
+            "accepted {accepted} × {huge} B — this is not the budget edge {MAX_INCOMING_BYTES}"
         );
         assert_eq!(
             refused_bytes,
             (attempts - fits) as u64,
-            "отказ по бюджету обязан быть назван числом"
+            "a budget refusal must be named by a number"
         );
         assert_eq!(
             refused_other, 0,
-            "остановил поток НЕ бюджет: крупные объявления не должны упираться \
-             ни в число сессий, ни в размер одного"
+            "the wrong thing stopped the flow — NOT the budget: large announcements must not hit \
+                either the session count or the size of one"
         );
     }
 
@@ -2834,13 +2837,16 @@ mod tests {
         assert_eq!(
             b.incoming_count(),
             0,
-            "отвергнутый Resource не должен занять место"
+            "a rejected Resource must not take a slot"
         );
-        assert_eq!(r.refused_oversize, 1, "отказ по размеру не назван числом");
+        assert_eq!(
+            r.refused_oversize, 1,
+            "a size refusal is not named by a number"
+        );
         assert_eq!(
             r.refused_sessions + r.refused_bytes,
             0,
-            "отказ приписан не той причине — счётчики перепутаны местами"
+            "the refusal is attributed to the wrong reason — the counters are swapped"
         );
         assert_eq!(
             r.sends
@@ -2848,7 +2854,7 @@ mod tests {
                 .filter(|(c, _)| *c == RESOURCE_RCL_CONTEXT)
                 .count(),
             1,
-            "отказ по размеру тоже обязан уехать RESOURCE_RCL"
+            "a size refusal must also send RESOURCE_RCL"
         );
     }
 
