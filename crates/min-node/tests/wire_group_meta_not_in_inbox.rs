@@ -65,7 +65,7 @@ fn inbox_rows_after_ingest(sender: &PrivateIdentity, signed: &[u8]) -> usize {
     );
     assert!(
         outcome.is_some(),
-        "LXMF обязан распарситься — иначе тест меряет разбор, а не критерий",
+        "LXMF must parse — otherwise the test measures parsing, not the criterion",
     );
     store.inbox_list(1_000).unwrap().len()
 }
@@ -83,7 +83,7 @@ fn group_app_msg_leaves_no_row_in_direct_inbox() {
     assert_eq!(
         inbox_rows_after_ingest(&sender, &signed),
         0,
-        "групповое app-сообщение НЕ должно оставлять строку в 1-1 inbox'е",
+        "a group app message must NOT leave a row in the 1-1 inbox",
     );
 }
 
@@ -99,7 +99,7 @@ fn group_commit_leaves_no_row_in_direct_inbox() {
     assert_eq!(
         inbox_rows_after_ingest(&sender, &signed),
         0,
-        "Commit НЕ должен оставлять строку в 1-1 inbox'е",
+        "a Commit must NOT leave a row in the 1-1 inbox",
     );
 }
 
@@ -115,7 +115,7 @@ fn group_welcome_leaves_no_row_in_direct_inbox() {
     assert_eq!(
         inbox_rows_after_ingest(&sender, &signed),
         0,
-        "Welcome НЕ должен оставлять строку в 1-1 inbox'е",
+        "a Welcome must NOT leave a row in the 1-1 inbox",
     );
 }
 
@@ -131,7 +131,7 @@ fn ordinary_direct_message_still_lands_in_inbox() {
     assert_eq!(
         inbox_rows_after_ingest(&sender, &signed),
         1,
-        "обычное 1-1 сообщение обязано попасть в inbox",
+        "a regular 1-1 message must reach the inbox",
     );
 }
 
@@ -150,7 +150,7 @@ fn roster_meta_leaves_no_row_in_direct_inbox() {
     assert_eq!(
         inbox_rows_after_ingest(&sender, &leave),
         0,
-        "roster-leave НЕ должен оставлять строку в 1-1 inbox'е",
+        "roster-leave must NOT leave a row in the 1-1 inbox",
     );
 
     let remove =
@@ -158,7 +158,7 @@ fn roster_meta_leaves_no_row_in_direct_inbox() {
     assert_eq!(
         inbox_rows_after_ingest(&sender, &remove),
         0,
-        "roster-remove НЕ должен оставлять строку в 1-1 inbox'е",
+        "roster-remove must NOT leave a row in the 1-1 inbox",
     );
 }
 
@@ -174,6 +174,6 @@ fn delivery_ack_leaves_no_row_in_direct_inbox() {
     assert_eq!(
         inbox_rows_after_ingest(&sender, &ack),
         0,
-        "delivery-ACK НЕ должен оставлять строку в 1-1 inbox'е",
+        "delivery-ACK must NOT leave a row in the 1-1 inbox",
     );
 }

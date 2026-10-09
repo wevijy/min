@@ -268,7 +268,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     // so it is third here, not the only one.
     let text = logs.text();
     assert!(
-        text.contains("групповая мета нарезана"),
+        text.contains("group meta sliced"),
         "the message of {} B was required to go out split; log:\n{}",
         plaintext.len(),
         text
@@ -279,7 +279,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
         text
     );
     assert!(
-        !text.contains("нарезка НЕ СОБЕРЁТСЯ"),
+        !text.contains("will NOT assemble"),
         "some fragments did not go out — the message would arrive only by chance; log:\n{}",
         text
     );

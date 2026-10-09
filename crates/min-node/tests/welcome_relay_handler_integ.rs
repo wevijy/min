@@ -255,7 +255,7 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
         &mut Default::default(),
     )
     .await;
-    assert!(handled, "relay arm вернул handled=true");
+    assert!(handled, "relay arm returned handled=true");
 
     let pkts = broadcasts.lock().unwrap();
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: the Welcome does not fit into
@@ -265,12 +265,12 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
     assert_eq!(
         common::group_meta_messages(&pkts, &fx.carol, &fx.bob.public()).len(),
         1,
-        "ровно один forward к Carol"
+        "exactly one forward to Carol"
     );
     assert!(
         pkts.iter()
             .all(|p| p.windows(ADDRESS_LEN).any(|w| w == fx.carol_dest)),
-        "DataPacket destination = Carol'ин dest_hash у КАЖДОГО кадра нарезки",
+        "DataPacket destination = Carol's dest_hash in EVERY frame of the split",
     );
     let _ = fx.gid;
 }
@@ -361,20 +361,20 @@ async fn forwarded_welcome_is_the_owners_bytes_unchanged() {
 
     let pkts = broadcasts.lock().unwrap();
     let messages = common::group_meta_messages(&pkts, &fx.carol, &fx.bob.public());
-    assert_eq!(messages.len(), 1, "ровно один forward к Carol");
+    assert_eq!(messages.len(), 1, "exactly one forward to Carol");
     let forward = min_lxmf::parse(&messages[0]).expect("parse forward");
     assert_eq!(
         forward.source_hash, fx.bob_dest,
-        "форвард подписан переносчиком (Bob), а не выдаёт себя за Alice"
+        "the forward is signed by the carrier (Bob), not passed off as Alice"
     );
     assert_eq!(
         forward.mls_welcome.as_deref(),
         Some(fx.welcome_bytes_for_carol.as_slice()),
-        "форвард несёт байты Welcome'а владельца без изменений"
+        "the forward carries the owner's Welcome bytes unchanged"
     );
     assert!(
         forward.welcome_relay.is_none() && forward.mls_commit.is_none(),
-        "форвард — простой `min:mls_welcome`, без relay-обёртки и Commit'а"
+        "the forward is a plain `min:mls_welcome`, without a relay wrapper or Commit"
     );
 }
 
@@ -418,10 +418,10 @@ async fn nonmember_silently_drops_relay() {
         &mut Default::default(),
     )
     .await;
-    assert!(handled, "matched relay arm (но silently dropped)");
+    assert!(handled, "matched relay arm (but silently dropped)");
     assert!(
         broadcasts.lock().unwrap().is_empty(),
-        "Eve (не member) НЕ форвардит — forge-protection",
+        "Eve (not a member) does NOT forward — forge-protection",
     );
 }
 
@@ -498,7 +498,7 @@ async fn unknown_group_id_in_wire_silently_dropped() {
         &mut Default::default(),
     )
     .await;
-    assert!(handled, "arm matched (но silently dropped)");
+    assert!(handled, "arm matched (but silently dropped)");
     assert!(
         broadcasts.lock().unwrap().is_empty(),
         "unknown group_id → forge-protection drop",
@@ -569,7 +569,10 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
         &mut Default::default(),
     )
     .await;
-    assert!(handled, "пакет залпа поглощён group-meta диспетчером");
+    assert!(
+        handled,
+        "the burst packet was absorbed by the group-meta dispatcher"
+    );
 
     let mut commit_applied = false;
     while let Ok(ev) = events_rx.try_recv() {
@@ -579,7 +582,7 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
     }
     assert!(
         commit_applied,
-        "Commit из пакета залпа не применён — старый член застрянет на прежней epoch'е"
+        "the Commit from the burst packet was not applied — the old member will be stuck on the previous epoch"
     );
 
     let pkts = broadcasts.lock().unwrap();
@@ -587,7 +590,7 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
     assert_eq!(
         common::group_meta_messages(&pkts, &fx.carol, &fx.bob.public()).len(),
         1,
-        "с того же пакета обязан уйти ровно один forward к Carol'е"
+        "exactly one forward to Carol must go out from the same packet"
     );
     // `GROUP-CONTROL-NO-APPLY-ACK`: Bob (existing member) also unicasts his
     // own "applied" ack for the Commit back to whoever delivered it — Alice
@@ -599,15 +602,15 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
     assert_eq!(
         common::group_meta_messages(&pkts, &fx.alice, &fx.bob.public()).len(),
         1,
-        "Bob обязан unicast-подтвердить применённый Commit тому, кто его прислал",
+        "Bob must unicast-confirm the applied Commit to whoever sent it",
     );
     assert!(
         pkts.iter().all(|p| {
             p.windows(ADDRESS_LEN).any(|w| w == fx.carol_dest)
                 || p.windows(ADDRESS_LEN).any(|w| w == fx.alice_dest)
         }),
-        "DataPacket destination = Carol'ин (forward) или Alice'ин (ack) dest_hash \
-         у КАЖДОГО кадра — третьего адресата в этой сцене нет",
+        "DataPacket destination = Carol's (forward) or Alice's (ack) dest_hash \
+         in EVERY frame — there is no third addressee in this scene",
     );
 }
 
@@ -628,7 +631,7 @@ async fn carol_joins_straight_from_the_burst_packet() {
 
     assert!(
         !fx.carol_reg.am_member_of(&fx.gid),
-        "до приёма Carol в группе не состоит — иначе замер ничего не показывает"
+        "before Carol is accepted she is not in the group — otherwise the measurement shows nothing"
     );
 
     let outcome = make_add_burst_outcome(
@@ -653,11 +656,14 @@ async fn carol_joins_straight_from_the_burst_packet() {
         &mut Default::default(),
     )
     .await;
-    assert!(handled, "пакет залпа поглощён group-meta диспетчером");
+    assert!(
+        handled,
+        "the burst packet was absorbed by the group-meta dispatcher"
+    );
 
     assert!(
         fx.carol_reg.am_member_of(&fx.gid),
-        "Carol не вступила из пакета залпа — прямой путь owner→новичок оборван"
+        "Carol did not join from the burst packet — the direct owner→newcomer path is cut"
     );
     let mut group_created = false;
     while let Ok(ev) = events_rx.try_recv() {
@@ -667,12 +673,12 @@ async fn carol_joins_straight_from_the_burst_packet() {
     }
     assert!(
         group_created,
-        "GroupCreated не эмитится — UI группы не увидит"
+        "GroupCreated is not emitted — the group UI will not see it"
     );
 
     assert!(
         broadcasts.lock().unwrap().is_empty(),
-        "новичок не форвардит Welcome сам себе"
+        "the newcomer does not forward the Welcome to itself"
     );
 }
 
@@ -711,7 +717,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
     assert!(
         (big_welcome.len() as u64) > min_lxmf::MAX_WELCOME_BYTES
             && (big_welcome.len() as u64) <= min_lxmf::MAX_WELCOME_CARRIED_BYTES,
-        "предусловие сцены: Welcome обязан лежать МЕЖДУ двумя потолками",
+        "scene precondition: the Welcome must lie BETWEEN two ceilings",
     );
 
     let burst = min_lxmf::build_mls_add_burst(
@@ -724,7 +730,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
         &fx.commit_bytes_for_bob,
         &[fx.bob_dest; min_lxmf::WELCOME_FORWARDERS],
     )
-    .expect("залп обязан собираться под носимым потолком");
+    .expect("the burst must be assembled under the carried ceiling");
     // Instrument control: a strict parse of this same burst does NOT see the field — so
     // the green below says precisely something about the glued parse, not that the Welcome
     // would have squeezed through anyway.
@@ -733,7 +739,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
             .expect("parse")
             .welcome_relay
             .is_none(),
-        "контроль: потолок одиночного пакета обязан вырезать тройку",
+        "control: the single-packet ceiling must cut the triple",
     );
 
     let (transport, broadcasts) = MockTransport::new();
@@ -756,7 +762,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
     let total = data.len() + 1;
     assert!(
         total > 40,
-        "предусловие сцены: залп обязан резаться на десятки частей, вышло {total}",
+        "scene precondition: the burst must be split into tens of parts, got {total}",
     );
     let blob_id = [0xA7u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
     for (index, chunk) in data
@@ -792,7 +798,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
         .await;
         assert!(
             handled,
-            "фрагмент обязан поглощаться group-meta диспетчером"
+            "the fragment must be absorbed by the group-meta dispatcher"
         );
     }
 
@@ -805,19 +811,19 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
     // is not the right one".
     assert!(
         frames.len() > 40,
-        "форвард не исполнился: кадров всего {}",
+        "forward did not execute: frames in total {}",
         frames.len(),
     );
     assert_eq!(
         messages.len(),
         1,
-        "Carol'е обязано собраться ровно одно сообщение, собралось {}",
+        "exactly one message must assemble for Carol, assembled {}",
         messages.len(),
     );
     let got = min_lxmf::parse_carried(&messages[0]).expect("parse forwarded");
     assert_eq!(
         got.mls_welcome.as_deref(),
         Some(big_welcome.as_slice()),
-        "форварднутый Welcome обязан совпасть байт-в-байт",
+        "the forwarded Welcome must match byte-for-byte",
     );
 }

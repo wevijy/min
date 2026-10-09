@@ -132,7 +132,7 @@ fn build_scene() -> Scene {
             &mut bob_store,
         )
         .unwrap();
-    assert!(bob_reg.am_member_of(&gid), "Bob — участник группы");
+    assert!(bob_reg.am_member_of(&gid), "Bob is a group member");
 
     // Alice adds Carol → welcome_for_carol.
     let carol_store = min_store::Store::open_in_memory().unwrap();
@@ -163,8 +163,8 @@ fn build_scene() -> Scene {
     assert_eq!(
         carol_reg.expected_welcome_owner_count(),
         1,
-        "сцена QR: пин на Alice взведён, и вступление держат owner binding, \
-         KeyPackage и он",
+        "QR scene: the pin on Alice is armed, and the join is held by the owner binding, \
+         the KeyPackage and it",
     );
 
     Scene {
@@ -234,15 +234,15 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
     // 'did not join a second time' is indistinguishable from 'the scene does not arrive at all'.
     let clock = Clock::virtual_paused(1_000_000);
     let handled_first = feed_carol(&mut scene, &wire, &bob_pub, clock).await;
-    assert!(handled_first, "первая доставка: relay arm сработал");
+    assert!(handled_first, "first delivery: relay arm fired");
     assert!(
         scene.carol_reg.am_member_of(&scene.gid),
-        "первая доставка: Carol вступает по подлинному Welcome (контроль)",
+        "first delivery: Carol joins by the genuine Welcome (control)",
     );
     assert_eq!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
         Some(scene.alice_dest),
-        "первая доставка: владелец взят из owner binding = Alice",
+        "first delivery: the owner is taken from the owner binding = Alice",
     );
 
     // We advance the virtual clock PAST the dedup window: `TTL + 1` — exactly the
@@ -258,18 +258,18 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
     // remains a member of EXACTLY the same group, without rollback or duplication.
     assert!(
         handled_second,
-        "вторая доставка: relay arm обязан сработать (не отсеяться дедупом — \
-         окно истекло) — иначе замер ничего не проверяет",
+        "second delivery: relay arm must fire (not be filtered out by dedup — the window has expired) — \
+         otherwise the measurement checks nothing",
     );
     assert!(
         scene.carol_reg.am_member_of(&scene.gid),
-        "вторая доставка: Carol остаётся членом группы (не потеряла членство \
-         из-за отвергнутого повторного join'а)",
+        "second delivery: Carol remains a group member (did not lose membership \
+         because of the rejected repeat join)",
     );
     assert_eq!(
         scene.carol_reg.group_owner_dest_hash(&scene.gid),
         Some(scene.alice_dest),
-        "вторая доставка: владелец не изменился — состояние группы не откатилось",
+        "second delivery: the owner did not change — the group state was not rolled back",
     );
 
     // Execution evidence: WHAT exactly refused the repeated join, not only the
@@ -286,7 +286,7 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
             Some(scene.alice_dest),
             &mut scene.carol_store,
         )
-        .expect_err("повторный join по тому же Welcome обязан быть отвергнут");
+        .expect_err("a repeat join with the same Welcome must be rejected");
     let text = err.to_string();
     assert!(
         text.contains("key package") || text.contains("уже состоим"),

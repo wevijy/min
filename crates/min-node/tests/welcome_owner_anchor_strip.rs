@@ -138,7 +138,7 @@ async fn carol_owner_after(
     sender_pub: &min_identity::PublicIdentity,
 ) -> Option<[u8; ADDRESS_LEN]> {
     let parsed = min_lxmf::parse(&wire).expect("parse welcome");
-    min_lxmf::verify(&parsed, sender_pub, &wire).expect("sender подписал сам себя");
+    min_lxmf::verify(&parsed, sender_pub, &wire).expect("the sender signed itself");
     let outcome = LxmfOutcome::from_parsed(parsed, true);
 
     let (transport, _broadcasts) = MockTransport::new();
@@ -186,12 +186,12 @@ async fn a_member_resending_the_owners_welcome_cannot_become_owner() {
     assert_ne!(
         owner,
         Some(lxmf_dest(&s.bob)),
-        "член группы переслал Welcome от себя и стал owner'ом в пине авторизации Carol'ы"
+        "a group member forwarded a Welcome as its own and became the owner in Carol's authorization pin"
     );
     assert_eq!(
         owner,
         Some(lxmf_dest(&s.alice)),
-        "владелец обязан быть взят из owner binding = Alice: получили {owner:?}"
+        "the owner must be taken from the owner binding = Alice: got {owner:?}"
     );
 }
 
@@ -218,7 +218,7 @@ async fn a_members_copy_arriving_first_cannot_cancel_the_join() {
     assert_eq!(
         after_members_copy,
         Some(lxmf_dest(&s.alice)),
-        "справка об исполнении: копия участника вступает под владельцем Alice"
+        "proof of execution: the member's copy joins under the owner Alice"
     );
 
     // 2. The owner's own copy follows with the same bytes.
@@ -231,12 +231,12 @@ async fn a_members_copy_arriving_first_cannot_cancel_the_join() {
     assert_eq!(
         owner,
         Some(lxmf_dest(&s.alice)),
-        "вторая копия не меняет владельца"
+        "the second copy does not change the owner"
     );
     assert_eq!(
         s.carol_reg.group_count(),
         1,
-        "вторая копия не создаёт второй записи группы"
+        "the second copy does not create a second group record"
     );
 }
 
@@ -254,6 +254,6 @@ async fn the_owners_own_welcome_is_accepted() {
     assert_eq!(
         owner,
         Some(lxmf_dest(&s.alice)),
-        "Welcome владельца обязан дать Alice в owner-пине"
+        "the owner's Welcome must give Alice in the owner pin"
     );
 }

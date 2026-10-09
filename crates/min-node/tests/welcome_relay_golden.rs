@@ -46,7 +46,7 @@ fn welcome_relay_real_mls_welcome_roundtrip_byte_exact() {
     let (alice, welcome_bytes, carol_target, gid) = make_alice_with_bob_group();
     assert!(
         !welcome_bytes.is_empty() && (welcome_bytes.len() as u64) < MAX_WELCOME_BYTES,
-        "real MLS Welcome ~1.5-2.5KB должно поместиться в cap 8KB"
+        "real MLS Welcome ~1.5-2.5KB must fit within the 8KB cap"
     );
     let bob_relayer = [4u8; ADDRESS_LEN];
     let w = build_mls_welcome_relay(
@@ -64,7 +64,7 @@ fn welcome_relay_real_mls_welcome_roundtrip_byte_exact() {
     assert_eq!(relay.target_dest_hash, carol_target);
     assert_eq!(
         relay.welcome_bytes, welcome_bytes,
-        "byte-exact real-MLS Welcome через relay codec"
+        "byte-exact real-MLS Welcome through the relay codec"
     );
     verify(&parsed, &alice.public(), &w).expect("verify signature");
 }
@@ -89,7 +89,7 @@ fn welcome_relay_real_mls_signed_part_covers_relay_field() {
     // key, by scanning) and change it. A simple approach: XOR the last byte.
     let last_idx = w.len() - 1;
     w[last_idx] ^= 0x01;
-    let parsed = parse(&w).expect("parse не падает");
+    let parsed = parse(&w).expect("parse does not fail");
     assert!(
         verify(&parsed, &alice.public(), &w).is_err(),
         "tampered wire → verify FAIL (signed_part covers welcome_relay)"
@@ -104,6 +104,6 @@ fn welcome_relay_regression_no_key_when_not_used() {
     let plain = min_lxmf::build(&alice, bob, 1.0, b"hi");
     assert!(
         !plain.windows(20).any(|s| s == b"min:mls_welcome_relay"),
-        "regression: plain build без relay → relay-key отсутствует"
+        "regression: plain build without relay → relay-key is absent"
     );
 }

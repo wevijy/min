@@ -77,7 +77,7 @@ fn show(d: &Dups) -> String {
 
 /// Marker of the target line. The writer stores ONLY it: `node_loop` on
 /// `trace` is verbose, and only one event needs to be found.
-const DUP_LINE: &str = "повтор в окне дедупа";
+const DUP_LINE: &str = "duplicate within the dedup window";
 
 /// Accumulating writer: `tracing` calls it for every event, we keep
 /// lines carrying the marker. Shared across the whole binary — the subscriber is installed once.

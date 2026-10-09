@@ -38,11 +38,11 @@ fn distinct_welcomes_do_not_grow_the_dedup_window_without_bound() {
     // Execution proof: all FLOOD items really went through the insert path.
     assert_eq!(
         seen_as_duplicate, 0,
-        "все {FLOOD} payload'ов различны ⇒ ни один не должен читаться дублем"
+        "all {FLOOD} payloads are distinct ⇒ none of them may be read as a duplicate"
     );
     assert!(
         reg.welcome_dedup_count() <= MAX_WELCOME_DEDUP_ENTRIES,
-        "дедуп-окно {} записей при потолке {MAX_WELCOME_DEDUP_ENTRIES} — карта не ограничена",
+        "dedup window of {} entries with the ceiling {MAX_WELCOME_DEDUP_ENTRIES} — the map is not bounded",
         reg.welcome_dedup_count()
     );
 }
@@ -56,14 +56,14 @@ fn dedup_still_recognises_a_repeat_within_the_window() {
     let now_ms = 1_000_000;
     let bytes = b"the-same-welcome".to_vec();
 
-    assert!(!reg.is_welcome_duplicate(&bytes, now_ms), "первый раз");
+    assert!(!reg.is_welcome_duplicate(&bytes, now_ms), "first time");
     assert!(
         reg.is_welcome_duplicate(&bytes, now_ms + 1),
-        "повтор в окне TTL обязан читаться дублем"
+        "a repeat within the TTL window must be read as a duplicate"
     );
     assert!(
         !reg.is_welcome_duplicate(&bytes, now_ms + WELCOME_DEDUP_TTL_MS),
-        "за границей окна — снова первый раз"
+        "past the window boundary — first time again"
     );
 }
 

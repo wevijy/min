@@ -85,9 +85,12 @@ fn group_meta_wire_overhead_is_measured() {
 
     assert_eq!(
         w_lo, w_hi,
-        "накладные Welcome не зависят от длины артефакта"
+        "Welcome overheads do not depend on the artifact length"
     );
-    assert_eq!(c_lo, c_hi, "накладные Commit не зависят от длины артефакта");
+    assert_eq!(
+        c_lo, c_hi,
+        "Commit overheads do not depend on the artifact length"
+    );
 
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE removed the owner anchor from the
     // Welcome LXMF (it cost 124 B here: pubkey 32 + signature 64 + msgpack
@@ -96,12 +99,12 @@ fn group_meta_wire_overhead_is_measured() {
     assert_eq!(
         (c_lo, w_lo),
         (256, 257),
-        "накладные над артефактом: Commit / Welcome",
+        "overheads over the artifact: Commit / Welcome",
     );
     assert_eq!(
         w_lo - c_lo,
         "min:mls_welcome".len() - "min:mls_commit".len(),
-        "Welcome дороже Commit только на длину имени ключа"
+        "Welcome costs more than Commit only by the length of the key name"
     );
 }
 
@@ -117,8 +120,8 @@ fn welcome_and_commit_never_fit_one_packet() {
     let c2 = commit_wire_len(COMMIT_ARTIFACT_2_MEMBERS);
     let c6 = commit_wire_len(COMMIT_ARTIFACT_6_MEMBERS);
 
-    assert_eq!((w2, w6), (1104, 2060), "Welcome на проводе: 2 / 6 членов");
-    assert_eq!((c2, c6), (999, 1399), "Commit на проводе: 2 / 6 членов");
+    assert_eq!((w2, w6), (1104, 2060), "Welcome on the wire: 2 / 6 members");
+    assert_eq!((c2, c6), (999, 1399), "Commit on the wire: 2 / 6 members");
 
     for (label, len) in [
         ("Welcome@2", w2),
@@ -128,15 +131,15 @@ fn welcome_and_commit_never_fit_one_packet() {
     ] {
         assert!(
             len > budget,
-            "{label} = {len} Б обязан быть за бюджетом {budget} — если влез, \
-             пересчитай посылку GROUP-WIRE-RESOURCE-CUT",
+            "{label} = {len} B must be over the budget {budget} — if it fit, \
+             recompute the premise GROUP-WIRE-RESOURCE-CUT",
         );
     }
 
     // Even the smallest group meta packet is already twice the budget.
     assert!(
         c2 > budget * 2,
-        "даже минимальный Commit ({c2} Б) вдвое за бюджетом {budget}",
+        "even the minimal Commit ({c2} B) is twice over the budget {budget}",
     );
 }
 
@@ -147,7 +150,7 @@ fn resource_parts_per_class_are_measured() {
     let sdu = min_resource::consts::SDU;
     // `PKT-F12b`: the anchor of the cut is OUR Link budget, not RNS's 431.
     // The property is pinned by `min-resource`; here the number is needed only as an input.
-    assert_eq!(sdu, min_packet::mtu::LINK_MDU, "SDU Resource'а");
+    assert_eq!(sdu, min_packet::mtu::LINK_MDU, "the Resource SDU");
 
     // A 1 KB text — an ordinary message, for which everything is built.
     let app_1k = 1024 + 412;
@@ -161,7 +164,7 @@ fn resource_parts_per_class_are_measured() {
             parts_needed(c6, sdu),
         ),
         (4, 5, 4),
-        "частей Resource'а: app-msg 1 КБ / Welcome@6 / Commit@6",
+        "Resource parts: app-msg 1 KB / Welcome@6 / Commit@6",
     );
 
     // The order of magnitude: the cut is needed for units of parts, not hundreds.
@@ -170,7 +173,7 @@ fn resource_parts_per_class_are_measured() {
     // lives only on top of a Link, and the group path does not bring up Links.
     assert!(
         parts_needed(w6, sdu) < 10,
-        "нарезка укладывается в единицы частей",
+        "the split fits into the units of parts",
     );
 }
 
@@ -214,7 +217,7 @@ fn group_meta_frag_overhead_is_measured() {
     let lo_big = frag_wire_len(200, 0, 1) - 200;
     assert_eq!(
         lo_small, lo_big,
-        "накладные фрагмента не зависят от длины чанка внутри класса"
+        "fragment overheads do not depend on the chunk length within the class"
     );
 
     // The same chunk, but `index`/`total` at 127 and at 255: one byte for each
@@ -224,13 +227,13 @@ fn group_meta_frag_overhead_is_measured() {
     assert_eq!(
         (lo_big, mid, hi),
         (273, 275, 277),
-        "накладные фрагмента на проводе: малые / u8-большие / u16 index+total",
+        "fragment overheads on the wire: small / u8-large / u16 index+total",
     );
     // Of these, 108 B are the packet header and the v3 envelope, the rest LXMF wrapping.
     assert_eq!(
         hi - mtu::HEADER_MINSIZE_SINGLE - mtu::SINGLE_ENVELOPE_OVERHEAD,
         169,
-        "LXMF-обвязка фрагмента (число, из которого выведен чанк)",
+        "LXMF fragment wrapper (the number the chunk is derived from)",
     );
 }
 
@@ -246,7 +249,7 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
     let chunk = min_node::GROUP_META_FRAG_CHUNK_BYTES;
     assert_eq!(
         chunk, 198,
-        "чанк нарезки (замер 2026-10-01, u16-индекс, конверт v3)"
+        "split chunk (measured 2026-10-01, u16 index, envelope v3)"
     );
 
     // The worst case for indexing — we measure with it, and it is also the longest.
@@ -256,12 +259,11 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
     assert_eq!(
         at,
         mtu::ORIGINATOR_WIRE_MAX,
-        "фрагмент с полным чанком обязан лечь ровно в бюджет",
+        "a fragment with a full chunk must fit exactly in the budget",
     );
     assert!(
         over > mtu::ORIGINATOR_WIRE_MAX,
-        "чанк на байт длиннее ({over} Б) обязан вылезти за {} — иначе бюджет \
-         недобран",
+        "a chunk one byte longer ({over} B) must exceed {} — otherwise the budget is under-filled",
         mtu::ORIGINATOR_WIRE_MAX,
     );
 
@@ -276,12 +278,12 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
     assert_eq!(
         (parts_needed(w6, chunk), parts_needed(c6, chunk)),
         (10, 7),
-        "частей нарезки: Welcome@6 / Commit@6",
+        "split parts: Welcome@6 / Commit@6",
     );
     // The measured classes are two orders of magnitude below the parts ceiling.
     assert!(
         parts_needed(w6, chunk) < min_node::MAX_GROUP_META_FRAG_PARTS,
-        "нарезка обязана укладываться в потолок частей",
+        "the split must fit the parts ceiling",
     );
 }
 
@@ -317,7 +319,7 @@ fn carried_caps_fit_the_segmented_carrier() {
         &commit,
         &[dest; min_lxmf::WELCOME_FORWARDERS],
     )
-    .expect("сборщик обязан выпускать залп РОВНО на своих потолках");
+    .expect("the assembler must emit the burst EXACTLY at its own ceilings");
 
     // The burst overhead over the two artifacts — a measurement, not arithmetic.
     let overhead = signed.len() - welcome.len() - commit.len();
@@ -329,14 +331,17 @@ fn carried_caps_fit_the_segmented_carrier() {
     );
     // 220, not 218: a Welcome at the ceiling is longer than 65 535 B and sits in bin32.
     // TASK-234: +74 B of the forwarder list (3 × 24 B in one bin).
-    assert_eq!(overhead, 294, "накладные залпа над Welcome+Commit (замер)");
+    assert_eq!(
+        overhead, 294,
+        "burst overheads over Welcome+Commit (measured)"
+    );
 
     // One part goes to parity — and that is what we add to the data.
     let parts = parts_needed(signed.len(), min_node::GROUP_META_FRAG_CHUNK_BYTES) + 1;
     assert!(
         parts <= min_node::MAX_GROUP_META_FRAG_PARTS,
-        "залп на потолках режется на {parts} частей при потолке {} — сборщик \
-         выпускает то, что носитель не увезёт",
+        "the burst at the ceilings is split into {parts} parts at ceiling {} — the assembler emits \
+         what the carrier cannot carry",
         min_node::MAX_GROUP_META_FRAG_PARTS,
     );
     // The margin is named by a number: a silent 'fits just barely' and 'fits with margin'
@@ -344,6 +349,6 @@ fn carried_caps_fit_the_segmented_carrier() {
     assert_eq!(
         (parts, min_node::MAX_GROUP_META_FRAG_PARTS - parts),
         (913, 111),
-        "частей у залпа на потолках и запас до потолка индекса",
+        "burst parts at the ceilings and the margin to the index ceiling",
     );
 }

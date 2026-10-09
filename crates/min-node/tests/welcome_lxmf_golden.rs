@@ -54,7 +54,7 @@ fn welcome_roundtrip_with_real_welcome_bytes() {
     // extensions that inflate the Welcome framing.
     assert!(
         !welcome_bytes.is_empty() && (welcome_bytes.len() as u64) <= MAX_WELCOME_BYTES,
-        "real MLS Welcome ({} байт) должно поместиться в cap ({})",
+        "real MLS Welcome ({} B) must fit within the cap ({})",
         welcome_bytes.len(),
         MAX_WELCOME_BYTES,
     );
@@ -65,8 +65,8 @@ fn welcome_roundtrip_with_real_welcome_bytes() {
     verify(&parsed, &alice.public(), &wire).expect("alice sig verifies");
 
     // The plaintext fields are empty (the welcome travels in fields[0xFD], not in content).
-    assert!(parsed.title.is_empty(), "title пусто");
-    assert!(parsed.content.is_empty(), "content пусто");
+    assert!(parsed.title.is_empty(), "title is empty");
+    assert!(parsed.content.is_empty(), "content is empty");
     assert!(!parsed.kp_request);
     assert!(parsed.kp_response.is_none());
     assert!(parsed.mls_commit.is_none());
@@ -89,7 +89,7 @@ fn welcome_signed_part_covers_field() {
     // the last byte = the last byte of the payload = certainly inside min:mls_welcome.
     let last_idx = wire.len() - 1;
     wire[last_idx] ^= 0x01;
-    let parsed = parse(&wire).expect("parse не падает (forward-compat)");
+    let parsed = parse(&wire).expect("parse does not fail (forward-compat)");
     assert!(
         verify(&parsed, &alice.public(), &wire).is_err(),
         "tampered wire → verify FAIL (signed_part covers welcome payload)",
@@ -122,6 +122,6 @@ fn builds_without_welcome_remain_byte_identical() {
     let wire = build(&alice, bob_dest, 1.0, b"hello");
     assert!(
         !wire.windows(15).any(|s| s == b"min:mls_welcome"),
-        "regular build() не должен включать min:mls_welcome",
+        "regular build() must not include min:mls_welcome",
     );
 }

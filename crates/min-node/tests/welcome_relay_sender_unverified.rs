@@ -135,11 +135,11 @@ async fn a_stranger_can_drive_a_members_relay() {
         &mut Default::default(),
     )
     .await;
-    assert!(handled, "relay-арм обязан поглотить событие");
+    assert!(handled, "the relay arm must absorb the event");
 
     let n = *sent.lock().unwrap();
     assert_eq!(
         n, 1,
-        "число пересылок по требованию постороннего (ожидание свидетеля — 1)",
+        "the number of forwards on a stranger's request (expected witness count — 1)",
     );
 }

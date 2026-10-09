@@ -89,16 +89,16 @@ fn group_app_msg_wire_overhead_is_measured() {
     // The overheads over the ciphertext are constant within their msgpack class.
     assert_eq!(
         ovh_small, ovh_lo,
-        "bin8-класс: накладные не зависят от длины"
+        "bin8 class: overheads do not depend on length"
     );
     assert_eq!(
         ovh_hi, ovh_large,
-        "bin16-класс: накладные не зависят от длины"
+        "bin16 class: overheads do not depend on length"
     );
     assert_eq!(
         ovh_hi,
         ovh_lo + 1,
-        "переход bin8→bin16 стоит ровно 1 байт префикса",
+        "the bin8→bin16 transition costs exactly 1 B of prefix",
     );
 
     // The breakdown without remainder: header + identity-envelope + LXMF-header +
@@ -113,12 +113,12 @@ fn group_app_msg_wire_overhead_is_measured() {
             LXMF_HEADER_LEN
         ),
         (27, 81, 112),
-        "составные части накладных",
+        "components of the overheads",
     );
     assert_eq!(
         ovh_lo,
         named + msgpack_frame,
-        "накладные раскладываются без остатка",
+        "the overheads add up with no remainder",
     );
 
     // The nail of the measurement: concrete numbers. If they shift, the conclusion
@@ -126,9 +126,9 @@ fn group_app_msg_wire_overhead_is_measured() {
     assert_eq!(
         (ovh_lo, ovh_hi),
         (275, 276),
-        "накладные над ШИФРОТЕКСТОМ (bin8 / bin16)",
+        "overheads over the CIPHERTEXT (bin8 / bin16)",
     );
-    assert_eq!(msgpack_frame, 55, "msgpack-каркас fields[0xFD]+group_id");
+    assert_eq!(msgpack_frame, 55, "msgpack frame fields[0xFD]+group_id");
 }
 
 /// The rule 'text + overhead': is it confirmed, and at what length.
@@ -147,17 +147,17 @@ fn plaintext_to_wire_rule_is_measured() {
 
     assert_eq!(
         rule_low, 429,
-        "«text + 429» верно для КОРОТКОГО текста (ct ≤ 255 ⇒ bin8)",
+        "\"text + 429\" holds for a SHORT text (ct ≤ 255 ⇒ bin8)",
     );
     assert_eq!(
         rule_high, 431,
-        "для длинного текста правило даёт 431, а не 429 — расхождение реально",
+        "for a long text the rule gives 431, not 429 — the divergence is real",
     );
 
     // 'hello mesh' (10 B): 431 B up to envelope v3, 422 B up to the header; the header of
     // `group_wire_size_gate.rs` once claimed 432.
     let hello_mesh = 10 + rule_low;
-    assert_eq!(hello_mesh, 439, "«hello mesh» = 439 Б на проводе");
+    assert_eq!(hello_mesh, 439, "\"hello mesh\" = 439 B on the wire");
 }
 
 /// The ceiling of open text that still travels in ONE packet, and how much room
@@ -175,7 +175,7 @@ fn single_packet_text_budget_is_measured() {
     let max_text = budget - per_msg;
     assert_eq!(
         max_text, 46,
-        "потолок текста в одном пакете — 46 байт (54 до конверта v3, 63 до заголовка TASK-170)",
+        "text ceiling in one packet — 46 B (54 before envelope v3, 63 before the TASK-170 header)",
     );
 
     // The check is not by arithmetic but by assembly: 46 B of text fit, 47 do not.
@@ -184,11 +184,11 @@ fn single_packet_text_budget_is_measured() {
         wire_len_for_ciphertext(max_text + 1 + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN);
     assert!(
         mtu::ensure_relayable(&vec![0u8; fits]).is_ok(),
-        "{max_text} Б текста ({fits} Б wire) обязаны влезать в бюджет",
+        "{max_text} B of text ({fits} B wire) must fit the budget",
     );
     assert!(
         mtu::ensure_relayable(&vec![0u8; overflows]).is_err(),
-        "{} Б текста ({overflows} Б wire) обязаны выходить за бюджет",
+        "{} B of text ({overflows} B wire) must exceed the budget",
         max_text + 1,
     );
 
@@ -197,6 +197,6 @@ fn single_packet_text_budget_is_measured() {
     // (LoRa/RNode, hard MTU 500), and not a cosmetic issue.
     assert!(
         max_text < 100,
-        "потолок текста ниже 100 Б ⇒ обычное сообщение НЕ помещается",
+        "text ceiling below 100 B ⇒ a regular message does NOT fit",
     );
 }
