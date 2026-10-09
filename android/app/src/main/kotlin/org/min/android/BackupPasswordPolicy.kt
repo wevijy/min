@@ -2,24 +2,24 @@
 package org.min.android
 
 /**
- * IDEXPORT #3 — политика backup-пароля. Чистые функции, plain-JVM
- * unit-тестируемо (как [RecoveryPasswordPolicy]/[AppLockCrypto]).
+ * IDEXPORT #3 — backup password policy. Pure functions, plain-JVM
+ * unit-testable (like [RecoveryPasswordPolicy]/[AppLockCrypto]).
  *
- * Порог = **≥12 символов И ≥2 из 4 классов** — ослаблен с ≥14/≥3 по
- * решению автора 2026-08-18 («можно 12 или 14»), взят меньший ради
- * запоминаемости. В AND-gate копию открывает пара «пароль + мнемоника», и
- * когда мнемоника у атакующего уже есть, вся стойкость держится на пароле;
- * замер пола политики — в docblock `ensure_strong_backup_passphrase`
- * (defense-in-depth: UI пре-валидация + Rust финальная проверка).
+ * Threshold = **≥12 characters AND ≥2 of 4 classes**, relaxed from ≥14/≥3 by the
+ * decision of 2026-08-18 ("12 or 14"); the smaller one was taken for the sake of
+ * memorability. In the AND gate, the copy is opened by the pair "password + mnemonic", and
+ * when the attacker already has the mnemonic, all the strength rests on the password;
+ * the measurement of the policy floor is in the docblock of `ensure_strong_backup_passphrase`
+ * (defense in depth: UI pre-validation + final check in Rust).
  *
- * Счётчик классов — слабый инструмент, и замер это показал: «Пароль123!»
- * его проходит, а стоит ≈10 минут перебора на ферме; четыре слова подряд
- * держатся 191 год, но одними строчными правилу не удовлетворяют. Поэтому
- * подсказка зовёт набирать СЛОВА, а требование классов **снимается с
- * длины 20** ([MIN_LEN_WAIVES_CLASSES]) — порог отсекает трёхсловные фразы
- * (~16 символов) и пропускает четырёхсловные. Зеркалит Rust-guard
- * `min_ffi::ensure_strong_backup_passphrase`. zxcvbn НЕ тянем; частое
- * слово, добитое цифрами до пола, отвергается по [COMMON_ROOTS].
+ * The class count is a weak tool, and the measurement showed it: "Password123!"
+ * passes it, yet it costs ≈10 minutes of brute force on a farm; four words in a row
+ * hold for 191 years, but lowercase-only words do not satisfy the rule. So the
+ * hint asks users to type WORDS, and the class requirement is **waived at length
+ * 20** ([MIN_LEN_WAIVES_CLASSES]) — the threshold rejects three-word phrases
+ * (~16 characters) and lets four-word phrases through. It mirrors the Rust guard
+ * `min_ffi::ensure_strong_backup_passphrase`. zxcvbn is NOT pulled in; a common
+ * word padded with digits up to the floor is rejected by [COMMON_ROOTS].
  */
 object BackupPasswordPolicy {
     const val MIN_LEN = 12
@@ -86,7 +86,7 @@ object BackupPasswordPolicy {
         return listOf(lower, upper, digit, other).count { it }
     }
 
-    /** `true` = пароль удовлетворяет политике #3 (длина И разнообразие). */
+    /** `true` = the password satisfies policy #3 (length AND variety). */
     fun isValid(pw: String): Boolean =
         pw.length >= MIN_LEN &&
             (classesOf(pw) >= MIN_CLASSES || pw.length >= MIN_LEN_WAIVES_CLASSES) &&

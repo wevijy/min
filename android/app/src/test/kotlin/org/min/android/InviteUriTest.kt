@@ -8,8 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private const val GID = "a2d4c853122c0d90ec4c6212a1b660d3"
-// WIDTH-DRIFT S2: inviter — АДРЕС, ширина из AddressWidth (не литерал).
-// GID выше — MLS group_id произвольной длины, к ширине адреса не привязан.
+// WIDTH-DRIFT S2: the inviter is an ADDRESS; its width comes from AddressWidth (not a literal).
+// GID above is an MLS group_id of arbitrary length; it is not tied to the address width.
 private val INVITER = addrHex("cd20711c21e5be5fd6535779f1c3664a")
 private const val KEY = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 private const val TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -82,17 +82,17 @@ class InviteUriTest {
 
     @Test
     fun rejects_inviter_of_wrong_width() {
-        // WIDTH-DRIFT S1: ровно этот путь был сломан — inviter настоящей
-        // ширины отвергался, потому что ContactHash ждал старую.
+        // WIDTH-DRIFT S1: exactly this path was broken: an inviter of the real
+        // width was rejected, because ContactHash expected the old one.
         assertNull(InviteUri.parse(url(inviter = INVITER.dropLast(2))))
         assertNull(InviteUri.parse(url(inviter = INVITER + "aa")))
     }
 
-    // ===== GROUP-FABRICATED-IN-OWNERS-NAME: рука Q6 =====
+    // ===== GROUP-FABRICATED-IN-OWNERS-NAME: hand Q6 =====
 
     /**
-     * Старый QR — без `key`. Разбираться перестал: вступать по нему значило бы
-     * вступать без сверки ключа подписи, то есть ровно то, что лечится.
+     * An old QR without `key`. Parsing stopped working for it: joining by it would mean
+     * joining without verifying the signing key, which is exactly what this fixes.
      */
     @Test
     fun rejects_missing_key() {
@@ -115,8 +115,8 @@ class InviteUriTest {
     }
 
     /**
-     * Отказ [InviteUri.parse] на старом QR обязан быть отличим от «это вообще
-     * не наш QR»: иначе человек прочтёт сообщение про адрес контакта.
+     * A refusal by [InviteUri.parse] on an old QR must be distinguishable from "this is not
+     * our QR at all": otherwise the person would read a message about a contact address.
      */
     @Test
     fun a_keyless_invite_is_still_recognised_as_an_invite() {
@@ -125,7 +125,7 @@ class InviteUriTest {
         assertTrue(InviteUri.looksLikeInvite(stale))
         assertFalse(InviteUri.looksLikeInvite("min://contact?hash=$INVITER"))
         assertFalse(InviteUri.looksLikeInvite("just some text"))
-        // Положительный контроль: разобравшееся приглашение — тоже приглашение.
+        // Positive control: an invitation that was parsed is also an invitation.
         assertTrue(InviteUri.looksLikeInvite(url()))
     }
 
@@ -136,16 +136,16 @@ class InviteUriTest {
     }
 
     /**
-     * `GROUP-FABRICATED-IN-OWNERS-NAME`: длина URI — это вход руки Q8b
-     * ([InviteQrVersionTest]), и считать её там по тем же литералам значило бы
-     * проверить прибор им самим. Здесь она снимается со СБОРЩИКА.
+     * `GROUP-FABRICATED-IN-OWNERS-NAME`: the URI length is an input of hand Q8b
+     * ([InviteQrVersionTest]), and computing it there from the same literals would mean
+     * checking the instrument by itself. Here it is measured from the BUILDER.
      *
-     * 177 → 246 символов: `&key=` (5) плюс 64 hex.
+     * 177 → 246 characters: `&key=` (5) plus 64 hex.
      */
     @Test
     fun the_built_url_is_246_characters() {
         assertEquals(246, InviteUri.build(GID, INVITER, KEY, TOKEN).length)
-        // Контроль: без `key` тот же сборщик давал 177.
+        // Control: without `key` the same builder produced 177.
         assertEquals(177, InviteUri.build(GID, INVITER, KEY, TOKEN).length - "&key=$KEY".length)
     }
 }

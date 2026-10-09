@@ -9,13 +9,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `BACKUP-IMPORT-CAP-EXCEEDS-DEVICE-MEMORY` — потолок импорта выводится из
- * кучи, а не из литерала.
+ * `BACKUP-IMPORT-CAP-EXCEEDS-DEVICE-MEMORY` — the import cap is derived from the
+ * heap, not from a literal.
  *
- * Литерал-трипвайр здесь намеренный: тест, привязанный к константе по имени,
- * следует за ней и от смены значения не краснеет
- * — он сверяет константу с ней же. Поэтому ожидания
- * записаны числами.
+ * A literal tripwire here is deliberate: a test bound to the constant by name
+ * follows it and does not turn red when the value changes
+ * — it compares the constant with itself. That is why the expectations are
+ * written as numbers.
  */
 class BackupCapTest {
 
@@ -23,7 +23,7 @@ class BackupCapTest {
 
     @Test
     fun cap_is_an_eighth_of_the_heap_in_the_ordinary_range() {
-        // Литералы, не константы: 192 МиБ кучи → 24 МиБ потолка.
+        // Literals, not constants: 192 MiB heap → 24 MiB cap.
         assertEquals(24 * mib, backupCapBytes(192 * mib))
         assertEquals(32 * mib, backupCapBytes(256 * mib))
     }
@@ -42,8 +42,8 @@ class BackupCapTest {
 
     @Test
     fun the_old_flat_cap_is_no_longer_reachable_on_any_heap() {
-        // Ровно тот дефект, который закрывается: 256 МиБ не выдаётся никогда,
-        // и на реальных кучах Android потолок ниже самой кучи с запасом.
+        // Exactly the defect this closes: 256 MiB is never granted,
+        // and on real Android heaps the cap stays below the heap itself, with headroom.
         val heaps = listOf(64L, 128, 192, 256, 384, 512, 1024, 4096).map { it * mib }
         var considered = 0
         for (heap in heaps) {
@@ -81,8 +81,8 @@ class BackupCapTest {
 
     @Test
     fun read_capped_refuses_a_file_that_would_not_fit_the_heap() {
-        // До правки поток в 100 МиБ проходил потолок 256 МиБ и убивал процесс
-        // на устройстве с кучей 192 МиБ. Теперь его отвергает сам потолок.
+        // Before the fix, a 100 MiB stream passed the 256 MiB cap and killed the process
+        // on a device with a 192 MiB heap. Now the cap itself rejects it.
         val cap = backupCapBytes(192 * mib)
         val oversized = object : java.io.InputStream() {
             var left = 100L * mib

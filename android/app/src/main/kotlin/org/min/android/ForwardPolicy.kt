@@ -2,25 +2,25 @@
 package org.min.android
 
 /**
- * FWD-POLICY, единица 15 («запрет пересылки из чата»): можно ли вынести
- * сообщение за пределы чата.
+ * FWD-POLICY, unit 15 ("no forwarding out of a chat"): whether a message may be moved
+ * outside the chat.
  *
- * Пересылки в Min нет вовсе — ни пункта «Переслать», ни копирования текста,
- * ни экспорта вложения (проверено по всем трём экранам переписки). Ровно
- * одно действие копирует сообщение за пределы чата: «Сохранить в избранное»,
- * заведённое единицей 12 этого же цикла. Оно и есть предмет политики; когда
- * появится настоящая пересылка, она обязана спрашивать здесь же.
+ * Min has no forwarding at all: no "Forward" item, no text copying, and no attachment
+ * export (checked on all three conversation screens). Exactly one action copies a
+ * message outside the chat: "Save to favourites", added in unit 12 of this cycle. It
+ * is the subject of the policy. When real forwarding appears,
+ * it must ask here too.
  *
- * Решение вынесено в чистую функцию по той же причине, что и в единице 14:
- * гейт внутри composable нечем измерить.
+ * The decision is a pure function for the same reason as in unit 14:
+ * a gate inside a composable cannot be measured.
  */
 
 /**
- * Доступно ли действие «вынести сообщение из чата» (сегодня — «Сохранить в
- * избранное»).
+ * Whether the action "move message out of the chat" is available (today: "Save to
+ * favourites").
  *
- * @param mine своё сообщение (просьба собеседника не про него)
- * @param peerAskedNoForward собеседник прислал `min:nofwd = true`
+ * @param mine the user's own message (the peer's request does not apply to it)
+ * @param peerAskedNoForward the peer sent `min:nofwd = true`
  */
 fun saveOutOfChatAllowed(mine: Boolean, peerAskedNoForward: Boolean): Boolean =
     mine || !peerAskedNoForward

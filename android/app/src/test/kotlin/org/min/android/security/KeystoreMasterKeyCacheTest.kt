@@ -12,19 +12,19 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 /**
- * `UI-EVENT-REDUCE-BLOCKS-MAIN-ON-KEYSTORE` — сколько раз мы лезем в
+ * `UI-EVENT-REDUCE-BLOCKS-MAIN-ON-KEYSTORE` — how many times we reach into
  * `AndroidKeyStore`.
  *
- * Каждый seal/unseal открывал хранилище заново, а редьюсер делает их пачками
- * на главном потоке (`refreshGroups` — 3 на группу, `nameFor()` — до двух на
- * входящее сообщение). Само хранилище в plain-JVM недоступно, поэтому здесь
- * проверяется шов кэша: загрузчик обязан быть позван **один раз на alias**.
+ * Each seal/unseal reopened the store, and the reducer does them in batches
+ * on the main thread (`refreshGroups` — 3 per group, `nameFor()` — up to two per
+ * incoming message). The store itself is unavailable in plain JVM, so here we
+ * check the cache seam: the loader must be called **once per alias**.
  */
 class KeystoreMasterKeyCacheTest {
 
     private fun key(seed: Byte): SecretKey = SecretKeySpec(ByteArray(32) { seed }, "AES")
 
-    /** Каждый тест — свой alias: кэш процесс-глобален по построению. */
+    /** Each test gets its own alias: the cache is process-global by construction. */
     private fun alias(name: String) = "test_${name}_${System.nanoTime()}"
 
     @Test
@@ -40,8 +40,8 @@ class KeystoreMasterKeyCacheTest {
 
     @Test
     fun different_aliases_stay_isolated() {
-        // Key-isolation по доменам (app-lock / sealed prefs / device-DEK) —
-        // осознанная политика, кэш её ломать не имеет права.
+        // Key isolation by domain (app-lock / sealed prefs / device DEK) is
+        // a deliberate policy; the cache has no right to break it.
         val one = alias("iso_one")
         val two = alias("iso_two")
         val kOne = cachedMasterKey(one) { key(1) }
@@ -57,7 +57,7 @@ class KeystoreMasterKeyCacheTest {
 
     @Test
     fun concurrent_callers_all_get_the_same_handle() {
-        // Редьюсер и композиция читают запечатанное с разных потоков.
+        // The reducer and composition read sealed data from different threads.
         val a = alias("race")
         val threads = 8
         val pool = Executors.newFixedThreadPool(threads)
