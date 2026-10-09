@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Единый event-loop `node_loop<T: Transport>` для всех транспортов.
+//! The single event loop `node_loop<T: Transport>` for all transports.
 //!
-//! Заменяет дублированные `run_server` (TCP) и `run_auto` (AutoInterface multicast)
-//! в `min-cli`. Новые транспорты (BLE в Шаге 6) добавляют только impl `Transport`.
+//! Replaces the duplicated `run_server` (TCP) and `run_auto` (AutoInterface multicast)
+//! in `min-cli`. New transports (BLE in Step 6) add only an impl of `Transport`.
 
 use min_identity::ADDRESS_LEN;
 use std::collections::{HashMap, HashSet};
@@ -85,8 +85,8 @@ use ticks::{
     on_resource_watchdog, on_secure_flush, on_sync_debt, on_watchdog,
 };
 
-/// Один waiter за path-разрешением: пост канала ждёт, пока разрешится
-/// общий destination (Phase 3b plan, Risk #2).
+/// One waiter on path resolution: a channel post waits until
+/// the shared destination resolves (Phase 3b plan, Risk #2).
 struct PathWaiter {
     send_id: String,
     outbox_id: i64,
@@ -95,23 +95,23 @@ struct PathWaiter {
     post: Vec<u8>,
 }
 
-/// PQ-BODY-1 P1b: 1-1 LXMF-сообщение, ждущее Established secure-MLS сессии
-/// (флип дефолта: тело 1-1 идёт через secure, НЕ opportunistic). Держим
-/// plaintext-параметры in-memory — MLS-ct нельзя персистить для replay
-/// (ratchet advance per encrypt). `outbox_id` = строка с ПУСТЫМ payload,
-/// promoted в `in_flight` (durability + UI-история); на рестарт startup-
-/// replay видит empty payload → `mark_dead` (fail-closed: НИКОГДА не
-/// уходит opportunistic). Флашится в [`SECURE_FLUSH_TICK_MS`]-тике когда
+/// PQ-BODY-1 P1b: a 1-1 LXMF message waiting for an Established secure MLS session
+/// (default flip: the 1-1 body goes via secure, NOT opportunistic). We keep the
+/// plaintext parameters in memory — MLS ciphertext cannot be persisted for replay
+/// (ratchet advance per encrypt). `outbox_id` = a row with an EMPTY payload,
+/// promoted to `in_flight` (durability + UI history); on restart the startup
+/// replay sees an empty payload → `mark_dead` (fail-closed: it NEVER goes out
+/// opportunistically). It is flushed on the [`SECURE_FLUSH_TICK_MS`] tick when
 /// `is_established`; establish-timeout ([`SECURE_SEND_ESTABLISH_TTL`]) →
 /// `Failed` + outbox `mark_dead`.
-/// `NODE-HELPERS-TAKE-TOO-MANY-ARGUMENTS`: тело исходящего 1-1 сообщения в том
-/// виде, в каком оно приходит из командного слоя. Восемь полей ехали россыпью
-/// через три сигнатуры подряд и всегда вместе — здесь они один аргумент.
+/// `NODE-HELPERS-TAKE-TOO-MANY-ARGUMENTS`: the body of an outgoing 1-1 message in the
+/// form in which it arrives from the command layer. Eight fields travelled scattered
+/// through three signatures in a row and always together — here they are one argument.
 ///
-/// Это НЕ клон [`PendingSecureSend`], хотя множества полей пересекаются:
-/// у той нет адресата (он ключ карты очереди), зато есть состояние очереди
-/// (`outbox_id`, `enqueued_at`, `wire_ts`), которого у запроса ещё нет и быть
-/// не может — строка очереди заводится позже самого запроса.
+/// This is NOT a clone of [`PendingSecureSend`], although the sets of fields overlap:
+/// that one has no addressee (it is the key of the queue map), but it has queue state
+/// (`outbox_id`, `enqueued_at`, `wire_ts`) that the request does not yet have and cannot
+/// have — the queue row is created after the request itself.
 struct SendRequest {
     send_id: String,
     recipient_hash: [u8; ADDRESS_LEN],
@@ -133,175 +133,175 @@ struct PendingSecureSend {
     image: Option<(String, Vec<u8>)>,
     files: Vec<(String, Vec<u8>)>,
     enqueued_at: tokio::time::Instant,
-    /// MSGR-DELIVERY: LXMF wire-timestamp, зафиксированный при постановке в
-    /// очередь. Тот же самый используется при КАЖДОЙ попытке отправки —
-    /// иначе повтор строил бы другой wire, с другим хэшем, и ACK на прежний
-    /// уже не нашёл бы строку. Он же ложится в `lxmf_timestamp_f64`
-    /// (cursor отметок о прочтении).
+    /// MSGR-DELIVERY: the LXMF wire timestamp fixed when enqueued. The same one is used
+    /// on EVERY send attempt — otherwise a retry would build a different wire, with another hash,
+    /// and the ACK for the earlier one would no longer find the row. It also goes into
+    /// `lxmf_timestamp_f64`
+    /// (the read-receipt cursor).
     wire_ts: f64,
 }
 
-/// Pending path-разрешение для одного destination. Phase 3d: несколько
-/// конкурентных `send_lxmf` на ОДИН неизвестный dest разделяют одну
-/// path-резолюцию — единый in-flight PathRequest и общий retry-clock.
-/// Присоединение нового waiter'а НЕ ре-broadcast'ит PR и НЕ сбрасывает
-/// `attempt`/`phase` (иначе второй send затирал бы первого — баг до 3d).
+/// A pending path resolution for one destination. Phase 3d: several concurrent
+/// `send_lxmf` calls to ONE unknown dest share one path
+/// resolution — a single in-flight PathRequest and a shared retry clock.
+/// Attaching a new waiter does NOT re-broadcast the PR and does NOT reset
+/// `attempt`/`phase` (otherwise the second send would overwrite the first — a bug before 3d).
 struct PendingResolve {
     waiters: Vec<PathWaiter>,
-    /// Номер текущей попытки (0-индекс). На retry инкрементируется до отправки.
+    /// Number of the current attempt (0-indexed). Incremented on retry before sending.
     attempt: u32,
     phase: PathPhase,
 }
 
-/// Фаза `PendingResolve`. Каждая фаза несёт момент следующего действия таймера —
-/// state-machine не нуждается в отдельных полях `last_sent_at`.
+/// The `PendingResolve` phase. Each phase carries the moment of the timer's next action —
+/// the state machine does not need separate `last_sent_at` fields.
 enum PathPhase {
-    /// PathRequest отправлен, ждём AnnounceReceived до `deadline`.
+    /// PathRequest sent, waiting for AnnounceReceived until `deadline`.
     AwaitingResponse { deadline: tokio::time::Instant },
-    /// Предыдущий PR истёк, ждём `retry_at` перед следующей попыткой.
+    /// The previous PR expired, waiting for `retry_at` before the next attempt.
     Grace { retry_at: tokio::time::Instant },
 }
 
-/// `PKT-F10d` **G1**: Link к propagation-ноде, поднятый КЛИЕНТОМ ради
-/// «забери мою почту».
+/// `PKT-F10d` **G1**: a Link to a propagation node, brought up by the CLIENT in order to
+/// "fetch my mail".
 ///
-/// `PKT-F10d` **G1**: незакрытый запрос на живом sync-Link'е (минимальный
-/// `outstanding_requests`, теперь и с таймаутом — см. `response_wait`).
+/// `PKT-F10d` **G1**: an open request on a live sync Link (a minimal
+/// `outstanding_requests`, now with a timeout too — see `response_wait`).
 ///
-/// Один слот, а не карта: синк строго последователен — список, потом тела.
-/// Ответ с чужим `request_id` отбрасывается, иначе поздний ответ на прошлый
-/// запрос перезапустил бы фазу.
+/// One slot, not a map: the sync is strictly sequential — the list, then the bodies.
+/// A response with a foreign `request_id` is discarded, otherwise a late response to an earlier
+/// request would restart the phase.
 struct SyncLinkState {
     my_dest: [u8; ADDRESS_LEN],
-    /// `request_id` запроса, ответ на который ждём.
+    /// `request_id` of the request whose response we are waiting for.
     awaiting: [u8; min_packet::request::TRUNCATED_HASH_LEN],
-    /// `PKT-F10d-G1-SYNC-NO-TIMEOUT`: когда [`Self::awaiting`] ушёл в эфир.
-    /// Обновляется на каждой фазе (список → тела): синк последователен, и
-    /// ждём мы всегда ровно один незакрытый запрос.
+    /// `PKT-F10d-G1-SYNC-NO-TIMEOUT`: when [`Self::awaiting`] went out on the air.
+    /// Updated on each phase (list → bodies): the sync is sequential, and we always
+    /// wait for exactly one open request.
     awaiting_since: tokio::time::Instant,
-    /// `PKT-F10d-G1-SYNC-NO-TIMEOUT`: сколько ждать ответ, прежде чем сказать
+    /// `PKT-F10d-G1-SYNC-NO-TIMEOUT`: how long to wait for the response before declaring
     /// `Failed`.
     ///
-    /// Величина — та же, что ждали апгрейда Link'а к этой же ноде
-    /// (`link_budget::link_proof_wait`): расстояние то же, а ответ на
-    /// REQUEST — тот же round-trip, только по уже поднятому Link'у. Новой константы
-    /// здесь заводить не из чего — измерять её нечем, а выдуманное число
-    /// разошлось бы с окном LP при первом же изменении `PKT-F16`.
+    /// The value is the same as the one waited for the Link upgrade to this same node
+    /// (`link_budget::link_proof_wait`): the distance is the same, and the response to a
+    /// REQUEST is the same round trip, just over an already-open Link. A new constant
+    /// cannot be introduced here — there is nothing to measure it with, and an invented number
+    /// would diverge from the LP window at the first change of `PKT-F16`.
     response_wait: Duration,
-    /// `PKT-F10d-G1-SYNC-CAP`: `transient_id`, уже запрошенные в этом синке.
+    /// `PKT-F10d-G1-SYNC-CAP`: the `transient_id`s already requested in this sync.
     ///
-    /// Страницу сдвигает нода (она исключает то, что уже летит по Link'у), но
-    /// полагаться на это одного клиента нельзя: СТАРАЯ нода фильтра не знает и
-    /// на повторный `List` вернёт ту же страницу. Без этого множества клиент
-    /// запрашивал бы одни и те же тела по кругу; с ним раунд, не принёсший ни
-    /// одного нового id, честно завершает синк.
+    /// The node advances the page (it excludes what is already flying over the Link), but
+    /// one client cannot rely on this: an OLD node does not know the filter and
+    /// will return the same page on a repeated `List`. Without this set a client would
+    /// request the same bodies round after round; with it, a round that brought not a
+    /// single new id honestly ends the sync.
     requested: HashSet<[u8; crate::propagation_sync::TRANSIENT_ID_LEN]>,
-    /// Сколько страниц-ПРОДОЛЖЕНИЙ уже запрошено — против
-    /// [`crate::propagation_sync::MAX_SYNC_ROUNDS`]. Считается там, где
-    /// продолжение отправляется, а не там, где разбирается список: плечо
-    /// выбирается по `op` из ответа ноды, и счётчик, живущий в чужом плече,
-    /// нода могла бы не двигать вовсе.
+    /// How many CONTINUATION pages have been requested — against
+    /// [`crate::propagation_sync::MAX_SYNC_ROUNDS`]. It is counted where the continuation
+    /// is sent, not where the list is parsed: the arm is chosen by the `op` in the node's
+    /// response, and a counter living in a foreign arm
+    /// the node could not advance at all.
     list_rounds: u32,
-    /// Последняя страница пришла ПОЛНОЙ (`= MAX_SYNC_IDS`) ⇒ у ноды может быть
-    /// продолжение, и после тел стоит спросить ещё раз. Неполная страница —
-    /// «очередь кончилась», и лишний round-trip не нужен.
+    /// The last page came back FULL (`= MAX_SYNC_IDS`) ⇒ the node may have a continuation,
+    /// and after the bodies it is worth asking again. An incomplete page means
+    /// "the queue is exhausted", and an extra round trip is not needed.
     more_expected: bool,
-    /// `SYNC-IDENTIFY-RETRY`: последний ушедший в эфир `SyncRequest` — нужен,
-    /// чтобы при `SyncStatus::NoIdentity` повторить РОВНО ТОТ ЖЕ запрос, а не
-    /// переиграть синк с начала. `None` до первого [`send_sync_request`].
+    /// `SYNC-IDENTIFY-RETRY`: the last `SyncRequest` sent on the air — needed so that on
+    /// `SyncStatus::NoIdentity` exactly THE SAME request is repeated, rather than replaying
+    /// the sync from the start. `None` until the first [`send_sync_request`].
     last_request: Option<crate::propagation_sync::SyncRequest>,
-    /// `SYNC-IDENTIFY-RETRY`: LINKIDENTIFY уже переотправлялся один раз на
-    /// этом Link'е. Бьёт по потере САМОГО identify-пакета (нода ничего не
-    /// узнала), а не по повторному отказу уже узнавшей ноды — второй
-    /// `NoIdentity` после retry завершает синк `Failed`, как раньше.
+    /// `SYNC-IDENTIFY-RETRY`: LINKIDENTIFY has already been re-sent once on this
+    /// Link. It targets the loss of the identify packet ITSELF (the node learned nothing),
+    /// not a repeated refusal from a node that already knows us — a second
+    /// `NoIdentity` after the retry ends the sync as `Failed`, as before.
     identify_retried: bool,
 }
 
-/// R4b-integ: **пол** окна ожидания `LinkProof` для инициированного Link'а.
-/// Урок G1/G2 live_links — без GC ожидающие записи копились бы при
-/// недостижимом пире. Config-вынос = YAGNI (advisor).
+/// R4b-integ: the **floor** of the wait window for `LinkProof` for an initiated Link.
+/// Lesson of G1/G2 live_links — without GC the pending records would accumulate
+/// against an unreachable peer. A config extraction = YAGNI (advisor).
 ///
-/// `PKT-F16`: это больше не весь бюджет, а его нижняя граница. Фактическое
-/// окно считает [`crate::link_budget::link_proof_wait`] по расстоянию до
-/// адресата.
+/// `PKT-F16`: this is no longer the whole budget but its lower bound. The actual
+/// window is computed by [`crate::link_budget::link_proof_wait`] from the distance to the
+/// addressee.
 const RESOURCE_LINK_TTL_BASE: Duration = Duration::from_secs(10);
 
-/// A-S4c2: исходящий direct-Link инициирован под PQXDH→MLS handshake.
+/// A-S4c2: an outgoing direct Link initiated under the PQXDH→MLS handshake.
 struct PendingRatchetLink {
     pending: crate::link_initiator::PendingLink,
     peer_dest_hash: [u8; ADDRESS_LEN],
     created_at: tokio::time::Instant,
-    /// A-S1 S3c: `Some` ⇒ restore-mode (initiator держит persisted session,
-    /// LP→`restore_established` без BUNDLE). `None` ⇒ vanilla (BUNDLE handshake).
-    /// На RATCHET_LINK_TTL-expiry restore-pending fallback'ится на свежий
-    /// vanilla-init (responder не дал match → silent-drop → нет LP).
+    /// A-S1 S3c: `Some` ⇒ restore mode (the initiator holds a persisted session,
+    /// LP→`restore_established` without BUNDLE). `None` ⇒ vanilla (BUNDLE handshake).
+    /// On RATCHET_LINK_TTL expiry, restore-pending falls back to a fresh
+    /// vanilla init (the responder gave no match → silent drop → no LP).
     restore: Option<crate::client_channel::RatchetResume>,
     /// §16.5 D5: the key M2 is checked against on the LP's upgrade, read
     /// before the LR went out.
     key: min_ratchet::link_upgrade::ResponderKey,
-    /// SIM-FIND-9: wire-байты отправленного LR — для немедленного ре-send'а
-    /// по announce вернувшегося peer'а (иначе ждали RATCHET_LINK_TTL ≈ 9.3s
-    /// лага). Дубль LR безопасен: responder идемпотентен (SIM-FIND-4).
+    /// SIM-FIND-9: the wire bytes of the sent LR — for an immediate re-send
+    /// on the announce of the returning peer (otherwise we waited RATCHET_LINK_TTL ≈ 9.3s
+    /// of lag). A duplicate LR is safe: the responder is idempotent (SIM-FIND-4).
     lr_wire: Vec<u8>,
-    /// Когда LR уходил в эфир последний раз (init / announce-ре-send /
-    /// backoff-ретрансмит).
+    /// When the LR last went out on the air (init / announce re-send /
+    /// backoff retransmit).
     last_lr_sent: tokio::time::Instant,
-    /// SIM-FIND-6: сколько backoff-ретрансмитов уже сделано (см.
-    /// [`lr_retransmit_due`]). Announce-ре-send (SIM-FIND-9) НЕ инкрементит.
+    /// SIM-FIND-6: how many backoff retransmits have already been made (see
+    /// [`lr_retransmit_due`]). The announce re-send (SIM-FIND-9) does NOT increment.
     attempts: u32,
-    /// `PKT-F16`: сколько ждём LP именно этому адресату —
-    /// [`crate::link_budget::link_proof_wait`] от его расстояния в хопах.
+    /// `PKT-F16`: how long we wait for the LP from this addressee specifically —
+    /// [`crate::link_budget::link_proof_wait`] from its distance in hops.
     lp_wait: Duration,
 }
 
-/// A-S4c2: **пол** окна ожидания LP для ratchet-Link. Симметрично
-/// [`RESOURCE_LINK_TTL_BASE`], и по той же причине пол, а не весь бюджет
-/// (`PKT-F16`): фактическое окно — [`crate::link_budget::link_proof_wait`].
+/// A-S4c2: the **floor** of the LP wait window for a ratchet Link. Symmetric to
+/// [`RESOURCE_LINK_TTL_BASE`], and for the same reason a floor, not the whole budget
+/// (`PKT-F16`): the actual window is [`crate::link_budget::link_proof_wait`].
 const RATCHET_LINK_TTL_BASE: Duration = Duration::from_secs(10);
 
-/// SIM-FIND-9: минимальный зазор между announce-триггерными ре-send'ами
-/// одного in-flight LR (одна волна announce прилетает копиями через
-/// нескольких соседей — не спамим). ИНВАРИАНТ: строго БОЛЬШЕ
-/// `relay::SAME_HOPS_RELAY_GAP` (500ms), иначе relay-dedup съест ре-send
-/// (сторожит `same_hops_gap_is_under_shortest_retransmit`).
+/// SIM-FIND-9: the minimum gap between announce-triggered re-sends of one in-flight
+/// LR (a single wave of announces arrives as copies through several neighbours — we do
+/// not spam). INVARIANT: strictly MORE than `relay::SAME_HOPS_RELAY_GAP` (500ms),
+/// otherwise relay dedup would eat the re-send (guarded by
+/// `same_hops_gap_is_under_shortest_retransmit`).
 const LR_ANNOUNCE_RESEND_MIN_GAP: Duration = Duration::from_millis(600);
 
-/// ANNOUNCE-A5: сколько оппортунистических отправок держим на одного адресата,
-/// пока тянется его бандл. Первый контакт — это единицы сообщений (kp_req,
-/// Welcome, первое app-сообщение группы); потолок нужен, чтобы очередь не
-/// росла, если бандл так и не приедет.
+/// ANNOUNCE-A5: how many opportunistic sends we hold per addressee while
+/// its bundle is being fetched. The first contact is a handful of messages (kp_req,
+/// Welcome, the first app message of a group); the ceiling is needed so the queue does not
+/// grow if the bundle never arrives.
 pub const MAX_BLOCKED_SENDS_PER_PEER: usize = 8;
 
-/// `QUEUE-3`: скольких АДРЕСАТОВ одновременно держим в очереди придержанных.
+/// `QUEUE-3`: how many ADDRESSEES we hold in the queue of held messages simultaneously.
 ///
-/// Глубина на пира была ограничена с самого начала (`MAX_BLOCKED_SENDS_PER_PEER`),
-/// а число пиров — нет, то есть реальная граница карты была
-/// `8 × |адресатов| × размер кадра`. Тот же дефект, что `QUEUE-1`, этажом выше.
-/// Сюда попадают адресаты нашего собственного fan-out'а (roster, группа),
-/// поэтому 64 — это «две крупные группы разом», с запасом над замеренным
-/// потолком Welcome'а (~32 члена, `GROUP-WIRE-RESOURCE-CUT`).
+/// The depth per peer was bounded from the very start (`MAX_BLOCKED_SENDS_PER_PEER`),
+/// but the number of peers was not — so the real bound of the map was
+/// `8 × |addressees| × frame size`. The same defect as `QUEUE-1`, one floor up.
+/// The addressees of our own fan-out (roster, group) land here,
+/// so 64 is "two large groups at once", with margin over the measured
+/// ceiling of the Welcome (~32 members, `GROUP-WIRE-RESOURCE-CUT`).
 pub const MAX_BLOCKED_SEND_PEERS: usize = 64;
 
-/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: как часто двигатель придержанных ВХОДЯЩИХ
-/// перепроверяет, не приехала ли визитка отправителя.
+/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: how often the engine of held INCOMING messages
+/// re-checks whether the sender's card has arrived.
 ///
-/// Не период тика, в котором он живёт (`PATH_RETRY_TICK_MS` = 500 мс), а свой
-/// пол: каждый проход стоит `pq_readiness` на каждого придержанного, а ждём мы
-/// событие с периодом 240 с. Привязка, которая УЖЕ случилась, разбирается не
-/// здесь, а в арме `PqBundleBound` — мгновенно.
+/// Not the tick period in which it lives (`PATH_RETRY_TICK_MS` = 500 ms), but its own
+/// floor: each pass costs `pq_readiness` per held message, while we wait for an
+/// event with a period of 240 s. A binding that HAS ALREADY happened is handled not
+/// here, but in the `PqBundleBound` arm — instantly.
 const HELD_INBOUND_DRIVE_INTERVAL: Duration = Duration::from_secs(2);
 
-/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: сколько ждём бандл адресата, прежде чем
-/// признать придержанные ему отправки потерянными.
+/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: how long we wait for the addressee's bundle before
+/// declaring the sends held for it lost.
 ///
-/// Потеря пути карту уже чистит (`PqReadiness::Unknown` в
-/// [`drive_blocked_sends`]), а вот «путь есть, а бандла нет» не кончалось
-/// никогда: подтяжка умирает по `PQ_BUNDLE_PULL_TTL` (30 с) и тут же
-/// запускается снова — и так до конца процесса, за счёт эфира.
+/// Loss of the path already cleans the map (`PqReadiness::Unknown` in
+/// [`drive_blocked_sends`]), but "the path exists and there is no bundle" never ended:
+/// the pull dies by `PQ_BUNDLE_PULL_TTL` (30 s) and is started again at once — and so on
+/// until the end of the process, at the air's expense.
 ///
-/// Величина взята у той работы, ради которой очередь и существует: первый
-/// контакт живёт `PENDING_INVITE_TTL_MS` (1 ч), после чего приглашение
-/// объявляется несостоявшимся. Очередь не должна переживать то, что она несёт.
+/// The value is taken from the work for which the queue exists: the first contact
+/// lives `PENDING_INVITE_TTL_MS` (1 h), after which the invitation is declared failed.
+/// The queue must not outlive what it carries.
 ///
 /// TASK-240 (decision 2026-10-05): the term runs from the first hold, not
 /// from the last progress of the pull, unlike `NeedsBundle` (`pair_wait`).
@@ -318,73 +318,73 @@ const HELD_INBOUND_DRIVE_INTERVAL: Duration = Duration::from_secs(2);
 const BLOCKED_SEND_TTL: Duration =
     Duration::from_millis(crate::group_session::PENDING_INVITE_TTL_MS as u64);
 
-/// `QUEUE-3`: сколько адресатов держим в быстрой RAM-очереди 1-1, ждущей
-/// Established-сессии.
+/// `QUEUE-3`: how many addressees we hold in the fast RAM queue of 1-1 messages awaiting an
+/// Established session.
 ///
-/// Единственная карта узла, держащая **plaintext-тела** (`title`/`content`/
-/// вложения — до шифрования). Риск был назван в doc-комментарии
-/// `SECURE_SEND_ESTABLISH_TTL` и ни разу не заведён строкой.
+/// The only node map holding **plaintext bodies** (`title`/`content`/
+/// attachments — before encryption). The risk was named in the doc comment of
+/// `SECURE_SEND_ESTABLISH_TTL` and never entered as a row.
 ///
-/// Потолок безопасен, и это ЗАМЕРЕНО, а не предположено: durable-строка
-/// outbox'а пишется РАНЬШЕ постановки в RAM (вместе с `msg_hash`), поэтому
-/// вытеснение стоит латентности — сообщение уедет медленным путём через
-/// `outbox_tick`, — но не самого сообщения. Ровно то же делает уже
-/// существующий `SECURE_SEND_ESTABLISH_TTL`-эвикт.
+/// The ceiling is safe, and this is MEASURED, not assumed: the durable outbox row
+/// is written BEFORE the RAM enqueue (together with `msg_hash`), so
+/// eviction costs latency — the message goes out by the slow path via
+/// `outbox_tick`, but not the message itself. Exactly the same is already done by the
+/// existing `SECURE_SEND_ESTABLISH_TTL` eviction.
 const MAX_PENDING_SECURE_SEND_PEERS: usize = 64;
 
-/// `QUEUE-3`: глубина быстрой очереди на ОДНОГО адресата. Держит plaintext,
-/// поэтому уже, чем число адресатов: переписка с одним собеседником, пока
-/// поднимается сессия, — это единицы сообщений, а не сотня.
+/// `QUEUE-3`: the depth of the fast queue per ONE addressee. It holds plaintext,
+/// so it is narrower than the number of addressees: correspondence with a single interlocutor,
+/// while the session is being established, is a handful of messages, not a hundred.
 const MAX_PENDING_SECURE_SEND_PER_PEER: usize = 16;
 
-/// ANNOUNCE-A5: как часто повторять `kp_req` по незакрытому приглашению.
+/// ANNOUNCE-A5: how often to repeat `kp_req` for an unclosed invitation.
 ///
-/// Пять секунд — не «на всякий случай», а мерка первого контакта: он теперь
-/// начинается с подтяжки PQ-бандла (Link + ~6.9 КБ Resource'ом), и до её
-/// конца адресат не может проверить нашу подпись. Меньше — повтор уйдёт
-/// внутрь ещё идущей подтяжки; больше — создание группы будет выглядеть
-/// зависшим. Верхняя граница попыток — `PENDING_INVITE_TTL_MS` (1 ч), после
-/// чего `GroupMemberInviteFailed`.
+/// Five seconds — not "just in case", but the yardstick of the first contact: it now
+/// starts with a PQ bundle pull (Link + ~6.9 KB as a Resource), and until its
+/// end the addressee cannot verify our signature. Less — the repeat would go
+/// into a pull still under way; more — creating the group would look
+/// hung. The upper bound of attempts is `PENDING_INVITE_TTL_MS` (1 h), after which
+/// `GroupMemberInviteFailed` follows.
 const KP_REQ_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
-/// `A5-PULL-STARTS-ON-A-TIMER`: пол между двумя соседними стартами подтяжки
-/// по очереди придержанных отправок.
+/// `A5-PULL-STARTS-ON-A-TIMER`: the floor between two adjacent starts of a pull
+/// over the queue of held sends.
 ///
-/// **Это не период опроса.** Арм включается только когда в `blocked_sends`
-/// есть адресат, по которому подтяжка ещё НЕ идёт
-/// ([`blocked_send_needs_pull`]), и гаснет сразу, как подтяжка стартовала: в
-/// покое очередь пуста, таймер не опрашивается и узел не просыпается вовсе.
-/// Величина работает нижней границей между стартами, а не частотой
-/// пробуждений.
+/// **This is not a polling period.** The arm is enabled only when `blocked_sends`
+/// has an addressee for which a pull is NOT yet running
+/// ([`blocked_send_needs_pull`]), and it switches off as soon as the pull starts: at
+/// rest the queue is empty, the timer is not polled, and the node does not wake at all.
+/// The value works as a lower bound between starts, not as a frequency of
+/// wake-ups.
 ///
-/// **Почему отдельный двигатель, а не урезание [`KP_REQ_RETRY_INTERVAL`].**
-/// Цена урезания измерена и записана на самой константе (`SIM-FIND-13-S3`:
-/// повтор ушёл бы внутрь ещё идущей подтяжки). Замер `docs/e2e-convergence.md`
-/// §5 разложил рычаг: контрфакты CFPULL и CFTICK дали ОДИН результат, хотя
-/// различались частотой ретрансмита `kp_req`, — значит выигрыш целиком от
-/// раннего старта подтяжки, а частота повторов ни при чём. Поэтому она здесь
-/// не трогается.
+/// **Why a separate engine and not cutting down [`KP_REQ_RETRY_INTERVAL`].**
+/// The cost of cutting down was measured and recorded on the constant itself (`SIM-FIND-13-S3`:
+/// the repeat would go into a pull still under way). The measurement `docs/e2e-convergence.md`
+/// §5 decomposed the lever: the counterfactual arms CFPULL and CFTICK gave ONE result, although
+/// they differed in the `kp_req` retransmit frequency — so the gain comes entirely from
+/// the early start of the pull, and the repeat frequency has nothing to do with it. Therefore
+/// it is not touched here.
 const BLOCKED_SEND_PULL_KICK: Duration = Duration::from_millis(100);
 
-/// SIM-FIND-6: база backoff'а LR-ретрансмита (1s/2s/4s, сумма 7s <
-/// [`RATCHET_LINK_TTL_BASE`]=10s — все попытки внутри LP-окна). Establishment-
-/// цепочка без ретрансмита теряла сессию на 10-30s от одного дропа LR/LP
-/// (LP лечится тем же ре-LR: responder идемпотентен, SIM-FIND-4). ИНВАРИАНТ:
-/// строго БОЛЬШЕ `relay::SAME_HOPS_RELAY_GAP` (500ms) — см. там же.
+/// SIM-FIND-6: the base of the LR retransmit backoff (1s/2s/4s, sum 7s <
+/// [`RATCHET_LINK_TTL_BASE`]=10s — all attempts inside the LP window). An establishment
+/// chain without a retransmit lost the session over 10-30s from one dropped LR/LP
+/// (the LP is cured by the same re-LR: the responder is idempotent, SIM-FIND-4). INVARIANT:
+/// strictly MORE than `relay::SAME_HOPS_RELAY_GAP` (500ms) — see there as well.
 ///
-/// `PKT-F16`: расписание НЕ масштабируется по хопам, только окно. У RNS
-/// ретрансмита LR нет вовсе, взять величину неоткуда, а лишние пакеты на
-/// забитой сцене — измеренный вред (`SIM-FIND-13-S3`: «умереть рано и дёшево»
-/// против «умереть поздно и дорого»). Дальний пир получает больше ВРЕМЕНИ, а
-/// не больше передач. Инвариант «backoff помещается в окно при любом
-/// расстоянии» сторожит
+/// `PKT-F16`: the schedule does NOT scale with hops, only the window. The LR has no
+/// retransmit at all in RNS, there is nowhere to take the value from, and extra packets on a
+/// clogged scene are measured harm (`SIM-FIND-13-S3`: "die early and cheap"
+/// against "die late and expensive"). A distant peer gets more TIME, not more
+/// transmissions. The invariant "the backoff fits into the window at any
+/// distance" is guarded by
 /// `link_budget::tests::lr_retransmit_budget_fits_any_distance`.
 pub(crate) const RATCHET_LR_RETRANSMIT_BASE: Duration = Duration::from_secs(1);
-/// SIM-FIND-6: максимум LR-ретрансмитов на один pending-Link.
+/// SIM-FIND-6: the maximum number of LR retransmits per pending Link.
 const RATCHET_LR_MAX_ATTEMPTS: u32 = 3;
 
-/// SIM-FIND-6: пора ли ретранслировать LR. Экспоненциальный backoff:
-/// попытка N (0-based) уходит через `BASE << N` после предыдущего send'а.
+/// SIM-FIND-6: whether it is time to retransmit the LR. Exponential backoff:
+/// attempt N (0-based) goes out after `BASE << N` following the previous send.
 fn lr_retransmit_due(
     now: tokio::time::Instant,
     last_sent: tokio::time::Instant,
@@ -395,35 +395,35 @@ fn lr_retransmit_due(
             >= RATCHET_LR_RETRANSMIT_BASE * (1u32 << attempts)
 }
 
-/// `PKT-F6b`: RTT handshake'а инициатора = сколько прошло с ухода нашего LR.
+/// `PKT-F6b`: the initiator's handshake RTT = how much time passed since our LR went out.
 ///
-/// Ось — `tokio::time::Instant`, та же, на которой стоят метки
-/// `last_lr_sent` / `created_at` у pending-записей (под симулятором это
-/// виртуальные часы paused-runtime'а, в проде — системные монотонные).
-/// Смешивать её с `clock.now()` нельзя: под `Clock::Virtual` значения
-/// совпадают, но под `Real` это разные вызовы одних и тех же часов, и
-/// вычитать одно из другого — приглашение к ошибке при следующей правке.
+/// The axis — `tokio::time::Instant`, the same one on which the marks
+/// `last_lr_sent` / `created_at` of pending records stand (under the simulator these are
+/// the virtual clock of the paused runtime, in production the system monotonic ones).
+/// Mixing it with `clock.now()` is not allowed: under `Clock::Virtual` the values
+/// coincide, but under `Real` these are different calls to the same clocks, and
+/// subtracting one from the other is an invitation to error at the next edit.
 fn handshake_rtt_secs(lr_sent: tokio::time::Instant) -> f64 {
     tokio::time::Instant::now()
         .saturating_duration_since(lr_sent)
         .as_secs_f64()
 }
 
-/// `PKT-F6b`: закрыть establish инициатора — записать измеренный RTT в сессию
-/// и отдать его пиру пакетом LRRTT (`Link.py:440`).
+/// `PKT-F6b`: close the initiator's establish — record the measured RTT in the session
+/// and hand it to the peer in an LRRTT packet (`Link.py:440`).
 ///
-/// **Почему функция, а не шесть инлайнов:** до этой правки LRRTT существовал
-/// ровно в одном месте — на ветке PQ-Link'а (`PqDispatch::FinishAndEstablish`),
-/// у которой нет production-входа (`PKT-F4`). То есть механизм был написан,
-/// покрыт доками и НЕ РАБОТАЛ: `lrrtt` = 0 передач во всех 27 сценах
-/// симулятора (`SIM-COVERAGE-MATRIX`), а RTT линка оставался неизвестен
-/// ВСЕГДА, из-за чего Resource-ARQ всюду брал консервативную
-/// `ASSUMED_RTT`-константу вместо `2·RTT`. Инициаторских сайтов establish'а
-/// **шесть** (последний добавил `b1eaa8f`); вторая копия инлайна разошлась бы
-/// с остальными молча, а шестая — молча и незаметно.
+/// **Why a function and not six inlines:** before this change LRRTT existed in
+/// exactly one place — on the PQ Link branch (`PqDispatch::FinishAndEstablish`),
+/// which has no production entry (`PKT-F4`). That is, the mechanism was written,
+/// covered by docs and DID NOT WORK: `lrrtt` = 0 transmissions in all 27 scenes
+/// of the simulator (`SIM-COVERAGE-MATRIX`), and the link RTT stayed unknown
+/// ALWAYS, which is why the Resource ARQ everywhere took the conservative
+/// `ASSUMED_RTT` constant instead of `2·RTT`. There are **six** initiator establish
+/// sites (the last one was added by `b1eaa8f`); a second copy of the inline would diverge
+/// from the others silently, and the sixth — silently and unnoticed.
 ///
-/// Responder сюда не заходит намеренно: он получает RTT из входящего LRRTT
-/// (`handlers.rs`, арм `LRRTT_CONTEXT`), измерить его сам он не может.
+/// The responder deliberately does not enter here: it receives the RTT from the incoming
+/// LRRTT (`handlers.rs`, the `LRRTT_CONTEXT` arm); it cannot measure it itself.
 async fn note_and_send_link_rtt<T: Transport>(
     transport: &T,
     link_id: [u8; 16],
@@ -445,20 +445,20 @@ async fn note_and_send_link_rtt<T: Transport>(
     );
 }
 
-/// MSGR-DELIVERY (SIM-FIND-8): политика надёжной доставки 1-1, собранная один
-/// раз из `[outbox]`-секции конфига и протянутая по send-пути. Отдельный тип
-/// вместо двух `i64`-параметров в и без того длинных сигнатурах — и чтобы
-/// арифметика дедлайнов жила в одном месте, а не размазывалась по call-сайтам.
+/// MSGR-DELIVERY (SIM-FIND-8): the reliable delivery policy of 1-1, assembled once
+/// from the `[outbox]` config section and threaded through the send path. A separate type
+/// instead of two `i64` parameters in signatures that are already long — and so that
+/// the deadline arithmetic lives in one place rather than smeared over the call sites.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DeliveryPolicy {
-    /// Сколько ждём delivery-ACK, прежде чем считать отправку потерянной.
+    /// How long we wait for a delivery ACK before counting the send as lost.
     unacked_deadline_ms: i64,
-    /// Сколько сообщение живёт в очереди до честного «не доставлено».
+    /// How long a message lives in the queue before an honest "not delivered".
     queue_ttl_ms: i64,
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: после скольких безответных
-    /// повторов сообщение дополнительно уезжает на propagation-ноду.
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: after how many unanswered
+    /// retries the message additionally goes out to a propagation node.
     offline_handoff_after_attempts: u32,
-    /// `DELIVERY-REDRIVE-POLICY`: что announce пира делает с его очередью.
+    /// `DELIVERY-REDRIVE-POLICY`: what a peer's announce does to its queue.
     redrive_on_announce: crate::config::RedriveOnAnnounce,
 }
 
@@ -472,80 +472,80 @@ impl DeliveryPolicy {
         }
     }
 
-    /// Момент, после которого молчание считается потерей отправки.
+    /// The moment after which silence counts as the loss of the send.
     fn ack_deadline_at(&self, now_ms: i64) -> i64 {
         now_ms.saturating_add(self.unacked_deadline_ms)
     }
 
-    /// Исчерпан ли TTL очереди для строки, поставленной в `created_at_ms`.
+    /// Whether the queue TTL has run out for a row enqueued at `created_at_ms`.
     fn queue_expired(&self, created_at_ms: i64, now_ms: i64) -> bool {
         now_ms.saturating_sub(created_at_ms) >= self.queue_ttl_ms
     }
 }
 
-/// A-S4c2-miss-resume: TTL ожидания path-resolution для отложенного
-/// `EstablishSecureSession` (MISS). Path не резолвится за окно →
-/// `SecureSessionFailed`. Зеркало pathfinder PATH_REQUEST-семантики.
+/// A-S4c2-miss-resume: the TTL of waiting for path resolution for a deferred
+/// `EstablishSecureSession` (MISS). If the path does not resolve within the window →
+/// `SecureSessionFailed`. A mirror of the pathfinder's PATH_REQUEST semantics.
 const RATCHET_ESTABLISH_PATH_TTL: Duration = Duration::from_secs(15);
 
-/// PQ-BODY-1 P1b: период flush-тика очереди `pending_secure_send`. Короткий
-/// (250ms) ⇒ flush практически мгновенный после Established, но не грузит CPU
-/// холостыми wakeup'ами. Тик ищет dest'ы, ставшие `is_established`, дренит их
-/// очередь через secure-send; параллельно эвиктит записи старше
-/// [`SECURE_SEND_ESTABLISH_TTL`] в `Failed` (establish не случился).
+/// PQ-BODY-1 P1b: the flush-tick period of the `pending_secure_send` queue. Short
+/// (250ms) ⇒ the flush is practically instant after Established, but it does not load the CPU
+/// with idle wake-ups. The tick looks for dests that became `is_established`, drains
+/// their queue via secure send; in parallel it evicts records older than
+/// [`SECURE_SEND_ESTABLISH_TTL`] into `Failed` (the establish did not happen).
 const SECURE_FLUSH_TICK_MS: u64 = 250;
 
-/// PQ-BODY-1 P1b: сколько ждём Established, прежде чем снять запись из RAM.
-/// Покрывает оба пути авто-establish (HIT direct-Link + MISS
-/// path-resolve→Link); > суммы [`RATCHET_ESTABLISH_PATH_TTL`] (path) и
-/// [`RATCHET_LINK_TTL_BASE`] (LP), чтобы не отсечь легитимный медленный
+/// PQ-BODY-1 P1b: how long we wait for Established before removing the record from RAM.
+/// Covers both auto-establish paths (HIT direct Link + MISS
+/// path-resolve→Link); > the sum of [`RATCHET_ESTABLISH_PATH_TTL`] (path) and
+/// [`RATCHET_LINK_TTL_BASE`] (LP), so as not to cut off a legitimate slow
 /// handshake.
 ///
-/// ⚠️ `PKT-F16`: **для дальнего пира эта арифметика больше не сходится, и это
-/// осознанно.** Окно ожидания LP теперь растёт по хопам (до
-/// [`crate::link_budget::LINK_PROOF_WAIT_MAX`] = 30 с), поэтому
-/// 15 с (path) + 30 с (LP) > 30 с (это окно) — у пира дальше четырёх хопов,
-/// путь к которому пришлось резолвить, запись снимется раньше, чем истечёт
-/// его собственное окно LP. Потерей это не является по той же причине, что
-/// и абзацем ниже: строка остаётся в долговременной очереди `MSGR-DELIVERY` и
-/// уходит следующим тиком. Поднимать порог здесь НЕЛЬЗЯ без нового замера —
-/// плоский подъём до 60 с уже мерили и отвергли (см. там же), а плата за него
-/// — plaintext-тела в НЕограниченной RAM-карте.
+/// ⚠️ `PKT-F16`: **for a distant peer this arithmetic no longer converges, and this is
+/// deliberate.** The LP wait window now grows by hops (up to
+/// [`crate::link_budget::LINK_PROOF_WAIT_MAX`] = 30 s), therefore
+/// 15 s (path) + 30 s (LP) > 30 s (this window) — for a peer beyond four hops,
+/// the path to which had to be resolved, the record will be removed before
+/// its own LP window expires. This is not a loss, for the same reason as
+/// the paragraph below: the row stays in the long-term `MSGR-DELIVERY` queue and
+/// goes out on the next tick. Raising the threshold here is NOT allowed without a new measurement —
+/// a flat raise to 60 s has already been measured and rejected (see there), and its price
+/// is plaintext bodies in an UNBOUNDED RAM map.
 ///
-/// ⚠️ `SIM-FIND-13-S3`: **эта арифметика НЕ покрывает первый контакт.** С A4/A5
-/// перед handshake встала подтяжка бандла (до
-/// [`crate::pq_bundle_session::PQ_BUNDLE_PULL_TTL`] тишины + LP), поэтому у
-/// нового собеседника окно истекает раньше, чем сессия успевает подняться.
-/// Потерей это НЕ является (MSGR-DELIVERY: строка остаётся в долговременной
-/// очереди, дошлёт delivery-тик) — но это и есть та бимодальность p50, которую
-/// видно в замере: 34 мс, если бандл успел, либо ~30 с, если поехало со второй
-/// попытки. Подъём до 60 с ИЗМЕРЕН и ОТВЕРГНУТ: на 5 seed'ах эффект внутри
-/// разброса (`ble_sparse` r=30 доставка 0.080 → 0.090 при перекрывающихся
-/// диапазонах; в 1-1 сцене двинулся только худший seed, p50 15 с → 1.8 с), а
-/// цена — plaintext-тела в НЕограниченной RAM-карте вдвое дольше. Настоящее
-/// лечение лежит в размере бандла (bundle split into verify/prekey parts,
-/// `SIM-FIND-13-S4`), а не в этом пороге.
+/// ⚠️ `SIM-FIND-13-S3`: **this arithmetic does NOT cover the first contact.** With A4/A5
+/// before the handshake the bundle pull has been introduced (up to
+/// [`crate::pq_bundle_session::PQ_BUNDLE_PULL_TTL`] of silence + LP), therefore for a
+/// new counterpart the window expires before the session manages to come up.
+/// This is NOT a loss (MSGR-DELIVERY: the row stays in the long-term queue, the delivery tick
+/// resends it) — but this is exactly the bimodality of p50 that is seen in the measurement:
+/// 34 ms if the bundle made it, or ~30 s if it went on from the second
+/// attempt. A raise to 60 s was MEASURED and REJECTED: on 5 seeds the effect is within the spread
+/// (`ble_sparse` r=30 delivery 0.080 → 0.090 with overlapping ranges; in the 1-1 scene only the
+/// worst seed moved, p50 15 s → 1.8 s), and the cost —
+/// plaintext bodies in an UNBOUNDED RAM map are twice as long. The real remedy lies in the bundle
+/// size (bundle split into verify/prekey parts,
+/// `SIM-FIND-13-S4`), not in this threshold.
 const SECURE_SEND_ESTABLISH_TTL: Duration = Duration::from_secs(30);
 
-/// `PKT-F12-mtu-policy`: единственная формулировка отказа «тело не влезет и в
-/// Resource». Одна константа на два сайта (ранний гейт `SendLxmf`-роутинга и
-/// backstop в `handle_send_secure`) — иначе один и тот же отказ приходил бы к
-/// пользователю двумя разными текстами в зависимости от того, какой путь его
-/// поймал первым.
+/// `PKT-F12-mtu-policy`: the only wording of the refusal "the body does not fit even into a
+/// Resource". One constant for two sites (the early gate of `SendLxmf` routing and the
+/// backstop in `handle_send_secure`) — otherwise the same refusal would reach the
+/// user in two different texts depending on which path caught it
+/// first.
 const SECURE_BODY_OVER_RESOURCE_CAP: &str = "body exceeds Resource MAX_EFFICIENT_SIZE (1 MiB-1)";
 
-/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: долговременная очередь несёт
-/// ОДНУ пару колонок под вложение-файл (`outbox.file_name`/`file_bytes`),
-/// поэтому пересборка сообщения с ≥2 файлами даёт другой wire и другой
-/// `msg_hash` — ACK первой попытки перестаёт находить строку
-/// (`outbox_by_msg_hash`), повтор идёт до TTL очереди, а у получателя ложится
-/// вторым пузырём с молча усечёнными вложениями. Замер расхождения хэшей —
+/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: the long-term queue carries
+/// ONE pair of columns for a file attachment (`outbox.file_name`/`file_bytes`),
+/// so rebuilding a message with ≥2 files gives a different wire and a different
+/// `msg_hash` — the ACK of the first attempt no longer finds the row
+/// (`outbox_by_msg_hash`), the retry runs until the queue TTL, and on the recipient's side it
+/// lands as a second bubble with silently truncated attachments. Measurement of the hash divergence
 /// `crates/min-node/tests/queue_rebuild_wire_depends_on_all_files.rs`.
 ///
-/// Отказ **на входе**, а не усечение молча: сегодня список длиннее одного
-/// приходит только по API (`min-ffi::send_lxmf` принимает `Vec<Attachment>`),
-/// штатный Android-UI кладёт максимум один файл — то есть цена честного отказа
-/// нулевая, а цена молчания — «не доставлено» у доставленного письма.
+/// A refusal **at the entry**, not a silent truncation: today a list longer than one
+/// comes only through the API (`min-ffi::send_lxmf` accepts `Vec<Attachment>`),
+/// the standard Android UI puts at most one file — that is, the price of an honest refusal
+/// is zero, and the price of silence is "not delivered" for a delivered letter.
 const SECURE_MULTI_FILE_UNSUPPORTED: &str =
     "long-term queue stores one file attachment: send them one per message";
 
@@ -568,134 +568,133 @@ const ROSTER_INVITE_NO_SECURE_SESSION: &str =
 const ROSTER_INVITE_LINK_DOWN: &str =
     "secure link to this contact is down: retry when they are back online";
 
-/// Период wakeup-тика для проверки `pending_path` deadline'ов. Точные
-/// deadlines хранятся в `PathPhase` — тик лишь периодически просыпается
-/// и зачищает expired-записи. 500ms — компромисс между latency реакции
-/// и CPU-overhead'ом холостых wakeup'ов.
+/// The period of the wakeup tick for checking the `pending_path` deadlines. The exact
+/// deadlines are stored in `PathPhase` — the tick only periodically wakes up
+/// and clears expired records. 500ms — a compromise between the latency of reaction
+/// and the CPU overhead of idle wakeups.
 const PATH_RETRY_TICK_MS: u64 = 500;
 
-/// PKT-F7: период watchdog'а Resource'а — `Resource.WATCHDOG_MAX_SLEEP = 1`
-/// (`Resource.py:137`), а НЕ `Link.WATCHDOG_MAX_SLEEP = 5` (`Link.py:108`).
+/// PKT-F7: the period of the Resource watchdog — `Resource.WATCHDOG_MAX_SLEEP = 1`
+/// (`Resource.py:137`), and NOT `Link.WATCHDOG_MAX_SLEEP = 5` (`Link.py:108`).
 ///
-/// В RNS это два РАЗНЫХ таймера, и разница не косметическая: watchdog не
-/// «слегка запаздывает», если тикает реже таймаута, — он округляет каждое окно
-/// ВВЕРХ до кратного своему периоду. Под 5-секундным тиком 6-секундный
-/// [`min_resource::consts::PART_RTX_TIMEOUT`] превращается в 10 с, а
-/// адаптивный (нижний клэмп [`min_resource::consts::MIN_PART_RTX_TIMEOUT`] = 1 с
-/// при известном RTT) — в 5 с, то есть ARQ едет впятеро медленнее собственных
-/// констант. Инвариант, который держит эту цену нулевой, закреплён
-/// `resource_watchdog_period_resolves_the_shortest_part_timeout` ниже.
+/// In RNS these are TWO DIFFERENT timers, and the difference is not cosmetic: a watchdog does not
+/// "lag slightly" if it ticks less often than the timeout — it rounds each window
+/// UP to a multiple of its period. Under a 5-second tick a 6-second
+/// [`min_resource::consts::PART_RTX_TIMEOUT`] turns into 10 s, and the
+/// adaptive one (lower clamp [`min_resource::consts::MIN_PART_RTX_TIMEOUT`] = 1 s
+/// with a known RTT) into 5 s — that is, ARQ runs five times slower than its own
+/// constants. The invariant that keeps this price at zero is pinned by
+/// `resource_watchdog_period_resolves_the_shortest_part_timeout` below.
 const RESOURCE_WATCHDOG_PERIOD: Duration =
     Duration::from_millis((min_resource::consts::WATCHDOG_MAX_SLEEP * 1_000.0) as u64);
 
-/// PKT-F15: сколько чужих path-request'ов держим в очереди на ответ.
+/// PKT-F15: how many foreign path requests we keep in the queue for a response.
 ///
-/// Ограничитель, а не рабочий размер: в норме их единицы. Потолок нужен от
-/// заваливания запросами про РАЗНЫЕ известные нам адреса — иначе одна серия
-/// запросов превращается в 4096 запланированных визиток. Эфир и без того
-/// стережёт `announce_limiter`, но платить памятью за чужой флуд незачем.
+/// A limiter, not a working size: normally there are units of them. The ceiling is needed against
+/// being flooded with requests about DIFFERENT addresses we know — otherwise one series of
+/// requests turns into 4096 scheduled cards. The air is already guarded by `announce_limiter`,
+/// but there is no reason to pay memory for someone else's flood.
 const PATH_ANSWER_MAX_PENDING: usize = 64;
 
-/// MSGR-EPHEMERAL (E1b-node): период sweep'а истёкших сообщений
-/// (`Store::purge_expired`). 60s — как `proof_gc` (disappearing —
-/// не real-time-критично; сообщение исчезает в пределах минуты после
-/// дедлайна). Config-вынос = carry (YAGNI).
+/// MSGR-EPHEMERAL (E1b-node): the period of the sweep of expired messages
+/// (`Store::purge_expired`). 60s — like `proof_gc` (disappearing —
+/// is not real-time critical; a message vanishes within a minute of its
+/// deadline). Extracting to config = carry (YAGNI).
 const EPHEMERAL_SWEEP_SECS: u64 = 60;
 
-/// `PREKEY-ROTATION` S3: период проверки «не пора ли ротировать/прополоть
-/// собственные офлайн-слоты» (`OfflinePrekeyStore::rotate_if_due`), НЕЗАВИСИМО
-/// от того, спрашивает ли кто-то часть Б. Без этого тика ротация случается
-/// только на старте узла (`boot_own_prekeys`) и при обслуживании чужого
-/// запроса части Б (`serve_own_part_b`) — узел, который неделями простаивает
-/// без входящих запросов, тем не менее обязан ротировать вовремя, иначе
-/// объявляемая эпоха стухает молча. 1 час — как и у остальных обслуживающих
-/// тиков здесь, окно `T`/`G` меряется днями (`PREKEY_ROTATION_PERIOD_SECS`,
-/// `PREKEY_GRACE_SECS`), поэтому часовая гранулярность ничего не теряет.
+/// `PREKEY-ROTATION` S3: the period of the check "is it time to rotate or weed out
+/// our own offline slots" (`OfflinePrekeyStore::rotate_if_due`), INDEPENDENTLY
+/// of whether anyone asks for part B. Without this tick rotation happens
+/// only at node startup (`boot_own_prekeys`) and when serving someone else's request
+/// for part B (`serve_own_part_b`) — a node that sits idle for weeks without incoming requests
+/// nevertheless must rotate in time, otherwise the announced epoch goes stale silently.
+/// 1 hour — like the other serving ticks here; the window `T`/`G` is measured in days
+/// (`PREKEY_ROTATION_PERIOD_SECS`, `PREKEY_GRACE_SECS`), so hourly granularity loses nothing.
 const PREKEY_ROTATION_TICK_SECS: u64 = 60 * 60;
 
-/// PROD-STORE-RETENTION: верхний предел строк на таблицу сообщений (inbox /
-/// outbox / group_inbox) — periodic-GC (на `proof_gc_tick`) удаляет старейшие
-/// сверх него. Защита от неограниченного роста БД / OOM (флуд); cap намеренно
-/// высок (UI-окно ~500 на диалог) ⇒ при нормальном использовании ничего не
-/// удаляет, срабатывает лишь на патологическом росте. inbox/outbox — глобально
-/// per-table (простой growth-cap, см. `inbox_gc`); group_inbox — на группу
-/// (TASK-200, см. `group_inbox_gc`).
+/// PROD-STORE-RETENTION: the upper bound of rows per message table (inbox /
+/// outbox / group_inbox) — the periodic GC (on `proof_gc_tick`) deletes the oldest
+/// beyond it. A guard against unbounded DB growth / OOM (a flood); the cap is deliberately
+/// high (UI window ~500 per dialogue) ⇒ in normal use it deletes nothing;
+/// it fires only on pathological growth. inbox/outbox — globally
+/// per table (a simple growth cap, see `inbox_gc`); group_inbox — per group
+/// (TASK-200, see `group_inbox_gc`).
 const MESSAGE_RETENTION_KEEP_LAST: i64 = 50_000;
 
-/// `PREKEY-WANTED-NEVER-EXPIRES`: срок годности отметки «мне понадобится
-/// офлайн пре-ключ этого пира» (`prekey_wanted`).
+/// `PREKEY-WANTED-NEVER-EXPIRES`: the validity period of the mark "I will need the
+/// offline pre-key of this peer" (`prekey_wanted`).
 ///
-/// Отметку ставит осознанное действие — отправка, приглашение в группу,
-/// добавление в контакты ([`note_prekey_intent`]), — и каждое следующее такое
-/// действие её обновляет. То есть TTL меряет не «когда я его добавил», а
-/// «сколько прошло с последнего раза, когда я к этому человеку обращался».
+/// The mark is set by a deliberate action — a send, an invitation to a group,
+/// adding to contacts ([`note_prekey_intent`]) — and each next such action refreshes it.
+/// That is, the TTL measures not "when I added them", but
+/// "how long since the last time I addressed this person".
 ///
-/// **Почему 90 дней.** Промах в большую сторону стоит 5003 Б части Б на каждую
-/// новую привязку бандла пира, которому мы больше не пишем. Промах в меньшую
-/// ничего не ломает и не теряет: отметка возвращается на первой же отправке, а
-/// недостающую часть Б догоняет [`plan_prekey_top_up`], пока сессия с
-/// адресатом поднята. Раз ошибка односторонне дёшева, порог взят заметно выше
-/// самого долгого срока хранения в проекте (LXMF `MESSAGE_EXPIRY` = 30 дней):
-/// переписка любой правдоподобной периодичности внутри трёх месяцев отметку не
-/// теряет, а «написал однажды три года назад» — теряет.
+/// **Why 90 days.** An error on the high side costs 5003 B of part B for each
+/// new bundle binding of a peer we no longer write to. An error on the low side
+/// breaks and loses nothing: the mark returns on the very next send, and the
+/// missing part B is caught up by [`plan_prekey_top_up`] while the session with the
+/// addressee is up. Since the error is one-sidedly cheap, the threshold is taken well above
+/// the longest retention period in the project (LXMF `MESSAGE_EXPIRY` = 30 days):
+/// correspondence of any plausible periodicity within three months does not lose the mark,
+/// but "wrote once three years ago" does.
 ///
-/// **Когда пересматривать.** `PREKEY-ROTATION`: сегодня часть Б тянется один
-/// раз на привязку, после ротации перетяжка станет регулярной — и цена
-/// длинного хвоста вырастет пропорционально числу спящих отметок. Тогда 90
-/// дней придётся укорачивать, а не удлинять.
+/// **When to revisit.** `PREKEY-ROTATION`: today part B is pulled once per binding; after
+/// rotation the re-pull will become regular — and the cost of the long tail will grow in
+/// proportion to the number of dormant marks. Then 90
+/// days will have to be shortened, not lengthened.
 pub const PREKEY_WANTED_TTL_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
-/// MSGR-EPHEMERAL: абсолютный дедлайн из относительного TTL. `None` =
-/// не истекает; `Some(s)` = `now_ms + s*1000`. E1b-node-2 = from-send
-/// (своя outbox-копия, `now`=created_at). E2 reuse = from-received
-/// (inbox-копия получателя, `now`=received_at; mesh-задержка не должна
-/// истечь до доставки — research advisor #4). Pure для unit-теста.
+/// MSGR-EPHEMERAL: the absolute deadline from the relative TTL. `None` =
+/// does not expire; `Some(s)` = `now_ms + s*1000`. E1b-node-2 = from-send
+/// (own outbox copy, `now`=created_at). E2 reuse = from-received
+/// (the recipient's inbox copy, `now`=received_at; mesh latency must not
+/// expire before delivery — research advisor #4). Pure for a unit test.
 pub(crate) fn ttl_deadline(now_ms: i64, ttl_secs: Option<u32>) -> Option<i64> {
     ttl_secs.map(|s| now_ms + (s as i64) * 1000)
 }
 
-/// Параметры для одного запуска `node_loop`.
+/// Parameters for a single run of `node_loop`.
 pub struct NodeContext {
     pub identity_name: String,
     pub me: PrivateIdentity,
     pub my_lxmf_dest: Destination,
-    /// Propagation-node destination (`lxmf.propagation`), если узел работает
-    /// как propagation-нода (`config.propagation.enabled`). `None` = обычный
-    /// узел. Шаг 4.5 Phase 2b.
+    /// Propagation-node destination (`lxmf.propagation`), if the node runs
+    /// as a propagation node (`config.propagation.enabled`). `None` = an ordinary
+    /// node. Step 4.5 Phase 2b.
     pub my_propagation_dest: Option<Destination>,
     pub store: min_store::Store,
-    /// Деадлайн в секундах (`0` = вечно).
+    /// Deadline in seconds (`0` = forever).
     pub seconds: u64,
-    /// Уже загруженный config (caller резолвит путь до конфига).
+    /// The already loaded config (the caller resolves the path to the config).
     pub config: Config,
-    /// Опциональный sink для `NodeEvent` (нужно FFI/UI). При переполнении —
-    /// `try_send` + warn, без блокировки loop'а.
+    /// An optional sink for `NodeEvent` (needed by FFI/UI). On overflow —
+    /// `try_send` + warn, without blocking the loop.
     pub events_tx: Option<EventSink>,
-    /// Опциональный shutdown-сигнал (для FFI `stop()`). CLI обычно полагается
-    /// на `seconds`-deadline или Ctrl+C на уровне main.
+    /// An optional shutdown signal (for FFI `stop()`). The CLI usually relies
+    /// on the `seconds` deadline or Ctrl+C at the main level.
     pub shutdown: Option<CancellationToken>,
-    /// Опциональный канал входящих команд от caller'а (FFI `send_lxmf` и т.п.).
-    /// CLI-режим оставляет `None` — арм-ветка в `select!` тогда parking'уется
+    /// An optional channel of incoming commands from the caller (FFI `send_lxmf` etc.).
+    /// The CLI mode leaves `None` — the arm in `select!` then gets parked
     /// `std::future::pending`.
     pub commands: Option<mpsc::Receiver<NodeCommand>>,
-    /// SIM-1 S1b: источник времени узла. Прод/CLI/FFI = `Clock::real()`
-    /// (= `Default`); min-sim инжектирует `Clock::virtual_paused` — тогда
-    /// mono/wall-время узла детерминированно едет по paused tokio-clock.
-    /// Инвариант: код узла не зовёт `Instant::now()`/`SystemTime::now()`
-    /// напрямую (кроме энтропийных сидов, где время — не часы).
+    /// SIM-1 S1b: the node's time source. Prod/CLI/FFI = `Clock::real()`
+    /// (= `Default`); min-sim injects `Clock::virtual_paused` — then the
+    /// mono/wall time of the node deterministically rides the paused tokio clock.
+    /// Invariant: node code does not call `Instant::now()`/`SystemTime::now()`
+    /// directly (except for entropy seeds, where time is not a clock).
     pub clock: Clock,
 }
 
-/// MSGR-READ + MSGR-REACT: один из трёх путей входящего LXMF (regular /
-/// resource / secure-session) — общий dispatcher. Meta-сообщения
-/// (empty content+title + Some(read_to) ИЛИ Some(reaction)) применяются
-/// к store'у И эмитят свой event-вариант; обычное сообщение — обычный
-/// `LxmfReceived`. Используется чтобы три call-сайта в `node_loop` не
-/// дублировали логику. Mutual-exclusive: read_to проверяется первым,
-/// reaction вторым (build_*-хелперы не смешивают meta-типы).
-/// `GROUP-BURST-SORTS-RECIPIENTS`: половинки единого пакета повтора, общие для
-/// всей группы — `(welcome_bytes, commit_bytes, адрес новичка)`. Собираются в
-/// тике `F6 S3` из очереди outstanding'ов, а не из хранилища.
+/// MSGR-READ + MSGR-REACT: one of the three paths of an incoming LXMF (regular /
+/// resource / secure-session) — the shared dispatcher. Meta messages
+/// (empty content+title + Some(read_to) OR Some(reaction)) are applied
+/// to the store AND emit their own event variant; an ordinary message — the ordinary
+/// `LxmfReceived`. Used so that the three call sites in `node_loop` do not
+/// duplicate the logic. Mutually exclusive: read_to is checked first,
+/// reaction second (the build_* helpers do not mix meta types).
+/// `GROUP-BURST-SORTS-RECIPIENTS`: the halves of a single repeat packet, common to
+/// the whole group — `(welcome_bytes, commit_bytes, newcomer's address)`. Assembled in the
+/// `F6 S3` tick from the queue of outstandings, not from storage.
 type RetryBurstParts = (
     std::sync::Arc<[u8]>,
     std::sync::Arc<[u8]>,
@@ -703,23 +702,23 @@ type RetryBurstParts = (
     min_lxmf::WelcomeForwarders,
 );
 
-/// Приём Welcome'а: dedup → join (owner binding, F1a, TOFU-пин) → `GroupCreated`.
+/// Receiving a Welcome: dedup → join (owner binding, F1a, TOFU pin) → `GroupCreated`.
 ///
-/// Вынесено из арма (3) потому, что форм на проводе стало две, а приём
-/// обязан остаться одним: обычный `min:mls_welcome` и залп add-member
-/// (`GROUP-BURST-SORTS-RECIPIENTS`), где тот же Welcome едет полем
-/// `min:mls_welcome_relay` с `target_dest_hash` = мы. Разойдись эти два
-/// приёма — вторая форма стала бы дырой мимо проверок владельца.
+/// Moved out of arm (3) because there are now two forms on the wire, and the receiving side
+/// must remain one: the ordinary `min:mls_welcome` and the add-member burst
+/// (`GROUP-BURST-SORTS-RECIPIENTS`), where the same Welcome travels in the field
+/// `min:mls_welcome_relay` with `target_dest_hash` = us. If these two receives diverged, the
+/// second form would become a hole past the owner checks.
 ///
 /// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner is not read from the
 /// carrier. `handle_welcome` takes it from the owner binding inside the
 /// Welcome, checks that the owner signed it (F1a) and checks the QR pin, so
 /// the sender of these bytes decides nothing about who owns the group.
 #[allow(clippy::too_many_arguments)]
-/// Возвращает `Some((group_id, epoch))` на success — caller шлёт по нему
-/// `GROUP-CONTROL-NO-APPLY-ACK` unicast-подтверждение обратно `source_hash`
-/// (кто доставил Welcome); `None` на dedup-drop или `handle_welcome` failure
-/// (ack посылать нечего и некому).
+/// Returns `Some((group_id, epoch))` on success — the caller sends back to it
+/// a `GROUP-CONTROL-NO-APPLY-ACK` unicast confirmation to `source_hash`
+/// (who delivered the Welcome); `None` on dedup-drop or a `handle_welcome` failure
+/// (there is nothing and no one to ack).
 fn accept_welcome(
     clock: &Clock,
     tx: &Option<EventSink>,
@@ -730,10 +729,10 @@ fn accept_welcome(
     welcome_bytes: &[u8],
     source_hash: [u8; ADDRESS_LEN],
 ) -> Option<(Vec<u8>, u64)> {
-    // GROUP-FS F6 S4: dedup — на mesh-релее тот же Welcome может
-    // прийти 3-5 раз (direct от owner'а + relay-копии от member'ов).
-    // Без дедупа join_from_welcome будет вторично провален с epoch-
-    // mismatch + лишняя нагрузка. С дедупом — drop в первой же check.
+    // GROUP-FS F6 S4: dedup — on the mesh relay the same Welcome may
+    // arrive 3-5 times (direct from the owner + relay copies from the members).
+    // Without dedup join_from_welcome would fail a second time with an epoch
+    // mismatch + extra load. With dedup — dropped at the very first check.
     //
     // `WELCOME-DEDUP-MARKS-BEFORE-ANCHOR-CHECK` no longer applies: every copy
     // of the same bytes yields the same join verdict, because nothing the
@@ -801,15 +800,14 @@ fn finish_join(
     out: crate::group_session::HandleWelcomeOut,
     source_hash: [u8; ADDRESS_LEN],
 ) -> Option<(Vec<u8>, u64)> {
-    // `F4-PREJOIN`: join потратил init-key и снял TOFU-пин. Не
-    // записав это, рестарт вернул бы к жизни отработавший пин.
+    // `F4-PREJOIN`: the join spent the init key and removed the TOFU pin. If not
+    // recorded, a restart would bring the spent pin back to life.
     group_registry.persist_prejoin(me, store);
-    // `GROUP-ROSTER-NEVER-REACHES-JOINERS`: состав группы вступивший
-    // до этого не узнавал НИКОГДА — `GroupMemberAdded` эмитится
-    // только owner-side, а MLS-дерево знает членов ключами, не
-    // адресами. Резолвим их announce-проверенным `path_table` и
-    // кладём пары в карту: тем же действием чинится и удаление
-    // (`GROUP-ADMIN-REMOVE-NO-CRED-MAP`, остаток «б»).
+    // `GROUP-ROSTER-NEVER-REACHES-JOINERS`: the group roster that a joiner had not learned
+    // before this NEVER — `GroupMemberAdded` is emitted only owner-side, and the MLS tree
+    // knows members by keys, not addresses. We resolve them through the announce-verified
+    // `path_table` and put the pairs into the map. The removal is fixed by the same action
+    // (`GROUP-ADMIN-REMOVE-NO-CRED-MAP`, remainder "b").
     let creds = group_registry.other_members_credentials(&out.group_id);
     let pairs = resolve_members_via_path_table(path_table, &creds);
     let learned = match group_registry.learn_member_credentials(&out.group_id, &pairs, store) {
@@ -820,9 +818,9 @@ fn finish_join(
         }
     };
     if learned.len() < creds.len() {
-        // Не «всё хорошо»: часть членов останется невидимой, пока
-        // они не анонсируются. Молчать об этом — ровно тот случай,
-        // из-за которого строка и завелась.
+        // Not "all is well": some members will remain invisible until
+        // they are announced. To be silent about this is exactly the case
+        // that gave rise to the row.
         tracing::info!(
             group = %hex::encode(&out.group_id),
             in_tree = creds.len(),
@@ -863,9 +861,9 @@ fn finish_join(
         group = %hex::encode(&out.group_id),
         "GROUP-FS F4: joined group via Welcome",
     );
-    // `GROUP-CONTROL-NO-APPLY-ACK`: epoch мы только что достигли этим
-    // самым `handle_welcome` — `session_mut` не может отсутствовать
-    // сразу после успешного join'а.
+    // `GROUP-CONTROL-NO-APPLY-ACK`: the epoch we have just reached by this very
+    // `handle_welcome` — `session_mut` cannot be missing
+    // right after a successful join.
     let epoch = group_registry
         .session_mut(&out.group_id)
         .map(|s| s.current_epoch())
@@ -873,13 +871,13 @@ fn finish_join(
     Some((out.group_id, epoch))
 }
 
-/// Узкий срез `NodeLoopState`, которого хватает [`handle_incoming_group_meta_pushing`]
-/// и [`dispatch_group_meta_fields`]. Не `NodeLoopState` целиком: их зовут ещё
-/// и 17 прямых тестовых сайтов [`handle_incoming_group_meta`] — у них нет и не
-/// может быть остальных ~30 полей `NodeLoopState` (`link_registry`,
-/// `ratchet_registry`, `resource_links`, `relay`, ...), поэтому обёртка
-/// собирает `GroupMetaCtx` из СВОИХ параметров, а `node_loop`-сайты — из
-/// `state.X` тем же полe-дизъюнктным реборrow'ом, что уже несёт `MetaResourcePush`.
+/// A narrow slice of `NodeLoopState`, enough for [`handle_incoming_group_meta_pushing`]
+/// and [`dispatch_group_meta_fields`]. Not the whole `NodeLoopState`: they are also called by
+/// 17 direct test sites of [`handle_incoming_group_meta`] — those have, and can have, none of the
+/// remaining ~30 fields of `NodeLoopState` (`link_registry`,
+/// `ratchet_registry`, `resource_links`, `relay`, ...), so the wrapper
+/// builds `GroupMetaCtx` from ITS OWN parameters, while the `node_loop` sites build it from
+/// `state.X` by the same field-disjoint reborrow that `MetaResourcePush` already carries.
 pub(crate) struct GroupMetaCtx<'a> {
     store: &'a mut min_store::Store,
     path_table: &'a PathTable,
@@ -902,29 +900,29 @@ struct GroupSpool<'a> {
     background_delivery: bool,
 }
 
-/// GROUP-FS F4: dispatcher для incoming MLS-related meta-LXMF
-/// (`min:kp_req`/`min:kp_resp`/`min:mls_welcome`). Вызывается **перед**
-/// [`emit_lxmf_or_apply_receipt`]. Если хотя бы одно из трёх полей
-/// установлено — поглощает событие (возвращает `true`); иначе `false`
-/// (callsite продолжает обычным dispatcher'ом).
+/// GROUP-FS F4: the dispatcher for incoming MLS-related meta LXMF
+/// (`min:kp_req`/`min:kp_resp`/`min:mls_welcome`). Called **before**
+/// [`emit_lxmf_or_apply_receipt`]. If at least one of the three fields is
+/// set — it absorbs the event (returns `true`); otherwise `false`
+/// (the call site continues with the ordinary dispatcher).
 ///
-/// **SEC-5 invariant:** `from_parsed` уже обнулил три поля при
-/// `verified=false`, так что сюда доходят только signed-by-peer meta-msg.
-/// Forge-protection дополнительно через pending-invite match (только тот
-/// peer, кого мы ждали, инициирует add_member).
+/// **SEC-5 invariant:** `from_parsed` has already zeroed the three fields when
+/// `verified=false`, so only signed-by-peer meta messages reach here.
+/// Forge protection is additionally through the pending-invite match (only the
+/// peer we were waiting for initiates add_member).
 ///
 /// Side-effects: mls_groups CAS-save (`save-before-emit` mirror A-S1) +
-/// opportunistic HIT-only send kp_resp/welcome через `transport`.
+/// opportunistic HIT-only send of kp_resp/welcome via `transport`.
 ///
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: тонкая обёртка над
-/// [`dispatch_group_meta_fields`]. Один фрагмент нарезки (`min:
-/// group_meta_frag`) поглощается здесь: [`GroupRegistry::record_fragment`]
-/// либо ещё ждёт остальные чанки (`handled=true`, без побочных эффектов),
-/// либо вернул собранный исходный signed-wire — тогда он заново проходит
-/// `min_lxmf::parse`+`verify` (ТЕ ЖЕ проверки, что для нефрагментированного
-/// пакета) и полученный `LxmfOutcome` уходит в [`dispatch_group_meta_fields`]
-/// как обычно. Публичная сигнатура НЕ меняется — тесты, зовущие эту функцию
-/// напрямую, не тронуты.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: a thin wrapper over
+/// [`dispatch_group_meta_fields`]. One fragment of a split (`min:
+/// group_meta_frag`) is absorbed here: [`GroupRegistry::record_fragment`]
+/// either still awaits the other chunks (`handled=true`, without side effects),
+/// or returns the assembled original signed wire — then it goes again through
+/// `min_lxmf::parse`+`verify` (the SAME checks as for an unfragmented
+/// packet) and the resulting `LxmfOutcome` goes into [`dispatch_group_meta_fields`]
+/// as usual. The public signature does NOT change — tests calling this function
+/// directly are untouched.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_incoming_group_meta<T: Transport>(
@@ -936,7 +934,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     path_table: &PathTable,
     group_registry: &mut crate::group_session::GroupRegistry,
     lxmf: &crate::events::LxmfOutcome,
-    // ANNOUNCE-A5: очередь отправок, придержанных до подтяжки бандла.
+    // ANNOUNCE-A5: the queue of sends held until the bundle pull.
     blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
 ) -> bool {
     handle_incoming_group_meta_paired(
@@ -1001,9 +999,9 @@ pub async fn handle_incoming_group_meta_paired<T: Transport>(
     handled
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: тот же обработчик, но с
-/// Resource-передатчиком под рукой. Публичная обёртка выше зовётся напрямую
-/// двумя десятками тестовых сайтов; Link'ов у неё нет по построению.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: the same handler, but with a
+/// Resource sender at hand. The public wrapper above is called directly by
+/// two dozen test sites; it has no Links by construction.
 pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
     clock: Clock,
     tx: &Option<EventSink>,
@@ -1020,15 +1018,15 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
                 .record_fragment(lxmf.source_hash, frag, clock.unix_ms_i64());
         note_frag_refused(tx, ctx.group_registry, refused);
         let Some(reassembled) = recorded else {
-            // Фрагмент учтён (либо отвергнут по DoS/рассинхрон-гейту в
-            // `record_fragment`) — в обоих случаях нарезка не наш обычный
-            // dispatcher, событие поглощено без побочных эффектов.
+            // The fragment is counted (or rejected by the DoS/desync gate in
+            // `record_fragment`) — in both cases the split is not our ordinary
+            // dispatcher; the event is absorbed without side effects.
             return true;
         };
-        // `GROUP-SIZE-CEILING-IS-SILENT`: склейка — НОСИТЕЛЬ, и разбирать её
-        // потолками одиночного пакета значило бы выбросить ровно то, ради
-        // чего нарезка и заводилась. Приёмный потолок носителя — число
-        // частей и `MAX_FRAG_BUFS`, а не cap поля.
+        // `GROUP-SIZE-CEILING-IS-SILENT`: the assembly is the CARRIER, and parsing it by
+        // the ceilings of a single packet would mean discarding exactly that for the sake of
+        // which the split was set up. The receiving ceiling of the carrier is the number of
+        // parts and `MAX_FRAG_BUFS`, not the field cap.
         let Ok(parsed) = min_lxmf::parse_carried(&reassembled) else {
             tracing::warn!(
                 source = %hex::encode(lxmf.source_hash),
@@ -1064,9 +1062,9 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
     dispatch_group_meta_fields(clock, tx, me, transport, lxmf, ctx, push).await
 }
 
-/// Тело прежнего `handle_incoming_group_meta` — диспетчер по уже точно
-/// НЕфрагментированному (либо только что пересобранному из фрагментов)
-/// `LxmfOutcome`. См. вызывающую тонкую обёртку выше.
+/// The body of the former `handle_incoming_group_meta` — the dispatcher over the
+/// already certainly UNfragmented (or just reassembled from fragments)
+/// `LxmfOutcome`. See the thin wrapper above that calls it.
 async fn dispatch_group_meta_fields<T: Transport>(
     clock: Clock,
     tx: &Option<EventSink>,
@@ -1074,7 +1072,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
     transport: &T,
     lxmf: &crate::events::LxmfOutcome,
     ctx: &mut GroupMetaCtx<'_>,
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: see `send_opportunistic`.
     push: &mut MetaResourcePush<'_>,
 ) -> bool {
     let store = &mut *ctx.store;
@@ -1086,28 +1084,28 @@ async fn dispatch_group_meta_fields<T: Transport>(
         background_delivery: ctx.background_delivery,
     };
     let from_storage_node = ctx.from_storage_node;
-    // Только meta-msg (content/title пустые) обрабатываем как group-meta.
+    // Only a meta-msg (empty content/title) is processed as group-meta.
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if !is_meta {
         return false;
     }
     let now_f64 = clock.unix_secs_f64();
 
-    // source_hash теперь = delivery-dest отправителя (не identity-hash) и
-    // PathTable键ован dest-hash → прямой lookup; ключ == сам source_hash.
+    // source_hash is now the sender's delivery-dest (not the identity hash) and
+    // PathTable keyed by dest-hash → direct lookup; the key == the source_hash itself.
     let source_resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = path_table
         .get(&lxmf.source_hash)
         .map(|entry| (lxmf.source_hash, entry.public_identity.clone()));
 
-    // (1) Incoming kp_req: ответить свежим KeyPackage.
+    // (1) Incoming kp_req: reply with a fresh KeyPackage.
     if lxmf.kp_request {
-        // GROUP-FS F10 S2: anti-spam guard. Если sender ∈ blocked хотя бы в
-        // одной из наших активных групп — silent drop (не даём наш KP).
-        // Семантика: «я не хочу с тобой взаимодействовать вообще» вне
-        // зависимости от того, в какой именно группе ты заблокирован.
-        // Path-resolved dest_hash хеша берётся из source_resolved (lookup
-        // identity → LXMF dest_hash через path_table). Если path неизвестен
-        // — drop (мы всё равно не смогли бы ответить).
+        // GROUP-FS F10 S2: anti-spam guard. If the sender is blocked in at least
+        // one of our active groups — silent drop (we do not give our KP).
+        // Semantics: "I do not want to interact with you at all" regardless of
+        // which group you are blocked in.
+        // The path-resolved dest_hash is taken from source_resolved (lookup
+        // identity → LXMF dest_hash via path_table). If the path is unknown
+        // — drop (we could not reply anyway).
         let Some((sender_dest, _)) = source_resolved.as_ref() else {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
@@ -1123,16 +1121,16 @@ async fn dispatch_group_meta_fields<T: Transport>(
             );
             return true;
         }
-        // Ключ памяти о выдаче — delivery-dest запрашивавшего (тот же, что
-        // адресует ответ), а не `lxmf.source_hash`: он уже резолвлен выше и
-        // именно по нему приедет Welcome.
+        // The memory of the issue — the delivery-dest of the requester (the same that
+        // addresses the reply), not `lxmf.source_hash`: it was resolved above and
+        // the Welcome will arrive exactly by it.
         match group_registry.handle_kp_request(me, *sender_dest, clock.unix_ms_i64()) {
             Ok(kp_bytes) => {
-                // `F4-PREJOIN`: в pre-join identity только что осел приватный
-                // init-key выданного KeyPackage'а. Write-through ДО отправки:
-                // рестарт между выдачей и приходом Welcome'а иначе хоронит
-                // приглашение молча (приглашающий уже провернёт epoch).
-                // Fail-soft — запертый DEK не имеет права отменить выдачу.
+                // `F4-PREJOIN`: in the pre-join identity the private init key of the
+                // KeyPackage just issued has settled. Write-through BEFORE sending: a restart
+                // between issuing and the arrival of the Welcome would otherwise bury the
+                // invitation silently (the inviter would already have rotated the epoch).
+                // Fail-soft — a locked DEK has no right to cancel the issue.
                 group_registry.persist_prejoin(me, store);
                 if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
                     let signed_lxmf =
@@ -1167,9 +1165,9 @@ async fn dispatch_group_meta_fields<T: Transport>(
     }
 
     // (2) Incoming kp_resp: lookup pending → add_member → send Welcome.
-    // pending_invites регистрируются в CreateGroup по destination_hash
-    // (initial_members в NodeCommand — это lxmf-destination-хеши); поэтому
-    // lookup_key = recipient_dest, не source_hash (которая identity-hash).
+    // pending_invites are registered in CreateGroup by destination_hash
+    // (initial_members in NodeCommand are lxmf-destination hashes); therefore
+    // lookup_key = recipient_dest, not source_hash (which is an identity hash).
     if let Some(kp_bytes) = lxmf.kp_response.as_deref() {
         let Some((sender_dest, sender_pub)) = source_resolved.as_ref() else {
             tracing::debug!(
@@ -1179,19 +1177,19 @@ async fn dispatch_group_meta_fields<T: Transport>(
             return true;
         };
         // `KP-RESP-CREDENTIAL-NOT-BOUND-TO-SENDER`: `handle_kp_response`
-        // вклеивает в группу ЛЮБОЙ присланный KeyPackage и привязывает его
-        // credential к адресу приславшего. Сам KeyPackage самоподписан, то
-        // есть подлинен, — но чей он, из него не следует: чужой добывается
-        // одним `min:kp_req` к жертве. Итог без этого гейта: приглашённый
-        // вклеивает лист третьего лица, fan-out резолвит его credential в
-        // адрес, и непричастный человек получает шифротекст группы и знает
-        // её `group_id`, ни в какую группу не вступая; настоящее приглашение
-        // умирает молча.
+        // Glues ANY sent KeyPackage into the group and binds its
+        // credential to the sender's address. The KeyPackage is self-signed, that is,
+        // authentic — but whose it is does not follow from it: someone else's is obtained by
+        // a single `min:kp_req` to the victim. Without this gate the result: the invitee
+        // glues in a third party's sheet, fan-out resolves its credential into an
+        // address, and an uninvolved person receives the group's ciphertext and learns its
+        // `group_id`, without joining any group; the real invitation
+        // dies silently.
         //
-        // Сверяем credential внутри KeyPackage'а с announce-проверенным
-        // Ed25519 отправителя — по конвенции `Identity::from_min_identity`
-        // это одни и те же байты. Гейт стоит ДО `handle_kp_response`: после
-        // `add_member` epoch уже провёрнута, и откатывать нечем.
+        // Check the credential inside the KeyPackage against the announce-verified
+        // Ed25519 of the sender — by the convention of `Identity::from_min_identity`
+        // these are the same bytes. The gate stands BEFORE `handle_kp_response`: after
+        // `add_member` the epoch is already rotated, and there is nothing to roll back.
         match min_ratchet::peek_keypackage_credential(kp_bytes) {
             Ok(cred) if cred.as_slice() == sender_pub.sign_pub_bytes().as_slice() => {}
             Ok(cred) => {
@@ -1222,10 +1220,10 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 // over-cap Welcome is gone with it: since the ceiling was raised the Commit
                 // binds first, and sent after the merge it left the owner
                 // alone on the new epoch.
-                // GROUP-FS F6 S2: адресаты залпа — existing-члены (snapshot ДО
-                // add_member: без self и без нового). Path-miss для конкретного
-                // члена ⇒ silent drop (он застрянет на старой epoch'е и не
-                // decrypt'нет следующий app-msg — S3 retry лечит).
+                // GROUP-FS F6 S2: the salvo's addressees — the existing members (snapshot BEFORE
+                // add_member: without self and without the new one). A path miss for a specific
+                // member ⇒ silent drop (they will get stuck on the old epoch and will not
+                // decrypt the next app msg — the S3 retry cures it).
                 // Mirror F5 SendGroupMessage resolution.
                 let existing_targets: Vec<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = out
                     .existing_members_credentials
@@ -1245,14 +1243,14 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         resolved
                     })
                     .collect();
-                // GROUP-BURST-SORTS-RECIPIENTS: один и тот же пакет ВСЕМ
-                // получателям залпа. Раньше новичку уезжал `min:mls_welcome`,
-                // а каждому старому члену `min:mls_commit` + отдельный
-                // `min:mls_welcome_relay` — релей на пути читал роль адресата
-                // по числу пакетов (1 против 2) и по их длинам, не расшифровав
-                // ни байта. Теперь payload один: Welcome + Commit +
-                // relay-target в одном поле-тройке. Роль различает получатель
-                // (по `target_dest_hash`), а не наблюдатель.
+                // GROUP-BURST-SORTS-RECIPIENTS: the same packet to ALL
+                // recipients of the salvo. Previously the newcomer got `min:mls_welcome`,
+                // and each old member got `min:mls_commit` + a separate
+                // `min:mls_welcome_relay` — the relay on the path read the addressee's role
+                // by the number of packets (1 vs 2) and by their lengths, without decrypting
+                // a single byte. Now the payload is one: Welcome + Commit +
+                // relay-target in one triple field. The role is told apart by the recipient
+                // (by `target_dest_hash`), not by an observer.
                 //
                 // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: no owner field rides
                 // the burst. The Welcome names its owner in its GroupContext
@@ -1284,9 +1282,9 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     &addresses(queued),
                     new_member_dest,
                 );
-                // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: растянуть залп во
-                // времени вместо одного синхронного broadcast всем
-                // адресатам разом — см. `GROUP_BURST_FANOUT_PACING`.
+                // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: spread the salvo out in
+                // time instead of one synchronous broadcast to all
+                // addressees at once — see `GROUP_BURST_FANOUT_PACING`.
                 for (i, (dest_hash, member_pub)) in burst_targets.iter().enumerate() {
                     if i > 0 {
                         tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
@@ -1327,10 +1325,10 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         "F6 add-burst: один пакет залпа отправлен opportunistic",
                     );
                 }
-                // GROUP-FS F6 S3: записать outstanding fan-out'ы
-                // (1× Welcome к новому члену + N× Commit к existing).
-                // Tick 60s повторяет неack'нутые; ack rule — successful
-                // decrypt от target_epoch.
+                // GROUP-FS F6 S3: record the outstanding fan-outs
+                // (1× Welcome to the new member + N× Commit to the existing ones).
+                // The 60 s tick repeats the un-acked ones; the ack rule is a successful
+                // decrypt from target_epoch.
                 let now_ms = clock.unix_ms_i64();
                 group_registry.record_outstanding(
                     out.group_id.clone(),
@@ -1350,16 +1348,15 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         now_ms,
                     );
                 }
-                // `F4-PREJOIN`: kp_resp потратил pending-invite и завёл очередь
-                // повторов. Оба предмета переживают рестарт только отсюда.
+                // `F4-PREJOIN`: kp_resp spent the pending invite and created a queue
+                // of retries. Both items survive a restart only from here.
                 group_registry.persist_prejoin(me, store);
 
-                // GROUP-FS F6 S4 (member-relay fan-out) отдельным пакетом
-                // больше не идёт: `min:mls_welcome_relay` уехал ВНУТРИ пакета
-                // залпа выше — тем же самым, что получил новичок. Смысл
-                // сохранён (существующий член форварднёт Welcome к новичку,
-                // если owner не знает его path), а второго пакета на члена
-                // больше нет.
+                // GROUP-FS F6 S4 (member-relay fan-out) is no longer sent as a separate
+                // packet: `min:mls_welcome_relay` travelled INSIDE the salvo packet above —
+                // the same one the newcomer received. The meaning is kept
+                // (an existing member forwards the Welcome to the newcomer if the owner does not
+                // know its path), and there is no second packet per member any more.
                 emit(
                     tx,
                     NodeEvent::GroupMemberAdded {
@@ -1370,7 +1367,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 );
             }
             Ok(None) => {
-                // Нет pending-invite → silent drop (forge-protection).
+                // No pending invite → silent drop (forge protection).
                 tracing::debug!(
                     peer = %hex::encode(lxmf.source_hash),
                     "GROUP-FS F4: kp_resp without pending-invite — silent drop",
@@ -1432,24 +1429,24 @@ async fn dispatch_group_meta_fields<T: Transport>(
         return true;
     }
 
-    // (4) GROUP-FS F6 S2: incoming mls_commit. Pre-parse group_id из
-    // commit-bytes (без provider state) внутри `apply_commit_for_group`
-    // → lookup сессии → apply_commit → save_cas. Unknown group ⇒ silent
-    // drop (либо stale, либо commit для группы где нас нет).
-    // SEC-5 strip уже отбросил unverified-commit на уровне `from_parsed`.
+    // (4) GROUP-FS F6 S2: incoming mls_commit. Pre-parse group_id from the
+    // commit bytes (without provider state) inside `apply_commit_for_group`
+    // → session lookup → apply_commit → save_cas. Unknown group ⇒ silent
+    // drop (either stale, or a commit for a group we are not in).
+    // SEC-5 strip has already discarded the unverified commit at the `from_parsed` level.
     //
-    // GROUP-BURST-SORTS-RECIPIENTS: залп add-member везёт commit и
-    // welcome_relay ОДНИМ пакетом, одинаковым для всех получателей. Роль
-    // получателя читается из `target_dest_hash`: он наш ⇒ мы новичок, и
-    // commit не наш — его результат уже внутри Welcome'а, а сессии, к
-    // которой его применять, у нас ещё нет.
+    // GROUP-BURST-SORTS-RECIPIENTS: the add-member salvo carries the commit and
+    // welcome_relay in ONE packet, identical for all recipients. The role of the
+    // recipient is read from `target_dest_hash`: if it is us ⇒ we are the newcomer, and
+    // the commit is not ours — its result is already inside the Welcome, and we do not yet
+    // have the session to apply it to.
     let burst_targets_me = lxmf
         .welcome_relay
         .as_ref()
         .is_some_and(|r| r.target_dest_hash == my_lxmf_dest_hash(me));
     if let Some(commit_bytes) = lxmf.mls_commit.as_deref().filter(|_| !burst_targets_me) {
-        // HUNT-C2: actor = LXMF-отправитель commit'а. `owner_dest_hash` пишется
-        // из `source_hash` welcome'а ⇒ owner-commit'ы напрямую пройдут owner-pin.
+        // HUNT-C2: actor = the LXMF sender of the commit. `owner_dest_hash` is written
+        // from the welcome's `source_hash` ⇒ owner commits go straight through the owner pin.
         //
         // The gate also binds the MLS committer to the sender's
         // announce-verified key. `verified` (SEC-5) needs this very path
@@ -1528,9 +1525,9 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     .await;
                 }
                 release_held_catchups(clock, tx, spool, store, group_registry, &out.group_id);
-                // GROUP-FS F6 S3: flush буферизованных app-msg'ей —
-                // повтор decrypt'а после продвинутого epoch'а. Это
-                // закрывает app-msg-before-commit ordering на mesh-релее.
+                // GROUP-FS F6 S3: flush of buffered app messages —
+                // a re-decrypt after the epoch has advanced. This
+                // closes the app-msg-before-commit ordering on the mesh relay.
                 let buffered = group_registry.flush_buffered_for_group(&out.group_id);
                 if !buffered.is_empty() {
                     // The senders these messages prove alive.
@@ -1670,20 +1667,20 @@ async fn dispatch_group_meta_fields<T: Transport>(
             }
             Err(e) => warn!(error = ?e, "apply_commit_for_group failed"),
         }
-        // Один пакет залпа несёт оба поля: выйти здесь значило бы не
-        // форварднуть Welcome новичку. Дальше — арм (4b).
+        // One packet of the salvo carries both fields: exiting here would mean not
+        // forwarding the Welcome to the newcomer. Further — arm (4b).
         if lxmf.welcome_relay.is_none() {
             return true;
         }
     }
 
     // (4b) GROUP-FS F6 S4: incoming mls_welcome_relay. Forge-protection
-    // 2-й уровень: peek group_id из welcome_bytes → check membership;
-    // only current member может форварднуть. Forward = строим plain
-    // `min:mls_welcome` к target_dest_hash (HIT-only). Failure'ы
-    // (peek malformed / not member / no path к target) — silent drop.
+    // 2nd level: peek group_id from welcome_bytes → check membership;
+    // only a current member may forward. Forward = build a plain
+    // `min:mls_welcome` to target_dest_hash (HIT-only). Failures
+    // (malformed peek / not a member / no path to the target) — silent drop.
     //
-    // `[SEC-1-P1-welcome-relay-records-relayer]` закрыт иначе, чем раньше:
+    // `[SEC-1-P1-welcome-relay-records-relayer]` is closed differently than before:
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE (D4a) — the relayer forwards the
     // owner's Welcome bytes as a plain `min:mls_welcome`, and the newcomer
     // reads the owner from the owner binding inside them. A relayer cannot
@@ -1693,12 +1690,12 @@ async fn dispatch_group_meta_fields<T: Transport>(
     // names (F1a, `join_welcome`; `tests/welcome_owner_binding.rs`).
     if let Some(ref relay) = lxmf.welcome_relay {
         let target = relay.target_dest_hash;
-        // GROUP-BURST-SORTS-RECIPIENTS: target = мы ⇒ это НАШ Welcome, просто
-        // приехавший в форме залпа (owner шлёт всем получателям один и тот же
-        // пакет, чтобы релей не читал роли по числу и длине пакетов).
-        // Форвардить его себе нечего — принимаем тем же `accept_welcome`, что
-        // и обычный `min:mls_welcome`: проверки владельца и TOFU-пин обязаны
-        // быть ровно те же, иначе новая форма стала бы обходом старых проверок.
+        // GROUP-BURST-SORTS-RECIPIENTS: target = us ⇒ this is OUR Welcome, simply
+        // arrived in the form of a salvo (the owner sends the same packet to all
+        // recipients so that the relay does not read roles by the number and length of packets).
+        // There is nothing to forward to oneself — we accept it with the same `accept_welcome` as
+        // an ordinary `min:mls_welcome`: the owner checks and the TOFU pin must be exactly the
+        // same, otherwise the new form would be a bypass of the old checks.
         if target == my_lxmf_dest_hash(me) {
             if let Some((group_id, epoch)) = accept_welcome(
                 &clock,
@@ -1735,8 +1732,8 @@ async fn dispatch_group_meta_fields<T: Transport>(
             }
             return true;
         }
-        // group_id явно в wire (Welcome не peek'аем — он шифрует
-        // group_info). Forge-protection — am_member_of(group_id_из_wire).
+        // group_id is explicit on the wire (the Welcome is not peeked — it encrypts
+        // group_info). Forge protection — am_member_of(group_id from the wire).
         let group_id = &relay.group_id;
         if !group_registry.am_member_of(group_id) {
             tracing::debug!(
@@ -1757,8 +1754,8 @@ async fn dispatch_group_meta_fields<T: Transport>(
             );
             return true;
         }
-        // HIT-only forward: lookup target в path_table. Если нет — drop
-        // (другой member может зарелейнуть, либо S3 retry дотолкает позже).
+        // HIT-only forward: look up the target in path_table. If there is none — drop
+        // (another member may relay it, or the S3 retry will push it later).
         let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = path_table
             .destinations()
             .find_map(|(d, entry)| (*d == target).then(|| (*d, entry.public_identity.clone())));
@@ -1770,25 +1767,25 @@ async fn dispatch_group_meta_fields<T: Transport>(
             );
             return true;
         };
-        // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 3 закрыта решением
-        // автора 2026-09-02: **пересылать чужой Welcome может любой участник**,
-        // роль здесь не читается намеренно.
+        // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 3 was closed by the decision
+        // of 2026-09-02: **ANY member may forward someone else's Welcome**,
+        // the role is deliberately not read here.
         //
-        // Сужение до владельца/админов было написано и снято, а не «не дошли
-        // руки». Оно не покупает авторизации: рядовой участник не может
-        // назваться владельцем через Welcome — владельца называет binding
-        // внутри Welcome, а Welcome из его собственной сессии отвергается
-        // проверкой подписанта (F1a), независимо от того, кто был
-        // переносчиком (`tests/welcome_owner_binding.rs`). Купило бы оно
-        // только метаданные (меньше узлов знает, что X зовут в группу G), а
-        // стоило — до 0.444 вступлений на цепочке из 6 узлов при 2% потерь на
-        // хоп (замер на `min-sim`, `examples/welcome_relay_cost.rs`).
+        // Narrowing to the owner/admins was written and then withdrawn, not "we did not get
+        // to it". It buys no authorisation: an ordinary member cannot pass itself off as the
+        // owner via a Welcome — the owner is named by the binding
+        // inside the Welcome, and a Welcome from its own session is rejected by
+        // check of the signer (F1a), regardless of who was
+        // the carrier (`tests/welcome_owner_binding.rs`). It would buy
+        // only metadata (fewer nodes know that X is invited to group G), and
+        // it would cost up to 0.444 joins on a chain of 6 nodes at 2% loss per
+        // hop (measured on `min-sim`, `examples/welcome_relay_cost.rs`).
         //
-        // ⚠️ Не путать с ПРИГЛАСИТЬ: право добавить участника ролевое и живёт
-        // не здесь, а у каждого получателя в `apply_commit_gated`
-        // (`can(actor_role, Invite, ...)`). Переносчик Commit'а не создаёт.
-        // Если сужение когда-нибудь вернут — это решение про метаданные, а не
-        // про доступ, и цену ему мерить той же рукой.
+        // ⚠️ Do not confuse with INVITE: the right to add a member is role-based and lives
+        // not here but with every recipient in `apply_commit_gated`
+        // (`can(actor_role, Invite, ...)`). The carrier of a Commit does not create it.
+        // If the narrowing is ever brought back — that is a decision about metadata, not
+        // about access, and its price is to be measured with the same instrument.
         //
         // TASK-234 (decision 2026-10-05) narrows who forwards for the wire's
         // sake, still without reading a role: the owner names
@@ -1826,14 +1823,14 @@ async fn dispatch_group_meta_fields<T: Transport>(
         return true;
     }
 
-    // (4c) GROUP-FS F8 S2: incoming min:mls_left — UI hint «sender ушёл
-    // из группы». НЕ MLS-Commit; receiver НЕ продвигает epoch автоматом
-    // (`GROUP-SELF-REMOVE-NO-PROPOSAL`). Forge-protection — двойная
-    // проверка: (1) мы current member соответствующей группы
-    // (am_member_of); (2) SEC-1 F8 hardening — sender тоже текущий член
-    // (is_member по path-resolved LXMF dest_hash). SEC-5 strip уже отбросил
-    // unverified на уровне `from_parsed`. Без (2) валидный LXMF-узел
-    // вне группы мог forge'нуть mls_left и спровоцировать у нас фантомный
+    // (4c) GROUP-FS F8 S2: incoming min:mls_left — a UI hint "the sender left
+    // the group". NOT an MLS Commit; the receiver does NOT advance the epoch automatically
+    // (`GROUP-SELF-REMOVE-NO-PROPOSAL`). Forge protection — a double
+    // check: (1) we are a current member of the corresponding group
+    // (am_member_of); (2) SEC-1 F8 hardening — the sender is also a current member
+    // (is_member by the path-resolved LXMF dest_hash). The SEC-5 strip has already discarded
+    // unverified ones at the `from_parsed` level. Without (2) a valid LXMF node
+    // outside the group could forge mls_left and provoke a phantom
     // GroupMemberLeft hint.
     if let Some(ref group_id) = lxmf.mls_left {
         if !group_registry.am_member_of(group_id) {
@@ -1844,9 +1841,9 @@ async fn dispatch_group_meta_fields<T: Transport>(
             );
             return true;
         }
-        // SEC-1 F8: path-resolved sender LXMF dest_hash для membership-check
-        // (roster keyed by LXMF dest_hash, не identity_hash). Если path
-        // неизвестен — sender не attributable → drop (mirror kp_req arm).
+        // SEC-1 F8: path-resolved sender LXMF dest_hash for the membership check
+        // (roster keyed by LXMF dest_hash, not identity_hash). If the path is
+        // unknown — the sender is not attributable → drop (mirror of the kp_req arm).
         let Some((sender_dest, _)) = source_resolved.as_ref() else {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
@@ -1879,15 +1876,15 @@ async fn dispatch_group_meta_fields<T: Transport>(
         return true;
     }
 
-    // (4d) GROUP-FS F9 S3: incoming min:mls_kicked — owner notif «вас
-    // удалили из группы». Forge-protection: must be current member
-    // соответствующей группы (am_member_of); SEC-5 strip уже отбросил
+    // (4d) GROUP-FS F9 S3: incoming min:mls_kicked — an owner notice "you have
+    // been removed from the group". Forge protection: must be a current member of the
+    // corresponding group (am_member_of); the SEC-5 strip has already discarded
     // unverified. SEC-1 P1: + sender == owner_dest_hash. Fail-closed: legacy
-    // entry'и без зафиксированного owner (owner_dest_hash=None из
-    // V1/V2-blob'а) дропают mls_kicked, чтобы не открыть дыру на
-    // обратной совместимости.
+    // entries without a recorded owner (owner_dest_hash=None from a
+    // V1/V2 blob) drop mls_kicked, so as not to open a hole for
+    // backward compatibility.
     //
-    // Effect: tombstone-leave (мirror NodeCommand::LeaveGroup но без
+    // Effect: tombstone-leave (mirror of NodeCommand::LeaveGroup but without
     // fan-out) → previous_membership=true sticky + drop in-memory entry.
     if let Some(ref group_id) = lxmf.mls_kicked {
         if !group_registry.am_member_of(group_id) {
@@ -1948,12 +1945,12 @@ async fn dispatch_group_meta_fields<T: Transport>(
     }
 
     // (4d-ter) GROUP-ROLES S6c: incoming min:member_block — verified signed
-    // admin-block/unblock участника. Forge/authz-
-    // protection mirror role_change: (1) мы member группы; (2) sender path-
-    // attributable; (3) can(actor, Kick, target)+иерархия enforced внутри
-    // apply_member_block (actor дефолт Member ⇒ форж дропается); LWW по
-    // подписанному ts (replay-drop). SEC-5 strip уже отбросил unverified
-    // (member_block=None для !verified).
+    // admin-block/unblock of a member. Forge/authz-
+    // protection mirrors role_change: (1) we are a member of the group; (2) the sender is path-
+    // attributable; (3) can(actor, Kick, target) + hierarchy enforced inside
+    // apply_member_block (actor default Member ⇒ a forgery is dropped); LWW by the
+    // signed ts (replay drop). The SEC-5 strip has already discarded unverified
+    // (member_block=None for !verified).
     if let Some(ref mb) = lxmf.member_block {
         let group_id = &mb.group_id;
         if !group_registry.am_member_of(group_id) {
@@ -1978,10 +1975,10 @@ async fn dispatch_group_meta_fields<T: Transport>(
             &lxmf.source_hash,
             &mb.target_dest_hash,
             mb.blocked,
-            // подписанный LXMF-timestamp = LWW-токен (под Ed25519 ⇒ relayer/
-            // replayer не подделает; convergence + replay-drop).
-            // ROLE-LWW-TS-ATTACKER-CHOSEN: тот же потолок, что и у role_change
-            // — иначе один блок с `ts = 1e18` не снимается никаким unblock'ом.
+            // The signed LXMF timestamp = the LWW token (under Ed25519 ⇒ a relayer/
+            // replayer cannot forge it; convergence + replay drop).
+            // ROLE-LWW-TS-ATTACKER-CHOSEN: the same ceiling as for role_change
+            // — otherwise one block with `ts = 1e18` would not be cleared by any unblock.
             crate::group_session::clamp_lww_ts(lxmf.timestamp, now_f64),
             store,
         ) {
@@ -2031,14 +2028,14 @@ async fn dispatch_group_meta_fields<T: Transport>(
         return true;
     }
 
-    // (4e) GROUP-FS F10 S4: incoming `min:qr_invite` от scanner'а. Owner-side
-    // консьюм token'а: если valid + not expired + scanner НЕ в admin-block —
-    // запускаем стандартный AddGroupMember flow (register_pending_invite +
-    // kp_req fan-out). Token уже строго 32-байт благодаря parse_qr_invite_slice;
-    // SEC-5 strip отбросил unverified.
+    // (4e) GROUP-FS F10 S4: incoming `min:qr_invite` from a scanner. Owner-side
+    // consumption of the token: if valid + not expired + the scanner is NOT in admin-block —
+    // we run the standard AddGroupMember flow (register_pending_invite +
+    // kp_req fan-out). The token is already strictly 32 bytes thanks to parse_qr_invite_slice;
+    // the SEC-5 strip discarded unverified ones.
     //
-    // `lxmf.source_hash` это identity_hash sender'а; resolve через path_table
-    // в LXMF dest_hash (mirror kp_req handler pattern).
+    // `lxmf.source_hash` is the sender's identity_hash; resolve via path_table
+    // into the LXMF dest_hash (mirror of the kp_req handler pattern).
     if let Some(ref token_bytes) = lxmf.qr_invite_token {
         let Some((scanner_dest, recipient_pub)) = source_resolved.as_ref() else {
             tracing::debug!(
@@ -2057,7 +2054,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             );
             return true;
         };
-        // Admin-block: если scanner был заблокирован — silent drop без AddGroupMember.
+        // Admin-block: if the scanner was blocked — silent drop without AddGroupMember.
         if group_registry.is_blocked(&group_id, &scanner_dest) {
             tracing::info!(
                 source = %hex::encode(scanner_dest),
@@ -2073,9 +2070,9 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 scanner_dest_hash: scanner_dest,
             },
         );
-        // Standard AddGroupMember flow: register pending-invite + kp_req к scanner.
-        // Право Invite спрашивается внутри: токен выпускали мы сами, поэтому
-        // на штатном пути актор — owner/admin, и гейт проходит.
+        // Standard AddGroupMember flow: register pending-invite + kp_req to the scanner.
+        // The Invite right is asked about inside: the token was issued by us ourselves, so
+        // on the standard path the actor is owner/admin, and the gate passes.
         if let Err(e) = group_registry.register_pending_invite(me, &group_id, scanner_dest, now_ms)
         {
             tracing::warn!(
@@ -2107,8 +2104,8 @@ async fn dispatch_group_meta_fields<T: Transport>(
         return true;
     }
 
-    // (5) GROUP-FS F5: incoming application-сообщение группы. Лукап
-    // сессии по group_id; Session::decrypt самоверифицирует MLS-уровень.
+    // (5) GROUP-FS F5: incoming group application message. Session lookup
+    // by group_id; Session::decrypt self-verifies the MLS level.
     if let Some(ref app) = lxmf.group_msg {
         let Some(session) = group_registry.session_mut(&app.group_id) else {
             if let Some(sink) = tx.as_ref() {
@@ -2158,7 +2155,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                     warn_unframed(&app.group_id, lxmf.source_hash);
                     return true;
                 };
-                // F5-group-history-ffi: persist incoming до emit; TASK-170 §5:
+                // F5-group-history-ffi: persist incoming before emit; TASK-170 §5:
                 // the row's time is the sender's stamp.
                 let delivered = deliver_group_message(
                     group_registry,
@@ -2288,8 +2285,8 @@ async fn dispatch_group_meta_fields<T: Transport>(
         };
         let acked = group_registry.ack_outstanding_for_target(&ack.group_id, &cred, ack.epoch);
         if acked > 0 {
-            // UI two-state transition (decision 2026-09-14): "Приглашён" →
-            // "В группе", no intermediate state.
+            // UI two-state transition (decision 2026-09-14): "Invited" → "In group",
+            // no intermediate state.
             emit(
                 tx,
                 NodeEvent::GroupMemberJoinConfirmed {
@@ -2803,10 +2800,10 @@ fn emit_lxmf_or_apply_receipt(
 ) {
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if is_meta {
-        // MSGR-DELIVERY (SIM-FIND-8): подтверждение доставки нашего сообщения.
-        // Идёт ПЕРВЫМ среди meta-веток и всегда `return` — ACK не должен ни
-        // попасть в историю, ни (главное) породить ответный ACK: петля из двух
-        // узлов, бесконечно подтверждающих подтверждения, легко бы возникла.
+        // MSGR-DELIVERY (SIM-FIND-8): confirmation of delivery of our message.
+        // It comes FIRST among the meta branches and always `return`s — the ACK must neither
+        // land in the history nor (above all) generate a reply ACK: a loop of two
+        // nodes endlessly confirming confirmations would easily arise.
         if let Some(msg_hash) = lxmf.delivery_ack {
             apply_incoming_delivery_ack(tx, store, lxmf.source_hash, msg_hash);
             return;
@@ -2830,9 +2827,9 @@ fn emit_lxmf_or_apply_receipt(
             apply_incoming_reaction(clock, tx, store, lxmf.source_hash, r);
             return;
         }
-        // MSGR-EDITDEL B3: peer-author редактирует своё ранее присланное.
-        // Apply к inbox (наш слепок их сообщения). SEC-5 fired: edit_ref
-        // обнулён на !verified в from_parsed → сюда дойдёт только verified.
+        // MSGR-EDITDEL B3: the peer author edits its previously sent message.
+        // Applied to the inbox (our copy of their message). SEC-5 fired: edit_ref
+        // zeroed on !verified in from_parsed → only the verified one reaches here.
         if let Some(e) = lxmf.edit_ref {
             let now = clock.unix_ms_i64();
             let bytes = e.new_content.as_bytes().to_vec();
@@ -2867,8 +2864,8 @@ fn emit_lxmf_or_apply_receipt(
             }
             return;
         }
-        // MSGR-TYPING: meta-marker — fire event, не пишем в store. SEC-5
-        // обеспечивает что unverified-typing обнулён до сюда.
+        // MSGR-TYPING: a meta marker — fire the event, do not write to the store. SEC-5
+        // ensures that unverified typing is zeroed before this point.
         if lxmf.typing {
             emit(
                 tx,
@@ -2878,30 +2875,30 @@ fn emit_lxmf_or_apply_receipt(
             );
             return;
         }
-        // SCRSEC-2 A: peer прислал screen-policy (min:noss). Persist + FLAG_
-        // SECURE — на UI-стороне. SEC-5 обеспечивает verified-only до сюда.
+        // SCRSEC-2 A: the peer sent a screen policy (min:noss). Persist + FLAG_
+        // SECURE — on the UI side. SEC-5 ensures verified-only up to here.
         if let Some(no_screenshot) = lxmf.noss {
             emit(
                 tx,
                 NodeEvent::ScreenPolicyReceived {
                     peer_hash: lxmf.source_hash,
                     no_screenshot,
-                    // FWD-POLICY: ключа нет (старый клиент) ⇒ «не просил».
+                    // FWD-POLICY: no key (old client) ⇒ "did not ask".
                     no_forward: lxmf.nofwd.unwrap_or(false),
                 },
             );
             return;
         }
-        // FWD-POLICY (единица 15): пакет с ОДНИМ лишь `min:nofwd` (без
-        // `min:noss`) событием не становится намеренно. Эмитить его пришлось
-        // бы с `no_screenshot: false`, то есть молча СНЯТЬ у пира политику
-        // скриншотов, которой он не касался. Наш отправитель всегда шлёт оба
-        // флага одним пакетом; одиночный флаг — чужая реализация, и она
-        // получает честный молчаливый дроп, а не побочный эффект. В inbox он
-        // при этом не попадёт: `carries_meta_payload` знает про `nofwd`.
-        // MSGR-PROFILE (единица 16): peer прислал микро-аватар (min:avatar).
-        // Как и политика — не строка в inbox, а событие: фото контакта живёт
-        // в его карточке, а не в переписке.
+        // FWD-POLICY (unit 15): a packet with ONLY `min:nofwd` (without
+        // `min:noss`) does not become an intentional event. Emitting it would mean
+        // with `no_screenshot: false`, that is, silently CLEARING from the peer a screenshot
+        // policy it had not touched. Our sender always sends both flags
+        // in one packet; a single flag is a foreign implementation, and it
+        // gets an honest silent drop, not a side effect. In the inbox it
+        // will not get there: `carries_meta_payload` knows about `nofwd`.
+        // MSGR-PROFILE (unit 16): the peer sent a micro-avatar (min:avatar).
+        // Like the policy, it is an event, not an inbox row: the contact's photo lives
+        // in their card, not in the correspondence.
         if let Some(avatar) = lxmf.avatar.clone() {
             emit(
                 tx,
@@ -2912,7 +2909,7 @@ fn emit_lxmf_or_apply_receipt(
             );
             return;
         }
-        // SCRSEC-2 уведомление: peer сделал скриншот (min:ss_taken).
+        // SCRSEC-2 notification: the peer took a screenshot (min:ss_taken).
         if lxmf.ss_taken {
             emit(
                 tx,
@@ -2922,30 +2919,30 @@ fn emit_lxmf_or_apply_receipt(
             );
             return;
         }
-        // GROUP-leave-wire S2: member выходит из roster. Я-owner-R?
-        // sender — реальный member R? Если да → roster_remove_member +
+        // GROUP-leave-wire S2: a member leaves the roster. Am I the owner R?
+        // Is the sender the real member R? If so → roster_remove_member +
         // RosterMemberLeft. Mirror C-S2 forge-protection: mismatch/unknown
-        // → silent drop (атакер не получит UI-event, не пошевелит state).
+        // → silent drop (the attacker gets no UI event and moves no state).
         if let Some(roster_id_hex) = lxmf.roster_leave.as_deref() {
             apply_incoming_roster_leave(tx, store, me, lxmf.source_hash, roster_id_hex);
             return;
         }
-        // GROUP-remove-wire S2: owner R исключил member. sender == owner?
-        // Если member == me → roster_delete + RosterRemovedSelf; иначе →
+        // GROUP-remove-wire S2: owner R removed a member. Is sender == owner?
+        // If member == me → roster_delete + RosterRemovedSelf; otherwise →
         // roster_remove_member + RosterMemberRemoved. Forge → silent drop.
         if let Some(rr) = lxmf.roster_remove.as_ref() {
             apply_incoming_roster_remove(tx, store, me, lxmf.source_hash, rr);
             return;
         }
-        // `ONBOARD-3` join-wire: вступивший по ссылке просит владельца
-        // завести его членом. roster_id едет парной channel-меткой, и
-        // одинокая подпись не выписывается вовсе (`encode_payload`), поэтому
-        // без `channel_id` это чужая реализация — drop. Подделка / чужой
-        // roster / не-owner / core-only отправитель → silent drop внутри
-        // `apply_incoming_roster_join` (mirror rost_leave); SEC-5 обнулил
-        // подпись у !verified до сюда. Ветка стоит ДО channel-post: у запроса
-        // та же метка, и без неё он ушёл бы туда и молча дропнулся как
-        // «невладельческий пост».
+        // `ONBOARD-3` join-wire: someone who joined by link asks the owner to
+        // make them a member. The roster_id travels as a paired channel tag, and
+        // a lone signature is not written at all (`encode_payload`), so without
+        // `channel_id` this is a foreign implementation — drop. A forgery / a foreign
+        // roster / a non-owner / a core-only sender → silent drop inside
+        // `apply_incoming_roster_join` (mirror of rost_leave); SEC-5 zeroed the
+        // signature for !verified earlier. The branch stands BEFORE channel-post:
+        // the request carries the same tag; without this branch it would go there and be
+        // silently dropped as a "non-owner post".
         if let Some(sig) = lxmf.roster_join_sig.as_ref() {
             if let Some(roster_id_hex) = lxmf.channel_id.as_deref() {
                 if crate::roster_join::apply_incoming_roster_join(
@@ -2979,13 +2976,13 @@ fn emit_lxmf_or_apply_receipt(
             return;
         }
     }
-    // MSGR-CHANNEL C-S2: channel-post (min:channel set). Резолвим roster
-    // в локальном store; sender-verification (source_hash == hash of
-    // roster.owner_identity) защищает от forge — атакер не может выдать
-    // свой DM за owner-post под тегом roster_id. Незнакомый roster /
-    // невладельческий sender ⇒ silent drop (НЕ эмитим — UI не видит
-    // мусора). Verified-флаг УЖЕ обеспечен SEC-5 from_parsed (unverified
-    // ⇒ channel_id обнулён).
+    // MSGR-CHANNEL C-S2: channel post (min:channel set). Resolve the roster
+    // in the local store; the sender check (source_hash == hash of
+    // roster.owner_identity) protects against forgery — an attacker cannot pass off
+    // its own DM as an owner post under the roster_id tag. An unknown roster /
+    // a non-owner sender ⇒ silent drop (NOT emitted — the UI does not see
+    // garbage). The verified flag is ALREADY ensured by SEC-5 from_parsed (unverified
+    // ⇒ channel_id zeroed).
     if let Some(roster_id_hex) = lxmf.channel_id.as_deref() {
         if let Some(roster_id) = parse_roster_id_hex_node(roster_id_hex) {
             match store.roster_get(&roster_id) {
@@ -2995,14 +2992,14 @@ fn emit_lxmf_or_apply_receipt(
                     {
                         // S8c: owner_identity = hybrid (2016B) ⇒ BOUND ⇒
                         // lxmf_dest_hash_of = binding delivery-dest.
-                        // source_hash = delivery-dest отправителя → сверяем с
-                        // delivery-dest владельца, не с его identity-hash.
+                        // source_hash = the sender's delivery-dest → we compare with
+                        // the owner's delivery-dest, not with its identity hash.
                         if lxmf_dest_hash_of(&owner_pub) == lxmf.source_hash {
-                            // R-S4 persistence: пишем В roster_posts ДО emit.
-                            // INSERT OR IGNORE снимает дубликаты при fan-out
-                            // по нескольким путям. ts_unix → SystemTime::now
-                            // (приближение `received_at_ms`); ts_f64 = wire-
-                            // timestamp (для UI sort и dedup).
+                            // R-S4 persistence: write INTO roster_posts BEFORE emit.
+                            // INSERT OR IGNORE removes duplicates in the fan-out
+                            // by several paths. ts_unix → SystemTime::now
+                            // (an approximation of `received_at_ms`); ts_f64 = the wire
+                            // timestamp (for UI sort and dedup).
                             let now_ms = clock.unix_ms_i64();
                             if let Err(e) = store.roster_post_insert(
                                 &roster_id,
@@ -3017,11 +3014,11 @@ fn emit_lxmf_or_apply_receipt(
                                     "roster_post_insert failed (post still emit'нется)"
                                 );
                             }
-                            // MSGR-GROUP G-S1: rel_from валиден ТОЛЬКО если он
-                            // соответствует реальному member roster'а. Иначе
-                            // дропаем атрибуцию (forward-compat не падает на
-                            // мусоре). Member-lookup без отдельного store-call
-                            // вынесен ниже — здесь просто propagate hex для UI.
+                            // MSGR-GROUP G-S1: rel_from is valid ONLY if it
+                            // matches a real member of the roster. Otherwise
+                            // drop the attribution (forward-compat must not break on
+                            // garbage). The member lookup without a separate store call is
+                            // moved below — here we just propagate the hex for the UI.
                             let relayed_from_hex = lxmf.relayed_from.clone();
                             emit(
                                 tx,
@@ -3044,25 +3041,25 @@ fn emit_lxmf_or_apply_receipt(
                     }
                 }
                 Ok(None) => {
-                    // Roster не подписан локально: silent drop (fan-out копия
-                    // к не-нашей identity / устаревший roster).
+                    // The roster is not signed locally: silent drop (a fan-out copy
+                    // to a non-our identity / a stale roster).
                 }
                 Err(e) => warn!(error = %e, "roster_get failed (channel-post drop)"),
             }
-            return; // channel-метка стояла → НЕ падать через как обычный LxmfReceived
+            return; // channel tag set → do NOT fall through as an ordinary LxmfReceived
         }
-        // Невалидный roster_id_hex (encode-side фильтр обычно гонит, но
-        // forward-compat: drop вместо emit-as-DM).
+        // An invalid roster_id_hex (the encode-side filter normally catches it, but
+        // forward-compat: drop instead of emit-as-DM).
         warn!(roster = %roster_id_hex, "channel_id invalid hex — drop");
         return;
     }
-    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: вторая копия уже доставленного
-    // сообщения. Гейт стоит ЗДЕСЬ, в единственной точке эмита `LxmfReceived`,
-    // а не у каждого из четырёх путей приёма: разойдясь, они дали бы «дубль
-    // виден только по Resource» — ровно тот класс, из-за которого хвост приёма
-    // сводили в `ingest_secure_app_body` (`PKT-F12-mtu-policy`). Meta-сообщения
-    // сюда не доходят (ветки выше все с `return`), поэтому флаг относится
-    // только к телам — а их дедуплицирует `inbox_insert_full`.
+    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: a second copy of an already delivered
+    // message. The gate stands HERE, at the single point where `LxmfReceived` is emitted,
+    // and not at each of the four receive paths: diverging, they would give "a duplicate
+    // visible only via Resource" — the very class the receive tail was
+    // brought together in `ingest_secure_app_body` (`PKT-F12-mtu-policy`). Meta messages
+    // do not reach here (the branches above all `return`), so the flag refers
+    // only to bodies — and those are deduplicated by `inbox_insert_full`.
     if lxmf.duplicate {
         return;
     }
@@ -3083,55 +3080,55 @@ fn emit_lxmf_or_apply_receipt(
     );
 }
 
-/// MSGR-CHANNEL C-S2 helper: hex → 16B roster_id. Возврат `None` =
-/// невалидный (drop). Сама `parse_roster_id_hex` живёт в min-ffi, тут
-/// дублируется sync без alloc для node-loop hot path.
+/// MSGR-CHANNEL C-S2 helper: hex → 16B roster_id. Return `None` =
+/// invalid (drop). `parse_roster_id_hex` itself lives in min-ffi; here it is
+/// duplicated as a sync version without alloc for the node-loop hot path.
 fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
     let mut out = [0u8; 16];
     hex::decode_to_slice(s, &mut out).ok()?;
     Some(out)
 }
 
-/// MSGR-REACT: применить incoming reaction (side=Theirs) к store. Target
-/// может быть в нашем outbox (peer реагирует на наше сообщение) ИЛИ inbox
-/// (peer self-react на собственное сообщение, которое мы получили).
-/// Пробуем outbox первым — более частый сценарий. Эмитит ReactionApplied
-/// независимо от count (UI прикладывает оптимистично; count=0 = legacy
-/// row без lxmf_ts).
-/// MSGR-DELIVERY (SIM-FIND-8): применить входящее подтверждение доставки.
+/// MSGR-REACT: apply an incoming reaction (side=Theirs) to the store. The target
+/// may be in our outbox (the peer reacts to our message) OR in the inbox
+/// (the peer self-reacts to its own message, which we received).
+/// We try the outbox first — the more frequent scenario. Emits ReactionApplied
+/// regardless of count (the UI applies it optimistically; count=0 = a legacy
+/// row without lxmf_ts).
+/// MSGR-DELIVERY (SIM-FIND-8): apply an incoming delivery confirmation.
 ///
-/// `msg_hash` присылает получатель ПОСЛЕ того, как расшифровал и записал наше
-/// сообщение, поэтому переход сразу в терминальный `DeliveredLxmf` — «лежит у
-/// адресата», а не «долетели байты».
+/// The `msg_hash` is sent by the recipient AFTER it has decrypted and recorded our
+/// message, so the transition goes straight to the terminal `DeliveredLxmf` — "it lies
+/// with the addressee", not "the bytes arrived".
 ///
-/// Идемпотентность (класс SIM-FIND-4): `outbox_mark_delivered` не понижает
-/// статус (`WHERE status IN (...)`), поэтому дубль ACK'а — тихий no-op. Событие
-/// при этом эмитим повторно: оно однозначно (`Delivered`), а UI применяет его
-/// идемпотентно; молчать было бы хуже — первое событие могло потеряться на
-/// стыке с перезапуском UI.
+/// Idempotence (SIM-FIND-4 class): `outbox_mark_delivered` does not downgrade
+/// the status (`WHERE status IN (...)`), so a duplicate ACK is a silent no-op. The event
+/// is emitted again all the same: it is unambiguous (`Delivered`), and the UI applies it
+/// idempotently; keeping silent would be worse — the first event could be lost at the
+/// seam with a UI restart.
 ///
-/// Неизвестный `msg_hash` (строку уже вычистил retention, либо ACK на чужое) —
-/// debug и выход, без ошибки: это не аномалия, а нормальная гонка с GC.
-/// `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`: снимок pubkey-половин для
-/// `on_link_message`, который замыкание `spawn_blocking` обязано нести
+/// An unknown `msg_hash` (the row was cleaned by retention, or an ACK for someone else's) —
+/// debug and exit, without an error: this is not an anomaly but a normal race with the GC.
+/// `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`: the snapshot of pubkey halves for
+/// `on_link_message`, which the `spawn_blocking` closure must carry
 /// `'static`.
 ///
-/// Раньше снимок строился по **всей** таблице путей на каждый входящий
-/// `CONTEXT_RATCHET`-пакет — до всякой аутентификации, потолок
-/// `MAX_KNOWN_DESTINATIONS` = 4096 (`min-path/src/lib.rs`). Комментарий на
-/// месте оправдывал это тем, что «таблица мала», хотя малой её делает не cap,
-/// а сцена: cap как раз и разрешает 4096.
+/// Previously the snapshot was built over the **whole** path table for each incoming
+/// `CONTEXT_RATCHET` packet — before any authentication, the ceiling
+/// `MAX_KNOWN_DESTINATIONS` = 4096 (`min-path/src/lib.rs`). The comment in
+/// place justified it with "the table is small". That is true only because of the scene:
+/// the cap of 4096 is exactly what lets it grow that large.
 ///
-/// Посылка, на которой стоит сужение до ОДНОЙ записи: `peer_pub_lookup`
-/// спрашивают ровно в одном месте — `check_identity_binding`, и все три её
-/// вызывающих (`RESPONSE_AND_KP`, `WELCOME`, `complete_rekey`
-/// в `ratchet_session.rs`) берут `peer_dest` из `link_to_dest[link_id]`, то
-/// есть из того же `dest_for_link`, что и здесь. Арм `BUNDLE_REQUEST`, который
-/// эту связь только заводит, `peer_pub_lookup` не трогает вовсе.
+/// The premise on which the narrowing to ONE record rests: `peer_pub_lookup` is
+/// queried in exactly one place — `check_identity_binding`, and all three of its
+/// callers (`RESPONSE_AND_KP`, `WELCOME`, `complete_rekey`
+/// in `ratchet_session.rs`) take `peer_dest` from `link_to_dest[link_id]`, that is,
+/// from the same `dest_for_link` as here. The `BUNDLE_REQUEST` arm, which only
+/// sets up this link, does not touch `peer_pub_lookup` at all.
 ///
-/// Протухни посылка — lookup вернёт `None`, а `check_identity_binding` читает
-/// `None` как «peer не анонсил identity» и валит сессию. Поэтому на сайте
-/// стоит счётчик промахов с `warn!`: тихо это выродиться не может.
+/// If the premise went stale, the lookup would return `None`, which `check_identity_binding`
+/// reads as "the peer has not announced an identity" and kills the session. So at the site
+/// stands a miss counter with `warn!`: this cannot degenerate silently.
 fn ratchet_peer_pub_snapshot(
     path_table: &PathTable,
     peer_dest: Option<[u8; ADDRESS_LEN]>,
@@ -3229,16 +3226,16 @@ fn apply_incoming_reaction(
             return;
         }
     }
-    // Fallback: peer self-react на собственное сообщение (наш inbox).
+    // Fallback: the peer self-reacts to its own message (our inbox).
     match store.inbox_set_reaction(peer_hash, ts, min_store::ReactionSide::Theirs, &emoji, now) {
         Ok(n) => try_apply("inbox", n),
         Err(e) => warn!(error = %e, "inbox_set_reaction failed (incoming react drop)"),
     }
 }
 
-/// GROUP-leave-wire S2: применить incoming roster-leave. Mirror C-S2
-/// forge-protection — silent drop при любом mismatch (атакер не получит
-/// UI-event и не пошевелит state). Я-owner-R и sender — реальный member
+/// GROUP-leave-wire S2: apply an incoming roster-leave. Mirror of C-S2
+/// forge protection — silent drop on any mismatch (the attacker will not get a
+/// UI event and moves no state). Am I the owner R, and is the sender the real member R?
 /// R → roster_remove_member + RosterMemberLeft.
 fn apply_incoming_roster_leave(
     tx: &Option<EventSink>,
@@ -3258,13 +3255,13 @@ fn apply_incoming_roster_leave(
             return;
         }
     };
-    // Я-owner-R? Если roster есть локально, но я не owner — silent drop
-    // (я просто член; leave должен идти owner'у, не member'у). S8c:
-    // owner_identity = 2016B hybrid; matching по core-префиксу [..64].
+    // Am I the owner R? If the roster is local but I am not the owner — silent drop
+    // (I am simply a member; leave must go to the owner, not to a member). S8c:
+    // owner_identity = 2016B hybrid; matching by the core prefix [..64].
     if row.owner_identity.get(..64) != Some(&me.public().to_bytes()[..]) {
         return;
     }
-    // sender — реальный member R? Сравниваем 16B-hash через PublicIdentity.
+    // Is the sender the real member R? Compare the 16B hash via PublicIdentity.
     let members = match store.roster_list_members(&roster_id) {
         Ok(m) => m,
         Err(e) => {
@@ -3273,10 +3270,10 @@ fn apply_incoming_roster_leave(
         }
     };
     let matched = members.into_iter().find_map(|m| {
-        // S8c: member_identity = hybrid (2016B) ⇒ from_hybrid_bytes даёт BOUND
-        // identity, lxmf_dest_hash_of = binding-адрес = source_hash отправителя.
+        // S8c: member_identity = hybrid (2016B) ⇒ from_hybrid_bytes gives a BOUND
+        // identity, lxmf_dest_hash_of = the binding address = the sender's source_hash.
         let pk = min_identity::PublicIdentity::from_hybrid_bytes(&m.member_identity).ok()?;
-        // source_hash = delivery-dest отправителя → сверяем dest-hash члена.
+        // source_hash = the sender's delivery-dest → we compare the member's dest-hash.
         (lxmf_dest_hash_of(&pk) == source_hash).then_some(m.member_identity)
     });
     let Some(member_identity) = matched else {
@@ -3295,10 +3292,10 @@ fn apply_incoming_roster_leave(
     );
 }
 
-/// GROUP-remove-wire S2: применить incoming roster-remove. Mirror C-S2
-/// forge-protection. sender == hash(owner) — обязательно. Если member ==
-/// me (по 64B pubkey, НЕ 16B hash — collision risk) → roster_delete +
-/// RosterRemovedSelf; иначе → roster_remove_member + RosterMemberRemoved.
+/// GROUP-remove-wire S2: apply an incoming roster-remove. Mirror of C-S2
+/// forge protection. sender == hash(owner) — mandatory. If member ==
+/// me (by the 64B pubkey, NOT the 16B hash — collision risk) → roster_delete +
+/// RosterRemovedSelf; otherwise → roster_remove_member + RosterMemberRemoved.
 fn apply_incoming_roster_remove(
     tx: &Option<EventSink>,
     store: &min_store::Store,
@@ -3331,28 +3328,28 @@ fn apply_incoming_roster_remove(
             return;
         }
     };
-    // `ROSTER-REMOVE-RECV-IDHASH`: сверяем **delivery-dest** владельца, а не
-    // его identity-hash. `source_hash` входящего LXMF — это адрес
-    // `lxmf/delivery` отправителя (`min_lxmf::lxmf_source_hash`), а
-    // `PublicIdentity::hash()` — хеш самих ключей. Совпасть они не могут по
-    // построению (`dest = SHA-256(name_hash ‖ identity_hash)`), поэтому здесь
-    // молча дропался КАЖДЫЙ входящий roster-remove, независимо от отправителя.
-    // Соседние приёмники — `apply_incoming_roster_leave` и channel-post —
-    // сверяют dest-hash; расходился ровно этот сайт.
+    // `ROSTER-REMOVE-RECV-IDHASH`: we compare the owner's **delivery-dest**, not
+    // its identity hash. The `source_hash` of an incoming LXMF is the address of the
+    // sender's `lxmf/delivery` (`min_lxmf::lxmf_source_hash`), while
+    // `PublicIdentity::hash()` is the hash of the keys themselves. They cannot match by
+    // construction (`dest = SHA-256(name_hash ‖ identity_hash)`), so here EVERY incoming
+    // roster-remove was silently dropped, regardless of the sender.
+    // The neighbouring receivers — `apply_incoming_roster_leave` and channel-post —
+    // compare dest-hash; exactly this site diverged.
     //
-    // `ROSTER-ADMIN-REMOVE-DEAD`: принимался ТОЛЬКО владелец, поэтому
-    // `RosterRole::Admin` жил в модели и в UI, а на проводе не значил ничего —
-    // ни один получатель admin-remove не применял. Теперь роль отправителя
-    // резолвится честно: owner-пин, иначе роль его строки в roster'е, иначе
-    // (никем не опознан) — drop.
+    // `ROSTER-ADMIN-REMOVE-DEAD`: ONLY the owner was accepted, so
+    // `RosterRole::Admin` lived in the model and the UI, but on the wire it meant nothing —
+    // not one recipient applied an admin-remove. Now the sender's role is
+    // resolved honestly: the owner pin, otherwise the role of its row in the roster,
+    // otherwise (not recognised by anyone) — drop.
     let Some(actor_role) = roster_actor_role(&owner_pub, &members, source_hash) else {
         return;
     };
     let Some(member_identity) = parse_member_identity_hex(&rr.member_identity_hex) else {
         return;
     };
-    // Роль цели — из той же таблицы; себя резолвим своей же строкой
-    // (`row.my_role`), её в `roster_list_members` может не быть.
+    // The target's role — from the same table; we resolve ourselves by our own row
+    // (`row.my_role`), it may be absent from `roster_list_members`.
     let target_role = if member_identity == me.public().to_bytes() {
         roster_role_as_role(row.my_role)
     } else {
@@ -3361,12 +3358,12 @@ fn apply_incoming_roster_remove(
             .find(|m| m.member_identity.get(..64) == Some(&member_identity[..]))
         {
             Some(m) => roster_role_as_role(m.role),
-            None => return, // цель не в roster'е — применять нечего
+            None => return, // the target is not in the roster — nothing to apply
         }
     };
-    // Иерархия — та же матрица, что и у групп: «кто кого вправе исключить» не
-    // может отвечать по-разному в двух подсистемах одного приложения. `Kick`
-    // не смотрит на openness/kind, ctx здесь формальный.
+    // The hierarchy — the same matrix as for groups: "who may exclude whom" cannot
+    // answer differently in two subsystems of one application. `Kick`
+    // does not look at openness/kind; ctx here is formal.
     if !crate::roles::can(
         actor_role,
         crate::roles::Action::Kick,
@@ -3385,9 +3382,9 @@ fn apply_incoming_roster_remove(
         );
         return;
     }
-    // S8c: wire member_identity = 64B core (matching), roster хранит 2016B
-    // hybrid. Self-check по core; для чужого — резолвим полный stored-identity
-    // по core-префиксу и удаляем его (SQL match идёт по полным байтам).
+    // S8c: the wire member_identity = 64B core (matching), the roster stores 2016B
+    // hybrid. Self-check by core; for another's — resolve the full stored identity
+    // by the core prefix and delete it (the SQL match runs on the full bytes).
     if member_identity == me.public().to_bytes() {
         if let Err(e) = store.roster_delete(&roster_id) {
             warn!(error = %e, "roster_delete self failed (rost_remove drop)");
@@ -3400,8 +3397,8 @@ fn apply_incoming_roster_remove(
             },
         );
     } else {
-        // Строка цели уже найдена при резолве её роли — берём оттуда, а не
-        // вторым запросом к store.
+        // The target row was already found when its role was resolved; take it from there, not
+        // via a second query to the store.
         let Some(target) = members
             .into_iter()
             .find(|m| m.member_identity.get(..64) == Some(&member_identity[..]))
@@ -3423,13 +3420,13 @@ fn apply_incoming_roster_remove(
     }
 }
 
-/// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: сопоставить MLS-credential'ы членов
-/// группы их LXMF-адресам по **announce-проверенному** `path_table`.
+/// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: match the MLS credentials of the group's
+/// members to their LXMF addresses by the **announce-verified** `path_table`.
 ///
-/// Credential в нашей конвенции — raw Ed25519-pubkey (`Identity::
-/// from_min_identity`), а announce подписан этим же ключом, поэтому пара
-/// «ключ ↔ адрес» здесь доказана, а не предположена. Кого в `path_table` нет,
-/// того просто нет в ответе: карта дополнится, когда он анонсируется.
+/// In our convention the credential is the raw Ed25519 pubkey (`Identity::
+/// from_min_identity`), and the announce is signed with this same key, so the pair
+/// "key ↔ address" is proven here, not assumed. Whoever is not in `path_table`
+/// is simply absent from the answer: the map is supplemented when he announces.
 fn resolve_members_via_path_table(
     path_table: &PathTable,
     credentials: &[Vec<u8>],
@@ -3445,14 +3442,14 @@ fn resolve_members_via_path_table(
         .collect()
 }
 
-/// `A-S1-DRIFT-AUTHENTICATED-PATH`: единственная точка, где расхождение
-/// становится событием для UI. Оба плеча приёма — single-packet и Resource —
-/// зовут её, чтобы диагноз не разъехался между ними.
+/// `A-S1-DRIFT-AUTHENTICATED-PATH`: the single point where a divergence
+/// becomes an event for the UI. Both receive arms — single-packet and Resource —
+/// call it, so that the diagnosis does not diverge between them.
 ///
-/// До этого `SessionDesyncDetected` не эмитил никто: сигнал по restore-LR был
-/// осознанно снят (привязать его к личности пира нечем, см. `link_restore`), а
-/// замены не появилось. Настоящий drift виден именно здесь — на сессии,
-/// установленной через identity-binding.
+/// Before this, `SessionDesyncDetected` was emitted by nobody: the restore LR signal was
+/// deliberately withdrawn (no way to bind it to the peer's identity; see `link_restore`), and
+/// no replacement appeared. Real drift is visible precisely here — on a session
+/// established through identity binding.
 /// TASK-177: the peer's state was rolled back ([`RatchetAction::StaleSender`]).
 /// Its session is dropped already; a new one starts at once, so the peer's
 /// next messages go under fresh keys instead of reusing spent ones.
@@ -3497,9 +3494,9 @@ fn emit_session_desync(
     );
 }
 
-/// `ROSTER-ADMIN-REMOVE-DEAD`: роль roster'а → роль матрицы прав. Имена
-/// совпадают, и матрица должна быть одна: вопрос «кто кого вправе исключить»
-/// не может отвечать по-разному в группе и в roster'е.
+/// `ROSTER-ADMIN-REMOVE-DEAD`: roster role → rights-matrix role. The names
+/// coincide, and the matrix must be one: the question "who may exclude whom"
+/// cannot answer differently in a group and in a roster.
 fn roster_role_as_role(r: min_store::roster::RosterRole) -> crate::roles::Role {
     match r {
         min_store::roster::RosterRole::Owner => crate::roles::Role::Owner,
@@ -3508,14 +3505,14 @@ fn roster_role_as_role(r: min_store::roster::RosterRole) -> crate::roles::Role {
     }
 }
 
-/// Роль отправителя входящего roster-действия по его `source_hash`
-/// (delivery-dest). Владелец — пином против `roster.owner_identity`; иначе
-/// строка отправителя в списке членов. `None` = отправитель не опознан ни как
-/// владелец, ни как член ⇒ fail-closed drop.
+/// The role of the sender of an incoming roster action by its `source_hash`
+/// (delivery-dest). The owner — by a pin against `roster.owner_identity`; otherwise
+/// the sender's row in the member list. `None` = the sender is not recognised either as
+/// the owner or as a member ⇒ fail-closed drop.
 ///
-/// Сверяется именно delivery-dest, а не `PublicIdentity::hash()`: source_hash
-/// входящего LXMF — это адрес, на котором отправитель слушает (см. соседний
-/// комментарий про `ROSTER-REMOVE-RECV-IDHASH`).
+/// It is the delivery-dest that is checked, not `PublicIdentity::hash()`: the source_hash
+/// of an incoming LXMF is the address on which the sender listens (see the neighbouring
+/// comment about `ROSTER-REMOVE-RECV-IDHASH`).
 fn roster_actor_role(
     owner_pub: &min_identity::PublicIdentity,
     members: &[min_store::roster::MemberRow],
@@ -3534,30 +3531,30 @@ fn roster_actor_role(
         .map(|m| roster_role_as_role(m.role))
 }
 
-/// GROUP-remove-wire helper: hex(64B pubkey) → 64B. Возврат `None` =
-/// невалидный (drop). Длина = 128 hex chars (mirror MEMBER_IDENTITY_HEX_LEN).
+/// GROUP-remove-wire helper: hex(64B pubkey) → 64B. Return `None` =
+/// invalid (drop). Length = 128 hex chars (mirror of MEMBER_IDENTITY_HEX_LEN).
 fn parse_member_identity_hex(s: &str) -> Option<[u8; 64]> {
     let mut out = [0u8; 64];
     hex::decode_to_slice(s, &mut out).ok()?;
     Some(out)
 }
 
-/// Единый event-loop узла: announce-tick, watchdog, GC, relay, dispatch.
+/// The node's single event loop: announce tick, watchdog, GC, relay, dispatch.
 ///
-/// Generic над любым [`Transport`] — TCP, AutoInterface, BLE (Шаг 6).
-/// Отрелеить входящий пакет: единственное место, где решается, что и куда
-/// переслать дальше.
+/// Generic over any [`Transport`] — TCP, AutoInterface, BLE (Step 6).
+/// Relay an incoming packet: the single place that decides what to forward, and where
+/// to forward it next.
 ///
-/// Раньше эти 295 строк жили внутри arm'а `select!` на 3150 строк, между
-/// 63 локалями `node_loop`. Здесь у релея ровно то, что ему нужно:
-/// [`RelayState`] плюс адресат и пакет — остальное окружение цикла ему
-/// недоступно по сигнатуре, а не по договорённости.
+/// Previously these 295 lines lived inside an arm of a `select!` 3150 lines long, among
+/// the 63 locals of `node_loop`. Here the relay has exactly what it needs:
+/// [`RelayState`], the addressee and the packet — the rest of the loop's environment is
+/// unavailable to it by signature, not by agreement.
 ///
-/// Вызывается ТОЛЬКО при `transport.mode != Off` — гейт остался у
-/// вызывающего, чтобы имя функции не врало про условие.
-/// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: какой тип кадра упёрся в потолок
-/// хопов. Существует ради того, чтобы шесть мест наблюдения были ОДНИМ
-/// вызовом с разным аргументом, а не шестью разными конструкциями.
+/// Called ONLY when `transport.mode != Off` — the gate stays with the
+/// caller so that the function name does not lie about the condition.
+/// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: which frame type hit the hop
+/// ceiling. It exists so that the six observation sites are ONE
+/// call with a different argument, not six different constructs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelayHopKind {
     Announce,
@@ -3569,8 +3566,8 @@ pub(crate) enum RelayHopKind {
 }
 
 impl RelayHopKind {
-    /// Имя типа для строки лога. Строкой, а не `Debug`: формат лога — контракт
-    /// для оператора, и он не должен ехать за именем варианта.
+    /// The type name for the log line. A string, not `Debug`: the log format is a contract
+    /// for the operator, and it must not ride on the variant name.
     fn as_str(self) -> &'static str {
         match self {
             RelayHopKind::Announce => "announce",
@@ -3583,9 +3580,9 @@ impl RelayHopKind {
     }
 }
 
-/// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: какой тип кадра оказался повтором.
-/// Типов четыре, а не шесть: у `Proof` и `LinkProof` дедупа нет — они идут
-/// unicast'ом по обратному пути, и повторяться там нечему.
+/// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: which frame type turned out to be a repeat.
+/// There are four types, not six: `Proof` and `LinkProof` have no dedup — they go
+/// unicast back along the path, and there is nothing to repeat there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelayDupKind {
     Announce,
@@ -3595,7 +3592,7 @@ pub(crate) enum RelayDupKind {
 }
 
 impl RelayDupKind {
-    /// Имя типа для строки лога — строкой, а не `Debug` (см. [`RelayHopKind`]).
+    /// The type name for the log line — a string, not `Debug` (see [`RelayHopKind`]).
     fn as_str(self) -> &'static str {
         match self {
             RelayDupKind::Announce => "announce",
@@ -3606,24 +3603,24 @@ impl RelayDupKind {
     }
 }
 
-/// Ключ дедупа, если у типа он есть и оператору его стоит видеть: сегодня это
-/// только `PathRequest` — `(target_hash, tag)`. Больше этих байтов из
-/// погашенного кадра не достать нигде, а повторы `PathRequest` это как раз
-/// сценарий шторма, где «один адрес много раз» и «много адресов» — разные
-/// диагнозы.
+/// The dedup key, if the type has one and the operator should see it: today this is
+/// only `PathRequest` — `(target_hash, tag)`. These bytes cannot be retrieved from the
+/// absorbed frame anywhere else, and `PathRequest` repeats are exactly the storm case, where
+/// "one address many times" and "many addresses" are different
+/// diagnoses.
 ///
-/// Единообразие от этого не страдает: способ наблюдения у всех четырёх один
-/// (общий счётчик, общий вызов, общая строка), различается только полезная
-/// нагрузка `trace!`. Пятый тип позовёт то же самое с `None` и просто не
-/// принесёт лишних полей — невидимым он не останется.
+/// Uniformity is not lost: the observation method is the same for all four
+/// (a common counter, a common call, a common line); only the payload of the
+/// `trace!` differs. A fifth type will call the same thing with `None` and simply
+/// will not bring extra fields — it will not remain invisible.
 type DupKey<'a> = Option<(&'a [u8], &'a [u8])>;
 
-/// Единственное место наблюдения повтора в окне дедупа. Зеркало
-/// [`note_relay_hop_limit`]: четыре одинаковых вызова, отличающихся аргументом.
+/// The single observation point of a repeat within the dedup window. A mirror of
+/// [`note_relay_hop_limit`]: four identical calls differing by their argument.
 ///
-/// `hex::encode` стоит внутри `trace!` — ровно там же, где стоял в прежней
-/// строке `PathRequest`, — поэтому цена по сравнению с до-правочным кодом не
-/// изменилась.
+/// `hex::encode` stands inside `trace!` — exactly where it stood in the former
+/// `PathRequest` line — therefore the cost compared with the pre-edit code
+/// has not changed.
 fn note_relay_duplicate(
     events_tx: &Option<EventSink>,
     from: TransportAddr,
@@ -3649,15 +3646,15 @@ fn note_relay_duplicate(
     }
 }
 
-/// Единственное место наблюдения потолка хопов. Все шесть гейтов
-/// (`relay.rs:505/604/618/721/783/918`) зовут ровно это и отличаются одним
-/// аргументом.
+/// The single observation point for the hop ceiling. All six gates
+/// (`relay.rs:505/604/618/721/783/918`) call exactly this and differ by one
+/// argument.
 ///
-/// Почему здесь, а не внутри самих гейтов: гейты — чистые функции без
-/// окружения, и протаскивать в них [`EventSink`] значило бы менять шесть
-/// `pub`-сигнатур вместе со всеми их вызовами в `crates/*/tests`. Вызывающий
-/// у всех шести один и тот же — [`relay_packet`], поэтому наблюдение
-/// централизуется здесь бесплатно.
+/// Why here and not inside the gates: they are pure functions without an
+/// environment, and threading [`EventSink`] into them would mean changing six
+/// `pub` signatures together with all their call sites in `crates/*/tests`. The
+/// caller is the same for all six, [`relay_packet`], so the observation is
+/// centralised here for free.
 fn note_relay_hop_limit(events_tx: &Option<EventSink>, from: TransportAddr, kind: RelayHopKind) {
     tracing::trace!(
         ?from,
@@ -3682,20 +3679,18 @@ async fn relay_packet<T: Transport>(
     match packet {
         IncomingPacket::Announce(a) => {
             // ANNOUNCE-A6 (SEC-ANNOUNCE-RELAY-PREVERIFY):
-            // ретранслируем только то, что проверили. До A5
-            // порядок был обратным осознанно — визитка несла
-            // ML-DSA-подпись, и verify до релея сам становился
-            // CPU-усилителем. После слима в визитке остался
-            // Ed25519, и причина порядка ушла вместе с
-            // PQ-материалом.
+            // we relay only what we have checked. Before A5 the order was deliberately
+            // the reverse: the business card carried an ML-DSA signature, and verifying
+            // before relaying made it a CPU amplifier in itself. After the slim-down
+            // only Ed25519 remained in the card, so the reason for the order
+            // went away together with the PQ material.
             //
-            // Ключ берём ТОЛЬКО из RAM (`store = None`): на
-            // пути релея синхронное чтение SQLite стоило бы
-            // дороже самой проверки, а известные пиры и так
-            // подняты в PathTable warm-up'ом. Знаем пира ⇒
-            // подделка на его адрес не уезжает дальше нас
-            // (`DestinationMismatch`); не знаем ⇒ проверяется
-            // подпись, и мусор без ключа не размножается.
+            // The key is taken ONLY from RAM (`store = None`): on the relay path a
+            // synchronous SQLite read would cost more than the check itself, and known
+            // peers are already loaded into the PathTable by the warm-up. Knowing the
+            // peer ⇒ a forgery to its address does not travel further than us
+            // (`DestinationMismatch`); not knowing it ⇒ the signature is checked, and
+            // garbage without a key does not multiply.
             let known =
                 crate::pq_bundle_session::bound_identity(&a.destination_hash, path_table, None);
             match relay_announce(
@@ -3708,7 +3703,7 @@ async fn relay_packet<T: Transport>(
                 AnnounceRelay::Send { wire, hops } => {
                     let n = transport.broadcast_except(from, wire).await;
                     tracing::debug!(?from, hops, recipients = n, "relayed Announce");
-                    // P0: цена флуда — 1 релей × n получателей.
+                    // P0: the cost of a flood is 1 relay × n recipients.
                     if let Some(sink) = &events_tx {
                         sink.note_announce_relayed(n as u64);
                     }
@@ -3718,12 +3713,10 @@ async fn relay_packet<T: Transport>(
                 AnnounceRelay::Duplicate => {
                     note_relay_duplicate(events_tx, from, RelayDupKind::Announce, None)
                 }
-                // `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: этот вариант
-                // ЗАМЕРЕН недостижимым на боевом пути (корпус в
-                // `tests/relay_dedup_causes_are_separable.rs`), поэтому у
-                // него намеренно нет счётчика: счётчик, который никогда не
-                // сдвинется, неотличим от отсутствующего. `warn!` стоит
-                // здесь как сигнал, что замер устарел.
+                // `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: this variant was MEASURED unreachable
+                // on the live path (corpus in `tests/relay_dedup_causes_are_separable.rs`), so it
+                // deliberately has no counter: a counter that never moves is indistinguishable
+                // from a missing one. `warn!` stays here as a signal that the measurement is stale.
                 AnnounceRelay::Unhashable => tracing::warn!(
                     ?from,
                     "релей: хеш визитки не посчитался — путь считался недостижимым"
@@ -3744,33 +3737,26 @@ async fn relay_packet<T: Transport>(
             }
         }
         IncomingPacket::Data(d) => {
-            // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: `None` у
-            // `prepare_relayed_data` имеет РОВНО ОДНУ причину — `hops >=
-            // MAX_HOPS` (`relay.rs:702`). Считаем здесь, а не внутри функции:
-            // она чистая, и это её единственный боевой вызывающий (второй —
-            // `#[test]` в `relay.rs`). Появится второй боевой — счётчик
-            // придётся переносить внутрь, иначе он начнёт занижать.
+            // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: `None` from `prepare_relayed_data` has
+            // EXACTLY ONE cause, `hops >= MAX_HOPS` (`relay.rs:702`). We count it here, not
+            // inside the function: it is pure, and its only live caller is this one (the
+            // second is a `#[test]` in `relay.rs`). If a second live caller appears, the
+            // counter must move inside, otherwise it will start undercounting.
             if let Some(r) = prepare_relayed_data(d, relay.our_transport_id) {
                 let wire = r.to_bytes();
-                // SIM-FIND-10: identity пакета
-                // relay-инвариантна (hops и
-                // transport_id вне хеша), поэтому
-                // вернувшаяся по петле копия даёт
-                // тот же ключ. Решение — по `hops`
-                // ПРИНЯТОГО пакета (`d.hops`, не
-                // `r.hops`): петля всегда прошла
-                // больше хопов, ретрансмит — столько
-                // же, сколько оригинал.
+                // SIM-FIND-10: the identity of a packet is relay-invariant (hops and
+                // transport_id lie outside the hash), so a copy that came back around the loop
+                // yields the same key. The decision is taken by the `hops` of the ACCEPTED
+                // packet (`d.hops`, not `r.hops`): the loop always went through more hops,
+                // so the retransmit covers as many hops as the original did.
                 //
-                // `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: до этой правки
-                // `None` здесь сливался с настоящим дублем в одну ветку и
-                // один `trace!`. Сливать было нечего: корпус
-                // (`tests/relay_dedup_causes_are_separable.rs`) не нашёл ни
-                // одного боевого кадра, на котором хеш не считается, —
-                // порог внутри `compute_packet_hash` ниже обязательного
-                // AEAD-хвоста. Ветка разведена структурно, счётчика у неё
-                // нет (сдвинуться нечему), остаётся `warn!` на случай, если
-                // замер устареет.
+                // `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: before this fix `None` here was merged
+                // with a real duplicate into one branch and one `trace!`. There was nothing to
+                // merge: the corpus (`tests/relay_dedup_causes_are_separable.rs`) found not one
+                // live frame on which the hash is not computed; the threshold inside
+                // `compute_packet_hash` below lies beneath the mandatory AEAD tail. The branch is
+                // split structurally and has no counter (nothing to move); a `warn!` remains
+                // in case the measurement goes stale.
                 let Some(id) = min_packet::compute_packet_hash(&wire) else {
                     tracing::warn!(
                         ?from,
@@ -3780,13 +3766,9 @@ async fn relay_packet<T: Transport>(
                     return;
                 };
                 if relay.data_dedup.try_record(id, d.hops, now) {
-                    // Обратный путь для будущего
-                    // PROOF: он адресован
-                    // packet_hash'ем и иначе
-                    // маршрутизируется только флудом.
-                    // Proof выпускается только на одиночный
-                    // Data (`handlers::push_delivery_proofs`),
-                    // пакету Link'а запись не нужна.
+                    // The return path for a future PROOF: it is addressed by packet_hash and
+                    // otherwise is routed only by flood. A Proof is issued only for a single-packet
+                    // Data (`handlers::push_delivery_proofs`), so a Link packet needs no record.
                     if let Some(dest_hash) = d.target.as_single() {
                         relay.reverse_table.record(
                             id,
@@ -3797,26 +3779,16 @@ async fn relay_packet<T: Transport>(
                             now,
                         );
                     }
-                    // SIM-FIND-13 S2: пакет Link'а идёт
-                    // по проложенному handshake'ом
-                    // пути. Это 96% эфира плотной
-                    // сцены при усилении ≈ числу узлов:
-                    // флуд работал штатно, дорога была
-                    // сама конструкция.
+                    // SIM-FIND-13 S2: a Link packet travels along the path laid by the handshake.
+                    // This was 96% of the air in a dense scene, amplified ≈ by the node count: the
+                    // flood worked as designed; the road itself was the construction.
                     //
-                    // НЕТ ПУТИ ⇒ ДРОП, не флуд. Мы не
-                    // на цепочке этого Link'а: цепочку
-                    // проложили те узлы, через которые
-                    // прошёл LR и вернулся LP, и
-                    // только они знают обе стороны.
-                    // Фолбэк в широковещание выглядит
-                    // безопаснее, но ЗАМЕРЕН и
-                    // отвергнут: с ним каждый
-                    // не-цепочный узел продолжал
-                    // флудить, усиление оставалось ≈ N,
-                    // и механизм не давал ничего
-                    // (406..480 кадров/сообщение против
-                    // 412..491 без него).
+                    // NO PATH ⇒ DROP, not flood. We are not on this Link's chain: it was laid
+                    // by the nodes the LR passed through and the LP returned by; only they know
+                    // both sides. The fallback to broadcast looks safer, but was MEASURED and
+                    // rejected: with it every non-chain node kept flooding, the amplification
+                    // stayed ≈ N, and the mechanism gave nothing (406..480 frames per message
+                    // against 412..491 without it).
                     match r.target.as_link() {
                         Some(link_id) => match relay.link_paths.next_hop(link_id, &from, now) {
                             Some(via) => match transport.send_to(via, wire).await {
@@ -3833,10 +3805,8 @@ async fn relay_packet<T: Transport>(
                                     link_id = %hex::encode(link_id),
                                     "S2: пакет Link'а не на нашей цепочке, drop"),
                         },
-                        // Адресованный destination'у Data
-                        // маршрутизировать по-прежнему
-                        // нечем (в path-table нет
-                        // соседа) — флуд, как до S2.
+                        // Data addressed to the destination still has no route (no neighbour
+                        // in the path table): a flood, as before S2.
                         None => {
                             let n = transport.broadcast_except(from, wire).await;
                             tracing::debug!(
@@ -3856,19 +3826,17 @@ async fn relay_packet<T: Transport>(
         }
         IncomingPacket::PathRequest(pr) => {
             if relay.tag_cache.try_record(pr.target_hash, pr.tag, now) {
-                // `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: до этого гейта
-                // уникальный `(target_hash, tag)` покупал у нас
-                // безусловный `broadcast_except`, а `tag` — 16 байт,
-                // выбирает отправитель, и подписи у `PathRequest` нет.
-                // Замер `min-sim` (линия из 8 узлов, 5 seed'ов):
-                // 8.00 ретрансляции на запрос, линейно по темпу
-                // атакующего. Разбор порогов и почему это детектор
-                // всплеска, а не квота — у
+                // `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: before this gate a unique
+                // `(target_hash, tag)` bought an unconditional `broadcast_except` from us, and
+                // the `tag` is 16 bytes chosen by the sender, while `PathRequest` carries no
+                // signature. A `min-sim` measurement (a line of 8 nodes, 5 seeds): 8.00 relays
+                // per request, linear in the attacker's rate. The analysis of the thresholds,
+                // and why this is a burst detector rather than a quota, is in
                 // `relay::PathRequestRelayLimiter`.
                 //
-                // Гейт стоит ПОСЛЕ дедупа намеренно: копия, вернувшаяся
-                // по петле, — не новая нагрузка от соседа, и заряжать её
-                // значило бы считать степень узла темпом атакующего.
+                // The gate stands AFTER dedup deliberately: a copy that came back around the
+                // loop is not new load from a neighbour, and charging it would mean counting a
+                // node's degree as the attacker's rate.
                 if !relay.path_request_rl.should_relay(from, now) {
                     tracing::trace!(
                         ?from, target = %hex::encode(pr.target_hash),
@@ -3893,27 +3861,19 @@ async fn relay_packet<T: Transport>(
                 );
             }
         }
-        // SIM-FIND-1: relay LR/LP/Proof флудом
-        // (hops-guard, симметрично Data). Без этого
-        // multi-hop secure 1-1 не устанавливается —
-        // LinkRequest не доходит до off-mesh пира,
-        // LinkProof не возвращается. compute_link_id
-        // не зависит от hops ⇒ обе стороны сходятся;
-        // не-целевые узлы молча дропают чужие LR/LP/
-        // Proof (адресация по dest/link_id/pkt_hash).
+        // SIM-FIND-1: relay LR/LP/Proof by flood (hops-guard, symmetric with Data).
+        // Without this a multi-hop secure 1-1 does not establish: the LinkRequest does
+        // not reach an off-mesh peer, the LinkProof does not come back. compute_link_id
+        // does not depend on hops ⇒ both sides converge; non-target nodes silently drop
+        // foreign LR/LP/Proof (addressed by dest/link_id/pkt_hash).
         IncomingPacket::LinkRequest(lr) => {
             match relay_link_request(lr, &mut relay.lr_dedup, now) {
                 LinkRequestRelay::Send { lr: r, link_id } => {
-                    // SIM-FIND-10: проходка LR
-                    // прокладывает обратный путь для
-                    // LinkProof — он адресован
-                    // link_id'ом, в нём нет
-                    // destination_hash, и по
-                    // path-table его не отправить.
-                    // PKT-F14: вместе с соседом
-                    // запоминаем адрес отвечающего —
-                    // без него нечем проверить
-                    // подпись вернувшегося LP.
+                    // SIM-FIND-10: the LR pass lays the return path for the LinkProof: it is
+                    // addressed by link_id, has no destination_hash, and the path table cannot
+                    // route it by that. PKT-F14: together with the neighbour we remember the
+                    // address of the responder; without it there is no way to verify the signature
+                    // of the returning LP.
                     relay.link_table.record(
                         link_id,
                         LinkTransit {
@@ -3922,8 +3882,7 @@ async fn relay_packet<T: Transport>(
                         },
                         now,
                     );
-                    // S2: та же проходка — половина
-                    // пути для всего трафика Link'а.
+                    // S2: the same pass, half of the path for all of the Link's traffic.
                     relay
                         .link_paths
                         .record(link_id, LinkSide::Initiator, from, now);
@@ -3938,31 +3897,20 @@ async fn relay_packet<T: Transport>(
                 }
             }
         }
-        // SIM-FIND-10: LinkProof и Proof больше НЕ
-        // флудятся. Оба — ответы, и обратный путь
-        // известен бесплатно: через нас проходил
-        // соответствующий LR (Data), мы запомнили
-        // соседа. Один unicast вместо широковещания
-        // снимает амплификацию структурно, без окна
-        // дедупа. Нет записи ⇒ дроп: слепой флуд
-        // как фолбэк вернул бы шторм.
+        // SIM-FIND-10: LinkProof and Proof are NO LONGER flooded. Both are replies, and
+        // the return path is known for free: the matching LR (Data) passed through us,
+        // and we remembered the neighbour. One unicast instead of a broadcast removes
+        // the amplification structurally, without a dedup window. No record ⇒ drop: a
+        // blind flood as the fallback would bring back the storm.
         IncomingPacket::LinkProof(lp) => {
-            // PKT-F14: сперва ПРОВЕРКА, потом всё
-            // остальное. Раньше здесь безусловно и
-            // первой стояла запись стороны
-            // `Responder`, а следом потреблялась
-            // одноразовая запись `relay.link_table` —
-            // и то и другое по НЕПРОВЕРЕННОМУ
-            // пакету. `link_id` вычисляет любой,
-            // кто слышал широковещательный LR, так
-            // что один подделанный LP и сжигал
-            // обратный путь (настоящий уходил в
-            // «без пути, drop»), и разворачивал
-            // трафик Link'а на атакующего.
-            // Ключ отвечающего берём ТОЛЬКО из RAM
-            // (как A6 для визиток): синхронный
-            // SQLite на пути релея стоил бы дороже
-            // самой проверки.
+            // PKT-F14: VERIFY first, then everything else. Previously the `Responder`-side
+            // entry was unconditionally first here, and the one-shot `relay.link_table`
+            // record was consumed right after it, both by an UNVERIFIED packet. `link_id`
+            // can be computed by anyone who heard the broadcast LR, so one forged LP burned
+            // the return path (the genuine one went "no path, drop") and steered the Link's
+            // traffic onto the attacker. The responder's key is taken ONLY from RAM (as A6
+            // for cards): a synchronous SQLite read on the relay path would cost more than
+            // the check itself.
             let transit = relay.link_table.peek(&lp.link_id, now).cloned();
             let responder = transit.as_ref().and_then(|t| {
                 path_table
@@ -3971,14 +3919,11 @@ async fn relay_packet<T: Transport>(
             });
             match relay_link_proof(lp, transit.as_ref(), responder.as_ref()) {
                 LinkProofRelay::Send { lp: r, via } => {
-                    // Одноразовость записи — это
-                    // подавление дублей ответа;
-                    // потребляем её ровно теперь,
-                    // когда LP доказан настоящим.
+                    // Single use of the record is duplicate-reply suppression; we consume it right
+                    // now, once the LP is proven genuine.
                     relay.link_table.take(&lp.link_id, now);
-                    // S2: вторая половина пути
-                    // Link'а — сосед, ОТ которого
-                    // пришёл проверенный LP.
+                    // S2: the second half of the Link's path is the neighbour FROM which the
+                    // verified LP came.
                     relay
                         .link_paths
                         .record(lp.link_id, LinkSide::Responder, from, now);
@@ -4035,27 +3980,28 @@ async fn relay_packet<T: Transport>(
                 ProofRelay::HopLimit => note_relay_hop_limit(events_tx, from, RelayHopKind::Proof),
             }
         }
-        // S6-A4c: pre-Link PQ-фрагменты НЕ релеим
+        // S6-A4c: pre-Link PQ fragments are NOT relayed
         // (point-to-point pre-auth handshake).
         IncomingPacket::PreauthFragment(_) => {}
     }
 }
 
-/// `LP-FORGED-DROPS-PENDING-HANDSHAKE`: сходится ли `LinkProof` с той
-/// pending-записью, которую он собирается снять.
+/// `LP-FORGED-DROPS-PENDING-HANDSHAKE`: whether a `LinkProof` matches the
+/// pending record that it is about to remove.
 ///
-/// [`min_packet::link::compute_link_id`] — чистый SHA-256 по полям
-/// broadcast'нутого `LinkRequest`, поэтому `link_id` вычисляет любой, кто LR
-/// слышал. `remove`-сайты арма [`IncomingPacket::LinkProof`] снимали
-/// запись ДО проверки подписи, а ветка `None` её не возвращала ⇒ один пакет с
-/// мусорной подписью сжигал чужой handshake и печатал пользователю ошибку от
-/// имени пира. Гейт стоит ПЕРЕД всеми и повторяет их порядок — иначе
-/// ответ был бы про другую карту, чем та, из которой арм снимет запись.
+/// [`min_packet::link::compute_link_id`] is a plain SHA-256 over the fields of
+/// the broadcast `LinkRequest`, so anyone who heard the LR can compute the
+/// `link_id`. The `remove` sites of the [`IncomingPacket::LinkProof`] arm removed
+/// the record BEFORE the signature check, and the `None` branch did not put it
+/// back, so one packet with a garbage signature burned someone else's handshake
+/// and showed the user an error on behalf of the peer. The gate stands BEFORE
+/// all of them and repeats their order; otherwise the answer would concern a
+/// different map than the one from which the arm removes the record.
 ///
-/// `true` — записи нет ни в одной карте (пусть арм отработает штатный «LP без
-/// match») либо подпись сошлась с первой найденной; `false` — запись есть, а
-/// подпись не сошлась: трогать её нельзя. Честный исход в этом случае выдаст
-/// TTL-подметание, у которого он и живёт.
+/// `true`: the record is in no map (the arm then runs its usual "LP without a
+/// match"), or the signature matched the first record found. `false`: the record
+/// exists and the signature did not match, so it must not be touched. The honest
+/// outcome in that case is given by the TTL sweep, which is where it lives.
 fn lp_matches_pending_handshake(
     lp: &min_packet::link::LinkProof,
     pending_ratchet_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
@@ -4082,9 +4028,10 @@ fn lp_matches_pending_handshake(
     if let Some(pull) = bundle_pulls.get(&lp.link_id) {
         return match &pull.phase {
             BundlePullPhase::AwaitingLinkProof(pending) => verifies(pending),
-            // Дубль LP на уже поднятом Link'е: pending потрачен первым LP,
-            // сверять нечем. Арм обрабатывает такой LP идемпотентно
-            // (SIM-FIND-4) — запись возвращается на место как есть.
+            // A duplicate LP on an already raised Link: the pending record was spent
+            // by the first LP, so there is nothing to compare against. The arm
+            // handles such an LP idempotently (SIM-FIND-4): the record goes back
+            // in place as it is.
             BundlePullPhase::AwaitingBundle { .. } => true,
         };
     }
@@ -4122,13 +4069,13 @@ struct NodeLoopState {
     nonce_tracker: crate::nonce_cache::NonceTracker,
     tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
     bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
-    /// ANNOUNCE-A3b: «этот бандл на этом Link'е уже отдан».
+    /// `ANNOUNCE-A3b`: "this bundle on this Link has already been handed out".
     ///
-    /// Ключ — тройка `(Link, ЗАПРОШЕННЫЙ АДРЕС, часть)`, и адрес в нём
-    /// появился хвостом `PROP-PEER-KEY-FROM-BUNDLE`: у одной личности два
-    /// адреса (доставки и хранилища), за оба отвечает один и тот же узел, и
-    /// пара `(Link, часть)` молча глотала второй запрос части А за другой
-    /// адрес — спрашивающий не получал ничего и ждал таймаута.
+    /// The key is the triple `(Link, REQUESTED ADDRESS, part)`, and the address in
+    /// it appeared as the tail of `PROP-PEER-KEY-FROM-BUNDLE`: one identity has two
+    /// addresses (delivery and storage), one and the same node answers for both,
+    /// and the pair `(Link, part)` silently swallowed the second request for part
+    /// A under the other address. The asker got nothing and waited for a timeout.
     bundle_served:
         std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], [u8; ADDRESS_LEN], u8)>,
     awaiting_sender_bundle: crate::held_inbound::HeldInbound,
@@ -4167,7 +4114,7 @@ struct NodeLoopState {
     /// `PROP-PEER-SYNC-DRIVER`: side A's rounds — a page per peer and where
     /// it stands.
     peer_rounds: crate::peer_sync::PeerRounds,
-    /// `PROP-PEER-SYNC-DRIVER` (decision F4(б)): which peer an envelope came
+    /// `PROP-PEER-SYNC-DRIVER` (decision F4(b)): which peer an envelope came
     /// from, in memory only, so it is not offered back to it.
     peer_origins: crate::peer_sync::PeerOrigins,
     /// `LINK-PQ-ALL-LEGS`: the client legs waiting for their Links to become
@@ -4177,10 +4124,10 @@ struct NodeLoopState {
     channels: channel::Channels,
     /// TASK-170: pair secrets both ways and their deferred sidecar write.
     pairs: crate::pair_store::NodePairs,
-    /// TASK-170 §3.0 step 4в: this node's own bundle for the push onto its
+    /// TASK-170 §3.0 step 4c: this node's own bundle for the push onto its
     /// storage node, and what each node was pushed.
     bundle_relay: crate::bundle_relay::RelayState,
-    /// TASK-170 §3.0 step 4в-3: what this node answered about bundles in
+    /// TASK-170 §3.0 step 4c-3: what this node answered about bundles in
     /// the current serve window.
     bundle_serve: crate::bundle_serve::ServeBudget,
 }
@@ -4207,10 +4154,10 @@ pub async fn node_loop<T: Transport>(
         clock,
     } = ctx;
 
-    // OPT-2-followup: ratchet-операции (MLS crypto + CAS-save) уходят в
-    // spawn_blocking, которому нужен 'static-клон identity. PrivateIdentity
-    // намеренно не Clone (key material) — Arc даёт shared-ref без копии
-    // ключей; `&me` в существующих call-сайтах коэрсится в &PrivateIdentity.
+    // OPT-2-followup: ratchet operations (MLS crypto + CAS-save) go to
+    // spawn_blocking, which needs a 'static clone of the identity. PrivateIdentity
+    // is deliberately not Clone (key material): an Arc gives a shared ref without
+    // copying the keys; `&me` at the existing call sites coerces to &PrivateIdentity.
     let me = Arc::new(me);
 
     // PREKEY-ROTATION S2: the seed-derived ML-KEM key is epoch 0 — no longer
@@ -4224,19 +4171,19 @@ pub async fn node_loop<T: Transport>(
     let path_ttl = Duration::from_secs(config.path.ttl_secs);
     let our_transport_id = me.public().hash();
 
-    // PROD-ASYNC-BLOCKING-IO (boot carry): boot-time bulk-SQLite чтения
+    // PROD-ASYNC-BLOCKING-IO (boot carry): the boot-time bulk SQLite reads
     // (path-table warm-up + nonce-journal restore + group-session restore)
-    // уносим в ОДИН spawn_blocking с owned-Store-move (паттерн OPT-2
-    // `df6296a`) — иначе они блокируют 2-воркерный мобильный исполнитель на
-    // старте узла (не под FFI-lock ⇒ lesser, но тот же класс). Владение store
-    // возвращается; ephemeral on-open purge — отдельным spawn_blocking ПОСЛЕ
-    // replay (порядок purge-после-replay сохранён, см. ниже).
+    // move into ONE spawn_blocking with an owned Store move (the OPT-2 pattern,
+    // `df6296a`), otherwise they block the 2-worker mobile executor at node start
+    // (not under the FFI lock ⇒ lesser, but the same class). Ownership of the
+    // store is returned; the ephemeral on-open purge is a separate spawn_blocking
+    // AFTER replay (the purge-after-replay order is preserved, see below).
     let me_boot = Arc::clone(&me);
     let (store, path_table, nonce_load, group_registry, group_restore, own_prekeys, pairs) =
         crate::blocking::join(tokio::task::spawn_blocking(move || {
             // PREKEY-ROTATION S2: own offline prekey slots (sidecar file):
             // load, rotate if due, persist — before anything can serve part B.
-            // TASK-170 4г: on a locked store the slots live in memory only
+            // TASK-170 4g: on a locked store the slots live in memory only
             // until unlock (`own_prekeys_unsaved`).
             let own_prekeys =
                 crate::pq_bundle_session::boot_own_prekeys(&store, clock.unix_ms() / 1000);
@@ -4266,19 +4213,19 @@ pub async fn node_loop<T: Transport>(
 
     let link_registry = LinkRegistry::new();
 
-    // FT-net4 bug-2/7 (sealed inbound spool): фоновая доставка вкл./выкл.
-    // ВКЛ ⇒ входящее при locked-DEK копится в sealed spool, доезжает на unlock.
-    // Дефолт ON; M3: `NodeCommand::SetBackgroundDelivery` (Android Privacy-
-    // toggle) перехватывается в `cmd`-арме ниже и мутирует этот loop-local
-    // (читается только на receive-path, line ~2224 — не тянем &mut через
-    // god-сигнатуру `handle_command`).
+    // FT-net4 bug-2/7 (sealed inbound spool): background delivery on/off.
+    // ON ⇒ inbound messages with a locked DEK accumulate in the sealed spool and
+    // arrive on unlock. Default ON. M3: `NodeCommand::SetBackgroundDelivery`
+    // (the Android Privacy toggle) is intercepted in the `cmd` arm below and
+    // mutates this loop-local (read only on the receive path, around line ~2224;
+    // the &mut is not pulled through the god-signature `handle_command`).
     let background_delivery = true;
 
-    // MSGR-DELIVERY (SIM-FIND-8): зеркало `background_delivery` для ИСХОДЯЩИХ.
-    // ВКЛ ⇒ delivery-тик досылает очередь и при свёрнутом приложении (запертом
-    // DEK) — он пересылает сохранённый шифротекст, ключ ему не нужен. ВЫКЛ ⇒
-    // повторы ждут возвращения в приложение. Отдельный тумблер (решение
-    // 2026-07-25), дефолт ON; мутируется `NodeCommand::SetBackgroundResend`.
+    // MSGR-DELIVERY (SIM-FIND-8): mirror of `background_delivery` for OUTGOING.
+    // ON ⇒ the delivery tick resends the queue even when the app is minimised
+    // (locked DEK): it forwards the stored ciphertext and does not need the key.
+    // OFF ⇒ retries wait for the return to the app. A separate toggle (our
+    // decision 2026-07-25), default ON; mutated by `NodeCommand::SetBackgroundResend`.
     let background_resend = true;
 
     // `TRANSPORT-BATTERY-AWARE`: gentle-relay power state, loop-local (mirror
@@ -4291,19 +4238,20 @@ pub async fn node_loop<T: Transport>(
     // is unaffected either way (see `power` module doc).
     let power_state = crate::power::PowerState::new(config.power.platform, clock.now());
 
-    // MSGR-PROFILE: self-профиль (display-name + status) в announce app_data.
-    // `identity_name` фиксируется на старте; `profile_status` — loop-local,
-    // мутируется `NodeCommand::SetProfileStatus` (перехват в cmd-арме ниже,
+    // MSGR-PROFILE: self profile (display-name + status) in the announce app_data.
+    // `identity_name` is fixed at start; `profile_status` is loop-local, mutated by
+    // `NodeCommand::SetProfileStatus` (intercepted in the cmd arm below,
     // mirror `background_delivery`). `announce_app_data` = `profile::encode`,
-    // пересобирается при смене статуса и используется ВСЕМИ announce-сайтами
-    // (тик/propagation/PathRequest-reply/ResolveContact) ⇒ они байт-идентичны.
-    // Источник статуса — Android ProfileStore (push после старта + при edit).
+    // rebuilt when the status changes and used by ALL announce sites
+    // (tick / propagation / PathRequest-reply / ResolveContact) ⇒ they are byte-identical.
+    // Source of the status: the Android ProfileStore (push after start + on edit).
     //
-    // ANNOUNCE-A5: пре-ключ в визитке — `None` (`prekey_len = 0`). Он весит
-    // 1568 Б при 175 Б самого announce, а нужен ровно тем, кто уже собрался
-    // нам писать, — то есть тем, кто и так тянет PQ-бандл (A3b кладёт пре-ключ
-    // в него). Периодически вещать его всей округе значило бы вернуть на
-    // провод девять десятых веса, который слайс и убирает.
+    // ANNOUNCE-A5: the pre-key in the card is `None` (`prekey_len = 0`). It weighs
+    // 1568 B against 175 B of the announce itself, and is needed exactly by those
+    // who have already decided to write to us, that is, by those who already pull
+    // the PQ bundle (A3b puts the pre-key into it). Broadcasting it periodically to
+    // the whole neighbourhood would put back on the wire nine tenths of the weight
+    // that the slice removes.
     let profile_status = String::new();
     let announce_app_data = crate::profile::encode_with_endpoint(
         &identity_name,
@@ -4313,9 +4261,9 @@ pub async fn node_loop<T: Transport>(
     );
 
     // C-S3 SEC-8 anti-replay: in-memory NonceTracker (10k/1h) + persist
-    // в `nonce_journal`. На boot восстанавливаем кэш за TTL (загружен в
-    // boot-spawn_blocking выше) — captured-replay в окне TTL отлавливается
-    // даже после рестарта.
+    // in `nonce_journal`. On boot the cache is restored for the TTL (loaded in the
+    // boot-spawn_blocking above), so a captured replay inside the TTL window is caught
+    // even after a restart.
     let mut nonce_tracker = crate::nonce_cache::NonceTracker::new();
     match nonce_load {
         Ok(entries) => {
@@ -4330,25 +4278,25 @@ pub async fn node_loop<T: Transport>(
     let mut nonce_persist_tick = tokio::time::interval(Duration::from_millis(500));
     nonce_persist_tick.tick().await; // skip immediate
 
-    // `PKT-F10b`: политика приёма в propagation-очередь (оплата + потолки)
-    // + разобранный allow-список. Считается один раз на старте: конфиг за
-    // время жизни цикла не меняется, а hex-разбор на каждый конверт был бы
-    // работой на входящем пакете — ровно то, чего анти-спам избегает.
+    // `PKT-F10b`: the policy for accepting into the propagation queue (payment + caps)
+    // and the parsed allow-list. Computed once at start: the config does not change
+    // over the life of the loop, and hex parsing for every envelope would be work on
+    // the incoming packet, exactly what anti-spam avoids.
     let propagation_gate = crate::propagation::PropagationGate::from_config(&config.propagation);
-    // `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): счётчик отказов на доказанную
-    // личность. `let mut`, живёт в node_loop рядом с бюджетом; по умолчанию
-    // выключен (`throttle_after_rejects = 0`).
+    // `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): a counter of refusals per proven
+    // identity. `let mut`, lives in node_loop next to the budget; disabled by default
+    // (`throttle_after_rejects = 0`).
     let propagation_throttle =
         crate::propagation::PropagationThrottle::from_config(&config.propagation);
 
-    // `PROP-PEER-SYNC-ABSENT` слой 2: сводим конфигурированный список соседей
-    // с собственным propagation-адресом узла один раз на старте (тот же
-    // паттерн, что и `propagation_gate`/`propagation_throttle` выше).
+    // `PROP-PEER-SYNC-ABSENT` layer 2: the configured neighbour list is reconciled
+    // with the node's own propagation address once, at start (the same pattern as
+    // `propagation_gate` / `propagation_throttle` above).
     //
-    // `PROP-PEER-SYNC-DRIVER`: таблица строится ТОЛЬКО у propagation-ноды.
-    // Узел с `propagation.enabled = false` хранилища не держит, и синкать ему
-    // нечего; список при этом не проглатывается молча — непустой он уходит в
-    // warn, иначе опечатка в конфиге читалась бы как «пиринг работает».
+    // `PROP-PEER-SYNC-DRIVER`: the table is built ONLY on a propagation node. A node
+    // with `propagation.enabled = false` holds no storage and has nothing to sync;
+    // the list is not silently swallowed: a non-empty one goes to a `warn`, otherwise
+    // a typo in the config would read as "peering works".
     let peer_table = if config.propagation.enabled {
         crate::prop_peer::PeerTable::from_config(
             &config.propagation.peer_hashes(),
@@ -4371,22 +4319,22 @@ pub async fn node_loop<T: Transport>(
     let deadline =
         (seconds > 0).then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
 
-    // ANNOUNCE-A6: интервал визитки остаётся КОНСТАНТОЙ из конфига.
-    // Адаптивный вариант (потолок покоя 240 с + ускорение до 60 с, пока есть
-    // незавершённая работа с пирами) был реализован и ОТКАЧЕН по замеру:
-    // при фиксированном N=15 доставка `ble_crowd` 0.503 [0.437..0.530] против
-    // 0.467 [0.387..0.510] у плоских 240 с и 0.477 [0.383..0.607] у плоских
-    // 60 с — три рукава полностью перекрываются, а эфир под визитки удваивался
-    // (0.3% → 0.6%). На churn-сценах при том же интервале p95 сдвинулся с 89 с
-    // до 85 с (churn_cold) и не сдвинулся вовсе на churn_direct/ring5:
-    // возвращение пира чинит durable-очередь MSGR-DELIVERY, а не визитка.
+    // ANNOUNCE-A6: the announce interval stays a CONSTANT from the config. The
+    // adaptive variant (a rest ceiling of 240 s plus acceleration to 60 s while there
+    // is unfinished work with peers) was implemented and ROLLED BACK by measurement:
+    // at a fixed N=15 the `ble_crowd` delivery was 0.503 [0.437..0.530] against
+    // 0.467 [0.387..0.510] for a flat 240 s and 0.477 [0.383..0.607] for a flat 60 s:
+    // the three arms overlap completely, while the air used by announces doubled
+    // (0.3% → 0.6%). On churn scenes at the same interval p95 moved from 89 s to 85 s
+    // (churn_cold) and did not move at all on churn_direct/ring5: a returning peer is
+    // repaired by the durable MSGR-DELIVERY queue, not by the announce.
     let mut announce_tick = tokio::time::interval(self_announce_interval);
 
     let mut watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
 
-    // PKT-F7: watchdog Resource'а — ОТДЕЛЬНЫЙ таймер (см. доки
-    // [`RESOURCE_WATCHDOG_PERIOD`]). Обе константы RNS были транскрибированы,
-    // но цикл заводился один — на Link'овые 5 с.
+    // PKT-F7: the Resource watchdog is a SEPARATE timer (see the docs at
+    // [`RESOURCE_WATCHDOG_PERIOD`]). Both RNS constants were transcribed, but only one
+    // loop was set up, at the Link's 5 s.
     let mut resource_watchdog_tick = tokio::time::interval(RESOURCE_WATCHDOG_PERIOD);
 
     let mut path_gc_tick = tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
@@ -4395,15 +4343,15 @@ pub async fn node_loop<T: Transport>(
     let mut outbox_tick =
         tokio::time::interval(Duration::from_secs(config.outbox.tick_interval_secs.max(1)));
     outbox_tick.tick().await;
-    // MSGR-DELIVERY (SIM-FIND-8): политика надёжной доставки 1-1 — один раз из
-    // конфига, дальше по значению (Copy) в send-путь и delivery-тик.
+    // MSGR-DELIVERY (SIM-FIND-8): the reliable 1-1 delivery policy, read once from the
+    // config and then passed by value (Copy) into the send path and the delivery tick.
     let delivery_policy = DeliveryPolicy::from_config(&config.outbox);
     let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
     proof_gc_tick.tick().await;
     let mut held_announce_tick =
         tokio::time::interval(crate::announce_hold::HELD_ANNOUNCE_POLL_INTERVAL);
     held_announce_tick.tick().await;
-    // `PROP-PEER-SYNC-DRIVER` (decision F3(в)): the peer tick carries a random
+    // `PROP-PEER-SYNC-DRIVER` (decision F3(c)): the peer tick carries a random
     // shift, so it is a moving deadline rather than an `Interval`. The draw is
     // the node's own generator and is not seeded — bit-identical runs are
     // impossible anyway (the crypto layer takes `OsRng`), and a predictable
@@ -4411,7 +4359,7 @@ pub async fn node_loop<T: Transport>(
     let mut peer_sync_at = tokio::time::Instant::now()
         + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
     let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
-    ephemeral_tick.tick().await; // skip immediate (startup-sweep ниже)
+    ephemeral_tick.tick().await; // skip immediate (startup sweep below)
 
     // `PREKEY-ROTATION` S3: skip the immediate tick — `boot_own_prekeys`
     // above already rotated/pruned once at `now`, and firing again 0s later
@@ -4420,10 +4368,10 @@ pub async fn node_loop<T: Transport>(
         tokio::time::interval(Duration::from_secs(PREKEY_ROTATION_TICK_SECS));
     prekey_rotation_tick.tick().await;
 
-    // `ANNOUNCE-CAP-BANDWIDTH`: бюджет лимитера — процент от полосы, и полосу
-    // теперь может назвать сам транспорт. Выбор именуем в логе: молчаливое
-    // «взяли откуда-то» — ровно та непрозрачность, из-за которой лимитер
-    // годами считал от подразумеваемого мегабита.
+    // `ANNOUNCE-CAP-BANDWIDTH`: the limiter's budget is a percentage of the band, and
+    // the band can now be named by the transport itself. The choice is named in the
+    // log: a silent "taken from somewhere" is exactly the opacity because of which the
+    // limiter for years computed from an implied megabit.
     let transport_capacity = transport.capacity_bps();
     let announce_capacity = crate::announce_rate::effective_capacity_bps(
         transport_capacity,
@@ -4442,10 +4390,10 @@ pub async fn node_loop<T: Transport>(
         Duration::from_secs(config.announce.window_secs),
     );
 
-    // SEC-10 carry: per-source incoming announce rate-limit. Срабатывает
-    // ДО Ed25519-verify в `handle_incoming_announce` и ДО relay-broadcast —
-    // иначе flood амплифицируется через verify-CPU и broadcast-IO.
-    // Дефолты: 10/60s per source, до 4096 tracked sources (LRU-evict).
+    // SEC-10 carry: per-source incoming announce rate limit. It fires BEFORE the
+    // Ed25519 verify in `handle_incoming_announce` and BEFORE the relay broadcast,
+    // otherwise a flood is amplified through verify CPU and broadcast IO.
+    // Defaults: 10/60 s per source, up to 4096 tracked sources (LRU eviction).
     let announce_per_source_rl = IncomingPerSourceLimiter::new();
     // `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`, verify-budget remnant:
     // node-wide axis alongside the per-source gate above — see
@@ -4455,154 +4403,155 @@ pub async fn node_loop<T: Transport>(
         crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
         crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
     );
-    // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`: у ответа на `PathRequest`
-    // теперь СВОЁ ведро, отдельное от бюджета собственных визиток.
+    // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`: the reply to a `PathRequest` now has
+    // its OWN bucket, separate from the budget of our own announces.
     //
-    // Ответ на чужой запрос — единственная визитка, темп которой задаёт не
-    // наш тик, а посторонний. Гейт у неё был ровно один и ОБЩИЙ —
-    // `announce_limiter`, то есть наведённые ответы пили из того же окна, из
-    // которого пьёт тик собственной визитки, визитка propagation-ноды и
-    // ответы F15; выжав окно, узел молча переставал объявлять себя. Дедуп по
-    // `relay.tag_cache` для этой цели отвергнут намеренно: `tag` — 16
-    // случайных байт, выбирает отправитель, поэтому повторить запрос ничего
-    // не стоит.
+    // A reply to someone else's request is the only announce whose rate is set not by
+    // our tick but by a stranger. Its gate was exactly one, and SHARED: `announce_limiter`,
+    // so the induced replies drank from the same window that feeds our own announce
+    // tick, the propagation node's announce and the F15 replies; by exhausting the
+    // window the node silently stopped announcing itself. Dedup via `relay.tag_cache`
+    // was deliberately rejected for this purpose: the `tag` is 16 random bytes chosen
+    // by the sender, so repeating a request costs nothing.
     //
-    // ⚠️ Здесь стояло «Per-source ограничителя у `PathRequest` нет по
-    // построению (`SEC-10`)» — с 2026-09-04 это НЕВЕРНО и снято вместе с
-    // причиной: путь РЕТРАНСЛЯЦИИ path-request'а ограничен детектором
-    // всплеска (`relay::PathRequestRelayLimiter`,
-    // `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`). Ведро ниже — про ОТВЕТ на
-    // запрос, это другой механизм и другой расход (наша подпись, не наш
-    // эфир), поэтому лимитер релея его не заменяет.
+    // ⚠️ This used to say "a `PathRequest` has no per-source limiter by construction
+    // (`SEC-10`)". Since 2026-09-04 that is WRONG, and it was removed along with its
+    // cause: the RELAY path of a path request is limited by the burst detector
+    // (`relay::PathRequestRelayLimiter`, `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`). The
+    // bucket below is about the REPLY to the request; it is a different mechanism and
+    // a different cost (our signature, not our air), so the relay limiter does not
+    // replace it.
     //
-    // Ведро стоит ДО сборки ответа, и это вторая половина лечения: визитка
-    // строилась и **подписывалась** до всякого гейта, то есть чужой пакет
-    // покупал у нас гибридную подпись (Ed25519 ∧ ML-DSA-65) безусловно.
-    // Ключи те же, что у входящего лимитера (`from` + адрес, о котором
-    // спрашивают), поэтому и оси те же: сосед-ретранслятор не запирает
-    // остальных, а суммарный темп ответов про один наш адрес ограничен
-    // глобально.
+    // The bucket stands BEFORE the reply is assembled, and this is the second half of
+    // the cure: the card used to be built and **signed** before any gate, so a foreign
+    // packet bought a hybrid signature (Ed25519 ∧ ML-DSA-65) from us unconditionally.
+    // The keys are the same as for the incoming limiter (`from` plus the address that
+    // is asked about), so the axes are the same too: a neighbour relay does not lock
+    // out the others, and the total rate of replies about one of our addresses is
+    // bounded globally.
     let path_answer_rl = IncomingPerSourceLimiter::new();
 
     let relay = RelayState::<TransportAddr>::new(our_transport_id);
-    // SIM-FIND-13: подавление дублей relay'а LR — по хопам, как у Data и
-    // announce. Прежнее окно 500 мс (SIM-FIND-4) петлю НЕ держало: копия
-    // обходит меш дольше окна, и на замере `ble_sparse` r=30 394 оригинала LR
-    // давали 530 тыс. ретрансляций (×1346, 72% эфира сцены).
-    // SIM-FIND-10: подавление дублей relay'а Data. До этого Data релеился
-    // вообще без dedup — единственным ограничителем был MAX_HOPS = 128, и в
-    // топологии с циклами копия жила 128 ретрансляций (замер: 50% эфира).
-    // ANNOUNCE-A6: то же подавление для визиток. Их relay-арм был ЕДИНСТВЕННЫМ
-    // без dedup: ограничивал его только per-originator кап 10/60s, то есть
-    // каждый узел ретранслировал до десяти копий каждого автора в минуту.
-    // Замер `ble_sparse` r=60 (relay_all, 30 узлов): 187-байтовая визитка ела
-    // 12.4% эфира при интервале 240 с и 28.2% при 60 с — это дублирование, а
-    // не размер. Прежний отрицательный результат по этой же гипотезе
-    // (SIM-FIND-10) снят по посылке: он мерился на 7-килобайтной визитке,
-    // которая по SIM-FIND-11 не доживала до размножения.
-    // SIM-FIND-10: обратные пути для ответов, у которых НЕТ destination_hash и
-    // которые поэтому нельзя маршрутизировать по path-table:
-    //   relay.link_table    — link_id пройденного LR → сосед, куда вернуть LinkProof;
-    //   relay.reverse_table — packet_hash пройденного Data → сосед, куда вернуть Proof.
-    // Раньше оба шли флудом; LinkProof один давал 48% эфира.
-    // PKT-F14: в записи не только сосед, но и адрес отвечающего — им проверяется
-    // подпись вернувшегося LinkProof (без проверки транзит правил маршруты по
-    // пакету, который подделывал любой слышавший LR).
-    // SIM-FIND-13 S2: путь Link'а под ВЕСЬ его трафик — отдельная таблица, а не
-    // расширение `relay.link_table`. Причина — замер: `Data` = 96% эфира плотной
-    // сцены, и 100% этого Data адресовано `link_id` (`DataTarget::Single` —
-    // ноль передач), то есть по path-table такой пакет не маршрутизируется в
-    // принципе, а путь уже проложен handshake'ом.
+    // SIM-FIND-13: suppression of relay duplicates of LR, by hops, as for Data and
+    // announces. The former 500 ms window (SIM-FIND-4) did NOT hold the loop: a copy
+    // goes round the mesh for longer than the window, and on the `ble_sparse` r=30
+    // measurement 394 original LRs gave 530 thousand retransmissions (×1346, 72% of
+    // the scene's air).
+    // SIM-FIND-10: suppression of relay duplicates of Data. Before this, Data was
+    // relayed with no dedup at all: the only limiter was MAX_HOPS = 128, and in a
+    // topology with cycles a copy lived through 128 retransmissions (measurement: 50%
+    // of the air).
+    // ANNOUNCE-A6: the same suppression for announces. Their relay arm was the ONLY
+    // one without dedup: it was limited only by the per-originator cap of 10/60 s,
+    // i.e. each node relayed up to ten copies of each author per minute.
+    // Measurement `ble_sparse` r=60 (relay_all, 30 nodes): a 187-byte announce ate
+    // 12.4% of the air at a 240 s interval and 28.2% at 60 s. That is duplication,
+    // not size. The earlier negative result for this same hypothesis (SIM-FIND-10)
+    // was withdrawn on the premise: it was measured on a 7-kilobyte announce that,
+    // per SIM-FIND-11, did not survive long enough to be multiplied.
+    // SIM-FIND-10: return paths for replies that have NO destination_hash, and which
+    // therefore cannot be routed by the path table:
+    //   relay.link_table    — link_id of the passed LR → the neighbour to return the LinkProof to;
+    //   relay.reverse_table — packet_hash of the passed Data → the neighbour to return the Proof
+    // to.
+    // Previously both went by flood; the LinkProof alone gave 48% of the air.
+    // PKT-F14: the record holds not only the neighbour but also the address of the
+    // responder, which is used to check the signature of the returning LinkProof.
+    // Without that check, transit would steer routes by a packet that anyone who
+    // heard the LR could forge.
+    // SIM-FIND-13 S2: the Link's path for ALL of its traffic is a separate table, not
+    // an extension of `relay.link_table`. Reason, from measurement: `Data` is 96% of
+    // the air of a dense scene, and 100% of this Data is addressed by `link_id`
+    // (`DataTarget::Single`, zero forwards), so such a packet is not routable by the
+    // path table in principle, while the path has already been laid by the handshake.
     //
-    // Почему НЕ переиспользована `relay.link_table`: её запись ОДНОРАЗОВАЯ, и эта
-    // одноразовость служит подавлением дублей ответа — первый LP забирает
-    // запись, копии по петле дропаются. Трафику линка нужно ровно обратное:
-    // запись обязана жить весь Link. Слив их в одну таблицу означал бы отдать
-    // LP на амплификацию (у него своего дедупа нет), поэтому у LP поведение
-    // осталось байт-в-байт прежним.
+    // Why `relay.link_table` is NOT reused: its record is ONE-SHOT, and that one-shot
+    // nature serves as reply-duplicate suppression: the first LP takes the record, and
+    // copies going round the loop are dropped. The Link's traffic needs the opposite:
+    // the record must live for the whole Link. Merging them into one table would mean
+    // handing the LP over to amplification (it has no dedup of its own), so the LP's
+    // behaviour stayed byte-for-byte as before.
     if config.transport.mode != TransportMode::Off {
         info!(mode = ?config.transport.mode, "transport relay enabled — forwarding packets");
     }
 
     let pathfinder_cfg = config.pathfinder;
     let pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve> = HashMap::new();
-    // R4b-integ: исходящие Resource-Link'и в ожидании LinkProof + живые
-    // per-Link Resource-контексты (initiator и responder, keyed by link_id).
-    // `PROP-DELIVERY-FANOUT-UNCAPPED`: адресаты, у которых потолок придержал
-    // остаток очереди. Двигатель добора — `path_retry_tick`, а не следующий
-    // announce получателя: у announce'а продовый период 240 с
-    // (`DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`), и потолок, ждущий его, из
-    // лечения превращается в регресс доставки — замерено, 12 конвертов из 50
-    // против 50 из 50 без потолка на одном и том же окне.
+    // R4b-integ: outgoing Resource-Links awaiting a LinkProof, plus live per-Link
+    // Resource contexts (initiator and responder, keyed by link_id).
+    // `PROP-DELIVERY-FANOUT-UNCAPPED`: addressees whose cap held back the rest of the
+    // queue. The top-up engine is `path_retry_tick`, not the recipient's next announce:
+    // the announce has a period of 240 s (`DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`), and a
+    // cap waiting on it turns from a cure into a delivery regression. Measured: 12
+    // envelopes out of 50, against 50 out of 50 without the cap, in the same window.
     let delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]> =
         std::collections::HashSet::new();
-    // `PKT-F10d` G1 / `LINK-PQ-ALL-LEGS`: клиентское плечо синка ждёт теперь
-    // не `LinkProof`, а апгрейда (`client_legs`); сюда Link переезжает уже
-    // поднятым и постквантовым — реестр незакрытого запроса на нём.
+    // `PKT-F10d` G1 / `LINK-PQ-ALL-LEGS`: the client leg of the sync now waits not for
+    // a `LinkProof` but for the upgrade (`client_legs`); the Link moves here already
+    // raised and post-quantum, and the registry of the unfinished request lives on it.
     let sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState> = HashMap::new();
     let resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext> =
         HashMap::new();
-    // `LINK-BUDGET-PRODUCT`: глобальный потолок объявленных байт входящих
-    // Resource'ов, поверх per-Link. `let mut`, без `Arc`/атомиков — node_loop
-    // однопоточен, а обёртка спрятала бы связь, которую слайс делает видимой.
+    // `LINK-BUDGET-PRODUCT`: the global ceiling on the declared bytes of incoming
+    // Resources, on top of the per-Link one. `let mut`, no `Arc`/atomics: node_loop is
+    // single-threaded, and a wrapper would hide the link the slice makes visible.
     let resource_budget = crate::resource_budget::GlobalRxBudget::with_refill(
         config.resource.max_incoming_bytes_global,
         config.resource.max_incoming_bytes_per_sec,
     );
-    // `PKT-F10b-UPLOAD-REJECT-SILENT`: чья отправка ушла Resource'ом по этому
-    // Link'у — `(send_id, outbox_id)`.
+    // `PKT-F10b-UPLOAD-REJECT-SILENT`: whose send went out as a Resource on this
+    // Link: `(send_id, outbox_id)`.
     //
-    // Карта нужна ровно потому, что привязка в `ResourceLinkContext`
-    // (`outgoing_ids`) снимается РАНЬШЕ, чем приходит прикладной вердикт: на
-    // Resource-proof `r.delivered` контекст удаляется целиком (см. арм
-    // `outbox_mark_delivered` ниже). Proof — транспортный («байты у меня»),
-    // отказ — прикладной («конверт не принят»), и первый обгоняет второй
-    // всегда: оба рождаются из одного `on_link_packet`, но proof уходит на
-    // сборке, а ingest происходит уже после неё. Без этой карты отказ прилетал
-    // бы «ничей».
+    // The map is needed precisely because the binding in `ResourceLinkContext`
+    // (`outgoing_ids`) is removed BEFORE the application verdict arrives: on the
+    // Resource proof `r.delivered` the context is deleted in full (see the
+    // `outbox_mark_delivered` arm below). The proof is transport-level ("the bytes are
+    // with me"), the refusal is application-level ("the envelope was not accepted"),
+    // and the first always overtakes the second: both are born from the same
+    // `on_link_packet`, but the proof goes out at assembly, while ingest happens after
+    // it. Without this map the refusal would arrive as "nobody's".
     //
-    // Живёт столько же, сколько Link (чистится там же, где `resource_links`, —
-    // LINKCLOSE и STALE-teardown), плюс снимается самим отказом.
+    // It lives as long as the Link (cleared where `resource_links` is cleared: LINKCLOSE
+    // and STALE teardown), and is also removed by the refusal itself.
     let tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload> = HashMap::new();
-    // ANNOUNCE-A3b: идущие подтяжки PQ-бандла, keyed by link_id. Одна карта на
-    // обе фазы (ждём LP → ждём Resource): снаружи это одна операция «получить
-    // PQ-ключи пира», и её исход тоже один.
+    // ANNOUNCE-A3b: in-flight PQ-bundle fetches, keyed by link_id. One map for both
+    // phases (awaiting LP → awaiting Resource): from outside this is one operation,
+    // "obtain the peer's PQ keys", and its outcome is also one.
     let bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull> = HashMap::new();
-    // ANNOUNCE-A5: расшифрованные LXMF от отправителей, чью личность ещё нечем
-    // проверить, — ждут их PQ-бандлов. Границы карты (глубина, число
-    // отправителей, срок годности) названы и наблюдаемы — см.
+    // ANNOUNCE-A5: decrypted LXMFs from senders whose identity cannot yet be checked
+    // are held until their PQ bundles arrive. The bounds of the map (depth, number of
+    // senders, lifetime) are named and observable, see
     // `crate::held_inbound`.
     let mut awaiting_sender_bundle = crate::held_inbound::HeldInbound::default();
-    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: когда двигатель придержанных входящих
-    // проходил в последний раз. `- INTERVAL`, чтобы первый же непустой тик
-    // сработал сразу, а не через паузу.
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: when the held-inbound engine last ran.
+    // `- INTERVAL`, so that the first non-empty tick fires at once and not after a
+    // pause.
     let held_driven_at = tokio::time::Instant::now() - HELD_INBOUND_DRIVE_INTERVAL;
-    // ANNOUNCE-A5: оппортунистические отправки, придержанные до подтяжки
-    // бандла адресата (шифровать нечем — ключ конверта солится адресом).
-    // Разбирается на `PqBundleBound`.
+    // ANNOUNCE-A5: opportunistic sends held until the addressee's bundle is fetched
+    // (there is nothing to encrypt with yet: the envelope key is salted with the
+    // address). Resolved on `PqBundleBound`.
     let mut blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
-    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: когда по каждому адресату впервые
-    // придержали. Отдельная карта, а не поле в `blocked_sends`: тип очереди
-    // проходит через полтора десятка сигнатур, и ради одной метки времени
-    // трогать их все — цена без содержания. Ведёт её один
-    // `drive_blocked_sends`, которому и без того видно всё множество ключей.
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: when each addressee was first held. A separate
+    // map, not a field in `blocked_sends`: the queue's type passes through a dozen or
+    // so signatures, and touching all of them for one timestamp is a cost without
+    // content. It is maintained by `drive_blocked_sends` alone, which can already see
+    // the whole set of keys anyway.
     let mut blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> = HashMap::new();
 
-    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: поднимаем обе очереди из
-    // долговечного зеркала (миграция 0027).
+    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: we raise both queues from the durable
+    // mirror (migration 0027).
     //
-    // Обе жили только в ОЗУ, и рестарт уносил их, не пройдя ни через один
-    // счётчик потери: у выпуска инструмента не было вовсе, а все четыре
-    // `dropped`-сайта молчали — «ничего не терялось» и «очередь исчезла
-    // вместе с процессом» читались одинаково. Мобильному узлу это стоило
-    // первого сообщения каждому новому собеседнику при каждом убийстве
-    // процесса системой.
+    // Both lived only in RAM, and a restart took them away without passing through a
+    // single loss counter: the release tool had none at all, and all four `dropped`
+    // sites were silent. "Nothing was lost" and "the queue vanished along with the
+    // process" read the same. For a mobile node this cost the first message to every
+    // new correspondent at every kill of the process by the system.
     //
-    // Отметки времени восстанавливаем ВМЕСТЕ с очередями: срок годности обеих
-    // отмеряется от `Instant`, которого после рестарта не существует, и без
-    // переноса отметки восстановленное либо жило бы вечно (`blocked_sends`:
-    // нет метки — `drive_blocked_sends` никогда не признает её протухшей),
-    // либо получало бы полный срок заново (`HeldInbound`).
+    // The timestamps are restored TOGETHER with the queues: the lifetime of both is
+    // measured from an `Instant`, which does not exist after a restart. Without
+    // carrying the timestamp across, the restored entry would either live forever
+    // (`blocked_sends`: with no mark, `drive_blocked_sends` never recognises it as
+    // stale) or get its full lifetime again (`HeldInbound`).
     let restore_now = tokio::time::Instant::now();
     let restore_now_ms = clock.unix_ms_i64();
     match store.blocked_send_load_all() {
@@ -4610,12 +4559,11 @@ pub async fn node_loop<T: Transport>(
             let mut wires = 0usize;
             let mut refused = 0usize;
             for mut q in spooled {
-                // Потолки держатся и на подъёме — теми же числами, что на
-                // приёме. Иначе зеркало обходило бы их: спул, накопленный за
-                // несколько жизней процесса, поднимал бы в ОЗУ больше пиров и
-                // больше отправок, чем `send_opportunistic` вообще допускает,
-                // и `QUEUE-1`/`QUEUE-3` сторожили бы только один из двух
-                // входов. Лишнее ОТБРАСЫВАЕМ (как на приёме), а не вытесняем.
+                // The caps hold on the way up too, by the same numbers as on receipt. Otherwise the
+                // mirror would bypass them: a spool accumulated over several process lives would
+                // raise into RAM more peers and more sends than `send_opportunistic` allows at all,
+                // and `QUEUE-1`/`QUEUE-3` would guard only one of the two entries. The excess is
+                // DROPPED (as on receipt), not evicted.
                 let want = q.wires.len();
                 if blocked_sends.len() >= MAX_BLOCKED_SEND_PEERS {
                     q.wires.clear();
@@ -4624,16 +4572,14 @@ pub async fn node_loop<T: Transport>(
                 }
                 let got = q.wires.len();
                 refused += want - got;
-                // Зеркало и ОЗУ обязаны совпадать: показанное пользователю
-                // `Queued` — это обещание, что копия ещё поедет, и после
-                // рестарта оно верно ровно настолько, насколько содержимое БД
-                // совпало с восстановленной очередью.
+                // The mirror and RAM must match: the `Queued` shown to the user is a promise that a
+                // copy will still go, and after a restart that promise holds exactly as far as the
+                // DB content matched the restored queue.
                 //
-                // Усекаем, а не снимаем очередь целиком: уцелевшие обратно НЕ
-                // пишутся, и полное снятие теряло бы долговечность ровно у тех
-                // очередей, ради которых зеркало и заведено. Дописывать их
-                // заново тоже нельзя — `blocked_send_push` ставит отметку
-                // `now_ms` и обнуляет возраст.
+                // We TRUNCATE the queue rather than clear it entirely: the survivors are NOT
+                // written back, and a full clear would lose durability exactly for the queues the
+                // mirror was set up for. Re-appending them is not allowed either:
+                // `blocked_send_push` sets the `now_ms` mark and resets the age.
                 if got < want {
                     if let Some(sink) = events_tx.as_ref() {
                         sink.note_opportunistic_restore_refused(want - got);
@@ -4675,10 +4621,10 @@ pub async fn node_loop<T: Transport>(
                 );
                 restored += got;
                 refused += want - got;
-                // То же, что у исходящей: усечение до легшего префикса, а не
-                // снятие целиком. `restore` для этого и останавливается на
-                // первой не влезшей записи — оставленное обязано быть началом,
-                // иначе усекать зеркало нечем.
+                // The same as for the outgoing one: truncation to the prefix that fitted, not a
+                // full clear. `restore` stops for this at the first record that did not fit: what
+                // is kept must be a prefix, otherwise there would be nothing to truncate the
+                // mirror by.
                 if got < want {
                     if let Some(sink) = events_tx.as_ref() {
                         sink.note_held_inbound_restore_refused(want - got);
@@ -4698,11 +4644,11 @@ pub async fn node_loop<T: Transport>(
         }
         Err(e) => warn!(error = %e, "A5-HOLD: зеркало придержанных входящих не прочитано"),
     }
-    // ANNOUNCE-A3b (сторона отвечающего): на каких Link'ах бандл уже отдан.
-    // Повтор запроса на том же Link'е — идемпотентный no-op, а не вторая
-    // передача 6.9 КБ: потерю чинит ARQ самого Resource'а, а не повторный
-    // запрос (тот же урок, что SIM-FIND-4 про дубли LR/BUNDLE_REQUEST).
-    // Живёт ровно столько же, сколько сам Link — чистится там же, где
+    // ANNOUNCE-A3b (the responder's side): on which Links the bundle has already been
+    // handed out. A repeat request on the same Link is an idempotent no-op, not a
+    // second transfer of 6.9 KB: a loss is repaired by the Resource's own ARQ, not by a
+    // repeated request (the same lesson as SIM-FIND-4 about LR and BUNDLE_REQUEST
+    // duplicates). It lives exactly as long as the Link itself, cleared where
     // `resource_links`.
     let bundle_served: std::collections::HashSet<(
         [u8; min_packet::LINK_ID_LEN],
@@ -4718,37 +4664,37 @@ pub async fn node_loop<T: Transport>(
     ));
     let pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink> =
         HashMap::new();
-    // S6-A4c: pre-Link PQ-handshake состояние (фрагментация + DoS-guard +
-    // initiated-pending). Cookie-secret = свежий 32B на жизнь loop'а (ротация
-    // = A4c-followup). Транспортный PQ-Link слой ортогонален ratchet/MLS
-    // (in-tunnel PQXDH цел — advisor P1-B).
+    // S6-A4c: pre-Link PQ-handshake state (fragmentation + DoS guard + initiated-pending).
+    // Cookie secret = a fresh 32 B per loop lifetime (rotation = A4c-followup). The
+    // transport PQ-Link layer is orthogonal to ratchet/MLS (the in-tunnel PQXDH stays
+    // intact, advisor P1-B).
     let pq_link_state = {
         use rand::Rng;
         let mut secret = [0u8; min_crypto::cookie::COOKIE_SECRET_LEN];
         rand::rng().fill_bytes(&mut secret);
         crate::pq_link::PqLinkState::new(secret)
     };
-    // A-S4c2-miss-resume: dest'ы с отложенным EstablishSecureSession, ждущие
-    // path-resolution (MISS). Resume на AnnounceReceived; TTL-эвикт в тике.
+    // A-S4c2-miss-resume: dests with a deferred EstablishSecureSession, waiting for
+    // path resolution (MISS). Resumed on AnnounceReceived; TTL eviction in the tick.
     let pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> = HashMap::new();
-    // PQ-BODY-1 P1b: очередь 1-1 LXMF-сообщений, ждущих Established secure-MLS
-    // сессии (флип дефолта: тело 1-1 = secure, fail-closed без opportunistic-
-    // fallback). Ключ = dest_hash. Флашится в `secure_flush_tick` когда сессия
-    // Established; establish-timeout → Failed. Каналы/группы сюда НЕ попадают
-    // (перехват только при channel_id_hex==None).
+    // PQ-BODY-1 P1b: the queue of 1-1 LXMF messages waiting for an Established
+    // secure-MLS session (the default flipped: the 1-1 body is secure, fail-closed,
+    // with no opportunistic fallback). Key = dest_hash. Flushed in `secure_flush_tick`
+    // when the session is Established; establish timeout → Failed. Channels and groups
+    // do NOT get in here (intercepted only when channel_id_hex == None).
     let pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> = HashMap::new();
-    // PKT-F19: сессия только что поднялась ⇒ прогнать delivery-тик, не дожидаясь
-    // его периода. `pending_secure_send` — быстрый путь только для сообщений
-    // МОЛОЖЕ `SECURE_SEND_ESTABLISH_TTL`; всё, что этот TTL уже выселил в
-    // durable-очередь, до этого ждало 10-секундного `outbox_tick`, а с ростом
-    // `attempts` — и вовсе backoff'а до часа. Первый контакт по длинному пути
-    // как раз выходит за 30 с (две последовательные подтяжки PQ-бандла), то
-    // есть выселяются ВСЕ сообщения первого контакта.
+    // PKT-F19: the session has just come up ⇒ run the delivery tick now, without
+    // waiting for its period. `pending_secure_send` is a fast path only for messages
+    // OLDER than `SECURE_SEND_ESTABLISH_TTL`; everything that this TTL had already
+    // evicted into the durable queue used to wait for the 10-second `outbox_tick`, and
+    // with a growing `attempts`, even for an hour's backoff. First contact over a long
+    // path exceeds 30 s (two successive PQ-bundle fetches), so ALL messages of first
+    // contact get evicted.
     let delivery_kick = false;
-    // GROUP-FS F4: MLS-группы registry создан и
-    // восстановлен (sealed mls_groups → active GroupEntry) в boot-spawn_blocking
-    // выше — без этой проводки группы не переживают рестарт узла. Skip-
-    // tombstone / skip-corrupt policy: warn-log + продолжаем.
+    // GROUP-FS F4: the MLS group registry is created and restored (sealed mls_groups →
+    // active GroupEntry) in the boot-spawn_blocking above. Without this wiring, groups
+    // do not survive a node restart. Skip-tombstone / skip-corrupt policy: warn-log and
+    // continue.
     match group_restore {
         Ok(0) => {}
         Ok(n) => tracing::info!(restored = n, "GROUP restored active sessions from store"),
@@ -4761,41 +4707,48 @@ pub async fn node_loop<T: Transport>(
     let mut kp_req_retry_tick = tokio::time::interval(KP_REQ_RETRY_INTERVAL);
     kp_req_retry_tick.tick().await; // skip immediate
     let mut blocked_pull_tick = tokio::time::interval(BLOCKED_SEND_PULL_KICK);
-    // `A5-PULL-STARTS-ON-A-TIMER`: первый тик НЕ съедаем — он и есть ранний
-    // старт (арм всё равно закрыт условием, пока очередь пуста). `Delay`, а не
-    // дефолтный `Burst`: пока арм выключен, таймер не опрашивается, дедлайн
-    // уходит в прошлое, и `Burst` отдал бы пачку пропущенных тиков подряд —
-    // столько же лишних проходов по очереди.
+    // `A5-PULL-STARTS-ON-A-TIMER`: the first tick is NOT consumed: it IS the early
+    // start (the arm is closed by a condition anyway while the queue is empty).
+    // `Delay`, not the default `Burst`: while the arm is off the timer is not polled,
+    // the deadline slides into the past, and `Burst` would deliver a batch of missed
+    // ticks in a row, the same number of extra passes over the queue.
     blocked_pull_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
     path_retry_tick.tick().await; // skip immediate fire
-                                  // PKT-F15: чужие path-request'ы, на которые мы собираемся ответить из своей
-                                  // таблицы, — `target_hash → когда отвечать`. Пауза (`PATH_REQUEST_GRACE`)
-                                  // нужна, потому что в меше путь знают ВСЕ соседи разом: без неё они
-                                  // ответили бы одной вспышкой. Запись снимается, как только визитка этого
-                                  // адресата услышана — неважно, ответил ли сосед или объявился сам адресат.
-                                  // Гонять отдельный таймер незачем: тик `path_retry_tick` (500 мс) уже
-                                  // подходящей частоты, а его несинхронность между узлами работает как
-                                  // джиттер и помогает одному ответу выиграть у остальных.
+                                  // PKT-F15: foreign path requests that we are about to answer from
+                                  // our own table:
+                                  // `target_hash → when to answer`. The pause
+                                  // (`PATH_REQUEST_GRACE`) is needed,
+                                  // because in the mesh ALL neighbours know the path at once:
+                                  // without it they would
+                                  // answer in one burst. The entry is removed as soon as the card
+                                  // of this addressee
+                                  // is heard, whether or not a neighbour answered or the addressee
+                                  // itself announced.
+                                  // There is no need for a separate timer: the `path_retry_tick`
+                                  // tick (500 ms) already
+                                  // has a suitable frequency, and its non-synchronisation between
+                                  // nodes works as
+                                  // jitter and helps one answer win over the others.
     let pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant> = HashMap::new();
-    // PQ-BODY-1 P1b: flush-тик очереди отложенных secure 1-1 сообщений.
+    // PQ-BODY-1 P1b: flush tick of the queue of deferred secure 1-1 messages.
     let mut secure_flush_tick = tokio::time::interval(Duration::from_millis(SECURE_FLUSH_TICK_MS));
     secure_flush_tick.tick().await; // skip immediate fire
 
-    // Stage-4 Phase 3c: startup replay — поднимаем outbox после рестарта.
+    // Stage-4 Phase 3c: startup replay, raising the outbox after a restart.
     // resurrect_in_flight + list_pending + emit Queued + process_outbox_row
-    // на каждой строке. Запускается synchronously до главного `select!` —
-    // первый `outbox_tick` подхватит хвост, если > 256 строк.
-    // PROD-POLISH: store уходит и возвращается владением (round-trip через
-    // spawn_blocking внутри), см. функцию ниже.
+    // on every line. Runs synchronously before the main `select!`: the first
+    // `outbox_tick` picks up the tail if there are more than 256 rows.
+    // PROD-POLISH: the store leaves and returns by ownership (a round trip through
+    // spawn_blocking inside), see the function below.
     store = replay_outbox_at_startup(clock, store, &events_tx).await;
 
-    // MSGR-EPHEMERAL (E1b-node): on-open sweep — сообщения, истёкшие пока
-    // узел был выключен, удаляются сразу при старте (не висят до первого
-    // периодического тика). Зеркалит идиому startup-replay выше. PROD-ASYNC-
-    // BLOCKING-IO: DELETE-sweep в отдельном spawn_blocking (owned-Store-move) —
-    // порядок purge-ПОСЛЕ-replay сохранён (истёкший pending-outbox
-    // обрабатывается replay'ем до удаления, как в исходнике).
+    // MSGR-EPHEMERAL (E1b-node): on-open sweep. Messages that expired while the node
+    // was switched off are deleted at once at start (they do not hang until the first
+    // periodic tick). It mirrors the startup-replay idiom above. PROD-ASYNC-BLOCKING-IO:
+    // the DELETE sweep is in a separate spawn_blocking (owned Store move). The order
+    // purge-AFTER-replay is kept: an expired pending outbox row is handled by replay
+    // before deletion, as in the source.
     let (store_back, purge_res) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let r = store.purge_expired(clock.unix_ms_i64());
         (store, r)
@@ -4946,7 +4899,7 @@ pub async fn node_loop<T: Transport>(
 
         cmd = cmd_fut => {
             if let Some(command) = cmd {
-                // TASK-170 4г: an unlock owes the store the epoch issued while
+                // TASK-170 4g: an unlock owes the store the epoch issued while
                 // it was locked, and the rotation that waited for it.
                 let unlocking = matches!(command, NodeCommand::DekUnlock { .. });
                 on_command(
@@ -4986,12 +4939,10 @@ pub async fn node_loop<T: Transport>(
             on_kp_req_retry(clock, &me, &transport, &events_tx, &mut state).await;
         }
 
-        // `A5-PULL-STARTS-ON-A-TIMER`: свой двигатель очереди
-        // придержанных отправок. Условие арма — «есть кого
-        // тянуть, и по нему ещё не тянем»: в покое таймер не
-        // опрашивается, а как только `send_opportunistic`
-        // придержала первую отправку, подтяжка стартует на
-        // ближайшей итерации, а не через
+        // `A5-PULL-STARTS-ON-A-TIMER`: its own engine for the queue of held sends. The
+        // arm's condition is "there is someone to pull, and we are not pulling for them
+        // yet": at rest the timer is not polled, and as soon as `send_opportunistic` has
+        // held the first send, the pull starts at the nearest iteration, not after
         // `KP_REQ_RETRY_INTERVAL`.
         _ = blocked_pull_tick.tick(),
             if blocked_send_needs_pull(
@@ -5142,33 +5093,37 @@ pub async fn node_loop<T: Transport>(
                     emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                 }
                 TransportEvent::Packet { from, packet } => {
-                    // SEC-10: pre-verify rate-limit на announce per
-                    // transport-source. Гасим CPU-вектор (Ed25519-verify) и
-                    // IO-вектор (relay-broadcast) ещё до dispatch'а. Не
-                    // ограничивает Data/PathRequest/Link* — у них свои
-                    // защиты (proof_index, LinkRegistry, а у path-request'а
-                    // с 2026-09-04 `relay.tag_cache` ПЛЮС детектор всплеска
-                    // `relay::PathRequestRelayLimiter` внутри `relay_packet`).
+                    // SEC-10: pre-verify rate limit on announces per transport source. It stops the
+                    // CPU vector (Ed25519 verify) and the IO vector (relay broadcast) before
+                    // dispatch.
+                    // It does not limit Data/PathRequest/Link*: those have their own defences
+                    // (proof_index, LinkRegistry, and for a path request since 2026-09-04
+                    // `relay.tag_cache` PLUS the burst detector `relay::PathRequestRelayLimiter`
+                    // inside `relay_packet`).
                     if let IncomingPacket::Announce(a) = &*packet {
-                        // P0: считаем ДО лимитера — базис доли служебного трафика.
+                        // P0: count BEFORE the limiter, the basis of the share of service traffic.
                         if let Some(sink) = &events_tx {
                             sink.note_announce_rx();
                         }
-                        // `SELF-ANNOUNCE-RECORDED-AND-RELAYED`: визитка о
-                        // НАШЕМ собственном адресе — вернувшаяся по петле
-                        // копия нашей же, либо чужой ответ на path-request о
-                        // нас. Ни писать её в таблицу, ни ретранслировать
-                        // нельзя: запись занимает слот и кладёт на диск
-                        // строку с ЧУЖИМ `next_hop` (путь «к себе через
-                        // соседа»), а ретрансляция — лишний эфир.
+                        // `SELF-ANNOUNCE-RECORDED-AND-RELAYED`: an announce about OUR OWN address:
+                        // either
+                        // our own copy that came back round the loop, or a foreign reply to a path
+                        // request
+                        // about us. It may be neither written into the table nor relayed: the
+                        // record takes
+                        // a slot and puts on disk a row with a FOREIGN `next_hop` (a path "to self
+                        // via a
+                        // neighbour"), and the relay is wasted air.
                         //
-                        // У RNS это два независимых гейта (`Transport.py:
-                        // 1695-1700` на релее и `:1736-1738` на записи);
-                        // здесь один, стоящий ДО обоих потребителей —
-                        // `relay_packet` ниже и `handle_incoming_announce` в
-                        // арме. Ответ на path-request о нашем адресе этим не
-                        // задет: он живёт в арме `PathRequest`, а не здесь
-                        // (проверено рукой `path_request_answer_2node`).
+                        // In RNS these are two independent gates (`Transport.py:1695-1700` on the
+                        // relay and
+                        // `:1736-1738` on the record). Here there is one, standing BEFORE both
+                        // consumers:
+                        // `relay_packet` below and `handle_incoming_announce` in the arm. The reply
+                        // to a
+                        // path request about our address is not affected by this: it lives in the
+                        // `PathRequest` arm, not here (checked by hand with
+                        // `path_request_answer_2node`).
                         let ours = a.destination_hash == my_lxmf_dest.hash
                             || my_propagation_dest
                                 .as_ref()
@@ -5182,8 +5137,9 @@ pub async fn node_loop<T: Transport>(
                             );
                             continue;
                         }
-                        // SIM-FIND-5: гибрид per-neighbor + per-originator
-                        // (destination_hash парсится pre-verify бесплатно).
+                        // SIM-FIND-5: hybrid per-neighbour + per-originator (destination_hash is
+                        // parsed
+                        // pre-verify for free).
                         if !state.announce_per_source_rl.allow(
                             from,
                             a.destination_hash,
@@ -5267,8 +5223,8 @@ pub async fn node_loop<T: Transport>(
                                 .await
                                 {
                                     // Consumed by the upgrade.
-                                // A-S4c2: RATCHET-контекст peek ДО Resource
-                                // (новый dedicated 0x10 — не пересекается).
+                                // A-S4c2: RATCHET-context peek BEFORE the Resource
+                                // (the new dedicated 0x10, which does not overlap).
                                 } else if is_ratchet_context(data.context) {
                                     on_ratchet_data(
                                         data, link_id, clock, &me, &transport, &events_tx,
@@ -5440,11 +5396,11 @@ pub fn open_store(
     })
 }
 
-/// A-S4c2-link-reuse (lifetime-sync): Link выселен из LinkRegistry (локальный
-/// STALE-teardown или peer LINKCLOSE) — синхронизировать RatchetRegistry.
-/// Pending-handshake → честный `SecureSessionFailed`; Established → тихий
-/// detach (persisted snapshot остаётся, следующий send пере-establish'ится
-/// restore-LR fast-path'ом — `SecureSessionFailed` тут был бы ложной ошибкой).
+/// A-S4c2-link-reuse (lifetime sync): the Link was evicted from the LinkRegistry
+/// (local STALE teardown or the peer's LINKCLOSE), so synchronise the RatchetRegistry.
+/// A pending handshake → an honest `SecureSessionFailed`; Established → a silent
+/// detach (the persisted snapshot stays, and the next send re-establishes via the
+/// restore-LR fast path: a `SecureSessionFailed` here would be a false error).
 fn note_ratchet_link_closed(
     ratchet_registry: &mut RatchetRegistry,
     link_id: &[u8; 16],
@@ -5472,41 +5428,41 @@ fn note_ratchet_link_closed(
     }
 }
 
-/// `LINK-COUNT-UNCAPPED`: снять с карт `node_loop` всё, что живёт ровно
-/// столько же, сколько сам Link.
+/// `LINK-COUNT-UNCAPPED`: remove from the `node_loop` maps everything that lives
+/// exactly as long as the Link itself.
 ///
-/// `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT`: пусто ли на Link'е настолько,
-/// что per-Link Resource-контекст можно снести.
+/// `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT`: whether the Link is empty enough
+/// that the per-Link Resource context can be torn down.
 ///
-/// Спрашивается на proof'е ОДНОЙ передачи — там, где раньше стоял безусловный
-/// `remove`. Обе половины называются явно:
+/// It is asked at the proof of ONE transfer, where an unconditional `remove` used
+/// to stand. Both halves are named explicitly:
 ///
-/// · исходящие — [`ResourceLinkContext::has_pending_transfers`];
+/// · outgoing: [`ResourceLinkContext::has_pending_transfers`];
 /// · untracked outgoing — [`ResourceLinkContext::has_outgoing`]: a handshake
 ///   stage or a bundle answer is in neither of the maps the first predicate
 ///   reads, and a tracked body proving first used to take the context with
 ///   the stage unfinished (`RESOURCE-IDLE-BLIND-TO-UNTRACKED`);
-/// · входящие — [`ResourceLinkContext::incoming_count`], **положительный**
-///   различитель: число живых приёмников, а не «отказа не было».
+/// · incoming: [`ResourceLinkContext::incoming_count`], a **positive** discriminator:
+///   the number of live receivers, not "there was no refusal".
 ///
-/// ⚠️ Предсказание автора этой функции — «расширят первый предикат, и второй
-/// станет избыточным, но не ложным» — **сбылось в тот же день**:
-/// `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND` закрыта, и
-/// `has_pending_transfers` теперь сам спрашивает `incoming_count() > 0`.
-/// Второе слагаемое отсюда не убрано намеренно: оно осталось единственным
-/// местом, где условие названо ЧИСЛОМ живых приёмников, а не булевым ответом
-/// чужого предиката, и краснеет, если тот предикат снова сузят. Прежняя
-/// редакция этого докблока утверждала, что `has_pending_transfers` «про
-/// входящие не знает вовсе» — с закрытием той строки утверждение стало
-/// ложным и снято.
+/// ⚠️ The prediction of this function's author, "they will widen the first
+/// predicate, and the second will become redundant but not false", **came true the
+/// same day**: `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND` is closed, and
+/// `has_pending_transfers` now itself asks `incoming_count() > 0`.
+/// The second term is not removed from here on purpose: it remains the only place
+/// where the condition is stated as a NUMBER of live receivers rather than as the
+/// boolean answer of someone else's predicate, and it turns red if that predicate
+/// is narrowed again. The earlier version of this doc block claimed that
+/// `has_pending_transfers` "knows nothing at all about inbound": with the closure of
+/// that line the claim became false and was withdrawn.
 ///
-/// Возврат `true` для отсутствующего контекста — не «пусто по умолчанию», а
-/// «сносить уже нечего»: вызывающий сразу за этим зовёт `remove`.
+/// Returning `true` for a missing context means not "empty by default" but "there
+/// is nothing left to tear down": the caller calls `remove` straight after this.
 ///
-/// Побочно закрывается и бюджет: снос возможен только при
-/// `incoming_count() == 0`, а `incoming_declared_bytes()` — сумма по той же
-/// карте приёмников, значит на этом пути она ноль и возвращать нечего. Возврат
-/// живого бюджета остаётся у `forget_link_satellites`, где Link умирает.
+/// The budget is also closed as a side effect: teardown is possible only when
+/// `incoming_count() == 0`, and `incoming_declared_bytes()` is the sum over the same
+/// receiver map, so on this path it is zero and there is nothing to return. Returning
+/// the live budget stays with `forget_link_satellites`, where the Link dies.
 fn link_resource_context_is_idle(
     resource_links: &HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
     link_id: &[u8; min_packet::LINK_ID_LEN],
@@ -5517,16 +5473,15 @@ fn link_resource_context_is_idle(
         .unwrap_or(true)
 }
 
-/// Спутники заводятся на КАЖДОМ поднятом Link'е (`resource_links` — безусловно
-/// при establish, `bundle_served` — при первом запросе бандла, `sync_links` —
-/// на клиентском плече синка) и не имеют собственного срока жизни: их
-/// единственный сборщик — смерть Link'а. Пропустить хотя бы одну карту здесь
-/// значит оставить утечку, которую уже ничто не подберёт: watchdog ходит по
-/// `link_registry`, а выселенного оттуда link_id для него не существует.
-///
-/// Ровно так и протекала `resource_links` на LINKCLOSE: сессию сносил
-/// `registry.close`, соседние карты арм чистил, а Resource-контекст оставался
-/// висеть навсегда — по записи на каждый закрытый пиром Link.
+/// Satellites are created on EVERY established Link (`resource_links`, unconditionally
+/// at establish; `bundle_served`, at the first bundle request; `sync_links`, on the
+/// client leg of the sync), and have no lifetime of their own: their only collector
+/// is the Link's death. Skipping even one map here means leaving a leak that nothing
+/// will pick up: the watchdog walks `link_registry`, and a link_id evicted from there
+/// does not exist for it.
+/// That is exactly how `resource_links` leaked on LINKCLOSE: `registry.close` tore
+/// down the session, the arm cleaned the neighbouring maps, and the Resource context
+/// stayed hanging forever, one entry for each Link closed by the peer.
 #[allow(clippy::too_many_arguments)]
 fn forget_link_satellites(
     link_id: &[u8; min_packet::LINK_ID_LEN],
@@ -5559,11 +5514,11 @@ fn forget_link_satellites(
             );
         }
     }
-    // `PKT-F10b-UPLOAD-REJECT-SILENT`: привязка «на этом Link'е летит заливка»
-    // — пятый спутник того же класса. По мёртвому Link'у отказ уже не придёт,
-    // а собственного срока жизни у карты нет. Заведена волной E отдельно от
-    // остальных четырёх и потому чистилась только на двух путях смерти из
-    // пяти — ровно та утечка, о которой предупреждает шапка этой функции.
+    // `PKT-F10b-UPLOAD-REJECT-SILENT`: the binding "an upload is flying on this Link"
+    // is a fifth satellite of the same class. On a dead Link the refusal will no
+    // longer come, and the map has no lifetime of its own. It was set up in wave E
+    // separately from the other four, so it was cleaned on only two of the five
+    // death paths: exactly the leak the header of this function warns about.
     tracked_uploads.remove(link_id);
     if sync_links.remove(link_id).is_some() {
         emit(
@@ -5576,19 +5531,18 @@ fn forget_link_satellites(
         );
     }
     if let Some(mut rctx) = resource_links.remove(link_id) {
-        // `LINK-BUDGET-PRODUCT`: вернуть глобальный бюджет, занятый входящими
-        // этого Link'а. САМОЕ опасное место слайса: без этого возврата
-        // атакующий 256 раз занимает бюджет, 256 раз даёт себя вытеснить, и
-        // узел навсегда остаётся с исчерпанным глобальным бюджетом при пустой
-        // карте — новый потолок превратился бы в постоянный отказ ценой
-        // 256 пакетов по 94 Б. Возврат — здесь, а не в `route`: вытеснение
-        // сносит весь контекст мимо sans-io пути. Сторож —
-        // `GlobalRxBudget::reconcile` на тике: пропущенный возврат покраснеет
-        // как `drift`.
+        // `LINK-BUDGET-PRODUCT`: return the global budget held by this Link's incoming
+        // Resources. The MOST dangerous spot of the slice: without this return an
+        // attacker takes the budget 256 times, gets evicted 256 times, and the node
+        // stays forever with an exhausted global budget and an empty map. The new
+        // ceiling would become a permanent refusal at the cost of 256 packets of
+        // 94 B. The return is here, not in `route`: eviction tears down the whole
+        // context outside the sans-io path. The watchdog is `GlobalRxBudget::reconcile`
+        // on the tick: a skipped return turns red as `drift`.
         resource_budget.release(rctx.incoming_declared_bytes());
         for (sid, oid) in rctx.drain_outgoing() {
-            // PKT-F9: строка очереди переживает обрыв Link'а, но молчать
-            // нельзя — иначе отправка висит в UI «в пути» вечно.
+            // PKT-F9: the queue row survives a Link drop, but it must not stay silent,
+            // otherwise the send hangs in the UI as "in transit" forever.
             fail_upload_attempt(
                 store,
                 events_tx,
@@ -5602,23 +5556,22 @@ fn forget_link_satellites(
     note_ratchet_link_closed(ratchet_registry, link_id, events_tx);
 }
 
-/// `RELAY-DOES-NOT-CHECK-MTU` (R): `plain` стадии — рукопожатие, и он не
-/// влезает в один Link-кадр (`min_packet::mtu::LINK_MDU`). Раздельно от
-/// app-тела (`PKT-F12-mtu-policy`, тег `0xC5`) — тег/маркер там другой.
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): the `plain` of this stage is a handshake, and it
+/// does not fit into one Link frame (`min_packet::mtu::LINK_MDU`). Kept separate from
+/// the app body (`PKT-F12-mtu-policy`, tag `0xC5`): the tag and marker there differ.
 fn oversized_handshake_stage(wrapper_flags: u8, plain: &[u8]) -> bool {
     wrapper_flags & min_crypto::wrapper::flags::F_MLS_HANDSHAKE != 0
         && plain.len() > min_packet::mtu::LINK_MDU
 }
 
-/// `RELAY-DOES-NOT-CHECK-MTU` (R): отправить один `RatchetAction::SendOnLink`
-/// — сырым кадром, если влезает, иначе Resource'ом поверх уже поднятого
-/// Link'а (тот же приём, что `PKT-F12-mtu-policy` для app-тела, тег `0xC6`
-/// вместо `0xC5`). BUNDLE_REQUEST'у сначала уходит пустой raw-маркер
-/// (`F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`) — единственная стадия, у которой на
-/// приёмной стороне ещё нет `dest_for_link` (см.
-/// `ratchet_session::accepts_resource_handshake`). Общий caller для трёх
-/// продакшен-сайтов (`recv_link_proof.rs`, `recv_data.rs`, `ticks.rs`) —
-/// решение «сырым или Resource'ом» живёт в одном месте.
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): send one `RatchetAction::SendOnLink`
+/// as a raw frame if it fits, otherwise as a Resource over the already raised Link
+/// (the same trick as `PKT-F12-mtu-policy` for the app body, tag `0xC6` instead of
+/// `0xC5`). BUNDLE_REQUEST is preceded by an empty raw marker
+/// (`F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`): the only stage for which the receiving side
+/// has no `dest_for_link` yet (see `ratchet_session::accepts_resource_handshake`).
+/// The common caller for the three production sites (`recv_link_proof.rs`,
+/// `recv_data.rs`, `ticks.rs`): the decision "raw or as a Resource" lives in one place.
 async fn send_ratchet_stage<T: Transport>(
     transport: &T,
     resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
@@ -5673,16 +5626,15 @@ async fn send_ratchet_stage<T: Transport>(
     }
 }
 
-/// `RELAY-DOES-NOT-CHECK-MTU` (R) / ANNOUNCE-A4: общий гейт для single-packet
-/// (`on_ratchet_data`) и Resource-доставленных (`on_resource_data`)
-/// handshake-приёмов. `link_id` только что мог получить свежую привязку
-/// (`dest_for_link`) — если PQ-личность этого пира ещё не проверена, снять
-/// только что созданный `PendingResponder` и подтянуть бандл вместо ответа
-/// RESPONSE_AND_KP'ом. `drop_pending_responder` — единственный самогейт: для
-/// PendingInitiator/Established он `false`, поэтому вызов безопасен после
-/// ЛЮБОЙ стадии, не только BUNDLE_REQUEST. `true` ⇒ вызывающий обязан
-/// отбросить действия только что завершённого разбора (запись, к которой они
-/// относятся, больше не существует).
+/// `RELAY-DOES-NOT-CHECK-MTU` (R) / ANNOUNCE-A4: the common gate for the
+/// single-packet (`on_ratchet_data`) and Resource-delivered (`on_resource_data`)
+/// handshake receives. The `link_id` may have just received a fresh binding
+/// (`dest_for_link`): if the PQ identity of this peer is not yet verified, remove
+/// the just-created `PendingResponder` and fetch the bundle instead of answering
+/// with RESPONSE_AND_KP. `drop_pending_responder` is the single self-gate: for
+/// PendingInitiator/Established it is `false`, so the call is safe after ANY stage,
+/// not only BUNDLE_REQUEST. `true` ⇒ the caller must discard the actions of the
+/// parse it has just finished (the record they refer to no longer exists).
 async fn announce_a4_gate<T: Transport>(
     link_id: [u8; 16],
     clock: Clock,
@@ -5704,8 +5656,8 @@ async fn announce_a4_gate<T: Transport>(
         peer = %hex::encode(peer),
         "A4: handshake от непроверенной личности — сперва её PQ-бандл"
     );
-    // Пир жив и только что писал — Link не должен протухнуть из-за того, что
-    // мы отложили ответ.
+    // The peer is alive and has just written: the Link must not go stale because we
+    // deferred the answer.
     state.link_registry.note_inbound(&link_id, clock.now());
     let noted = note_prekey_intent(&state.store, peer, PullIntent::ToVerify);
     initiate_bundle_pull(
@@ -5722,11 +5674,11 @@ async fn announce_a4_gate<T: Transport>(
     true
 }
 
-/// Применить действия, вернувшиеся из разбора ratchet-сообщения (single-packet
-/// ИЛИ Resource-доставленного, `RELAY-DOES-NOT-CHECK-MTU` R) — общий хвост
-/// `on_ratchet_data` и `on_resource_data`'s handshake-ветки. `rhash_hex` имеет
-/// смысл только для завершённого Resource-приёма (атрибуция прогресса в
-/// `ingest_secure_app_body`); `None` для single-packet пути.
+/// Apply the actions returned from parsing a ratchet message (single-packet OR
+/// Resource-delivered, `RELAY-DOES-NOT-CHECK-MTU` R): the common tail of
+/// `on_ratchet_data` and the handshake branch of `on_resource_data`. `rhash_hex` is
+/// meaningful only for a completed Resource receive (progress attribution in
+/// `ingest_secure_app_body`); `None` for the single-packet path.
 #[allow(clippy::too_many_arguments)]
 async fn apply_ratchet_actions<T: Transport>(
     actions: Vec<RatchetAction>,
@@ -5759,17 +5711,17 @@ async fn apply_ratchet_actions<T: Transport>(
                 .await;
             }
             RatchetAction::Established { dest_hash, role } => {
-                // MSGR-DELIVERY (SIM-FIND-8): сессия с пиром установлена
-                // ЗАНОВО ⇒ сохранённые кадры сделаны прежним ratchet'ом и
-                // принадлежат прошлой эпохе MLS — получатель их отвергнет
-                // («Wrong Epoch»). Сбрасываем, чтобы delivery-тик
-                // перешифровал из строки текущей сессией.
+                // MSGR-DELIVERY (SIM-FIND-8): the session with the peer was established
+                // AGAIN ⇒ the saved frames were made with the previous ratchet and belong
+                // to the past MLS epoch: the recipient will reject them ("Wrong Epoch").
+                // We reset them so that the delivery tick re-encrypts the row with the
+                // current session.
                 if let Err(e) = state.store.outbox_clear_retry_frames(dest_hash) {
                     warn!(error = %e,
                         "MSGR-DELIVERY: сброс кадров после establish не удался");
                 }
-                // PKT-F19: строки этого пира снова отправляемы — снять
-                // backoff и дожать ближайшим flush-тиком.
+                // PKT-F19: this peer's rows are sendable again: lift the backoff
+                // and push them through with the nearest flush tick.
                 redrive_after_session_up(&state.store, dest_hash, clock.unix_ms_i64());
                 state.delivery_kick = true;
                 emit(
@@ -5833,10 +5785,10 @@ async fn apply_ratchet_actions<T: Transport>(
     }
 }
 
-/// A-S4c2: общий шов «поднять direct-Link под PQXDH→MLS handshake».
-/// Зовётся из `EstablishSecureSession` (HIT) и из MISS-resume (после
-/// path-resolution на `AnnounceReceived`). На ошибке `start_initiator`
-/// эмитит `SecureSessionFailed`. Mirror R4b-integ HIT-large-attach initiator.
+/// A-S4c2: the common seam for "bring up a direct Link under the PQXDH→MLS handshake".
+/// Called from `EstablishSecureSession` (HIT) and from the MISS resume (after the path
+/// resolution on `AnnounceReceived`). On an error, `start_initiator` emits
+/// `SecureSessionFailed`. A mirror of the R4b-integ HIT large-attach initiator.
 #[allow(clippy::too_many_arguments)]
 async fn initiate_ratchet_link<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
@@ -5846,12 +5798,12 @@ async fn initiate_ratchet_link<T: Transport>(
     transport: &T,
     pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     events_tx: &Option<EventSink>,
-    // `&mut` (не `&`): Store не Sync (RefCell) ⇒ `&Store` !Send ⇒ future !Send
-    // при await внутри node_loop. `&mut Store` Send (Store: Send).
+    // `&mut` (not `&`): Store is not Sync (RefCell), so `&Store` is !Send and the
+    // future would be !Send at an await inside node_loop. `&mut Store` is Send (Store: Send).
     store: &mut min_store::Store,
     allow_restore: bool,
-    // `PKT-F16`: свежая RAM-таблица путей — для расстояния до адресата
-    // (`link_budget::hops_to`) и для его ключа (§16.5 D5).
+    // `PKT-F16`: a fresh RAM table of paths, for the distance to the addressee
+    // (`link_budget::hops_to`) and for its key (§16.5 D5).
     path_table: &PathTable,
     client_legs: &crate::client_channel::ClientLegs,
 ) {
@@ -5891,17 +5843,17 @@ async fn initiate_ratchet_link<T: Transport>(
     };
     let hops = crate::link_budget::hops_to(&dest_hash, Some(path_table), Some(&*store));
     let lp_wait = crate::link_budget::link_proof_wait(RATCHET_LINK_TTL_BASE, hops);
-    // A-S1 S3c: если есть persisted MLS-session с пиром — пробуем resume без
-    // BUNDLE через restore-LR (epoch+fingerprint marker). Responder через
-    // `resolve_restore_marker` ищет match; нет match'а → silent-drop → нет LP
-    // → RATCHET_LINK_TTL fallback'ит на vanilla (allow_restore=false). Locked
-    // store / битый snapshot → молча vanilla. start_initiator НЕ зовём в
-    // restore-режиме (BUNDLE-handshake не используется; на LP идёт
+    // A-S1 S3c: if a persisted MLS session with the peer exists, try a resume without
+    // a BUNDLE, via restore-LR (epoch + fingerprint marker). The responder looks for
+    // a match through `resolve_restore_marker`; no match ⇒ silent drop ⇒ no LP ⇒
+    // the RATCHET_LINK_TTL falls back to vanilla (allow_restore=false). A locked
+    // store or a broken snapshot ⇒ silently vanilla. We do NOT call start_initiator
+    // in restore mode (the BUNDLE handshake is not used; on the LP the
     // `restore_established`).
     if allow_restore {
         if let Ok(Some(row)) = store.mls_state_load(&dest_hash) {
-            // Session (!Send) роняем сразу после извлечения fingerprint — иначе
-            // удержание через transport.broadcast().await сделало бы future !Send.
+            // Session (!Send): drop it right after extracting the fingerprint, otherwise
+            // holding it across transport.broadcast().await would make the future !Send.
             let fp_opt = min_ratchet::Session::from_snapshot(&row.blob)
                 .ok()
                 .map(|s| s.state_fingerprint());
@@ -5945,9 +5897,10 @@ async fn initiate_ratchet_link<T: Transport>(
         }
     }
     // Vanilla path: fresh BUNDLE handshake.
-    // SIM-FIND-9: если прежний LR умер по TTL (нет pending_ratchet_links-entry
-    // для этого dest), его pre-LP PendingInitiator в registry — сирота (LP
-    // некому обработать) и лишь блокирует start_initiator до 30s-gc. Снимаем.
+    // SIM-FIND-9: if the previous LR died by TTL (there is no pending_ratchet_links
+    // entry for this dest), its pre-LP PendingInitiator in the registry is an orphan
+    // (no one left to process the LP) and only blocks start_initiator until the 30 s GC.
+    // We remove it.
     let lr_in_flight = pending_ratchet_links
         .values()
         .any(|p| p.peer_dest_hash == dest_hash);
@@ -5960,8 +5913,8 @@ async fn initiate_ratchet_link<T: Transport>(
     match ratchet_registry.start_initiator(dest_hash, me) {
         Ok(crate::ratchet_session::StartInitiator::Started) => {}
         Ok(crate::ratchet_session::StartInitiator::AlreadyInFlight) => {
-            // ANNOUNCE-A5: не отказ, а «уже поднимается». Второй LR тут
-            // означал бы второй handshake к тому же пиру.
+            // ANNOUNCE-A5: not a refusal but "already coming up". A second LR here
+            // would mean a second handshake to the same peer.
             tracing::debug!(
                 dest = %hex::encode(dest_hash),
                 "handshake уже в полёте — повторный establish пропущен"
@@ -6008,29 +5961,29 @@ async fn initiate_ratchet_link<T: Transport>(
     );
 }
 
-/// ANNOUNCE-A3b: поднять классический Link под подтяжку PQ-бандла пира.
+/// ANNOUNCE-A3b: raise a classic Link for the peer's PQ-bundle fetch.
 ///
-/// Отдельная карта от `pending_ratchet_links`: пост-LP действие иное — не
-/// handshake, а запрос и ожидание ответа.
+/// A map separate from `pending_ratchet_links`: the post-LP action is different: not a
+/// handshake but a request and a wait for the reply.
 ///
-/// Классический Link здесь достаточен и курицы-с-яйцом не создаёт: он держится
-/// на X25519+Ed25519, ML-DSA на этом пути не нужен.
-/// Именно поэтому бандл можно тянуть у пира, о котором известны ТОЛЬКО
-/// core-ключи.
-/// `BUNDLE-B-LAZY-PULL`: доказательство, что намерение по этому пиру уже
-/// записано в Store. Сконструировать его умеет только [`note_prekey_intent`],
-/// поэтому новый сайт подтяжки физически не может «забыть» ответить на вопрос
-/// «а зачем мы тянем» — тип не даст скомпилироваться.
+/// The classic Link is sufficient here and creates no chicken-and-egg problem: it
+/// rests on X25519 + Ed25519, and ML-DSA is not needed on this path.
+/// That is exactly why the bundle can be pulled from a peer about whom ONLY the
+/// core keys are known.
+/// `BUNDLE-B-LAZY-PULL`: proof that the intent for this peer is already recorded in
+/// the Store. Only [`note_prekey_intent`] can construct it, so a new pull site
+/// physically cannot "forget" to answer the question "why are we pulling": the type
+/// will not compile.
 #[derive(Debug, Clone, Copy)]
 struct IntentNoted(PullIntent);
 
-/// Записать намерение перед подтяжкой бандла. **Синхронно и до любого
-/// `.await`**: `min_store::Store` не `Sync`, и ссылка на него, живущая через
-/// точку ожидания, сделала бы весь `node_loop` не-`Send`.
+/// Record the intent before a bundle pull. **Synchronous, and before any `.await`:**
+/// `min_store::Store` is not `Sync`, and a reference to it living across a wait point
+/// would make the whole `node_loop` !Send.
 ///
-/// Отметка ставится ДО идемпотентного выхода из [`initiate_bundle_pull`]: иначе
-/// «уже тянем ради проверки подписи» съело бы намерение «а теперь я сам ему
-/// пишу», и часть Б не приехала бы никогда.
+/// The mark is set BEFORE the idempotent exit of [`initiate_bundle_pull`]: otherwise
+/// "already pulling for the signature check" would consume the intent "now I write to
+/// him myself", and part B would never arrive.
 #[must_use]
 fn note_prekey_intent(
     store: &min_store::Store,
@@ -6061,8 +6014,8 @@ async fn initiate_bundle_pull<T: Transport>(
     events_tx: &Option<EventSink>,
 ) {
     let IntentNoted(intent) = intent;
-    // Идемпотентность: вторая команда к тому же пиру, пока первая в работе,
-    // подняла бы второй Link и вторую передачу 6.9 КБ.
+    // Idempotence: a second command to the same peer, while the first is in progress,
+    // would raise a second Link and a second transfer of 6.9 KB.
     if bundle_pulls.values().any(|p| p.peer == dest_hash) {
         info!(
             dest = %hex::encode(dest_hash),
@@ -6070,7 +6023,7 @@ async fn initiate_bundle_pull<T: Transport>(
         );
         return;
     }
-    // TASK-170 (е): the owner said "busy" and is asked again only when it
+    // TASK-170 (e): the owner said "busy" and is asked again only when it
     // said. Every direct pull starts here, the one-shot ones too; what waits
     // for the bundle meanwhile asks the storage node.
     if relay.is_owner_busy(&dest_hash, tokio::time::Instant::now()) {
@@ -6128,27 +6081,27 @@ fn prekey_wanted_after_part_a(
                 .unwrap_or(false))
 }
 
-/// `BUNDLE-B-LAZY-PULL`: мы собираемся писать этому пиру — значит его офлайн
-/// пре-ключ понадобится. Отметить намерение и решить, нужен ли догон части Б.
+/// `BUNDLE-B-LAZY-PULL`: we are about to write to this peer, so its offline prekey will
+/// be needed. Mark the intent and decide whether part B has to be caught up.
 ///
-/// Синхронная половина: всё чтение Store — до первого `.await` вызывающего
-/// (`Store` не `Sync`). `Some` ⇒ пира надо догнать одной частью Б.
+/// The synchronous half: all reads of the Store happen before the caller's first `.await`
+/// (`Store` is not `Sync`). `Some` ⇒ the peer must be caught up with part B.
 ///
-/// **Почему догон стоит на отправке, а не там, где конверт реально
-/// заваривается.** Оба сайта офлайн-плеча — истечение
-/// [`SECURE_SEND_ESTABLISH_TTL`] и hand-off по молчанию после
-/// `offline_handoff_after_attempts` — срабатывают ровно тогда, когда адресат
-/// УЖЕ недостижим: первый по определению (сессия не поднялась за окно), второй
-/// по симптому (ACK'ов нет). Подтягивать в тот момент не у кого, и попытка была
-/// бы театром. Здесь пир достижим ровно настолько, насколько достижим адресат
-/// нашего сообщения.
+/// **Why the catch-up stands at send time and not where the envelope is actually
+/// brewed.** Both sites of the offline branch (the expiry of
+/// [`SECURE_SEND_ESTABLISH_TTL`] and the hand-off on silence after
+/// `offline_handoff_after_attempts`) fire exactly when the addressee is ALREADY
+/// unreachable: the first by definition (the session did not come up within the
+/// window), the second by symptom (no ACKs). There is no one to pull from at that
+/// moment, and an attempt would be theatre. Here the peer is reachable exactly as far
+/// as the addressee of our message is reachable.
 ///
-/// **Случай, ради которого догон существует** — самый частый на телефоне: нам
-/// написали первыми, мы подтянули бандл лишь чтобы проверить подпись
-/// ([`PullIntent::ToVerify`] ⇒ часть Б не просили), а теперь отвечаем сами.
-/// Обычный триггер подтяжки при этом молчит — пир уже `Bound`, `pq_readiness`
-/// не вернёт `NeedsBundle` никогда, — и без догона офлайн-конверт такому
-/// собеседнику не собрался бы вовсе.
+/// **The case this catch-up exists for** is the most frequent one on a phone: they
+/// wrote to us first, we pulled the bundle only to check the signature
+/// ([`PullIntent::ToVerify`] ⇒ part B was not requested), and now we reply ourselves.
+/// The usual pull trigger stays silent in that case: the peer is already `Bound`,
+/// `pq_readiness` will never return `NeedsBundle`, and without the catch-up an offline
+/// envelope to such a correspondent would never be assembled at all.
 fn plan_prekey_top_up(
     dest_hash: [u8; ADDRESS_LEN],
     store: &min_store::Store,
@@ -6156,64 +6109,63 @@ fn plan_prekey_top_up(
     noted: IntentNoted,
 ) -> Option<(PublicIdentity, IntentNoted)> {
     if store.known_dest_prekey(dest_hash).ok().flatten().is_some() {
-        // Ключ уже есть — догонять нечего.
+        // The key is already there: nothing to catch up.
         return None;
     }
-    // Личность ещё не проверена ⇒ часть Б просить НЕЛЬЗЯ: `verify` требует
-    // привязанную личность и вернёт `PeerNotBound`. Её принесёт обычная
-    // подтяжка (`begin_secure_establish` → `NeedsBundle`) — намерение к тому
-    // моменту уже отмечено, и часть Б приедет тем же Link'ом, что часть А.
+    // The identity is not yet verified ⇒ part B must NOT be requested: `verify` requires
+    // a bound identity and would return `PeerNotBound`. It will be brought by the usual
+    // pull (`begin_secure_establish` → `NeedsBundle`); the intent is already marked by
+    // then, and part B will arrive on the same Link as part A.
     let bound_pub = crate::pq_bundle_session::bound_identity(&dest_hash, path_table, Some(store))?;
     Some((bound_pub, noted))
 }
 
-/// Чем закончилась попытка начать secure-сессию ([`begin_secure_establish`]).
+/// How the attempt to start a secure session ([`begin_secure_establish`]) ended.
 #[derive(Debug, PartialEq, Eq)]
 enum SecureEstablishStart {
-    /// Личность проверена — ушёл ratchet-`LinkRequest`.
+    /// The identity is verified: the ratchet `LinkRequest` went out.
     RatchetLink,
-    /// Знаем только core-ключи — ушёл запрос PQ-бандла; handshake будет после
-    /// успешной проверки (см. resume по `PqBundleBound`).
+    /// Only the core keys are known: a PQ-bundle request went out; the handshake follows
+    /// after a successful verification (see the resume on `PqBundleBound`).
     BundlePull,
-    /// О пире не известно ничего: нужен `PathRequest`, решает вызывающий.
+    /// Nothing is known about the peer: a `PathRequest` is needed, the caller decides.
     Unknown,
 }
 
 impl SecureEstablishStart {
-    /// Осталась ли просьба «подними сессию» НЕВЫПОЛНЕННОЙ после этой попытки.
+    /// Whether the request "bring up the session" is still UNFULFILLED after this attempt.
     ///
-    /// `BundlePull` — это вторая фаза той же просьбы, а не её исполнение:
-    /// handshake начнётся только после `PqBundleBound`, а аргументом
-    /// возобновления там служит запись в `pending_secure_establish` (у явной
-    /// команды нет ни сообщения в RAM-очереди, ни строки в outbox'е — судить
-    /// больше не по чему).
+    /// `BundlePull` is the second phase of the same request, not its execution: the
+    /// handshake starts only after `PqBundleBound`, and the argument of the resumption
+    /// there is the record in `pending_secure_establish` (an explicit command has
+    /// neither a message in the RAM queue nor a row in the outbox, so there is nothing
+    /// else to judge by).
     ///
-    /// Правило живёт методом, а не копией на каждом сайте, ровно потому, что
-    /// расхождение копий им и было: A5 закрыл случай в арме команды, а
-    /// announce-resume молча отбрасывал исход — и явная команда,
-    /// пришедшая ДО первой визитки пира, повисала навсегда
+    /// The rule lives in a method, not in a copy at each site, precisely because
+    /// divergent copies were the problem: A5 closed the case in the command arm, while
+    /// the announce resume silently dropped the outcome, and an explicit command that
+    /// arrived BEFORE the peer's first card hung forever.
     /// (`BUG-ESTABLISH-LOST-ON-PULL`).
     fn keeps_request_pending(self) -> bool {
         matches!(self, SecureEstablishStart::BundlePull)
     }
 }
 
-/// ANNOUNCE-A4: единственная воронка «начать secure-сессию с пиром».
+/// ANNOUNCE-A4: the single funnel for "start a secure session with a peer".
 ///
-/// **Гейт:** тело 1-1 шифруется только тому, чья личность ДОКАЗАНА — то есть
-/// чей адрес пересчитывается из известных нам ключей (S8c). Пока визитка
-/// толстая, таковы все пиры, и гейт молча пропускает. После слима (A5) визитка
-/// перестаёт быть проверяемой: любой может опубликовать чужой адрес со своим
-/// Ed25519, а identity-binding handshake'а сверяется именно с ним
-/// (`ratchet_session::check_identity_binding`) — то есть без этого гейта первый
-/// контакт уводился бы к самозванцу. Ровно та дыра, через которую взломали
-/// Bridgefy; закрывает её подтяжка бандла,
-/// поэтому она здесь не оптимизация, а предусловие.
+/// **Gate:** the 1-1 body is encrypted only to someone whose identity is PROVEN, that is,
+/// whose address is recomputed from the keys we know (S8c). While the card is thick,
+/// all peers are such, and the gate passes silently. After the slim-down (A5) the card
+/// stops being verifiable: anyone can publish a foreign address with their own Ed25519,
+/// and the handshake's identity binding is checked against exactly that
+/// (`ratchet_session::check_identity_binding`), so without this gate the first contact
+/// would be steered to an impostor. That is the very hole through which Bridgefy was
+/// broken; the bundle pull closes it, so here it is a precondition, not an optimisation.
 ///
-/// Решение принимается по АДРЕСУ (`pq_readiness`), а не по переданной
-/// `PublicIdentity`: в некоторых точках у нас на руках лишь 64-байтовый
-/// long-term pub из `PendingLink`, который core-only by construction и о
-/// проверенности записи ничего не говорит.
+/// The decision is taken by ADDRESS (`pq_readiness`), not by a passed-in
+/// `PublicIdentity`: in some places we hold only the 64-byte long-term pub from a
+/// `PendingLink`, which is core-only by construction and says nothing about whether
+/// the record is verified.
 #[allow(clippy::too_many_arguments)]
 async fn begin_secure_establish<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
@@ -6255,8 +6207,8 @@ async fn begin_secure_establish<T: Transport>(
             // The storage node is asked about it too once the owner is past
             // (`FIRST-SEND-NEVER-ASKS-STORAGE-NODE`).
             bundle_relay.note_send_waits(dest_hash, tokio::time::Instant::now());
-            // Подъём secure-сессии затевается ради отправки ⇒ пре-ключ
-            // адресата понадобится, когда он уйдёт в офлайн.
+            // Raising a secure session is undertaken for the sake of sending ⇒ the
+            // addressee's prekey will be needed once it goes offline.
             let noted = note_prekey_intent(store, dest_hash, PullIntent::ToSend);
             initiate_bundle_pull(
                 dest_hash,
@@ -6291,19 +6243,20 @@ fn send_waits_for_session(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> bo
         || state.store.outbox_has_unacked(*peer).unwrap_or(false)
 }
 
-/// ANNOUNCE-A4: бандл привязан — поднять secure-сессию, ради которой подтяжка и
-/// затевалась.
+/// ANNOUNCE-A4: the bundle is bound: raise the secure session for which the pull was
+/// undertaken.
 ///
-/// Ждущей отправкой считается и RAM-очередь (`pending_secure_send`), и строка
-/// долговременной очереди на диске (`outbox_has_unacked`): после `MSGR-DELIVERY`
-/// сообщение переживает и уход пира, и наш рестарт, поэтому судить только по
-/// RAM значило бы не заметить ровно тот случай, ради которого очередь durable.
+/// The waiting send counts both the RAM queue (`pending_secure_send`) and the row of the
+/// long-term queue on disk (`outbox_has_unacked`): after `MSGR-DELIVERY` a message
+/// survives both the peer's departure and our restart, so judging by RAM alone would miss
+/// exactly the case for which the queue is durable.
 ///
-/// **Окно establish'а начинается здесь.** `SECURE_SEND_ESTABLISH_TTL` меряет
-/// время на handshake, а подтяжка бандла — отдельная предшествующая фаза; не
-/// сбросив `enqueued_at`, мы бы отдали handshake'у остаток чужого бюджета и на
-/// медленном линке гарантированно не уложились. Сброс одноразов по конструкции:
-/// повторной подтяжки у того же пира не будет — он уже bound.
+/// **The establish window starts here.** `SECURE_SEND_ESTABLISH_TTL` measures the time
+/// for the handshake, while the bundle pull is a separate preceding phase; without
+/// resetting `enqueued_at` we would hand the handshake the remainder of someone else's
+/// budget and on a slow link would guaranteed miss it. The reset is one-off by
+/// construction: there will be no repeated pull from the same peer, since it is
+/// already bound.
 #[allow(clippy::too_many_arguments)]
 async fn resume_send_after_bundle<T: Transport>(
     peer: [u8; ADDRESS_LEN],
@@ -6353,23 +6306,23 @@ async fn resume_send_after_bundle<T: Transport>(
     .await;
 }
 
-/// FT-net4 bug-2/7 (sealed inbound spool): на DEK-unlock (возврат на
-/// foreground) распечатать накопленный за фоновый период spool и перенести в
-/// inbox. Per-row: `unseal` приватным ключом identity → decode → `inbox_insert`
+/// FT-net4 bug-2/7 (sealed inbound spool): on DEK unlock (return to the foreground),
+/// print the spool accumulated over the background period and move it into the inbox.
+/// Per row: `unseal` with the identity's private key → decode → `inbox_insert`
 /// (+meta) → `spool_delete` → emit `LxmfReceived`.
 ///
-/// Порядок insert→delete→emit намеренный: `inbox_insert` НЕ дедупит, поэтому
-/// строку из spool удаляем ДО emit — упавший emit (`try_send`+warn, может
-/// молча дропнуть на overflow) восстановится при следующей загрузке inbox, а
-/// вот неудачный delete после успешного insert дал бы дубль на следующем drain.
-/// Corrupt-строка (unseal/decode fail) → `spool_delete` (poison-row не должна
-/// блокировать будущие drain'ы). `inbox_insert` всё ещё `Err` (напр. снова
-/// Locked гонкой) → строку ОСТАВЛЯЕМ (retry на следующем unlock).
-/// C1: sync-часть drain'а spool'а — `store` unseal + `inbox_insert_full` +
-/// `spool_delete` на каждую строку. Тяжёлый blocking-IO ⇒ зовётся ТОЛЬКО из
-/// `spawn_blocking` (см. `handle_dek_unlock`), НЕ на executor-потоке node_loop.
-/// Возвращает `Vec<NodeEvent>` вместо inline-emit — caller эмитит после
-/// `.await` (emit = non-blocking try_send). Семантика 1:1 со старым inline-drain.
+/// The insert→delete→emit order is deliberate: `inbox_insert` does NOT dedupe, so the
+/// spool row is deleted BEFORE the emit. A failed emit (`try_send` + warn, which may
+/// silently drop on overflow) is restored on the next inbox load, whereas a failed
+/// delete after a successful insert would give a duplicate on the next drain.
+/// A corrupt row (unseal/decode failure) → `spool_delete` (a poison row must not block
+/// future drains). `inbox_insert` still `Err` (e.g. Locked again through a race) → the
+/// row is LEFT (retry on the next unlock).
+/// C1: the synchronous part of the spool drain: `store` unseal + `inbox_insert_full` +
+/// `spool_delete` for each row. Heavy blocking IO ⇒ called ONLY from a `spawn_blocking`
+/// (see `handle_dek_unlock`), NOT on the node_loop executor thread. Returns
+/// `Vec<NodeEvent>` instead of an inline emit: the caller emits after `.await` (emit =
+/// non-blocking try_send). Semantics 1:1 with the old inline drain.
 fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> Vec<NodeEvent> {
     let mut events = Vec::new();
     let rows = match store.spool_list() {
@@ -6406,8 +6359,8 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
             }
         };
         let title: Option<&[u8]> = rec.title.as_deref();
-        // PROD-STORE-TX: атомарный insert. FT-net4 follow-up: inline-вложения
-        // (SpoolRecord v2) восстанавливаются тем же insert'ом, что и live-приём.
+        // PROD-STORE-TX: atomic insert. FT-net4 follow-up: inline attachments
+        // (SpoolRecord v2) are restored by the same insert as the live receive.
         match store.inbox_insert_full(min_store::inbox::InboxInsertFull {
             from_hash: rec.source_hash,
             title,
@@ -6422,10 +6375,10 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
             file_bytes: rec.file.as_ref().map(|(_, b)| b.as_slice()),
             msg_hash: rec.msg_hash.as_ref(),
         }) {
-            // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `Ok(None)` — эту копию
-            // мы уже положили (обе доехали, пока приложение было свёрнуто).
-            // Строку spool'а всё равно удаляем и события НЕ эмитим: она
-            // отработана, а повтор drain'а иначе крутил бы её вечно.
+            // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `Ok(None)` means we have already
+            // stored this copy (both arrived while the app was minimised). The spool row
+            // is deleted all the same and NO event is emitted: it has been dealt with,
+            // and otherwise a repeat of the drain would spin on it forever.
             Ok(None) => {
                 debug!(
                     spool_id = id,
@@ -6436,13 +6389,13 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
                 }
             }
             Ok(Some(_inbox_id)) => {
-                // insert→delete→emit (idempotency, см. doc выше).
+                // insert→delete→emit (idempotency, see the doc above).
                 if let Err(e) = store.spool_delete(id) {
                     warn!(error = %e, spool_id = id,
                         "FT-net4: spool_delete после insert failed (возможен дубль)");
                 }
-                // reply_quote round-trip Vec<u8>→Option<String> для UI-события
-                // (persist выше через &[u8] — без потерь; невалидный UTF-8 → None).
+                // reply_quote round trip Vec<u8> → Option<String> for the UI event
+                // (persisted above via &[u8], lossless; invalid UTF-8 → None).
                 let reply_quote = rec
                     .reply_quote
                     .as_deref()
@@ -6453,20 +6406,19 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
                     timestamp: rec.lxmf_timestamp,
                     title: rec.title.unwrap_or_default(),
                     content: rec.content,
-                    // SEC-инвариант: true БЕЗ ре-проверки Ed25519 — HMAC
-                    // seal'а гарантирует, что запись писал этот узел, а
-                    // spool_append зовётся ТОЛЬКО из verified-ветки
-                    // (spool_locked_inbound внутри `if verified`). Если
-                    // когда-нибудь spool начнёт принимать unverified —
-                    // этот флаг обязан стать полем SpoolRecord.
+                    // SEC invariant: true WITHOUT re-checking Ed25519: the HMAC of the seal
+                    // guarantees that this node wrote the record, and spool_append is called
+                    // ONLY from the verified branch (spool_locked_inbound inside `if verified`).
+                    // If the spool ever starts accepting unverified records, this flag must
+                    // become a field of SpoolRecord.
                     verified: true,
                     reply_quote,
-                    // FT-net4 follow-up: inline image/file восстановлены из
-                    // SpoolRecord v2 (drain отдаёт тот же контент, что live).
+                    // FT-net4 follow-up: inline image/file restored from SpoolRecord v2
+                    // (the drain yields the same content as the live receive).
                     image: rec.image,
                     files: rec.file.map(|f| vec![f]).unwrap_or_default(),
                     resource_rhash_hex: None,
-                    // via_relay не сохранялся в spool (cosmetic UX-D-3).
+                    // via_relay was not saved in the spool (cosmetic UX-D-3).
                     via_relay: false,
                 });
             }
@@ -6502,23 +6454,22 @@ fn drain_group_row(store: &min_store::Store, id: i64, g: &crate::spool::GroupSpo
     }
 }
 
-/// C1: SEC-9 APPLOCK unlock (`NodeCommand::DekUnlock`), вынесен из
-/// `handle_command`. После восстановления DEK нужно распечатать spool,
-/// накопленный за фоновый период (unseal + `inbox_insert_full` + `spool_delete`
-/// на каждую строку — тяжёлый синхронный blocking-IO). Прямой вызов на
-/// executor-потоке фризил бы весь node_loop (announce/watchdog/keepalive/
-/// dispatch) на сотни мс–секунды при большом спуле → линки уходят в STALE.
-/// Drain уносится в `spawn_blocking` с owned-Store-move (паттерн OPT-2 /
-/// PROD-ASYNC-BLOCKING-IO); владение `Store` возвращается caller'у. Порядок
-/// «drain до того как UI увидит unlocked» сохранён — `emit` после `.await`.
+/// C1: SEC-9 APPLOCK unlock (`NodeCommand::DekUnlock`), moved out of `handle_command`.
+/// After the DEK is restored, the spool accumulated over the background period must be
+/// printed (unseal + `inbox_insert_full` + `spool_delete` for each row: heavy synchronous
+/// blocking IO). A direct call on the executor thread would freeze the whole node_loop
+/// (announce/watchdog/keepalive/dispatch) for hundreds of ms to seconds on a large spool,
+/// and links would go STALE. The drain is taken into `spawn_blocking` with an owned Store
+/// move (the OPT-2 / PROD-ASYNC-BLOCKING-IO pattern); ownership of the `Store` is returned
+/// to the caller. The order "drain before the UI sees unlocked" is kept: `emit` after `.await`.
 async fn handle_dek_unlock(
     dek: crate::events::Dek,
     me: Arc<PrivateIdentity>,
     mut store: min_store::Store,
     events_tx: &Option<EventSink>,
 ) -> min_store::Store {
-    // unlock — дешёвая in-memory операция (восстановление DEK), безопасна на
-    // executor-потоке. Тяжёлый drain уходит в spawn_blocking ниже.
+    // unlock is a cheap in-memory operation (restoring the DEK), safe on the
+    // executor thread. The heavy drain goes to spawn_blocking below.
     store.unlock(*dek.expose());
     info!("SEC-9: Store unlocked — at-rest операции возобновлены");
     let (store, events) = crate::blocking::join(tokio::task::spawn_blocking(move || {
@@ -6532,30 +6483,30 @@ async fn handle_dek_unlock(
     store
 }
 
-/// PQ-BODY-1 P1b: роутинг тела 1-1 (`SendLxmf`, `channel_id_hex==None`) через
-/// secure-MLS — флип дефолта (было: opportunistic X25519-only). Перехват в
-/// `node_loop` до `handle_command` (owned Store/RatchetRegistry для
-/// spawn_blocking encrypt). Логика:
-/// 1. Персист в outbox с ПУСТЫМ payload + promote `in_flight` — fail-closed-
-///    якорь: startup-replay такую строку `mark_dead`'ит, НЕ шлёт opportunistic
-///    (тело 1-1 НИКОГДА не деградирует до classical). Производные (title/ttl/
-///    reply/attach) — в колонках, для UI-истории.
-/// 2. Established уже сейчас → secure-send немедленно (`handle_send_secure`).
-/// 3. Иначе → enqueue в `pending_secure_send` + авто-establish на ПЕРВОМ item'е
-///    для dest'а (HIT `initiate_ratchet_link` / MISS PathRequest +
-///    `pending_secure_establish`); флаш — в `secure_flush_tick` по Established.
+/// PQ-BODY-1 P1b: routing of the 1-1 body (`SendLxmf`, `channel_id_hex==None`) through
+/// secure MLS: the default flipped (it was opportunistic X25519-only). The intercept in
+/// `node_loop` happens before `handle_command` (owned Store/RatchetRegistry for the
+/// spawn_blocking encrypt). The logic:
+/// 1. Persist to the outbox with an EMPTY payload + promote `in_flight`: a fail-closed
+///    anchor. Startup replay `mark_dead`s such a row and does NOT send it
+///    opportunistically (the 1-1 body NEVER degrades to classical). The derived fields
+///    (title/ttl/reply/attach) go into columns, for the UI history.
+/// 2. Established already now → secure send immediately (`handle_send_secure`).
+/// 3. Otherwise → enqueue into `pending_secure_send` + auto-establish on the FIRST item
+///    for the dest (HIT `initiate_ratchet_link` / MISS PathRequest + `pending_secure_establish`);
+///    the flush happens in `secure_flush_tick` on Established.
 ///
-/// НЕТ opportunistic-fallback для тела 1-1 (fail-closed, red-line PQ-BODY-1).
-/// Каналы/группы сюда не попадают (перехват только `channel_id_hex==None`).
+/// There is NO opportunistic fallback for the 1-1 body (fail-closed, PQ-BODY-1 red line).
+/// Channels/groups do not get in here (intercepted only for `channel_id_hex==None`).
 #[allow(clippy::too_many_arguments)]
 async fn handle_send_lxmf_secure_routed<T: Transport>(
     clock: Clock,
     req: SendRequest,
     me: &PrivateIdentity,
-    // `store`/`registry` остаются owned-параметрами (не полем `state`):
-    // spawn_blocking внутри требует owned-значения (Store не Sync), и вызывающий
-    // всегда достаёт их через `mem::take(&mut state.X)` перед вызовом — тот же
-    // OPT-2-followup идиом, что и раньше, просто источник теперь struct-поле.
+    // `store`/`registry` stay owned parameters (not fields of `state`): spawn_blocking
+    // inside needs an owned value (Store is not Sync), and the caller always takes them
+    // via `mem::take(&mut state.X)` before the call: the same OPT-2-followup idiom as
+    // before, except the source is now a struct field.
     mut store: min_store::Store,
     mut registry: RatchetRegistry,
     transport: &T,
@@ -6563,9 +6514,8 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     delivery: DeliveryPolicy,
     state: &mut NodeLoopState,
 ) -> (min_store::Store, RatchetRegistry) {
-    // `link_registry`/`resource_links` тут не читаются: единственная цепочка,
-    // которой они были нужны (`handle_send_secure`), теперь принимает `state`
-    // целиком и достаёт их сама.
+    // `link_registry`/`resource_links` are not read here: the only chain that needed
+    // them (`handle_send_secure`) now takes `state` as a whole and fetches them itself.
     let pending_secure_send = &mut state.pending_secure_send;
     let pending_ratchet_links = &mut state.pending_ratchet_links;
     let bundle_pulls = &mut state.bundle_pulls;
@@ -6582,9 +6532,9 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         image,
         files,
     } = req;
-    // `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: отказ ДО строки очереди —
-    // иначе она бы легла с молча усечённым списком, и об усечении не узнал бы
-    // никто (`SECURE_MULTI_FILE_UNSUPPORTED`).
+    // `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: the refusal comes BEFORE the queue
+    // row, otherwise the row would be laid down with a silently truncated list, and
+    // nobody would learn of the truncation (`SECURE_MULTI_FILE_UNSUPPORTED`).
     if files.len() > 1 {
         warn!(
             files = files.len(),
@@ -6603,18 +6553,18 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         return (store, registry);
     }
     let now_ms = clock.unix_ms_i64();
-    // MSGR-DELIVERY: wire-timestamp фиксируется ОДИН раз на сообщение и
-    // переживает все попытки — см. `PendingSecureSend::wire_ts`.
+    // MSGR-DELIVERY: the wire timestamp is fixed ONCE per message and survives all
+    // attempts; see `PendingSecureSend::wire_ts`.
     let wire_ts = clock.unix_secs_f64();
-    // 0. Early fail-closed size-gate для вложений. `PKT-F12-mtu-policy`
-    //    сдвинул ПОРОГ, но не смысл: превышение single-packet теперь выбирает
-    //    Resource, а отказывать надо там, где не справится и Resource. Сам
-    //    ранний отказ остался ценным — он не поднимает напрасно Link/ratchet
-    //    и не оставляет outbox-строку. Текст всегда < потолка ⇒ гейтим только
-    //    при наличии вложения (не строим wire дважды на общем текстовом пути).
-    //    `handle_send_secure` держит тот же гейт backstop'ом на flush-пути, и
-    //    формулировка отказа там ТА ЖЕ — расхождение текста читалось бы как
-    //    две разные причины.
+    // 0. Early fail-closed size gate for attachments. `PKT-F12-mtu-policy` moved the
+    //    THRESHOLD, but not the meaning: exceeding the single packet now selects a
+    //    Resource, and the refusal must sit where even a Resource would fail. The early
+    //    refusal itself remains valuable: it does not raise a Link/ratchet for nothing
+    //    and does not leave an outbox row behind. The text is always below the ceiling ⇒
+    //    gate only when an attachment is present (do not build the wire twice on the
+    //    common text path). `handle_send_secure` keeps the same gate as a backstop on the
+    //    flush path, and the refusal wording there is THE SAME: a divergence of text
+    //    would read as two different causes.
     if image.is_some() || !files.is_empty() {
         let ts = clock.unix_secs_f64();
         let probe = min_lxmf::build_with_attachments(
@@ -6644,7 +6594,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             return (store, registry);
         }
     }
-    // 1. Персист + promote in_flight с ACK-дедлайном (MSGR-DELIVERY).
+    // 1. Persist + promote in_flight with an ACK deadline (MSGR-DELIVERY).
     let f0 = files.first();
     let outbox_id = match store.outbox_insert_full(min_store::outbox::OutboxInsertFull {
         send_id: &send_id,
@@ -6660,10 +6610,9 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         now_ms,
         expires_at_ms: ttl_deadline(now_ms, ttl_secs),
         reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
-        // MSGR-DELIVERY: раньше здесь была `None` — из-за чего secure-строки
-        // не матчились cursor'ом отметок о прочтении (`outbox_mark_read_to`
-        // пропускает строки без timestamp'а). Теперь тот же ts, что уходит
-        // в wire.
+        // MSGR-DELIVERY: this used to be `None`, which meant the secure rows were not
+        // matched by the read-marks cursor (`outbox_mark_read_to` skips rows without a
+        // timestamp). Now it is the same ts that goes out on the wire.
         lxmf_timestamp_f64: Some(wire_ts),
         image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
         image_type: image.as_ref().map(|(t, _)| t.as_str()),
@@ -6685,37 +6634,36 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             return (store, registry);
         }
     };
-    // MSGR-DELIVERY: in_flight с дедлайном ACK'а. `payload` остаётся пустым
-    // (opportunistic-replay такую строку не отправит — fail-closed якорь
-    // P1b цел), но байты для ПОВТОРА кладёт `handle_send_secure` в
-    // `retry_frame` сразу после успешного encrypt'а. По истечении дедлайна
-    // строку подхватывает delivery-тик (`outbox_due_unacked`).
+    // MSGR-DELIVERY: in_flight with an ACK deadline. The `payload` stays empty (the
+    // opportunistic replay will not send such a row: the fail-closed anchor of P1b
+    // stays intact), but the bytes for a REPEAT are put into `retry_frame` by
+    // `handle_send_secure` right after a successful encrypt. On expiry of the deadline
+    // the row is picked up by the delivery tick (`outbox_due_unacked`).
     if let Err(e) =
         store.outbox_promote_to_in_flight_until(outbox_id, delivery.ack_deadline_at(now_ms))
     {
         warn!(error = %e, outbox_id, "P1b: promote_to_in_flight failed");
     }
 
-    // 1b. `BUNDLE-B-LAZY-PULL`: отправка — то самое осознанное действие, после
-    //     которого офлайн пре-ключ адресата станет нужен. Отмечаем намерение и
-    //     (если личность уже проверена, а ключа нет) догоняем часть Б, пока
-    //     адресат достижим. Стоит ДО ветвления на established/queued: в первой
-    //     ветке `begin_secure_establish` не вызывается вовсе, и пир, которому мы
-    //     отвечаем на его же сообщение, остался бы без пре-ключа навсегда.
+    // 1b. `BUNDLE-B-LAZY-PULL`: sending is precisely the deliberate action after which
+    //     the addressee's offline prekey becomes needed. We mark the intent and (if the
+    //     identity is already verified but there is no key) catch up part B while the
+    //     addressee is reachable. It stands BEFORE the branch on established/queued: in
+    //     the first branch `begin_secure_establish` is not called at all, and a peer to
+    //     whom we are replying to its own message would be left without a prekey forever.
     let noted = note_prekey_intent(&store, recipient_hash, PullIntent::ToSend);
 
-    // 2. Established уже сейчас → secure-send немедленно (тот же путь, что P1a
+    // 2. Established already now → secure send immediately (the same path as P1a
     //    opt-in SendLxmfSecure).
     if registry.is_established(&recipient_hash) {
-        // `BUNDLE-B-LAZY-PULL`: догон части Б живёт ИМЕННО в этой ветке.
-        //
-        // Здесь сессия уже поднята ⇒ (а) пир доказанно на связи, (б) отдельный
-        // Link под часть Б ни с чем не конкурирует. В ветке ниже handshake
-        // только начинается, и вторая подтяжка делила бы с ним эфир — а
-        // случай, ради которого догон нужен, именно этот: нам написали первыми,
-        // мы подтянули бандл лишь ради подписи (`ToVerify`), и теперь отвечаем.
-        // У непроверенного пира подтяжку и часть Б обеспечит
-        // `begin_secure_establish` по общему пути.
+        // `BUNDLE-B-LAZY-PULL`: the part-B catch-up lives IN THIS branch. Here the session
+        // is already up ⇒ (a) the peer is proven to be online, (b) a separate Link for
+        // part B competes with nothing. In the branch below the handshake is only
+        // starting, and a second pull would share the air with it, while the case the
+        // catch-up is for is exactly this one: they wrote to us first, we pulled the
+        // bundle only for the signature (`ToVerify`), and now we are replying.
+        // For an unverified peer the pull and part B are provided by
+        // `begin_secure_establish` along the common path.
         if let Some((bound_pub, noted)) =
             plan_prekey_top_up(recipient_hash, &store, path_table, noted)
         {
@@ -6756,19 +6704,19 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         .await;
     }
 
-    // 3. Не Established → enqueue + (первый item для dest) авто-establish.
+    // 3. Not Established → enqueue + (first item for the dest) auto-establish.
     //
-    // PKT-F9: метку «строка принадлежит secure-очереди» (`msg_hash`) ставим
-    // ЗДЕСЬ, а не при первом успешном шифровании. По этой метке announce
-    // вернувшегося адресата решает, поднимать ли сессию под ждущую отправку
-    // (`outbox_has_unacked`), — а сообщение к пиру, которого в сети ещё ни
-    // разу не было, до шифрования и не доходит: `handle_send_secure` вызовется
-    // только после Established. Такая строка оставалась без метки навсегда:
-    // RAM-запись снимал `SECURE_SEND_ESTABLISH_TTL`, строка честно лежала в
-    // очереди, но возвращение адресата её больше не оживляло — она молча
-    // доживала до TTL очереди. Стоимость метки — одна детерминированная
-    // подпись; хэш совпадёт с посчитанным при отправке, потому что wire там
-    // собирается тем же билдером с тем же `wire_ts`.
+    // PKT-F9: the "this row belongs to the secure queue" mark (`msg_hash`) is set HERE,
+    // not at the first successful encryption. By this mark the announce of a returning
+    // addressee decides whether to raise a session for the waiting send
+    // (`outbox_has_unacked`), and a message to a peer who has never been on the network
+    // does not reach encryption before then: `handle_send_secure` is called only after
+    // Established. Such a row used to stay without the mark forever: the RAM record was
+    // dropped by `SECURE_SEND_ESTABLISH_TTL`, the row honestly lay in the queue, but the
+    // addressee's return no longer revived it, and it silently lived out the queue TTL.
+    // The cost of the mark is one deterministic signature; the hash will match the one
+    // computed at send time, because the wire there is built by the same builder with
+    // the same `wire_ts`.
     {
         let queued_wire = min_lxmf::build_with_attachments(
             me,
@@ -6813,16 +6761,16 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         },
     );
 
-    // Авто-establish только если handshake ещё не в полёте (idempotent guard:
-    // повторные send'ы до Established НЕ плодят дублирующие LinkRequest'ы).
+    // Auto-establish only if the handshake is not already in flight (idempotent guard:
+    // repeated sends before Established do NOT spawn duplicate LinkRequests).
     let establish_in_flight = pending_secure_establish.contains_key(&recipient_hash)
         || pending_ratchet_links
             .values()
             .any(|p| p.peer_dest_hash == recipient_hash);
     if first && !establish_in_flight {
-        // ANNOUNCE-A4: воронка сама решает — поднимать handshake или сперва
-        // подтянуть PQ-бандл. Сообщение в обоих случаях уже в очереди, и
-        // отправится, когда сессия появится (`secure_flush_tick`).
+        // ANNOUNCE-A4: the funnel decides for itself whether to raise the handshake or
+        // first pull the PQ bundle. In both cases the message is already in the queue,
+        // and it will go out when the session appears (`secure_flush_tick`).
         let started = begin_secure_establish(
             recipient_hash,
             me,
@@ -6850,9 +6798,9 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
     (store, registry)
 }
 
-/// MSGR-DELIVERY: всё, что нужно для повторной отправки сохранённого кадра.
-/// Собирается синхронно (ссылки на `Store`/`RatchetRegistry` не `Sync`,
-/// держать их через `.await` нельзя), затем уходит в broadcast.
+/// MSGR-DELIVERY: everything needed to resend a saved frame. Assembled synchronously
+/// (references to `Store`/`RatchetRegistry` are not `Sync`, and they cannot be held
+/// across `.await`), then sent into the broadcast.
 struct QueuedResend {
     frame: Vec<u8>,
     flags: u8,
@@ -6861,35 +6809,35 @@ struct QueuedResend {
     my_dir: u8,
 }
 
-/// MSGR-DELIVERY (SIM-FIND-8): сколько строк очереди обрабатываем за один тик.
-/// Ограничение против длинной блокирующей пачки на старте после долгого офлайна
-/// (каждая строка = MLS-encrypt либо broadcast); недообработанные подождут
-/// следующего тика — их дедлайн уже в прошлом, порядок сохраняется по
+/// MSGR-DELIVERY (SIM-FIND-8): how many queue rows we process in one tick. A limit
+/// against a long blocking batch at start after a long offline period (each row is an
+/// MLS encrypt or a broadcast); the unprocessed ones wait for the next tick, their
+/// deadline is already in the past, and the order is kept by
 /// `next_attempt_at_ms, id`.
 const DELIVERY_TICK_BATCH: usize = 32;
 
-/// MSGR-DELIVERY (SIM-FIND-8): тик надёжной доставки 1-1.
+/// MSGR-DELIVERY (SIM-FIND-8): the reliable 1-1 delivery tick.
 ///
-/// Разбирает `in_flight`-строки, по которым не пришёл ACK к дедлайну, и решает
-/// судьбу каждой:
-/// 1. истёк TTL очереди → `dead` + честный `Failed` (в UI «не доставлено»);
-/// 2. сессии с пиром нет (он офлайн) → отложить с backoff'ом и назвать пира в
-///    возвращаемом списке — сессию поднимает вызывающий (`PKT-F19`);
-/// 3. есть сессия и сохранённый кадр → переслать кадр и отложить дедлайн.
+/// It takes the `in_flight` rows that have not received an ACK by their deadline and
+/// decides the fate of each:
+/// 1. the queue TTL has expired → `dead` + an honest `Failed` (in the UI "not delivered");
+/// 2. there is no session with the peer (he is offline) → defer with backoff and name
+///    the peer in the returned list: the caller raises the session (`PKT-F19`);
+/// 3. there is a session and a saved frame → resend the frame and defer the deadline.
 ///
-/// Пересылается именно сохранённый MLS-шифротекст, а не свежее шифрование:
-/// тело лежит в sealed-колонке и при запертом DEK недоступно, а «Досылка в
-/// фоне» должна работать со свёрнутым приложением. Link-обёртка при этом
-/// пересобирается на АКТУАЛЬНОМ Link'е — старый умер вместе с уходом пира.
+/// The saved MLS ciphertext itself is resent, not a fresh encryption: the body lies in
+/// a sealed column and is unavailable with the DEK locked, while "Resend in the
+/// background" must work with the app minimised. The Link wrapper is rebuilt on the
+/// CURRENT Link, since the old one died together with the peer's departure.
 ///
-/// `PKT-F19`: третий элемент результата — пиры, у которых есть подошедшая по
-/// дедлайну строка и НЕТ сессии. До этого тик умел только переслать по готовой
-/// сессии либо отложиться, а поднять сессию заново было некому: единственным
-/// триггером повторного establish'а был входящий announce адресата, и тот
-/// молча пропадал, если натыкался на ещё не собранный gc-тиком мёртвый
-/// `Pending*` (окно между истечением `RATCHET_PENDING_TTL` и ближайшим
-/// `PATH_RETRY_TICK_MS`-тиком). Следующего шанса приходилось ждать целый
-/// `self_announce_interval_secs` (по умолчанию 240 с) — либо не дождаться.
+/// `PKT-F19`: the third element of the result is the peers that have a row past its
+/// deadline and NO session. Before this the tick could only resend over an existing
+/// session or defer, and there was no one to raise a session again: the only trigger
+/// for a repeated establish was the addressee's incoming announce, and that silently
+/// vanished if it ran into a dead `Pending*` not yet collected by the gc tick (the
+/// window between the expiry of `RATCHET_PENDING_TTL` and the nearest
+/// `PATH_RETRY_TICK_MS` tick). The next chance then had to be awaited for a whole
+/// `self_announce_interval_secs` (240 s by default), or it never came.
 #[allow(clippy::too_many_arguments)]
 async fn delivery_tick<T: Transport>(
     clock: Clock,
@@ -6916,18 +6864,17 @@ async fn delivery_tick<T: Transport>(
     if due.is_empty() {
         return (store, registry, needs_establish);
     }
-    // Приложение свёрнуто (DEK заперт) и пользователь выключил досылку в фоне —
-    // тик молчит целиком. Истечение TTL тоже ждёт: пометить «не доставлено», не
-    // сделав последней попытки, было бы враньём в пользу пессимизма.
+    // The app is minimised (DEK locked) and the user has switched off background
+    // resend: the tick stays completely silent. The TTL expiry waits too: marking
+    // "not delivered" without making a last attempt would be a lie in favour of pessimism.
     if store.is_locked() && !background_resend {
         return (store, registry, needs_establish);
     }
     for row in due {
-        // Заёмы `state` тут не поднимаются в локальные переменные вовсе:
-        // офлайн-плечо (`LINK-PQ-ALL-LEGS`) забирает `&mut state` целиком, а
-        // заём, взятый выше и использованный ниже по тому же пути, NLL
-        // считает живым поперёк этого вызова. Читаем каждое поле там, где
-        // оно нужно.
+        // The `state` borrows are not lifted into local variables at all here: the offline
+        // leg (`LINK-PQ-ALL-LEGS`) takes `&mut state` as a whole, and a borrow taken above
+        // and used below along the same path would, under NLL, count as live across this
+        // call. Each field is read where it is needed.
         if delivery.queue_expired(row.created_at_ms, now_ms) {
             if let Err(e) = store.outbox_mark_dead(row.id, DELIVERY_EXPIRED_REASON) {
                 warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: mark_dead сорвался");
@@ -6965,72 +6912,71 @@ async fn delivery_tick<T: Transport>(
             continue;
         }
 
-        // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: ACK не пришёл за отведённое
-        // число повторов ⇒ отдаём сообщение ещё и офлайн-плечу.
+        // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: no ACK came within the allotted number
+        // of repeats ⇒ we also hand the message to the offline leg.
         //
-        // Ветка стоит ПЕРЕД повтором по сессии намеренно: у пира, с которым
-        // сессия уже была, прямой путь выглядит рабочим сколь угодно долго —
-        // `is_established` держится до teardown'а Link'а, а тот наступает лишь
-        // через `STALE_TIME + STALE_GRACE` = 725 с тишины. Единственная улика
-        // «его там нет» — молчание, и другого триггера тут быть не может.
+        // This branch stands BEFORE the repeat via the session on purpose: for a peer with
+        // whom a session already existed, the direct path looks working for as long as you
+        // like: `is_established` holds until the Link's teardown, which comes only after
+        // `STALE_TIME + STALE_GRACE` = 725 s of silence. The only clue that "he is not
+        // there" is silence, and there can be no other trigger here.
         //
-        // Дальше по циклу сообщение всё равно уйдёт прямым повтором: два пути
-        // не исключают друг друга, а страхуют. Ровно поэтому дедуп у
-        // получателя (`inbox_insert_full` по `msg_hash`) — не украшение к этой
-        // правке, а её предусловие.
+        // Further along the loop the message goes out by a direct repeat all the same: two
+        // paths do not exclude each other, they back each other up. That is exactly why
+        // the dedup on the recipient's side (`inbox_insert_full` by `msg_hash`) is not an
+        // ornament to this change, but its precondition.
         //
-        // `is_locked` в условии — не осторожность, а необходимость: тело лежит
-        // в sealed-колонке, и запечатать конверт при запертом DEK нечем. Без
-        // проверки каждый тик делал бы обречённый `outbox_get` и писал warn.
-        // Сообщение при этом не теряется — уедет прямым повтором сохранённого
-        // кадра, а плечо получит его после разблокировки.
-        // `PKT-F20`: «передача уже идёт» — это ДВА состояния, а не одно.
-        // `pending_uploads` покрывает только ожидание `LinkProof` (Link ещё не
-        // поднялся). Как только Link поднялся и Resource поехал, строка
-        // остаётся `in_flight`, но прежний гейт её уже не видит — и повтор ниже
-        // стартует ВТОРУЮ передачу того же тела поверх первой, не сняв первую.
+        // `is_locked` in the condition is not caution but necessity: the body lies in a
+        // sealed column, and there is nothing to seal the envelope with while the DEK is
+        // locked. Without this check every tick would make a doomed `outbox_get` and
+        // write a warning. The message is not lost meanwhile: it goes out by a direct
+        // repeat of the saved frame, and the column gets it after unlock.
+        // `PKT-F20`: "a transfer is already going" is TWO states, not one.
+        // `pending_uploads` covers only the wait for a `LinkProof` (the Link has not come
+        // up yet). As soon as the Link is up and the Resource has set off, the row stays
+        // `in_flight`, but the old gate no longer sees it, and the repeat below starts a
+        // SECOND transfer of the same body on top of the first, without cancelling it.
         //
-        // Замер (`long_body`, 128 КБ, одиночная отправка, 5 seed'ов): при
-        // передаче ~87 с и тике очереди 10 с счётчик начатых Resource'ов
-        // показывал **9 стартов на одно сообщение** при одном повторе
-        // объявления — то есть тело уезжало заново девять раз.
-        //
-        // `PKT-F21`: предикат — «передача существует», а не «движется». Вторая
-        // формулировка была компенсацией за дефект в ветке прямого повтора ниже
-        // (кадр в 200 КБ уходил одним Link-пакетом и рвал соединение) и стоила
-        // лишней полной копии тела на КАЖДОЕ сообщение — окно между ADV и первым
-        // REQ ненулевое всегда, и тик, попавший в него, начинал вторую передачу.
+        // Measurement (`long_body`, 128 KB, single send, 5 seeds): with a transfer of
+        // ~87 s and a queue tick of 10 s, the counter of started Resources showed
+        // **9 starts per message** for one repeat of the announcement, i.e. the body
+        // went out again nine times.
+        // `PKT-F21`: the predicate is "a transfer exists", not "it is moving". The second
+        // wording was a compensation for a defect in the direct-repeat branch below (a
+        // 200 KB frame went out as one Link packet and tore the connection), and it cost
+        // an extra full copy of the body for EVERY message: the window between ADV and
+        // the first REQ is always non-zero, and a tick that fell into it started a
+        // second transfer.
         let resource_in_flight = state
             .resource_links
             .values()
             .any(|rctx| rctx.has_outgoing_for_outbox(row.id));
-        // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: состояний у заливки ТРИ, а
-        // гейт знал два. Третье начинается там, где заканчивается Resource:
-        // на proof'е привязка уходит из `resource_links`
-        // (`resource_session.rs:365,764`), а прикладной вердикт ноды придёт
-        // отдельным пакетом и сколь угодно позже. В этом окне строка ещё
-        // `in_flight` (в `stored_on_node` её переводит только вердикт), уже
-        // просрочена — и ничем не прикрыта: следующий тик заливал тот же
-        // конверт заново.
+        // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: the upload has THREE states, and the gate
+        // knew two. The third begins where the Resource ends: on the proof the binding
+        // goes out of `resource_links` (`resource_session.rs:365,764`), while the node's
+        // application verdict arrives in a separate packet, arbitrarily later. In this
+        // window the row is still `in_flight` (only the verdict moves it to
+        // `stored_on_node`), is already overdue, and is covered by nothing: the next
+        // tick re-sent the same envelope again.
         //
-        // Своего срока жизни у `tracked_uploads` нет, но и утечки нет:
-        // `forget_link_satellites` снимает запись на смерти Link'а, то есть
-        // «вердикт не придёт никогда» автоматически открывает гейт обратно.
+        // `tracked_uploads` has no lifetime of its own, but there is no leak either:
+        // `forget_link_satellites` removes the record when the Link dies, so "the verdict
+        // will never come" automatically opens the gate again.
         let awaiting_upload_verdict = state
             .tracked_uploads
             .values()
             .any(|u| u.outbox_id == row.id);
-        // `LINK-PQ-ALL-LEGS`: первое из трёх состояний переехало из
-        // `pending_links` в `client_legs` вместе с самим ожиданием — заливка
-        // ждёт теперь не `LinkProof`, а апгрейда. Вопрос гейта тот же.
+        // `LINK-PQ-ALL-LEGS`: the first of the three states has moved from `pending_links`
+        // into `client_legs` together with the wait itself: the upload now waits for an
+        // upgrade, not a `LinkProof`. The question of the gate is the same.
         let upload_in_flight =
             resource_in_flight || state.client_legs.is_uploading(row.id) || awaiting_upload_verdict;
         if row.attempts >= delivery.offline_handoff_after_attempts
             && !upload_in_flight
             && !store.is_locked()
         {
-            // Читаем всё до `.await` (Store не `Sync`); обе функции отдают
-            // owned-данные.
+            // Read everything before `.await` (Store is not `Sync`); both functions return
+            // owned data.
             let target = offline_target(
                 row.dest_hash,
                 &state.path_table,
@@ -7039,26 +6985,25 @@ async fn delivery_tick<T: Transport>(
                 events_tx,
             );
             if let Err(why) = &target {
-                // `BUNDLE-B-LAZY-PULL`: тот же различитель, что и на
-                // establish-таймауте. `debug!`, а не `info!`: сюда мы попадаем
-                // на КАЖДОМ delivery-тике, пока строка жива.
+                // `BUNDLE-B-LAZY-PULL`: the same discriminator as on the establish timeout.
+                // `debug!`, not `info!`: we land here on EVERY delivery tick while the row is
+                // alive.
                 tracing::debug!(
                     outbox_id = row.id,
                     peer = %hex::encode(row.dest_hash),
                     reason = why.as_str(),
                     "hand-off на propagation-ноду не собран — строка остаётся в очереди",
                 );
-                // `PREKEY-NO-USER-SURFACE`: то же самое — наружу. До этой
-                // строки состояние «письмо ждёт адресата» жило только в
-                // `debug!` и в счётчике, а последним событием оставался
-                // `Queued`, выданный при постановке в очередь.
+                // `PREKEY-NO-USER-SURFACE`: the same, outwards. Until this line the state
+                // "the letter is waiting for the addressee" lived only in `debug!` and in the
+                // counter, and the last event remained `Queued`, issued when it was enqueued.
                 //
-                // Эмитим на КАЖДОМ отказе, а не однократно: события
-                // транзиентны, историю чата UI поднимает из БД, где ждущая
-                // строка неотличима от отправляемой (обе `in_flight`).
-                // Повтор — то, что чинит пузырь после перезапуска приложения,
-                // и цена его мала: отказ случается раз в попытку
-                // офлайн-плеча (замер — 3 за 45 с), а не раз в тик.
+                // Emitted on EVERY refusal, not once: events are transient, and the chat
+                // history is rebuilt by the UI from the DB, where a waiting row is
+                // indistinguishable from a sending one (both `in_flight`). A repeat is what
+                // repairs the bubble after an app restart, and its cost is small: a refusal
+                // happens once per attempt of the offline leg (measured: 3 in 45 s), not
+                // once per tick.
                 if let Some(send_id) = row.send_id.clone() {
                     emit(
                         events_tx,
@@ -7068,28 +7013,27 @@ async fn delivery_tick<T: Transport>(
                         },
                     );
                 }
-                // `OFFLINE-WAIT-NOT-DURABLE`: и то же самое — в БД.
+                // `OFFLINE-WAIT-NOT-DURABLE`: and the same, into the DB.
                 //
-                // Повтор события выше чинит пузырь, пока процесс жив; рестарт
-                // он не переживает, потому что переживать нечему — историю UI
-                // поднимает из строк, а там ждущая неотличима от отправляемой
-                // (обе `in_flight`). Между рестартом и следующей попыткой
-                // лежит остаток backoff'а, до 3600 с у отлежавшейся строки, и
-                // всё это время пузырь показывает «отправляется».
+                // The repeat of the event above repairs the bubble while the process is alive;
+                // a restart does not survive it, because there is nothing to survive: the UI
+                // rebuilds history from rows, and there a waiting row is indistinguishable from
+                // a sending one (both `in_flight`). Between the restart and the next attempt
+                // there is the remainder of the backoff, up to 3600 s for a row that has been
+                // lying there, and all that time the bubble shows "sending".
                 //
-                // Отметка идемпотентна: сюда мы попадаем на КАЖДОМ отказе, а
-                // «ждём с» обязано остаться моментом ПЕРВОГО.
+                // The mark is idempotent: we land here on EVERY refusal, and "waiting since"
+                // must remain the moment of the FIRST one.
                 if let Err(e) = store.outbox_mark_waiting_peer(row.id, clock.unix_ms_i64()) {
                     warn!(outbox_id = row.id, error = %e,
                         "OFFLINE-WAIT: отметка ожидания не легла — пузырь соврёт после рестарта");
                 }
             } else {
-                // Обратный переход, и он единственный, который обязан снять
-                // отметку на месте: hand-off теперь собирается, строка
-                // остаётся нетерминальной, а оставленная отметка продолжила бы
-                // говорить «ждём адресата» у письма, которое уже поехало.
-                // Остальные выходы терминальны — их отсекает чтение по паре
-                // (статус + отметка).
+                // The reverse transition is the only one that must clear the mark in place:
+                // the hand-off now assembles, the row stays non-terminal, and a left-over mark
+                // would go on saying "waiting for the addressee" about a letter that has
+                // already gone. The other exits are terminal: the read by the pair
+                // (status + mark) screens them out.
                 if let Err(e) = store.outbox_clear_waiting_peer(row.id) {
                     warn!(outbox_id = row.id, error = %e,
                         "OFFLINE-WAIT: отметка ожидания не снята — пузырь застрянет на ожидании");
@@ -7124,22 +7068,21 @@ async fn delivery_tick<T: Transport>(
             }
         }
 
-        // Повтор ПЕРЕШИФРОВЫВАЕТ, а не пересылает сохранённый кадр, когда ключ
-        // доступен. Причина не в удобстве: сохранённый шифротекст занимает
-        // фиксированное поколение ratchet'а, а пока сообщение лежит в очереди,
-        // к тому же адресату уходят новые — и приёмник продвигает своё
-        // состояние вперёд. Старое поколение выходит за окно допустимого
-        // рассинхрона (`out_of_order_tolerance`) и отвергается: в замерах
-        // 282 пересылки кадров давали ~6 доставок. Свежее шифрование всегда
-        // попадает в голову ratchet'а. Кадр остаётся запасным путём для
-        // запертого ключа — там перешифровать нечем.
+        // A repeat RE-ENCRYPTS rather than resending the saved frame, when the key is
+        // available. The reason is not convenience: a saved ciphertext occupies a fixed
+        // ratchet generation, and while the message sits in the queue, new messages go to
+        // the same addressee and the receiver advances its state forward. The old
+        // generation falls outside the tolerable out-of-sync window
+        // (`out_of_order_tolerance`) and is rejected: in measurements, 282 frame resends
+        // gave ~6 deliveries. A fresh encryption always lands at the head of the ratchet.
+        // The frame remains the fallback path for a locked key: there is nothing to
+        // re-encrypt with there.
         //
-        // `PKT-F20`: но не поверх уже идущей передачи. Перешифровать имеет
-        // смысл, когда прежняя попытка кончилась; пока Resource качает части,
-        // вторая копия не ускоряет доставку, а делит с первой один и тот же
-        // эфир — и обе замедляются. Строку при этом НЕ трогаем: она остаётся
-        // `in_flight`, и как только передача завершится или провалится, этот
-        // же тик отработает её обычным порядком.
+        // `PKT-F20`: but not on top of a transfer already going. Re-encrypting makes sense
+        // when the previous attempt has ended; while a Resource is pulling parts, a second
+        // copy does not speed up delivery, it shares the same air with the first, and both
+        // slow down. The row is NOT touched here: it stays `in_flight`, and as soon as the
+        // transfer completes or fails, this same tick will process it in the usual order.
         let can_reencrypt =
             !store.is_locked() && registry.is_established(&row.dest_hash) && !resource_in_flight;
         if can_reencrypt {
@@ -7149,21 +7092,20 @@ async fn delivery_tick<T: Transport>(
             .await;
             store = st;
             registry = reg;
-            // Здесь стоял `continue`, и он уносил строку МИМО reschedule внизу
-            // (`f1e1932`, SIM-FIND-8). Последствие — не косметика: единственное
-            // место, которое двигает `next_attempt_at_ms` и `attempts` у
-            // `in_flight`-строки, — это `outbox_reschedule_unacked`, поэтому
-            // строка на пути перешифровки оставалась «просроченной» навсегда:
-            // её брал КАЖДЫЙ delivery-тик (10 с), каждый раз проворачивая
-            // ratchet на отправке в никуда, а `attempts` не рос вовсе — то есть
-            // backoff «30 с → 1 ч», описанный тут же в комментарии, к этому
-            // пути не применялся ни разу. Намерение было записано в коде
-            // («Откладываем в любом случае: и после пересылки, и когда переслать
-            // нечем») — расходился с ним ровно `continue`.
+            // Here stood a `continue`, and it carried the row PAST the reschedule at the
+            // bottom (`f1e1932`, SIM-FIND-8). The consequence is not cosmetic: the only place
+            // that moves `next_attempt_at_ms` and `attempts` of an `in_flight` row is
+            // `outbox_reschedule_unacked`, so a row on the re-encryption path stayed
+            // "overdue" forever: EVERY delivery tick (10 s) took it and each time spun the
+            // ratchet on a send into nowhere, while `attempts` did not grow at all. The
+            // backoff "30 s → 1 h" described in the same comment never applied to this
+            // path, not even once. The intent was written in the code ("We defer in any
+            // case: both after resending and when there is nothing to resend with"), and
+            // the `continue` contradicted it.
         } else {
-            // Всё чтение состояния — до `.await`: `&Store`/`&RatchetRegistry` не
-            // `Sync`, и удержание ссылки через await сделало бы future узлового
-            // цикла не-`Send` (он уходит в `tokio::spawn`).
+            // All reads of state happen before `.await`: `&Store`/`&RatchetRegistry` are not
+            // `Sync`, and holding a reference across an await would make the future of the
+            // node loop !`Send` (it goes into `tokio::spawn`).
             let resend: Option<QueuedResend> = if row.has_retry_frame {
                 registry
                     .established_link_id(&row.dest_hash)
@@ -7182,24 +7124,24 @@ async fn delivery_tick<T: Transport>(
             } else {
                 None
             };
-            // `PKT-F21`: повтор обязан выбирать транспорт по тем же правилам,
-            // что первая отправка. Сохранённый кадр — это MLS-шифротекст ЦЕЛОГО
-            // тела, и у длинного тела первая попытка уже увела его в Resource
-            // (`PKT-F12-mtu-policy`). Здесь эта развилки нет, поэтому до правки
-            // повтор слал те же сотни килобайт ОДНИМ Link-пакетом.
+            // `PKT-F21`: a repeat must choose its transport by the same rules as the first
+            // send. The saved frame is the MLS ciphertext of the WHOLE body, and for a long
+            // body the first attempt has already sent it into a Resource
+            // (`PKT-F12-mtu-policy`). Here this fork did not exist, so before the fix the
+            // repeat sent the same hundreds of kilobytes as ONE Link packet.
             //
-            // Замер, которым это вскрылось (`attachment_e2e`, 200 КБ, гейт
-            // `PKT-F20` в варианте «передача существует»): кадр 200 358 Б при
-            // бюджете 475 уходил в `broadcast`, и через 4 мс ОБА loopback-TCP
-            // соединения рвались — вместе с ними умирала идущая Resource-
-            // передача, которую этот же гейт и оберегал. Наружу это выглядело
-            // как «первая передача встала на нуле» (заведено как `PKT-F21`), а
-            // на деле её убивал повтор из этой ветки.
+            // The measurement that revealed this (`attachment_e2e`, 200 KB, the `PKT-F20` gate
+            // in its "transfer exists" variant): a 200 358 B frame against a budget of 475
+            // went into `broadcast`, and after 4 ms BOTH loopback TCP connections broke,
+            // together with the in-flight Resource transfer that this very gate was
+            // protecting. From outside this looked like "the first transfer stalled at
+            // zero" (filed as `PKT-F21`), but in fact the repeat from this branch was
+            // killing it.
             //
-            // Отказ здесь ничего не теряет: строка остаётся в очереди, и её
-            // возьмёт `reencrypt_and_send_queued`, как только освободится
-            // Resource-плечо (либо DEK разблокируется). Пересылать нечем — не то
-            // же самое, что «не доставлено»; приговор по-прежнему выносит TTL.
+            // The refusal here loses nothing: the row stays in the queue, and
+            // `reencrypt_and_send_queued` takes it as soon as the Resource leg frees up (or
+            // the DEK is unlocked). Having nothing to resend is not the same as "not
+            // delivered": the verdict is still passed by the TTL.
             if let Some(r) = resend {
                 match crate::sender::build_ratchet_datapacket_checked(
                     &r.frame,
@@ -7228,17 +7170,17 @@ async fn delivery_tick<T: Transport>(
             } else if !registry.is_established(&row.dest_hash)
                 && !needs_establish.contains(&row.dest_hash)
             {
-                // PKT-F19: строка дошла до дедлайна, а сессии нет — это и есть
-                // заявка на новый establish. Backoff строки (`attempts`) уже
-                // ограничивает частоту, поэтому «пир офлайн неделю» не даёт
-                // LR-шторма: 30 с → 60 с → 120 с … до часа.
+                // PKT-F19: the row has reached its deadline and there is no session: this is
+                // itself the request for a new establish. The row's backoff (`attempts`)
+                // already limits the frequency, so "the peer offline for a week" does not
+                // produce an LR storm: 30 s → 60 s → 120 s … up to an hour.
                 needs_establish.push(row.dest_hash);
             }
         }
-        // Откладываем в любом случае: и после пересылки (ждём ACK), и когда
-        // переслать нечем (пир офлайн / кадр сброшен ре-ключом). Backoff растёт
-        // по `attempts`, поэтому «пир офлайн неделю» не превращается в
-        // непрерывный радиошум.
+        // Defer in any case: both after resending (we wait for an ACK) and when there is
+        // nothing to resend with (the peer is offline, or the frame was reset by a re-key).
+        // The backoff grows by `attempts`, so "the peer offline for a week" does not turn
+        // into continuous radio noise.
         let next_at = now_ms.saturating_add(delivery_backoff_ms(row.attempts));
         if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
             warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: reschedule сорвался");
@@ -7247,23 +7189,23 @@ async fn delivery_tick<T: Transport>(
     (store, registry, needs_establish)
 }
 
-/// MSGR-DELIVERY (SIM-FIND-8): собрать сообщение из строки очереди заново и
-/// отправить по текущей сессии.
+/// MSGR-DELIVERY (SIM-FIND-8): rebuild the message from the queue row afresh and send
+/// it over the current session.
 ///
-/// Нужно там, где переслать сохранённый шифротекст нельзя: сообщение встало в
-/// очередь до появления сессии, либо кадр сброшен ре-ключом. Требует
-/// разблокированного device-DEK — тело лежит в sealed-колонках.
+/// Needed where the saved ciphertext cannot be resent: the message was queued before a
+/// session appeared, or the frame was reset by a re-key. It requires an unlocked device
+/// DEK: the body lies in sealed columns.
 ///
-/// Wire собирается с ИСХОДНЫМ `lxmf_timestamp_f64`, поэтому повторная сборка
-/// байт-идентична первой (Ed25519 детерминирован) — `msg_hash` совпадёт с
-/// прежним, и ACK на любую из попыток закроет строку.
+/// The wire is assembled with the ORIGINAL `lxmf_timestamp_f64`, so the repeated
+/// assembly is byte-identical to the first (Ed25519 is deterministic): the `msg_hash`
+/// will match the old one, and an ACK for either attempt will close the row.
 ///
-/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: у обещания выше есть вторая
-/// посылка, и раньше она была ложной — очередь несёт ОДНУ пару колонок под
-/// файл, а список вложений принимался любой длины, поэтому пересборка
-/// сообщения с ≥2 файлами давала другой wire и другой `msg_hash`. Держит
-/// посылку гейт на входе (`SECURE_MULTI_FILE_UNSUPPORTED`), а не эта функция:
-/// расхождение хэшей замерено в
+/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: the promise above has a second
+/// premise, and before this it was false: the queue carries ONE pair of columns per
+/// file, but the attachment list was accepted at any length, so rebuilding a message
+/// with 2 or more files gave a different wire and a different `msg_hash`. The premise
+/// is kept by a gate at the entry (`SECURE_MULTI_FILE_UNSUPPORTED`), not by this function:
+/// the hash divergence was measured in
 /// `crates/min-node/tests/queue_rebuild_wire_depends_on_all_files.rs`.
 #[allow(clippy::too_many_arguments)]
 async fn reencrypt_and_send_queued<T: Transport>(
@@ -7305,23 +7247,23 @@ async fn reencrypt_and_send_queued<T: Transport>(
     .await
 }
 
-/// MSGR-DELIVERY: сообщение, восстановленное из строки долговременной очереди —
-/// ровно те поля, из которых собирается подписанный LXMF-wire.
+/// MSGR-DELIVERY: the message restored from a row of the long-term queue, exactly the
+/// fields from which the signed LXMF wire is assembled.
 ///
-/// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: восстановление живёт в ОДНОМ месте,
-/// потому что его читателей стало два — повтор по живой сессии
-/// ([`reencrypt_and_send_queued`]) и передача в офлайн-плечо
-/// ([`try_pq_offline_propagation`] in the propagation pass). Две инлайн-копии разошлись бы молча, и
-/// разошлись бы именно в мелочах (ttl обратной операцией из `expires_at`,
-/// `title` по умолчанию пустой, файл склеивается из двух колонок) — а цена
-/// расхождения здесь не косметическая: другой набор полей даёт другой wire,
-/// другой `msg_hash`, и ACK перестаёт находить строку.
+/// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: the restoration lives in ONE place, because
+/// its readers became two: the repeat over a live session ([`reencrypt_and_send_queued`])
+/// and the hand-off to the offline leg ([`try_pq_offline_propagation`] in the propagation
+/// pass). Two inline copies would silently diverge, and they would diverge precisely in
+/// the details (ttl by the inverse operation from `expires_at`, `title` empty by default,
+/// the file joined from two columns), and the cost of divergence here is not cosmetic:
+/// a different set of fields gives a different wire, a different `msg_hash`, and the ACK
+/// stops finding the row.
 struct QueuedMessage {
     send_id: String,
     outbox_id: i64,
     dest_hash: [u8; ADDRESS_LEN],
-    /// Зафиксированный на сообщение wire-timestamp: пересборка обязана быть
-    /// байт-идентичной первой попытке.
+    /// The wire timestamp fixed for the message: the reassembly must be
+    /// byte-identical to the first attempt.
     wire_ts: f64,
     title: Vec<u8>,
     content: Vec<u8>,
@@ -7331,10 +7273,10 @@ struct QueuedMessage {
     files: Vec<(String, Vec<u8>)>,
 }
 
-/// Прочитать строку очереди и восстановить из неё сообщение. `None` — строки
-/// нет, тело недоступно (запертый DEK) либо у неё нет исходного wire-timestamp'а
-/// (legacy до v20): без него пересборка дала бы другой хэш и ACK уже не нашёл
-/// бы строку, поэтому такие доживают до TTL, а не отправляются наугад.
+/// Read a row of the queue and restore the message from it. `None`: the row is absent,
+/// the body is unavailable (locked DEK), or it has no original wire timestamp (legacy,
+/// before v20): without it the reassembly would give a different hash and the ACK would
+/// no longer find the row, so such rows live out their TTL instead of being sent at random.
 fn load_queued_message(store: &min_store::Store, outbox_id: i64) -> Option<QueuedMessage> {
     let row = match store.outbox_get(outbox_id) {
         Ok(Some(r)) => r,
@@ -7360,7 +7302,7 @@ fn load_queued_message(store: &min_store::Store, outbox_id: i64) -> Option<Queue
         (Some(t), Some(b)) => Some((t, b)),
         _ => None,
     };
-    // ttl восстанавливаем из expires_at (обратная операция `ttl_deadline`).
+    // ttl is restored from expires_at (the inverse operation of `ttl_deadline`).
     let ttl_secs = row
         .expires_at_ms
         .map(|exp| ((exp - row.created_at_ms).max(0) / 1000) as u32)
@@ -7382,35 +7324,34 @@ fn load_queued_message(store: &min_store::Store, outbox_id: i64) -> Option<Queue
     })
 }
 
-/// MSGR-DELIVERY: причина в `last_error` и в `Failed`-событии по истечении TTL.
-/// Пользовательская формулировка, а не техническая: строка доезжает до UI.
+/// MSGR-DELIVERY: the reason goes into `last_error` and into the `Failed` event on TTL expiry.
+/// A user-facing wording, not a technical one: the row travels to the UI.
 const DELIVERY_EXPIRED_REASON: &str = "не доставлено: истёк срок ожидания";
 
-/// MSGR-DELIVERY: пауза до следующей попытки. Переиспользует существующую
-/// кривую `min_store::retry::next_backoff` (30 с → 1 ч + jitter). Отличие от
-/// её контракта одно: исчерпание `MAX_ATTEMPTS` НЕ означает сдаться — сдаёмся
-/// только по TTL очереди (иначе она молча умирала бы через ~5 часов вместо
-/// выбранных 7 суток), поэтому дальше просто идём с потолочным интервалом.
+/// MSGR-DELIVERY: the pause until the next attempt. Reuses the existing curve of
+/// `min_store::retry::next_backoff` (30 s → 1 h + jitter). There is one difference from its
+/// contract: exhausting `MAX_ATTEMPTS` does NOT mean giving up. We give up only by the queue's
+/// TTL (otherwise the queue would silently die after ~5 hours instead of the chosen 7 days),
+/// so beyond that we simply keep going at the ceiling interval.
 fn delivery_backoff_ms(attempts: u32) -> i64 {
     min_store::retry::next_backoff(attempts)
         .unwrap_or(min_store::retry::MAX)
         .as_millis() as i64
 }
 
-/// PKT-F9: одна попытка передачи не сложилась (LinkProof не пришёл, Link
-/// оборвался, Resource не собрался). Для одноразовой отправки это честный
-/// конец — `dead` + `Failed` в UI. Для строки долговременной очереди 1-1 —
-/// нет: у неё впереди `queue_ttl_secs` и повторы delivery-тика, и прежний
-/// безусловный `mark_dead` их отменял. Ровно поэтому настроенная
-/// propagation-нода СНИЖАЛА надёжность: без неё сообщение ждало возвращения
-/// адресата семь суток, с ней — умирало через 10 с от одного потерянного
-/// `LinkProof`, а на BLE тот доходит в ~77% случаев (замер `SIM-FIND-13`).
+/// PKT-F9: one transfer attempt did not succeed (no LinkProof came, the Link dropped, the
+/// Resource did not assemble). For a one-off send this is an honest end: `dead` + `Failed`
+/// in the UI. For a row of the long-term 1-1 queue it is NOT: it has `queue_ttl_secs` ahead
+/// of it and the repeats of the delivery tick, and the former unconditional `mark_dead`
+/// cancelled them. That is exactly why a configured propagation node LOWERED reliability:
+/// without it the message waited seven days for the addressee to return; with it, it died
+/// 10 s after one lost `LinkProof`, and over BLE that LinkProof arrives in ~77% of cases
+/// (measurement `SIM-FIND-13`).
 ///
-/// Отличать одно от другого — задача [`min_store::Store::outbox_mark_dead_unless_queued`]
-/// (условие в SQL), чтобы новый упавший путь не пришлось вспоминать заново.
-/// Строку очереди в UI не трогаем вовсе: она остаётся `Sending`, а «не
-/// доставлено» отдаст delivery-тик по истечении TTL — единственное место,
-/// которое вправе это решать.
+/// Telling one from the other is the job of [`min_store::Store::outbox_mark_dead_unless_queued`]
+/// (the condition in SQL), so that a new failing path does not have to be remembered afresh.
+/// The queue row is not touched in the UI at all: it stays `Sending`, and "not delivered" is
+/// given by the delivery tick on TTL expiry: the only place entitled to decide it.
 fn fail_upload_attempt(
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
@@ -7434,23 +7375,22 @@ fn fail_upload_attempt(
             reason = store_reason,
             "PKT-F9: попытка передачи не сложилась — строка остаётся в очереди",
         ),
-        // Судьба строки неизвестна ⇒ молчим: `Failed` на живой строке очереди
-        // был бы враньём в UI, а «Sending» на мёртвой поправит outbox-тик.
+        // The fate of the row is unknown ⇒ stay silent: a `Failed` on a live queue row would
+        // be a lie in the UI, while a "Sending" on a dead one will be corrected by the outbox tick.
         Err(e) => warn!(error = %e, outbox_id,
             "PKT-F9: outbox_mark_dead_unless_queued сорвался"),
     }
 }
 
-/// `PKT-F10b-UPLOAD-REJECT-SILENT` (**нода**): назвать заливающему причину, по
-/// которой его конверт не принят.
+/// `PKT-F10b-UPLOAD-REJECT-SILENT` (**node**): name for the uploader the reason why its
+/// envelope was not accepted.
 ///
-/// Отказ едет отдельным пакетом поверх того же Link'а — так же, как у LXMF
-/// (`LXMRouter.py:2136-2138`) и по той же причине: у заливки нет REQUEST'а,
-/// значит нет и `request_id`, которым отвечает механизм `/get`
-/// (`serve_sync_request`). Link при этом НЕ рвём, в отличие от референса
-/// (`packet.link.teardown()`): у нас по одному Link'у идёт ровно одна заливка,
-/// и она уже закончилась — рвать нечего, а лишний teardown стоил бы клиенту
-/// повторного handshake'а на ровном месте.
+/// The refusal travels as a separate packet over the same Link, as with LXMF
+/// (`LXMRouter.py:2136-2138`) and for the same reason: an upload has no REQUEST, hence no
+/// `request_id` by which the `/get` mechanism (`serve_sync_request`) answers. The Link is
+/// NOT torn down here, unlike the reference (`packet.link.teardown()`): on our side one Link
+/// carries exactly one upload, and it has already ended, so there is nothing to tear down,
+/// and an extra teardown would cost the client a repeated handshake for nothing.
 async fn send_upload_verdict<T: Transport>(
     link_registry: &link_state::LinkRegistry,
     transport: &T,
@@ -7481,45 +7421,43 @@ async fn send_upload_verdict<T: Transport>(
     );
 }
 
-/// Заливка на propagation-ноду, за которой мы следим до её прикладного
-/// вердикта (`PKT-F10b-UPLOAD-REJECT-SILENT`).
+/// An upload to a propagation node, which we follow up to its application verdict
+/// (`PKT-F10b-UPLOAD-REJECT-SILENT`).
 ///
-/// `bytes_delivered` — единственное, что отличает «нода могла принять» от
-/// «нода могла только сказать». Запись заводится ДО broadcast'а Resource-ADV
-/// (`to_propagation_node`-ветка), а флаг ставит уже Resource-proof ноды, то
-/// есть доказательство, что байты конверта у неё физически есть.
-/// `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: без него `Accepted` был
-/// вердиктом о ещё не отправленном конверте.
+/// `bytes_delivered` is the only thing that distinguishes "the node could accept" from
+/// "the node could only say so". The record is created BEFORE the broadcast of the Resource
+/// ADV (the `to_propagation_node` branch), and the flag is set by the node's own Resource
+/// proof, that is, the evidence that the envelope bytes are physically there.
+/// `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: without it `Accepted` was a verdict about an
+/// envelope not yet sent.
 struct TrackedUpload {
     send_id: String,
     outbox_id: i64,
     bytes_delivered: bool,
 }
 
-/// `PKT-F10b-UPLOAD-REJECT-SILENT` (**клиент**): нода назвала причину отказа в
-/// нашей заливке.
+/// `PKT-F10b-UPLOAD-REJECT-SILENT` (**client**): the node named the reason for refusing
+/// our upload.
 ///
-/// Отличие от [`fail_upload_attempt`] (таймаут LP, RCL получателя) — там
-/// пришла ТИШИНА и судьба попытки неизвестна, поэтому `PKT-F9` и запрещает
-/// хоронить строку долговременной очереди. Здесь пришёл **ответ**: он
-/// терминален для этого плеча (повтор той же заливки на ту же ноду будет
-/// отвергнут так же), но не для сообщения — прямая доставка адресату остаётся
-/// возможной. Отсюда разделение:
-/// - строку очереди по-прежнему НЕ хороним (`outbox_mark_dead_unless_queued`);
-/// - но причину эмитим **всегда**, а не только когда строка умерла. Именно её
-///   отсутствие и есть закрываемый дефект: клиент не мог отличить «не
-///   долетело» от «не оплачено».
+/// The difference from [`fail_upload_attempt`] (LP timeout, the recipient's RCL) is that
+/// there SILENCE came and the fate of the attempt is unknown, which is why `PKT-F9` forbids
+/// burying a row of the long-term queue. Here an **answer** came: it is terminal for this
+/// leg (a repeat of the same upload to the same node will be refused the same way), but not
+/// for the message: direct delivery to the addressee remains possible. Hence the division:
+/// - the queue row is still NOT buried (`outbox_mark_dead_unless_queued`);
+/// - but the reason is emitted **always**, not only when the row has died. Its absence is
+///   exactly the defect being closed: the client could not tell "did not arrive" from
+///   "not paid".
 ///
-/// Оговорка про первый пункт, чтобы он не читался сильнее, чем есть: на
-/// сегодняшнем единственном пути заливки вызов **всегда** no-op. Офлайн-плечо
-/// кормится только строками secure-очереди, а им `msg_hash` проставлен
-/// (`handle_send_lxmf_secure_routed`, `delivery_tick`), и условие `msg_hash IS
-/// NULL` в SQL их не берёт. Вызов оставлен как выражение политики, а не как
-/// работающая ветка: появись здесь одноразовая строка — хоронить её правильно.
-///
-/// Приём же терминален в другую сторону и **не означает доставки адресату** —
-/// только «конверт лежит на ноде». Что с этим делает книжка очереди, решает
-/// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`; здесь — только разбор вердикта.
+/// A caveat about the first point, so that it does not read stronger than it is: on today's
+/// single upload path the call is ALWAYS a no-op. The offline leg is fed only by rows of the
+/// secure queue, and those have `msg_hash` set (`handle_send_lxmf_secure_routed`,
+/// `delivery_tick`), and the condition `msg_hash IS NULL` in SQL does not take them. The call
+/// is kept as an expression of policy, not as a working branch: should a one-off row appear
+/// here, it must be buried correctly. The acceptance, on the other hand, is terminal in the
+/// other direction and does NOT mean delivery to the addressee: only "the envelope lies on
+/// the node". What the queue's ledger does with that is decided by
+/// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`; here there is only the parsing of the verdict.
 fn apply_upload_verdict(
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
@@ -7527,10 +7465,10 @@ fn apply_upload_verdict(
     link_id: [u8; min_packet::LINK_ID_LEN],
     verdict: crate::propagation::UploadVerdict,
 ) {
-    // `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: приём смотрим ДО того, как
-    // снять запись. Запись снимает только вердикт, который мы приняли, —
-    // преждевременный `Accepted` обязан остаться без последствий и не съесть
-    // право честного вердикта прийти позже.
+    // `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: we look at acceptance BEFORE the record
+    // is removed. Only the verdict we have accepted removes the record: a premature
+    // `Accepted` must remain without consequences and must not consume the right of an
+    // honest verdict to arrive later.
     let Some(tracked) = tracked_uploads.get(&link_id) else {
         debug!(
             link_id = %hex::encode(link_id),
@@ -7538,13 +7476,12 @@ fn apply_upload_verdict(
         );
         return;
     };
-    // Нода не может хранить то, чего не получила. `bytes_delivered` ставит
-    // Resource-proof ноды, а запись в карту заводится ещё ДО broadcast'а ADV —
-    // то есть без этой проверки `Accepted` принимался с момента объявления
-    // передачи, и один Link-пакет уносил строку из `in_flight` в
-    // `stored_on_node`, откуда её не берёт ни один из шести двигателей
-    // очереди. Прямая доставка адресату кончалась вместе с перезаливкой:
-    // `Delivered` не пришёл бы никогда, `Failed` — тоже.
+    // A node cannot store what it has not received. `bytes_delivered` is set by the node's
+    // Resource proof, while the record in the map is created BEFORE the broadcast of the ADV:
+    // without this check `Accepted` was taken from the moment the transfer was announced,
+    // and a single Link packet carried the row from `in_flight` to `stored_on_node`, from
+    // where none of the six queue engines picks it up. Direct delivery to the addressee
+    // ended along with the re-upload: `Delivered` would never arrive, nor would `Failed`.
     if verdict == crate::propagation::UploadVerdict::Accepted && !tracked.bytes_delivered {
         warn!(
             link_id = %hex::encode(link_id),
@@ -7561,11 +7498,10 @@ fn apply_upload_verdict(
         .expect("запись только что читалась по этому же ключу");
     let reject = match verdict {
         crate::propagation::UploadVerdict::Accepted => {
-            // Терминал офлайн-пути, и он НЕ `Delivered`: конверт лежит на
-            // ноде, адресат его ещё не видел. Строка уходит из `in_flight`,
-            // чтобы delivery-тик не перезаливал уже принятое, но в
-            // `delivered_*` не повышается никогда — доказательства вручения
-            // у отправителя не появится.
+            // The terminal of the offline path, and it is NOT `Delivered`: the envelope lies on
+            // the node, and the addressee has not yet seen it. The row leaves `in_flight` so
+            // that the delivery tick does not re-upload what has already been accepted, but it
+            // is NEVER promoted into `delivered_*`: the sender will get no evidence of handover.
             match store.outbox_mark_stored_on_node(outbox_id) {
                 Ok(moved) => info!(
                     outbox_id,
@@ -7606,23 +7542,23 @@ fn apply_upload_verdict(
     );
 }
 
-/// MSGR-DELIVERY (SIM-FIND-8): пир объявился — подтянуть его строки очереди
-/// НЕМЕДЛЕННО, не дожидаясь backoff'а. Без этого сообщение, отложенное на час,
-/// пролежало бы час, хотя адресат вернулся в сеть через минуту: именно так
-/// выглядела «потеря» в churn-сценариях симуляции.
+/// MSGR-DELIVERY (SIM-FIND-8): the peer has appeared, so pull its queue rows forward
+/// IMMEDIATELY, without waiting for the backoff. Without this a message deferred for an hour
+/// would lie for an hour although the addressee returned to the network a minute ago: that
+/// is exactly what the "loss" looked like in the churn scenarios of the simulation.
 ///
-/// Тот же приём, что SIM-FIND-9 применил к in-flight LR (`d3905e9`), только
-/// для очереди сообщений.
+/// The same trick as SIM-FIND-9 applied to in-flight LRs (`d3905e9`), only for the message
+/// queue.
 ///
-/// `DELIVERY-REDRIVE-POLICY`: широта захвата — ручка (`[outbox]
-/// redrive_on_announce`), потому что широкий захват берёт и строки с ещё
-/// открытым ACK-окном, а это второй экземпляр сообщения на wire.
+/// `DELIVERY-REDRIVE-POLICY`: the breadth of the capture is a knob (`[outbox]
+/// redrive_on_announce`), because a wide capture also takes rows whose ACK window is still
+/// open, and that is a second instance of the message on the wire.
 ///
-/// Порядок вызовов внутри широкой руки не косметика: узкий `UPDATE` идёт
-/// первым и сдвигает свои строки на «сейчас», поэтому широкий, отбирающий по
-/// `next_attempt_at_ms > now`, их уже не увидит. Так два обычных запроса дают
-/// разложение re-drive'а без остатка — без третьего SQL-метода и без
-/// вычитания, которое разъехалось бы при гонке с delivery-тиком.
+/// The order of calls inside the wide branch is not cosmetic: the narrow `UPDATE` goes first
+/// and shifts its rows to "now", so the wide one, selecting by `next_attempt_at_ms > now`, no
+/// longer sees them. This way two ordinary requests give the re-drive breakdown without a
+/// remainder, with no third SQL method and no subtraction that would drift apart in a race
+/// with the delivery tick.
 fn redrive_delivery_queue(
     store: &min_store::Store,
     peer_dest: [u8; ADDRESS_LEN],
@@ -7665,12 +7601,13 @@ fn redrive_delivery_queue(
     }
 }
 
-/// PKT-F19: сессия с пиром появилась ⇒ снять backoff с его строк, чтобы
-/// ближайший flush-тик их дожал, а не ждал следующего окна (30 с → … → час).
+/// PKT-F19: a session with the peer has appeared ⇒ lift the backoff from its rows, so that
+/// the nearest flush tick pushes them through rather than waiting for the next window
+/// (30 s → … → 1 h).
 ///
-/// Отличие от [`redrive_delivery_queue`] — ACK-окно не трогаем: момент
-/// появления сессии бывает и возобновлением сессии с пиром, которому мы только
-/// что отправляли, и безусловный перенос дал бы дубли на wire
+/// The difference from [`redrive_delivery_queue`]: the ACK window is not touched. The moment
+/// a session appears can also be a resumption of a session with a peer to whom we have only
+/// just sent, and an unconditional shift would produce duplicates on the wire
 /// ([`min_store::Store::outbox_redrive_retried`]).
 fn redrive_after_session_up(store: &min_store::Store, peer_dest: [u8; ADDRESS_LEN], now_ms: i64) {
     match store.outbox_redrive_retried(peer_dest, now_ms) {
@@ -7684,17 +7621,17 @@ fn redrive_after_session_up(store: &min_store::Store, peer_dest: [u8; ADDRESS_LE
     }
 }
 
-/// MSGR-DELIVERY (SIM-FIND-8): разослать накопленные подтверждения доставки
-/// поверх тех же secure-сессий, по которым пришли подтверждаемые сообщения.
+/// MSGR-DELIVERY (SIM-FIND-8): send the accumulated delivery confirmations over the same
+/// secure sessions along which the confirmed messages arrived.
 ///
-/// ACK — обычное «пустое» LXMF-сообщение с `min:ack`, зашифрованное тем же
-/// ratchet'ом, что и тело ⇒ наблюдателю на wire оно неотличимо от короткого
-/// сообщения, а адрес и содержимое подтверждения не утекают.
+/// An ACK is an ordinary "empty" LXMF message with `min:ack`, encrypted by the same ratchet
+/// as the body ⇒ to an observer on the wire it is indistinguishable from a short message, and
+/// the address and the content of the confirmation do not leak.
 ///
-/// Best-effort по построению: потерянный ACK не теряет сообщение — отправитель
-/// просто повторит по дедлайну, а получатель на дубль ответит новым ACK'ом
-/// (`outbox_mark_delivered` идемпотентен). Поэтому любая осечка здесь — `warn`,
-/// а не ошибка: единственное следствие — лишний повтор.
+/// Best-effort by construction: a lost ACK does not lose the message, the sender simply
+/// repeats at the deadline, and the recipient answers the duplicate with a new ACK
+/// (`outbox_mark_delivered` is idempotent). Therefore any failure here is a `warn`, not an
+/// error: the only consequence is an extra repeat.
 async fn send_delivery_acks<T: Transport>(
     acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
     clock: Clock,
@@ -7761,28 +7698,26 @@ async fn send_delivery_acks<T: Transport>(
     (store, registry)
 }
 
-/// A-S4c2 secure-send (`NodeCommand::SendLxmfSecure`), вынесен из
-/// `handle_command`: MLS encrypt + CAS-save синхронны и тяжёлые ⇒ уходят в
-/// `spawn_blocking`, которому нужны owned `Store`/`RatchetRegistry`
-/// (OPT-2-followup). Вызывается из cmd-арма `node_loop` (перехват до
-/// dispatch, mirror `SetBackgroundDelivery`); владение возвращается caller'у.
-/// await инлайн ⇒ save-before-send порядок (A-S1-persist S3) сохранён.
+/// A-S4c2 secure send (`NodeCommand::SendLxmfSecure`), moved out of `handle_command`:
+/// MLS encrypt + CAS-save are synchronous and heavy ⇒ they go into `spawn_blocking`, which
+/// needs owned `Store`/`RatchetRegistry` (OPT-2-followup). It is called from the cmd arm of
+/// `node_loop` (intercepted before dispatch, a mirror of `SetBackgroundDelivery`); ownership
+/// is returned to the caller. Inline await ⇒ the save-before-send order (A-S1-persist S3) is kept.
 ///
-/// PQ-BODY-1 P1a: полный wire-паритет 1-1 тела с opportunistic `SendLxmf`
-/// (ttl/reply/малое вложение через `build_with_attachments`). `title` НЕ
-/// едет на wire — так же, как на single-packet пути (title = локальное
-/// поле outbox).
+/// PQ-BODY-1 P1a: full wire parity of the 1-1 body with the opportunistic `SendLxmf`
+/// (ttl/reply/a small attachment via `build_with_attachments`). `title` does NOT go on the
+/// wire, as on the single-packet path (title = the local field of the outbox).
 /// **`PKT-F12-mtu-policy`:** raw `lxmf_wire` >
-/// [`crate::sender::SECURE_BODY_LXMF_MAX`] выбирает ТРАНСПОРТ — тело едет
-/// Resource'ом поверх того же secure-Link'а, тем же MLS-шифротекстом; тихого
-/// opportunistic-fallback'а по-прежнему нет (fail-closed цел), а честный
-/// `Failed` остался за потолком `MAX_EFFICIENT_SIZE`. Strict-explicit: требует
-/// Established, NoSession → Failed; авто-роутинг живёт на `SendLxmf` (P1b).
+/// [`crate::sender::SECURE_BODY_LXMF_MAX`] selects the TRANSPORT: the body travels as a
+/// Resource over the same secure Link, with the same MLS ciphertext; there is still no silent
+/// opportunistic fallback (fail-closed is intact), and the honest `Failed` remained beyond the
+/// `MAX_EFFICIENT_SIZE` ceiling. Strict-explicit: requires Established, NoSession → Failed;
+/// auto-routing lives on `SendLxmf` (P1b).
 ///
-/// P1a scope-fence: БЕЗ outbox-persist/receipts — персист secure-тела
-/// связан с retransmit-дизайном (MLS-ct нельзя хранить для replay: ratchet
-/// advance per encrypt) ⇒ заходит в P1b вместе с флипом дефолта. Здесь
-/// (opt-in путь) поведение персиста = прежнее A-S4c2 (нет), 0 регрессии.
+/// P1a scope fence: WITHOUT outbox persist/receipts. Persisting the secure body is tied to
+/// the retransmit design (MLS ciphertext cannot be stored for replay: the ratchet advances
+/// per encrypt), so it goes into P1b together with the default flip. Here (the opt-in path)
+/// the persist behaviour is as before A-S4c2 (none), with zero regression.
 #[allow(clippy::too_many_arguments)]
 async fn handle_send_secure<T: Transport>(
     clock: Clock,
@@ -7792,12 +7727,12 @@ async fn handle_send_secure<T: Transport>(
     registry: RatchetRegistry,
     transport: &T,
     events_tx: &Option<EventSink>,
-    // MSGR-DELIVERY: строка очереди, которую эта отправка обслуживает.
-    // `None` — explicit-путь `NodeCommand::SendLxmfSecure` (P1a opt-in),
-    // он outbox-строку не заводит ⇒ повторять нечего.
+    // MSGR-DELIVERY: the queue row that this send serves.
+    // `None`: the explicit path `NodeCommand::SendLxmfSecure` (P1a opt-in), which does not
+    // create an outbox row, so there is nothing to repeat.
     outbox_id: Option<i64>,
-    // MSGR-DELIVERY: зафиксированный wire-timestamp (см. `PendingSecureSend`).
-    // `None` ⇒ взять текущее время (explicit-путь без очереди).
+    // MSGR-DELIVERY: the fixed wire timestamp (see `PendingSecureSend`).
+    // `None` ⇒ take the current time (the explicit path without a queue).
     wire_ts: Option<f64>,
     delivery: DeliveryPolicy,
     state: &mut NodeLoopState,
@@ -7826,9 +7761,9 @@ async fn handle_send_secure<T: Transport>(
         );
         return (store, registry);
     }
-    // Build signed LXMF wire — тот же builder, что opportunistic
-    // (`build_with_attachments`), ⇒ байт-идентичный симметричный wire
-    // (receive-side `ingest_link_lxmf` уже парсит ttl/reply/attach).
+    // Build the signed LXMF wire: the same builder as the opportunistic path
+    // (`build_with_attachments`) ⇒ a byte-identical symmetric wire (the receive-side
+    // `ingest_link_lxmf` already parses ttl/reply/attach).
     let timestamp = wire_ts.unwrap_or_else(|| clock.unix_secs_f64());
     let lxmf_wire = min_lxmf::build_with_attachments(
         me,
@@ -7882,20 +7817,20 @@ async fn transmit_secure_lxmf<T: Transport>(
     let link_registry = &mut state.link_registry;
     let resource_links = &mut state.resource_links;
     let outbox_id = outbox.map(|(id, _)| id);
-    // `PKT-F12-mtu-policy` (решение автора 2026-07-31): размер выбирает
-    // ТРАНСПОРТ, а не приговор. Не влезло в single-packet — едем Resource'ом
-    // поверх ТОГО ЖЕ secure-Link'а: у Resource ARQ по частям, и потеря чинится
-    // ретрансмитом одной части, тогда как крупный пакет на BLE рассыпается на
-    // фрагменты, где потеря любого убивает целое (замер `SIM-FIND-11`).
+    // `PKT-F12-mtu-policy` (decision 2026-07-31): the size selects the TRANSPORT,
+    // not a verdict. What did not fit into a single packet goes as a Resource over the
+    // SAME secure Link: a Resource has per-part ARQ, and a loss is repaired by
+    // retransmitting one part, whereas a large packet on BLE falls apart into fragments
+    // where the loss of any one kills the whole (measurement `SIM-FIND-11`).
     //
-    // Криптокласс при этом НЕ понижается — и это главное требование к правке:
-    // Resource везёт тот же MLS-шифротекст (`encrypt_app` ниже), а не открытое
-    // тело. Иначе длинный текст ехал бы слабее короткого, что прямо
-    // противоречит `PQ-BODY-1 P1b` (1-1 тело fail-closed secure-MLS).
+    // The crypto class is NOT lowered by this, and that is the main requirement of the
+    // edit: the Resource carries the same MLS ciphertext (`encrypt_app` below), not the
+    // open body. Otherwise a long text would travel weaker than a short one, which
+    // directly contradicts `PQ-BODY-1 P1b` (the 1-1 body is fail-closed secure-MLS).
     let via_resource = lxmf_wire.len() > crate::sender::SECURE_BODY_LXMF_MAX;
-    // Потолок Resource'а проверяем ДО handshake и ДО encrypt'а — иначе
-    // `ResourceSender::new` упал бы internal'ом не на красивой границе
-    // (тот же чекпоинт, что на opportunistic-пути R4b).
+    // The Resource ceiling is checked BEFORE the handshake and BEFORE the encrypt,
+    // otherwise `ResourceSender::new` would fail internally at a not-so-nice boundary
+    // (the same checkpoint as on the opportunistic R4b path).
     if via_resource && lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(
             len = lxmf_wire.len(),
@@ -7912,28 +7847,28 @@ async fn transmit_secure_lxmf<T: Transport>(
         );
         return (store, registry);
     }
-    // MSGR-DELIVERY: ключ сопоставления delivery-ACK'а со строкой очереди.
-    // Считается ДО encrypt'а (дальше `lxmf_wire` уезжает в spawn_blocking);
-    // получатель выведет тот же хэш из расшифрованного тела.
+    // MSGR-DELIVERY: the key matching a delivery ACK to the queue row. Computed BEFORE
+    // the encrypt (afterwards `lxmf_wire` goes into spawn_blocking); the recipient
+    // derives the same hash from the decrypted body.
     let msg_hash = min_identity::truncated_hash(&lxmf_wire);
-    // Пишем хэш СРАЗУ, не дожидаясь успешного шифрования: он же метит строку
-    // как принадлежащую secure-очереди, а по этой метке announce вернувшегося
-    // адресата решает поднимать сессию. Пока запись стояла после encrypt'а,
-    // сообщения из offline-окна оставались без метки — и очередь к вернувшемуся
-    // адресату не оживала вовсе.
+    // We write the hash AT ONCE, without waiting for a successful encryption: it also
+    // marks the row as belonging to the secure queue, and by this mark the announce of a
+    // returning addressee decides whether to raise the session. While the write stood
+    // after the encrypt, messages from the offline window stayed without a mark, and the
+    // queue to a returning addressee did not revive at all.
     if let Some(id) = outbox_id {
         if let Err(e) = store.outbox_set_msg_hash(id, &msg_hash) {
             warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: msg_hash не записан");
         }
     }
-    // MSGR-DELIVERY (SIM-FIND-8): Link к адресату мёртв (он ушёл из сети) —
-    // НЕ шифруем. Тот же принцип, что у size-gate выше: `encrypt_app`
-    // проворачивает ratchet, и поколение, потраченное на отправку в никуда,
-    // получатель потом пропустит. Пока адресата нет, десятки таких поколений
-    // уводят стороны за окно допустимого рассинхрона, и даже дошедший позже
-    // шифротекст уже не открывается — ровно это оставляло churn-сообщения
-    // недоставленными. Строка очереди просто ждёт: delivery-тик зашифрует её
-    // текущей сессией, когда адресат вернётся.
+    // MSGR-DELIVERY (SIM-FIND-8): the Link to the addressee is dead (he has left the
+    // network) ⇒ we do NOT encrypt. The same principle as the size gate above:
+    // `encrypt_app` advances the ratchet, and a generation spent on sending into nowhere
+    // is later skipped by the recipient. While the addressee is absent, dozens of such
+    // generations push the sides beyond the window of tolerable desynchronisation, and
+    // even a ciphertext that arrives later no longer opens. Exactly this left churn
+    // messages undelivered. The queue row simply waits: the delivery tick will encrypt it
+    // with the current session when the addressee returns.
     let link_alive = registry
         .established_link_id(&recipient_hash)
         .is_some_and(|lid| link_registry.derived_key(&lid).is_some());
@@ -7951,8 +7886,8 @@ async fn transmit_secure_lxmf<T: Transport>(
         );
         return (store, registry);
     }
-    // Длина подписанного тела — для лога после того, как `lxmf_wire` уедет
-    // в blocking-задачу по значению.
+    // Length of the signed body, for the log, after `lxmf_wire` has moved by value
+    // into the blocking task.
     let lxmf_len = lxmf_wire.len();
     let (res, st_back, reg_back) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let r = registry.encrypt_app(&recipient_hash, &lxmf_wire, &mut store);
@@ -7993,41 +7928,41 @@ async fn transmit_secure_lxmf<T: Transport>(
         );
         return (store, registry);
     };
-    // MSGR-DELIVERY (SIM-FIND-8): сохраняем всё нужное для повтора СРАЗУ после
-    // успешного шифрования — до проверок живости Link'а. Порядок принципиален:
-    // именно в churn-сценарии Link уже мёртв (адресат ушёл), и при сохранении
-    // «перед broadcast'ом» функция выходила по guard'у раньше, чем кадр
-    // попадал в строку. Ratchet при этом уже провернулся, то есть сообщение
-    // было потеряно безвозвратно — ровно те «45/45 молча» из симуляции.
+    // MSGR-DELIVERY (SIM-FIND-8): we save everything needed for a repeat AT ONCE after a
+    // successful encryption, before the Link liveness checks. The order is essential: in
+    // exactly the churn scenario the Link is already dead (the addressee has left), and
+    // if the save came "before the broadcast", the function would exit at the guard
+    // before the frame reached the row. The ratchet has already advanced at that point,
+    // so the message was lost irrecoverably: exactly the "45/45 silently" of the simulation.
     //
-    // `plain` = MLS PrivateMessage, уже шифротекст для адресата, поэтому
-    // колонка не sealed и читается при запертом DEK (фоновая досылка).
-    // Link-обёртка (`wrap_for_ratchet`) намеренно НЕ сохраняется: она привязана
-    // к конкретному `link_id` и умирает вместе с Link'ом — повтор соберёт её
-    // на актуальном. `msg_hash` считается от подписанного LXMF-wire, то есть
-    // получатель выведет тот же хэш из расшифрованного тела и вернёт в ACK'е.
+    // `plain` = the MLS PrivateMessage, already a ciphertext for the addressee, so the
+    // column is not sealed and is readable with the DEK locked (background resend).
+    // The Link wrapper (`wrap_for_ratchet`) is deliberately NOT saved: it is bound to a
+    // concrete `link_id` and dies with the Link; the repeat will assemble it on the
+    // current one. `msg_hash` is computed from the signed LXMF wire, that is, the
+    // recipient derives the same hash from the decrypted body and returns it in the ACK.
     if let Some((id, delivery)) = outbox {
         if let Err(e) = store.outbox_set_retry_frame(id, &plain, wrapper_flags, &msg_hash) {
             warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: retry-кадр не сохранён — повтор будет требовать re-encrypt");
         }
-        // Перевод в in_flight нужен строкам из очереди `pending_secure_send`
-        // (они остались pending с момента постановки); для только что
-        // промоученных это no-op по `WHERE status='pending'`.
+        // The move to in_flight is needed for rows from the `pending_secure_send` queue
+        // (they have stayed pending since they were enqueued); for freshly promoted ones it
+        // is a no-op by `WHERE status='pending'`.
         let deadline = delivery.ack_deadline_at(clock.unix_ms_i64());
         if let Err(e) = store.outbox_promote_to_in_flight_until(id, deadline) {
             warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: promote failed");
         }
     }
-    // Link мёртв (teardown / адресат ушёл). Для строки очереди это НЕ провал:
-    // кадр сохранён, delivery-тик поднимет сессию по announce адресата и
-    // дошлёт. Честный `Failed` остаётся только для explicit-пути без строки —
-    // там повторять действительно нечего.
+    // The Link is dead (teardown / the addressee has left). For a queue row this is NOT
+    // a failure: the frame is saved, and the delivery tick will raise the session on the
+    // addressee's announce and resend it. An honest `Failed` remains only for the explicit
+    // path without a row: there is truly nothing to repeat.
     //
-    // `PKT-F12-mtu-policy`: отсюда же берётся и роль в Link'е для Resource-
-    // контекста — одним lookup'ом, а не вторым. AAD внешнего слоя направленный
-    // (anti-reflection), угаданная роль означала бы, что пир не откроет ни
-    // одной части; отдельная проверка «а есть ли сессия» была бы недостижимой
-    // веткой — её уже сделал этот guard.
+    // `PKT-F12-mtu-policy`: the role in the Link for the Resource context is taken from
+    // here too, with one lookup, not a second. The AAD of the outer layer is directional
+    // (anti-reflection); a guessed role would mean the peer opens none of the parts. A
+    // separate check "is there a session" would be an unreachable branch: this guard has
+    // already done it.
     let link_alive = link_registry.derived_key(&link_id).zip(
         link_registry
             .get(&link_id)
@@ -8053,27 +7988,25 @@ async fn transmit_secure_lxmf<T: Transport>(
         link_registry.note_awaiting_reply(&link_id, clock.now());
     }
     if via_resource {
-        // `PKT-F12-mtu-policy`: тот же шифротекст, другой транспорт.
+        // `PKT-F12-mtu-policy`: the same ciphertext, a different transport.
         let payload = crate::ratchet_session::wrap_secure_resource(&plain);
         let rctx = resource_links
             .entry(link_id)
             .or_insert_with(|| ResourceLinkContext::new(link_key, link_id, link_role));
         rctx.set_rtt(link_registry.rtt(&link_id));
-        // Collision-retry ≤2 с новым `resource_random` — тот же инвариант, что
-        // на opportunistic Resource-пути (advisor R4a).
+        // Collision retry ≤2 s with a new `resource_random`: the same invariant as on the
+        // opportunistic Resource path (advisor R4a).
         let mut adv: Option<(u8, Vec<u8>)> = None;
-        // RES-OUTGOING-NOT-SERIALIZED измерение: под serialize_outgoing
-        // `start_send_*` может вернуть `Ok(None)` — Link занят другой
-        // исходящей передачей, эта встала в очередь у `rctx` и стартует
-        // сама следующим тиком. Это не провал и не коллизия: строку
-        // очереди/receipt нельзя отправлять в fail_upload_attempt.
+        // RES-OUTGOING-NOT-SERIALIZED dimension: under serialize_outgoing `start_send_*` may
+        // return `Ok(None)`: the Link is busy with another outgoing transfer, and this one
+        // is queued at `rctx` and starts by itself on the next tick. This is neither a
+        // failure nor a collision: a queue row / receipt must not go to fail_upload_attempt.
         let mut queued = false;
         for attempt in 0..3 {
-            // Строка очереди есть ⇒ tracked: её судьбу решают proof и таймаут.
-            // Explicit-путь (`SendLxmfSecure` без очереди) — untracked: там
-            // нечего помечать доставленным и нечего повторять, а sentinel-id
-            // в карте `outgoing_ids` означал бы `fail_upload_attempt` по
-            // несуществующей строке.
+            // A queue row exists ⇒ tracked: its fate is decided by the proof and the timeout.
+            // The explicit path (`SendLxmfSecure` without a queue) is untracked: there is
+            // nothing to mark as delivered and nothing to repeat, and a sentinel id in the
+            // `outgoing_ids` map would mean `fail_upload_attempt` on a non-existent row.
             let started = match outbox_id {
                 Some(id) => {
                     rctx.start_send_tracked(&payload, &random4(), &random4(), send_id.clone(), id)
@@ -8082,10 +8015,10 @@ async fn transmit_secure_lxmf<T: Transport>(
             };
             match started {
                 Ok(Some(a)) => {
-                    // PKT-F20: считаем только успешный старт — тогда
-                    // `resource_adv` на проводе раскладывается без остатка на
-                    // «начали передачу» + «повторили объявление». Неудачные
-                    // collision-заходы ADV не порождают и в разложение не идут.
+                    // PKT-F20: we count only a successful start, so that the `resource_adv` on the
+                    // wire decomposes without a remainder into "started a transfer" + "repeated the
+                    // announcement". Failed collision attempts produce no ADV and do not enter the
+                    // decomposition.
                     if outbox_id.is_some() {
                         if let Some(sink) = events_tx {
                             sink.note_resource_tx_started();
@@ -8115,7 +8048,7 @@ async fn transmit_secure_lxmf<T: Transport>(
             return (store, registry);
         }
         let Some((ctx, adv_payload)) = adv else {
-            // `PKT-F9`: провал попытки — не приговор строке очереди.
+            // `PKT-F9`: a failed attempt is not a verdict on the queue row.
             if let Some(id) = outbox_id {
                 fail_upload_attempt(
                     &store,
@@ -8255,23 +8188,23 @@ fn group_recv_ts_ms(msg_ts_ms: i64, now_ms: i64) -> i64 {
     msg_ts_ms.min(now_ms)
 }
 
-/// GROUP-FS F4: LXMF dest_hash нашей identity (helper для GroupCreated event).
+/// GROUP-FS F4: the LXMF dest_hash of our identity (a helper for the GroupCreated event).
 fn my_lxmf_dest_hash(me: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     lxmf_dest_hash_of(&me.public())
 }
 
-/// LXMF delivery-destination hash произвольной public-identity. Совпадает с
-/// тем, что теперь едет в `lxmf.source_hash` (см. `min_lxmf::lxmf_source_hash`)
-/// и с announce-destination_hash этого узла. Используется при sender-проверке
-/// channel-post/roster-leave (source_hash сравнивается с dest-hash, НЕ
-/// identity-hash). Fail-closed: невалидный pubkey ⇒ нули (не матчит ничего).
+/// The LXMF delivery-destination hash of an arbitrary public identity. It matches what now
+/// travels in `lxmf.source_hash` (see `min_lxmf::lxmf_source_hash`) and the announce
+/// destination_hash of this node. It is used for the sender check of channel-post and
+/// roster-leave (source_hash is compared with the dest-hash, NOT the identity-hash).
+/// Fail-closed: an invalid pubkey ⇒ zeros (matches nothing).
 fn lxmf_dest_hash_of(pub_id: &min_identity::PublicIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(pub_id, "lxmf", &["delivery"])
         .map(|d| d.hash)
         .unwrap_or([0u8; ADDRESS_LEN])
 }
 
-/// Отправить один PathRequest на `dest_hash` с свежим random_tag.
+/// Send one PathRequest to `dest_hash` with a fresh random_tag.
 async fn broadcast_path_request<T: Transport>(dest_hash: [u8; ADDRESS_LEN], transport: &T) {
     let tag = random_tag();
     let pr = PathRequest::new(dest_hash, tag);
@@ -8284,9 +8217,9 @@ async fn broadcast_path_request<T: Transport>(dest_hash: [u8; ADDRESS_LEN], tran
     );
 }
 
-/// Прокрутить state-machine pending_path по тиковому пробуждению.
-/// AwaitingResponse истёк → Grace (если remained retries) или удаление с Failed.
-/// Grace истёк → следующая попытка PR, AwaitingResponse.
+/// Advance the pending_path state machine on a tick wake-up.
+/// AwaitingResponse expired → Grace (if retries remain) or removal with Failed.
+/// Grace expired → the next PR attempt, AwaitingResponse.
 async fn drive_pending_path<T: Transport>(
     pathfinder_cfg: &PathfinderConfig,
     transport: &T,
@@ -8339,14 +8272,13 @@ async fn drive_pending_path<T: Transport>(
     for dest in to_fail {
         if let Some(resolve) = pending_path.remove(&dest) {
             let attempt = resolve.attempt;
-            // `PKT-F18`: здесь стоял classic-фолбэк на propagation-ноду
-            // (конверт `ver=2`). Он снят, а не заменён: 1-1 сюда не доходит
-            // вовсе (перехват в secure-MLS до pathfinder'а), а всё, что
-            // доходило, было недоставляемо по построению — получатель
-            // открывает только `ver=3` (delivery-Resource, P3-D), и он же
-            // единственный, кого умеет запечатать живой офлайн-путь
-            // `try_pq_offline_propagation`. Пути в офлайн отсюда больше нет —
-            // и раньше его не было, только он об этом не говорил.
+            // `PKT-F18`: here stood a classic fallback to the propagation node (an envelope
+            // `ver=2`). It was REMOVED, not replaced: a 1-1 message does not reach here at all
+            // (it is intercepted into secure MLS before the pathfinder), and whatever did reach
+            // here was undeliverable by construction: the recipient opens only `ver=3` (the
+            // delivery Resource, P3-D), and that is also the only envelope the live offline
+            // path `try_pq_offline_propagation` can seal. There is no path to offline from
+            // here any more, and there was none before either; only it did not say so.
             for waiter in resolve.waiters {
                 if let Err(e) = store.outbox_mark_dead(waiter.outbox_id, "NoPath exhausted") {
                     warn!(error = %e, outbox_id = waiter.outbox_id,
@@ -8372,61 +8304,60 @@ async fn drive_pending_path<T: Transport>(
     }
 }
 
-/// Пререквизиты офлайн-плеча на уровне АДРЕСАТА (в отличие от [`OfflineBody`],
-/// который про конкретное сообщение): куда заливать и чем запечатывать.
-///
-/// Собирается в одном месте, потому что вызывающих двое — истечение
-/// `SECURE_SEND_ESTABLISH_TTL` у пира, с которым сессии не было, и delivery-тик
-/// у пира, с которым сессия есть (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`).
-/// Разойдясь, две копии дали бы «офлайн-плечо работает только с одной стороны»,
-/// и различие пряталось бы в порядке фолбэков lookup'а.
+/// The prerequisites of the offline leg at the level of the ADDRESSEE (unlike
+/// [`OfflineBody`], which is about a concrete message): where to upload and what to seal with.
+/// It is assembled in one place, because there are two callers: the expiry of
+/// `SECURE_SEND_ESTABLISH_TTL` for a peer with whom there was no session, and the delivery
+/// tick for a peer with whom there is a session (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`).
+/// Had the two diverged, two copies would give "the offline leg works only from one side",
+/// and the difference would hide in the order of the lookup's fallbacks.
 #[derive(Debug)]
 struct OfflineTarget {
     node_hash: [u8; ADDRESS_LEN],
     /// PREKEY-ROTATION S2: the recipient's signed prekey as bound from part B
     /// ver=3 — both halves the envelope is sealed to.
     recipient_prekey: min_ratchet::pq_bundle::SignedPrekey,
-    /// `PKT-F10d` **G6**: цена штампа, ОБЪЯВЛЕННАЯ узлом в его визитке.
-    /// `None` — узел о себе ничего не сказал (визитка без PN-полей), тогда
-    /// платим по конфигу, как до G6.
-    ///
-    /// Раньше числа не было вовсе: клиент всегда брал `config.stamp_cost`, и
-    /// узел, поднявший цену, молча отвергал всех, кто не поправил свой конфиг
-    /// руками.
+    /// `PKT-F10d` **G6**: the stamp cost, DECLARED by the node in its card.
+    /// `None`: the node said nothing about itself (a card without PN fields), in which case
+    /// we pay by the config, as before G6.
+    /// Previously there was no number at all: the client always took `config.stamp_cost`,
+    /// and a node that raised its price silently rejected everyone who had not edited
+    /// their config by hand.
     node_stamp_cost: Option<u32>,
 }
 
-/// Почему офлайн-плечо не собралось.
+/// Why the offline leg did not assemble.
 ///
-/// До `BUNDLE-B-LAZY-PULL` все причины схлопывались в один `None`, и снаружи
-/// они выглядели одинаково: сообщение осталось в очереди, в логе — `debug!` без
-/// причины. Разложение понадобилось потому, что ленивая подтяжка части Б
-/// добавила НОВУЮ причину ([`Self::NoPrekey`]), и её нельзя путать с
-/// «нода не настроена»: первая — осознанная цена слайса, вторая — конфиг.
-/// Нерасщеплённый счётчик не отвечает ни на один из двух вопросов.
+/// Before `BUNDLE-B-LAZY-PULL` all causes collapsed into one `None`, and from outside they
+/// looked the same: the message stayed in the queue, and the log had a `debug!` without a
+/// cause. The breakdown was needed because the lazy pull of part B added a NEW cause
+/// ([`Self::NoPrekey`]), and it must not be confused with "the node is not configured":
+/// the first is a deliberate price of the slice, the second is the config. An unsplit
+/// counter answers neither question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OfflineDecline {
-    /// Propagation-нода не настроена либо совпала с адресатом.
+    /// The propagation node is not configured, or it coincided with the addressee.
     NoNode,
-    /// Нода настроена, но пути к ней сейчас нет.
+    /// The node is configured, but there is no path to it at the moment.
     NodeUnreachable,
-    /// `PKT-F10d` G6: нода объявила в визитке, что почту не хранит.
+    /// `PKT-F10d` G6: the node declared in its card that it does not store mail.
     NodeDeclines,
-    /// Об адресате не известно даже X25519-ключа.
+    /// Not even the X25519 key of the addressee is known.
     RecipientUnknown,
-    /// **Цена `BUNDLE-B-LAZY-PULL`, названная явно.** Личность адресата
-    /// проверена, а офлайн пре-ключа нет: часть Б мы у него не просили (писать
-    /// не собирались) либо не успели до его ухода. Запечатать нечем.
+    /// **The cost of `BUNDLE-B-LAZY-PULL`, named explicitly.** The identity of the
+    /// addressee is verified, but there is no offline prekey: we did not request part B
+    /// from him (we did not intend to write) or did not manage to before he left.
+    /// There is nothing to seal with.
     ///
-    /// Сообщение при этом НЕ теряется: строка остаётся в долговременной
-    /// очереди и уедет прямым путём, когда адресат вернётся (`MSGR-DELIVERY`).
-    /// Отложена именно доставка, а не выброшено письмо.
+    /// The message is NOT lost: the row stays in the long-term queue and will go out by
+    /// the direct path when the addressee returns (`MSGR-DELIVERY`). What is deferred is
+    /// the delivery, not a letter thrown away.
     NoPrekey,
 }
 
 impl OfflineDecline {
-    /// Короткая причина для лога — стабильная строка, по которой отказ можно
-    /// грепать, не разбирая структуру.
+    /// A short reason for the log: a stable string by which the refusal can be grepped
+    /// without parsing the structure.
     fn as_str(self) -> &'static str {
         match self {
             Self::NoNode => "propagation-нода не настроена",
@@ -8438,11 +8369,11 @@ impl OfflineDecline {
     }
 }
 
-/// Собрать пререквизиты (mirror `drive_pending_path` lookup): `node_pub` из
-/// `path_table`, адресат известен по `path_table` ЛИБО `known_destinations`,
-/// пре-ключ из `known_dest_prekey` (PREKEY-ROTATION S2: both halves of the
-/// signed prekey from part B ver=3). `Err` = запечатать нечем либо заливать
-/// некуда: caller обязан оставить сообщение на прямом пути, а не терять.
+/// Assemble the prerequisites (a mirror of the `drive_pending_path` lookup): `node_pub` from
+/// `path_table`, the addressee is known from `path_table` OR `known_destinations`, the prekey
+/// from `known_dest_prekey` (PREKEY-ROTATION S2: both halves of the signed prekey from part B
+/// ver=3). `Err` = there is nothing to seal with or nowhere to upload: the caller must leave
+/// the message on the direct path rather than lose it.
 fn offline_target(
     dest: [u8; ADDRESS_LEN],
     path_table: &PathTable,
@@ -8451,11 +8382,11 @@ fn offline_target(
     events_tx: &Option<EventSink>,
 ) -> Result<OfflineTarget, OfflineDecline> {
     let out = offline_target_inner(dest, path_table, store, propagation_cfg);
-    // `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: считаем ЗДЕСЬ, а не у
-    // вызывающих. Причина ровно та же, по которой сам подбор пререквизитов
-    // живёт в одной функции (см. док выше): вызывающих двое, и счёт,
-    // расставленный по ним, забывается на третьем. Так «каждый отказ
-    // посчитан» — свойство конструкции, а не соглашения.
+    // `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: we count HERE, not at the callers. The
+    // reason is exactly the same as why the selection of prerequisites itself lives in one
+    // function (see the doc above): there are two callers, and a count distributed between
+    // them is forgotten at the third. So "every refusal is counted" is a property of the
+    // construction, not of a convention.
     if let Err(why) = &out {
         if let Some(sink) = events_tx.as_ref() {
             sink.note_offline_decline(*why);
@@ -8478,12 +8409,11 @@ fn offline_target_inner(
         .get(&dest)
         .map(|e| e.public_identity.clone())
         .or_else(|| {
-            // `OFFLINE-TARGET-SCANS-ALL-KNOWN-DESTS`: точечный запрос вместо
-            // загрузки ВСЕЙ таблицы в память ради одной визитки — тот же
-            // `known_dest_get`, каким ищет её соседняя `authorize_sync_dest`
-            // этой же рамки. В строке лежат `identity_pub` (до 2016 Б) и
-            // пре-ключ (1568 Б), и платить за них весь раз на каждое
-            // офлайн-сообщение не за что.
+            // `OFFLINE-TARGET-SCANS-ALL-KNOWN-DESTS`: a point query instead of loading the WHOLE
+            // table into memory for the sake of one card, the same `known_dest_get` with which
+            // the neighbouring `authorize_sync_dest` of this same frame looks it up. The row
+            // holds `identity_pub` (up to 2016 B) and the prekey (1568 B), and there is no
+            // reason to pay for them in full each time for every offline message.
             store.known_dest_get(dest).ok().flatten().and_then(|kd| {
                 min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub).ok()
             })
@@ -8515,7 +8445,7 @@ fn propagation_node(
     path_table: &PathTable,
     propagation_cfg: &crate::config::PropagationConfig,
 ) -> Result<([u8; ADDRESS_LEN], Option<u32>), OfflineDecline> {
-    // Нода, совпавшая с адресатом, — не нода: сообщение уехало бы само себе.
+    // A node that coincides with the addressee is not a node: the message would go to itself.
     let node_hash = propagation_cfg
         .node_dest()
         .filter(|h| *h != dest)
@@ -8523,8 +8453,8 @@ fn propagation_node(
     let node_entry = path_table
         .get(&node_hash)
         .ok_or(OfflineDecline::NodeUnreachable)?;
-    // `PKT-F10d` G6: узел мог объявить, что почту не хранит. Заливать в такой
-    // — тратить и эфир, и секунды PoW на заведомый отказ.
+    // `PKT-F10d` G6: the node could have declared that it does not store mail. Uploading to
+    // such a node wastes both air and seconds of PoW on a certain refusal.
     let node_pn = crate::pn_announce::decode(&node_entry.app_data);
     if let Some(pn) = &node_pn {
         if !pn.enabled {
@@ -8534,17 +8464,16 @@ fn propagation_node(
     Ok((node_hash, node_pn.map(|pn| pn.stamp_cost)))
 }
 
-/// Что офлайн-плечу нужно от сообщения — **независимо от того, откуда оно
-/// пришло**: из RAM-очереди `pending_secure_send` (пир, с которым сессии не
-/// было) или из строки долговременной очереди (пир, с которым сессия есть, но
-/// он ушёл — `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`). Заимствующее view, а не
-/// копия: тело бывает под мегабайт, а `try_pq_offline_propagation` его только
-/// читает.
+/// What the offline leg needs from the message, **regardless of where it came from**: from
+/// the RAM queue `pending_secure_send` (a peer with whom there was no session) or from a row
+/// of the long-term queue (a peer with whom there is a session, but who has left:
+/// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`). A borrowing view, not a copy: the body can be
+/// close to a megabyte, and `try_pq_offline_propagation` only reads it.
 struct OfflineBody<'a> {
     send_id: &'a str,
     outbox_id: i64,
-    /// Зафиксированный на сообщение wire-timestamp — см. `build_with_attachments`
-    /// ниже: именно он делает офлайн-копию байт-идентичной прямой.
+    /// The wire timestamp fixed for the message: see `build_with_attachments` below; it is
+    /// precisely this that makes the offline copy byte-identical to the direct one.
     wire_ts: f64,
     content: &'a [u8],
     ttl_secs: Option<u32>,
@@ -8583,15 +8512,15 @@ impl QueuedMessage {
     }
 }
 
-/// PQ-BODY-1 **P3-C.2**: secure-MLS establish тайм-аутнул (получатель офлайн),
-/// но известен его статический ML-KEM пре-ключ (announce v2 → persisted P3-C.1)
-/// и настроена propagation-нода. Вместо classic-opportunistic-leak (red-line)
-/// или голого `Failed` — запечатываем 1-1 тело в **пост-квантовый** офлайн-
-/// конверт (ver=3, hybrid X25519∧ML-KEM к статич. пре-ключу; нода прочитать НЕ
-/// может) и заливаем на ноду через Link+Resource (тот же upload-транспорт, что
-/// P2-A.1). Fail-closed сохранён: PQ-seal, classic-плеча больше нет (`PKT-F18`).
-/// Возвращает `true` если конверт залит (outbox жив + `Sending`); `false` —
-/// собрать не удалось (caller → honest `Failed` + `mark_dead`).
+/// PQ-BODY-1 **P3-C.2**: the secure-MLS establish timed out (the recipient is offline), but
+/// its static ML-KEM prekey is known (announce v2 → persisted P3-C.1) and a propagation node
+/// is configured. Instead of a classic-opportunistic leak (the red line) or a bare `Failed`,
+/// we seal the 1-1 body into a **post-quantum** offline envelope (ver=3, hybrid
+/// X25519∧ML-KEM to the static prekey; the node CANNOT read it) and upload it to the node
+/// through Link+Resource (the same upload transport as P2-A.1). Fail-closed is kept: PQ-seal,
+/// there is no classic leg any more (`PKT-F18`). Returns `true` if the envelope was uploaded
+/// (outbox alive + `Sending`); `false`: assembly failed (the caller → an honest `Failed` +
+/// `mark_dead`).
 #[allow(clippy::too_many_arguments)]
 async fn try_pq_offline_propagation<T: Transport>(
     item: OfflineBody<'_>,
@@ -8601,30 +8530,29 @@ async fn try_pq_offline_propagation<T: Transport>(
     clock: Clock,
     me: &PrivateIdentity,
     my_lxmf_dest: &Destination,
-    // `&mut`, а не `&`: `Store` не `Sync`, и общая ссылка на него не `Send`.
-    // Это НЕ `state.store`: у `delivery_tick` настоящее хранилище вынуто из
-    // состояния цикла (`std::mem::take`), и судить о ноде надо по нему.
+    // `&mut`, not `&`: `Store` is not `Sync`, and a shared reference to it is not `Send`.
+    // This is NOT `state.store`: in `delivery_tick` the real store is taken out of the loop
+    // state (`std::mem::take`), and the node must be judged by it.
     store: &mut min_store::Store,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
     propagation_cfg: &crate::config::PropagationConfig,
-    // `PKT-F10d` G6: цена, объявленная САМИМ узлом (`OfflineTarget::
-    // node_stamp_cost`). `None` — узел о себе не сказал ⇒ платим по конфигу.
+    // `PKT-F10d` G6: the price declared by the node ITSELF (`OfflineTarget::node_stamp_cost`).
+    // `None`: the node said nothing about itself ⇒ we pay by the config.
     node_stamp_cost: Option<u32>,
 ) -> bool {
-    // Полный 1-1 wire (ttl/reply/вложения) — байт-симметрично secure-single-
-    // packet (`handle_send_secure` строит тем же билдером). Подпись отправителя
-    // внутри тела (sender-auth = не задача offline-seal слоя).
+    // The full 1-1 wire (ttl/reply/attachments) is byte-symmetric with the secure single
+    // packet (`handle_send_secure` builds it with the same builder). The sender's signature
+    // is inside the body (sender-auth is not the job of the offline seal layer).
     //
-    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: timestamp берётся ЗАФИКСИРОВАННЫЙ
-    // на сообщение, а не свежий. Здесь стоял `clock.unix_secs_f64()`, и из-за
-    // этого офлайн-копия отличалась от прямой каждым байтом подписи: другой
-    // `msg_hash` ⇒ дедуп у получателя её не узнаёт, а в чате она встаёт по
-    // времени запечатывания вместо времени отправки. Пока офлайн-плечо
-    // обслуживало только незнакомых пиров, разойтись было не с чем — теперь
-    // обе копии одного сообщения могут доехать, и совпадение байтов и есть то,
-    // на чём держится «покажем один раз».
+    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: the timestamp is taken FIXED per message, not a
+    // fresh one. Here stood `clock.unix_secs_f64()`, and because of it the offline copy differed
+    // from the direct one in every byte of the signature: a different `msg_hash` ⇒ the
+    // recipient's dedup does not recognise it, and in the chat it lands at the time of sealing
+    // rather than the time of sending. While the offline leg served only unknown peers, there
+    // was nothing to diverge with; now both copies of one message may arrive, and the
+    // byte-identity IS what "show it once" rests on.
     let lxmf_wire = min_lxmf::build_with_attachments(
         me,
         recipient,
@@ -8636,13 +8564,13 @@ async fn try_pq_offline_propagation<T: Transport>(
         item.files,
     );
 
-    // PQ офлайн-конверт: hybrid X25519∧ML-KEM к статич. пре-ключу получателя.
-    // Нода видит только dest_hash (routing), token opaque.
+    // PQ offline envelope: hybrid X25519∧ML-KEM to the recipient's static prekey.
+    // The node sees only dest_hash (routing), the token is opaque.
     //
-    // `PKT-F10b`: чем платим за право заливки — работой или именем.
-    // `stamp` (дефолт) — конверт `ver=4` + PoW, мы для ноды анонимны;
-    // `identify` — `ver=3` даром, но нода узнаёт наш ключ (`LINKIDENTIFY`
-    // уходит по установленному Link'у, LP-ветка).
+    // `PKT-F10b`: what we pay for the right to upload, work or a name.
+    // `stamp` (default): an envelope `ver=4` + PoW, we are anonymous to the node;
+    // `identify`: `ver=3` for free, but the node learns our key (`LINKIDENTIFY` goes over the
+    // established Link, the LP branch).
     //
     // PREKEY-ROTATION S2: both halves come from the signed prekey bound from
     // part B ver=3; the identity X25519 key is not part of the envelope.
@@ -8672,22 +8600,20 @@ async fn try_pq_offline_propagation<T: Transport>(
             return false;
         }
     };
-    // PoW считается секундами и обязан уйти с рантайма: это ровно тот случай,
-    // ради которого существует `spawn_blocking`. Конверт уже собран, поэтому
-    // работа считается по его финальным байтам и хвост дописывается к ним.
+    // PoW takes seconds and must go off the runtime: exactly the case for which
+    // `spawn_blocking` exists. The envelope is already assembled, so the work is computed over
+    // its final bytes and the tail is appended to them.
     let envelope = if stamped_upload {
-        // G6: цену определяет НОДА, а не наш конфиг. Конфиг остаётся
-        // фолбэком для узлов, чья визитка PN-полей не несёт (старый узел
-        // либо чужая реализация).
+        // G6: the PRICE is set by the NODE, not by our config. The config remains the fallback
+        // for nodes whose card carries no PN fields (an old node or another implementation).
         let cost = node_stamp_cost.unwrap_or(propagation_cfg.stamp_cost);
-        // `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: цену объявляет ЧУЖОЙ узел
-        // (`pn_announce::decode` берёт `u32` как есть), и до этой проверки её
-        // не ограничивало ничто. Выше 256 штамп не существует вовсе
-        // (`stamp::stamp_valid` ложен безусловно), а `generate_envelope_stamp`
-        // — `loop` без предела итераций: поток пула жёг бы ядро навсегда, и
-        // `node_loop` встал бы на его `.await`. Отменить `spawn_blocking`
-        // нельзя, поэтому лечится вход, а не вызов: выше потолка мы просто не
-        // заливаем, и caller скажет пользователю честный `Failed`.
+        // `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: the price is declared by a FOREIGN node
+        // (`pn_announce::decode` takes the `u32` as it is), and until this check nothing bounded
+        // it. Above 256 a stamp does not exist at all (`stamp::stamp_valid` is unconditionally
+        // false), and `generate_envelope_stamp` is a `loop` without an iteration limit: a pool
+        // thread would burn the core forever, and `node_loop` would stall on its `.await`. The
+        // `spawn_blocking` cannot be cancelled, so the ENTRY is cured, not the call: above the
+        // ceiling we simply do not upload, and the caller tells the user an honest `Failed`.
         if cost > crate::config::MAX_ACCEPTED_STAMP_COST {
             warn!(
                 send_id = %item.send_id,
@@ -8729,10 +8655,10 @@ async fn try_pq_offline_propagation<T: Transport>(
         return false;
     }
 
-    // Upload-плечо (mirror P2-A.1): outbox-payload = live PQ-конверт, promote
-    // in_flight, direct-Link к node_dest; плечо `client_legs` шлёт Resource ADV
-    // после апгрейда. TTL RESOURCE_LINK_TTL: нет LP → honest Failed (GC-tick),
-    // НЕ classic-opportunistic leak.
+    // Upload leg (a mirror of P2-A.1): the outbox payload = the live PQ envelope, promote
+    // in_flight, a direct Link to node_dest; the `client_legs` leg sends the Resource ADV after
+    // the upgrade. TTL RESOURCE_LINK_TTL: no LP → an honest Failed (GC tick), NOT a
+    // classic-opportunistic leak.
     if let Err(e) = store.outbox_update_payload(
         item.outbox_id,
         &envelope,
@@ -8747,21 +8673,20 @@ async fn try_pq_offline_propagation<T: Transport>(
     }
 
     // `LINK-PQ-ALL-LEGS` (2026-09-19):
-    // заливка — плечо с содержимым И метаданными (адрес получателя,
-    // штамп, имя заливающего), и классического Link'а ему больше не
-    // полагается. Fail-closed: конверт ждёт апгрейда и не уезжает вовсе,
-    // если тот не состоялся.
+    // the upload is a leg with the content AND the metadata (the recipient's address,
+    // the stamp, the uploader's name), and it no longer relies on a classic Link.
+    // Fail-closed: the envelope waits for the upgrade and does not go out at all if
+    // the upgrade did not happen.
     //
-    // `identify_on_up` уехал вместе с LR: имя заливающего нода теперь берёт
-    // из M3, а не из `LINKIDENTIFY`. Штамп это не трогает — он платит за
-    // хранение, а не за имя (`PKT-F10b`), и `stamped_upload` выше решает
-    // ровно тот же вопрос, что решал.
+    // `identify_on_up` went with the LR: the node now takes the uploader's name from M3, not
+    // from `LINKIDENTIFY`. The stamp does not touch this: it pays for storage, not for the
+    // name (`PKT-F10b`), and `stamped_upload` above decides the very same question it decided
+    // before.
     //
-    // `PROP-NODE-KEY-TOFU`: ключ ноды читается ДО отправки чего бы то ни
-    // было, и нода, чей адрес не сходится с её ML-DSA-ключом, получает
-    // отказ здесь (`ResponderAddrMismatch`), а незнакомая — `PeerUnknown`.
-    // `hops_to` тут по тому же хранилищу: RAM-таблица у `delivery_tick`
-    // живая, а строка на диске — в том `store`, что нам передали.
+    // `PROP-NODE-KEY-TOFU`: the node's key is read BEFORE anything is sent, and a node whose
+    // address does not match its ML-DSA key is refused here (`ResponderAddrMismatch`), while
+    // an unknown one gets `PeerUnknown`. `hops_to` here is by the same storage: the RAM table
+    // of `delivery_tick` is live, and the row on disk is in the `store` we were handed.
     let facts = pq_upgrade::responder_facts(
         &node_dest,
         crate::link_pq::PqLeg::Client,
@@ -8803,8 +8728,8 @@ async fn try_pq_offline_propagation<T: Transport>(
             );
             true
         }
-        // Строка очереди остаётся `in_flight` и вернётся следующим тиком:
-        // отказ плеча хоронит попытку, а не сообщение (`PKT-F9`).
+        // The queue row stays `in_flight` and comes back on the next tick: a refusal of the leg
+        // buries the attempt, not the message (`PKT-F9`).
         Err(reason) => {
             info!(
                 %send_id,
@@ -8817,8 +8742,8 @@ async fn try_pq_offline_propagation<T: Transport>(
     }
 }
 
-/// Pathfinder resume: путь разрешён (получен Announce для нужного destination),
-/// пост канала уходит через воронку (TASK-170 §7.1).
+/// Pathfinder resume: the path has been resolved (an Announce for the needed destination was
+/// received), so the channel post goes through the funnel (TASK-170 §7.1).
 #[allow(clippy::too_many_arguments)]
 async fn resume_pending_send<T: Transport>(
     clock: Clock,
@@ -8852,13 +8777,13 @@ async fn resume_pending_send<T: Transport>(
     .await;
 }
 
-/// `PROP-DELIVERY-FANOUT-UNCAPPED`: `transient_id` конвертов, которые нода
-/// ведёт прямо сейчас, — ОБЕ фазы: Link, ждущий апгрейда (`ClientLeg::Deliver`,
-/// §16.4), и начатый по нему Resource.
+/// `PROP-DELIVERY-FANOUT-UNCAPPED`: the `transient_id`s of the envelopes that the node is
+/// holding right now, in BOTH phases: a Link waiting for the upgrade (`ClientLeg::Deliver`,
+/// §16.4) and the Resource started on it.
 ///
-/// Обе, а не первая: хранимую строку сносит только proof получателя, поэтому
-/// конверт, уже едущий Resource'ом, всё ещё стоит в очереди — и по одной лишь
-/// первой фазе выглядел бы неначатым.
+/// Both, not the first: the stored row is removed only by the recipient's proof, so an envelope
+/// already moving as a Resource is still in the queue, and by the first phase alone it would
+/// look not yet started.
 fn delivery_in_flight_transient_ids(
     client_legs: &crate::client_channel::ClientLegs,
     resource_links: &HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
@@ -8874,54 +8799,51 @@ fn delivery_in_flight_transient_ids(
         .collect()
 }
 
-/// Доставить очередённые propagation-сообщения получателю `dest_hash`
-/// (вызывается при его Announce, если узел — propagation-нода).
+/// Deliver the queued propagation messages to the recipient `dest_hash` (called on its
+/// Announce, if this node is a propagation node).
 ///
-/// **PQ-BODY-1 P2-A.2 (Link+Resource):** раньше конверт уходил одним
-/// `DataPacket`-broadcast'ом + оптимистичный `propagation_delete` сразу. Это
-/// (1) не проходило для PQ ver=3 конверта (ML-KEM CT 1568B > single-packet MDU)
-/// и (2) теряло сообщение при потере одного пакета (delete до подтверждения).
-/// Теперь для каждого конверта инициируем **direct-Link** к получателю (он
-/// онлайн — прислал Announce); с `LINK-PQ-DELIVERY-LEGS` (§16.4) Link
-/// апгрейдится до того, как что-либо несёт, и конверт уходит **Resource**'ом
-/// на `Upgraded` (`client_channel`), а хранимая запись удаляется **только по
-/// Resource-proof получателя** (delete-on-proof). Нода конверт прочитать НЕ
-/// может (opaque `0xC0`). Дедуп: пропускаем `transient_id`, уже находящиеся в
-/// полёте (ждущие апгрейда или `resource_links`-delivery), чтобы повторный
-/// Announce не плодил дубль-Link'и.
+/// **PQ-BODY-1 P2-A.2 (Link+Resource):** previously the envelope went out as one `DataPacket`
+/// broadcast, with an optimistic `propagation_delete` straight away. This (1) did not work for
+/// the PQ ver=3 envelope (the ML-KEM CT of 1568 B exceeds the single-packet MDU), and (2) lost
+/// the message on the loss of one packet (delete before confirmation). Now for each envelope
+/// we initiate a **direct Link** to the recipient (it is online: it sent an Announce); with
+/// `LINK-PQ-DELIVERY-LEGS` (§16.4) the Link is upgraded before anything is carried, and the
+/// envelope goes as a **Resource** on `Upgraded` (`client_channel`), while the stored record
+/// is deleted **only on the recipient's Resource proof** (delete-on-proof). The node CANNOT
+/// read the envelope (opaque `0xC0`). Dedup: we skip `transient_id`s already in flight
+/// (awaiting the upgrade or `resource_links`-delivery), so that a repeat Announce does not
+/// spawn duplicate Links.
 ///
-/// `PROP-DELIVERY-FANOUT-UNCAPPED`: за раз начинается не вся очередь, а
-/// столько, сколько разрешает `propagation.max_concurrent_deliveries`.
-/// Возвращает **есть ли придержанный остаток** — вызывающий держит по этому
-/// признаку `delivery_backlog` и добирает остаток тиком, не дожидаясь
-/// следующего announce адресата. Отсюда и второй вызывающий, кроме
-/// announce-арма.
+/// `PROP-DELIVERY-FANOUT-UNCAPPED`: not the whole queue is started at once, but as many as
+/// `propagation.max_concurrent_deliveries` allows. It returns **whether a held-back remainder
+/// exists**: the caller keeps `delivery_backlog` by this flag and tops up the remainder on a
+/// tick, without waiting for the recipient's next announce. Hence the second caller besides
+/// the announce arm.
 #[allow(clippy::too_many_arguments)]
 async fn deliver_propagation_queue<T: Transport>(
     dest_hash: [u8; ADDRESS_LEN],
     clock: Clock,
     my_lxmf_dest: &Destination,
     transport: &T,
-    // Снимок обеих фаз, снятый ВЫЗЫВАЮЩИМ. Ссылку на `resource_links` сюда
-    // передать нельзя: `ResourceLinkContext` не `Sync` (`Cell` внутри
-    // `ProofEcho`), и удержанная через `.await` она делает весь `node_loop`
-    // не-`Send`. Снимок ничего не теряет: пополняет множество только этот
-    // цикл, и он же его и ведёт.
+    // A snapshot of both phases, taken by the CALLER. A reference to `resource_links` cannot
+    // be passed here: `ResourceLinkContext` is not `Sync` (a `Cell` inside `ProofEcho`), and
+    // holding it across an `.await` would make the whole `node_loop` !`Send`. The snapshot
+    // loses nothing: only this loop adds to the set, and it is the one that maintains it.
     mut in_flight: std::collections::HashSet<Vec<u8>>,
     propagation_cfg: &crate::config::PropagationConfig,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> bool {
     let cap = propagation_cfg.max_concurrent_deliveries;
-    // `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: читаем не всю очередь, а
-    // столько строк, сколько эта итерация вообще способна использовать:
-    // уже летящие (их снимет дедуп ниже) + свободные слоты потолка + ОДНА
-    // сверх — по ней и виден придержанный остаток, ради которого функция
-    // возвращает `bool`. Без ограничения тик добора (500 мс) поднимал в
-    // память и расшифровывал тела ВСЕЙ очереди адресата, а брал не больше
+    // `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: we read not the whole queue but as many rows as
+    // this iteration can use at all: the ones already in flight (the dedup below removes them)
+    // + the free slots of the ceiling + ONE more, which is how the held-back remainder, for
+    // whose sake the function returns a `bool`, becomes visible. Without a limit, the top-up
+    // tick (500 ms) raised into memory and decrypted the bodies of the WHOLE queue of the
+    // addressee, and took no more than the slots allow.
     // `max_concurrent_deliveries` = 4.
     //
-    // `cap == 0` — потолка нет, взять придётся всё: ограничивать нечем.
+    // `cap == 0`: there is no ceiling, so everything has to be taken: nothing to limit by.
     let fetch_limit = if cap == 0 {
         0
     } else {
@@ -8944,14 +8866,14 @@ async fn deliver_propagation_queue<T: Transport>(
         limit = fetch_limit,
         "propagation delivery: recipient online, initiating Link+Resource per envelope"
     );
-    // `PROP-DELIVERY-FANOUT-UNCAPPED`: одно множество на дедуп и на потолок.
+    // `PROP-DELIVERY-FANOUT-UNCAPPED`: one set for both the dedup and the ceiling.
     //
-    // Обе фазы конверта, а не только ждущий `LinkProof` Link. Прежний дедуп
-    // смотрел лишь `pending_delivery_links`, и это была не осторожность, а
-    // дыра: хранимую строку сносит только proof, поэтому конверт, уже едущий
-    // Resource'ом, всё ещё стоит в `propagation_list_for_dest` — следующий
-    // announce поднимал бы ему ВТОРОЙ Link. С потолком это стало бы вдвойне
-    // дорого: дубль занимал бы слот, которого ждёт неотправленный конверт.
+    // Both phases of the envelope, not only the Link awaiting `LinkProof`. The former dedup
+    // looked only at `pending_delivery_links`, and that was not caution but a hole: the stored
+    // row is removed only by the proof, so an envelope already moving as a Resource is still in
+    // `propagation_list_for_dest`, and the next announce would raise it a SECOND Link. With the
+    // ceiling this would become doubly costly: the duplicate would take a slot that an unsent
+    // envelope is waiting for.
     if let Some(sink) = events_tx.as_ref() {
         sink.note_prop_delivery_eligible(
             queued
@@ -8965,9 +8887,9 @@ async fn deliver_propagation_queue<T: Transport>(
         if in_flight.contains(&entry.transient_id) {
             continue;
         }
-        // `0` = потолка нет (поведение до строки). Иначе — конверт ждёт
-        // освободившегося слота; строка очереди при этом цела (её сносит
-        // только proof), а добор идёт своим тиком, см. `delivery_backlog`.
+        // `0` = no ceiling (the behaviour before the row). Otherwise the envelope waits for a
+        // freed slot; the queue row meanwhile stays intact (it is removed only by
+        // proof), and the top-up goes on its own tick, see `delivery_backlog`.
         if cap > 0 && in_flight.len() >= cap {
             deferred += 1;
             continue;
@@ -9007,16 +8929,16 @@ async fn deliver_propagation_queue<T: Transport>(
             Err(_) => return false,
         };
         in_flight.insert(entry.transient_id.clone());
-        // `PROP-DELIVERY-FANOUT-UNCAPPED`: пик снимается ВНУТРИ цикла, а не
-        // после него. Снаружи он совпал бы с пиком только пока в карте нет
-        // чужих записей, — а она общая на все адресаты, и такое совпадение
-        // было бы свойством сцены, не кода.
+        // `PROP-DELIVERY-FANOUT-UNCAPPED`: the peak is taken INSIDE the loop, not after it.
+        // Outside it would coincide with the peak only while the map has no foreign entries.
+        // The map is shared by all destinations, so such a coincidence would be a property
+        // of the scene, not of the code.
         //
-        // Две величины, а не одна: `links` отвечает на вопрос строки («сколько
-        // LinkRequest'ов ушло разом»), `inflight` — на вопрос потолка («сколько
-        // конвертов узел ведёт»). Слитые в одно число они не отвечают ни на
-        // один: LinkProof возвращается быстрее, чем едет Resource, и фаза-1
-        // пустеет, пока фаза-2 растёт.
+        // Two quantities, not one: `links` answers the question of the row ("how many
+        // LinkRequests went out at once"), `inflight` answers the question of the ceiling
+        // ("how many envelopes the node is carrying"). Merged into one number they answer
+        // neither: a LinkProof comes back faster than a Resource travels, so phase 1 empties
+        // while phase 2 grows.
         if let Some(sink) = events_tx.as_ref() {
             sink.note_prop_delivery_inflight(
                 state.client_legs.delivering().count(),
@@ -9044,14 +8966,14 @@ async fn deliver_propagation_queue<T: Transport>(
     deferred > 0
 }
 
-/// `PKT-F10d` **G6**: `app_data` для announce propagation-destination'а.
+/// `PKT-F10d` **G6**: `app_data` for the propagation destination's announce.
 ///
-/// Раньше здесь ехал `profile::encode` — визитка ПОЛЬЗОВАТЕЛЯ (имя, статус,
-/// ML-KEM пре-ключ). Для адреса, на который заливают чужую почту, это были не
-/// те поля: клиент не знал ни цены штампа (брал своё число из конфига, и нода,
-/// поднявшая цену, молча отвергала его заливки), ни того, хранит ли узел почту
-/// вообще. Пре-ключ на propagation-адресе к тому же бессмыслен: запечатывают
-/// не ноде, а получателю.
+/// Previously this carried `profile::encode`, the USER's card (name, status, ML-KEM prekey).
+/// For an address to which other people's mail is uploaded these were not the right fields:
+/// the client knew neither the stamp price (it took its own number from the config, and a node
+/// that had raised the price silently rejected its uploads), nor whether the node stores mail
+/// at all. A prekey on the propagation address is moreover pointless: envelopes are sealed
+/// not to the node but to the recipient.
 fn propagation_app_data(
     cfg: &crate::config::PropagationConfig,
     node_name: &str,
@@ -9065,14 +8987,14 @@ fn propagation_app_data(
     )
 }
 
-// ─────────────────────── `PKT-F10d` G1: клиентский синк ───────────────────────
+// ─────────────────────── `PKT-F10d` G1: client sync ───────────────────────
 
-/// Клиентское плечо: поднять Link к propagation-ноде ради «забери мою почту».
+/// Client leg: bring up a Link to a propagation node in order to "collect my mail".
 ///
-/// Направление here — обратное пушу: **клиент** инициирует Link, поэтому ноде
-/// не нужен путь до получателя. Ровно это и было ценой G1: получатель, до
-/// которого нода дотянуться не может (её LR теряется, он за односторонним
-/// каналом), не получал хранимое вообще, хотя залить туда мог бы.
+/// The direction here is the reverse of the push: the **client** initiates the Link, so the
+/// node does not need a path to the recipient. Exactly this was the price of G1: a recipient
+/// that the node could not reach (its LR is lost, it sits behind a one-way channel) received
+/// nothing stored at all, although it could have been uploaded to.
 async fn begin_propagation_sync<T: Transport>(
     clock: Clock,
     my_lxmf_dest: &Destination,
@@ -9081,22 +9003,21 @@ async fn begin_propagation_sync<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`: гейт живёт ЗДЕСЬ, а не только
-    // у вызывающего — у функции несколько вызывающих (ручная
-    // `NodeCommand::SyncPropagation`, авто-триггер на `AnnounceReceived`, а с
-    // `BOOT-SYNC-FAILURE-NEVER-RETRIED` и повтор `on_sync_debt`), и
-    // сама функция гейта не имела. Regression, пойманный прогоном
-    // `propagation_pull_e2e.rs` при переносе гейта только на новый call-site:
-    // авто-триггер поднимал первый Link по Announce, а следом ручная команда
-    // того же теста поднимала ВТОРОЙ — тест
-    // `a_queue_deeper_than_one_response_is_drained_by_a_single_sync` увидел
-    // `[(16,16),(16,16),(2,2),(2,2)]` вместо `[(16,16),(2,2)]` (два
-    // независимых sync-раунда вместо одного).
+    // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`: the gate lives HERE, not only at the caller.
+    // The function has several callers (the manual `NodeCommand::SyncPropagation`, the
+    // auto-trigger on `AnnounceReceived`, and with `BOOT-SYNC-FAILURE-NEVER-RETRIED` also the
+    // retry from `on_sync_debt`), and the function itself had no gate. A regression caught by
+    // a run of `propagation_pull_e2e.rs` when the gate was moved only to the new call site: the
+    // auto-trigger brought up the first Link on Announce, and the manual command of the same
+    // test brought up a SECOND one. The test
+    // `a_queue_deeper_than_one_response_is_drained_by_a_single_sync`
+    // saw `[(16,16),(16,16),(2,2),(2,2)]` instead of `[(16,16),(2,2)]` (two independent sync
+    // rounds instead of one).
     //
-    // `LINK-PQ-ALL-LEGS`: первая половина гейта переехала из
-    // `pending_sync_links` в `client_legs` вместе с самим ожиданием —
-    // плечо теперь ждёт не `LinkProof`, а апгрейда. Вопрос тот же:
-    // «раунд уже идёт?», и цена второго выросла с 212 Б до 16.5 КБ.
+    // `LINK-PQ-ALL-LEGS`: the first half of the gate moved from `pending_sync_links` to
+    // `client_legs` together with the wait itself: the leg now waits not for `LinkProof` but
+    // for the upgrade. The question is the same, "is a round already under way?", and the
+    // price of the second one grew from 212 B to 16.5 KB.
     if state.client_legs.is_syncing() || !state.sync_links.is_empty() {
         debug!("PKT-F10d G1: sync к propagation-ноде уже идёт, второй не поднимаем");
         return;
@@ -9115,10 +9036,10 @@ async fn begin_propagation_sync<T: Transport>(
         no_node("propagation.node_dest_hex не задан");
         return;
     };
-    // Путь к ноде неизвестен: её визитки ещё не слышали. Path-request отсюда
-    // НЕ шлём — у нас нет ни identity ноды, ни повода считать, что она
-    // вообще существует. G6: нода могла объявить, что почту больше не
-    // хранит; ходить к ней — тратить эфир на заведомый отказ.
+    // There is no path to the node: its announce has not been heard yet. We do NOT send a
+    // path request from here: we have neither the node's identity nor a reason to think it
+    // exists at all. G6: the node could have declared that it no longer stores mail; going
+    // to it means spending air on a certain refusal.
     let node_known = match state.path_table.get(&node_dest) {
         None => {
             no_node("путь к propagation-ноде неизвестен (нет её визитки)");
@@ -9130,11 +9051,11 @@ async fn begin_propagation_sync<T: Transport>(
         no_node("нода объявила, что почту не хранит (PN app_data enabled=false)");
         return;
     }
-    // `LINK-PQ-ALL-LEGS` (решение автора 2026-09-19): fail-closed. Забор
-    // почты — это `LINKIDENTIFY`-ключ к ящику, список и тела, то есть
-    // содержимое и метаданные разом, и классического Link'а этому плечу
-    // больше не полагается. Ключ ноды и срок ожидания читаются ДО `&mut
-    // state`: обе величины owned, и общий заём на этом кончается.
+    // `LINK-PQ-ALL-LEGS` (decision 2026-09-19): fail-closed. Collecting mail is the
+    // `LINKIDENTIFY` key to the mailbox, plus the list and the bodies, that is, the content
+    // and the metadata at once, and this leg no longer relies on a classic Link. The node's
+    // key and the wait deadline are read BEFORE `&mut state`: both values are owned, and the
+    // shared borrow ends here.
     let facts = pq_upgrade::responder_facts(
         &node_dest,
         crate::link_pq::PqLeg::Client,
@@ -9177,14 +9098,14 @@ async fn begin_propagation_sync<T: Transport>(
                 },
             );
         }
-        // Нода, чей адрес не привязан к ML-DSA, почту не отдаёт вовсе:
-        // `PROP-NODE-KEY-TOFU` — это отказ здесь, а не подтяжка бандла.
+        // A node whose address is not bound to its ML-DSA key does not hand over its mail at
+        // all: `PROP-NODE-KEY-TOFU` is a refusal here, not a bundle fetch.
         Err(reason) => no_node(&format!("PQ-апгрейд до ноды невозможен: {reason:?}")),
     }
 }
 
-/// Отправить `/get`-запрос по живому sync-Link'у и запомнить `request_id`.
-/// Возвращает `false`, если Link'а уже нет (ключа не достать).
+/// Send a `/get` request over the live sync Link and remember its `request_id`.
+/// Returns `false` if the Link is already gone (the key cannot be obtained).
 async fn send_sync_request<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     req: &crate::propagation_sync::SyncRequest,
@@ -9209,33 +9130,33 @@ async fn send_sync_request<T: Transport>(
     transport.broadcast(pkt.to_bytes()).await;
     if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
         sync_state.awaiting = request_id;
-        // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: окно ожидания отсчитывается от ухода
-        // запроса, а не от подъёма Link'а — иначе вторая фаза (тела) досталась
-        // бы уже потраченным бюджетом первой.
+        // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: the wait window is counted from the moment the request
+        // leaves, not from the Link coming up. Otherwise the second phase (the bodies) would get
+        // the budget already spent by the first.
         sync_state.awaiting_since = tokio::time::Instant::now();
-        // `SYNC-IDENTIFY-RETRY`: запоминаем ушедший запрос — если ответом
-        // будет `NoIdentity`, повторить нужно ЕГО, а не список/тела заново.
+        // `SYNC-IDENTIFY-RETRY`: we remember the request that went out. If the answer is
+        // `NoIdentity`, it is THAT request that must be repeated, not the list and the bodies
+        // from scratch.
         sync_state.last_request = Some(req.clone());
     }
     true
 }
 
-/// Нода: проверить, что заявленный адрес принадлежит тому, кто назвался по
+/// Node: check that the declared address belongs to the one who named itself via
 /// `LINKIDENTIFY`.
 ///
-/// Сам по себе `dest_hash` в запросе — **заявление**. Вывести адрес из
-/// доказанных 64 байт (`X25519 ‖ Ed25519`) нельзя: адрес PQ-привязанной
-/// identity считается ВМЕСТЕ с ML-DSA-ключом, которого в `LINKIDENTIFY` нет
-/// (та же граница, что у `PropagationGate::for_uploader`). Поэтому связка
-/// «адрес ↔ ядро ключей» берётся оттуда, где она подписана автором, — из его
-/// визитки: живая запись `path_table` либо её снимок `known_dest`.
-/// Это тот же `RNS.Identity.recall`, которым пользуется `message_get_request`
-/// у LXMF, только у нас он ещё и обязателен из-за ширины адреса.
+/// The `dest_hash` in the request is itself a **claim**. The address cannot be derived from the
+/// proven 64 bytes (`X25519 ‖ Ed25519`): the address of a PQ-bound identity is computed TOGETHER
+/// with the ML-DSA key, which is not in `LINKIDENTIFY` (the same boundary as
+/// `PropagationGate::for_uploader`). Hence the link "address ↔ key set" is taken from where its
+/// author signed it, from the author's card: a live `path_table` record or its `known_dest`
+/// snapshot. This is the same `RNS.Identity.recall` that `message_get_request` uses in LXMF,
+/// except that for us it is also mandatory because of the address width.
 ///
-/// Цена записана честно: клиент, чьей визитки нода никогда не слышала,
-/// получит [`crate::propagation_sync::SyncStatus::NotFound`] и должен сначала анонсироваться. Обратной
-/// достижимости это не требует — визитка идёт от клиента наружу, в ту же
-/// сторону, что и его Link.
+/// The price is stated honestly: a client whose card the node has never heard will get
+/// [`crate::propagation_sync::SyncStatus::NotFound`] and must announce itself first. Reachability
+/// in the other direction is not required for this: the card goes from the client outward, in
+/// the same direction as its Link.
 ///
 /// `LINK-PQ-UPGRADE` §5.4: on an upgraded Link `verified_peer_address` is the
 /// address the upgrade proved, and the mailbox is checked against it rather
@@ -9252,9 +9173,9 @@ fn authorize_sync_dest(
     let Some(proven) = verified_identity else {
         return SyncStatus::NoIdentity;
     };
-    // `PROP-NO-ADMISSION-NO-THROTTLE`: приватная нода отдаёт почту только
-    // допущенным. Проверяется до владения адресом: «сюда не пускают» —
-    // отдельная причина от «этот адрес не ваш», лечится списком, не анонсом.
+    // `PROP-NO-ADMISSION-NO-THROTTLE`: a private node hands its mail only to admitted senders.
+    // This is checked before address ownership: "you are not admitted here" is a separate
+    // reason from "this address is not yours", and it is fixed by the list, not by an announce.
     if !gate.admits_sync(verified_identity) {
         return SyncStatus::NoAccess;
     }
@@ -9283,14 +9204,14 @@ fn authorize_sync_dest(
     }
 }
 
-/// Нода: обслужить `/get`-запрос клиента.
+/// Node: serve a client's `/get` request.
 ///
-/// Тела **не** едут в RESPONSE: конверт весит килобайты (ML-KEM ct), а ответ —
-/// один пакет. Каждый запрошенный конверт уходит отдельным **Resource поверх
-/// того же Link'а** через [`ResourceLinkContext::start_send_delivery`], а
-/// хранимая запись удаляется по его proof'у — тем же delete-on-proof, что и у
-/// пуша (`P2-A.2`). Отдельной фазы `haves` (LXMF `:1450-1463`) поэтому нет:
-/// подтверждение уже есть на транспортном уровне.
+/// The bodies are **not** sent in the RESPONSE: an envelope weighs kilobytes (ML-KEM ct), and
+/// the response is one packet. Each requested envelope goes out as a separate **Resource over
+/// the same Link** via [`ResourceLinkContext::start_send_delivery`], and the stored record is
+/// deleted by its proof: the same delete-on-proof as for the push (`P2-A.2`). Hence there is
+/// no separate `haves` phase (LXMF `:1450-1463`): the acknowledgement already exists at the
+/// transport level.
 async fn serve_sync_request<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     request_id: [u8; min_packet::request::TRUNCATED_HASH_LEN],
@@ -9302,12 +9223,12 @@ async fn serve_sync_request<T: Transport>(
 ) {
     let link_registry = &state.link_registry;
     let resource_links = &mut state.resource_links;
-    // `&mut` по той же причине, что у `begin_propagation_sync`: `&Store` не `Send`.
+    // `&mut` for the same reason as `begin_propagation_sync`: `&Store` is not `Send`.
     let store = &mut state.store;
     let path_table = &state.path_table;
-    // `SYNC-REJECTS-DO-NOT-FEED-THROTTLE`: `&mut`, потому что это плечо
-    // счётчик не только читает, но и кормит — иначе единственный рычаг
-    // частоты у оператора на `/get` не действует вовсе.
+    // `SYNC-REJECTS-DO-NOT-FEED-THROTTLE`: `&mut`, because this leg not only reads the counter
+    // but feeds it. Otherwise the operator's only lever on the frequency of `/get` would not
+    // act at all.
     let throttle = &mut state.propagation_throttle;
     use crate::propagation_sync::{
         SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, TRANSIENT_ID_LEN,
@@ -9322,8 +9243,8 @@ async fn serve_sync_request<T: Transport>(
     let dir = session.role.tx_dir();
     let our_role = session.role;
     let payload = req.data.clone().unwrap_or_default();
-    // Личность нужна раньше разбора: неразбираемый payload — тоже отказ, и
-    // счётчик обязан увидеть его наравне с остальными.
+    // Identity is needed before parsing: an unparseable payload is also a refusal, and the
+    // counter must see it on a par with the rest.
     let vi = link_registry.verified_identity(&link_id);
     let peer_address = link_registry.verified_peer(&link_id).map(|p| p.address);
 
@@ -9345,10 +9266,10 @@ async fn serve_sync_request<T: Transport>(
         }
     };
 
-    // `PROP-NO-ADMISSION-NO-THROTTLE`: затроттленной личности синк тоже
-    // отвечает `0xF6` (тем же счётчиком, что кормят отказы заливки).
-    // Сам отказ `Throttled` счётчик НЕ кормит: он не про новую попытку
-    // достучаться, а про уже вынесенный вердикт.
+    // `PROP-NO-ADMISSION-NO-THROTTLE`: a throttled identity is also answered by sync with
+    // `0xF6` (by the same counter that the push refusals feed). The `Throttled` refusal itself
+    // does NOT feed the counter: it is not about a new attempt to get through, but about a
+    // verdict already issued.
     if throttle.is_throttled(vi, now) {
         warn!(
             link_id = %hex::encode(link_id),
@@ -9377,17 +9298,16 @@ async fn serve_sync_request<T: Transport>(
 
     match parsed.op {
         SyncOp::List => {
-            // `PKT-F10d-G1-SYNC-CAP`: то, что уже летит по этому Link'у, в
-            // следующую страницу не попадает. Строку сносит только proof, а
-            // список отсортирован по размеру — без этого фильтра повторный
-            // `List` вернул бы ТЕ ЖЕ 16 записей, и продолжение синка топталось
-            // бы на первой странице.
+            // `PKT-F10d-G1-SYNC-CAP`: what is already flying over this Link does not get into the
+            // next page. Only the proof removes the row, and the list is sorted by size. Without
+            // this filter a repeated `List` would return the SAME 16 records, and the continuation
+            // of the sync would be stuck on the first page.
             let in_flight: std::collections::HashSet<Vec<u8>> = resource_links
                 .get(&link_id)
                 .map(|rctx| rctx.delivery_in_flight_ids().map(|t| t.to_vec()).collect())
                 .unwrap_or_default();
-            // Просим на `in_flight` больше: отфильтровать могут только их, и
-            // тогда полная страница всё равно наберётся, если очередь глубже.
+            // Ask for more `in_flight`: only they can be filtered out, and then a full page will
+            // still be filled if the queue is deeper.
             let fetch_limit = MAX_SYNC_IDS.saturating_add(in_flight.len());
             let index = match store.propagation_index_for_dest(
                 &parsed.dest_hash,
@@ -9407,9 +9327,9 @@ async fn serve_sync_request<T: Transport>(
                 }
             };
             if index.skipped_foreign_width > 0 {
-                // После cutover'а `0026_propagation_transient_id_cutover` таких
-                // строк быть не должно вовсе: ненулевое значение = появился
-                // новый продюсер чужой ширины (`PROP-SYNC-LEGACY-TID`).
+                // After the cutover `0026_propagation_transient_id_cutover` there must be no such
+                // rows at all: a non-zero value means a new producer of a foreign width appeared
+                // (`PROP-SYNC-LEGACY-TID`).
                 warn!(
                     skipped = index.skipped_foreign_width,
                     "PKT-F10d G1: строки очереди с чужой шириной transient_id — синк их не адресует"
@@ -9439,13 +9359,14 @@ async fn serve_sync_request<T: Transport>(
                 .await;
         }
         SyncOp::Want => {
-            // `PROP-SYNC-WANT-RESTARTS-BODIES`: зеркало фильтра из арма `List`,
-            // которого здесь не было. Хранимую строку сносит только proof, то
-            // есть конверт доступен неограниченно, а каждый повторный `want` на
-            // тот же `transient_id` заводил ЕЩЁ ОДНУ передачу под новым `rhash`:
-            // копия конверта и его bz2-поток в `self.outgoing` (капа там нет)
-            // живут до `TxTick::Failed`, то есть целый retry-цикл. Запрос на 16
-            // id весит ~92 Б и поднимал до 16 передач по ~1 МиБ.
+            // `PROP-SYNC-WANT-RESTARTS-BODIES`: a mirror of the filter from the `List` arm, which
+            // was
+            // missing here. The stored row is removed only by the proof, so the envelope stays
+            // available indefinitely, and every repeated `want` for the same `transient_id` opened
+            // ONE MORE transfer under a new `rhash`: a copy of the envelope and its bz2 stream in
+            // `self.outgoing` (there is no cap there) live until `TxTick::Failed`, that is, a whole
+            // retry cycle. A request for 16 ids weighs ~92 B and raised up to 16 transfers of
+            // ~1 MiB each.
             let in_flight: std::collections::HashSet<Vec<u8>> = resource_links
                 .get(&link_id)
                 .map(|rctx| rctx.delivery_in_flight_ids().map(|t| t.to_vec()).collect())
@@ -9468,8 +9389,8 @@ async fn serve_sync_request<T: Transport>(
                     Err(e) => warn!(error = %e, "PKT-F10d G1: propagation_get_for_dest failed"),
                 }
             }
-            // Ответ уходит ДО тел: клиенту нужно знать, сколько ждать, а
-            // Resource-ADV'ы после него — уже сама передача.
+            // The response goes out BEFORE the bodies: the client needs to know how long to wait,
+            // and the Resource ADVs after it are already the transfer itself.
             transport
                 .broadcast(respond(SyncResponse::accepted(to_send.len() as u16)).to_bytes())
                 .await;
@@ -9489,9 +9410,8 @@ async fn serve_sync_request<T: Transport>(
                             "PKT-F10d G1: конверт отдан по клиентскому запросу (Resource, delete-on-proof)"
                         );
                     }
-                    // RES-OUTGOING-NOT-SERIALIZED измерение: Link занят,
-                    // конверт встал в очередь у rctx — стартует сам
-                    // следующим тиком, не провал.
+                    // RES-OUTGOING-NOT-SERIALIZED measurement: the Link is busy, the envelope
+                    // was queued at rctx and starts on its own at the next tick, not a failure.
                     Ok(None) => tracing::debug!(
                         tid = %hex::encode(&tid),
                         "PKT-F10d G1: start_send_delivery отложен (serialize_outgoing, Link занят)"
@@ -9504,7 +9424,7 @@ async fn serve_sync_request<T: Transport>(
     }
 }
 
-/// Клиент: продвинуть синк по пришедшему RESPONSE.
+/// Client: advance the sync from the RESPONSE that arrived.
 async fn advance_sync_response<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     resp: &min_packet::request::Response,
@@ -9523,8 +9443,8 @@ async fn advance_sync_response<T: Transport>(
         return;
     };
     if resp.request_id != sync_state.awaiting {
-        // Поздний ответ на прошлую фазу: без этой сверки он перезапустил бы
-        // синк с начала (и так по кругу).
+        // A late answer to the previous phase: without this check it would restart the sync from
+        // the beginning (and so on in a loop).
         tracing::debug!(
             link_id = %hex::encode(link_id),
             "PKT-F10d G1: RESPONSE с чужим request_id — drop"
@@ -9532,8 +9452,8 @@ async fn advance_sync_response<T: Transport>(
         return;
     }
     let my_dest = sync_state.my_dest;
-    // `SYNC-IDENTIFY-RETRY`: снимаем ДО любых `&mut state` ниже — тот же
-    // идиом, что и у `my_dest` выше.
+    // `SYNC-IDENTIFY-RETRY`: taken BEFORE any `&mut state` below, the same idiom as `my_dest`
+    // above.
     let identify_retried = sync_state.identify_retried;
     let last_request = sync_state.last_request.clone();
     let fail = |reason: String| NodeEvent::PropagationSyncState {
@@ -9554,13 +9474,13 @@ async fn advance_sync_response<T: Transport>(
         }
     };
     if parsed.status != SyncStatus::Ok {
-        // `SYNC-IDENTIFY-RETRY`: `NoIdentity` — не отказ ноды, а потеря
-        // НАШЕГО ЖЕ LINKIDENTIFY на проводе (нода не может проверить владение
-        // адресом, потому что ничего о нас не узнала). Узкое лечение —
-        // идемпотентная переотправка: identify по тому же Link'у + повтор
-        // ТОГО ЖЕ `SyncRequest`, а не переигровка синка с начала. Ровно один
-        // раз: второй `NoIdentity` подряд — уже не потеря пакета (identify
-        // ушёл, нода честно не признала), и там остаётся обычный `Failed`.
+        // `SYNC-IDENTIFY-RETRY`: `NoIdentity` is not a refusal by the node but the loss of OUR
+        // OWN LINKIDENTIFY on the wire (the node cannot verify ownership of the address, because
+        // it has learned nothing about us). The narrow cure is an idempotent resend: identify on
+        // the same Link plus a repeat of THE SAME `SyncRequest`, not a replay of the sync from the
+        // beginning. Exactly once: a second `NoIdentity` in a row is no longer packet loss
+        // (identify went out, the node honestly did not acknowledge it), and the ordinary
+        // `Failed` remains there.
         if parsed.status == SyncStatus::NoIdentity && !identify_retried {
             if let (Some(dk), Some(req)) = (state.link_registry.derived_key(&link_id), last_request)
             {
@@ -9586,9 +9506,9 @@ async fn advance_sync_response<T: Transport>(
                 }
             }
         }
-        // `PKT-F10d-G1-NOTFOUND`: наружу уходит ДЕЙСТВИЕ, а не имя варианта.
-        // `NotFound` в UI читался как «отказ без причины», хотя причина
-        // известна точно и лечится анонсом. Машинное имя остаётся в логе.
+        // `PKT-F10d-G1-NOTFOUND`: what goes OUT is an ACTION, not the name of the variant.
+        // `NotFound` read in the UI as "a refusal without a reason", although the reason is known
+        // exactly and is cured by an announce. The machine name stays in the log.
         warn!(
             link_id = %hex::encode(link_id),
             status = ?parsed.status,
@@ -9602,8 +9522,8 @@ async fn advance_sync_response<T: Transport>(
     match parsed.op {
         SyncOp::List => {
             let available = parsed.entries.len() as u32;
-            // ПОЛНАЯ страница — единственный сигнал «возможно, есть ещё»:
-            // поля «сколько осталось» на проводе нет (см. `MAX_SYNC_ROUNDS`).
+            // A FULL page is the only signal of "possibly there is more": the wire has no field
+            // for "how many are left" (see `MAX_SYNC_ROUNDS`).
             let page_was_full = parsed.entries.len() >= MAX_SYNC_IDS;
             let (want, is_continuation): (Vec<_>, bool) = {
                 let Some(sync_state) = state.sync_links.get(&link_id) else {
@@ -9621,16 +9541,15 @@ async fn advance_sync_response<T: Transport>(
                 )
             };
             if want.is_empty() {
-                // Либо очередь пуста, либо нода повторила уже запрошенную
-                // страницу (старая нода не исключает летящее) — в обоих
-                // случаях просить нечего, и синк на этом закончен.
+                // Either the queue is empty, or the node repeated a page already requested (an old
+                // node does not exclude what is in flight). In both cases there is nothing to ask
+                // for, and the sync is finished at this point.
                 state.sync_links.remove(&link_id);
                 state.sync_debt.finished();
-                // Пустая страница-ПРОДОЛЖЕНИЕ — артефакт протокола, а не
-                // новость: она приходит ровно тогда, когда глубина очереди
-                // кратна потолку страницы, и «доступно 0» показалось бы в UI
-                // сразу после успешно забранной почты. У ПЕРВОЙ страницы тот
-                // же ноль — настоящая новость («для вас ничего нет»).
+                // An empty CONTINUATION page is an artifact of the protocol, not news: it arrives
+                // exactly when the queue depth is a multiple of the page ceiling, and "0 available"
+                // would appear in the UI right after the mail was collected successfully. The FIRST
+                // page with the same zero is genuine news ("nothing for you").
                 if is_continuation && available == 0 {
                     return;
                 }
@@ -9653,17 +9572,20 @@ async fn advance_sync_response<T: Transport>(
                 return;
             }
             if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
-                // Запоминаем ровно то, что уехало на провод (`SyncRequest::want`
-                // режет по своему потолку сам), иначе клиент считал бы
-                // запрошенным то, чего не просил.
+                // Remember exactly what went out on the wire (`SyncRequest::want` cuts to its own
+                // ceiling itself); otherwise the client would count as requested what it did not
+                // ask
+                // for.
                 //
-                // Честная граница: если нода часть страницы отдать не смогла
-                // (`start_send_delivery` не собрался, строку уже удалили), эти
-                // id в ЭТОМ синке больше не запрашиваются. Какие именно —
-                // сказать нечем: в ответе на `want` только счётчик
-                // (`accepted`), без списка. Слепой сброс всей страницы против
-                // ноды, которая летящее не исключает, означал бы повторный
-                // запрос уже едущих тел. Не отданное уедет следующим синком.
+                // An honest boundary: if the node could not hand over part of the page
+                // (`start_send_delivery` did not assemble, the row was already deleted), those ids
+                // are
+                // no longer requested in THIS sync. Which ones exactly cannot be said: the reply to
+                // `want` carries only a counter (`accepted`), without a list. A blind reset of the
+                // whole
+                // page against a node that does not exclude what is in flight would mean a repeat
+                // request for bodies already on their way. What was not handed over will go in the
+                // next sync.
                 sync_state.requested.extend(req.want.iter().copied());
                 sync_state.more_expected = page_was_full;
             }
@@ -9683,19 +9605,25 @@ async fn advance_sync_response<T: Transport>(
                 accepted = parsed.accepted,
                 "PKT-F10d G1: нода приняла запрос тел — ждём Resource"
             );
-            // `PKT-F10d-G1-SYNC-CAP`: тела уже едут Resource'ами и станут
-            // обычными `LxmfReceived`. Если прошлая страница была полной,
-            // очередь на ноде на этом не кончилась — просим следующую по тому
-            // же Link'у, а не оставляем остаток до следующего вызова синка.
+            // `PKT-F10d-G1-SYNC-CAP`: the bodies are already travelling as Resources and will
+            // become
+            // ordinary `LxmfReceived`. If the previous page was full, the queue on the node has not
+            // ended here: we ask for the next page over the same Link, rather than leaving the rest
+            // for the next call of the sync.
             //
-            // Честная граница: следующая страница запрашивается по ответу на
-            // `want`, а НЕ по приезду тел — дождаться их нечем, у входящего
-            // Resource'а `transient_id` не написан. Значит запрос страницы
-            // делит Link с передачами предыдущей, и на медленном интерфейсе
-            // задержанный RESPONSE упрётся в общее окно `response_wait` (то же,
-            // что ждали LinkProof): синк скажет `Failed`, хотя уже приехавшие
-            // тела останутся. Сколько именно передач может лететь
-            // одновременно — ограничивает [`MAX_SYNC_ROUNDS`].
+            // An honest boundary: the next page is requested by the reply to `want`, NOT by the
+            // arrival
+            // of the bodies, because there is nothing to wait for them with: an incoming Resource
+            // has
+            // no `transient_id` written on it. So the page request shares the Link with the
+            // transfers of
+            // the previous page, and on a slow interface a delayed RESPONSE will hit the common
+            // window
+            // `response_wait` (the same one that waited for LinkProof): the sync will say `Failed`,
+            // although
+            // the bodies that have already arrived will remain. How many transfers may fly at the
+            // same
+            // time is limited by [`MAX_SYNC_ROUNDS`].
             let (more, rounds) = match state.sync_links.get(&link_id) {
                 Some(sync_state) => (sync_state.more_expected, sync_state.list_rounds),
                 None => return,
@@ -9715,11 +9643,13 @@ async fn advance_sync_response<T: Transport>(
                 state.sync_debt.cut_by_cap(tokio::time::Instant::now());
                 return;
             }
-            // Счёт страниц ведётся ЗДЕСЬ, где страница реально запрашивается, а
-            // не в List-арме. Плечо выбирается по `op` из ОТВЕТА ноды, то есть
-            // по полю, которое нода заполняет сама: нода, отвечающая `op=Want`
-            // и на список тоже, держала бы клиента в этом плече со счётчиком,
-            // навсегда застрявшим на нуле, — и продолжение стало бы вечным.
+            // The page count is kept HERE, where a page is actually requested, and not in the List
+            // arm.
+            // The leg is selected by `op` from the node's REPLY, that is, by a field the node fills
+            // in
+            // itself: a node that answers `op=Want` also to a list would keep the client in this
+            // leg with a
+            // counter stuck at zero forever, and the continuation would become endless.
             if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
                 sync_state.list_rounds = sync_state.list_rounds.saturating_add(1);
             }
@@ -9759,20 +9689,20 @@ fn record_outgoing_lxmf(
     }
 }
 
-/// `PKT-F12-mtu-policy`: общий хвост приёма расшифрованного 1-1 тела —
-/// один и тот же для ОБОИХ secure-путей: single-packet (`DecryptedApp` на
-/// `CONTEXT_RATCHET`) и Resource поверх того же secure-Link'а.
+/// `PKT-F12-mtu-policy`: the common tail of receiving a decrypted 1-1 body, the same for BOTH
+/// secure paths: the single packet (`DecryptedApp` on `CONTEXT_RATCHET`) and a Resource over the
+/// same secure Link.
 ///
-/// Вынесено не ради красоты. Пути различаются ровно транспортом; всё, что
-/// идёт после расшифровки — подтверждение доставки, relay канала, групповая
-/// мета, спул при запертом DEK — обязано совпадать. Вторая инлайн-копия
-/// разошлась бы с первой на ближайшей правке, и разошлась бы молча.
+/// Factored out not for beauty's sake. The paths differ exactly in transport; everything that
+/// follows decryption (delivery acknowledgement, channel relay, group metadata, spooling while
+/// the DEK is locked) must match. A second inline copy would diverge from the first at the next
+/// edit, and would diverge silently.
 ///
-/// `rhash_hex` = `Some` только у Resource-плеча (UI матчит прогресс-бар
-/// приёма против `ResourceReceiveProgress`); у single-packet его нет.
+/// `rhash_hex` is `Some` only on the Resource leg (the UI matches the receive progress bar
+/// against `ResourceReceiveProgress`); the single packet has none.
 ///
-/// ACK не шлётся здесь, а копится в `pending_acks`: `encrypt_app` требует
-/// owned `store`/`registry`, а на обоих сайтах они заняты обходом actions.
+/// The ACK is not sent here but accumulated in `pending_acks`: `encrypt_app` requires an owned
+/// `store`/`registry`, and at both call sites they are occupied by the walk over actions.
 #[allow(clippy::too_many_arguments)]
 async fn ingest_secure_app_body<T: Transport>(
     clock: Clock,
@@ -9790,8 +9720,7 @@ async fn ingest_secure_app_body<T: Transport>(
     let group_registry = &mut state.group_registry;
     let blocked_sends = &mut state.blocked_sends;
     let background_delivery = state.background_delivery;
-    // MSGR-DELIVERY: хэш ровно того подписанного wire'а, который хэшировал
-    // отправитель.
+    // MSGR-DELIVERY: the hash of exactly that signed wire which the sender hashed.
     let msg_hash = min_identity::truncated_hash(plaintext);
     let Some(lxmf) = crate::handlers::ingest_link_lxmf(
         clock,
@@ -9804,11 +9733,10 @@ async fn ingest_secure_app_body<T: Transport>(
     ) else {
         return;
     };
-    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: на secure-пути этого быть не должно —
-    // сессия поднимается только после привязки пира (A4), — но «не должно»
-    // и «не бывает» это разные утверждения. Наверх непроверяемый исход не
-    // отдаём (пустой пузырь), и молча не роняем: если сюда дошло, сломан
-    // инвариант, а не сообщение.
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: this must not happen on the secure path: a session is raised
+    // only after the peer is bound (A4). But "must not" and "does not" are different claims. We do
+    // not hand an unverifiable outcome upward (an empty bubble), and we do not drop it silently: if
+    // it got here, an invariant is broken, not the message.
     if lxmf.needs_bundle {
         warn!(
             peer = %hex::encode(peer_dest),
@@ -9817,10 +9745,11 @@ async fn ingest_secure_app_body<T: Transport>(
         );
         return;
     }
-    // MSGR-DELIVERY (SIM-FIND-8): сообщение легло на диск (inbox либо
-    // sealed-спул при запертом DEK) ⇒ подтверждаем. Условия: тело непустое
-    // (meta — read/react/typing — в очереди отправителя не лежат), подпись
-    // проверена, и это не сам ACK (иначе петля подтверждений).
+    // MSGR-DELIVERY (SIM-FIND-8): the message landed on disk (the inbox or the sealed spool while
+    // the DEK is locked) ⇒ we acknowledge it. Conditions: the body is non-empty (meta — read,
+    // react,
+    // typing — does not sit in the sender's queue), the signature is verified, and this is not the
+    // ACK itself (otherwise an acknowledgement loop).
     let is_body = !(lxmf.content.is_empty() && lxmf.title.is_empty());
     if is_body && lxmf.verified && lxmf.delivery_ack.is_none() {
         pending_acks.push((peer_dest, msg_hash));
@@ -9850,8 +9779,8 @@ async fn ingest_secure_app_body<T: Transport>(
     )
     .await;
     if !consumed {
-        // FT-net4 bug-2/7: спулилось (locked-DEK, фон) ⇒ нотиф вместо
-        // LxmfReceived (drain эмитит на unlock).
+        // FT-net4 bug-2/7: spooled (locked DEK, background) ⇒ a notification instead of
+        // `LxmfReceived` (the drain emits it on unlock).
         if let Some(src) = lxmf.spooled_sender {
             emit(
                 events_tx,
@@ -9874,29 +9803,28 @@ async fn ingest_secure_app_body<T: Transport>(
     .await;
 }
 
-/// MSGR-GROUP G-S1: если incoming channel-post содержит `rel_from`, и
-/// мы — owner соответствующего roster'а — re-fan'им post на остальных
-/// member'ов (кроме self и rel_from).
+/// MSGR-GROUP G-S1: if an incoming channel post contains `rel_from`, and we are the owner of
+/// the corresponding roster, we re-fan the post out to the remaining members (except self and
+/// `rel_from`).
 ///
-/// `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: прежняя редакция этой шапки
-/// утверждала, что sender-verify уже сделан выше и здесь остаётся только
-/// membership-проверка. Первая половина неверна: наверх приходит `source_hash`
-/// подписавшего, а `rel_from` отправитель ставит сам
-/// (`min-lxmf/src/build.rs`), и функция их не сверяла — счёт `source_hash` в
-/// её теле был **0**. Сверка теперь здесь, и стоит она ДО fan-out'а.
-/// SYNC-фаза relay: подготовить копии для рассылки. Store
-/// `!Send`, поэтому всё, что требует ссылку на него, делается до .await.
+/// `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: the previous revision of this header claimed that
+/// sender-verify had already been done above and only the membership check remained here. The
+/// first half is wrong: the `source_hash` of the signer comes up, but `rel_from` is set by the
+/// sender itself (`min-lxmf/src/build.rs`), and the function did not compare them: the count of
+/// `source_hash` in its body was **0**. The comparison is now here, and it stands BEFORE the
+/// fan-out.
+/// SYNC phase of the relay: prepare the copies for distribution. The store is `!Send`, so
+/// everything that needs a reference to it is done before the `.await`.
 fn prepare_relay_copies(
     clock: Clock,
     lxmf: &crate::events::LxmfOutcome,
     store: &min_store::Store,
     me: &PrivateIdentity,
 ) -> Vec<RelayCopy> {
-    // Посылка сверки автора ниже: `source_hash` доказан подписью. У
-    // непроверенного исхода `LxmfOutcome::from_parsed` обнуляет и
-    // `channel_id`, и `relayed_from` (SEC-5), то есть сюда он сегодня не
-    // доходит вовсе, — но инвариант, на котором стоит атрибуция, называется
-    // здесь, а не в комментарии к соседнему модулю.
+    // The author check below: `source_hash` is proven by the signature. For an unverified
+    // outcome, `LxmfOutcome::from_parsed` zeroes both `channel_id` and `relayed_from` (SEC-5), so
+    // today it does not reach here at all, but the invariant on which the attribution rests is
+    // named here, not in a comment on a neighbouring module.
     if !lxmf.verified {
         return Vec::new();
     }
@@ -9918,16 +9846,17 @@ fn prepare_relay_copies(
         Ok(Some(r)) => r,
         _ => return Vec::new(),
     };
-    // S8c: owner_identity хранится как 2016B hybrid; membership-match идёт по
-    // core-префиксу [..64] (стабилен в 64B-core и 2016B-hybrid). Адресация —
-    // отдельно, по полному hybrid (см. relay-loop ниже).
+    // S8c: owner_identity is stored as a 2016 B hybrid; the membership match goes by the core
+    // prefix [..64] (stable in the 64 B core and the 2016 B hybrid). Addressing is separate, by
+    // the full hybrid (see the relay loop below).
     if row.owner_identity.get(..64) != Some(&me_identity[..]) {
         return Vec::new();
     }
-    // rel_from = 32B Ed25519 verifying-key автора (REL_FROM_HEX_LEN=64 hex,
-    // guard выше). Membership-match идёт по Ed25519-половине member_identity
+    // rel_from = the 32 B Ed25519 verifying key of the author (REL_FROM_HEX_LEN=64 hex, guard
+    // above).
+    // The membership match goes by the Ed25519 half of member_identity
     // (core-layout = X25519[0..32] || Ed25519[32..64]); Ed25519-pub
-    // однозначно идентифицирует члена.
+    // uniquely identifies a member.
     let mut rel_from_bytes = [0u8; 32];
     if hex::decode_to_slice(rel_from_hex, &mut rel_from_bytes).is_err() {
         return Vec::new();
@@ -9939,8 +9868,8 @@ fn prepare_relay_copies(
             return Vec::new();
         }
     };
-    // rel_from обязан быть реальным member'ом (forge защита). Сверяем
-    // 32B Ed25519 против Ed25519-половины member_identity ([32..64] core).
+    // rel_from must be a real member (forgery protection). We compare the 32 B Ed25519 against
+    // the Ed25519 half of member_identity ([32..64] of the core).
     let Some(author_member) = members
         .iter()
         .find(|m| m.member_identity.get(32..64) == Some(&rel_from_bytes[..]))
@@ -9948,17 +9877,15 @@ fn prepare_relay_copies(
         warn!(roster = %roster_id_hex, "relay: rel_from ∉ members — drop");
         return Vec::new();
     };
-    // `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: проверка выше отвечает на вопрос
-    // «существует ли такой автор», а не «он ли это прислал» — и второй никто
-    // не задавал. Автора называет само сообщение, а подписал его тот, чей
-    // `source_hash` в wire'е; владелец же пересобирал пост СВОЕЙ подписью
-    // (`build_channel_post_relayed`) с чужой атрибуцией и рассылал всем
-    // членам. Значит любой член выдавал себя за любого другого, а модерация
-    // (`roster_is_blocked`) обходилась сменой заявленного автора.
+    // `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: the check above answers the question "does such an
+    // author exist", not "is it he who sent this", and nobody asked the second. The message itself
+    // names the author, and it was signed by the one whose `source_hash` is in the wire; the owner,
+    // however, rebuilt the post with HIS signature (`build_channel_post_relayed`) under a foreign
+    // attribution and distributed it to all members. So any member could impersonate any other, and
+    // moderation (`roster_is_blocked`) was bypassed by changing the claimed author.
     //
-    // Адрес автора выводится из той же `member_identity`, по которой ниже
-    // строится адресация fan-out'а, — ни path_table, ни Store для сверки не
-    // нужны.
+    // The author's address is derived from the same `member_identity` by which the fan-out
+    // addressing is built below, so neither path_table nor the Store is needed for the comparison.
     let author_delivery =
         min_identity::PublicIdentity::from_hybrid_bytes(&author_member.member_identity)
             .ok()
@@ -9972,10 +9899,9 @@ fn prepare_relay_copies(
         );
         return Vec::new();
     }
-    // A-S4-group-wire S3 (D4): owner-only модерация канала — если автор
-    // заблокирован в этом roster, НЕ ретранслируем пост (block-check ДО
-    // re-fan-out). Ошибка чтения block-таблицы ⇒ fail-closed drop (как и
-    // прочие store-ошибки в этой функции).
+    // A-S4-group-wire S3 (D4): owner-only moderation of the channel. If the author is blocked in
+    // this roster, we do NOT relay the post (the block check comes BEFORE the re-fan-out). A read
+    // error of the block table ⇒ fail-closed drop (like the other store errors in this function).
     match store.roster_is_blocked(&rid, &rel_from_bytes) {
         Ok(true) => {
             warn!(roster = %roster_id_hex, "relay: автор заблокирован owner'ом — drop");
@@ -9991,15 +9917,15 @@ fn prepare_relay_copies(
 
     let mut out = Vec::new();
     for member in members {
-        // Пропускаем себя (owner, 64B core) и автора (rel_from, 32B Ed25519
-        // против [32..64]) — им post не ретранслируем.
+        // We skip ourselves (the owner, 64 B core) and the author (rel_from, 32 B Ed25519 against
+        // [32..64]): we do not relay the post to them.
         if member.member_identity.get(..64) == Some(&me_identity[..])
             || member.member_identity.get(32..64) == Some(&rel_from_bytes[..])
         {
             continue;
         }
-        // S8c: member_identity = hybrid (2016B) ⇒ BOUND ⇒ dest = binding-адрес,
-        // на котором член реально слушает.
+        // S8c: member_identity = hybrid (2016 B) ⇒ BOUND ⇒ dest = the binding address on which
+        // the member actually listens.
         let member_pub =
             match min_identity::PublicIdentity::from_hybrid_bytes(&member.member_identity) {
                 Ok(p) => p,
@@ -10040,7 +9966,7 @@ struct RelayCopy {
     wire: Vec<u8>,
 }
 
-/// ASYNC-фаза: TASK-170 §7.1 — the relayed copies go through the funnel; a
+/// ASYNC phase: TASK-170 §7.1 — the relayed copies go through the funnel; a
 /// member with no prekey fit waits for its part B. A copy that went under a
 /// pair or on an SPK keeps its wire, which a dead pair or a stale SPK sends
 /// again (§7.3).
@@ -10214,11 +10140,11 @@ async fn send_sealed_row<T: Transport>(
     .await;
 }
 
-/// MSGR-EDITDEL B4: общий обработчик SendEdit/SendDelete. `new_content=Some`
-/// ⇒ edit, `None` ⇒ delete. HIT-only first cut: при path-miss эмитим
-/// SendStatus::Failed(reason="no path"). Параллельно apply'им к нашему
-/// outbox-row через `outbox_set_edit`/`outbox_set_deleted` — owner-side
-/// зеркало того, что recipient получит через B3 dispatcher.
+/// MSGR-EDITDEL B4: the common handler of SendEdit/SendDelete. `new_content=Some` ⇒ edit,
+/// `None` ⇒ delete. HIT-only first cut: on a path miss we emit SendStatus::Failed(reason="no
+/// path").
+/// In parallel it is applied to our outbox row via `outbox_set_edit`/`outbox_set_deleted` — the
+/// owner-side mirror of what the recipient will get through the B3 dispatcher.
 #[allow(clippy::too_many_arguments)]
 async fn handle_send_edit_or_delete<T: Transport>(
     clock: Clock,
@@ -10234,8 +10160,8 @@ async fn handle_send_edit_or_delete<T: Transport>(
     let path_table = &state.path_table;
     let store = &mut state.store;
     let now_ms = clock.unix_ms_i64();
-    // Self-apply к нашему outbox первым (UX: пользователь видит «(ред.)»
-    // мгновенно, даже если path-miss — это его собственное намерение).
+    // Self-apply to our outbox first (UX: the user sees "(edited)" instantly, even if it is a
+    // path miss, since that is his own intention).
     if let Some(text) = new_content.as_deref() {
         if let Err(e) =
             store.outbox_set_edit(recipient_hash, target_ts_f64, text.as_bytes(), now_ms)
@@ -10316,10 +10242,10 @@ async fn handle_send_edit_or_delete<T: Transport>(
     );
 }
 
-/// R4b-integ: 4 случайных байта для `prefix_random`/`resource_random`
+/// R4b-integ: 4 random bytes for `prefix_random`/`resource_random`; the caller regenerates them
 /// (`ResourceSender::new` — `RANDOM_HASH=4`/`MAPHASH=4`). Collision →
-/// caller перегенерирует (retry≤2, advisor R4a-инвариант).
-/// One draw for the peer tick's random shift (`PROP-PEER-SYNC-DRIVER`, F3(в)).
+/// (retry ≤ 2, advisor R4a invariant). One draw for the peer tick's random shift
+/// (`PROP-PEER-SYNC-DRIVER`, F3(c)).
 /// The node's generator, unseeded, over the whole span the interval may slide.
 fn peer_sync_roll() -> u64 {
     use rand::RngExt;
@@ -10333,10 +10259,11 @@ fn random4() -> [u8; 4] {
     r
 }
 
-/// Сгенерировать `send_id` для replay'нутой строки без зафиксированного
-/// идентификатора (legacy schema v1 row). Префикс `snd-replay-` отличает
-/// от FFI-сгенерированных `snd-` в Phase 3a — caller на Kotlin может
-/// игнорировать receipt'ы, send_id которых он не клал в map отслеживания.
+/// Generate a `send_id` for a replayed row that has no recorded identifier (a legacy schema v1
+/// row).
+/// The prefix `snd-replay-` distinguishes it from the `snd-` values generated by FFI in Phase 3a:
+/// the caller on the Kotlin side may ignore receipts whose send_id it did not put into its tracking
+/// map.
 pub(crate) fn generate_replay_send_id() -> String {
     use rand::Rng;
     let unix_ms = std::time::SystemTime::now()
@@ -10368,12 +10295,11 @@ pub(super) struct SealRow {
     signed_lxmf: Vec<u8>,
 }
 
-/// Обработать одну outbox-строку по её `payload_kind` (`OUTBOX-PAYLOAD-KIND`):
-/// `SignedLxmf` ждёт тика outbox, который запечатает её под парой; прочие
-/// виды → mark_dead + Failed: `Empty` (path-miss row после рестарта —
-/// title+content не сохранены), `RawLxmf`/`PropagationEnvelope`
-/// (Resource-строка, transfer прерван рестартом — R4b-integ-restart),
-/// `DataPacket` (классический конверт, TASK-170 §8).
+/// Process one outbox row by its `payload_kind` (`OUTBOX-PAYLOAD-KIND`): `SignedLxmf` waits for
+/// the outbox tick, which seals it under the pair; the other kinds → mark_dead + Failed: `Empty`
+/// (a path-miss row after a restart: title and content were not saved), `RawLxmf` /
+/// `PropagationEnvelope` (a Resource row, the transfer was interrupted by a restart —
+/// R4b-integ-restart), `DataPacket` (a classic envelope, TASK-170 §8).
 ///
 /// Every Store call the row needs, so a caller runs it inside
 /// `spawn_blocking`; the rest goes to [`dispatch_outbox_row`].
@@ -10383,12 +10309,11 @@ fn prepare_outbox_row(
     store: &mut min_store::Store,
 ) -> OutboxRowStep {
     use min_store::outbox::PayloadKind;
-    // `OUTBOX-PAYLOAD-KIND`: решает вид, записанный автором строки, а не
-    // байты. Прежний сниффер (`payload[..ADDRESS_LEN] == dest_hash`,
-    // `parse_envelope_outer`) чинился дважды (`7c652fc`, `f6e318a`) — оба раза
-    // после того, как незнакомая ему форма ушла в broadcast мусорным пакетом.
-    // Match исчерпывающий намеренно: новый вид не соберётся, пока его не
-    // разведут здесь.
+    // `OUTBOX-PAYLOAD-KIND`: the kind recorded by the author of the row decides, not the bytes.
+    // The former sniffer (`payload[..ADDRESS_LEN] == dest_hash`, `parse_envelope_outer`) was fixed
+    // twice (`7c652fc`, `f6e318a`) — both times after a form it did not know had gone out as a
+    // garbage packet in the broadcast. The match is exhaustive on purpose: a new kind will not
+    // compile until it is separated here.
     let (last_error, reason) = match entry.payload_kind {
         PayloadKind::SignedLxmf => {
             return OutboxRowStep::Seal(SealRow {
@@ -10402,10 +10327,11 @@ fn prepare_outbox_row(
         // envelope, and no receiver opens one any more.
         PayloadKind::DataPacket => ("classic envelope retired", "classic-envelope-retired"),
         PayloadKind::Empty => ("payload lost after restart", "lost-during-resolution"),
-        // Сырой LXMF wire и propagation-конверт живут in_flight во время
-        // Resource-передачи. Replay broadcast'ом отправил бы мусорный «пакет» с
-        // фиктивным packet_hash, а строка зависла бы in_flight навсегда.
-        // Fail-closed: mark_dead + честный Failed (зеркало Empty-строк).
+        // A raw LXMF wire and a propagation envelope live in_flight during a Resource transfer.
+        // A replay by broadcast would send a garbage "packet" with a fictitious packet_hash, and
+        // the
+        // row would hang in_flight forever. Fail-closed: mark_dead + an honest Failed (a mirror of
+        // the Empty rows).
         PayloadKind::RawLxmf | PayloadKind::PropagationEnvelope => (
             "resource transfer interrupted by restart",
             "resource-transfer-interrupted",
@@ -10444,17 +10370,15 @@ fn dispatch_outbox_row(step: OutboxRowStep, events_tx: &Option<EventSink>) {
     }
 }
 
-/// Startup-replay: вызывается после `warm_up_path_table`, до главного
-/// `select!`. Resurrect всех `in_flight` → `pending`, потом list первые
-/// 256 pending+due строк и processing каждой. Эмитит `Queued` per row,
-/// чтобы Kotlin-сторона увидела рестарт-замысел через `recv_event`.
+/// Startup replay: called after `warm_up_path_table`, before the main `select!`. It resurrects all
+/// `in_flight` → `pending`, then lists the first 256 pending+due rows and processes each. It emits
+/// `Queued` per row, so that the Kotlin side sees the restart intent through `recv_event`.
 ///
-/// PROD-POLISH: весь синхронный SQLite прохода — resurrect, list и
-/// бухгалтерия каждой строки ([`prepare_outbox_row`], `outbox_set_send_id` на
-/// schema-v1 строках) — идёт одним `spawn_blocking` owned-Store-move
-/// round-trip'ом (паттерн OPT-2-followup, тот же, что boot warm-up и purge
-/// вокруг этого вызова в `node_loop`). Асинхронный цикл после него Store не
-/// видит: только события ([`dispatch_outbox_row`]).
+/// PROD-POLISH: all the synchronous SQLite of the pass — resurrect, list, and the bookkeeping of
+/// each row ([`prepare_outbox_row`], `outbox_set_send_id` on schema-v1 rows) — goes through one
+/// `spawn_blocking` owned-Store-move round trip (the OPT-2-followup pattern, the same as the boot
+/// warm-up and the purge around this call in `node_loop`). After it the async loop does not see
+/// the Store: only events ([`dispatch_outbox_row`]).
 async fn replay_outbox_at_startup(
     clock: Clock,
     store: min_store::Store,
@@ -10510,7 +10434,7 @@ fn prepare_replay(store: &mut min_store::Store, now_ms: i64) -> Vec<(String, Out
             let send_id = match &entry.send_id {
                 Some(s) => s.clone(),
                 None => {
-                    // Schema v1 row (без send_id) — генерируем и persist'им.
+                    // Schema v1 row (no send_id): generate one and persist it.
                     let s = generate_replay_send_id();
                     if let Err(e) = store.outbox_set_send_id(entry.id, &s) {
                         warn!(error = %e, outbox_id = entry.id,
@@ -10525,28 +10449,26 @@ fn prepare_replay(store: &mut min_store::Store, now_ms: i64) -> Vec<(String, Out
         .collect()
 }
 
-/// `AWAITING-TRANSPORT-DRAIN-CAP-64`: разобрать очередь `SEND-WITHOUT-
-/// TRANSPORT-NOT-PERSISTED` (написано при выключенных транспортах) ВНУТРИ
-/// `node_loop`, а не проталкивая её в канал команд (`COMMANDS_BUFFER` = 64).
-/// До этой правки разбор шёл в `min-ffi::finalize_start` ДО спавна
-/// `node_loop`, канал был не читан никем, и `try_send` отбрасывал всё после
-/// 64-й строки — молча до следующего рестарта. Здесь потребитель (диспетчер)
-/// уже есть, и предел исчезает: батчами, пока `outbox_list_awaiting_transport`
-/// не вернёт пусто. Порядок вызова — сразу после конструирования `state`, до
-/// главного `select!`, тем же местом, что и `replay_outbox_at_startup` выше.
+/// `AWAITING-TRANSPORT-DRAIN-CAP-64`: drain the queue of `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
+/// (written while the transports were off) INSIDE `node_loop`, rather than pushing it into the
+/// command channel (`COMMANDS_BUFFER` = 64). Before this fix the drain ran in
+/// `min-ffi::finalize_start`, BEFORE `node_loop` was spawned, the channel was read by nobody, and
+/// `try_send` discarded everything after the 64th row, silently, until the next restart. Here the
+/// consumer (the dispatcher) already exists and the limit disappears: in batches, until
+/// `outbox_list_awaiting_transport` returns nothing. The call order: right after `state` is
+/// constructed, before the main `select!`, in the same place as `replay_outbox_at_startup` above.
 ///
-/// **Диспетч — НЕ голый [`handle_command`].** Строки этой очереди — всегда
-/// 1-1 (`channel_id_hex: None`), а P1b (см. [`handle_send_lxmf_secure_routed`])
-/// перехватывает именно такие `SendLxmf` ДО `handle_command`, в `select!`-арме
-/// команд, и роутит их через secure-MLS вместо opportunistic-пути. Голый
-/// `handle_command` этот перехват не знает — первая версия этой функции звала
-/// его напрямую, и тело 1-1 уходило неверным (opportunistic) путём: сцена
-/// собиралась, `Queued`/`Sending` эмитились, а получатель `LxmfReceived` не
-/// видел вовсе (замер: `offline_queue::queued_message_is_delivered_after_
-/// the_transport_comes_back`, красный без этой ветки, зелёный с ней).
-/// Копия решения «`channel_id_hex==None` ⇒ secure» здесь неизбежна (P1b
-/// живёт в другом месте — inline в `select!`), но повторяет ЕГО условие
-/// буквально: расхождение с `select!`-веткой ищи по этому же условию там.
+/// **The dispatch is NOT a bare [`handle_command`].** The rows of this queue are always 1-1
+/// (`channel_id_hex: None`), and P1b (see [`handle_send_lxmf_secure_routed`]) intercepts exactly
+/// such `SendLxmf` BEFORE `handle_command`, in the command arm of `select!`, and routes them
+/// through secure MLS instead of the opportunistic path. A bare `handle_command` does not know
+/// that interception: the first version of this function called it directly, and the body of a
+/// 1-1 went out by the wrong (opportunistic) path. The scene was assembled, `Queued`/`Sending`
+/// were emitted, and the recipient never saw `LxmfReceived` (measurement:
+/// `offline_queue::queued_message_is_delivered_after_the_transport_comes_back`, red without this
+/// branch, green with it). A copy of the decision "`channel_id_hex==None` ⇒ secure" is unavoidable
+/// here (P1b lives elsewhere, inline in `select!`), but it repeats ITS condition literally: look
+/// for a divergence from the `select!` branch by this same condition there.
 #[allow(clippy::too_many_arguments)]
 async fn drain_awaiting_transport_at_startup<T: Transport>(
     clock: Clock,
@@ -10572,9 +10494,10 @@ async fn drain_awaiting_transport_at_startup<T: Transport>(
         let batch_len = entries.len();
         for entry in entries {
             let Some(send_id) = entry.send_id.clone() else {
-                // Через публичный API такой строки не завести (`send_id`
-                // обязателен на вставке), а снять её нечем — гейт DELETE'а
-                // идёт по `send_id`. Жалуемся громко.
+                // Such a row cannot be created through the public API (`send_id` is mandatory on
+                // insert),
+                // and there is no way to remove it either: the DELETE gate goes by `send_id`. We
+                // complain loudly.
                 tracing::warn!(
                     outbox_id = entry.id,
                     "строка ожидания без send_id — пропуск"
@@ -10589,11 +10512,10 @@ async fn drain_awaiting_transport_at_startup<T: Transport>(
                     continue;
                 }
             }
-            // TTL пользователь задавал относительным, а в БД он лежит
-            // абсолютным дедлайном от момента НАПИСАНИЯ. Send-путь посчитает
-            // дедлайн заново от «сейчас», поэтому вычитаем время, проведённое
-            // в ожидании: иначе пролежавшее неделю сообщение получило бы у
-            // адресата свежий срок.
+            // The user set the TTL as relative, but in the DB it is stored as an absolute deadline
+            // counted from the moment of WRITING. The Send path will recompute the deadline from
+            // "now", so we subtract the time spent waiting: otherwise a message that had lain for a
+            // week would get a fresh deadline at the recipient.
             let now_ms = clock.unix_ms_i64();
             let ttl_secs = entry
                 .expires_at_ms
@@ -10618,8 +10540,9 @@ async fn drain_awaiting_transport_at_startup<T: Transport>(
                 channel_id_hex: None,
                 rel_from_hex: None,
             };
-            // P1b mirror (см. докстринг выше) — то же условие, что и
-            // `select!`-арм команд: одна функция на оба сайта.
+            // P1b mirror (see the docstring above): the same condition as the `select!` command
+            // arm;
+            // one function for both sites.
             if command::sends_secure(&cmd) {
                 let NodeCommand::SendLxmf {
                     send_id,
@@ -10682,14 +10605,13 @@ async fn drain_awaiting_transport_at_startup<T: Transport>(
     }
 }
 
-/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: разобрать заново всё, что придерживалось до
-/// привязки `peer`.
+/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: re-parse everything that was held back before the `peer`
+/// was bound.
 ///
-/// Хвост разбора тот же, что у обычного приёма, и он вынесен ровно по той же
-/// причине, что и [`ingest_secure_app_body`]: вторая инлайн-копия разошлась бы
-/// с первой на ближайшей правке, и разошлась бы молча. Вызывающих двое —
-/// привязка по событию и двигатель, который догоняет привязку, случившуюся
-/// без него.
+/// The tail of the parse is the same as for an ordinary receive, and it is factored out for exactly
+/// the same reason as [`ingest_secure_app_body`]: a second inline copy would diverge from the first
+/// at the next edit, and would diverge silently. There are two callers: the binding on an event,
+/// and the engine that catches up with a binding which happened without it.
 #[allow(clippy::too_many_arguments)]
 async fn replay_held_inbound<T: Transport>(
     clock: Clock,
@@ -10709,20 +10631,21 @@ async fn replay_held_inbound<T: Transport>(
     let store = &mut state.store;
     let group_registry = &mut state.group_registry;
     let blocked_sends = &mut state.blocked_sends;
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: см. `send_opportunistic`.
-    // Собран здесь, а не принят параметром: `MetaResourcePush` — чистое view
-    // без своего состояния (три `&`/`&mut` в `state`), и сборка из ТЕХ ЖЕ
-    // полей `state` конфликтует с `&mut state` на вызывающей стороне
-    // (E0502), тогда как поле-дизъюнктный реборрow внутри функции — нет.
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: see `send_opportunistic`.
+    // Assembled here rather than accepted as a parameter: `MetaResourcePush` is a pure view with
+    // no state of its own (three `&`/`&mut` into `state`), and assembling it from the SAME fields
+    // of `state` would conflict with the `&mut state` at the caller (E0502), whereas a
+    // field-disjoint
+    // reborrow inside the function does not.
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
         &mut state.pairs,
     );
-    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь забрана из ОЗУ — снимаем и
-    // зеркало. Здесь, а не у двух вызывающих: `take` и снятие зеркала обязаны
-    // ходить парой, а сайтов `take` два.
+    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: the queue has been taken out of RAM, so we remove its
+    // mirror too. Here, and not in the two callers: `take` and the removal of the mirror must go
+    // as a pair, and there are two `take` sites.
     if let Err(e) = store.held_inbound_clear_sender(&peer) {
         warn!(
             source = %hex::encode(peer),
@@ -10748,10 +10671,10 @@ async fn replay_held_inbound<T: Transport>(
         ) else {
             continue;
         };
-        // Привязка была — и всё-таки не проверяется. Значит бандл принадлежал
-        // не тому, кто это письмо подписал. Наверх не отдаём (это был бы
-        // пустой пузырь) и обратно в очередь НЕ кладём: там оно ждало бы
-        // привязки, которая уже случилась.
+        // The binding was there, and yet it is not checked. So the bundle belonged to someone other
+        // than the one who signed this letter. We do not hand it upward (that would be an empty
+        // bubble), and we do NOT put it back into the queue: there it would wait for a binding that
+        // has already happened.
         if lxmf.needs_bundle {
             warn!(
                 peer = %hex::encode(peer),
@@ -10819,20 +10742,19 @@ async fn replay_held_inbound<T: Transport>(
     recv_pair::note_pairs_lost(held_pairs.len(), events_tx);
 }
 
-/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: двигатель очереди придержанных ВХОДЯЩИХ.
+/// `A5-OPPORTUNISTIC-HOLD-LIMITS`: the engine of the queue of HELD-BACK INCOMING messages.
 ///
-/// Симметричен [`drive_blocked_sends`], и его отсутствие было дырой ровно в том
-/// месте, ради которого очередь и заводилась. Придержать входящее приём стал и
-/// от отправителя, не известного ВОВСЕ (`A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`), —
-/// а подтянуть его бандл в тот момент было НЕ С ЧЕГО: `pq_readiness` отдаёт
-/// `Unknown`, пока нет ни адреса, ни core-ключа. Попытка подтяжки стояла
-/// одна-единственная, на месте приёма, и для этого случая она заведомо пустая:
-/// пришедшая позже визитка отправителя ничего не запускала, и сообщение лежало
-/// до конца процесса.
+/// It is symmetric to [`drive_blocked_sends`], and its absence was a hole exactly where the queue
+/// was created for. Holding back incoming receipt became the case also for a sender who is NOT
+/// KNOWN AT ALL (`A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`), and fetching its bundle at that moment was
+/// NOT POSSIBLE: `pq_readiness` returns `Unknown` until there is an address or a core key. The
+/// fetch attempt was the one and only, at the receive site, and for this case it was certainly
+/// empty: a sender card that arrived later started nothing, and the message lay there until the
+/// process ended.
 ///
-/// Три исхода — те же три, что у отправки, и по той же причине: `Bound`
-/// означает, что событие привязки уже прошло мимо нас (пир мог привязаться по
-/// чужому поводу), и ждать его второй раз нечего.
+/// Three outcomes, the same three as for the send, and for the same reason: `Bound`
+/// means that the binding event has already passed us by (the peer may have bound for another
+/// reason), and there is nothing to wait for a second time.
 #[allow(clippy::too_many_arguments)]
 async fn drive_held_inbound<T: Transport>(
     clock: Clock,
@@ -10843,8 +10765,8 @@ async fn drive_held_inbound<T: Transport>(
     now: tokio::time::Instant,
     state: &mut NodeLoopState,
 ) {
-    // Срок годности — первым: разбирать то, что уже никого не дождётся, смысла
-    // нет, а слот освободить надо.
+    // Expiry first: there is no point in parsing what no one will wait for any more, but the
+    // slot has to be freed.
     for (peer, dropped) in state
         .awaiting_sender_bundle
         .expire(now, crate::held_inbound::HELD_INBOUND_TTL)
@@ -10866,9 +10788,9 @@ async fn drive_held_inbound<T: Transport>(
             "A5-HOLD: визитка отправителя так и не приехала — придержанное ПОТЕРЯНО"
         );
     }
-    // `senders()`/`expire()` отдают ВЛАДЕЮЩИЙ `Vec` — заём `state` живёт только
-    // на время самого вызова, а не через весь цикл (иначе `&mut state` в теле
-    // конфликтовал бы с ним же, как у `MetaResourcePush` выше).
+    // `senders()`/`expire()` return an OWNED `Vec`: the borrow of `state` lasts only for the
+    // duration of the call itself, not through the whole loop (otherwise `&mut state` in the body
+    // would conflict with it, as with `MetaResourcePush` above).
     for peer in state.awaiting_sender_bundle.senders() {
         match pq_readiness(&peer, &state.path_table, &state.store) {
             PqReadiness::Bound(_) => {
@@ -10886,11 +10808,11 @@ async fn drive_held_inbound<T: Transport>(
                 .await;
             }
             // The owner said "busy": asked again only when it said
-            // (TASK-170 (е)); the storage node is asked meanwhile.
+            // (TASK-170 (e)); the storage node is asked meanwhile.
             PqReadiness::NeedsBundle(_) if state.bundle_relay.is_owner_busy(&peer, now) => {}
             PqReadiness::NeedsBundle(core_pub) => {
-                // Входящее письмо: нужна подпись отправителя, а не его пре-ключ
-                // (`BUNDLE-B-LAZY-PULL`) — намерение отмечаем как `ToVerify`.
+                // An incoming letter needs the SENDER's signature, not his prekey
+                // (`BUNDLE-B-LAZY-PULL`): we mark the intent as `ToVerify`.
                 let noted = note_prekey_intent(&state.store, peer, PullIntent::ToVerify);
                 initiate_bundle_pull(
                     peer,
@@ -10904,23 +10826,23 @@ async fn drive_held_inbound<T: Transport>(
                 )
                 .await;
             }
-            // О пире по-прежнему не известно ничего — тянуть не с чего, ждём
-            // визитку до срока годности.
+            // Nothing is yet known about the peer, so there is nothing to pull from: we wait for
+            // the card until its expiry.
             PqReadiness::Unknown => {}
         }
     }
 }
 
-/// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: перевести отметку стенных часов в
-/// `Instant` текущего процесса, сохранив ВОЗРАСТ.
+/// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: convert a wall-clock timestamp into an `Instant` of
+/// the current process, preserving the AGE.
 ///
-/// Сроки годности обеих очередей отмеряются от `Instant`, а он умирает вместе
-/// с процессом. Считать возраст по стенным часам и вычитать его из «сейчас» —
-/// единственный способ, при котором пережившая рестарт очередь доживает
-/// ровно свой остаток, а не получает срок заново.
+/// The expiry of both queues is counted from an `Instant`, and it dies together with the process.
+/// Computing the age from wall-clock time and subtracting it from "now" is the only way in which
+/// a queue that survives a restart lives exactly its remaining span, rather than getting a fresh
+/// deadline.
 ///
-/// Отметка из будущего (часы подкрутили назад) даёт возраст 0, а не панику:
-/// зеркало — не то место, где стоит падать из-за системного времени.
+/// A timestamp from the future (the clock was turned back) gives age 0, not a panic: the mirror
+/// is not the place to crash over system time.
 fn wall_mark_as_instant(
     now: tokio::time::Instant,
     now_ms: i64,
@@ -10930,14 +10852,13 @@ fn wall_mark_as_instant(
     now.checked_sub(age).unwrap_or(now)
 }
 
-/// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: положить придержанное входящее в
-/// долговечное зеркало.
+/// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: put the held-back incoming message into the durable
+/// mirror.
 ///
-/// Вынесено, а не вписано дважды, по причине, уже названной у
-/// [`replay_held_inbound`]: сайтов удержания два, и вторая инлайн-копия
-/// разошлась бы с первой молча. Отказ зеркала не отменяет удержания —
-/// сообщение переживёт ожидание визитки, но не рестарт, и лог говорит именно
-/// это, а не «потеряно».
+/// Factored out rather than written in twice, for the reason already named at
+/// [`replay_held_inbound`]: there are two hold sites, and a second inline copy would diverge from
+/// the first silently. A failure of the mirror does not cancel the hold: the message will survive
+/// the wait for the card, but not a restart, and the log says exactly that rather than "lost".
 fn mirror_held_inbound(
     store: &min_store::Store,
     sender: &[u8; ADDRESS_LEN],
@@ -10954,15 +10875,14 @@ fn mirror_held_inbound(
     }
 }
 
-/// `A5-PULL-STARTS-ON-A-TIMER`: есть ли придержанный адресат, по которому
-/// подтяжка ещё НЕ идёт.
+/// `A5-PULL-STARTS-ON-A-TIMER`: is there a held-back addressee for whom the pull is NOT yet under
+/// way?
 ///
-/// Это условие включения быстрого двигателя ([`BLOCKED_SEND_PULL_KICK`]) и
-/// одновременно его выключатель: как только по каждому придержанному пиру
-/// подтяжка запущена, делать двигателю нечего, арм гаснет и повторных
-/// `prekey_wanted_mark` в Store не случается. Возврат `true` после падения
-/// подтяжки по `PQ_BUNDLE_PULL_TTL` — это не учащение эфира: ритм перезапусков
-/// задаёт TTL (30 с), а не этот пол.
+/// This is the condition for switching the fast engine on ([`BLOCKED_SEND_PULL_KICK`]) and at the
+/// same time its switch-off: as soon as the pull has been started for each held-back peer, the
+/// engine has nothing to do, the arm goes out, and no repeated `prekey_wanted_mark` happens in the
+/// Store. Returning `true` after a pull has failed by `PQ_BUNDLE_PULL_TTL` is not an increase in
+/// airtime: the rhythm of restarts is set by the TTL (30 s), not by this floor.
 fn blocked_send_needs_pull(
     blocked: &HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
@@ -10974,66 +10894,61 @@ fn blocked_send_needs_pull(
         .any(|peer| !pulls.values().any(|p| p.peer == *peer) && !relay.is_owner_busy(peer, now))
 }
 
-/// `ANNOUNCE-A5`: двигатель очереди придержанных отправок.
+/// `ANNOUNCE-A5`: the engine of the queue of held-back sends.
 ///
-/// [`send_opportunistic`] умеет только придержать — карты подтяжек у неё нет;
-/// если никто не тянет бандл, очередь лежит вечно (так и сломался QR-invite:
-/// сканер держал токен владельцу, а повода подтянуть у него не было — он ещё
-/// не член группы).
+/// [`send_opportunistic`] can only hold back: it has no pull map. If nobody pulls the bundle, the
+/// queue sits forever (this is how the QR invite broke: the scanner held the token for the owner
+/// and had no reason to pull from him, since he was not yet a group member).
 ///
-/// `A5-PULL-STARTS-ON-A-TIMER`: раньше этот код жил внутри арма
-/// `kp_req_retry_tick` и потому стартовал не при постановке в очередь, а на
-/// первом тике — через `KP_REQ_RETRY_INTERVAL`. Замер
-/// (`docs/e2e-convergence.md`) показал, что на это уходило **86.7%** времени
-/// сходимости многоузловых сцен, хотя сама подтяжка на loopback занимает
-/// миллисекунды: в приложении столько же ждало каждое первое сообщение новому
-/// собеседнику. Теперь двигатель свой и быстрый, а частота повтора `kp_req`
-/// осталась прежней.
+/// `A5-PULL-STARTS-ON-A-TIMER`: previously this code lived inside the `kp_req_retry_tick` arm, and
+/// therefore started not when the message was queued but on the first tick, via
+/// `KP_REQ_RETRY_INTERVAL`. A measurement (`docs/e2e-convergence.md`) showed that **86.7%** of the
+/// convergence time of multi-node scenes went to this, although the pull itself on loopback takes
+/// milliseconds: in the application each first message to a new contact waited the same way. Now
+/// the engine is its own and fast, and the `kp_req` repeat frequency stayed as before.
 #[allow(clippy::too_many_arguments)]
 async fn drive_blocked_sends<T: Transport>(
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: выпуск придержанных идёт
-    // через `send_opportunistic`, а та подписывает фрагменты нарезки.
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: the release of the held-back goes through
+    // `send_opportunistic`, and that one signs the fragments of the split.
     me: &PrivateIdentity,
     transport: &T,
     events_tx: &Option<EventSink>,
-    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: стенные часы для зеркала. Двигатель
-    // своих не имел — TTL он меряет монотонным `now: Instant`, а метку в
-    // спуле надо переживать процесс, то есть она обязана быть стенной.
+    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: wall-clock time for the mirror. The engine had none of
+    // its own: it measures TTL with the monotonic `now: Instant`, while the mark in the spool must
+    // survive the process, so it has to be wall-clock.
     now_ms: i64,
     now: tokio::time::Instant,
     state: &mut NodeLoopState,
 ) {
     let blocked_sends = &mut state.blocked_sends;
-    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: когда по каждому адресату впервые
-    // придержали. Ведётся ЗДЕСЬ, потому что это единственное место, которому
-    // видно всё множество ключей разом: постановка в очередь живёт в
-    // `send_opportunistic`, у неё карты времён нет и протаскивать её через
-    // четыре десятка вызовов не за что.
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: when each addressee was first held back. It is kept
+    // HERE, because this is the only place to which the whole set of keys is visible at once:
+    // the placement into the queue lives in `send_opportunistic`, which has no time map, and
+    // there is no reason to thread it through four dozen calls.
     let blocked_since = &mut state.blocked_since;
     let bundle_pulls = &mut state.bundle_pulls;
     let bundle_relay = &state.bundle_relay;
     let path_table = &state.path_table;
     let store = &mut state.store;
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: выпуск придержанной
-    // меты — тот же `send_opportunistic`, значит и Resource-путь ему доступен
-    // ровно там же. Собран здесь, а не принят параметром — та же причина, что
-    // у `replay_held_inbound`: `MetaResourcePush` — чистое view без своего
-    // состояния, а сборка из полей `state` конфликтовала бы с `&mut state`
-    // на вызывающей стороне (E0502).
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: releasing a held-back meta is the same
+    // `send_opportunistic`, so the Resource path is available to it right there too. Assembled
+    // here rather than accepted as a parameter, for the same reason as `replay_held_inbound`:
+    // `MetaResourcePush` is a pure view with no state of its own, and assembling it from the
+    // fields of `state` would conflict with `&mut state` at the caller (E0502).
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
         &mut state.resource_links,
         &mut state.pairs,
     );
-    // Метки заводим до обхода, снимаем — после: ключ, ушедший из очереди на
-    // этом же проходе, не должен оставить за собой вечную метку.
+    // The marks are created before the walk and removed after it: a key that left the queue
+    // during this same pass must not leave a permanent mark behind.
     for peer in blocked_sends.keys() {
         blocked_since.entry(*peer).or_insert(now);
     }
-    // Срок годности: пир известен, а бандла нет и нет. Отдельная ветка от
-    // `Unknown` ниже намеренно — там «пути не стало», здесь «пир не отдаёт
-    // ключи», и лечится это разным.
+    // Expiry: the peer is known, but there is no bundle and none is coming. A separate branch from
+    // `Unknown` below on purpose: there "the path is gone", here "the peer does not hand over its
+    // keys", and these are cured differently.
     for peer in blocked_sends.keys().copied().collect::<Vec<_>>() {
         let expired = blocked_since
             .get(&peer)
@@ -11042,8 +10957,8 @@ async fn drive_blocked_sends<T: Transport>(
             continue;
         }
         let dropped = blocked_sends.remove(&peer).map(|q| q.len()).unwrap_or(0);
-        // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь ушла из ОЗУ — снимаем
-        // и зеркало, иначе рестарт воскресит уже протухшее.
+        // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: the queue has left RAM, so we remove its mirror as
+        // well, otherwise a restart would resurrect an already expired one.
         if let Err(e) = store.blocked_send_clear_peer(&peer) {
             tracing::warn!(
                 dest_hash = %hex::encode(peer),
@@ -11065,10 +10980,10 @@ async fn drive_blocked_sends<T: Transport>(
     for peer in blocked_sends.keys().copied().collect::<Vec<_>>() {
         match pq_readiness(&peer, path_table, store) {
             // The owner said "busy": asked again only when it said
-            // (TASK-170 (е)).
+            // (TASK-170 (e)).
             PqReadiness::NeedsBundle(_) if bundle_relay.is_owner_busy(&peer, now) => {}
             PqReadiness::NeedsBundle(core_pub) => {
-                // Придержанная очередь — это наши исходящие.
+                // A held-back queue consists of our outgoing messages.
                 let noted = note_prekey_intent(store, peer, PullIntent::ToSend);
                 initiate_bundle_pull(
                     peer,
@@ -11082,12 +10997,13 @@ async fn drive_blocked_sends<T: Transport>(
                 )
                 .await;
             }
-            // Пир привязан по другому поводу, а очередь осталась — выпускаем её
-            // здесь (арм `PqBundleBound` уже не сработает).
+            // The peer was bound for another reason, but the queue remained: we release it here
+            // (the `PqBundleBound` arm will no longer fire).
             PqReadiness::Bound(bound_pub) => {
                 if let Some(queued) = blocked_sends.remove(&peer) {
-                    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь ушла из ОЗУ — снимаем
-                    // и зеркало, иначе рестарт воскресит уже отправленное.
+                    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: the queue has left RAM, so we remove
+                    // its
+                    // mirror as well, otherwise a restart would resurrect what was already sent.
                     if let Err(e) = store.blocked_send_clear_peer(&peer) {
                         tracing::warn!(
                             dest_hash = %hex::encode(peer),
@@ -11095,12 +11011,13 @@ async fn drive_blocked_sends<T: Transport>(
                             "A5-HOLD: зеркало придержанных не снято — рестарт воскресит очередь"
                         );
                     }
-                    // Второй сайт выпуска, и до `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`
-                    // он молчал ЦЕЛИКОМ — ни счётчика, ни лога, в отличие от
-                    // арма `PqBundleBound`. Пара «выпущено здесь» и «выпущено
-                    // там» обязана считаться одним числом, иначе замер
-                    // «пережила ли очередь рестарт» зависит от того, каким из
-                    // двух путей пир оказался привязан.
+                    // The second release site, and before `A5-HOLD-NOT-DURABLE-ACROSS-RESTART` it
+                    // was
+                    // silent ENTIRELY: no counter, no log, unlike the `PqBundleBound` arm. The pair
+                    // "released here" and "released there" must count as one number, otherwise the
+                    // measurement "did the queue survive a restart" depends on which of the two
+                    // paths
+                    // the peer happened to be bound by.
                     let n = queued.len();
                     for wire in queued {
                         send_opportunistic(
@@ -11122,16 +11039,18 @@ async fn drive_blocked_sends<T: Transport>(
                     }
                 }
             }
-            // Путь к пиру потерян — держать нечего.
+            // The path to the peer is lost: there is nothing to hold.
             //
-            // `QUEUE-1`, второй сайт класса: `remove` уничтожал очередь молча,
-            // и «путь пропал, очередь была пуста» не отличалось от «путь
-            // пропал, выбросили восемь приглашений». Считаем ДО удаления и
-            // считаем отправки, а не пиров.
+            // `QUEUE-1`, the second site of the class: `remove` destroyed the queue silently, and
+            // "the path disappeared, the queue was empty" was indistinguishable from "the path
+            // disappeared, eight invitations were thrown away". We count BEFORE removal, and we
+            // count sends, not peers.
             PqReadiness::Unknown => {
                 if let Some(queued) = blocked_sends.remove(&peer) {
-                    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: очередь ушла из ОЗУ — снимаем
-                    // и зеркало, иначе рестарт воскресит уже выброшенное.
+                    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: the queue has left RAM, so we remove
+                    // its
+                    // mirror as well, otherwise a restart would resurrect what was already
+                    // discarded.
                     if let Err(e) = store.blocked_send_clear_peer(&peer) {
                         tracing::warn!(
                             dest_hash = %hex::encode(peer),
@@ -11153,106 +11072,103 @@ async fn drive_blocked_sends<T: Transport>(
             }
         }
     }
-    // Метка живёт ровно столько же, сколько очередь, которую она датирует.
+    // The mark lives exactly as long as the queue it dates.
     blocked_since.retain(|peer, _| blocked_sends.contains_key(peer));
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: накладные LXMF-обвязки одного
-/// фрагмента нарезки над самим чанком — всё, что
-/// [`min_lxmf::build_group_meta_frag`] дописывает вокруг `chunk`, в ХУДШЕМ
-/// случае: `index`/`total` в msgpack'е стоят байт до 127, два до 255 и три
-/// от 256 (`GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`), и длинная нарезка
-/// иначе вылезла бы за бюджет ровно на своих последних фрагментах.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: the LXMF overhead of one fragment of a split on top
+/// of the chunk itself: everything that [`min_lxmf::build_group_meta_frag`] appends around
+/// `chunk`, in the WORST case: `index`/`total` in msgpack take 1 byte up to 127, 2 up to 255 and
+/// 3 from 256 (`GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`), and a long split would otherwise
+/// overrun the budget exactly on its last fragments.
 ///
-/// Число снято прибором, а не выведено: `build_group_meta_frag` с чанком
-/// 1/100/200 Б даёт 165 Б накладных при малых `index`/`total`, 167 при
-/// `u8`-больших (замер 2026-09-02) и 169 при `index`/`total` от 256. Пинит его
+/// The number is measured by an instrument, not derived: `build_group_meta_frag` with a chunk of
+/// 1/100/200 B gives 165 B of overhead at small `index`/`total`, 167 at `u8`-large ones
+/// (measurement 2026-09-02), and 169 at `index`/`total` from 256. The test pins it
 /// `tests/wire_group_meta_budget.rs::group_meta_frag_chunk_is_the_exact_boundary`
-/// — не повтором арифметики, а сборкой настоящего пакета на границе.
+/// — not by repeating the arithmetic, but by assembling a real packet at the boundary.
 const GROUP_META_FRAG_LXMF_OVERHEAD: usize = 169;
 
-/// Сколько байт исходного signed-wire несёт один фрагмент. Считается из
-/// бюджета originator'а, а не пишется литералом: смена ширины адреса или
-/// AEAD-сюиты пересчитывает его сама.
+/// How many bytes of the original signed wire one fragment carries. It is computed from the
+/// originator's budget, not written as a literal: a change of address width or of the AEAD suite
+/// recomputes it by itself.
 pub const GROUP_META_FRAG_CHUNK_BYTES: usize = min_packet::mtu::ORIGINATOR_WIRE_MAX
     - min_packet::mtu::HEADER_MINSIZE_SINGLE
     - min_packet::mtu::SINGLE_ENVELOPE_OVERHEAD
     - GROUP_META_FRAG_LXMF_OVERHEAD;
 
-// Накладные выше сняты в bin8-режиме msgpack'а (чанк < 256 Б); при чанке
-// от 256 Б они на байт больше, и константа стала бы враньём молча.
+// The overheads above are measured in the bin8 mode of msgpack (chunk < 256 B); at a chunk of
+// 256 B or more they are one byte larger, and the constant would silently become a lie.
 const _: () = assert!(GROUP_META_FRAG_CHUNK_BYTES < 256);
 const _: () = assert!(GROUP_META_FRAG_CHUNK_BYTES > 0);
-// Приёмный декодер режет чанк своим cap'ом — отправитель обязан быть под ним.
+// The receiving decoder cuts the chunk with its own cap: the sender must stay under it.
 const _: () =
     assert!(GROUP_META_FRAG_CHUNK_BYTES as u64 <= min_lxmf::MAX_GROUP_META_FRAG_CHUNK_BYTES);
 
-/// Потолок частей одной нарезки — тот же, что режет приёмный декодер
+/// The ceiling of the parts of one split: the same one that the receiving decoder cuts to
 /// ([`min_lxmf::MAX_GROUP_META_FRAG_PARTS`]).
 pub const MAX_GROUP_META_FRAG_PARTS: usize = min_lxmf::MAX_GROUP_META_FRAG_PARTS as usize;
 
-/// `GROUP-SIZE-CEILING-IS-SILENT`: потолки НОСИМОГО Welcome'а и Commit'а
-/// обязаны помещаться в то, что способен увезти сегментированный носитель.
+/// `GROUP-SIZE-CEILING-IS-SILENT`: the ceilings of the CARRIED Welcome and Commit must fit into
+/// what the segmented carrier is able to take.
 ///
-/// Он — пол: Resource требует поднятого Link'а, а мета уезжает и туда, где
-/// Link'а нет. Разъедься эти два числа, сборщик собирал бы сообщение, которое
-/// нарезка отказывается резать (`total > MAX_GROUP_META_FRAG_PARTS`), и
-/// негабарит уходил бы одним кадром — то есть терялся бы на любом
-/// RNS-интерфейсе с жёстким MTU 500.
+/// The carrier is the floor: a Resource requires a raised Link, and meta also travels to places
+/// where there is no Link. If these two numbers diverged, the builder would assemble a message that
+/// the split refuses to cut (`total > MAX_GROUP_META_FRAG_PARTS`), and the oversize would go out as
+/// one frame, that is, it would be lost on any RNS interface with a hard MTU of 500.
 ///
-/// Одна часть уходит под паритет (`SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`),
-/// поэтому под данные остаётся `MAX_GROUP_META_FRAG_PARTS - 1`. Накладные
-/// самого LXMF сюда не входят — их этот `assert` не видит, и поэтому запас
-/// проверяет замер на настоящем залпе
+/// One part goes to parity (`SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`), so `MAX_GROUP_META_FRAG_PARTS - 1`
+/// remains for data. The overheads of LXMF itself are not included here: this `assert` does not see
+/// them, and therefore the margin is checked by a measurement on a real burst
 /// (`tests/wire_group_meta_budget.rs::carried_caps_fit_the_segmented_carrier`).
 const _: () = assert!(
     min_lxmf::MAX_WELCOME_CARRIED_BYTES + min_lxmf::MAX_COMMIT_CARRIED_BYTES
         <= (GROUP_META_FRAG_CHUNK_BYTES * (MAX_GROUP_META_FRAG_PARTS - 1)) as u64
 );
 
-/// Сколько раз повторять фрагмент, отброшенный переполненной очередью пира.
+/// How many times to repeat a fragment dropped by the peer's full queue.
 ///
-/// `broadcast` роняет кадр на полной очереди намеренно
-/// (`try_send`, `F12-TX-STALL-UNBOUNDED-AWAIT`), и для одиночного пакета цена
-/// потери — один пакет. У нарезки цена другая: приёмник склеивает по
-/// полноте, значит потеря ОДНОЙ части хоронит всё сообщение целиком, а
-/// повтора у этого потока нет. Замер на `group_5node_scale` до повторов:
-/// `lost=12 parts=23 dropped=12` — половина нарезки не ушла ни к кому.
+/// `broadcast` drops a frame on a full queue on purpose (`try_send`,
+/// `F12-TX-STALL-UNBOUNDED-AWAIT`),
+/// and for a single packet the price of the loss is one packet. For a split the price is different:
+/// the receiver stitches by completeness, so the loss of ONE part buries the whole message, and
+/// this
+/// stream has no repeat. Measurement on `group_5node_scale` before the repeats:
+/// `lost=12 parts=23 dropped=12` — half of the split went to nobody.
 ///
-/// Ограниченный повтор, а не ожидание: `send().await` здесь запрещён тем же
-/// `F12-TX-STALL-UNBOUNDED-AWAIT`. Потолок задержки на фрагмент —
+/// A bounded repeat, not a wait: `send().await` is forbidden here by the same
+/// `F12-TX-STALL-UNBOUNDED-AWAIT`. The latency ceiling per fragment is
 /// `RETRIES × BACKOFF`.
 const GROUP_META_FRAG_SEND_RETRIES: usize = 8;
 
-/// Пауза между повторами фрагмента: за это время writer-задача пира успевает
-/// снять кадры с очереди. Ноль (`yield_now`) недостаточен — очередь снимает
-/// не планировщик, а завершившаяся запись в сокет.
+/// Pause between repeats of a fragment: during this time the peer's writer task manages to take
+/// frames off the queue. Zero (`yield_now`) is not enough: the queue is drained not by the
+/// scheduler
+/// but by a completed write to the socket.
 const GROUP_META_FRAG_SEND_BACKOFF: Duration = Duration::from_millis(2);
 
-/// `GROUP-BURST-OVERFLOWS-RADIO-QUEUE`: пауза МЕЖДУ АДРЕСАТАМИ одного залпа
-/// добавления и одного тика S3-повтора. Оба места раньше слали свой пакет
-/// (Welcome+Commit, у больших групп — 19-23 фрагмента) всем адресатам
-/// синхронным циклом `for ... { send_opportunistic(...).await }` без единой
-/// реальной паузы между итерациями: `yield_now` внутри нарезки одного
-/// сообщения не двигает время, а очередь передатчика (32 кадра у BLE)
-/// снимается по мере хода эфирного времени. Итог — очередь одного узла
-/// получала фрагменты сразу нескольких адресатов в один и тот же виртуальный
-/// момент и резала хвост.
+/// `GROUP-BURST-OVERFLOWS-RADIO-QUEUE`: a pause BETWEEN ADDRESSEES of one burst of additions and of
+/// one tick of the S3 repeat. Both places previously sent their packet (Welcome+Commit, for large
+/// groups 19–23 fragments) to all addressees in a synchronous loop
+/// `for ... { send_opportunistic(...).await }` without a single real pause between iterations:
+/// `yield_now` inside the split of one message does not move time, while the transmitter queue
+/// (32 frames on BLE) is drained as airtime passes. The result: one node's queue received the
+/// fragments of several addressees at the same virtual instant and cut off the tail.
 ///
-/// Величина — не подгон под число: тот же порядок, что и
-/// [`GROUP_META_FRAG_SEND_BACKOFF`] (снятое отдельно время слива одного
-/// кадра), но кратно больше, потому что здесь нужно освободить место не под
-/// один повторяемый кадр, а под хвост следующего адресата.
+/// The value is not a fudge to a number: the same order as [`GROUP_META_FRAG_SEND_BACKOFF`] (the
+/// separately measured drain time of one frame), but a multiple larger, because here one must free
+/// room not for one repeated frame but for the tail of the next addressee.
 const GROUP_BURST_FANOUT_PACING: Duration = Duration::from_millis(20);
 
-/// `GROUP-SIZE-CEILING-IS-SILENT`: отчитаться о групповом управляющем
-/// сообщении, которое сборщик отказался выписывать.
+/// `GROUP-SIZE-CEILING-IS-SILENT`: report a group control message that the builder refused to
+/// produce.
 ///
-/// Раньше на этом месте не было ничего: `encode_payload` вырезал поле за
-/// cap'ом и возвращал валидный пустой meta-LXMF, так что «приглашение ушло»
-/// и «группа переросла поле» выглядели на отправителе одинаково. Теперь у
-/// исхода есть имя (`min_lxmf::GroupMetaTooLarge` с длиной и cap'ом), запись
-/// в логе и счётчик [`Metrics::group_meta_refused_over_cap`].
+/// Previously nothing stood here: `encode_payload` cut the field off at the cap and returned a
+/// valid
+/// empty meta-LXMF, so "the invitation went out" and "the group outgrew the field" looked the same
+/// to
+/// the sender. Now the outcome has a name (`min_lxmf::GroupMetaTooLarge` with the length and the
+/// cap), a log entry, and a counter [`Metrics::group_meta_refused_over_cap`].
 pub(crate) fn note_group_meta_refused<E: std::fmt::Display>(
     tx: &Option<EventSink>,
     group_id: &[u8],
@@ -11270,22 +11186,21 @@ pub(crate) fn note_group_meta_refused<E: std::fmt::Display>(
     );
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: годится ли уже подписанный
-/// `min:`-wire под опаковую нарезку.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: is an already signed `min:` wire fit for opaque
+/// splitting?
 ///
-/// Гейт не «это мета-сообщение», а «приёмник это соберёт И РАЗБЕРЁТ»:
-/// собранный wire уходит в [`dispatch_group_meta_fields`], а тот берёт
-/// сообщение только с пустыми `content`/`title` и хотя бы одним из
-/// перечисленных ниже полей. Нарезать что-то ещё значило бы заменить
-/// негабарит потерей: получатель собрал бы фрагменты, не нашёл, кому отдать
-/// склейку, и выбросил бы её молча — а сегодня такое сообщение хотя бы
-/// доезжает по TCP/BLE.
+/// The gate is not "this is a meta message" but "the receiver will assemble AND parse it": the
+/// assembled wire goes into [`dispatch_group_meta_fields`], and that takes a message only with
+/// empty
+/// `content`/`title` and at least one of the fields listed below.
+/// Splitting anything else would mean replacing the oversize with a loss:
+/// the receiver would assemble the fragments, find no one to hand the join to,
+/// and drop it silently, whereas today such a message at least gets through over TCP/BLE.
 ///
-/// Перечень зеркалит поля, которые читает `dispatch_group_meta_fields`
-/// (`lxmf.*` в его теле). Разъезд перечней fail-safe в одну сторону: забытое
-/// здесь поле просто не нарежется — то есть поведение останется сегодняшним.
-/// Собственный фрагмент (`group_meta_frag`) сюда не попадает ни при каком
-/// перечне: ни одного из этих полей у него нет.
+/// The list mirrors the fields that `dispatch_group_meta_fields` reads (`lxmf.*` in its body). A
+/// mismatch of the lists fails safe in one direction: a field forgotten here simply will not be
+/// split, so the behaviour stays as it is today. The message's own fragment (`group_meta_frag`)
+/// does not get in here under any list: none of these fields are present in it.
 fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
     if !m.content.is_empty() || !m.title.is_empty() {
         return false;
@@ -11305,47 +11220,45 @@ fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
         || m.group_nack.is_some()
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: нарезать уже подписанный
-/// `signed_lxmf` на фрагменты и разослать их вместо одного негабаритного
-/// кадра. Возвращает число отправленных частей либо `None`, если нарезка
-/// неприменима (не тот класс сообщения / частей вышло больше
-/// [`MAX_GROUP_META_FRAG_PARTS`]) — тогда вызывающий шлёт как раньше.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: split an already signed `signed_lxmf` into fragments
+/// and send them instead of one oversize frame. Returns the number of parts sent, or `None` if the
+/// split is not applicable (not the right class of message, or more parts than
+/// [`MAX_GROUP_META_FRAG_PARTS`] would result), in which case the caller sends as before.
 ///
-/// Режется **байтовый поток**, а не структура: чанк непрозрачен, каждый
-/// фрагмент — самостоятельное подписанное `min:`-сообщение, поэтому приёмный
-/// путь (`parse`/`verify`/диспетчер) не меняется вообще. Подпись исходного
-/// сообщения едет внутри чанков и проверяется после склейки —
-/// [`handle_incoming_group_meta`] прогоняет собранный wire через те же
-/// `parse`+`verify`, что и нефрагментированный.
+/// The **byte stream** is cut, not the structure: a chunk is opaque, and each fragment is a
+/// self-standing signed `min:` message, so the receiving path (`parse`/`verify`/the dispatcher)
+/// does
+/// not change at all. The signature of the original message travels inside the chunks and is
+/// checked after stitching: [`handle_incoming_group_meta`] runs the assembled wire through the same
+/// `parse`+`verify` as the unfragmented one.
 ///
-/// `blob_id` — случайные байты, а не счётчик: приёмник ключует буфер парой
-/// `(source_hash, blob_id)`, и совпадение двух нарезок одного отправителя
-/// склеило бы разные сообщения в одно.
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: свести нарезку к ОДНОМУ
-/// придерживаемому сообщению.
+/// `blob_id` is random bytes, not a counter: the receiver keys the buffer by the pair
+/// `(source_hash, blob_id)`, and a coincidence of two splits from one sender would glue different
+/// messages into one.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: reduce a split to ONE held-back message.
 ///
-/// Глубина `held_inbound::MAX_HELD_PER_SENDER` = 8 взята симметрично
-/// [`MAX_BLOCKED_SENDS_PER_PEER`] и считает **сообщения**. Нарезка — одно
-/// сообщение, но приходит N пакетами, и уложенная в очередь поштучно тратит N
-/// слотов из восьми. Замер на `group_5node_capstone` (нарезки 17–24 части):
-/// **62 отказа `RefusedDepth` против 0 на базе того же дерева**, а потерянная
-/// часть хоронит сообщение целиком — повтора у этого потока нет.
+/// The depth `held_inbound::MAX_HELD_PER_SENDER` = 8 is taken symmetrically to
+/// [`MAX_BLOCKED_SENDS_PER_PEER`] and counts **messages**. A split is one message, but it arrives
+/// as
+/// N packets, and when queued one by one it spends N of the eight slots. Measurement on
+/// `group_5node_capstone` (splits of 17–24 parts): **62 `RefusedDepth` refusals against 0 on the
+/// base of the same tree**, while a lost part buries the whole message, and this stream has no
+/// repeat.
 ///
-/// Поэтому фрагмент поглощается сборочным буфером ДО очереди, а придерживается
-/// уже склейка:
-/// * `Some(wire)` — придержать это (склейка либо вовсе не фрагмент);
-/// * `None` — фрагмент учтён буфером, придерживать нечего.
+/// Therefore the fragment is absorbed by the assembly buffer BEFORE the queue, and what is held
+/// back is the stitched result:
+/// * `Some(wire)`: hold this (the stitched message, or something that is not a fragment at all);
+/// * `None`: the fragment was counted by the buffer, there is nothing to hold back.
 ///
-/// Буфер тот же, что у проверенного пути (`handle_incoming_group_meta`), ключ
-/// тот же `(source_hash, blob_id)`, поэтому нарезка, начатая до подтяжки
-/// бандла и дособранная после, склеивается без разрыва.
+/// The buffer is the same as that of the verified path (`handle_incoming_group_meta`), and the key
+/// is the same `(source_hash, blob_id)`, so a split started before the bundle pull and completed
+/// after it is stitched without a gap.
 ///
-/// ⚠️ Цена, названная явно: `GroupRegistry::frag_bufs` теперь наполняется и
-/// НЕпроверенным отправителем. Незнакомцам всем вместе достаётся половина
-/// `MAX_FRAG_PARTS_DECLARED` = 64 × 255 объявленных частей ≤
-/// `MAX_GROUP_META_FRAG_CHUNK_BYTES`, то есть до ~4 МБ против `MAX_HELD_BYTES`
-/// = 1 МБ у очереди удержания, и по 4 нарезки на отправителя
-/// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`, константы в `group_session.rs`).
+/// ⚠️ The price, named explicitly: `GroupRegistry::frag_bufs` is now also filled by an UNVERIFIED
+/// sender. Strangers all together can take half of `MAX_FRAG_PARTS_DECLARED` = 64 × 255 declared
+/// parts ≤ `MAX_GROUP_META_FRAG_CHUNK_BYTES`, that is, up to ~4 MB against `MAX_HELD_BYTES`
+/// = 1 MB of the hold queue, and 4 splits per sender
+/// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`, constants in `group_session.rs`).
 fn absorb_frag_before_hold(
     group_registry: &mut crate::group_session::GroupRegistry,
     tx: &Option<EventSink>,
@@ -11381,20 +11294,20 @@ fn note_frag_refused(
     tracing::warn!("TASK-256: a cut of group meta refused, every reassembly buffer taken");
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: всё, что нужно, чтобы
-/// толкнуть негабаритную групповую мету Resource'ом по УЖЕ ПОДНЯТОМУ Link'у.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: everything needed to push an oversize group
+/// meta as a Resource over an ALREADY RAISED Link.
 ///
-/// Три ссылки, а не одна: `ratchet` отвечает на вопрос «есть ли Link к этому
-/// адресату» (`established_link_id` — та же связь, по которой ходит 1-1
-/// доставка `MSGR-DELIVERY`), `links` даёт ключ/роль/RTT сессии, а
-/// `resource_links` — сам передатчик. Структура собирается на месте вызова и
-/// живёт ровно одно выражение, поэтому `&RatchetRegistry` здесь никогда не
-/// встречается рядом с `&mut` того же реестра в соседних аргументах.
+/// Three references, not one: `ratchet` answers the question "is there a Link to this addressee"
+/// (`established_link_id`, the same link over which the 1-1 delivery `MSGR-DELIVERY` runs), `links`
+/// gives the session key, role and RTT, and `resource_links` is the transmitter itself. The
+/// structure is assembled at the call site and lives for exactly one expression, so
+/// `&RatchetRegistry` never appears next to a `&mut` of the same registry in the neighbouring
+/// arguments.
 ///
-/// Link здесь НЕ поднимается. Это осознанная граница части 2: подъём Link'а
-/// ради меты — отдельная работа (пришлось бы вести LR/LP-ожидание и очередь
-/// отложенных пушей, как у PQ-бандла), а сегментация части 1 остаётся полом,
-/// который работает и без всякого Link'а.
+/// No Link is raised HERE. This is a deliberate boundary of part 2: raising a Link for the sake of
+/// meta is separate work (one would have to keep the LR/LP wait and a queue of deferred pushes, as
+/// with the PQ bundle), while the segmentation of part 1 remains the floor, which works without any
+/// Link at all.
 pub(crate) struct MetaResourcePush<'a> {
     pub ratchet: &'a RatchetRegistry,
     pub links: &'a LinkRegistry,
@@ -11430,34 +11343,32 @@ impl<'a> MetaResourcePush<'a> {
     }
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: отдать негабаритную
-/// групповую мету Resource'ом поверх уже поднятого Link'а к адресату.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: send an oversize group meta as a Resource over
+/// an already raised Link to the addressee.
+/// The model is the PQ bundle's answer (`A3b: PQ-bundle answered via Resource`): the same
+/// `start_send_untracked` with collision-retry ≤2 and a new `resource_random`, the same
+/// `DataPacket::new_for_link`, the same `set_rtt` BEFORE the sender is created (`PKT-F6b`:
+/// otherwise the transfer is set up with the conservative `ASSUMED_RTT`, and retransmissions are
+/// counted for the wrong scene).
 ///
-/// Образец — ответ PQ-бандла (`A3b: PQ-bundle answered via Resource`): тот же
-/// `start_send_untracked` с collision-retry ≤2 и новым `resource_random`, тот
-/// же `DataPacket::new_for_link`, тот же `set_rtt` ДО создания sender'а
-/// (`PKT-F6b`: иначе передача заводится с консервативным `ASSUMED_RTT` и
-/// ретрансмиссии считаются не по той сцене).
+/// The payload is **the same signed wire** that would have gone in one packet: the receiving side
+/// of the assembled Resource already exists and does not change by a single byte
+/// (`ingest_link_lxmf` → `handle_incoming_group_meta`), because today an ordinary LXMF Resource
+/// arrives by this same path. The envelope `min_crypto::pair_envelope::seal` is not needed here and
+/// would be harmful: the Link already encrypts each part (`seal_link`), and a second layer would
+/// make the stitched result unparseable for the receiver.
 ///
-/// Полезная нагрузка — **тот же signed-wire**, что уехал бы одним пакетом:
-/// приёмная сторона у собранного Resource'а уже есть и не меняется ни на
-/// байт (`ingest_link_lxmf` → `handle_incoming_group_meta`), потому что этим
-/// же путём сегодня приезжает обычный LXMF-Resource. Конверт
-/// `min_crypto::pair_envelope::seal` здесь не нужен и был бы вреден: Link уже шифрует
-/// каждый part'ом (`seal_link`), а второй слой сделал бы склейку неразбираемой
-/// для приёмника.
+/// Why this does not replace the split: a Resource is point-to-point over a raised Link, while meta
+/// must also travel to places where there is no Link (including forwarding through a group member).
+/// So `false` here is not an error but the normal answer "there is no Link", after which the caller
+/// splits by part 1.
 ///
-/// Почему это не заменяет нарезку: Resource — точка-точка по поднятому Link'у,
-/// а мета обязана уезжать и туда, где Link'а нет (в том числе форвардом через
-/// участника группы). Поэтому `false` здесь — не ошибка, а штатный ответ
-/// «Link'а нет», после которого вызывающий режет по части 1.
-///
-/// Бюджет кадра держится по построению, а не проверкой: части Resource'а
-/// нарезаны по `min_resource::consts::SDU` = [`min_packet::mtu::LINK_MDU`], и
-/// LINK-пакет с такой нагрузкой ровно равен
-/// [`min_packet::mtu::ORIGINATOR_WIRE_MAX`]. Пинит это утверждение
-/// `tests/group_meta_resource_push.rs` — он меряет каждый порождённый кадр, а
-/// не повторяет арифметику.
+/// The frame budget holds by construction, not by a check: the parts of the Resource are cut by
+/// `min_resource::consts::SDU` = [`min_packet::mtu::LINK_MDU`], and a LINK packet with such a
+/// payload
+/// is exactly [`min_packet::mtu::ORIGINATOR_WIRE_MAX`]. The test
+/// `tests/group_meta_resource_push.rs`
+/// pins this claim: it measures every generated frame, and does not repeat the arithmetic.
 ///
 /// TASK-170 §7.1: the same push carries an offline envelope with a pair seed
 /// (`what` names the payload in the log); the receiver opens it on the same
@@ -11510,9 +11421,9 @@ async fn push_resource_watched<T: Transport>(
     what: &'static str,
     watch: Option<[u8; crate::resource_session::WATCH_TOKEN_LEN]>,
 ) -> bool {
-    // Ключ и роль — одним lookup'ом, как на `PKT-F12-mtu-policy`-пути: AAD
-    // внешнего слоя направленный (anti-reflection), и угаданная роль означала
-    // бы, что пир не откроет ни одной части.
+    // The key and the role come from one lookup, as on the `PKT-F12-mtu-policy` path: the AAD of
+    // the outer layer is directional (anti-reflection), and a guessed role would mean the peer
+    // opens none of the parts.
     let Some((link_key, link_role)) = push
         .links
         .derived_key(&link_id)
@@ -11525,8 +11436,8 @@ async fn push_resource_watched<T: Transport>(
         .entry(link_id)
         .or_insert_with(|| ResourceLinkContext::new(link_key, link_id, link_role));
     rctx.set_rtt(push.links.rtt(&link_id));
-    // Collision-retry ≤2 с новым `resource_random` — тот же инвариант, что у
-    // остальных `start_send`-сайтов (advisor R4a).
+    // Collision-retry ≤2 with a new `resource_random`: the same invariant as for the other
+    // `start_send` sites (advisor R4a).
     let mut adv: Option<(u8, Vec<u8>)> = None;
     for attempt in 0..3 {
         let started = match watch {
@@ -11538,11 +11449,11 @@ async fn push_resource_watched<T: Transport>(
                 adv = Some(a);
                 break;
             }
-            // RES-OUTGOING-NOT-SERIALIZED измерение: Link занят, мета
-            // встала в очередь у rctx — стартует сама следующим тиком.
-            // Возврат `false` здесь запустил бы ЕЩЁ и сегментированную
-            // отправку той же меты (дубль) — считаем Resource-путь
-            // состоявшимся.
+            // RES-OUTGOING-NOT-SERIALIZED measurement: the Link is busy, the meta has been queued
+            // at rctx
+            // and starts on its own at the next tick. Returning `false` here would launch ANOTHER,
+            // segmented, send of the same meta (a duplicate), so the Resource path counts as
+            // successful.
             Ok(None) => return true,
             Err(e) if attempt < 2 => warn!(
                 error = %e, attempt,
@@ -11554,8 +11465,8 @@ async fn push_resource_watched<T: Transport>(
             ),
         }
     }
-    // Не удалось завести передачу — молча возвращаем `false`, и мета уедет
-    // нарезкой. Это ровно тот исход, ради которого нарезка остаётся полом.
+    // The transfer could not be set up: we silently return `false`, and the meta goes out by
+    // splitting. That is exactly the outcome for which the split remains the floor.
     let Some((ctx, payload)) = adv else {
         return false;
     };
@@ -11582,21 +11493,20 @@ async fn send_group_meta_segmented<T: Transport>(
     // each fragment is sealed under it too.
     pair_seed: &[u8; min_crypto::pair_envelope::PAIR_SEED_LEN],
 ) -> Option<CutSent> {
-    // Тот же `parse_carried`, что у приёмной стороны: собственный wire с
-    // Welcome'ом за cap'ом одиночного пакета иначе прочитался бы здесь как
-    // «не групповая мета», и негабарит уехал бы одним кадром вместо нарезки.
+    // The same `parse_carried` as on the receiving side: our own wire with a Welcome beyond the
+    // single-packet cap would otherwise be read here as "not a group meta", and the oversize would
+    // go out in one frame instead of being split.
     let parsed = min_lxmf::parse_carried(signed_lxmf).ok()?;
     if !is_segmentable_group_meta(&parsed) {
         return None;
     }
     let data_chunks: Vec<&[u8]> = signed_lxmf.chunks(GROUP_META_FRAG_CHUNK_BYTES).collect();
     let n_data = data_chunks.len();
-    // `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: одна избыточная часть — XOR всех
-    // частей данных, добитых нулями до полной ширины. Стоит 1/n эфира и
-    // спасает нарезку от ЛЮБОЙ одной потерянной части, а потеря одной части
-    // сегодня хоронит сообщение целиком (см. warn ниже). При одной части
-    // паритет вырождается в её дубль — не шлём: цена ×2 при нулевой пользе
-    // против потери единственной части.
+    // `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: one redundant part is the XOR of all the data parts,
+    // padded with zeros to the full width. It costs 1/n of the airtime and saves the split from ANY
+    // single lost part, whereas the loss of one part today buries the whole message (see the warn
+    // below). With one part, parity degenerates into its duplicate, so we do not send it: a cost of
+    // ×2 with zero benefit against the loss of the only part.
     let parity = (n_data >= 2).then(|| {
         let mut acc = vec![0u8; GROUP_META_FRAG_CHUNK_BYTES];
         for chunk in &data_chunks {
@@ -11608,10 +11518,10 @@ async fn send_group_meta_segmented<T: Transport>(
     });
     let total = n_data + usize::from(parity.is_some());
     if total == 0 || total > MAX_GROUP_META_FRAG_PARTS {
-        // Явный отказ, а не молчаливое обрезание: потолок частей вмещает
-        // залп на обоих носимых cap'ах (const assert выше), и сообщение
-        // крупнее означает, что где-то выше сняли cap, а не что нарезке не
-        // повезло.
+        // An explicit refusal, not a silent truncation: the ceiling of parts holds a burst at both
+        // carried caps (the const assert above), and a message larger than that means that
+        // somewhere
+        // above the cap was removed, not that the split was unlucky.
         tracing::warn!(
             dest_hash = %hex::encode(dest_hash),
             len = signed_lxmf.len(),
@@ -11650,9 +11560,9 @@ async fn send_group_meta_segmented<T: Transport>(
         let envelope = min_crypto::pair_envelope::seal(recipient_pub, pair_seed, &frag);
         let wire = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE).to_bytes();
         packets.extend(min_packet::compute_packet_hash(&wire));
-        // Различитель самой нарезки: если хоть один фрагмент вылез за бюджет,
-        // лечение не состоялось, и молчать об этом нельзя — снаружи это
-        // выглядело бы ровно как вылеченный дефект.
+        // The distinguisher of the split itself: if even one fragment went beyond the budget, the
+        // cure did not take place, and one must not stay silent about it: from the outside it would
+        // look exactly like a cured defect.
         if let Err(e) = min_packet::mtu::ensure_relayable(&wire) {
             tracing::error!(
                 dest_hash = %hex::encode(dest_hash),
@@ -11664,9 +11574,9 @@ async fn send_group_meta_segmented<T: Transport>(
                  пересчитайте GROUP_META_FRAG_CHUNK_BYTES"
             );
         }
-        // Различитель «очередь полна» против «пиров нет»: у первого повтор
-        // осмыслен, у второго он только жжёт потолок задержки. Отличает их
-        // счётчик дропов — он растёт лишь когда кадр отброшен очередью.
+        // The distinguisher "queue full" versus "no peers": for the first a repeat makes sense, for
+        // the second it only burns the latency ceiling. The two are told apart by the drop counter,
+        // which grows only when a frame has been discarded by the queue.
         let before = transport.dropped_frames();
         let mut sent = transport.broadcast(wire.clone()).await;
         let mut attempt = 0usize;
@@ -11682,16 +11592,16 @@ async fn send_group_meta_segmented<T: Transport>(
             lost += 1;
         }
         retries += attempt;
-        // Точка передачи управления между частями: без неё цикл `try_send`'ов
-        // не даёт writer'у пира ни одного шанса встать на процессор, и
-        // очередь наполняется до потолка за один тик.
+        // The point of handing control over between parts: without it the `try_send` loop gives the
+        // peer's writer not a single chance to get onto the processor, and the queue fills to the
+        // ceiling within one tick.
         tokio::task::yield_now().await;
     }
-    // `QUEUE-2`, но с другой ценой: у нецелой отправки терялся ОДИН хинт, а
-    // у нарезки потеря любого фрагмента хоронит ВСЁ сообщение — приёмник
-    // держит остальные части, а склейка не случится никогда. Поэтому здесь
-    // не debug, а warn, и считается именно число фрагментов, не дошедших ни
-    // до кого.
+    // `QUEUE-2`, but with a different price: for a non-integer send ONE hint was lost, whereas for
+    // a
+    // split the loss of ANY fragment buries the WHOLE message: the receiver holds the other parts,
+    // and the stitching never happens. Hence here it is not a debug but a warn, and the number that
+    // is counted is precisely the number of fragments that reached nobody.
     if lost > 0 {
         tracing::warn!(
             dest_hash = %hex::encode(dest_hash),
@@ -12319,7 +12229,7 @@ fn fit_prekey(
 }
 
 /// TASK-170 §7.3: part B of `peer` bound from the peer itself — a pull goes
-/// to the owner directly; a cache is not asked (step 4в) — ends a dead-SPK
+/// to the owner directly; the cache is not asked (step 4c) — ends a dead SPK
 /// suspicion.
 fn note_part_b_from_owner(peer: [u8; ADDRESS_LEN], state: &mut NodeLoopState) {
     if let Some(prekey) = state.store.known_dest_prekey(peer).ok().flatten() {
@@ -12342,7 +12252,7 @@ async fn drive_bundle_wait<T: Transport>(
     bundle_relay::end_finished_send_waits(state);
     if state.pairs.wait.is_empty() {
         // A message held for its sender's bundle waits on the storage node
-        // too (TASK-170 (е)).
+        // too (TASK-170 (e)).
         bundle_relay::ask_storage_node(now, transport, events_tx, state).await;
         return;
     }
@@ -12372,7 +12282,7 @@ async fn drive_bundle_wait<T: Transport>(
         if state.bundle_pulls.values().any(|p| p.peer == peer) {
             continue;
         }
-        // The owner said "busy": asked again only when it said (TASK-170 (е)).
+        // The owner said "busy": it is asked again only when it said so (TASK-170 (e)).
         if state.bundle_relay.is_owner_busy(&peer, now) {
             continue;
         }
@@ -12410,54 +12320,56 @@ async fn drive_bundle_wait<T: Transport>(
 #[allow(clippy::too_many_arguments)]
 async fn send_opportunistic<T: Transport>(
     transport: &T,
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: своя identity нужна здесь,
-    // потому что нарезка негабаритной групповой меты ПОДПИСЫВАЕТ каждый
-    // фрагмент. Резать раньше — до постановки в очередь придержанных —
-    // нельзя: `MAX_BLOCKED_SENDS_PER_PEER` = 8, а Welcome@6 и add-burst дают
-    // десятки частей, то есть первая же нарезка выбила бы очередь целиком.
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: our own identity is needed here, because splitting
+    // an
+    // oversize group meta SIGNS each fragment. Splitting earlier, before placing into the queue of
+    // the held-back, is not allowed: `MAX_BLOCKED_SENDS_PER_PEER` = 8, while Welcome@6 and the
+    // add-burst give dozens of parts, that is, the very first split would knock the queue out
+    // entirely.
     me: &PrivateIdentity,
     dest_hash: [u8; ADDRESS_LEN],
     recipient_pub: &PublicIdentity,
     signed_lxmf: &[u8],
     blocked: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     events_tx: &Option<EventSink>,
-    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: долговечное зеркало очереди.
+    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: the durable mirror of the queue. Threading it through
+    // all
+    // the calls is a deliberate price, and the neighbouring comment at `drive_blocked_sends`
+    // explains
+    // why it was not worth it for the TIME MAP, but here it is: the hold happens exactly here, and
+    // there is no other place in the node that sees EVERY held-back send. The engine cannot be the
+    // synchronisation point: its arm goes out as soon as the pull has started, and a send held back
+    // while a pull was already under way would never get into the mirror.
     //
-    // Протаскивание через все вызовы — осознанная цена, и соседний комментарий
-    // у `drive_blocked_sends` объясняет, почему для КАРТЫ ВРЕМЁН оно того не
-    // стоило, а здесь стоит: удержание случается ровно тут, и другого места,
-    // которому видно КАЖДУЮ придержанную отправку, в узле нет. Двигатель
-    // точкой синхронизации быть не может — его арм гаснет, как только подтяжка
-    // стартовала, и отправка, придержанная во время уже идущей подтяжки, не
-    // попала бы в зеркало никогда.
-    //
-    // `&mut`, а не `&`: `Store` не `Sync`, и разделяемая ссылка через `.await`
-    // сделала бы future узла не-`Send`.
+    // `&mut`, not `&`: `Store` is not `Sync`, and a shared reference across `.await` would make the
+    // node's future non-`Send`.
     store: &mut min_store::Store,
     now_ms: i64,
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: Resource-передатчик
-    // по уже поднятому Link'у, если у сайта он под рукой. `None` — законный
-    // ответ «контекста нет», а не забытый аргумент: у части сайтов (тесты
-    // модуля, пути без Link'ов) его и не может быть, и тогда работает пол
-    // части 1 — нарезка.
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: the Resource sender over an already raised
+    // Link, if the site has one at hand. `None` is a legitimate answer "there is no context", not a
+    // forgotten argument: at some sites (module tests, paths without Links) there cannot be one,
+    // and
+    // then the floor of part 1, the split, works.
     push: &mut MetaResourcePush<'_>,
 ) -> OpportunisticSend {
-    // ANNOUNCE-A5, fail-closed: адресату, известному только по слим-визитке,
-    // отправить нельзя ФИЗИЧЕСКИ, а не «нежелательно». `min_crypto::pair_envelope::seal`
-    // солит HKDF значением `recipient.hash()`, и у core-only identity это хеш
-    // core-ключей, а не адрес: получатель солит своим настоящим хешем и
-    // получает другой ключ ⇒ AEAD-тег не сходится. До A5 такого состояния не
-    // существовало (ключи приезжали в визитке), поэтому проверки не было —
-    // и без неё каждый такой вызов клал в эфир заведомо не открываемый пакет.
-    // Кто может — тянет бандл и повторяет (см. тик повтора `kp_req`).
+    // ANNOUNCE-A5, fail-closed: an addressee known only by a slim card cannot be sent to
+    // PHYSICALLY,
+    // not "undesirably". `min_crypto::pair_envelope::seal` salts the HKDF with the value
+    // `recipient.hash()`, and for a core-only identity that is the hash of the core keys, not the
+    // address: the recipient salts with its real hash and gets a different key ⇒ the AEAD tag does
+    // not match. Before A5 no such state existed (keys came in the card), so there was no check,
+    // and
+    // without it every such call put a packet on the air that was certain not to open. Whoever can
+    // pulls the bundle and retries (see the `kp_req` retry tick).
     if !recipient_pub.is_pq_bound() {
-        // Придерживаем: у оппортунистических потоков (групповая мета,
-        // app-сообщения группы, квитанции) повтора нет вообще, и «пропустить»
-        // значило бы терять первое сообщение каждому новому собеседнику —
-        // то есть приглашение в группу. Очередь разбирается на
-        // `PqBundleBound`, когда шифровать станет чем.
-        // `QUEUE-3`: глубина на пира была капнута с самого начала, а число
-        // пиров — нет. A new peer past the cap does not evict an old one:
+        // We hold it back: opportunistic streams (group meta, group app messages, receipts) have no
+        // retry at all, and "skipping" would mean losing the first message to each new contact,
+        // that
+        // is, the group invitation. The queue is drained on `PqBundleBound`, when there is
+        // something
+        // to encrypt with.
+        // `QUEUE-3`: the depth per peer was capped from the very beginning, but the number of peers
+        // was not. A new peer past the cap does not evict an old one:
         // eviction would trade a queue already taken for one not yet taken.
         //
         // TASK-256: it waits in the bundle wait instead of losing the send —
@@ -12475,9 +12387,9 @@ async fn send_opportunistic<T: Transport>(
             );
         }
         let q = blocked.entry(dest_hash).or_default();
-        // `QUEUE-1`: раньше здесь стоял `if` БЕЗ `else`, и переполнение молча
-        // роняло отправку — тот же `debug!` с тем же `held`, тот же `false`.
-        // Кап осознан (`MAX_BLOCKED_SENDS_PER_PEER`), недостаёт различителя.
+        // `QUEUE-1`: previously there was an `if` WITHOUT an `else` here, and an overflow silently
+        // dropped the send: the same `debug!` with the same `held`, the same `false`. The cap is
+        // deliberate (`MAX_BLOCKED_SENDS_PER_PEER`), the distinguisher was missing.
         if q.len() >= MAX_BLOCKED_SENDS_PER_PEER {
             if let Some(sink) = events_tx {
                 sink.note_opportunistic_dropped_queue_full();
@@ -12492,11 +12404,13 @@ async fn send_opportunistic<T: Transport>(
             return OpportunisticSend::Dropped;
         }
         q.push(signed_lxmf.to_vec());
-        // Зеркало пишем ПОСЛЕ того, как очередь в ОЗУ приняла отправку: оба
-        // потолка выше уже сказали своё, и на диск не попадёт то, что в память
-        // не легло. Ошибка зеркала отправку НЕ роняет — рабочее множество
-        // по-прежнему в ОЗУ, теряется только долговечность, — но молчать о ней
-        // нельзя: залоченный Store здесь честно отдаёт `Locked`.
+        // The mirror is written AFTER the queue in RAM has accepted the send: both ceilings above
+        // have
+        // already said their word, and nothing that did not fit into memory reaches the disk. A
+        // mirror
+        // error does NOT drop the send: the working set is still in RAM, only durability is lost,
+        // but
+        // one must not stay silent about it: a locked Store honestly returns `Locked` here.
         if let Err(e) = store.blocked_send_push(&dest_hash, signed_lxmf, now_ms) {
             tracing::warn!(
                 dest_hash = %hex::encode(dest_hash),
@@ -12574,39 +12488,50 @@ async fn send_opportunistic<T: Transport>(
     };
     let pkt = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE);
     let wire = pkt.to_bytes();
-    // GROUP-WIRE-NO-SIZE-GATE: до этой правки opportunistic-путь звал
-    // `to_bytes()` и НЕ проверял размерный бюджет ни разу — весь групповой
-    // трафик (app-msg, Welcome, Commit, kp_resp) уезжал за MTU молча.
-    // Замерено: короткий групповой текст («hello mesh») = 439 Б, потолок текста
-    // в одном пакете — ровно 46 байт (`ORIGINATOR_WIRE_MAX` = 475), Welcome
-    // 2-члена — 847 Б. Числа не заморожены комментарием: их пинит
+    // GROUP-WIRE-NO-SIZE-GATE: before this fix the opportunistic path called `to_bytes()` and
+    // checked
+    // the size budget NOT ONCE: all group traffic (app-msg, Welcome, Commit, kp_resp) went beyond
+    // the
+    // MTU silently. Measured: a short group text ("hello mesh") = 439 B, the text ceiling in one
+    // packet
+    // is exactly 46 bytes (`ORIGINATOR_WIRE_MAX` = 475), a Welcome for 2 members = 847 B. The
+    // numbers
+    // are not frozen by the comment: they are pinned by
     // `tests/group_wire_size_gate.rs` (`GROUP-WIRE-SIZE-GATE-STALE-432`).
     //
-    // Почему warn, а не отказ: превышение здесь — не потеря. Наши транспорты
-    // его переживают (TCP — HDLC-кадр любой длины; BLE — своя фрагментация,
-    // `ble::fragment`, потолок сборки 64 КиБ), потерей оно становится только
-    // на RNS-интерфейсе с жёстким MTU 500 (LoRa/RNode). Уронить отправку
-    // значило бы отказать пользователю в обычном групповом сообщении — то же
-    // решение и по той же причине, что `sender::build_ratchet_datapacket` на 1-1 пути.
-    // Нарезка крупного группового трафика Resource'ом — отдельный слайс.
+    // Why warn and not refusal: exceeding here is not a loss. Our transports survive it (TCP: an
+    // HDLC
+    // frame of any length; BLE: its own fragmentation, `ble::fragment`, assembly ceiling 64 KiB),
+    // and it
+    // becomes a loss only on an RNS interface with a hard MTU of 500 (LoRa/RNode). Dropping the
+    // send
+    // would mean refusing the user an ordinary group message: the same decision, for the same
+    // reason,
+    // as `sender::build_ratchet_datapacket` on the 1-1 path. The split of large group traffic by
+    // Resource is a separate slice.
     if let Err(e) = min_packet::mtu::ensure_relayable(&wire) {
-        // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: с этого места превышение
-        // не только фиксируется, но и лечится — там, где приёмник умеет
-        // собрать нарезку обратно. Точка выбрана здесь, а не на сайтах
-        // сборки меты, ровно потому, что тот же путь проходят выпущенные из
-        // очереди придержанные отправки: сайтов сборки 26, а этот один.
+        // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: from this point the excess is not only
+        // recorded but
+        // also cured, where the receiver knows how to assemble the split back. The point is chosen
+        // here,
+        // and not at the meta assembly sites, precisely because the held-back sends released from
+        // the
+        // queue go through the same path: there are 26 assembly sites, and this is one point.
         //
-        // Часть 2 стоит ПЕРЕД частью 1 и только внутри этой ветки: Resource
-        // берётся, когда Link к адресату уже поднят, и тогда вместо N
-        // самостоятельных Data-кадров едет одна передача с proof-of-receipt.
-        // Габаритная мета сюда не заходит вовсе — короткое групповое
-        // сообщение остаётся одним дешёвым пакетом, как было.
+        // Part 2 stands BEFORE part 1 and only inside this branch: a Resource is taken when the
+        // Link to
+        // the addressee is already raised, and then, instead of N separate Data frames, one
+        // transfer
+        // with a proof-of-receipt goes. An oversize meta does not enter here at all: a short group
+        // message remains one cheap packet, as before.
         //
-        // Гейт класса общий с нарезкой (`is_segmentable_group_meta`), и это
-        // не украшение: приёмная сторона у собранного Resource'а отдаёт wire
-        // в `handle_incoming_group_meta`, то есть ровно тому диспетчеру, под
-        // который написан перечень полей. Разъедься гейты — мета уехала бы
-        // Resource'ом туда, где её никто не разберёт.
+        // The class gate is shared with the split (`is_segmentable_group_meta`), and this is not
+        // decoration: on the receiving side the assembled Resource hands the wire to
+        // `handle_incoming_group_meta`, that is, to exactly the dispatcher for which the list of
+        // fields
+        // is written. If the gates diverged, the meta would go as a Resource to a place where
+        // nobody
+        // would parse it.
         // TASK-170 §5 step 5, TASK-229: group meta rides a Resource only under
         // an upgraded Link's key. A catch-up carries group plaintext, and a
         // Commit or a Welcome has only MLS under the Link, which is X25519 in
@@ -12664,11 +12589,13 @@ async fn send_opportunistic<T: Transport>(
              пройдёт по TCP/BLE, но не по RNS-интерфейсу с MTU 500"
         );
     }
-    // Observability (silent-drop класс, ср. HDLC frame-loss): broadcast
-    // возвращает число пиров, кому кадр удалось положить в очередь. `sent==0`
-    // = best-effort хинт ушёл в никуда. Не ошибка (реальные сообщения идут
-    // через reliable outbox), но ПОЧЕМУ именно ноль — вопрос с разными
-    // лечениями, и до `QUEUE-2` он оставался без ответа.
+    // Observability (the silent-drop class, cf. HDLC frame loss): broadcast returns the number of
+    // peers
+    // to whom the frame managed to be put in the queue. `sent==0` = the best-effort hint went
+    // nowhere.
+    // Not an error (real messages go through the reliable outbox), but WHY exactly zero is a
+    // question
+    // with different cures, and until `QUEUE-2` it stayed unanswered.
     // TASK-170 §7.3: what went under the confirmed pair waits for its proof.
     let packets = min_packet::compute_packet_hash(&wire).into_iter().collect();
     note_unproven(push, events_tx, dest_hash, signed_lxmf, packets, 1);
@@ -12890,19 +12817,20 @@ struct CutSent {
     need: usize,
 }
 
-/// `QUEUE-3`: удержать быструю очередь 1-1 в двух потолках перед вставкой
-/// `recipient`. Возвращает, сколько сообщений вытеснено.
+/// `QUEUE-3`: hold the fast 1-1 queue within two ceilings before inserting `recipient`. Returns how
+/// many messages were evicted.
 ///
-/// **Вытесняем, а не отказываем** — и это безопасно по замеру, а не по вкусу:
-/// durable-строка outbox'а пишется РАНЬШЕ постановки в RAM (вместе с
-/// `msg_hash`), поэтому вытесненное уедет медленным путём через `outbox_tick`.
-/// Ровно то же и по той же цене уже делает `SECURE_SEND_ESTABLISH_TTL`-эвикт.
-/// Свежая отправка при этом важнее старой: её пользователь делает прямо
-/// сейчас.
+/// **We evict, we do not refuse** — and this is safe by measurement, not by taste: the durable
+/// outbox
+/// row is written BEFORE the placement into RAM (together with `msg_hash`), so the evicted message
+/// goes by the slow path via `outbox_tick`. The very same thing, at the same price, is already done
+/// by the `SECURE_SEND_ESTABLISH_TTL` eviction. A fresh send matters more than an old one here: the
+/// user is making it right now.
 ///
-/// Жертва выбирается по **самой ранней постановке в очередь**, а не по порядку
-/// обхода `HashMap`: обход недетерминирован (`SIM-FIND-2`), и вытеснение по
-/// нему было бы невоспроизводимо от прогона к прогону.
+/// The victim is chosen by the **earliest placement into the queue**, not by the order of walking
+/// the
+/// `HashMap`: the walk is nondeterministic (`SIM-FIND-2`), and eviction by it would not be
+/// reproducible from run to run.
 fn enforce_secure_send_caps(
     pending: &mut HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
     recipient: [u8; ADDRESS_LEN],
@@ -12940,18 +12868,21 @@ fn enforce_secure_send_caps(
     evicted
 }
 
-/// `QUEUE-2`: почему `broadcast` не дошёл ни до кого.
+/// `QUEUE-2`: why `broadcast` reached no one.
 ///
-/// `sent == 0` само по себе не отвечает ни на что: «соседей нет», «очереди
-/// всех линков полны» и «ifaces мертвы» выглядят одинаково, а лечатся
-/// по-разному — первое ждёт announce, второе разгрузки, третье перезапуска
-/// радио. Различитель берётся дельтой [`Transport::dropped_frames`] вокруг
-/// самой отправки: транспорт, который что-то отбросил, только что об этом
-/// сказал.
+/// `sent == 0` by itself answers nothing: "there are no neighbours", "the queues of all links are
+/// full"
+/// and "the interfaces are dead" look the same, and they are cured differently: the first waits for
+/// an
+/// announce, the second for relief, the third for a radio restart. The distinguisher is taken as
+/// the
+/// delta of [`Transport::dropped_frames`] around the send itself: a transport that dropped
+/// something
+/// has just said so.
 ///
-/// Прибор работает ровно настолько, насколько его реализуют транспорты —
-/// поэтому BLE и получил свой счётчик в этом же слайсе, а `AutoInterface`
-/// объявил свой ноль явно.
+/// The instrument works exactly as far as the transports implement it, so BLE got its own counter
+/// in
+/// this same slice, and `AutoInterface` declared its zero explicitly.
 fn explain_zero_sent(dropped_delta: u64) -> &'static str {
     if dropped_delta > 0 {
         "очереди линков переполнены — кадр отброшен транспортом"
@@ -12960,23 +12891,24 @@ fn explain_zero_sent(dropped_delta: u64) -> &'static str {
     }
 }
 
-/// `QUEUE-1`: исход оппортунистической отправки. Раньше был `bool`, и это
-/// врало НЕ ТОЛЬКО в логе.
+/// `QUEUE-1`: the outcome of an opportunistic send. It used to be a `bool`, and this lied NOT ONLY
+/// in the log.
 ///
-/// Групповой fan-out (`NodeCommand::SendGroupMessage`) считал `false` как
-/// «придержано» и по ненулевому счётчику выставлял `SendStatus::Queued`,
-/// который уезжает в UI. То есть выброшенная переполнением копия показывалась
-/// пользователю как «в очереди» — отказ, неотличимый от успеха, доезжающий до
-/// экрана. Три исхода вместо двух существуют ради этого различения, а не ради
-/// красоты сигнатуры.
+/// The group fan-out (`NodeCommand::SendGroupMessage`) took `false` to mean "held back", and on a
+/// non-zero counter raised `SendStatus::Queued`, which goes out to the UI. That is, a copy
+/// discarded
+/// by overflow was shown to the user as "in the queue": a refusal indistinguishable from success,
+/// reaching the screen. Three outcomes instead of two exist for the sake of this distinction, not
+/// for
+/// the beauty of the signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpportunisticSend {
-    /// Кадр отдан транспорту (сколько пиров его приняли — отдельный вопрос,
-    /// см. `sent == 0` выше).
+    /// Handed to the transport (how many peers accepted it is a separate question,
+    /// see `sent == 0` above).
     Sent,
-    /// Придержан до подтяжки PQ-бандла; уедет на `PqBundleBound`.
+    /// Held back until the PQ bundle is pulled; it goes out on `PqBundleBound`.
     Held,
-    /// Потерян. Повтора у оппортунистических потоков нет.
+    /// Lost. Opportunistic streams have no retry.
     Dropped,
 }
 
