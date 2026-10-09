@@ -814,7 +814,7 @@ mod tests {
         assert!(!first.parts.is_empty(), "первый REQ обязан отдать part'ы");
         assert!(!first.awaiting_proof, "ресурс отдан не целиком");
 
-        // Then — the SAME-BYTE REQ every silence window.
+        // After that, the BYTE-FOR-BYTE same REQ in every silence window.
         let mut now = 0.0f64;
         let mut replays = 0usize;
         let mut replay_egress = 0usize;
@@ -827,7 +827,8 @@ mod tests {
                 failed = true;
                 break;
             }
-            // is taken by the LONGEST window of the cycle, not by the base one:
+            // The silence window grows (`RES-SENDER-WINDOWS-CONSTANT-TOO`), so
+            // the step is taken by the LONGEST window of the cycle, not by the base one:
             // with the base one, the tick would stop reaching the deadline from the third attempt
             // and the arm would turn red on its own grid, not on the safeguard.
             now += PART_RTX_TIMEOUT + retry_extra_wait(MAX_RETRIES) + 0.5;
@@ -840,13 +841,14 @@ mod tests {
             replays >= MAX_RETRIES as usize,
             "справка об исполнении: путь пройден {replays} раз, а не пропущен"
         );
-        // by the failure horizon, not infinite.
+        // The amplification remains (ARQ is like that by nature), but it is BOUNDED
+        // by the failure horizon, not unbounded.
         assert!(
             replay_egress > 0,
             "повтор по-прежнему обслуживается: это штатное восстановление потери"
         );
 
-        // ── Control arm: a receiver that keeps moving lives on. ──
+        // ── Control arm: a receiver that moves lives on. ──
         let (mut sender, mut rx) = multipart_scene();
         let mut now = 0.0f64;
         let mut rounds = 0usize;
@@ -881,14 +883,17 @@ mod tests {
         );
     }
 
+    /// `RES-REQ-REPLAY-AMPLIFIES-EGRESS`, second half: **the response to one
     /// REQ is bounded by the receiver's window, not by the guard band.**
     ///
-    /// `COLLISION_GUARD_SIZE`. An honest receiver never asks for that much —
+    /// Backlog measurement: 929 B REQ → 92 736 B of response = 224 parts, the whole
+    /// `COLLISION_GUARD_SIZE` band. An honest receiver never asks for that much —
     /// its window is clamped to `WINDOW_MAX` = 75.
     #[test]
     fn one_request_cannot_pull_more_than_the_window() {
         let (mut sender, _rx) = multipart_scene();
 
+        // A hostile REQ: the whole guard band at once. The hashes come from the sender's own
         // map — otherwise the request would match nothing and the scene
         // would distinguish nothing.
         let greedy: Vec<u8> = sender.hashmap[..COLLISION_GUARD_SIZE * MAPHASH_LEN].to_vec();
@@ -911,11 +916,13 @@ mod tests {
             WINDOW_MAX,
             "и он обязан быть ровно окном: меньше значило бы, что сцена              не дотянулась до потолка"
         );
-        // is compile-time — the quantities are constant, and an arm without an inequality would
-        // guard nothing.
+        // Discriminator: before the fix the same request pulled the whole band. The check
+        // is compile-time — the quantities are constant, and an arm without the inequality
+        // would guard nothing.
         const _: () = assert!(COLLISION_GUARD_SIZE > WINDOW_MAX);
     }
 
+    /// A sender that has handed out ALL parts (`AWAITING_PROOF`), with a knock cap
     /// `cap`. One part (payload < SDU) — a `map_hash` collision is impossible,
     /// so `resource_random` is fixed.
     fn sender_awaiting_proof(cap: u32) -> ResourceSender {
@@ -941,29 +948,31 @@ mod tests {
         sender
     }
 
-    /// `PKT-F1`: the cost of a lost `RESOURCE_PRF` — and the fact that a knock does not change it.
+    /// `PKT-F1`: the cost of a lost `RESOURCE_PRF` — and the fact that knocking does not change it.
     ///
-    /// `Resource.WATCHDOG_MAX_SLEEP` (1 s), a sender that handed out all parts
-    /// declares failure at **174 s**. All this time the receiver ALREADY has the data
-    /// stored.
+    /// The pin is on a NUMBER, not on "long": with a driver whose period is
+    /// `Resource.WATCHDOG_MAX_SLEEP` (1 s), a sender that has handed out all parts
+    /// declares failure at **174 s**. All that time the receiver ALREADY holds
+    /// the data.
     ///
+    /// ⚠️ The number is recounted, not adjusted: before `RES-SENDER-WINDOWS-
     /// CONSTANT-TOO` the silence windows were constant and gave
-    /// `(MAX_RETRIES+1) * PART_RTX_TIMEOUT` = 102 s; now each next one is longer by
-    /// `PER_RETRY_DELAY`, and the continuous ideal is `102 + MAX_EXTRA_WAIT`
-    /// = 170 s. The measured 174 s is the ideal plus rounding to the driver's grid: the deadlines
-    /// of odd attempts land on the half second, and the tick runs once per second.
-    /// Therefore the pin is double:
-    /// a literal tripwire and the frame `[ideal, ideal + MAX_RETRIES * WATCHDOG_MAX_SLEEP)`, which
-    /// explains the difference. The ledger said "≈96 s" = `MAX_RETRIES * PART_RTX_TIMEOUT`,
-    /// without the
-    /// first window.
+    /// `(MAX_RETRIES+1) * PART_RTX_TIMEOUT` = 102 s; now each next one is
+    /// longer by `PER_RETRY_DELAY`, and the continuous ideal is `102 + MAX_EXTRA_WAIT`
+    /// = 170 s. The measured 174 s is the ideal plus rounding to the driver's
+    /// grid: the deadlines of odd attempts fall on half a second, while the tick
+    /// runs once a second. Therefore the pin is double: a literal tripwire and the frame
+    /// `[ideal, ideal + MAX_RETRIES * WATCHDOG_MAX_SLEEP)`, which explains the
+    /// difference. The ledger said "≈96 s" = `MAX_RETRIES * PART_RTX_TIMEOUT`, without
+    /// the first window.
     ///
+    /// The second half of the test is the counterfactual invariant: knocks ride INSIDE the same
     /// silence windows, so the failure moment must coincide with the `cap = 0` arm.
     /// If they diverge, the "enabled vs disabled" measurement would be measuring two
     /// changes at once.
     #[test]
     fn knocks_ride_inside_the_same_silence_windows() {
-        /// Failure second and the number of knocks along the way, with the tick once per second.
+        /// The failure second and the number of knocks on the way, with a tick once a second.
         fn death_at(cap: u32) -> (f64, usize) {
             let mut sender = sender_awaiting_proof(cap);
             let mut knocks = 0usize;
@@ -1007,7 +1016,8 @@ mod tests {
         );
     }
 
-    /// to knock. It is precisely on this that the receiver's side stands: it stores the `map_hash`
+    /// `PKT-F1`: the knock is the LAST part, and it is the same from knock to
+    /// knock. The receiver side rests on exactly this: it keeps the `map_hash`
     /// of exactly one part, not the whole map.
     #[test]
     fn knock_is_always_the_last_part() {
@@ -1025,16 +1035,20 @@ mod tests {
         }
     }
 
-    /// as on the receiver (`RES-RETRY-NO-BACKOFF`, `receiver.rs:883`).
+    /// `RES-SENDER-WINDOWS-CONSTANT-TOO`: the SENDER's silence windows grow —
+    /// like the receiver's (`RES-RETRY-NO-BACKOFF`, `receiver.rs:883`).
     ///
-    /// failure moment: the sum also depends on the driver's grid, and a red arm
+    /// The measurement is on the MECHANISM (the length of each window), not on the total
+    /// failure moment: the total also depends on the driver's grid, and a red arm
     /// on it would not tell "the windows do not grow" from "the tick is coarser than the window".
     /// The `PKT-F1` knocks here are just an observable mark of the window start: they
-    /// travel INSIDE the silence windows and have no timers of their own.
+    /// ride INSIDE the silence windows and have no timers of their own.
     ///
+    /// BEFORE the fix all three windows were `PART_RTX_TIMEOUT` = 6.0 s;
     /// AFTER — 6.5 / 7.0 / 7.5 s.
     #[test]
     fn sender_silence_windows_back_off_like_the_receiver() {
+        /// Driver step. It divides both [`crate::consts::PART_RTX_TIMEOUT`] (6.0) and
         /// [`crate::consts::PER_RETRY_DELAY`] (0.5) ⇒ the tick lands exactly on
         /// the deadline, and the measurement does not depend on the grid.
         const STEP: f64 = 0.5;
@@ -1067,7 +1081,7 @@ mod tests {
             "каждое следующее окно длиннее предыдущего на PER_RETRY_DELAY"
         );
         // Control: constant windows would give exactly [6.0, 6.0, 6.0] — the arm
-        // must tell them apart, otherwise it would be green even before the fix.
+        // must tell them apart, otherwise it would be green before the fix too.
         assert_ne!(
             windows,
             vec![crate::consts::PART_RTX_TIMEOUT; windows.len()],
