@@ -1,92 +1,94 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SIM-LONG-BODY-SCENE`: длинное 1-1 тело едет secure-Resource'ом по эфиру.
+//! `SIM-LONG-BODY-SCENE`: a long 1-1 body travels over the air as a secure Resource.
 //!
-//! Чего не хватало. `PKT-F12-mtu-policy` перевёл тело сверх
-//! `SECURE_BODY_LXMF_MAX` с честного отказа на Resource поверх того же
-//! secure-Link'а. Корректность была доказана двумя 2-узловыми e2e, а цена на
-//! эфире — ничем: замер `SIM-COVERAGE-MATRIX` показал, что у всех 27 сцен
-//! `payload_bytes` = 64 либо 128, то есть **порога 440 не достигала ни одна**.
+//! What was missing. `PKT-F12-mtu-policy` moved the body above
+//! `SECURE_BODY_LXMF_MAX` from an honest refusal to a Resource over the same
+//! secure Link. Correctness was proven by two 2-node e2e tests, and the cost on
+//! the air: nothing. The measurement `SIM-COVERAGE-MATRIX` showed that all 27 scenes
+//! have `payload_bytes` = 64 or 128, i.e. **not one reached the 440 threshold**.
 //!
-//! Замеры сцены (BLE, `p_frag` = 0.02, одиночная отправка, 5 seed'ов, медианы)
-//! — до и после `PKT-F20`:
+//! Measurements of the scene (BLE, `p_frag` = 0.02, single send, 5 seeds, medians)
+//! — before and after `PKT-F20`:
 //!
-//! | тело | байт эфира до | после | ×тело до | ×тело после | стартов до | после |
+//! | body | air bytes before | after | ×body before | ×body after | starts before | after |
 //! |------|---------------|-------|----------|-------------|------------|-------|
-//! | 32 КБ | 122 374 | 78 108 | ×3.7 | ×2.4 | 3 | 2 |
-//! | 64 КБ | 218 352 | 152 117 | ×3.3 | ×2.3 | — | 2 |
-//! | 128 КБ | **805 390** | **324 170** | ×6.1 | ×2.5 | **9** | 2 |
+//! | 32 KB | 122 374 | 78 108 | ×3.7 | ×2.4 | 3 | 2 |
+//! | 64 KB | 218 352 | 152 117 | ×3.3 | ×2.3 | — | 2 |
+//! | 128 KB | **805 390** | **324 170** | ×6.1 | ×2.5 | **9** | 2 |
 //!
-//! Разбросы на 128 КБ — [658828..994246] против [185696..335065]: **не
-//! пересекаются**, то есть это доказательство, а не направление.
+//! Spreads at 128 KB: [658828..994246] against [185696..335065]: **do not
+//! overlap**, i.e. this is proof, not a direction.
 //!
-//! **Плотная каденция даёт ложный потолок.** На дефолтном `period_ms` = 15 с
-//! доставка падает не из-за предела тела, а из-за переполнения очереди: одна
-//! передача не успевает закончиться до следующей отправки. Одиночной отправкой
-//! все размеры вплоть до 128 КБ доходят с ratio = 1.000. Разделять эти два
-//! вопроса обязательно, иначе «длинное тело не работает» будет сказано про
-//! нагрузку, а не про размер.
+//! **A dense cadence gives a false ceiling.** At the default `period_ms` = 15 s
+//! delivery falls not because of the body limit but because of queue overflow: one
+//! transfer does not finish before the next send. With a single send all sizes up to
+//! 128 KB arrive with ratio = 1.000. These two questions must be kept apart, otherwise
+//! questions, otherwise "the long body does not work" would be said about the
+//! load, not about the size.
 //!
-//! **Пересчёт 2026-08-07: канал стал вдвое быстрее, сцену пришлось подтянуть.**
-//! Записанные числа (32 КБ → 0.750, 64 КБ → 0.417) больше не воспроизводятся —
-//! вся кривая сдвинулась ровно на одну ступень по размеру:
+//! **Recalculation 2026-08-07: the channel became twice as fast, and the scene had to be
+//! tightened.**
+//! The recorded numbers (32 KB → 0.750, 64 KB → 0.417) no longer reproduce:
+//! the whole curve shifted by exactly one step in size:
 //!
-//! | тело | доставка ДО (2026-07) | доставка ПОСЛЕ (3 прогона) |
+//! | body | delivery BEFORE (2026-07) | delivery AFTER (3 runs) |
 //! |------|----------------------|----------------------------|
-//! | 32 КБ | 0.750 (9/12) | **1.000 (12/12) — перегруза нет** |
-//! | 48 КБ | — | 0.833..0.917 (10..11/12) — пограничная |
-//! | 64 КБ | 0.417 (5/12) | **0.667..0.750 (8..9/12)** |
-//! | 96 КБ | — | 0.417..0.500 (5..6/12) |
+//! | 32 KB | 0.750 (9/12) | **1.000 (12/12): no overload** |
+//! | 48 KB | — | 0.833..0.917 (10..11/12): borderline |
+//! | 64 KB | 0.417 (5/12) | **0.667..0.750 (8..9/12)** |
+//! | 96 KB | — | 0.417..0.500 (5..6/12) |
 //!
-//! Причина — не один коммит, а сумма правок дня; замер частотой падения
-//! `dense_cadence` (5 прогонов на точку): база `abbd553` **0/10**, уже на
-//! `0e83b1c` (адаптивный RTT вернулся на retry-путь, интервал повтора
-//! 6.05 → 1.0 с) **3/5**, дальше плато 2..3/5, и на `52314c6` (`A5-PULL`,
-//! первый контакт больше не ждёт тик опроса) **5/5** — детерминированно.
-//! Поэтому плотная рука переведена на **64 КБ**: это тот же запас, что сцена
-//! имела на 32 КБ до правок (9/12), а не подгонка ассерта под факт.
-//! Если запас снова исчезнет — предохранитель в `dense_cadence_…` скажет об
-//! этом, и правильный ответ снова «подтянуть сцену», а не «ослабить порог».
+//! The cause is not one commit but the sum of the day's edits; a frequency measurement
+//! of the fall in `dense_cadence` (5 runs per point): base `abbd553` **0/10**, already at
+//! `0e83b1c` (adaptive RTT returned to the retry path, retry interval
+//! 6.05 → 1.0 s) **3/5**, then a plateau of 2..3/5, and at `52314c6` (`A5-PULL`,
+//! first contact no longer waits for the poll tick) **5/5**: deterministic.
+//! Therefore the dense arm was moved to **64 KB**: the same margin the scene
+//! had at 32 KB before the edits (9/12), and not an
+//! If the margin disappears again, the safeguard in `dense_cadence_…` will say so, and the correct
+//! answer is again
+//! "tighten the scene", not "loosen the threshold".
 //!
-//! **Пересчёт 2026-09-01: то же самое во второй раз — предохранитель сказал.**
-//! Плотная рука на 64 КБ стала доставлять всё; ответ снова «подтянуть сцену».
-//! Прибор переделан: **один прогон = один процесс**. Сцена на фиксированном
-//! seed'е по доставке НЕ детерминирована (`SIM-DET-RNG`: `OsRng` в крипто-пути
-//! плюс порядок `HashMap`), поэтому свип девяти точек внутри одного процесса —
-//! испорченный прибор: его точки не независимы, и первый мой замер дал на
-//! 128 КБ 0.750 там, где независимый даёт 0.848.
+//! **Recalculation 2026-09-01: the same thing for the second time: the safeguard spoke up.**
+//! The dense arm at 64 KB started delivering everything; the answer is again "tighten the scene".
+//! The instrument was redone: **one run = one process**. The scene at a fixed
+//! seed is NOT deterministic in delivery (`SIM-DET-RNG`: `OsRng` in the crypto path
+//! plus the `HashMap` order), so a sweep of nine points inside one process is
+//! a spoiled instrument: its points are not independent, and my first measurement gave
+//! 0.750 at 128 KB where an independent one gives 0.848.
 //!
-//! | тело | доставка 2026-08-07 | доставка 2026-09-01 |
+//! | body | delivery 2026-08-07 | delivery 2026-09-01 |
 //! |------|---------------------|---------------------|
-//! | 64 КБ | 0.667..0.750 | **1.000 ровно в 20 из 20 — перегруза нет** |
-//! | 128 КБ | — | **0.750..0.917, среднее 0.848; 12/12 ни разу из 40** |
-//! | 160 КБ | — | 0.750..0.833, среднее 0.763 (N=20, 12/12 — 0) |
-//! | 192 КБ | — | 0.583..0.750, среднее 0.675 (N=20, 12/12 — 0) |
+//! | 64 KB | 0.667..0.750 | **1.000 exactly in 20 of 20: no overload** |
+//! | 128 KB | — | **0.750..0.917, mean 0.848; 12/12 never in 40** |
+//! | 160 KB | — | 0.750..0.833, mean 0.763 (N=20, 12/12: 0) |
+//! | 192 KB | — | 0.583..0.750, mean 0.675 (N=20, 12/12: 0) |
 //!
-//! Плотная рука переведена на **128 КБ**, и выбор здесь **не по запасу, а по
-//! постановке**. Запас велел бы взять 160 КБ: его среднее 0.763 — ровно тот
-//! же, к которому подтягивали сцену в прошлый раз. Но 160 КБ БОЛЬШЕ
-//! одиночного тела, и тогда размер снова становится законным объяснением
-//! разницы, а тест существует ровно затем, чтобы его исключить. Ограничение,
-//! которое отсюда следует и которого раньше не было записано: **плотное тело
-//! не имеет права превышать одиночное**. Среди размеров ≤ 128 КБ единственный
-//! перегруженный — сам 128 КБ, и контраст от этого становится сильнее
-//! прежнего: тело теперь **то же самое**, отличается только каденция.
-//! Цена названа честно: максимум наблюдённого — 11/12, то есть запас в одно
-//! сообщение, и при 0 из 40 верхняя граница частоты «12/12» ≈ 7% (95%).
-//! Следующая подтяжка — по тому же правилу и в том же порядке: сначала
-//! поднять ОДИНОЧНОЕ тело (вместе с его порогами `bytes_on_wire` и `p50_ms`,
-//! которые сняты на 128 КБ), и только потом плотное.
-//! **Что именно ускорило канал этой ночью — здесь не мерено.** Прошлый раз
-//! причиной названа «сумма правок дня»; повторять это как вывод я не стал.
-//! Но тревожную половину дизъюнкции из самого предохранителя («либо канал стал
-//! быстрее, либо сцена перестала быть перегруженной») закрыть было дёшево, и
-//! она закрыта прибором, а не рассуждением: модель потерь **жива**. Замер на
-//! этой же сцене, 3+3 прогона: доля потерянных кадров **4.53..4.65%** на 64 КБ
-//! и **5.05..5.25%** на 128 КБ — против расчётных ≈5.9% на часть Resource'а из
-//! шапки сценария, и ни одного нуля. Одновременно `resource_tx_started` = **12
-//! на 12 отправок** при обоих размерах, то есть рестартов передачи нет вовсе.
-//! Значит доставка выросла оттого, что канал перестал терять работу, а не
-//! оттого, что перестал терять кадры.
+//! The dense arm was moved to **128 KB**, and the choice here is **not by margin but by
+//! construction**. The margin would call for 160 KB: its mean 0.763 is exactly the
+//! same level to which the scene was tightened last time. But 160 KB is LARGER than
+//! the single body, and then size again becomes a legitimate explanation for the
+//! difference, but the test exists exactly to rule it out. The constraint,
+//! follows from this, and which was not written down before: **a dense body must not
+//! must not exceed the single one**. Among sizes ≤ 128 KB, the only overloaded one is
+//! overloaded: 128 KB itself, and the contrast becomes stronger than before:
+//! the body is now **the same**, only the cadence differs.
+//! The cost is named honestly: the observed maximum is 11/12, i.e. a margin of one
+//! message, and at 0 of 40 the upper bound of the frequency of "12/12" ≈ 7% (95%).
+//! The next tightening follows the same rule and the same order: first
+//! raise the SINGLE body (together with its thresholds `bytes_on_wire` and `p50_ms`,
+//! which were taken at 128 KB), and only then the dense one.
+//! **What exactly sped up the channel that night is NOT measured here.** Last time the
+//! cause was named "the sum of the day's edits"; I did not repeat this as a conclusion.
+//! But the alarming half of the disjunction from the safeguard itself ("either the channel
+//! became faster, or the scene stopped being overloaded") was cheap to close,
+//! it is closed by an instrument, not by reasoning: the loss model is **alive**. Measurement on
+//! this same scene, 3+3 runs: the share of lost frames **4.53..4.65%** at 64 KB
+//! and **5.05..5.25%** at 128 KB, against the calculated ≈5.9% on a Resource part from
+//! the scene header, and not a single zero. At the same time `resource_tx_started` = **12
+//! for 12 sends** at both sizes, i.e. there are no transfer restarts at all.
+//! So delivery grew because the channel stopped losing work, not because it
+//! stopped losing frames.
 
 use min_node::sender::SECURE_BODY_LXMF_MAX;
 use min_sim::{load_scenario_str, run_once, LoadedScenario, PktCtx, RunOnceArgs, TraceLevel};
@@ -98,14 +100,14 @@ struct Outcome {
     delivered: u64,
     ratio: f64,
     tx: std::collections::BTreeMap<PktCtx, u64>,
-    /// Сумма `pq_bundle_pull_started` по узлам: сцена обязана держать её в нуле.
+    /// Sum of `pq_bundle_pull_started` over the nodes: the scene must keep it at zero.
     bundle_pulls: u64,
-    /// `PKT-F20`: сколько РАЗ тело поехало новым Resource'ом.
+    /// `PKT-F20`: how many TIMES the body went out as a new Resource.
     tx_started: u64,
-    /// Байты на проводе — цена доставки этого тела.
+    /// Bytes on the wire: the cost of delivering this body.
     bytes_on_wire: u64,
-    /// `PKT-F6c`: медиана e2e-задержки, **виртуальные** мс сцены. От профиля
-    /// сборки не зависит (paused-clock), поэтому пригодна как порог.
+    /// `PKT-F6c`: median e2e latency, **virtual** ms of the scene. It does not depend on the
+    /// build profile (paused clock), so it is usable as a threshold.
     p50_ms: u64,
 }
 
@@ -150,10 +152,10 @@ fn count(o: &Outcome, ctx: PktCtx) -> u64 {
     o.tx.get(&ctx).copied().unwrap_or(0)
 }
 
-/// Гейт на саму постановку: тело сцены обязано быть ЗА порогом, иначе она
-/// молча перестаёт проверять Resource-путь и превращается в ещё одну сцену
-/// про короткое сообщение. Сверяется с настоящей константой `min-node`, а не
-/// с числом 440 — поднимут порог, и тест скажет об этом, а не соврёт.
+/// A gate on the setup itself: the scene's body must be ABOVE the threshold, otherwise it
+/// silently stops checking the Resource path and turns into one more scene
+/// about a short message. It is checked against the real `min-node` constant, not
+/// the number 440: if the threshold is raised, the test will say so, rather than lie.
 #[test]
 fn scene_body_is_over_the_single_packet_gate() {
     let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
@@ -168,9 +170,9 @@ fn scene_body_is_over_the_single_packet_gate() {
     );
 }
 
-/// Второй гейт постановки: подтяжка PQ-бандла едет тем же Resource'ом, и её
-/// части легли бы в те же счётчики, что части тела. Тогда «secure-Resource
-/// исполняется» стало бы непроверяемым — непонятно, чьи это части.
+/// The second setup gate: the PQ bundle pull travels as the same Resource, and its
+/// parts would land in the same counters as the body's parts. Then "secure-Resource
+/// runs" would become unverifiable: it is unclear whose parts these are.
 #[test]
 fn scene_has_no_bundle_pull_to_pollute_resource_counters() {
     let o = run_scene_with(|_| {});
@@ -182,9 +184,9 @@ fn scene_has_no_bundle_pull_to_pollute_resource_counters() {
     );
 }
 
-/// Главное утверждение: длинное тело действительно едет Resource'ом ПО ЭФИРУ,
-/// а не single-packet'ом и не отказом. До этой сцены путь был покрыт только
-/// 2-узловыми e2e без модели среды.
+/// The main claim: a long body really travels as a Resource OVER THE AIR,
+/// not as a single packet and not as a refusal. Before this scene the path was covered only
+/// by 2-node e2e tests without a medium model.
 #[test]
 fn long_body_travels_by_secure_resource_over_the_air() {
     let o = run_scene_with(|_| {});
@@ -199,8 +201,8 @@ fn long_body_travels_by_secure_resource_over_the_air() {
         "secure-Resource не исполнился: ADV={adv} part={part} PRF={prf}. \
          Тело уехало каким-то другим путём (single-packet? отказ?)"
     );
-    // По одной передаче на сообщение — иначе счётчики говорят о перезапусках,
-    // а не о теле. Верхняя граница щедрая: ретрансмит ADV законен.
+    // One transfer per message: otherwise the counters speak of restarts,
+    // not of the body. The upper bound is generous: ADV retransmit is legitimate.
     assert!(
         adv >= o.sent,
         "ADV ({adv}) меньше числа отправок ({}) — часть сообщений уехала не \
@@ -209,9 +211,9 @@ fn long_body_travels_by_secure_resource_over_the_air() {
     );
 }
 
-/// Крупное тело: 32 КБ одиночной отправкой. Здесь же впервые исполняется
-/// `resource_hmu` (0x04) — карта хешей исчерпывается только на такой передаче,
-/// и во всех 27 прежних сценах эта клетка была пустой.
+/// A large body: 32 KB as a single send. Here `resource_hmu` (0x04) is
+/// executed for the first time: the hash map is exhausted only on such a transfer,
+/// and in all 27 earlier scenes this cell was empty.
 #[test]
 fn single_large_body_arrives_and_exercises_hashmap_update() {
     let o = run_scene_with(|loaded| {
@@ -222,8 +224,8 @@ fn single_large_body_arrives_and_exercises_hashmap_update() {
         } = &mut loaded.scenario.workload
         {
             *payload_bytes = 32 * 1024;
-            // Больше окна прогона ⇒ ровно одна отправка. Без этого сцена мерит
-            // переполнение очереди, а не размер тела (см. шапку).
+            // Longer than the run window ⇒ exactly one send. Without this the scene measures
+            // queue overflow, not the body size (see the header).
             *period_ms = loaded.scenario.duration_ms + 20_000;
         }
     });
@@ -241,16 +243,18 @@ fn single_large_body_arrives_and_exercises_hashmap_update() {
     );
 }
 
-/// `PKT-F20`: одна отправка — одна передача, а не девять.
+/// `PKT-F20`: one send, one transfer, not nine.
 ///
-/// Пока гейта не было, delivery-тик (раз в 10 с) перешифровывал тело и
-/// стартовал **новый** Resource поверх идущего, не сняв прежний. На 128 КБ,
-/// которые едут ~87 с, это давало девять параллельных копий одного тела:
-/// `res_tx_started` = 9, `resource_adv` = 11, части в эфире ×4.4 к телу.
+/// Until the gate existed, the delivery tick (every 10 s) re-encrypted the body and
+/// started a **new** Resource over the one in flight, without cancelling the previous. At 128
+/// KB,
+/// which travel ~87 s, this gave nine parallel copies of one body:
+/// `res_tx_started` = 9, `resource_adv` = 11, parts on the air ×4.4 the body.
 ///
-/// Порог 3 (а не 1) — намеренно. Гейт держит только ДВИЖУЩУЮСЯ передачу;
-/// вставшую на нуле повтор обязан обгонять, и один-два таких обгона на сцене с
-/// потерями законны. Девять — уже не обгон, а шторм.
+/// The threshold 3 (not 1) is deliberate. The gate holds only the MOVING transfer;
+/// a transfer stuck at zero must be overtaken by a retry, and one or two such overtakes in a
+/// scene with
+/// losses are legitimate. Nine is no longer an overtake but a storm.
 #[test]
 fn one_send_is_one_transfer_not_a_storm_of_restarts() {
     let o = run_scene_with(|loaded| {
@@ -278,32 +282,32 @@ fn one_send_is_one_transfer_not_a_storm_of_restarts() {
     );
 }
 
-/// `PKT-F6c`: **быстрый повтор части — рычаг, а не украшение.**
+/// `PKT-F6c`: **fast part retry is a lever, not an ornament.**
 ///
-/// История, из-за которой нужен именно guard. Адаптивный part-таймаут
-/// (`part_rtx_timeout_for_rtt` = `max(2·RTT, MIN_PART_RTX_TIMEOUT)`) один раз
-/// уже был написан и НЕ исполнялся: LRRTT слался только с ветки PQ-Link'а, у
-/// которой нет production-входа, поэтому RTT линка был неизвестен всегда и
-/// Resource всюду брал консервативные 6 с. Механизм вернулся на путь
-/// (`PKT-F6b`/`0e83b1c`), и сторожить надо именно достижимость: снять её
-/// снова можно молча, а видно это будет только по задержке.
+/// The history that makes exactly this guard necessary. The adaptive part timeout
+/// (`part_rtx_timeout_for_rtt` = `max(2·RTT, MIN_PART_RTX_TIMEOUT)`) was once
+/// written and was NOT executed: LRRTT was sent only from the PQ-Link branch, which
+/// has no production entry, so the link's RTT was always unknown and
+/// Resource everywhere took the conservative 6 s. The mechanism returned to the path
+/// (`PKT-F6b`/`0e83b1c`), and what must be guarded is exactly reachability: it can be removed
+/// again silently, and it would show only as latency.
 ///
-/// **Замер, 5 seed'ов × 3 руки, 128 КБ одиночной отправкой** (медиана
-/// [min..max]) — HEAD · клампа поднята до 6.0 · адаптивный путь выключен:
+/// **Measurement, 5 seeds × 3 arms, 128 KB single send** (median
+/// [min..max]): HEAD · clamp raised to 6.0 · adaptive path off:
 ///
-/// | рука | p50, мс | доставка |
+/// | arm | p50, ms | delivery |
 /// |------|---------|----------|
-/// | HEAD | **26 191** [24 126..46 072] | 1.000 на всех пяти |
-/// | клампа 6.0 | 151 121 [0..175 438] | **0.000 на одном seed'е** |
-/// | адаптивный выкл | 158 129 [0..188 094] | **0.000 на одном seed'е** |
+/// | HEAD | **26 191** [24 126..46 072] | 1.000 on all five |
+/// | clamp 6.0 | 151 121 [0..175 438] | **0.000 on one seed** |
+/// | adaptive off | 158 129 [0..188 094] | **0.000 on one seed** |
 ///
-/// Две медленные руки совпали, и это не открытие, а арифметика: пока
-/// `2·RTT < 6 с`, `max(2·RTT, 6.0)` и есть `PART_RTX_TIMEOUT`, то есть на
-/// этих сценах «значение клампы» и «достижимость адаптивного пути» — ОДИН
-/// рычаг, а не два. Различить их можно было бы только при RTT > 3 с.
+/// The two slow arms matched, and this is not a discovery but arithmetic: while
+/// `2·RTT < 6 s`, `max(2·RTT, 6.0)` IS `PART_RTX_TIMEOUT`, i.e. on
+/// these scenes "the clamp value" and "reachability of the adaptive path" are ONE
+/// lever, not two. They could be told apart only at RTT > 3 s.
 ///
-/// Порог 90 с взят между руками (вдвое выше худшего HEAD-seed'а 46 с и
-/// вдвое ниже медленных 151 с), а не от желаемого.
+/// The 90 s threshold was taken between the arms (twice the worst HEAD seed's 46 s and
+/// half the slow 151 s), not from the desired value.
 #[test]
 fn dense_body_needs_fast_part_rtx() {
     let o = run_scene_with(|loaded| {
@@ -329,16 +333,17 @@ fn dense_body_needs_fast_part_rtx() {
     );
 }
 
-/// `PKT-F20` — цена в байтах, а не в счётчиках.
+/// `PKT-F20`: the cost in bytes, not in counters.
 ///
-/// Замер до правки (5 seed'ов, медианы): 32 КБ → 122 КБ, 64 КБ → 218 КБ,
-/// 128 КБ → **805 КБ** при теле 131 072 Б, то есть ×6.1. После — 324 КБ,
-/// интервалы [658828..994246] и [185696..335065] **не пересекаются**.
+/// Measurement before the edit (5 seeds, medians): 32 KB → 122 KB, 64 KB → 218 KB,
+/// 128 KB → **805 KB** with a body of 131 072 B, i.e. ×6.1. After: 324 KB,
+/// intervals [658828..994246] and [185696..335065] **do not overlap**.
 ///
-/// Потолок в тесте взят от ЗАМЕРА (×4 при измеренных ×2.5), а не от желаемого
-/// ×1.1: остаток объясняется установлением сессии, announce'ами сцены и
-/// законными ретрансмитами при `p_frag` = 0.02. Тест сторожит возврат шторма,
-/// а не притворяется, что накладных больше нет.
+/// The ceiling in the test is taken from the MEASUREMENT (×4 against the measured ×2.5), not
+/// from the desired
+/// ×1.1: the remainder is explained by session setup, the scene's announces and
+/// legitimate retransmits at `p_frag` = 0.02. The test guards against a return of the storm,
+/// and does not pretend that there is no overhead any more.
 #[test]
 fn a_long_body_costs_single_digit_multiples_of_itself_not_sevenfold() {
     const BODY: u64 = 128 * 1024;
@@ -364,24 +369,24 @@ fn a_long_body_costs_single_digit_multiples_of_itself_not_sevenfold() {
     );
 }
 
-/// Отдельным тестом — то, обо что легко споткнуться при чтении цифр: на
-/// дефолтной каденции (раз в 15 с) крупное тело НЕ доезжает, и это про
-/// нагрузку, а не про размер. Контраст с тестом выше: там **то же самое тело**
-/// (128 КБ) отправляется один раз и доходит целиком; здесь оно же уходит
-/// каждые 15 с и доходит не всё. Размер в обеих руках одинаков, значит
-/// объяснить разницу им нельзя — ограничивает частота.
+/// A separate test for what one easily trips over when reading the numbers: at the
+/// default cadence (every 15 s) the large body does NOT arrive, and this is about
+/// load, not size. The contrast with the test above: there **the same body**
+/// (128 KB) is sent once and arrives whole; here it goes out
+/// every 15 s and does not all arrive. The size is identical in both arms, so
+/// the difference cannot be explained by it: frequency is the limit.
 ///
-/// Размер плотной руки — 128 КБ (было 64 КБ до 2026-09-01, 32 КБ до
-/// 2026-08-07): на 64 КБ сцена перестала быть перегруженной — **20 прогонов
-/// из 20 по 12/12**. Тело сравнялось с одиночным намеренно: контраст из
-/// «меньше, а доходит хуже» стал «то же самое, а доходит хуже», то есть
-/// размер исключён конструкцией, а не доводом. См. таблицу в шапке модуля.
+/// The dense arm's size is 128 KB (it was 64 KB before 2026-09-01, 32 KB before
+/// 2026-08-07): at 64 KB the scene stopped being overloaded: **20 runs
+/// of 20 at 12/12**. The body was deliberately matched to the single one: the contrast from
+/// "smaller, but arrives worse" became "the same, but arrives worse", i.e.
+/// size is excluded by construction, not by argument. See the table in the module header.
 #[test]
 fn dense_cadence_is_what_breaks_large_bodies_not_their_size() {
     let dense = run_scene_with(|loaded| {
         if let min_sim::Workload::Uniform { payload_bytes, .. } = &mut loaded.scenario.workload {
-            // Ровно столько же, сколько шлёт одиночная рука выше: размер не
-            // должен объяснять разницу. Подтяжка — по замеру, см. шапку.
+            // Exactly as much as the single arm above sends: the size must not
+            // explain the difference. The pull is by measurement, see the header.
             *payload_bytes = 128 * 1024;
         }
     });
@@ -393,7 +398,7 @@ fn dense_cadence_is_what_breaks_large_bodies_not_their_size() {
         dense.delivered,
         dense.sent
     );
-    // И это НЕ честный отказ: пользователь о потере не узнаёт.
+    // And this is NOT an honest refusal: the user does not learn of the loss.
     assert!(
         dense.delivered < dense.sent,
         "внутренняя несогласованность отчёта: delivered {} ≥ sent {}",
