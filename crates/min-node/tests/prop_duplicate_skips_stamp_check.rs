@@ -67,11 +67,7 @@ fn duplicate_envelope_is_recognised_before_the_stamp_is_checked() {
     let mut work = StampWorkBudget::unlimited();
 
     let first = ingest_propagation_envelope(&store, &envelope, 1_000, policy(PAID_COST), &mut work);
-    assert_eq!(
-        first,
-        IngestOutcome::Stored,
-        "первый заход обязан сохранить"
-    );
+    assert_eq!(first, IngestOutcome::Stored, "the first pass must store it");
 
     // The same envelope under an unpassable cost. Before the fix a
     // workblock was computed here and the verdict was `Rejected(InvalidStamp)`.
@@ -85,7 +81,7 @@ fn duplicate_envelope_is_recognised_before_the_stamp_is_checked() {
     assert_eq!(
         second,
         IngestOutcome::Duplicate,
-        "дубль обязан быть опознан РАНЬШЕ проверки штампа"
+        "a duplicate must be recognized BEFORE the stamp check"
     );
 
     // Control of the premise: under the same unpassable cost a NON-duplicate
@@ -97,6 +93,6 @@ fn duplicate_envelope_is_recognised_before_the_stamp_is_checked() {
     assert_eq!(
         fresh,
         IngestOutcome::Rejected(UploadReject::InvalidStamp),
-        "новый неоплаченный по этой цене конверт обязан быть отвергнут"
+        "a new envelope not paid at this price must be rejected"
     );
 }

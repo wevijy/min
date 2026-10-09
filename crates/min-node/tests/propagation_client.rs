@@ -155,17 +155,14 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
             match status {
                 SendStatus::Queued => saw_queued = true,
                 SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
-                    "P1b fail-closed нарушён: тело 1-1 ушло ({status:?}) при offline-получателе \
-                     (opportunistic/propagation-утечка)"
+                    "P1b fail-closed violated: the 1-1 body left ({status:?}) with an offline recipient \
+                     (opportunistic/propagation leak)"
                 ),
                 _ => {}
             }
         }
     }
-    assert!(
-        saw_queued,
-        "secure-роутинг должен принять 1-1 в очередь (Queued)"
-    );
+    assert!(saw_queued, "secure routing must queue the 1-1 (Queued)");
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
@@ -179,15 +176,15 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
     let row = rows
         .iter()
         .find(|r| r.send_id.as_deref() == Some(send_id.as_str()))
-        .expect("outbox-строка для send_id");
+        .expect("outbox row for send_id");
     assert!(
         row.payload.is_empty(),
-        "P1b fail-closed нарушён: outbox содержит propagation/opportunistic payload \
-         для тела 1-1 (ожидался пустой — secure держится in-memory до establish)"
+        "P1b fail-closed violated: the outbox holds a propagation/opportunistic payload \
+         for the 1-1 body (expected empty — secure is held in memory until establish)"
     );
     assert_eq!(
         row.dest_hash, bob_lxmf.hash,
-        "dest_hash = оригинальный получатель"
+        "dest_hash = the original recipient"
     );
 
     std::fs::remove_dir_all(&dir).ok();
@@ -275,16 +272,13 @@ async fn nopath_1to1_no_node_fail_closed_no_leak() {
             match status {
                 SendStatus::Queued => saw_queued = true,
                 SendStatus::Sending | SendStatus::Delivered { .. } => {
-                    panic!("P1b fail-closed нарушён: тело 1-1 ушло ({status:?}) без secure-сессии")
+                    panic!("P1b fail-closed violated: the 1-1 body left ({status:?}) without a secure session")
                 }
                 _ => {}
             }
         }
     }
-    assert!(
-        saw_queued,
-        "secure-роутинг должен принять 1-1 в очередь (Queued)"
-    );
+    assert!(saw_queued, "secure routing must queue the 1-1 (Queued)");
 
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
@@ -297,10 +291,10 @@ async fn nopath_1to1_no_node_fail_closed_no_leak() {
         .unwrap()
         .into_iter()
         .find(|r| r.send_id.as_deref() == Some(send_id.as_str()))
-        .expect("outbox-строка для send_id");
+        .expect("outbox row for send_id");
     assert!(
         row.payload.is_empty(),
-        "P1b fail-closed нарушён: outbox содержит payload для тела 1-1 без secure-сессии"
+        "P1b fail-closed violated: the outbox holds a payload for the 1-1 body without a secure session"
     );
 
     std::fs::remove_dir_all(&dir).ok();

@@ -138,7 +138,7 @@ fn propagation_link_envelope_ingests_opaque() {
     );
 
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
-    assert_eq!(q.len(), 1, "envelope ingested как opaque payload");
+    assert_eq!(q.len(), 1, "envelope ingested as an opaque payload");
     assert_eq!(
         q[0].payload, envelope,
         "stored payload = byte-identical envelope"
@@ -155,7 +155,7 @@ fn propagation_link_envelope_ingests_opaque() {
             &q[0].payload
         )
         .is_err(),
-        "случайная нода не может открыть envelope"
+        "a random node cannot open the envelope"
     );
 }
 
@@ -186,7 +186,7 @@ fn propagation_link_legacy_batch_dropped_under_cc1() {
             .propagation_list_for_dest(&bob_dest)
             .unwrap()
             .is_empty(),
-        "legacy plain-batch не должен ингеститься"
+        "a legacy plain-batch must not be ingested"
     );
 }
 
@@ -217,7 +217,7 @@ fn delivery_link_data_does_not_ingest() {
             .propagation_list_for_dest(&bob_dest)
             .unwrap()
             .is_empty(),
-        "delivery-link не должен ингестить в propagation-очередь"
+        "a delivery-link must not ingest into the propagation queue"
     );
 }
 
@@ -261,7 +261,7 @@ fn datapacket_not_our_dest_is_ignored() {
         &mut min_node::nonce_cache::NonceTracker::new(),
     );
 
-    assert!(out.proofs.is_empty(), "не наш dest → ноль PROOF");
+    assert!(out.proofs.is_empty(), "not our dest → zero PROOFs");
     assert!(out.lxmf.is_none());
     assert!(store
         .propagation_list_for_dest(&bob_dest)
@@ -315,15 +315,22 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
         assert_eq!(out.proofs.len(), 2, "verified → Packet-PROOF + Lxmf-PROOF");
         assert!(out.lxmf.is_some(), "delivery → LxmfReceived");
     }
-    assert_eq!(store.inbox_list(10).unwrap().len(), 2, "обе строки в inbox");
+    assert_eq!(
+        store.inbox_list(10).unwrap().len(),
+        2,
+        "both rows in the inbox"
+    );
 
     // Sweep in the "future" (t0 + 5s > received_at + ttl(1s); strict `<`,
     // E1a): the ephemeral row is deleted, the keep row (NULL expires) is intact.
     let removed = store.purge_expired(t0 + 5_000).unwrap();
-    assert_eq!(removed, 1, "ровно ephemeral-строка истекла");
+    assert_eq!(removed, 1, "exactly the ephemeral row expired");
     let rest = store.inbox_list(10).unwrap();
-    assert_eq!(rest.len(), 1, "не-ephemeral выжила");
-    assert_eq!(rest[0].content, b"keep-hi", "выжило именно keep-сообщение");
+    assert_eq!(rest.len(), 1, "the non-ephemeral one survived");
+    assert_eq!(
+        rest[0].content, b"keep-hi",
+        "exactly the keep message survived"
+    );
 }
 
 /// MSGR-REPLY R2 recipient: an incoming LXMF with `fields[0xFD]["min:reply"]`
@@ -373,7 +380,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     assert_eq!(
         lxmf1.reply_quote.as_deref(),
         Some("the quoted original"),
-        "recipient декодит min:reply в LxmfOutcome (R2)"
+        "the recipient decodes min:reply into LxmfOutcome (R2)"
     );
     assert_eq!(lxmf1.content, b"my answer");
 
@@ -393,7 +400,7 @@ fn recipient_lxmf_reply_quote_propagates_to_outcome() {
     assert_eq!(
         out2.lxmf.expect("delivery").reply_quote,
         None,
-        "сообщение без цитаты ⇒ None (regression-safe)"
+        "a message without a quote ⇒ None (regression-safe)"
     );
 }
 
@@ -486,9 +493,9 @@ async fn announce_initiates_delivery_link_and_retains_until_proof() {
     assert_eq!(
         q.len(),
         1,
-        "конверт остаётся до Resource-proof (не optimistic-delete)"
+        "the envelope stays until the Resource proof (not an optimistic delete)"
     );
-    assert_eq!(q[0].payload, envelope, "хранимый конверт не тронут");
+    assert_eq!(q[0].payload, envelope, "the stored envelope is untouched");
 
     // Among the broadcasts there is a LinkRequest → delivery went Link+Resource,
     // not single-packet (announces do not parse as LinkRequests).
@@ -500,7 +507,7 @@ async fn announce_initiates_delivery_link_and_retains_until_proof() {
     }
     assert!(
         saw_link_request,
-        "P2-A.2: на Announce нода инициирует direct-Link (LinkRequest broadcast)"
+        "P2-A.2: on Announce the node initiates a direct Link (LinkRequest broadcast)"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -589,9 +596,9 @@ async fn propagation_node_announces_both_delivery_and_propagation_dests() {
             }
         }
     }
-    assert!(saw_delivery, "нода должна анонсить lxmf.delivery");
+    assert!(saw_delivery, "the node must announce lxmf.delivery");
     assert!(
         saw_propagation,
-        "2b-3d: propagation-нода должна анонсить lxmf.propagation (discovery)"
+        "2b-3d: the propagation node must announce lxmf.propagation (discovery)"
     );
 }

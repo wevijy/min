@@ -95,7 +95,7 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
             .unwrap()
             .unwrap()
             .is_pq_bound(),
-        "стартовое состояние Алисы: путь знаем, PQ-ключей нет"
+        "Alice's starting state: the path is known, no PQ keys"
     );
 
     let cancel_a = CancellationToken::new();
@@ -129,18 +129,15 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
             match eva_rx.recv().await {
                 Some(NodeEvent::PqBundleBound { dest_hash }) => break dest_hash,
                 Some(NodeEvent::PqBundleFailed { dest_hash, reason }) => {
-                    panic!(
-                        "подтяжка провалилась для {}: {reason}",
-                        hex::encode(dest_hash)
-                    )
+                    panic!("the pull failed for {}: {reason}", hex::encode(dest_hash))
                 }
                 Some(_) => continue,
-                None => panic!("события node-A закрылись до PqBundleBound"),
+                None => panic!("node-A events closed before PqBundleBound"),
             }
         }
     })
     .await
-    .expect("Алиса должна привязать PQ-бандл Боба");
+    .expect("Alice must bind Bob's PQ bundle");
     assert_eq!(bound, bob_dest_hash);
 
     // S4: the acquaintance is two-step. `PqBundleBound` = part A (the address became
@@ -153,17 +150,17 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
                 Some(NodeEvent::PqPrekeyBound { dest_hash }) => break dest_hash,
                 Some(NodeEvent::PqBundleFailed { dest_hash, reason }) => {
                     panic!(
-                        "подтяжка части Б провалилась для {}: {reason}",
+                        "the part-B pull failed for {}: {reason}",
                         hex::encode(dest_hash)
                     )
                 }
                 Some(_) => continue,
-                None => panic!("события node-A закрылись до PqPrekeyBound"),
+                None => panic!("node-A events closed before PqPrekeyBound"),
             }
         }
     })
     .await
-    .expect("Алиса должна привязать офлайновый пре-ключ Боба (часть Б)");
+    .expect("Alice must bind Bob's offline pre-key (part B)");
     assert_eq!(prekey_bound, bob_dest_hash);
 
     cancel_a.cancel();
@@ -191,7 +188,7 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
     );
     let reopened = Store::open(&a_db, None).unwrap();
     let row = reopened.known_dest_get(bob_dest_hash).unwrap().unwrap();
-    assert!(row.is_pq_bound(), "запись о Бобе должна стать bound");
+    assert!(row.is_pq_bound(), "Bob's record must become bound");
     assert_eq!(
         row.prekey,
         Some(min_store::known_dest::PeerPrekey {
@@ -199,13 +196,13 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
             mlkem_ek: bob_spk.mlkem_ek.to_vec(),
             valid_until: bob_spk.valid_until,
         }),
-        "офлайн пре-ключ Боба сохранён (вход для PQ-конверта, P3-C)"
+        "Bob's offline pre-key is stored (input for the PQ envelope, P3-C)"
     );
     let stored = PublicIdentity::from_stored_bytes(&row.identity_pub).unwrap();
     assert_eq!(
         stored.mldsa_public(),
         Some(&bob_mldsa_pub),
-        "сохранён ML-DSA-ключ Боба"
+        "Bob's ML-DSA key is stored"
     );
     // The closing of the address equation: the stored identity is recomputed into exactly the
     // address whose bundle we asked for.

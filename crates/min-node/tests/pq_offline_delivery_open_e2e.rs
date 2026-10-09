@@ -71,7 +71,7 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
     );
     assert!(
         envelope.len() > 1500,
-        "ML-KEM ct делает конверт multi-part: {}",
+        "the ML-KEM ct makes the envelope multi-part: {}",
         envelope.len()
     );
 
@@ -151,15 +151,18 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
                     ..
                 }) => break (got, verified),
                 Some(_) => continue,
-                None => panic!("B events закрыты до LxmfReceived"),
+                None => panic!("B events closed before LxmfReceived"),
             }
         }
     };
     let (got_content, verified) = tokio::time::timeout(Duration::from_secs(25), wait_recv)
         .await
-        .expect("B открыл ver=3 конверт и доставил LXMF в UI (P3-D)");
-    assert_eq!(got_content, content, "расшифрованное тело A→B");
-    assert!(verified, "подпись A проверена (source засеян в path_table)");
+        .expect("B opened the ver=3 envelope and delivered the LXMF to the UI (P3-D)");
+    assert_eq!(got_content, content, "the decrypted body A→B");
+    assert!(
+        verified,
+        "A's signature verified (source seeded in path_table)"
+    );
 
     // Settle margin for proof→delete on C before the pickup.
     // `TEST-SLEEP-W2` (measured 2026-08-10): NOT cargo cult — without it 1 out of 3.
@@ -179,7 +182,7 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
         .expect("propagation_list_for_dest");
     assert!(
         q.is_empty(),
-        "delete-on-proof: конверт удалён после Resource-proof (осталось {})",
+        "delete-on-proof: the envelope was deleted after the Resource proof (left {})",
         q.len()
     );
 

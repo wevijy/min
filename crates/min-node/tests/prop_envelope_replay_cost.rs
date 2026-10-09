@@ -75,7 +75,7 @@ fn a_replay_reaches_neither_the_stamp_nor_the_disk() {
     assert_eq!(
         ingest_propagation_envelope(&store, &envelope, 1_000, policy(), &mut work),
         IngestOutcome::Stored,
-        "справка об исполнении: сцена построена — конверт лежит в очереди"
+        "proof of execution: the scene is built — the envelope sits in the queue"
     );
 
     // Replay under a DELIBERATELY impassable cost: if it reached the stamp —
@@ -89,11 +89,11 @@ fn a_replay_reaches_neither_the_stamp_nor_the_disk() {
         assert_eq!(
             outcome,
             IngestOutcome::Duplicate,
-            "повтор {i} обязан опознаться дедупом до оплаты"
+            "replay {i} must be recognized by dedup before payment"
         );
         replays += 1;
     }
-    assert_eq!(replays, 8, "рука исполнила 8 повторов");
+    assert_eq!(replays, 8, "the arm executed 8 replays");
 }
 
 /// Cost of one replay against a positive control.
@@ -121,12 +121,16 @@ fn cost_of_a_replay_vs_parsing_it() {
         let outcome =
             ingest_propagation_envelope(&store, &envelope, 1_001 + i as i64, policy(), &mut work);
         replay.push(t.elapsed());
-        assert_eq!(outcome, IngestOutcome::Duplicate, "рука исполнила повтор");
+        assert_eq!(
+            outcome,
+            IngestOutcome::Duplicate,
+            "the arm executed a replay"
+        );
 
         let t = Instant::now();
         let outer = parse_envelope_outer(&envelope);
         parse.push(t.elapsed());
-        assert!(outer.is_ok(), "рука исполнила разбор");
+        assert!(outer.is_ok(), "the arm executed the parse");
     }
     let (r, p) = (median(replay), median(parse));
     println!("MEASURE samples={SAMPLES} envelope={} B", envelope.len());
@@ -149,7 +153,7 @@ fn cost_of_a_replay_vs_parsing_it() {
         let t = Instant::now();
         let pkt = min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, &me);
         proof.push(t.elapsed());
-        assert_eq!(pkt.hops, 0, "рука исполнила подпись PROOF'а");
+        assert_eq!(pkt.hops, 0, "the arm executed the PROOF signature");
     }
     let pr = median(proof);
     let total = r + pr;

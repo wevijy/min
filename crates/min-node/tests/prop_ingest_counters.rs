@@ -166,7 +166,7 @@ impl Uploader {
                     break complete_initiated_link(&built.pending, &lp).expect("LP validates");
                 }
                 Ok(Some(_)) => continue,
-                Ok(None) => panic!("нода не ответила LinkProof"),
+                Ok(None) => panic!("the node did not answer with a LinkProof"),
                 Err(e) => panic!("recv LP: {e:?}"),
             }
         };
@@ -263,7 +263,7 @@ async fn every_ingest_entry_counts_stored_and_duplicate() {
     assert_eq!(
         ingest_of(&node.metrics.snapshot()),
         Ingest::default(),
-        "до заливки счётчики обязаны быть нулями"
+        "before the flood the counters must be zero"
     );
 
     let single = envelope("via-single-packet", true);
@@ -277,14 +277,14 @@ async fn every_ingest_entry_counts_stored_and_duplicate() {
     let seen = up.pump_until(&node, want).await;
     assert_eq!(
         seen, want,
-        "одиночный пакет: новый конверт не засчитан как Stored"
+        "single packet: a new envelope was not counted as Stored"
     );
     up.send_single(&node, &single).await;
     want.duplicate += 1;
     let seen = up.pump_until(&node, want).await;
     assert_eq!(
         seen, want,
-        "одиночный пакет: повтор не засчитан как Duplicate"
+        "single packet: a repeat was not counted as Duplicate"
     );
 
     // Entry 2: a link packet over the Link to the propagation destination.
@@ -293,23 +293,32 @@ async fn every_ingest_entry_counts_stored_and_duplicate() {
     let seen = up.pump_until(&node, want).await;
     assert_eq!(
         seen, want,
-        "link-пакет: новый конверт не засчитан как Stored"
+        "link packet: a new envelope was not counted as Stored"
     );
     up.send_link_packet(&link).await;
     want.duplicate += 1;
     let seen = up.pump_until(&node, want).await;
-    assert_eq!(seen, want, "link-пакет: повтор не засчитан как Duplicate");
+    assert_eq!(
+        seen, want,
+        "link packet: a repeat was not counted as Duplicate"
+    );
 
     // Entry 3: a Resource over the same Link — the path the uploader uses and, by
     // decision F9, the one the peer will use.
     up.start_resource(&resource, 1).await;
     want.stored += 1;
     let seen = up.pump_until(&node, want).await;
-    assert_eq!(seen, want, "Resource: новый конверт не засчитан как Stored");
+    assert_eq!(
+        seen, want,
+        "Resource: a new envelope was not counted as Stored"
+    );
     up.start_resource(&resource, 2).await;
     want.duplicate += 1;
     let seen = up.pump_until(&node, want).await;
-    assert_eq!(seen, want, "Resource: повтор не засчитан как Duplicate");
+    assert_eq!(
+        seen, want,
+        "Resource: a repeat was not counted as Duplicate"
+    );
 
     stop(node).await;
 }
@@ -331,7 +340,7 @@ async fn stamp_and_admission_refusals_have_their_own_counters() {
     let seen = up.pump_until(&open, want).await;
     assert_eq!(
         seen, want,
-        "неоплаченный конверт не засчитан как отказ по штампу"
+        "an unpaid envelope was not counted as a stamp refusal"
     );
     stop(open).await;
 
@@ -345,6 +354,9 @@ async fn stamp_and_admission_refusals_have_their_own_counters() {
         ..Ingest::default()
     };
     let seen = up.pump_until(&private, want).await;
-    assert_eq!(seen, want, "отказ по допуску не засчитан своим полем");
+    assert_eq!(
+        seen, want,
+        "an admission refusal was not counted in its own field"
+    );
     stop(private).await;
 }

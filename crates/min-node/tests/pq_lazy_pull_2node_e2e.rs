@@ -187,7 +187,7 @@ async fn run_lazy_pull_scene(
     seed_core_only(&store_a, &bob_pub, bob_dest_hash);
     assert!(
         store_a.known_dest_prekey(bob_dest_hash).unwrap().is_none(),
-        "стартовое состояние: офлайн пре-ключа Боба нет"
+        "starting state: Bob's offline pre-key is absent"
     );
 
     let cancel_a = CancellationToken::new();
@@ -234,20 +234,20 @@ async fn run_lazy_pull_scene(
             match eva_rx.recv().await {
                 Some(NodeEvent::PqBundleBound { dest_hash }) => break dest_hash,
                 Some(NodeEvent::PqBundleFailed { dest_hash, reason }) => panic!(
-                    "подтяжка провалилась для {}: {reason}",
+                    "the bundle pull for {} failed: {reason}",
                     hex::encode(dest_hash)
                 ),
                 Some(NodeEvent::SecureSessionEstablished { dest_hash, .. }) => panic!(
-                    "сессия с {} поднялась ДО проверки личности — гейт A4 не сработал",
+                    "the session with {} came up BEFORE the identity check — gate A4 did not fire",
                     hex::encode(dest_hash)
                 ),
                 Some(_) => continue,
-                None => panic!("события node-A закрылись до PqBundleBound"),
+                None => panic!("node-A events closed before PqBundleBound"),
             }
         }
     })
     .await
-    .expect("отправка обязана сама подтянуть PQ-бандл адресата");
+    .expect("the send itself must pull the recipient's PQ bundle");
     assert_eq!(bound, bob_dest_hash);
 
     // Recipient: the message arrived — so after the fetch the handshake came up on its own.
@@ -274,18 +274,18 @@ async fn run_lazy_pull_scene(
                     ..
                 }) => break (source_hash, content, verified),
                 Some(_) => continue,
-                None => panic!("события node-B закрылись до LxmfReceived"),
+                None => panic!("node-B events closed before LxmfReceived"),
             }
         }
     })
     .await
-    .expect("Боб должен получить сообщение после автоматической подтяжки");
-    assert_eq!(received.0, alice_dest_hash, "отправитель — Алиса");
+    .expect("Bob must receive the message after the automatic pull");
+    assert_eq!(received.0, alice_dest_hash, "the sender is Alice");
     assert_eq!(received.1, body);
     assert!(
         received.2,
-        "подпись Алисы проверена — значит Боб успел подтянуть её бандл ДО того, \
-         как принял сообщение (иначе SEC-5 срезал бы тело)"
+        "Alice's signature verified — so Bob pulled her bundle BEFORE \
+         accepting the message (otherwise SEC-5 would cut the body)"
     );
 
     // The letter arrived ⇒ Bob's part-B gate has already run (it sits on the part-A binding,
@@ -334,7 +334,7 @@ async fn run_lazy_pull_scene(
     );
     let reopened_a = Store::open(&a_db, None).unwrap();
     let row = reopened_a.known_dest_get(bob_dest_hash).unwrap().unwrap();
-    assert!(row.is_pq_bound(), "личность Боба проверена и сохранена");
+    assert!(row.is_pq_bound(), "Bob's identity verified and stored");
     assert_eq!(
         row.prekey,
         Some(min_store::known_dest::PeerPrekey {
@@ -342,7 +342,7 @@ async fn run_lazy_pull_scene(
             mlkem_ek: bob_spk.mlkem_ek.to_vec(),
             valid_until: bob_spk.valid_until,
         }),
-        "офлайн пре-ключ Боба сохранён — вход для PQ-конверта (P3-C)"
+        "Bob's offline pre-key is stored — input for the PQ envelope (P3-C)"
     );
 
     // Symmetry: the fetch worked on the answering side too, and nobody asked for it — the
@@ -352,7 +352,7 @@ async fn run_lazy_pull_scene(
     let row_b = reopened_b.known_dest_get(alice_dest_hash).unwrap().unwrap();
     assert!(
         row_b.is_pq_bound(),
-        "Боб проверил личность Алисы по её бандлу, а не по визитке"
+        "Bob verified Alice's identity from her bundle, not from the card"
     );
 
     // Reverse direction: Alice is the sender, her intent is fresh, and she has part B
@@ -362,7 +362,7 @@ async fn run_lazy_pull_scene(
         reopened_a
             .prekey_wanted_is_set(bob_dest_hash, min_store::now_ms(), PREKEY_WANTED_TTL_MS)
             .unwrap(),
-        "отправка — осознанное действие: намерение по адресату обязано быть отмечено"
+        "the send is a deliberate action: the intent toward the recipient must be recorded"
     );
 
     SceneOutcome {
@@ -389,13 +389,13 @@ async fn secure_send_to_core_only_peer_pulls_bundle_then_delivers() {
     let out = run_lazy_pull_scene("no-intent", None, false).await;
     assert!(
         !out.bob_stored_alice_prekey,
-        "отвечающий подтянул офлайн пре-ключ отправителя — 5003 Б за байты, \
-         которые он не прочтёт: гейт `prekey_wanted` не сработал"
+        "the responder pulled the sender's offline pre-key — 5003 B for bytes \
+         it will not read: the `prekey_wanted` gate did not fire"
     );
     assert!(!out.bob_prekey_bound_event);
     assert!(
         !out.bob_intent_alive,
-        "Боб только отвечал на входящее — намерения писать у него не возникало"
+        "Bob was only replying to an incoming message — he had no intent to write"
     );
 }
 
@@ -407,10 +407,10 @@ async fn responder_with_a_fresh_intent_pulls_part_b() {
     let out = run_lazy_pull_scene("fresh-intent", Some(0), false).await;
     assert!(
         out.bob_prekey_bound_event,
-        "свежее намерение обязано пропустить часть Б — иначе меряется не срок \
-         годности, а сломанный гейт"
+        "a fresh intent must skip part B — otherwise the measurement is of the broken \
+         gate, not of the freshness window"
     );
-    assert!(out.bob_stored_alice_prekey, "часть Б доехала и сохранена");
+    assert!(out.bob_stored_alice_prekey, "part B arrived and is stored");
     assert!(out.bob_intent_alive);
 }
 
@@ -425,12 +425,12 @@ async fn responder_intent_older_than_the_ttl_no_longer_pulls_part_b() {
     let out = run_lazy_pull_scene("stale-intent", Some(PREKEY_WANTED_TTL_MS + 1), false).await;
     assert!(
         !out.bob_prekey_bound_event,
-        "протухшее намерение всё ещё тянет часть Б — срок годности не применён"
+        "the expired intent still pulls part B — the freshness window was not applied"
     );
     assert!(!out.bob_stored_alice_prekey);
     assert!(
         !out.bob_intent_alive,
-        "отметка старше TTL обязана перестать считаться намерением"
+        "a mark older than the TTL must stop counting as an intent"
     );
 }
 
@@ -445,11 +445,11 @@ async fn responder_with_eager_prekey_config_pulls_part_b_without_any_intent() {
     let out = run_lazy_pull_scene("eager-no-intent", None, true).await;
     assert!(
         out.bob_prekey_bound_event,
-        "pq_bundle_eager_prekey обязан тянуть часть Б даже без отметки намерения"
+        "pq_bundle_eager_prekey must pull part B even without an intent mark"
     );
-    assert!(out.bob_stored_alice_prekey, "часть Б доехала и сохранена");
+    assert!(out.bob_stored_alice_prekey, "part B arrived and is stored");
     assert!(
         !out.bob_intent_alive,
-        "рычаг не должен сам заводить отметку намерения — он обходит гейт, не подделывает его"
+        "the lever must not create the intent mark itself — it bypasses the gate, it does not forge it"
     );
 }

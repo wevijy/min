@@ -58,7 +58,7 @@ fn reassemble(
             GuardOutcome::Pending => {}
         }
     }
-    out.expect("пакет собран целиком")
+    out.expect("the packet was assembled in full")
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn pq_link_full_pipeline_matching_base() {
     );
     let lr_wire = built.lr.to_bytes();
     // PQ-LR is larger than the MTU ⇒ it really fragments (ML-KEM EK 1568B).
-    assert!(lr_wire.len() > RNS_MTU, "PQ-LR должен превышать MTU");
+    assert!(lr_wire.len() > RNS_MTU, "the PQ-LR must exceed the MTU");
 
     // ── A2 anti-amplification: cookie round-trip BEFORE reassembly ──────────
     let ts = 1000u64;
@@ -86,26 +86,29 @@ fn pq_link_full_pipeline_matching_base() {
     // responder verifies the echoed cookie before committing the buffer
     assert!(
         cookie::verify(&COOKIE_SECRET, &init_src, &issued, ts, 5),
-        "валидный cookie должен пройти"
+        "a valid cookie must pass"
     );
     // a spoofed-source cookie will neither be obtained nor forged
     assert!(!cookie::verify(&COOKIE_SECRET, b"spoofed", &issued, ts, 5));
 
     // ── A1 fragmentation LR → A2 guard reassembly at the responder ──────────
     let lr_frags = fr.fragment(HS_ID, &lr_wire);
-    assert!(lr_frags.len() >= 4, "EK-LR ≈ 4 фрага при MTU 500");
+    assert!(lr_frags.len() >= 4, "EK-LR ≈ 4 fragments at MTU 500");
     let mut resp_guard = PreauthGuard::new();
     let lr_bytes = reassemble(&mut resp_guard, &lr_frags, init_addr, now);
-    assert_eq!(lr_bytes, lr_wire, "LR байт-в-байт после reassembly");
+    assert_eq!(lr_bytes, lr_wire, "LR byte-for-byte after reassembly");
     let lr = LinkRequest::from_bytes(&lr_bytes).expect("parse LR");
-    assert!(lr.initiator_mlkem_ek.is_some(), "reassembled LR несёт EK");
+    assert!(
+        lr.initiator_mlkem_ek.is_some(),
+        "the reassembled LR carries the EK"
+    );
 
     // ── Responder: PQ-handshake compute → PQ-LP + base ──────────────────
     let (lp, resp_base) = respond_pq_link(&lr, &responder).expect("respond_pq_link");
     let lp_wire = lp.to_bytes();
     assert!(
         lp_wire.len() > RNS_MTU,
-        "PQ-LP (CT 1568B) тоже фрагментируется"
+        "the PQ-LP (CT 1568B) is also fragmented"
     );
 
     // ── A1 fragmentation LP → A2 guard reassembly at the initiator ───────────
@@ -116,7 +119,7 @@ fn pq_link_full_pipeline_matching_base() {
     let lp_parsed = LinkProof::from_bytes(&lp_bytes).expect("parse LP");
     assert!(
         lp_parsed.responder_mlkem_ct.is_some(),
-        "reassembled LP несёт CT"
+        "the reassembled LP carries the CT"
     );
 
     // ── Initiator: verify signature-over-CT → finish → base ────────────────
@@ -126,7 +129,7 @@ fn pq_link_full_pipeline_matching_base() {
     assert_eq!(
         &init_base[..],
         &resp_base[..],
-        "initiator и responder выводят идентичный 64B session-base"
+        "initiator and responder derive an identical 64B session-base"
     );
 }
 

@@ -92,7 +92,7 @@ fn cfg_with(hex: Option<&str>) -> PropagationConfig {
 fn node_dest_hex_typo_is_logged_and_valid_stays_quiet() {
     let sink = capture();
     let good = "ab".repeat(ADDRESS_LEN);
-    assert_eq!(good.len(), ADDRESS_LEN * 2, "сцена: ровно та ширина");
+    assert_eq!(good.len(), ADDRESS_LEN * 2, "scene: exactly that width");
 
     // Arm 1: a non-hex character in the middle of a correctly sized string.
     sink.drain();
@@ -101,11 +101,11 @@ fn node_dest_hex_typo_is_logged_and_valid_stays_quiet() {
     let typo: String = typo.into_iter().collect();
     let verdict = cfg_with(Some(&typo)).node_dest();
     let lines = sink.matching();
-    assert!(verdict.is_none(), "разбор исполнен: не-hex ⇒ None");
+    assert!(verdict.is_none(), "parse executed: non-hex => None");
     assert_eq!(
         lines.len(),
         1,
-        "не-hex обязан кричать ровно один раз, увидено: {lines:?}"
+        "non-hex must complain exactly once, seen: {lines:?}"
     );
 
     // Arm 2: hex is valid, the width is wrong (one byte shorter).
@@ -113,38 +113,38 @@ fn node_dest_hex_typo_is_logged_and_valid_stays_quiet() {
     let short = &good[..good.len() - 2];
     let verdict = cfg_with(Some(short)).node_dest();
     let lines = sink.matching();
-    assert!(verdict.is_none(), "разбор исполнен: не та ширина ⇒ None");
+    assert!(verdict.is_none(), "parse executed: wrong width => None");
     assert_eq!(
         lines.len(),
         1,
-        "не та ширина обязана кричать ровно один раз, увидено: {lines:?}"
+        "wrong width must complain exactly once, seen: {lines:?}"
     );
     assert!(
         lines[0].contains(&format!("want={ADDRESS_LEN}")),
-        "строка обязана назвать ожидаемую ширину, увидено: {lines:?}"
+        "the line must name the expected width, seen: {lines:?}"
     );
     assert!(
         lines[0].contains(&format!("got={}", ADDRESS_LEN - 1)),
-        "строка обязана назвать полученную ширину, увидено: {lines:?}"
+        "the line must name the received width, seen: {lines:?}"
     );
 
     // Arm 3 (silence control): the field is unset — this is not an operator error.
     sink.drain();
     let verdict = cfg_with(None).node_dest();
-    assert!(verdict.is_none(), "разбор исполнен: поля нет ⇒ None");
+    assert!(verdict.is_none(), "parse executed: field absent => None");
     assert!(
         sink.matching().is_empty(),
-        "незаданное поле обязано молчать, увидено: {:?}",
+        "an unset field must stay silent, seen: {:?}",
         sink.matching()
     );
 
     // Arm 4 (silence control): a valid address — also without a line.
     sink.drain();
     let verdict = cfg_with(Some(&good)).node_dest();
-    assert!(verdict.is_some(), "разбор исполнен: валидный hex ⇒ Some");
+    assert!(verdict.is_some(), "parse executed: valid hex => Some");
     assert!(
         sink.matching().is_empty(),
-        "валидный адрес обязан молчать, увидено: {:?}",
+        "a valid address must stay silent, seen: {:?}",
         sink.matching()
     );
 }

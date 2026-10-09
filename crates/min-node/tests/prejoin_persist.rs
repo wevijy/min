@@ -103,10 +103,7 @@ async fn bob_answers_kp_request(
         &mut Default::default(),
     )
     .await;
-    assert!(
-        handled,
-        "kp_req обязан быть поглощён group-meta обработчиком"
-    );
+    assert!(handled, "kp_req must be absorbed by the group-meta handler");
 
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: we count MESSAGES, not
     // frames. kp_resp carries a KeyPackage and exceeds `ORIGINATOR_WIRE_MAX`,
@@ -116,14 +113,14 @@ async fn bob_answers_kp_request(
     // undelivered part.
     let msgs =
         common::group_meta_messages(&transport.broadcasts.lock().unwrap(), alice, &bob.public());
-    assert_eq!(msgs.len(), 1, "ровно один kp_resp в эфир");
+    assert_eq!(msgs.len(), 1, "exactly one kp_resp on the air");
 
     // The same KeyPackage bytes that went out in kp_resp: a repeat from the SAME
     // source mints nothing and returns the one already issued (`KP-REQ-NO-RATE-LIMIT`).
     // Decrypting kp_resp for their sake would be costlier and more fragile.
     bob_reg
         .handle_kp_request(bob, lxmf_dest(alice), min_node::Clock::real().unix_ms_i64())
-        .expect("повтор отдаёт уже выданный KeyPackage")
+        .expect("a repeat returns the KeyPackage already issued")
 }
 
 #[tokio::test]
@@ -159,20 +156,20 @@ async fn prejoin_identity_survives_restart() {
 
     let joined = bob_reg
         .handle_welcome(&bob, &out.welcome_bytes, None, &mut bob_store)
-        .expect("приглашение обязано пережить рестарт приглашённого");
+        .expect("the invite must survive the invitee's restart");
     assert_eq!(joined.group_id, gid);
 
     // Joined — so it must be able to read. "A member that decrypts nothing"
     // here would be the same silent outcome that the test was written for.
     let ct = alice_reg
         .session_mut(&gid)
-        .expect("сессия Алисы")
+        .expect("Alice's session")
         .encrypt(b"hello")
         .expect("encrypt");
     assert_eq!(
         bob_reg
             .session_mut(&gid)
-            .expect("сессия Боба")
+            .expect("Bob's session")
             .decrypt(&ct)
             .expect("decrypt"),
         b"hello"
@@ -192,14 +189,14 @@ async fn kp_request_writes_a_versioned_snapshot() {
 
     assert!(
         bob_store.group_prejoin_load(&key).expect("load").is_none(),
-        "до первого kp_req писать нечего — identity создаётся лениво"
+        "before the first kp_req there is nothing to write — the identity is created lazily"
     );
 
     bob_answers_kp_request(&bob, &mut bob_reg, &mut bob_store, &alice).await;
     let first = bob_store
         .group_prejoin_load(&key)
         .expect("load")
-        .expect("снимок обязан лечь");
+        .expect("the snapshot must land");
     assert_eq!(first.version, 1);
 
     // A second source ⇒ a new KeyPackage ⇒ a new snapshot version. A repeat from the same
@@ -211,10 +208,10 @@ async fn kp_request_writes_a_versioned_snapshot() {
         bob_store
             .group_prejoin_load(&key)
             .expect("load")
-            .expect("снимок")
+            .expect("snapshot")
             .version,
         2,
-        "каждая выдача приватного материала обязана двигать version"
+        "every issue of private material must advance the version"
     );
 }
 
@@ -236,11 +233,11 @@ async fn kp_request_survives_locked_dek() {
     let kp = bob_answers_kp_request(&bob, &mut bob_reg, &mut bob_store, &alice).await;
     assert!(
         !kp.is_empty(),
-        "запертый DEK не имеет права отменить выдачу KeyPackage'а"
+        "a locked DEK must not be allowed to cancel a KeyPackage issue"
     );
     assert_eq!(
         bob_reg.pending_keypackage_count(),
         1,
-        "RAM остаётся авторитетным источником при запертом store'е"
+        "RAM remains the authoritative source while the store is locked"
     );
 }
