@@ -15,9 +15,9 @@ package org.min.android
  *   Case is preserved — for case-insensitivity checks.
  */
 internal fun addrHex(pattern: String = "0123456789abcdef"): String {
-    require(pattern.isNotEmpty()) { "pattern пуст" }
+    require(pattern.isNotEmpty()) { "pattern is empty" }
     require(pattern.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
-        "pattern не hex: $pattern"
+        "pattern is not hex: $pattern"
     }
     val sb = StringBuilder(AddressWidth.HEX_CHARS + pattern.length)
     while (sb.length < AddressWidth.HEX_CHARS) sb.append(pattern)

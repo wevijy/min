@@ -164,7 +164,7 @@ class BleChallengeStateMachineTest {
         val response = fakeSign(secret, FIXED_NONCE) + stranger.edPub + stranger.xPub + ByteArray(BleChallengeStateMachine.NONCE_LEN)
         val result = sm.centralOnResponse(PEER_ADDR, response)
         assertEquals(BleChallengeStateMachine.AuthResult.Ok(addressVerified = false), result)
-        assertTrue("незнакомец должен пройти, а не быть отвергнут", sm.centralIsAuthed(PEER_ADDR))
+        assertTrue("a stranger must pass, not be rejected", sm.centralIsAuthed(PEER_ADDR))
     }
 
     @Test
@@ -235,11 +235,11 @@ class BleChallengeStateMachineTest {
         assertArrayEquals(FIXED_NONCE, payload.copyOfRange(128, 160))
 
         assertFalse(
-            "central ещё ничего не доказал — не Authed",
+            "central has not proven anything yet — not Authed",
             sm.peripheralIsAuthed(PEER_ADDR),
         )
         assertEquals(
-            "data-chunk всё ещё drop",
+            "data-chunk is still dropped",
             BleChallengeStateMachine.PeripheralIngestDecision.Drop,
             sm.peripheralOnDataChunk(PEER_ADDR),
         )
@@ -294,7 +294,7 @@ class BleChallengeStateMachineTest {
         assertTrue(result is BleChallengeStateMachine.AuthResult.Reject)
         assertFalse(sm.peripheralIsAuthed(PEER_ADDR))
         assertEquals(
-            "reject останавливает data-путь",
+            "reject stops the data path",
             BleChallengeStateMachine.PeripheralIngestDecision.Drop,
             sm.peripheralOnDataChunk(PEER_ADDR),
         )
@@ -315,7 +315,7 @@ class BleChallengeStateMachineTest {
         val proof = fakeSign(secret, peerNonce) + stranger.edPub + stranger.xPub
         val result = sm.peripheralOnPeerProof(PEER_ADDR, proof)
         assertEquals(BleChallengeStateMachine.AuthResult.Ok(addressVerified = false), result)
-        assertTrue("незнакомец проходит — права визитки", sm.peripheralIsAuthed(PEER_ADDR))
+        assertTrue("a stranger passes — card rights", sm.peripheralIsAuthed(PEER_ADDR))
     }
 
     @Test
@@ -382,7 +382,7 @@ class BleChallengeStateMachineTest {
         val combined = peripheralFsm.peripheralOnChallenge(PEER_ADDR, centralNonce)
         assertTrue(combined is BleChallengeStateMachine.ChallengeOutcome.Respond)
         val combinedPayload = (combined as BleChallengeStateMachine.ChallengeOutcome.Respond).payload
-        assertFalse("peripheral ещё не Authed", peripheralFsm.peripheralIsAuthed(PEER_ADDR))
+        assertFalse("peripheral is not Authed yet", peripheralFsm.peripheralIsAuthed(PEER_ADDR))
 
         // central: processes the combined AUTH_RESPONSE.
         val centralResult = centralFsm.centralOnResponse(PEER_ADDR, combinedPayload)
@@ -403,7 +403,7 @@ class BleChallengeStateMachineTest {
             BleChallengeStateMachine.AuthResult.Ok(addressVerified = false),
             peripheralResult,
         )
-        assertTrue("обе стороны Authed", peripheralFsm.peripheralIsAuthed(PEER_ADDR))
+        assertTrue("both sides Authed", peripheralFsm.peripheralIsAuthed(PEER_ADDR))
 
         // Data path open on both sides, attributed to the correct id.
         val fwd = peripheralFsm.peripheralOnDataChunk(PEER_ADDR)
@@ -491,11 +491,11 @@ class BleChallengeStateMachineTest {
         sm.centralOnIdentityClaimed(impostorLink, peer.idHashHex)
 
         assertTrue(
-            "проверенный пир обязан остаться Authed на своём линке",
+            "a verified peer must stay Authed on its own link",
             sm.centralIsAuthed(victimLink),
         )
         assertEquals(peer.idHashHex, sm.centralAuthedPeer(victimLink))
-        assertFalse("линк самозванца пока не аутентифицирован", sm.centralIsAuthed(impostorLink))
+        assertFalse("the impostor's link is not authenticated yet", sm.centralIsAuthed(impostorLink))
         assertNull(sm.centralAuthedPeer(impostorLink))
 
         // And the impostor's disconnect does not take the victim's state away.

@@ -56,7 +56,7 @@ class MinCardApduTest {
         val full = MinCardApdu.selectApdu()
         for (cut in 0 until 5 + MinCardApdu.AID.size) {
             assertFalse(
-                "префикс длины $cut принят за SELECT",
+                "length prefix $cut accepted as SELECT",
                 MinCardApdu.isSelectOurAid(full.copyOfRange(0, cut)),
             )
         }
@@ -91,7 +91,7 @@ class MinCardApduTest {
         } catch (e: IllegalArgumentException) {
             thrown = true
         }
-        assertTrue("индекс > 0xFFFF обязан отвергаться, а не молча обрезаться", thrown)
+        assertTrue("index > 0xFFFF must be rejected, not silently truncated", thrown)
     }
 
     // -- Header ----------------------------------------------------------
@@ -187,7 +187,7 @@ class MinCardApduTest {
             for (i in 0 until MinCardApdu.chunkCount(size)) {
                 out.addAll(MinCardApdu.chunkOf(card, i)!!.toList())
             }
-            assertArrayEquals("склейка размера $size", card, out.toByteArray())
+            assertArrayEquals("size reassembly $size", card, out.toByteArray())
         }
     }
 

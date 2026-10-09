@@ -48,19 +48,19 @@ class CardArmLifecycleTest {
 
     @Test
     fun the_holder_starts_disarmed_and_disarm_actually_clears_the_card() {
-        assertFalse("дефолт — не отдавать", MinCardHolder.isArmed)
+        assertFalse("default — do not hand out", MinCardHolder.isArmed)
         assertNull(MinCardHolder.armedCard())
 
         val card = byteArrayOf(0x4D, 0x49, 0x4E, 0x01)
         MinCardHolder.arm(card)
-        assertTrue("взведён", MinCardHolder.isArmed)
+        assertTrue("armed", MinCardHolder.isArmed)
         assertArrayEquals(card, MinCardHolder.armedCard())
 
         MinCardHolder.disarm()
         // Proof of execution: the path "armed → disarmed" was traversed in full, not
         // "did not fail" — both states were read by the instrument.
-        assertFalse("после disarm раздача обязана прекратиться", MinCardHolder.isArmed)
-        assertNull("SELECT после disarm обязан получить отказ, а не байты", MinCardHolder.armedCard())
+        assertFalse("after disarm, handing out must stop", MinCardHolder.isArmed)
+        assertNull("SELECT after disarm must get a refusal, not bytes", MinCardHolder.armedCard())
     }
 
     // ── Source text: who calls disarm and when ──────────────────────────
@@ -137,9 +137,9 @@ class CardArmLifecycleTest {
         }
         // The count of the examined: both zero handlers and zero `disarm` sites
         // read as "the template does not know the shape", not as "there are no violations".
-        assertEquals("обработчики onStop с неразобранным телом", 0, unparsed)
-        assertTrue("не найдено ни одного ON_STOP процесса — шаблон устарел", found.isNotEmpty())
-        assertTrue("не найдено ни одного вызова $disarmCall — шаблон устарел", disarmSites > 0)
+        assertEquals("onStop handlers with an unparsed body", 0, unparsed)
+        assertTrue("no ON_STOP process found — the template is outdated", found.isNotEmpty())
+        assertTrue("no call to $disarmCall found — the template is outdated", disarmSites > 0)
     }
 
     @Test
@@ -154,7 +154,7 @@ class CardArmLifecycleTest {
                 .contains("ProcessLifecycleOwner.get().lifecycle.addObserver(")
         }.map { it.where }
         assertEquals(
-            "наблюдатель onStop не на ProcessLifecycleOwner — момент срабатывания другой: $offenders",
+            "onStop observer is not on ProcessLifecycleOwner — the trigger moment differs: $offenders",
             emptyList<String>(),
             offenders,
         )
@@ -171,9 +171,9 @@ class CardArmLifecycleTest {
             if (!direct && !viaHelper) offenders += h.where
         }
         assertEquals(
-            "уход процесса в фон не снимает раздачу визитки: телефон под замком " +
-                "продолжит отдавать её скрытому ридеру " +
-                "(рассмотрено обработчиков: ${found.size}): $offenders",
+            "the process going to the background does not stop card handing out: the phone is locked " +
+                "will keep handing it to a hidden reader " +
+                "(handlers examined: ${found.size}): $offenders",
             emptyList<String>(),
             offenders,
         )
@@ -201,7 +201,7 @@ class CardArmLifecycleTest {
             },
             inForeground = { foreground },
         )
-        assertFalse("сборка закончилась в фоне — взводить нельзя", armed)
+        assertFalse("the build finished in the background — must not arm", armed)
         assertFalse(MinCardHolder.isArmed)
     }
 
@@ -232,7 +232,7 @@ class CardArmLifecycleTest {
                 offenders += "${MainSourceTree.relative(file)}:${MainSourceTree.lineAt(text, m.range.first)}"
             }
         }
-        assertTrue("прочитано файлов: $files — дерево не найдено", files > 50)
-        assertEquals("визитку взводят в обход armAfter (файлов: $files)", emptyList<String>(), offenders)
+        assertTrue("files read: $files — tree not found", files > 50)
+        assertEquals("the card is armed bypassing armAfter (files: $files)", emptyList<String>(), offenders)
     }
 }

@@ -36,7 +36,7 @@ class SealedPrefsDisciplineTest {
         )
         val root = candidates.firstOrNull { it.isDirectory }
         assertTrue(
-            "не найден каталог исходников (cwd=${File(".").absolutePath}) — прибор сломан",
+            "source directory not found (cwd=${File(".").absolutePath}) — the probe is broken",
             root != null,
         )
         return root!!.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
@@ -46,7 +46,7 @@ class SealedPrefsDisciplineTest {
     fun every_anonymous_contact_prefs_is_wrapped_in_the_sealing_decorator() {
         val anonymous = Regex("""object\s*:\s*ContactPrefs""")
         val files = mainSources()
-        assertTrue("исходников не видно вовсе", files.size > 50)
+        assertTrue("no sources visible at all", files.size > 50)
 
         var sites = 0
         val unwrapped = mutableListOf<String>()
@@ -66,8 +66,8 @@ class SealedPrefsDisciplineTest {
         // The count of what was examined: zero sites would mean "the template does not know the
         // shape",
         // not "there are no violations".
-        assertTrue("не найдено ни одного потребителя ContactPrefs — шаблон устарел", sites > 0)
-        assertEquals("сырой потребитель ContactPrefs (значения лягут на диск открытым текстом): $unwrapped", emptyList<String>(), unwrapped)
+        assertTrue("no ContactPrefs consumer found — the template is outdated", sites > 0)
+        assertEquals("raw ContactPrefs consumer (values would land on disk as plaintext): $unwrapped", emptyList<String>(), unwrapped)
     }
 
     @Test
@@ -102,10 +102,10 @@ class SealedPrefsDisciplineTest {
         // The count of what was examined: zero declarations would mean "the template does not know
         // the
         // shape", not "there are no implementations".
-        assertTrue("не разобрано ни одного объявления — шаблон устарел", declarations > 20)
+        assertTrue("no declarations parsed — the template is outdated", declarations > 20)
         assertEquals(
-            "новая именованная реализация ContactPrefs (разобрано объявлений: $declarations): " +
-                "обёрнута ли она — проверь и внеси сюда",
+            "new named implementation of ContactPrefs (declarations parsed: $declarations): " +
+                "check whether it is wrapped and add it here",
             setOf("SealingContactPrefs"),
             found,
         )
@@ -128,7 +128,7 @@ class SealedPrefsDisciplineTest {
         val names = Regex("""KEY_\w+""").findAll(block).map { it.value }.toList()
         // Counter of what was considered: an empty list means the parser lost
         // the declaration, not that there is nothing to guard.
-        assertEquals("SEALED_PREF_KEYS не разобран: $names", 6, names.size)
+        assertEquals("SEALED_PREF_KEYS not parsed: $names", 6, names.size)
 
         val raw = Regex(
             """\.(?:getString|putString)\(\s*(?:MinApp\.)?(?:${names.joinToString("|")})\s*,""",
@@ -141,6 +141,6 @@ class SealedPrefsDisciplineTest {
                 hits += "${file.path}:$line"
             }
         }
-        assertEquals("сырое обращение к запечатанному ключу: $hits", emptyList<String>(), hits)
+        assertEquals("raw access to a sealed key: $hits", emptyList<String>(), hits)
     }
 }
