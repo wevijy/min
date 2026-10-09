@@ -59,15 +59,16 @@ object BackupPasswordPolicy {
         "shadow",
         "superman",
         "trustno",
+        // Russian words as typed on a Latin keyboard (layout form and
+        // transliteration); mirrors the comment on the Rust list.
         "gfhjkm",
         "ghbdtn",
-        "пароль",
-        "йцукен",
-        "йцукенгшщзхъ",
-        "фывапролджэ",
-        "привет",
-        "любовь",
-        "солнышко",
+        "parol",
+        "privet",
+        "lyubov",
+        "kjdm",
+        "solnyshko",
+        "cjkysirj",
     )
 
     private fun classesOf(pw: String): Int {

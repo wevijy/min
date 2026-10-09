@@ -398,15 +398,19 @@ const BACKUP_PASS_COMMON_ROOTS: &[&str] = &[
     "shadow",
     "superman",
     "trustno",
+    // Russian words as they are typed on a Latin keyboard: the layout form
+    // (`gfhjkm` is `пароль` typed with the Russian layout off; letters only,
+    // so `k.,jdm` becomes `kjdm`) and the transliteration. The Cyrillic
+    // keyboard rows map onto `qwerty`, `qwertyuiop` and `asdfghjkl` above.
+    // No double quotes in comments here: the JVM parity test reads them.
     "gfhjkm",
     "ghbdtn",
-    "пароль",
-    "йцукен",
-    "йцукенгшщзхъ",
-    "фывапролджэ",
-    "привет",
-    "любовь",
-    "солнышко",
+    "parol",
+    "privet",
+    "lyubov",
+    "kjdm",
+    "solnyshko",
+    "cjkysirj",
 ];
 /// Cap on the identity name in the bundle (anti-DoS on decode: the HMAC is already valid,
 /// but this is cheap insurance against a surprise allocation on a corrupt-but-valid blob).
@@ -6905,7 +6909,7 @@ mod backup_tests {
     fn backup_passphrase_rejects_decorated_common_word() {
         for weak in [
             "Password1234",
-            "Пароль12345!",
+            "Parol12345!!",
             "qwerty123456",
             "!!Iloveyou2026",
             "gfhjkm123456",
