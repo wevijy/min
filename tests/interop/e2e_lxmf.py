@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""End-to-end stack-уровень: Rust Alice строит LXMF→Token→DataPacket, Python Bob
-парсит DataPacket → decrypt → парсит LXMF → verify Ed25519. Без сетевого слоя.
+"""End-to-end stack-level: Rust Alice builds LXMF→Token→DataPacket, Python Bob
+parses the DataPacket → decrypts → parses LXMF → verifies Ed25519. No network layer.
 
-Это покрывает все слои Шага 2 (LXMF + Token + DataPacket) без зависимости от
-forwarding-поведения rnsd. Path-routing через relay — Шаг 3 (Link layer).
+This covers all layers of Step 2 (LXMF + Token + DataPacket) without dependence on
+the forwarding behaviour of rnsd. Path routing via a relay is Step 3 (Link layer).
 
-E2E через rnsd-as-relay не работает: даже reference RNS client'ы не получают
-data-пакеты ретранслированные между TCPClientInterface'ами в этой конфигурации.
+E2E via rnsd-as-relay does not work: even reference RNS clients do not receive
+data packets relayed between TCPClientInterfaces in this configuration.
 """
 
 from __future__ import annotations
@@ -31,13 +31,13 @@ def run_rust(*args: str) -> dict[str, str]:
 
 
 def main() -> int:
-    # 1. Создать Bob identity (recipient) на Python-стороне.
+    # 1. Create the Bob identity (recipient) on the Python side.
     bob_prv = os.urandom(64)
     bob = RNS.Identity(create_keys=False)
     bob.load_private_key(bob_prv)
     bob_dest = RNS.Destination.hash(bob, "lxmf", "delivery")
 
-    # 2. Rust строит DataPacket с зашифрованным envelope для Bob.
+    # 2. Rust builds a DataPacket with the encrypted envelope for Bob.
     plaintext = (
         "Это полный e2e: Rust LXMF → Token → DataPacket → Python decrypt".encode("utf-8")
     )
@@ -49,7 +49,7 @@ def main() -> int:
     )
     wire = bytes.fromhex(rs["packet_bytes_hex"])
 
-    # 3. Python парсит DataPacket header и decrypt envelope как Bob.
+    # 3. Python parses the DataPacket header and decrypts the envelope as Bob.
     assert wire[0] == 0x00, f"expected DATA flag 0x00, got 0x{wire[0]:02x}"
     rust_dest = bytes.fromhex(rs["destination_hash_hex"])
     assert rust_dest == bob_dest, f"dest mismatch rust={rust_dest.hex()} expected={bob_dest.hex()}"

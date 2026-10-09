@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Сверка LINK_REQUEST-bytes из Rust min-packet с reference python-rns 1.2.5.
+"""Check LINK_REQUEST bytes from Rust min-packet against reference python-rns 1.2.5.
 
-Принимает на stdin вывод `cargo run -p min-packet --example dump_link_request` (KEY=VALUE).
-Параметры (dest_hash, x25519_pub, ed25519_pub, наличие signalling_bytes) фиксированы
-вызывающей стороной; Python воспроизводит ожидаемые wire-bytes напрямую по спецификации
-RNS.Link / RNS.Packet и сверяет byte-for-byte + link_id.
+Takes on stdin the output of `cargo run -p min-packet --example dump_link_request` (KEY=VALUE).
+Parameters (dest_hash, x25519_pub, ed25519_pub, presence of signalling_bytes) are fixed
+by the caller; Python reproduces the expected wire bytes directly from the RNS.Link / RNS.Packet
+specification and checks byte-for-byte + link_id.
 
-Запуск:
+Run:
     PYTHON_RNS_VENV/bin/python verify_link_request.py < dump.txt
 """
 
@@ -66,7 +66,7 @@ def main() -> int:
         return 1
 
     # link_id = truncated_hash(masked_flags(1) + dest(16) + ctx(1) + x25519_pub(32) + ed25519_pub(32))
-    # signalling из hashable_part обрезается (Link.link_id_from_lr_packet).
+    # signalling is trimmed from hashable_part (Link.link_id_from_lr_packet).
     masked_flags = bytes([flags & 0x0F])
     hashable = masked_flags + dest + bytes([context]) + xpub + edpub
     rns_link_id = RNS.Identity.truncated_hash(hashable)

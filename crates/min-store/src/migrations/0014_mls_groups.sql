@@ -1,22 +1,22 @@
 -- GROUP-FS F0.5: per-group MLS-state snapshot.
 --
--- Отличие от `mls_state` (per-credential): группа адресуется `group_id` и
--- содержит epoch + previous_membership-флаг для UX-различения rejoin vs
--- fresh-join (F11). Один identity может быть в N группах ⇒ нужна отдельная
--- таблица, а не композитный ключ поверх `mls_state`.
+-- Difference from `mls_state` (per-credential): a group is addressed by `group_id` and
+-- contains the epoch and a previous_membership flag for UX distinction of rejoin vs
+-- fresh-join (F11). One identity may be in N groups ⇒ a separate
+-- table is needed, not a composite key on top of `mls_state`.
 --
--- `blob` = sealed bytes of `min-ratchet::Session::snapshot()` под Tier-2
--- device-DEK + HKDF domain `min-ratchet-group-state-v1` (отделён доменом
--- от `mls_state` MLS_STATE_DOMAIN; компрометация одного blob'а не даёт
--- прочитать другой даже на том же DEK).
+-- `blob` = bytes sealed under `min-ratchet::Session::snapshot()` under Tier-2
+-- device-DEK + HKDF domain `min-ratchet-group-state-v1` (separated by domain
+-- from `mls_state` MLS_STATE_DOMAIN; compromise of one blob does not allow
+-- reading another even under the same DEK).
 --
--- `version` — monotonic CAS counter (rollback-detect, как в mls_state).
+-- `version` — monotonic CAS counter (rollback-detect, as in mls_state).
 --
--- `epoch` — денормализован для быстрых query без unseal'а blob'а
--- (например, «есть ли в группе свежее состояние чем epoch=N?»).
+-- `epoch` — denormalized for fast queries without unsealing the blob
+-- (e.g. "is there fresher state in the group than epoch=N?").
 --
--- `previous_membership` — 0=fresh-join (никогда не был в группе),
--- 1=ушёл/исключили (нужна rejoin-метка в UI при следующем Welcome).
+-- `previous_membership` — 0=fresh-join (never was in the group),
+-- 1=left/removed (a rejoin label is needed in the UI on the next Welcome).
 CREATE TABLE IF NOT EXISTS mls_groups (
     group_id            BLOB    PRIMARY KEY,
     credential_pk       BLOB    NOT NULL,

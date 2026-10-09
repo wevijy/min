@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""ResourceAdvertisement golden-vector generator — авторитетный
-ground-truth из РЕАЛЬНОГО установленного python-rns (1.2.5+).
-RNS-Шаг RES slice R1 — wire-codec cross-test fixture (keystone).
+"""ResourceAdvertisement golden-vector generator — the authoritative
+ground truth from the REAL installed python-rns (1.2.5+).
+RNS-Step RES slice R1 — wire-codec cross-test fixture (keystone).
 
-`ResourceAdvertisement.pack(segment)` = `umsgpack.packb(dict)` с
-ключами в порядке вставки `t,d,n,h,r,o,i,l,q,f,m` (umsgpack пакует
-`dict.items()` как есть → порядок критичен для byte-exact). Flag-byte
+`ResourceAdvertisement.pack(segment)` = `umsgpack.packb(dict)` with
+keys in insertion order `t,d,n,h,r,o,i,l,q,f,m` (umsgpack packs
+`dict.items()` as is → the order is critical for byte-exact). Flag-byte
 `f = x<<5 | p<<4 | u<<3 | s<<2 | c<<1 | e` (`Resource.py:1307`),
-u/p выводятся из request_id+is_response.
+u/p are derived from request_id+is_response.
 
-Скрипт — репродуцируемый авторитет; JSON-вывод — фиксированный
-golden, против которого Rust `min-packet::resource` cross-тестится
-byte-exact (проектный wire red-line; урок SEC-2: self-consistent
-Rust-тестов мало).
+The script is the reproducible authority; the JSON output is a fixed
+golden against which the Rust `min-packet::resource` cross-tests
+byte-exact (project wire red-line; lesson of SEC-2: self-consistent
+Rust tests are not enough).
 
-Запуск: ~/.local/share/uv/tools/rns/bin/python \
+Run: ~/.local/share/uv/tools/rns/bin/python \
    tests/interop/gen_resource_vectors.py > tests/interop/resource_vectors.json
 """
 import json
@@ -28,9 +28,9 @@ from RNS.vendor import umsgpack
 
 
 def wire_vec(name, t, d, n, h, r, o, i, l, q, f, m, segment=0):
-    """Прямой контроль полей: `ResourceAdvertisement()` (resource=None
-    ⇒ __init__ ничего не ставит), set полей, pack(segment). Изолирует
-    umsgpack-структуру (int-пороги, q None/bytes, hashmap-нарезка)."""
+    """Direct field check: `ResourceAdvertisement()` (resource=None
+        ⇒ __init__ sets nothing), set fields, pack(segment). Isolates the
+        umsgpack structure (int thresholds, q None/bytes, hashmap slicing)."""
     adv = ResourceAdvertisement()
     adv.t, adv.d, adv.n = t, d, n
     adv.h, adv.r, adv.o = h, r, o
@@ -51,8 +51,8 @@ def wire_vec(name, t, d, n, h, r, o, i, l, q, f, m, segment=0):
 
 
 def flag_vec(name, e, c, s, x, request_id, is_response):
-    """Реальный путь `__init__(resource=...)`: проверяет композицию
-    `f` (incl. u/p из request_id+is_response) + pack + round-trip."""
+    """The real `__init__(resource=...)` path: checks the composition
+        `f` (incl. u/p from request_id+is_response) + pack + round-trip."""
     n = 2
     m = bytes(range(n * 4))
     res = types.SimpleNamespace(
@@ -99,7 +99,7 @@ def req_vec(name, exhausted, last_map_hash, hash32, requested):
 
 
 def hmu_vec(name, hash32, segment, hashmap):
-    """RESOURCE_HMU payload (`Resource.py:1055-1056`) — РЕАЛЬНЫЙ
+    """RESOURCE_HMU payload (`Resource.py:1055-1056`) — the REAL
     `RNS.vendor.umsgpack.packb([segment, hashmap])`."""
     raw = hash32 + umsgpack.packb([segment, hashmap])
     return {
@@ -113,7 +113,7 @@ def hmu_vec(name, hash32, segment, hashmap):
 
 def hash_vec(name, data, random_hash):
     """Resource hash-algo (`Resource.py:441-443,505-506,755`) —
-    РЕАЛЬНЫЙ `RNS.Identity`."""
+        REAL `RNS.Identity`."""
     rhash = RNS.Identity.full_hash(data + random_hash)
     return {
         "name": name,
@@ -133,7 +133,7 @@ if __name__ == "__main__":
     q16 = bytes([0x10 + i for i in range(16)])
     HML = ResourceAdvertisement.HASHMAP_MAX_LEN  # 74 (anchor verify)
 
-    # Multi-segment hashmap: n=80 > HML=74. m = 80*4 байт.
+    # Multi-segment hashmap: n=80 > HML=74. m = 80*4 bytes.
     n_big = HML + 6
     m_big = bytes([i & 0xFF for i in range(n_big * 4)])
 
@@ -148,7 +148,7 @@ if __name__ == "__main__":
         "adv_overhead": ResourceAdvertisement.OVERHEAD,
         "collision_guard_size": ResourceAdvertisement.COLLISION_GUARD_SIZE,
         "wire": [
-            # int-пороги umsgpack: fixint / 0xcc / 0xcd / 0xce / 0xcf
+            # int thresholds of umsgpack: fixint / 0xcc / 0xcd / 0xce / 0xcf
             wire_vec("small_fixint", 1, 2, 0, b"", b"", b"", 1, 1, None, 1, b""),
             wire_vec("u8_u16_boundary", 200, 300, 5, h32, r4, o32, 1, 1,
                      None, 0b101010, bytes(range(20))),
@@ -174,7 +174,7 @@ if __name__ == "__main__":
         ],
         "req": [
             req_vec("not_exhausted", 0x00, None, h32,
-                    bytes(range(8))),  # 2 map-hash'а
+                    bytes(range(8))),  # 2 map hashes
             req_vec("exhausted", 0xFF, r4, h32, bytes(range(12))),
             req_vec("empty_requested", 0x00, None, h32, b""),
         ],

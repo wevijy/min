@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Channel/Buffer golden-vector generator — авторитетный ground-truth из
-РЕАЛЬНОГО установленного python-rns (1.2.5+). RNS-Шаг C2 (Channel/Buffer)
+"""Channel/Buffer golden-vector generator — the authoritative ground truth from
+the REAL installed python-rns (1.2.5+). RNS-Step C2 (Channel/Buffer)
 slice S1 — wire-codec cross-test fixture.
 
-Framing транскрибирован байт-в-байт из реального источника:
+Framing transcribed byte-for-byte from the real source:
   * `RNS/Channel.py::Envelope.pack` (≈:196) —
         `struct.pack(">HHH", MSGTYPE, sequence, len(data)) + data`
   * `RNS/Buffer.py::StreamDataMessage.pack` (:84-85) —
         `struct.pack(">H", stream_id&0x3fff | eof?0x8000 | comp?0x4000) + data`
 
-Скрипт — репродуцируемый авторитет; JSON-вывод — фиксированный golden,
-против которого Rust `min-packet::channel` cross-тестится byte-exact
-(проектный wire red-line; урок SEC-2: self-consistent Rust-тестов мало).
+The script is a reproducible authority; the JSON output is a fixed golden,
+against which the Rust `min-packet::channel` is cross-tested byte-exact
+(project wire red-line; lesson of SEC-2: self-consistent Rust tests are not enough).
 
-bz2-(де)компрессия StreamDataMessage НЕ покрывается S1 (Buffer-слой S4) —
-`StreamDataMessage.pack` сам НЕ жмёт (компрессия в RawChannelWriter.write),
-так что эти векторы валидны как чистый framing.
+bz2 (de)compression of StreamDataMessage is NOT covered by S1 (Buffer layer S4) —
+`StreamDataMessage.pack` itself does NOT compress (compression is in RawChannelWriter.write),
+so these vectors are valid as pure framing.
 
-Запуск: ~/.local/share/uv/tools/rns/bin/python \
+Run: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_channel_vectors.py > tests/interop/channel_vectors.json
 """
 import json
@@ -30,8 +30,8 @@ from RNS.Buffer import StreamDataMessage
 
 
 class RawMsg(MessageBase):
-    """Минимальный MessageBase: фиксированный MSGTYPE + identity-pack —
-    изолирует Envelope-framing от семантики конкретного сообщения."""
+    """Minimal MessageBase: a fixed MSGTYPE + identity-pack —
+    isolates the Envelope framing from the semantics of a concrete message."""
 
     MSGTYPE = 0x1234
 
@@ -47,10 +47,10 @@ class RawMsg(MessageBase):
 
 def env_vec(msgtype: int, sequence: int, data: bytes) -> dict:
     msg = RawMsg(data)
-    msg.__class__.MSGTYPE = msgtype  # class-attr, как в RNS
+    msg.__class__.MSGTYPE = msgtype  # class attr, as in RNS
     env = Envelope(outlet=None, message=msg, sequence=sequence)
     raw = env.pack()
-    RawMsg.MSGTYPE = 0x1234  # reset для следующего вектора
+    RawMsg.MSGTYPE = 0x1234  # reset for the next vector
     return {
         "msgtype": msgtype,
         "sequence": sequence,
@@ -73,7 +73,7 @@ def sdm_vec(stream_id: int, data: bytes, eof: bool, compressed: bool) -> dict:
 
 def integ_vec(sequence: int, stream_id: int, data: bytes,
               eof: bool, compressed: bool) -> dict:
-    """Envelope, оборачивающий реальный StreamDataMessage — точный
+    """Envelope wrapping a real StreamDataMessage — exact
     Buffer-over-Channel wire (msgtype = SMT_STREAM_DATA = 0xff00)."""
     sdm = StreamDataMessage(stream_id, data, eof, compressed)
     env = Envelope(outlet=None, message=sdm, sequence=sequence)
@@ -110,7 +110,7 @@ if __name__ == "__main__":
             sdm_vec(7, b"hi", False, False),
             sdm_vec(7, b"hi", True, False),
             sdm_vec(7, bytes([0x01, 0x02]), False, True),
-            sdm_vec(0x3FFF, b"z", True, True),   # max id + оба флага = 0xffff
+            sdm_vec(0x3FFF, b"z", True, True),   # max id + both flags = 0xffff
             sdm_vec(0x3FFF, b"", False, False),
             sdm_vec(42, bytes(range(64)), False, False),
         ],

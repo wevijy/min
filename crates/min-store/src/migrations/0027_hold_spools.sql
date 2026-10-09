@@ -1,21 +1,21 @@
--- A5-HOLD-NOT-DURABLE-ACROSS-RESTART: придержанное переживает рестарт узла.
+-- A5-HOLD-NOT-DURABLE-ACROSS-RESTART: held items survive a node restart.
 --
--- Две очереди «ждём, пока станет чем шифровать / чем проверять» жили только в
--- ОЗУ, локалями цикла узла. Рестарт уносил обе, не пройдя ни через один из
--- четырёх счётчиков потери, — то есть молча. Исходящая при этом уже показана
--- пользователю как `Queued` («не ушло, но и не потеряно»), и рестарт делал эту
--- надпись ложью.
+-- Two queues "waiting until there is something to encrypt / verify with" lived only in
+-- RAM, as locals of the node loop. A restart carried off both without passing through any of the
+-- four loss counters — that is, silently. An outgoing message at that point was already shown to
+-- the user as `Queued` ("not sent, but not lost"), and a restart made that
+-- label a lie.
 --
--- Таблиц ДВЕ, а не одна с колонкой-дискриминатором: направления разные, сроки
--- годности разные (исходящее — час, входящее — 480 с), и разбираются они по
--- разным событиям. Одна таблица на два wire-типа — это ровно приём, заведённый
--- в бэклоге как дефект `OUTBOX-PAYLOAD-KIND`.
+-- There are TWO tables, not one with a discriminator column: the directions differ, the
+-- expiry differs (outgoing — an hour, incoming — 480 s), and they are handled by
+-- different events. One table for two wire types is exactly the approach recorded
+-- in the backlog as the defect `OUTBOX-PAYLOAD-KIND`.
 --
--- Ширины адреса здесь НЕТ намеренно. В проекте она уже дважды оказывалась
--- литералом внутри SQL, которого компилятор не читает, и сторож
--- (`migration_width_literal_tests`) именует охраняемые миграции ПОИМЁННО —
--- новая прошла бы мимо него. Ширину держит тип `[u8; ADDRESS_LEN]` в Rust-API
--- этих таблиц: смена ширины заставит компилятор перечислить сайты сам.
+-- The address width is deliberately NOT here. The project has already twice
+-- ended up with it as a literal inside SQL, which the compiler does not read, and the guard
+-- (`migration_width_literal_tests`) names the guarded migrations BY NAME —
+-- a new one would slip past it. The width is held by the type `[u8; ADDRESS_LEN]` in the Rust API
+-- of these tables: changing the width will make the compiler enumerate the sites itself.
 
 CREATE TABLE blocked_sends_spool (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -24,9 +24,9 @@ CREATE TABLE blocked_sends_spool (
     queued_at INTEGER NOT NULL
 );
 
--- Порядок внутри пира задаётся `id`, а не временем: две отправки одной
--- миллисекунды обязаны сохранить очерёдность. Welcome должен разбираться
--- раньше сообщения, которое им открывается.
+-- The order within a peer is set by `id`, not by time: two sends in the same
+-- millisecond must keep their sequence. A Welcome must be processed
+-- before the message it opens.
 CREATE INDEX idx_blocked_sends_spool_peer ON blocked_sends_spool (dest_hash, id);
 
 CREATE TABLE held_inbound_spool (

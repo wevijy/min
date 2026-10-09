@@ -1,66 +1,66 @@
-# `PROP-SYNC-PIPELINE-UNMEASURED`: на какой конкурентности ломается выдача с
-# propagation-ноды.
+# `PROP-SYNC-PIPELINE-UNMEASURED`: at which concurrency the handout from a
+# propagation node breaks.
 #
-# ЧТО МЕРИТСЯ И ПОЧЕМУ НЕ ТО, ЧТО БЫЛО ЗАПИСАНО. Строка спрашивала «сколько
-# параллельных передач переживает BLE-сцена» при потолке 144. Вопрос переписан
-# 2026-08-23, потому что 144 — это темп КЛИЕНТА
-# ((1 + MAX_SYNC_ROUNDS) x MAX_SYNC_IDS, `propagation_sync.rs:116`), а потолка
-# ПРИЁМА нет вовсе: `resource_session.rs:221` вставляет входящую сессию без
-# единой проверки `.len()`. Значит «144 выжило» не гарантирует ничего, и мерить
-# надо не выживание числа, а точку излома.
+# WHAT IS MEASURED AND WHY IT IS NOT WHAT WAS WRITTEN. The line asked 'how many
+# parallel transfers the BLE scene survives' with a ceiling of 144. The question was rewritten
+# 2026-08-23, because 144 is the CLIENT's rate
+# ((1 + MAX_SYNC_ROUNDS) x MAX_SYNC_IDS, `propagation_sync.rs:116`), and there is
+# NO RECEIVE ceiling at all: `resource_session.rs:221` inserts an incoming session without a
+# single `.len()` check. So 'the 144 survived' guarantees nothing, and what must be measured
+# is not the survival of a number but the breaking point.
 #
-# ФОРМА. Та же тройка, что в `propagation_offline.toml`: A(0) отправитель,
-# C(1) propagation-нода, B(2) адресат, линия 0-1-2, C НЕ relay — значит
-# транспортного пути A<->B нет ни в один момент, и единственный мост между ними
-# propagation-плечо. N сообщений уходят В ОДИН И ТОТ ЖЕ МОМЕНТ (t=5 с), пока B
-# офлайн; каждое ждёт, истекает `SECURE_SEND_ESTABLISH_TTL`, запечатывается и
-# заливается на C. B возвращается на 90-й секунде — и C выдаёт всё разом:
-# `PROP-DELIVERY-FANOUT-UNCAPPED` говорит, что пуш делает отдельный Link+Resource
-# на КАЖДЫЙ конверт без потолка одновременных. Это и есть рычаг конкурентности.
+# SHAPE. The same triple as in `propagation_offline.toml`: A(0) sender,
+# C(1) propagation node, B(2) addressee, line 0-1-2, C NOT a relay — so there is
+# no transport path A<->B at any moment, and the only bridge between them is the
+# propagation leg. N messages go out AT THE SAME MOMENT (t=5 s), while B is
+# offline; each waits, `SECURE_SEND_ESTABLISH_TTL` expires, it is sealed and
+# uploaded to C. B returns at second 90 — and C hands out everything at once:
+# `PROP-DELIVERY-FANOUT-UNCAPPED` says that the push makes a separate Link+Resource
+# for EACH envelope with no ceiling on simultaneous ones. This is the concurrency lever.
 #
-# ⚠️ ОДНОМОМЕНТНОСТЬ ЗДЕСЬ СУЩЕСТВЕННА, а не косметика. Разнеси отправки по
-# времени — и сцена померит пропускную способность, а не конкурентность. Ровно
-# для неё в действии `send` пришлось чинить `send_id`: он собирался из
-# `who-to-at_ms`, и N отправок одной пары в один момент дали бы ОДИН
-# идентификатор, то есть замер молча посчитал бы одну вместо N.
+# ⚠️ SIMULTANEITY IS ESSENTIAL HERE, not cosmetic. Spread the sends out in
+# time — and the scene would measure throughput, not concurrency. Precisely for
+# it, the `send` action required fixing `send_id`: it was built from
+# `who-to-at_ms`, and N sends of one pair at one moment would give ONE
+# identifier, so the measurement would silently count one instead of N.
 #
-# ЗАМЕР 2026-08-23: ТОЧКИ ИЗЛОМА НЕТ, И ЭТО НЕ ОТСУТСТВИЕ РЕЗУЛЬТАТА.
+# MEASUREMENT 2026-08-23: THERE IS NO BREAKING POINT, AND THIS IS NOT AN ABSENCE OF RESULT.
 #
-# Развёртка по N на BLE (`[medium] ble`), доставка = `node_metrics[2].rx / N`:
+# Sweep over N on BLE (`[medium] ble`), delivery = `node_metrics[2].rx / N`:
 #
 #   N        1     2     4     8    16    32    48    64    96
-#   ретранс. 0     1     7     9    28    82  ~160   213   331
+#   retrans. 0     1     7     9    28    82  ~160   213   331
 #
-# При duration 240 с доставка выглядела так, будто на N>=48 начинается развал:
-# девять seed'ов на N=48 дали семь раз 1.000, один раз 0.917 и один раз
-# **0.000**; на N=64 — пять раз 1.000, 0.969, 0.984, 0.484 и снова **0.000**.
-# Ноль читался как потеря целой пачки, то есть как дефект доставки.
+# At duration 240 s delivery looked as if a collapse began at N>=48:
+# nine seeds at N=48 gave seven times 1.000, once 0.917 and once
+# **0.000**; at N=64 — five times 1.000, 0.969, 0.984, 0.484 and again **0.000**.
+# Zero read as the loss of a whole batch, i.e. as a delivery defect.
 #
-# ⚠️ КОНТРФАКТ СНЯЛ НАХОДКУ. Тот же провальный seed при прогоне вчетверо
-# длиннее (960 с) даёт **0.979 вместо 0.000**, а N=96 даёт **1.000 вместо
-# 0.635**. Потери нет вовсе: конверты не потеряны, они ещё в пути на момент
-# отсечки. Конкурентность не ломает доставку — она удлиняет слив очереди.
+# ⚠️ THE COUNTERFACT OVERTURNED THE FINDING. The same failing seed run four times
+# longer (960 s) gives **0.979 instead of 0.000**, and N=96 gives **1.000 instead of
+# 0.635**. There is no loss at all: the envelopes are not lost, they are still in transit at the
+# cutoff. Concurrency does not break delivery — it lengthens the queue drain.
 #
-# ⚠️ РАЗЛИЧИТЕЛЬ БЫЛ В ДАННЫХ С САМОГО НАЧАЛА, и его стоит знать заранее:
-# в «провальных» прогонах ретрансмитов МАЛО (63 и 84) против ~150-200 в
-# успешных. «Не поехало» и «ехало, но не доехало» различаются счётчиком ЦЕНЫ,
-# а не фактом нуля. Ноль доставки в окне фиксированной длины — это про
-# скорость, а не про корректность.
+# ⚠️ THE DISCRIMINATOR WAS IN THE DATA FROM THE START, and it is worth knowing in advance:
+# the 'failing' runs have FEW retransmits (63 and 84) against ~150-200 in the
+# successful ones. 'Did not go' and 'went, but did not arrive' are distinguished by a COST counter,
+# not by the fact of zero. A zero delivery in a fixed-length window is about
+# speed, not about correctness.
 #
-# ЧТО ОТСЮДА СЛЕДУЕТ ДЛЯ САМОЙ СЦЕНЫ: мерить ею надо ретрансмиты (монотонны по
-# N и не зависят от отсечки), а доставку — только при щедром duration. Порога
-# в файле нет по-прежнему, но теперь потому, что его НЕТ в механизме, а не
-# потому, что он неизвестен.
-# ⚠️ ТАБЛИЦА ВЫШЕ СНЯТА ДО ПОТОЛКА (`PROP-DELIVERY-FANOUT-UNCAPPED`, 2026-08-25).
-# Тогда пуш действительно делал Link на каждый конверт разом — это и был рычаг
-# конкурентности, которым мерили. Теперь у ноды есть
-# `propagation.max_concurrent_deliveries` (дефолт 4), и ретрансмиты по N растут
-# не так: рычаг перестал быть числом конвертов. Чтобы воспроизвести таблицу
-# буквально, руку надо назвать явно —
-# `--set node_config.prop_max_concurrent_deliveries=0`. Сцену намеренно НЕ
-# закрепляю на нуле: без такой пометки следующий прогон читался бы как
-# «сцена сломалась», а с закреплением она мерила бы механизм, которого в
-# продакшене больше нет.
+# WHAT FOLLOWS FOR THE SCENE ITSELF: it should measure retransmits (monotonic in
+# N and independent of the cutoff), and delivery only with a generous duration. There is still
+# no threshold in the file, but now because it is ABSENT in the mechanism, not
+# because it is unknown.
+# ⚠️ THE TABLE ABOVE WAS RECORDED BEFORE THE CEILING (`PROP-DELIVERY-FANOUT-UNCAPPED`, 2026-08-25).
+# Then the push really did make a Link per envelope at once — that was the concurrency
+# lever that was measured. Now the node has
+# `propagation.max_concurrent_deliveries` (default 4), and retransmits by N grow
+# differently: the lever is no longer the number of envelopes. To reproduce the table
+# literally, the arm must be named explicitly —
+# `--set node_config.prop_max_concurrent_deliveries=0`. The scene is intentionally NOT
+# pinned to zero: without such a mark the next run would read as
+# 'the scene broke', and with pinning it would measure a mechanism that is no longer
+# in production.
 
 schema_version = 1
 name = "prop_fanout_concurrency"
@@ -74,9 +74,9 @@ kind = "line"
 [link]
 preset = "tcp_lan"
 
-# `workload` выключен: весь трафик сцены — запланированные отправки, иначе
-# периодические сообщения подняли бы сессию сами и офлайн-плечо не понадобилось
-# бы (класс «плотная сцена маскирует дефект»).
+# `workload` is off: all traffic in the scene is scheduled sends, otherwise
+# periodic messages would bring up the session themselves and the offline leg would not be needed
+# (the class 'a dense scene masks the defect').
 [workload]
 kind = "none"
 

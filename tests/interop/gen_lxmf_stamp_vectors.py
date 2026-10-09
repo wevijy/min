@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""LXMF propagation-stamp golden-vector generator — авторитетный ground-truth
-из РЕАЛЬНОГО установленного python-LXMF 0.9.8 (SEC-2 unblock, user-authorized).
+"""LXMF propagation-stamp golden-vector generator — the authoritative ground truth
+from the REAL installed python-LXMF 0.9.8 (SEC-2 unblock, user-authorized).
 
-Крипто/алгоритм = собственные функции LXMF/RNS, транскрибированы байт-в-байт из
-реального `LXMF/LXStamper.py` (0.9.8):
-  - `stamp_workblock(material, 1000)` :49-60 — workblock = конкатенация
+Crypto/algorithm = the LXMF/RNS functions themselves, transcribed byte-for-byte from
+the real `LXMF/LXStamper.py` (0.9.8):
+  - `stamp_workblock(material, 1000)` :49-60 — workblock = concatenation
     1000× `RNS.Cryptography.hkdf(length=256, derive_from=material,
     salt=RNS.Identity.full_hash(material+umsgpack.packb(n)), context=None)`.
   - `stamp_valid(stamp, cost, wb)` :73-77 — `SHA256(wb+stamp)` as big-int
@@ -15,13 +15,13 @@
   - enforcement cost `LXMRouter.py:2121/2251`:
     `min_accepted_cost = max(0, propagation_stamp_cost(16) - flex(3)) = 13`.
 
-JSON-вывод — фиксированный golden против которого Rust `min-node` stamp-
-валидатор cross-тестится byte-exact (проект wire red-line; урок SEC-2/IFAC:
-self-consistent Rust-тесты недостаточны). workblock (256KB/вектор) НЕ
-сериализуется — только `workblock_sha256` как tripwire (Rust регенерит wb
-локально, сверяет хеш ДО accept/reject — narrow→wide).
+JSON output — a fixed golden against which the Rust `min-node` stamp-
+validator is cross-tested byte-exact (project wire red-line; lesson of SEC-2/IFAC:
+self-consistent Rust tests are not enough). The workblock (256KB/vector) is NOT
+serialized — only `workblock_sha256` as a tripwire (Rust regenerates wb
+locally and checks the hash BEFORE accept/reject — narrow→wide).
 
-Запуск: ~/.local/share/uv/tools/lxmf/bin/python \
+Run: ~/.local/share/uv/tools/lxmf/bin/python \
             tests/interop/gen_lxmf_stamp_vectors.py > tests/interop/lxmf_stamp_vectors.json
 """
 import hashlib
@@ -40,7 +40,7 @@ MIN_ACCEPTED_COST = max(0, 16 - 3)                        # LXMRouter.py:2121
 
 
 def workblock(material: bytes) -> bytes:
-    # Точная транскрипция LXStamper.stamp_workblock(material, PN_ROUNDS).
+    # Exact transcription of LXStamper.stamp_workblock(material, PN_ROUNDS).
     wb = b""
     for n in range(PN_ROUNDS):
         wb += RNS.Cryptography.hkdf(
@@ -53,8 +53,8 @@ def workblock(material: bytes) -> bytes:
 
 
 def mine(wb: bytes, want_cost: int, not_cost: int | None = None) -> bytes:
-    # Перебор счётчиком (детерминированно/воспроизводимо): первый stamp,
-    # валидный при want_cost и (опц.) НЕвалидный при not_cost.
+    # Counter-based search (deterministic/reproducible): the first stamp,
+    # valid for want_cost and (optionally) INVALID for not_cost.
     i = 0
     while True:
         stamp = i.to_bytes(STAMP_SIZE, "big")
@@ -67,7 +67,7 @@ def mine(wb: bytes, want_cost: int, not_cost: int | None = None) -> bytes:
 def vec(label, lxm_data, stamp, target_cost, expected_valid, note=""):
     transient_id = RNS.Identity.full_hash(lxm_data)
     wb = workblock(transient_id)
-    # Перепроверка self-consistency реальным LXMF (как RNS-RX в IFAC-ген).
+    # Re-check self-consistency with the real LXMF (as the RNS-RX in the IFAC generator).
     real = LXStamper.stamp_valid(stamp, target_cost, wb)
     assert real == expected_valid, f"{label}: real LXMF={real} != expected {expected_valid}"
     return {
@@ -83,21 +83,21 @@ def vec(label, lxm_data, stamp, target_cost, expected_valid, note=""):
 
 
 if __name__ == "__main__":
-    # lxm_data > LXMF_OVERHEAD(112) — детерминированный фиксированный payload.
+    # lxm_data > LXMF_OVERHEAD(112) — deterministic fixed payload.
     base = (b"MIN-SEC2 propagation-stamp golden ground-truth vector payload "
             b"(reproducible, real python-LXMF 0.9.8) "
-            + bytes(range(256)))  # детерминированно, len >> LXMF_OVERHEAD+32
+            + bytes(range(256)))  # deterministic, len >> LXMF_OVERHEAD+32
     assert len(base) > LXMF_OVERHEAD + STAMP_SIZE
 
     tid = RNS.Identity.full_hash(base)
     wb = workblock(tid)
     stamp13 = mine(wb, 13)                         # boundary = MIN_ACCEPTED_COST
     stamp16 = mine(wb, 16)
-    stamp12 = mine(wb, 12, not_cost=13)            # ровно cost 12 → reject@13
+    stamp12 = mine(wb, 12, not_cost=13)            # exactly cost 12 → reject@13
 
     tampered_stamp = bytes([stamp13[0] ^ 0xFF]) + stamp13[1:]
     tampered_lxm = bytes([base[0] ^ 0xFF]) + base[1:]
-    short_td = b"\x01" * (LXMF_OVERHEAD + STAMP_SIZE)  # == граница → invalid
+    short_td = b"\x01" * (LXMF_OVERHEAD + STAMP_SIZE)  # == boundary → invalid
 
     out = {
         "_source": "python-LXMF 0.9.8 + rns 1.2.6 (real installed)",
@@ -108,7 +108,7 @@ if __name__ == "__main__":
         "lxmf_overhead": LXMF_OVERHEAD,
         "stamp_size": STAMP_SIZE,
         "pn_rounds": PN_ROUNDS,
-        # umsgpack-tripwire: Rust packer обязан совпасть до workblock-теста.
+        # umsgpack tripwire: the Rust packer must match before the workblock test.
         "umsgpack_smallint": {str(n): umsgpack.packb(n).hex()
                               for n in (0, 1, 127, 128, 255, 256, 999)},
         "vectors": [

@@ -1,14 +1,14 @@
-# Цена служебного трафика на BLE: 2 узла, BLE-профиль (MTU 185, потеря
-# ОДНОГО фрагмента убивает пакет). Смотреть: bytes_on_wire, transport.lost,
-# частоту announce_rx в trace.ndjson.
+# Cost of control traffic on BLE: 2 nodes, BLE profile (MTU 185, loss of
+# ONE fragment kills the packet). Look at: bytes_on_wire, transport.lost,
+# the frequency of announce_rx in trace.ndjson.
 # Sweep: --set link.p_frag=0.005 … 0.05
 #
-# A5/A7 2026-07-29: исходная посылка файла устарела. Он писался про
-# PQ-раздутую визитку (~5428 Б ≈ 31 фрагмент ⇒ p_pkt ≈ 0.47 при p_frag=0.02);
-# после слима визитка 187 Б = 2 фрагмента и p_pkt ≈ 0.04. PQ-материал уехал
-# в бандл, который тянется адресно и однократно, поэтому «цена PQ» теперь
-# меряется не здесь, а на первом контакте — `ble_secure_1_1.toml` и
-# `SIM-FIND-13`. Этот сценарий остаётся зондом фрагментной потери как таковой.
+# A5/A7 2026-07-29: the file's original premise is outdated. It was written about the
+# PQ-inflated business card (~5428 B ≈ 31 fragments ⇒ p_pkt ≈ 0.47 at p_frag=0.02);
+# after the slim-down the business card is 187 B = 2 fragments and p_pkt ≈ 0.04. The PQ material moved
+# to the bundle, which is fetched by address and once, so "the cost of PQ" is now
+# measured not here but at the first contact — `ble_secure_1_1.toml` and
+# `SIM-FIND-13`. This scenario remains a probe of fragment loss as such.
 schema_version = 1
 name = "ble_pq_overhead"
 seed = 9
@@ -21,11 +21,11 @@ kind = "direct"
 [link]
 preset = "ble"
 
-# `SIM-RADIO-WITHOUT-MEDIUM` (2026-08-02). Зонд фрагментной потери сам по себе
-# в модели среды не нуждается — но пресет радийный, и без секции раннер на
-# каждом прогоне честно предупреждал, что цифры ёмкости недостоверны.
-# Половина же смысла сцены («цена служебного трафика») именно про ёмкость.
-# Числа до 2026-08-02 с нынешними НЕ сопоставимы.
+# `SIM-RADIO-WITHOUT-MEDIUM` (2026-08-02). The fragment-loss probe by itself does not need
+# an environment model — but the preset is a radio one, and without a section the runner
+# warned on every run, honestly, that the capacity figures are unreliable.
+# Yet half of the scene's meaning ("the cost of control traffic") is precisely about capacity.
+# Numbers before 2026-08-02 are NOT comparable with current ones.
 [medium]
 preset = "ble"
 

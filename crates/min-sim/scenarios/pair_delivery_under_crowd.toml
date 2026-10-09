@@ -1,25 +1,25 @@
-# SIM-PAIR-VS-CROWD-CONTENTION: установившаяся пара (0,1) шлёт LXMF друг
-# другу весь прогон, пока рядом на том же BLE-эфире бутстрапится толпа
-# незнакомых узлов (2..13) через `meet_over_air` (`NodeCommand::RequestPqBundle`,
-# часть А). Вопрос автора (2026-09-15): ломает ли заполненный эфир доставку
-# сообщений УЖЕ ЗНАКОМОЙ пары, и — во вторую очередь — не роняет ли, наоборот,
-# болтовня пары доставку хэндшейков толпы.
+# SIM-PAIR-VS-CROWD-CONTENTION: an established pair (0,1) sends LXMF to each
+# other for the whole run, while nearby on the same BLE air a crowd
+# of unfamiliar nodes (2..13) bootstraps via `meet_over_air` (`NodeCommand::RequestPqBundle`,
+# part A). The user's question (2026-09-15): does a filled air break the delivery of
+# messages ALREADY between the familiar pair, and — secondarily — does the pair's chatter,
+# on the contrary, drop the delivery of the crowd's handshakes?
 #
-# Пара засеяна `known_peers` (уже друг у друга в адресной книге с пре-ключом,
-# `PeerPrekey`) — её собственная связь НЕ требует подтяжки PQ-бандла по эфиру;
-# измеряется контеншен за среду, а не цена знакомства пары.
+# The pair is seeded with `known_peers` (they already have each other in the address book with a pre-key,
+# `PeerPrekey`) — its own link does NOT require pulling the PQ bundle over the air;
+# what is measured is contention for the medium, not the cost of the pair's acquaintance.
 #
-# Толпа НЕ засеяна: шесть непересекающихся пар (2,3)(4,5)(6,7)(8,9)(10,11)
-# (12,13) знакомятся по одному разу каждая, старт растянут по всей длительности
-# (15 с шагом ~47 с), чтобы эфир был занят знакомствами весь прогон, а не одним
-# залпом в t=0. Хвост после последнего знакомства (250 с) до конца прогона
-# (300 с) = 50 с — больше `PQ_BUNDLE_PULL_TTL` (30 с), чтобы последняя подтяжка
-# успела либо связаться, либо честно затаймаутиться до снятия метрик.
+# The crowd is NOT seeded: six disjoint pairs (2,3)(4,5)(6,7)(8,9)(10,11)
+# (12,13) get acquainted once each, the start spread over the whole duration
+# (15 s with a step of ~47 s), so that the air is busy with acquaintances the whole run, not with one
+# volley at t=0. The tail after the last acquaintance (250 s) to the end of the run
+# (300 s) = 50 s — longer than `PQ_BUNDLE_PULL_TTL` (30 s), so that the last pull
+# has time to either connect or honestly time out before the metrics are taken.
 #
-# [medium] обязателен (см. `ble_crowd.toml`): без общей среды эфир в модели
-# бесконечен и контеншена не существует по построению.
+# [medium] is required (see `ble_crowd.toml`): without a shared medium the air in the model
+# is infinite and contention does not exist by construction.
 #
-# Замер и три руки (счётчик — единственный источник вопроса «мешает ли»):
+# Measurement and three arms (the counter is the only source for the question "does it interfere"):
 #   cargo run -p min-sim --release --example pair_delivery_under_crowd_probe
 schema_version = 1
 name = "pair_delivery_under_crowd"

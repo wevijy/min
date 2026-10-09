@@ -1,20 +1,20 @@
-# PKT-F9: ОДНО сообщение адресату, которого в сети не было ни разу, и молчание
-# дольше `SECURE_SEND_ESTABLISH_TTL` (30 с) до его возвращения.
+# PKT-F9: ONE message to an addressee who was never on the network, and silence
+# longer than `SECURE_SEND_ESTABLISH_TTL` (30 s) before its return.
 #
-# Чем отличается от `churn_cold` и зачем нужна отдельная сцена: там отправка
-# идёт каждые 2 с, поэтому в момент возвращения адресата в RAM-очереди всегда
-# лежит свежее сообщение — оно и поднимает сессию, а старые строки доезжают
-# заодно, вместе с ней. Дефект остаётся невидим. Здесь свежего сообщения нет:
-# единственная надежда строки — метка принадлежности к очереди (`msg_hash`),
-# по которой announce вернувшегося адресата решает поднимать сессию
-# (`outbox_has_unacked`). До PKT-F9 метка ставилась только при первом успешном
-# шифровании, то есть строке, ни разу не дошедшей до сессии, не доставалась
-# никогда — и она молча доживала до TTL очереди.
+# How it differs from `churn_cold` and why a separate scene is needed: there the send
+# goes out every 2 s, so when the addressee returns the RAM queue always holds
+# a fresh message — it is what brings up the session, and older rows arrive
+# along with it. The defect stays invisible. Here there is no fresh message:
+# the row's only hope is the queue-membership mark (`msg_hash`), by which the
+# returning addressee's announce decides whether to bring up the session
+# (`outbox_has_unacked`). Before PKT-F9 the mark was set only at the first successful
+# encryption, so a row that never reached a session was never given one —
+# and it silently lived on until the queue TTL.
 #
-# Арм: `pairs = fixed [[0,1]]`, ровно ОДНА отправка (period_ms > duration_ms).
-# Исход бинарный: 1/1 либо 0/1. Разброс по seed'ам почти нулевой (tcp_wan =
-# 0.1% потерь), 5 seed'ов здесь — проверка на случайность, не доверительный
-# интервал.
+# Arm: `pairs = fixed [[0,1]]`, exactly ONE send (period_ms > duration_ms).
+# The outcome is binary: 1/1 or 0/1. Spread across seeds is almost zero (tcp_wan =
+# 0.1% loss), 5 seeds here are a check for randomness, not a confidence
+# interval.
 schema_version = 1
 name = "churn_single"
 seed = 1
@@ -30,7 +30,7 @@ preset = "tcp_wan"
 [workload]
 kind = "uniform"
 warmup_ms = 5000
-# Больше окна нагрузки ⇒ отправка ровно одна, в самом начале окна (t≈5 s).
+# A window longer than the load ⇒ exactly one send, at the very start of the window (t≈5 s).
 period_ms = 130000
 payload_bytes = 128
 pairs = "fixed"
@@ -39,9 +39,9 @@ fixed = [[0, 1]]
 [node_config]
 self_announce_interval_secs = 2
 
-# Узел 1 уходит ДО первого контакта (как в churn_cold) и возвращается на 60 с —
-# через 55 с после отправки, то есть заведомо позже 30-секундного окна
-# establish'а: RAM-запись к этому моменту снята.
+# Node 1 goes away BEFORE the first contact (as in churn_cold) and returns at 60 s —
+# 55 s after the send, i.e. clearly later than the 30-second establish window:
+# the RAM record has been cleared by then.
 [[schedule]]
 at_ms = 1000
 action = "node_offline"

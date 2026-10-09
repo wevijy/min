@@ -1,22 +1,22 @@
-# `PROP-PEER-SYNC-ABSENT`, слой 3 — сцена анти-эха (`PROP-PEER-SYNC`,
-# прибор — `PROP-PEER-SYNC-INSTRUMENT`).
+# `PROP-PEER-SYNC-ABSENT`, layer 3 — the anti-echo scene (`PROP-PEER-SYNC`,
+# instrument — `PROP-PEER-SYNC-INSTRUMENT`).
 #
-# Сцена: S(0), A(1), B(2), C(3), R(4); рёбра 0–1, 1–2, 1–3, 2–4. Ребра C–B в
-# начале нет: оно поднимается действием `link_up` на t = 200 с — когда R уже
-# получил конверт, а B снёс строку по proof'у (момент калибруется первым
-# прогоном со слоем 3). Relay'ев нет.
+# Scene: S(0), A(1), B(2), C(3), R(4); edges 0–1, 1–2, 1–3, 2–4. The C–B edge is absent
+# at the start: it comes up via the `link_up` action at t = 200 s — when R already
+# received the envelope and B removed the row on proof (the moment is calibrated by the first
+# run with layer 3). There are no relays.
 #
-# Ноды-хранилища: A (клиент S, пиры B и C), B (клиент R, пиры A и C), C (пиры A
-# и B, клиентов нет). Эхо, которое сцена воспроизводит: C получил конверт от A,
-# до B дотянуться не мог, а когда ребро появилось — предлагает конверт B,
-# который его уже доставил и удалил. Отбивает эхо seen-таблица
-# (`PROP-SEEN-TABLE`); её счётчики появятся с ней, а до неё сцена читается
-# только доставкой и счётчиками приёма `node.prop_ingest_*`.
+# Storage nodes: A (client S, peers B and C), B (client R, peers A and C), C (peers A
+# and B, no clients). The echo the scene reproduces: C received the envelope from A,
+# could not reach B, and when the edge appeared it offers the envelope to B,
+# which has already delivered and deleted it. The echo is rejected by the seen table
+# (`PROP-SEEN-TABLE`); its counters will appear with it, and until then the scene is read
+# only by delivery and the receive counters `node.prop_ingest_*`.
 #
-# Одна отправка S→R — тем же приёмом, что `prop_peer_sync.toml` (`uniform` с
-# периодом длиннее окна: при `workload = none` e2e-отчёта нет).
+# One send S→R — with the same technique as `prop_peer_sync.toml` (`uniform` with a
+# period longer than the window: with `workload = none` there is no e2e report).
 #
-# Контрфакт — `--set propagation.peering=off`. Пред-регистрация —
+# Counterfactual — `--set propagation.peering=off`. Pre-registration —
 # `docs/prereg_prop_peer_sync_baseline_2026-09-19.txt`.
 schema_version = 1
 name = "prop_peer_echo"
@@ -63,7 +63,7 @@ peers = [1, 2]
 self_announce_interval_secs = 2
 known_peers = [[0, 4], [4, 0]]
 
-# Эхо-ребро C–B: появляется, когда доставка уже прошла.
+# Echo edge C–B: appears when delivery has already happened.
 [[schedule]]
 at_ms = 200000
 action = "link_up"

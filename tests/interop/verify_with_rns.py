@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Сверка identity hash и destination hash из Rust min-identity с reference python-rns.
+"""Cross-check of the identity hash and destination hash from Rust min-identity against reference python-rns.
 
-Принимает на stdin вывод `cargo run -p min-identity --example dump_identity` (формат KEY=VALUE).
-Загружает публичные ключи в reference RNS.Identity, создаёт RNS.Destination,
-проверяет что хеши совпадают байт-в-байт.
+Reads on stdin the output of `cargo run -p min-identity --example dump_identity` (KEY=VALUE format).
+Loads the public keys into a reference RNS.Identity, creates an RNS.Destination,
+checks that the hashes match byte for byte.
 
-Запуск:
+Run:
     PYTHON_RNS_VENV/bin/python verify_with_rns.py < dump_output.txt
 """
 
@@ -49,8 +49,8 @@ def main() -> int:
 
     aspects = [a for a in aspects_csv.split(",") if a]
 
-    # 1. Identity hash. ВНИМАНИЕ: RNS.Identity.from_bytes ожидает PRIVATE key,
-    # а нам нужен hash из PUBLIC. Используем low-level load_public_key.
+    # 1. Identity hash. WARNING: RNS.Identity.from_bytes expects a PRIVATE key,
+    # but we need the hash from the PUBLIC key. We use the low-level load_public_key.
     rns_identity = RNS.Identity(create_keys=False)
     rns_identity.load_public_key(pub_bytes)
     rns_identity_hash_hex = rns_identity.hash.hex()
@@ -60,8 +60,8 @@ def main() -> int:
     print(f"identity_hash rns : {rns_identity_hash_hex}")
     print(f"identity_hash match: {identity_ok}")
 
-    # 2. Destination hash. Используем static Destination.hash(...), а не конструктор —
-    # конструктор требует RNS.Transport.owner (полный стек), а нам нужен только хеш.
+    # 2. Destination hash. We use the static Destination.hash(...), not the constructor —
+    # the constructor requires RNS.Transport.owner (the full stack), and we need only the hash.
     rns_destination_hash = RNS.Destination.hash(rns_identity, app, *aspects)
     rns_destination_hash_hex = rns_destination_hash.hex()
 

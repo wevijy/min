@@ -1,6 +1,6 @@
-# SIM-CAMPAIGN-1 Q5-диагностика: ring-5 БЕЗ churn — изолирует эффект
-# петли (двух путей) на secure-establishment. Гипотеза: дубликаты
-# handshake-пакетов через оба плеча кольца ломают установление.
+# SIM-CAMPAIGN-1 Q5 diagnostics: ring-5 WITHOUT churn — isolates the effect
+# of the loop (two paths) on secure establishment. Hypothesis: duplicate
+# handshake packets via both arms of the ring break the establishment.
 schema_version = 1
 name = "ring5_static"
 seed = 1

@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""G7 LINK_IDENTIFY proof_data golden-vector generator — авторитетный
-ground-truth из РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг 6.5 G7 (gap-G7).
+"""G7 LINK_IDENTIFY proof_data golden-vector generator — the authoritative
+ground truth from the REAL python-rns 1.2.5. RNS-Step 6.5 G7 (gap-G7).
 
-Источник байт-в-байт: `RNS/Link.py:459-475` (`Link.identify`) —
+Byte-for-byte source: `RNS/Link.py:459-475` (`Link.identify`) —
     signed_data = self.link_id + identity.get_public_key()
     signature = identity.sign(signed_data)
     proof_data = identity.get_public_key() + signature
     proof = RNS.Packet(self, proof_data, context = RNS.Packet.LINKIDENTIFY)
 
-т.е. wire-payload IDENTIFY-пакета = `pubkey(64) ‖ ed25519_sig(64)` = 128 байт.
-`RNS.Packet.LINKIDENTIFY` фиксируется тем же скриптом (lock контекст-байта = 0xFB).
+i.e. the wire payload of the IDENTIFY packet = `pubkey(64) ‖ ed25519_sig(64)` = 128 B.
+`RNS.Packet.LINKIDENTIFY` is fixed by the same script (lock of the context byte = 0xFB).
 
-Определения:
+Definitions:
   pubkey64  = X25519_pub(32) ‖ Ed25519_pub(32)  ← `Identity.get_public_key()`
   signed    = link_id(16) ‖ pubkey64
   signature = Ed25519.sign(sig_prv, signed)         ← 64B
   proof     = pubkey64 ‖ signature                  ← 128B (the "wire payload")
 
-Детерминизм: `Identity.from_bytes(prv_bytes)` загружает identity из
-зафиксированных 64-байт `(x25519_priv32 ‖ ed25519_priv32)` → identical pub +
-identical signature. Identity-байты — псевдослучайные из фиксированного
-sha256 seed (не реальные secrets; OK для golden).
+Determinism: `Identity.from_bytes(prv_bytes)` loads the identity from the
+fixed 64-byte `(x25519_priv32 ‖ ed25519_priv32)` → identical pub +
+identical signature. The identity bytes are pseudo-random from a fixed
+sha256 seed (not real secrets; OK for a golden).
 
-Проектный wire red-line: авторитет = реальный python-rns, не self-consistent
-Rust (урок SEC-2 / Channel/LRRTT/Resource/Buffer).
+The project wire red-line: the authority = the real python-rns, not a self-consistent
+Rust (lesson of SEC-2 / Channel/LRRTT/Resource/Buffer).
 
-Запуск: ~/.local/share/uv/tools/rns/bin/python \
+Run: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_identify_vectors.py > tests/interop/identify_vectors.json
 """
 import hashlib
@@ -37,7 +37,7 @@ import RNS  # noqa: E402
 
 
 def _identity_bytes(seed_label: bytes) -> bytes:
-    """64 псевдослучайных байта (X25519 32 + Ed25519 32) из устойчивого seed."""
+    """64 pseudo-random bytes (X25519 32 + Ed25519 32) from a stable seed."""
     half = hashlib.sha256(b"min-g7-x25519:" + seed_label).digest()
     other = hashlib.sha256(b"min-g7-ed25519:" + seed_label).digest()
     return half + other

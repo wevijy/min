@@ -1,34 +1,34 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""LXMF **message-stamp** (`payload[4]`) golden-vector generator — авторитетный
-ground-truth из РЕАЛЬНОГО установленного python-LXMF 0.9.8 (PKT-F11).
+"""LXMF **message-stamp** (`payload[4]`) golden-vector generator — the authoritative
+ground truth from the REAL installed python-LXMF 0.9.8 (PKT-F11).
 
-НЕ путать с `gen_lxmf_stamp_vectors.py`: там propagation-node stamp (PoW,
-приклеен ПОСЛЕ wire-байт: `transient_data = lxm_data ‖ stamp32`). Здесь —
-per-message stamp, который живёт ВНУТРИ msgpack-payload пятым элементом.
+NOT to be confused with `gen_lxmf_stamp_vectors.py`: there it is the propagation-node stamp (PoW,
+appended AFTER the wire bytes: `transient_data = lxm_data ‖ stamp32`). Here it is the
+per-message stamp, which lives INSIDE the msgpack payload as the fifth element.
 
-Что доказывают вектора
+What the vectors prove
 ----------------------
-`LXMessage.pack` (`LXMessage.py:359-383`) подписывает payload ДО того, как
-дописывает stamp:
+`LXMessage.pack` (`LXMessage.py:359-383`) signs the payload BEFORE it
+appends the stamp:
 
-    payload      = [ts, title, content, fields]      # 4 элемента
+    payload      = [ts, title, content, fields]      # 4 elements
     hashed_part  = dst ‖ src ‖ msgpack.packb(payload)
     signature    = sign(hashed_part ‖ SHA256(hashed_part))
-    payload.append(stamp)                            # 5-й элемент
+    payload.append(stamp)                            # 5th element
     wire         = dst ‖ src ‖ signature ‖ msgpack.packb(payload)
 
-⇒ на проводе едет 5-элементный payload, а подписан 4-элементный. Поэтому
-`LXMessage.unpack_from_bytes` (`LXMessage.py:743-753`) перед хэшированием
-ОТРЕЗАЕТ `payload[4]` и ПЕРЕПАКОВЫВАЕТ `payload[:4]`. Валидатор, который
-хэширует `wire[96:]` как есть, отвергнет ЛЮБОЕ штампованное сообщение
-стандартного LXMF-клиента.
+⇒ the wire carries a 5-element payload, but the signature covers the 4-element one. Therefore
+`LXMessage.unpack_from_bytes` (`LXMessage.py:743-753`) before hashing
+TRIMS `payload[4]` and RE-PACKS `payload[:4]`. A validator that
+hashes `wire[96:]` as is will reject ANY stamped message of a
+standard LXMF client.
 
-Каждый вектор само-сертифицирован реальным LXMF: генератор прогоняет
-`LXMessage.unpack_from_bytes` на своём же wire (после `Identity.remember`,
-чтобы `recall` нашёл source) и требует `signature_validated == True`.
+Each vector is self-certified by the real LXMF: the generator runs
+`LXMessage.unpack_from_bytes` on its own wire (after `Identity.remember`,
+so that `recall` finds the source) and requires `signature_validated == True`.
 
-Запуск: ~/.local/share/uv/tools/lxmf/bin/python \
+Run: ~/.local/share/uv/tools/lxmf/bin/python \
             tests/interop/gen_lxmf_message_stamp_vectors.py \
             > tests/interop/lxmf_message_stamp_vectors.json
 """
@@ -40,15 +40,15 @@ import RNS.vendor.umsgpack as umsgpack
 from LXMF.LXMessage import LXMessage
 from LXMF.LXMF import FIELD_CUSTOM_META
 
-# Детерминированные seed'ы: private bytes RNS.Identity = X25519 prv(32) ‖ Ed25519 seed(32).
+# Deterministic seeds: private bytes of RNS.Identity = X25519 prv(32) ‖ Ed25519 seed(32).
 SOURCE_PRV = bytes(range(0x40, 0x80))
 DEST_PRV = bytes(range(0x80, 0xC0))
-# Фиксированный outbound-ticket (LXMessage.TICKET_LENGTH = 16) — даёт
-# детерминированный 16-байтовый stamp без PoW (`LXMessage.py:296-299`).
+# Fixed outbound ticket (LXMessage.TICKET_LENGTH = 16) — gives a
+# deterministic 16-byte stamp without PoW (`LXMessage.py:296-299`).
 TICKET = bytes.fromhex("0123456789abcdef0123456789abcdef")
 TS = 1747440000.0
-# Стоимость PoW-штампа для 32-байтового вектора: маленькая, чтобы генерация
-# была секундами, но проходила через настоящий `LXStamper.generate_stamp`.
+# The PoW cost of the stamp for the 32-byte vector: small, so that generation
+# takes seconds, but goes through the real `LXStamper.generate_stamp`.
 POW_STAMP_COST = 8
 
 
@@ -61,7 +61,7 @@ def make_destination(prv_bytes):
 
 def build(label, *, source_dst, dest_dst, content, title, fields, stamped,
           stamp_cost=None, note=""):
-    """Собрать один вектор реальным `LXMessage.pack()`."""
+    """Build one vector with the real `LXMessage.pack()`."""
     lxm = LXMessage(
         dest_dst,
         source_dst,
@@ -84,11 +84,11 @@ def build(label, *, source_dst, dest_dst, content, title, fields, stamped,
     if stamped:
         assert payload[4] == lxm.stamp, f"{label}: stamp is payload[4]"
 
-    # Ровно те байты, которые LXMF пере-паковывает перед хэшем
-    # (`LXMessage.py:746-747`); Rust обязан воспроизвести их byte-exact.
+    # Exactly the bytes that LXMF re-packs before hashing
+    # (`LXMessage.py:746-747`); Rust must reproduce them byte-exact.
     signed_payload = umsgpack.packb(payload[:4])
 
-    # Само-сертификация РЕАЛЬНЫМ LXMF: unpack + verify подписи.
+    # Self-certification by the REAL LXMF: unpack + signature verification.
     RNS.Identity.remember(None, source_dst.hash, source_dst.identity.get_public_key())
     unpacked = LXMessage.unpack_from_bytes(wire)
     assert unpacked.signature_validated, f"{label}: real LXMF rejected its own wire"

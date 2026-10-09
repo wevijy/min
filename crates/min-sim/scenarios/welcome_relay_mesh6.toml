@@ -1,26 +1,26 @@
-# `WELCOME-RELAY-COST`: базовое плечо — КТО фактически доставляет Welcome.
+# `WELCOME-RELAY-COST`: baseline arm — WHO actually delivers the Welcome.
 #
-# Зачем сцена. Сужение множества релеев Welcome с «любой участник группы» до
-# «владелец и админы» названо в бэклоге ценой, но не измерено. Цена эта
-# существует ровно в той мере, в какой Welcome сегодня доезжает НЕ прямой
-# копией владельца, а копией уже вступившего участника: узкое множество
-# релеев отнимает именно такие доставки.
+# Why this scene. Narrowing the Welcome relay set from "any group member" to
+# "owner and admins" is named in the backlog as a cost but has not been measured. That cost
+# exists exactly to the extent that today a Welcome arrives NOT as a direct
+# copy from the owner but as a copy from an already-joined member: the narrow set of
+# relays excludes exactly such deliveries.
 #
-# Прибор. Владелец шлёт залп (`GROUP-BURST-SORTS-RECIPIENTS`) одним и тем же
-# пакетом новичку и каждому существующему члену; член с путём к новичку
-# форвардит Welcome от себя (`node.rs` арм 4b). Приёмная сторона кладёт
-# отправителя принятого Welcome'а ПЕРВЫМ элементом `NodeEvent::GroupCreated
+# Instrument. The owner sends a burst (`GROUP-BURST-SORTS-RECIPIENTS`) with the same
+# packet to the newcomer and to each existing member; a member with a path to the newcomer
+# forwards the Welcome on its own (`node.rs` arm 4b). The receiving side puts the
+# sender of the accepted Welcome FIRST in `NodeEvent::GroupCreated`
 # ::members` (`accept_welcome`: `source_hash`, then me, then the owner),
-# то есть сцена различает «доставил владелец» и «доставил участник» без
-# правок в узле. Дедуп (`WELCOME_DEDUP_TTL_MS`) гарантирует, что засчитана
-# ровно ПЕРВАЯ доехавшая копия.
+# i.e. the scene distinguishes "delivered by the owner" from "delivered by a member" without
+# changes to the node. Dedup (`WELCOME_DEDUP_TTL_MS`) guarantees that exactly
+# the FIRST copy to arrive is credited.
 #
-# Форма сцены. Шестеро в полном меше на BLE-классе линка (группа из шести —
-# та, о которой говорит строка бэклога), владелец 0 зовёт всех пятерых на
-# 60-й секунде: до этого идут announce'ы, без них `kp_req` ушёл бы в
-# path-miss и сцена мерила бы silent drop. Групповых сообщений здесь нет
-# нарочно — они делили бы эфир с мета-трафиком, а вопрос сцены только про
-# доставку Welcome'а.
+# Scene shape. Six in a full mesh on the BLE class of link (a group of six —
+# the one the backlog line talks about), owner 0 calls all five at the
+# 60th second: announces go before that, without them `kp_req` would go into
+# path-miss and the scene would measure a silent drop. There are no group messages here
+# on purpose — they would share the air with meta traffic, and the scene's question is only about
+# the delivery of the Welcome.
 schema_version = 1
 name = "welcome_relay_mesh6"
 seed = 1

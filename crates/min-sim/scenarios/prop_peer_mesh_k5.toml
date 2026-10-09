@@ -1,16 +1,16 @@
-# `PROP-PEER-SYNC-ACCEPT`, замер `PROP-PEER-SYNC` — цена
-# пуша без фазы оффера, k = 5 нод-хранилищ. Сестра `prop_peer_mesh_k3.toml`:
-# та же постройка, другое k, и вся мотивация — в её шапке (почему получатель
-# без рёбер, почему обхода нет, почему M = 16).
+# `PROP-PEER-SYNC-ACCEPT`, measurement of `PROP-PEER-SYNC` — the cost of
+# push without an offer phase, k = 5 storage nodes. Sister of `prop_peer_mesh_k3.toml`:
+# the same construction, a different k, and the whole motivation is in its header (why the recipient
+# has no edges, why there is no bypass, why M = 16).
 #
-# Сцена: S(0) — PN1(1); PN1..PN5 — полный граф между собой; у PN2..PN5 по
-# своему клиенту (6, 7, 8, 9); R(10) рёбер не имеет вовсе.
+# Scene: S(0) — PN1(1); PN1..PN5 — a full graph among themselves; PN2..PN5 each have
+# their own client (6, 7, 8, 9); R(10) has no edges at all.
 #
-# Три файла вместо развёртки `--sweep`: k меняет топологию и список ролей, а
-# рычаг `--set` умеет только скаляр (`set_toml_path`). Форма руки должна
-# читаться из файла, а не собираться в голове читателя.
+# Three files instead of a `--sweep` expansion: k changes the topology and the list of roles, and the
+# `--set` lever handles only a scalar (`set_toml_path`). The shape of the arm must
+# be read from the file, not assembled in the reader's head.
 #
-# Пред-регистрация чтения — `docs/prereg_prop_peer_sync_accept_2026-09-21.txt`.
+# Pre-registration of the reading — `docs/prereg_prop_peer_sync_accept_2026-09-21.txt`.
 schema_version = 1
 name = "prop_peer_mesh_k5"
 seed = 1

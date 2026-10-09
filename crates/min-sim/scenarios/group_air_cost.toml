@@ -1,28 +1,28 @@
-# `SIM-GROUP-SCENE`: первая сцена, в которой группа существует.
+# `SIM-GROUP-SCENE`: the first scene in which a group exists.
 #
-# Что здесь ново. До 2026-08-23 симулятор не умел группы как класс — не потому,
-# что сцену забыли, а потому что расписание не умело сказать узлу «создай
-# группу». Команды в узле были всегда (`CreateGroup`, `SendGroupMessage`), не
-# хватало ровно двух действий расписания. Отсюда `kp_req`, `kp_resp`,
-# `Group Welcome`, `Commit` и групповой fan-out не исполнялись НИ ОДНОЙ из 27
-# сцен — и в отчётах это выглядело нулём, то есть неотличимо от «проблемы нет».
+# What is new here. Until 2026-08-23 the simulator could not handle groups as a class — not because
+# the scene was forgotten, but because the schedule could not tell a node 'create a
+# group'. Commands in the node have always existed (`CreateGroup`, `SendGroupMessage`);
+# exactly two schedule actions were missing. Hence `kp_req`, `kp_resp`,
+# `Group Welcome`, `Commit` and the group fan-out were executed in NONE of the 27
+# scenes — and in reports this looked like zero, indistinguishable from 'no problem'.
 #
-# Что сцена меряет. Цену группы на эфире: сколько кадров стоит знакомство
-# группы (kp-обмен + Welcome + Commit каждому) и сколько — одно сообщение при
-# fan-out'е на N-1 адресатов. Это входное число для решения по
-# `GROUP-META-SIZE-CLASS-VISIBLE`: там альтернатива (Resource-over-Link) была
-# оценена в «14× пакетов» расчётом, а не замером, и предпосылкой к возврату
-# названа именно эта сцена.
+# What the scene measures. The cost of a group on air: how many frames the group's introduction
+# costs (kp exchange + Welcome + Commit to each) and how much one message costs with fan-out
+# to N-1 addressees. This is an input number for the decision on
+# `GROUP-META-SIZE-CLASS-VISIBLE`: there the alternative (Resource-over-Link) was
+# estimated as '14× packets' by calculation rather than measurement, and this exact scene is named
+# as the precondition for revisiting it.
 #
-# Форма сцены. Четверо в полном меше на BLE-классе линка: владелец 0 зовёт
-# 1, 2, 3. Меш, а не звезда, потому что fan-out идёт HIT-only по path-table —
-# на звезде часть адресатов оказалась бы за релеем, и замер мерил бы
-# маршрутизацию, а не группу.
+# Scene shape. Four nodes in a full mesh on the BLE link class: owner 0 calls
+# 1, 2, 3. A mesh, not a star, because fan-out goes HIT-only by path-table —
+# on a star some addressees would be behind a relay, and the measurement would measure
+# routing, not the group.
 #
-# Времена. Знакомство группы начинается на 40-й секунде: до этого идут
-# announce'ы (интервал 5 с), и без них `kp_req` уходил бы в path-miss, то
-# есть сцена мерила бы silent drop. Сообщения — с 90-й секунды, когда epoch
-# устоялся.
+# Timing. The group's introduction starts at second 40: before that announces run
+# (interval 5 s), and without them `kp_req` would go to a path-miss, i.e.
+# the scene would measure silent drops. Messages start at second 90, when the epoch
+# has settled.
 schema_version = 1
 name = "group_air_cost"
 seed = 1
@@ -38,9 +38,9 @@ preset = "ble"
 [medium]
 preset = "ble"
 
-# Групповой трафик здесь — единственный: `workload` выключен нарочно, иначе
-# 1-1 переписка и групповой fan-out делили бы эфир и цену группы пришлось бы
-# вычитать из суммы.
+# Group traffic here is the only traffic: `workload` is off on purpose, otherwise 1-1
+# correspondence and group fan-out would share the air, and the cost of the group would have to be
+# subtracted from the sum.
 [workload]
 kind = "none"
 

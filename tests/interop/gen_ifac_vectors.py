@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""IFAC golden-vector generator — авторитетный ground-truth из РЕАЛЬНОГО
-установленного python-rns (1.2.5). Шаг 4 cross-test fixture.
+"""IFAC golden-vector generator — authoritative ground truth from the REAL
+installed python-rns (1.2.5). Step 4 cross-test fixture.
 
-Крипто (full_hash/hkdf/Identity.from_bytes/sign) = собственные функции RNS.
-TX/RX masking-loop'ы транскрибированы байт-в-байт из реального
-`RNS/Transport.py:1038-1075` (TX) и `:1384-1420` (RX), key-derivation из
-`RNS/Reticulum.py:898-915`. Скрипт — репродуцируемый авторитет; JSON-вывод
-— фиксированный golden, против которого Rust `min-transport::ifac`
-cross-тестится byte-exact (проект red-line; урок SEC-2: не self-consistent).
+Crypto (full_hash/hkdf/Identity.from_bytes/sign) = RNS's own functions.
+TX/RX masking loops transcribed byte-for-byte from the real
+`RNS/Transport.py:1038-1075` (TX) and `:1384-1420` (RX), key derivation from
+`RNS/Reticulum.py:898-915`. The script is a reproducible authority; the JSON output
+— a fixed golden, against which Rust `min-transport::ifac`
+cross-tests byte-exact (project red line; SEC-2 lesson: not self-consistent).
 
-Запуск: ~/.local/share/uv/tools/rns/bin/python \
+Run: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_ifac_vectors.py > tests/interop/ifac_vectors.json
 """
 import json
@@ -37,7 +37,7 @@ def derive_ifac_key(network_name, passphrase):
 
 
 def wrap_tx(raw, ifac_identity, ifac_key, ifac_size):
-    # Transport.py:1042-1069 (точная транскрипция)
+    # Transport.py:1042-1069 (exact transcription)
     ifac = ifac_identity.sign(raw)[-ifac_size:]
     mask = hkdf(
         length=len(raw) + ifac_size,
@@ -61,7 +61,7 @@ def wrap_tx(raw, ifac_identity, ifac_key, ifac_size):
 
 
 def unwrap_rx(raw, ifac_identity, ifac_key, ifac_size):
-    # Transport.py:1390-1420 (точная транскрипция) — для self-check
+    # Transport.py:1390-1420 (exact transcription) — for self-check
     assert raw[0] & 0x80 == 0x80
     assert len(raw) > 2 + ifac_size
     ifac = raw[2:2 + ifac_size]
@@ -86,7 +86,7 @@ def vec(network_name, passphrase, ifac_size, packet_hex):
     ifac_key = derive_ifac_key(network_name, passphrase)
     ident = RNS.Identity.from_bytes(ifac_key)
     ifac, wrapped = wrap_tx(raw, ident, ifac_key, ifac_size)
-    # Self-check: RNS-собственный RX обязан восстановить оригинал.
+    # Self-check: RNS's own RX must restore the original.
     assert unwrap_rx(wrapped, ident, ifac_key, ifac_size) == raw
     return {
         "network_name": network_name,
@@ -101,8 +101,8 @@ def vec(network_name, passphrase, ifac_size, packet_hex):
 
 
 if __name__ == "__main__":
-    # Фиксированные детерминированные входы (announce-подобный header:
-    # flags(1)+hops(1)+dest(16)+ctx(1)+payload). IFAC байты opaque.
+    # Fixed deterministic inputs (announce-like header:
+    # flags(1)+hops(1)+dest(16)+ctx(1)+payload). The IFAC bytes are opaque.
     pkt_a = ("21" "00" "0123456789abcdef0123456789abcdef" "00"
              "48656c6c6f2c20496641432074657374")  # "Hello, IFAC test"
     pkt_b = ("11" "02" "ffeeddccbbaa99887766554433221100" "0b"

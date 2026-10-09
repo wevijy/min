@@ -1,30 +1,30 @@
--- PROP-SYNC-LEGACY-TID: ширина `transient_id` в очереди пересылки 32 → 16.
+-- PROP-SYNC-LEGACY-TID: width of `transient_id` in the propagation queue 32 → 16.
 --
--- Схему менять не нужно (`transient_id BLOB PRIMARY KEY`, 0004:18 — ширину
--- SQLite не ограничивает, потому обе и уживались). Проблема в том, что
--- клиентский синк кодирует id ФИКСИРОВАННОЙ шириной 16 байт
--- (`min_node::propagation_sync::TRANSIENT_ID_LEN`), и строку другой ширины
--- `Store::propagation_index_for_dest` пропускает: адресовать её протокол
--- всё равно не смог бы. Такая строка невидима синку навсегда — уйти она
--- может только по TTL-gc через 30 дней.
+-- No schema change is needed (`transient_id BLOB PRIMARY KEY`, 0004:18 — the width
+-- is not constrained by SQLite, which is why both coexisted). The problem is that
+-- the client sync encodes ids with a FIXED width of 16 bytes
+-- (`min_node::propagation_sync::TRANSIENT_ID_LEN`), and a row of another width
+-- is skipped by `Store::propagation_index_for_dest`: the protocol could not
+-- address it anyway. Such a row is invisible to sync forever — it can leave
+-- only through TTL gc after 30 days.
 --
--- ПОЧЕМУ ЭТО ПЕРЕСЧЁТ, А НЕ УДАЛЕНИЕ. Обе ширины — один и тот же хеш от
--- одних и тех же хранимых байт:
---   живой ingest  — `SHA-256(конверт)[..16]`  (min-node/propagation.rs:139-141)
---   мёртвый батч  — `SHA-256(lxmf_wire)`      (min_lxmf::transient_id, 32 байта)
--- то есть 16-байтовый id — РОВНО префикс 32-байтового. Поэтому восстановление
--- — усечение, без хеширования в SQL и без чтения `payload` (он может быть
--- запечатан под device-DEK, SEC-14, и SQL его не откроет).
+-- WHY THIS IS A RECOMPUTE, NOT A DELETE. Both widths are the same hash of
+-- the same stored bytes:
+--   live ingest  — `SHA-256(envelope)[..16]`  (min-node/propagation.rs:139-141)
+--   legacy batch — `SHA-256(lxmf_wire)`       (min_lxmf::transient_id, 32 bytes)
+-- i.e. the 16-byte id is EXACTLY the prefix of the 32-byte one. So recovery
+-- is truncation, with no hashing in SQL and no reading of `payload` (it may be
+-- sealed under device-DEK, SEC-14, and SQL cannot open it).
 --
--- `UPDATE OR IGNORE` — на случай, если усечённый id уже занят живой строкой
--- (это 128-битная коллизия либо тот же конверт, заведённый обоими путями):
--- тогда строка остаётся 32-байтовой и её убирает DELETE ниже, а payload уже
--- лежит в живой строке-близнеце.
+-- `UPDATE OR IGNORE` covers the case where the truncated id is already taken by a live row
+-- (a 128-bit collision, or the same envelope recorded through both paths):
+-- then the row stays 32-byte and the DELETE below removes it, while the payload already
+-- lives in the live twin row.
 UPDATE OR IGNORE propagation_queue
    SET transient_id = substr(transient_id, 1, 16)
  WHERE length(transient_id) = 32;
 
--- Всё, что не 16 байт после пересчёта, восстановлению не подлежит: другого
--- продюсера ширины у нас никогда не было, вывести живой id не из чего, а
--- адресовать такую строку не может ни синк, ни delete-on-proof.
+-- Anything that is not 16 bytes after recompute cannot be recovered: there was never
+-- another width producer, there is nothing to derive a live id from, and
+-- neither sync nor delete-on-proof can address such a row.
 DELETE FROM propagation_queue WHERE length(transient_id) <> 16;

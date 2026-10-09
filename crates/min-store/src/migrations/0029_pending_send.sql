@@ -1,34 +1,34 @@
--- GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST: пост, написанный при выключенных
--- транспортах, обязан пережить отказ — как это уже умеет 1-1
--- (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`, статус `awaiting_transport` в
+-- GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST: a post written while transports are off
+-- must survive a failure, as 1-1 already does
+-- (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`, status `awaiting_transport` in
 -- `outbox`).
 --
--- Почему НЕ `outbox`, хотя ждущая строка 1-1 живёт именно там. Решение
--- автора 2026-09-03. У `outbox` колонка `dest_hash` объявлена `NOT NULL`, а
--- у группового поста адресата ровно одного нет: у канала их столько же,
--- сколько участников, у MLS-группы — вся группа. Подставить туда чей-нибудь
--- адрес значит показать пост в ленте 1-1 с этим человеком. Дом ждущей строки
--- поэтому — та таблица, из которой пост читает свой чат: пузырь сразу
--- оказывается там, где пользователь его написал.
+-- Why NOT `outbox`, although the 1-1 waiting row lives exactly there. Decision
+-- of the decided 2026-09-03. In `outbox` the column `dest_hash` is declared `NOT NULL`, and
+-- a group post has no single addressee: a channel has as many as it has members,
+-- and an MLS group has the whole group. Putting someone's address there would
+-- show the post in the 1-1 feed with that person. The home of a waiting row
+-- is therefore the table from which the post reads its own chat: the bubble immediately
+-- ends up where the user wrote it.
 --
--- Отсюда две колонки вместо одной: у MLS-группы свой чат (`group_inbox`), у
--- канала и roster-группы — свой (`roster_posts`). Обе называются одинаково,
--- потому что отвечают на один вопрос: «эта строка ещё не ушла в сеть, и вот
--- под каким идентификатором её ждут».
+-- Hence two columns instead of one: the MLS group has its own chat (`group_inbox`), a
+-- channel and a roster group have their own (`roster_posts`). Both are named the same,
+-- because they answer one question: 'this row has not yet left for the network, and here is
+-- the identifier under which it is waited for'.
 --
--- `NULL` = строка обычная (уже отправленная нами либо принятая от другого).
--- Не-`NULL` = строка ждёт транспорта; её разбирает startup-drain на стороне
+-- `NULL` = ordinary row (already sent by us or received from another party).
+-- Non-`NULL` = the row waits for transport; it is picked up by the startup drain on the
 -- FFI. The marker in `group_inbox` is cleared by the node's `SendGroupMessage`
 -- arm (`GROUP-HISTORY-DOUBLE-ROW-ON-DRAINED-POST`), in `roster_posts` by the
--- drain. Отдельная колонка, а не вывод из существующих
--- полей: `OUTBOX-PAYLOAD-KIND` уже назван в проекте ошибкой ровно за такой
--- вывод — поле, заведённое для другого, меняет смысл молча.
+-- drain. A separate column, not derived from existing
+-- fields: `OUTBOX-PAYLOAD-KIND` is already named in the project as a mistake for exactly such a
+-- derivation: a field created for something else silently changes meaning.
 --
--- Индекса нет намеренно: обе таблицы ограничены сверху (`group_inbox_gc`,
--- roster-cap), выборка ждущих идёт один раз за старт узла, и индекс здесь был
--- бы спекулятивным.
+-- There is no index on purpose: both tables are bounded from above (`group_inbox_gc`,
+-- roster-cap), the waiting-row scan runs once per node start, and an index here would be
+-- speculative.
 --
--- Ловушка «ширина адреса литералом в SQL» здесь НЕ применима: сравнений
--- ширины в тексте миграции нет, `ADDRESS_LEN_AT_MIGRATION_*` трогать не нужно.
+-- Pitfall 'address width as a literal in SQL' does NOT apply here: there are no width comparisons
+-- in the migration text, `ADDRESS_LEN_AT_MIGRATION_*` need not be touched.
 ALTER TABLE group_inbox ADD COLUMN pending_send_id TEXT;
 ALTER TABLE roster_posts ADD COLUMN pending_send_id TEXT;

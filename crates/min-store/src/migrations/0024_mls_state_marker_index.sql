@@ -1,28 +1,28 @@
--- min-store schema v24: A-S1-RESTORE-SCAN-PREAUTH — денормализованный
--- `StateFingerprint` (epoch + fingerprint) прямо в `mls_state`.
+-- min-store schema v24: A-S1-RESTORE-SCAN-PREAUTH — denormalized
+-- `StateFingerprint` (epoch + fingerprint) directly in `mls_state`.
 --
--- Зачем: responder восстановления Link'а получает от пира 24-байтный
--- `restore_marker` (epoch:8 + fingerprint:16) в НЕаутентифицированном
--- LinkRequest. До v24 сопоставление шло перебором ВСЕХ строк `mls_state` с
--- полным `unseal` + `Session::from_snapshot` на каждой — то есть 24 байта от
--- любого соседа по интерфейсу заставляли узел сделать O(N) расшифровок
--- синхронно в арме `select!`. Замер (N=256, on-disk + Tier-2 DEK): 742 мс
--- на один такой пакет, ровно 256 unseal + 256 decode, без остатка.
+-- Why: the responder of a Link restoration receives from the peer a 24-byte
+-- `restore_marker` (epoch:8 + fingerprint:16) in an UNAUTHENTICATED
+-- LinkRequest. Before v24 matching went by scanning ALL `mls_state` rows with
+-- a full `unseal` + `Session::from_snapshot` on each — that is, 24 bytes from
+-- any neighbour on the interface forced the node to do O(N) decryptions
+-- synchronously in the `select!` arm. Measurement (N=256, on-disk + Tier-2 DEK): 742 ms
+-- per such packet, exactly 256 unseal + 256 decode, with no remainder.
 --
--- С этими колонками поиск — один SELECT по индексу; blob расшифровывается
--- ТОЛЬКО при попадании, а попадание требует знания 16-байтного fingerprint'а
--- (производная `epoch_authenticator` — общий секрет группы), угадать который
--- нельзя.
+-- With these columns the lookup is one SELECT via the index; the blob is decrypted
+-- ONLY on a hit, and a hit requires knowing the 16-byte fingerprint
+-- (derived from `epoch_authenticator`, the group's shared secret), and it cannot be
+-- guessed.
 --
--- NULL в обеих колонках = строка записана до v24 либо blob не является
--- MLS-снимком (тестовые данные). Такая строка в lookup НЕ участвует:
--- fail-closed, инициатор откатится на vanilla-LR по таймауту. Write-through
--- в `persist_after_op` заполняет индекс при следующей же persist-операции с
--- этим пиром.
+-- NULL in both columns = the row was written before v24, or the blob is not an
+-- MLS snapshot (test data). Such a row does NOT take part in the lookup:
+-- fail-closed, the initiator falls back to vanilla-LR on timeout. Write-through
+-- in `persist_after_op` fills the index at the very next persist operation with
+-- this peer.
 --
--- `epoch` хранится как SQLite INTEGER (i64) — на запись и на чтение
--- применяется один и тот же `as i64`-каст, поэтому u64 > i64::MAX с провода
--- даёт отрицательное значение и честно не матчит ничего.
+-- `epoch` is stored as SQLite INTEGER (i64) — on write and on read the
+-- same `as i64` cast is applied, so a u64 > i64::MAX from the wire
+-- yields a negative value and honestly matches nothing.
 ALTER TABLE mls_state ADD COLUMN epoch INTEGER;
 ALTER TABLE mls_state ADD COLUMN fingerprint BLOB;
 

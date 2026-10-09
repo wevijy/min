@@ -1,15 +1,15 @@
--- min-store schema v6: C-S3b nonce_journal — persistent дубль NonceCache.
+-- min-store schema v6: C-S3b nonce_journal — persistent duplicate of NonceCache.
 --
--- Хранит «увиденные» 32-байт HMAC-tag'и Token-пакетов (см. C-S3a `nonce_cache`),
--- чтобы после рестарта восстановить кэш и не пропустить captured-replay в
--- окне TTL (по дефолту 1 час, `nonce_cache::DEFAULT_TTL_MS`).
+-- Stores the "seen" 32-byte HMAC tags of Token packets (see C-S3a `nonce_cache`),
+-- so that after a restart the cache is restored and a captured replay is not let through
+-- within the TTL window (default 1 hour, `nonce_cache::DEFAULT_TTL_MS`).
 --
--- Запись — async-batched fsync (C-S3c, ~500ms батч), на boot —
--- `load_recent(now - ttl)` populate'ит in-memory кэш.
+-- Writes are async-batched fsync (C-S3c, ~500ms batches); on boot
+-- `load_recent(now - ttl)` populates the in-memory cache.
 --
--- Метадата (`seen_at`) plaintext: nonce — уже выход HMAC-функции, никакой
--- privacy-метки сообщения не несёт; время — порядок-инвариант для LRU.
--- Tier-2 sealing не нужен.
+-- Metadata (`seen_at`) is plaintext: the nonce is already an HMAC-function output and carries no
+-- message privacy marker; the time is an ordering invariant for the LRU.
+-- Tier-2 sealing is not needed.
 
 CREATE TABLE nonce_journal (
     nonce   BLOB PRIMARY KEY,

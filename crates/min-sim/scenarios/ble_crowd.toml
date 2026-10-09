@@ -1,153 +1,153 @@
-# SIM-2 P1: ТОЛПА НА BLE — первый сценарий с моделью общей среды.
+# SIM-2 P1: CROWD ON BLE — the first scenario with a shared-medium model.
 #
-# Вопрос: сколько человек рядом выдерживает сеть и как падает скорость с
-# ростом их числа. BLE взят первым сознательно (решение decided 2026-07-25):
-# он даёт пессимистичную границу — на порядок ниже Wi-Fi.
+# Question: how many people nearby the network sustains, and how speed falls with
+# their growing number. BLE is taken first deliberately (decision 2026-07-25):
+# it gives a pessimistic bound — an order of magnitude below Wi-Fi.
 #
-# Почему full_mesh, а не «реалистичная» топология: толпа в одном помещении
-# и ЕСТЬ один широковещательный домен — каждый слышит каждого. Это верхняя
-# граница конкуренции за эфир при данном N и точная модель «60000 вблизи»,
-# просто на достижимом N. Разрежённые толпы с ограниченным радиусом даст
-# генератор плотности из P2.
+# Why full_mesh and not a 'realistic' topology: a crowd in one room
+# IS one broadcast domain — everyone hears everyone. This is an upper
+# bound on air contention at a given N and an exact model of '60000 nearby',
+# just at a reachable N. Sparse crowds with a limited radius will be given by the
+# density generator from P2.
 #
-# ВАЖНО: секция [medium] обязательна для любых выводов о ёмкости. Без неё
-# эфир в модели бесконечен, широковещание к k соседям стоит как k передач,
-# и цифры выходят ложно-оптимистичными (это и было до P1).
+# IMPORTANT: the [medium] section is mandatory for any conclusion about capacity. Without it the
+# air in the model is infinite, broadcast to k neighbours costs as k transmissions,
+# and the figures come out falsely optimistic (this is what happened before P1).
 #
-# Развёртка по числу людей — ТОЛЬКО кампанией (одиночный прогон шумит на
-# единицы процентов, `SIM-DET-RNG`):
+# Sweep over the number of people — ONLY as a campaign (a single run is noisy by
+# units of percent, `SIM-DET-RNG`):
 #   cargo run -p min-sim --release --example run_campaign -- \
 #     crates/min-sim/scenarios/ble_crowd.toml \
 #     --seeds 5 --sweep nodes=5,10,15,20,40,80 --out target/sim-out/crowd-curve
 #   uv run viz/plots.py --campaign target/sim-out/crowd-curve/campaign.json \
 #     --out target/sim-out/crowd-curve.png
-# Вторая рука (собеседники повторяются) — тот же вызов плюс:
+# Second arm (interlocutors repeat) — the same call plus:
 #     --set workload.pairs=all_to_one --set workload.sink=0
-# Публиковать только одну из них = опубликовать половину картины (см. A7).
+# Publishing only one of them = publishing half the picture (see A7).
 #
-# Что смотреть в выводе: «занятость» (доля занятого эфира), «коллизии»,
-# «очередь: отброшено» — и как при этом ведут себя e2e delivered/p95.
+# What to look at in the output: 'occupancy' (share of busy air), 'collisions',
+# 'queue: dropped' — and how e2e delivered/p95 behave meanwhile.
 #
-# ⚠️ КОЛОНКИ ЗАДЕРЖЕК НИЖЕ НЕ ПЕРЕПУБЛИКОВЫВАТЬ (`SIM-GATE-LOAD-SENSITIVITY`,
-# замер 2026-08-06, 132 прогона этой сцены при N=5). Числа доставки и занятости
-# эфира замером НЕ затронуты — они воспроизводятся.
+# ⚠️ DO NOT REPUBLISH THE LATENCY COLUMNS BELOW (`SIM-GATE-LOAD-SENSITIVITY`,
+# measured 2026-08-06, 132 runs of this scene at N=5). Delivery and air-occupancy numbers are
+# NOT affected by the measurement — they reproduce.
 #
-# При ФИКСИРОВАННОМ seed'е и на тихой машине `p95` этой сцены гуляет
-# 6.3–48.4 с, то есть в 7 раз. Дело не в приборе и не в загрузке машины:
-# ось нагрузки проверена отдельно (2×2 метроном × 32 крутящихся процесса,
-# 72 прогона одним бинарём) и не даёт ничего, `p = 0.97`. Дело в том, что
-# `p95` сидит на 30-секундной стене `PQ_BUNDLE_PULL_TTL`, а по какую её
-# сторону упадёт 95-й перцентиль, решает `node.pq_pull_timeout_handshake` —
-# сколько подтяжек бандла умерло на рукопожатии. Медиана `p95` по этому
-# счётчику: 0 → 31.0 с, 1 → 32.0 с, 2 → 34.0 с, 3 → 35.0 с, 4 → 38.0 с,
-# 5 → 48.4 с. Сам счётчик при одном и том же seed'е принимает 0..5, потому
-# что прогон не байт-детерминирован (`SIM-DET-RNG`: `OsRng` в крипто-слое +
-# порядок `HashMap`); там же гуляют `transport.lost` (±13%) и
+# With a FIXED seed on a quiet machine, the `p95` of this scene wanders
+# 6.3–48.4 s, i.e. by a factor of 7. It is not the instrument or machine load:
+# the load axis was checked separately (2×2 metronome × 32 spinning processes,
+# 72 runs with one binary) and gives nothing, `p = 0.97`. The point is that
+# `p95` sits on the 30-second wall of `PQ_BUNDLE_PULL_TTL`, and which side of it
+# the 95-percentile falls on is decided by `node.pq_pull_timeout_handshake` —
+# how many bundle pulls died at the handshake. The median `p95` by this
+# counter: 0 → 31.0 s, 1 → 32.0 s, 2 → 34.0 s, 3 → 35.0 s, 4 → 38.0 s,
+# 5 → 48.4 s. The counter itself takes 0..5 with the same seed, because
+# the run is not byte-deterministic (`SIM-DET-RNG`: `OsRng` in the crypto layer +
+# `HashMap` order); `transport.lost` (±13%) and
 # `bytes_on_wire` (±11%).
 #
-# ЧТО ПУБЛИКОВАТЬ ВМЕСТО: счётчик, который хвост объясняет
-# (`node.pq_pull_timeout_handshake`), и `p50` — он мимо стены и во всех 132
-# прогонах равен 39 мс до миллисекунды. Колонка `p50` в таблице ниже верна
-# ТОЛЬКО для N=5 по той же причине; при N≥15 её значения (1.8–7.8 с) сами
-# лежат за стеной и читаются так же ненадёжно, как `p95`.
+# WHAT TO PUBLISH INSTEAD: the counter that explains the tail
+# (`node.pq_pull_timeout_handshake`), and `p50` — it is off the wall and in all 132
+# runs equals 39 ms to the millisecond. The `p50` column in the table below is valid
+# ONLY for N=5 for the same reason; at N≥15 its values (1.8–7.8 s) themselves
+# lie beyond the wall and are as unreliable to read as `p95`.
 #
-# --- ЗАМЕР A7 2026-07-29, 5 seed'ов (медиана), ДВЕ руки + контрфакт ---
-# Сценарий по умолчанию раздаёт случайные пары, то есть почти каждое
-# сообщение адресовано НОВОМУ человеку. Это одна из двух реальных сцен, и до
-# A7 публиковалась только она. Вторая — собеседники повторяются:
+# --- MEASUREMENT A7 2026-07-29, 5 seeds (median), TWO arms + counterfactual ---
+# The default scenario hands out random pairs, i.e. almost every
+# message is addressed to a NEW person. This is one of two real scenes, and until
+# A7 only this one was published. The second — interlocutors repeat:
 #   --set workload.pairs=all_to_one --set workload.sink=0
-# Колонка «до слима» — контрфакт на df16e0b (A4 закрыт, слима ещё нет; сам
-# механизм подтяжки бандла там УЖЕ есть), те же seed'ы, тот же medium.rs.
+# The 'before slim' column is the counterfactual at df16e0b (A4 closed, slim not yet in;
+# the bundle pull mechanism itself IS already there), the same seeds, the same medium.rs.
 #
-#        НЕЗНАКОМЦЫ (pairs = random)      |   ЗНАКОМЫЕ (all_to_one)
-#   N   доставка  до слима   p50   занятость | доставка  до слима  занятость
-#    5   0.993     0.993      39 мс   2.7%   |  0.997     0.500      1.9%
-#   10   0.843     0.917      59 мс   8.1%   |  0.997     0.223      3.0%
-#   15   0.487     0.797    1789 мс  13.3%   |  0.780     0.210      4.7%
-#   20   0.257     0.693    7789 мс  15.5%   |  0.570     0.150      6.7%
-#   40   0.100     0.487    4289 мс  17.1%   |  0.217     0.047     10.9%
-#   80   0.057     0.290    4289 мс  17.0%   |  0.037     0.047     13.7%
+#        STRANGERS (pairs = random)      |   ACQUAINTED (all_to_one)
+#   N   delivery  pre-slim   p50   occupancy | delivery  pre-slim  occupancy
+#    5   0.993     0.993      39 ms   2.7%   |  0.997     0.500      1.9%
+#   10   0.843     0.917      59 ms   8.1%   |  0.997     0.223      3.0%
+#   15   0.487     0.797    1789 ms  13.3%   |  0.780     0.210      4.7%
+#   20   0.257     0.693    7789 ms  15.5%   |  0.570     0.150      6.7%
+#   40   0.100     0.487    4289 ms  17.1%   |  0.217     0.047     10.9%
+#   80   0.057     0.290    4289 ms  17.0%   |  0.037     0.047     13.7%
 #
-# СЛИМ НЕ ПОДНЯЛ И НЕ УРОНИЛ ЁМКОСТЬ — ОН ПЕРЕНЁС ЦЕНУ. Там, где собеседники
-# повторяются, сеть выросла в 2-4.5 раза: визитка больше не занимает эфир, и
-# колено уехало с «уже при пяти» на 10-15 человек. Там, где каждое сообщение
-# идёт новому человеку, она во столько же раз просела: ключи больше не
-# приезжают в визитке за чужой счёт, и знакомство стоит подтяжки PQ-бандла
-# (6.9 КБ юникастом против 128 Б полезной нагрузки, `SIM-FIND-13`). Колено
-# этой руки уехало ВНИЗ: с 10-20 на 5-10.
+# SLIM DID NOT RAISE NOR LOWER CAPACITY — IT TRANSFERRED THE COST. Where interlocutors
+# repeat, the network grew 2-4.5 times: the business card no longer takes up air, and the
+# knee moved from 'already at five' to 10-15 people. Where every message
+# goes to a new person, it dropped by the same factor: keys no longer
+# arrive in the business card at someone else's expense, and acquaintance costs a PQ-bundle
+# pull (6.9 KB unicast vs 128 B of payload, `SIM-FIND-13`). The knee of
+# this arm moved DOWN: from 10-20 to 5-10.
 #
-# ПОТОЛОК «≈75 ЧЕЛОВЕК» (design estimate) НЕ ДОСТИГНУТ. Та
-# арифметика считала ограничителем долю эфира под announce; после слима она
-# 0.25-1.3% и не ограничивает ничего. Ограничивает первый контакт — то есть
-# треки (дайджест-синхронизация и структурная
-# маршрутизация), а не дальнейшее ужимание визитки.
+# THE '≈75 PEOPLE' CEILING (design estimate) IS NOT REACHED. That
+# arithmetic counted the air share under announce as the limiter; after slim it is
+# 0.25-1.3% and limits nothing. The first contact limits — that is, the
+# tracks (digest sync and structural
+# routing), not further shrinking of the business card.
 #
-# ⚠️ p95 НЕ монотонен и с ростом N «улучшается» — это survivorship bias:
-# перцентили считаются только по ДОШЕДШИМ сообщениям, а при N=80 доходит
-# треть. Читать p95 можно только вместе с доставкой. С 2026-08-06 к этому
-# добавилась вторая, более сильная причина не читать его вовсе — стена TTL,
-# см. блок в шапке.
+# ⚠️ p95 IS NOT MONOTONIC and 'improves' as N grows — this is survivorship bias:
+# percentiles are computed only over DELIVERED messages, and at N=80 only
+# a third arrive. p95 can be read only together with delivery. Since 2026-08-06, a
+# second, stronger reason not to read it at all has been added — the TTL wall,
+# see the block in the header.
 #
-# ⚠️ Поток сообщений здесь фиксирован на всю сеть (1/с при любом N). Поэтому
-# рост доли announce с 26% до 42% — отчасти артефакт: растёт служебный
-# трафик, а полезный стоит. Вариант с нагрузкой на человека —
-# `ble_crowd_pernode.toml`, там доля announce держится ~27-39% на всей
-# кривой (то есть треть эфира — это свойство визитки, а не сцены).
+# ⚠️ The message flow here is fixed across the whole network (1/s at any N). Therefore
+# the growth of the announce share from 26% to 42% is partly an artifact: service
+# traffic grows while useful traffic stays. The per-person-load variant is
+# `ble_crowd_pernode.toml`, where the announce share holds at ~27-39% across the whole
+# curve (i.e. a third of the air is a property of the business card, not of the scene).
 #
-# ЦЕНА ANNOUNCE после слима: 0.25-0.62% эфира при N=5-40 и 1.1-1.3% при
-# N=80 (было 22-26% и 42%). Доля по-прежнему растёт с N — announce ∝ N, а
-# поток сообщений в сценарии фиксирован (1/с на всю сеть), — но перестала
-# быть статьёй расхода: треть радиоёмкости толпы, ради которой затевался
-# SIM-FIND-7, освободилась и целиком ушла на установление сессий.
+# ANNOUNCE COST after slim: 0.25-0.62% of air at N=5-40 and 1.1-1.3% at
+# N=80 (was 22-26% and 42%). The share still grows with N — announce ∝ N, while the
+# message flow in the scenario is fixed (1/s for the whole network) — but it has stopped
+# being a spending item: the third of the crowd's radio capacity, for which SIM-FIND-7
+# was undertaken, was freed and went entirely to session setup.
 #
-# Вклад самой среды (замер 2026-07-26, ДО слима — не пере-снят): прогон БЕЗ
-# секции [medium] на том же BLE-линке давал доставку 0.93 / 0.82 / 0.69 при
-# N=5/20/40 против 0.99 / 0.68 / 0.45 со средой. То есть деградация была уже
-# от пофрагментной потери (тогдашний announce 5428 Б = 31 фрагмент), а среда
-# добавляла конкуренцию сверху. Числа читать как историю: сегодняшняя визитка
-# укладывается в 2 фрагмента.
+# The medium's own contribution (measured 2026-07-26, BEFORE slim — not re-measured): a run WITHOUT
+# the [medium] section on the same BLE link gave delivery 0.93 / 0.82 / 0.69 at
+# N=5/20/40 against 0.99 / 0.68 / 0.45 with the medium. So the degradation was already
+# from per-fragment loss (the then-announce of 5428 B = 31 fragments), and the medium
+# added contention on top. Read the numbers as history: today's business card
+# fits in 2 fragments.
 #
-# ЧТО ИМЕННО ЛОМАЕТСЯ — не полоса: очередь передатчика не переполнилась НИ
-# РАЗУ ни в одной руке ни на одном N. Ломается ОЖИДАНИЕ эфира: у незнакомцев
-# при N=40 суммарное ожидание 179 с против 58 с полезного эфира, у знакомых
-# при N=80 — 262 с против 46 с. Протокольные таймауты установления
-# срабатывают раньше, чем кадр уезжает, — и с ростом толпы отказ наступает
-# именно на установлении, а не на передаче данных.
+# WHAT EXACTLY BREAKS — not the bandwidth: the transmitter queue did not overflow EVEN
+# ONCE in any arm at any N. What breaks is the WAIT for air: for strangers
+# at N=40 the total wait is 179 s against 58 s of useful air; for acquaintances
+# at N=80 — 262 s against 46 s. Protocol setup timeouts
+# fire before the frame leaves — and as the crowd grows, failure comes
+# exactly at setup, not at data transfer.
 #
-# Проверка чувствительности (замер 2026-07-26; N=40, окно конкуренции cw_min):
-#   cw_min=4  → коллизии 29.4%, доставка 0.467
-#   cw_min=16 → коллизии 10.7%, доставка 0.517
-#   cw_min=64 → коллизии  2.1%, доставка 0.510
-# Процент коллизий — ПАРАМЕТР МОДЕЛИ, цитировать его как замер нельзя.
-# А вот провал доставки от него почти не зависит: это свойство сети, а не
-# настройки. Провенанс констант среды — крейт-доки `medium.rs` (P2 S5).
+# Sensitivity check (measured 2026-07-26; N=40, contention window cw_min):
+#   cw_min=4  → collisions 29.4%, delivery 0.467
+#   cw_min=16 → collisions 10.7%, delivery 0.517
+#   cw_min=64 → collisions  2.1%, delivery 0.510
+# The collision percentage is a PARAMETER OF THE MODEL; it cannot be quoted as a measurement.
+# But the delivery drop depends on it almost not at all: it is a property of the network, not of the
+# settings. The provenance of the medium's constants — the crate docs of `medium.rs` (P2 S5).
 #
-# --- ОТКУДА ХВОСТ p95 (P2 S4 разобрал 2026-07-26; A7 поправил вывод;
-#     2026-08-06 снял доверие к самим числам, но не к выводу) ---
-# Числа p95 в этом блоке — историческая запись рассуждения, а не замер, на
-# который можно ссылаться: каждое из них снято одним прогоном, а разброс
-# одного прогона по p95 в этой сцене — до 7 раз (см. шапку). Вывод блока
-# («ожидание переехало из „жду следующий announce“ в „жду подтяжку бандла“»)
-# замером 2026-08-06 как раз ПОДТВЕРЖДЁН, но подтверждён он счётчиком
-# `node.pq_pull_timeout_handshake`, а не перцентилем.
-# Разбор 2026-07-26: p50 = 39 мс при p95 в десятки секунд — это ДВЕ разные
-# популяции, а не длинный хвост одной. Пара, потерявшая визитку (тогда 31
-# фрагмент BLE, ~47% потерь), не могла установить сессию и ждала СЛЕДУЮЩЕГО
-# announce, то есть до 240 с. Контрфакт на 5 seed'ах, N=5, предсказывал, что
-# однофрагментная визитка убьёт хвост:
-#   A базовый (31 фрагмент)          доставка 0.993   p95 118 с   announce 25.4%
-#   B announce переживает эфир       доставка 1.000   p95 0.29 с  announce 16.7%
-#     (--set link.frag_payload=8192 — эмуляция однофрагментной визитки)
-#   C интервал 60 с вместо 240       доставка 0.997   p95  45 с   announce 37.7%
+# --- WHERE THE p95 TAIL COMES FROM (P2 S4 analysed 2026-07-26; A7 corrected the conclusion;
+#     2026-08-06 withdrew trust from the numbers themselves, but not from the conclusion) ---
+# The p95 numbers in this block are a historical record of the reasoning, not a measurement to
+# cite: each was taken from one run, and the spread of one run in p95 in this scene is
+# up to 7 times (see the header). The block's conclusion
+# ('the wait moved from waiting for the next announce to waiting for the bundle pull')
+# was CONFIRMED by the 2026-08-06 measurement, but it was confirmed by the counter
+# `node.pq_pull_timeout_handshake`, not by a percentile.
+# Analysis 2026-07-26: p50 = 39 ms with p95 in tens of seconds — these are TWO different
+# populations, not one long tail. A pair that lost the business card (then 31
+# BLE fragments, ~47% loss) could not set up a session and waited for the NEXT
+# announce, i.e. up to 240 s. A counterfactual on 5 seeds, N=5, predicted that
+# a single-fragment business card would kill the tail:
+#   A baseline (31 fragments)         delivery 0.993   p95 118 s   announce 25.4%
+#   B announce survives the air       delivery 1.000   p95 0.29 s  announce 16.7%
+#     (--set link.frag_payload=8192 — emulation of a single-fragment business card)
+#   C interval 60 s instead of 240    delivery 0.997   p95  45 s   announce 37.7%
 #
-# A7: ПРОГНОЗ «×400» НЕ СБЫЛСЯ. Реальный слим сделан, визитка укладывается в
-# 2 фрагмента и почти не теряется — а p95 при N=5 остался 74 с (до слима на
-# том же замере 100 с). Причина в том, чего рычаг B не моделировал: он
-# эмулировал мир, где ЦЕЛАЯ визитка сразу даёт ключи. После A5 визитка даёт
-# только путь, а ключи тянутся отдельно, и ожидание переехало из «жду
-# следующий announce» в «жду подтяжку бандла» — той же длины. Урок общий:
-# контрфакт проверяет ровно тот рычаг, который в нём подменён, и не отвечает
-# за механизм, появившийся вместе с правкой (`SIM-FIND-13`).
+# A7: THE «×400» FORECAST DID NOT COME TRUE. The real slim was done: the business card fits in
+# 2 fragments and is almost never lost — yet p95 at N=5 stayed 74 s (before slim, on the same
+# measurement, 100 s). The cause lies in what lever B did not model: it emulated a world where the WHOLE
+# business card immediately gives the keys. After A5 the business card gives only the path,
+# and the keys are fetched separately: the wait moved from 'waiting for the next announce'
+# to 'waiting for the bundle pull' — of the same length. The general lesson: the
+# counterfactual tests exactly the lever it replaces, and does not answer
+# for a mechanism that appeared together with the edit (`SIM-FIND-13`).
 schema_version = 1
 name = "ble_crowd"
 seed = 1
@@ -171,6 +171,6 @@ payload_bytes = 128
 pairs = "random"
 
 [node_config]
-# Продакшн-дефолт (config.rs:15). Занижать здесь нельзя: интервал announce —
-# главный множитель служебного трафика, и на нём стоит весь вопрос ёмкости.
+# Production default (config.rs:15). Do not lower it here: the announce interval is
+# the main multiplier of service traffic, and the whole capacity question rests on it.
 self_announce_interval_secs = 240

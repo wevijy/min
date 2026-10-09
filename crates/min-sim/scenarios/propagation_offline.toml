@@ -1,38 +1,38 @@
-# PKT-F9b: сцена офлайн-плеча LXMF-propagation.
+# PKT-F9b: scene of the offline leg of LXMF propagation.
 #
-# До неё propagation-ноды в симуляторе не существовало: харнес ставил всем
-# узлам `my_propagation_dest = None`, а `propagation.node_dest_hex` не задавал
-# ни один сценарий. То есть заливка на ноду, хранение и доставка с ноды
-# мерились только unit-тестами, а их отказы — ничем.
+# Before it there was no propagation node in the simulator: the harness set all
+# nodes to `my_propagation_dest = None`, and no scenario set `propagation.node_dest_hex`.
+# So the upload to a node, its storage and delivery from the node were measured
+# only by unit tests, and their failures by nothing.
 #
-# Сцена: A(0) — отправитель, C(1) — propagation-нода, B(2) — адресат.
-# Топология line 0—1—2, и C **не relay** (`node_config.relay` пуст) — значит
-# транспортного пути A↔B не существует НИ В ОДИН момент прогона. Единственный
-# мост между ними — propagation-плечо, и это делает контрфакт честным: с
-# выключенной нодой доставка обязана быть нулевой, а не «медленной».
+# Scene: A(0) — sender, C(1) — propagation node, B(2) — addressee.
+# Topology line 0—1—2, and C is **not a relay** (`node_config.relay` is empty) — so
+# a transport path A↔B does not exist at ANY moment of the run. The only
+# bridge between them is the propagation leg, and this makes the counterfactual honest: with
+# the node off, delivery must be zero, not 'slow'.
 #
-# Ход прогона (виртуальное время):
-#   t=1s   B уходит в офлайн — адресата нет в сети В МОМЕНТ ОТПРАВКИ;
-#   t=5s   A отправляет РОВНО ОДНО сообщение (period_ms > duration_ms);
-#          сессия к B не встаёт (его нет), сообщение ждёт в secure-очереди;
-#   t≈35s  истекает `SECURE_SEND_ESTABLISH_TTL` (30 с, константа min-node) →
-#          A запечатывает PQ офлайн-конверт (ver=3) к статическому ML-KEM
-#          пре-ключу B и заливает его на C через Link+Resource;
-#   t=60s  B возвращается и анонсится → C видит announce, поднимает Link к B
-#          и отдаёт конверт Resource'ом; запись из очереди C удаляется только
-#          по Resource-proof B (delete-on-proof);
-#   B открывает ver=3 своим статическим ML-KEM ключом → LxmfReceived.
+# Run sequence (virtual time):
+#   t=1s   B goes offline — the addressee is not on the network AT THE MOMENT OF SENDING;
+#   t=5s   A sends EXACTLY ONE message (period_ms > duration_ms);
+#          the session to B does not come up (B is absent), the message waits in the secure queue;
+#   t≈35s  `SECURE_SEND_ESTABLISH_TTL` expires (30 s, a min-node constant) →
+#          A seals a PQ offline envelope (ver=3) to B's static ML-KEM
+#          pre-key and uploads it to C via Link+Resource;
+#   t=60s  B returns and announces → C sees the announce, brings up a Link to B
+#          and hands over the envelope as a Resource; the record in C's queue is removed
+#          only on B's Resource-proof (delete-on-proof);
+#   B opens ver=3 with its static ML-KEM key → LxmfReceived.
 #
-# Почему нужен `known_peers`. Пре-ключ офлайн-конверта после ANNOUNCE-A5 в
-# визитке НЕ ездит: единственный его источник — PQ-бандл, а он тянется Link'ом
-# у ПРИСУТСТВУЮЩЕГО пира. Значит офлайн-плечо в принципе достижимо только для
-# уже знакомых сторон, и сцена обязана это состояние воспроизвести, а не
-# обойти: `[0, 2]` = «A знаком с B» (пре-ключ есть), `[2, 0]` = «B знаком с A»
-# (иначе SEC-5 срежет содержимое неподтверждённого отправителя, и доставка
-# считалась бы недоставкой по совсем другой причине).
+# Why `known_peers` is needed. The offline envelope pre-key after ANNOUNCE-A5 does NOT travel in the
+# business card: its only source is the PQ bundle, and that is fetched over a Link
+# from a PRESENT peer. So the offline leg is reachable in principle only for
+# parties that already know each other, and the scene must reproduce this state, not
+# bypass it: `[0, 2]` = 'A knows B' (pre-key present), `[2, 0]` = 'B knows A'
+# (otherwise SEC-5 would strip the content from an unconfirmed sender, and delivery would
+# count as a non-delivery for a completely different reason).
 #
-# Контрфакт: `--set propagation.enabled=false` — та же сцена, тот же seed, те
-# же знакомства, нет только ноды. Ожидаемая доставка 0.000.
+# Counterfactual: `--set propagation.enabled=false` — the same scene, the same seed, the same
+# acquaintances, only the node is missing. Expected delivery 0.000.
 schema_version = 1
 name = "propagation_offline"
 seed = 1
@@ -47,11 +47,11 @@ preset = "tcp_lan"
 
 [workload]
 kind = "uniform"
-# Успеть услышать announce propagation-дестинации C (интервал 2 с) до отправки.
+# Have time to hear the announce of propagation destination C (interval 2 s) before sending.
 warmup_ms = 5000
-# Больше окна нагрузки ⇒ отправка ровно одна, в начале окна (t≈5 s). Плотная
-# сцена здесь маскировала бы механизм: соседнее сообщение поднимает сессию
-# само, и офлайн-плечо не понадобилось бы ни разу.
+# A window longer than the load ⇒ exactly one send, at the start of the window (t≈5 s). A dense
+# scene here would mask the mechanism: a neighbouring message brings up the session
+# by itself, and the offline leg would never be needed.
 period_ms = 130000
 payload_bytes = 128
 pairs = "fixed"
@@ -63,12 +63,12 @@ node = 1
 clients = [0]
 
 [node_config]
-# relay намеренно пуст: C — propagation-нода, а не транспортный relay.
+# relay is intentionally empty: C is a propagation node, not a transport relay.
 self_announce_interval_secs = 2
 known_peers = [[0, 2], [2, 0]]
 
-# Адресат уходит ДО отправки и возвращается через 55 с после неё — заведомо
-# позже 30-секундного окна establish'а.
+# The addressee goes away BEFORE the send and returns 55 s after it — clearly
+# later than the 30-second establish window.
 [[schedule]]
 at_ms = 1000
 action = "node_offline"

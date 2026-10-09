@@ -1,6 +1,6 @@
-# SIM-CAMPAIGN-1 Q5-диагностика: минимальная петля — full_mesh из 3 узлов,
-# workload 0→2 при relay-узле 1. Прямой линк 0-2 + путь через 1 = дубликаты
-# каждого flood-пакета. См. ring5_static.
+# SIM-CAMPAIGN-1 Q5 diagnostics: minimal loop — full_mesh of 3 nodes,
+# workload 0→2 with relay node 1. Direct link 0-2 + path via 1 = duplicates
+# of every flood packet. See ring5_static.
 schema_version = 1
 name = "triangle3"
 seed = 1

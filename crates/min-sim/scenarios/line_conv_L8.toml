@@ -1,4 +1,4 @@
-# SIM-CAMPAIGN-1 Q3: cold-start convergence, line-8 (7 хопов). См. line_conv_L3.
+# SIM-CAMPAIGN-1 Q3: cold-start convergence, line-8 (7 hops). See line_conv_L3.
 schema_version = 1
 name = "line_conv_L8"
 seed = 7

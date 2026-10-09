@@ -1,27 +1,27 @@
--- min-store schema v10: ROSTER — owner-managed roster primitive под MSGR-CHANNEL
--- и MSGR-GROUP (collapse в один primitive, отличающийся policy).
+-- min-store schema v10: ROSTER — owner-managed roster primitive under MSGR-CHANNEL
+-- and MSGR-GROUP (collapsed into one primitive that differs by policy).
 --
--- `rosters` хранит каждую группу/канал, в которой устройство участвует
--- (owned или joined). `roster_members` — pubkey-список членов с role.
+-- `rosters` stores each group/channel in which the device participates
+-- (owned or joined). `roster_members` is the pubkey list of members with role.
 --
--- Дизайн-решения:
+-- Design decisions:
 --   - `roster_id` BLOB 16B = `truncated_hash(owner_identity[..32_x25519] || created_at_be8)`,
---     контент-адресуем (одинаковый owner+момент → один id), приходит в invite-uri.
+--     content-addressed (same owner+moment → same id), delivered in the invite-uri.
 --   - `owner_identity` / `member_identity` 64B = X25519 pub (32) || Ed25519 pub (32),
---     полный `PublicIdentity::to_bytes()`. ОБЕ половины нужны: Ed25519 для подписей
---     (invite-sig, MSGR-VERIFY), X25519 для per-member encryption (CHANNEL fan-out
---     LXMF к member'у). Хранить только Ed25519 было бы wrong — кривые разные,
---     X25519 не выводится.
---   - `name` sealed (SEC-1 Tier-2) — имя группы/канала это PII, не должно быть
---     plaintext на диске после lock.
---   - `policy = channel|group` различает кто может постить:
+--     the full `PublicIdentity::to_bytes()`. BOTH halves are needed: Ed25519 for signatures
+--     (invite-sig, MSGR-VERIFY), X25519 for per-member encryption (CHANNEL fan-out
+--     LXMF to the member). Storing only Ed25519 would be wrong — the curves differ,
+--     X25519 cannot be derived from it.
+--   - `name` sealed (SEC-1 Tier-2): the group/channel name is PII and must not be
+--     plaintext on disk after lock.
+--   - `policy = channel|group` distinguishes who may post:
 --     channel = only owner (fan-out broadcast), group = members_can_post (MLS).
---   - `my_role = owner|admin|member` — быстрый filter без JOIN на members,
---     зеркало роли текущего устройства в roster_members.
---   - members separate table + FK CASCADE — удаление roster снимает всех.
+--   - `my_role = owner|admin|member` — fast filter without a JOIN on members,
+--     mirrors the current device's role in roster_members.
+--   - members separate table + FK CASCADE: deleting a roster removes all members.
 --
--- Role/policy whitelist via Rust enum mapping; SQL CHECK здесь — second-line
--- defence (защита от прямой записи), primary — caller-side enum через `as_sql`.
+-- Role/policy whitelist via Rust enum mapping; the SQL CHECK here is a second-line
+-- defence (guards against direct writes); the primary one is the caller-side enum via `as_sql`.
 
 CREATE TABLE rosters (
     roster_id        BLOB    PRIMARY KEY NOT NULL,

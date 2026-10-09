@@ -1,23 +1,23 @@
--- min-store schema v11: ROSTER R-S4 — persistence channel-постов.
+-- min-store schema v11: ROSTER R-S4 — persistence of channel posts.
 --
--- Цена: посты переживают рестарт (UI-4); пред-V11 они жили только в RAM
--- NodeViewModel.channelPosts, только live. Дизайн-решения:
---   - Отдельная таблица (НЕ inbox/outbox) — DM-thread их и так не должна
---     видеть (C-S2 fix); смешение схем тогда сделало бы фильтрацию
---     повсюду. Roster history живёт изолированно.
---   - `roster_id` BLOB(16) + FK CASCADE: удаление roster через
---     `roster_delete` каскадно снимет посты (зеркало roster_members).
---   - `source_hash` ADDRESS_LEN (24B) = dest_hash отправителя (=sender-verified C-S2);
---     для channel-policy всегда == owner; для group-policy (future G-S1)
+-- Cost: posts survive a restart (UI-4); pre-V11 they lived only in RAM
+-- NodeViewModel.channelPosts, live only. Design decisions:
+--   - Separate table (NOT inbox/outbox) — a DM thread must not see them
+--     anyway (C-S2 fix); mixing schemas would have made filtering
+--     needed everywhere. Roster history lives in isolation.
+--   - `roster_id` BLOB(16) + FK CASCADE: deleting a roster via
+--     `roster_delete` cascades and removes its posts (mirror of roster_members).
+--   - `source_hash` ADDRESS_LEN (24B) = sender's dest_hash (=sender-verified C-S2);
+--     for channel policy always == owner; for group policy (future G-S1)
 --     ∈ members.
---   - `lxmf_timestamp_f64` REAL — wire-ts отправителя (для chronological
---     sort через рестарты). `received_at_ms` INTEGER — wallclock приёма
---     для UI «N сек назад».
---   - `content` sealed (SEC-1 Tier-2) — text постов = PII; те же
---     `seal_with`/`open_with` примитивы что для inbox.
---   - `lxmf_timestamp_f64`+`source_hash` UNIQUE = dedup на ретрансмиты
---     (один post fan-out'нутый дважды через разные пути не дублируется
---     в roster-view). Та же стратегия что MSGR-REACT lxmf_ts cursor.
+--   - `lxmf_timestamp_f64` REAL — the sender's wire ts (for chronological
+--     sort across restarts). `received_at_ms` INTEGER — receive wall clock
+--     for the UI "N sec ago".
+--   - `content` sealed (SEC-1 Tier-2) — post text is PII; the same
+--     `seal_with`/`open_with` primitives as for inbox.
+--   - `lxmf_timestamp_f64`+`source_hash` UNIQUE = dedup of retransmits
+--     (one post fanned out twice via different paths is not duplicated
+--     in the roster view). Same strategy as the MSGR-REACT lxmf_ts cursor.
 
 CREATE TABLE roster_posts (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,

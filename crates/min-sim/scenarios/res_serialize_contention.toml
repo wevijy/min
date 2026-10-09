@@ -1,42 +1,42 @@
-# `RES-OUTGOING-NOT-SERIALIZED` измерение: первый контакт двух узлов —
-# большая исходящая secure-Resource передача (тело за порогом
-# `SECURE_BODY_LXMF_MAX`, как в `long_body.toml`) и встречная подтяжка
-# PQ-бандла на одной сцене.
+# `RES-OUTGOING-NOT-SERIALIZED` measurement: first contact of two nodes —
+# a large outgoing secure-Resource transfer (a body above the threshold
+# `SECURE_BODY_LXMF_MAX`, as in `long_body.toml`) and a counter PQ-bundle pull
+# on the same scene.
 #
-# ⚠️ НАЙДЕНО (`res_serialize_contention_sim.rs`, полный разбор в его doc):
-# в ЭТОЙ форме (первый контакт) коллизия из бэклог-строки НЕ воспроизводится —
-# тело и бандл-ответ едут по РАЗНЫМ Link'ам (подтяжка бандла поднимает СВОЙ
-# «классический» Link, `initiate_bundle_pull`/node.rs, курицы-с-яйцом ради
-# ML-KEM/ratchet тела). Сцена оставлена как рабочий, воспроизводимый
-# отрицательный результат — прямое измерение коллизии см.
-# `crates/min-node/tests/res_serialize_head_of_line_measure.rs` (два исходящих
-# Resource'а НАРОЧНО на одном `ResourceLinkContext`).
+# ⚠️ FOUND (`res_serialize_contention_sim.rs`, full analysis in its doc):
+# in THIS form (first contact) the collision from the backlog line is NOT reproduced —
+# the body and the bundle reply travel over DIFFERENT Links (the bundle pull raises ITS OWN
+# "classic" Link, `initiate_bundle_pull`/node.rs, a chicken-and-egg for the
+# ML-KEM/ratchet of the body). The scene is kept as a working, reproducible
+# negative result — for a direct measurement of the collision see
+# `crates/min-node/tests/res_serialize_head_of_line_measure.rs` (two outgoing
+# Resources DELIBERATELY on one `ResourceLinkContext`).
 #
-# ЗАЧЕМ (исходный вопрос). Бэклог-строка `RES-OUTGOING-NOT-SERIALIZED` не
-# выбирает между (а) сегодняшним поведением (несколько исходящих Resource на
-# Link параллельно) и (б) строгой сериализацией N=1 (как у RNS) без чисел —
-# см. `crates/min-node/src/resource_session.rs`
-# `set_serialize_outgoing_measurement`, временный process-wide A/B-рычаг.
+# WHY (the original question). The backlog line `RES-OUTGOING-NOT-SERIALIZED` does not
+# choose between (a) today's behaviour (several outgoing Resources on a
+# Link in parallel) and (b) strict serialization N=1 (as in RNS) without numbers —
+# see `crates/min-node/src/resource_session.rs`
+# `set_serialize_outgoing_measurement`, a temporary process-wide A/B lever.
 #
-# ФОРМА. Два узла, прямая топология, BLE (как `long_body.toml` — у Resource
-# ARQ по частям, тот же довод про фрагментацию). Узел 0 первым отправляет
-# узлу 1 тело 32 КБ (`ceil(32768/431)` ≈ 76 частей — то же значение, которым
-# `long_body.toml` уже проверял `PKT-F3`/`resource_hmu`, не новое число).
+# FORM. Two nodes, direct topology, BLE (as `long_body.toml` — Resource has
+# per-part ARQ, the same argument about fragmentation). Node 0 first sends to
+# node 1 a 32 KB body (`ceil(32768/431)` ≈ 76 parts — the same value that
+# `long_body.toml` already checked for `PKT-F3`/`resource_hmu`, not a new number).
 #
-# **Почему `known_peers` засеян ТОЛЬКО в одну сторону** (в отличие от
-# `long_body.toml`, где обе): `[0, 1]` — узел 0 уже знаком с узлом 1, поэтому
-# узел 0 НЕ тянет бандл узла 1 (шум лишней передачи в сцене не нужен). Узел 1
-# НЕ засеян про узел 0 ⇒ узел 1 запрашивает PQ-бандл узла 0, и ОТВЕЧАЕТ узел
-# 0 — `start_send_untracked` на ТОМ ЖЕ `ResourceLinkContext`, которым узел 0
-# уже шлёт своё тело (`start_send_tracked`). Это и есть коллизия строки
-# бэклога, воспроизведённая посылкой, а не выдуманная.
+# **Why `known_peers` is seeded ONLY in one direction** (unlike
+# `long_body.toml`, where both are): `[0, 1]` — node 0 already knows node 1, so
+# node 0 does NOT pull node 1's bundle (noise of an extra transfer is not needed in the scene). Node 1
+# is NOT seeded about node 0 ⇒ node 1 requests node 0's PQ bundle, and node
+# 0 REPLIES — `start_send_untracked` on the SAME `ResourceLinkContext` with which node 0
+# is already sending its body (`start_send_tracked`). This is the very collision of the backlog
+# line, reproduced by sending, not invented.
 #
-# Единственная отправка (`period_ms` больше `duration_ms` — повтора нет):
-# сцена про ПЕРВЫЙ контакт, где и случается подтяжка бандла; повторные
-# отправки на уже знакомого пира бандл больше не тянут и только шумели бы
-# трейс. `duration_ms` даёт 180 с после отправки на завершение ОБОИХ
-# Resource'ов — трёхкратный запас против 120 с, которых `long_body.toml`
-# хватает на 32 КБ с ratio = 1.000 (single-shot, без плотной каденции).
+# A single send (`period_ms` greater than `duration_ms` — no repeat):
+# a scene about FIRST contact, where the bundle pull happens; repeated
+# sends to an already-known peer no longer pull the bundle and would only add noise to the
+# trace. `duration_ms` gives 180 s after the send for BOTH Resources to finish —
+# a threefold margin over the 120 s that `long_body.toml`
+# is enough for at 32 KB with ratio = 1.000 (single-shot, without a dense cadence).
 schema_version = 1
 name = "res_serialize_contention"
 seed = 9
@@ -62,5 +62,5 @@ fixed = [[0, 1]]
 
 [node_config]
 self_announce_interval_secs = 5
-# См. шапку: асимметричный засев — узел 1 обязан запросить бандл узла 0.
+# See the header: asymmetric seeding — node 1 must request node 0's bundle.
 known_peers = [[0, 1]]

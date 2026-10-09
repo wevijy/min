@@ -1,51 +1,51 @@
-# SIM-MEET-OVER-AIR: знакомство ПО ЭФИРУ, потом адресат уходит в офлайн.
+# SIM-MEET-OVER-AIR: acquaintance OVER THE AIR, then the addressee goes offline.
 #
-# Чего не хватало. `propagation_offline` меряет офлайн-плечо, но знакомство там
-# ПРЕДУСТАНОВЛЕНО (`known_peers`), поэтому подтяжек в ней нет вовсе
-# (`pq_pull_bound = 0`), и деление PQ-бандла на части А/Б (`SIM-FIND-13-S4`)
-# офлайн-плечом не исполняется ни разу. «Деление офлайн не сломало» держалось
-# на одном 2-узловом тесте. Здесь пре-ключ едет по воздуху частью Б — и
-# офлайн-конверт заваривается ИМЕННО им.
+# What was missing. `propagation_offline` measures the offline leg, but there the
+# acquaintance is PRE-ESTABLISHED (`known_peers`), so there are no pulls in it at all
+# (`pq_pull_bound = 0`), and the splitting of the PQ bundle into parts A/B (`SIM-FIND-13-S4`)
+# is never exercised by the offline leg. "Splitting did not break offline" rested
+# on a single 2-node test. Here the pre-key travels over the air as part B — and the
+# offline envelope is brewed with EXACTLY it.
 #
-# Роли: A(0) — отправитель и клиент ноды, C(1) — propagation-нода, B(2) —
-# адресат. Топология line 0—1—2, C **не relay** ⇒ транспортного пути A↔B через
-# неё не существует никогда.
+# Roles: A(0) — the sender and client of the node, C(1) — the propagation node, B(2) —
+# the addressee. Topology line 0—1—2, C is **not a relay** ⇒ a transport path A↔B through
+# it never exists.
 #
-# Ход прогона (виртуальное время):
-#   t=1s   поднимается ВРЕМЕННОЕ прямое ребро 0—2: «оказались рядом». Оно не
-#          топологическое, и это load-bearing — см. ниже;
-#   t=8s   A знакомится с B по эфиру (`meet_over_air`): подтяжка PQ-бандла
-#          Link'ом — часть А (адрес проверен), следом часть Б (ML-KEM пре-ключ);
-#   t=10s  B знакомится с A встречно. Нужно не для симметрии: без полной
-#          identity отправителя SEC-5 срежет содержимое его сообщения у
-#          получателя, и доставка считалась бы недоставкой по другой причине;
-#   t=25s  ребро 0—2 рвётся, t=26s B уходит в офлайн совсем;
-#   t=30s  A отправляет РОВНО ОДНО сообщение (period_ms > duration_ms).
-#          Сессии к B нет и не было: `RequestPqBundle` её не поднимает
-#          (`resume_send_after_bundle` работает только под ждущую отправку) ⇒
-#          сообщение ложится в secure-очередь;
-#   t≈60s  истекает `SECURE_SEND_ESTABLISH_TTL` (30 с) → A заваривает PQ
-#          офлайн-конверт (ver=4 со штампом) к ПОДТЯНУТОМУ ПО ЭФИРУ пре-ключу
-#          и заливает его на C через Link+Resource;
-#   t=90s  B возвращается и анонсится → C поднимает Link к B и отдаёт конверт;
-#          запись из очереди C удаляется только по Resource-proof B.
+# Course of the run (virtual time):
+#   t=1s   a TEMPORARY direct edge 0—2 comes up: "they are nearby". It is not
+#          topological, and this is load-bearing — see below;
+#   t=8s   A gets acquainted with B over the air (`meet_over_air`): a PQ bundle pull
+#          over the Link — part A (address verified), followed by part B (ML-KEM pre-key);
+#   t=10s  B gets acquainted with A in return. Needed not for symmetry: without the full
+#          identity of the sender, SEC-5 would strip the content of its message at
+#          the recipient, and delivery would be counted as a non-delivery for another reason;
+#   t=25s  the edge 0—2 breaks, t=26s B goes fully offline;
+#   t=30s  A sends EXACTLY ONE message (period_ms > duration_ms).
+#          There is and was no session to B: `RequestPqBundle` does not bring it up
+#          (`resume_send_after_bundle` works only under a waiting send) ⇒ the message lands in the
+#          secure queue;
+#   t≈60s  `SECURE_SEND_ESTABLISH_TTL` (30 s) expires → A brews a PQ offline
+#          envelope (ver=4 with a stamp) to the PULLED-OVER-THE-AIR pre-key
+#          and uploads it to C via Link+Resource;
+#   t=90s  B returns and announces itself → C brings up a Link to B and hands over the envelope;
+#          a queue entry on C is removed only on B's Resource-proof.
 #
-# Почему ребро 0—2 поднимается расписанием, а не входит в топологию.
-# `node_online` восстанавливает ТОЛЬКО топологические рёбра (`resolved_edges`).
-# Будь 0—2 в топологии, возвращение B в t=90s воскресило бы прямой путь, A
-# доставила бы сообщение напрямую, и сцена мерила бы не офлайн-плечо. Ребро,
-# поднятое `link_up`, в `resolved_edges` не входит и обратно не возвращается —
-# разошлись навсегда.
+# Why the edge 0—2 is brought up by the schedule rather than being part of the topology.
+# `node_online` restores ONLY topological edges (`resolved_edges`).
+# Had 0—2 been in the topology, B's return at t=90s would have revived the direct path, A
+# would have delivered the message directly, and the scene would have measured not the offline leg. An edge
+# brought up by `link_up` is not included in `resolved_edges` and does not come back —
+# they parted forever.
 #
-# `known_peers` пуст НАМЕРЕННО. Это и есть контрфакт к `propagation_offline`:
-# там пре-ключ засеян в store до старта, здесь его единственный источник —
-# часть Б, приехавшая Resource'ом по эфиру. Проверяется метрикой
-# `node.pq_pull_bound` > 0 (у обеих сторон по две привязки: А и Б).
+# `known_peers` is EMPTY deliberately. This is the counterfactual to `propagation_offline`:
+# there the pre-key is seeded in the store before the start, here its only source is
+# part B, which arrived by Resource over the air. Checked by the metric
+# `node.pq_pull_bound` > 0 (both sides have two bindings each: A and B).
 #
-# Контрфакты:
-#   --set propagation.enabled=false  → доставка 0.000 (моста A↔B нет вовсе);
-#   убрать оба `meet_over_air`       → доставка 0.000: пре-ключа нет, конверт
-#                                      не заваривается (fail-closed PQ).
+# Counterfactuals:
+#   --set propagation.enabled=false  → delivery 0.000 (there is no A↔B bridge at all);
+#   remove both `meet_over_air`       → delivery 0.000: there is no pre-key, the envelope
+#                                      is not brewed (fail-closed PQ).
 schema_version = 1
 name = "meet_then_offline"
 seed = 1
@@ -60,11 +60,11 @@ preset = "tcp_lan"
 
 [workload]
 kind = "uniform"
-# Знакомство должно ЗАВЕРШИТЬСЯ до отправки: иначе сообщение поднимет сессию
-# само, и офлайн-плечо не понадобится.
+# The acquaintance must COMPLETE before the send: otherwise the message would bring up the session
+# by itself, and the offline leg would not be needed.
 warmup_ms = 30000
-# Больше окна нагрузки ⇒ отправка ровно одна. Плотная сцена здесь маскировала
-# бы механизм: соседнее сообщение чинит его за тебя.
+# More than the load window ⇒ exactly one send. A dense scene here would mask
+# the mechanism: a neighbouring message would fix it for you.
 period_ms = 160000
 payload_bytes = 128
 pairs = "fixed"
@@ -76,18 +76,18 @@ node = 1
 clients = [0]
 
 [node_config]
-# relay намеренно пуст: C — propagation-нода, а не транспортный relay.
+# relay is deliberately empty: C is a propagation node, not a transport relay.
 self_announce_interval_secs = 2
-# known_peers ПУСТ: всё знакомство едет по эфиру.
+# known_peers is EMPTY: the whole acquaintance travels over the air.
 
-# Временное «мы рядом»: ребро вне топологии (см. шапку).
+# Temporary "we are nearby": an edge outside the topology (see the header).
 [[schedule]]
 at_ms = 1000
 action = "link_up"
 a = 0
 b = 2
 
-# Знакомство по эфиру: подтяжка PQ-бандла у присутствующего пира.
+# Acquaintance over the air: a PQ bundle pull from the present peer.
 [[schedule]]
 at_ms = 8000
 action = "meet_over_air"
@@ -100,20 +100,20 @@ action = "meet_over_air"
 node = 2
 peer = 0
 
-# Разошлись — навсегда: это ребро `node_online` не восстановит.
+# Parted — forever: this edge will not be restored by `node_online`.
 [[schedule]]
 at_ms = 25000
 action = "link_down"
 a = 0
 b = 2
 
-# Адресат уходит из сети ДО отправки.
+# The addressee leaves the network BEFORE the send.
 [[schedule]]
 at_ms = 26000
 action = "node_offline"
 node = 2
 
-# Возвращается заведомо позже 30-секундного окна establish'а.
+# Returns certainly later than the 30-second establish window.
 [[schedule]]
 at_ms = 90000
 action = "node_online"

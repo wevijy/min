@@ -1,47 +1,47 @@
-# `SIM-OPPORTUNISTIC-SCENE`: первая сцена, исполняющая оппортунистический путь.
+# `SIM-OPPORTUNISTIC-SCENE`: the first scene that exercises the opportunistic path.
 #
-# ЗАЧЕМ. В отчётах кампании `PktCtx::Lxmf` (контекст 0x00 — LXMF, адресованный
-# destination'у, а не `link_id`) давал НОЛЬ во всех 27 сценах. Ноль читался как
-# «пути нет», хотя путь в продакшне есть: `node.rs:13143` внутри
-# `resume_pending_send` строит именно оппортунистический пакет через
-# `build_lxmf_datapacket`, и докблок над функцией это говорит дословно
-# («вложений нет → обычный opportunistic»). Это ровно класс «нет инструмента =
-# ложное покрытие»: механизм не исполнялся ни одной сценой, а не отсутствовал.
+# WHY. In the campaign reports `PktCtx::Lxmf` (context 0x00 — LXMF addressed to a
+# destination rather than a `link_id`) gave ZERO in all 27 scenes. Zero was read as
+# "no path", although the path does exist in production: `node.rs:13143` inside
+# `resume_pending_send` builds exactly the opportunistic packet via
+# `build_lxmf_datapacket`, and the doc block above the function says so literally
+# ("no attachments → plain opportunistic"). This is exactly the class "no instrument =
+# false coverage": the mechanism was not exercised by any scene, rather than absent.
 #
-# ПОЧЕМУ ПРЕЖНИЕ СЦЕНЫ ЕГО НЕ БРАЛИ. `workload` шлёт периодически и начинает,
-# когда путь уже сошёлся, поэтому продакшн успевает поднять Link и всё 1-1
-# едет secure-путём, адресованным `link_id`. Оппортунистический пакет
-# возникает только у сообщения, отправленного ДО того, как путь известен: оно
-# попадает в `PathWaiter`, а доделывает доставку `resume_pending_send`.
-# Одиночной отправки в назначенный момент расписание не умело — как не умело
-# `group_create` до 2026-08-23. Действие `send` заведено этой сценой.
+# WHY THE PREVIOUS SCENES DID NOT TAKE IT. `workload` sends periodically and starts
+# once the path has already converged, so production manages to bring up a Link and all 1-1
+# travels the secure path addressed by `link_id`. An opportunistic packet
+# arises only for a message sent BEFORE the path is known: it lands in the
+# `PathWaiter`, and `resume_pending_send` completes the delivery.
+# A single send at a scheduled moment the schedule could not do — just as it could not
+# `group_create` before 2026-08-23. The `send` action was introduced by this scene.
 #
-# ФОРМА. Двое, прямая топология. Ребро разрывается на 500-й мс — раньше, чем
-# успевает сойтись путь; отправка идёт на 2-й секунде в заведомую пустоту;
-# ребро возвращается на 30-й секунде, announce доезжает, ожидание разрешается.
-# `known_peers = [[0, 1]]` засеян намеренно: сцена про ПУТЬ, а не про
-# знакомство, и `seed_known_peers` кладёт только `known_dest` (ключи и
-# пре-ключ), таблицу путей он не трогает — путь по-прежнему приходит эфиром.
+# SHAPE. Two nodes, direct topology. The edge breaks at the 500th ms — earlier than
+# the path can converge; the send goes out at the 2nd second into a known void;
+# the edge comes back at the 30th second, the announce arrives, the wait is resolved.
+# `known_peers = [[0, 1]]` is seeded deliberately: the scene is about the PATH, not about
+# acquaintance, and `seed_known_peers` puts only `known_dest` (keys and
+# the pre-key) and does not touch the path table — the path still arrives over the air.
 #
-# ⚠️ ЗАМЕР 2026-08-23 ДАЛ ИМЕННО ТОТ ИСХОД, КОТОРЫЙ БЫЛ НАЗВАН КАК ВОЗМОЖНЫЙ
-# ДО ПРОГОНА, и он переворачивает смысл сцены. Оппортунистического пакета
-# **не возникает**: `lxmf` отсутствует в `tx_by_ctx` в ОБЕИХ руках —
-# и с засеянным `known_peers`, и без него. Вместо него едут `link_request`,
-# `ratchet`, `pq_bundle_req`, `resource_part`, то есть отправка уходит
-# secure-путём. Без засева узел не падает в открытый текст, а **подтягивает
-# PQ-бандл по эфиру** (`pq_bundle_req` 1 → 3) и всё равно едет secure.
+# ⚠️ THE 2026-08-23 MEASUREMENT GAVE EXACTLY THE OUTCOME THAT WAS NAMED AS POSSIBLE
+# BEFORE THE RUN, and it reverses the meaning of the scene. An opportunistic packet
+# is **NOT produced**: `lxmf` is absent from `tx_by_ctx` in BOTH arms —
+# both with the seeded `known_peers` and without it. Instead `link_request`,
+# `ratchet`, `pq_bundle_req`, `resource_part`, i.e. the send goes
+# via the secure path. Without the seed the node does not fall back to plaintext, but **pulls
+# the PQ bundle over the air** (`pq_bundle_req` 1 → 3) and still goes secure.
 #
-# Отсюда: посылка строки «путь не исполняется ничем» ВЕРНА, а её лечение
-# «написать сцену» — НЕТ. 1-1 fail-closed в secure по построению, ровно как
-# обещает `events.rs:735` («БЕЗ тихого opportunistic-fallback'а, честный
-# `Failed`»). Сцену это не обесценивает — она меняет назначение: из сцены
-# ПОКРЫТИЯ становится **стражем красной линии** «нет тихого отката в открытый
-# текст». Прибор — `tests/opportunistic_send.rs`.
+# Hence: the claim that "the path is executed by nothing" is CORRECT, but its cure
+# "write a scene" is NOT. 1-1 is fail-closed in secure by construction, exactly as
+# `events.rs:735` ("WITHOUT a silent opportunistic fallback, an honest
+# `Failed`"). The scene does not devalue it — it changes its purpose: from a scene of
+# COVERAGE it becomes a **guard of the red line** "no silent fallback to plaintext".
+# The instrument is `tests/opportunistic_send.rs`.
 #
-# Остаток, который сценой не решается и живёт в `min-node`: при КАКОМ условии
-# продакшн вообще заходит в `node.rs:10658`/`13143`. По вызовам путь достижим,
-# по поведению — нет; это класс `WELCOME-RELAY-BUILDERS-ORPHANED`, только
-# «потерян последний достижимый путь», а не последний вызывающий.
+# The remainder, which the scene does not resolve and which lives in `min-node`: under WHAT condition
+# does production ever enter `node.rs:10658`/`13143`. By the calls the path is reachable,
+# by behaviour — it is not; this is the class `WELCOME-RELAY-BUILDERS-ORPHANED`, only
+# "the last reachable path is lost", not "the last caller".
 schema_version = 1
 name = "opportunistic_resume"
 seed = 1
@@ -54,9 +54,9 @@ kind = "direct"
 [link]
 preset = "tcp_lan"
 
-# `workload` выключен: единственный 1-1 трафик сцены — запланированная
-# отправка, иначе периодические сообщения сошлись бы по пути первыми и
-# померили бы secure-путь, то есть ровно то, что и так покрыто.
+# `workload` is off: the only 1-1 traffic of the scene is the scheduled
+# send, otherwise the periodic messages would converge along the path first and
+# would measure the secure path, that is, exactly what is already covered.
 [workload]
 kind = "none"
 

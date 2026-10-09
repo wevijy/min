@@ -1,7 +1,7 @@
-# SIM-CAMPAIGN-1 Q5: churn на прямом линке — два offline-окна узла 1:
-# 80–140 s (60 s > SECURE_SEND_ESTABLISH_TTL=30s) и 200–230 s (30 s ≈ TTL).
-# Вопросы: возобновляется ли доставка после online (warm-сессия), что
-# происходит с сообщениями offline-окна (silent loss vs Failed).
+# SIM-CAMPAIGN-1 Q5: churn on a direct link — two offline windows of node 1:
+# 80–140 s (60 s > SECURE_SEND_ESTABLISH_TTL=30s) and 200–230 s (30 s ≈ TTL).
+# Questions: does delivery resume after coming online (warm session), and what
+# happens to messages from the offline window (silent loss vs Failed).
 # Sweep: --set seed=1,2,3.
 schema_version = 1
 name = "churn_direct"

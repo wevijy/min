@@ -1,4 +1,4 @@
-# SIM-CAMPAIGN-1 Q1-B: secure 1-1 под потерями через 4 хопа (line-5).
+# SIM-CAMPAIGN-1 Q1-B: secure 1-1 under loss across 4 hops (line-5).
 # Sweep: --set link.loss_p=0.0 … 0.1 × --set seed=7,8,9.
 schema_version = 1
 name = "line_lossy_L5"
