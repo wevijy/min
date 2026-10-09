@@ -1,34 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F4: per-узел registry MLS-групп + pending-invite state-machine.
+//! GROUP-FS F4: per-node registry of MLS groups + pending-invite state machine.
 //!
-//! В отличие от [`crate::ratchet_session::RatchetRegistry`] (1:1 PQXDH/MLS
-//! handshake-сессии), `GroupRegistry` хранит **группы N≥2 членов** и
-//! **долго-живущий singleton-Identity** на узел — это load-bearing для
-//! Welcome-decode (private init-key KeyPackage'а живёт в
-//! `Identity.provider.storage()`; per-handshake Identity сломал бы Bob'а,
-//! который генерирует KP сейчас, а Welcome от Alice получает позже).
+//! Unlike [`crate::ratchet_session::RatchetRegistry`] (1:1 PQXDH/MLS handshake sessions),
+//! `GroupRegistry` holds **groups of N≥2 members** and
+//! **long-lived singleton-Identity** per node — this is load-bearing for
+//! Welcome decode (the private init-key of a KeyPackage lives in
+//! `Identity.provider.storage()`; a per-handshake Identity would break Bob,
+//! who generates a KP now and receives Alice's Welcome later).
 //!
-//! Pre-join состояние рестарт переживает: снимок singleton-`Identity` (вместе
-//! с приватными init-key выданных KeyPackage'ей) и карты приглашений лежат в
-//! sealed `group_prejoin` (`0025_group_prejoin`), write-through на выдаче KP и
-//! restore в том же boot-`spawn_blocking`, что и `restore_from_store`.
-//! В RAM намеренно оставлена одна карта — `buffered_app_msgs`: её потеря
-//! ничего не хоронит (нерасшифрованные app-msg'и приезжают снова).
+//! The pre-join state survives a restart: a snapshot of the singleton `Identity` (together
+//! with the private init-keys of the issued KeyPackages) and the invite maps live in the
+//! sealed `group_prejoin` (`0025_group_prejoin`), written through on KP issue and
+//! restored in the same boot `spawn_blocking` as `restore_from_store`.
+//! One map is deliberately kept in RAM only — `buffered_app_msgs`: its loss
+//! buries nothing (undecrypted app msgs arrive again).
 //!
 //! Scope F4 (advisor 2026-05-27):
 //! - `create_group` (Identity-per-group, Session::create_group + save).
 //! - `handle_kp_request` (singleton pre-join Identity, `keypackage()`).
-//! - `handle_kp_response` (lookup pending, add_member, save_cas, выдать Welcome).
-//! - `handle_welcome` (join_from_welcome через singleton, save).
+//! - `handle_kp_response` (lookup pending, add_member, save_cas, issue Welcome).
+//! - `handle_welcome` (join_from_welcome via the singleton, save).
 //! - `gc_expired_pending` (1h TTL, mirror handshake gc_expired pattern).
 //!
-//! Send-path для kp_req/kp_resp/welcome = **clear LXMF (signed only, без
-//! PQXDH-обёртки)** — весь групповой meta идёт `send_opportunistic`.
-//! PQXDH-protected Welcome поверх Link-tunnel по-прежнему НЕ сделан: предмет
-//! живой, но отдельной задачей не заведён.
+//! The send path for kp_req/kp_resp/welcome = **clear LXMF (signed only, without
+//! the PQXDH wrapper)** — all group meta goes through `send_opportunistic`.
+//! A PQXDH-protected Welcome over the Link tunnel is still NOT done: the subject is
+//! alive, but it has not been filed as a separate task.
 //!
-//! Commit fan-out существующим членам — НЕ F4 (в 2-node first-invite
-//! «существующих» нет). Это F6 (multi-recipient distribution).
+//! Commit fan-out to existing members — NOT F4 (in a 2-node first invite there are no
+//! "existing" ones). This is F6 (multi-recipient distribution).
 
 use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -40,42 +40,42 @@ use min_ratchet::{Identity, RatchetError, Session, WelcomeArtifacts};
 
 use crate::roles::{can, Action, GroupCtx, GroupKind, Openness, Role};
 
-/// GROUP-ROLES S6c: per-target LWW-регистр admin-block (синк между узлами).
-/// `member_dest_hash → (blocked, last_ts)`. Presence c `true` = заблокирован,
-/// `false` = tombstone (разблокирован на `ts`) — tombstone обязателен, иначе
-/// replayed старый block после unblock'а перезаблокировал бы. `ts` = подписанный
-/// LXMF-timestamp действия (S6a-паттерн). BTreeMap ⇒ детерминированная
-/// сериализация.
+/// GROUP-ROLES S6c: per-target LWW register for admin block (sync between nodes).
+/// `member_dest_hash → (blocked, last_ts)`. Presence with `true` = blocked,
+/// `false` = tombstone (unblocked at `ts`) — the tombstone is mandatory, otherwise a
+/// replayed old block would re-block after an unblock. `ts` = the signed
+/// LXMF timestamp of the action (S6a pattern). BTreeMap ⇒ deterministic
+/// serialisation.
 type BlockTable = BTreeMap<[u8; ADDRESS_LEN], (bool, f64)>;
 
-/// Запись таблицы `blocked` (и legacy `role_table` V5-V7) в entry-blob:
+/// An entry of the `blocked` table (and the legacy `role_table` V5-V7) in the entry blob:
 /// `dest_hash ‖ u8 (blocked|role) ‖ f64-bits LE`.
 ///
-/// Выражено через [`ADDRESS_LEN`], а не числом: до cutover'а 16→24 здесь стояло
-/// 25 (`16+1+8`), смена ширины его не тронула, и оценка ёмкости молча съехала.
+/// Expressed through [`ADDRESS_LEN`], not a number: before the 16→24 cutover this held
+/// 25 (`16+1+8`); the width change did not touch it, and the capacity estimate drifted.
 const ENTRY_TABLE_REC_LEN: usize = ADDRESS_LEN + 1 + 8;
 
-/// Минимальная запись `dest_hash → credential` в entry-blob: адрес плюс `u32`
-/// длины credential'а (сам credential может быть пустым).
+/// Minimal record `dest_hash → credential` in the entry blob: an address plus a `u32`
+/// length of the credential (the credential itself may be empty).
 ///
-/// Служит нижней оценкой размера записи, которой ограничивается `with_capacity`
-/// при декодировании: иначе `n` из недоверенного blob'а аллоцирует гигабайты.
+/// Serves as the lower bound on record size used by `with_capacity`
+/// when decoding: otherwise an `n` from an untrusted blob would allocate gigabytes.
 const ENTRY_MAP_REC_MIN_LEN: usize = ADDRESS_LEN + 4;
 
-/// GROUP-ROLES S6c: миграция legacy `blocked` (bare `BTreeSet` dest_hash из
-/// blob V1-V5, где LWW ещё не было) → [`BlockTable`]: каждый = `(true, 0.0)`
-/// (заблокирован, baseline-ts ⇒ любое реальное signed-действие с `ts>0`
-/// перекроет).
+/// GROUP-ROLES S6c: migration of the legacy `blocked` (a bare `BTreeSet` of dest_hash from
+/// blob V1-V5, where LWW did not exist yet) → [`BlockTable`]: each = `(true, 0.0)`
+/// (blocked, baseline ts ⇒ any real signed action with `ts>0`
+/// overrides it).
 fn migrate_blocked_set(set: BTreeSet<[u8; ADDRESS_LEN]>) -> BlockTable {
     set.into_iter().map(|dh| (dh, (true, 0.0))).collect()
 }
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// TTL pending-invite: 1 час. Owner перенаправляет KP-запросы; если за
-/// час Bob не ответил — UI получает `GroupMemberInviteFailed{reason=
-/// "timeout"}`. Внутри этого часа `kp_req` повторяется автоматически —
-/// тик `KP_REQ_RETRY_INTERVAL` (5 с) поверх [`GroupRegistry::pending_invites_due`].
+/// TTL of a pending invite: 1 hour. The owner redirects KP requests; if within
+/// the hour Bob has not replied — the UI gets `GroupMemberInviteFailed{reason=
+/// "timeout"}`. Within this hour `kp_req` is repeated automatically —
+/// the tick of `KP_REQ_RETRY_INTERVAL` (5 s) on top of [`GroupRegistry::pending_invites_due`].
 pub const PENDING_INVITE_TTL_MS: i64 = 3_600_000;
 
 /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: how many prompt rows one sender
@@ -122,30 +122,30 @@ pub const UNPINNED_INVITE_PROMPTS_MAX: usize = 16;
 /// (design `GROUP-ROLE-CERTS-V2`).
 pub const UNPINNED_INVITE_PROMPTS_FROM_STRANGERS_MAX: usize = 4;
 
-/// `ROLE-LWW-TS-ATTACKER-CHOSEN`: потолок опережения часов, в пределах
-/// которого чужой LXMF-timestamp принимается как токен порядка LWW.
+/// `ROLE-LWW-TS-ATTACKER-CHOSEN`: the clock-skew ceiling within which
+/// a foreign LXMF timestamp is accepted as the LWW ordering token.
 ///
-/// Порядок в [`GroupRegistry::apply_member_block`] задаёт `timestamp` **самого
-/// отправителя**. Единственная санитария на приёме — `finite_or_zero` в
-/// `min-lxmf` (NaN/±Inf → 0.0); верхней границы у неё нет, и Admin, поставивший
-/// `ts = 1e18`, получал регистр, который никакое честное действие владельца
-/// (у того ts — настоящее время) больше не перебивает: понижение роли молча
-/// возвращает `Ok(None)` без события, а блокировка адреса становится вечной во
-/// всех группах сразу ([`GroupRegistry::is_blocked_anywhere`]).
+/// The order in [`GroupRegistry::apply_member_block`] is set by the **sender's own**
+/// `timestamp`. The only sanity check on receipt is `finite_or_zero` in
+/// `min-lxmf` (NaN/±Inf → 0.0); it has no upper bound, and an Admin who set
+/// `ts = 1e18` received a register that no honest action of the owner
+/// (whose ts is the real current time) can override any more: a role demotion silently
+/// returns `Ok(None)` without an event, and an address block becomes permanent in
+/// all groups at once ([`GroupRegistry::is_blocked_anywhere`]).
 ///
-/// 300 с — заведомо больше расхождения часов между честными узлами и заведомо
-/// меньше срока, на который стоит отдавать LWW-регистр в чужие руки.
+/// 300 s — certainly more than the clock divergence between honest nodes, and certainly
+/// less than the period for which it is worth handing the LWW register into others' hands.
 pub const MAX_TS_SKEW_SECS: f64 = 300.0;
 
-/// Зажимает чужой LWW-timestamp потолком `now_secs + `[`MAX_TS_SKEW_SECS`].
+/// Clamps a foreign LWW timestamp to the ceiling `now_secs + `[`MAX_TS_SKEW_SECS`].
 ///
-/// Не fail-closed намеренно: узел с убежавшими вперёд часами обязан остаться
-/// работоспособным — он лишь теряет привилегию «мой ts всегда новее». Нижняя
-/// граница не нужна: устаревший ts и так не доминирует.
+/// Deliberately not fail-closed: a node with clocks running ahead must remain
+/// functional — it merely loses the privilege of "my ts is always newer". The lower
+/// bound is not needed: a stale ts does not dominate anyway.
 ///
-/// `NaN` сюда доходить не должен (`finite_or_zero` его уже снял), но сравнение
-/// выбрано так, что `NaN` проходит НЕ зажатым и затем не доминирует ни над чем
-/// — в отличие от `f64::min`, который вернул бы на нём сам потолок.
+/// `NaN` must not reach here (`finite_or_zero` has already removed it), but the comparison
+/// is chosen so that a `NaN` passes UNclamped and then dominates nothing
+/// — unlike `f64::min`, which would return the ceiling itself for it.
 pub fn clamp_lww_ts(ts: f64, now_secs: f64) -> f64 {
     let ceiling = now_secs + MAX_TS_SKEW_SECS;
     if ts > ceiling {
@@ -155,32 +155,32 @@ pub fn clamp_lww_ts(ts: f64, now_secs: f64) -> f64 {
     }
 }
 
-/// SEC-1 P1: LXMF dest_hash для `me` (owner-сторона `create_group`).
+/// SEC-1 P1: LXMF dest_hash for `me` (owner side of `create_group`).
 ///
-/// Зеркало приватного `my_lxmf_dest_hash` в `node.rs:3784` — деривация
-/// `lxmf/delivery` Destination'а из `PublicIdentity`. Вынесено сюда чтобы
-/// `create_group` мог записать owner_dest_hash в `GroupEntry` без зависимости
-/// от node.rs (group_session = lower layer). Failure-path (Destination
-/// derivation error) даёт zero-hash — defensive, mirror node.rs.
+/// Mirror of the private `my_lxmf_dest_hash` in `node.rs:3784` — the derivation
+/// of the `lxmf/delivery` Destination from `PublicIdentity`. Moved here so that
+/// `create_group` could record owner_dest_hash in `GroupEntry` without depending
+/// on node.rs (group_session is the lower layer). The failure path (Destination
+/// derivation error) yields a zero hash — defensive, mirrors node.rs.
 fn my_lxmf_dest_hash_for_owner(me: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
         .map(|d| d.hash)
         .unwrap_or([0u8; ADDRESS_LEN])
 }
 
-/// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: потолок числа записей в
-/// LWW-таблице одной группы (`blocked`).
+/// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: ceiling on the number of entries in
+/// the LWW table of one group (`blocked`).
 ///
-/// Обе таблицы принимают `target_dest` без проверки членства, и это
-/// **намеренно** — блокируют обычно как раз не-члена (`kp_req`-спамера).
-/// Ограничивать поэтому надо не множество адресов, а число записей: весь
-/// entry-blob переэнкодится и CAS-сохраняется на КАЖДОЙ вставке, то есть
-/// рост стоит O(n) на запись, а `is_blocked_anywhere` проходит таблицы всех
-/// групп на каждом входящем `kp_req`. Драйвер — Owner/Admin, но платят все
-/// члены: `min:member_block` подписан и применяется на каждом устройстве.
+/// Both tables accept `target_dest` without a membership check, and this is
+/// **deliberate** — what gets blocked is usually a non-member (a `kp_req` spammer).
+/// So what must be bounded is not the set of addresses but the number of entries: the whole
+/// entry blob is re-encoded and CAS-saved on EVERY insert, so
+/// growth costs O(n) per write, and `is_blocked_anywhere` walks the tables of all
+/// groups on every incoming `kp_req`. The driver is Owner/Admin, but everyone pays:
+/// `min:member_block` is signed and applied on every device.
 ///
-/// Значение — компромисс: 256 адресов на группу это больше, чем реальный
-/// список спамеров, и всё ещё единицы килобайт blob'а.
+/// The value is a compromise: 256 addresses per group is more than a real
+/// spammer list, and still only a few kilobytes of blob.
 pub const MAX_LWW_TABLE_ENTRIES: usize = 256;
 
 /// `GROUP-BLOCK-SAME-MS-UNBLOCK-LOST`: one step of the node clock
@@ -188,18 +188,18 @@ pub const MAX_LWW_TABLE_ENTRIES: usize = 256;
 /// is stamped past the stored LWW ts.
 const OWN_BLOCK_TS_STEP_SECS: f64 = 0.001;
 
-/// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: освободить место под НОВУЮ
-/// запись LWW-таблицы, сняв самые старые по `ts`.
+/// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: free space for a NEW
+/// LWW-table entry by dropping the oldest ones by `ts`.
 ///
-/// Вытеснение, а не отказ: отказ оставил бы необслуженной свежую блокировку —
-/// то есть ровно того спамера, который пришёл последним, — тогда как
-/// вытесняется запись, чей `ts` старше всех, и её эффект по умолчанию
-/// восстановим (отсутствующая запись читается как `(не заблокирован, 0.0)` /
-/// `Member`). Порядок детерминирован (`total_cmp` по `ts`, тайбрейк по
-/// адресу), поэтому у всех членов группы вытесняется одна и та же запись.
+/// Eviction, not refusal: a refusal would leave a fresh block unserved —
+/// that is, exactly the spammer who arrived last — whereas
+/// the entry with the oldest `ts` is evicted, and its effect by default
+/// is recoverable (a missing entry reads as `(not blocked, 0.0)` /
+/// `Member`). The order is deterministic (`total_cmp` by `ts`, tiebreak by
+/// address), so all members of the group evict the same entry.
 ///
-/// `protect` — адрес, который снимать нельзя (owner: его запись несёт
-/// `ts = 0.0` baseline и иначе вытеснялась бы первой).
+/// `protect` — an address that must not be removed (owner: its entry carries
+/// the `ts = 0.0` baseline and would otherwise be evicted first).
 fn evict_lww_over_cap<V: Copy>(
     table: &mut BTreeMap<[u8; ADDRESS_LEN], (V, f64)>,
     protect: Option<[u8; ADDRESS_LEN]>,
@@ -211,27 +211,27 @@ fn evict_lww_over_cap<V: Copy>(
             .min_by(|a, b| a.1 .1.total_cmp(&b.1 .1).then_with(|| a.0.cmp(b.0)))
             .map(|(dest, _)| *dest);
         let Some(oldest) = oldest else {
-            // Осталась одна защищённая запись — снимать нечего.
+            // Only one protected entry is left — nothing to remove.
             break;
         };
         table.remove(&oldest);
     }
 }
 
-/// GROUP-FS F6 S3: минимальный интервал между повторами Welcome/Commit
-/// fan-out'а. Owner перепосылает unack'd Welcome/Commit раз в 60s до
-/// либо ack'а (successful decrypt от target_epoch), либо expire.
+/// GROUP-FS F6 S3: minimum interval between repeats of the Welcome/Commit
+/// fan-out. The owner re-sends an unacked Welcome/Commit once per 60 s until
+/// either an ack (a successful decrypt from target_epoch) or expiry.
 pub const OUTSTANDING_RETRY_MIN_MS: i64 = 60_000;
 
-/// GROUP-FS F6 S3: TTL outstanding fan-out'а — после этого срока owner
-/// отдаёт UI `GroupMemberInviteFailed{reason="commit-ack-timeout"}`.
-/// Mirror `PENDING_INVITE_TTL_MS` для семантической симметрии.
+/// GROUP-FS F6 S3: TTL of an outstanding fan-out — after this period the owner
+/// reports `GroupMemberInviteFailed{reason="commit-ack-timeout"}` to the UI.
+/// Mirrors `PENDING_INVITE_TTL_MS` for semantic symmetry.
 ///
 /// `GROUP-CONTROL-NO-APPLY-ACK` decision 5 (2026-09-14): this IS the retry
 /// budget for a silent/offline member — capped backoff, N tries over T
 /// hours, not an unbounded auto-retry. `T` = this constant;
 /// [`OUTSTANDING_RETRY_BUDGET_TRIES`] names `N`. After the budget is spent,
-/// `GroupMemberInviteFailed` is the "не в сети" signal and further retry is
+/// `GroupMemberInviteFailed` is the "offline" signal and further retry is
 /// manual only (`NodeCommand::AddGroupMember` again).
 pub const OUTSTANDING_EXPIRE_MS: i64 = PENDING_INVITE_TTL_MS;
 
@@ -242,42 +242,42 @@ pub const OUTSTANDING_EXPIRE_MS: i64 = PENDING_INVITE_TTL_MS;
 /// that bound explicit for logs/UI rather than leaving `N` implicit.
 pub const OUTSTANDING_RETRY_BUDGET_TRIES: i64 = OUTSTANDING_EXPIRE_MS / OUTSTANDING_RETRY_MIN_MS;
 
-/// GROUP-FS F6 S3: DoS-кап на буферизованные app-msg'и на группу. Если
-/// очередь полна — старейший дропается (FIFO), чтобы атакер не мог
-/// раздуть память спамом нерасшифровываемых сообщений.
+/// GROUP-FS F6 S3: DoS cap on buffered app msgs per group. If the
+/// queue is full the oldest is dropped (FIFO), so that an attacker cannot
+/// inflate memory by spamming undecryptable messages.
 pub const BUFFER_PER_GROUP_MAX: usize = 16;
 
-/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: DoS-кап на отложенные commit'ы на группу.
-/// Кап МЕНЬШЕ [`BUFFER_PER_GROUP_MAX`] намеренно: каждый входящий commit
-/// прогоняет всю очередь через `apply_commit_gated`, то есть очередь — это
-/// множитель crypto-работы на пакет, а не просто память. 8 — потолок этого
-/// множителя.
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: DoS cap on deferred commits per group.
+/// The cap is SMALLER than [`BUFFER_PER_GROUP_MAX`] deliberately: each incoming commit
+/// runs the whole queue through `apply_commit_gated`, so the queue is a
+/// multiplier of crypto work per packet, not just memory. 8 is the ceiling of this
+/// multiplier.
 pub const DEFERRED_COMMITS_PER_GROUP_MAX: usize = 8;
 
-/// Сколько отложенных записей группа держит НА ОДНОЙ epoch'е.
+/// How many deferred entries a group holds on ONE epoch.
 ///
-/// Очередь ключуется эпохой, а не только группой, потому что этого требует
-/// строение цепочки: MLS линеен, поэтому применимым на epoch'е E может
-/// оказаться ровно один commit, а честная цепочка занимает по записи на
-/// эпоху — E, E+1, E+2. Без этой квоты один залп на одной эпохе забирал всю
-/// очередь и уносил вместе с ней звенья ДРУГИХ эпох — замер
-/// `group_deferred_queue_sybil`: 11 разных акторов по одной записи стирали
-/// цепочку из трёх звеньев целиком (`honest_left = 0`).
+/// The queue is keyed by epoch, not only by group, because the structure of
+/// the chain requires it: MLS is linear, so exactly one commit may be applicable at
+/// epoch E, while an honest chain occupies one entry per
+/// epoch — E, E+1, E+2. Without this quota, one burst on one epoch took the whole
+/// queue and carried away with it the links of OTHER epochs — measurement
+/// `group_deferred_queue_sybil`: 11 different actors with one entry each wiped
+/// the three-link chain entirely (`honest_left = 0`).
 ///
-/// **Кого квота запирает, а кого нет — читать вместе.** На гейт-ветке
-/// атакующий заперт в одной корзине по построению: отказ гейта возможен
-/// только на ТЕКУЩЕЙ эпохе жертвы, иначе commit до гейта не доходит. На
-/// epoch-ветке этого нет — эпоха читается из публичной шапки и ничем не
-/// проверяется, так что разложить залп по нескольким корзинам ничто не
-/// мешает; квота ограничит его на каждой, но кап группы он всё равно
-/// выберет. Замер (`sybil_entries_spread_across_epochs_…`): так
-/// залп, пришедший первым, запирал цепочку целиком; лечение —
+/// **Who the quota locks out and who it does not — read together.** On the gate branch
+/// the attacker is locked into one bucket by construction: a gate refusal is possible
+/// only on the victim's CURRENT epoch, otherwise the commit does not reach the gate. On
+/// the epoch branch there is no such limit — the epoch is read from the public header and is not
+/// checked by anything, so nothing stops spreading a burst across several buckets;
+/// the quota limits it in each, but it will still pick the group cap
+/// anyway. Measurement (`sybil_entries_spread_across_epochs_…`): so
+/// the burst that arrived first locked the chain entirely; the cure —
 /// [`make_room_for`].
 ///
-/// Почему 2, а не 1: две записи на эпоху нужны на гонку коммиттеров (два
-/// члена коммитят одновременно; отставший не знает, чей commit победил).
-/// Третья и далее на той же эпохе заведомо мертвы минимум в двух экземплярах
-/// из трёх.
+/// Why 2, not 1: two entries per epoch are needed for the committer race (two
+/// members commit at the same time; a laggard does not know whose commit won).
+/// A third and further one on the same epoch is certainly dead, in at least two copies
+/// out of three.
 pub const DEFERRED_COMMITS_PER_EPOCH_MAX: usize = 2;
 
 /// How long a deferred entry holds its slot before it yields it to a
@@ -295,30 +295,30 @@ pub const DEFERRED_COMMITS_PER_EPOCH_MAX: usize = 2;
 pub const DEFERRED_COMMIT_HOLD_MS: i64 = 5 * OUTSTANDING_RETRY_MIN_MS;
 const _: () = assert!(DEFERRED_COMMIT_HOLD_MS + OUTSTANDING_RETRY_MIN_MS < OUTSTANDING_EXPIRE_MS);
 
-/// GROUP-FS F6 S3: TTL буферизованного app-msg'а. После этого срока
-/// `gc_expired_buffered` дропает сообщение даже если flush не был
-/// вызван (например, Commit потерян → буфер не очищается через flush).
+/// GROUP-FS F6 S3: TTL of a buffered app msg. After this period
+/// `gc_expired_buffered` drops the message even if flush was not
+/// called (e.g. the Commit is lost → the buffer is not cleared via flush).
 pub const BUFFER_TTL_MS: i64 = 5 * 60_000;
 
-/// GROUP-FS F6 S4: TTL дедуп-записи welcome'а. Замысел: на mesh-релее
-/// один и тот же Welcome может прийти 3-5 раз (direct + relay-копии от
-/// нескольких членов). Дедуп окно 5 минут — кратко достаточно, чтобы
-/// reorder не вызвал второй join, но коротко чтобы legitimate повтор
-/// (Alice ремув'нула Bob'а и заново пригласила его той же identity)
-/// сработал.
+/// GROUP-FS F6 S4: TTL of the welcome dedup record. Intent: on a mesh relay
+/// the same Welcome may arrive 3-5 times (direct + relay copies from
+/// several members). A 5-minute dedup window is short enough that a
+/// reorder does not trigger a second join, yet short enough that a legitimate repeat
+/// (Alice removed Bob and invited him again with the same identity)
+/// goes through.
 pub const WELCOME_DEDUP_TTL_MS: i64 = 5 * 60_000;
 
-/// `WELCOME-DEDUP-GC-NEVER-CALLED`: потолок дедуп-окна Welcome'ов.
+/// `WELCOME-DEDUP-GC-NEVER-CALLED`: ceiling on the Welcome dedup window.
 ///
-/// Прежняя редакция полагалась на «реалистично десятки welcomes/час», и
-/// потолка у карты не было вовсе; замер показал 500 001 запись и **RSS
-/// +42 МБ** — темп задаёт отправитель, а не наша оценка, и хеш считается от
-/// СЫРЫХ байт, то есть валидным Welcome'ом они быть не обязаны. Карта целиком
-/// уезжает в sealed-blob `group_prejoin` на каждом write-through, поэтому её
-/// размер — ещё и цена каждой записи снимка.
+/// The previous revision relied on "realistically tens of welcomes per hour", and
+/// the map had no ceiling at all; measurement showed 500 001 entries and **RSS
+/// +42 MB** — the rate is set by the sender, not by our estimate, and the hash is computed over
+/// RAW bytes, so they need not be a valid Welcome. The whole map
+/// goes into the sealed `group_prejoin` blob on every write-through, so its
+/// size is also the cost of every snapshot write.
 ///
-/// 4096 — с запасом больше любого честного релей-залпа (один Welcome приходит
-/// 3-5 раз) и достаточно мало, чтобы снимок оставался дешёвым.
+/// 4096 — comfortably more than any honest relay burst (one Welcome arrives
+/// 3-5 times) and small enough that the snapshot stays cheap.
 pub const MAX_WELCOME_DEDUP_ENTRIES: usize = 4096;
 
 #[derive(Debug, Error)]
@@ -329,39 +329,39 @@ pub enum GroupRegistryError {
     Store(String),
     #[error("registry: {0}")]
     Registry(String),
-    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: удалить члена нельзя — по его
-    /// `dest_hash` не известен MLS-credential, а `remove_member_by_identity`
-    /// принимает только его.
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: a member cannot be removed — by his
+    /// `dest_hash` the MLS credential is not known, and `remove_member_by_identity`
+    /// accepts only that.
     ///
-    /// Отдельный вариант, а не `Registry(String)`, потому что это **штатный
-    /// отказ, который обязан доехать до UI**: администратор жмёт «удалить», и
-    /// без события не происходит ровно ничего — ни удаления, ни сообщения.
-    /// Строку разобрать наверху нельзя, а вариант — можно.
+    /// A separate variant, not `Registry(String)`, because this is a **routine refusal that must
+    /// reach the UI**: the administrator presses "remove", and without an event exactly
+    /// nothing happens — neither removal nor message.
+    /// A string cannot be parsed up the stack, but a variant can.
     #[error("member dest_hash={member_dest_hash} не сопоставлен MLS-credential'у")]
     MemberCredentialUnknown {
         group_id: String,
         member_dest_hash: String,
     },
-    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: цель удаления — владелец группы.
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: the removal target is the group owner.
     ///
-    /// Локальный `remove_member` собственной авторизации не делает (она живёт
-    /// у получателей, в `apply_commit_gated`), поэтому без этой проверки
-    /// администратор провернул бы epoch у себя, а все остальные отвергли бы
-    /// его Commit по `can(Admin, Kick, Owner) = false`. Результат — не
-    /// удаление, а тихий раскол группы: инициатор один на новой epoch'е.
+    /// The local `remove_member` does not do its own authorisation (it lives
+    /// with the recipients, in `apply_commit_gated`), so without this check the
+    /// administrator would advance the epoch locally, and everyone else would reject
+    /// his Commit by `can(Admin, Kick, Owner) = false`. The result is not a
+    /// removal but a silent split of the group: the initiator alone on the new epoch.
     #[error("владелец группы не может быть удалён (dest_hash={member_dest_hash})")]
     MemberIsOwner {
         group_id: String,
         member_dest_hash: String,
     },
-    /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: своих прав локальная сторона не
-    /// проверяла вовсе — ни на Invite, ни на Kick. Вся авторизация жила у
-    /// получателей (`apply_commit_gated`), поэтому неправомочное действие
-    /// **успевало** провернуть epoch у инициатора, отвергалось всеми
-    /// остальными и оставляло его одного на новой epoch'е: не отказ, а тихий
-    /// раскол, о котором инициатору никто не сообщал.
+    /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: the local side did not check its own rights at all —
+    /// neither Invite nor Kick. All authorisation lived with the recipients
+    /// (`apply_commit_gated`), so an unauthorised action **managed** to advance the epoch
+    /// at the initiator, was rejected by everyone else, and left him alone on the new epoch:
+    /// not a refusal but a silent split, of which nobody informed the initiator.
+    /// of which nobody informed the initiator.
     ///
-    /// `target_role` = `None` для безадресных действий (`Invite`).
+    /// `target_role` = `None` for untargeted actions (`Invite`).
     #[error(
         "роль {actor_role:?} не даёт права на {action:?} (цель {target_role:?}) в группе {group_id}"
     )]
@@ -394,36 +394,36 @@ pub enum GroupRegistryError {
     PastEpoch { group_id: Vec<u8>, epoch: u64 },
 }
 
-/// Результат обработки incoming `min:kp_resp`. На success — caller строит
-/// `build_mls_welcome` поверх `welcome_bytes` и шлёт к новому члену
-/// (source_hash из kp_resp). `commit_bytes` рассылается existing-членам
-/// (F6 S2): caller fan-out'ит HIT-only через path_table, используя
-/// credentials из [`HandleKpRespOut::existing_members_credentials`].
+/// The result of processing an incoming `min:kp_resp`. On success the caller builds
+/// `build_mls_welcome` over `welcome_bytes` and sends it to the new member
+/// (source_hash from kp_resp). `commit_bytes` is broadcast to the existing members
+/// (F6 S2): the caller fans out HIT-only via path_table, using the
+/// credentials from [`HandleKpRespOut::existing_members_credentials`].
 #[derive(Debug, Clone)]
 pub struct HandleKpRespOut {
     pub group_id: Vec<u8>,
     pub welcome_bytes: Vec<u8>,
     pub commit_bytes: Vec<u8>,
-    /// GROUP-FS F6 S2: snapshot existing-членов **ДО** `add_member`
-    /// (т.е. self + все прежние члены, ИСКЛЮЧАЯ нового). Для F4-кейса
-    /// (initial add) — пустой (в группе был только owner). Caller
-    /// fan-out'ит `commit_bytes` per-cred через path_table (mirror F5
+    /// GROUP-FS F6 S2: snapshot of the existing members **BEFORE** `add_member`
+    /// (i.e. self + all prior members, EXCLUDING the new one). For the F4 case
+    /// (initial add) it is empty (only the owner was in the group). The caller
+    /// fans out `commit_bytes` per-cred via path_table (mirror of F5
     /// `SendGroupMessage` resolution: iterate + match `sign_pub_bytes`).
     pub existing_members_credentials: Vec<Vec<u8>>,
-    /// GROUP-FS F6 S2: epoch группы ПОСЛЕ `add_member` (owner merge'ит
-    /// pending commit сразу ⇒ инкрементируется). Эмитится в
+    /// GROUP-FS F6 S2: the group's epoch AFTER `add_member` (the owner merges the
+    /// pending commit at once ⇒ it is incremented). Emitted in
     /// `GroupMemberAdded.new_epoch`.
     pub new_epoch: u64,
-    /// GROUP-FS F6 S3: credential нового члена (вычисляется set-diff
-    /// `other_members_credentials` after vs before). Owner записывает
+    /// GROUP-FS F6 S3: the new member's credential (computed as the set-diff of
+    /// `other_members_credentials` after vs before). The owner records
     /// `Outstanding{kind=Welcome, target_cred=new_member_credential}`,
-    /// чтобы ack'нуть Welcome при первом app-msg'е от Carol'ы.
+    /// to ack the Welcome on the first app msg from Carol.
     pub new_member_credential: Vec<u8>,
 }
 
-/// GROUP-FS F6 S3: тип отложенного fan-out'а. Owner хранит pending
-/// Welcome (новому члену) и pending Commit (каждому existing-члену),
-/// перепосылает раз в 60s до ack'а или expire.
+/// GROUP-FS F6 S3: type of a deferred fan-out. The owner keeps a pending
+/// Welcome (for the new member) and a pending Commit (for each existing member),
+/// re-sends once per 60 s until ack or expiry.
 ///
 /// The two role variants (`RoleChange`, `RoleCert`) are gone — a
 /// role now travels inside a commit, and a commit rides `Commit`.
@@ -438,13 +438,13 @@ pub enum FanoutKind {
 }
 
 impl FanoutKind {
-    /// Едет ли повтор единым add-пакетом (`build_mls_add_burst`).
+    /// Whether the repeat goes as a single add packet (`build_mls_add_burst`).
     ///
-    /// Burst собирает Welcome+Commit ОДНОГО приглашения и берётся в
-    /// `node_loop` по `(group_id, target_epoch)`.
+    /// A burst gathers the Welcome+Commit of ONE invite and is picked up in
+    /// `node_loop` by `(group_id, target_epoch)`.
     ///
-    /// Сплошной `match`, а не `matches!`: следующий вариант обязан выбрать
-    /// сторону, а не получить `false` молчанием.
+    /// An exhaustive `match`, not `matches!`: the next variant must choose a
+    /// side, not silently get `false`.
     pub fn rides_the_add_burst(&self) -> bool {
         match self {
             FanoutKind::Welcome(_) | FanoutKind::Commit(_) => true,
@@ -454,67 +454,67 @@ impl FanoutKind {
 
 #[derive(Debug, Clone)]
 struct OutstandingFanout {
-    /// Cred целевого члена (для match'а ack-signal через
-    /// `session.current_epoch()` после успешного decrypt'а app-msg'а).
+    /// The credential of the target member (for the ack signal match via
+    /// `session.current_epoch()` after a successful decrypt of an app msg).
     target_cred: Vec<u8>,
-    /// Welcome(welcome_bytes) для нового члена или Commit(commit_bytes)
-    /// для existing-членов.
+    /// Welcome(welcome_bytes) for the new member or Commit(commit_bytes)
+    /// for the existing members.
     kind: FanoutKind,
-    /// Epoch, до которого мы хотим довести target_cred. Ack rule:
-    /// `observed_epoch >= target_epoch` ⇒ outstanding снимается.
+    /// The epoch up to which we want to bring target_cred. Ack rule:
+    /// `observed_epoch >= target_epoch` ⇒ the outstanding is removed.
     target_epoch: u64,
-    /// Когда мы последний раз отправили (initial send или retry).
-    /// Re-send каждые `OUTSTANDING_RETRY_MIN_MS` после этого момента.
+    /// When we last sent it (initial send or retry).
+    /// Re-send every `OUTSTANDING_RETRY_MIN_MS` after this moment.
     last_sent_ms: i64,
-    /// Когда outstanding истекает. После expires_at_ms emit'им
-    /// `GroupMemberInviteFailed{reason="commit-ack-timeout"}` и снимаем.
+    /// When the outstanding expires. After expires_at_ms we emit
+    /// `GroupMemberInviteFailed{reason="commit-ack-timeout"}` and remove it.
     expires_at_ms: i64,
 }
 
-/// Описание одной retry-операции для caller'а (node_loop) — что переслать,
-/// кому, и куда (через path_table lookup по `target_cred`).
+/// Description of one retry operation for the caller (node_loop) — what to resend,
+/// to whom, and where (via a path_table lookup by `target_cred`).
 #[derive(Debug, Clone)]
 pub struct OutstandingRetry {
     pub group_id: Vec<u8>,
     pub target_cred: Vec<u8>,
     pub kind: FanoutKind,
-    /// `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`: epoch приглашения, которому
-    /// принадлежит повтор. Один `add_member` двигает epoch на единицу и даёт
-    /// один Welcome и одни commit-байты на всех старых членов, поэтому
-    /// `(group_id, target_epoch)` называет ровно одно приглашение; по одному
-    /// group_id повтор первого новичка уезжал с Welcome'ом последнего.
+    /// `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`: the epoch of the invite to which
+    /// the repeat belongs. One `add_member` moves the epoch by one and yields
+    /// one Welcome and one set of commit bytes for all the old members, so
+    /// `(group_id, target_epoch)` names exactly one invite; keyed by group_id alone,
+    /// the repeat of the first newcomer went out with the last one's Welcome.
     pub target_epoch: u64,
 }
 
-/// Истёкший outstanding — caller эмитит `GroupMemberInviteFailed`.
+/// An expired outstanding — the caller emits `GroupMemberInviteFailed`.
 #[derive(Debug, Clone)]
 pub struct OutstandingExpired {
     pub group_id: Vec<u8>,
     pub target_cred: Vec<u8>,
-    /// Что именно истекло: Welcome или Commit. Commit смены роли
-    /// едет как [`FanoutKind::Commit`] и по истечении неотличим от commit'а
+    /// What exactly expired: a Welcome or a Commit. A role-change commit
+    /// goes as [`FanoutKind::Commit`] and on expiry is indistinguishable from a commit
     /// Add/Remove.
     pub kind: FanoutKind,
 }
 
-/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: commit, который сейчас не ложится, но
-/// может лечь позже: epoch commit'а больше нашего — мы пропустили
-/// предыдущий commit, а MLS-цепочка линейна. (отказ гейта больше
-/// не восстановим — роль актора читается из того же состояния, что у всех.)
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: a commit that does not land now, but
+/// may land later: the commit's epoch is ahead of ours — we missed the
+/// previous commit, and the MLS chain is linear. (A gate refusal is no longer
+/// recoverable — the actor's role is read from the same state everyone has.)
 ///
-/// Актор хранится вместе с байтами: гейт [`GroupRegistry::apply_commit_for_group`]
-/// решает по паре (actor, commit), и при повторе она обязана быть той же.
+/// The actor is stored together with the bytes: the gate [`GroupRegistry::apply_commit_for_group`]
+/// decides on the pair (actor, commit), and on a repeat it must be the same one.
 #[derive(Debug, Clone)]
 struct DeferredCommit {
     commit_bytes: Vec<u8>,
     actor_dest: [u8; ADDRESS_LEN],
     actor_identity: [u8; ADDRESS_LEN],
     actor_sign_pub: [u8; ED25519_PUB_LEN],
-    /// Epoch commit'а из публичной шапки, снятая один раз на входе
-    /// в очередь. Это ключ квоты [`DEFERRED_COMMITS_PER_EPOCH_MAX`], и он
-    /// неподделываем в том смысле, который тут нужен: подделать МОЖНО, но
-    /// подделанная эпоха уводит запись в чужую корзину, а не в корзину
-    /// честного звена.
+    /// The commit's epoch, read once from the public header on entry
+    /// to the queue. This is the key of the quota [`DEFERRED_COMMITS_PER_EPOCH_MAX`], and it
+    /// is unforgeable in the sense needed here: it CAN be forged, but a forged epoch
+    /// moves the entry into someone else's bucket, not into the bucket of an
+    /// honest link.
     epoch: u64,
     /// When the entry took its slot. Set once on entry and never
     /// refreshed — a re-send of the same bytes is deduplicated, so holding a
@@ -522,33 +522,33 @@ struct DeferredCommit {
     deferred_at_ms: i64,
 }
 
-/// Есть ли в очереди место под запись на эпохе `epoch`. Два капа, и
-/// каждый сторожит свою пару: [`DEFERRED_COMMITS_PER_GROUP_MAX`] — память и
-/// crypto-работу на пакет, [`DEFERRED_COMMITS_PER_EPOCH_MAX`] — то, что залп
-/// на одной эпохе не должен тратить слоты чужих эпох.
+/// Whether the queue has room for an entry on epoch `epoch`. Two caps, and
+/// each guards its own pair: [`DEFERRED_COMMITS_PER_GROUP_MAX`] — memory and
+/// crypto work per packet, [`DEFERRED_COMMITS_PER_EPOCH_MAX`] — that a burst
+/// on one epoch must not spend the slots of other epochs.
 ///
-/// Чистая функция над очередью: правило проверяемо без MLS-сцены
+/// A pure function over the queue: the rule is checkable without an MLS scene
 /// (`the_quota_is_per_epoch_and_a_full_epoch_leaves_the_others_open`).
 fn has_room_for(queue: &VecDeque<DeferredCommit>, epoch: u64) -> bool {
     queue.len() < DEFERRED_COMMITS_PER_GROUP_MAX
         && queue.iter().filter(|d| d.epoch == epoch).count() < DEFERRED_COMMITS_PER_EPOCH_MAX
 }
 
-/// Освободить место под запись на эпохе `epoch`, если его нет.
-/// Полная корзина эпохи отказывает, как и прежде. Полная ОЧЕРЕДЬ уступает
-/// только записи строго ниже самой дальней: выбывает самая дальняя.
+/// Free room for an entry on epoch `epoch`, if there is none.
+/// A full bucket of the epoch refuses, as before. A full QUEUE yields
+/// only to an entry strictly below the farthest one: the farthest is evicted.
 ///
-/// Цепочка MLS линейна, поэтому нижнее звено нужно раньше верхнего, и
-/// верхнее без него не применится никогда. Без этого залп, разложенный по
-/// `DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX` эпохам
-/// выше жертвиной ДО честной цепочки, запирал очередь целиком
-/// (`sybil_entries_spread_across_epochs_…`: Carol 8 → 8, звеньев вошло 0).
+/// The MLS chain is linear, so the lower link is needed before the upper one, and the
+/// upper one never applies without it. Without this, a burst spread across
+/// `DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX` epochs above the victim
+/// BEFORE the honest chain locked the queue entirely
+/// (`sybil_entries_spread_across_epochs_…`: Carol 8 → 8, links admitted 0).
 ///
-/// Цена (рассуждение, `UNCONFIRMED`): цепочка длиннее
-/// `DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX` звеньев,
-/// пришедшая первой, может потерять верхние звенья под записями атакующего в
-/// её же корзинах; вернуть их может только повтор fan-out'а после размотки
-/// нижних.
+/// Cost (reasoning, `UNCONFIRMED`): a chain longer than
+/// `DEFERRED_COMMITS_PER_GROUP_MAX / DEFERRED_COMMITS_PER_EPOCH_MAX` links,
+/// arriving first, may lose its upper links under the attacker's entries in
+/// its own buckets; only a repeat of the fan-out, after the lower links unwind,
+/// can restore them.
 ///
 /// A cap that still refuses yields to time — an entry that has held
 /// its slot for [`DEFERRED_COMMIT_HOLD_MS`] gives it up, the oldest first. A
@@ -599,11 +599,11 @@ fn yield_held_past_window(
     true
 }
 
-/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: исход одной попытки применить commit.
-/// Отделён от `Option<HandleCommitOut>` тем, что различает «мусор/не наша
-/// группа» (`Dropped`, забыть) и «сейчас не ложится» (`Deferred`, отложить).
-/// До этой развилки оба исхода были одним `Ok(None)`, и именно слипание
-/// делало отставание невосстановимым.
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`: the outcome of one attempt to apply a commit.
+/// Separate from `Option<HandleCommitOut>` because it distinguishes "junk / not our
+/// group" (`Dropped`, forget) from "does not land now" (`Deferred`, postpone).
+/// Before this fork both outcomes were one `Ok(None)`, and it was exactly that merging
+/// that made falling behind unrecoverable.
 enum CommitStep {
     Applied(HandleCommitOut),
     /// The commit's epoch is above ours: a link of the chain is missing.
@@ -617,32 +617,32 @@ enum CommitStep {
 #[derive(Debug, Clone)]
 struct BufferedAppMsg {
     ciphertext: Vec<u8>,
-    /// Source hash из enclosing LXMF (для диагностики/логов; не для
+    /// Source hash from the enclosing LXMF (for diagnostics/logs; not for
     /// crypto-decisions).
     sender_hint: [u8; ADDRESS_LEN],
     buffered_at_ms: i64,
 }
 
-/// Содержимое flush'а — caller (node_loop) перепрогоняет каждый ct
-/// через `session.decrypt` повторно, и на success эмитит
-/// `GroupMessageReceived`. Failure при повторе ⇒ silent drop (или старый
-/// epoch, или garbage, или forge).
+/// The contents of a flush — the caller (node_loop) re-runs each ct
+/// through `session.decrypt` again, and on success emits
+/// `GroupMessageReceived`. A failure on the repeat ⇒ silent drop (either an old
+/// epoch, or garbage, or a forgery).
 #[derive(Debug, Clone)]
 pub struct BufferedAppMsgOut {
     pub ciphertext: Vec<u8>,
     pub sender_hint: [u8; ADDRESS_LEN],
 }
 
-/// GROUP-FS F6 S2: результат обработки incoming `min:mls_commit`. На
-/// success caller'у достаточно `group_id` (опционально new_epoch для
-/// event-эмита). `None` ⇒ unknown group (silent drop, не для нас или
+/// GROUP-FS F6 S2: the result of processing an incoming `min:mls_commit`. On
+/// success the caller needs only the `group_id` (optionally new_epoch for the
+/// event emission). `None` ⇒ unknown group (silent drop, not for us or
 /// stale).
 #[derive(Debug, Clone)]
 pub struct HandleCommitOut {
     pub group_id: Vec<u8>,
-    /// Новая epoch'а группы после `apply_commit`. UI может показать
-    /// «состав группы обновлён», но в F6 S2 это эмитится event'ом и
-    /// тратится только на лог/диагностику.
+    /// The new epoch of the group after `apply_commit`. The UI may show
+    /// "group membership updated", but in F6 S2 this is emitted as an event and
+    /// is spent only on logs/diagnostics.
     pub new_epoch: u64,
     /// Every dest whose role `F` computes differently after the
     /// commit (and the deferred commits it unlocked) than before, with its
@@ -670,13 +670,13 @@ fn role_diff(
         .collect()
 }
 
-/// Результат обработки incoming `min:mls_welcome`. На success — caller
-/// эмитит `NodeEvent::GroupCreated{group_id, members=…, previous_membership}`.
+/// The result of processing an incoming `min:mls_welcome`. On success the caller
+/// emits `NodeEvent::GroupCreated{group_id, members=…, previous_membership}`.
 ///
-/// `previous_membership` (F11-S1): значение sticky-флага из `mls_groups`
-/// после save_cas. `true` ⇒ rejoin (мы ранее покидали эту группу через
-/// leave/remove и теперь Welcome возвращает нас); `false` ⇒ fresh-join.
-/// Используется UI для разделителя «новые сообщения с [welcome arrival ts]».
+/// `previous_membership` (F11-S1): the value of the sticky flag from `mls_groups`
+/// after save_cas. `true` ⇒ rejoin (we had left this group earlier via
+/// leave/remove and the Welcome now brings us back); `false` ⇒ fresh join.
+/// The UI uses it for the divider "new messages from [welcome arrival ts]".
 #[derive(Debug, Clone)]
 pub struct HandleWelcomeOut {
     pub group_id: Vec<u8>,
@@ -685,56 +685,55 @@ pub struct HandleWelcomeOut {
 
 struct GroupEntry {
     session: Session,
-    /// `credential.serialized_content()` для save_cas. Запоминаем при
-    /// создании/join'е, чтобы не peek'ать внутрь session.
+    /// `credential.serialized_content()` for save_cas. Remembered when
+    /// created/joined, so as not to peek inside the session.
     credential_pk: Vec<u8>,
-    /// Monotonic CAS counter из `mls_groups.version` — защита от rollback.
+    /// Monotonic CAS counter from `mls_groups.version` — protection against rollback.
     persisted_version: u64,
     /// GROUP-FS F8 S1: per-group map `dest_hash → MLS credential bytes`.
-    /// Три источника, все проверяемые: `handle_kp_response` (кого пригласили
-    /// сами), owner binding из Welcome'а (пара owner'а) и
-    /// [`GroupRegistry::learn_member_credentials`] на join'е — состав дерева,
-    /// разрешённый announce-проверенным `path_table`
-    /// (`GROUP-ROSTER-NEVER-REACHES-JOINERS`). Невидимыми остаются лишь те,
-    /// кто ещё ни разу не анонсировался; учить пару у отправителя пакета
-    /// нельзя — пересыльщик чужого commit'а привязал бы credential автора к
-    /// своему адресу.
-    /// Persisted в sealed blob вместе с `session.snapshot()` через
-    /// [`encode_entry_blob`] (внутренний контракт sealed-blob'а — НЕ
-    /// SQL миграция).
+    /// Three sources, all checkable: `handle_kp_response` (whom we invited
+    /// ourselves), the owner binding from the Welcome (the owner's pair), and
+    /// [`GroupRegistry::learn_member_credentials`] on join — the tree's membership,
+    /// admitted by the announce-verified `path_table`
+    /// (`GROUP-ROSTER-NEVER-REACHES-JOINERS`). Only those who have never announced
+    /// remain invisible; learning a pair from the packet's sender is not allowed — a
+    /// forwarder of someone else's commit would bind the author's credential to
+    /// its own address.
+    /// Persisted into the sealed blob together with `session.snapshot()` via
+    /// [`encode_entry_blob`] (an internal contract of the sealed blob — NOT an
+    /// SQL migration).
     dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>>,
-    /// GROUP-FS F9: sticky `previous_membership`-флаг (in-memory зеркало
-    /// `mls_groups.previous_membership`). При rejoin handle_welcome
-    /// читает существующий row → если был tombstone (prev=true) → новая
-    /// активная entry наследует флаг (sticky-семантика). Все save_cas
-    /// сайты передают это поле в store, что предотвращает молчаливый
-    /// reset через UPSERT.
+    /// GROUP-FS F9: sticky `previous_membership` flag (in-memory mirror of
+    /// `mls_groups.previous_membership`). On rejoin, handle_welcome reads the
+    /// existing row → if it was a tombstone (prev=true) → the new active
+    /// entry inherits the flag (sticky semantics). All save_cas sites pass this
+    /// field into the store, which prevents a silent reset via UPSERT.
     previous_membership: bool,
-    /// GROUP-FS F10 S1 / S6c: admin-block — dest_hash LXMF-адреса, kp_req'ы
-    /// и попытки add_member которых owner/admin молча отбрасывают. **S6c:**
-    /// per-target LWW-регистр `(blocked, ts)`
-    /// — больше НЕ per-node-local: signed `min:member_block` синхронизирует
-    /// между узлами + конвергенция по подписанному ts (как S6a role_change).
-    /// `(true, ts)` = заблокирован, `(false, ts)` = tombstone unblock. Persisted
-    /// в blob V6; legacy V1-V5 мигрируют через [`migrate_blocked_set`].
+    /// GROUP-FS F10 S1 / S6c: admin block — the dest_hash of an LXMF address whose kp_req's
+    /// and add_member attempts the owner/admin silently discards. **S6c:**
+    /// a per-target LWW register `(blocked, ts)`
+    /// — NO LONGER per-node-local: the signed `min:member_block` syncs
+    /// between nodes, and convergence is by the signed ts (like S6a role_change).
+    /// `(true, ts)` = blocked, `(false, ts)` = unblock tombstone. Persisted
+    /// in blob V6; legacy V1-V5 are migrated via [`migrate_blocked_set`].
     blocked: BlockTable,
-    /// SEC-1 P1: LXMF dest_hash создателя группы (owner).
+    /// SEC-1 P1: the LXMF dest_hash of the group's creator (owner).
     ///
-    /// `Some` для свежих entry, созданных через `create_group`/`handle_welcome`
-    /// после SEC-1 P1; источник:
-    /// - owner-сторона: `my_lxmf_dest_hash(me)` при `create_group`;
-    /// - welcomed member: `source_hash` пришедшего `min:mls_welcome`
-    ///   (отправитель welcome'а = только owner в текущей модели F4/F6,
-    ///   forge-protection SEC-5 strip verified до handler'а).
+    /// `Some` for fresh entries created via `create_group`/`handle_welcome`
+    /// after SEC-1 P1; source:
+    /// - owner side: `my_lxmf_dest_hash(me)` at `create_group`;
+    /// - welcomed member: the `source_hash` of the arriving `min:mls_welcome`
+    ///   (the sender of the welcome is only the owner in the current F4/F6 model,
+    ///   with forge protection SEC-5 strip verified before the handler).
     ///
-    /// `None` для legacy entry'ев, прочитанных из V1/V2-blob'а (см.
-    /// [`decode_entry_blob`]). Mls_kicked-handler в `node.rs` (F9 S3)
-    /// **fail-closed** при `None` — drop'ает kicked-hint вместо
-    /// небезопасного fall-back на «любой verified member».
+    /// `None` for legacy entries read from a V1/V2 blob (see
+    /// [`decode_entry_blob`]). The Mls_kicked handler in `node.rs` (F9 S3)
+    /// is **fail-closed** on `None` — it drops the kicked hint instead of an
+    /// unsafe fall-back to "any verified member".
     owner_dest_hash: Option<[u8; ADDRESS_LEN]>,
-    /// GROUP-ROLES S1: открытость группы (invite-право Member). Дефолт
-    /// `Closed` (текущее поведение invite owner-driven). Флип open↔closed —
-    /// будущий слайс (open question §8 дизайн-дока). Persisted в blob V4.
+    /// GROUP-ROLES S1: openness of the group (the Member's invite right). Default
+    /// `Closed` (the current behaviour: invites are owner-driven). Flipping open↔closed is
+    /// a future slice (open question §8 of the design doc). Persisted in blob V4.
     openness: Openness,
     /// The inviter's credential while nobody else has confirmed the
     /// epoch we joined at. A newcomer invited by a dishonest inviter can sit
@@ -772,18 +771,18 @@ fn node_role(role: EffectiveRole) -> Role {
 }
 
 impl GroupEntry {
-    /// Роль владельца адреса в этой группе: owner-pin → `F` над состоянием
-    /// группы → дефолт `Member` (неизвестный ⇒ непривилегированный,
+    /// The role of an address's owner in this group: owner pin → `F` over the group's state
+    /// → default `Member` (unknown ⇒ unprivileged,
     /// fail-closed).
     ///
-    /// **Единственный носитель правила.** Публичный
-    /// [`GroupRegistry::role_of`] — тонкая обёртка над ним; все
-    /// авторизационные сайты зовут этот метод напрямую.
+    /// **The only carrier of the rule.** The public
+    /// [`GroupRegistry::role_of`] is a thin wrapper over it; all authorisation sites call
+    /// this method directly.
     ///
-    /// Ключа два, потому что `owner_dest_hash` смешанной семантики: на
-    /// create-стороне туда лёг LXMF dest, на welcome-стороне — identity_hash
-    /// пришедшего `min:mls_welcome`. Вызов с одним и тем же значением дважды
-    /// = одноключевая семантика (так и делает обёртка).
+    /// There are two keys, because `owner_dest_hash` has mixed semantics: on the create side
+    /// the LXMF dest landed there, on the welcome side the identity_hash of the arriving
+    /// `min:mls_welcome`. A call with the same value twice = single-key semantics (which the
+    /// wrapper does).
     ///
     /// Every node computes the same answer from the same epoch —
     /// there is no local table left to disagree.
@@ -843,8 +842,8 @@ impl GroupEntry {
         self.owner_dest_hash == Some(*dest) || self.owner_dest_hash == Some(*identity)
     }
 
-    /// `GroupCtx` этой группы. `kind` — `Group`: в blob он не хранится, а
-    /// channel-семантика на эти действия не влияет (см. [`can`]).
+    /// The `GroupCtx` of this group. `kind` — `Group`: it is not stored in the blob, and the
+    /// channel semantics do not affect these actions (see [`can`]).
     fn ctx(&self) -> GroupCtx {
         GroupCtx {
             openness: self.openness,
@@ -1048,7 +1047,7 @@ fn authorize_commit(
     if info.touches_gce && info.facts.is_none() {
         return Err(CommitRefusal::TouchesGce);
     }
-    // Add ⇒ актору нужен Invite (учитывает Openness через ctx).
+    // Add ⇒ the actor needs Invite (takes Openness into account via ctx).
     if info.has_add() && !can(committer_role, Action::Invite, None, ctx) {
         return Err(CommitRefusal::NotPermitted);
     }
@@ -1061,7 +1060,7 @@ fn authorize_commit(
     if binding_owner_key.is_some_and(|owner| info.removed_others().any(|cred| cred == owner)) {
         return Err(CommitRefusal::RemovesTheBindingOwner);
     }
-    // Remove чужого ⇒ Kick с иерархией против роли цели.
+    // Remove of someone else ⇒ Kick with the hierarchy against the target's role.
     let kick_allowed = info.removed_others().all(|removed_cred| {
         can(
             committer_role,
@@ -1077,111 +1076,111 @@ fn authorize_commit(
     }
 }
 
-/// Локальный актор — это всегда `me`, и оба его ключа выводятся здесь, а не
-/// принимаются параметром: передать «свой» хеш можно двумя разными способами
-/// (LXMF dest и identity_hash), и вызывающий, ошибившись, тихо получил бы
-/// `Member` вместо `Owner`. См. [`GroupRegistry::role_of`].
+/// The local actor is always `me`, and both of its keys are derived here rather than
+/// taken as a parameter: one can pass "one's own" hash in two different ways
+/// (LXMF dest and identity_hash), and a caller who got it wrong would silently receive
+/// `Member` instead of `Owner`. See [`GroupRegistry::role_of`].
 fn my_role_keys(me: &PrivateIdentity) -> ([u8; ADDRESS_LEN], [u8; ADDRESS_LEN]) {
     (my_lxmf_dest_hash_for_owner(me), me.public().hash())
 }
 
-/// `KP-REQ-NO-RATE-LIMIT`: KeyPackage, уже выданный конкретному источнику.
-/// Хранится ровно ради того, чтобы повтор его запроса не чеканил новый —
-/// см. [`GroupRegistry::handle_kp_request`].
+/// `KP-REQ-NO-RATE-LIMIT`: a KeyPackage already issued to a specific source.
+/// Kept exactly so that a repeat of its request does not mint a new one —
+/// see [`GroupRegistry::handle_kp_request`].
 #[derive(Clone)]
 struct IssuedKeyPackage {
-    /// Сериализованная публичная часть — ровно те байты, что уже уехали.
+    /// The serialised public part — exactly the bytes that have already gone out.
     bytes: Vec<u8>,
-    /// Когда выдан. TTL = `PENDING_INVITE_TTL_MS`.
+    /// When it was issued. TTL = `PENDING_INVITE_TTL_MS`.
     minted_at_ms: i64,
 }
 
-/// F8 S1: результат `remove_member`. Caller (`node_loop`) fan-out'ит
-/// `commit_bytes` каждому `fanout_targets` через path_table.
+/// F8 S1: the result of `remove_member`. The caller (`node_loop`) fans out
+/// `commit_bytes` to each of `fanout_targets` via path_table.
 #[derive(Debug, Clone)]
 pub struct RemoveOutcome {
-    /// MLS Commit (Remove внутри) — рассылается оставшимся членам.
+    /// MLS Commit (the Remove inside) — broadcast to the remaining members.
     pub commit_bytes: Vec<u8>,
-    /// Credentials оставшихся членов (после remove, excluding self) —
-    /// fan-out targets. Path resolution через path_table в node.rs.
+    /// Credentials of the remaining members (after remove, excluding self) —
+    /// fan-out targets. Path resolution via path_table in node.rs.
     pub fanout_targets: Vec<Vec<u8>>,
-    /// Epoch группы после remove (merge_pending_commit инкрементирует).
+    /// The group's epoch after remove (merge_pending_commit increments it).
     pub new_epoch: u64,
-    /// Credential удалённого члена (для логов/диагностики).
+    /// Credential of the removed member (for logs/diagnostics).
     pub removed_credential: Vec<u8>,
-    /// dest_hash удалённого члена (передаётся обратно в
+    /// dest_hash of the removed member (passed back to
     /// `NodeEvent::GroupMemberRemoved`).
     pub removed_dest_hash: [u8; ADDRESS_LEN],
-    /// Чьи роли сменил commit: удалённый со-владелец уводит выданных им
-    /// админов (каскад cleanup'а).
+    /// Whose roles the commit changed: a removed co-owner takes away the admins
+    /// it issued (a cleanup cascade).
     pub role_changes: Vec<([u8; ADDRESS_LEN], Role)>,
 }
 
-/// F8 S2: результат `leave_group`. Caller (`node_loop`) шлёт `min:mls_left`
-/// каждому `fanout_targets` через path_table (best-effort UI hint).
+/// F8 S2: the result of `leave_group`. The caller (`node_loop`) sends `min:mls_left`
+/// to each of `fanout_targets` via path_table (a best-effort UI hint).
 #[derive(Debug, Clone)]
 pub struct LeaveOutcome {
-    /// Credentials оставшихся членов (excluding self) на момент leave —
-    /// fan-out targets. Path resolution через path_table в node.rs.
+    /// Credentials of the remaining members (excluding self) at the moment of leave —
+    /// fan-out targets. Path resolution via path_table in node.rs.
     pub fanout_targets: Vec<Vec<u8>>,
     /// Held catch-ups of the group, dropped with it.
     pub held_catchups: usize,
 }
 
-/// Результат [`GroupRegistry::change_role`]. Caller fan-out'ит
-/// `commit_bytes` каждому из `fanout_targets`, как Commit удаления.
+/// The result of [`GroupRegistry::change_role`]. The caller fans out
+/// `commit_bytes` to each of `fanout_targets`, as for a removal Commit.
 #[derive(Debug, Clone)]
 pub struct RoleChangeOutcome {
-    /// GroupContextExtensions Commit с новым реестром ролей.
+    /// GroupContextExtensions Commit with the new role registry.
     pub commit_bytes: Vec<u8>,
-    /// Credentials остальных членов (excluding self).
+    /// Credentials of the other members (excluding self).
     pub fanout_targets: Vec<Vec<u8>>,
-    /// Epoch группы после commit'а.
+    /// The group's epoch after the commit.
     pub new_epoch: u64,
-    /// Чьи роли сменил commit (включая каскад админов снятого со-владельца).
+    /// Whose roles the commit changed (including the cascade of admins of the demoted co-owner).
     pub role_changes: Vec<([u8; ADDRESS_LEN], Role)>,
 }
 
-/// GROUP-ROLES S6c: причина fail-closed-дропа admin-block-действия.
-/// Возвращается [`GroupRegistry::apply_member_block`]; node.rs логирует и
-/// дропает (warn). Все варианты ⇒ block НЕ применён и НЕ заперсищен.
+/// GROUP-ROLES S6c: the reason for a fail-closed drop of an admin-block action.
+/// Returned by [`GroupRegistry::apply_member_block`]; node.rs logs it and
+/// drops it (warn). All variants ⇒ the block was NOT applied and NOT persisted.
 #[derive(Debug)]
 pub enum MemberBlockReject {
-    /// `group_id` неизвестен локально (мы не члены).
+    /// `group_id` is unknown locally (we are not members).
     UnknownGroup,
-    /// Актор (роль по `F`, дефолт Member) не вправе блокировать
-    /// `target` при данной иерархии (`can(actor, Kick, target)` = `false`).
+    /// The actor (role by `F`, default Member) is not entitled to block
+    /// `target` under this hierarchy (`can(actor, Kick, target)` = `false`).
     NotAuthorized,
-    /// CAS-persist blob V6 не удался (версия разъехалась / store-ошибка).
+    /// The CAS persist of blob V6 failed (version mismatch / store error).
     Persist(String),
 }
 
-/// F8 S1: magic+v1 prefix для sealed entry blob (session snapshot +
+/// F8 S1: magic+v1 prefix for the sealed entry blob (session snapshot +
 /// dest_hash_map). V1 layout: `MAGIC(10) | n_map(u32 BE) | map_entries |
-/// session_len(u32 BE) | session_blob`. Сохраняем для backward-compat
-/// чтения дев-state'ов F8-эпохи; новые encode'ы пишут V2 ([`ENTRY_BLOB_MAGIC_V2`]).
+/// session_len(u32 BE) | session_blob`. Kept for backward-compat
+/// reading of dev states from the F8 era; new encodes write V2 ([`ENTRY_BLOB_MAGIC_V2`]).
 const ENTRY_BLOB_MAGIC_V1: &[u8] = b"min-ge-v1\0";
 
-/// GROUP-FS F10 S1: V2 формат с добавлением `blocked` списка.
+/// GROUP-FS F10 S1: the V2 format, adding the `blocked` list.
 /// V2 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
 /// blocked_entries([u8; ADDRESS_LEN]*) | session_len(u32) | session_blob`. Tombstone
-/// blob (`b""`) валиден в обеих версиях (decoder возвращает empty session).
+/// blob (`b""`) is valid in both versions (the decoder returns an empty session).
 const ENTRY_BLOB_MAGIC_V2: &[u8] = b"min-ge-v2\0";
 
-/// SEC-1 P1: V3 формат с добавлением `owner_dest_hash` (LXMF dest_hash
-/// создателя группы) для production-grade проверки `min:mls_kicked`
-/// («отправитель обязан быть owner'ом»).
+/// SEC-1 P1: the V3 format, adding `owner_dest_hash` (the LXMF dest_hash of the
+/// group's creator) for the production-grade check of `min:mls_kicked`
+/// ("the sender must be the owner").
 ///
 /// V3 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
 /// blocked_entries([u8; ADDRESS_LEN]*) | owner_present(u8) | [owner_dest_hash([u8; ADDRESS_LEN])
 /// if owner_present==1] | session_len(u32) | session_blob`.
 ///
-/// `owner_present` — флаг `Option<[u8; ADDRESS_LEN]>`-семантики: 0 = None (нет
-/// owner-сведений, legacy/unknown), 1 = Some. Tombstone blob (`b""`)
-/// валиден во всех версиях (decoder возвращает empty session).
+/// `owner_present` — a flag for `Option<[u8; ADDRESS_LEN]>` semantics: 0 = None (no
+/// owner info, legacy/unknown), 1 = Some. The tombstone blob (`b""`)
+/// is valid in all versions (the decoder returns an empty session).
 const ENTRY_BLOB_MAGIC_V3: &[u8] = b"min-ge-v3\0";
 
-/// GROUP-ROLES S1: V4 формат с добавлением `openness` + `role_table`
+/// GROUP-ROLES S1: the V4 format, adding `openness` + `role_table`
 /// (Owner/Admin/Member per-member).
 ///
 /// V4 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
@@ -1190,13 +1189,13 @@ const ENTRY_BLOB_MAGIC_V3: &[u8] = b"min-ge-v3\0";
 /// role_entries([u8; ADDRESS_LEN]+role(u8))* | session_len(u32) | session_blob`.
 ///
 /// `openness`: 0=Closed, 1=Open. `role(u8)`: 0=Owner/1=Admin/2=Member
-/// ([`Role::to_u8`]). Неизвестный role-байт ⇒ запись пропускается (fail-open
-/// до Member на следующем `role_change`; decode не падает — forward-compat
-/// под зарезервированные 3/4). Tombstone blob (`b""`) валиден во всех версиях.
+/// ([`Role::to_u8`]). An unknown role byte ⇒ the entry is skipped (fail-open
+/// to Member on the next `role_change`; decode does not fail —
+/// forward-compat for the reserved 3/4). The tombstone blob (`b""`) is valid in all versions.
 const ENTRY_BLOB_MAGIC_V4: &[u8] = b"min-ge-v4\0";
 
-/// GROUP-ROLES S6a: V5 формат — role entry расширен LWW-токеном `ts` (f64
-/// LXMF-timestamp, 8 байт `to_bits` LE) после role-байта.
+/// GROUP-ROLES S6a: the V5 format — the role entry is extended with the LWW token `ts` (f64
+/// LXMF timestamp, 8 bytes `to_bits` LE) after the role byte.
 ///
 /// V5 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
 /// blocked_entries([u8; ADDRESS_LEN]*) | owner_present(u8) | [owner_dest_hash([u8; ADDRESS_LEN])
@@ -1204,14 +1203,14 @@ const ENTRY_BLOB_MAGIC_V4: &[u8] = b"min-ge-v4\0";
 /// role_entries([u8; ADDRESS_LEN] + role(u8) + ts_bits(u64 LE))* | session_len(u32) |
 /// session_blob`.
 ///
-/// Отличие от V4 — только +8 байт `ts` на role-запись (25 vs 17). V4-blob'ы
-/// читаются legacy-веткой [`decode_entry_blob`] с `ts=0.0`. Tombstone (`b""`)
-/// валиден во всех версиях.
+/// The only difference from V4 is +8 bytes of `ts` per role record (25 vs 17). V4 blobs
+/// are read by the legacy branch of [`decode_entry_blob`] with `ts=0.0`. The tombstone (`b""`)
+/// is valid in all versions.
 const ENTRY_BLOB_MAGIC_V5: &[u8] = b"min-ge-v5\0";
 
-/// GROUP-ROLES S6c: V6 формат — blocked-секция расширена per-target LWW
-/// `(blocked, ts)`. Запись = `dest_hash[ADDRESS_LEN] +
-/// blocked(u8 0/1) + ts_bits(u64 LE)` = `ENTRY_TABLE_REC_LEN` (vs только dest_hash в V1-V5).
+/// GROUP-ROLES S6c: the V6 format — the blocked section is extended with a per-target LWW
+/// `(blocked, ts)`. A record = `dest_hash[ADDRESS_LEN] +
+/// blocked(u8 0/1) + ts_bits(u64 LE)` = `ENTRY_TABLE_REC_LEN` (vs only dest_hash in V1-V5).
 ///
 /// V6 layout: `MAGIC(10) | n_map(u32) | map_entries | n_blocked(u32) |
 /// blocked_entries([u8; ADDRESS_LEN] + blocked(u8) + ts_bits(u64 LE))* | owner_present(u8)
@@ -1219,9 +1218,9 @@ const ENTRY_BLOB_MAGIC_V5: &[u8] = b"min-ge-v5\0";
 /// n_roles(u32) | role_entries([u8; ADDRESS_LEN] + role(u8) + ts_bits(u64 LE))* |
 /// session_len(u32) | session_blob`.
 ///
-/// Отличие от V5 — только blocked-запись 25 vs 16 байт. V5-blob'ы читаются
-/// legacy-веткой [`decode_entry_blob`] с миграцией `(true, 0.0)`. Tombstone
-/// (`b""`) валиден во всех версиях.
+/// The only difference from V5 is the blocked record 25 vs 16 bytes. V5 blobs are read by the
+/// legacy branch of [`decode_entry_blob`] with migration `(true, 0.0)`. The tombstone
+/// (`b""`) is valid in all versions.
 const ENTRY_BLOB_MAGIC_V6: &[u8] = b"min-ge-v6\0";
 
 /// Length of the role certificate a V7 blob may carry. The format left with
@@ -1330,8 +1329,8 @@ fn encode_entry_blob(
     out.extend_from_slice(ENTRY_BLOB_MAGIC_V9);
     let n = u32::try_from(map.len()).expect("map.len fits u32 (group bounded)");
     out.extend_from_slice(&n.to_be_bytes());
-    // Детерминированный порядок (test-stability + reproducible blob): sort
-    // by dest_hash. Map сам по себе HashMap — порядок iter варьируется.
+    // Deterministic order (test stability + reproducible blob): sort
+    // by dest_hash. The Map is a HashMap by itself — the iter order varies.
     let mut items: Vec<(&[u8; ADDRESS_LEN], &Vec<u8>)> = map.iter().collect();
     items.sort_by(|a, b| a.0.cmp(b.0));
     for (dh, cred) in items {
@@ -1340,8 +1339,8 @@ fn encode_entry_blob(
         out.extend_from_slice(&cl.to_be_bytes());
         out.extend_from_slice(cred);
     }
-    // F10 S1 / S6c: blocked LWW-регистр (BTreeMap ⇒ детерминированный
-    // итератор). Каждая запись `ENTRY_TABLE_REC_LEN`: dest_hash + blocked(u8 0/1) +
+    // F10 S1 / S6c: the blocked LWW register (BTreeMap ⇒ a deterministic
+    // iterator). Each record `ENTRY_TABLE_REC_LEN`: dest_hash + blocked(u8 0/1) +
     // ts_bits(u64 LE).
     let nb = u32::try_from(blocked.len()).expect("blocked.len fits u32");
     out.extend_from_slice(&nb.to_be_bytes());
@@ -1378,9 +1377,9 @@ fn encode_entry_blob(
     out
 }
 
-/// F8 S1 (F10 S1 расширен, SEC-1 P1): тип результата [`decode_entry_blob`] —
-/// (session-blob, dest_hash→credential, blocked, owner_dest_hash). Алиас
-/// вынесен из сигнатуры, чтобы удовлетворить `clippy::type_complexity`.
+/// F8 S1 (F10 S1 extended, SEC-1 P1): the result type of [`decode_entry_blob`] —
+/// (session-blob, dest_hash→credential, blocked, owner_dest_hash). An alias,
+/// moved out of the signature to satisfy `clippy::type_complexity`.
 type DecodedEntryBlob = (
     Vec<u8>,
     HashMap<[u8; ADDRESS_LEN], Vec<u8>>,
@@ -1390,11 +1389,11 @@ type DecodedEntryBlob = (
     Option<Vec<u8>>,
 );
 
-/// Зеркало [`encode_entry_blob`]. Используется production restart-restore
-/// (см. [`GroupRegistry::restore_from_store`]) — на startup'е читаем sealed
-/// blob из `mls_groups`, декодируем `(session_blob, dest_hash_map, blocked)`,
-/// `Session::from_snapshot` восстанавливает MLS-state, перевязываем в
-/// активный [`GroupEntry`].
+/// The mirror of [`encode_entry_blob`]. Used by the production restart restore
+/// (see [`GroupRegistry::restore_from_store`]) — at startup the sealed
+/// blob from `mls_groups` is read and decoded into `(session_blob, dest_hash_map, blocked)`,
+/// `Session::from_snapshot` restores the MLS state, and it is bound into the
+/// active [`GroupEntry`].
 fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError> {
     let read_u32 = |buf: &[u8], pos: usize| -> Result<u32, GroupRegistryError> {
         if buf.len() < pos + 4 {
@@ -1410,7 +1409,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         ]))
     };
 
-    // V6 (current, GROUP-ROLES S6c): V5 + blocked LWW-регистр (25-байт запись:
+    // V6 (current, GROUP-ROLES S6c): V5 + the blocked LWW register (25-byte record:
     // dest_hash + blocked(u8 0/1) + ts_bits(u64 LE)).
     // M2: V7 is V6 plus the certificate state before the session blob.
     // V8 is V6 without the role table.
@@ -1461,7 +1460,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ts_bytes.copy_from_slice(&blob[p..p + 8]);
             p += 8;
             let ts = f64::from_bits(u64::from_le_bytes(ts_bytes));
-            // NaN/Inf не из валидного encode; защитно → 0.0 (oldest).
+            // NaN/Inf not from a valid encode; defensively → 0.0 (oldest).
             let ts = if ts.is_finite() { ts } else { 0.0 };
             blocked.insert(dh, (blk, ts));
         }
@@ -1549,8 +1548,8 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         return Ok((session_blob, map, blocked, owner, openness, sole_voucher));
     }
 
-    // V5 (legacy, GROUP-ROLES S6a; S6c: blocked мигрируем (true, 0.0)): V4 +
-    // per-role LWW-токен ts (f64 bits LE).
+    // V5 (legacy, GROUP-ROLES S6a; S6c: blocked migrated as (true, 0.0)): V4 +
+    // per-role LWW token ts (f64 bits LE).
     if blob.starts_with(ENTRY_BLOB_MAGIC_V5) {
         let mut p = ENTRY_BLOB_MAGIC_V5.len();
         let n = read_u32(blob, p)? as usize;
@@ -1629,7 +1628,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
             ))
         })?;
         p += 1;
-        // role_table (S6a: каждая запись `ENTRY_TABLE_REC_LEN` — dest_hash + role + ts_bits).
+        // role_table (S6a: each record `ENTRY_TABLE_REC_LEN` — dest_hash + role + ts_bits).
         let nr = read_u32(blob, p)? as usize;
         p += 4;
         p = skip_role_entries(blob, p, nr, ENTRY_TABLE_REC_LEN, "v5")?;
@@ -1652,7 +1651,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         ));
     }
 
-    // V4 (legacy, GROUP-ROLES S1; S6a: декодим с ts=0.0): V3 + openness + role_table.
+    // V4 (legacy, GROUP-ROLES S1; S6a: decoded with ts=0.0): V3 + openness + role_table.
     if blob.starts_with(ENTRY_BLOB_MAGIC_V4) {
         let mut p = ENTRY_BLOB_MAGIC_V4.len();
         let n = read_u32(blob, p)? as usize;
@@ -1759,9 +1758,9 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         let mut p = ENTRY_BLOB_MAGIC_V3.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        // SEC: capacity ограничена фактической длиной blob (entry ≥ `ENTRY_MAP_REC_MIN_LEN`) —
-        // иначе вредоносный n=0xFFFFFFFF аллоцировал бы гигабайты до цикла
-        // (сам цикл на bogus-n упрётся в truncation-Err).
+        // SEC: capacity bounded by the actual blob length (entry ≥ `ENTRY_MAP_REC_MIN_LEN`) —
+        // otherwise a malicious n=0xFFFFFFFF would allocate gigabytes before the loop
+        // (the loop itself on a bogus n hits a truncation Err).
         let mut map = HashMap::with_capacity(n.min(blob.len() / ENTRY_MAP_REC_MIN_LEN));
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
@@ -1842,12 +1841,12 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         ));
     }
 
-    // V2 (legacy F10-S1 эпоха): magic + map + blocked + session. owner = None.
+    // V2 (legacy F10-S1 era): magic + map + blocked + session. owner = None.
     if blob.starts_with(ENTRY_BLOB_MAGIC_V2) {
         let mut p = ENTRY_BLOB_MAGIC_V2.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        // SEC: см. V3 — bound capacity длиной blob.
+        // SEC: see V3 — bound the capacity by the blob length.
         let mut map = HashMap::with_capacity(n.min(blob.len() / ENTRY_MAP_REC_MIN_LEN));
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
@@ -1902,12 +1901,12 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         ));
     }
 
-    // V1 (legacy F8-эпоха): magic + map + session. Blocked не было.
+    // V1 (legacy F8 era): magic + map + session. There was no blocked.
     if blob.starts_with(ENTRY_BLOB_MAGIC_V1) {
         let mut p = ENTRY_BLOB_MAGIC_V1.len();
         let n = read_u32(blob, p)? as usize;
         p += 4;
-        // SEC: см. V3 — bound capacity длиной blob.
+        // SEC: see V3 — bound the capacity by the blob length.
         let mut map = HashMap::with_capacity(n.min(blob.len() / ENTRY_MAP_REC_MIN_LEN));
         for _ in 0..n {
             if blob.len() < p + ADDRESS_LEN {
@@ -1947,7 +1946,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
         ));
     }
 
-    // Legacy F4–F6 raw Session::snapshot (без магии).
+    // Legacy F4–F6 raw Session::snapshot (no magic).
     Ok((
         blob.to_vec(),
         HashMap::new(),
@@ -1958,7 +1957,7 @@ fn decode_entry_blob(blob: &[u8]) -> Result<DecodedEntryBlob, GroupRegistryError
     ))
 }
 
-// ─── `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина ───
+// ─── `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin ───
 
 /// One unanswered question: a Welcome that arrived without a QR pin, held
 /// until the user says yes or no.
@@ -2060,20 +2059,19 @@ impl Default for InvitePromptLimits {
     }
 }
 
-// ─────────────── F4-PREJOIN: снимок pre-join состояния ───────────────
+// ─────────────── F4-PREJOIN: pre-join state snapshot ───────────────
 
-/// Магия снимка pre-join состояния. Версия в самом магике: чужой/старый blob
-/// отвергается целиком, а не разбирается наполовину. Прежние версии тут не
-/// перечисляются: снимок с чужой магией не читается, и разбирать его
-/// наполовину — ровно то, чего версия в магике не допускает.
+/// The magic of the pre-join state snapshot. The version is in the magic itself: a foreign/old blob
+/// is rejected whole, not parsed halfway. Earlier versions are not
+/// enumerated here: a snapshot with a foreign magic is not read, and parsing it
+/// halfway is exactly what the version in the magic does not allow.
 ///
-/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: v3, потому что снимок понёс ещё и
-/// вопросы, ждущие ответа человека (вместе с байтами Welcome'а, которыми
-/// ответ исполняется), и группы, чьего владельца никто не проверял. Снимок v2
-/// обязан быть отвергнут целиком, а не прочитан как v3 с пустой очередью:
-/// прочитанный так, рестарт терял бы вопросы, оставляя живыми приватные
-/// init-key, которым они принадлежат, — это и есть молчаливая половина
-/// лечимого дефекта.
+/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: v3, because the snapshot now also carries
+/// the questions awaiting a human answer (together with the Welcome bytes by which the
+/// answer is executed), and groups whose owner nobody verified. A v2 snapshot
+/// must be rejected whole, not read as v3 with an empty queue:
+/// read that way, a restart would lose the questions while leaving alive the private
+/// init-keys they belong to — which is the silent half of the defect being cured.
 const PREJOIN_BLOB_MAGIC_V3: &[u8] = b"min-gp-v3\0";
 
 /// v4 changes only the outstanding section: each group's distinct payloads
@@ -2093,9 +2091,9 @@ enum PrejoinFormat {
     V4,
 }
 
-/// Курсор чтения снимка. Отдельный тип, потому что полей семь и ручная
-/// арифметика `p += …` на каждом из них — это ровно тот класс, где срез
-/// уезжает молча (`WIDTH-DRIFT`: компилятор срезовую арифметику не видит).
+/// The read cursor of the snapshot. A separate type, because there are seven fields and manual
+/// `p += …` arithmetic on each of them is exactly the class where a slice drifts
+/// silently (`WIDTH-DRIFT`: the compiler does not see slice arithmetic).
 struct Cursor<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -2143,7 +2141,7 @@ impl<'a> Cursor<'a> {
         Ok(self.take(1)?[0])
     }
 
-    /// Длина-префиксованный кусок.
+    /// A length-prefixed chunk.
     fn blob(&mut self) -> Result<Vec<u8>, GroupRegistryError> {
         let n = self.u32()? as usize;
         Ok(self.take(n)?.to_vec())
@@ -2161,20 +2159,19 @@ impl<'a> Cursor<'a> {
         Ok(out)
     }
 
-    /// Ed25519-ключ подписи. Отдельно от [`Self::hash32`], хотя ширина сегодня
-    /// та же: ширину называет `ED25519_PUB_LEN`, и разойтись эти двое обязаны
-    /// молча — то есть не обязаны (`WIDTH-DRIFT`).
+    /// Ed25519 signing key. Kept separate from [`Self::hash32`], although the width today
+    /// is the same: the width is named by `ED25519_PUB_LEN`, and these two must not drift
+    /// apart silently — that is, they need not (`WIDTH-DRIFT`).
     fn sign_pub(&mut self) -> Result<[u8; ED25519_PUB_LEN], GroupRegistryError> {
         let mut out = [0u8; ED25519_PUB_LEN];
         out.copy_from_slice(self.take(ED25519_PUB_LEN)?);
         Ok(out)
     }
 
-    /// Счётчик записей секции. Кап — против раздутого `u32` из недоверенного
-    /// снимка: строка sealed под нашим DEK, но подделанный/битый blob не имеет
-    /// права просить аллокацию по числу с диска (`WITH-CAPACITY`, `d33085b`).
-    /// Верхняя граница — сколько записей минимального размера вообще влезло бы
-    /// в остаток буфера.
+    /// Record count of the section. A cap against an inflated `u32` from an untrusted
+    /// snapshot: the row is sealed under our DEK, but a forged/corrupt blob has no right to
+    /// request an allocation by a number read from disk (`WITH-CAPACITY`, `d33085b`).
+    /// The upper bound is how many minimum-size records would fit in the rest of the buffer.
     fn count(&mut self) -> Result<usize, GroupRegistryError> {
         let n = self.u32()? as usize;
         let remaining = self.buf.len().saturating_sub(self.pos);
@@ -2198,8 +2195,8 @@ fn put_count(out: &mut Vec<u8>, n: usize) {
     out.extend_from_slice(&n.to_be_bytes());
 }
 
-/// Тег варианта [`FanoutKind`] на диске. Числа, а не строки: сепаратор из
-/// строкового литерала уже однажды уехал на трейлинг-пробеле.
+/// The variant tag of [`FanoutKind`] on disk. Numbers, not strings: a separator from
+/// a string literal has already once drifted onto a trailing space.
 const FANOUT_TAG_WELCOME: u8 = 0x01;
 const FANOUT_TAG_COMMIT: u8 = 0x02;
 /// Retired tags of the two role fan-outs. A snapshot written
@@ -2208,8 +2205,8 @@ const FANOUT_TAG_COMMIT: u8 = 0x02;
 const FANOUT_TAG_ROLE_CHANGE: u8 = 0x03;
 const FANOUT_TAG_ROLE_CERT: u8 = 0x04;
 
-/// Порядок секций снимка. Меняется ⇒ меняется магия, иначе старый blob
-/// разобрался бы как новый и дал бы правдоподобный мусор.
+/// The order of the snapshot's sections. Changing it ⇒ the magic changes, otherwise an old blob
+/// would parse as the new one and yield plausible garbage.
 #[derive(Default)]
 struct PrejoinSnapshot {
     identity_state: Option<Vec<u8>>,
@@ -2560,20 +2557,20 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
 struct PendingInvite {
     group_id: Vec<u8>,
     expires_at_ms: i64,
-    /// ANNOUNCE-A5: когда последний раз уходил `kp_req` этому пиру. `kp_req`
-    /// был одноразовым, и до слима это почти всегда работало: первое же
-    /// сообщение приходило
-    /// проверяемым. После слима **первое сообщение новому собеседнику
-    /// заведомо не проверяется** — он знает нас только по core-ключам и обязан
-    /// сперва подтянуть бандл. Без повтора приглашение умирало бы молча,
-    /// а группа не создавалась вовсе.
+    /// ANNOUNCE-A5: when the last `kp_req` went to this peer. `kp_req`
+    /// was one-shot, and before the slim this almost always worked: the very first
+    /// message arrived
+    /// (signed and checkable).
+    /// After the slim, **the first message to a new peer is certainly not verifiable** —
+    /// he knows us only by core keys and must first fetch the bundle. Without a repeat,
+    /// the invite would die silently and the group would not be created at all.
     last_kp_req_ms: i64,
 }
 
-/// GROUP-FS F10 S4: per-token pending state на owner-side. Каждый
-/// generate_invite_token(group_id) производит независимый 32-байт token и
-/// expiry (PENDING_INVITE_TTL_MS = 1 час; mirror pending_invites). На
-/// incoming min:qr_invite от scanner'а token lookup'ится по 32-байт ключу;
+/// GROUP-FS F10 S4: per-token pending state on the owner side. Each
+/// generate_invite_token(group_id) produces an independent 32-byte token and
+/// expiry (PENDING_INVITE_TTL_MS = 1 hour; mirrors pending_invites). On an
+/// incoming min:qr_invite from a scanner the token is looked up by its 32-byte key;
 /// match ⇒ one-shot consume + trigger AddGroupMember.
 #[derive(Debug, Clone)]
 struct PendingQrToken {
@@ -2581,69 +2578,69 @@ struct PendingQrToken {
     expires_at_ms: i64,
 }
 
-/// `GROUP-FABRICATED-IN-OWNERS-NAME`: scanner-side пин из отсканированного QR.
+/// `GROUP-FABRICATED-IN-OWNERS-NAME`: the scanner-side pin from the scanned QR.
 ///
-/// Раньше пин был одним адресом, и это его и ломало: адрес — хеш от трёх
-/// ключей, а binding группы вправе назвать ЛЮБОЙ адрес рядом с ЛЮБЫМ ключом
-/// подписи. Mallory, держащий наш KeyPackage, делал группу с адресом Alice и
-/// своим ключом, и пин на адрес сходился. Якорь поэтому — сам ключ подписи,
-/// прочитанный человеком с экрана Alice, а не выводимая из него величина.
+/// Previously the pin was a single address, and that is what broke it: an address is a hash
+/// of three keys, and a group binding may name ANY address next to ANY signing key. Mallory,
+/// holding our KeyPackage, made a group with Alice's address and his own key, and the pin matched.
+/// The anchor is therefore the signing key itself, read by a human from Alice's screen,
+/// not a value derived from it.
 ///
-/// `group_id` — та же связка для «куда»: пин по одному приглашающему иначе
-/// принял бы Welcome в любую его группу, а не в ту, чей QR отсканирован.
-/// Пустым он не бывает: `InviteUri.parse` без `gid` отдаёт `null`, а FFI
-/// отвергает пустой `group_id_hex`. Поэтому сверка безусловна — ветки
-/// «gid не назван ⇒ не сверяем» нет, она была бы fail-open.
+/// `group_id` is the same binding for "where to": a pin on one inviter alone would otherwise
+/// accept a Welcome into any of his groups, not the one whose QR was scanned.
+/// It is never empty: `InviteUri.parse` without a `gid` gives `null`, and the FFI
+/// rejects an empty `group_id_hex`. So the check is unconditional — there is no branch
+/// "gid not named ⇒ do not check", it would be fail-open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ExpectedWelcomeOwner {
-    /// Ed25519-ключ подписи приглашающего из QR. Сверяется с подписантом
-    /// GroupInfo (`provenance.signer_signature_key`) — это тот же ключ, что
-    /// `PrivateIdentity::public().sign_pub_bytes()`, потому что
-    /// `Identity::from_min_identity` кладёт его и в credential, и в signer.
+    /// The inviter's Ed25519 signing key from the QR. Checked against the signer of
+    /// GroupInfo (`provenance.signer_signature_key`) — this is the same key as
+    /// `PrivateIdentity::public().sign_pub_bytes()`, because
+    /// `Identity::from_min_identity` puts it into both the credential and the signer.
     signing_key: [u8; ED25519_PUB_LEN],
-    /// `gid` из того же QR.
+    /// `gid` from the same QR.
     group_id: Vec<u8>,
     expires_at_ms: i64,
 }
 
 pub struct GroupRegistry {
-    /// Pre-join singleton-Identity на узел. Используется для:
-    /// (1) `handle_kp_request` — генерация свежего KP через `keypackage()`;
-    /// (2) `handle_welcome` — decode (private init-key в этом provider).
-    /// Lazy init. `join_from_welcome` берёт `Identity` по значению, но
-    /// получает КОПИЮ (`Identity::try_clone`), поэтому singleton переживает
-    /// и успешный join, и отвергнутый Welcome — перекрывающиеся приглашения
-    /// больше не сжигают друг друга (`F4-MULTI-GROUP-IDENTITY`,
-    /// `WELCOME-IDENTITY-BURN`). Снимок в `group_prejoin` переживает рестарт.
+    /// The pre-join singleton Identity per node. Used for:
+    /// (1) `handle_kp_request` — generating a fresh KP via `keypackage()`;
+    /// (2) `handle_welcome` — decode (the private init-key lives in this provider).
+    /// Lazy init. `join_from_welcome` takes the `Identity` by value, but
+    /// receives a COPY (`Identity::try_clone`), so the singleton survives both
+    /// a successful join and a rejected Welcome — overlapping invites no longer burn each
+    /// other (`F4-MULTI-GROUP-IDENTITY`, `WELCOME-IDENTITY-BURN`). The snapshot in
+    /// `group_prejoin` survives a restart.
     identity: Option<Identity>,
     /// TASK-170 §5: group messages this process has delivered.
     dedup: crate::group_dedup::GroupDedup,
-    /// `group_id` (raw bytes из `Session::group_id_bytes()`) → entry.
+    /// `group_id` (raw bytes from `Session::group_id_bytes()`) → entry.
     groups: HashMap<Vec<u8>, GroupEntry>,
-    /// `source_hash` будущего члена → `(group_id, expires_at_ms)`. На
-    /// incoming kp_resp lookup по `source_hash` (атомарный match: только
-    /// тот, кого мы реально ждём, может вызвать add_member).
-    /// `PENDING-INVITE-KEYED-BY-PEER-ONLY`: ключ — пара `(peer, group_id)`,
-    /// а не один `peer`. По одному лишь адресу второе приглашение того же
-    /// человека в другую группу затирало первое молча: `insert` возвращал
-    /// прежнее значение, которое никто не читал.
+    /// `source_hash` of a future member → `(group_id, expires_at_ms)`. On an
+    /// incoming kp_resp the lookup is by `source_hash` (an atomic match: only
+    /// the one we are actually waiting for may call add_member).
+    /// `PENDING-INVITE-KEYED-BY-PEER-ONLY`: the key is the pair `(peer, group_id)`,
+    /// not a bare `peer`. By the address alone, a second invite of the same
+    /// person into another group overwrote the first silently: `insert` returned
+    /// the previous value, which nobody read.
     pending_invites: HashMap<([u8; ADDRESS_LEN], Vec<u8>), PendingInvite>,
-    /// `KP-REQ-NO-RATE-LIMIT`: что мы уже выдали этому источнику. Ключ —
-    /// `source_hash` запрашивавшего; см. [`GroupRegistry::handle_kp_request`].
+    /// `KP-REQ-NO-RATE-LIMIT`: what we have already issued to this source. The key is
+    /// the `source_hash` of the requester; see [`GroupRegistry::handle_kp_request`].
     issued_keypackages: HashMap<[u8; ADDRESS_LEN], IssuedKeyPackage>,
-    /// `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: моменты чеканок за последнее
-    /// окно `PENDING_INVITE_TTL_MS`. Отдельно от `issued_keypackages`,
-    /// потому что ту карту успешный join обнуляет целиком (`join_welcome`),
-    /// а бюджет обязан пережить join — иначе после каждого вступления
-    /// открывается окно ровно на `MAX_PENDING_KEY_PACKAGES` чеканок, то есть
-    /// на вытеснение всех ещё висящих приглашений.
+    /// `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: the moments of mints over the last
+    /// `PENDING_INVITE_TTL_MS` window. Kept apart from `issued_keypackages`,
+    /// because a successful join wipes that map entirely (`join_welcome`),
+    /// while the budget must survive the join — otherwise after each joining a window
+    /// opens of exactly `MAX_PENDING_KEY_PACKAGES` mints, i.e. an eviction of all
+    /// the still-pending invites.
     mint_window: VecDeque<i64>,
-    /// GROUP-FS F6 S3: per-group queue отложенных fan-out'ов (Welcome к
-    /// новому члену + Commit к existing). Tick 60s повторяет неack'нутые.
+    /// GROUP-FS F6 S3: the per-group queue of deferred fan-outs (Welcome to the
+    /// new member + Commit to the existing ones). A 60 s tick repeats the un-acked ones.
     outstanding_fanouts: HashMap<Vec<u8>, Vec<OutstandingFanout>>,
-    /// GROUP-FS F6 S3: per-group ring-buffer app-msg'ей, которые не
-    /// расшифровались (наш epoch отстаёт от sender'а). На `apply_commit`
-    /// flush повторяет decrypt; gc сбрасывает по TTL.
+    /// GROUP-FS F6 S3: the per-group ring buffer of app msgs that did not
+    /// decrypt (our epoch lags the sender's). On `apply_commit` the flush repeats the
+    /// decrypt; gc drops them by TTL.
     buffered_app_msgs: HashMap<Vec<u8>, VecDeque<BufferedAppMsg>>,
     /// TASK-170 §5: catch-ups from senders that are not yet a leaf here,
     /// waiting for the Commit that makes them one. In memory only.
@@ -2655,30 +2652,30 @@ pub struct GroupRegistry {
     /// TASK-220: ciphertexts this node opened lately; a second copy of one
     /// is not named as lost.
     opened: crate::group_nack::Opened,
-    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: per-group очередь commit'ов, которые
-    /// не легли, но ещё могут лечь (см. [`DeferredCommit`]). Прогоняется на
-    /// каждый входящий commit до неподвижной точки. В RAM (mirror
-    /// `buffered_app_msgs`): потеря ничего не хоронит — commit приедет снова
-    /// повтором `outstanding_fanouts` отправителя.
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: the per-group queue of commits that did not
+    /// land but may still land (see [`DeferredCommit`]). It is re-run on
+    /// every incoming commit up to a fixed point. In RAM (a mirror of
+    /// `buffered_app_msgs`): losing it buries nothing — the commit comes again via a
+    /// repeat from the sender's `outstanding_fanouts`.
     deferred_commits: HashMap<Vec<u8>, VecDeque<DeferredCommit>>,
     /// Incoming commits deferred, by reason — counted on
     /// arrival, whether or not the queue admits them; drain retries are not
     /// counted.
     deferred_by_future_epoch: u64,
-    /// GROUP-FS F6 S4: дедуп-окно недавно увиденных Welcome'ов.
-    /// Ключ = `blake3(welcome_bytes)[..32]` (детерминистично, не linkable
-    /// в wire); значение = `first_seen_ms`. На повторный Welcome с тем же
-    /// hash'ем — silent drop. TTL `WELCOME_DEDUP_TTL_MS`.
+    /// GROUP-FS F6 S4: the dedup window of recently seen Welcomes.
+    /// Key = `blake3(welcome_bytes)[..32]` (deterministic, not linkable on the
+    /// wire); value = `first_seen_ms`. On a repeat Welcome with the same hash —
+    /// a silent drop. TTL `WELCOME_DEDUP_TTL_MS`.
     recent_welcomes: HashMap<[u8; 32], i64>,
     /// GROUP-FS F10 S4: QR-invite tokens (owner-side pending-table). Key =
-    /// 32-байт token из `min://invite?token=…`; value = (group_id, expiry).
-    /// One-shot: consume на incoming `min:qr_invite` от scanner'а.
-    /// GC через `gc()` на TTL (mirror pending_invites).
+    /// The 32-byte token from `min://invite?token=…`; value = (group_id, expiry).
+    /// One-shot: consumed on an incoming `min:qr_invite` from a scanner.
+    /// GC via `gc()` on TTL (a mirror of pending_invites).
     pending_qr_tokens: HashMap<[u8; 32], PendingQrToken>,
-    /// GROUP-ROLES S6b: scanner-side TOFU-pin ожидаемых welcome-owner'ов.
-    /// Key = `inviter_dest_hash` из отсканированного QR (тот, кому новичок
-    /// доверяет out-of-band); value — см. [`ExpectedWelcomeOwner`].
-    /// Заполняется на `AcceptInviteByQr`. Consume на успешный join; GC по TTL
+    /// GROUP-ROLES S6b: the scanner-side TOFU pin of the expected welcome owners.
+    /// Key = `inviter_dest_hash` from the scanned QR (the one the newcomer
+    /// trusts out-of-band); value — see [`ExpectedWelcomeOwner`].
+    /// Filled on `AcceptInviteByQr`. Consumed on a successful join; GC by TTL
     /// (mirror pending_invites).
     expected_welcome_owners: HashMap<[u8; ADDRESS_LEN], ExpectedWelcomeOwner>,
     /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Welcomes held for the user's
@@ -2699,10 +2696,10 @@ pub struct GroupRegistry {
     /// See [`InvitePromptLimits`]: constants in production, switchable only
     /// by the counterfactual arms.
     invite_prompt_limits: InvitePromptLimits,
-    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: сборочный буфер нарезки
-    /// (`min:group_meta_frag`), ключ `(source_hash, blob_id)`. Разные
-    /// отправители и конкурентные нарезки от одного отправителя (разный
-    /// `blob_id`) не пересекаются. См. [`GroupRegistry::record_fragment`].
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: the reassembly buffer for a split
+    /// (`min:group_meta_frag`), key `(source_hash, blob_id)`. Different
+    /// senders and concurrent splits from one sender (a different
+    /// `blob_id`) do not overlap. See [`GroupRegistry::record_fragment`].
     frag_bufs: HashMap<([u8; ADDRESS_LEN], [u8; min_lxmf::GROUP_META_FRAG_ID_LEN]), FragBuf>,
     /// TASK-256: new cuts refused for want of room in [`Self::frag_bufs`].
     frag_refused_full: u64,
@@ -2716,77 +2713,77 @@ pub struct GroupRegistry {
     prejoin_journal_row: Option<i64>,
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: незавершённая сборка одной
-/// нарезки. `chunks[i] = Some(..)` ⇔ фрагмент `i` уже получен.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: an unfinished assembly of one
+/// split. `chunks[i] = Some(..)` ⇔ fragment `i` has already been received.
 struct FragBuf {
     total: u16,
     chunks: Vec<Option<Vec<u8>>>,
-    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: момент первого фрагмента этой
-    /// нарезки. TTL считается от него, а не от последнего фрагмента — иначе
-    /// отправитель, доливающий по одному чанку раз в TTL, держал бы буфер
-    /// вечно.
+    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: the moment the first fragment of this
+    /// split arrived. The TTL is counted from it, not from the last fragment — otherwise
+    /// a sender topping up one chunk per TTL would keep the buffer
+    /// alive forever.
     first_seen_ms: i64,
-    /// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: отправитель не был известен, когда
-    /// нарезка началась (см. [`GroupRegistry::frag_source_is_known`]).
-    /// Такие буферы делят пул [`MAX_STRANGER_FRAG_BUFS`].
+    /// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: the sender was not known when the
+    /// split began (see [`GroupRegistry::frag_source_is_known`]).
+    /// Such buffers share the pool [`MAX_STRANGER_FRAG_BUFS`].
     stranger: bool,
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: потолок ОДНОВРЕМЕННО начатых
-/// (незавершённых) нарезок — DoS-резист против затопления карты бесконечным
-/// числом `(source_hash, blob_id)`-пар с `total>1` и одним чанком каждая.
-/// Существующие незавершённые нарезки продолжают собираться; новые сверх
-/// потолка молча дропаются (mirror `MAX_BLOCKED_SEND_PEERS`) — отправитель,
-/// у которого хватает пути, повторит нарезку на следующем tick'е ретрая.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: the ceiling on SIMULTANEOUSLY started
+/// (unfinished) splits — DoS resistance against flooding the map with an endless
+/// number of `(source_hash, blob_id)` pairs with `total>1` and one chunk each.
+/// Existing unfinished splits keep being assembled; new ones above the ceiling
+/// are dropped silently (mirror of `MAX_BLOCKED_SEND_PEERS`) — a sender who has the
+/// path bandwidth will repeat the split on the next retry tick.
 const MAX_FRAG_BUFS: usize = 64;
 
-/// `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`: потолок частей, ОБЪЯВЛЕННЫХ
-/// всеми незавершёнными нарезками вместе (сумма `total`).
+/// `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`: the ceiling on the parts DECLARED
+/// by all unfinished splits together (the sum of `total`).
 ///
-/// Пока индекс был `u8`, память сборщика держал сам тип: 64 буфера по ≤ 255
-/// частей. С `u16` одна нарезка вправе объявить до
-/// [`min_lxmf::MAX_GROUP_META_FRAG_PARTS`] частей, и без этого потолка
-/// посторонний, заполнив 64 буфера, заказал бы вчетверо больше прежнего.
-/// Число равно прежнему худшему случаю — поднятие индекса не поднимает
-/// память, а перераспределяет её: меньше одновременных нарезок, зато каждая
-/// длиннее. Пин — `record_fragment_refuses_past_the_declared_parts_budget`.
+/// While the index was a `u8`, the collector's memory was bounded by the type itself:
+/// 64 buffers of ≤ 255 parts. With `u16` one split may declare up to
+/// [`min_lxmf::MAX_GROUP_META_FRAG_PARTS`] parts, and without this ceiling an
+/// outsider filling 64 buffers would order four times the former amount.
+/// The number equals the former worst case — raising the index does not raise
+/// memory, it redistributes it: fewer simultaneous splits, but each longer.
+/// The pin — `record_fragment_refuses_past_the_declared_parts_budget`.
 const MAX_FRAG_PARTS_DECLARED: usize = MAX_FRAG_BUFS * u8::MAX as usize;
 
-/// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: доля пула, которую вправе занять
-/// нарезки незнакомых отправителей, — по буферам и по объявленным частям.
+/// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: the share of the pool that splits of
+/// unknown senders may occupy — by buffers and by declared parts.
 ///
-/// Незнакомец законен: Welcome приходит от владельца, которого мы ещё не
-/// знаем, поэтому не-членов совсем не отвергаем. Но без своей доли набор
-/// одноразовых личностей держал все [`MAX_FRAG_BUFS`] по [`FRAG_BUF_TTL_MS`],
-/// и нарезка члена группы не собиралась. Пин —
+/// A stranger is legitimate: a Welcome comes from an owner we do not yet
+/// know, so non-members are not rejected outright. But without its own share, a set of
+/// one-off identities held all [`MAX_FRAG_BUFS`] for [`FRAG_BUF_TTL_MS`],
+/// and a split of a group member was never assembled. The pin —
 /// `tests/group_fragment_buffer_exhaustion.rs`.
 const MAX_STRANGER_FRAG_BUFS: usize = MAX_FRAG_BUFS / 2;
 const MAX_STRANGER_FRAG_PARTS: usize = MAX_FRAG_PARTS_DECLARED / 2;
 
-/// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: сколько незавершённых нарезок держит
-/// один незнакомый отправитель. Честному хватает: он шлёт одно приглашение,
-/// а повтор целиком приходит раз в `OUTSTANDING_RETRY_MIN_MS`.
+/// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: how many unfinished splits one unknown
+/// sender may hold. An honest sender is enough: it sends one invite, and a full repeat
+/// comes once per `OUTSTANDING_RETRY_MIN_MS`.
 const MAX_FRAG_BUFS_PER_STRANGER: usize = 4;
 
-/// `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: несёт ли нарезка паритетную часть.
+/// `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: whether the split carries a parity part.
 ///
-/// Отправитель добавляет паритет, только когда частей данных две и больше,
-/// поэтому `total == 2` он не производит НИКОГДА: одна часть даёт `total = 1`,
-/// две — `total = 3`. Значит двойка может прийти только от отправителя без
-/// паритета, и читать её надо по-старому, иначе половина чужого сообщения
-/// молча уехала бы в «избыточность». Пин — тест
+/// The sender adds parity only when there are two or more data parts,
+/// so it NEVER produces `total == 2`: one part gives `total = 1`,
+/// two — `total = 3`. Hence a two can come only from a sender without parity, and it must
+/// be read the old way, otherwise half of someone else's message would silently
+/// go into "redundancy". The pin — the test
 /// `a_total_of_two_is_read_as_two_data_chunks`.
 fn has_parity(total: u16) -> bool {
     total >= 3
 }
 
-/// Сколько частей нарезки — данные (то есть идут в собранный wire).
+/// How many parts of the split are data (i.e. go into the assembled wire).
 ///
-/// Публична ради ОДНОЙ копии правила: у интеграционных тестов свой сборщик
-/// нарезки (`tests/common/mod.rs::group_meta_messages`), и 2026-09-18, когда
-/// появился паритет, он разошёлся с этим — склеивал паритет в данные, и
-/// `group_control_apply_ack` краснел на `BadSignature`. Пересчитывать правило
-/// у себя тестам нельзя.
+/// It is public for the sake of ONE copy of the rule: the integration tests have their own
+/// split assembler (`tests/common/mod.rs::group_meta_messages`), and on 2026-09-18, when
+/// parity appeared, it diverged from this one — it glued parity into the data, and
+/// `group_control_apply_ack` went red on `BadSignature`. Tests must not recompute the rule
+/// on their own.
 pub fn data_parts(total: u16) -> usize {
     if has_parity(total) {
         total as usize - 1
@@ -2795,22 +2792,22 @@ pub fn data_parts(total: u16) -> usize {
     }
 }
 
-/// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: TTL незавершённой нарезки. Mirror
-/// [`BUFFER_TTL_MS`]/[`WELCOME_DEDUP_TTL_MS`] — тот же codebase-стандарт
-/// «5 минут» для короткоживущего сборочного состояния, тем же прибором
-/// (`gc_expired_frag_bufs`, зовётся из tick'а `on_group_pending`, mirror
-/// `gc_expired_buffered`/`gc_expired_welcome_dedup`), и тем же поводом:
-/// честная нарезка доезжает за секунды (частичный повтор фрагмента —
-/// `GROUP_META_FRAG_SEND_RETRIES` × `GROUP_META_FRAG_SEND_BACKOFF`, миллисекунды;
-/// повтор ВСЕГО сообщения целиком — `OUTSTANDING_RETRY_MIN_MS` = 60s, и он
-/// приходит с НОВЫМ `blob_id`, так что старый буфер всё равно осиротевает).
-/// Только TTL, без LRU-вытеснения живых буферов при переполнении: в отличие
-/// от `recent_welcomes` (дедуп-кэш, потерять запись безопасно — максимум
-/// пропустят дубликат), вытеснение здесь стирает УЖЕ полученные чанки
-/// чужого в процессе собираемого сообщения — то есть текущий трафик хуже
-/// временного отказа новому. Патологический отправитель, шлющий по одному
-/// чанку `total>1` 64 раза подряд, получает бюджет ещё раз каждые 5 минут —
-/// тот же бюджет, что и до этой правки (переполнение), но не навсегда.
+/// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: the TTL of an unfinished split. A mirror of
+/// [`BUFFER_TTL_MS`]/[`WELCOME_DEDUP_TTL_MS`] — the same codebase standard
+/// "5 minutes" for short-lived assembly state, with the same instrument
+/// (`gc_expired_frag_bufs`, called from the tick of `on_group_pending`, a mirror of
+/// `gc_expired_buffered`/`gc_expired_welcome_dedup`), and the same reason:
+/// an honest split arrives within seconds (a partial repeat of a fragment —
+/// `GROUP_META_FRAG_SEND_RETRIES` × `GROUP_META_FRAG_SEND_BACKOFF`, milliseconds;
+/// a repeat of the WHOLE message — `OUTSTANDING_RETRY_MIN_MS` = 60 s, and it
+/// comes with a NEW `blob_id`, so the old buffer is orphaned anyway).
+/// TTL only, with no LRU eviction of live buffers on overflow: unlike
+/// `recent_welcomes` (a dedup cache, where losing an entry is safe — at worst a
+/// duplicate gets through), eviction here erases chunks ALREADY received
+/// of someone else's message being assembled — so current traffic would suffer more
+/// than a temporary refusal to a newcomer. A pathological sender sending one chunk of
+/// `total>1` 64 times in a row gets the budget again every 5 minutes —
+/// the same budget as before this fix (overflow), but not forever.
 const FRAG_BUF_TTL_MS: i64 = 5 * 60_000;
 
 impl Default for GroupRegistry {
@@ -2872,28 +2869,27 @@ impl GroupRegistry {
             .sight(group_id, sender_key, msg_ts_ms, body, now_ms)
     }
 
-    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: принять один фрагмент
-    /// нарезки. Возвращает `Some(reassembled_wire)`, когда этим фрагментом
-    /// собраны все `total` штук (буфер тут же удаляется — one-shot); иначе
-    /// `None` (фрагмент учтён, ждём остальные, либо он отвергнут).
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: accept one fragment of a split.
+    /// Returns `Some(reassembled_wire)` when this fragment completes all `total` pieces
+    /// (the buffer is removed at once — one-shot); otherwise
+    /// `None` (the fragment is counted and we wait for the rest, or it was rejected).
     ///
-    /// Разный `total` для уже существующего `(source_hash, blob_id)` —
-    /// рассинхрон/подмена индексов ⇒ фрагмент отвергается, существующий
-    /// буфер НЕ трогается (не даём одному кривому/злонамеренному пакету
-    /// испортить уже накопленную честную нарезку). Новый `(source_hash,
-    /// blob_id)` сверх [`MAX_FRAG_BUFS`] — сначала [`Self::gc_expired_frag_bufs`]
-    /// (`GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: живые буферы моложе
-    /// [`FRAG_BUF_TTL_MS`] это не освобождает), и только если после этого
-    /// всё ещё нет места — отвергается целиком.
+    /// A different `total` for an existing `(source_hash, blob_id)` — a desync/substitution
+    /// of indices ⇒ the fragment is rejected and the existing buffer is NOT touched (we do not let
+    /// one broken/malicious packet spoil an honest split already accumulated). A new `(source_hash,
+    /// blob_id)` beyond [`MAX_FRAG_BUFS`] — first [`Self::gc_expired_frag_bufs`]
+    /// (`GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: live buffers younger than
+    /// [`FRAG_BUF_TTL_MS`] are not freed by this), and only if there is still no room
+    /// after that — it is rejected whole.
     pub fn record_fragment(
         &mut self,
         source_hash: [u8; ADDRESS_LEN],
         frag: &min_lxmf::GroupMetaFragRef,
         now_ms: i64,
     ) -> Option<Vec<u8>> {
-        // `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: парсер уже режет такие
-        // фрагменты, но метод публичный, и буфер с `total == 0` не
-        // собрался бы никогда.
+        // `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: the parser already cuts such
+        // fragments, but the method is public, and a buffer with `total == 0` would
+        // never assemble.
         if frag.total == 0 || frag.index >= frag.total {
             return None;
         }
@@ -2932,9 +2928,9 @@ impl GroupRegistry {
         }
         buf.chunks[frag.index as usize] = Some(frag.chunk.clone());
 
-        // `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: последняя часть — паритет, а не
-        // данные, и в выход она не идёт. Собрать можно в двух случаях: все
-        // данные на месте, либо ровно одна часть стёрта и паритет есть.
+        // `SIM-BLE-GROUP-MESSAGES-NEAR-ZERO`: the last part is parity, not
+        // data, and it does not go into the output. It can be assembled in two cases: all
+        // data is in place, or exactly one part is erased and the parity is present.
         let n_data = data_parts(buf.total);
         let parity_index = buf.total as usize - 1;
         let mut missing = (0..n_data).filter(|i| buf.chunks[*i].is_none());
@@ -2958,16 +2954,16 @@ impl GroupRegistry {
                 .as_ref()
                 .expect("repairable проверил наличие")
                 .clone();
-            // Ширина XOR'а — длина паритета: отправитель считает его по
-            // чанкам, добитым нулями до полной ширины части.
+            // The XOR width is the parity length: the sender computes it over the
+            // chunks padded with zeros to the full part width.
             for (i, chunk) in buf.chunks.iter().enumerate().take(n_data) {
                 if i == gap {
                     continue;
                 }
                 let chunk = chunk.as_ref().expect("стёрта ровно одна часть");
                 if chunk.len() > recovered.len() {
-                    // Часть длиннее паритета — нарезка не та, за которую себя
-                    // выдаёт. Молча отдавать мусор нельзя.
+                    // A part longer than the parity — the split is not the one it claims
+                    // to be. Silently returning garbage is not allowed.
                     return None;
                 }
                 for (o, b) in recovered.iter_mut().zip(chunk.iter()) {
@@ -2975,11 +2971,11 @@ impl GroupRegistry {
                 }
             }
             if gap + 1 == n_data {
-                // Последняя часть короче остальных, и её истинную длину
-                // приёмник по паритету не узнаёт — только по хвостовым нулям
-                // добивки. Догадка безопасна: собранную нарезку дальше
-                // проверяет подпись (`node.rs`, `min_lxmf::verify`), поэтому
-                // промах деградирует в «сообщение потеряно», а не в порчу.
+                // The last part is shorter than the others, and its true length the
+                // receiver does not learn from the parity — only from the trailing zeros of the
+                // padding. The guess is safe: the assembled split is further verified by the
+                // signature (`node.rs`, `min_lxmf::verify`), so a miss degrades into
+                // "message lost", not into corruption.
                 while recovered.last() == Some(&0) {
                     recovered.pop();
                 }
@@ -2994,10 +2990,10 @@ impl GroupRegistry {
         Some(out)
     }
 
-    /// GROUP-ROLES S6b: запомнить inviter из отсканированного QR как
-    /// доверенного welcome-owner'а (TOFU). Идемпотентно обновляет expiry.
-    /// `now_ms` — момент scan'а; TTL = `PENDING_INVITE_TTL_MS` (mirror
-    /// pending-invite). Вызывается из `AcceptInviteByQr` после отправки token'а.
+    /// GROUP-ROLES S6b: remember the inviter from the scanned QR as a
+    /// trusted welcome owner (TOFU). Idempotently updates the expiry.
+    /// `now_ms` — the moment of the scan; TTL = `PENDING_INVITE_TTL_MS` (a mirror of
+    /// pending-invite). Called from `AcceptInviteByQr` after the token is sent.
     pub fn expect_welcome_owner(
         &mut self,
         inviter_dest: [u8; ADDRESS_LEN],
@@ -3016,22 +3012,22 @@ impl GroupRegistry {
         );
     }
 
-    /// GROUP-ROLES S6b + `GROUP-FABRICATED-IN-OWNERS-NAME`: TOFU-решение по
-    /// welcome-owner'у (pure, тестируемо).
+    /// GROUP-ROLES S6b + `GROUP-FABRICATED-IN-OWNERS-NAME`: the TOFU decision on the
+    /// welcome owner (pure, testable).
     ///
-    /// `true` ⇔ нет активных ожиданий (не-QR join — fallback на SEC-5
-    /// source-verify / прежний S5 baseline; подлинности там нет, это
-    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`) ЛИБО пин на `inviter_dest`
-    /// есть и совпал **весь**: ключ подписи и group_id.
+    /// `true` ⇔ there are no active expectations (a non-QR join — fallback to the SEC-5
+    /// source-verify / the earlier S5 baseline; there is no authenticity there, this is
+    /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`) OR a pin on `inviter_dest` exists and
+    /// matched **entirely**: the signing key and the group_id.
     ///
-    /// Все три величины нужны врозь.
-    /// - Адрес без ключа — старое правило, и оно фабрикуется: binding вправе
-    ///   поставить чужой адрес рядом со своим ключом.
-    /// - Ключ без адреса не сказал бы, КЕМ приглашающий приходится группе
-    ///   (владелец по binding'у или admin по сертификату) — эту половину
-    ///   резолвит `join_welcome` до вызова.
-    /// - Ключ без group_id принял бы Welcome в любую группу приглашающего, а
-    ///   не в ту, чей QR отсканирован.
+    /// All three quantities are needed separately.
+    /// - An address without a key — the old rule, and it is fabricated: the binding may
+    ///   place a foreign address next to its own key.
+    /// - A key without an address would not say WHO the inviter is to the group
+    ///   (the owner by the binding or the admin by certificate) — this half is
+    ///   resolved by `join_welcome` before the call.
+    /// - A key without a group_id would accept a Welcome into any group of the inviter, and
+    ///   not into the one whose QR was scanned.
     pub fn welcome_owner_allowed(
         &self,
         inviter_dest: &[u8; ADDRESS_LEN],
@@ -3046,13 +3042,13 @@ impl GroupRegistry {
             .is_some_and(|pin| pin.signing_key.as_slice() == signer_key && pin.group_id == group_id)
     }
 
-    /// GROUP-ROLES S6b: consume ожидание после успешного join (one-shot,
-    /// зеркало pending_invites). No-op если ожидания не было.
+    /// GROUP-ROLES S6b: consume the expectation after a successful join (one-shot,
+    /// a mirror of pending_invites). A no-op if there was no expectation.
     pub fn consume_expected_welcome_owner(&mut self, owner_dest: &[u8; ADDRESS_LEN]) {
         self.expected_welcome_owners.remove(owner_dest);
     }
 
-    /// Number of active welcome-owner ожиданий (тесты + диагностика).
+    /// Number of active welcome-owner expectations (tests + diagnostics).
     pub fn expected_welcome_owner_count(&self) -> usize {
         self.expected_welcome_owners.len()
     }
@@ -3312,33 +3308,33 @@ impl GroupRegistry {
         Ok(self.identity.as_mut().expect("identity just set"))
     }
 
-    /// Number of active groups (для тестов + диагностики).
+    /// Number of active groups (for tests and diagnostics).
     pub fn group_count(&self) -> usize {
         self.groups.len()
     }
 
-    /// Number of pending-invites (для тестов + диагностики).
+    /// Number of pending invites (for tests and diagnostics).
     pub fn pending_count(&self) -> usize {
         self.pending_invites.len()
     }
 
-    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: адреса членов группы,
-    /// которых узел знает **сам**, а не со слов вызывающего.
+    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: addresses of group members,
+    /// that the node knows **itself**, not from the caller's word.
     ///
-    /// Зачем: состав группы в UI собирается только из событий, а они теряются
-    /// (переполнение шины на Rust-стороне; отсутствие подписчика после
-    /// `onStop` на Kotlin-стороне). Пересинхронизироваться было не у кого —
-    /// снимок ролей фильтровался по списку, который прислал сам вызывающий,
-    /// то есть отражал ту же уехавшую копию.
+    /// Why: the group roster in the UI is assembled only from events, and they get lost
+    /// (bus overflow on the Rust side; no subscriber after
+    /// `onStop` on the Kotlin side). There was nobody to resynchronise with:
+    /// the role snapshot was filtered by a list that the caller itself had sent,
+    /// so it mirrored the same lost copy.
     ///
-    /// Авторитетность и её граница названы точно: членство берётся из
-    /// MLS-дерева (`other_members_credentials`), адрес к credential'у — из
-    /// `dest_hash_map`, который заполняется **announce-проверенными** парами
-    /// (`learn_member_credentials`). Поэтому член, ни разу не
-    /// анонсировавшийся, сюда не попадёт — это та же граница, что названа в
-    /// докблоке [`Self::member_credential`], а не отдельный дефект.
-    /// Owner добавляется отдельно: его пара — пин авторизации, а не запись
-    /// карты.
+    /// The authority and its boundary are named precisely: membership is taken from the MLS
+    /// tree (`other_members_credentials`), and the address for a credential comes from
+    /// `dest_hash_map`, which is filled with **announce-verified** pairs
+    /// (`learn_member_credentials`). So a member who has never announced itself
+    /// will not appear here — the same boundary named in the doc block of
+    /// [`Self::member_credential`], not a separate defect.
+    /// The owner is added separately: its pair is an authorization pin, not a record
+    /// map.
     pub fn known_member_dests(&self, group_id: &[u8]) -> Vec<[u8; ADDRESS_LEN]> {
         let Some(entry) = self.groups.get(group_id) else {
             return Vec::new();
@@ -3358,18 +3354,18 @@ impl GroupRegistry {
         out
     }
 
-    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: адреса, заблокированные в группе
-    /// **сейчас**. До этого наружу были только предикаты (`is_blocked`,
-    /// `is_blocked_anywhere`), то есть спросить «кто заблокирован» было
-    /// нельзя — можно было лишь проверить догадку. Из-за этого UI, чья карта
-    /// блокировок live-only и на старте процесса пуста, после рестарта не
-    /// показывал пункт «Разблокировать»: Rust продолжал блокировать, а снять
-    /// блокировку стало невозможно.
+    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: addresses blocked in the group
+    /// **right now**. Until then only predicates were exposed (`is_blocked`,
+    /// `is_blocked_anywhere`), so asking "who is blocked" was
+    /// impossible — one could only check a guess. Because of this, the UI, whose map
+    /// of blocks is live-only and empty at process start, did not show, after a restart,
+    /// the "Unblock" item: Rust kept blocking, while lifting the block
+    /// had become impossible.
     ///
-    /// Отдаются только записи со `blocked == true`: запись `(false, ts)`
-    /// существует ради LWW-replay и блокировкой не является. Порядок —
-    /// по адресу (`BTreeMap`), то есть стабилен между вызовами.
-    /// Неизвестная группа ⇒ пустой вектор.
+    /// Only entries with `blocked == true` are returned: an `(false, ts)` entry
+    /// exists for the LWW replay and is not a block. Order is
+    /// by address (`BTreeMap`), so it is stable across calls.
+    /// Unknown group ⇒ an empty vector.
     pub fn blocked_snapshot(&self, group_id: &[u8]) -> Vec<[u8; ADDRESS_LEN]> {
         self.groups
             .get(group_id)
@@ -3383,16 +3379,16 @@ impl GroupRegistry {
             .unwrap_or_default()
     }
 
-    /// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: размер LWW-таблицы
-    /// `blocked` группы, ограниченной [`MAX_LWW_TABLE_ENTRIES`]. `None` —
-    /// группы нет.
+    /// `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: size of the LWW table
+    /// `blocked` of the group, bounded by [`MAX_LWW_TABLE_ENTRIES`]. `None` —
+    /// no such group.
     pub fn lww_table_size(&self, group_id: &[u8]) -> Option<usize> {
         self.groups.get(group_id).map(|e| e.blocked.len())
     }
 
-    /// `KP-MINT-UNBOUNDED`: сколько выданных KeyPackage'ей ещё держит
-    /// pre-join identity. Потолок — `min_ratchet::MAX_PENDING_KEY_PACKAGES`;
-    /// `0` до первого `kp_req` (identity создаётся лениво).
+    /// `KP-MINT-UNBOUNDED`: how many issued KeyPackages are still held
+    /// by the pre-join identity. Ceiling: `min_ratchet::MAX_PENDING_KEY_PACKAGES`;
+    /// `0` until the first `kp_req` (the identity is created lazily).
     pub fn pending_keypackage_count(&self) -> usize {
         self.identity
             .as_ref()
@@ -3407,9 +3403,9 @@ impl GroupRegistry {
         self.deferred_by_future_epoch
     }
 
-    /// `KP-MINT-UNBOUNDED`: сколько KeyPackage'ей вытеснено капом. `> 0` ⇒
-    /// входящих `kp_req` больше, чем узел способен держать одновременно —
-    /// либо спам, либо кап тесен для реальной нагрузки.
+    /// `KP-MINT-UNBOUNDED`: how many KeyPackages the cap has evicted. `> 0` ⇒
+    /// more incoming `kp_req` than the node can hold at once —
+    /// either spam, or the cap is too tight for the real load.
     pub fn evicted_keypackage_count(&self) -> u64 {
         self.identity
             .as_ref()
@@ -3417,33 +3413,33 @@ impl GroupRegistry {
             .unwrap_or(0)
     }
 
-    /// Production load-path: на startup'е
-    /// (`node.rs` после `GroupRegistry::new()`) перечитываем все sealed
-    /// `mls_groups`-row'ы для текущей identity и восстанавливаем active
-    /// [`GroupEntry`] в памяти. Без этой проводки активные группы не
-    /// переживают рестарт узла (saved on disk, never reloaded).
+    /// Production load path: at startup
+    /// (`node.rs`, after `GroupRegistry::new()`) every sealed
+    /// `mls_groups` row for the current identity is re-read and restored as active
+    /// [`GroupEntry`] in memory. Without this wiring, active groups do not
+    /// survive a node restart (saved on disk, never reloaded).
     ///
-    /// Контракт:
-    /// - Идемпотентный: повторный вызов на полной registry — overwrites
-    ///   entries теми же session-snapshot'ами (consistency-safe; session
-    ///   self-contained). Caller обычно зовёт ровно раз сразу после `new()`.
-    /// - Skip-tombstones: row с empty `blob` (left/removed/wiped) ИЛИ
-    ///   tombstone-decoded (`session_blob.is_empty()`) пропускается без
-    ///   ошибки. `previous_membership`-флаг хранится в row → UI знает что
-    ///   это был member через [`min_store::Store::mls_group_load`], не через restore.
-    /// - Skip-corrupt: row с unreadable `blob` (unseal/decode err) логируется
-    ///   `warn!` и пропускается — лучше потерять одну группу чем брикнуть
-    ///   весь startup-pipeline (зеркало `replay_outbox_at_startup`-policy).
+    /// Contract:
+    /// - Idempotent: a repeated call on a full registry — overwrites
+    ///   entries with the same session snapshots (consistency-safe; session
+    ///   self-contained). The caller usually calls it exactly once, right after `new()`.
+    /// - Skip tombstones: a row with an empty `blob` (left/removed/wiped) OR
+    ///   a tombstone decoded to an empty `session_blob` (`session_blob.is_empty()`) is skipped
+    ///   without error. The `previous_membership` flag is stored in the row → the UI knows that
+    ///   it was a member via [`min_store::Store::mls_group_load`], not via restore.
+    /// - Skip corrupt: a row with an unreadable `blob` (unseal/decode err) is logged
+    ///   with `warn!` and skipped — better to lose one group than to brick
+    ///   the whole startup pipeline (mirror of the `replay_outbox_at_startup` policy).
     ///
-    /// Все группы для текущей identity лежат под одним `credential_pk` =
+    /// All groups for the current identity sit under one `credential_pk` =
     /// `Identity::from_min_identity(me).credential_pubkey()` (determinism:
-    /// signer pubkey = `me.public().sign_pub` — `from_min_identity` не
-    /// рандомизирует). Поэтому `mls_group_list_by_cred(cred_pk)` отдаёт
-    /// ровно те group_id'ы, которые принадлежат текущему узлу.
+    /// signer pubkey = `me.public().sign_pub` — `from_min_identity` does not
+    /// randomise it). Therefore `mls_group_list_by_cred(cred_pk)` returns
+    /// exactly the group_ids that belong to the current node.
     ///
-    /// Возвращает количество восстановленных активных entry (без tombstone/
-    /// corrupt). `Err` только если list_by_cred сам упал на SQL-уровне —
-    /// per-group ошибки skip-логируются, не пробрасываются.
+    /// Returns the number of restored active entries (without tombstone/
+    /// corrupt ones). `Err` only if `list_by_cred` itself failed at the SQL level —
+    /// per-group errors are logged and skipped, not propagated.
     pub fn restore_from_store(
         &mut self,
         me: &PrivateIdentity,
@@ -3465,9 +3461,9 @@ impl GroupRegistry {
                     continue;
                 }
             };
-            // Tombstone (legacy/explicit): empty raw blob → группа покинута/
-            // удалена. Сохраняем строку для UI («previous_membership»), но
-            // активный entry не создаём.
+            // Tombstone (legacy/explicit): empty raw blob → group left/
+            // removed. The row is kept for the UI ("previous_membership"), but
+            // no active entry is created.
             if row.blob.is_empty() {
                 continue;
             }
@@ -3480,7 +3476,7 @@ impl GroupRegistry {
                         continue;
                     }
                 };
-            // Tombstone-v2 (decoder valid но session_blob пустой) — тоже skip.
+            // Tombstone-v2 (valid decoder but empty session_blob) — also skipped.
             if session_blob.is_empty() {
                 continue;
             }
@@ -3512,10 +3508,10 @@ impl GroupRegistry {
             );
             restored += 1;
         }
-        // `F4-PREJOIN`: pre-join состояние поднимается ТЕМ ЖЕ boot-вызовом, в
-        // том же `spawn_blocking`. Ошибка здесь не имеет права уронить restore
-        // групп: вступившие группы и незаконченные приглашения — независимые
-        // предметы, и потеря второго не повод потерять первое.
+        // `F4-PREJOIN`: the pre-join state is brought up by the SAME boot call, in the
+        // same `spawn_blocking`. An error here must not bring down the group restore:
+        // joined groups and unfinished invites are independent things, and losing the
+        // second is no reason to lose the first.
         if let Err(e) = self.restore_prejoin(me, store) {
             tracing::warn!(error = %e, "GROUP restore: pre-join снимок не поднят — продолжаем без него");
         }
@@ -3700,31 +3696,31 @@ impl GroupRegistry {
         applied
     }
 
-    /// Ключ строки `group_prejoin`. Равен `Identity::credential_pubkey()` по
-    /// построению: `Identity::from_min_identity` кладёт в credential ровно
-    /// байты Ed25519-pubkey и из них же строит signer
-    /// (`min-ratchet/src/lib.rs:262-272`). Берём напрямую, чтобы не строить
-    /// openmls-провайдер ради 32 байт на каждой записи снимка.
+    /// Key of the `group_prejoin` row. Equals `Identity::credential_pubkey()` by construction:
+    /// `Identity::from_min_identity` puts exactly the Ed25519 pubkey bytes into the credential,
+    /// and builds the signer from them as well
+    /// (`min-ratchet/src/lib.rs:262-272`). Taken directly, so as not to build an
+    /// openmls provider just for 32 bytes on every snapshot entry.
     fn prejoin_row_key(me: &PrivateIdentity) -> Vec<u8> {
         me.public().sign_pub_bytes().to_vec()
     }
 
-    /// `F4-PREJOIN`: записать снимок pre-join состояния. Возвращает `true`,
-    /// если снимок лёг на диск.
+    /// `F4-PREJOIN`: write the pre-join state snapshot. Returns `true` if the snapshot
+    /// landed on disk.
     ///
-    /// **Fail-soft, и это требование, а не удобство.** Запертый Tier-2 DEK
-    /// (`SEC-9`, экран заблокирован) даёт `Err(Locked)` на записи. Отдать эту
-    /// ошибку наверх означало бы, что при запертом экране `handle_kp_request`
-    /// перестаёт выдавать KeyPackage, то есть «вас нельзя пригласить в
-    /// группу», — тогда как до персистентности он в этой ситуации спокойно
-    /// работал через RAM. Поэтому **RAM остаётся авторитетным**, а
-    /// персистентность — best-effort write-through: не смогли записать —
-    /// сказали в лог и поехали дальше.
+    /// **Fail-soft, and this is a requirement, not a convenience.** A locked Tier-2 DEK
+    /// (`SEC-9`, screen locked) gives `Err(Locked)` on write. Propagating that error upward
+    /// would mean that with the screen locked, `handle_kp_request`
+    /// stops issuing KeyPackages, i.e. "you cannot be invited to a
+    /// group" — whereas before persistence it worked via RAM in this situation.
+    /// So **RAM remains authoritative**, and persistence is a best-effort write-through:
+    /// if a write does not land —
+    /// it is logged and we move on.
     ///
-    /// `buffered_app_msgs` в снимок НЕ входит намеренно: это единственная из
-    /// восьми карт, потеря которой ничего не хоронит (нерасшифрованные
-    /// app-msg'и приходят снова с отправителя), а весит она ciphertext'ами и
-    /// переписывалась бы на каждом входящем сообщении.
+    /// `buffered_app_msgs` is deliberately NOT in the snapshot: it is the only one of the
+    /// eight maps whose loss buries nothing (undecrypted app msgs come again
+    /// from the sender), and it weighs ciphertexts and
+    /// would be rewritten on every incoming message.
     ///
     /// TASK-253: a locked store marks the snapshot for the journal
     /// ([`Self::journal_unsaved`]); a save that lands uses the journal row up.
@@ -3766,17 +3762,17 @@ impl GroupRegistry {
             None => None,
         };
 
-        // Детерминированный порядок: карты — `HashMap`, их итератор варьирует
-        // порядок от запуска к запуску, и снимок был бы нестабилен побайтово.
+        // Deterministic order: the maps are `HashMap`s, whose iterator order varies from
+        // run to run, and the snapshot would be byte-unstable.
         let mut pending_invites: Vec<_> = self
             .pending_invites
             .iter()
             .map(|((peer, _), v)| (*peer, v.clone()))
             .collect();
-        // Ключ снимка — по-прежнему один `peer` (формат снимка не меняется:
-        // `group_id` и так лежит в значении), поэтому сортировка обязана
-        // учитывать и его, иначе два приглашения одного адреса дадут
-        // нестабильный побайтово снимок.
+        // The snapshot key is still a single `peer` (the format does not change:
+        // `group_id` is already in the value), so the sort must
+        // account for it, otherwise two invites from one address give
+        // a byte-unstable snapshot.
         pending_invites.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.group_id.cmp(&b.1.group_id)));
         let mut issued_keypackages: Vec<_> = self
             .issued_keypackages
@@ -3865,10 +3861,10 @@ impl GroupRegistry {
         Ok(())
     }
 
-    /// `F4-PREJOIN`: поднять снимок pre-join состояния. Строки нет (свежая
-    /// установка) ⇒ `Ok(())` и пустое состояние — это обычный путь, а не
-    /// ошибка. Запертый store на старте тоже не ошибка: узел поднимется без
-    /// pre-join состояния, ровно как поднимался до персистентности.
+    /// `F4-PREJOIN`: restore the pre-join state snapshot. No row (a fresh install)
+    /// ⇒ `Ok(())` and an empty state — this is the normal path, not an
+    /// error. A locked store at startup is not an error either: the node starts without
+    /// pre-join state, exactly as it did before persistence.
     fn restore_prejoin(
         &mut self,
         me: &PrivateIdentity,
@@ -3901,12 +3897,12 @@ impl GroupRegistry {
             .map(|(peer, inv)| ((peer, inv.group_id.clone()), inv))
             .collect();
         self.issued_keypackages = snap.issued_keypackages.into_iter().collect();
-        // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: бюджет чеканок в снимок не
-        // пишется (менять wire снимка ради него — дороже находки), но
-        // отметки выдач в нём уже есть. Пересобираем окно из них, иначе
-        // рестарт открывал бы полный бюджет поверх непустой очереди
-        // `Identity`. Граница: выдачи, стёртые успешным join'ом до снимка,
-        // так не восстановятся — их доля бюджета возвращается раньше срока.
+        // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: the minting budget is not written there
+        // into the snapshot (a wire change for it costs more than the finding), but
+        // the issue marks are already in it. The window is rebuilt from them, otherwise
+        // a restart would open the full budget on top of a non-empty queue
+        // `Identity`. Boundary: issues erased by a successful join before the snapshot
+        // are not restored this way — their share of the budget returns earlier than due.
         self.mint_window = {
             let mut w: Vec<i64> = self
                 .issued_keypackages
@@ -3933,11 +3929,11 @@ impl GroupRegistry {
         Ok(())
     }
 
-    /// CreateGroup: создаёт MLS-группу с собой как owner'ом + save
-    /// snapshot atomic'но + регистрирует pending_invites. Caller получает
-    /// `group_id` и потом сам шлёт `build_kp_request` к каждому
-    /// initial_member. Каждая группа имеет **свой** Identity (отдельный
-    /// provider) — group-state живёт в `Session.identity`, не использует
+    /// CreateGroup: creates an MLS group with ourselves as owner, + save
+    /// the snapshot atomically, + registers pending_invites. The caller gets
+    /// `group_id` and then itself sends `build_kp_request` to each
+    /// initial_member. Each group has **its own** Identity (a separate
+    /// provider) — the group state lives in `Session.identity` and does not use
     /// pre-join singleton.
     pub fn create_group(
         &mut self,
@@ -3948,7 +3944,7 @@ impl GroupRegistry {
     ) -> Result<Vec<u8>, GroupRegistryError> {
         let group_identity = Identity::from_min_identity(me)?;
         let credential_pk = group_identity.credential_pubkey();
-        // SEC-1 P1: owner = тот, кто создаёт группу = `me` (LXMF dest_hash).
+        // SEC-1 P1: owner = whoever creates the group = `me` (LXMF dest_hash).
         let owner_dest_hash = my_lxmf_dest_hash_for_owner(me);
         // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner binding goes into
         // the GroupContext, so every Welcome of this group names its owner
@@ -3957,10 +3953,10 @@ impl GroupRegistry {
         let group_id = session.group_id_bytes();
 
         // Save-before-emit invariant: blob → mls_groups CAS expected=0.
-        // F8 S1: пустая map (initial — invites ещё pending).
+        // F8 S1: empty map (initial — invites still pending).
         let dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>> = HashMap::new();
         let blocked: BlockTable = BlockTable::new();
-        // GROUP-ROLES S1: openness=Closed дефолт. The creator's
+        // GROUP-ROLES S1: openness=Closed default. The creator's
         // role is the owner binding the session carries.
         let openness = Openness::Closed;
         let mut entry = GroupEntry {
@@ -3981,7 +3977,7 @@ impl GroupRegistry {
         entry.save(&group_id, store, /* epoch = */ 0)?;
         self.groups.insert(group_id.clone(), entry);
 
-        // Регистрируем pending-invite для каждого initial_member.
+        // Register a pending invite for each initial_member.
         let expires_at_ms = now_ms.saturating_add(PENDING_INVITE_TTL_MS);
         for member in initial_members {
             self.pending_invites.insert(
@@ -3994,49 +3990,49 @@ impl GroupRegistry {
             );
         }
 
-        let _ = now_ms; // mls_group_save_cas сам выставляет updated_at_ms
+        let _ = now_ms; // mls_group_save_cas itself sets updated_at_ms
 
         Ok(group_id)
     }
 
-    /// Incoming `min:kp_req`: вернуть KeyPackage поверх singleton-Identity.
-    /// Свежий чеканится только для НОВОГО источника — повтор от того же
-    /// получает ТОТ ЖЕ KP (`KP-REQ-NO-RATE-LIMIT`), иначе легитимный ретрай
-    /// сам прокручивал бы пул. Private init-key оседает в
-    /// `identity.provider.storage()` — будет нужен в `handle_welcome`.
+    /// Incoming `min:kp_req`: return a KeyPackage over the singleton Identity.
+    /// A fresh one is minted only for a NEW source — a repeat from the same
+    /// gets the SAME KP (`KP-REQ-NO-RATE-LIMIT`), otherwise a legitimate retry
+    /// would itself rotate the pool. The private init-key settles in
+    /// `identity.provider.storage()` — it will be needed in `handle_welcome`.
     ///
-    /// Одноразовость обеспечивает не `KeyPackageIn::validate` (replay он не
-    /// отслеживает), а потребление приватной половины при `into_group`.
+    /// Single use is ensured not by `KeyPackageIn::validate` (it does not
+    /// track replay), but by consuming the private half on `into_group`.
     pub fn handle_kp_request(
         &mut self,
         me: &PrivateIdentity,
         source: [u8; ADDRESS_LEN],
         now_ms: i64,
     ) -> Result<Vec<u8>, GroupRegistryError> {
-        // `KP-REQ-NO-RATE-LIMIT`: повтор от ТОГО ЖЕ источника обязан получить
-        // ТОТ ЖЕ KeyPackage.
+        // `KP-REQ-NO-RATE-LIMIT`: a repeat from the SAME source must get
+        // the SAME KeyPackage.
         //
-        // Записано это было как защита от спамера, но механизм оказался
-        // штатным. `KP_REQ_RETRY_INTERVAL` = 5 с, и приглашающий повторяет
-        // kp_req, пока не получит ответ. Один зависший инвайт — 12 запросов
-        // в минуту, то есть **сам, без всякого атакующего**, прокручивает пул
-        // `MAX_PENDING_KEY_PACKAGES` = 64 примерно за 5 минут. После этого
-        // приватный init-key выданного нами KeyPackage'а вытеснен, приехавший
-        // Welcome не декодируется, и приглашение умирает молча.
+        // This was written as a defence against a spammer, but the mechanism turned out
+        // to be standard. `KP_REQ_RETRY_INTERVAL` = 5 s, and the inviter repeats
+        // kp_req until it gets a reply. One stuck invite — 12 requests
+        // a minute, i.e. **on its own, with no attacker at all**, rotates the pool
+        // `MAX_PENDING_KEY_PACKAGES` = 64 in about 5 minutes. After that,
+        // the private init-key of the KeyPackage we issued is evicted, the arriving
+        // Welcome does not decode, and the invite dies silently.
         //
-        // Отсюда и лечение: не лимит на входе (он бы резал легитимный ретрай),
-        // а память о том, что этому источнику уже выдано. Повтор становится
-        // бесплатным — ни HPKE-keygen'а, ни подписи, ни новой записи в пуле.
+        // Hence the cure: not a limit on entry (it would cut the legitimate retry),
+        // but a memory of what has already been issued to this source. A repeat becomes
+        // free — no HPKE keygen, no signature, no new pool entry.
         //
-        // Запись живёт `PENDING_INVITE_TTL_MS` — ровно столько же, сколько
-        // само приглашение, — и снимается на успешном join'е: openmls
-        // потребляет приватную часть при вступлении, и отдавать после этого
-        // ту же публичную половину значило бы отвечать заведомо мёртвым.
+        // The record lives for `PENDING_INVITE_TTL_MS` — exactly as long as
+        // the invite itself — and is cleared on a successful join: openmls
+        // consumes the private part when joining, and serving after that
+        // the same public half would mean answering with a known-dead one.
         //
-        // TASK-225: и только пока приватная половина ещё у нас. Отказ от
-        // приглашения и вытеснение из пула её освобождают, а memo ключуется
-        // адресом спрашивавшего и о них не знает — без этой сверки повтор
-        // получал бы KeyPackage, Welcome на который уже не откроется.
+        // TASK-225: and only while the private half is still with us. Refusal of
+        // the invite and eviction from the pool release it, while the memo is keyed
+        // by the requester's address and knows nothing of them — without this check a repeat
+        // would get a KeyPackage whose Welcome can no longer be opened.
         if let Some(issued) = self.issued_keypackages.get(&source) {
             if now_ms.saturating_sub(issued.minted_at_ms) < PENDING_INVITE_TTL_MS
                 && self.holds_issued_keypackage(&issued.bytes)
@@ -4044,34 +4040,34 @@ impl GroupRegistry {
                 return Ok(issued.bytes.clone());
             }
         }
-        // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: чеканка сверх пула не
-        // «добавляет KeyPackage» — она **вытесняет самый старый приватный
-        // init-key** (`min_ratchet::MAX_PENDING_KEY_PACKAGES`, вытеснение с
-        // головы), то есть ровно тот, которым мы будем расшифровывать
-        // приехавший Welcome. Memo выше делает бесплатным повтор от того же
-        // адреса и потому закрывает лишь само-нанесённую форму отказа;
-        // атакующий берёт числом РАЗНЫХ адресов, под каждым из которых свой
-        // кап.
+        // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: minting beyond the pool does not
+        // "add a KeyPackage" — it **evicts the oldest private
+        // init-key** (`min_ratchet::MAX_PENDING_KEY_PACKAGES`, eviction from
+        // the head), i.e. exactly the one we will decrypt
+        // the arriving Welcome with. The memo above makes a repeat from the same
+        // address free, and so closes only the self-inflicted form of refusal;
+        // an attacker takes it with a number of DIFFERENT addresses, each with its own
+        // cap.
         //
-        // Отсюда бюджет на окно, а не потолок на пул. Пул убывает ровно одним
-        // способом — потреблением приватной половины на join'е
-        // (`tests/group_kp_flood.rs::joining_returns_the_slot`: 1 → 0), — а
-        // чеканка страннику, который нас никуда не приглашает, не
-        // потребляется никогда: замер того же парка до правки давал 256
-        // чеканок ⇒ пул 64 и 192 вытеснения, то есть непотреблённый слот
-        // освобождало только вытеснение. Потолок на пул поэтому запирал бы
-        // узел после 64 непотреблённых чеканок — приглашать нас стало бы
-        // нельзя навсегда.
+        // Hence a budget per window, not a ceiling on the pool. The pool shrinks in exactly one
+        // way — consumption of the private half on a join
+        // (`tests/group_kp_flood.rs::joining_returns_the_slot`: 1 → 0) — whereas
+        // minting for a stranger who invites us nowhere is never
+        // consumed: a measurement of the same rig before the fix gave 256
+        // mints ⇒ a pool of 64 and 192 evictions, i.e. an unconsumed slot was
+        // released only by eviction. A ceiling on the pool would therefore lock
+        // the node after 64 unconsumed mints — being invited by us would become
+        // impossible forever.
         //
-        // Почему именно `MAX_PENDING_KEY_PACKAGES` чеканок за
-        // `PENDING_INVITE_TTL_MS`: чтобы вытеснить нашу запись, нужно
-        // `MAX_PENDING_KEY_PACKAGES` чеканок ПОСЛЕ неё, а вместе с ней самой
-        // это на единицу больше бюджета того же окна. Пока приглашение живо
-        // (его TTL — то же окно), вытеснить его нечем.
+        // Why exactly `MAX_PENDING_KEY_PACKAGES` mints per
+        // `PENDING_INVITE_TTL_MS`: to evict our record, one needs
+        // `MAX_PENDING_KEY_PACKAGES` mints AFTER it, and together with it itself
+        // that is one more than the budget of the same window. While the invite is alive
+        // (its TTL is the same window), there is nothing to evict it with.
         //
-        // Цена: 65-й РАЗНЫЙ приглашающий за час не получит KeyPackage'а и
-        // повторит позже. Отказ обслужить нового лучше, чем молча убить уже
-        // висящее приглашение, о смерти которого не узнают обе стороны.
+        // Cost: the 65-th DIFFERENT inviter within an hour does not get a KeyPackage and
+        // retries later. Refusing to serve a newcomer is better than silently killing an
+        // already pending invite, whose death neither side would learn of.
         self.mint_window
             .retain(|minted| now_ms.saturating_sub(*minted) < PENDING_INVITE_TTL_MS);
         if self.mint_window.len() >= min_ratchet::MAX_PENDING_KEY_PACKAGES {
@@ -4094,23 +4090,23 @@ impl GroupRegistry {
         Ok(bytes)
     }
 
-    /// Incoming `min:kp_resp` от source_hash. Lookup pending-invite (если
-    /// нет — silent drop, forge-protection: атакер не может форс'ить
-    /// add_member без существующего pending). Match → add_member → save_cas
-    /// новой epoch'и → выдать Welcome.
+    /// Incoming `min:kp_resp` from source_hash. Lookup of the pending invite (if
+    /// none — silent drop, forge protection: an attacker cannot force
+    /// add_member without an existing pending one). Match → add_member → save_cas
+    /// of the new epoch → issue the Welcome.
     pub fn handle_kp_response(
         &mut self,
         source: [u8; ADDRESS_LEN],
         kp_bytes: &[u8],
         store: &mut min_store::Store,
     ) -> Result<Option<HandleKpRespOut>, GroupRegistryError> {
-        // `PENDING-INVITE-KEYED-BY-PEER-ONLY`: `kp_resp` не несёт `group_id`
-        // в wire, поэтому у одного адреса с двумя живыми приглашениями
-        // выбирать всё равно приходится нам. Берём старшее по сроку — то,
-        // чей `kp_req` ушёл раньше; второе остаётся висеть, и его дотолкает
-        // штатный ретрай `pending_invites_due`. Прежний код брал не «старшее»,
-        // а «единственное уцелевшее», потому что второе приглашение первое
-        // затирало.
+        // `PENDING-INVITE-KEYED-BY-PEER-ONLY`: `kp_resp` does not carry `group_id`
+        // on the wire, so for one address with two live invites we still have to choose
+        // ourselves. We take the oldest by deadline — the one whose `kp_req` went out
+        // earlier; the second stays pending, and the standard retry of
+        // `pending_invites_due` will push it along. The old code took not the "oldest"
+        // but the "only survivor", because the second invite overwrote
+        // the first.
         let Some(key) = self
             .pending_invites
             .iter()
@@ -4145,14 +4141,14 @@ impl GroupRegistry {
             });
         }
 
-        // F6 S2: snapshot existing-членов ДО add_member (исключает self
-        // и ещё-не-добавленного нового — это и есть аудитория Commit
-        // fan-out'а). Для F4 (initial add) список пустой.
+        // F6 S2: snapshot of the existing members BEFORE add_member (excludes self
+        // and the not-yet-added newcomer — this is exactly the audience of the Commit
+        // fan-out). For F4 (initial add) the list is empty.
         let existing_members_credentials = entry.session.other_members_credentials();
 
-        // add_member сам merge'ит pending commit (min_ratchet:412-414) ⇒
-        // epoch инкрементируется (F4 initial → 1; F6 S2 add-to-existing
-        // → N+1 от текущей epoch'и).
+        // add_member itself merges the pending commit (min_ratchet:412-414) ⇒ the
+        // epoch is incremented (F4 initial → 1; F6 S2 add-to-existing
+        // → N+1 from the current epoch).
         // The committer's authority is the registry every member
         // and the newcomer read; the leaf carries nothing for it.
         //
@@ -4191,10 +4187,10 @@ impl GroupRegistry {
         };
         let new_epoch = entry.session.current_epoch();
 
-        // F6 S3: cred нового члена = set-diff (after_add \ before_add).
-        // before_add = existing_members_credentials (snapshot выше);
-        // after_add включает новый. Owner запишет outstanding{Welcome}
-        // для этого cred'а.
+        // F6 S3: the new member's cred = set-diff (after_add \ before_add).
+        // before_add = existing_members_credentials (snapshot above);
+        // after_add includes the new one. The owner records outstanding{Welcome}
+        // for this cred.
         let after_add = entry.session.other_members_credentials();
         let new_member_credential = after_add
             .into_iter()
@@ -4205,9 +4201,9 @@ impl GroupRegistry {
                 )
             })?;
 
-        // F8 S1: запомнить (sender dest_hash → new_member credential)
-        // ДО save_cas, чтобы persist отражал актуальную map. Owner-only
-        // путь: только тот, кто handle_kp_response делает, накапливает map.
+        // F8 S1: remember (sender dest_hash → new_member credential)
+        // BEFORE save_cas, so that persist reflects the current map. Owner-only
+        // path: only the one who runs handle_kp_response accumulates the map.
         entry
             .dest_hash_map
             .insert(source, new_member_credential.clone());
@@ -4251,34 +4247,34 @@ impl GroupRegistry {
         welcome_bytes: &[u8],
         store: &mut min_store::Store,
     ) -> Result<HandleWelcomeOut, GroupRegistryError> {
-        // `F4-MULTI-GROUP-IDENTITY` + `WELCOME-IDENTITY-BURN`: join получает
-        // КОПИЮ pre-join identity, а не сам singleton.
+        // `F4-MULTI-GROUP-IDENTITY` + `WELCOME-IDENTITY-BURN`: join receives a COPY
+        // of the pre-join identity, not the singleton itself.
         //
-        // `take()` здесь означал две разные поломки одного корня. Успешный
-        // join уносил провайдер со ВСЕМИ приватными init-key выданных
-        // KeyPackage'ей ⇒ второе, перекрывающееся приглашение приходило к
-        // пустой identity и отвергалось навсегда (приглашающий при этом уже
-        // провернул epoch и считал нас членом). А `?` ниже ронял identity и
-        // при ОШИБКЕ тоже ⇒ любой отвергнутый Welcome — например чужой,
-        // не прошедший проверку «от создателя группы», — обнулял все
-        // in-flight приглашения узла разом.
+        // `take()` here meant two different breakages with one root. A successful
+        // join carried away the provider with ALL the private init-keys of the issued
+        // KeyPackages ⇒ a second, overlapping invite arrived at an empty identity and was
+        // rejected for good (the inviter, meanwhile, had already rolled the epoch and
+        // counted us as a member). And the `?` below dropped the identity on an ERROR too
+        // ⇒ any rejected Welcome — e.g. a foreign one that failed the check
+        // "from the group creator" — zeroed all in-flight invites of the node
+        // at once.
         //
-        // Оба исхода молчаливые, поэтому копия, а не take.
+        // Both outcomes are silent, so a copy, not a take.
         let identity = self.ensure_identity(me)?.try_clone()?;
         let credential_pk = identity.credential_pubkey();
 
         let (session, provenance) = Session::join_owned_group(identity, welcome_bytes)?;
 
-        // `KP-MINT-UNBOUNDED` (GC-половина): Welcome разобрался ⇒ его init-key
-        // потрачен по MLS-семантике, и держать его дальше незачем ни по памяти,
-        // ни по forward-secrecy. openmls удаляет востребованный KeyPackage сам,
-        // но в том провайдере, который получил join — а получает join **копия**
-        // (см. выше). В singleton'е запись поэтому оставалась навсегда: до
-        // `4e8e8bb` её уносил `take()`, то есть чистка была побочным эффектом,
-        // а теперь её надо делать явно.
+        // `KP-MINT-UNBOUNDED` (GC half): a Welcome was processed ⇒ its init-key
+        // is spent under MLS semantics, and there is no reason to keep it any longer,
+        // neither for memory nor for forward secrecy. openmls removes the consumed
+        // KeyPackage itself, but in the provider that received the join — and the join
+        // receives a **copy** (see above). In the singleton the entry therefore stayed
+        // forever: until `4e8e8bb` the `take()` carried it away, so the cleanup was a side
+        // effect, and now it has to be done explicitly.
         //
-        // Делаем это ДО проверок ниже: если join состоялся, ключ израсходован
-        // независимо от того, примем мы группу или отвергнем её как чужую.
+        // Do this BEFORE the checks below: if the join happened, the key is spent
+        // regardless of whether we accept the group or reject it as foreign.
         if let Some(id) = self.identity.as_ref() {
             match id.forget_welcome_keypackages(welcome_bytes) {
                 Ok(freed) => {
@@ -4375,20 +4371,20 @@ impl GroupRegistry {
             }
         }
 
-        // Welcome в группу, в которой мы уже состоим, отвергаем.
+        // A Welcome into a group we are already in is rejected.
         //
-        // Раньше это держалось само собой и по неправильной причине: join
-        // сжигал identity, поэтому повторный Welcome просто не расшифровывался
-        // после первого. Теперь identity переживает join (см. выше), и
-        // использованный init-key остаётся в singleton'е — значит старый
-        // Welcome, приехавший повторно, снова прошёл бы join и `insert`
-        // ниже перезаписал бы активную запись состоянием на epoch'е
-        // вступления, то есть откатил бы группу назад. Дедуп
-        // `recent_welcomes` ловит это лишь в окне 5 минут.
+        // This used to hold by itself, and for the wrong reason: the join
+        // burned the identity, so a repeat Welcome simply did not decrypt
+        // after the first. Now the identity survives the join (see above), and
+        // the used init-key stays in the singleton — so an old Welcome
+        // arriving again would pass the join again, and the `insert`
+        // below would overwrite the active record with the state at the join epoch,
+        // i.e. roll the group back. The `recent_welcomes` dedup catches this only
+        // within a 5-minute window.
         //
-        // F9 rejoin не задет: `leave_group` убирает группу из `self.groups`
-        // (tombstone остаётся только в store), поэтому после выхода
-        // повторное вступление по новому Welcome проходит.
+        // F9 rejoin is not affected: `leave_group` removes the group from `self.groups`
+        // (the tombstone stays only in the store), so after leaving,
+        // a re-join by a new Welcome goes through.
         if self.groups.contains_key(&group_id) {
             return Err(GroupRegistryError::Registry(format!(
                 "welcome для группы {}, в которой мы уже состоим — отвергнут \
@@ -4398,12 +4394,12 @@ impl GroupRegistry {
         }
 
         // F4 initial join → epoch 1. F6 add-to-existing → epoch N (Carol
-        // joins на текущей epoch'е Alice'а после её add_member). НЕ
-        // hard-code 1 — берём из session.
+        // joins on Alice's current epoch after her add_member). Do NOT
+        // hard-code 1 — take it from the session.
         let joined_epoch = session.current_epoch();
 
         let blocked: BlockTable = BlockTable::new();
-        // GROUP-ROLES S1: openness=Closed дефолт.
+        // GROUP-ROLES S1: openness=Closed default.
         let openness = Openness::Closed;
         // Until another leaf confirms this epoch, only the inviter
         // vouches for the group. A group of the inviter and us has nobody
@@ -4414,11 +4410,11 @@ impl GroupRegistry {
             .any(|cred| cred.as_slice() != signer)
             .then(|| signer.to_vec());
 
-        // F9: rejoin-aware save. Если row уже есть (мы ранее покидали группу
-        // через leave_group → tombstone с prev=true), то новый Welcome
-        // должен (a) использовать current version как expected (rollback-
-        // protection) и (b) sticky preserve `previous_membership`. Если row
-        // нет (fresh-join) — expected=0, prev=false. `prior_unread` makes the
+        // F9: rejoin-aware save. If a row already exists (we left the group earlier
+        // via leave_group → a tombstone with prev=true), then the new Welcome
+        // must (a) use the current version as expected (rollback
+        // protection) and (b) sticky-preserve `previous_membership`. If there is no row
+        // (fresh join) — expected=0, prev=false. `prior_unread` makes the
         // save read that row; on a locked store both the read and the write
         // wait for unlock (TASK-252), and the join reports a fresh join.
         let mut entry = GroupEntry {
@@ -4443,17 +4439,17 @@ impl GroupRegistry {
         // pending_invites). No-op for a join without a pin.
         self.consume_expected_welcome_owner(&inviter);
 
-        // `KP-REQ-NO-RATE-LIMIT`: вступление ПОТРЕБИЛО один из выданных нами
-        // KeyPackage'ей — openmls удаляет его приватную часть. Отдать после
-        // этого ту же публичную половину повторно значило бы отвечать
-        // заведомо мёртвым: Welcome по ней уже не расшифруется.
+        // `KP-REQ-NO-RATE-LIMIT`: joining CONSUMED one of the KeyPackages we issued —
+        // openmls removes its private part. Serving the same public half again after
+        // that would mean answering with a known-dead one: a Welcome for it will no
+        // longer decrypt.
         //
-        // Снимаем всю память о выдачах, а не запись конкретного источника:
-        // какой именно KeyPackage потреблён, здесь неизвестно (Welcome
-        // ссылается на его хеш, а мы храним выдачи по адресу спрашивавшего).
-        // Цена ошибки в другую сторону —
-        // мёртвое приглашение; цена этой блунтности — по одной лишней чеканке
-        // на каждого ещё ожидающего приглашающего, то есть единицы.
+        // We clear all memory of issues, not the record of one specific source:
+        // which KeyPackage was consumed is unknown here (the Welcome refers to its hash,
+        // while we store issues by the requester's address).
+        // The cost of erring the other way is
+        // a dead invite; the cost of this bluntness is one extra mint per each
+        // still-waiting inviter, i.e. units.
         self.issued_keypackages.clear();
 
         Ok(HandleWelcomeOut {
@@ -4462,12 +4458,12 @@ impl GroupRegistry {
         })
     }
 
-    /// GROUP-FS F10 S4: сгенерить новый QR-invite token для существующей
-    /// группы. Owner-side. Token = 32 байта `OsRng`; expiry =
+    /// GROUP-FS F10 S4: generate a new QR-invite token for an existing
+    /// group. Owner side. Token = 32 bytes of `OsRng`; expiry =
     /// `now_ms + PENDING_INVITE_TTL_MS` (1h, mirror pending_invites).
-    /// Возвращает token bytes; caller (FFI) показывает QR-код
+    /// Returns the token bytes; the caller (FFI) shows the QR code
     /// `min://invite?gid=…&inviter=<self>&token=<token-hex>`.
-    /// `Err` ⇒ unknown group_id (UI получит `Failed`).
+    /// `Err` ⇒ unknown group_id (the UI gets `Failed`).
     pub fn generate_invite_token(
         &mut self,
         group_id: &[u8],
@@ -4493,11 +4489,11 @@ impl GroupRegistry {
         Ok(token)
     }
 
-    /// GROUP-FS F10 S4: consume QR-invite token (one-shot). Lookup в
-    /// `pending_qr_tokens`; если найден и не expired → удалить + вернуть
-    /// `Some(group_id)`. Иначе → `None` (unknown / expired / уже consumed).
-    /// Caller (node.rs handler `min:qr_invite`) при `Some` триггерит
-    /// AddGroupMember(source_hash) стандартным kp_req-flow.
+    /// GROUP-FS F10 S4: consume a QR-invite token (one-shot). Lookup in
+    /// `pending_qr_tokens`; if found and not expired → remove it and return
+    /// `Some(group_id)`. Otherwise → `None` (unknown / expired / already consumed).
+    /// The caller (node.rs handler `min:qr_invite`) on `Some` triggers
+    /// AddGroupMember(source_hash) via the standard kp_req flow.
     pub fn consume_invite_token(&mut self, token: &[u8], now_ms: i64) -> Option<Vec<u8>> {
         if token.len() != 32 {
             return None;
@@ -4506,26 +4502,26 @@ impl GroupRegistry {
         key.copy_from_slice(token);
         let entry = self.pending_qr_tokens.remove(&key)?;
         if entry.expires_at_ms < now_ms {
-            return None; // expired ⇒ consumed via removal, не возвращаем gid
+            return None; // expired ⇒ consumed via removal, the gid is not returned
         }
         Some(entry.group_id)
     }
 
-    /// Количество активных pending QR-tokens (тесты + диагностика).
+    /// Number of active pending QR tokens (tests + diagnostics).
     pub fn pending_qr_token_count(&self) -> usize {
         self.pending_qr_tokens.len()
     }
 
-    /// GROUP-FS F6 S2: зарегистрировать pending-invite для add-to-existing-
-    /// group flow. `Err` ⇒ unknown group_id либо нет права Invite (UI получит
+    /// GROUP-FS F6 S2: register a pending invite for the add-to-existing-
+    /// group flow. `Err` ⇒ unknown group_id or no Invite right (the UI gets
     /// `Failed`).
     ///
-    /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: прежний докстринг обещал, что
-    /// «caller уже проверил, что мы owner/admin группы» — **не проверял
-    /// никто**. Право Invite поднималось только у получателей Add-commit'а
-    /// (`apply_commit_gated`), то есть рядовой член успевал разослать kp_req,
-    /// дождаться kp_resp и провернуть у себя epoch, который затем отвергали
-    /// все. Теперь право спрашивается там же, где действие начинается.
+    /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: the former docstring promised that
+    /// "the caller has already checked that we are the group's owner/admin" — **nobody
+    /// checked it**. The Invite right was enforced only on the recipients of the Add commit
+    /// (`apply_commit_gated`), so an ordinary member managed to send kp_req,
+    /// receive kp_resp, and roll the epoch forward locally, which everyone then rejected.
+    /// Now the right is checked right where the action starts.
     pub fn register_pending_invite(
         &mut self,
         // Our role is what `F` gives our leaf key.
@@ -4563,53 +4559,52 @@ impl GroupRegistry {
         Ok(())
     }
 
-    /// GROUP-FS F6 S2: incoming `min:mls_commit`. Pre-parse group_id из
-    /// commit-bytes (без provider state) → lookup сессии. Если нет —
-    /// `Ok(None)` (silent drop: либо для другой группы, либо stale).
-    /// Если есть — `Session::apply_commit` (продвинуть epoch) + save_cas
-    /// нового snapshot'а.
+    /// GROUP-FS F6 S2: incoming `min:mls_commit`. Pre-parse group_id from the
+    /// commit bytes (without provider state) → session lookup. If none —
+    /// `Ok(None)` (silent drop: either for another group, or stale).
+    /// If there is one — `Session::apply_commit` (advance the epoch) + save_cas
+    /// of the new snapshot.
     ///
-    /// Forge-protection: SEC-5 strip уже отбросил unverified commit на
-    /// уровне `LxmfOutcome::from_parsed`. OpenMLS `process_message`
-    /// внутренне проверяет sender-signature (Ed25519 credential)
+    /// Forge protection: SEC-5 strip has already discarded an unverified commit at the
+    /// `LxmfOutcome::from_parsed` level. OpenMLS `process_message`
+    /// internally checks the sender signature (Ed25519 credential)
     /// + epoch + position.
     ///
-    /// **HUNT-C2 authz:** MLS сам ролей не несёт (RFC 9750) ⇒ `process_message`
-    /// подтверждает лишь ЧТО commit подписан валидным членом, но НЕ вправе ли
-    /// он менять состав. Без гейта любой член мог бы добавить/удалить кого
-    /// угодно. Здесь `actor_dest`/`actor_identity` (LXMF-отправитель commit'а,
-    /// mirror `apply_member_block`) резолвятся в роль (owner-pin → `F` над
-    /// состоянием ДО commit'а → дефолт `Member`), и через [`Session::apply_commit_gated`] каждое
-    /// Add-/Remove-действие проверяется `can`-матрицей ДО merge. Self-действия
+    /// **HUNT-C2 authz:** MLS itself carries no roles (RFC 9750) ⇒ `process_message`
+    /// only confirms THAT the commit is signed by a valid member, but NOT whether he is
+    /// entitled to change the membership. Without the gate any member could add/remove
+    /// anyone. Here `actor_dest`/`actor_identity` (the LXMF sender of the commit,
+    /// a mirror of `apply_member_block`) resolve to a role (owner pin → `F` over the state
+    /// BEFORE the commit → default `Member`), and via [`Session::apply_commit_gated`] each
+    /// Add/Remove action is checked by the `can` matrix BEFORE merge. Self-actions
     /// (rotate own key = update-only; self-leave = removed == committer)
-    /// проходят всегда.
+    /// always pass.
     ///
     /// Every role the gate reads is `F` over the pre-commit
     /// state, which every member and the newcomer hold alike, and a commit
     /// that touches the registry is judged by `V` inside the ratchet.
     ///
-    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: отказ гейта — **не** silent drop.
-    /// Commit, не легший по восстановимой причине (роль актора до нас ещё не
-    /// доехала / его epoch больше нашего), уходит в очередь отложенных и
-    /// перепрогоняется на каждый следующий входящий commit — до неподвижной
-    /// точки. Прежняя редакция байты выбрасывала, и пропущенное звено линейной
-    /// MLS-цепочки делало ВСЁ последующее неприменимым навсегда. Наружу
-    /// возвращается epoch ПОСЛЕДНЕГО применённого commit'а, то есть один
-    /// вызов может поднять нас сразу на несколько ступеней.
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: a gate refusal is **not** a silent drop.
+    /// A commit that did not land for a recoverable reason (the actor's role has not yet
+    /// reached us / its epoch is ahead of ours) goes into the deferred queue and is
+    /// re-run on every next incoming commit — up to a fixed point. The previous revision
+    /// discarded the bytes, and a missing link of the linear MLS chain made EVERYTHING
+    /// after it inapplicable forever. Outwardly the epoch of the LAST applied commit
+    /// is returned, so a single call can lift us several steps at once.
     ///
-    /// Роль цели Remove резолвится credential→dest_hash через
-    /// `dest_hash_map`; на sparse-map (welcomed-member) неизвестная цель =
-    /// `Member` — actor-гейт всё равно держит (Member не имеет `Kick`), но
-    /// иерархия admin↔owner на Remove = residual: карта неполна ровно для
-    /// тех, кто ещё не анонсировался.
+    /// The Remove target's role is resolved credential→dest_hash through
+    /// `dest_hash_map`; on a sparse map (a welcomed member) an unknown target =
+    /// `Member` — the actor gate still holds (Member has no `Kick`), but the
+    /// admin↔owner hierarchy on Remove is a residual: the map is incomplete exactly for
+    /// those who have not yet announced themselves.
     ///
-    /// `GROUP-COMMIT-GATE-BLIND-TO-SELF-ROLE`: **собственная пара узла в
-    /// `dest_hash_map` не лежит никогда** (все её источники кладут ЧУЖИЕ
-    /// credential'ы), поэтому commit, удаляющий НАС, падал в ветку «цель
-    /// неизвестна» и резолвился как `Member` — а `can(Admin, Kick, Member)`
-    /// истинно, то есть Admin выкидывал Owner'а из его же группы, и владелец
-    /// сам себе это применял. Свою роль берём у себя (`me` → `effective_role`),
-    /// а не из карты чужих.
+    /// `GROUP-COMMIT-GATE-BLIND-TO-SELF-ROLE`: **the node's own pair in `dest_hash_map`**
+    /// never lies there (all its sources store OTHER credentials), so a commit removing
+    /// US fell into the "target unknown" branch and resolved as `Member`, and
+    /// `can(Admin, Kick, Member)` holds, i.e. an Admin kicked the Owner out of the owner's
+    /// own group, and the owner applied it to himself.
+    /// Our own role is taken from ourselves (`me` → `effective_role`),
+    /// not from the map of others.
     ///
     /// `actor_sign_pub` is the LXMF sender's announce-verified
     /// Ed25519 key. A commit lands only when its MLS committer signed with
@@ -4657,13 +4652,13 @@ impl GroupRegistry {
                 (group_id, None)
             }
         };
-        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: любое движение — применённый commit
-        // ЛИБО новая отложенная запись — повод перепрогнать очередь. Второе
-        // не лишнее: недостающее знание (роль актора) могло доехать между
-        // отказом и этим пакетом, и тогда очередь размотается именно здесь.
+        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: any movement — an applied commit OR a new
+        // deferred entry — is a reason to re-run the queue. The second is not superfluous:
+        // missing knowledge (the actor's role) may have arrived between the refusal and
+        // this packet, and then the queue unwinds exactly here.
         let drained = self.drain_deferred(&group_id, store);
-        // Наружу отдаём ПОСЛЕДНЮЮ epoch'у: caller эмитит по ней
-        // `GroupCommitApplied` и по ней же перепрогоняет буфер app-msg'ей.
+        // Outwardly we return the LAST epoch: the caller emits `GroupCommitApplied`
+        // by it, and re-runs the app-msg buffer by it as well.
         let mut out = drained.or(applied_now);
         if let (Some(out), Some(pre)) = (out.as_mut(), holders_pre.as_ref()) {
             if let Some(entry) = self.groups.get(&out.group_id) {
@@ -4674,9 +4669,9 @@ impl GroupRegistry {
         Ok(out)
     }
 
-    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: одна попытка применить commit, без
-    /// очереди отложенных. Разделение нужно, чтобы `drain_deferred` мог
-    /// звать ту же логику, не уходя в рекурсию.
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: one attempt to apply a commit, without the
+    /// deferred queue. The split is needed so that `drain_deferred` can call the same
+    /// logic without recursing.
     fn apply_commit_once(
         &mut self,
         commit_bytes: &[u8],
@@ -4692,13 +4687,13 @@ impl GroupRegistry {
             Err(_) => return Ok(CommitStep::Dropped), // malformed → silent drop
         };
         let Some(entry) = self.groups.get_mut(&group_id) else {
-            return Ok(CommitStep::Dropped); // не наша группа / stale
+            return Ok(CommitStep::Dropped); // not our group / stale
         };
 
-        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: commit из будущего. MLS-цепочка
-        // линейна, поэтому пропущенное звено делает следующий commit
-        // неприменимым НАВСЕГДА — и до этой правки его тут же выбрасывали.
-        // Epoch читается из публичной шапки, до всякой обработки.
+        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: a commit from the future. The MLS chain
+        // is linear, so a missing link makes the next commit
+        // inapplicable FOREVER — and until this fix it was discarded right away.
+        // The epoch is read from the public header, before any processing.
         if let Ok(commit_epoch) = min_ratchet::peek_epoch(commit_bytes) {
             if commit_epoch > entry.session.current_epoch() {
                 tracing::debug!(
@@ -4766,39 +4761,39 @@ impl GroupRegistry {
             }
         };
 
-        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: снимок ДО обработки. Докблок
-        // `apply_commit_gated` обещает «отказ ДО merge ⇒ группа не мутирована»,
-        // и про саму группу это правда — но `process_message` до гейта уже
-        // съел секрет эпохи ради forward secrecy. Замер: второй заход на те же
-        // байты даёт `The requested secret was deleted to preserve forward
-        // secrecy`, то есть без отката отвергнутый commit становится
-        // неприменимым НАВСЕГДА — даже когда роль актора наконец доедет.
-        // Цена — одна лишняя сериализация на commit; commit'ы редки.
+        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: snapshot BEFORE processing. The doc block of
+        // `apply_commit_gated` promises 'refusal BEFORE merge ⇒ the group is not mutated',
+        // and for the group itself that is true — but `process_message` has already, before
+        // the gate, consumed the epoch secret for forward secrecy. Measured: a second pass over
+        // the same bytes gives `The requested secret was deleted to preserve forward
+        // secrecy`, i.e. without a rollback a refused commit becomes
+        // inapplicable FOREVER — even once the actor's role finally arrives.
+        // The cost is one extra serialisation per commit; commits are rare.
         let pre_gate = entry.session.snapshot()?;
         if let Err(why) = entry.session.apply_commit_gated(commit_bytes, gate) {
             // The rollback belongs to EVERY refusal, not to the
             // gate's alone. `apply_commit_gated` hands the bytes to
             // `process_message` before it can decide anything, so by the time
             // any of its errors is raised the epoch secret is already gone.
-            // Замер (`group_refusal_outside_the_gate`): commit, накрывающий
-            // proposal по ссылке, которого у узла ещё нет, отвергается
-            // `The proposal queue is missing a proposal for the commit`, и
-            // гейт при этом НЕ запускается вовсе — то есть отказ бывает и
-            // раньше гейта, не только позже. Под откатом те же байты ложатся,
-            // без отката не ложатся никогда.
+            // Measured (`group_refusal_outside_the_gate`): a commit covering a
+            // by-reference proposal that the node does not have yet is refused with
+            // `The proposal queue is missing a proposal for the commit`, and
+            // the gate is NOT run at all — so a refusal happens even before the gate,
+            // not only after it. Under a rollback the same bytes land;
+            // without one they never land.
             //
-            // Счёт рассмотренного — все варианты `RatchetError` (пересчёт
-            // 2026-09-25). На `process_message` или позже из
-            // `apply_commit_gated` поднимаются `Library`,
+            // The count of what was considered — all `RatchetError` variants (recount
+            // 2026-09-25). Raised by `process_message` or later from
+            // `apply_commit_gated` raises `Library`,
             // `MissingOwnerBinding`, `MalformedOwnerBinding`,
             // `CredentialNotSignatureKey`, `ForbiddenLeafExtension`,
-            // `RegistryDenied`, `UnsupportedContent` и `Unauthorized`.
-            // Откатывался ровно один. `Codec` и `UnexpectedBody` поднимаются
-            // до `process_message`, и для них откат — no-op, а не лишнее
-            // действие; `DegenerateX` и `OfflineEnvelope` отсюда не
-            // достижимы.
+            // `RegistryDenied`, `UnsupportedContent` and `Unauthorized`.
+            // Exactly one was rolled back. `Codec` and `UnexpectedBody` are raised
+            // before `process_message`, and for them the rollback is a no-op, not an extra
+            // action; `DegenerateX` and `OfflineEnvelope` are not reachable
+            // from here.
             //
-            // Не удался откат ⇒ повторить байты нечем, честнее забыть.
+            // A failed rollback ⇒ the bytes cannot be repeated; forgetting is more honest.
             let rolled_back = match Session::from_snapshot(&pre_gate) {
                 Ok(session) => {
                     entry.session = session;
@@ -4814,11 +4809,11 @@ impl GroupRegistry {
                 }
             };
             if !matches!(why, RatchetError::Unauthorized) {
-                // Отказ ВНЕ гейта. Таксономия §6.5 определена над
-                // причиной отказа гейта, а гейт здесь мог и не запускаться,
-                // поэтому очередь отложенных такой отказ не занимает: откат —
-                // это не «положить в очередь». Байты вернутся повторным
-                // fan-out'ом (`tick_outstanding`), и теперь им есть куда лечь.
+                // A refusal OUTSIDE the gate. The taxonomy of §6.5 is defined over the
+                // cause of a gate refusal, but here the gate may not have run at all,
+                // so the deferred queue does not take such a refusal: a rollback is
+                // not 'put into the queue'. The bytes come back via the repeat
+                // fan-out (`tick_outstanding`), and now they have somewhere to land.
                 tracing::warn!(
                     group = %hex::encode(&group_id),
                     actor = %hex::encode(actor_dest),
@@ -4860,48 +4855,46 @@ impl GroupRegistry {
         }))
     }
 
-    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: положить commit в очередь отложенных.
-    /// Дубль тех же байт не занимает второго места (повтор fan-out'а —
-    /// штатное событие, см. `tick_outstanding`).
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: put a commit into the deferred queue.
+    /// A duplicate of the same bytes does not take a second slot (a repeated fan-out is a
+    /// normal event, see `tick_outstanding`).
     ///
-    /// Очередь не вытесняет **по актору**. Полная корзина эпохи
-    /// ([`DEFERRED_COMMITS_PER_EPOCH_MAX`]) и полная очередь группы
-    /// ([`DEFERRED_COMMITS_PER_GROUP_MAX`]) отказывают новоприбывшему (с одним
-    /// исключением — [`make_room_for`]: запись ниже самой дальней
-    /// вытесняет самую дальнюю) — тот же
-    /// размен, что уже выбран в дереве для чеканок KeyPackage'ей
-    /// (`handle_kp_request`): отказать новому дешевле, чем молча убить живое.
+    /// The queue does not evict **by actor**. A full epoch bucket
+    /// ([`DEFERRED_COMMITS_PER_EPOCH_MAX`]) and a full group queue
+    /// ([`DEFERRED_COMMITS_PER_GROUP_MAX`]) refuse the newcomer (with one
+    /// exception — [`make_room_for`]: an entry below the farthest one evicts the farthest
+    /// one) — the same trade-off already chosen in the tree for KeyPackage minting
+    /// (`handle_kp_request`): refusing the new one is cheaper than silently killing a live one.
     ///
-    /// Почему вытеснение пришлось снять целиком, а не починить выбор жертвы.
-    /// Прежнее лечение вытесняло запись самого многочисленного актора, но честная
-    /// цепочка — это по построению самый длинный прогон одного коммиттера,
-    /// поэтому «самый многочисленный» указывал ровно на неё. Замеры
-    /// (`group_deferred_queue_sybil`, обе руки красные до этой правки):
-    /// 11 разных членов по одной записи — цепочка из трёх звеньев стирается
-    /// целиком (Carol 15 → 15); 8 подделок с эпохой выше нашей, каждая под
-    /// своей свежей identity, — то же самое (Carol 4 → 4), и на epoch-ветке
-    /// identity не стоит ничего: эпоха читается из публичной шапки ДО всякой
-    /// проверки, гейт не запускается, проверка коммиттера отправителя с листом не
-    /// связывает. Кандидат «вытеснять самую дальнюю эпоху» опровергнут той же
-    /// сценой: он роняет и звенья E+1/E+2 честной цепочки, и зелёную руку
-    /// прежнего лечения (Carol 4 → 5 вместо 4 → 7).
+    /// Why the eviction had to be removed entirely, rather than fixing the choice of victim.
+    /// The previous fix evicted the entry of the most numerous actor, but an honest
+    /// chain is by construction the longest run of one committer, so 'the most numerous'
+    /// pointed exactly at it. Measurements (`group_deferred_queue_sybil`, both arms red
+    /// before this fix):
+    /// 11 different members with one entry each — the three-link chain is wiped out
+    /// entirely (Carol 15 → 15); 8 forgeries with an epoch above ours, each under
+    /// its own fresh identity — the same (Carol 4 → 4), and on the epoch branch
+    /// an identity costs nothing: the epoch is read from the public header BEFORE any check,
+    /// the gate does not run, and the sender's committer check does not bind the leaf.
+    /// The candidate 'evict the farthest epoch' is refuted by the same scene: it also
+    /// drops the E+1/E+2 links of the honest chain, and the green arm of the previous
+    /// fix (Carol 4 → 5 instead of 4 → 7).
     ///
-    /// Квота на эпоху — не украшение при отказе, а то, что мешает залпу с
-    /// ОДНОЙ эпохи занять всю очередь; звенья цепочки живут каждое в своей.
-    /// Кого она запирает, а кого нет, — [`DEFERRED_COMMITS_PER_EPOCH_MAX`].
+    /// The per-epoch quota is not a garnish on refusal, but what stops a burst from
+    /// taking the whole queue with ONE epoch; the links of a chain each live in their own.
+    /// Who it locks out and who it does not is [`DEFERRED_COMMITS_PER_EPOCH_MAX`].
     ///
-    /// Внутри корзины по-прежнему выигрывает пришедший первым, но
-    /// теперь только на [`DEFERRED_COMMIT_HOLD_MS`]: запись, продержавшая
-    /// слот дольше окна, уступает его новоприбывшему (`make_room_for`).
-    /// Атакующий, занявший корзину ДО честного звена, держит её одно окно, а
-    /// не пока жертва не сойдёт с эпохи; повтор fan-out'а после окна ложится
+    /// Within a bucket the first to arrive still wins, but now only
+    /// for [`DEFERRED_COMMIT_HOLD_MS`]: an entry that has held its slot
+    /// longer than the window yields it to the newcomer (`make_room_for`).
+    /// An attacker who takes the bucket BEFORE the honest link holds it for one window, not
+    /// until the victim leaves the epoch; a repeat of the fan-out after the window lands
     /// (`an_attacker_holding_a_link_bucket_yields_it_after_the_window`).
     ///
-    /// Цена и остаток (рассуждение, `UNCONFIRMED`): окно режет в обе
-    /// стороны — честная запись, прождавшая дольше окна, тоже уступает слот
-    /// под давлением и возвращается только повтором fan-out'а; атакующий,
-    /// который шлёт новую подделку в каждую освободившуюся корзину, выигрывает
-    /// гонку у повтора с каденсом [`OUTSTANDING_RETRY_MIN_MS`].
+    /// Cost and remainder (reasoning, `UNCONFIRMED`): the window cuts both ways — an honest
+    /// entry that waited longer than the window also yields its slot under pressure and returns
+    /// only via a repeat of the fan-out; an attacker who sends a new forgery into every freed
+    /// bucket wins the race against the repeat with the cadence of [`OUTSTANDING_RETRY_MIN_MS`].
     fn defer_commit(
         &mut self,
         group_id: &[u8],
@@ -4911,8 +4904,8 @@ impl GroupRegistry {
         actor_sign_pub: &[u8; ED25519_PUB_LEN],
         now_ms: i64,
     ) {
-        // Fail-closed: эпоху не прочитали — квоту посчитать нечем, а слот
-        // выдать по неизвестному ключу значит выдать его мимо квоты.
+        // Fail-closed: the epoch was not read — there is nothing to compute the quota with, and
+        // issuing a slot for an unknown key means issuing it outside the quota.
         let Ok(epoch) = min_ratchet::peek_epoch(commit_bytes) else {
             return;
         };
@@ -4933,14 +4926,14 @@ impl GroupRegistry {
         });
     }
 
-    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: прогнать очередь отложенных commit'ов
-    /// **до неподвижной точки** — один применённый commit открывает дорогу
-    /// следующему по цепочке, поэтому одного прохода мало.
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: run the deferred commit queue
+    /// **to a fixed point** — one applied commit opens the way for the next link in the chain,
+    /// so a single pass is not enough.
     ///
-    /// Возвращает исход ПОСЛЕДНЕГО применённого commit'а (`None` — очередь
-    /// не сдвинулась). Записи, которые всё ещё не ложатся, остаются в
-    /// очереди; те, что оказались мусором (`Dropped`) или упали ошибкой
-    /// хранилища, выбывают — повторять их нечем.
+    /// Returns the outcome of the LAST applied commit (`None` — the queue did not move).
+    /// Entries that still do not land stay queued.
+    /// Those that turned out to be garbage (`Dropped`) or hit a storage error are
+    /// removed — there is nothing to retry them with.
     fn drain_deferred(
         &mut self,
         group_id: &[u8],
@@ -4992,38 +4985,38 @@ impl GroupRegistry {
         last
     }
 
-    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: сколько commit'ов группы ждут своего
-    /// звена (тесты + диагностика).
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: how many commits of the group are waiting for their
+    /// link (tests + diagnostics).
     pub fn deferred_count_for_group(&self, group_id: &[u8]) -> usize {
         self.deferred_commits.get(group_id).map_or(0, |q| q.len())
     }
 
-    /// GROUP-FS F8 S1: удалить члена из существующей группы.
+    /// GROUP-FS F8 S1: remove a member from an existing group.
     ///
-    /// Цель задаётся LXMF `dest_hash`'ем, а MLS удаляет по credential'у, так
-    /// что вся операция упирается в [`GroupEntry::dest_hash_map`]. Карту
-    /// наполняет [`Self::handle_kp_response`] — то есть тот, кто приглашал. Ещё одна
-    /// пара, `(owner_dest → credential владельца)`, заводится на вступлении из
-    /// owner binding'а Welcome'а. Всё остальное — рядовые члены, которых мы не
-    /// приглашали сами — в карту сегодня не попадает, и удалить их нельзя:
+    /// The target is given by the LXMF `dest_hash`, while MLS removes by credential, so the whole
+    /// operation depends on [`GroupEntry::dest_hash_map`]. The map is filled by
+    /// [`Self::handle_kp_response`] — that is, by whoever invited. One more pair,
+    /// `(owner_dest → owner credential)`, is set up on joining from the Welcome's
+    /// owner binding. Everything else — ordinary members we did not invite ourselves —
+    /// does not get into the map today, and they cannot be removed:
     /// `MemberCredentialUnknown`.
     ///
-    /// Отказы здесь **типизированы, а не строковые**: они уходят наверх
-    /// событием `GroupMemberRemoveFailed`, и различить их надо разбором
-    /// варианта, а не текста.
+    /// The refusals here are **typed, not strings**: they go up as a
+    /// `GroupMemberRemoveFailed` event, and they must be told apart by matching the
+    /// variant, not the text.
     ///
-    /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: своя роль проверяется здесь той же
-    /// матрицей [`can`], которой получатели проверяют пришедший Commit. До
-    /// этого локальная сторона не проверяла ничего, и неправомочное удаление
-    /// проворачивало epoch у инициатора, отвергалось всеми остальными и
-    /// оставляло его одного на новой epoch'е — молча.
+    /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: our own role is checked here with the same matrix
+    /// [`can`] that the recipients use to check an incoming Commit. Until now the local side
+    /// checked nothing, and an unauthorised removal advanced the epoch on the initiator, was
+    /// rejected by everyone else, and
+    /// left it alone on the new epoch — silently.
     ///
-    /// Гейт стоит **после** проверок цели (владелец / неизвестный credential):
-    /// они называют причину точнее, а мутации до него всё равно нет ни одной.
+    /// The gate stands **after** the target checks (owner / unknown credential): they name
+    /// the cause more precisely, and there is no mutation before it anyway.
     ///
-    /// `epoch` инкрементируется (`remove_member_by_identity` merge'ит
-    /// pending commit). `fanout_targets` = оставшиеся (после remove)
-    /// members кроме self — caller fan-out'ит commit через path_table.
+    /// `epoch` is incremented (`remove_member_by_identity` merges the pending
+    /// commit). `fanout_targets` = the remaining members (after remove) except self —
+    /// the caller fans the commit out via path_table.
     pub fn remove_member(
         &mut self,
         me: &PrivateIdentity,
@@ -5055,7 +5048,7 @@ impl GroupRegistry {
             })?
             .clone();
 
-        // Self-remove идёт через `LeaveGroup` (F8 S2), не через remove_member.
+        // Self-remove goes through `LeaveGroup` (F8 S2), not through remove_member.
         if cred == entry.credential_pk {
             return Err(GroupRegistryError::Registry(
                 "remove_member: cannot remove self — use LeaveGroup (F8 S2)".into(),
@@ -5078,11 +5071,11 @@ impl GroupRegistry {
         let new_epoch = entry.session.current_epoch();
         let role_changes = role_diff(&holders_pre, &entry.role_holders());
 
-        // fanout_targets snapshot ПОСЛЕ remove (other_members_credentials
-        // исключает self; removed более не в session.members()).
+        // fanout_targets snapshot AFTER the remove (other_members_credentials
+        // excludes self; removed is no longer in session.members()).
         let fanout_targets = entry.session.other_members_credentials();
 
-        // Map: удалить освободившийся dest_hash.
+        // Map: remove the freed dest_hash.
         entry.dest_hash_map.remove(&member_dest_hash);
 
         entry.save(group_id, store, new_epoch)?;
@@ -5214,16 +5207,16 @@ impl GroupRegistry {
         }))
     }
 
-    /// Роль `dest` в группе: owner-pin, иначе `F` над текущим состоянием,
-    /// дефолт `Member`. Unknown group ⇒ `None`. Read-only — для UI
-    /// affordances (S7) и assert'ов.
+    /// The role of `dest` in the group: owner pin, otherwise `F` over the current state,
+    /// default `Member`. Unknown group ⇒ `None`. Read-only — for UI
+    /// affordances (S7) and assertions.
     pub fn role_of(&self, group_id: &[u8], dest: &[u8; ADDRESS_LEN]) -> Option<Role> {
         Some(self.groups.get(group_id)?.effective_role(dest, dest))
     }
 
-    /// GROUP-ROLES S7: openness группы (`Open` ⇒ Member вправе инвайтить;
-    /// `Closed` ⇒ только Owner/Admin). Read-only для UI affordances; unknown
-    /// group ⇒ `None`. Источник — persisted blob V4+ (`entry.openness`).
+    /// GROUP-ROLES S7: the group's openness (`Open` ⇒ a Member may invite;
+    /// `Closed` ⇒ only Owner/Admin). Read-only for UI affordances; unknown
+    /// group ⇒ `None`. The source is the persisted blob V4+ (`entry.openness`).
     pub fn openness_of(&self, group_id: &[u8]) -> Option<Openness> {
         self.groups.get(group_id).map(|e| e.openness)
     }
@@ -5272,13 +5265,13 @@ impl GroupRegistry {
         })
     }
 
-    /// ANNOUNCE-A5: credentials всех членов всех наших групп, кроме себя.
+    /// ANNOUNCE-A5: credentials of all members of all our groups, except self.
     ///
-    /// Нужно затем, что после слима оппортунистическая отправка требует
-    /// подтянутого PQ-бандла адресата (`min_crypto::pair_envelope::seal` солит ключ
-    /// адресом), а члены группы — это ровно тот список, кому мы обязаны уметь
-    /// написать: commit'ы, Welcome-relay, роли, блокировки. Иначе первый же
-    /// fan-out упирался бы в непривязанного соседа и молча пропускался.
+    /// This is needed because after the slim, opportunistic sending requires the recipient's
+    /// fetched PQ bundle (`min_crypto::pair_envelope::seal` salts the key with the
+    /// address), and group members are exactly the list we must be able to write to:
+    /// commits, Welcome relay, roles, blocks. Otherwise the very first fan-out would hit an
+    /// unbound neighbour and be silently skipped.
     pub fn all_other_member_credentials(&self) -> Vec<Vec<u8>> {
         let mut out: Vec<Vec<u8>> = self
             .groups
@@ -5290,8 +5283,8 @@ impl GroupRegistry {
         out
     }
 
-    /// Credentials (Ed25519 sign-pubkey) всех членов группы КРОМЕ self —
-    /// fan-out targets. Unknown group ⇒ пустой вектор.
+    /// Credentials (Ed25519 sign pubkey) of all members of the group EXCEPT self —
+    /// the fan-out targets. Unknown group ⇒ an empty vector.
     pub fn other_members_credentials(&self, group_id: &[u8]) -> Vec<Vec<u8>> {
         self.groups
             .get(group_id)
@@ -5344,29 +5337,29 @@ impl GroupRegistry {
         }
     }
 
-    /// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: записать пары
-    /// `(dest_hash → credential)`, разрешённые вызывающим по
-    /// **announce-проверенному** ключу подписи из `path_table`.
+    /// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: record the pairs
+    /// `(dest_hash → credential)` permitted by the caller against the
+    /// **announce-verified** signing key from `path_table`.
     ///
-    /// Зачем это вообще: `GroupMemberAdded` эмитится ровно из одного места и
-    /// только owner-side, поэтому у вступившего по Welcome'у состав группы
-    /// навсегда оставался `{пригласивший}` — он не видел никого, кого не
-    /// приглашал сам, и удалить их не мог по построению
-    /// (`MemberCredentialUnknown`). MLS-дерево при этом содержит ВСЕХ, но
-    /// хранит их Ed25519-ключами, а UI знает только LXMF-адреса.
+    /// Why this exists at all: `GroupMemberAdded` is emitted from exactly one place and
+    /// only owner-side, so for someone who joined by Welcome the group membership stayed
+    /// forever `{the inviter}` — they saw nobody they had not invited themselves, and
+    /// could not remove them by construction
+    /// (`MemberCredentialUnknown`). The MLS tree, meanwhile, contains ALL of them, but
+    /// holds them by their Ed25519 keys, while the UI knows only LXMF addresses.
     ///
-    /// **Почему это безопасно, а дешёвый обход — нет.** Пара берётся из
-    /// announce'а, подписанного тем самым ключом, то есть «этот ключ
-    /// принадлежит этому адресу» доказано. Отвергнутая альтернатива — учить
-    /// пару у отправителя пакета: тогда любой член, переславший нам чужой
-    /// свежий commit раньше автора, привязал бы credential автора к своему
-    /// адресу, и следующее удаление било бы не по тому.
+    /// **Why this is safe, and the cheap workaround is not.** The pair is taken from an
+    /// announce signed by that very key, so 'this key belongs to this address' is proven.
+    /// The rejected alternative — learning the pair from the packet's sender — would let
+    /// any member who relayed to us a foreign fresh commit ahead of its author bind the
+    /// author's credential to its own address,
+    /// and the next removal would hit the wrong one.
     ///
-    /// Пары, чьего credential'а нет в дереве, отбрасываются: карта обязана
-    /// описывать группу, а не то, что вызывающий сумел найти.
+    /// Pairs whose credential is not in the tree are dropped: the map must describe the
+    /// group, not whatever the caller managed to find.
     ///
-    /// Возвращает dest'ы, которых в карте ЕЩЁ НЕ БЫЛО, — по ним caller и
-    /// эмитит состав, не повторяя уже известное.
+    /// Returns the dests that were NOT yet in the map — the caller emits the
+    /// membership for them, without repeating what is already known.
     pub fn learn_member_credentials(
         &mut self,
         group_id: &[u8],
@@ -5374,16 +5367,15 @@ impl GroupRegistry {
         store: &mut min_store::Store,
     ) -> Result<Vec<[u8; ADDRESS_LEN]>, GroupRegistryError> {
         let Some(entry) = self.groups.get_mut(group_id) else {
-            return Ok(Vec::new()); // не наша группа / stale
+            return Ok(Vec::new()); // not our group / stale
         };
         let in_tree = entry.session.other_members_credentials();
         let mut fresh = Vec::new();
         for (dest, cred) in pairs {
             if !in_tree.iter().any(|c| c == cred) {
-                // GROUP-SESSION-CREDENTIAL-DROP-SILENT: единственный молчащий
-                // отброс сессионного слоя (рука D, 2026-09-01: 93 кандидата →
-                // 9 → 1). Причина названа в логе, чтобы «участник не
-                // резолвится» отличался от «ничего не приходило».
+                // GROUP-SESSION-CREDENTIAL-DROP-SILENT: the only silent drop of the session
+                // layer (arm D, 2026-09-01: 93 candidates → 9 → 1). The reason is named in the log,
+                // so that 'a member does not resolve' is told apart from 'nothing arrived'.
                 tracing::debug!(
                     group_id = %hex::encode(group_id),
                     dest = %hex::encode(dest),
@@ -5393,7 +5385,7 @@ impl GroupRegistry {
                 continue;
             }
             if entry.dest_hash_map.get(dest) == Some(cred) {
-                continue; // уже знаем ровно эту пару
+                continue; // already known: exactly this pair
             }
             entry.dest_hash_map.insert(*dest, cred.clone());
             fresh.push(*dest);
@@ -5406,30 +5398,30 @@ impl GroupRegistry {
         Ok(fresh)
     }
 
-    /// GROUP-FS F8 S2: добровольно покинуть группу.
+    /// GROUP-FS F8 S2: voluntarily leave the group.
     ///
-    /// **Honest-boundary**: нативного SelfRemove мы не шлём. Блокер НЕ в
-    /// openmls (`leave_group` и `leave_group_via_self_remove` там публичны с
-    /// 0.8.1) — в `min-ratchet` нет обработки Proposal'ов вообще, см.
-    /// задачу `GROUP-SELF-REMOVE-NO-PROPOSAL`. Поэтому здесь
-    /// local-drop + best-effort UI hint. MLS-epoch остальных НЕ продвигается
-    /// до явного `RemoveGroupMember` от owner'а — оставшиеся продолжают
-    /// шифровать к нашему leaf'у, наша stale-копия session'а будет видеть их
-    /// сообщения, forward secrecy не обеспечена. **UI об этом молчит**
-    /// (`group_leave_body` обещает только удаление локальных сообщений) —
-    /// задача `F8-leave-warn-ui`.
+    /// **Honest boundary**: we do not send a native SelfRemove. The blocker is NOT in
+    /// openmls (`leave_group` and `leave_group_via_self_remove` there are public since
+    /// 0.8.1) — `min-ratchet` has no Proposal handling at all, see the
+    /// task `GROUP-SELF-REMOVE-NO-PROPOSAL`. So here it is a
+    /// local drop + best-effort UI hint. The MLS epoch of the others is NOT advanced
+    /// until an explicit `RemoveGroupMember` from the owner — the remaining members keep
+    /// encrypting to our leaf, our stale copy of the session will see their
+    /// messages, and forward secrecy is not ensured. **The UI stays silent about this**
+    /// (`group_leave_body` promises only the deletion of local messages) —
+    /// task `F8-leave-warn-ui`.
     ///
-    /// Возвращает `fanout_targets` = credentials оставшихся (excluding
-    /// self) на момент leave. Затем сохраняет tombstone-row
-    /// (`blob=&[]`, `previous_membership=true`) и dropает in-memory entry.
+    /// Returns `fanout_targets` = the credentials of the remaining members (excluding
+    /// self) at the moment of leave. Then it saves a tombstone row
+    /// (`blob=&[]`, `previous_membership=true`) and drops the in-memory entry.
     ///
-    /// **F9 tombstone-семантика**: row сохраняется (НЕ удаляется), чтобы
-    /// при повторном Welcome для того же `group_id` (rejoin) UI мог
-    /// различить «вы снова в группе X» vs «вы вступили в новую группу X»
-    /// (см. `mls_groups.previous_membership` doc).
-    /// Blob zerorized'ится (`&[]`) — старый MLS-snapshot после leave
-    /// бесполезен для дальнейших операций, а forward-secrecy для leaver'а
-    /// не страдает (оставшиеся продвинут epoch без него).
+    /// **F9 tombstone semantics**: the row is kept (NOT deleted), so that
+    /// on a repeated Welcome for the same `group_id` (rejoin) the UI can
+    /// tell 'you are in group X again' from 'you joined a new group X'
+    /// (see the `mls_groups.previous_membership` doc).
+    /// The blob is zeroised (`&[]`) — the old MLS snapshot after leaving is
+    /// useless for further operations, and forward secrecy for the leaver is not
+    /// affected (the others advance the epoch without it).
     pub fn leave_group(
         &mut self,
         group_id: &[u8],
@@ -5447,9 +5439,9 @@ impl GroupRegistry {
         let leave_epoch = entry.session.current_epoch();
 
         // F9 tombstone: blob=&[] + previous_membership=true. CAS expected
-        // = текущая версия (atomic; UPSERT даже на пустой blob сохраняет
-        // флаг). Сохраняем credential_pk/epoch как были на момент leave
-        // (для list_by_cred — этот identity всё ещё «был» в группе).
+        // = the current version (atomic; UPSERT keeps the flag even on an empty blob).
+        // We keep credential_pk/epoch as they were at the moment of leave
+        // (for list_by_cred — this identity is still 'was' in the group).
         store
             .mls_group_save_cas(
                 group_id,
@@ -5462,8 +5454,8 @@ impl GroupRegistry {
             .map_err(|e| GroupRegistryError::Store(format!("mls_group_save_cas tombstone: {e}")))?;
 
         // Drop local state. Pending-invites / outstanding fan-outs / buffered
-        // app-msg'и для этой группы больше не нужны (tick'и не должны
-        // ничего пытаться делать после leave).
+        // app messages for this group are no longer needed (ticks must not
+        // try to do anything after leave).
         if let Some(mut entry) = self.groups.remove(group_id) {
             entry.drop_journal_row(store);
         }
@@ -5480,32 +5472,32 @@ impl GroupRegistry {
         })
     }
 
-    /// GROUP-ROLES S6c: применить admin-block/unblock участника.
-    /// Единое ядро для wire-receive (актор =
-    /// `source_hash` входящего signed `min:member_block`) И local-команды
-    /// (актор = self).
+    /// GROUP-ROLES S6c: apply an admin block/unblock of a member.
+    /// A single core for wire receive (actor =
+    /// `source_hash` of the incoming signed `min:member_block`) AND the local command
+    /// (actor = self).
     ///
-    /// `Ok(Some(blocked))` — состояние block изменилось+заперсищено (node.rs
+    /// `Ok(Some(blocked))` — the block state changed and was persisted (node.rs
     /// emit `GroupMemberBlocked`/`GroupMemberUnblocked`); `Ok(None)` — no-op
-    /// (уже в этом состоянии / stale-ts / replay — не доминирует);
+    /// (already in this state / stale ts / replay — does not dominate).
     /// `Err(MemberBlockReject)` — fail-closed drop (warn).
     ///
-    /// **Авторизация:** block = moderation-действие ранга `Kick`. Поверх
-    /// ролям `F` над текущим состоянием группы:
-    /// 1. `actor_role`: owner-pin (`owner_dest_hash` против LXMF dest ИЛИ
-    ///    identity_hash) ⇒ `Owner`; иначе `F` по адресу, дефолт
-    ///    `Member` (least-privilege ⇒ форж «я admin» fail-closed).
-    /// 2. `target_role`: owner-pin защищает owner от блокировки admin'ом;
-    ///    иначе дефолт `Member` (блокируемый часто не-член).
-    /// 3. `can(actor, Kick, Some(target))` — иерархия «target ≤ actor».
+    /// **Authorisation:** block = a moderation action of the `Kick` rank. On top of the
+    /// roles `F` over the current group state:
+    /// 1. `actor_role`: owner pin (`owner_dest_hash` against the LXMF dest OR
+    ///    identity_hash) ⇒ `Owner`; otherwise `F` by address, default
+    ///    `Member` (least privilege ⇒ a forged 'I am admin' fails closed).
+    /// 2. `target_role`: the owner pin protects the owner from being blocked by an admin;
+    ///    otherwise the default `Member` (the blocked one is often a non-member).
+    /// 3. `can(actor, Kick, Some(target))` — the hierarchy 'target ≤ actor'.
     ///
-    /// **LWW/replay (S6c, как S6a):** `ts` = подписанный LXMF-timestamp
-    /// действия (receive передаёт `lxmf.timestamp`, send — общий `now_f64`).
-    /// Применяем ⇔ доминирует над хранимым `(blocked, last_ts)`: `ts >
-    /// last_ts`, либо на равном `ts` — **block (true) перекрывает unblock**
-    /// (fail-secure tiebreak ⇒ детерминированная конвергенция). Stale/replay
-    /// ⇒ `Ok(None)`. Доминирующий-же-state-новее-ts → ts-bump persist (без
-    /// event) — держит регистр на максимуме (порядок прихода не расходит узлы).
+    /// **LWW/replay (S6c, as S6a):** `ts` = the signed LXMF timestamp of the
+    /// action (receive passes `lxmf.timestamp`, send — the common `now_f64`).
+    /// Applied ⇔ it dominates the stored `(blocked, last_ts)`: `ts >
+    /// last_ts`, or on an equal `ts` — **block (true) overrides unblock**
+    /// (fail-secure tiebreak ⇒ deterministic convergence). Stale/replay
+    /// ⇒ `Ok(None)`. A dominating state with a newer ts → ts-bump persisted (without an
+    /// event) — keeps the register at the maximum (arrival order does not split the nodes).
     #[allow(clippy::too_many_arguments)]
     pub fn apply_member_block(
         &mut self,
@@ -5522,8 +5514,8 @@ impl GroupRegistry {
             .get_mut(group_id)
             .ok_or(MemberBlockReject::UnknownGroup)?;
 
-        // Роли — из `F` над текущим состоянием группы; owner-pin защищает
-        // владельца, неизвестный (форж «я admin») — Member, fail-closed.
+        // Roles — from `F` over the current group state; the owner pin protects
+        // the owner, an unknown one (a forged 'I am admin') → Member, fail-closed.
         let actor_role = entry.effective_role(actor_dest, actor_identity);
         let target_role = entry.effective_role(target_dest, target_dest);
 
@@ -5535,10 +5527,10 @@ impl GroupRegistry {
             return Err(MemberBlockReject::NotAuthorized);
         }
 
-        // LWW/replay: применяем ⇔ доминирует над хранимым `(blocked, last_ts)`.
-        // Дефолт отсутствующего = `(false, 0.0)` (не заблокирован, baseline).
-        // Tiebreak на равном ts: block (true) перекрывает unblock (fail-secure)
-        // ⇒ детерминизм без хранения актора.
+        // LWW/replay: applied ⇔ it dominates the stored `(blocked, last_ts)`.
+        // The default for a missing entry = `(false, 0.0)` (not blocked, baseline).
+        // Tiebreak on an equal ts: block (true) overrides unblock (fail-secure)
+        // ⇒ determinism without storing the actor.
         let (stored_blocked, stored_ts) = entry
             .blocked
             .get(target_dest)
@@ -5550,9 +5542,8 @@ impl GroupRegistry {
         }
         let state_changed = blocked != stored_blocked;
 
-        // `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: место освобождается
-        // только под НОВЫЙ адрес — обновление уже известного размер таблицы
-        // не меняет.
+        // `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: the slot is freed
+        // only for a NEW address — updating an already known one does not change the table size.
         if !entry.blocked.contains_key(target_dest) {
             evict_lww_over_cap(&mut entry.blocked, entry.owner_dest_hash);
         }
@@ -5560,14 +5551,14 @@ impl GroupRegistry {
         persist_entry(entry, group_id, store)
             .map_err(|e| MemberBlockReject::Persist(e.to_string()))?;
 
-        // Event только если состояние реально изменилось (ts-bump того же
-        // state — тихий persist).
+        // An event only if the state really changed (a ts bump of the same
+        // state is a silent persist).
         Ok(if state_changed { Some(blocked) } else { None })
     }
 
-    /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` для группы. Возвращает
-    /// `false` если группа неизвестна (silent — caller сам решит как
-    /// обработать unknown_group). Используется в node.rs handler'ах для
+    /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` for a group. Returns
+    /// `false` if the group is unknown (silent — the caller decides itself how to
+    /// handle unknown_group). Used in the node.rs handlers for
     /// add_group_member reject.
     pub fn is_blocked(&self, group_id: &[u8], dest_hash: &[u8; ADDRESS_LEN]) -> bool {
         self.groups
@@ -5635,26 +5626,26 @@ impl GroupRegistry {
         out
     }
 
-    /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` хотя бы в одной из
-    /// активных групп. Используется в node.rs kp_req handler'е для
-    /// silent-drop: если sender заблокирован где-то у нас — не отвечаем
-    /// kp_resp (anti-spam, не даём атакеру наш KP даже косвенно).
+    /// GROUP-FS F10 S2: query `dest_hash ∈ blocked` in at least one of the
+    /// active groups. Used in the node.rs kp_req handler for a
+    /// silent drop: if the sender is blocked somewhere with us — we do not reply with
+    /// kp_resp (anti-spam; the attacker does not get our KP even indirectly).
     pub fn is_blocked_anywhere(&self, dest_hash: &[u8; ADDRESS_LEN]) -> bool {
         self.groups
             .values()
             .any(|e| e.blocked.get(dest_hash).is_some_and(|(b, _)| *b))
     }
 
-    /// Tick prune expired pending-invites. Возвращает `[(source_hash,
-    /// group_id), …]` для эмита `GroupMemberInviteFailed{reason="timeout"}`.
+    /// Tick prune of expired pending invites. Returns `[(source_hash,
+    /// group_id), …]` for emitting `GroupMemberInviteFailed{reason="timeout"}`.
     /// Mirror handshake `gc_expired` pattern.
-    /// ANNOUNCE-A5: приглашения, которым пора повторить `kp_req`.
+    /// ANNOUNCE-A5: invitations that are due to retry `kp_req`.
     ///
-    /// Возвращает `(peer_dest, group_id)` для каждого pending-invite, чей
-    /// последний `kp_req` уходил не позже `interval_ms` назад, и сразу
-    /// отмечает попытку — вызывающий обязан отправить. Повтор безвреден по
-    /// конструкции: `kp_req` это запрос без состояния, а дубль ответа
-    /// обслуживается как свежий (SIM-FIND-4).
+    /// Returns `(peer_dest, group_id)` for each pending invite whose
+    /// last `kp_req` went out no later than `interval_ms` ago, and marks the
+    /// attempt at once — the caller must send. A repeat is harmless by
+    /// construction: `kp_req` is a stateless request, and a duplicate reply is served as a
+    /// fresh one (SIM-FIND-4).
     pub fn pending_invites_due(
         &mut self,
         now_ms: i64,
@@ -5680,15 +5671,15 @@ impl GroupRegistry {
                 true
             }
         });
-        // GROUP-FS F10 S4: prune expired QR-tokens. Silent (никаких событий —
-        // owner просто перегенерирует token, scanner получит "invalid token").
+        // GROUP-FS F10 S4: prune expired QR tokens. Silent (no events —
+        // the owner simply regenerates the token, the scanner gets 'invalid token').
         self.pending_qr_tokens
             .retain(|_, qr| now_ms < qr.expires_at_ms);
-        // GROUP-ROLES S6b: prune expired welcome-owner ожидания (mirror).
+        // GROUP-ROLES S6b: prune expired welcome-owner waits (mirror).
         self.expected_welcome_owners
             .retain(|_, pin| now_ms < pin.expires_at_ms);
-        // `KP-REQ-NO-RATE-LIMIT`: выданные KeyPackage'и живут ровно окно
-        // приглашения — дальше повтор честнее обслужить свежим.
+        // `KP-REQ-NO-RATE-LIMIT`: issued KeyPackages live exactly the invite window —
+        // beyond it, a repeat is more honest to serve with a fresh one.
         self.issued_keypackages
             .retain(|_, kp| now_ms.saturating_sub(kp.minted_at_ms) < PENDING_INVITE_TTL_MS);
         // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: a question nobody answered
@@ -5718,15 +5709,15 @@ impl GroupRegistry {
         self.groups.get(group_id).map(|e| &e.session)
     }
 
-    /// Test/diagnostic: получить mutable Session для group_id (для encrypt/
-    /// decrypt capability-check). Возвращает None если такой группы нет.
+    /// Test/diagnostic: get a mutable Session for group_id (for the encrypt/
+    /// decrypt capability check). Returns None if there is no such group.
     pub fn session_mut(&mut self, group_id: &[u8]) -> Option<&mut Session> {
         self.groups.get_mut(group_id).map(|e| &mut e.session)
     }
 
-    /// GROUP-FS F6 S3: записать pending Welcome/Commit fan-out для
-    /// target_cred. Owner вызывает после successful `handle_kp_response`:
-    /// 1× Welcome для нового члена + N× Commit для existing-членов.
+    /// GROUP-FS F6 S3: record pending Welcome/Commit fan-out for
+    /// target_cred. The owner calls it after a successful `handle_kp_response`:
+    /// 1× Welcome for the new member + N× Commit for the existing members.
     pub fn record_outstanding(
         &mut self,
         group_id: Vec<u8>,
@@ -5748,12 +5739,11 @@ impl GroupRegistry {
             .push(entry);
     }
 
-    /// GROUP-FS F6 S3: ack сигнал от group по результатам успешного
-    /// app-msg decrypt'а. Снимает **все** outstandings группы с
-    /// `target_epoch <= observed_epoch` (semantics: «хоть один член
-    /// дошёл до этого epoch'а» — значит наш fan-out этой epoch'и
-    /// hit'нул хотя бы одного валидного receiver'а). Возвращает
-    /// количество снятых entries.
+    /// GROUP-FS F6 S3: an ack signal from the group based on a successful
+    /// app-msg decrypt. It removes **all** outstandings of the group with
+    /// `target_epoch <= observed_epoch` (semantics: 'at least one member
+    /// reached this epoch' — so our fan-out of this epoch hit at least one valid
+    /// receiver). Returns the number of removed entries.
     pub fn ack_outstanding_for_group(&mut self, group_id: &[u8], observed_epoch: u64) -> usize {
         let Some(queue) = self.outstanding_fanouts.get_mut(group_id) else {
             return 0;
@@ -5809,12 +5799,12 @@ impl GroupRegistry {
         })
     }
 
-    /// GROUP-FS F6 S3: tick — вернуть `(retries, expired)`.
-    /// • retries: outstandings, которые надо переслать прямо сейчас
-    ///   (`last_sent_ms + RETRY_MIN <= now_ms`). На вызывающей стороне
-    ///   `last_sent_ms` обновляется автоматически (вызов = факт повтора).
-    /// • expired: outstandings, чьё TTL вышло (`expires_at_ms <= now_ms`);
-    ///   снимаются из реестра, caller эмитит `GroupMemberInviteFailed`.
+    /// GROUP-FS F6 S3: tick — return `(retries, expired)`.
+    /// • retries: outstandings that must be re-sent right now
+    ///   (`last_sent_ms + RETRY_MIN <= now_ms`). On the caller side
+    ///   `last_sent_ms` is updated automatically (the call = the fact of a retry).
+    /// • expired: outstandings whose TTL has passed (`expires_at_ms <= now_ms`);
+    ///   they are removed from the registry, the caller emits `GroupMemberInviteFailed`.
     pub fn tick_outstanding(
         &mut self,
         now_ms: i64,
@@ -5853,15 +5843,15 @@ impl GroupRegistry {
         (retries, expired)
     }
 
-    /// GROUP-FS F6 S3: количество outstanding fan-out'ов (тесты+диагностика).
+    /// GROUP-FS F6 S3: the number of outstanding fan-outs (tests+diagnostics).
     pub fn outstanding_count(&self) -> usize {
         self.outstanding_fanouts.values().map(|v| v.len()).sum()
     }
 
-    /// GROUP-FS F6 S3 (receiver-side): буферизовать ciphertext, который
-    /// не расшифровался — возможно мы отстаём по epoch'у. После
-    /// `apply_commit` `flush_buffered_for_group` повторно прогонит
-    /// ct через decrypt. Кап `BUFFER_PER_GROUP_MAX` сбрасывает старейший
+    /// GROUP-FS F6 S3 (receiver side): buffer a ciphertext that did not decrypt —
+    /// we may be lagging by epoch. After
+    /// `apply_commit` `flush_buffered_for_group` re-runs
+    /// the ct through decrypt. The `BUFFER_PER_GROUP_MAX` cap drops the oldest
     /// (FIFO) — DoS-resistance.
     pub fn buffer_app_msg(
         &mut self,
@@ -5888,11 +5878,11 @@ impl GroupRegistry {
         });
     }
 
-    /// GROUP-FS F6 S3 (receiver-side): сбросить буфер группы — вернуть
-    /// все накопленные ct'ы и очистить очередь. Caller повторно прогоняет
-    /// каждый через `session.decrypt`; success ⇒ emit `GroupMessageReceived`,
-    /// failure ⇒ silent drop (либо garbage, либо ещё более старый epoch,
-    /// либо forge).
+    /// GROUP-FS F6 S3 (receiver side): reset the group buffer — return
+    /// all the accumulated cts and clear the queue. The caller re-runs
+    /// each through `session.decrypt`; success ⇒ emit `GroupMessageReceived`,
+    /// failure ⇒ silent drop (either garbage, or an even older epoch,
+    /// or a forgery).
     pub fn flush_buffered_for_group(&mut self, group_id: &[u8]) -> Vec<BufferedAppMsgOut> {
         let Some(q) = self.buffered_app_msgs.remove(group_id) else {
             return Vec::new();
@@ -5941,10 +5931,10 @@ impl GroupRegistry {
         self.catchup_hold.group_bytes(group_id)
     }
 
-    /// GROUP-FS F6 S3 (receiver-side): дропнуть буферизованные app-msg'и
-    /// старше `BUFFER_TTL_MS` (вызывается из tick — Commit мог быть
-    /// потерян совсем, висеть в буфере вечно не должны). Возвращает
-    /// количество дропнутых.
+    /// GROUP-FS F6 S3 (receiver side): drop buffered app messages
+    /// older than `BUFFER_TTL_MS` (called from tick — a Commit may have been
+    /// lost entirely; they must not hang in the buffer forever). Returns the
+    /// number of dropped entries.
     pub fn gc_expired_buffered(&mut self, now_ms: i64) -> usize {
         let mut dropped = 0;
         let mut empty: Vec<Vec<u8>> = Vec::new();
@@ -6028,16 +6018,16 @@ impl GroupRegistry {
         self.nack_queue.len()
     }
 
-    /// GROUP-FS F6 S3: количество буферизованных app-msg'ей (тесты+диагностика).
+    /// GROUP-FS F6 S3: the number of buffered app messages (tests + diagnostics).
     pub fn buffered_count(&self) -> usize {
         self.buffered_app_msgs.values().map(|q| q.len()).sum()
     }
 
-    /// GROUP-FS F6 S4: проверить и пометить welcome_bytes как «видели».
-    /// `true` ⇒ уже видели в окне `WELCOME_DEDUP_TTL_MS` (caller дропает).
-    /// `false` ⇒ первый раз; вторая позиция выходит из этого окна позже.
-    /// Хеш = SHA-256 от полных welcome_bytes (детерминистичен, MLS-payload
-    /// уникален по joiner_secret).
+    /// GROUP-FS F6 S4: check and mark welcome_bytes as 'seen'.
+    /// `true` ⇒ already seen within the `WELCOME_DEDUP_TTL_MS` window (the caller drops it).
+    /// `false` ⇒ the first time; the entry then ages out of this window.
+    /// The hash = SHA-256 of the full welcome_bytes (deterministic, the MLS payload
+    /// is unique per joiner_secret).
     pub fn is_welcome_duplicate(&mut self, welcome_bytes: &[u8], now_ms: i64) -> bool {
         let mut h = Sha256::new();
         h.update(welcome_bytes);
@@ -6054,15 +6044,15 @@ impl GroupRegistry {
         }
     }
 
-    /// `WELCOME-DEDUP-GC-NEVER-CALLED`: держит дедуп-окно под
-    /// [`MAX_WELCOME_DEDUP_ENTRIES`] перед вставкой новой записи.
+    /// `WELCOME-DEDUP-GC-NEVER-CALLED`: keeps the dedup window under
+    /// [`MAX_WELCOME_DEDUP_ENTRIES`] before inserting a new entry.
     ///
-    /// Сначала по сроку годности — это не меняет семантику окна вообще.
-    /// Если и после этого потолок достигнут (окно забито СВЕЖИМИ записями,
-    /// то есть идёт залп), отдаём более старую половину: дедуп — оптимизация
-    /// против релей-копий, а не гейт вступления (за него отвечают owner
-    /// binding и проверка подписанта), и потерянная запись стоит одного лишнего разбора Welcome'а.
-    /// Половина, а не одна запись: обход O(n) тогда приходится на n/2 вставок.
+    /// First by expiry — this does not change the window's semantics at all.
+    /// If the cap is still reached after that (the window is full of FRESH entries,
+    /// i.e. a burst is under way), we give up the older half: dedup is an optimisation
+    /// against relay copies, not a join gate (the owner binding and the signer check own that),
+    /// and a lost entry costs one extra Welcome parse.
+    /// A half, not a single entry: the O(n) scan then happens on n/2 inserts.
     fn trim_welcome_dedup(&mut self, now_ms: i64) {
         if self.recent_welcomes.len() < MAX_WELCOME_DEDUP_ENTRIES {
             return;
@@ -6077,8 +6067,8 @@ impl GroupRegistry {
         self.recent_welcomes.retain(|_, &mut t| t > cutoff);
     }
 
-    /// GROUP-FS F6 S4: GC дедуп-окна — дропать записи старше TTL.
-    /// Возвращает количество дропнутых.
+    /// GROUP-FS F6 S4: GC of the dedup window — drop entries older than the TTL.
+    /// Returns the number of dropped entries.
     pub fn gc_expired_welcome_dedup(&mut self, now_ms: i64) -> usize {
         let before = self.recent_welcomes.len();
         self.recent_welcomes
@@ -6086,9 +6076,9 @@ impl GroupRegistry {
         before - self.recent_welcomes.len()
     }
 
-    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: дропнуть незавершённые нарезки
-    /// старше [`FRAG_BUF_TTL_MS`] (mirror `gc_expired_buffered`/
-    /// `gc_expired_welcome_dedup`). Возвращает количество дропнутых.
+    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: drop unfinished slicings
+    /// older than [`FRAG_BUF_TTL_MS`] (mirror of `gc_expired_buffered`/
+    /// `gc_expired_welcome_dedup`). Returns the number of dropped entries.
     pub fn gc_expired_frag_bufs(&mut self, now_ms: i64) -> usize {
         let before = self.frag_bufs.len();
         self.frag_bufs
@@ -6096,10 +6086,10 @@ impl GroupRegistry {
         before - self.frag_bufs.len()
     }
 
-    /// Хватает ли места под новую нарезку из `total` частей: и по числу
-    /// буферов ([`MAX_FRAG_BUFS`]), и по сумме объявленных частей
-    /// ([`MAX_FRAG_PARTS_DECLARED`]). `stranger = Some(source)` сверх того
-    /// меряет долю незнакомцев и квоту этого отправителя
+    /// Whether there is room for a new slicing of `total` parts: both by the number of
+    /// buffers ([`MAX_FRAG_BUFS`]) and by the sum of declared parts
+    /// ([`MAX_FRAG_PARTS_DECLARED`]). `stranger = Some(source)` additionally
+    /// measures the share of strangers and this sender's quota
     /// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`).
     fn frag_buf_has_room(&self, total: u16, stranger: Option<&[u8; ADDRESS_LEN]>) -> bool {
         let fits_pool = self.frag_pool_has_room(total);
@@ -6163,9 +6153,9 @@ impl GroupRegistry {
         oldest.is_some_and(|key| self.frag_bufs.remove(&key).is_some())
     }
 
-    /// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: отправитель, от которого мы ждём
-    /// групповую мету, — член одной из наших групп, приглашённый нами или
-    /// владелец, чей QR мы отсканировали.
+    /// `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: a sender from whom we expect group meta is
+    /// a member of one of our groups — invited by us, or
+    /// the owner whose QR we scanned.
     fn frag_source_is_known(&self, source: &[u8; ADDRESS_LEN]) -> bool {
         self.groups
             .values()
@@ -6180,35 +6170,35 @@ impl GroupRegistry {
         self.frag_refused_full
     }
 
-    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: количество незавершённых
-    /// нарезок (тесты+диагностика).
+    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: the number of unfinished
+    /// slicings (tests + diagnostics).
     pub fn frag_bufs_count(&self) -> usize {
         self.frag_bufs.len()
     }
 
-    /// GROUP-FS F6 S4: forge-protection — relay'у разрешено форвардить
-    /// Welcome ТОЛЬКО если мы current member той же группы. Caller
-    /// (node.rs welcome_relay arm) делает peek_group_id из welcome_bytes
-    /// и спрашивает этот helper. `true` ⇒ можно форвардить, `false` ⇒
-    /// drop (стороннему атакеру нельзя превратить нас в relay-узел).
+    /// GROUP-FS F6 S4: forge protection — a relay may forward a Welcome
+    /// ONLY if we are a current member of the same group. The caller
+    /// (node.rs welcome_relay arm) does peek_group_id from welcome_bytes
+    /// and asks this helper. `true` ⇒ may forward; `false` ⇒
+    /// drop (a third-party attacker must not be able to turn us into a relay node).
     pub fn am_member_of(&self, group_id: &[u8]) -> bool {
         self.groups.contains_key(group_id)
     }
 
-    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: MLS-credential участника по его LXMF
-    /// `dest_hash`, если мы его знаем.
+    /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: the MLS credential of a member by their LXMF
+    /// `dest_hash`, if we know it.
     ///
-    /// Это ровно тот вопрос, на который отвечает [`Self::remove_member`], и
-    /// ровно та причина, по которой он отказывает: `None` ⇒ удалить участника
-    /// нельзя, потому что MLS удаляет по credential'у, а не по адресу. Наружу
-    /// это нужно, чтобы UI не показывал «удалить» там, где нажатие заведомо
-    /// вернёт [`GroupRegistryError::MemberCredentialUnknown`].
+    /// This is exactly the question [`Self::remove_member`] answers, and exactly the reason
+    /// it refuses: `None` ⇒ the member cannot be removed, because MLS removes by credential,
+    /// not by address. It is exposed so that the UI does not show 'remove' where the press
+    /// is certain to return
+    /// [`GroupRegistryError::MemberCredentialUnknown`].
     ///
-    /// Знание накапливается тремя путями: [`Self::handle_kp_response`] (кого
-    /// мы приглашали сами), вступление по owner binding'у Welcome'а (владелец) и
-    /// [`Self::learn_member_credentials`] на join'е (состав дерева, сверенный
-    /// с announce-проверенным `path_table`). Без привязки к адресу остаются
-    /// только те, кто ещё ни разу не анонсировался.
+    /// The knowledge accumulates in three ways: [`Self::handle_kp_response`] (those
+    /// we invited ourselves), joining via the Welcome's owner binding (the owner), and
+    /// [`Self::learn_member_credentials`] on join (the tree membership, checked
+    /// against the announce-verified `path_table`). Only those who have never
+    /// announced themselves remain without an address binding.
     pub fn member_credential(
         &self,
         group_id: &[u8],
@@ -6220,28 +6210,29 @@ impl GroupRegistry {
             .map(Vec::as_slice)
     }
 
-    /// SEC-1 F8 hardening: проверка, что отправитель (`dest_hash` LXMF
+    /// SEC-1 F8 hardening: a check that the sender (`dest_hash` LXMF
     /// delivery + `identity_hash` Ed25519/X25519 identity-hash) — known
-    /// member группы `group_id` (owner ИЛИ запись в `dest_hash_map`).
-    /// Используется в `mls_left`-handler'е для отбрасывания spoof'нутых
-    /// hint'ов от узлов, которые не состоят в группе.
+    /// member of group `group_id` (owner OR an entry in `dest_hash_map`).
+    /// Used in the `mls_left` handler to discard spoofed
+    /// hints from nodes that are not members of the group.
     ///
-    /// Семантика roster knowledge:
-    /// - **Owner-side**: `dest_hash_map` накапливает (sender_dest →
-    ///   credential) при каждом `handle_kp_response` → owner знает всех
-    ///   приглашённых по их LXMF dest_hash. `owner_dest_hash` для
-    ///   owner'а покрывает self.
-    /// - **Welcomed-member-side**: карта наполняется на join'е из дерева
-    ///   через announce-проверенный `path_table`
-    ///   ([`Self::learn_member_credentials`]), плюс `owner_dest_hash` из
-    ///   owner binding'а Welcome'а. Не анонсировавшиеся члены остаются
-    ///   нераспознанными — их `mls_left` дропается (false-negative).
+    /// Roster knowledge semantics:
+    /// - **Owner side**: `dest_hash_map` accumulates (sender_dest →
+    ///   credential) on each `handle_kp_response` → the owner knows all
+    ///   invitees by their LXMF dest_hash. `owner_dest_hash` for the
+    ///   owner covers self.
+    /// - **Welcomed-member side**: the map is filled on join from the tree
+    ///   via the announce-verified `path_table`
+    ///   ([`Self::learn_member_credentials`]), plus `owner_dest_hash` from the
+    ///   Welcome's owner binding. Members that never announced stay
+    ///   unrecognised — their `mls_left` is dropped (false negative).
     ///
-    /// **Почему сверяем ДВА хеша.** Сегодня `owner_dest_hash` — LXMF
-    /// delivery-dest на обеих сторонах: `my_lxmf_dest_hash_for_owner` в
-    /// `create_group` и `binding.owner_dest` в `join_welcome`. Сверка против `identity_hash` — это
-    /// хвост прежней смешанной семантики (когда welcome-сторона писала туда
-    /// `lxmf.source_hash`); ветка сохранена как терпимость к старым записям.
+    /// **Why we compare TWO hashes.** Today `owner_dest_hash` is the LXMF
+    /// delivery dest on both sides: `my_lxmf_dest_hash_for_owner` in
+    /// `create_group` and `binding.owner_dest` in `join_welcome`. Comparing against
+    /// `identity_hash` is a leftover of the earlier mixed semantics (when the welcome side
+    /// wrote `lxmf.source_hash` there);
+    /// the branch is kept for tolerance of old records.
     pub fn is_member(
         &self,
         group_id: &[u8],
@@ -6255,54 +6246,54 @@ impl GroupRegistry {
         })
     }
 
-    /// SEC-1 P1: LXMF dest_hash owner'а группы для production-grade проверки
-    /// `min:mls_kicked` («отправитель обязан быть owner'ом»).
+    /// SEC-1 P1: the LXMF dest_hash of the group's owner, for the production-grade check of
+    /// `min:mls_kicked` ('the sender must be the owner').
     ///
-    /// Возвращает:
-    /// - `Some([u8; ADDRESS_LEN])` — для свежей entry (создана `create_group` или
-    ///   `handle_welcome` после SEC-1 P1).
-    /// - `None` — для legacy V1/V2-blob'ов (decoder положил owner=None) ИЛИ
-    ///   для unknown group_id. Caller (mls_kicked-handler в node.rs) делает
-    ///   fail-closed на `None`.
+    /// Returns:
+    /// - `Some([u8; ADDRESS_LEN])` — for a fresh entry (created by `create_group` or
+    ///   `handle_welcome` after SEC-1 P1).
+    /// - `None` — for legacy V1/V2 blobs (the decoder put owner=None) OR
+    ///   for an unknown group_id. The caller (the mls_kicked handler in node.rs) does
+    ///   fail-closed on `None`.
     pub fn group_owner_dest_hash(&self, group_id: &[u8]) -> Option<[u8; ADDRESS_LEN]> {
         self.groups.get(group_id).and_then(|e| e.owner_dest_hash)
     }
 
-    /// GROUP-FS F6 S4: количество дедуп-записей (тесты + диагностика).
+    /// GROUP-FS F6 S4: the number of dedup records (tests + diagnostics).
     pub fn welcome_dedup_count(&self) -> usize {
         self.recent_welcomes.len()
     }
 }
 
-/// GROUP-FS F6 S5: detrministic tiebreak helper для concurrent-invite
-/// сценария.
+/// GROUP-FS F6 S5: a deterministic tiebreak helper for the concurrent-invite
+/// scenario.
 ///
-/// **Контекст** (read-this-first): OpenMLS direct-commit (наш режим)
-/// НЕ поддерживает propose/commit split. Если два admin'а делают
-/// `add_member` параллельно (admin A добавляет X, admin B добавляет Y,
-/// оба на epoch=N):
-/// - A локально → epoch=N+1 (его), fans out Commit_A.
-/// - B локально → epoch=N+1 (его), fans out Commit_B.
-/// - Receiver применяет первый прибывший Commit; второй падает с
-///   epoch-mismatch (`apply_commit_for_group` возвращает Err).
-/// - **State diverges per-receiver**: некоторые члены на A'shой
-///   epoch=N+1, некоторые на B'шой epoch=N+1 — они не могут
-///   расшифровать друг друга.
+/// **Context** (read this first): OpenMLS direct commit (our mode)
+/// does NOT support a propose/commit split. If two admins do
+/// `add_member` in parallel (admin A adds X, admin B adds Y,
+/// both on epoch=N):
+/// - A locally → epoch=N+1 (its own), fans out Commit_A.
+/// - B locally → epoch=N+1 (its own), fans out Commit_B.
+/// - The receiver applies the first Commit that arrives; the second fails with
+///   an epoch mismatch (`apply_commit_for_group` returns Err).
+/// - **State diverges per receiver**: some members are on A's
+///   epoch=N+1, some on B's epoch=N+1 — they cannot
+///   decrypt each other.
 ///
-/// **Текущая позиция (S5, advisor-санкц.)**: природная MLS divergence
-/// принята как honest-boundary. **Реконсилирование** (loser admin
-/// detects loss + rollback + re-issue Add на winner'овой epoch) =
-/// многонедельная работа (OpenMLS не имеет epoch rollback API)
-/// + требует F8+ UX-flow. **НЕ в scope F6.**
+/// **Current position (S5, advisor-sanctioned)**: the natural MLS divergence is
+/// accepted as an honest boundary. **Reconciliation** (the losing admin
+/// detects the loss + rolls back + re-issues Add on the winner's epoch) is
+/// multi-week work (OpenMLS has no epoch rollback API)
+/// and requires the F8+ UX flow. **NOT in scope for F6.**
 ///
-/// **Что эта функция даёт**: deterministic ordering на (sign_pub_A,
-/// sign_pub_B). Future caller (UI/coordination layer) может использовать
-/// это чтобы (a) выбрать winner один раз без race, (b) показать loser'у
-/// UI «совпадение — ваш Add отменён, повторите» (вместо silent-divergence).
+/// **What this function gives**: a deterministic ordering on (sign_pub_A,
+/// sign_pub_B). A future caller (UI/coordination layer) can use
+/// this to (a) pick the winner once without a race, (b) show the loser
+/// in the UI 'conflict — your Add was cancelled, retry' (instead of a silent divergence).
 ///
-/// Lex-compare байтов sign_pub'ов: меньший выигрывает. Каноническая
-/// разрешение коллизий (а-ля Bitcoin tiebreak): простое, не зависит от
-/// время-стампов (которые манипулируемые), полностью локально-вычислимо.
+/// Lex-compare of the sign_pub bytes: the smaller one wins. The canonical
+/// collision resolution (à la Bitcoin tiebreak): simple, does not depend on
+/// timestamps (which are manipulable), and is fully locally computable.
 pub fn sign_pub_tiebreak(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     a.cmp(b)
 }
@@ -6367,9 +6358,9 @@ mod tests {
 
     #[test]
     fn openness_of_known_closed_unknown_none() {
-        // S7 accessor: known группа → дефолтная openness (Closed при create);
-        // unknown group → None. Сравнение через to_u8 (без зависимости от
-        // derive PartialEq на Openness).
+        // S7 accessor: a known group → the default openness (Closed on create);
+        // an unknown group → None. Comparison via to_u8 (no dependency on
+        // derive PartialEq on Openness).
         let (_o, reg, _store, gid, _owner_dest, _member_dest) = roles_setup();
         assert_eq!(
             reg.openness_of(&gid).map(|o| o.to_u8()),
@@ -6385,7 +6376,7 @@ mod tests {
 
     #[test]
     fn other_members_credentials_unknown_group_empty() {
-        // S4 fan-out accessor: unknown group ⇒ пустой вектор (caller no-op).
+        // S4 fan-out accessor: an unknown group ⇒ an empty vector (the caller is a no-op).
         let (_o, reg, _store, _gid, _owner_dest, _member_dest) = roles_setup();
         assert!(reg.other_members_credentials(b"nope").is_empty());
     }
@@ -6402,8 +6393,8 @@ mod tests {
 
     #[test]
     fn kp_response_without_pending_returns_none() {
-        // Forge-protection: атакер шлёт kp_resp без существующего
-        // pending-invite — мы НЕ делаем add_member.
+        // Forge protection: an attacker sends a kp_resp without an existing
+        // pending invite — we do NOT call add_member.
         let bob_dest = [2u8; ADDRESS_LEN];
         let mut store = min_store::Store::open_in_memory().expect("open store");
         let mut reg = GroupRegistry::new();
@@ -6415,9 +6406,9 @@ mod tests {
 
     #[test]
     fn full_2node_create_kp_welcome_flow() {
-        // Alice создаёт группу с Bob как initial_member; обменивается
-        // kp_req/kp_resp; Bob join_from_welcome; обе стороны имеют group
-        // с одинаковым group_id и могут encrypt/decrypt application msg.
+        // Alice creates a group with Bob as initial_member; they exchange
+        // kp_req/kp_resp; Bob runs join_from_welcome; both sides have a group
+        // with the same group_id and can encrypt/decrypt application messages.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_source: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -6427,13 +6418,13 @@ mod tests {
         let mut alice_reg = GroupRegistry::new();
         let mut bob_reg = GroupRegistry::new();
 
-        // 1. Alice: create_group → group_id, pending-invite для bob.
+        // 1. Alice: create_group → group_id, a pending invite for bob.
         let gid = alice_reg
             .create_group(&alice, &[bob_source], &mut alice_store, 1_000)
             .expect("create_group");
         assert_eq!(alice_reg.pending_count(), 1);
 
-        // 2. Bob: handle_kp_request → свежий KP.
+        // 2. Bob: handle_kp_request → a fresh KP.
         let bob_kp = bob_reg
             .handle_kp_request(&bob, alice.public().hash(), 1_000)
             .expect("kp_req");
@@ -6447,14 +6438,14 @@ mod tests {
         assert_eq!(alice_reg.pending_count(), 0, "pending consumed");
         assert!(!out.welcome_bytes.is_empty());
 
-        // 4. Bob: handle_welcome → join + save → одинаковый group_id.
+        // 4. Bob: handle_welcome → join + save → the same group_id.
         let welc = bob_reg
             .handle_welcome(&bob, &out.welcome_bytes, None, &mut bob_store)
             .expect("handle_welcome");
         assert_eq!(welc.group_id, gid, "byte-equal group_id");
 
         // 5. Capability proof: Alice.encrypt → Bob.decrypt (direct Session
-        // API, без LXMF wire — это F5 scope).
+        // API, no LXMF wire — that is F5 scope).
         let alice_session = alice_reg.session_mut(&gid).expect("alice session");
         let ct = alice_session.encrypt(b"hello, bob").expect("encrypt");
         let bob_session = bob_reg.session_mut(&gid).expect("bob session");
@@ -6484,21 +6475,21 @@ mod tests {
         let mut reg = GroupRegistry::new();
         let g = vec![0xAA; 8];
         reg.record_outstanding(g.clone(), vec![1; 32], dummy_outstanding_kind(), 1, 1_000);
-        // До 60s — нет retry.
+        // Up to 60s — no retry.
         let (retries, expired) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS - 1);
         assert!(retries.is_empty(), "до 60s не повторяем");
         assert!(expired.is_empty());
-        // На 60s — retry.
+        // At 60s — retry.
         let (retries, _) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS);
         assert_eq!(retries.len(), 1, "ровно один retry");
         assert_eq!(retries[0].group_id, g);
-        // last_sent_ms обновился ⇒ следующий retry только через 60s.
+        // last_sent_ms updated ⇒ the next retry only after another 60s.
         let (retries, _) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS + 1);
         assert!(retries.is_empty(), "сразу следом не повторяем");
     }
 
-    /// `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`: повтор несёт epoch своего
-    /// приглашения — по нему `node_loop` собирает Welcome и Commit в один пакет.
+    /// `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`: a retry carries the epoch of its
+    /// invite — `node_loop` uses it to assemble the Welcome and Commit into one packet.
     #[test]
     fn tick_outstanding_carries_each_entry_target_epoch() {
         let mut reg = GroupRegistry::new();
@@ -6525,9 +6516,9 @@ mod tests {
         assert_eq!(reg.outstanding_count(), 0, "expired снят из реестра");
     }
 
-    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: единый add-пакет собирается по
-    /// group_id, поэтому классификация обязана жить рядом с вариантом, а не в
-    /// `node_loop`, где под рукой один только group_id.
+    /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: the single add packet is assembled by
+    /// group_id, so the classification must live next to the variant, not in
+    /// `node_loop`, where only the group_id is at hand.
     #[test]
     fn only_an_invitation_rides_the_add_burst() {
         assert!(FanoutKind::Welcome(vec![1].into()).rides_the_add_burst());
@@ -6538,7 +6529,7 @@ mod tests {
     fn ack_outstanding_for_group_removes_at_or_below_epoch() {
         let mut reg = GroupRegistry::new();
         let g = vec![0xAA; 8];
-        // 2 outstanding на epoch=1, 1 на epoch=2.
+        // 2 outstanding on epoch=1, 1 on epoch=2.
         reg.record_outstanding(g.clone(), vec![1; 32], dummy_outstanding_kind(), 1, 1_000);
         reg.record_outstanding(g.clone(), vec![2; 32], dummy_outstanding_kind(), 1, 1_000);
         reg.record_outstanding(g.clone(), vec![3; 32], dummy_outstanding_kind(), 2, 1_000);
@@ -6628,7 +6619,7 @@ mod tests {
         );
         let flushed = reg.flush_buffered_for_group(&g);
         assert_eq!(flushed.len(), BUFFER_PER_GROUP_MAX);
-        // FIFO drop — первые 5 ct'ов выпали, остался хвост.
+        // FIFO drop — the first 5 cts fell out, the tail remained.
         assert_eq!(flushed.first().unwrap().ciphertext, vec![5u8]);
         assert_eq!(
             flushed.last().unwrap().ciphertext,
@@ -6652,7 +6643,7 @@ mod tests {
         let flushed = reg.flush_buffered_for_group(&g);
         assert_eq!(flushed.len(), 2);
         assert_eq!(reg.buffered_count(), 0, "queue очищена после flush");
-        // sender_hint сохранён для диагностики.
+        // sender_hint is kept for diagnostics.
         assert_eq!(flushed[0].sender_hint, [1u8; ADDRESS_LEN]);
         assert_eq!(flushed[1].sender_hint, [2u8; ADDRESS_LEN]);
     }
@@ -6683,7 +6674,7 @@ mod tests {
         let mut reg = GroupRegistry::new();
         assert!(!reg.is_welcome_duplicate(b"old", 1_000));
         assert!(reg.is_welcome_duplicate(b"old", 1_500), "пока в окне — dup");
-        // На TTL+ — НЕ dup (запись не gc'нута, но проверка отработает).
+        // At TTL+ — NOT a dup (the entry is not gc'd, but the check still works).
         assert!(
             !reg.is_welcome_duplicate(b"old", 1_000 + WELCOME_DEDUP_TTL_MS),
             "после TTL — НЕ dup (запись обновляется на новый now_ms)"
@@ -6780,18 +6771,17 @@ mod tests {
         assert_eq!(reg.frag_bufs_count(), 1);
     }
 
-    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: до фикса — 64/64 незавершённых
-    /// нарезок отвергают ЛЮБУЮ новую пару `(source_hash, blob_id)`, включая
-    /// честную одночастную, НАВСЕГДА (буфер освобождается только полной
-    /// сборкой). Справка об исполнении: `record_fragment` для всех 64
-    /// заполняющих вызовов реально вернул `None` (неполно, не отказ по
-    /// иной причине) — проверено `assert!` в цикле, а не по факту
-    /// заполнения счётчика.
+    /// `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: before the fix — 64/64 unfinished
+    /// slicings rejected ANY new pair `(source_hash, blob_id)`, including the
+    /// honest single-part one, FOREVER (the buffer is freed only by a full
+    /// assembly). Execution proof: `record_fragment` for all 64 filling calls really
+    /// returned `None` (incomplete, not rejection for another reason) — checked by
+    /// `assert!` in a loop, not by the fact of the counter filling up.
     #[test]
     fn record_fragment_evicts_stale_bufs_on_overflow() {
-        // `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: все отправители здесь
-        // незнакомы, поэтому потолок сцены — их доля пула, по одному
-        // буферу на отправителя.
+        // `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: all senders here are
+        // unknown, so the scene's ceiling is their share of the pool, one
+        // buffer per sender.
         let mut reg = GroupRegistry::new();
         let source = [7u8; ADDRESS_LEN];
         for i in 0..MAX_STRANGER_FRAG_BUFS {
@@ -6810,8 +6800,8 @@ mod tests {
         }
         assert_eq!(reg.frag_bufs_count(), MAX_STRANGER_FRAG_BUFS);
 
-        // Сверх потолка, до TTL — честная нарезка всё ещё отвергается
-        // (старые буферы ещё живы).
+        // Beyond the ceiling, before the TTL — an honest slicing is still rejected
+        // (the old buffers are still alive).
         let mut too_soon_blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
         too_soon_blob_id[0] = 0xEE;
         let too_soon = min_lxmf::GroupMetaFragRef {
@@ -6827,8 +6817,8 @@ mod tests {
         );
         assert_eq!(reg.frag_refused_full(), 1, "the refusal is counted");
 
-        // После TTL: 64 стухших буфера освобождают место, честная
-        // одночастная нарезка собирается сразу этим же вызовом.
+        // After the TTL: 64 stale buffers free the space; the honest
+        // single-part slicing is assembled at once by this same call.
         let mut honest_blob_id = [0u8; min_lxmf::GROUP_META_FRAG_ID_LEN];
         honest_blob_id[0] = 0xFF;
         let honest = min_lxmf::GroupMetaFragRef {
@@ -6843,14 +6833,14 @@ mod tests {
             Some(b"honest-reassembly".to_vec()),
             "GROUP-META-FRAG-BUFS-NEVER-EXPIRE: TTL освободил место",
         );
-        // 64 протухших дропнуты gc'ом внутри record_fragment; новый буфер
-        // собрался и тут же удалился (one-shot) — карта снова пуста.
+        // 64 expired ones are dropped by the gc inside record_fragment; the new buffer
+        // was assembled and at once removed (one-shot) — the map is empty again.
         assert_eq!(reg.frag_bufs_count(), 0);
     }
 
-    /// `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`: длинные нарезки упираются
-    /// в сумму объявленных частей раньше, чем в число буферов, — память
-    /// сборщика не выросла вместе с индексом.
+    /// `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX`: long slicings hit
+    /// the sum of declared parts before the number of buffers — the memory
+    /// of the assembler did not grow along with the index.
     #[test]
     fn record_fragment_refuses_past_the_declared_parts_budget() {
         // All senders here are strangers, one cut each, so the budget in
@@ -6926,7 +6916,7 @@ mod tests {
         assert_eq!(out, Some(chunks.concat()), "parity repaired part {lost}");
     }
 
-    /// Хелпер для тестов паритета: один фрагмент нарезки.
+    /// Helper for parity tests: one slicing fragment.
     fn frag(index: u16, total: u16, chunk: &[u8]) -> min_lxmf::GroupMetaFragRef {
         min_lxmf::GroupMetaFragRef {
             blob_id: [0x5Au8; min_lxmf::GROUP_META_FRAG_ID_LEN],
@@ -6936,7 +6926,7 @@ mod tests {
         }
     }
 
-    /// XOR чанков, добитых нулями до `width` — то же, что считает отправитель.
+    /// XOR of the chunks padded with zeros to `width` — the same as the sender computes.
     fn parity_of(chunks: &[&[u8]], width: usize) -> Vec<u8> {
         let mut out = vec![0u8; width];
         for c in chunks {
@@ -6953,7 +6943,7 @@ mod tests {
         let source = [7u8; ADDRESS_LEN];
         let (a, b, c) = (&b"AAAA"[..], &b"BBBB"[..], &b"CC"[..]);
         let par = parity_of(&[a, b, c], 4);
-        // total = 3 данных + 1 паритет. Средний чанк в эфире потерян.
+        // total = 3 data + 1 parity. The middle chunk is lost on the air.
         assert_eq!(reg.record_fragment(source, &frag(0, 4, a), 1_000), None);
         assert_eq!(reg.record_fragment(source, &frag(2, 4, c), 1_000), None);
         let out = reg.record_fragment(source, &frag(3, 4, &par), 1_000);
@@ -6967,9 +6957,9 @@ mod tests {
 
     #[test]
     fn parity_recovers_a_lost_last_chunk_by_trimming_zero_padding() {
-        // Последний чанк короче остальных, и его истинную длину приёмник
-        // знает только по хвостовым нулям. Неверная догадка не портит
-        // сообщение: собранную нарезку дальше проверяет подпись.
+        // The last chunk is shorter than the others, and the receiver knows its true length
+        // only from the trailing zeros. A wrong guess does not spoil the
+        // message: the assembled slicing is then verified by the signature.
         let mut reg = GroupRegistry::new();
         let source = [7u8; ADDRESS_LEN];
         let (a, b, c) = (&b"AAAA"[..], &b"BBBB"[..], &b"CC"[..]);
@@ -6985,8 +6975,8 @@ mod tests {
         let mut reg = GroupRegistry::new();
         let source = [7u8; ADDRESS_LEN];
         let (a, b) = (&b"AAAA"[..], &b"BB"[..]);
-        // Обе части данных на месте — паритет не нужен и не ждётся: нарезка
-        // из `total = 3` собирается ДВУМЯ фрагментами, а не тремя.
+        // Both data parts are in place — no parity is needed and none is awaited: the slicing
+        // of `total = 3` is assembled from TWO fragments, not three.
         assert_eq!(reg.record_fragment(source, &frag(0, 3, a), 1_000), None);
         let out = reg.record_fragment(source, &frag(1, 3, b), 1_000);
         assert_eq!(
@@ -6999,9 +6989,9 @@ mod tests {
 
     #[test]
     fn parity_repairs_as_soon_as_it_can_not_only_at_the_end() {
-        // Порядок прихода произволен: если стёртая часть одна, а паритет уже
-        // пришёл, чинить надо немедленно — ждать «все total» нечего, эта
-        // часть не придёт уже никогда.
+        // Arrival order is arbitrary: if one part is erased and the parity has already
+        // arrived, repair must happen at once — there is nothing to wait for ('all total'), since
+        // this part will never arrive.
         let mut reg = GroupRegistry::new();
         let source = [7u8; ADDRESS_LEN];
         let (a, b) = (&b"AAAA"[..], &b"BB"[..]);
@@ -7013,8 +7003,8 @@ mod tests {
 
     #[test]
     fn two_lost_data_chunks_stay_unreassembled() {
-        // Паритет чинит ровно одну стёртую часть. Две — это уже работа
-        // запроса недостающих, и молча отдавать мусор здесь нельзя.
+        // The parity repairs exactly one erased part. Two — that is already the work of
+        // requesting the missing ones, and silently returning garbage here is not allowed.
         let mut reg = GroupRegistry::new();
         let source = [7u8; ADDRESS_LEN];
         let (a, b, c) = (&b"AAAA"[..], &b"BBBB"[..], &b"CC"[..]);
@@ -7030,11 +7020,10 @@ mod tests {
 
     #[test]
     fn a_total_of_two_is_read_as_two_data_chunks() {
-        // Отправитель шлёт паритет только при двух и более частях, поэтому
-        // `total == 2` он не производит НИКОГДА: одна часть даёт total = 1,
-        // две дают total = 3. Значит total == 2 может прийти только от
-        // отправителя без паритета, и читать его надо по-старому — иначе
-        // половина чужого сообщения молча уехала бы в «избыточность».
+        // The sender sends parity only with two or more parts, so it NEVER produces
+        // `total == 2`: one part gives total = 1, two give total = 3. So total == 2 can
+        // only come from a sender without parity, and it must be read the old way — otherwise
+        // half of someone else's message would silently go into 'redundancy'.
         let mut reg = GroupRegistry::new();
         let source = [7u8; ADDRESS_LEN];
         assert_eq!(
@@ -7062,11 +7051,11 @@ mod tests {
         let gid = reg
             .create_group(&me, &[bob_dest], &mut store, 1_000)
             .expect("create_group");
-        // До TTL expired — pending присутствует.
+        // Before the TTL expires — the pending entry is present.
         let expired = reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS - 1);
         assert!(expired.is_empty());
         assert_eq!(reg.pending_count(), 1);
-        // После TTL expired — pending удаляется + возвращается.
+        // After the TTL expires — the pending entry is removed and returned.
         let expired = reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS);
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].0, bob_dest);
@@ -7119,9 +7108,9 @@ mod tests {
 
     #[test]
     fn decode_entry_blob_falls_back_to_legacy_raw_snapshot() {
-        // Legacy F4–F6 формат: raw bytes без шапки. decode'ер должен
-        // вернуть raw как session_blob, map=empty (carry-friendly без
-        // forced миграции дев-state'ов).
+        // Legacy F4–F6 format: raw bytes without a header. The decoder must
+        // return the raw bytes as session_blob, map=empty (carry-friendly, without a
+        // forced migration of dev states).
         let legacy = b"legacy-raw-session-without-magic";
         let (sb, m, b, o, _op, _) = decode_entry_blob(legacy).expect("legacy fallback");
         assert_eq!(sb, legacy);
@@ -7132,9 +7121,9 @@ mod tests {
 
     #[test]
     fn decode_entry_blob_rejects_truncated_v1() {
-        // Magic присутствует, но payload обрезан → Err.
+        // Magic is present, but the payload is truncated → Err.
         let mut bad = ENTRY_BLOB_MAGIC_V1.to_vec();
-        bad.extend_from_slice(&[0u8; 2]); // n: только 2 байта вместо 4
+        bad.extend_from_slice(&[0u8; 2]); // n: only 2 bytes instead of 4
         let res = decode_entry_blob(&bad);
         assert!(res.is_err(), "truncated v1 → Err");
     }
@@ -7145,7 +7134,7 @@ mod tests {
     fn f10_encode_decode_entry_blob_v2_roundtrip_with_blocked() {
         let mut map = HashMap::new();
         map.insert([1u8; ADDRESS_LEN], vec![0xAA; 32]);
-        // S6c: blocked = BlockTable (LWW); тут оба заблокированы с ts.
+        // S6c: blocked = BlockTable (LWW); here both are blocked with ts.
         let mut blocked = BlockTable::new();
         blocked.insert([9u8; ADDRESS_LEN], (true, 5.0));
         blocked.insert([3u8; ADDRESS_LEN], (true, 7.0));
@@ -7169,10 +7158,10 @@ mod tests {
 
     #[test]
     fn f10_decode_v1_blob_has_empty_blocked() {
-        // Forward-compat: V1 blob без F10 секции читается как blocked=empty.
+        // Forward compat: a V1 blob without the F10 section is read as blocked=empty.
         let mut map = HashMap::new();
         map.insert([5u8; ADDRESS_LEN], vec![0xCC; 16]);
-        // Собрать v1-blob руками (encode пишет V2, чтобы сэмулировать legacy).
+        // Build a v1 blob by hand (encode writes V2, to emulate legacy).
         let mut v1 = ENTRY_BLOB_MAGIC_V1.to_vec();
         v1.extend_from_slice(&1u32.to_be_bytes()); // n_map=1
         v1.extend_from_slice(&[5u8; ADDRESS_LEN]);
@@ -7211,7 +7200,7 @@ mod tests {
 
     #[test]
     fn sec1_decode_v2_blob_has_owner_none() {
-        // V2 blob (pre-SEC-1) — decoder возвращает owner=None для fail-closed.
+        // V2 blob (pre-SEC-1) — the decoder returns owner=None for fail-closed.
         let mut v2 = ENTRY_BLOB_MAGIC_V2.to_vec();
         v2.extend_from_slice(&0u32.to_be_bytes()); // n_map=0
         v2.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
@@ -7391,14 +7380,14 @@ mod tests {
 
     #[test]
     fn roles_s1_v4_rejects_truncated_role_entry() {
-        // n_roles=1, но запись обрезана (нет role-байта) → Err.
+        // n_roles=1, but the record is truncated (no role byte) → Err.
         let mut bad = ENTRY_BLOB_MAGIC_V4.to_vec();
         bad.extend_from_slice(&0u32.to_be_bytes()); // n_map=0
         bad.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
         bad.push(0u8); // owner_present=0
         bad.push(0u8); // openness=Closed
         bad.extend_from_slice(&1u32.to_be_bytes()); // n_roles=1
-        bad.extend_from_slice(&[0x55; 16]); // dest_hash, но role-байт отсутствует
+        bad.extend_from_slice(&[0x55; 16]); // dest_hash, but the role byte is missing
         assert!(
             decode_entry_blob(&bad).is_err(),
             "truncated role entry → Err"
@@ -7407,8 +7396,8 @@ mod tests {
 
     #[test]
     fn f10_block_unblock_persists_through_save_cas() {
-        // E2E (S6c): owner block(X) → reload row → blob V6 несёт (X→true).
-        // unblock(X, ts>) → reload → (X→false) tombstone (НЕ empty). Через blob.
+        // E2E (S6c): owner block(X) → reload row → blob V6 carries (X→true).
+        // unblock(X, ts>) → reload → (X→false) tombstone (NOT empty). Via the blob.
         let alice = PrivateIdentity::generate();
         let target = [42u8; ADDRESS_LEN];
         let mut store = min_store::Store::open_in_memory().unwrap();
@@ -7433,7 +7422,7 @@ mod tests {
         assert_eq!(added, Some(true), "первая блокировка ⇒ Some(true)");
         assert!(reg.is_blocked(&gid, &target));
 
-        // Idempotent повтор того же state на новее-ts ⇒ ts-bump без события (None).
+        // Idempotent repeat of the same state at a newer ts ⇒ ts bump without an event (None).
         let added2 = reg
             .apply_member_block(
                 &gid,
@@ -7451,7 +7440,7 @@ mod tests {
         );
         assert!(reg.is_blocked(&gid, &target), "всё ещё заблокирован");
 
-        // Reload через decode_entry_blob — проверяем persist (blob V6 byte-level).
+        // Reload via decode_entry_blob — we check the persist (blob V6 byte-level).
         let row = store
             .mls_group_load(&gid)
             .expect("load")
@@ -7463,7 +7452,7 @@ mod tests {
             "blocked=true persisted в blob V6"
         );
 
-        // Unblock (новее ts ⇒ доминирует).
+        // Unblock (newer ts ⇒ dominates).
         let removed = reg
             .apply_member_block(
                 &gid,
@@ -7507,9 +7496,9 @@ mod tests {
 
     #[test]
     fn member_block_forge_by_member_fail_closed() {
-        // Не-owner/не-admin (дефолт Member) НЕ вправе блокировать (can(Kick) false).
+        // A non-owner/non-admin (default Member) is NOT allowed to block (can(Kick) false).
         let (_o, mut reg, mut store, gid, _owner_dest, _member_dest) = roles_setup();
-        let forger = [0x99u8; ADDRESS_LEN]; // не в role_table ⇒ Member
+        let forger = [0x99u8; ADDRESS_LEN]; // not in role_table ⇒ Member
         let victim = [0x55u8; ADDRESS_LEN];
         let res =
             reg.apply_member_block(&gid, &forger, &forger, &victim, true, 1_000.0, &mut store);
@@ -7519,8 +7508,8 @@ mod tests {
 
     #[test]
     fn member_block_replay_and_stale_dropped() {
-        // S6c LWW: block@1000 применяется; replay@1000 (≤ stored) → None без
-        // изменения; unblock@999 (stale, < stored) → None, остаётся заблокирован.
+        // S6c LWW: block@1000 applies; replay@1000 (≤ stored) → None without a
+        // change; unblock@999 (stale, < stored) → None, stays blocked.
         let (_o, mut reg, mut store, gid, owner_dest, _m) = roles_setup();
         let target = [0x77u8; ADDRESS_LEN];
         assert_eq!(
@@ -7536,8 +7525,8 @@ mod tests {
             .unwrap(),
             Some(true)
         );
-        // Replay того же block@1000: равный ts, тот же state ⇒ не доминирует
-        // (tiebreak требует block && !stored_blocked — здесь stored уже true).
+        // Replay of the same block@1000: equal ts, same state ⇒ does not dominate
+        // (the tiebreak requires block && !stored_blocked — here stored is already true).
         assert_eq!(
             reg.apply_member_block(
                 &gid,
@@ -7552,7 +7541,7 @@ mod tests {
             None,
             "replay block@equal-ts ⇒ None"
         );
-        // Stale unblock@999 (< stored 1000) ⇒ drop, остаётся blocked.
+        // Stale unblock@999 (< stored 1000) ⇒ dropped, stays blocked.
         assert_eq!(
             reg.apply_member_block(
                 &gid,
@@ -7613,36 +7602,36 @@ mod tests {
 
     #[test]
     fn member_block_converges_regardless_of_arrival_order() {
-        // Два узла применяют block@1000 и unblock@2000 в РАЗНОМ порядке —
-        // финальное состояние идентично (LWW: unblock@2000 доминирует).
+        // Two nodes apply block@1000 and unblock@2000 in a DIFFERENT order —
+        // the final state is identical (LWW: unblock@2000 dominates).
         let target = [0x33u8; ADDRESS_LEN];
         let mk = || {
             let (_o, reg, store, gid, owner_dest, _m) = roles_setup();
             (reg, store, gid, owner_dest)
         };
-        // Узел A: block затем unblock.
+        // Node A: block then unblock.
         let (mut ra, mut sa, ga, oda) = mk();
         ra.apply_member_block(&ga, &oda, &oda, &target, true, 1_000.0, &mut sa)
             .unwrap();
         ra.apply_member_block(&ga, &oda, &oda, &target, false, 2_000.0, &mut sa)
             .unwrap();
-        // Узел B: unblock затем block (обратный порядок прихода).
+        // Node B: unblock then block (reverse arrival order).
         let (mut rb, mut sb, gb, odb) = mk();
         rb.apply_member_block(&gb, &odb, &odb, &target, false, 2_000.0, &mut sb)
             .unwrap();
         rb.apply_member_block(&gb, &odb, &odb, &target, true, 1_000.0, &mut sb)
             .unwrap();
-        // Конвергенция: оба разблокированы (unblock@2000 победил).
+        // Convergence: both unblocked (unblock@2000 won).
         assert!(!ra.is_blocked(&ga, &target));
         assert!(!rb.is_blocked(&gb, &target));
     }
 
     #[test]
     fn member_block_equal_ts_block_wins_tiebreak() {
-        // Fail-secure tiebreak: при равном ts block (true) перекрывает unblock.
+        // Fail-secure tiebreak: at equal ts, block (true) overrides unblock.
         let (_o, mut reg, mut store, gid, owner_dest, _m) = roles_setup();
         let target = [0x44u8; ADDRESS_LEN];
-        // Сначала unblock@1500 (доминирует над baseline 0.0 ⇒ tombstone false).
+        // First unblock@1500 (dominates the baseline 0.0 ⇒ tombstone false).
         reg.apply_member_block(
             &gid,
             &owner_dest,
@@ -7654,7 +7643,7 @@ mod tests {
         )
         .unwrap();
         assert!(!reg.is_blocked(&gid, &target));
-        // block@1500 (равный ts) ⇒ block перекрывает (true && !stored_false).
+        // block@1500 (equal ts) ⇒ block overrides (true && !stored_false).
         assert_eq!(
             reg.apply_member_block(
                 &gid,
@@ -7680,10 +7669,10 @@ mod tests {
 
     #[test]
     fn remove_member_unknown_dest_hash_errors() {
-        // Owner создаёт группу с pending'ом для bob, но handle_kp_response
-        // ещё не был вызван ⇒ dest_hash_map пуст ⇒ remove_member(bob) =
-        // Err(NotInMap). Это и есть owner-only ограничение: map наполняется
-        // только когда KP-обмен реально произошёл.
+        // The owner creates a group with a pending invite for bob, but handle_kp_response
+        // has not been called yet ⇒ dest_hash_map is empty ⇒ remove_member(bob) =
+        // Err(NotInMap). This is the owner-only restriction: the map is filled
+        // only when the KP exchange has actually happened.
         let me = PrivateIdentity::generate();
         let bob_dest = [7u8; ADDRESS_LEN];
         let mut store = min_store::Store::open_in_memory().expect("open store");
@@ -7706,9 +7695,9 @@ mod tests {
 
     #[test]
     fn remove_member_after_add_succeeds_and_advances_epoch() {
-        // Alice создаёт + add(Bob) через kp-exchange → map[bob_dest] = cred.
-        // remove_member(bob_dest) → Ok, epoch продвигается, fanout_targets
-        // больше не содержит Bob'а (1:1 → пустой после remove).
+        // Alice creates + add(Bob) via the kp exchange → map[bob_dest] = cred.
+        // remove_member(bob_dest) → Ok, the epoch advances, fanout_targets
+        // no longer contains Bob (1:1 → empty after remove).
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -7742,7 +7731,7 @@ mod tests {
         );
         assert_eq!(out.removed_dest_hash, bob_dest);
 
-        // Повторный remove → Err (map уже не содержит bob_dest).
+        // Repeated remove → Err (the map no longer contains bob_dest).
         let again = alice_reg.remove_member(&alice, &gid, bob_dest, &mut alice_store);
         assert!(again.is_err(), "повторный remove идемпотентно Err");
     }
@@ -7750,11 +7739,11 @@ mod tests {
     #[test]
     fn remove_member_forward_secrecy_old_session_cannot_decrypt_new() {
         // Alice creates + add(Bob) → epoch 1. Alice removes Bob → Alice
-        // epoch 2; Bob's session **остаётся на epoch 1** (он не получил
-        // commit в этом юнит-тесте — wire-stub'а нет). Alice encrypt новое
-        // сообщение на epoch 2 → Bob.decrypt должен FAIL. Это форвард-
-        // секретность: член, удалённый из группы, не расшифровывает
-        // последующий трафик.
+        // epoch 2; Bob's session **stays on epoch 1** (he did not receive the
+        // commit in this unit test — there is no wire stub). Alice encrypts a new
+        // message on epoch 2 → Bob.decrypt must FAIL. This is forward
+        // secrecy: a member removed from the group does not decrypt
+        // subsequent traffic.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -7782,14 +7771,14 @@ mod tests {
             .remove_member(&alice, &gid, bob_dest, &mut alice_store)
             .expect("remove ok");
 
-        // Alice encrypt новое сообщение на epoch=2.
+        // Alice encrypts a new message on epoch=2.
         let ct = alice_reg
             .session_mut(&gid)
             .unwrap()
             .encrypt(b"post-remove-secret")
             .expect("alice encrypt epoch 2");
 
-        // Bob (всё ещё на epoch=1) decrypt FAIL.
+        // Bob (still on epoch=1) decrypt FAILs.
         let res = bob_reg.session_mut(&gid).unwrap().decrypt(&ct);
         assert!(
             res.is_err(),
@@ -7799,10 +7788,10 @@ mod tests {
 
     #[test]
     fn remove_member_backward_remaining_rejects_old_epoch_from_removed() {
-        // Та же постановка. Bob (на epoch=1) шлёт application-msg → Alice
-        // (на epoch=2) reject. Это backward: даже если у атакера осталась
-        // старая сессия, его попытки писать в группу после remove'а
-        // отбрасываются current-epoch членом.
+        // The same setup. Bob (on epoch=1) sends an application msg → Alice
+        // (on epoch=2) rejects. This is the backward direction: even if the attacker kept an
+        // old session, his attempts to write to the group after the remove are
+        // discarded by the current-epoch members.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -7846,8 +7835,8 @@ mod tests {
 
     #[test]
     fn leave_group_drops_state_and_returns_targets() {
-        // Alice creates+add(Bob) → epoch 1. Alice leave_group → возвращает
-        // fanout_targets с Bob credential; local state дропнут; row удалён.
+        // Alice creates + add(Bob) → epoch 1. Alice leave_group → returns
+        // fanout_targets with Bob's credential; the local state is dropped; the row is deleted.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -7866,7 +7855,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Сохраним credential Bob'а для сравнения.
+        // Save Bob's credential for comparison.
         let bob_cred = alice_reg
             .session_mut(&gid)
             .unwrap()
@@ -7882,11 +7871,11 @@ mod tests {
         assert_eq!(out.fanout_targets.len(), 1);
         assert_eq!(out.fanout_targets[0], bob_cred);
 
-        // Local state ушёл.
+        // The local state is gone.
         assert!(!alice_reg.am_member_of(&gid), "локальный entry дропнут");
         assert!(alice_reg.session_mut(&gid).is_none());
 
-        // F9 tombstone: row сохранён, blob пуст, previous_membership=true.
+        // F9 tombstone: the row is kept, the blob is empty, previous_membership=true.
         let row = alice_store
             .mls_group_load(&gid)
             .expect("load")
@@ -7894,7 +7883,7 @@ mod tests {
         assert!(row.blob.is_empty(), "blob zerorized после leave");
         assert!(row.previous_membership, "previous_membership=true sticky");
 
-        // Повторный leave → Err (in-memory entry уже дропнут).
+        // Repeated leave → Err (the in-memory entry is already dropped).
         let again = alice_reg.leave_group(&gid, &mut alice_store);
         assert!(again.is_err(), "повторный leave Err (entry уже dropped)");
     }
@@ -7909,9 +7898,9 @@ mod tests {
 
     #[test]
     fn entry_blob_persists_dest_hash_map_in_store() {
-        // Доказательство, что F8 persist живёт: после handle_kp_response
-        // map обновлена; raw blob в mls_groups содержит ENTRY_MAGIC_V1
-        // + dest_hash → cred, который decode возвращает корректно.
+        // Proof that F8 persistence lives: after handle_kp_response the
+        // map is updated; the raw blob in mls_groups contains ENTRY_MAGIC_V1
+        // + dest_hash → cred, which decode returns correctly.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -7995,7 +7984,7 @@ mod tests {
 
     #[test]
     fn f9_welcome_fresh_join_sets_prev_false() {
-        // Control: первый Welcome (нет prior row) → prev=false, expected=0.
+        // Control: the first Welcome (no prior row) → prev=false, expected=0.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -8031,11 +8020,11 @@ mod tests {
 
     #[test]
     fn f9_welcome_after_leave_preserves_prev_true() {
-        // Sticky-семантика: Bob join → leave (tombstone prev=true).
-        // Alice (по плану F9 — реагирует на min:mls_left через node_loop
-        // вызовом remove_member; здесь имитируем это прямым remove_member,
-        // т.к. это unit-тест GroupRegistry, не node_loop) → re-invite Bob
-        // (новый KP) → Bob handle_welcome → row.prev остаётся true.
+        // Sticky semantics: Bob joins → leaves (tombstone prev=true).
+        // Alice (per the F9 plan — reacts to min:mls_left via node_loop by
+        // calling remove_member; here we simulate this with a direct remove_member,
+        // since this is a GroupRegistry unit test, not node_loop) → re-invites Bob
+        // (a new KP) → Bob handle_welcome → row.prev stays true.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -8066,9 +8055,9 @@ mod tests {
         assert!(row_post_leave.previous_membership);
         let leave_version = row_post_leave.version;
 
-        // Alice реагирует на min:mls_left = remove Bob со своей стороны
-        // (освобождает leaf-slot Bob'а; openmls отвергнет duplicate
-        // signature-key иначе на повторном add_member).
+        // Alice reacts to min:mls_left = remove Bob from her side
+        // (frees Bob's leaf slot; openmls would otherwise reject a duplicate
+        // signature key on the repeated add_member).
         alice_reg
             .remove_member(&alice, &gid, bob_dest, &mut alice_store)
             .unwrap();
@@ -8105,9 +8094,9 @@ mod tests {
 
     #[test]
     fn f9_welcome_after_leave_group_id_preserved() {
-        // F9 group_id-preservation: rejoin использует тот же group_id, что
-        // и первый join — старая локальная история (другой механизм) будет
-        // линковаться. Здесь — точечный assert byte-equal gid pre/post.
+        // F9 group_id preservation: the rejoin uses the same group_id as
+        // the first join — the old local history (a different mechanism) will
+        // link. Here — a point assert of byte-equal gid pre/post.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -8166,12 +8155,12 @@ mod tests {
             .unwrap();
         let token = alice_reg.generate_invite_token(&gid, 1_000).expect("token");
         assert_eq!(alice_reg.pending_qr_token_count(), 1);
-        // Один-shot consume → возвращает group_id.
+        // One-shot consume → returns group_id.
         let got = alice_reg
             .consume_invite_token(&token, 2_000)
             .expect("consume");
         assert_eq!(got, gid);
-        // Second consume того же token → None (consumed).
+        // A second consume of the same token → None (consumed).
         assert!(alice_reg.consume_invite_token(&token, 2_000).is_none());
         assert_eq!(alice_reg.pending_qr_token_count(), 0);
     }
@@ -8477,9 +8466,9 @@ mod tests {
 
     #[test]
     fn s6b_no_expectation_allows_any_owner() {
-        // Не-QR join (нет ожиданий) → fallback: разрешаем любого owner'а
-        // (опора на SEC-5 source-verify / S5 baseline). Non-regression для
-        // существующих welcome-relay тестов.
+        // Non-QR join (no expectations) → fallback: allow any owner
+        // (relying on the SEC-5 source-verify / S5 baseline). Non-regression for
+        // the existing welcome-relay tests.
         let reg = GroupRegistry::new();
         assert!(reg.welcome_owner_allowed(&[0xAA; ADDRESS_LEN], &PIN_KEY, PIN_GID));
         assert!(reg.welcome_owner_allowed(&[0x00; ADDRESS_LEN], b"whatever", b"whatever"));
@@ -8492,16 +8481,16 @@ mod tests {
         let relayer = [0x22; ADDRESS_LEN]; // a binding naming someone other than the inviter
         reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
         assert_eq!(reg.expected_welcome_owner_count(), 1);
-        // Честный welcome: inviter, его ключ и его группа → allow.
+        // Honest welcome: inviter, its key and its group → allow.
         assert!(reg.welcome_owner_allowed(&inviter, &PIN_KEY, PIN_GID));
-        // Подмена: relayer вписал себя owner'ом → fail-closed reject.
+        // Substitution: the relayer wrote itself in as owner → fail-closed reject.
         assert!(!reg.welcome_owner_allowed(&relayer, &PIN_KEY, PIN_GID));
     }
 
-    /// `GROUP-FABRICATED-IN-OWNERS-NAME`, чистая половина: адрес пина сходится,
-    /// а ключ подписи — нет. Это ровно фабрикация: binding вправе поставить
-    /// чужой адрес рядом со своим ключом, и до этой правки такой Welcome
-    /// проходил.
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`, the clean half: the pin address matches,
+    /// but the signing key does not. This is exactly fabrication: the binding may place
+    /// a foreign address next to its own key, and before this fix such a Welcome
+    /// passed.
     #[test]
     fn s6b_pinned_address_with_another_signing_key_is_refused() {
         let mut reg = GroupRegistry::new();
@@ -8509,23 +8498,23 @@ mod tests {
         reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
         let forged = [0xE2; ED25519_PUB_LEN];
         assert!(!reg.welcome_owner_allowed(&inviter, &forged, PIN_GID));
-        // Один бит: прибор различает ключи, а не длины.
+        // One bit: the instrument distinguishes keys, not lengths.
         let mut off_by_one_bit = PIN_KEY;
         off_by_one_bit[0] ^= 0x01;
         assert!(!reg.welcome_owner_allowed(&inviter, &off_by_one_bit, PIN_GID));
-        // Положительный контроль той же сцены.
+        // A positive control of the same scene.
         assert!(reg.welcome_owner_allowed(&inviter, &PIN_KEY, PIN_GID));
     }
 
-    /// `GROUP-FABRICATED-IN-OWNERS-NAME`, привязка к `gid` (NIT N-b): пин по
-    /// одному приглашающему не смеет пускать в ЛЮБУЮ его группу.
+    /// `GROUP-FABRICATED-IN-OWNERS-NAME`, binding to `gid` (NIT N-b): a pin for
+    /// a single inviter must not let it into ANY of its groups.
     #[test]
     fn s6b_pinned_inviter_into_another_group_is_refused() {
         let mut reg = GroupRegistry::new();
         let inviter = [0x11; ADDRESS_LEN];
         reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
         assert!(!reg.welcome_owner_allowed(&inviter, &PIN_KEY, b"another-group"));
-        // Пустой gid — не «сверку пропускаем», а просто не тот gid.
+        // An empty gid — not 'skip the check', just not that gid.
         assert!(!reg.welcome_owner_allowed(&inviter, &PIN_KEY, b""));
         assert!(reg.welcome_owner_allowed(&inviter, &PIN_KEY, PIN_GID));
     }
@@ -8537,7 +8526,7 @@ mod tests {
         reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
         reg.consume_expected_welcome_owner(&inviter);
         assert_eq!(reg.expected_welcome_owner_count(), 0);
-        // После consume ожиданий нет → снова allow-any (fallback).
+        // After consume there are no expectations → allow-any again (fallback).
         assert!(reg.welcome_owner_allowed(&[0x44; ADDRESS_LEN], &PIN_KEY, PIN_GID));
     }
 
@@ -8546,11 +8535,11 @@ mod tests {
         let mut reg = GroupRegistry::new();
         let inviter = [0x55; ADDRESS_LEN];
         reg.expect_welcome_owner(inviter, PIN_KEY, PIN_GID.to_vec(), 1_000);
-        // До истечения TTL пин активен.
+        // Until the TTL expires the pin is active.
         let _ = reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS - 1);
         assert_eq!(reg.expected_welcome_owner_count(), 1);
         assert!(!reg.welcome_owner_allowed(&[0x66; ADDRESS_LEN], &PIN_KEY, PIN_GID));
-        // По истечении TTL — pruned ⇒ allow-any (ожидание протухло).
+        // After the TTL expires — pruned ⇒ allow-any (the expectation has gone stale).
         let _ = reg.gc_expired_pending(1_000 + PENDING_INVITE_TTL_MS);
         assert_eq!(reg.expected_welcome_owner_count(), 0);
         assert!(reg.welcome_owner_allowed(&[0x66; ADDRESS_LEN], &PIN_KEY, PIN_GID));
@@ -8641,7 +8630,7 @@ mod tests {
 
     #[test]
     fn restore_from_store_recovers_active_group() {
-        // (1) Create group в одной registry → persist в store.
+        // (1) Create group in one registry → persist to store.
         let me = PrivateIdentity::generate();
         let bob_dest = [9u8; ADDRESS_LEN];
         let mut store = min_store::Store::open_in_memory().expect("open");
@@ -8663,8 +8652,8 @@ mod tests {
         assert_eq!(reg2.group_count(), 1);
         assert!(reg2.am_member_of(&gid), "restored group_id matches");
 
-        // (4) persisted_version + credential survive — для последующих
-        // save_cas, чтобы rollback-protection не сломалась.
+        // (4) persisted_version + credential survive — for subsequent
+        // save_cas, so that rollback protection is not broken.
         let entry = reg2.groups.get(&gid).expect("restored entry");
         assert_eq!(entry.persisted_version, persisted_version_before);
         assert!(!entry.credential_pk.is_empty());
@@ -8672,15 +8661,15 @@ mod tests {
 
     #[test]
     fn restore_from_store_skips_tombstone_row() {
-        // Симулируем tombstone: save_cas с empty session_blob (то, что
-        // `leave_group` записывает после выхода). Restore не должен
-        // регистрировать активную entry.
+        // Simulate a tombstone: save_cas with an empty session_blob (what
+        // `leave_group` writes after leaving). Restore must not
+        // register an active entry.
         let me = PrivateIdentity::generate();
         let identity = Identity::from_min_identity(&me).expect("identity");
         let credential_pk = identity.credential_pubkey();
         let mut store = min_store::Store::open_in_memory().expect("open");
-        // Прямой save: tombstone-blob = b"" (legacy/empty raw → decoder
-        // вернёт empty session_blob), version=1, prev=true.
+        // Direct save: tombstone blob = b"" (legacy/empty raw → the decoder
+        // returns an empty session_blob), version=1, prev=true.
         store
             .mls_group_save(b"fake-tombstone-gid", &credential_pk, b"", 1, true)
             .expect("save tombstone");
@@ -8692,7 +8681,7 @@ mod tests {
 
     #[test]
     fn restore_from_store_idempotent_double_call() {
-        // Двойной restore — entry overwrites сам себя; group_count == 1.
+        // Double restore — the entry overwrites itself; group_count == 1.
         let me = PrivateIdentity::generate();
         let bob_dest = [11u8; ADDRESS_LEN];
         let mut store = min_store::Store::open_in_memory().expect("open");
@@ -8709,11 +8698,11 @@ mod tests {
         assert_eq!(reg2.group_count(), 1, "не дублирует, overwrite");
     }
 
-    // ─── F4-PREJOIN: кодек снимка ───────────────────────────────────────
+    // ─── F4-PREJOIN: snapshot codec ─────────────────────────────────────
     //
-    // Разбор ручной, и это ровно тот класс, где срез уезжает молча. Поэтому
-    // тесты идут парами: «полный round-trip» и «испорченное отвергается» —
-    // один без другого доказывал бы половину.
+    // Parsing by hand, and this is exactly the class where a slice drifts silently. So
+    // tests come in pairs: 'full round-trip' and 'corrupted is rejected' —
+    // one without the other would prove only half.
 
     fn populated_snapshot() -> PrejoinSnapshot {
         PrejoinSnapshot {
@@ -8792,8 +8781,8 @@ mod tests {
         assert_eq!(back.pending_invites.len(), 1);
         assert_eq!(back.pending_invites[0].0, [0x11; ADDRESS_LEN]);
         assert_eq!(back.pending_invites[0].1.group_id, vec![1, 2, 3]);
-        // Отрицательные метки времени переживают round-trip: `i64` едет через
-        // `u64` побитово, а не через насыщение.
+        // Negative timestamps survive the round-trip: `i64` goes through
+        // `u64` bitwise, not through saturation.
         assert_eq!(back.pending_invites[0].1.last_kp_req_ms, -5);
         assert_eq!(back.issued_keypackages[0].1.bytes, vec![9; 64]);
         // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: the held question and its
@@ -8967,8 +8956,8 @@ mod tests {
 
     #[test]
     fn prejoin_blob_rejects_truncation_at_every_length() {
-        // Обрыв на ЛЮБОЙ длине обязан быть ошибкой, а не половиной снимка:
-        // частично разобранный снимок молча потерял бы приглашения.
+        // Truncation at ANY length must be an error, not half a snapshot:
+        // a partially parsed snapshot would silently lose invitations.
         for format in [PrejoinFormat::V3, PrejoinFormat::V4] {
             let blob = encode_prejoin_blob_as(&populated_snapshot(), format);
             for cut in 0..blob.len() {
@@ -8994,13 +8983,13 @@ mod tests {
         );
     }
 
-    /// `WITH-CAPACITY`-класс: число записей приходит из blob'а, и раздутый `u32`
-    /// не имеет права стать `Vec::with_capacity`. Контрольная рука — честный
-    /// снимок с непустыми секциями (тест выше) обязан проходить.
+    /// `WITH-CAPACITY` class: the record count comes from the blob, and an inflated `u32`
+    /// must not be allowed to become a `Vec::with_capacity`. The control arm — an honest
+    /// snapshot with non-empty sections (the test above) must pass.
     #[test]
     fn prejoin_blob_rejects_inflated_count() {
         let mut blob = encode_prejoin_blob(&PrejoinSnapshot::default());
-        // Первая секция после магии и флага identity — счётчик pending_invites.
+        // The first section after the magic and the identity flag — the pending_invites counter.
         let at = PREJOIN_BLOB_MAGIC_V4.len() + 1;
         blob[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
         let err = match decode_prejoin_blob(&blob) {
