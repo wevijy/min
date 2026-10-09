@@ -8964,7 +8964,7 @@ mod tests {
             Err(e) => e,
             Ok(_) => panic!("an index past the table must be rejected"),
         };
-        assert!(format!("{err}").contains("payload 2"), "{err}");
+        assert!(format!("{err}").contains("payload reference 2"), "{err}");
     }
 
     #[test]
