@@ -112,8 +112,8 @@ fn one_attacker_key_reaches_the_map_with_as_many_keys_as_it_writes() {
         keys.insert(key);
     }
     println!(
-        "MEASURE различных ключей карты от ОДНОГО ключа атакующего: {} \
-         (пакетов подано {MAX_HELD_SENDERS}, подпись не пересчитывалась ни разу)",
+        "MEASURE distinct map keys from ONE attacker key: {} \
+         (packets sent {MAX_HELD_SENDERS}, signature never recomputed)",
         keys.len()
     );
     assert_eq!(
@@ -154,8 +154,8 @@ fn a_flood_of_forged_sources_no_longer_starves_a_sender_whose_card_we_heard() {
     let honest = [0xEEu8; ADDRESS_LEN];
     let outcome = held.hold(honest, vec![0u8; 400], now, SenderKnowledge::PathKnown);
     println!(
-        "MEASURE сквоттеров легло={squatted} отказано={refused}; \
-         честный с известным путём: {outcome:?}"
+        "MEASURE squatters landed={squatted} refused={refused}; \
+         honest one with known path: {outcome:?}"
     );
     assert_eq!(
         outcome,
@@ -227,8 +227,8 @@ fn the_byte_budget_is_split_along_the_same_line() {
         held.bytes()
     );
     println!(
-        "MEASURE байт занято неизвестными = {} при доле {MAX_HELD_UNKNOWN_BYTES} \
-         и общем потолке {MAX_HELD_BYTES}",
+        "MEASURE bytes held by unknowns = {} at share {MAX_HELD_UNKNOWN_BYTES} \
+         and overall cap {MAX_HELD_BYTES}",
         held.bytes()
     );
 

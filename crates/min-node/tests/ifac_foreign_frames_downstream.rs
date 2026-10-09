@@ -324,7 +324,7 @@ async fn run_arm(raws: &[Vec<u8>], mode: TransportMode, hist: Histogram) -> ArmO
 
 fn dump(title: &str, arm: &ArmOutcome) {
     println!("\n=== {title} ===");
-    println!("пакетов скормлено узлу : {}", arm.fed);
+    println!("packets fed to node    : {}", arm.fed);
     println!(
         "transport.broadcast        : {}",
         arm.calls.broadcast.load(Ordering::Relaxed)
@@ -337,7 +337,7 @@ fn dump(title: &str, arm: &ArmOutcome) {
         "transport.send_to          : {}",
         arm.calls.send_to.load(Ordering::Relaxed)
     );
-    println!("-- лог узла (событие: сколько раз) --");
+    println!("-- node log (event: how many times) --");
     for (k, v) in &arm.hist {
         println!("{v:>6}  {k}");
     }
@@ -352,10 +352,10 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
     tracing::subscriber::set_global_default(subscriber).expect("one collector per binary");
 
     let (fed_frames, raws) = parsable_foreign_frames(FRAMES);
-    println!("== сцена ==");
-    println!("кадров соседа построено : {fed_frames}");
+    println!("== scene ==");
+    println!("neighbor frames built  : {fed_frames}");
     println!(
-        "из них разобралось       : {} ({:.2}%)",
+        "of which decoded        : {} ({:.2}%)",
         raws.len(),
         100.0 * raws.len() as f64 / fed_frames as f64
     );
@@ -363,7 +363,7 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
     // `try_parse_packet` on OWN frames. Without it the zero above is indistinguishable from
     // "the scene built nothing" or "the parser is broken".
     let control = own_frames_that_parse(64);
-    println!("контроль (свои кадры)    : {control} из 64 разобралось");
+    println!("control (own frames)     : {control} of 64 decoded");
     assert_eq!(
         control, 64,
         "INSTRUMENT BROKEN: our own frames do not parse ({control} of 64) — \
@@ -377,25 +377,25 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
     // diagnostics first, then the verdict — otherwise the stand would become dead code
     // that does not check itself.
     if raws.is_empty() {
-        println!("\nдо узла не доходит ни один чужой кадр — диагностировать нечего");
+        println!("\nno foreign frame reaches the node — nothing to diagnose");
     } else {
-        println!("\n⚠️ РЕГРЕСС: гоняю руки, чтобы назвать ветку");
+        println!("\n⚠️ REGRESSION: running arms to name the branch");
 
-        println!("-- состав сцены --");
+        println!("-- scene composition --");
         for (k, v) in classify(&raws) {
             println!("{v:>6}  {k}");
         }
 
         let off = run_arm(&raws, TransportMode::Off, Arc::clone(&hist)).await;
-        dump("рука A: transport.mode = Off (только диспетчер)", &off);
+        dump("arm A: transport.mode = Off (dispatcher only)", &off);
 
         let on = run_arm(&raws, TransportMode::On, Arc::clone(&hist)).await;
         dump(
-            "рука B: transport.mode = On (диспетчер + relay_packet)",
+            "arm B: transport.mode = On (dispatcher + relay_packet)",
             &on,
         );
 
-        println!("\n=== разность рук (ветки, принадлежащие релею) ===");
+        println!("\n=== arm difference (branches owned by the relay) ===");
         for (k, v) in &on.hist {
             let base = off.hist.get(k).copied().unwrap_or(0);
             if *v > base {
@@ -404,7 +404,7 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
         }
         for (k, v) in &off.hist {
             if !on.hist.contains_key(k) {
-                println!("{:>6}  ТОЛЬКО В Off: {k}", v);
+                println!("{:>6}  ONLY IN Off: {k}", v);
             }
         }
     }

@@ -307,8 +307,8 @@ val forbiddenHttpClientLibraries = listOf(
 
 val checkNoHttpClientLibraries by tasks.registering {
     group = "verification"
-    description = "PROD-ANDROID-FGS #3: падает, если в debugRuntimeClasspath " +
-        "влинкована HTTP-клиентская (не HTTPS-only) сторонняя библиотека."
+    description = "PROD-ANDROID-FGS #3: fails if a third-party HTTP client (not HTTPS-only) " +
+        "library is linked into debugRuntimeClasspath."
     // Security gate, not a build optimisation — UP-TO-DATE must not stay silent
     // about a new classpath (see the general barrier about green on the previous cache).
     outputs.upToDateWhen { false }

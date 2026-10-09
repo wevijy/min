@@ -186,7 +186,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     // Zero openings is backed by the examined-count: how many epochs were tried.
     // Without it "did not open" is indistinguishable from "there was nothing to try".
     assert!(
-        msg.contains("перебрано 2"),
+        msg.contains("tried 2"),
         "the refusal has no count of inspected items: {msg}"
     );
 

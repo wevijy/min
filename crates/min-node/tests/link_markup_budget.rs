@@ -135,24 +135,24 @@ fn fill_budget(each: usize) -> Arm {
 
 fn report(name: &str, a: &Arm) {
     println!("\n-- {name} --");
-    println!("приёмников живо        : {}", a.receivers);
+    println!("receivers alive        : {}", a.receivers);
     println!(
-        "объявлено байт         : {} ({:.2} МиБ)",
+        "declared bytes         : {} ({:.2} MiB)",
         a.declared,
         a.declared as f64 / 1048576.0
     );
-    println!("частей объявлено       : {}", a.parts);
+    println!("parts declared         : {}", a.parts);
     println!(
-        "удержано кучи          : {} Б ({:.1} КиБ)",
+        "retained heap          : {} B ({:.1} KiB)",
         a.held_bytes,
         a.held_bytes as f64 / 1024.0
     );
     println!(
-        "на часть               : {:.1} Б",
+        "per part              : {:.1} B",
         a.held_bytes as f64 / a.parts.max(1) as f64
     );
     println!(
-        "× MAX_RESPONDER_LINKS  : {:.1} МиБ",
+        "× MAX_RESPONDER_LINKS  : {:.1} MiB",
         a.held_bytes as f64 * min_node::link_state::MAX_RESPONDER_LINKS as f64 / 1048576.0
     );
 }
@@ -171,31 +171,31 @@ fn markup_alone_costs_this_much_per_link() {
     );
     drop(probe);
 
-    println!("== разметка Link'а по одним объявлениям ==");
+    println!("== Link markup from single announces ==");
     println!("SDU                    : {SDU}");
     println!("MAX_INCOMING_BYTES     : {MAX_INCOMING_BYTES}");
     println!("MAX_INCOMING_RESOURCES : {MAX_INCOMING_RESOURCES}");
     println!("MAX_TRANSFER_SIZE      : {MAX_TRANSFER_SIZE}");
-    println!("контроль аллокатора    : {probe_delta} Б на запрошенный 1 000 000");
+    println!("allocator control      : {probe_delta} B for requested 1 000 000");
 
     // Arm A — large transfers: few receivers, many parts.
     let a = fill_budget(MAX_TRANSFER_SIZE);
-    report("рука A: объявления по MAX_TRANSFER_SIZE", &a);
+    report("arm A: announcements at MAX_TRANSFER_SIZE", &a);
 
     // Arm B — small: receivers as many as the COUNT cap lets through.
     // Discriminator: if markup depends on the number of receivers rather than on the sum
     // of declared bytes, the arms will diverge.
     let b = fill_budget(MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES);
-    report("рука B: объявления по бюджет/потолок-числа", &b);
+    report("arm B: announcements at budget/count-ceiling", &b);
 
-    println!("\n=== вердикт пред-регистрации ===");
+    println!("\n=== pre-registration verdict ===");
     let worst = a.held_bytes.max(b.held_bytes);
     println!(
-        "худшая рука            : {worst} Б ({:.1} КиБ)",
+        "worst arm              : {worst} B ({:.1} KiB)",
         worst as f64 / 1024.0
     );
     println!(
-        "прогноз бэклога        : ≈574 КиБ (20262 части × 29 Б) — расхождение {:+.1}%",
+        "backlog forecast       : ≈574 KiB (20262 parts × 29 B) — divergence {:+.1}%",
         100.0 * (worst as f64 / (574.0 * 1024.0) - 1.0)
     );
 
@@ -230,21 +230,21 @@ fn markup_alone_costs_this_much_per_link() {
         .sum();
     drop(park);
 
-    println!("\n-- рука C: произведение, снятое прибором --");
-    println!("Link'ов набито         : {live_links} из {links}");
-    println!("приёмников живо        : {live_receivers}");
-    println!("частей объявлено       : {live_parts}");
+    println!("\n-- arm C: product, measured by the instrument --");
+    println!("Links filled           : {live_links} of {links}");
+    println!("receivers alive        : {live_receivers}");
+    println!("parts declared         : {live_parts}");
     println!(
-        "удержано кучи          : {product} Б ({:.1} МиБ)",
+        "retained heap          : {product} B ({:.1} MiB)",
         product as f64 / 1048576.0
     );
     println!(
-        "умножение обещало      : {:.1} МиБ — расхождение {:+.2}%",
+        "product predicted      : {:.1} MiB — divergence {:+.2}%",
         b.held_bytes as f64 * links as f64 / 1048576.0,
         100.0 * (product as f64 / (b.held_bytes as f64 * links as f64) - 1.0)
     );
     println!(
-        "тела, если их прислать : {:.2} ГиБ",
+        "bodies, if sent        : {:.2} GiB",
         (live_links * MAX_INCOMING_BYTES) as f64 / 1073741824.0
     );
     assert_eq!(
@@ -260,15 +260,15 @@ fn markup_alone_costs_this_much_per_link() {
     // The dangerous direction is named: a formula that UNDER-states markup would make the
     // budget count the attack as cheaper than it is and let too much through.
     // Over-stating is safe — it is merely more conservative.
-    println!("\n-- формула против аллокатора --");
+    println!("\n-- formula vs allocator --");
     for (name, arm, each) in [
-        ("рука A", &a, MAX_TRANSFER_SIZE),
-        ("рука B", &b, MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES),
+        ("arm A", &a, MAX_TRANSFER_SIZE),
+        ("arm B", &b, MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES),
     ] {
         let predicted = min_node::resource_session::markup_bytes_for(arm.declared, SDU);
         let ratio = predicted as f64 / arm.held_bytes as f64;
         println!(
-            "{name} (по {each} Б): формула {predicted} Б против замера {} Б — {:.1}%",
+            "{name} (at {each} B each): formula {predicted} B vs measured {} B — {:.1}%",
             arm.held_bytes,
             100.0 * ratio
         );

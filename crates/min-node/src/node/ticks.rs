@@ -999,7 +999,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                 events_tx,
                 NodeEvent::PropagationSyncState {
                     status: crate::events::PropagationSyncStatus::Failed {
-                        reason: "нода не ответила на запрос почты".into(),
+                        reason: "node did not reply to the mail request".into(),
                     },
                 },
             );
@@ -1315,7 +1315,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             events_tx,
             NodeEvent::SecureSessionFailed {
                 dest_hash,
-                reason: "no path к peer (PathRequest timeout)".into(),
+                reason: "no path to peer (PathRequest timeout)".into(),
             },
         );
     }
@@ -1331,7 +1331,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                     events_tx,
                     NodeEvent::SecureSessionFailed {
                         dest_hash,
-                        reason: "ratchet handshake timeout (>30s без завершения)".into(),
+                        reason: "ratchet handshake timeout (>30s without completion)".into(),
                     },
                 );
             }

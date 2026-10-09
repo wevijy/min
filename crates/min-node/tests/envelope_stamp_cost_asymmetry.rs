@@ -161,7 +161,7 @@ fn both_transcriptions_are_byte_identical_to_production() {
 
 /// The price of refusal against the positive control — by production code, not by a transcription.
 #[test]
-#[ignore = "замер, только --release"]
+#[ignore = "measurement, --release only"]
 fn cost_of_rejecting_garbage_vs_parsing_it() {
     let envelope = garbage_envelope();
 
@@ -189,7 +189,7 @@ fn cost_of_rejecting_garbage_vs_parsing_it() {
     println!("MEASURE validate_envelope_stamp p50 = {c:?}");
     println!("MEASURE parse_envelope_outer     p50 = {p:?}");
     println!(
-        "MEASURE ratio = ×{:.0}; ns на байт злоумышленника = {:.0}",
+        "MEASURE ratio = ×{:.0}; ns per attacker byte = {:.0}",
         c.as_secs_f64() / p.as_secs_f64(),
         c.as_nanos() as f64 / envelope.len() as f64
     );
@@ -201,7 +201,7 @@ fn cost_of_rejecting_garbage_vs_parsing_it() {
 /// quarter would mean that rewriting is worth it; less means the constant is not in the
 /// allocations. Measured: 6.0–6.2 % ⇒ the second, and the arm's name matches this.
 #[test]
-#[ignore = "замер, только --release"]
+#[ignore = "measurement, --release only"]
 fn allocations_are_not_the_constant() {
     let material = full_hash(b"scene");
     let _ = workblock_allocating(&material);
@@ -222,7 +222,7 @@ fn allocations_are_not_the_constant() {
     println!("MEASURE workblock allocating  p50 = {a:?}");
     println!("MEASURE workblock alloc-free  p50 = {b:?}");
     println!(
-        "MEASURE выигрыш = {:.1}%",
+        "MEASURE gain = {:.1}%",
         100.0 * (1.0 - b.as_secs_f64() / a.as_secs_f64())
     );
 }

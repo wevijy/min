@@ -85,8 +85,8 @@ fn seed_path(table: &mut PathTable, who: &PublicIdentity, dest: [u8; ADDRESS_LEN
 }
 
 #[tokio::test]
-#[ignore = "свидетель дефекта MLS-WELCOME-RELAY-UNVERIFIED: утверждает текущее \
-            (дефектное) поведение; инвертировать вместе с дизайн-решением"]
+#[ignore = "witness of defect MLS-WELCOME-RELAY-UNVERIFIED: asserts the current \
+            (defective) behavior; invert together with the design decision"]
 async fn a_stranger_can_drive_a_members_relay() {
     // Bob is a member of the group (owner of his own): `am_member_of` is true for him.
     let bob = PrivateIdentity::generate();

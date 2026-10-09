@@ -5525,7 +5525,7 @@ fn forget_link_satellites(
             events_tx,
             NodeEvent::PropagationSyncState {
                 status: crate::events::PropagationSyncStatus::Failed {
-                    reason: format!("Link к ноде умер ({reason}) до ответа"),
+                    reason: format!("Link to node died ({reason}) before reply"),
                 },
             },
         );
@@ -5836,7 +5836,7 @@ async fn initiate_ratchet_link<T: Transport>(
                 events_tx,
                 NodeEvent::SecureSessionFailed {
                     dest_hash,
-                    reason: format!("PQ-апгрейд невозможен: {reason:?}"),
+                    reason: format!("PQ upgrade impossible: {reason:?}"),
                 },
             );
             return;
@@ -7757,7 +7757,7 @@ async fn handle_send_secure<T: Transport>(
                 send_id,
                 status: SendStatus::Failed {
                     reason: "no secure session to recipient \
-                             (вызовите EstablishSecureSession)"
+                             (call EstablishSecureSession)"
                         .into(),
                 },
             },
@@ -7925,7 +7925,7 @@ async fn transmit_secure_lxmf<T: Transport>(
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: "ratchet encrypt: неожиданный action".into(),
+                    reason: "ratchet encrypt: unexpected action".into(),
                 },
             },
         );
@@ -9470,7 +9470,7 @@ async fn advance_sync_response<T: Transport>(
     let decoded = resp
         .response
         .as_deref()
-        .ok_or_else(|| "нода ответила пустым телом".to_string())
+        .ok_or_else(|| "node replied with an empty body".to_string())
         .and_then(|b| SyncResponse::decode(b).map_err(|e| e.to_string()));
     let parsed = match decoded {
         Ok(p) => p,
@@ -9505,7 +9505,10 @@ async fn advance_sync_response<T: Transport>(
                             return;
                         }
                         state.sync_links.remove(&link_id);
-                        emit(events_tx, fail("Link исчез до повторного запроса".into()));
+                        emit(
+                            events_tx,
+                            fail("Link vanished before the repeated request".into()),
+                        );
                         return;
                     }
                     Err(e) => warn!(error = %e,
@@ -9575,7 +9578,10 @@ async fn advance_sync_response<T: Transport>(
             let req = SyncRequest::want(my_dest, want);
             if !send_sync_request(link_id, &req, transport, clock, state).await {
                 state.sync_links.remove(&link_id);
-                emit(events_tx, fail("Link исчез до запроса тел".into()));
+                emit(
+                    events_tx,
+                    fail("Link vanished before the bodies request".into()),
+                );
                 return;
             }
             if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
@@ -9666,7 +9672,7 @@ async fn advance_sync_response<T: Transport>(
                 state.sync_links.remove(&link_id);
                 emit(
                     events_tx,
-                    fail("Link исчез до запроса следующей страницы".into()),
+                    fail("Link vanished before the next page request".into()),
                 );
                 return;
             }

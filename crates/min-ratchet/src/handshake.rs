@@ -93,7 +93,7 @@ impl HandshakeInitiator {
     /// `BUNDLE_REQUEST` to send to Bob.
     pub fn start(&mut self) -> Result<Vec<u8>, RatchetError> {
         if self.eph.is_some() {
-            return Err(RatchetError::Library("handshake уже начат".into()));
+            return Err(RatchetError::Library("handshake already started".into()));
         }
         let (eph, bundle) = initiator_start();
         self.eph = Some(eph);
@@ -109,13 +109,13 @@ impl HandshakeInitiator {
         let eph = self
             .eph
             .take()
-            .ok_or_else(|| RatchetError::Library("on_response без start".into()))?;
+            .ok_or_else(|| RatchetError::Library("on_response without start".into()))?;
         let hybrid = initiator_finish(eph, &response, HANDSHAKE_CONTEXT)?;
 
         let identity = self
             .identity
             .take()
-            .ok_or_else(|| RatchetError::Library("identity уже потреблена".into()))?;
+            .ok_or_else(|| RatchetError::Library("identity already consumed".into()))?;
         // PSK id was created by Bob — import the secret under the same id.
         let psk_handle = identity.import_external_psk(&psk_id_bytes, &hybrid[..])?;
 
@@ -163,7 +163,7 @@ impl HandshakeResponder {
         let identity_ref = self
             .identity
             .as_ref()
-            .ok_or_else(|| RatchetError::Library("identity уже потреблена".into()))?;
+            .ok_or_else(|| RatchetError::Library("identity already consumed".into()))?;
         let (initiator_dest_hash, bundle) = decode_bundle_request(msg)?;
         let (hybrid, response) = responder_complete(&bundle, HANDSHAKE_CONTEXT)?;
 
@@ -188,11 +188,11 @@ impl HandshakeResponder {
         let psk_id = self
             .psk_id
             .as_deref()
-            .ok_or_else(|| RatchetError::Library("on_welcome без on_bundle_request".into()))?;
+            .ok_or_else(|| RatchetError::Library("on_welcome without on_bundle_request".into()))?;
         let identity = self
             .identity
             .take()
-            .ok_or_else(|| RatchetError::Library("identity уже потреблена".into()))?;
+            .ok_or_else(|| RatchetError::Library("identity already consumed".into()))?;
         let session = Session::join_from_welcome_with_psk(identity, &welcome_bytes, psk_id)?;
         self.session = Some(session);
         Ok(())
@@ -225,14 +225,14 @@ fn decode_bundle_request(
 ) -> Result<([u8; INITIATOR_DEST_HASH_LEN], InitiatorBundle), RatchetError> {
     if msg.len() != BUNDLE_REQUEST_WIRE_LEN {
         return Err(codec_err(format!(
-            "BUNDLE_REQUEST: длина {} ≠ {}",
+            "BUNDLE_REQUEST: length {} ≠ {}",
             msg.len(),
             BUNDLE_REQUEST_WIRE_LEN
         )));
     }
     if msg[0] != HS_TYPE_BUNDLE_REQUEST {
         return Err(codec_err(format!(
-            "BUNDLE_REQUEST: ожидался subtype 0x{:02X}, получен 0x{:02X}",
+            "BUNDLE_REQUEST: expected subtype 0x{:02X}, got 0x{:02X}",
             HS_TYPE_BUNDLE_REQUEST, msg[0]
         )));
     }
@@ -259,11 +259,11 @@ fn decode_response_and_kp(
 ) -> Result<(ResponderResponse, Vec<u8>, Vec<u8>), RatchetError> {
     let min_len = 1 + PQXDH_RESPONSE_WIRE_LEN + 4 + 4;
     if msg.len() < min_len {
-        return Err(codec_err("RESPONSE_AND_KP: слишком короткое"));
+        return Err(codec_err("RESPONSE_AND_KP: too short"));
     }
     if msg[0] != HS_TYPE_RESPONSE_AND_KP {
         return Err(codec_err(format!(
-            "RESPONSE_AND_KP: ожидался subtype 0x{:02X}, получен 0x{:02X}",
+            "RESPONSE_AND_KP: expected subtype 0x{:02X}, got 0x{:02X}",
             HS_TYPE_RESPONSE_AND_KP, msg[0]
         )));
     }
@@ -274,14 +274,14 @@ fn decode_response_and_kp(
     let psk_start = psk_len_off + 4;
     let psk_end = psk_start + psk_len;
     if msg.len() < psk_end + 4 {
-        return Err(codec_err("RESPONSE_AND_KP: усечён psk_id"));
+        return Err(codec_err("RESPONSE_AND_KP: truncated psk_id"));
     }
     let psk_id_bytes = msg[psk_start..psk_end].to_vec();
     let kp_len = u32::from_be_bytes(msg[psk_end..psk_end + 4].try_into().unwrap()) as usize;
     let kp_start = psk_end + 4;
     if msg.len() != kp_start + kp_len {
         return Err(codec_err(format!(
-            "RESPONSE_AND_KP: общая длина {} ≠ {}",
+            "RESPONSE_AND_KP: total length {} ≠ {}",
             msg.len(),
             kp_start + kp_len
         )));
@@ -300,18 +300,18 @@ fn encode_welcome(welcome: &[u8]) -> Vec<u8> {
 
 fn decode_welcome(msg: &[u8]) -> Result<Vec<u8>, RatchetError> {
     if msg.len() < 5 {
-        return Err(codec_err("WELCOME: слишком короткое"));
+        return Err(codec_err("WELCOME: too short"));
     }
     if msg[0] != HS_TYPE_WELCOME {
         return Err(codec_err(format!(
-            "WELCOME: ожидался subtype 0x{:02X}, получен 0x{:02X}",
+            "WELCOME: expected subtype 0x{:02X}, got 0x{:02X}",
             HS_TYPE_WELCOME, msg[0]
         )));
     }
     let wlen = u32::from_be_bytes(msg[1..5].try_into().unwrap()) as usize;
     if msg.len() != 5 + wlen {
         return Err(codec_err(format!(
-            "WELCOME: общая длина {} ≠ {}",
+            "WELCOME: total length {} ≠ {}",
             msg.len(),
             5 + wlen
         )));

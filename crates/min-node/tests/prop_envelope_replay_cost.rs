@@ -104,7 +104,7 @@ fn a_replay_reaches_neither_the_stamp_nor_the_disk() {
 /// remainder of the entry is ordinary packet-processing cost, and it does not
 /// warrant a fix.
 #[test]
-#[ignore = "замер, только --release"]
+#[ignore = "measurement, --release only"]
 fn cost_of_a_replay_vs_parsing_it() {
     let store = Store::open_in_memory().expect("in-memory store");
     let envelope = paid_envelope();
@@ -137,7 +137,7 @@ fn cost_of_a_replay_vs_parsing_it() {
     println!("MEASURE replay ingest       p50 = {r:?}");
     println!("MEASURE parse_envelope_outer p50 = {p:?}");
     println!(
-        "MEASURE ratio = ×{:.0}; ns на байт злоумышленника = {:.1}",
+        "MEASURE ratio = ×{:.0}; ns per attacker byte = {:.1}",
         r.as_secs_f64() / p.as_secs_f64(),
         r.as_nanos() as f64 / envelope.len() as f64
     );
@@ -159,7 +159,7 @@ fn cost_of_a_replay_vs_parsing_it() {
     let total = r + pr;
     println!("MEASURE ProofPacket::build  p50 = {pr:?}");
     println!(
-        "MEASURE повтор целиком = {total:?}; всё вместе ×{:.0}; ns на байт = {:.1}",
+        "MEASURE whole replay = {total:?}; combined ×{:.0}; ns per byte = {:.1}",
         total.as_secs_f64() / p.as_secs_f64(),
         total.as_nanos() as f64 / envelope.len() as f64
     );

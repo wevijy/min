@@ -177,21 +177,21 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
         .sum();
     let markup = markup_bytes_for(declared, SDU);
 
-    println!("== достижимость произведения через живой узел ==");
+    println!("== reachability of the product via a live node ==");
     println!("MAX_RESPONDER_LINKS      : {MAX_RESPONDER_LINKS}");
-    println!("LR-флуд                  : {flood} ({MAX_RESPONDER_LINKS} + {EXTRA})");
-    println!("LP отправлено            : {}", *sent.lock().unwrap());
-    println!("вытеснений               : {evictions}");
-    println!("accept всего (счётчик)   : {accepted_total}");
-    println!("отказов (все причины)    : {refused_total}");
-    println!("живых Link'ов            : {live_links}");
-    println!("живых приёмников         : {live_receivers}");
+    println!("LR flood                 : {flood} ({MAX_RESPONDER_LINKS} + {EXTRA})");
+    println!("LP sent                  : {}", *sent.lock().unwrap());
+    println!("evictions                : {evictions}");
+    println!("accept total (counter)   : {accepted_total}");
+    println!("refused (all causes)     : {refused_total}");
+    println!("live Links               : {live_links}");
+    println!("live receivers           : {live_receivers}");
     println!(
-        "объявлено байт           : {declared} ({:.2} МиБ)",
+        "declared bytes           : {declared} ({:.2} MiB)",
         declared as f64 / 1048576.0
     );
     println!(
-        "разметка (формула)       : {markup} Б ({:.1} МиБ)",
+        "markup (formula)         : {markup} B ({:.1} MiB)",
         markup as f64 / 1048576.0
     );
 
@@ -340,13 +340,13 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
     let (with_level, with_declared, with_refused) = run_arm(CAP, true).await;
     let (without_level, without_declared, _without_refused) = run_arm(CAP, false).await;
 
-    println!("== кап держит и не течёт ==");
+    println!("== cap holds and does not leak ==");
     println!("cap                          : {CAP}");
-    println!("рука with_release  level     : {with_level}");
-    println!("рука with_release  живьём    : {with_declared}");
-    println!("рука with_release  отказов   : {with_refused}");
-    println!("рука without_release level   : {without_level}");
-    println!("рука without_release живьём  : {without_declared}");
+    println!("arm with_release  level     : {with_level}");
+    println!("arm with_release  live      : {with_declared}");
+    println!("arm with_release  refused   : {with_refused}");
+    println!("arm without_release level   : {without_level}");
+    println!("arm without_release live    : {without_declared}");
 
     // Production arm: the budget `level` is NOT above the cap (it is held by `can_admit`) and
     // matches the actual sum over the map — the incremental field has not diverged

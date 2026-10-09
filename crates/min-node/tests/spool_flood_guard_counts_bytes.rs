@@ -150,10 +150,10 @@ fn an_attachment_reaches_the_spool_whole() {
         "proof of execution: exactly the submitted messages landed in the spool"
     );
     let per_row = bytes / rows as usize;
-    println!("MEASURE вложение={ATTACHMENT} B × {MESSAGES} ⇒ строк={rows} байт={bytes}");
+    println!("MEASURE attachment={ATTACHMENT} B × {MESSAGES} ⇒ rows={rows} bytes={bytes}");
     println!(
-        "MEASURE байт на строку = {per_row}; при потолке в {MAX_SPOOL_ROWS_MIRROR} строк \
-         и БЕЗ байтовой оси это было бы {} МиБ",
+        "MEASURE bytes per row = {per_row}; at a cap of {MAX_SPOOL_ROWS_MIRROR} rows \
+         and WITHOUT the byte axis this would be {} MiB",
         per_row * MAX_SPOOL_ROWS_MIRROR as usize / (1024 * 1024)
     );
     assert!(
@@ -180,8 +180,8 @@ fn a_flood_of_attachments_is_bounded_in_bytes() {
     let rows = s.store.spool_count().expect("spool_count");
     let bytes = s.spool_bytes();
     println!(
-        "MEASURE поток {MESSAGES}×{ATTACHMENT} B ⇒ строк={rows} байт={bytes} \
-         ({} МиБ) при бюджете {} МиБ",
+        "MEASURE flow {MESSAGES}×{ATTACHMENT} B ⇒ rows={rows} bytes={bytes} \
+         ({} MiB) at budget {} MiB",
         bytes / (1024 * 1024),
         MAX_SPOOL_BYTES_MIRROR / (1024 * 1024)
     );
@@ -214,8 +214,8 @@ fn small_messages_still_get_the_whole_row_budget() {
     let rows = s.store.spool_count().expect("spool_count");
     let bytes = s.spool_bytes();
     println!(
-        "MEASURE голых DM подано={n} легло={rows} байт={bytes} \
-         ({} на строку)",
+        "MEASURE bare DMs sent={n} landed={rows} bytes={bytes} \
+         ({} per row)",
         bytes / rows.max(1) as usize
     );
     assert_eq!(

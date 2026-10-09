@@ -107,13 +107,13 @@ fn a_part_longer_than_the_sdu_never_reaches_a_slot() {
     let (declared, peak, refused) = run_scene(PARTS - 1);
     let retained = peak * OVERSIZE;
     println!(
-        "MEASURE подано part'ов={} по {OVERSIZE} B (SDU={SDU}); \
-         объявлено={declared} B, пик заполненных слотов={peak}, \
-         удержано={retained} B, отказов по длине={refused}",
+        "MEASURE parts sent={} of {OVERSIZE} B (SDU={SDU}); \
+         declared={declared} B, peak filled slots={peak}, \
+         retained={retained} B, refused by length={refused}",
         PARTS - 1
     );
     println!(
-        "MEASURE разрыв удержано/объявлено = ×{:.1} (до правки было ×146.4)",
+        "MEASURE retained/declared gap = ×{:.1} (before the fix it was ×146.4)",
         retained as f64 / declared.max(1) as f64
     );
     // Proof of execution: the arm asserts that the path RAN — every
@@ -176,7 +176,7 @@ fn the_same_scene_with_parts_of_exactly_sdu_fills_its_slots() {
         let (filled, _) = state.incoming_parts();
         peak = peak.max(filled);
     }
-    println!("MEASURE контрфакт: part ровно SDU={SDU} B ⇒ пик слотов={peak}");
+    println!("MEASURE counterfactual: part exactly SDU={SDU} B ⇒ peak slots={peak}");
     assert!(
         peak > 0,
         "the scene must work at a legal length — otherwise the previous arm \

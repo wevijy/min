@@ -44,7 +44,7 @@ fn compute_packet_hash_can_return_none_at_all() {
         None,
         "a truncated frame must yield None — otherwise the instrument cannot tell them apart"
     );
-    println!("положительный контроль: None получен на 2 входах из 2");
+    println!("positive control: None received on 2 of 2 inputs");
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn data_relay_corpus_never_unhashable() {
     }
 
     println!(
-        "Data: рассмотрено {} / разобралось {} / None {}",
+        "Data: examined {} / decoded {} / None {}",
         t.examined, t.parsed, t.none
     );
     assert!(
@@ -117,7 +117,7 @@ fn announce_relay_corpus_never_unhashable() {
         }
     }
     println!(
-        "Announce: рассмотрено {} / разобралось {} / None {}",
+        "Announce: examined {} / decoded {} / None {}",
         t.examined, t.parsed, t.none
     );
     assert!(
@@ -194,7 +194,7 @@ fn unhashable_stays_out_of_reach_of_any_real_frame() {
             shortest = shortest.min(relayed.len());
         }
     }
-    println!("порог {HASH_THRESHOLD_HEADER2}, кратчайший релеенный кадр {shortest} (из {examined} кандидатов)");
+    println!("threshold {HASH_THRESHOLD_HEADER2}, shortest relayed frame {shortest} (of {examined} candidates)");
     assert_eq!(
         shortest, SHORTEST_RELAYED_DATA,
         "the frame layout changed — the margin to the threshold is derived again"

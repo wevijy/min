@@ -100,8 +100,8 @@ fn a_flood_from_rotating_sources_does_not_burn_the_victims_originator_budget() {
         }
     }
     println!(
-        "MEASURE подделок подано={FORGERIES} принято лимитером={admitted} \
-         при бюджете автора {PER_ORIGINATOR_ANNOUNCE_CAPACITY} и \
+        "MEASURE forgeries sent={FORGERIES} admitted by limiter={admitted} \
+         with originator budget {PER_ORIGINATOR_ANNOUNCE_CAPACITY} and \
          per-neighbor 128"
     );
     assert_eq!(
@@ -118,13 +118,9 @@ fn a_flood_from_rotating_sources_does_not_burn_the_victims_originator_budget() {
     };
     let genuine = limiter.allow(honest_neighbour, victim(), now);
     println!(
-        "MEASURE честная визитка жертвы после потока: {} \
-         (окно {} с)",
-        if genuine {
-            "принята"
-        } else {
-            "ДРОПНУТА"
-        },
+        "MEASURE victim's honest card after the flood: {} \
+         (window {} s)",
+        if genuine { "accepted" } else { "DROPPED" },
         PER_SOURCE_ANNOUNCE_WINDOW.as_secs()
     );
     assert!(
@@ -177,8 +173,8 @@ fn rotating_the_source_never_hits_the_per_neighbour_cap() {
     }
 
     println!(
-        "MEASURE 300 визиток: источник фиксирован ⇒ принято {admitted_fixed}; \
-         источник меняется ⇒ принято {admitted_rotating}"
+        "MEASURE 300 cards: source fixed ⇒ accepted {admitted_fixed}; \
+         source rotating ⇒ accepted {admitted_rotating}"
     );
     assert_eq!(
         admitted_fixed, 128,

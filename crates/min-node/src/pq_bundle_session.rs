@@ -1051,19 +1051,19 @@ pub fn bind_verified_intro_card(
 ) -> Result<IntroCardBound, IntroCardError> {
     if raw.len() < INTRO_CARD_FIXED_LEN {
         return Err(IntroCardError::Malformed(format!(
-            "визитка короче {INTRO_CARD_FIXED_LEN} Б (получено {})",
+            "intro card shorter than {INTRO_CARD_FIXED_LEN} B (got {})",
             raw.len()
         )));
     }
     if raw[0] != INTRO_CARD_MAGIC {
         return Err(IntroCardError::Malformed(format!(
-            "чужой magic 0x{:02x}",
+            "foreign magic 0x{:02x}",
             raw[0]
         )));
     }
     if raw[1] != INTRO_CARD_VER {
         return Err(IntroCardError::Malformed(format!(
-            "версия {} не поддерживается",
+            "version {} is not supported",
             raw[1]
         )));
     }
@@ -1074,7 +1074,7 @@ pub fn bind_verified_intro_card(
     cur += ADDRESS_LEN;
 
     let core = PublicIdentity::from_bytes(&raw[cur..cur + min_identity::CORE_PUBLIC_LEN])
-        .map_err(|e| IntroCardError::Malformed(format!("core-ключи: {e}")))?;
+        .map_err(|e| IntroCardError::Malformed(format!("core keys: {e}")))?;
     cur += min_identity::CORE_PUBLIC_LEN;
 
     let part_a_raw = &raw[cur..cur + PQ_BUNDLE_PART_A_WIRE_LEN];
@@ -1086,12 +1086,12 @@ pub fn bind_verified_intro_card(
     cur += 1;
     if raw.len() != cur + name_len {
         return Err(IntroCardError::Malformed(format!(
-            "хвост имени {name_len} Б не сходится с длиной визитки {}",
+            "name tail {name_len} B does not match intro card length {}",
             raw.len()
         )));
     }
     let display_name = String::from_utf8(raw[cur..cur + name_len].to_vec())
-        .map_err(|e| IntroCardError::Malformed(format!("имя не UTF-8: {e}")))?;
+        .map_err(|e| IntroCardError::Malformed(format!("name is not UTF-8: {e}")))?;
 
     let part_a = PqBundlePartA::from_bytes(part_a_raw).map_err(IntroCardError::Verify)?;
     let bound = part_a

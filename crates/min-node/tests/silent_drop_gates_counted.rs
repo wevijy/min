@@ -337,7 +337,7 @@ async fn relay_hop_limit_is_counted() {
     // executed at all, the address gate is still executed. This is what distinguishes
     // "the counter counts the hop gate" from "the counter counts every Data packet".
     let off = gate_delta(TransportMode::Off, vec![data_to_stranger(128)]).await;
-    println!("relay_hop_limit (mode=Off, контрфакт): {off:?}");
+    println!("relay_hop_limit (mode=Off, counterfactual): {off:?}");
     assert_eq!(
         (off.relay_hop_limit, off.not_our_dest),
         (0, 1),

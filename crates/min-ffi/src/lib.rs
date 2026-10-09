@@ -491,7 +491,7 @@ async fn connect_tcp_peer(
         probe.close().await.ok();
         verified.map_err(|e| {
             FfiError::Transport(format!(
-                "узел не подтверждён: dest_hash {} из ссылки не ответил за \
+                "node not confirmed: dest_hash {} from link did not reply within \
                  {NODE_ID_VERIFY_TIMEOUT:?}: {e}",
                 hex::encode(expect)
             ))
@@ -3632,7 +3632,7 @@ impl NodeApi {
         // SEC-9: dek_unlocked() — a short Mutex lock; locked ⇒ DekLocked.
         let dek = self
             .dek_unlocked()?
-            .ok_or_else(|| FfiError::Identity("sealed mnemonic, но DEK не предоставлен".into()))?;
+            .ok_or_else(|| FfiError::Identity("sealed mnemonic, but DEK not provided".into()))?;
         let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
         let entropy_bytes = unseal_file(
             &path,
@@ -4801,7 +4801,7 @@ impl NodeApi {
 
         if wifi {
             let device = device.as_deref().ok_or_else(|| {
-                FfiError::InvalidArgument("start_combined: wifi=true требует device".into())
+                FfiError::InvalidArgument("start_combined: wifi=true requires device".into())
             })?;
             let (own_addr, ifindex) = find_link_local(device)
                 .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
@@ -4836,7 +4836,7 @@ impl NodeApi {
 
         if ifaces.is_empty() {
             return Err(FfiError::InvalidArgument(
-                "start_combined: не выбран ни один транспорт".into(),
+                "start_combined: no transport selected".into(),
             ));
         }
 
@@ -6336,7 +6336,7 @@ impl NodeApi {
         let buf = std::fs::read(path).map_err(|e| FfiError::Io(e.to_string()))?;
         if at_rest::is_sealed(&buf) {
             let dek = dek_opt.as_ref().ok_or_else(|| {
-                FfiError::Identity("identity sealed, но DEK не предоставлен".into())
+                FfiError::Identity("identity sealed, but DEK not provided".into())
             })?;
             let bytes = unseal_file(path, &buf, dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE)?;
             let arr = <[u8; 64]>::try_from(bytes.as_slice()).map_err(|_| {
