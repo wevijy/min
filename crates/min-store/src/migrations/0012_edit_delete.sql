@@ -1,25 +1,25 @@
--- min-store schema v12: MSGR-EDITDEL — edit + delete сообщений (Batch A).
+-- min-store schema v12: MSGR-EDITDEL — edit + delete of messages (Batch A).
 --
--- Author может редактировать/удалять свои отправленные сообщения; в outbox
--- (своя копия) и в inbox получателя (зеркало) идёт apply через meta-msg
--- min:edit_t/_c (pair) или min:del_t (single) — паттерн MSGR-REACT.
+-- The author may edit or delete their own sent messages; in outbox
+-- (their own copy) and in the recipient's inbox (mirror) the change is applied via meta-msg
+-- min:edit_t/_c (pair) or min:del_t (single) — the MSGR-REACT pattern.
 --
--- Колонки direction-relative (одинаковые имена на обеих таблицах):
---   - edit_at_ms       — wallclock когда был apply edit (LWW tie-breaker)
---   - edit_content     — UTF-8 текст после edit (NULL = «не редактировалось»);
---                        UPDATE прежней `content`-колонки бы потерял оригинал;
---                        отдельная колонка ⇒ UI может показать «(ред.)» лейбл
---                        без второго round-trip к диску за оригиналом.
---   - deleted_at_ms    — wallclock когда был apply delete (NOT NULL ⇒ удалено).
---                        Сама row остаётся (для UI «удалено» placeholder и
---                        proof-history); `content` НЕ затирается (carry — можно
---                        сделать tombstone-wipe позже).
+-- Columns are direction-relative (identical names in both tables):
+--   - edit_at_ms       — wallclock when the edit was applied (LWW tie-breaker)
+--   - edit_content     — UTF-8 text after the edit (NULL = "not edited");
+--                        an UPDATE of the prior `content` column would lose the original;
+--                        a separate column ⇒ the UI can show an "(edited)" label
+--                        without a second round-trip to disk for the original.
+--   - deleted_at_ms    — wallclock when the delete was applied (NOT NULL ⇒ deleted).
+--                        The row itself stays (for the UI "deleted" placeholder and
+--                        proof history); `content` is NOT wiped (carry — a tombstone wipe can be
+--                        done later).
 --
--- LWW (last-writer-wins) tie-breaker: edit_at_ms / deleted_at_ms монотонно
--- возрастают; setter принимает только >= существующего. Запоздалая
--- ретрансмиссия (older edit) → no-op.
+-- LWW (last-writer-wins) tie-breaker: edit_at_ms / deleted_at_ms increase monotonically;
+-- the setter accepts only values >= the existing one. A late
+-- retransmission (older edit) → no-op.
 --
--- Edit на deleted-row → no-op (deleted state final).
+-- An edit on a deleted row → no-op (deleted state is final).
 
 ALTER TABLE inbox  ADD COLUMN edit_at_ms     INTEGER;
 ALTER TABLE inbox  ADD COLUMN edit_content   BLOB;

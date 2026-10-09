@@ -1,29 +1,29 @@
--- min-store schema v25: `F4-PREJOIN-STATE-NOT-PERSISTED` — снимок pre-join
--- состояния `GroupRegistry` (всё, что происходит ДО вступления в группу).
+-- min-store schema v25: `F4-PREJOIN-STATE-NOT-PERSISTED` — snapshot of the pre-join
+-- state of `GroupRegistry` (everything that happens BEFORE joining a group).
 --
--- Зачем. Вступившие группы рестарт переживают (`mls_groups` + v14), а pre-join
--- состояние жило только в RAM. Дороже всех singleton-`Identity`: в её
--- openmls-провайдере оседают **приватные init-key** всех выданных нами
--- KeyPackage'ей. Отдал KeyPackage → рестарт → приехавший Welcome не
--- декодируется («No matching key package was found in the key store»), и
--- приглашение умирает МОЛЧА — приглашающий уже провернул epoch и считает нас
--- членом. Замер до правки: `prejoin_persist.rs` падал ровно так.
+-- Why. Groups that were joined survive a restart (`mls_groups` + v14), but the pre-join
+-- state lived only in RAM. It is more costly than the singleton `Identity`: its
+-- openmls provider holds the **private init keys** of all the
+-- KeyPackages we issued. KeyPackage given out → restart → an arriving Welcome does not
+-- decode ("No matching key package was found in the key store"), and
+-- the invitation dies SILENTLY — the inviter has already advanced the epoch and counts us
+-- as a member. Measurement before the fix: `prejoin_persist.rs` failed exactly that way.
 --
--- Почему отдельная таблица, а не строка в `mls_state`. `mls_state`
--- сканируется `mls_state_find_by_marker` по 24-байтному маркеру из
--- НЕаутентифицированного LinkRequest (см. `0024`). Класть туда строку с
--- другой семантикой значило бы подмешивать её в этот lookup; своя таблица —
--- одна строка на identity и ноль пересечений.
+-- Why a separate table rather than a row in `mls_state`. `mls_state`
+-- is scanned by `mls_state_find_by_marker` on the 24-byte marker from
+-- an UNAUTHENTICATED LinkRequest (see `0024`). Putting a row with
+-- different semantics there would mix it into that lookup; a table of its own is
+-- one row per identity and zero overlaps.
 --
--- `blob` — sealed под Tier-2 device-DEK с собственным HKDF-доменом
--- `min-group-prejoin-v1` (изоляция от `min-ratchet-state-v1` и
--- `min-ratchet-group-state-v1`: извлечённый blob нельзя подставить как снимок
--- другого слоя). `version` — monotonic, как у `mls_state`: снимок пишется
--- write-through после каждой операции, порождающей приватный материал.
+-- `blob` — sealed under the Tier-2 device-DEK with its own HKDF domain
+-- `min-group-prejoin-v1` (isolated from `min-ratchet-state-v1` and
+-- `min-ratchet-group-state-v1`: an extracted blob cannot be substituted as a snapshot
+-- of another layer). `version` is monotonic, as in `mls_state`: the snapshot is written
+-- write-through after every operation that produces private material.
 --
--- Запертый DEK (`SEC-9`) на записи даёт `Err(Locked)`, и это НЕ ошибка
--- вызывающего: RAM остаётся авторитетным источником, персистентность —
--- best-effort. См. `GroupRegistry::persist_prejoin` (fail-soft).
+-- A locked DEK (`SEC-9`) on write yields `Err(Locked)`, and this is NOT an error
+-- of the caller: RAM remains the authoritative source, and persistence is
+-- best-effort. See `GroupRegistry::persist_prejoin` (fail-soft).
 CREATE TABLE IF NOT EXISTS group_prejoin (
     credential_pk BLOB PRIMARY KEY,
     blob          BLOB    NOT NULL,
