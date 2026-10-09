@@ -19,7 +19,7 @@ as superseded — read the banner first; it names what replaced the claim.
 Every change must pass, at the final commit:
 
 ```bash
-scripts/gate.sh rust     # fmt, mod check, SPDX, task files, secret scan, clippy -D warnings, test --workspace
+scripts/gate.sh rust     # fmt, mod check, SPDX, task files, licenses, secret scan, clippy -D warnings, test --workspace
 ```
 
 That one script is what a hook runs and what CI will run once CI exists —
@@ -37,19 +37,17 @@ The secret scan needs `gitleaks` installed; without it the gate fails.
 
 `pre-commit` runs `scripts/gate.sh fast`: formatting of staged files, a check
 that every `mod X;` has its file **in the git index**, SPDX headers, task
-files, and a gitleaks scan of the staged diff. None of it compiles anything —
+files, license inventory, and a gitleaks scan of the staged diff. None of it compiles anything —
 about 2.6 seconds. The
 module check exists because this project commits with explicit paths (the git
 index is shared by everyone working in the same tree), and `git commit -- <path>` will happily
 leave a newly created file untracked — a module declaration then builds fine
-on your disk and breaks every fresh clone. It has happened. `pre-push` runs the full Rust gate; while the project has no remote that hook
-is dormant, so run `scripts/gate.sh rust` yourself before calling work done.
+on your disk and breaks every fresh clone. It has happened. `pre-push` runs the full Rust gate and then the supply-chain audit
+(`gate.sh supply`); while the project has no remote that hook is dormant, so run `scripts/gate.sh rust` yourself before calling work done.
 Whether the remote exists is stated once, in `ROADMAP.md`, and re-checked with
 `git remote -v` — not asserted again here.
 
-The stages are, explicitly:
-
-The whole workspace specifically — `cargo nextest run --workspace` plus
+The test stage runs the whole workspace — `cargo nextest run --workspace` plus
 doctests, which the gate runs (install `cargo-nextest`) — not `cargo check`,
 and not `cargo test -p <crate>`. A narrow run has repeatedly missed breakage in
 crates that merely consume a changed signature. If you touch a `pub`
