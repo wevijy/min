@@ -50,8 +50,8 @@ fun SettingsScreen(
 ) {
     val ctx = LocalContext.current
     val name = MinApp.from(ctx).activeIdentity ?: "—"
-    // Единица 16: своё фото — те же байты, что уезжают пиру. Читается на
-    // каждой перекомпозиции: с экрана профиля возвращаются уже с новым.
+    // Unit 16: my own photo — the same bytes that go to the peer. It is read on
+    // every recomposition: they come back from the profile screen already with the new one.
     // TASK-213: the photo lives in sealed prefs — unsealing is a Keystore
     // call, so it is read off the main thread.
     val myPhoto by produceState<ByteArray?>(null, name) {

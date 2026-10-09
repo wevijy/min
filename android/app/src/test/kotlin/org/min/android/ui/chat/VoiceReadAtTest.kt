@@ -6,12 +6,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE` — арифметика чтения из памяти.
+ * `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE` — the arithmetic of reading from memory.
  *
- * Плеер больше не пишет расшифрованное тело в `cacheDir`; вместо файла
- * `MediaPlayer` читает `MediaDataSource`. Сам источник — Android-класс и в
- * plain-JVM не создаётся, поэтому проверяется вынесенная из него функция
- * границ: её ошибка тихая (плеер просто «не играет»).
+ * The player no longer writes the decrypted body to `cacheDir`; instead of a file
+ * `MediaPlayer` reads a `MediaDataSource`. The source itself is an Android class and is not
+ * created on plain JVM, so the function extracted from it is checked — the boundary
+ * logic: its error is silent (the player simply "does not play").
  */
 class VoiceReadAtTest {
 
@@ -40,8 +40,8 @@ class VoiceReadAtTest {
 
     @Test
     fun end_of_stream_is_minus_one_not_zero() {
-        // Контракт MediaDataSource: 0 значит «сейчас нечего», −1 — конец.
-        // Перепутать их = плеер зависает вместо завершения.
+        // The MediaDataSource contract: 0 means "nothing right now", −1 means the end.
+        // Confusing them = the player hangs instead of finishing.
         assertEquals(-1, voiceReadAt(data, data.size.toLong(), ByteArray(4), 0, 4))
         assertEquals(-1, voiceReadAt(data, 1_000, ByteArray(4), 0, 4))
         assertEquals(-1, voiceReadAt(data, -1, ByteArray(4), 0, 4))
@@ -52,7 +52,7 @@ class VoiceReadAtTest {
         val buf = ByteArray(6) { -1 }
         assertEquals(3, voiceReadAt(data, 0, buf, 2, 3))
         assertArrayEquals(byteArrayOf(-1, -1, 0, 1, 2, -1), buf)
-        // Просят больше, чем осталось места в буфере — режем по буферу.
+        // They ask for more than the buffer has room for — we cut to the buffer.
         val tight = ByteArray(4)
         assertEquals(2, voiceReadAt(data, 0, tight, 2, 10))
         assertArrayEquals(byteArrayOf(0, 0, 0, 1), tight)

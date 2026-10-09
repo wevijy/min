@@ -6,8 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Регресс-сеть для watchdog-backoff ([MinService.backoffDelayMs]) — самого
- * рискового нового кода M3. Проверяет экспоненту, потолок и монотонность.
+ * A regression net for the watchdog backoff ([MinService.backoffDelayMs]) — the most
+ * risky new code of M3. It checks the exponent, the ceiling and the monotonicity.
  */
 class BackoffTest {
 
@@ -26,7 +26,7 @@ class BackoffTest {
 
     @Test
     fun caps_at_sixty_seconds() {
-        // 1000<<6 = 64000 → потолок 60000; дальше не растёт.
+        // 1000<<6 = 64000 → the ceiling 60000; it does not grow further.
         assertEquals(60_000L, MinService.backoffDelayMs(7))
         assertEquals(60_000L, MinService.backoffDelayMs(20))
     }

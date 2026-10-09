@@ -6,10 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * MSGR-NOTIFY N3: per-sender счётная логика «пропущено N от кого».
- * Honest boundary — Android-постинг нотификации на эмуляторе без
- * mesh-peer не воспроизвести; детерминированный счётчик верифицируем
- * здесь.
+ * MSGR-NOTIFY N3: per-sender counting logic "N missed from whom".
+ * Honest boundary — the Android notification posting cannot be reproduced on the emulator
+ * without a mesh peer; the deterministic counter is verifiable
+ * here.
  */
 class MissedTrackerTest {
 
@@ -36,7 +36,7 @@ class MissedTrackerTest {
         t.record("bob")
         t.record("alice")
         t.record("bob")
-        // Порядок строк InboxStyle стабилен = порядок первого появления.
+        // The order of InboxStyle rows is stable = the order of first appearance.
         assertEquals(listOf("bob", "alice"), t.bySender().keys.toList())
     }
 
@@ -48,7 +48,7 @@ class MissedTrackerTest {
         t.reset()
         assertEquals(0, t.total())
         assertTrue(t.bySender().isEmpty())
-        t.record("carol") // после возврата в фон считаем заново
+        t.record("carol") // after returning to the background, we count again
         assertEquals(1, t.total())
         assertEquals(mapOf("carol" to 1), t.bySender())
     }
@@ -68,8 +68,8 @@ class MissedTrackerTest {
         val snap = t.bySender()
         t.record("alice")
         t.record("bob")
-        // Снимок не должен «жить» (конкурентная запись из event-loop
-        // во время построения нотификации не должна корраптить отрисовку).
+        // A snapshot must not "live" (a concurrent write from the event loop
+        // during the building of the notification must not corrupt the rendering).
         assertEquals(mapOf("alice" to 1), snap)
     }
 }
