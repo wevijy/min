@@ -62,7 +62,7 @@ def main() -> int:
         print(f"FAIL decrypt: expected={plaintext!r} got={decrypted!r}", file=sys.stderr)
         return 1
     print(f"OK   Rust DataPacket → Python decrypt: {decrypted!r}")
-    print("OK: e2e stack Rust→Python через LXMF wire-format, Token encryption, DataPacket header")
+    print("OK: e2e stack Rust→Python via LXMF wire-format, Token encryption, DataPacket header")
     return 0
 
 

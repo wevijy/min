@@ -73,7 +73,7 @@ def main() -> int:
         return 1
     print(f"OK   Python encrypt → Rust decrypt: {decoded_b!r}")
 
-    print("OK: Token-шифрование Rust↔Python wire-compat")
+    print("OK: Token encryption Rust↔Python wire-compat")
     return 0
 
 

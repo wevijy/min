@@ -44,7 +44,7 @@ def load_run(run_dir: Path) -> dict | None:
     """One dataframe row from a run's summary.json (None — no file)."""
     summary_path = run_dir / "summary.json"
     if not summary_path.is_file():
-        print(f"warn: {summary_path} нет — пропуск", file=sys.stderr)
+        print(f"warn: {summary_path} missing — skipped", file=sys.stderr)
         return None
     summary = json.loads(summary_path.read_text())
     e2e = summary.get("e2e") or {}
@@ -89,9 +89,9 @@ def style_axis(ax: plt.Axes) -> None:
 # when the picture is forwarded without context.
 CAMPAIGN_PANELS = (
     ("e2e.delivery_ratio", "e2e delivery ratio", BLUE, False),
-    ("e2e.p95_ms", "e2e p95, ms (log) — не цитировать", AQUA, True),
-    ("medium.busy_mean", "занятость эфира", MUTED, False),
-    ("medium.announce_share_pct", "эфир под announce, %", CRIT, False),
+    ("e2e.p95_ms", "e2e p95, ms (log) — do not quote", AQUA, True),
+    ("medium.busy_mean", "air occupancy", MUTED, False),
+    ("medium.announce_share_pct", "airtime under announce, %", CRIT, False),
 )
 
 
@@ -100,32 +100,32 @@ def plot_campaign(campaign_path: Path, out: Path) -> int:
     campaign = json.loads(campaign_path.read_text())
     points = campaign["points"]
     if not points:
-        print("error: в кампании нет точек", file=sys.stderr)
+        print("error: the campaign has no points", file=sys.stderr)
         return 1
 
-    labels = [p.get("value") or "базовый" for p in points]
+    labels = [p.get("value") or "base" for p in points]
     try:
         xs = [float(v) for v in labels]
         numeric = True
     except ValueError:
         xs, numeric = list(range(len(labels))), False
 
-    sweep = campaign.get("sweep_key") or "прогон"
+    sweep = campaign.get("sweep_key") or "run"
     seeds = len(campaign.get("seeds", []))
     table = pd.DataFrame(
         [
-            {"точка": label, **{k: p["stats"].get(k, {}).get("median") for k, *_ in CAMPAIGN_PANELS}}
+            {"point": label, **{k: p["stats"].get(k, {}).get("median") for k, *_ in CAMPAIGN_PANELS}}
             for label, p in zip(labels, points)
         ]
     )
-    print(f"кампания {campaign['scenario']}: {sweep} × {seeds} seed(ов)")
+    print(f"campaign {campaign['scenario']}: {sweep} × {seeds} seed(s)")
     print(table.to_string(index=False))
 
     fig, axes = plt.subplots(1, len(CAMPAIGN_PANELS), figsize=(17, 3.8), dpi=140)
     for ax, (key, title, color, logy) in zip(axes, CAMPAIGN_PANELS):
         stats = [p["stats"].get(key) for p in points]
         if not any(stats):
-            ax.set_title(f"{title}\n(нет данных)", fontsize=10)
+            ax.set_title(f"{title}\n(no data)", fontsize=10)
             style_axis(ax)
             continue
         med = [s["median"] if s else None for s in stats]
@@ -155,8 +155,8 @@ def plot_campaign(campaign_path: Path, out: Path) -> int:
             ax.set_xticks(xs, labels, rotation=20, ha="right")
     axes[0].set_ylim(0, 1.05)
     fig.suptitle(
-        f"{campaign['scenario']}: медиана, лента p25..p75, светлая — min..max "
-        f"({seeds} seed(ов) на точку)",
+        f"{campaign['scenario']}: median, band p25..p75, light — min..max "
+        f"({seeds} seed(s) per point)",
         fontsize=10,
         color=MUTED,
     )
@@ -168,30 +168,30 @@ def plot_campaign(campaign_path: Path, out: Path) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_dirs", nargs="*", type=Path, help="директории с summary.json")
+    parser.add_argument("run_dirs", nargs="*", type=Path, help="directories with summary.json")
     parser.add_argument(
         "--campaign",
         type=Path,
-        help="campaign.json (run_campaign): кривая развёртки с разбросом по seed'ам",
+        help="campaign.json (run_campaign): sweep curve with spread over seeds",
     )
-    parser.add_argument("--out", type=Path, default=Path("sim-plots.png"), help="выходной PNG")
+    parser.add_argument("--out", type=Path, default=Path("sim-plots.png"), help="output PNG")
     parser.add_argument(
         "--x-regex",
-        help="regex с одной capture-группой: числовая ось X из имени директории "
-        "(например 'loss([0-9.]+)'); сид-реплики одного X агрегируются "
-        "(линия = медиана, лента = min..max)",
+        help="regex with one capture group: numeric X axis from the directory name "
+        "(e.g. 'loss([0-9.]+)'); seed replicas of one X are aggregated "
+        "(line = median, band = min..max)",
     )
     args = parser.parse_args()
 
     if args.campaign:
         return plot_campaign(args.campaign, args.out)
     if not args.run_dirs:
-        print("error: нужны run-директории или --campaign", file=sys.stderr)
+        print("error: run directories or --campaign required", file=sys.stderr)
         return 1
 
     rows = [row for d in args.run_dirs if (row := load_run(d)) is not None]
     if not rows:
-        print("error: ни одного summary.json", file=sys.stderr)
+        print("error: no summary.json at all", file=sys.stderr)
         return 1
     frame = pd.DataFrame(rows)
     print(frame.to_string(index=False))
@@ -207,7 +207,7 @@ def main() -> int:
         missing = frame["x"].isna()
         if missing.any():
             for run in frame.loc[missing, "run"]:
-                print(f"warn: --x-regex не совпал с {run} — пропуск", file=sys.stderr)
+                print(f"warn: --x-regex did not match {run} — skipped", file=sys.stderr)
             frame = frame[~missing]
         total = frame["pkt_delivered"] + frame["pkt_lost"]
         frame["loss_share"] = (frame["pkt_lost"] / total.where(total > 0)).fillna(0.0)
@@ -216,8 +216,8 @@ def main() -> int:
         fig, axes = plt.subplots(1, 3, figsize=(13, 3.8), dpi=140)
         panels = (
             (axes[0], "delivery_ratio", BLUE, "e2e delivery ratio"),
-            (axes[1], "p95_ms", AQUA, "e2e p95, ms — не цитировать"),
-            (axes[2], "loss_share", CRIT, "доля потерянных пакетов (wire)"),
+            (axes[1], "p95_ms", AQUA, "e2e p95, ms — do not quote"),
+            (axes[2], "loss_share", CRIT, "share of lost packets (wire)"),
         )
         for ax, col, color, title in panels:
             med = grouped[col].median()
@@ -247,7 +247,7 @@ def main() -> int:
     for col, color, label in (("p50_ms", BLUE, "p50"), ("p95_ms", AQUA, "p95")):
         if frame[col].notna().any():
             ax.plot(x, frame[col], color=color, linewidth=2, marker="o", markersize=6, label=label)
-    ax.set_title("e2e latency, ms — p95 не цитировать", fontsize=10)
+    ax.set_title("e2e latency, ms — do not quote p95", fontsize=10)
     ax.legend(frameon=False, fontsize=9)
     style_axis(ax)
 
@@ -255,7 +255,7 @@ def main() -> int:
     total = frame["pkt_delivered"] + frame["pkt_lost"]
     loss_share = (frame["pkt_lost"] / total.where(total > 0)).fillna(0.0)
     ax.plot(x, loss_share, color=CRIT, linewidth=2, marker="o", markersize=6)
-    ax.set_title("доля потерянных пакетов (wire)", fontsize=10)
+    ax.set_title("share of lost packets (wire)", fontsize=10)
     ax.set_ylim(bottom=0)
     style_axis(ax)
 

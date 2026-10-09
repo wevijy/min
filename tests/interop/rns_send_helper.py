@@ -40,8 +40,8 @@ def write_config(cfg_dir: str, rnsd_host: str, rnsd_port: int) -> None:
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--rnsd", required=True)
-    p.add_argument("--to-dest", required=True, help="hex destination_hash recipient'а")
-    p.add_argument("--to-pub", required=True, help="hex 64-byte public key recipient'а")
+    p.add_argument("--to-dest", required=True, help="hex destination_hash of the recipient")
+    p.add_argument("--to-pub", required=True, help="hex 64-byte public key of the recipient")
     p.add_argument("--text", required=True)
     p.add_argument("--wait", type=float, default=8.0)
     args = p.parse_args()

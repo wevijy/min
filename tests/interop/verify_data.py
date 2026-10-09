@@ -65,7 +65,7 @@ def main() -> int:
             return 1
         print(f"OK   app={app} aspects={aspects} plain_len={len(plaintext)} → roundtrip")
 
-    print("OK: DataPacket cross-decrypt Rust→Python байт-в-байт plaintext совпадает")
+    print("OK: DataPacket cross-decrypt Rust→Python, plaintext matches byte for byte")
     return 0
 
 

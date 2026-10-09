@@ -79,7 +79,7 @@ def main() -> int:
         return 1
 
     print(f"link_id: {rust_link_id.hex()} (16 bytes)")
-    print("OK: LR wire-bytes и link_id совпадают с reference RNS 1.2.5")
+    print("OK: LR wire bytes and link_id match reference RNS 1.2.5")
     return 0
 
 

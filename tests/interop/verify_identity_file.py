@@ -42,7 +42,7 @@ def main() -> int:
         print("FAIL: hash mismatch", file=sys.stderr)
         return 1
 
-    print("OK: identity-файл readable RNS, hash совпадает")
+    print("OK: identity file readable by RNS, hash matches")
     return 0
 
 
