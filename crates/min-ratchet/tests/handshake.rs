@@ -36,7 +36,7 @@ fn full_handshake_via_bytes_then_app_round_trip() {
     let (got_alice_dest, response_kp) = bob.on_bundle_request(&bundle_req).expect("bob processes");
     assert_eq!(
         got_alice_dest, alice_dest,
-        "initiator_lxmf_dest_hash байт-в-байт пробрасывается caller'у"
+        "initiator_lxmf_dest_hash is passed to the caller byte-for-byte"
     );
 
     // Alice local: process response → register PSK → create_group → add_member → welcome
@@ -70,7 +70,7 @@ fn handshake_rejects_wrong_subtype() {
     bundle_req[0] = 0xFF;
     assert!(
         bob.on_bundle_request(&bundle_req).is_err(),
-        "subtype 0xFF в BUNDLE_REQUEST должен отвергаться"
+        "subtype 0xFF in BUNDLE_REQUEST must be rejected"
     );
 }
 
@@ -103,7 +103,7 @@ fn tampered_response_breaks_handshake() {
     let alice_result = alice.on_response(&response_kp);
     assert!(
         alice_result.is_err(),
-        "tampered response должен ломать handshake"
+        "tampered response must break the handshake"
     );
 }
 
@@ -112,7 +112,7 @@ fn double_start_rejected() {
     let (alice_id, _bob_id, alice_dest) = make_identities();
     let mut alice = HandshakeInitiator::new(alice_id, alice_dest);
     alice.start().expect("first start");
-    assert!(alice.start().is_err(), "повторный start запрещён");
+    assert!(alice.start().is_err(), "repeated start is forbidden");
 }
 
 #[test]
@@ -146,14 +146,14 @@ fn other_member_credential_matches_peer_ed25519() {
             .other_member_credential()
             .expect("alice sees bob"),
         bob_pub_ed25519,
-        "alice видит Ed25519 Bob'а"
+        "alice sees Bob's Ed25519"
     );
     assert_eq!(
         bob_session
             .other_member_credential()
             .expect("bob sees alice"),
         alice_pub_ed25519,
-        "bob видит Ed25519 Alice'ы"
+        "bob sees Alice's Ed25519"
     );
 }
 

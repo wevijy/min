@@ -42,10 +42,7 @@ fn resource_adv_anchors_match_pinned_consts() {
 fn resource_adv_wire_golden_byte_exact() {
     let root: Value = serde_json::from_str(V).expect("resource_vectors.json parse");
     let vectors = root["wire"].as_array().expect("wire array");
-    assert!(
-        !vectors.is_empty(),
-        "пустой golden — генератор не отработал"
-    );
+    assert!(!vectors.is_empty(), "empty golden — generator did not run");
 
     for v in vectors {
         let name = v["name"].as_str().unwrap();
@@ -69,7 +66,7 @@ fn resource_adv_wire_golden_byte_exact() {
         assert_eq!(
             hex::encode(&got),
             hex::encode(&golden),
-            "vector '{name}' (seg={segment}): pack НЕ byte-exact vs python-rns"
+            "vector '{name}' (seg={segment}): pack NOT byte-exact vs python-rns"
         );
 
         // unpack(golden): n=full, m=segment slice. Scalars/bytes
@@ -91,7 +88,7 @@ fn resource_adv_wire_golden_byte_exact() {
             assert_eq!(
                 hex::encode(back.pack(0)),
                 hex::encode(&golden),
-                "{name}: unpack→pack(0) НЕ восстановил golden"
+                "{name}: unpack→pack(0) did NOT restore the golden"
             );
         } else {
             // Multi-segment: m = exactly the slice of this segment.
@@ -99,7 +96,7 @@ fn resource_adv_wire_golden_byte_exact() {
             let start = segment * hml;
             let end = ((segment + 1) * hml).min(back.n as usize);
             let expect_len = end.saturating_sub(start) * min_packet::MAPHASH_LEN;
-            assert_eq!(back.m.len(), expect_len, "{name}: сегмент m-срез длина");
+            assert_eq!(back.m.len(), expect_len, "{name}: segment m-slice length");
         }
     }
 }
@@ -132,7 +129,7 @@ fn resource_adv_flags_golden_byte_exact() {
         assert_eq!(
             f as u64,
             v["f"].as_u64().unwrap(),
-            "vector '{name}': flag-byte composition НЕ совпал с python-rns"
+            "vector '{name}': flag-byte composition did NOT match python-rns"
         );
         assert_eq!(u, v["u"].as_bool().unwrap(), "{name}: u-derive");
         assert_eq!(p, v["p"].as_bool().unwrap(), "{name}: p-derive");
@@ -157,7 +154,7 @@ fn resource_adv_flags_golden_byte_exact() {
         assert_eq!(
             hex::encode(&got),
             v["raw_hex"].as_str().unwrap(),
-            "vector '{name}': pack НЕ byte-exact vs python-rns"
+            "vector '{name}': pack NOT byte-exact vs python-rns"
         );
 
         // unpack check against the python side (e/c/s/u/p/x from f).
@@ -200,7 +197,7 @@ fn resource_req_golden_byte_exact() {
         assert_eq!(
             hex::encode(&got),
             v["raw_hex"].as_str().unwrap(),
-            "req '{name}': pack НЕ byte-exact vs python-rns"
+            "req '{name}': pack NOT byte-exact vs python-rns"
         );
         let r = unpack_resource_req(&got).expect("unpack req");
         assert_eq!(
@@ -226,7 +223,7 @@ fn resource_hmu_golden_byte_exact() {
         assert_eq!(
             hex::encode(&got),
             v["raw_hex"].as_str().unwrap(),
-            "hmu '{name}': pack НЕ byte-exact vs python-rns umsgpack"
+            "hmu '{name}': pack NOT byte-exact vs python-rns umsgpack"
         );
         let (bh, bseg, bhm) = unpack_resource_hmu(&got).expect("unpack hmu");
         assert_eq!(bh, hash, "{name}: hash");

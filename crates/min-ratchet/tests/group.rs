@@ -104,13 +104,13 @@ fn remove_member_blocks_forward_secrecy() {
     assert_eq!(
         bob.decrypt(&ct).expect("bob still reads"),
         b"post-remove",
-        "оставшиеся участники продолжают читать"
+        "remaining members keep reading"
     );
 
     let charlie_result =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| charlie.decrypt(&ct)));
     match charlie_result {
-        Ok(Ok(_)) => panic!("removed Charlie НЕ должен расшифровать epoch-3 сообщение"),
+        Ok(Ok(_)) => panic!("removed Charlie must NOT decrypt the epoch-3 message"),
         Ok(Err(_)) | Err(_) => {
             // expected: graceful Err, or the openmls 0.8.1 AEAD-assert panic
         }
@@ -181,12 +181,12 @@ fn apply_commit_gated_rejection_does_not_advance_epoch() {
         .unwrap_err();
     assert!(
         matches!(err, RatchetError::Unauthorized),
-        "отказ должен вернуть Unauthorized, получено {err:?}"
+        "refusal must return Unauthorized, got {err:?}"
     );
     assert_eq!(
         bob.current_epoch(),
         epoch_before,
-        "reject не должен продвигать epoch (merge не вызван)"
+        "reject must not advance the epoch (merge not called)"
     );
 }
 
@@ -214,9 +214,9 @@ fn commit_auth_info_reports_add_target() {
         true
     })
     .unwrap();
-    assert!(!committer.is_empty(), "committer credential присутствует");
-    assert_eq!(added_len, 1, "ровно один added (charlie)");
-    assert_eq!(removed_len, 0, "add-commit ничего не удаляет");
+    assert!(!committer.is_empty(), "committer credential present");
+    assert_eq!(added_len, 1, "exactly one added (charlie)");
+    assert_eq!(removed_len, 0, "add-commit removes nothing");
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn commit_auth_info_removed_others_excludes_committer() {
     assert_eq!(
         others,
         vec![&[9u8, 9u8][..]],
-        "committer-self исключён, чужой remove остаётся"
+        "committer-self excluded, foreign remove remains"
     );
     assert!(!info.has_add());
 }
@@ -284,12 +284,11 @@ fn roster_excludes_self_even_when_credential_is_not_the_pubkey() {
         assert_eq!(
             others.len(),
             2,
-            "{shown}: в группе из троих других ровно двое, получено {others:?}"
+            "{shown}: in a group of three others there must be exactly two, got {others:?}"
         );
         assert!(
             !others.contains(&label.to_vec()),
-            "{shown}: собственная запись не имеет права попасть в список рассылки, \
-             иначе сообщение уходит самому себе; получено {others:?}"
+            "{shown}: own entry must not get into the broadcast list, otherwise the message goes to oneself; got {others:?}"
         );
     }
 }
@@ -324,7 +323,7 @@ fn self_leave_proposal_round_trip() {
     assert_eq!(
         bob.current_epoch(),
         epoch_before,
-        "proposal не продвигает epoch у автора"
+        "proposal does not advance the author's epoch"
     );
 
     // The proposal goes to EVERYONE remaining: the commit covers it by reference, and a member
@@ -335,30 +334,30 @@ fn self_leave_proposal_round_trip() {
     let leaver_at_charlie = charlie
         .apply_self_leave_proposal(&proposal)
         .expect("charlie queues bob's leave");
-    assert_eq!(leaver_at_alice, b"bob".to_vec(), "credential уходящего");
+    assert_eq!(leaver_at_alice, b"bob".to_vec(), "credential of the leaver");
     assert_eq!(leaver_at_charlie, b"bob".to_vec());
     assert_eq!(
         alice.current_epoch(),
         epoch_before,
-        "queued proposal сам по себе epoch не двигает"
+        "a queued proposal by itself does not move the epoch"
     );
 
     // Alice covers the queue with a commit.
     let commit = alice
         .commit_pending_proposals()
         .expect("alice commits pending")
-        .expect("очередь была непуста ⇒ commit есть");
+        .expect("queue was non-empty ⇒ there is a commit");
     assert_eq!(
         alice.current_epoch(),
         epoch_before + 1,
-        "commit продвинул epoch у коммиттера"
+        "commit advanced the epoch for the committer"
     );
     assert!(
         alice
             .commit_pending_proposals()
-            .expect("повторный вызов")
+            .expect("repeated call")
             .is_none(),
-        "очередь исчерпана ⇒ пустой commit не создаётся"
+        "queue exhausted ⇒ no empty commit is created"
     );
 
     charlie.apply_commit(&commit).expect("charlie applies");
@@ -370,7 +369,7 @@ fn self_leave_proposal_round_trip() {
     assert_eq!(
         alice_roster,
         vec![b"charlie".to_vec()],
-        "bob вышел из дерева, charlie остался"
+        "bob left the tree, charlie remained"
     );
 
     // Forward secrecy: the next epoch is unavailable to the departed member, available to the
@@ -379,7 +378,7 @@ fn self_leave_proposal_round_trip() {
     assert_eq!(charlie.decrypt(&ct).unwrap(), b"after-leave");
     assert!(
         bob.decrypt(&ct).is_err(),
-        "ушедший не читает сообщения следующей epoch"
+        "the leaver does not read messages of the next epoch"
     );
 }
 
@@ -419,16 +418,16 @@ fn self_leave_commit_reads_as_leave_not_kick() {
             true
         })
         .expect("charlie applies leave-commit");
-    assert!(saw_gate, "gate исполнился (не «не упало»)");
-    assert_eq!(removed, vec![b"bob".to_vec()], "bob удаляется commit'ом");
+    assert!(saw_gate, "gate ran (not 'did not crash')");
+    assert_eq!(removed, vec![b"bob".to_vec()], "bob is removed by commit");
     assert_eq!(
         self_removed,
         vec![b"bob".to_vec()],
-        "источник Remove-proposal'а = сам удаляемый ⇒ self_removed"
+        "source of the Remove proposal = the one being removed ⇒ self_removed"
     );
     assert!(
         kicked.is_empty(),
-        "добровольный выход не требует Kick-прав, получено {kicked:?}"
+        "voluntary leave does not require Kick rights, got {kicked:?}"
     );
 }
 
@@ -459,11 +458,11 @@ fn forced_remove_still_reads_as_kick() {
         true
     })
     .expect("bob applies forced remove");
-    assert_eq!(self_removed_len, 0, "чужое удаление — не self-leave");
+    assert_eq!(self_removed_len, 0, "a foreign removal is not self-leave");
     assert_eq!(
         kicked,
         vec![b"charlie".to_vec()],
-        "принудительное удаление по-прежнему требует Kick-прав"
+        "forced removal still requires Kick rights"
     );
 }
 
@@ -492,12 +491,12 @@ fn apply_self_leave_proposal_rejects_non_proposal() {
         .unwrap_err();
     assert!(
         matches!(err, RatchetError::UnsupportedContent),
-        "commit в роли proposal'а ⇒ UnsupportedContent, получено {err:?}"
+        "commit in the role of a proposal ⇒ UnsupportedContent, got {err:?}"
     );
     assert_eq!(
         bob.current_epoch(),
         epoch_before,
-        "отвергнутый вход не мутировал группу"
+        "the rejected entry did not mutate the group"
     );
 
     // Garbage: not an MLS message.
@@ -506,12 +505,12 @@ fn apply_self_leave_proposal_rejects_non_proposal() {
         .unwrap_err();
     assert!(
         matches!(err, RatchetError::Codec(_)),
-        "битые байты ⇒ Codec, получено {err:?}"
+        "broken bytes ⇒ Codec, got {err:?}"
     );
 
     assert!(
         bob.commit_pending_proposals().unwrap().is_none(),
-        "ни один отвергнутый вход не попал в очередь"
+        "no rejected entry got into the queue"
     );
 }
 
@@ -533,7 +532,7 @@ fn commit_auth_info_removed_others_excludes_self_removed_only() {
     assert_eq!(
         others,
         vec![&b"mallory"[..]],
-        "ушедший сам исключён, удалённый чужой волей остался"
+        "the leaver is excluded by itself, a foreign-removed one remained"
     );
 }
 

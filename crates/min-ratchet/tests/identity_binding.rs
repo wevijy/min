@@ -26,7 +26,7 @@ fn credential_pubkey_matches_min_identity() {
     assert_eq!(
         actual_pub.as_slice(),
         expected_pub.as_slice(),
-        "MLS-credential pubkey ОБЯЗАН совпадать с Ed25519 pub min-identity"
+        "MLS credential pubkey MUST match the min-identity Ed25519 pub"
     );
 }
 
@@ -60,7 +60,7 @@ fn distinct_min_identities_produce_distinct_credentials() {
     assert_ne!(
         id_a.public().sign_pub_bytes(),
         id_b.public().sign_pub_bytes(),
-        "min-identity::generate должен давать разные ключи"
+        "min-identity::generate must give different keys"
     );
 
     let ratchet_a = Identity::from_min_identity(&id_a).expect("a");
@@ -68,6 +68,6 @@ fn distinct_min_identities_produce_distinct_credentials() {
     assert_ne!(
         ratchet_a.credential_pubkey(),
         ratchet_b.credential_pubkey(),
-        "разные identity → разные credential pubkey"
+        "different identities → different credential pubkeys"
     );
 }

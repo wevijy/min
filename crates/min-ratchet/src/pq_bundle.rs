@@ -80,39 +80,33 @@ pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PqBundleError {
-    #[error("PQ-бандл: неверная длина запроса (получено {got})")]
+    #[error("PQ bundle: invalid request length (got {got})")]
     BadLength { got: usize },
-    #[error("PQ-бандл: неверный префикс {got:#04x}")]
+    #[error("PQ bundle: invalid prefix {got:#04x}")]
     BadPrefix { got: u8 },
-    #[error("PQ-бандл: неподдерживаемая версия {got} (поддерживается {PQ_BUNDLE_SPLIT_VER})")]
+    #[error("PQ bundle: unsupported version {got} (supported {PQ_BUNDLE_SPLIT_VER})")]
     UnsupportedVersion { got: u8 },
     /// The request has its own version (TASK-170 §3.0 S1): a request of
     /// another version carries no challenge and is refused by name.
-    #[error(
-        "PQ-бандл: неподдерживаемая версия запроса {got} (поддерживается {PQ_BUNDLE_REQUEST_VER})"
-    )]
+    #[error("PQ bundle: unsupported request version {got} (supported {PQ_BUNDLE_REQUEST_VER})")]
     UnsupportedRequestVersion { got: u8 },
     /// The address recomputed from the bundle did not match the requested one. **The main
     /// refusal**: it is exactly this that catches a substitution of the ML-DSA key, the
     /// substitution of someone else's `name_hash`, and replaying the bundle elsewhere.
-    #[error("PQ-бандл: пересчитанный destination_hash не совпал с запрошенным")]
+    #[error("PQ bundle: recomputed destination_hash did not match the requested one")]
     AddressMismatch,
-    #[error("PQ-бандл: core-ключи пира невалидны")]
+    #[error("PQ bundle: peer core keys invalid")]
     InvalidPublicKey,
-    #[error("PQ-бандл: Ed25519-подпись невалидна")]
+    #[error("PQ bundle: Ed25519 signature invalid")]
     BadSignature,
-    #[error("PQ-бандл: ML-DSA-65 подпись невалидна (AND-gate)")]
+    #[error("PQ bundle: ML-DSA-65 signature invalid (AND-gate)")]
     BadMldsaSignature,
     /// S4: the length of part A. Deliberately separate from [`PqBundleError::BadLength`] —
     /// "a monolith arrived instead of a part" must be readable in the log, not look
     /// like a broken byte.
-    #[error(
-        "PQ-бандл, часть А: неверная длина (ожидалось {PQ_BUNDLE_PART_A_WIRE_LEN}, получено {got})"
-    )]
+    #[error("PQ bundle, part A: invalid length (expected {PQ_BUNDLE_PART_A_WIRE_LEN}, got {got})")]
     BadPartALength { got: usize },
-    #[error(
-        "PQ-бандл, часть Б: неверная длина (ожидалось {PQ_BUNDLE_PART_B_WIRE_LEN}, получено {got})"
-    )]
+    #[error("PQ bundle, part B: invalid length (expected {PQ_BUNDLE_PART_B_WIRE_LEN}, got {got})")]
     BadPartBLength { got: usize },
     /// `PREKEY-ROTATION` S2: part B has its own version since the rotating SPK
     /// went on the wire (hard cutover `ver=2 -> 3`); part A and the request
@@ -125,11 +119,11 @@ pub enum PqBundleError {
         "PQ bundle, cache answer: bad length (expected {PQ_BUNDLE_CACHED_WIRE_LEN}, got {got})"
     )]
     BadCachedLength { got: usize },
-    #[error("PQ-бандл: неизвестный код запрашиваемой части {got:#04x}")]
+    #[error("PQ bundle: unknown requested part code {got:#04x}")]
     UnknownWant { got: u8 },
     /// S4: part B arrived for a peer that does not yet have an ML-DSA key. There is nothing
     /// to check the signature with — part A first.
-    #[error("PQ-бандл, часть Б: пир ещё не привязан (нет ML-DSA-ключа) — сперва часть А")]
+    #[error("PQ bundle, part B: peer not yet bound (no ML-DSA key) — part A first")]
     PeerNotBound,
 }
 
@@ -1016,7 +1010,7 @@ mod tests {
         ];
         for (i, a) in prefixes.iter().enumerate() {
             for b in &prefixes[i + 1..] {
-                assert_ne!(a, b, "префиксы бандла обязаны быть различны");
+                assert_ne!(a, b, "bundle prefixes must differ");
             }
         }
 
@@ -1129,7 +1123,7 @@ mod tests {
         assert_eq!(
             hex_short(&digest[..8]),
             "2b476b38c4ce9dae",
-            "раскладка части А изменилась — это wire-break, а не рефактор",
+            "part A layout changed — this is a wire break, not a refactor",
         );
 
         // The non-circular half: the address is computed AROUND the bundle codec, and part

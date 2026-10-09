@@ -20,7 +20,7 @@ fn lrrtt_golden_vectors_byte_exact() {
     assert_eq!(
         root["lrrtt_context"].as_u64().expect("lrrtt_context"),
         LRRTT_CONTEXT as u64,
-        "LRRTT_CONTEXT разошёлся с python-rns Packet.LRRTT"
+        "LRRTT_CONTEXT diverged from python-rns Packet.LRRTT"
     );
 
     let vectors = root["vectors"].as_array().expect("vectors array");

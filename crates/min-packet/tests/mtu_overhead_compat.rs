@@ -38,7 +38,7 @@ fn single_envelope_overhead_matches_the_pair_envelope() {
         assert_eq!(
             envelope.len() - plain_len,
             mtu::SINGLE_ENVELOPE_OVERHEAD,
-            "накладные SINGLE-конверта разъехались с mtu::SINGLE_ENVELOPE_OVERHEAD"
+            "SINGLE envelope overhead diverged from mtu::SINGLE_ENVELOPE_OVERHEAD"
         );
     }
 }
@@ -53,7 +53,7 @@ fn link_envelope_overhead_matches_seal_link() {
         assert_eq!(
             wire.len() - plain_len,
             mtu::LINK_ENVELOPE_OVERHEAD,
-            "накладные Link-конверта разъехались с mtu::LINK_ENVELOPE_OVERHEAD"
+            "Link envelope overhead diverged from mtu::LINK_ENVELOPE_OVERHEAD"
         );
     }
 }

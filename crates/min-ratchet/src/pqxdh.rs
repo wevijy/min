@@ -165,7 +165,8 @@ pub fn initiator_start() -> (InitiatorEphemeral, InitiatorBundle) {
     let mut rng = UnwrapErr(SysRng);
     let (dk, ek) = MlKem1024::generate_keypair_from_rng(&mut rng);
     let mut x_seed = [0u8; 32];
-    rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
+    rng.try_fill_bytes(&mut x_seed)
+        .expect("OsRng does not fail");
     // SEC-zeroize: X25519Secret::from copies a Copy array; zero the local seed.
     let x_priv = X25519Secret::from(x_seed);
     x_seed.zeroize();
@@ -202,7 +203,8 @@ pub fn responder_complete(
     let (mlkem_ct, mlkem_ss) = ek.encapsulate_with_rng(&mut rng);
 
     let mut x_seed = [0u8; 32];
-    rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
+    rng.try_fill_bytes(&mut x_seed)
+        .expect("OsRng does not fail");
     // SEC-zeroize: X25519Secret::from copies a Copy array; zero the local seed.
     let x_priv = X25519Secret::from(x_seed);
     x_seed.zeroize();
@@ -335,7 +337,8 @@ pub fn offline_seal_derive(
     let (mlkem_ct, mlkem_ss) = ek.encapsulate_with_rng(&mut rng);
 
     let mut x_seed = [0u8; 32];
-    rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
+    rng.try_fill_bytes(&mut x_seed)
+        .expect("OsRng does not fail");
     // SEC-zeroize: the local seed copy is zeroed after consume.
     let eph_priv = X25519Secret::from(x_seed);
     x_seed.zeroize();
@@ -430,8 +433,8 @@ pub fn derive_static_mlkem_from_seed(seed: &[u8; 32]) -> (OfflineDecapKey, [u8; 
     let mut seed64 = Zeroizing::new([0u8; 64]);
     Hkdf::<Sha256>::new(None, seed)
         .expand(OFFLINE_MLKEM_KEYGEN_INFO, seed64.as_mut())
-        .expect("HKDF-SHA256 expand 64B не должен падать");
-    let seed_arr = Seed::try_from(&seed64[..]).expect("ровно 64 байта → ml_kem::Seed");
+        .expect("HKDF-SHA256 expand 64B must not fail");
+    let seed_arr = Seed::try_from(&seed64[..]).expect("exactly 64 bytes → ml_kem::Seed");
     let (dk, ek) = MlKem1024::from_seed(&seed_arr);
     let mut ek_arr = [0u8; MLKEM1024_EK_LEN];
     ek_arr.copy_from_slice(ek.to_bytes().as_slice());
@@ -466,7 +469,7 @@ fn hkdf_combine(
     info.extend_from_slice(info_tag);
     let mut out = Zeroizing::new([0u8; PQXDH_HYBRID_SECRET_LEN]);
     h.expand(&info, out.as_mut())
-        .expect("HKDF-SHA256 expand 32 bytes не должен падать");
+        .expect("HKDF-SHA256 expand 32 bytes must not fail");
     out
 }
 
@@ -588,7 +591,7 @@ mod tests {
 
         assert_eq!(
             resp_secret, init_secret,
-            "wire-handshake даёт тот же secret"
+            "wire handshake yields the same secret"
         );
     }
 
@@ -644,7 +647,7 @@ mod tests {
         let context = b"corrupt-test";
         let (resp_secret, mut response) = responder_complete(&bundle, context).expect("responder");
         response.mlkem_ct[0] ^= 0xFF;
-        let init_secret = initiator_finish(eph, &response, context).expect("decap не падает");
+        let init_secret = initiator_finish(eph, &response, context).expect("decap does not fail");
         assert_ne!(resp_secret, init_secret);
     }
 
@@ -676,10 +679,7 @@ mod tests {
         let recovered =
             offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &sender.mlkem_ct, &ctx)
                 .expect("recover");
-        assert_eq!(
-            *sender.key, *recovered,
-            "sealed-sender ключ должен совпасть"
-        );
+        assert_eq!(*sender.key, *recovered, "sealed-sender key must match");
     }
 
     #[test]
@@ -695,7 +695,7 @@ mod tests {
             &sender.mlkem_ct,
             &offline_seal_context(&[0x22; ADDRESS_LEN]),
         )
-        .expect("recover не падает");
+        .expect("recover does not fail");
         assert_ne!(*sender.key, *recovered);
     }
 
@@ -709,7 +709,7 @@ mod tests {
         let mut ct = sender.mlkem_ct;
         ct[0] ^= 0xFF;
         let recovered = offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &ct, &ctx)
-            .expect("decap не паникует");
+            .expect("decap does not panic");
         assert_ne!(*sender.key, *recovered);
     }
 
@@ -727,7 +727,7 @@ mod tests {
             &sender.mlkem_ct,
             &ctx,
         )
-        .expect("decap не паникует");
+        .expect("decap does not panic");
         assert_ne!(*sender.key, *recovered);
     }
 
@@ -742,7 +742,7 @@ mod tests {
         let link = hkdf_combine(&x, &m, ctx, PQXDH_INFO);
         assert_ne!(
             *offline, *link,
-            "offline-seal и Link домены не должны совпасть"
+            "offline-seal and Link domains must not coincide"
         );
     }
 
@@ -754,10 +754,10 @@ mod tests {
         let (_dk1, ek1) = derive_static_mlkem_from_seed(&seed);
         let (_dk2, ek2) = derive_static_mlkem_from_seed(&seed);
         assert_eq!(ek1.len(), MLKEM1024_EK_LEN);
-        assert_eq!(ek1, ek2, "тот же seed ⇒ тот же ek (детерминизм)");
+        assert_eq!(ek1, ek2, "same seed ⇒ same ek (determinism)");
         // Another seed ⇒ another pre-key.
         let (_dk3, ek3) = derive_static_mlkem_from_seed(&[0x5Bu8; 32]);
-        assert_ne!(ek1, ek3, "другой seed ⇒ другой ek");
+        assert_ne!(ek1, ek3, "different seed ⇒ different ek");
     }
 
     #[test]
@@ -772,10 +772,7 @@ mod tests {
         let recovered =
             offline_seal_recover(&dk, &x_priv, &sender.eph_x25519_pub, &sender.mlkem_ct, &ctx)
                 .expect("recover");
-        assert_eq!(
-            *sender.key, *recovered,
-            "деривованный keypair замыкает seal"
-        );
+        assert_eq!(*sender.key, *recovered, "derived keypair closes the seal");
     }
     /// The canonical low-order point of Curve25519 (order 8) — the same
     /// list as in libsodium. X25519 with it gives 32 zeros for ANY secret.
@@ -795,7 +792,7 @@ mod tests {
         // A control arm in the same scene: an honest bundle passes.
         assert!(
             responder_complete(&bundle, b"ctx").is_ok(),
-            "честный бандл обязан проходить"
+            "honest bundle must pass"
         );
 
         bundle.x25519_pub = LOW_ORDER_X25519;
@@ -803,8 +800,8 @@ mod tests {
         // by hand.
         match responder_complete(&bundle, b"ctx") {
             Err(RatchetError::DegenerateX25519) => {}
-            Err(other) => panic!("ожидался DegenerateX25519, получено {other:?}"),
-            Ok(_) => panic!("вырожденная точка инициатора принята"),
+            Err(other) => panic!("expected DegenerateX25519, got {other:?}"),
+            Ok(_) => panic!("initiator's degenerate point was accepted"),
         }
     }
 
@@ -818,7 +815,7 @@ mod tests {
         let err = initiator_finish(eph, &response, b"ctx").unwrap_err();
         assert!(
             matches!(err, RatchetError::DegenerateX25519),
-            "ожидался DegenerateX25519, получено {err:?}"
+            "expected DegenerateX25519, got {err:?}"
         );
     }
 
@@ -833,7 +830,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(err, RatchetError::DegenerateX25519),
-            "ожидался DegenerateX25519, получено {err:?}"
+            "expected DegenerateX25519, got {err:?}"
         );
     }
 }

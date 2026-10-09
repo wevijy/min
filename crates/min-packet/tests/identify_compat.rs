@@ -24,7 +24,7 @@ fn identify_golden_vectors_byte_exact() {
             .as_u64()
             .expect("linkidentify_context"),
         LINKIDENTIFY_CONTEXT as u64,
-        "LINKIDENTIFY_CONTEXT разошёлся с python-rns Packet.LINKIDENTIFY"
+        "LINKIDENTIFY_CONTEXT diverged from python-rns Packet.LINKIDENTIFY"
     );
     assert_eq!(root["pubkey_len"].as_u64().unwrap(), PUBKEY_LEN as u64);
     assert_eq!(

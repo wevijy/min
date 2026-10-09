@@ -134,13 +134,11 @@ const STORE_HEADER_LEN: usize = 1 + 1 + 2;
 /// events, and the log must read them differently.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PrekeyStoreError {
-    #[error(
-        "хранилище слотов: неподдерживаемая версия {got} (ожидается {PREKEY_STORE_FORMAT_VER})"
-    )]
+    #[error("slot store: unsupported version {got} (expected {PREKEY_STORE_FORMAT_VER})")]
     UnsupportedVersion { got: u8 },
-    #[error("хранилище слотов: неверная длина (получено {got}, ожидалось {want})")]
+    #[error("slot store: invalid length (got {got}, expected {want})")]
     BadLength { got: usize, want: usize },
-    #[error("хранилище слотов: пусто — ни одной эпохи")]
+    #[error("slot store: empty — not a single epoch")]
     Empty,
 }
 
@@ -157,7 +155,7 @@ struct PrekeySlot {
 impl PrekeySlot {
     fn new_random(epoch: PrekeyEpoch, issued_at: u64) -> Self {
         let mut seed = Zeroizing::new([0u8; PREKEY_SLOT_SEED_LEN]);
-        getrandom::fill(seed.as_mut()).expect("getrandom fill слота");
+        getrandom::fill(seed.as_mut()).expect("getrandom fill of a slot");
         Self {
             epoch,
             issued_at,
@@ -202,7 +200,7 @@ fn expand32(seed: &[u8; PREKEY_SLOT_SEED_LEN], info: &[u8]) -> Zeroizing<[u8; 32
     let mut out = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(None, seed)
         .expand(info, out.as_mut())
-        .expect("HKDF-SHA256 expand 32B не падает");
+        .expect("HKDF-SHA256 expand 32B does not fail");
     out
 }
 
@@ -312,7 +310,7 @@ impl OfflinePrekeyStore {
     pub fn current(&self) -> PrekeyPublic {
         self.slots
             .last()
-            .expect("хранилище не бывает пустым: new() кладёт эпоху, prune щадит текущую")
+            .expect("the store is never empty: new() adds an epoch, prune spares the current one")
             .public()
     }
 
@@ -320,7 +318,7 @@ impl OfflinePrekeyStore {
     pub fn current_epoch(&self) -> PrekeyEpoch {
         self.slots
             .last()
-            .expect("хранилище не бывает пустым: new() кладёт эпоху, prune щадит текущую")
+            .expect("the store is never empty: new() adds an epoch, prune spares the current one")
             .epoch
     }
 
@@ -504,9 +502,9 @@ impl OfflinePrekeyStore {
         for i in 0..count {
             let at = STORE_HEADER_LEN + i * SLOT_RECORD_LEN;
             let epoch =
-                PrekeyEpoch::from_be_bytes(bytes[at..at + 4].try_into().expect("срез 4 байта"));
+                PrekeyEpoch::from_be_bytes(bytes[at..at + 4].try_into().expect("slice of 4 bytes"));
             let issued_at =
-                u64::from_be_bytes(bytes[at + 4..at + 12].try_into().expect("срез 8 байт"));
+                u64::from_be_bytes(bytes[at + 4..at + 12].try_into().expect("slice of 8 bytes"));
             let mut seed = Zeroizing::new([0u8; PREKEY_SLOT_SEED_LEN]);
             seed.copy_from_slice(&bytes[at + 12..at + SLOT_RECORD_LEN]);
             slots.push(PrekeySlot {

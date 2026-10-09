@@ -119,20 +119,20 @@ pub enum RatchetError {
     Library(String),
     #[error("tls codec error: {0}")]
     Codec(String),
-    #[error("unexpected MLS message body (ожидался {expected})")]
+    #[error("unexpected MLS message body (expected {expected})")]
     UnexpectedBody { expected: &'static str },
-    #[error("неподдерживаемый processed-content")]
+    #[error("unsupported processed-content")]
     UnsupportedContent,
     /// HUNT-C2: the `authorize` closure of [`Session::apply_commit_gated`] rejected
     /// the commit (the author has no rights to the Add/Remove action it contains). The group
     /// state is NOT mutated: the staged commit is discarded before merge.
-    #[error("commit не авторизован (актор не имеет прав на действие)")]
+    #[error("commit not authorized (actor lacks rights for the action)")]
     Unauthorized,
     /// `X25519-LOW-ORDER-UNCHECKED`: the X25519 half of the hybrid gave a zero
     /// shared secret: the peer point is low-order (RFC 7748 §6.1). The ML-KEM half
     /// would hold on its own, but a hybrid by definition requires BOTH, and
     /// a silent degradation to KEM-only is a quiet downgrade of the class.
-    #[error("X25519-половина гибрида вырождена (малопорядковая точка пира)")]
+    #[error("X25519 half of the hybrid is degenerate (the peer's small-order point)")]
     DegenerateX25519,
     /// PQ-BODY-1 P3-B.4: an offline PQ envelope (ver=3) was not parsed / not opened
     /// (broken format, unknown prefix/version, or the AEAD tag did not match:

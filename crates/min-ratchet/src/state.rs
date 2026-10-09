@@ -187,8 +187,7 @@ mod tests {
 
         assert!(
             decode(&forged).is_err(),
-            "усечённый snapshot обязан отвергаться, а не аллоцировать под \
-             заявленное число записей"
+            "truncated snapshot must be rejected, not allocate for the declared number of records"
         );
     }
 
@@ -207,7 +206,7 @@ mod tests {
         };
         let bytes = encode(&snap).unwrap();
 
-        let back = decode(&bytes).expect("честный снимок обязан декодироваться");
+        let back = decode(&bytes).expect("honest snapshot must decode");
         assert_eq!(back.map, map);
         assert_eq!(back.label, b"label");
         assert_eq!(back.pub_key, vec![0x11; 32]);

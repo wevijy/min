@@ -42,8 +42,7 @@ fn minting_is_bounded() {
     let ceiling = base + (MAX_PENDING_KEY_PACKAGES + 1) * KEYPACKAGE_BYTES_CEILING;
     assert!(
         grown <= ceiling,
-        "storage вырос до {grown} Б после {mint_count} выдач при потолке {ceiling} Б — \
-         cap не работает (на родителе здесь было ≈{} Б)",
+        "storage grew to {grown} B after {mint_count} issues at ceiling {ceiling} B — the cap does not work (on the parent it was ≈{} B)",
         base + mint_count * 2019,
     );
 
@@ -51,12 +50,12 @@ fn minting_is_bounded() {
     assert_eq!(
         identity.pending_keypackage_count(),
         MAX_PENDING_KEY_PACKAGES,
-        "очередь обязана стоять ровно на капе"
+        "queue must sit exactly at the cap"
     );
     assert_eq!(
         identity.evicted_keypackage_count(),
         (mint_count - MAX_PENDING_KEY_PACKAGES) as u64,
-        "всё, что не поместилось, обязано быть вытеснено — без остатка"
+        "everything that did not fit must be evicted — without remainder"
     );
 }
 
@@ -71,23 +70,26 @@ fn eviction_actually_drops_the_oldest_keypackage() {
     // Arm A: after the first issue we mint exactly enough to push it out.
     let bob_id = min_identity::PrivateIdentity::generate();
     let bob = Identity::from_min_identity(&bob_id).expect("bob");
-    let evicted_kp = bob.keypackage().expect("первый kp");
+    let evicted_kp = bob.keypackage().expect("first kp");
     for _ in 0..MAX_PENDING_KEY_PACKAGES {
-        bob.keypackage().expect("спам");
+        bob.keypackage().expect("spam");
     }
-    assert_eq!(bob.evicted_keypackage_count(), 1, "вытеснена ровно первая");
+    assert_eq!(
+        bob.evicted_keypackage_count(),
+        1,
+        "exactly the first one was evicted"
+    );
 
     let alice = Identity::new(b"alice").expect("alice");
-    let mut alice_group = Session::create_group(alice).expect("группа");
+    let mut alice_group = Session::create_group(alice).expect("group");
     let welcome = alice_group
         .add_member(&evicted_kp)
-        .expect("KeyPackage публично валиден — приглашающий ничего не заметит")
+        .expect("KeyPackage is publicly valid — the inviter will notice nothing")
         .welcome;
     let join = Session::join_from_welcome(bob.try_clone().expect("copy"), &welcome);
     assert!(
         join.is_err(),
-        "вступление по вытесненному KeyPackage'у обязано отказать — иначе \
-         вытеснения не произошло"
+        "joining via an evicted KeyPackage must refuse — otherwise no eviction happened"
     );
 
     // Arm B (control): the same scene, but one issue fewer: the cap is not
@@ -95,22 +97,22 @@ fn eviction_actually_drops_the_oldest_keypackage() {
     // is indistinguishable from "the scene is broken for some other reason".
     let bob2_id = min_identity::PrivateIdentity::generate();
     let bob2 = Identity::from_min_identity(&bob2_id).expect("bob2");
-    let surviving_kp = bob2.keypackage().expect("первый kp");
+    let surviving_kp = bob2.keypackage().expect("first kp");
     for _ in 0..(MAX_PENDING_KEY_PACKAGES - 1) {
-        bob2.keypackage().expect("спам");
+        bob2.keypackage().expect("spam");
     }
-    assert_eq!(bob2.evicted_keypackage_count(), 0, "кап не достигнут");
+    assert_eq!(bob2.evicted_keypackage_count(), 0, "cap not reached");
 
     let alice2 = Identity::new(b"alice").expect("alice2");
-    let mut alice2_group = Session::create_group(alice2).expect("группа");
+    let mut alice2_group = Session::create_group(alice2).expect("group");
     let welcome2 = alice2_group.add_member(&surviving_kp).expect("add").welcome;
     let mut bob2_session = Session::join_from_welcome(bob2.try_clone().expect("copy"), &welcome2)
-        .expect("под капом вступление обязано пройти");
+        .expect("under the cap the join must pass");
     let ct = alice2_group.encrypt(b"hi").expect("encrypt");
     assert_eq!(
         bob2_session.decrypt(&ct).expect("decrypt"),
         b"hi",
-        "и вступивший обязан читать, а не просто числиться"
+        "and the joiner must read, not merely be listed"
     );
 }
 
@@ -127,7 +129,7 @@ fn join_frees_the_keypackage_it_consumed() {
     assert_eq!(bob.pending_keypackage_count(), 1);
 
     let alice = Identity::new(b"alice").expect("alice");
-    let mut alice_group = Session::create_group(alice).expect("группа");
+    let mut alice_group = Session::create_group(alice).expect("group");
     let welcome = alice_group.add_member(&kp).expect("add").welcome;
 
     let copy = bob.try_clone().expect("copy");
@@ -135,22 +137,22 @@ fn join_frees_the_keypackage_it_consumed() {
     assert_eq!(
         bob.pending_keypackage_count(),
         1,
-        "join забрал запись у КОПИИ — singleton её всё ещё держит"
+        "join took the entry from the COPY — the singleton still holds it"
     );
 
     let freed = bob
         .forget_welcome_keypackages(&welcome)
         .expect("forget_welcome_keypackages");
-    assert_eq!(freed, 1, "Welcome тратит ровно один наш KeyPackage");
+    assert_eq!(freed, 1, "Welcome spends exactly one of our KeyPackages");
     assert_eq!(
         bob.pending_keypackage_count(),
         0,
-        "потраченный init-key не имеет права занимать слот"
+        "a spent init-key must not take a slot"
     );
 
     // Idempotence: a repeated call must neither fail nor "free" anything
     // once more (a Welcome replay arrives regularly; dedup catches it later).
-    assert_eq!(bob.forget_welcome_keypackages(&welcome).expect("повтор"), 0);
+    assert_eq!(bob.forget_welcome_keypackages(&welcome).expect("repeat"), 0);
 }
 
 #[test]
@@ -167,7 +169,7 @@ fn cloned_identity_carries_the_cap_state() {
     assert_eq!(
         copy.pending_keypackage_count(),
         7,
-        "копия обязана видеть уже лежащие в storage'е KeyPackage'и"
+        "the copy must see the KeyPackages already in storage"
     );
 }
 

@@ -431,7 +431,7 @@ mod tests {
         let (id, dk, ek, x_pub, dh) = recipient();
         let env = seal_offline_envelope(&dh, &x_pub, &ek, b"secret").expect("seal");
         // Control arm: an untouched envelope in this same scene opens.
-        open_offline_envelope(&id, &dk, &env).expect("честный конверт обязан открываться");
+        open_offline_envelope(&id, &dk, &env).expect("honest envelope must open");
 
         let mut forged = env.clone();
         let eph_at = OFFLINE_ENVELOPE_HEADER_LEN - 32;
@@ -440,13 +440,13 @@ mod tests {
         assert_eq!(
             id.diffie_hellman(&LOW_ORDER_X25519),
             [0u8; 32],
-            "точка не вырождает DH — тест меряет не то"
+            "point does not degenerate the DH — the test measures the wrong thing"
         );
 
         let err = open_offline_envelope(&id, &dk, &forged).unwrap_err();
         assert!(
             matches!(err, RatchetError::DegenerateX25519),
-            "ожидался DegenerateX25519, получено {err:?}"
+            "expected DegenerateX25519, got {err:?}"
         );
     }
 }
