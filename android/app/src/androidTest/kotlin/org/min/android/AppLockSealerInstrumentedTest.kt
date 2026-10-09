@@ -43,8 +43,8 @@ class AppLockSealerInstrumentedTest {
         for (n in listOf(0, 1, 48, 4096)) {
             val data = ByteArray(n) { (it * 7 + 3).toByte() }
             val blob = AppLockSealer.seal(data)
-            assertTrue("sentinel присутствует", blob.startsWith("s1c_pin:"))
-            assertTrue("roundtrip на реальном Keystore", AppLockSealer.unseal(blob)!!.contentEquals(data))
+            assertTrue("sentinel present", blob.startsWith("s1c_pin:"))
+            assertTrue("roundtrip on the real Keystore", AppLockSealer.unseal(blob)!!.contentEquals(data))
         }
         // A fresh GCM IV per value → the same plaintext gives different blobs.
         val d = ByteArray(48) { 9 }
@@ -53,10 +53,10 @@ class AppLockSealerInstrumentedTest {
 
     @Test
     fun unseal_rejects_garbage_and_missing_sentinel() {
-        assertNull("нет sentinel", AppLockSealer.unseal("not-base64-$$$"))
-        assertNull("нет sentinel у валидного b64", AppLockSealer.unseal("YWJj"))
-        assertNull("sentinel есть, тело мусор", AppLockSealer.unseal("s1c_pin:notb64$$"))
-        assertNull("sentinel есть, слишком коротко для IV/GCM", AppLockSealer.unseal("s1c_pin:YWJj"))
+        assertNull("no sentinel", AppLockSealer.unseal("not-base64-$$$"))
+        assertNull("no sentinel on a valid b64", AppLockSealer.unseal("YWJj"))
+        assertNull("sentinel present, body is garbage", AppLockSealer.unseal("s1c_pin:notb64$$"))
+        assertNull("sentinel present, too short for IV/GCM", AppLockSealer.unseal("s1c_pin:YWJj"))
     }
 
     @Test
@@ -67,9 +67,9 @@ class AppLockSealerInstrumentedTest {
 
         // A fresh instance over the same prefs — simulates a process restart.
         val reopened = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)
-        assertTrue("верный PIN после рестарта", runBlocking { reopened.verify("2580") })
+        assertTrue("correct PIN after restart", runBlocking { reopened.verify("2580") })
         assertFalse(
-            "неверный PIN отвергнут через весь Keystore-стек",
+            "wrong PIN rejected through the whole Keystore stack",
             runBlocking { reopened.verify("0000") },
         )
         assertTrue(reopened.isEnabled())
@@ -77,7 +77,7 @@ class AppLockSealerInstrumentedTest {
         // On disk — the sentinel ciphertext, NOT the plaintext PIN.
         val onDisk = realPrefs().getString(AppLockVault.KEY_CRED, null)!!
         assertTrue(onDisk.startsWith("s1c_pin:"))
-        assertFalse("PIN не лежит plaintext'ом", onDisk.contains("2580"))
+        assertFalse("PIN is not stored as plaintext", onDisk.contains("2580"))
     }
 
     @Test
@@ -89,9 +89,9 @@ class AppLockSealerInstrumentedTest {
         AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer).setPin("1379")
 
         val restarted = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)
-        assertTrue("enabled переживает рестарт", restarted.isEnabled())
-        assertTrue("credential переживает рестарт", restarted.hasCredential())
-        assertTrue("верный PIN после рестарта", runBlocking { restarted.verify("1379") })
+        assertTrue("enabled survives restart", restarted.isEnabled())
+        assertTrue("credential survives restart", restarted.hasCredential())
+        assertTrue("correct PIN after restart", runBlocking { restarted.verify("1379") })
     }
 
     @Test
@@ -100,7 +100,7 @@ class AppLockSealerInstrumentedTest {
         v.setPin("4815")
         assertTrue(v.isEnabled())
         assertTrue(runBlocking { v.disable("4815") })
-        assertNull("credential стёрт с диска", realPrefs().getString(AppLockVault.KEY_CRED, null))
+        assertNull("credential erased from disk", realPrefs().getString(AppLockVault.KEY_CRED, null))
         assertFalse(realPrefs().getBoolean(AppLockVault.KEY_ENABLED, false))
         val reopened = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)
         assertFalse(reopened.isEnabled())

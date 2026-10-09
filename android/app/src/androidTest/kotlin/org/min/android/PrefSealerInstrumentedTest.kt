@@ -56,7 +56,7 @@ class PrefSealerInstrumentedTest {
         for (s in listOf("Alice", "Алиса 🦊 секрет", "", "x".repeat(4096))) {
             val blob = PrefSealer.seal(s)
             assertNotEquals("ciphertext ≠ plaintext", s, blob)
-            assertEquals("roundtrip на реальном Keystore", s, PrefSealer.unseal(blob))
+            assertEquals("roundtrip on the real Keystore", s, PrefSealer.unseal(blob))
         }
         // A fresh GCM-IV per value → the same plaintext gives different blobs.
         assertNotEquals(PrefSealer.seal("same"), PrefSealer.seal("same"))
@@ -75,8 +75,8 @@ class PrefSealerInstrumentedTest {
 
         // The raw value in the real SharedPreferences = what ends up in the xml.
         val onDisk = realPrefs().getString("contact.h", null)!!
-        assertTrue("sentinel присутствует", onDisk.startsWith("s1c:"))
-        assertFalse("plaintext НЕ на диске", onDisk.contains(SECRET))
+        assertTrue("sentinel present", onDisk.startsWith("s1c:"))
+        assertFalse("plaintext NOT on disk", onDisk.contains(SECRET))
 
         // A fresh instance of the decorator over the same file — a simulation of a restart.
         val reopened = SealingContactPrefs(realContactPrefs(), PrefSealer)
@@ -89,7 +89,7 @@ class PrefSealerInstrumentedTest {
         realPrefs().edit().putString("contact.h", LEGACY).commit()
 
         val sealed = SealingContactPrefs(realContactPrefs(), PrefSealer)
-        assertEquals("legacy отдаётся прозрачно", LEGACY, sealed.getString("contact.h"))
+        assertEquals("legacy returned transparently", LEGACY, sealed.getString("contact.h"))
 
         // After reading, the disk already holds the sealed form; the plaintext is gone.
         val migrated = realPrefs().getString("contact.h", null)!!

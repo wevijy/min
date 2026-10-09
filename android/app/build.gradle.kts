@@ -37,9 +37,9 @@ val cargoVersion: String = run {
         .find(src.readText())
         ?.let { "${it.groupValues[1]}.${it.groupValues[2]}.${it.groupValues[3]}" }
         ?: throw GradleException(
-            "VERSION-DRIFT: version не найден в ${src.path}. " +
-                "Секцию [workspace.package] переименовали/переместили — почини " +
-                "этот парсер, иначе версия APK снова разъедется с Rust молча.",
+            "VERSION-DRIFT: version not found in ${src.path}. " +
+                "The [workspace.package] section was renamed or moved — fix " +
+                "this parser, otherwise the APK version will silently drift from Rust again.",
         )
 }
 
@@ -52,8 +52,8 @@ val cargoVersion: String = run {
 val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull()
     ?: cargoVersion.split(".").map(String::toInt).let { (maj, min, pat) ->
         require(min < 100 && pat < 100) {
-            "VERSION-DRIFT: minor/patch ≥ 100 не помещаются в схему versionCode " +
-                "(major*10000 + minor*100 + patch), версия $cargoVersion"
+            "VERSION-DRIFT: minor/patch ≥ 100 do not fit the versionCode scheme " +
+                "(major*10000 + minor*100 + patch), version $cargoVersion"
         }
         maj * 10000 + min * 100 + pat
     }
@@ -88,9 +88,9 @@ val rustAddressLen: Int = run {
     val match = Regex("""pub\s+const\s+ADDRESS_LEN\s*:\s*usize\s*=\s*(\d+)\s*;""")
         .find(src.readText())
         ?: throw GradleException(
-            "WIDTH-DRIFT: ADDRESS_LEN не найден в ${src.path}. " +
-                "Константу переименовали/переместили — почини этот парсер, " +
-                "иначе Kotlin-сторона снова разъедется с Rust молча.",
+            "WIDTH-DRIFT: ADDRESS_LEN not found in ${src.path}. " +
+                "The constant was renamed or moved — fix this parser, " +
+                "otherwise the Kotlin side will silently drift from Rust again.",
         )
     match.groupValues[1].toInt()
 }
@@ -112,15 +112,15 @@ val rustRoleWireBytes: String = run {
         RegexOption.DOT_MATCHES_ALL,
     ).find(text)?.groupValues?.get(1)
         ?: throw GradleException(
-            "ROLE-DRIFT: `Role::to_u8` не найден в ${src.path}. Функцию " +
-                "переименовали/переместили — почини этот парсер, иначе байт роли " +
-                "снова разъедется с Rust молча.",
+            "ROLE-DRIFT: `Role::to_u8` not found in ${src.path}. The function " +
+                "was renamed or moved — fix this parser, otherwise the role byte " +
+                "will silently drift from Rust again.",
         )
     val pairs = Regex("""Role::(\w+)\s*=>\s*(\d+)""").findAll(body)
         .map { "${it.groupValues[1]}=${it.groupValues[2]}" }
         .toList()
     if (pairs.isEmpty()) {
-        throw GradleException("ROLE-DRIFT: в теле `Role::to_u8` не разобрана ни одна ветка (${src.path})")
+        throw GradleException("ROLE-DRIFT: the body of `Role::to_u8` yielded no match branches (${src.path})")
     }
     pairs.joinToString(",")
 }
@@ -188,11 +188,11 @@ android {
                 applicationIdSuffix = ".debugsigned"
                 versionNameSuffix = "-DEBUGSIGNED-DO-NOT-DISTRIBUTE"
                 project.logger.warn(
-                    "RELEASE-APK-DEBUG-SIGNED: keystore.properties не найден " +
-                        "(${keystorePropsFile.path}) — release-APK подписан " +
-                        "ОТЛАДОЧНЫМ ключом. Артефакт помечен " +
+                    "RELEASE-APK-DEBUG-SIGNED: keystore.properties not found " +
+                        "(${keystorePropsFile.path}) — release APK is signed with the " +
+                        "DEBUG key. The artifact is marked " +
                         "applicationId=.debugsigned / versionName=-DEBUGSIGNED-" +
-                        "DO-NOT-DISTRIBUTE. Раздавать его людям нельзя.",
+                        "DO-NOT-DISTRIBUTE. Do not hand it out to people.",
                 )
             }
         }
@@ -336,14 +336,14 @@ val checkNoHttpClientLibraries by tasks.registering {
             }
         if (hits.isNotEmpty()) {
             throw GradleException(
-                "PROD-ANDROID-FGS #3: в debugRuntimeClasspath обнаружена HTTP-клиентская " +
-                    "библиотека: ${hits.joinToString { "${it.group}:${it.name}:${it.version}" }}. " +
-                    "network_security_config разрешает cleartext на произвольные node-IP как " +
-                    "страховку от ОШИБКИ НАШЕГО кода (трафик Min шифрован своим слоем независимо " +
-                    "от TLS) — а не как приглашение стороннему коду ходить по HTTP. Убери эту " +
-                    "зависимость либо замени HTTPS-only аналогом; если библиотека действительно " +
-                    "нужна и гарантированно не ходит по HTTP, занеси её в исключение здесь с " +
-                    "комментарием почему.",
+                "PROD-ANDROID-FGS #3: in debugRuntimeClasspath an HTTP client " +
+                    "library: ${hits.joinToString { "${it.group}:${it.name}:${it.version}" }}. " +
+                    "network_security_config allows cleartext to arbitrary node IPs as " +
+                    "a safety net against a BUG IN OUR CODE (Min traffic is encrypted by its own layer regardless " +
+                    "of TLS), not as an invitation for third-party code to use HTTP. Remove this " +
+                    "dependency or replace it with an HTTPS-only alternative; if the library is really " +
+                    "needed and is guaranteed not to use HTTP, add it to the exception here with a " +
+                    "comment explaining why.",
             )
         }
     }

@@ -88,7 +88,7 @@ class BackupRestoreInstrumentedTest {
         val blob = backupExport(dir.absolutePath, "alice", dek, pass)
         assertTrue("backup envelope", blob.take(4).toByteArray()
             .contentEquals("MNB1".toByteArray()))
-        assertEquals("экспорт выпускает только AND-gate раскладку", 2, blob[4].toInt())
+        assertEquals("export emits only the AND-gate layout", 2, blob[4].toInt())
 
         // ── restore with both factors (after wipe = "new device") ──
         wipeDir()
@@ -104,13 +104,13 @@ class BackupRestoreInstrumentedTest {
 
         backupImportApply(dir.absolutePath, cP, true)
         val restored = NodeApi(dir.absolutePath, reloaded).identityLoad("alice")
-        assertEquals("dest_hash инвариант (passphrase)",
+        assertEquals("dest_hash invariant (passphrase)",
             created.destinationHashHex, restored.destinationHashHex)
-        assertEquals("identity_hash инвариант",
+        assertEquals("identity_hash invariant",
             created.identityHashHex, restored.identityHashHex)
         // .seed is restored and read under the Keystore-round-tripped DEK
         // (the same Tier-2 at_rest mechanism as messages.db).
-        assertEquals("мнемоника воспроизводится байт-идентично",
+        assertEquals("mnemonic reproduces byte-identically",
             phrase, NodeApi(dir.absolutePath, reloaded).identityMnemonic("alice"))
 
         // ── single factors do not open it (on the live .so) ──
@@ -121,9 +121,9 @@ class BackupRestoreInstrumentedTest {
         )) {
             try {
                 backupImportParse(blob, p, m)
-                fail("не должно открываться: $label")
+                fail("must not open: $label")
             } catch (e: FfiException) {
-                assertTrue("ожидали отказ по секрету ($label): ${e.message}",
+                assertTrue("expected rejection by secret ($label): ${e.message}",
                     e.message?.contains("mnemonic") == true)
             }
         }

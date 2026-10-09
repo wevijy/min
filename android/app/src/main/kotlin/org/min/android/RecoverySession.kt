@@ -94,7 +94,7 @@ class RecoverySession(
      * opens it (TASK-211); on refusal nothing is written.
      */
     suspend fun logout(password: String): Boolean {
-        check(isSet()) { "recovery-пароль не задан — logout запрещён" }
+        check(isSet()) { "recovery password is not set — logout forbidden" }
         if (!authenticate(password)) return false
         store.write(
             strings = mapOf(

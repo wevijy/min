@@ -76,7 +76,7 @@ object SafetyNumber {
         val a = hexToBytes(myDestHashHex)
         val b = hexToBytes(peerDestHashHex)
         require(a.size == DEST_HASH_LEN && b.size == DEST_HASH_LEN) {
-            "dest-hash должен быть $DEST_HASH_LEN байт"
+            "dest-hash must be $DEST_HASH_LEN bytes"
         }
         val (lo, hi) = if (unsignedCompare(a, b) <= 0) a to b else b to a
 
@@ -105,11 +105,11 @@ object SafetyNumber {
     }
 
     private fun hexToBytes(hex: String): ByteArray {
-        require(hex.length % 2 == 0) { "hex нечётной длины" }
+        require(hex.length % 2 == 0) { "hex has odd length" }
         return ByteArray(hex.length / 2) { i ->
             val hi = Character.digit(hex[i * 2], 16)
             val lo = Character.digit(hex[i * 2 + 1], 16)
-            require(hi >= 0 && lo >= 0) { "невалидный hex-символ" }
+            require(hi >= 0 && lo >= 0) { "invalid hex character" }
             ((hi shl 4) or lo).toByte()
         }
     }
