@@ -52,7 +52,7 @@ fn run_scene() -> Outcome {
 }
 
 fn run_scene_with(mutate: impl FnOnce(&mut min_sim::LoadedScenario)) -> Outcome {
-    let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     mutate(&mut loaded);
     let duration_ms = loaded.scenario.duration_ms;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -65,8 +65,8 @@ fn run_scene_with(mutate: impl FnOnce(&mut min_sim::LoadedScenario)) -> Outcome 
             loaded: &loaded,
             trace: TraceLevel::Packets,
         }))
-        .expect("прогон");
-    let e2e = out.summary.e2e.expect("workload задан ⇒ e2e-отчёт есть");
+        .expect("run");
+    let e2e = out.summary.e2e.expect("workload set ⇒ e2e report present");
     let mut originals = Vec::new();
     for rec in &out.trace {
         if let TraceEvent::Pkt {
@@ -106,14 +106,14 @@ fn first_at(o: &Outcome, ctx: PktCtx) -> Option<(u64, u32)> {
 /// fails here, rather than silently turning the scene back into "the link just lived".
 #[test]
 fn scene_outlives_the_link_lifecycle_budget() {
-    let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
+    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     // Worst case: the probe at the moment the peer leaves ⇒ the STALE countdown starts from the
     // last echo, before which nearly a whole keepalive window could have passed.
     let budget: Duration = KEEPALIVE + STALE_TIME + STALE_GRACE;
     assert!(
         u128::from(loaded.scenario.duration_ms) > budget.as_millis(),
-        "сцена {} мс не доживает до teardown'а ({} мс бюджета): keepalive/\
-         link_close снова перестанут исполняться, и об этом никто не узнает",
+        "scene {} ms does not reach teardown ({} ms budget): keepalive/\
+         link_close will stop running again, and nobody will know",
         loaded.scenario.duration_ms,
         budget.as_millis()
     );
@@ -128,19 +128,19 @@ fn classic_establish_sends_lrrtt() {
     let o = run_scene();
     assert!(
         count(&o, PktCtx::Lrrtt) > 0,
-        "LRRTT не ушёл: классический establish снова не сообщает пиру RTT \
+        "LRRTT did not go out: the classic establish again does not tell the peer RTT \
          (PKT-F6b). tx_by_ctx = {:?}",
         o.tx
     );
-    let (t, from) = first_at(&o, PktCtx::Lrrtt).expect("есть выше");
+    let (t, from) = first_at(&o, PktCtx::Lrrtt).expect("present above");
     assert_eq!(
         from, 0,
-        "LRRTT обязан идти от ИНИЦИАТОРА (узел 0), а не от {from}"
+        "LRRTT must come from the INITIATOR (node 0), not from {from}"
     );
     assert!(
         t < 60_000,
-        "LRRTT ушёл на {t} мс — это не «сразу после establish'а»; \
-         значит его послал какой-то другой путь, и тест меряет не то"
+        "LRRTT went out at {t} ms — this is not «right after establish»; \
+         so some other path sent it, and the test measures the wrong thing"
     );
 }
 
@@ -150,10 +150,13 @@ fn classic_establish_sends_lrrtt() {
 #[test]
 fn keepalive_probe_is_answered_by_the_peer() {
     let o = run_scene();
-    assert_eq!(o.ratio, 1.0, "сообщение сцены должно доехать до ухода пира");
+    assert_eq!(
+        o.ratio, 1.0,
+        "the scene's message must arrive before the peer leaves"
+    );
     assert!(
         count(&o, PktCtx::Keepalive) > 0,
-        "keepalive не сработал ни разу — сцена снова короче окна KEEPALIVE"
+        "keepalive did not fire once — the scene is again shorter than the KEEPALIVE window"
     );
     // The echo is recognised by its source: the probe is sent by the initiator (0),
     // the echo by the addressee (2).
@@ -163,8 +166,8 @@ fn keepalive_probe_is_answered_by_the_peer() {
         .any(|(_, ctx, from)| *ctx == PktCtx::Keepalive && *from == PEER);
     assert!(
         echoed,
-        "адресат не ответил на keepalive: в эфире нет ни одного 0xFA от узла \
-         {PEER}. Оригиналы: {:?}",
+        "the addressee did not answer keepalive: no single 0xFA from node \
+         {PEER}. Originals: {:?}",
         o.originals
     );
 }
@@ -181,23 +184,23 @@ fn unanswered_keepalive_leads_to_teardown_counted_from_the_echo() {
     let o = run_scene();
     assert!(
         count(&o, PktCtx::LinkClose) > 0,
-        "teardown не наступил: Link пережил ~{} мс тишины, хотя STALE_TIME = {} мс",
+        "teardown did not happen: Link survived ~{} ms of silence, though STALE_TIME = {} ms",
         o.duration_ms,
         STALE_TIME.as_millis()
     );
-    let (t, from) = first_at(&o, PktCtx::LinkClose).expect("есть выше");
+    let (t, from) = first_at(&o, PktCtx::LinkClose).expect("present above");
     assert_eq!(
         from, 0,
-        "LINKCLOSE ожидался от инициатора (0), пришёл от {from}"
+        "LINKCLOSE expected from the initiator (0), came from {from}"
     );
     // Lower bound = "if the echo did NOT refresh last_inbound": establish at
     // ~5 s + 725 s ≈ 730 s. Everything later proves the refresh.
     let without_echo_ms = (STALE_TIME + STALE_GRACE).as_millis() as u64 + 30_000;
     assert!(
         t > without_echo_ms,
-        "LINKCLOSE на {t} мс — это отсчёт от establish'а, а не от эха \
-         (граница {without_echo_ms} мс). Значит keepalive-эхо перестало \
-         освежать last_inbound, и посылка PKT-F8 больше не верна"
+        "LINKCLOSE at {t} ms — this counts from establish, not from the echo \
+         (boundary {without_echo_ms} ms). So the keepalive echo stopped \
+         refreshing last_inbound, and the PKT-F8 premise no longer holds"
     );
 }
 
@@ -225,24 +228,24 @@ fn without_the_echo_the_link_dies_370s_earlier() {
         .any(|(_, ctx, from)| *ctx == PktCtx::Keepalive && *from == PEER);
     assert!(
         no_echo,
-        "пир ответил на probe, хотя ушёл на 100 с — рука не изолирует эхо: {:?}",
+        "the peer answered the probe though it left at 100 s — the arm does not isolate the echo: {:?}",
         unanswered.originals
     );
 
-    let (t_answered, _) = first_at(&answered, PktCtx::LinkClose).expect("teardown в основной руке");
+    let (t_answered, _) = first_at(&answered, PktCtx::LinkClose).expect("teardown in the main arm");
     let (t_unanswered, _) =
-        first_at(&unanswered, PktCtx::LinkClose).expect("teardown в контрфакте");
+        first_at(&unanswered, PktCtx::LinkClose).expect("teardown in the counterfactual");
     assert!(
         t_unanswered < t_answered,
-        "без эха Link прожил не меньше, чем с эхом ({t_unanswered} против \
-         {t_answered} мс) — значит teardown отсчитывается не от last_inbound"
+        "without echo Link lived no less than with echo ({t_unanswered} versus \
+         {t_answered} ms) — so teardown is not counted from last_inbound"
     );
     // The difference must be of the order of the keepalive window, not "a couple of ticks".
     let delta = t_answered - t_unanswered;
     assert!(
         delta >= KEEPALIVE.as_millis() as u64 - 30_000,
-        "эхо продлило жизнь Link'а всего на {delta} мс при окне keepalive \
-         {} мс — это не освежение last_inbound, а совпадение",
+        "the echo extended Link's life by only {delta} ms with keepalive window \
+         {} ms — this is not a refresh of last_inbound, but a coincidence",
         KEEPALIVE.as_millis()
     );
 }

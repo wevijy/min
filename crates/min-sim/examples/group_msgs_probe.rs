@@ -107,16 +107,13 @@ impl tracing::Subscriber for Probe {
         event.record(&mut f);
         let kind = if f.message.contains("групповая мета нарезана") {
             Kind::Seg
-        } else if f
-            .message
-            .contains("F6 add-burst: один пакет залпа отправлен")
-        {
+        } else if f.message.contains("F6 add-burst: one burst packet sent") {
             Kind::Burst
         } else if f.message.contains("F6 S3 retry: fan-out повтор") {
             Kind::Retry
-        } else if f.message.contains("часть фрагментов не ушла") {
+        } else if f.message.contains("some fragments not sent") {
             Kind::LostWarn
-        } else if f.message.contains("групповая мета ушла Resource'ом") {
+        } else if f.message.contains("group meta sent as Resource") {
             Kind::Resource
         } else {
             return;

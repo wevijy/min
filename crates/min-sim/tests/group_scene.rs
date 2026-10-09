@@ -73,7 +73,7 @@ fn lan_variant() -> String {
 }
 
 fn run_scene_on(seed: u64, scenario_toml: &str) -> GroupOutcome {
-    let mut loaded = load_scenario_str(scenario_toml).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(scenario_toml).expect("scenario parses");
     loaded.scenario.seed = seed;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -90,7 +90,7 @@ fn run_scene_on(seed: u64, scenario_toml: &str) -> GroupOutcome {
             scenario: &loaded.scenario,
             config_fn: &config_fn,
         })
-        .expect("сцена стартует");
+        .expect("scene starts");
 
         let mut out = GroupOutcome::default();
         let deadline = Duration::from_millis(loaded.scenario.duration_ms);
@@ -134,16 +134,16 @@ fn on_a_lossless_link_the_whole_group_converges() {
         let out = run_scene_on(seed, &lan);
         assert_eq!(
             out.created, 4,
-            "seed {seed}: группа появилась не у всех четверых — {out:?}"
+            "seed {seed}: group did not appear on all four — {out:?}"
         );
         assert_eq!(
             out.members_added, 3,
-            "seed {seed}: владелец поставил в очередь не три Welcome'а — {out:?}"
+            "seed {seed}: owner did not queue three Welcomes — {out:?}"
         );
         assert_eq!(out.invite_failed, 0, "seed {seed}: {out:?}");
         assert_eq!(
             out.messages_received, 9,
-            "seed {seed}: доехало не 9 групповых сообщений из 9 — {out:?}"
+            "seed {seed}: did not deliver 9 of 9 group messages — {out:?}"
         );
     }
 }
@@ -198,10 +198,10 @@ fn on_ble_the_group_mechanisms_execute_at_all() {
         // it is checked in EVERY attempt, not only in the last one.
         assert_eq!(
             out.members_added, 3,
-            "число GroupMemberAdded ушло от инварианта «сколько Welcome'ов \
-             поставлено в очередь». Если событие теперь означает фактическое \
-             вступление — это смена семантики, и её надо провести через шапку \
-             файла и через UI («участников: N»), а не молча: {out:?}"
+            "the GroupMemberAdded count has drifted from the invariant «how many Welcomes \
+             were queued». If the event now means an actual \
+             join — this is a semantic change and must be carried through the file header \
+             and through the UI («members: N»), not silently: {out:?}"
         );
         let joined = out.created >= 2;
         outcomes.push(out);
@@ -210,8 +210,8 @@ fn on_ble_the_group_mechanisms_execute_at_all() {
         }
     }
     panic!(
-        "группа не появилась ни у кого, кроме владельца, ни в одной из \
-         {BLE_JOIN_ATTEMPTS} попыток (на исправном механизме ≈ 1.3·10⁻⁴, см. \
+        "group did not appear on anyone except the owner, in none of the \
+         {BLE_JOIN_ATTEMPTS} attempts (on a working mechanism ≈ 1.3·10⁻⁴, see \
          `BLE_JOIN_ATTEMPTS`): {outcomes:?}"
     );
 }

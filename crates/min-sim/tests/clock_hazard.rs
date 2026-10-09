@@ -128,12 +128,12 @@ async fn leaked_fast_forward() -> Duration {
             for _ in 0..PROBE_ROUNDTRIPS {
                 tokio::task::spawn_blocking(|| std::thread::sleep(PROBE_BLOCKING))
                     .await
-                    .expect("blocking-задача не паникует");
+                    .expect("blocking task does not panic");
             }
         }));
     }
     for t in tasks {
-        t.await.expect("проба не паникует");
+        t.await.expect("probe does not panic");
     }
     let leaked = t0.elapsed();
     far.abort();
@@ -167,16 +167,16 @@ async fn leaked_fast_forward() -> Duration {
 async fn blocking_roundtrips_never_leak_fast_forward() {
     let leaked = leaked_fast_forward().await;
     eprintln!(
-        "утечка перемотки за {} походов в блокирующий пул: {leaked:?}",
+        "rewind leak over {} trips into the blocking pool: {leaked:?}",
         PROBE_ROUNDTRIPS * PROBE_TASKS,
     );
     assert_eq!(
         leaked,
         Duration::ZERO,
-        "виртуальные часы уехали на {leaked:?} за {} стыков блокирующих работ \
-         (= {:.2} ближайшего дедлайна). Это значит, что рантайм счёл себя \
-         простаивающим при незавершённой работе, и ВСЕ задержки прогонов \
-         симулятора снова под вопросом",
+        "virtual clock ran away by {leaked:?} over {} blocking-work joins \
+         (= {:.2} of the nearest deadline). This means the runtime considered itself \
+         idle with unfinished work, and ALL run delays \
+         of the simulator are in doubt again",
         PROBE_ROUNDTRIPS * PROBE_TASKS,
         leaked.as_secs_f64() / FAR_DEADLINE.as_secs_f64(),
     );
@@ -198,8 +198,8 @@ async fn awaiting_spawn_blocking_does_not_advance_virtual_clock() {
     assert_eq!(
         jumped,
         Duration::ZERO,
-        "виртуальные часы ушли на {jumped:?}, пока шла блокирующая работа — \
-         значит все задержки в прогонах симулятора недостоверны"
+        "virtual clock jumped by {jumped:?} while blocking work ran — \
+         so all delays in simulator runs are unreliable"
     );
 }
 
@@ -226,9 +226,9 @@ async fn control_raw_thread_wakeup_does_advance_virtual_clock() {
 
     assert!(
         jumped >= FAR_DEADLINE,
-        "контроль не сработал: прыжок {jumped:?} < {FAR_DEADLINE:?}. \
-         Перемотка вообще не воспроизводится — значит соседний тест \
-         про spawn_blocking ничего не доказывает, пробу надо чинить"
+        "control did not fire: jump {jumped:?} < {FAR_DEADLINE:?}. \
+         The rewind does not reproduce at all — so the neighbouring test \
+         about spawn_blocking proves nothing, the probe needs fixing"
     );
 }
 
@@ -280,6 +280,6 @@ async fn busy_runtime_does_not_advance_virtual_clock() {
     assert_eq!(
         jumped,
         Duration::ZERO,
-        "часы ушли на {jumped:?} при занятом рантайме"
+        "clock jumped by {jumped:?} with the runtime busy"
     );
 }

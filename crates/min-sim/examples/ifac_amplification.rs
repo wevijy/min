@@ -168,7 +168,7 @@ const DRAIN_MS: u64 = 120_000;
 fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"])
-        .expect("lxmf destination строится");
+        .expect("lxmf destination is built");
     let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
     apply_outbound(Some(tx_ifac), &raw).into_owned()
 }
@@ -181,7 +181,8 @@ fn parsable_foreign_frames(built: usize) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for _ in 0..built {
         let framed = wrapped_announce(&theirs);
-        let raw = apply_inbound(None, framed).expect("без своего сегмента байты идут как есть");
+        let raw = apply_inbound(None, framed)
+            .expect("without an own segment the bytes pass through as is");
         if try_parse_packet(&raw).is_some() {
             out.push(raw);
         }
@@ -219,7 +220,7 @@ fn classify_pool(raws: &[Vec<u8>]) -> (BTreeMap<&'static str, usize>, usize) {
     let mut m: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut relayable = 0usize;
     for raw in raws {
-        let pkt = try_parse_packet(raw).expect("байты уже разбирались");
+        let pkt = try_parse_packet(raw).expect("the bytes were already parsed");
         let key = match pkt {
             IncomingPacket::Announce(_) => "Announce",
             IncomingPacket::PathRequest(p) => {
@@ -352,7 +353,7 @@ async fn run_arm(
         run.net.connect(injector, NodeId(0), link);
         for raw in frames {
             let n = iface.broadcast(raw.clone()).await;
-            assert_eq!(n, 1, "инжектор соединён ровно с узлом 0");
+            assert_eq!(n, 1, "the injector is connected to exactly node 0");
             injected += 1;
             if !matches!(try_parse_packet(raw), Some(IncomingPacket::Announce(_))) {
                 injected_non_announce += 1;
@@ -403,7 +404,7 @@ fn topology_of(name: &str) -> Topology {
         "mesh" | "full_mesh" => Topology::FullMesh,
         "line" => Topology::Line,
         "star" => Topology::Star { hub: NodeId(0) },
-        other => panic!("неизвестная топология {other}: ring|mesh|line|star"),
+        other => panic!("unknown topology {other}: ring|mesh|line|star"),
     }
 }
 
@@ -412,12 +413,12 @@ fn list_arg(args: &BTreeMap<String, String>, key: &str, default: &str) -> Vec<u6
         .map(String::as_str)
         .unwrap_or(default)
         .split(',')
-        .map(|s| s.trim().parse::<u64>().expect("число"))
+        .map(|s| s.trim().parse::<u64>().expect("number"))
         .collect()
 }
 
 fn median(mut xs: Vec<f64>) -> (f64, f64, f64) {
-    xs.sort_by(|a, b| a.partial_cmp(b).expect("не NaN"));
+    xs.sort_by(|a, b| a.partial_cmp(b).expect("not NaN"));
     (xs[xs.len() / 2], xs[0], xs[xs.len() - 1])
 }
 
@@ -438,7 +439,7 @@ fn campaign(
     loss_p: f64,
 ) -> anyhow::Result<()> {
     println!(
-        "\n######## пул: {label} · кадров K = {} · loss_p = {loss_p} ########",
+        "\n######## pool: {label} · frames K = {} · loss_p = {loss_p} ########",
         frames.len()
     );
     println!(
@@ -450,7 +451,7 @@ fn campaign(
         "tx_off",
         "relay_on",
         "relay_off",
-        "на кадр",
+        "per frame",
         "tx_all_on"
     );
     let mut points: BTreeMap<u64, Point> = BTreeMap::new();
@@ -499,8 +500,16 @@ fn campaign(
                  {per_frame:>9.2} {:>10}",
                 ctrl.tx_non_announce, on.tx_non_announce, off.tx_non_announce, on.tx_total
             );
-            assert_eq!(on.injected, frames.len(), "рука on впрыснула не весь пул");
-            assert_eq!(off.injected, frames.len(), "рука off впрыснула не весь пул");
+            assert_eq!(
+                on.injected,
+                frames.len(),
+                "arm on did not inject the whole pool"
+            );
+            assert_eq!(
+                off.injected,
+                frames.len(),
+                "arm off did not inject the whole pool"
+            );
 
             let p = points.entry(n).or_insert_with(|| Point {
                 per_frame: Vec::new(),
@@ -515,10 +524,10 @@ fn campaign(
         }
     }
 
-    println!("\n== свод {label}: коэффициент размножения на один впрыснутый кадр ==");
+    println!("\n== summary {label}: amplification per one injected frame ==");
     println!(
         "{:>6} {:>10} {:>16} {:>14}",
-        "nodes", "медиана", "разброс по seed", "контрфакт off"
+        "nodes", "median", "spread over seeds", "off counterfactual"
     );
     for (n, p) in &points {
         let (med, lo, hi) = median(p.per_frame.clone());
@@ -530,18 +539,18 @@ fn campaign(
         );
     }
 
-    println!("\n== {label}: гистограмма хопов (не-announce приёмы, рука on) ==");
+    println!("\n== {label}: hop histogram (non-announce receptions, arm on) ==");
     for (n, p) in &points {
         let levels = p.hist.len();
         let min_h = p.hist.keys().min().copied().unwrap_or(0);
         let max_h = p.hist.keys().max().copied().unwrap_or(0);
         let total: u64 = p.hist.values().sum();
-        println!("nodes={n}: уровней {levels}, hops {min_h}..{max_h}, приёмов {total}");
+        println!("nodes={n}: levels {levels}, hops {min_h}..{max_h}, receptions {total}");
         for (h, c) in p.hist.iter().take(16) {
             println!("    hops={h:>3} : {c}");
         }
         if levels > 16 {
-            println!("    … ещё {} уровней", levels - 16);
+            println!("    … {} more levels", levels - 16);
         }
     }
     Ok(())
@@ -571,40 +580,40 @@ fn main() -> anyhow::Result<()> {
         .map(String::as_str)
         .unwrap_or("0")
         .parse()
-        .expect("--loss — доля 0..1");
+        .expect("--loss is a fraction 0..1");
 
     let natural = parsable_foreign_frames(built);
     let (composition, relayable) = classify_pool(&natural);
     let anchored = anchored_frames(&natural);
 
-    println!("== сцена замера ==");
-    println!("топология              : {topo_name}");
-    println!("ось развёртки          : nodes = {node_axis:?} (остальное закреплено)");
-    println!("seed'ы                 : {seeds:?}");
-    println!("потери канала (loss_p) : {loss_p}");
+    println!("== measurement scene ==");
+    println!("topology              : {topo_name}");
+    println!("sweep axis            : nodes = {node_axis:?} (the rest fixed)");
+    println!("seeds                 : {seeds:?}");
+    println!("channel loss (loss_p) : {loss_p}");
     println!(
-        "прогонов               : {} (точек {} × seed'ов {} × рук 3 × пулов 2)",
+        "runs                    : {} (points {} × seeds {} × arms 3 × pools 2)",
         node_axis.len() * seeds.len() * 3 * 2,
         node_axis.len(),
         seeds.len()
     );
-    println!("кадров соседа построено: {built}");
+    println!("neighbour frames built: {built}");
     println!(
-        "из них разобралось (K) : {} ({:.2}%)",
+        "of which decoded (K)   : {} ({:.2}%)",
         natural.len(),
         100.0 * natural.len() as f64 / built as f64
     );
-    println!("из них релеябельных    : {relayable}");
-    println!("пул anchored (hops:=0) : {}", anchored.len());
+    println!("of which relayable      : {relayable}");
+    println!("anchored pool (hops:=0) : {}", anchored.len());
     assert!(
         !natural.is_empty(),
-        "ноль разборов на {built} кадрах — прибор не исполнился"
+        "zero decodes over {built} frames — instrument did not run"
     );
     assert!(
         !anchored.is_empty(),
-        "пул anchored пуст — гистограмма читаться не будет"
+        "anchored pool is empty — the histogram will not be readable"
     );
-    println!("-- состав природного пула --");
+    println!("-- natural pool composition --");
     for (k, v) in &composition {
         println!("{v:>6}  {k}");
     }
@@ -616,7 +625,7 @@ fn main() -> anyhow::Result<()> {
 
     campaign(
         &runtime,
-        "natural (hops как у соседа)",
+        "natural (hops as neighbour)",
         &topology,
         &node_axis,
         &seeds,

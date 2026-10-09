@@ -178,17 +178,17 @@ const C_SEG_BYTES: usize = 10;
 const C_N: usize = 11;
 
 const LABELS: [&str; C_N] = [
-    "событий min_node рассмотрено",
-    "рука R исполнилась: мета ушла Resource'ом",
-    "рука S исполнилась: мета нарезана",
-    "  из них кадров нарезки (сумма parts)",
-    "пакетов залпа отправлено владельцем",
-    "мета за бюджетом, не вылечена ни одной рукой",
-    "нарезка отказалась (частей > индекса)",
-    "фрагмент нарезки сам за бюджетом",
-    "Resource start_send не завёлся",
-    "  груз руки R, байт (сумма)",
-    "  груз руки S, байт (сумма)",
+    "min_node events examined",
+    "arm R executed: meta sent as Resource",
+    "arm S executed: meta sliced",
+    "  of which slice frames (sum of parts)",
+    "burst packets sent by owner",
+    "meta over budget, not cured by any arm",
+    "slicing refused (parts > index)",
+    "slice fragment itself over budget",
+    "Resource start_send did not start",
+    "  arm R payload, bytes (sum)",
+    "  arm S payload, bytes (sum)",
 ];
 
 static COUNTERS: [AtomicU64; C_N] = [
@@ -285,22 +285,22 @@ impl tracing::Subscriber for ArmCounter {
         let mut v = Visited::default();
         event.record(&mut v);
         let m = v.message.as_str();
-        if m.contains("групповая мета ушла Resource'ом") {
+        if m.contains("group meta sent as Resource") {
             bump(C_RESOURCE_PUSH);
             add(C_RES_BYTES, v.load.unwrap_or(0));
         } else if m.contains("групповая мета нарезана") {
             bump(C_SEGMENTED);
             add(C_SEG_PARTS, v.parts.unwrap_or(0));
             add(C_SEG_BYTES, v.load.unwrap_or(0));
-        } else if m.contains("групповая мета не режется") {
+        } else if m.contains("group meta does not slice") {
             bump(C_SEG_REFUSED);
-        } else if m.contains("ФРАГМЕНТ сам за бюджетом") {
+        } else if m.contains("FRAGMENT itself over budget") {
             bump(C_FRAG_OVER);
         } else if m.contains("meta start_send failed") {
             bump(C_RES_FAILED);
-        } else if m.contains("add-burst: один пакет залпа отправлен") {
+        } else if m.contains("add-burst: one burst packet sent") {
             bump(C_BURST_SENT);
-        } else if m.contains("opportunistic-пакет за размерным бюджетом") {
+        } else if m.contains("opportunistic packet over size budget") {
             bump(C_OVER_BUDGET);
         }
     }
@@ -434,7 +434,7 @@ struct ArmRun {
 
 fn run_scene(scenario_toml: &str, seed: u64) -> ArmRun {
     reset_counters();
-    let mut loaded = load_scenario_str(scenario_toml).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(scenario_toml).expect("scenario parses");
     loaded.scenario.seed = seed;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -447,7 +447,7 @@ fn run_scene(scenario_toml: &str, seed: u64) -> ArmRun {
             trace: TraceLevel::Off,
         })
         .await
-        .expect("прогон")
+        .expect("run")
         .summary
     });
     ArmRun {
@@ -472,14 +472,14 @@ fn resource_frames(m: &std::collections::BTreeMap<PktCtx, u64>) -> u64 {
 }
 
 fn main() {
-    tracing::subscriber::set_global_default(ArmCounter).expect("подписчик ставится один раз");
+    tracing::subscriber::set_global_default(ArmCounter).expect("subscriber is set once");
 
     // The mechanism of the difference — two different chunks. The numbers are taken by the
     // compiler from the tree,
     // not by the author from memory: a change of address width or AEAD suite recomputes them
     // itself, and the report will not silently turn into a lie.
     println!(
-        "чанк нарезки GROUP_META_FRAG_CHUNK_BYTES = {} Б; Resource SDU (LINK_MDU) = {} Б",
+        "slice chunk GROUP_META_FRAG_CHUNK_BYTES = {} B; Resource SDU (LINK_MDU) = {} B",
         min_node::GROUP_META_FRAG_CHUNK_BYTES,
         min_packet::mtu::LINK_MDU,
     );
@@ -502,7 +502,7 @@ fn main() {
         if !only.is_empty() && !only.iter().any(|o| arm_name.contains(o.as_str())) {
             continue;
         }
-        println!("\n=== рука {arm_name} ===");
+        println!("\n=== arm {arm_name} ===");
         let mut total = [0u64; C_N];
         let mut ctx_total: std::collections::BTreeMap<PktCtx, u64> = Default::default();
         for seed in SEEDS {
@@ -514,8 +514,8 @@ fn main() {
                 *ctx_total.entry(*k).or_insert(0) += v;
             }
             println!(
-                "seed {seed}: R={} S={} (кадров нарезки {}), залп {}, \
-                 resource-кадров {}, pq_bundle_req {}",
+                "seed {seed}: R={} S={} (slice frames {}), burst {}, \
+                 resource frames {}, pq_bundle_req {}",
                 run.counters[C_RESOURCE_PUSH],
                 run.counters[C_SEGMENTED],
                 run.counters[C_SEG_PARTS],
@@ -527,11 +527,11 @@ fn main() {
                     .unwrap_or(0),
             );
         }
-        println!("--- итог руки {arm_name} ({} seed'ов) ---", SEEDS.len());
+        println!("--- arm {arm_name} total ({} seeds) ---", SEEDS.len());
         for (i, label) in LABELS.iter().enumerate() {
             println!("  {label}: {}", total[i]);
         }
-        println!("  --- передач в эфир по механизмам (tx_by_ctx, сумма по seed'ам) ---");
+        println!("  --- transmissions on air by mechanism (tx_by_ctx, summed over seeds) ---");
         for (k, v) in &ctx_total {
             println!("    {k:?}: {v}");
         }
@@ -542,26 +542,29 @@ fn main() {
         let pq = ctx_total.get(&PktCtx::PqBundleReq).copied().unwrap_or(0);
         let res = resource_frames(&ctx_total);
         let done = ctx_total.get(&PktCtx::ResourceProof).copied().unwrap_or(0);
-        println!("  --- производные ---");
-        println!("    подтяжек PQ-бандла (обязано быть 0): {pq}");
+        println!("  --- derived ---");
+        println!("    PQ-bundle pulls (must be 0): {pq}");
         let mut arm_r: Option<(f64, f64, f64)> = None;
         let mut arm_s: Option<(f64, f64)> = None;
         if total[C_RESOURCE_PUSH] > 0 {
             let k = res as f64 / total[C_RESOURCE_PUSH] as f64;
             let bytes = total[C_RES_BYTES] as f64 / total[C_RESOURCE_PUSH] as f64;
-            println!("    рука R: {k:.3} кадров на мета-объект, груз {bytes:.0} Б");
-            println!("    рука R: {:.4} кадра на 100 Б груза", 100.0 * k / bytes);
+            println!("    arm R: {k:.3} frames per meta object, payload {bytes:.0} B");
+            println!(
+                "    arm R: {:.4} frames per 100 B of payload",
+                100.0 * k / bytes
+            );
             // Not every started Resource reaches the proof. Dividing frames
             // by STARTED transfers understates arm R's cost, so next to it
             // stands the conservative reading: the same frames over COMPLETED
             // transfers (`ResourceProof`). The conclusion must hold on both.
             println!(
-                "    завершённых Resource-передач (ResourceProof): {done} из {} заведённых",
+                "    completed Resource transfers (ResourceProof): {done} of {} started",
                 total[C_RESOURCE_PUSH]
             );
             let k_done = if done > 0 {
                 let kd = res as f64 / done as f64;
-                println!("    рука R (консервативно): {kd:.3} кадров на ЗАВЕРШЁННУЮ передачу");
+                println!("    arm R (conservative): {kd:.3} frames per COMPLETED transfer");
                 kd
             } else {
                 f64::NAN
@@ -571,29 +574,29 @@ fn main() {
         if total[C_SEGMENTED] > 0 {
             let s = total[C_SEG_PARTS] as f64 / total[C_SEGMENTED] as f64;
             let bytes = total[C_SEG_BYTES] as f64 / total[C_SEGMENTED] as f64;
-            println!("    рука S: {s:.3} кадров на мета-объект, груз {bytes:.0} Б");
-            println!("    рука S: {:.4} кадра на 100 Б груза", 100.0 * s / bytes);
+            println!("    arm S: {s:.3} frames per meta object, payload {bytes:.0} B");
+            println!(
+                "    arm S: {:.4} frames per 100 B of payload",
+                100.0 * s / bytes
+            );
             arm_s = Some((s, bytes));
         }
 
         // The ratio is computed WITHIN the scene: both arms in one run, the same
         // seeds and one fan-out — otherwise different scenes would be compared.
         // One arm did not execute ⇒ outcome 4 of the pre-registration, not zero.
-        println!("  --- отношение Q на этой сцене ---");
+        println!("  --- ratio Q on this scene ---");
         match (arm_r, arm_s) {
             (Some((kr, br, kd)), Some((ks, bs))) => {
-                println!("    Q (кадров на объект) = {:.3}", kr / ks);
-                println!("    Q (кадров на байт)   = {:.3}", (kr / br) / (ks / bs));
+                println!("    Q (frames per object) = {:.3}", kr / ks);
+                println!("    Q (frames per byte)   = {:.3}", (kr / br) / (ks / bs));
                 if kd.is_finite() {
-                    println!("    Q консервативно (объект) = {:.3}", kd / ks);
-                    println!(
-                        "    Q консервативно (байт)   = {:.3}",
-                        (kd / br) / (ks / bs)
-                    );
+                    println!("    Q conservative (object) = {:.3}", kd / ks);
+                    println!("    Q conservative (byte)   = {:.3}", (kd / br) / (ks / bs));
                 }
-                println!("    оценка ROADMAP.md    = 14.000");
+                println!("    ROADMAP.md estimate  = 14.000");
             }
-            _ => println!("    обе руки на одной сцене не исполнились — Q не существует"),
+            _ => println!("    neither arm executed on this scene — Q does not exist"),
         }
     }
 }

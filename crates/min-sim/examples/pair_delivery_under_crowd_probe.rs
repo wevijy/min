@@ -80,21 +80,21 @@ struct Point {
 }
 
 fn run_point(seed: u64, arm: Arm) -> Point {
-    let mut value: toml::Value = toml::from_str(SCENARIO).expect("сценарий парсится");
+    let mut value: toml::Value = toml::from_str(SCENARIO).expect("scenario parses");
     set_toml_path(&mut value, "seed", &seed.to_string()).expect("--set seed");
     match arm {
         Arm::Contended => {}
         Arm::PairOnly => {
             value
                 .as_table_mut()
-                .expect("root — таблица")
+                .expect("root is a table")
                 .insert("schedule".to_string(), toml::Value::Array(Vec::new()));
         }
         Arm::CrowdOnly => {
             set_toml_path(&mut value, "workload.kind", "none").expect("--set workload.kind");
         }
     }
-    let loaded = load_scenario_value(value).expect("сценарий валиден");
+    let loaded = load_scenario_value(value).expect("scenario is valid");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -105,7 +105,7 @@ fn run_point(seed: u64, arm: Arm) -> Point {
             loaded: &loaded,
             trace: TraceLevel::Off,
         }))
-        .expect("прогон завершается");
+        .expect("run completes");
     let summary = out.summary;
 
     let (pair_sent, pair_delivery_ratio, pair_p50_ms) = match &summary.e2e {
@@ -152,7 +152,7 @@ fn arm_stats(arm: Arm) -> ArmStats {
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().expect("прогон не паникует"))
+            .map(|h| h.join().expect("run does not panic"))
             .collect()
     });
 
@@ -196,7 +196,7 @@ fn fmt_agg(agg: Option<Aggregate>) -> String {
             "median={:.4} min={:.4} max={:.4} n={}",
             a.median, a.min, a.max, a.n
         ),
-        None => "н/д (метрика не в этой руке)".to_string(),
+        None => "n/a (metric not in this arm)".to_string(),
     }
 }
 

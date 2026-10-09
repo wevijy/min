@@ -283,14 +283,14 @@ enum Pairs {
 
 /// Runs one point in its own paused runtime.
 fn run_point(nodes: u32, seed: u64, pairs: Pairs) -> BTreeMap<String, f64> {
-    let mut value: toml::Value = toml::from_str(SCENARIO).expect("сценарий парсится");
+    let mut value: toml::Value = toml::from_str(SCENARIO).expect("scenario parses");
     set_toml_path(&mut value, "nodes", &nodes.to_string()).expect("--set nodes");
     set_toml_path(&mut value, "seed", &seed.to_string()).expect("--set seed");
     if pairs == Pairs::Repeating {
         set_toml_path(&mut value, "workload.pairs", "all_to_one").expect("--set pairs");
         set_toml_path(&mut value, "workload.sink", "0").expect("--set sink");
     }
-    let loaded = load_scenario_value(value).expect("сценарий валиден");
+    let loaded = load_scenario_value(value).expect("scenario is valid");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -301,7 +301,7 @@ fn run_point(nodes: u32, seed: u64, pairs: Pairs) -> BTreeMap<String, f64> {
             loaded: &loaded,
             trace: TraceLevel::Off,
         }))
-        .expect("прогон");
+        .expect("run");
     metrics_of(&out.summary)
 }
 
@@ -315,7 +315,7 @@ fn point_stats(nodes: u32, pairs: Pairs) -> BTreeMap<String, Aggregate> {
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().expect("прогон не паникует"))
+            .map(|h| h.join().expect("run does not panic"))
             .collect()
     });
     let mut keys: Vec<String> = runs.iter().flat_map(|m| m.keys().cloned()).collect();
@@ -341,9 +341,9 @@ fn ble_crowd_capacity_stays_above_floor() {
 
     assert!(
         delivery_small.median >= SMALL_CROWD_DELIVERY_FLOOR,
-        "толпа {SMALL_CROWD}: доставка {:.3} [{:.3}..{:.3}] < пола {SMALL_CROWD_DELIVERY_FLOOR}. \
-         Это не шум seed'а — сломана доставка в мелкой группе. \
-         Разбор: cargo run -p min-sim --release --example run_campaign -- \
+        "crowd {SMALL_CROWD}: delivery {:.3} [{:.3}..{:.3}] < floor {SMALL_CROWD_DELIVERY_FLOOR}. \
+         This is not seed noise — delivery is broken in the small group. \
+         Diagnosis: cargo run -p min-sim --release --example run_campaign -- \
          crates/min-sim/scenarios/ble_crowd.toml --seeds 5 --sweep nodes=5,15",
         delivery_small.median,
         delivery_small.min,
@@ -351,9 +351,9 @@ fn ble_crowd_capacity_stays_above_floor() {
     );
     assert!(
         delivery_mid.median >= MID_CROWD_FIRST_CONTACT_FLOOR,
-        "толпа {MID_CROWD}, случайные пары (каждое сообщение — первый контакт): \
-         доставка {:.3} [{:.3}..{:.3}] < пола {MID_CROWD_FIRST_CONTACT_FLOOR}. \
-         Смотреть цену первого контакта — подтяжку PQ-бандла (SIM-FIND-13)",
+        "crowd {MID_CROWD}, random pairs (every message is a first contact): \
+         delivery {:.3} [{:.3}..{:.3}] < floor {MID_CROWD_FIRST_CONTACT_FLOOR}. \
+         Look at the first-contact cost — the PQ-bundle pull (SIM-FIND-13)",
         delivery_mid.median,
         delivery_mid.min,
         delivery_mid.max
@@ -372,36 +372,36 @@ fn ble_crowd_capacity_stays_above_floor() {
     // survivors".
     let p50_mid = *mid.get("e2e.p50_ms").unwrap_or_else(|| {
         panic!(
-            "толпа {MID_CROWD}, случайные пары: ни один seed не дал ни одной \
-             доставки — мерить задержку не на чем. Это не регресс задержки, а \
-             обвал доставки: смотреть пол {MID_CROWD_FIRST_CONTACT_FLOOR}"
+            "crowd {MID_CROWD}, random pairs: no seed gave a single \
+             delivery — there is nothing to measure latency on. This is not a latency regression but a \
+             delivery collapse: look at the floor {MID_CROWD_FIRST_CONTACT_FLOOR}"
         )
     });
     assert_eq!(
         p50_mid.n as usize,
         SEEDS.len(),
-        "толпа {MID_CROWD}, случайные пары: p50 собран по {} seed'ам из {} — \
-         часть прогонов не доставила ничего, и медиана посчитана по выжившим. \
-         Чинить обвал доставки, а не порог задержки",
+        "crowd {MID_CROWD}, random pairs: p50 collected over {} seeds of {} — \
+         some runs delivered nothing, and the median is computed over the survivors. \
+         Fix the delivery collapse, not the latency threshold",
         p50_mid.n,
         SEEDS.len()
     );
     assert!(
         p50_mid.median <= MID_CROWD_FIRST_CONTACT_P50_CEILING_MS,
-        "толпа {MID_CROWD}, случайные пары: p50 {:.0} мс [{:.0}..{:.0}] > потолка \
-         {MID_CROWD_FIRST_CONTACT_P50_CEILING_MS:.0} мс. Медианное первое сообщение \
-         пересиживает полдедлайна апгрейда или хендшейка: смотреть таймауты \
-         `secure_failed` в трассе и занятость эфира. Запасной подозреваемый — \
-         возврат ЦЕЛОГО PQ-бандла (`PqBundleWant`, SIM-FIND-13 S4)",
+        "crowd {MID_CROWD}, random pairs: p50 {:.0} ms [{:.0}..{:.0}] > ceiling \
+         {MID_CROWD_FIRST_CONTACT_P50_CEILING_MS:.0} ms. The median first message \
+         sits out half the upgrade or handshake deadline: look at timeouts \
+         `secure_failed` in the trace and airtime busy. Fallback suspect — \
+         return of the WHOLE PQ bundle (`PqBundleWant`, SIM-FIND-13 S4)",
         p50_mid.median,
         p50_mid.min,
         p50_mid.max
     );
     assert!(
         delivery_steady.median >= MID_CROWD_STEADY_FLOOR,
-        "толпа {MID_CROWD}, повторные пары (установившийся режим): \
-         доставка {:.3} [{:.3}..{:.3}] < пола {MID_CROWD_STEADY_FLOOR}. \
-         Это уже не цена знакомства, а ёмкость",
+        "crowd {MID_CROWD}, repeat pairs (steady state): \
+         delivery {:.3} [{:.3}..{:.3}] < floor {MID_CROWD_STEADY_FLOOR}. \
+         This is no longer the cost of acquaintance, but capacity",
         delivery_steady.median,
         delivery_steady.min,
         delivery_steady.max
@@ -415,26 +415,26 @@ fn ble_crowd_capacity_stays_above_floor() {
     // set.
     let bundle_share = *mid.get("airctx.resource_part_pct").unwrap_or_else(|| {
         panic!(
-            "толпа {MID_CROWD}, случайные пары: Resource-парты не вышли в эфир \
-             ни на одном seed'е. Это не «стало дёшево», а «механизма знакомства \
-             в сцене нет» — смотреть пол {MID_CROWD_FIRST_CONTACT_FLOOR}"
+            "crowd {MID_CROWD}, random pairs: Resource parts did not go to air \
+             on any seed. This is not «became cheap», but «there is no acquaintance mechanism \
+             in the scene» — look at the floor {MID_CROWD_FIRST_CONTACT_FLOOR}"
         )
     });
     assert_eq!(
         bundle_share.n as usize,
         SEEDS.len(),
-        "толпа {MID_CROWD}: доля Resource-парт собрана по {} seed'ам из {} — \
-         часть прогонов бандл не тянула вовсе, и медиана посчитана по выжившим",
+        "crowd {MID_CROWD}: Resource-part share collected over {} seeds of {} — \
+         some runs did not pull the bundle at all, and the median is computed over the survivors",
         bundle_share.n,
         SEEDS.len()
     );
     assert!(
         bundle_share.median <= BUNDLE_PARTS_AIRTIME_CEILING_PCT,
-        "толпа {MID_CROWD}, случайные пары: Resource-парты съедают {:.1}% эфира \
-         [{:.1}..{:.1}] при потолке {BUNDLE_PARTS_AIRTIME_CEILING_PCT}%. Знакомство \
-         снова везёт бандл ЦЕЛИКОМ по блокирующему пути: проверь `PqBundleWant` \
-         и `PullIntent` (SIM-FIND-13 S4). Разделением А/Б этот остаток не \
-         уменьшается — только меньшим бандлом",
+        "crowd {MID_CROWD}, random pairs: Resource parts eat {:.1}% of the air \
+         [{:.1}..{:.1}] at ceiling {BUNDLE_PARTS_AIRTIME_CEILING_PCT}%. The acquaintance \
+         again sends the bundle WHOLE over the blocking path: check `PqBundleWant` \
+         and `PullIntent` (SIM-FIND-13 S4). A/B split does not \
+         shrink this remainder — only a smaller bundle does",
         bundle_share.median,
         bundle_share.min,
         bundle_share.max
@@ -443,8 +443,8 @@ fn ble_crowd_capacity_stays_above_floor() {
     let announce_share = small["medium.announce_share_pct"];
     assert!(
         announce_share.median <= ANNOUNCE_AIRTIME_CEILING_PCT,
-        "announce съедает {:.1}% эфира мелкой толпы (потолок \
-         {ANNOUNCE_AIRTIME_CEILING_PCT}%) — визитка раздулась",
+        "announce eats {:.1}% of the small crowd's air (ceiling \
+         {ANNOUNCE_AIRTIME_CEILING_PCT}%) — the card has bloated",
         announce_share.median
     );
 
@@ -454,7 +454,7 @@ fn ble_crowd_capacity_stays_above_floor() {
     // sending pace.
     assert_eq!(
         small["medium.queue_drops"].max, 0.0,
-        "очередь передатчика переполнилась при {SMALL_CROWD} участниках"
+        "transmitter queue overflowed with {SMALL_CROWD} members"
     );
 
     // Sanity check of the model: crowd growth must raise air occupancy. If this
@@ -462,8 +462,8 @@ fn ble_crowd_capacity_stays_above_floor() {
     // would be checking an empty set.
     assert!(
         mid["medium.busy_mean"].median > small["medium.busy_mean"].median,
-        "занятость эфира не растёт с толпой: {:.3} при {MID_CROWD} против \
-         {:.3} при {SMALL_CROWD}",
+        "airtime busy does not grow with the crowd: {:.3} at {MID_CROWD} versus \
+         {:.3} at {SMALL_CROWD}",
         mid["medium.busy_mean"].median,
         small["medium.busy_mean"].median
     );

@@ -52,26 +52,26 @@ fn parse_args() -> anyhow::Result<Args> {
             "--out" => {
                 out_dir = PathBuf::from(
                     args.next()
-                        .ok_or_else(|| anyhow::anyhow!("--out требует директорию"))?,
+                        .ok_or_else(|| anyhow::anyhow!("--out requires a directory"))?,
                 )
             }
             "--trace" => {
                 let level = args
                     .next()
-                    .ok_or_else(|| anyhow::anyhow!("--trace требует уровень"))?;
+                    .ok_or_else(|| anyhow::anyhow!("--trace requires a level"))?;
                 trace = TraceLevel::from_str_opt(&level)
-                    .ok_or_else(|| anyhow::anyhow!("неизвестный --trace {level}"))?;
+                    .ok_or_else(|| anyhow::anyhow!("unknown --trace {level}"))?;
             }
             "--set" => {
                 let kv = args
                     .next()
-                    .ok_or_else(|| anyhow::anyhow!("--set требует key=value"))?;
+                    .ok_or_else(|| anyhow::anyhow!("--set requires key=value"))?;
                 let (k, v) = kv
                     .split_once('=')
-                    .ok_or_else(|| anyhow::anyhow!("--set: ожидается key=value, got {kv}"))?;
+                    .ok_or_else(|| anyhow::anyhow!("--set: expected key=value, got {kv}"))?;
                 sets.push((k.to_string(), v.to_string()));
             }
-            other => anyhow::bail!("неизвестный флаг {other}"),
+            other => anyhow::bail!("unknown flag {other}"),
         }
     }
     Ok(Args {
@@ -124,7 +124,7 @@ fn main() -> anyhow::Result<()> {
             w.write_all(b"\n")?;
         }
         w.flush()?;
-        println!("trace.ndjson: {} записей", out.trace.len());
+        println!("trace.ndjson: {} records", out.trace.len());
     }
 
     let summary = out.summary;
@@ -172,8 +172,8 @@ fn main() -> anyhow::Result<()> {
     match &summary.medium {
         Some(m) => {
             println!(
-                "среда: занятость сред={:.1}% макс={:.1}% · коллизии={} ({:.1}%) · \
-                 очередь: отброшено={} p95={:?} · эфир={}мс ожидание={}мс · кадров={}/{}",
+                "medium: busy mean={:.1}% max={:.1}% · collisions={} ({:.1}%) · \
+                 queue: dropped={} p95={:?} · airtime={}ms wait={}ms · frames={}/{}",
                 m.busy_fraction_mean * 100.0,
                 m.busy_fraction_max * 100.0,
                 m.collisions,
@@ -193,11 +193,11 @@ fn main() -> anyhow::Result<()> {
                 // // carrier of unreliability here is not the print but the field
                 // // `contention_below_clock_tick` in `summary.json`.
                 println!(
-                    "ВНИМАНИЕ: окно конкуренции модели ({} мкс) меньше тика \
-                     виртуальных часов ({VIRTUAL_CLOCK_TICK_US} мкс) — \
-                     станции не разъезжаются по слотам, и коллизии выше \
-                     («{}», {:.1}%) отражают гранулярность часов, а не CSMA. \
-                     Цитировать их как замер нельзя.",
+                    "WARNING: model contention window ({} us) is smaller than the tick \
+                     virtual clock ({VIRTUAL_CLOCK_TICK_US} us) — \
+                     stations do not spread across slots, and collisions above \
+                     («{}», {:.1}%) reflect clock granularity, not CSMA. \
+                     They cannot be quoted as a measurement.",
                     m.model.max_initial_backoff_us(),
                     m.collisions,
                     m.collision_rate * 100.0,
@@ -208,7 +208,7 @@ fn main() -> anyhow::Result<()> {
                 .iter()
                 .map(|(class, pct)| format!("{class:?}={pct:.1}%"))
                 .collect();
-            println!("эфир по классам: {}", shares.join(" · "));
+            println!("airtime by class: {}", shares.join(" · "));
             // // Breakdown of the `Data` bag by mechanism: on the CONSOLE, not only in the
             // // artifact: a single run is exactly the tool with which the scene is
             // // analysed, and sending it for the same figure to
@@ -219,7 +219,7 @@ fn main() -> anyhow::Result<()> {
                 .filter(|(_, pct)| **pct >= 0.05)
                 .map(|(ctx, pct)| format!("{ctx:?}={pct:.1}%"))
                 .collect();
-            println!("эфир по механизмам (≥0.05%): {}", by_ctx.join(" · "));
+            println!("airtime by mechanism (≥0.05%): {}", by_ctx.join(" · "));
         }
         None => {
             // // Silent unreliability is the worst outcome: the figures look the
@@ -227,9 +227,9 @@ fn main() -> anyhow::Result<()> {
             // // on a radio preset without a medium model.
             if loaded.is_radio_scene() {
                 eprintln!(
-                    "ВНИМАНИЕ: радио-пресет без секции [medium] — эфир в модели \
-                     бесконечен (нет airtime/CSMA/коллизий/очереди). Задержки и \
-                     доставка не отражают нагрузку; цифры ёмкости недостоверны."
+                    "WARNING: radio preset without a [medium] section — airtime in the model \
+                     is infinite (no airtime/CSMA/collisions/queue). Delays and \
+                     delivery do not reflect the load; capacity figures are unreliable."
                 );
             }
         }

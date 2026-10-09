@@ -96,7 +96,7 @@ fn build_schedule(crowd_size: usize) -> toml::Value {
 }
 
 fn build_scenario(crowd_size: usize, arm: Arm, seed: u64) -> toml::Value {
-    let mut value: toml::Value = toml::from_str(SCENARIO).expect("сценарий парсится");
+    let mut value: toml::Value = toml::from_str(SCENARIO).expect("scenario parses");
     set_toml_path(&mut value, "seed", &seed.to_string()).expect("--set seed");
     set_toml_path(&mut value, "nodes", &(2 + crowd_size).to_string()).expect("--set nodes");
     let schedule = match arm {
@@ -105,7 +105,7 @@ fn build_scenario(crowd_size: usize, arm: Arm, seed: u64) -> toml::Value {
     };
     value
         .as_table_mut()
-        .expect("root — таблица")
+        .expect("root is a table")
         .insert("schedule".to_string(), schedule);
     value
 }
@@ -122,7 +122,7 @@ struct Point {
 
 fn run_point(crowd_size: usize, arm: Arm, seed: u64) -> Point {
     let value = build_scenario(crowd_size, arm, seed);
-    let loaded = load_scenario_value(value).expect("сценарий валиден");
+    let loaded = load_scenario_value(value).expect("scenario is valid");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -133,7 +133,7 @@ fn run_point(crowd_size: usize, arm: Arm, seed: u64) -> Point {
             loaded: &loaded,
             trace: TraceLevel::Off,
         }))
-        .expect("прогон завершается");
+        .expect("run completes");
     let summary = out.summary;
 
     let pair_delivery_ratio = summary
@@ -180,7 +180,7 @@ fn run_arm(crowd_size: usize, arm: Arm) -> ArmSamples {
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().expect("прогон не паникует"))
+            .map(|h| h.join().expect("run does not panic"))
             .collect()
     });
     ArmSamples {
@@ -273,14 +273,14 @@ fn fmt_agg(samples: &[f64]) -> String {
             "median={:.4} min={:.4} max={:.4} n={}",
             a.median, a.min, a.max, a.n
         ),
-        None => "н/д (нет выборки)".to_string(),
+        None => "n/a (no sample)".to_string(),
     }
 }
 
 fn fmt_welch(w: Option<Welch>) -> String {
     match w {
         Some(w) => format!("Δ={:+.4} [{:+.4}; {:+.4}]", w.diff, w.lo, w.hi),
-        None => "н/д (n<2)".to_string(),
+        None => "n/a (n<2)".to_string(),
     }
 }
 

@@ -87,10 +87,7 @@ impl tracing::Subscriber for BurstTimeline {
     fn event(&self, event: &tracing::Event<'_>) {
         let mut line = BurstLine::default();
         event.record(&mut line);
-        if line
-            .message
-            .contains("F6 add-burst: один пакет залпа отправлен")
-        {
+        if line.message.contains("F6 add-burst: one burst packet sent") {
             if let Some(epoch) = line.new_epoch {
                 EVENTS
                     .lock()

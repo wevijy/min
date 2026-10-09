@@ -34,12 +34,12 @@ use min_sim::{load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLe
 /// /// Header metrics of the table: what we print to the console (the full set is in
 /// `campaign.json`).
 const HEADLINE: &[(&str, &str)] = &[
-    ("доставка", "e2e.delivery_ratio"),
-    ("p50 мс", "e2e.p50_ms"),
-    ("p95 мс", "e2e.p95_ms"),
-    ("занятость", "medium.busy_mean"),
-    ("коллизии", "medium.collision_rate"),
-    ("announce эфир %", "medium.announce_share_pct"),
+    ("delivery", "e2e.delivery_ratio"),
+    ("p50 ms", "e2e.p50_ms"),
+    ("p95 ms", "e2e.p95_ms"),
+    ("busy", "medium.busy_mean"),
+    ("collisions", "medium.collision_rate"),
+    ("announce airtime %", "medium.announce_share_pct"),
 ];
 
 struct Args {
@@ -69,34 +69,34 @@ fn parse_args() -> anyhow::Result<Args> {
     while let Some(flag) = args.next() {
         let mut next = |what: &str| -> anyhow::Result<String> {
             args.next()
-                .ok_or_else(|| anyhow::anyhow!("{flag} требует {what}"))
+                .ok_or_else(|| anyhow::anyhow!("{flag} requires {what}"))
         };
         match flag.as_str() {
-            "--out" => out_dir = Some(PathBuf::from(next("директорию")?)),
+            "--out" => out_dir = Some(PathBuf::from(next("directory")?)),
             "--seeds" => {
-                let n: u64 = next("число прогонов")?.parse()?;
+                let n: u64 = next("number of runs")?.parse()?;
                 if n == 0 {
-                    anyhow::bail!("--seeds 0: кампания без прогонов");
+                    anyhow::bail!("--seeds 0: campaign without runs");
                 }
                 seeds = (1..=n).collect();
             }
             "--seed-list" => {
-                seeds = next("список seed'ов")?
+                seeds = next("seed list")?
                     .split(',')
                     .map(|s| s.trim().parse::<u64>())
                     .collect::<Result<_, _>>()?;
                 if seeds.is_empty() {
-                    anyhow::bail!("--seed-list: пустой список");
+                    anyhow::bail!("--seed-list: empty list");
                 }
             }
             "--sweep" => {
                 let kv = next("key=v1,v2,...")?;
                 let (k, v) = kv
                     .split_once('=')
-                    .ok_or_else(|| anyhow::anyhow!("--sweep: ожидается key=v1,v2,..."))?;
+                    .ok_or_else(|| anyhow::anyhow!("--sweep: expected key=v1,v2,..."))?;
                 let values: Vec<String> = v.split(',').map(|s| s.trim().to_string()).collect();
                 if values.iter().any(|s| s.is_empty()) {
-                    anyhow::bail!("--sweep: пустое значение в списке");
+                    anyhow::bail!("--sweep: empty value in the list");
                 }
                 sweep = Some((k.to_string(), values));
             }
@@ -104,13 +104,13 @@ fn parse_args() -> anyhow::Result<Args> {
                 let kv = next("key=value")?;
                 let (k, v) = kv
                     .split_once('=')
-                    .ok_or_else(|| anyhow::anyhow!("--set: ожидается key=value, got {kv}"))?;
+                    .ok_or_else(|| anyhow::anyhow!("--set: expected key=value, got {kv}"))?;
                 sets.push((k.to_string(), v.to_string()));
             }
             "--jobs" => {
-                jobs = next("число потоков")?.parse::<usize>()?.max(1);
+                jobs = next("number of threads")?.parse::<usize>()?.max(1);
             }
-            other => anyhow::bail!("неизвестный флаг {other}"),
+            other => anyhow::bail!("unknown flag {other}"),
         }
     }
     Ok(Args {
@@ -150,7 +150,7 @@ fn main() -> anyhow::Result<()> {
         .collect();
     let total = jobs.len();
     eprintln!(
-        "кампания: {} прогон(ов) = {} точк(и) × {} seed(ов), потоков {}",
+        "campaign: {} run(s) = {} point(s) × {} seed(s), threads {}",
         total,
         sweep_values.len(),
         args.seeds.len(),
@@ -194,14 +194,14 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                eprint!("\r  готово {n}/{total}");
+                eprint!("\r  done {n}/{total}");
             });
         }
     });
     eprintln!();
 
     if let Some(err) = failure.into_inner().expect("mutex") {
-        anyhow::bail!("прогон кампании упал: {err}");
+        anyhow::bail!("campaign run failed: {err}");
     }
 
     let mut runs_by_point: Vec<Vec<SeedRun>> = vec![Vec::new(); sweep_values.len()];
@@ -209,7 +209,7 @@ fn main() -> anyhow::Result<()> {
         let run = slot
             .into_inner()
             .expect("mutex")
-            .ok_or_else(|| anyhow::anyhow!("прогон {idx} не дал результата"))?;
+            .ok_or_else(|| anyhow::anyhow!("run {idx} produced no result"))?;
         runs_by_point[jobs[idx].point].push(run);
     }
 
@@ -218,7 +218,7 @@ fn main() -> anyhow::Result<()> {
         value
             .get("name")
             .and_then(|v| v.as_str())
-            .unwrap_or("<без имени>")
+            .unwrap_or("<unnamed>")
             .to_string()
     };
 
@@ -281,7 +281,7 @@ fn run_job(
 /// /// Table "median [min..max]" by sweep points. The spread is always printed:
 /// /// without it the median looks more precise than it is.
 fn print_table(sweep_key: Option<&str>, points: &[CampaignPoint]) {
-    let label = sweep_key.unwrap_or("прогон");
+    let label = sweep_key.unwrap_or("run");
     println!();
     print!("{label:>14} ");
     for (title, _) in HEADLINE {
@@ -290,7 +290,7 @@ fn print_table(sweep_key: Option<&str>, points: &[CampaignPoint]) {
     println!();
 
     for point in points {
-        let name = point.value.clone().unwrap_or_else(|| "базовый".to_string());
+        let name = point.value.clone().unwrap_or_else(|| "base".to_string());
         print!("{name:>14} ");
         for (_, key) in HEADLINE {
             match point.stats.get(*key) {
@@ -318,7 +318,7 @@ fn print_table(sweep_key: Option<&str>, points: &[CampaignPoint]) {
     }
     println!();
     println!(
-        "формат ячейки: медиана [min..max] по seed'ам. Дельта между точками \
-         значима только если она больше собственного разброса точки."
+        "cell format: median [min..max] over seeds. Delta between points \
+         significant only if it exceeds the point's own spread."
     );
 }

@@ -154,13 +154,13 @@ const C_JOIN_LOGGED: usize = 6;
 const C_N: usize = 7;
 
 const LABELS: [&str; C_N] = [
-    "событий min_node рассмотрено",
-    "форвардов релея отправлено",
-    "форвард отменён: нет пути к новичку",
-    "форвард отменён: не наша группа",
-    "Welcome отброшен дедупом (лишняя копия)",
-    "пакетов залпа отправлено владельцем",
-    "вступлений по Welcome (лог узла)",
+    "min_node events examined",
+    "relay forwards sent",
+    "forward cancelled: no path to newcomer",
+    "forward cancelled: not our group",
+    "Welcome dropped by dedup (extra copy)",
+    "burst packets sent by owner",
+    "joins via Welcome (node log)",
 ];
 
 static COUNTERS: [AtomicU64; C_N] = [
@@ -236,11 +236,11 @@ impl tracing::Subscriber for ArmCounter {
             bump(C_FORWARDED);
         } else if m.contains("welcome_relay forward — no path") {
             bump(C_NO_PATH);
-        } else if m.contains("welcome_relay для НЕ-нашей группы") {
+        } else if m.contains("welcome_relay for a NOT-our group") {
             bump(C_FOREIGN_GROUP);
         } else if m.contains("Welcome dedup — already saw recently") {
             bump(C_DEDUP_DROP);
-        } else if m.contains("add-burst: один пакет залпа отправлен") {
+        } else if m.contains("add-burst: one burst packet sent") {
             bump(C_BURST_SENT);
         } else if m.contains("joined group via Welcome") {
             bump(C_JOIN_LOGGED);
@@ -276,7 +276,7 @@ fn lan_variant() -> String {
 
 fn run_scene(scenario_toml: &str, seed: u64) -> ArmRun {
     reset_counters();
-    let mut loaded = load_scenario_str(scenario_toml).expect("сценарий парсится");
+    let mut loaded = load_scenario_str(scenario_toml).expect("scenario parses");
     loaded.scenario.seed = seed;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -289,7 +289,7 @@ fn run_scene(scenario_toml: &str, seed: u64) -> ArmRun {
             scenario: &loaded.scenario,
             config_fn: &config_fn,
         })
-        .expect("сцена стартует");
+        .expect("scene starts");
         let dests: Vec<Vec<u8>> = run.nodes.iter().map(|n| n.dest_hash.to_vec()).collect();
 
         let mut joins: Vec<Join> = Vec::new();
@@ -332,7 +332,7 @@ fn line_variant(loss_p: &str) -> String {
 }
 
 fn main() {
-    tracing::subscriber::set_global_default(ArmCounter).expect("подписчик ставится один раз");
+    tracing::subscriber::set_global_default(ArmCounter).expect("subscriber is set once");
 
     // Without an argument all arms run; the argument is a substring of the arm name.
     let only: Vec<String> = std::env::args().skip(1).collect();
@@ -352,7 +352,7 @@ fn main() {
         if !only.is_empty() && !only.iter().any(|o| arm_name.contains(o.as_str())) {
             continue;
         }
-        println!("\n=== рука {arm_name} ===");
+        println!("\n=== arm {arm_name} ===");
         let mut total = [0u64; C_N];
         let mut joins_total = 0usize;
         let mut via_owner = 0usize;
@@ -379,16 +379,16 @@ fn main() {
                 .iter()
                 .map(|j| {
                     let via = match j.via {
-                        Some(v) if v == OWNER => "владелец".to_string(),
-                        Some(v) => format!("узел {v}"),
+                        Some(v) if v == OWNER => "owner".to_string(),
+                        Some(v) => format!("node {v}"),
                         None => "?".to_string(),
                     };
-                    format!("{}<-{} @{}с", j.node, via, j.at_ms / 1000)
+                    format!("{}<-{} @{}s", j.node, via, j.at_ms / 1000)
                 })
                 .collect();
             println!(
-                "seed {seed}: вступили {}/5 (владелец {owner_joins}, релей {member_joins}, ? {unknown}), \
-                 invite_failed {}, форвардов {}, дедуп-дропов {}, нет-пути {} | {}",
+                "seed {seed}: joined {}/5 (owner {owner_joins}, relay {member_joins}, ? {unknown}), \
+                 invite_failed {}, forwards {}, dedup drops {}, no-path {} | {}",
                 run.joins.len(),
                 run.invite_failed,
                 run.counters[C_FORWARDED],
@@ -397,17 +397,17 @@ fn main() {
                 detail.join(", "),
             );
         }
-        println!("--- итог руки {arm_name} (5 seed'ов) ---");
+        println!("--- arm {arm_name} total (5 seeds) ---");
         println!(
-            "вступлений {joins_total} из 25 возможных: владелец {via_owner}, релей-участник \
-             {via_member}, неразрешённый источник {via_unknown}"
+            "joins {joins_total} of 25 possible: owner {via_owner}, relay-member \
+             {via_member}, unresolved source {via_unknown}"
         );
         let r = if joins_total == 0 {
             f64::NAN
         } else {
             via_member as f64 / joins_total as f64
         };
-        println!("R = доля вступлений через релей-участника = {r:.3}");
+        println!("R = share of joins via relay-member = {r:.3}");
         for (i, label) in LABELS.iter().enumerate() {
             println!("  {label}: {}", total[i]);
         }
