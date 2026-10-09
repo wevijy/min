@@ -127,9 +127,7 @@ async fn a_flood_neither_starves_the_other_peer_nor_loses_its_own_packets() {
                     match *packet {
                         IncomingPacket::PreauthFragment(body) if body[0] == NOISY_TAG => noisy += 1,
                         IncomingPacket::PreauthFragment(body) if body[0] == QUIET_TAG => quiet += 1,
-                        other => {
-                            panic!("INSTRUMENT BROKEN: a foreign packet in the scene: {other:?}")
-                        }
+                        other => panic!("INSTRUMENT BROKEN: foreign packet in scene: {other:?}"),
                     }
                 }
                 Some(_) => examined += 1,

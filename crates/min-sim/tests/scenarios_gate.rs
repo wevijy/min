@@ -148,7 +148,7 @@ radius_m = 20.0
         loaded.is_radio_scene(),
         "the scene declares [radio], i.e. measures radio: without [medium] the air in \
          the model is infinite, and the capacity figures are unreliable — the gate must \
-         видеть"
+         see it"
     );
 
     // Discriminating power of the second half of the predicate: a wired scene without

@@ -105,15 +105,15 @@ impl tracing::Subscriber for Probe {
     fn event(&self, event: &tracing::Event<'_>) {
         let mut f = Fields::default();
         event.record(&mut f);
-        let kind = if f.message.contains("групповая мета нарезана") {
+        let kind = if f.message.contains("group meta sliced") {
             Kind::Seg
         } else if f.message.contains("F6 add-burst: one burst packet sent") {
             Kind::Burst
-        } else if f.message.contains("F6 S3 retry: fan-out повтор") {
+        } else if f.message.contains("F6 S3 retry: fan-out repeat") {
             Kind::Retry
-        } else if f.message.contains("some fragments not sent") {
+        } else if f.message.contains("some fragments went to no one") {
             Kind::LostWarn
-        } else if f.message.contains("group meta sent as Resource") {
+        } else if f.message.contains("group meta went out as a Resource") {
             Kind::Resource
         } else {
             return;

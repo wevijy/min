@@ -456,7 +456,7 @@ impl InterfaceLabel {
     /// the log must tell them apart.
     pub fn ifindex_changed(&self, from: u32, to: u32) -> String {
         format!(
-            "auto_iface: {} changed ifindex ({from} → {to}) with the same address —              the interface was re-created (re-plug, link re-up, netns). Sockets              are bound to the old index at startup and are not re-created: on this              interface the node is mute and deaf until restart{}",
+            "auto_iface: {} changed ifindex ({from} → {to}) with the same address — the interface was re-created (re-plug, link re-up, netns). Sockets are bound to the old index at startup and are not re-created: on this interface the node is mute and deaf until restart{}",
             self.chosen,
             self.others_clause()
         )

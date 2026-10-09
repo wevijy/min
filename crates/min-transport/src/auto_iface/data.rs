@@ -118,8 +118,8 @@ impl DataDropCounts {
                  peering announcement is accepted"
             }
             (DataDrop::IfacMismatch, _) => {
-                "auto_iface: the neighbour's frame did not pass the IFAC segment — it is in another segment \
-                 network, or we are in another segment. The neighbour remains VISIBLE \
+                "auto_iface: the neighbour's frame did not pass the IFAC segment — it is in another network \
+                 segment, or we are in another segment. The neighbour remains VISIBLE \
                  (the peering leg is not closed by the segment), but its data will be \
                  dropped, every one of them"
             }

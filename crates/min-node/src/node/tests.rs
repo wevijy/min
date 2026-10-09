@@ -4810,7 +4810,7 @@ mod prop_verdict_accepted_needs_upload_proof {
         store
             .outbox_get(id)
             .unwrap()
-            .expect("строка на месте")
+            .expect("the row is in place")
             .status
     }
 
@@ -5728,7 +5728,7 @@ mod group_meta_resource_push {
         assert!(
             (welcome.len() as u64) > min_lxmf::MAX_WELCOME_BYTES
                 && (welcome.len() as u64) <= min_lxmf::MAX_WELCOME_CARRIED_BYTES,
-            "предусловие сцены: Welcome обязан лежать МЕЖДУ двумя потолками"
+            "scene precondition: the Welcome must lie BETWEEN the two caps"
         );
         let wire = min_lxmf::build_mls_welcome(me, dest, 1.0, &welcome).expect("under carried cap");
         // A precondition by which the arm tells the two parses apart: the strict one does not see

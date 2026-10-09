@@ -205,8 +205,8 @@ fn long_body_travels_by_secure_resource_over_the_air() {
     // not of the body. The upper bound is generous: ADV retransmit is legitimate.
     assert!(
         adv >= o.sent,
-        "ADV ({adv}) is less than the number of sends ({}) — some messages went not \
-         Resource'ом",
+        "ADV ({adv}) is less than the number of sends ({}) — some messages did not go \
+         as a Resource",
         o.sent
     );
 }

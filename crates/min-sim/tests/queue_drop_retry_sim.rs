@@ -84,7 +84,7 @@ impl tracing::Subscriber for RetryCounter {
     fn event(&self, event: &tracing::Event<'_>) {
         let mut line = SegmentedLine::default();
         event.record(&mut line);
-        if line.message.contains("групповая мета нарезана") {
+        if line.message.contains("group meta sliced") {
             SEGMENTED_SENDS.fetch_add(1, Ordering::Relaxed);
             FRAGMENT_RETRIES.fetch_add(line.retries, Ordering::Relaxed);
         }

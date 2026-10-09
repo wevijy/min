@@ -1561,7 +1561,7 @@ pub(super) async fn on_group_pending<T: Transport>(
                 crate::group_session::FanoutKind::Welcome(_) => "welcome",
                 crate::group_session::FanoutKind::Commit(_) => "commit",
             },
-            "F6 S3 retry: fan-out повтор",
+            "F6 S3 retry: fan-out repeat",
         );
     }
     for expired in expired_fanouts {

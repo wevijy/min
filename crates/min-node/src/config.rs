@@ -1816,10 +1816,10 @@ passphrase = "SECRET-BRAVO"
                 .filter(|i| i.ifac_enabled())
                 .count();
             println!("ARM two_ifac sections={sections} ifac_enabled={enabled}");
-            assert_eq!(sections, 2, "сцена обязана нести две секции");
+            assert_eq!(sections, 2, "the scene must carry two sections");
             assert_eq!(enabled, 2, "both sections must have IFAC enabled");
 
-            let err = loaded.expect_err("два IFAC-сегмента обязаны быть отвергнуты");
+            let err = loaded.expect_err("two IFAC segments must be rejected");
             let msg = format!("{err:#}");
             println!("ARM two_ifac refusal: {msg}");
 

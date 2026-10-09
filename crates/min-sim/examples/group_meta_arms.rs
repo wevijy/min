@@ -285,22 +285,22 @@ impl tracing::Subscriber for ArmCounter {
         let mut v = Visited::default();
         event.record(&mut v);
         let m = v.message.as_str();
-        if m.contains("group meta sent as Resource") {
+        if m.contains("group meta went out as a Resource") {
             bump(C_RESOURCE_PUSH);
             add(C_RES_BYTES, v.load.unwrap_or(0));
-        } else if m.contains("групповая мета нарезана") {
+        } else if m.contains("group meta sliced") {
             bump(C_SEGMENTED);
             add(C_SEG_PARTS, v.parts.unwrap_or(0));
             add(C_SEG_BYTES, v.load.unwrap_or(0));
-        } else if m.contains("group meta does not slice") {
+        } else if m.contains("group meta does not split") {
             bump(C_SEG_REFUSED);
-        } else if m.contains("FRAGMENT itself over budget") {
+        } else if m.contains("FRAGMENT itself is over budget") {
             bump(C_FRAG_OVER);
         } else if m.contains("meta start_send failed") {
             bump(C_RES_FAILED);
         } else if m.contains("add-burst: one burst packet sent") {
             bump(C_BURST_SENT);
-        } else if m.contains("opportunistic packet over size budget") {
+        } else if m.contains("opportunistic packet over the size budget") {
             bump(C_OVER_BUDGET);
         }
     }

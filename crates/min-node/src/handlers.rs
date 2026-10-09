@@ -2638,7 +2638,7 @@ mod unknown_source_tests {
         assert!(
             (welcome.len() as u64) > min_lxmf::MAX_WELCOME_BYTES
                 && (welcome.len() as u64) <= min_lxmf::MAX_WELCOME_CARRIED_BYTES,
-            "предусловие сцены: Welcome обязан лежать МЕЖДУ двумя потолками"
+            "scene precondition: the Welcome must lie BETWEEN the two caps"
         );
         let raw = min_lxmf::build_mls_welcome(&sender, my_lxmf.hash, 1700.0, &welcome)
             .expect("under the carried cap");

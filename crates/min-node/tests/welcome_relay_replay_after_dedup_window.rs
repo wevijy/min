@@ -289,9 +289,9 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
         .expect_err("a repeat join with the same Welcome must be rejected");
     let text = err.to_string();
     assert!(
-        text.contains("key package") || text.contains("уже состоим"),
-        "отказ обязан называть причину — потреблённый KeyPackage \
-         (openmls `NoMatchingKeyPackage`) или membership rollback-protection \
-         (\"уже состоим\"), а не что-то ещё; фактический текст: {text}",
+        text.contains("key package") || text.contains("already in"),
+        "the refusal must name its cause — a consumed KeyPackage \
+         (openmls `NoMatchingKeyPackage`) or membership rollback-protection \
+         (\"already in\"), not something else; actual text: {text}",
     );
 }
