@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! TASK-170 acceptance in `min-sim` (`plans/pq-pair-envelope.md` §10,
-//! «Приёмка в `min-sim`»): a pair between two nodes that only meet through a
+//! "Acceptance in `min-sim`"): a pair between two nodes that only meet through a
 //! relay.
 //!
 //! Scene: A(0) — relay R(1) — B(2), `line`, R is a transport relay and not an
@@ -10,7 +10,7 @@
 //! one packet under the pair. Each group message is three LXMF frames; A
 //! also sends eleven at 31 s, which this file does not classify.
 //!
-//! # Scene (а), measured 2026-10-04, seeds 1–3 identical
+//! # Scene (a), measured 2026-10-04, seeds 1–3 identical
 //!
 //! | arm | delivered | carried (direct) | ack at B | confirmed at A | A's single LXMF frames | opened at B |
 //! |---|---|---|---|---|---|---|
@@ -19,7 +19,7 @@
 //! | no ack, no re-ack on Link | 2 | 5 | — | 0 | 0 | 0 |
 //! | no direct leg (`carry_direct` refuses) | **0** | 0 | — | 0 | 0 | 0 |
 //!
-//! The scene has no propagation node, so it is also scene (л) of the spec:
+//! The scene has no propagation node, so it is also scene (l) of the spec:
 //! the first send rides a Resource on a direct classic Link, and without
 //! that leg nothing is delivered.
 //!
@@ -29,7 +29,7 @@
 //! ack here). The reading is the path: with the ack, every LXMF frame A puts
 //! on the air is a single packet B opens under the pair.
 //!
-//! # Scene (г), measured 2026-10-04, seeds 1–3 identical
+//! # Scene (g), measured 2026-10-04, seeds 1–3 identical
 //!
 //! Three group messages (120, 150, 180 s); the hook loses the first packet
 //! of class `DataOther` addressed to A, which is B's ack relayed by R.
@@ -42,7 +42,7 @@
 //! Again delivery holds in both arms; the ack's repeat is what turns the
 //! sends after it into single packets.
 
-//! # Scene (б′), measured 2026-10-04, seeds 1–3 identical
+//! # Scene (b′), measured 2026-10-04, seeds 1–3 identical
 //!
 //! The pair is confirmed at the Welcome; B goes offline at 100 s, A sends at
 //! 120 s, B comes back at 600 s.
@@ -62,7 +62,7 @@
 //! while B is away, so the message never arrives. With it, B's announce on
 //! return is the life that starts the verdict, and the resend reaches B.
 //!
-//! # Scene (с), measured 2026-10-04, seeds 1–3 identical over three runs
+//! # Scene (s), measured 2026-10-04, seeds 1–3 identical over three runs
 //!
 //! Group messages at 120 and 140 s; the hook loses the three proofs of the
 //! first on R → A. The life after its send is the proof of the second.
@@ -82,7 +82,7 @@
 //! and the dedup is what keeps the events at two. The spec's "rows 1" has no
 //! reading here: the sim's stores are in memory and gone at the stop.
 //!
-//! # Scene (р), second half, measured 2026-10-04, seeds 1–3 identical
+//! # Scene (r), second half, measured 2026-10-04, seeds 1–3 identical
 //!
 //! m at 120 s, five more at 125–145 s; the hook loses m's three frames on
 //! R → B. The five land, their proofs are life after m's send.
@@ -96,7 +96,7 @@
 //! A catch-up is encrypted afresh at the ratchet's head; the frame as sent
 //! holds a generation five behind, past openmls' out-of-order tolerance.
 //!
-//! # Scene (р), first half, measured 2026-10-04, seeds 1–3 identical
+//! # Scene (r), first half, measured 2026-10-04, seeds 1–3 identical
 //!
 //! m at 120 s, its three frames lost on R → B; A makes B an admin at 125 s
 //! (`group_role`), and the Commit reaches B at 125.0 s. B restarts without
@@ -116,7 +116,7 @@
 //! holds; the catch-up rides no epoch. With the second copy past B's
 //! restart, the one row is the store's UNIQUE, not the in-memory set.
 //!
-//! # Scene (м″), measured 2026-10-04, seeds 1–3 identical
+//! # Scene (m″), measured 2026-10-04, seeds 1–3 identical
 //!
 //! B's wall clock runs three days ahead from the start (`clock_shift`), so
 //! its first epoch is issued three days in the future; the clock is put
@@ -133,7 +133,7 @@
 //! (`part_b_ceiling`), so A refuses every part B B serves and the Welcome
 //! never leaves: worse than the spec's "rotation put off by three days".
 //!
-//! # Scene (д), measured 2026-10-04, seeds 1–3 identical
+//! # Scene (d), measured 2026-10-04, seeds 1–3 identical
 //!
 //! The pair forms at the Welcome; every clock jumps to 19 d 23 h at 100 s
 //! (m1 at 120 s) and to 20 d 1 h at 200 s (m2 at 220 s), past the day A
@@ -148,7 +148,7 @@
 //! and B rotates on serving (epoch 2). Delivery holds in both arms; what
 //! the margin decides is whether m2 starts a new pair.
 
-//! # Scene (н), measured 2026-10-04, seeds 1–3 identical
+//! # Scene (n), measured 2026-10-04, seeds 1–3 identical
 //!
 //! B is offline from 120 s to 1100 s and every clock jumps past `T` while it
 //! is away; B's current part B (epoch 2) is held only by the storage node,
@@ -165,7 +165,7 @@
 //! still carried the Welcome, lost the message on a dead pair until the
 //! release from the bundle wait kept its resend payload (`min-node`).
 
-//! # Scene (к), measured 2026-10-04, seeds 1–3 identical
+//! # Scene (k), measured 2026-10-04, seeds 1–3 identical
 //!
 //! The spec stages B knowing no bundle of A over five messages; in a group
 //! B learns it by the Welcome, and the Welcome is A's first carrying
@@ -181,7 +181,7 @@
 //! A by then, takes that pair: the spec's "5 carrying" assumes B never
 //! learns A, which a group cannot stage.
 
-//! # Scene (о), measured 2026-10-04, seeds 1–3 identical
+//! # Scene (o), measured 2026-10-04, seeds 1–3 identical
 //!
 //! No storage node: "no way B → A" is the Welcome's single-packet ack lost
 //! on R → A. A raises a Link to B at 60 s for a 1-1 message; group messages
@@ -196,9 +196,9 @@
 //! B's ack to it gets through. The group messages ride the upgraded Link as
 //! a Resource under the pair, not as single packets: a Link to B is up.
 
-//! # Scene (п), measured 2026-10-04, seeds 1–3 identical
+//! # Scene (p), measured 2026-10-04, seeds 1–3 identical
 //!
-//! Scene (н) with four group messages of 60 000 B at 900–903 s: 240 KB wait
+//! Scene (n) with four group messages of 60 000 B at 900–903 s: 240 KB wait
 //! for a part B only the storage node holds. The ceiling is one for all
 //! peers, `NEEDS_BUNDLE_BYTES_MAX` = 4 MiB; the spec's 16 KB per peer is
 //! older.
@@ -220,7 +220,7 @@
 //! nothing pulled A's bundle once the co-member pre-pull was gone (7 of 12
 //! runs red; 0 of 12 with the pre-pull back).
 //!
-//! # Scene (м), measured 2026-10-04, seeds 1–3, three runs
+//! # Scene (m), measured 2026-10-04, seeds 1–3, three runs
 //!
 //! B restarts at 60 s without its pair and prekey sidecars, so it issues
 //! a fresh epoch 1 under new keys; A holds the old part B. Group messages
@@ -237,7 +237,7 @@
 //! and never asks the storage node (`bundle_cached_asked` 0): whether the
 //! node still holds the old part B is not read here.
 //!
-//! # Scene (е) at reduced scale, measured 2026-10-04, seed 1, one run per arm
+//! # Scene (e) at reduced scale, measured 2026-10-04, seed 1, one run per arm
 //!
 //! A creates a group of 20 nodes new to it, all behind one relay and
 //! storage node, and sends at 300 s. 20 is past A's own answers per
@@ -256,7 +256,7 @@
 //! At 30 members over 600 s before the fixes: 16 delivered, up to 405
 //! pulls per member, about 255 busy answers from each.
 //!
-//! # Scene (м′), measured 2026-10-04, seeds 1-3, one run per arm
+//! # Scene (m′), measured 2026-10-04, seeds 1-3, one run per arm
 //!
 //! B backs up its slots, issues a fresh epoch on a clock 20 h ahead (A
 //! binds it), then starts from the backup with the clock right and no
@@ -295,7 +295,7 @@ const B: u32 = 2;
 /// constant and never turn red when the budget moves.
 const ORIGINATOR_BUDGET_BYTES: u64 = 475;
 
-/// (а): two group messages after the group formed.
+/// (a): two group messages after the group formed.
 const SCENE_A: &str = r#"
 schema_version = 1
 name = "pair_over_relay"
@@ -336,7 +336,7 @@ self_announce_interval_secs = 5
 relay = [1]
 "#;
 
-/// (г): three group messages; the hook loses the first ack on its last hop.
+/// (g): three group messages; the hook loses the first ack on its last hop.
 fn scene_g() -> String {
     SCENE_A.replace("name = \"pair_over_relay\"", "name = \"pair_first_ack_lost\"")
         .replace(
@@ -345,7 +345,7 @@ fn scene_g() -> String {
         )
 }
 
-/// (б′): the pair is confirmed at the Welcome, then B goes offline, A sends
+/// (b′): the pair is confirmed at the Welcome, then B goes offline, A sends
 /// one 1-1 message to B, and B comes back.
 const SCENE_B_PRIME: &str = r#"
 schema_version = 1
@@ -392,7 +392,7 @@ self_announce_interval_secs = 5
 relay = [1]
 "#;
 
-/// (б′) with a group message in place of the 1-1: it goes as one packet
+/// (b′) with a group message in place of the 1-1: it goes as one packet
 /// under the pair while B is offline. `until_ms` ends the scene; B comes back
 /// at 600 s only if the scene lasts that long.
 fn scene_b_prime_group(until_ms: u64) -> String {
@@ -415,7 +415,7 @@ fn scene_b_prime_group(until_ms: u64) -> String {
     )
 }
 
-/// (с): group messages at 120 s and 140 s, the scene to 300 s. The proof of
+/// (s): group messages at 120 s and 140 s, the scene to 300 s. The proof of
 /// the second is B's sign of life for the first, on virtual time; B's
 /// announce stamps run on the wall clock and move by how fast the host runs.
 fn scene_two_messages() -> String {
@@ -428,7 +428,7 @@ fn scene_two_messages() -> String {
         .replace("duration_ms = 240000", "duration_ms = 300000")
 }
 
-/// (р) second half: m at 120 s, five more messages at 125–145 s, the scene
+/// (r) second half: m at 120 s, five more messages at 125–145 s, the scene
 /// to 300 s.
 fn scene_lost_then_five() -> String {
     let five: String = (0..5)
@@ -601,7 +601,7 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
         })
 }
 
-/// (а) The first send to B carries the pair, B's ack crosses the relay, the
+/// (a) The first send to B carries the pair, B's ack crosses the relay, the
 /// next sends go as one packet under the pair. Delivered 2, one pair
 /// confirmed at A, and B opened single packets under it.
 #[test]
@@ -661,7 +661,7 @@ fn a_pair_forms_over_a_relay_and_carries_the_next_sends() {
     }
 }
 
-/// (г) The first ack is lost on the hop R → A: the next send carries the
+/// (g) The first ack is lost on the hop R → A: the next send carries the
 /// pair again, B acks it again, and the sends after it go as one packet.
 /// Delivered 3 of 3, one pair confirmed, two acks from B. B holds the first
 /// carry for A's bundle and says its SPK lives before it acks (TASK-236),
@@ -737,10 +737,10 @@ fn a_lost_first_ack_is_repeated_on_the_next_carry() {
     }
 }
 
-/// When B went offline in the (б′) scenes.
+/// When B went offline in the (b′) scenes.
 const B_OFFLINE_AT_MS: u64 = 100_000;
 
-/// (б′) B goes offline after the pair is confirmed; A's 1-1 message waits in
+/// (b′) B goes offline after the pair is confirmed; A's 1-1 message waits in
 /// the outbox and reaches B when B is back, and no pair is declared dead.
 /// A has a path to B, so the 1-1 waits for a Link (outbox retries of the Link
 /// request, measured) and does not touch the pair: A puts no single LXMF
@@ -768,7 +768,7 @@ fn an_offline_peer_gets_the_one_to_one_on_return() {
     }
 }
 
-/// (б′), group half, until 400 s: the group message goes under the pair while
+/// (b′), group half, until 400 s: the group message goes under the pair while
 /// B is offline and is lost. B stays silent, so no verdict: `pair_dead` = 0
 /// at 280 s past `PAIR_PROOF_WAIT`.
 #[test]
@@ -791,7 +791,7 @@ fn silence_from_an_offline_peer_is_no_verdict() {
     }
 }
 
-/// (б′), group half, B back at 600 s: B's announce is life after an unproven
+/// (b′), group half, B back at 600 s: B's announce is life after an unproven
 /// send, so the pair is judged dead once and the message goes again on a new
 /// pair. Delivered 1. (The verdict is false — the pair was alive and the
 /// message was lost to B's absence — and it costs one new pair, not the
@@ -820,7 +820,7 @@ fn the_group_message_lost_to_an_offline_peer_arrives_on_return() {
 /// The three proofs of the group message at 120 s: one per frame, measured.
 const PROOFS_OF_ONE_MESSAGE: usize = 3;
 
-/// (с) B's proofs of the message at 120 s are lost on R → A, the pair is
+/// (s) B's proofs of the message at 120 s are lost on R → A, the pair is
 /// alive. The proof of the message at 140 s is life after an unproven send,
 /// so A judges the pair dead — falsely — and sends the first message again on
 /// a new pair. B gets it twice and delivers it once. Arm "no loss": no
@@ -894,7 +894,7 @@ fn decrypt_failed(m: &MetricsSnapshot) -> u64 {
         + m.group_decrypt_failed_other
 }
 
-/// (р), second half: the frames of m are lost on R → B, the pair is alive.
+/// (r), second half: the frames of m are lost on R → B, the pair is alive.
 /// The proofs of five later messages are life after m's unproven send, so A
 /// judges the pair dead — falsely — and sends m again as catch-up on a new
 /// pair: B delivers all six, refusing none. Arm "no loss": no verdict.
@@ -946,7 +946,7 @@ fn a_message_lost_on_the_relay_is_caught_up_after_later_ones_land() {
     }
 }
 
-/// (р) first half: m at 120 s, then A makes B an admin at 125 s — a Commit
+/// (r), first half: m at 120 s, then A makes B an admin at 125 s — a Commit
 /// that reaches B — and B restarts at 135 s without its pairs, and again at
 /// 170 s; the scene to 400 s.
 fn scene_commit_then_dead_pair() -> String {
@@ -961,7 +961,7 @@ fn scene_commit_then_dead_pair() -> String {
         .replace("duration_ms = 240000", "duration_ms = 400000")
 }
 
-/// (р), first half: m's frames are lost on R → B, then A's Commit moves B's
+/// (r), first half: m's frames are lost on R → B, then A's Commit moves B's
 /// epoch and B loses its pairs on a restart. A judges the pair dead and sends
 /// m as a catch-up on a new pair, encrypted for no epoch: B delivers it. The
 /// proofs of that resend are lost, so it goes again after B restarted once
@@ -1204,7 +1204,7 @@ fn an_announce_is_life_on_the_scene_clock() {
     }
 }
 
-/// (в), (б): B restarts at 100 s, after the pair formed at the Welcome; one
+/// (v), (b): B restarts at 100 s, after the pair formed at the Welcome; one
 /// group message at 120 s, the scene to 400 s. `forget_pairs`: the restart
 /// also loses B's pair sidecar.
 fn scene_restart(forget_pairs: bool) -> String {
@@ -1219,7 +1219,7 @@ fn scene_restart(forget_pairs: bool) -> String {
         .replace("duration_ms = 240000", "duration_ms = 400000")
 }
 
-/// (в) B restarts between the pair and the send: its pair survives on disk,
+/// (v) B restarts between the pair and the send: its pair survives on disk,
 /// the message goes single under it and is delivered, nothing is resent.
 #[test]
 fn a_pair_survives_a_restart_of_its_receiver() {
@@ -1266,7 +1266,7 @@ fn a_pair_survives_a_restart_of_its_receiver() {
     }
 }
 
-/// (б) B's pairs are gone after its restart, and B announces: the message
+/// (b) B's pairs are gone after its restart, and B announces: the message
 /// under the old pair does not open, the announce is life after it, A
 /// judges the pair dead and resends on a new pair — delivered. TASK-231:
 /// the restart also took the Link A's carry rode; the resend raises a new
@@ -1307,7 +1307,7 @@ fn a_pair_lost_at_the_receiver_is_resent_on_a_new_one() {
     }
 }
 
-/// (ж): the pair forms at the Welcome; B restarts at 60 s losing it and is
+/// (zh): the pair forms at the Welcome; B restarts at 60 s losing it and is
 /// locked at 70 s. m1 at 120 s goes dead and is resent on a new pair, which
 /// locked B takes in memory only; B restarts unlocked at 200 s and loses
 /// that pair too. m2 at 240 s goes dead and is resent again.
@@ -1326,7 +1326,7 @@ fn scene_locked_transfer() -> String {
         .replace("duration_ms = 240000", "duration_ms = 400000")
 }
 
-/// (ж) B takes a transfer locked — the new pair lives only in memory — and
+/// (zh) B takes a transfer locked — the new pair lives only in memory — and
 /// restarts unlocked: the next group message is resent on a new pair and
 /// delivered. Readings 2026-10-04, seeds 1–3: delivered at 150 014 and
 /// 270 014 ms, `pair_dead` 2, resent 2, unknown pair at B 6. Without the
@@ -1370,7 +1370,7 @@ fn a_pair_taken_locked_is_lost_on_restart_and_the_next_message_resent() {
     }
 }
 
-/// (ж), the spec's version: B locks at 20 s and takes the Welcome locked at
+/// (zh), the spec's version: B locks at 20 s and takes the Welcome locked at
 /// 30 s; the process dies and B starts again unlocked at 100 s, never having
 /// been unlocked. `journal`: the scene as it stands. The group message at
 /// 120 s reaches B only if the group survived the death (TASK-252).
@@ -1388,7 +1388,7 @@ fn scene_locked_welcome() -> String {
         )
 }
 
-/// (ж) per the spec: a group joined on a locked store survives a process
+/// (zh) per the spec: a group joined on a locked store survives a process
 /// death before the unlock — the journal row sealed to B's epoch 0 is
 /// applied at the start — and the next group message is delivered.
 #[test]
@@ -1414,10 +1414,10 @@ fn a_group_joined_locked_survives_a_restart_before_unlock() {
     }
 }
 
-/// Three days, the drift of (м″).
+/// Three days, the drift of (m″).
 const THREE_DAYS_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 
-/// (м″): B's wall clock runs three days ahead from the start, so its first
+/// (m″): B's wall clock runs three days ahead from the start, so its first
 /// epoch is issued three days in the future; at 60 s the clock is put right.
 /// `restart` — B starts again at 61 s; `group` — A creates the group with B
 /// at 90 s and sends at 150 s, the scene to 300 s (else to 90 s).
@@ -1444,7 +1444,7 @@ fn scene_clock_back(restart: bool, group: bool) -> String {
     )
 }
 
-/// (м″) at boot: B's clock went back past its epoch's issue, and the start
+/// (m″) at boot: B's clock went back past its epoch's issue, and the start
 /// issues a fresh epoch. Without the start nothing rotates by 90 s — the
 /// tick is hourly and nobody asks for part B — so the boot is what did it.
 #[test]
@@ -1469,7 +1469,7 @@ fn an_owner_whose_clock_went_back_reissues_at_boot() {
     }
 }
 
-/// (м″) on the wire: after the reissue A binds B's fresh part B and the
+/// (m″) on the wire: after the reissue A binds B's fresh part B and the
 /// Welcome's pair opens under it; the group message is delivered. A part B
 /// from the future would be past A's ceiling (`bundle_part_b_future`).
 #[test]
@@ -1501,11 +1501,11 @@ fn a_transfer_opens_on_the_epoch_reissued_after_the_clock_went_back() {
     }
 }
 
-/// One hour, the step of (д)'s clock shifts past and short of the margin.
+/// One hour, the step of (d)'s clock shifts past and short of the margin.
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 
-/// (д): the pair forms at the Welcome (30 s) and lives `T` = 21 days; A
+/// (d): the pair forms at the Welcome (30 s) and lives `T` = 21 days; A
 /// stops sealing under it a day before. Every clock jumps to 19 d 23 h at
 /// 100 s — m1 at 120 s rides the pair — and to 20 d 1 h at 200 s — m2 at
 /// 220 s finds it too old. The relay jumps too: an announce stamped more
@@ -1535,7 +1535,7 @@ fn scene_old_pair() -> String {
         .replace("duration_ms = 240000", "duration_ms = 400000")
 }
 
-/// (д) A pair past its sealing age gives way to a new one with the next
+/// (d) A pair past its sealing age gives way to a new one with the next
 /// send, and the old one opened what was sealed under it until then:
 /// nothing is lost.
 #[test]
@@ -1586,7 +1586,7 @@ fn a_pair_past_its_age_gives_way_to_a_new_one_with_nothing_lost() {
     }
 }
 
-/// (н): the group forms at 30 s; every clock jumps 8 days at 60 s and B
+/// (n): the group forms at 30 s; every clock jumps 8 days at 60 s and B
 /// restarts at 61 s — the boot rotates to epoch 2, and B's next sync pushes
 /// it onto the storage node. B goes offline at 120 s; every clock jumps to
 /// 20 d 12 h at 130 s, past the use of the pair and of the epoch-1 part B A
@@ -1619,7 +1619,7 @@ fn scene_bundle_at_the_node_only() -> String {
     )
 }
 
-/// (н) B is offline past `T` and its current part B is held only by the
+/// (n) B is offline past `T` and its current part B is held only by the
 /// storage node: A takes it from the node's cache, the message waits on the
 /// node, and B gets it on return.
 #[test]
@@ -1737,7 +1737,7 @@ fn a_first_send_to_an_offline_peer_asks_the_storage_node() {
     }
 }
 
-/// (к): the Welcome at 30 s is A's first carrying envelope, and B, which
+/// (k): the Welcome at 30 s is A's first carrying envelope, and B, which
 /// knows no bundle of A yet, holds it with its pair while it pulls A's
 /// bundle; five group messages follow at 40–60 s, the scene to 120 s.
 fn scene_held_pair() -> String {
@@ -1761,7 +1761,7 @@ fn scene_held_pair() -> String {
         .replace(sends, &five)
 }
 
-/// (к) The pair B held with the Welcome is taken when the Welcome is
+/// (k) The pair B held with the Welcome is taken when the Welcome is
 /// released: the five messages after it go single, under that pair.
 #[test]
 fn a_pair_held_with_the_welcome_is_taken_on_release() {
@@ -1795,7 +1795,7 @@ fn a_pair_held_with_the_welcome_is_taken_on_release() {
     }
 }
 
-/// (о): the Welcome's ack is lost on R → A (no way B → A for a single
+/// (o): the Welcome's ack is lost on R → A (no way B → A for a single
 /// packet); A raises a Link to B at 60 s for a 1-1 message, other traffic;
 /// group messages at 120 s and 150 s.
 fn scene_ack_over_a_link() -> String {
@@ -1815,12 +1815,12 @@ fn scene_ack_over_a_link() -> String {
         )
 }
 
-/// What the hooks of (г) and (о) take on the way to A to lose B's first ack:
+/// What the hooks of (g) and (o) take on the way to A to lose B's first ack:
 /// B holds the first carry for A's bundle and sends its receipt that the
 /// SPK lives first (TASK-236).
 const RECEIPT_THEN_ACK: usize = 2;
 
-/// (о) An ack lost on its first way rides the next Link A raises to B.
+/// (o) An ack lost on its first way rides the next Link A raises to B.
 #[test]
 fn a_lost_ack_rides_the_next_link_a_raises() {
     let toml = scene_ack_over_a_link();
@@ -1864,7 +1864,7 @@ fn a_lost_ack_rides_the_next_link_a_raises() {
     }
 }
 
-/// (п): scene (н) with four group messages of 60 000 B at 900–903 s in
+/// (p): scene (n) with four group messages of 60 000 B at 900–903 s in
 /// place of one: 240 KB wait for B's part B, held only by the storage node.
 /// Group meta has no scene action, and an app message is capped at 64 KiB.
 fn scene_big_wait() -> String {
@@ -1886,7 +1886,7 @@ fn scene_big_wait() -> String {
     )
 }
 
-/// (п) 240 KB wait for a peer whose part B only the storage node holds: all
+/// (p) 240 KB wait for a peer whose part B only the storage node holds: all
 /// of it is delivered after the bind, none dropped by the byte ceiling.
 #[test]
 fn a_big_wait_for_a_node_held_bundle_is_delivered_whole() {
@@ -1921,7 +1921,7 @@ fn a_big_wait_for_a_node_held_bundle_is_delivered_whole() {
     }
 }
 
-/// (м): B loses its slots at 60 s — a restart without the pair and prekey
+/// (m): B loses its slots at 60 s — a restart without the pair and prekey
 /// sidecars, so it issues a fresh epoch — while A and the storage node
 /// hold its old part B; A sends four group messages after.
 fn scene_lost_slots() -> String {
@@ -1938,7 +1938,7 @@ fn scene_lost_slots() -> String {
         .to_string()
 }
 
-/// (м): the pair B forgot dies, its resend goes as a transfer on the SPK A
+/// (m): the pair B forgot dies, its resend goes as a transfer on the SPK A
 /// still holds, and B cannot open it; after two such transfers unacked
 /// with B alive, A takes the SPK as stale, pulls part B from B and the four
 /// messages land.
@@ -1978,7 +1978,7 @@ fn a_peer_that_lost_its_slots_is_reached_through_part_b_from_itself() {
 /// Twenty hours, within `PAIR_CLOCK_SKEW` (24 h) of the scene's clock.
 const TWENTY_HOURS_MS: i64 = 20 * 60 * 60 * 1000;
 
-/// (м′): B backs up its slots at 20 s; its clock runs 20 h ahead from 21 s,
+/// (m′): B backs up its slots at 20 s; its clock runs 20 h ahead from 21 s,
 /// and at 22 s it loses its slots and issues a fresh epoch on that clock —
 /// part B with a `valid_until` 20 h past the scene's, which A binds when it
 /// creates the group at 30 s and the storage node takes from B's push. At
@@ -2005,7 +2005,7 @@ fn scene_rolled_back_slots() -> String {
     )
 }
 
-/// (м′): B came back from a backup with slots older than the part B A
+/// (m′): B came back from a backup with slots older than the part B A
 /// holds, whose `valid_until` is the larger. A's transfers on that SPK
 /// do not open; after two unacked with B alive, A pulls part B from B with
 /// its challenge, and B's older part B replaces the held one, as only a
@@ -2049,10 +2049,10 @@ fn a_peer_restored_from_a_backup_is_reached_through_its_older_part_b() {
     }
 }
 
-/// The third node of (м′)'s push half: it asks the storage node about B.
+/// The third node of (m′)'s push half: it asks the storage node about B.
 const C: u32 = 3;
 
-/// (м′), the push half: B's slots go as in [`scene_rolled_back_slots`],
+/// (m′), the push half: B's slots go as in [`scene_rolled_back_slots`],
 /// with the storage node R(1) a hub (`star`) and no group of A's. Each
 /// start of B pushes its part B to R: the one 20 h ahead at 22 s, the older
 /// one from the backup at 61 s. B goes offline at 120 s, C(3), new to B,
@@ -2077,7 +2077,7 @@ fn scene_rolled_back_push() -> String {
     )
 }
 
-/// (м′), the push half: B's push from the backup replaces the row R took
+/// (m′), the push half: B's push from the backup replaces the row R took
 /// from its push 20 h ahead, though its `valid_until` is the smaller, as
 /// only the owner's push may; C binds the older part B from R, its first
 /// transfer on that SPK opens at B, and the message lands.
@@ -2114,18 +2114,18 @@ fn a_restored_peers_push_replaces_the_storage_nodes_newer_row() {
     }
 }
 
-/// Members of scene (е) in the gate: more than the owner answers about
+/// Members of scene (e) in the gate: more than the owner answers about
 /// itself per previous hop in one window (`DEFAULT_BUNDLE_SERVE_SELF_PER_HOP`
 /// = 16).
 const NEW_MEMBERS: u32 = 20;
 
-/// Members of scene (е) at the scale of the spec (§10).
+/// Members of scene (e) at the scale of the spec (§10).
 const NEW_MEMBERS_FULL: u32 = 100;
 
-/// When A creates the group in scene (е); the bytes count from here.
+/// When A creates the group in scene (e); the bytes count from here.
 const NEW_MEMBERS_CREATE_MS: u64 = 60_000;
 
-/// Scene (е): A(0) creates a group of `members` nodes new to it, all behind
+/// Scene (e): A(0) creates a group of `members` nodes new to it, all behind
 /// one relay and storage node R(1) (`star`, hub 1), and sends one message
 /// at `send_at_ms`. Every member pulls A's bundle through R, so A's own
 /// answers share one hop's budget. Without `group` nothing is scheduled:
@@ -2164,7 +2164,7 @@ impl NewMembersScene {
     }
 }
 
-/// What one run of scene (е) showed.
+/// What one run of scene (e) showed.
 struct NewMembersOutcome {
     /// Members that received the message.
     delivered: u32,
@@ -2318,7 +2318,7 @@ fn run_new_members(scene: &NewMembersScene) -> NewMembersOutcome {
         })
 }
 
-/// The bounds both scales of (е) hold: every member received the message,
+/// The bounds both scales of (e) hold: every member received the message,
 /// A dropped no wait for a bundle, the storage node gave bundles out, and
 /// nobody pulls the bundles of members it has nothing for.
 fn assert_new_members(members: u32, out: &NewMembersOutcome) {
@@ -2463,7 +2463,7 @@ fn assert_new_members(members: u32, out: &NewMembersOutcome) {
     );
 }
 
-/// (е) in the gate: the members past A's budget answered busy take A's
+/// (e) in the gate: the members past A's budget answered busy take A's
 /// bundle from the storage node, nobody restarts a pull its owner said busy
 /// to, and nobody pulls the bundles of members it has nothing for: the
 /// message reaches all [`NEW_MEMBERS`], with each member starting at most
@@ -2479,7 +2479,7 @@ fn new_members_past_the_owners_busy_take_its_bundle_from_the_storage_node() {
     assert_new_members(NEW_MEMBERS, &out);
 }
 
-/// (е) at the spec's scale, [`NEW_MEMBERS_FULL`] members: the same bounds,
+/// (e) at the spec's scale, [`NEW_MEMBERS_FULL`] members: the same bounds,
 /// and the bytes of the first contact against §7.2's estimate — what A
 /// sends, less the arm without the group.
 ///
@@ -2514,11 +2514,11 @@ fn a_hundred_new_members_take_the_bundles_from_the_storage_node() {
     assert_new_members(NEW_MEMBERS_FULL, &out);
 }
 
-/// The serve window of the (е) halves, shrunk from the default to the
+/// The serve window of the (e) halves, shrunk from the default to the
 /// scale of the scene.
 const SERVE_WINDOW_MS: u64 = 60_000;
 
-/// One (е) half: `writers` clients of the storage node R(1) (`star`, hub
+/// One (e) half: `writers` clients of the storage node R(1) (`star`, hub
 /// 1; node 0, then 2, 3, …) each create a group of the same `members`
 /// members — node 0 at `first_at_ms`, the rest at 60 s — and send to it at
 /// `send_at_ms`; every node is a client of R. A member joins once the
@@ -2581,7 +2581,7 @@ impl ServeScene<'_> {
 /// Members of the multi-window half.
 const SERVE_MEMBERS: u32 = 12;
 
-/// What one run of an (е) half showed.
+/// What one run of an (e) half showed.
 struct ServeOutcome {
     /// When a member received a group's message, and the writer of that
     /// group (the scene marks each message `g-<writer>-…`).
@@ -2676,7 +2676,7 @@ fn run_serve(seed: u64, toml: &str, writers: &[u32]) -> ServeOutcome {
         })
 }
 
-/// (е), the multi-window half: a writer's client budget holds two bundles
+/// (e), the multi-window half: a writer's client budget holds two bundles
 /// a window, so the bundles of its twelve members take R at least three
 /// windows — the first bind and the last are two windows apart or more,
 /// which no alignment of fixed windows fits in two. Every bind comes after
@@ -2754,7 +2754,7 @@ fn longest_gap(from_ms: u64, binds: &[u64]) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-/// (е), the sybil half: eight writers ask R for bundles from 60 s, two
+/// (e), the sybil half: eight writers ask R for bundles from 60 s, two
 /// bundles a window each (`client_bytes`), the whole ceiling between them
 /// (`node_bytes` holds 16). An honest writer arriving at 150 s gets a bundle
 /// in every window it waits — its next bind never comes later than one
@@ -2818,7 +2818,7 @@ fn an_honest_writer_gets_its_share_among_eight_that_ask_without_end() {
     );
 }
 
-/// (е), the half with the shared ceiling: two writers, each far under its
+/// (e), the half with the shared ceiling: two writers, each far under its
 /// client budget, ask R for the bundles of the same eight members while
 /// R's ceiling holds twelve bundles a window for the ten that ask — under
 /// two each. A writer's eight binds take at least four windows, the first

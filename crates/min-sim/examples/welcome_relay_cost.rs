@@ -1,132 +1,131 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `WELCOME-RELAY-COST`: базовое плечо цены сужения релеев Welcome.
+//! `WELCOME-RELAY-COST`: the baseline arm of the price of narrowing Welcome relays.
 //!
-//! # Вопрос
+//! # Question
 //!
-//! Бэклог называет ценой сужение множества релеев Welcome с «любой участник
-//! группы» до «владелец и админы», но цену не измеряет. Цена существует ровно
-//! в той мере, в какой Welcome сегодня доезжает НЕ прямой копией владельца, а
-//! копией уже вступившего участника: узкое множество отнимает такие доставки
-//! и заменяет их ожиданием повтора (`F6 S3`, тик 60 с) либо неудачей.
+//! The backlog names the price as narrowing the set of Welcome relays from "any group
+//! member" to "the owner and admins", but does not measure the price. The price exists
+//! exactly to the extent that Welcome today arrives NOT as a direct copy from the owner, but
+//! as a copy from an already-joined member: a narrow set takes such deliveries away
+//! and replaces them with waiting for a retry (`F6 S3`, tick 60 s) or with a failure.
 //!
-//! # Прибор (существует БЕЗ правок в узле)
+//! # Instrument (exists WITHOUT edits to the node)
 //!
-//! * **Кто доставил.** `accept_welcome` кладёт отправителя принятого
-//!   Welcome'а первым элементом `NodeEvent::GroupCreated::members`
-//!   (`source_hash`, then me, then the owner from the binding), а дедуп
-//!   (`WELCOME_DEDUP_TTL_MS`) гарантирует, что засчитана ПЕРВАЯ доехавшая
-//!   копия. Совпал с адресом владельца — доставил владелец; совпал с адресом
-//!   участника — доставил релей.
-//! * **Исполнялся ли механизм вообще.** Форвард участника логируется
-//!   (`node.rs`, арм 4b), как и его отказы. Счётчики снимаются подписчиком
-//!   `tracing` — без них ноль по доставкам-через-релей неотличим от «арм ни
-//!   разу не исполнился».
+//! * **Who delivered.** `accept_welcome` puts the sender of the accepted
+//!   Welcome as the first element of `NodeEvent::GroupCreated::members`
+//!   (`source_hash`, then me, then the owner from the binding), and dedup
+//!   (`WELCOME_DEDUP_TTL_MS`) guarantees that the FIRST copy to arrive is the one counted.
+//!   If it matches the owner's address, the owner delivered; if it matches a member's
+//!   address, a relay delivered.
+//! * **Whether the mechanism ran at all.** A member's forward is logged
+//!   (`node.rs`, arm 4b), and so are its refusals. The counters are read by a `tracing`
+//!   subscriber — without them, zero relay deliveries is indistinguishable from "the arm
+//!   never ran".
 //!
-//! # Пред-регистрация чтения (записана ДО первого прогона)
+//! # Pre-registration of the reading (written BEFORE the first run)
 //!
-//! `R` = доля вступлений, чей принятый Welcome пришёл НЕ от владельца.
-//! Знаменатель — фактически состоявшиеся вступления (до 5 на seed × 5
-//! seed'ов = 25).
+//! `R` = the share of joins whose accepted Welcome did NOT come from the owner.
+//! The denominator is the joins that actually took place (up to 5 per seed × 5
+//! seeds = 25).
 //!
-//! 1. `forwarded == 0` во всех трёх сценах ⇒ симулятор форвардинг Welcome
-//!    участником не исполняет, прибора нет, числа `R` не существует.
-//! 2. `forwarded > 0` и `R >= 0.10` (≥ 3 из 25) ⇒ сужение отнимает
-//!    выигравшую копию у заметной доли вступлений — аргумент пересмотреть
-//!    дизайн.
-//! 3. `forwarded > 0` и `R < 0.10` ⇒ на этих сценах сужение бесплатно.
-//!    Мощность: `0 из 25` исключает истинное `R >= 0.114` на уровне 95%
-//!    (0.886^25 = 0.048) и НЕ исключает `R` ниже ~11%.
+//! 1. `forwarded == 0` in all three scenes ⇒ the simulator does not execute Welcome
+//!    forwarding by a member, there is no instrument, the number `R` does not exist.
+//! 2. `forwarded > 0` and `R >= 0.10` (≥ 3 of 25) ⇒ narrowing takes the winning copy
+//!    away from a noticeable share of joins — a reason to revisit
+//!    the design.
+//! 3. `forwarded > 0` and `R < 0.10` ⇒ on these scenes narrowing is free.
+//!    Power: `0 of 25` excludes a true `R >= 0.114` at the 95% level
+//!    (0.886^25 = 0.048) and does NOT exclude `R` below ~11%.
 //!
-//! Порог 0.10 назван до прогона и произволен ровно настолько, насколько
-//! произволен любой порог; он не подбирался под результат.
+//! The threshold 0.10 was named before the run, and is as arbitrary as any threshold;
+//! it was not tuned to the result.
 //!
-//! Пред-регистрация писалась под ТРИ руки (`mesh6-lan`, `mesh6-ble`,
-//! `line6-loss10`). Две руки цепочки (`line6-loss02`, `line6-loss00`)
-//! добавлены ПОСЛЕ того, как `line6-loss10` дала ноль вступлений: при пустом
-//! знаменателе `R` не существует, и рука не отвечает ни на один из
-//! пред-регистрированных исходов. Правило чтения при этом не менялось —
-//! порог 0.10 тот же; менялась только калибровка сцены до той, где механизм
-//! вообще достижим. Рука без потерь (`line6-loss00`) заведена как контрфакт:
-//! она отделяет «ноль из-за потерь» от «ноль из-за самой цепочки».
+//! The pre-registration was written for THREE arms (`mesh6-lan`, `mesh6-ble`,
+//! `line6-loss10`). Two chain arms (`line6-loss02`, `line6-loss00`)
+//! were added AFTER `line6-loss10` gave zero joins: with an empty
+//! denominator `R` does not exist, and the arm answers none of the
+//! pre-registered outcomes. The reading rule did not change in this —
+//! the threshold 0.10 is the same; only the scene calibration was changed to one where the
+//! mechanism is reachable at all. The lossless arm (`line6-loss00`) was added as a counterfactual:
+//! it separates "zero due to losses" from "zero due to the chain itself".
 //!
-//! # Замер 2026-09-02 (рамка: worktree на `b383226`, отдельный target-каталог)
+//! # Measurement 2026-09-02 (frame: worktree at `b383226`, separate target directory)
 //!
-//! Пять рук, seed'ы 1..=5, знаменатель 25 = 5 приглашённых x 5 seed'ов.
-//! Единственный рычаг цепочки — потери на хоп; топология, размер группы,
-//! времена, интервал announce и отсутствие группового трафика закреплены.
+//! Five arms, seeds 1..=5, denominator 25 = 5 invited × 5 seeds.
+//! The only lever of the chain is loss per hop; topology, group size,
+//! timings, announce interval and the absence of group traffic are fixed.
 //!
-//! | рука | вступлений/25 | владелец | релей | R | форвардов | дедуп-дропов |
+//! | arm | joins/25 | owner | relay | R | forwards | dedup drops |
 //! |---|---|---|---|---|---|---|
-//! | `mesh6-lan` полный меш, tcp_lan, без `[medium]` | 25 | 25 | 0 | 0.000 | 120 | 125 |
-//! | `mesh6-ble` полный меш, ble + `[medium] ble`    |  3 |  3 | 0 | 0.000 |   0 |   0 |
-//! | `line6-loss10` цепочка, 10%/хоп                 |  0 |  0 | 0 |  н/д |   0 |   0 |
-//! | `line6-loss02` цепочка, 2%/хоп, прогон 1        | 18 | 10 | 8 | **0.444** |  39 |  10 |
-//! | `line6-loss02` то же, прогон 2                  | 19 | 10 | 9 | **0.474** |  45 |  20 |
-//! | `line6-loss00` цепочка, без потерь              | 25 | 25 | 0 | 0.000 | 120 | 125 |
+//! | `mesh6-lan` full mesh, tcp_lan, no `[medium]` | 25 | 25 | 0 | 0.000 | 120 | 125 |
+//! | `mesh6-ble` full mesh, ble + `[medium] ble`    |  3 |  3 | 0 | 0.000 |   0 |   0 |
+//! | `line6-loss10` chain, 10%/hop                  |  0 |  0 | 0 |  n/a |   0 |   0 |
+//! | `line6-loss02` chain, 2%/hop, run 1            | 18 | 10 | 8 | **0.444** |  39 |  10 |
+//! | `line6-loss02` same, run 2                     | 19 | 10 | 9 | **0.474** |  45 |  20 |
+//! | `line6-loss00` chain, no loss                  | 25 | 25 | 0 | 0.000 | 120 | 125 |
 //!
-//! **Цена сужения не нулевая, и это чтение 2 пред-регистрации.** На цепочке с
-//! 2% потерь на хоп копией участника, а не владельца, доехали 8 вступлений
-//! из 18 (прогон 1) и 9 из 19 (прогон 2) — `R = 0.444` и `0.474` при пороге
-//! 0.10. Прогоны сложены как два независимых замера: 17 из 37,
-//! `P(X >= 17 | n = 37, p = 0.10) = 2.2e-08`, нижняя 95%-граница
+//! **The price of narrowing is not zero, and this is reading 2 of the pre-registration.** On a
+//! chain with 2% loss per hop, 8 joins out of 18 (run 1) and 9 out of 19 (run 2) arrived by
+//! a member's copy, not the owner's — `R = 0.444` and `0.474` against the threshold
+//! 0.10. The runs are pooled as two independent measurements: 17 of 37,
+//! `P(X >= 17 | n = 37, p = 0.10) = 2.2e-08`, lower 95% bound
 //! `R >= 0.318`.
 //!
-//! Два прогона ОДНОГО бинаря на ОДНИХ seed'ах дали разные числа (18 против
-//! 19 вступлений) — сцена от прогона к прогону не детерминирована
-//! (`SIM-DET-RNG`, о том же говорит шапка `tests/group_scene.rs`). Поэтому
-//! величина `R` публикуется как пара прогонов, а не как одно число.
+//! Two runs of ONE binary on the SAME seeds gave different numbers (18 against
+//! 19 joins) — the scene is not deterministic from run to run
+//! (`SIM-DET-RNG`, the header of `tests/group_scene.rs` says the same). Therefore the
+//! value `R` is published as a pair of runs, not as one number.
 //!
-//! Читать `R` надо как **верхнюю границу** потерь от сужения: у владельца
-//! остаётся повтор `F6 S3` (тик 60 с), и часть этих вступлений он дожал бы
-//! сам. Отделить дожатое от потерянного нечем, пока сужение не построено.
+//! Read `R` as an **upper bound** on the loss from narrowing: the owner keeps the retry
+//! `F6 S3` (tick 60 s), and he would have pushed some of these joins through himself.
+//! There is no way to separate pushed-through from lost until narrowing is built.
 //!
-//! **Где цена нулевая и почему.** Обе руки без потерь (`mesh6-lan`,
-//! `line6-loss00`) дают `R = 0.000` при 120 исполненных форвардах и 125
-//! отброшенных дедупом копиях: механизм работает, но прямая копия владельца
-//! всегда выигрывает гонку. Там сужение — чистая экономия эфира (4.8 лишних
-//! копии Welcome на вступление). Мощность: `0 из 25` исключает истинное
-//! `R >= 0.114` на 95%, ниже ~11% не исключает. Биномиальная трактовка здесь
-//! оптимистична и названа таковой: пять вступлений внутри одного seed'а
-//! делят сцену и независимыми испытаниями не являются, поэтому настоящий
-//! интервал шире посчитанного.
+//! **Where the price is zero, and why.** Both lossless arms (`mesh6-lan`,
+//! `line6-loss00`) give `R = 0.000` with 120 executed forwards and 125
+//! copies dropped by dedup: the mechanism works, but the owner's direct copy
+//! always wins the race. There, narrowing is pure saving of air (4.8 extra
+//! Welcome copies per join). Power: `0 of 25` excludes a true
+//! `R >= 0.114` at 95%, below ~11% it does not exclude. The binomial treatment here is
+//! optimistic and is named as such: five joins within one seed share the scene and are
+//! not independent trials, so the real interval is wider than the computed one.
 //!
-//! **Рука `mesh6-ble` про цену не говорит НИЧЕГО, и это не ноль.** Вступили
-//! 3 из 25, форвардов 0 при 75 отправленных владельцем пакетах залпа: залп
-//! до участников не доезжает, поэтому релеить некому. При истинном `R`
-//! величиной 0.444 увидеть `0 из 3` — событие вероятности 0.17, то есть рука
-//! бессильна по построению. Её содержание другое: **на BLE-классе линка
-//! доставка залпа обрушена** (25/25 на tcp_lan против 3/25 при смене двух
-//! предметов — линка и `[medium]`). Чем именно обрушена — фрагментацией
-//! (`MtuPolicy::Fragment`, `p_frag = 0.02`), эфиром или очередью — этим
-//! замером НЕ разделено; прибор для разделения есть
+//! **The `mesh6-ble` arm says NOTHING about the price, and this is not zero.** Joined:
+//! 3 of 25, 0 forwards with 75 packets of the owner's burst sent: the burst does not
+//! reach the members, so there is no one to relay. With a true `R`
+//! of 0.444, seeing `0 of 3` is an event of probability 0.17, i.e. the arm is
+//! powerless by construction. Its content is different: **on the BLE class of link
+//! the delivery of the burst collapses (25/25 on tcp_lan against 3/25 when two
+//! items change — the link and `[medium]`). What exactly collapses it — fragmentation
+//! (`MtuPolicy::Fragment`, `p_frag = 0.02`), the air, or the queue — this
+//! measurement does NOT separate; the instrument to separate them exists
 //! (`--trace packets`, `medium.airtime_share_by_ctx_pct`).
 //!
-//! **Третья находка, механизм сужает себя сам.** Релеить может не «любой
-//! участник», а только тот, кто САМ уже вступил: арм 4b гейтит форвард
-//! `am_member_of`. Владелец же считает членом того, кому Welcome лишь
-//! поставлен в очередь (`GROUP-ADD-MEANS-QUEUED-NOT-JOINED`), поэтому в
-//! потерявшей сети залп приходит к узлам, которые ещё не члены, — счётчик
-//! «форвард отменён: не наша группа» = 8 на `line6-loss02`, 3 на
-//! `mesh6-ble`, 4 на `line6-loss10`. То есть множество релеев уже сегодня
-//! заметно уже, чем «любой участник группы» из формулировки строки.
+//! **Third finding, the mechanism narrows itself.** Relaying may be done not by "any
+//! member", but only by one who has ALREADY joined: arm 4b gates the forward by
+//! `am_member_of`. The owner, however, counts as a member one to whom Welcome has merely
+//! been queued (`GROUP-ADD-MEANS-QUEUED-NOT-JOINED`), so on a
+//! lossy network the burst reaches nodes that are not yet members — the counter
+//! "forward cancelled: not our group" = 8 on `line6-loss02`, 3 on
+//! `mesh6-ble`, 4 on `line6-loss10`. So the set of relays is already noticeably narrower
+//! today than "any group member" in the wording of the line.
 //!
-//! **Чего этот замер НЕ измеряет.** Оси «доля админов» в симуляторе не
-//! существует: расписание не умеет менять роль (`NodeCommand::ChangeGroupRole`
-//! в `min-sim` не упоминается ни разу), а арм форварда на HEAD роль не
-//! читает вовсе — 0 предикатов роли в строках `node.rs:1474..1575`. То есть
-//! до правки узла развёртка по доле админов дала бы плоскую линию ПО
-//! ПОСТРОЕНИЮ. Сравнение «до/после» снимается повтором этих же пяти рук на
-//! коммите с сужением.
+//! **What this measurement does NOT measure.** The "admin share" axis does not exist
+//! in the simulator: the schedule cannot change a role (`NodeCommand::ChangeGroupRole`
+//! is not mentioned in `min-sim` even once), and the forward arm on HEAD does not read
+//! the role at all — 0 role predicates in the lines `node.rs:1474..1575`. So
+//! before the node is edited, a sweep over the admin share would give a flat line
+//! BY CONSTRUCTION. The before/after comparison is obtained by repeating these same five arms on
+//! the commit with narrowing.
 //!
-//! # Как гонять
+//! # How to run
 //!
 //! ```text
 //! cargo run -p min-sim --example welcome_relay_cost
 //! ```
 
-// Печать в stdout здесь — НАЗНАЧЕНИЕ файла (пример-замер), а не отладочный
-// след. Правило «в библиотеке только tracing» (workspace-линт print_stdout)
-// к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout here is the PURPOSE of the file (an example measurement), not a debug
+// trace. The rule "only tracing in the library" (workspace lint print_stdout)
+// does not apply to it, so it is lifted locally, not globally.
 #![allow(clippy::print_stdout)]
 
 use std::fmt::Write as _;
@@ -140,9 +139,9 @@ use min_sim::{load_scenario_str, spawn_scenario, NodeId, SpawnArgs};
 const MESH6: &str = include_str!("../scenarios/welcome_relay_mesh6.toml");
 const LINE6: &str = include_str!("../scenarios/welcome_relay_line6.toml");
 
-/// Владелец группы во всех сценах этого замера.
+/// Group owner in all scenes of this measurement.
 const OWNER: u32 = 0;
-/// Кампания: seed'ы 1..=5. Одна случайная сцена результатом не является.
+/// Campaign: seeds 1..=5. One random scene is not a result.
 const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 
 const C_EVENTS: usize = 0;
@@ -192,10 +191,10 @@ fn snapshot_counters() -> [u64; C_N] {
     out
 }
 
-/// Подписчик-счётчик: минимальный `Subscriber` без хранилища спанов.
+/// Subscriber-counter: a minimal `Subscriber` without span storage.
 ///
-/// `tracing_subscriber::registry` здесь не нужен и был бы дороже: спаны
-/// сцены нам не интересны, интересны ровно шесть сообщений узла.
+/// `tracing_subscriber::registry` is not needed here and would be costlier: the spans
+/// of the scene do not interest us, only exactly six messages of the node do.
 struct ArmCounter;
 
 struct Message(String);
@@ -253,7 +252,7 @@ impl tracing::Subscriber for ArmCounter {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Одно вступление: кто вступил, когда и от КОГО приехал принятый Welcome.
+/// One join: who joined, when, and FROM WHOM the accepted Welcome arrived.
 #[derive(Debug, Clone)]
 struct Join {
     node: u32,
@@ -267,8 +266,8 @@ struct ArmRun {
     counters: [u64; C_N],
 }
 
-/// Полный меш на быстром линке без общей среды: два изменённых предмета
-/// (линк и `[medium]`), всё остальное — то же самое.
+/// Full mesh on a fast link without a shared medium: two changed items
+/// (link and `[medium]`), everything else the same.
 fn lan_variant() -> String {
     MESH6
         .replace("[link]\npreset = \"ble\"", "[link]\npreset = \"tcp_lan\"")
@@ -327,7 +326,7 @@ fn run_scene(scenario_toml: &str, seed: u64) -> ArmRun {
     })
 }
 
-/// Потери на хоп — единственный рычаг цепочки; всё остальное закреплено.
+/// Loss per hop — the only lever of the chain; everything else is fixed.
 fn line_variant(loss_p: &str) -> String {
     LINE6.replace("loss_p = 0.10", &format!("loss_p = {loss_p}"))
 }
@@ -335,7 +334,7 @@ fn line_variant(loss_p: &str) -> String {
 fn main() {
     tracing::subscriber::set_global_default(ArmCounter).expect("подписчик ставится один раз");
 
-    // Без аргумента гоняются все руки; аргумент — подстрока имени руки.
+    // Without an argument all arms run; the argument is a substring of the arm name.
     let only: Vec<String> = std::env::args().skip(1).collect();
 
     let lan = lan_variant();

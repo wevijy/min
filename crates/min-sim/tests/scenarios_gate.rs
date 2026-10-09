@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Гейт на набор сцен целиком: свойства, которые обязаны держаться у КАЖДОГО
-//! файла в `scenarios/`, а не у того, на который посмотрели.
+//! Gate over the whole scene set: properties that must hold for EVERY file in
+//! `scenarios/`, not only for the one someone looked at.
 //!
-//! Заведён 2026-08-02 (`SIM-RADIO-WITHOUT-MEDIUM`). Повод конкретный: четыре
-//! радио-сцены из пяти прогонялись **без секции `[medium]`**, то есть на
-//! канале с бесконечным эфиром — ни airtime, ни CSMA, ни коллизий, ни очереди
-//! передатчика. Среди них `announce_storm_lora`, чей собственный вопрос
-//! сформулирован как «offered utilization радиоканала vs N» (ответить на него
-//! без модели среды нельзя физически), и `ble_secure_1_1`, на которой снята
-//! headline-цифра `SIM-FIND-13-S4`.
+//! Introduced 2026-08-02 (`SIM-RADIO-WITHOUT-MEDIUM`). The concrete reason: four
+//! of the five radio scenes were run **without a `[medium]` section**, i.e. on a
+//! channel with an infinite air — no airtime, no CSMA, no collisions, no queue of the
+//! transmitter. Among them `announce_storm_lora`, whose own question is phrased as
+//! "offered utilization of the radio channel vs N" (it cannot be answered physically
+//! without an air model), and `ble_secure_1_1`, on which the headline figure
+//! `SIM-FIND-13-S4` was taken.
 //!
-//! Механизм предупреждения при этом РАБОТАЛ: `run_scenario` печатал «радио-
-//! пресет без секции [medium] — цифры ёмкости недостоверны» на каждом таком
-//! прогоне. Но печатал в stderr, а замеры снимались со stdout, и предупреждение
-//! не прочли ни разу за весь трек. Отсюда правило: свойство набора сторожит
-//! тест, а не сообщение.
+//! The warning mechanism DID work: `run_scenario` printed "radio-
+//! preset without a [medium] section — capacity figures are unreliable" on each such
+//! run. But it printed to stderr, while the measurements were taken from stdout, and the warning
+//! was never read once in the whole track. Hence the rule: a property of the set is guarded by
+//! a test, not by a message.
 
 use std::fs;
 use std::path::PathBuf;
 
 use min_sim::load_scenario_str;
 
-/// Все `scenarios/*.toml` вместе с содержимым.
+/// All `scenarios/*.toml` together with their contents.
 fn all_scenarios() -> Vec<(String, String)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios");
     let mut out: Vec<(String, String)> = fs::read_dir(&dir)
@@ -45,7 +45,7 @@ fn all_scenarios() -> Vec<(String, String)> {
     out
 }
 
-/// Радио-сцена без `[medium]` меряет ёмкость канала, которого не существует.
+/// A radio scene without `[medium]` measures the capacity of a channel that does not exist.
 #[test]
 fn every_radio_scenario_declares_a_medium() {
     let offenders: Vec<String> = all_scenarios()
@@ -65,10 +65,10 @@ fn every_radio_scenario_declares_a_medium() {
     );
 }
 
-/// Обратная сторона того же гейта: сам предикат обязан кого-то отбирать.
-/// Если `is_radio` однажды станет всегда-false, тест выше пройдёт на пустом
-/// множестве и превратится в украшение — ровно тот отказ, из-за которого
-/// предупреждение в stderr никого не спасло.
+/// The reverse side of the same gate: the predicate itself must select someone.
+/// If `is_radio` ever becomes always-false, the test above passes on an empty
+/// set and turns into decoration — exactly the failure because of which the
+/// warning in stderr saved nobody.
 #[test]
 fn the_radio_predicate_actually_selects_something() {
     let (radio, wired): (Vec<_>, Vec<_>) = all_scenarios()
@@ -90,27 +90,27 @@ fn the_radio_predicate_actually_selects_something() {
     );
 }
 
-/// Геометрическая сцена БЕЗ `[radio.link]` — дыра, которую набор не
-/// показывает (`SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`).
+/// A geometric scene WITHOUT `[radio.link]` — a hole the set does not
+/// show (`SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`).
 ///
-/// При `topology.kind = "positions"` `default_link` перезаписывается на
-/// `radio.link`, а та `#[serde(default)]`: без секции она разрешается в
+/// With `topology.kind = "positions"` `default_link` is overwritten by
+/// `radio.link`, which is `#[serde(default)]`: without the section it resolves to
 /// [`min_sim::LinkModel::ideal`] — `bandwidth_bps = u64::MAX`,
-/// `mtu_policy = Drop`. Предикат `Fragment || bandwidth_bps <= 1_000_000`
-/// на ней ложен ⇒ сцена освобождалась от требования `[medium]`, а
-/// предупреждение раннера (под тем же предикатом) молчало.
+/// `mtu_policy = Drop`. The predicate `Fragment || bandwidth_bps <= 1_000_000`
+/// is false on it ⇒ the scene was exempt from the `[medium]` requirement, and the
+/// runner's warning (under the same predicate) stayed silent.
 ///
-/// Прибор находки: пробная сцена получила все рёбра с `bandwidth_bps` и
-/// `mtu` = `u64::MAX` и `latency_ms = 0`, `medium` в `summary.json`
-/// отсутствовал, предупреждения не было — при том, что дистанционные потери
-/// применились (p = 0.053 / 0.183). То есть сцена **по числам выглядела
-/// настоящим радио** и выдавала цифры ёмкости (доставка 0.450, p95 8250 мс)
-/// на канале с бесконечной полосой.
+/// Instrument of the finding: the trial scene got all edges with `bandwidth_bps` and
+/// `mtu` = `u64::MAX` and `latency_ms = 0`, `medium` was absent from `summary.json`,
+/// no warning was printed — although the distance losses
+/// applied (p = 0.053 / 0.183). So the scene **by its numbers looked like real radio**
+/// and produced capacity figures (delivery 0.450, p95 8250 ms) on a channel with
+/// infinite bandwidth.
 ///
-/// Сцена живёт в тесте, а не в `scenarios/`, потому что в дерево такую сцену
-/// класть незачем: её единственная работа — краснеть, если предикат снова
-/// перестанет её видеть. Второй тест гейта её тоже не ловит — он проверяет
-/// непустоту частей разбиения по ИМЕЮЩЕМУСЯ набору.
+/// The scene lives in the test, not in `scenarios/`, because there is no point putting such a
+/// scene in the tree: its only job is to turn red if the predicate stops seeing it again.
+/// The second test of the gate does not catch it either — it checks the non-emptiness of the
+/// parts of the partition over the PRESENT set.
 #[test]
 fn a_geometric_scene_without_radio_link_is_still_a_radio_scene() {
     const GEOMETRIC_WITHOUT_LINK: &str = r#"
@@ -130,8 +130,8 @@ radius_m = 20.0
 "#;
     let loaded = load_scenario_str(GEOMETRIC_WITHOUT_LINK).expect("сцена парсится");
 
-    // Справка об исполнении: путь, порождающий дыру, действительно пройден —
-    // `[radio.link]` отсутствует, и default_link стал идеальным каналом.
+    // Execution evidence: the path that produces the hole is really taken —
+    // `[radio.link]` is absent, and default_link became an ideal channel.
     assert!(
         loaded.positions.is_some(),
         "сцена обязана быть геометрической, иначе тест сторожит не тот путь"
@@ -151,8 +151,8 @@ radius_m = 20.0
          видеть"
     );
 
-    // Различающая сила второй половины предиката: проводная сцена без
-    // `[radio]` радийной не становится.
+    // Discriminating power of the second half of the predicate: a wired scene without
+    // `[radio]` does not become a radio scene.
     const WIRED: &str = r#"
 schema_version = 1
 name = "wired"
