@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6 S3 integration: app-msg-before-commit ordering.
 //!
-//! Сценарий (retry-очередь decrypt'а): на mesh-релее
-//! Bob получает Carol'in app-msg (epoch=2) РАНЬШЕ Alice'ового Commit
-//! (epoch=1→2). Bob'ова сессия ещё на epoch=1, decrypt падает.
-//! Buffer хранит ct; после `apply_commit` flush повторяет decrypt
-//! с продвинутой сессией → success.
+//! Scenario (decrypt retry queue): on the mesh relay
+//! Bob receives Carol's app-msg (epoch=2) BEFORE Alice's Commit
+//! (epoch=1→2). Bob's session is still at epoch=1, so decrypt fails.
+//! The buffer keeps the ct; after `apply_commit` the flush repeats the decrypt
+//! with the advanced session → success.
 //!
-//! Тест работает на прямом API `GroupRegistry` / `Session` — wire-уровень
-//! доказан 3-node e2e в `group_add_member_3node_e2e.rs`.
+//! The test works on the direct API of `GroupRegistry` / `Session` — the wire level is
+//! proven by the 3-node e2e in `group_add_member_3node_e2e.rs`.
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
@@ -36,7 +36,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     let mut bob_reg = GroupRegistry::new();
     let mut carol_reg = GroupRegistry::new();
 
-    // 1. Alice создаёт группу с Bob'ом как initial_member.
+    // 1. Alice creates the group with Bob as initial_member.
     let bob_source: [u8; ADDRESS_LEN] = bob.public().hash();
     let gid = alice_reg
         .create_group(&alice, &[bob_source], &mut alice_store, 1_000)
@@ -56,11 +56,11 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
             &mut bob_store,
         )
         .expect("bob welcome");
-    // Alice + Bob теперь оба на epoch=1.
+    // Alice + Bob are now both on epoch=1.
     assert_eq!(alice_reg.session_mut(&gid).unwrap().current_epoch(), 1);
     assert_eq!(bob_reg.session_mut(&gid).unwrap().current_epoch(), 1);
 
-    // 2. Alice добавляет Carol → epoch=1→2. Alice сразу на epoch=2.
+    // 2. Alice adds Carol → epoch=1→2. Alice is at epoch=2 at once.
     let carol_source: [u8; ADDRESS_LEN] = carol.public().hash();
     alice_reg
         .register_pending_invite(&alice, &gid, carol_source, 2_000)
@@ -75,28 +75,28 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     assert_eq!(out_carol.new_epoch, 2);
     assert_eq!(alice_reg.session_mut(&gid).unwrap().current_epoch(), 2);
 
-    // 3. Carol join'ится через Welcome → epoch=2.
+    // 3. Carol joins via Welcome → epoch=2.
     carol_reg
         .handle_welcome(&carol, &out_carol.welcome_bytes, None, &mut carol_store)
         .expect("carol welcome");
     assert_eq!(carol_reg.session_mut(&gid).unwrap().current_epoch(), 2);
 
-    // 4. Carol шлёт app-msg на epoch=2.
+    // 4. Carol sends an app-msg at epoch=2.
     let carol_app_ct = carol_reg
         .session_mut(&gid)
         .unwrap()
         .encrypt(b"hello from carol")
         .expect("encrypt");
 
-    // 5. RACE: Carol'in ct приходит к Bob'у ДО Alice'ового Commit'а.
-    //    Bob ещё на epoch=1 ⇒ decrypt падает.
+    // 5. RACE: Carol's ct reaches Bob BEFORE Alice's Commit.
+    //    Bob is still on epoch=1 ⇒ decrypt fails.
     let res = bob_reg.session_mut(&gid).unwrap().decrypt(&carol_app_ct);
     assert!(
         res.is_err(),
         "Bob на epoch=1 не может decrypt'нуть epoch=2 ct"
     );
 
-    // 6. Node-loop buffer'ит ct (F6 S3).
+    // 6. The node loop buffers the ct (F6 S3).
     bob_reg.buffer_app_msg(
         gid.clone(),
         carol_app_ct.clone(),
@@ -105,8 +105,8 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
     );
     assert_eq!(bob_reg.buffered_count(), 1);
 
-    // 7. Через какое-то время Alice'ов Commit доходит → Bob applies → epoch=2.
-    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add. The pin is
+    // 7. After a while Alice's Commit arrives → Bob applies → epoch=2.
+    // HUNT-C2: actor = owner (alice) ⇒ the owner pin authorizes the Add. The pin is
     // Alice's LXMF delivery dest, named by the owner binding.
     let alice_owner = lxmf_dest(&alice);
     bob_reg
@@ -123,7 +123,7 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
         .expect("Some");
     assert_eq!(bob_reg.session_mut(&gid).unwrap().current_epoch(), 2);
 
-    // 8. Flush буфера + повторный decrypt — должен вернуть plaintext.
+    // 8. Flush the buffer + a repeated decrypt — it must return the plaintext.
     let buffered = bob_reg.flush_buffered_for_group(&gid);
     assert_eq!(buffered.len(), 1);
     assert_eq!(buffered[0].sender_hint, [0xCAu8; ADDRESS_LEN]);
@@ -138,9 +138,9 @@ fn app_msg_before_commit_buffered_and_redelivered_after_apply() {
 
 #[test]
 fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
-    // Owner-side ack-tracking: Alice add'ит Carol → outstanding{Welcome, Commit}.
-    // После того как Carol/Bob шлёт app-msg на epoch=2, owner успешно
-    // decrypt'нет → ack снимает все outstanding для (group, epoch<=2).
+    // Owner-side ack tracking: Alice adds Carol → outstanding{Welcome, Commit}.
+    // After Carol/Bob sends an app-msg at epoch=2, the owner successfully
+    // decrypts → the ack clears all outstanding entries for (group, epoch<=2).
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
@@ -153,7 +153,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         GroupRegistry::new(),
     );
 
-    // Setup: 3-node группа на epoch=2.
+    // Setup: a 3-node group at epoch=2.
     let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
     let gid = alice_reg
         .create_group(&alice, &[bob_src], &mut alice_store, 1_000)
@@ -184,7 +184,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .handle_kp_response(carol_src, &carol_kp, &mut alice_store)
         .unwrap()
         .unwrap();
-    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add. The pin is
+    // HUNT-C2: actor = owner (alice) ⇒ the owner pin authorizes the Add. The pin is
     // Alice's LXMF delivery dest, named by the owner binding.
     let alice_owner = lxmf_dest(&alice);
     bob_reg
@@ -203,8 +203,8 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .handle_welcome(&carol, &out_c.welcome_bytes, None, &mut carol_store)
         .unwrap();
 
-    // Симулируем production wiring: alice записывает outstanding для
-    // Welcome(Carol) + Commit(Bob) после add_member.
+    // We simulate the production wiring: alice records outstanding for
+    // Welcome(Carol) + Commit(Bob) after add_member.
     alice_reg.record_outstanding(
         gid.clone(),
         out_c.new_member_credential.clone(),
@@ -227,7 +227,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         "Welcome + Commit для 1 existing"
     );
 
-    // Bob шлёт app-msg на epoch=2; Alice decrypt'ит.
+    // Bob sends an app-msg at epoch=2; Alice decrypts.
     let bob_ct = bob_reg
         .session_mut(&gid)
         .unwrap()
@@ -239,7 +239,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         .decrypt(&bob_ct)
         .unwrap();
     assert_eq!(pt, b"ack-trigger");
-    // Ack rule: observed_epoch=2 ≥ target_epoch=2 ⇒ оба outstanding сняты.
+    // Ack rule: observed_epoch=2 ≥ target_epoch=2 ⇒ both outstanding entries are cleared.
     let observed = alice_reg.session_mut(&gid).unwrap().current_epoch();
     let removed = alice_reg.ack_outstanding_for_group(&gid, observed);
     assert_eq!(removed, 2);

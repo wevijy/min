@@ -1,39 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` — **приёмка лечения** на живой
-//! сцене: групповая мета больше не уходит одним кадром за MTU, а режется на
-//! фрагменты `min:group_meta_frag`, и это снято числом, а не выведено из
-//! наличия кода нарезки.
+//! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` — **acceptance of the fix** on a live
+//! scene: group meta no longer goes out as one frame beyond the MTU, but is cut into
+//! fragments `min:group_meta_frag`, and this is recorded as a number, not inferred from
+//! the presence of the slicing code.
 //!
-//! ## Чем рука была до лечения
+//! ## What the arm was before the fix
 //!
-//! Тем же самым, но с обратным ожиданием: она пинила дефект (ровно один
-//! негабаритный SINGLE-кадр, 4016 Б на этой сцене против синтетических 2031 —
-//! реальные `openmls`-credential'ы несут PQ-материал). Замер 2026-09-02 после
-//! send-половины: негабаритных кадров **0**, нарезка Welcome — 19 частей по
-//! 208 Б, Боб в группе с тем же `group_id`.
+//! The same thing, but with the opposite expectation: it pinned the defect (exactly
+//! one oversized SINGLE frame, 4016 B on this scene against the synthetic 2031 —
+//! real `openmls` credentials carry PQ material). Measurement 2026-09-02 after the
+//! send half: oversized frames **0**, the Welcome slicing — 19 parts of
+//! 208 B each, Bob in the group with the same `group_id`.
 //!
-//! ## Различитель
+//! ## The discriminator
 //!
-//! Не «дошло / не дошло»: наши транспорты несут кадр любой длины (TCP — HDLC,
-//! BLE — своя фрагментация), поэтому группа складывалась и до лечения.
-//! Считаются **кадры, разбирающиеся как `Data` к SINGLE-адресату и
-//! превысившие** [`mtu::ORIGINATOR_WIRE_MAX`] — ровно тот класс, который не
-//! проедет по плечу с честным MTU 500. Кадры к `link_id` (части Resource'а,
-//! LP) в счёт не входят по построению: их режет сам Resource.
+//! Not "arrived / did not arrive": our transports carry a frame of any length (TCP — HDLC,
+//! BLE — its own fragmentation), so the group came together even before the fix.
+//! What is counted are **frames that parse as `Data` to a SINGLE destination and that
+//! exceed** [`mtu::ORIGINATOR_WIRE_MAX`] — exactly the class that does not get through a
+//! link with an honest MTU of 500. Frames to a `link_id` (Resource parts,
+//! LP) do not count by construction: the Resource itself cuts them.
 //!
-//! ## Почему ноля недостаточно, и что стоит рядом
+//! ## Why zero is not enough, and what stands beside it
 //!
-//! Ноль негабаритных кадров получился бы и у сцены, которая до отправки меты
-//! не дошла. Поэтому рука держит **две справки об исполнении**, и обе
-//! обязательны:
+//! Zero oversized frames would also come from a scene that never sent the meta.
+//! Therefore the arm holds **two execution references**; both are
+//! mandatory:
 //!
-//! 1. **Боб оказался в группе с тем же `group_id`** — мета доехала и
-//!    разобралась, то есть склейка на приёмной стороне исполнилась;
-//! 2. **путь, которым мета уехала, исполнен**, а не «ничего не упало» — без
-//!    этого ноль негабарита читался бы и как «мету вообще не слали». До
-//!    TASK-170 это была нарезка из `total >= 2` частей со ВСЕМИ индексами;
-//!    теперь это прямое плечо пары (раздел ниже), а нарезка, если случилась,
-//!    обязана быть целой.
+//! 1. **Bob ended up in the group with the same `group_id`** — the meta arrived and was
+//!    decoded, i.e. the reassembly on the receiving side was executed;
+//! 2. **the path the meta went out by is executed**, not "nothing crashed" — without
+//!    this, zero oversized frames would also read as "the meta was never sent". Before
+//!    TASK-170 this was slicing into `total >= 2` parts with ALL indices;
+//!    now it is the direct shoulder of the pair (section below), and the slicing, if it happened,
+//!    must be whole.
 //!
 //! ## TASK-170 step 5f-4: the meta rides the pair's direct leg
 //!
@@ -47,18 +47,18 @@
 //!
 //! The cuts=0 of that measurement was a false zero: the fragments go under
 //! the pair since step 5f-3, and the decoder here still opened the classic
-//! envelope, so it opened nothing. Since step 6д it opens under Bob's pairs
+//! envelope, so it opened nothing. Since step 6d it opens under Bob's pairs
 //! read from his sidecar after the stop, and counts what it opened. Measured
 //! 2026-10-04, 5 runs of 5: 11 single frames opened, all of them one cut of
 //! 11 parts, whole; the direct leg and the ack as before.
 //!
-//! ## Что показал замер сверх самого размера
+//! ## What the measurement showed beyond the size itself
 //!
-//! Счётчики той же руки: `pq_bundle_pull_started=1`, `pull_bound=2`,
-//! `opportunistic_released=1` — то есть мета придерживается до привязки пира и
-//! выпускается **тиком** `drive_blocked_sends`, а не на арме собранного
-//! бандла. Отсюда и место нарезки: она стоит в `send_opportunistic`, через
-//! которую проходит и выпуск придержанного, а не на 26 сайтах сборки меты.
+//! The counters of the same arm: `pq_bundle_pull_started=1`, `pull_bound=2`,
+//! `opportunistic_released=1` — that is, the meta is held until the peer binding and released
+//! by the `drive_blocked_sends` tick, not on the arm of the assembled
+//! bundle. Hence the place of the slicing: it sits in `send_opportunistic`, through
+//! which the release of the held meta also passes, not at the 26 construction sites of the meta.
 
 #![allow(clippy::print_stdout)]
 
@@ -80,9 +80,9 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Провод между двумя узлами с отводом: кадр уходит соседу и одновременно
-/// ложится в `sent`. Длину не режет — ровно как TCP/BLE сегодня, поэтому
-/// негабарит доезжает, и рука меряет РАЗМЕР, а не потерю.
+/// A wire between two nodes with a tap: a frame goes to the neighbor and at the same time
+/// lands in `sent`. It does not cut the length — just as TCP/BLE do today, so the oversized
+/// frame gets through, and the arm measures the SIZE, not the loss.
 struct TapTransport {
     inbox: mpsc::Receiver<Vec<u8>>,
     outbox: mpsc::Sender<Vec<u8>>,
@@ -145,12 +145,12 @@ fn fast_announce_config() -> Config {
 /// `blob_id -> (total, the indices seen)`.
 type Cuts = std::collections::HashMap<[u8; 8], (u16, std::collections::HashSet<u16>)>;
 
-/// Нарезки, найденные в кадрах Алисы: `blob_id -> (total, множество
-/// присутствующих index)`. Кадры вскрываются ключом Боба под его парами
-/// (`pairs`, его sidecar после остановки) — то есть рука утверждает, что
-/// видела ИМЕННО фрагменты, а не «кадров стало больше». Второе значение —
-/// сколько SINGLE-кадров вскрылось вообще: без него ноль нарезок читался бы
-/// и как «декодер ничего не видит».
+/// Slicings found in Alice's frames: `blob_id -> (total, set of present indices)`.
+/// The frames are opened with Bob's key under his pairs (`pairs`, his sidecar after the stop) —
+/// so the arm asserts that it saw exactly the fragments, not "there became more frames".
+/// The second value is how many SINGLE frames were opened at all: without it, zero slicings
+/// would also read as
+/// "the decoder sees nothing".
 fn group_meta_fragments(
     frames: &[Vec<u8>],
     recipient: &PrivateIdentity,
@@ -186,9 +186,9 @@ fn group_meta_fragments(
     (out, opened)
 }
 
-/// Негабаритные кадры к SINGLE-адресату — ровно тот класс, который на плече с
-/// MTU 500 не проедет. Кадры к `link_id` (Resource-части, LP) сюда не входят
-/// по построению: их режет сам Resource.
+/// Oversized frames to a SINGLE destination — exactly the class that on a link with
+/// MTU 500 does not get through. Frames to a `link_id` (Resource parts, LP) are not included here
+/// by construction: the Resource itself cuts them.
 fn oversize_single_frames(frames: &[Vec<u8>]) -> Vec<usize> {
     frames
         .iter()
@@ -205,8 +205,8 @@ fn oversize_single_frames(frames: &[Vec<u8>]) -> Vec<usize> {
 async fn group_meta_leaves_no_oversize_single_packet() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
-    // Второй хендл того же ключа: сам `bob` уезжает в контекст узла, а
-    // расшифровать кадры Алисы иначе нечем.
+    // A second handle to the same key: `bob` itself goes into the node's context, and
+    // there is no other way to decrypt Alice's frames.
     let bob_priv = PrivateIdentity::from_private_bytes(&bob.private_bytes());
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
@@ -226,8 +226,8 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     let cancel_b = CancellationToken::new();
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(1024);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -255,8 +255,8 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     let cancel_a = CancellationToken::new();
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(1024);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -280,7 +280,7 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     };
     let join_a = tokio::spawn(async move { node_loop(transport_a, ctx_a).await });
 
-    // 1. Взаимное обнаружение — предусловие отправки меты.
+    // 1. Mutual discovery — the precondition for sending the meta.
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             match eva_rx.recv().await {
@@ -295,7 +295,7 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     .await
     .expect("Алиса обязана узнать путь к Бобу");
 
-    // 2. Alice заводит группу с Бобом — здесь и рождается негабаритный залп.
+    // 2. Alice creates a group with Bob — this is where the oversized burst is born.
     cmd_tx
         .send(NodeCommand::CreateGroup {
             name: "meta over resource".to_string(),
@@ -315,8 +315,8 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     .await
     .expect("Алиса не эмитила GroupCreated");
 
-    // 3. Контроль: Боб обязан оказаться в той же группе. Без него ноль
-    //    негабаритных кадров означал бы «до отправки меты не дошло».
+    // 3. Control: Bob must end up in the same group. Without it zero
+    //    oversized frames would mean "the meta never got to be sent".
     let bob_group_id = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             match evb_rx.recv().await {
@@ -349,9 +349,9 @@ async fn group_meta_leaves_no_oversize_single_packet() {
         oversize_a,
         mtu::ORIGINATOR_WIRE_MAX,
     );
-    // Путь, которым мета уехала: придержана до привязки пира и выпущена
-    // тиком. Числа здесь не ассертятся — они объясняют, ПОЧЕМУ негабарит
-    // возник, и без них ровно один кадр читался бы как случайность.
+    // The path the meta went out by: held until the peer binding and released
+    // by the tick. The numbers are not asserted here — they explain WHY the oversized frame
+    // arose, and without them a single frame would read as a coincidence.
     println!(
         "путь: pull_started={} pull_bound={} released={} deferred={} \
          rx_у_Боба={}",
@@ -379,7 +379,7 @@ async fn group_meta_leaves_no_oversize_single_packet() {
         mtu::ORIGINATOR_WIRE_MAX,
     );
 
-    // Справка об исполнении: путь нарезки ПРОЙДЕН, а не «не упал».
+    // Execution reference: the slicing path WAS traversed, not "did not crash".
     // Bob's pairs, as his node wrote them on the stop.
     let sidecar = Store::open(db_b, None)
         .unwrap()

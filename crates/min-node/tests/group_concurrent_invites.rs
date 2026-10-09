@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `F4-MULTI-GROUP-IDENTITY` gate: двое приглашают одного и того же
-//! человека **одновременно**, и оба вступления обязаны состояться.
+//! `F4-MULTI-GROUP-IDENTITY` gate: two people invite the same
+//! person **simultaneously**, and both joins must succeed.
 //!
-//! Механизм (до фикса): pre-join `Identity` — singleton на узел, и в нём
-//! лежат приватные init-key ВСЕХ выданных KeyPackage'ей.
-//! `Session::join_from_welcome` берёт `Identity` **по значению**, то есть
-//! первый же обработанный Welcome уносит провайдер целиком. Второй Welcome
-//! приходит к вновь созданной пустой identity — приватного init-key под его
-//! KeyPackage там нет, вступление отказано навсегда. Приглашающий при этом
-//! уже провернул epoch и считает приглашённого членом ⇒ участник, не
-//! читающий ни одного сообщения.
+//! Mechanism (before the fix): the pre-join `Identity` is a singleton per node, and it
+//! holds the private init keys of ALL issued KeyPackages.
+//! `Session::join_from_welcome` takes the `Identity` **by value**, so the first
+//! processed Welcome takes the whole provider away. The second Welcome
+//! arrives at a freshly created empty identity — there is no private init key
+//! for its KeyPackage there, and the join is refused forever. The inviter meanwhile
+//! has already advanced the epoch and counts the invitee as a member ⇒ a participant that
+//! reads no messages at all.
 //!
-//! Последовательные вступления (`full_2node_create_kp_welcome_flow`)
-//! работают и до фикса — ломаются именно **перекрывающиеся**, поэтому
-//! оба KeyPackage'а здесь выдаются ДО того, как приходит первый Welcome.
+//! Sequential joins (`full_2node_create_kp_welcome_flow`)
+//! work even before the fix — it is the **overlapping** ones that break,
+//! so both KeyPackages are issued HERE before the first Welcome arrives.
 //!
-//! Смежная строка того же корня — `WELCOME-IDENTITY-BURN`: `?` на
-//! `join_from_welcome` роняет `Identity` и при ОШИБКЕ тоже, обнуляя все
-//! in-flight приглашения узла. Проверяется вторым тестом.
+//! A related line of the same root — `WELCOME-IDENTITY-BURN`: `?` on
+//! `join_from_welcome` drops the `Identity` on an ERROR as well, zeroing all
+//! in-flight invitations of the node. It is checked by a second test.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::GroupRegistry;
 
-/// Свести приглашающего и приглашённого: приглашающий создаёт группу,
-/// приглашённый отдаёт KeyPackage, приглашающий возвращает Welcome.
-/// Welcome НЕ обрабатывается — это делает вызывающий, в нужном порядке.
+/// Bring the inviter and the invitee together: the inviter creates the group,
+/// the invitee hands over a KeyPackage, the inviter returns the Welcome.
+/// The Welcome is NOT processed — the caller does that, in the required order.
 fn issue_welcome(
     inviter: &PrivateIdentity,
     inviter_reg: &mut GroupRegistry,
@@ -37,8 +37,8 @@ fn issue_welcome(
     let gid = inviter_reg
         .create_group(inviter, &[invitee_source], inviter_store, now_ms)
         .expect("create_group");
-    // Приглашённый чеканит СВЕЖИЙ KeyPackage: приватный init-key оседает
-    // в его singleton-Identity.
+    // The invitee mints a FRESH KeyPackage: its private init key settles
+    // into its singleton Identity.
     let kp = invitee_reg
         .handle_kp_request(invitee, inviter.public().hash(), 1_000)
         .expect("kp_req");
@@ -62,8 +62,8 @@ fn overlapping_invites_both_join() {
     let mut carol_reg = GroupRegistry::new();
     let mut bob_reg = GroupRegistry::new();
 
-    // ПЕРЕКРЫТИЕ: оба KeyPackage'а Боба выданы до того, как он обработал
-    // хоть один Welcome. Оба приватных init-key лежат в одном провайдере.
+    // OVERLAP: both of Bob's KeyPackages are issued before he processes
+    // even one Welcome. Both private init keys lie in one provider.
     let (gid_a, welcome_a) = issue_welcome(
         &alice,
         &mut alice_reg,
@@ -82,13 +82,13 @@ fn overlapping_invites_both_join() {
     );
     assert_ne!(gid_a, gid_c, "две разные группы");
 
-    // Первый Welcome — работал и раньше.
+    // The first Welcome — worked before too.
     let joined_a = bob_reg
         .handle_welcome(&bob, &welcome_a, None, &mut bob_store)
         .expect("Боб вступает в группу Алисы");
     assert_eq!(joined_a.group_id, gid_a);
 
-    // Второй Welcome — вот здесь всё и ломалось.
+    // The second Welcome — this is where everything used to break.
     let joined_c = bob_reg
         .handle_welcome(&bob, &welcome_c, None, &mut bob_store)
         .expect("Боб вступает в группу Кэрол (перекрывающееся приглашение)");
@@ -96,8 +96,8 @@ fn overlapping_invites_both_join() {
 
     assert_eq!(bob_reg.group_count(), 2, "Боб состоит в обеих группах");
 
-    // Мало «вступить» — надо читать: приглашённый, который не расшифровывает,
-    // и есть тот самый молчаливый исход F4. Проверяем обе группы.
+    // Joining is not enough — one must read: an invitee who does not decrypt
+    // is exactly the silent outcome of F4. We check both groups.
     for (gid, inviter_reg, tag) in [
         (&gid_a, &mut alice_reg, &b"hello from alice"[..]),
         (&gid_c, &mut carol_reg, &b"hello from carol"[..]),
@@ -118,11 +118,11 @@ fn overlapping_invites_both_join() {
 
 #[test]
 fn replayed_welcome_does_not_roll_the_group_back() {
-    // Оборотная сторона того, что identity переживает join: использованный
-    // init-key остаётся в singleton'е, значит старый Welcome, приехавший
-    // повторно, снова расшифровался бы и перезаписал активную запись
-    // состоянием на epoch'е вступления. Раньше это не выстреливало по
-    // случайной причине — identity сжигалась. Теперь нужен явный барьер.
+    // The reverse side of identity surviving a join: the used
+    // init key stays in the singleton, so an old Welcome that arrives
+    // again would decrypt once more and overwrite the active record
+    // with the state at the join epoch. Before, this did not fire by
+    // accident — the identity was burned. Now an explicit barrier is needed.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let dave = PrivateIdentity::generate();
@@ -150,7 +150,7 @@ fn replayed_welcome_does_not_roll_the_group_back() {
         .expect("Боб вступает");
     let epoch_after_join = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
 
-    // Алиса добавляет Дэйва — epoch едет вперёд, Боб применяет commit.
+    // Alice adds Dave — the epoch moves forward, Bob applies the commit.
     alice_reg
         .register_pending_invite(&alice, &gid, dave_source, 2_000)
         .expect("invite dave");
@@ -175,7 +175,7 @@ fn replayed_welcome_does_not_roll_the_group_back() {
     let epoch_now = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
     assert!(epoch_now > epoch_after_join, "epoch обязана была уехать");
 
-    // Реплей исходного Welcome: отвергнут, состояние не откатилось.
+    // Replay of the original Welcome: rejected, the state did not roll back.
     let replay = bob_reg.handle_welcome(&bob, &welcome_a, Some(alice_dest), &mut bob_store);
     assert!(replay.is_err(), "повторный Welcome в свою группу — отказ");
     assert_eq!(bob_reg.group_count(), 1);
@@ -188,12 +188,12 @@ fn replayed_welcome_does_not_roll_the_group_back() {
 
 #[test]
 fn rejected_welcome_does_not_burn_pending_invites() {
-    // `WELCOME-IDENTITY-BURN`: вход дешёвый — валидный Welcome чужой группы,
-    // отвергнутый ПОСЛЕ join-попытки. Сегодня отказ даёт TOFU-пин: Боб
-    // сканировал QR Алисы, а owner binding группы Mallory называет Mallory.
-    // До фикса `?` уносил Identity вместе с приватными init-key всех уже
-    // выданных KeyPackage'ей ⇒ легитимное приглашение, висевшее in-flight,
-    // становилось мёртвым молча.
+    // `WELCOME-IDENTITY-BURN`: entry is cheap — a valid Welcome of a foreign group,
+    // rejected AFTER the join attempt. Today the refusal gives a TOFU pin: Bob
+    // scanned Alice's QR, and the group's owner binding names Mallory as the owner.
+    // Before the fix `?` took the Identity away together with the private init keys of all
+    // the already issued KeyPackages ⇒ a legitimate invitation pending in flight
+    // silently became dead.
     let alice = PrivateIdentity::generate();
     let mallory = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
@@ -205,7 +205,7 @@ fn rejected_welcome_does_not_burn_pending_invites() {
     let mut mallory_reg = GroupRegistry::new();
     let mut bob_reg = GroupRegistry::new();
 
-    // Легитимное приглашение Алисы — выдано, Welcome ещё в пути.
+    // Alice's legitimate invitation — issued, the Welcome is still on its way.
     let (gid_a, welcome_a) = issue_welcome(
         &alice,
         &mut alice_reg,
@@ -215,7 +215,7 @@ fn rejected_welcome_does_not_burn_pending_invites() {
         1_000,
     );
 
-    // Mallory тоже зовёт Боба — Welcome настоящий, группа её собственная.
+    // Mallory also invites Bob — the Welcome is genuine, the group is her own.
     let (_gid_m, welcome_m) = issue_welcome(
         &mallory,
         &mut mallory_reg,
@@ -225,9 +225,9 @@ fn rejected_welcome_does_not_burn_pending_invites() {
         1_000,
     );
 
-    // Боб отвергает Welcome Mallory: он ждёт Welcome от Алисы (QR-пин на её
-    // LXMF-адрес, её ключ подписи и её group_id), а owner binding группы —
-    // Mallory ⇒ fail-closed отказ ПОСЛЕ join-попытки.
+    // Bob rejects Mallory's Welcome: he waits for a Welcome from Alice (a QR pin on her
+    // LXMF address, her signing key and her group_id), and the group's owner binding is
+    // Mallory ⇒ a fail-closed refusal AFTER the join attempt.
     let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
         .expect("alice lxmf dest")
         .hash;
@@ -241,7 +241,7 @@ fn rejected_welcome_does_not_burn_pending_invites() {
     assert!(rejected.is_err(), "подменённый owner обязан быть отвергнут");
     assert_eq!(bob_reg.group_count(), 0, "отказ не создаёт группу");
 
-    // И вот главное: висевшее приглашение Алисы обязано остаться живым.
+    // And here is the main point: Alice's pending invitation must stay alive.
     let joined = bob_reg
         .handle_welcome(&bob, &welcome_a, None, &mut bob_store)
         .expect("отвергнутый чужой Welcome не имеет права убивать чужие приглашения");

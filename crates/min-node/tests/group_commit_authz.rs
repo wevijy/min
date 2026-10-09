@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! HUNT-C2: authz-гейт на входящие MLS-commit'ы (`apply_commit_for_group`).
+//! HUNT-C2: authz gate on incoming MLS commits (`apply_commit_for_group`).
 //!
-//! MLS сам ролей не несёт (RFC 9750) — `process_message` подтверждает лишь
-//! ЧТО commit подписан валидным членом, но НЕ вправе ли он менять состав.
-//! Без гейта ЛЮБОЙ член мог бы добавить/удалить кого угодно. Тесты доказывают:
-//! - Member'ом скрафченный Remove/Add чужого члена ⇒ отклонён (epoch не растёт);
-//! - owner'ов Remove ⇒ применяется (positive control).
+//! MLS carries no roles of its own (RFC 9750) — `process_message` only confirms
+//! that the commit is signed by a valid member, but NOT whether it may change the membership.
+//! Without the gate ANY member could add/remove anyone. The tests prove:
+//! - a Remove/Add of another member crafted by a Member ⇒ rejected (epoch does not grow);
+//! - an owner's Remove ⇒ applied (positive control).
 //!
-//! Actor резолвится из LXMF source_hash (mirror `apply_member_block`):
-//! owner-pin → роль из состояния группы (`F`) → дефолт Member.
+//! The actor is resolved from the LXMF source_hash (mirror of `apply_member_block`):
+//! owner pin → role from the group state (`F`) → default Member.
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
 use min_node::group_session::GroupRegistry;
 use min_node::roles::Role;
 
-/// LXMF delivery-dest владельца — тот самый ключ, который `create_group`
-/// кладёт в `owner_dest_hash`.
+/// The LXMF delivery-dest of the owner — the very key that `create_group`
+/// puts into `owner_dest_hash`.
 fn owner_dest_hash(me: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
         .expect("lxmf delivery destination")
@@ -35,7 +35,7 @@ struct Fx {
     gid: Vec<u8>,
 }
 
-/// 3-node группа (Alice owner, Bob + Carol members) на epoch=2.
+/// A 3-node group (Alice owner, Bob + Carol members) at epoch=2.
 fn setup() -> Fx {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
@@ -51,7 +51,7 @@ fn setup() -> Fx {
     let mut bob_reg = GroupRegistry::new();
     let mut carol_reg = GroupRegistry::new();
 
-    // Alice создаёт группу с Bob'ом (initial member) → epoch 1.
+    // Alice creates the group with Bob (initial member) → epoch 1.
     let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
     let gid = alice_reg
         .create_group(&alice, &[bob_src], &mut alice_store, 1_000)
@@ -67,7 +67,7 @@ fn setup() -> Fx {
         .handle_welcome(&bob, &out_bob.welcome_bytes, None, &mut bob_store)
         .unwrap();
 
-    // Alice добавляет Carol → epoch 2. Bob применяет commit (actor = owner).
+    // Alice adds Carol → epoch 2. Bob applies the commit (actor = owner).
     let carol_src: [u8; ADDRESS_LEN] = carol.public().hash();
     alice_reg
         .register_pending_invite(&alice, &gid, carol_src, 2_000)
@@ -114,8 +114,8 @@ fn member_forged_remove_commit_rejected() {
     let mut fx = setup();
     let carol_dest: [u8; ADDRESS_LEN] = fx.carol.public().hash();
 
-    // Carol (Member) крафтит remove-commit убирающий другого члена — MLS это
-    // ПОЗВОЛЯЕТ (любой член вправе commit'нуть Remove-proposal).
+    // Carol (Member) crafts a remove commit removing another member — MLS
+    // ALLOWS this (any member may commit a Remove proposal).
     let victim = fx
         .carol_reg
         .session_mut(&fx.gid)
@@ -158,7 +158,7 @@ fn member_forged_add_commit_rejected() {
     let mut fx = setup();
     let carol_dest: [u8; ADDRESS_LEN] = fx.carol.public().hash();
 
-    // Carol (Member) крафтит add-commit, приглашающий Mallory.
+    // Carol (Member) crafts an add commit inviting Mallory.
     let mallory = PrivateIdentity::generate();
     let mut mallory_reg = GroupRegistry::new();
     let mallory_kp = mallory_reg
@@ -197,7 +197,7 @@ fn member_forged_add_commit_rejected() {
 
 #[test]
 fn owner_remove_commit_applied() {
-    // Positive control: owner (Alice) удаляет Carol ⇒ Bob применяет.
+    // Positive control: owner (Alice) removes Carol ⇒ Bob applies.
     let mut fx = setup();
     let alice_dest = owner_dest_hash(&fx.alice);
     let carol_src: [u8; ADDRESS_LEN] = fx.carol.public().hash();
@@ -253,15 +253,15 @@ fn promote_bob(fx: &mut Fx) {
     assert_eq!(fx.bob_reg.role_of(&fx.gid, &bob_dest), Some(Role::Admin));
 }
 
-/// `GROUP-COMMIT-GATE-BLIND-TO-SELF-ROLE`: Admin строит commit, удаляющий
-/// Owner'а, и шлёт его **самому Owner'у**.
+/// `GROUP-COMMIT-GATE-BLIND-TO-SELF-ROLE`: an Admin builds a commit removing
+/// an Owner, and sends it **to the Owner themselves**.
 ///
-/// Роль удаляемого гейт резолвит credential → `dest_hash_map`, а собственная
-/// пара узла в эту карту не попадает никогда (все её источники кладут ЧУЖИЕ
-/// credential'ы). До фикса цель читалась по ветке «неизвестна» как `Member`,
-/// `can(Admin, Kick, Member)` = `true`, и владелец применял к себе
-/// self-removing commit: `openmls` мёрджит его без ошибки, группа уходит в
-/// `Inactive`, а вернуться в неё нечем — Welcome выдаёт владелец.
+/// The gate resolves the removed party's role via credential → `dest_hash_map`, and the node's own
+/// pair never gets into that map (all its sources put in OTHER
+/// credentials). Before the fix the target was read through the "unknown" branch as `Member`,
+/// `can(Admin, Kick, Member)` = `true`, and the owner applied to itself
+/// a self-removing commit: `openmls` merges it without error, the group goes into
+/// `Inactive`, and there is nothing to return with — the Welcome is issued by the owner.
 #[test]
 fn admin_remove_of_owner_rejected_on_owners_own_node() {
     let mut fx = setup();
@@ -275,7 +275,7 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
         "предпосылка сцены: на узле Alice Bob именно Admin"
     );
 
-    // Bob (Admin) крафтит commit, удаляющий Alice — MLS это ПОЗВОЛЯЕТ.
+    // Bob (Admin) crafts a commit removing Alice — MLS ALLOWS this.
     let alice_cred = min_ratchet::Identity::from_min_identity(&fx.alice)
         .expect("identity Alice")
         .credential_pubkey();
@@ -286,8 +286,8 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
         .remove_member_by_identity(&alice_cred)
         .expect("Bob крафтит remove-commit против владельца");
 
-    // Справка об исполнении: путь действительно доходит до Remove-ветки гейта
-    // — Alice видит собственный credential среди удаляемых.
+    // Execution reference: the path does reach the Remove branch of the gate
+    // — Alice sees her own credential among those removed.
     assert!(
         fx.alice_reg
             .session_mut(&fx.gid)
@@ -331,9 +331,9 @@ fn admin_remove_of_owner_rejected_on_owners_own_node() {
     );
 }
 
-/// Positive control к предыдущему: тот же путь и тот же актор-Admin, но цель —
-/// Member, а не Owner. Commit применяется. Без этой руки `Ok(None)` выше не
-/// отличить от «гейт режет всё подряд».
+/// Positive control for the previous: the same path and the same Admin actor, but the target is
+/// a Member, not an Owner. The commit applies. Without this arm, `Ok(None)` above could not be
+/// told apart from "the gate cuts everything".
 #[test]
 fn admin_remove_of_member_applied_on_owner_node() {
     let mut fx = setup();
@@ -341,7 +341,7 @@ fn admin_remove_of_member_applied_on_owner_node() {
 
     promote_bob(&mut fx);
 
-    // Bob (Admin) удаляет Carol (Member).
+    // Bob (Admin) removes Carol (Member).
     let carol_cred = min_ratchet::Identity::from_min_identity(&fx.carol)
         .expect("identity Carol")
         .credential_pubkey();

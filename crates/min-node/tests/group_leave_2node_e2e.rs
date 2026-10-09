@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F8 S2 gate: **leave-group через 2 ПОЛНЫХ `node_loop` поверх
-//! loopback-TCP**, с MIN-доказательством `min:mls_left` UI hint'а.
+//! GROUP-FS F8 S2 gate: **leave-group over 2 FULL `node_loop`s over
+//! loopback TCP**, with a MIN proof of the `min:mls_left` UI hint.
 //!
-//! Сценарий:
+//! Scenario:
 //! 1. Mutual discovery Alice↔Bob.
-//! 2. F4: Alice creates {Bob} → epoch=1, обе стороны в группе.
+//! 2. F4: Alice creates {Bob} → epoch=1, both sides in the group.
 //! 3. F8 S2: Alice `LeaveGroup`:
-//!    - Alice: GroupLeft{group_id}. Локальный entry дропнут.
+//!    - Alice: GroupLeft{group_id}. The local entry is dropped.
 //!    - Alice → Bob `min:mls_left` LXMF hint opportunistic.
 //!    - Bob: NodeEvent::GroupMemberLeft{group_id, member_dest_hash=alice}.
-//!      Bob НЕ продвигает MLS-epoch (нативный SelfRemove недоступен —
-//!      carry F8-mls-self-remove-propose); UI hint только.
+//!      Bob does NOT advance the MLS epoch (native SelfRemove is unavailable —
+//!      carry F8-mls-self-remove-propose); UI hint only.
 //!
-//! Honest-boundary: receiver НЕ удаляет Alice'ин leaf автоматически.
-//! Bob продолжит шифровать сообщения к Alice'ину leaf'у (Alice их не
-//! получит — leave у неё local). До owner-driven Remove (F8 S1) MLS-
-//! состояние остальных asymmetric. Документировано в LeaveGroup event.
+//! Honest boundary: the receiver does NOT remove Alice's leaf automatically.
+//! Bob will keep encrypting messages to Alice's leaf (Alice will not
+//! receive them — her leave is local). Until the owner-driven Remove (F8 S1) the MLS
+//! state of the others is asymmetric. Documented in the LeaveGroup event.
 
 use std::time::Duration;
 
@@ -77,8 +77,8 @@ async fn leave_group_2node_loopback() {
     // --- Bob (server) ---
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -102,8 +102,8 @@ async fn leave_group_2node_loopback() {
         .expect("alice connect");
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -172,7 +172,7 @@ async fn leave_group_2node_loopback() {
     .await;
 
     // 3b. Bob: GroupMemberLeft (UI hint, sender=alice identity hash).
-    // NB: member_identity_hash != LXMF delivery dest_hash; см. event
+    // NB: member_identity_hash != LXMF delivery dest_hash; see the event
     // doc-comment.
     let (bob_seen_gid, bob_seen_member) = wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupMemberLeft {
@@ -183,7 +183,8 @@ async fn leave_group_2node_loopback() {
     })
     .await;
     assert_eq!(bob_seen_gid, alice_gid);
-    // member = delivery-dest ушедшего (source_hash, python-LXMF compat), не identity-hash.
+    // member = the delivery dest of the one who left (source_hash, python-LXMF compat),
+    // not the identity hash.
     assert_eq!(bob_seen_member, alice_dest);
 
     // Cleanup.

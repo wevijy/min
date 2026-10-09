@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F10 S3 gate: **admin-block через 2 ПОЛНЫХ `node_loop` поверх
-//! loopback-TCP**, end-to-end доказательство block→reject→unblock→add flow.
+//! GROUP-FS F10 S3 gate: **admin-block over 2 FULL `node_loop`s over
+//! loopback TCP**, an end-to-end proof of the block→reject→unblock→add flow.
 //!
-//! Сценарий:
+//! Scenario:
 //! 1. Mutual discovery Alice↔Bob.
-//! 2. Alice creates group {} (без initial members).
+//! 2. Alice creates group {} (without initial members).
 //! 3. Alice BlockGroupMember{Bob_dest} → GroupMemberBlocked{inserted=true}.
-//! 4. Alice AddGroupMember{Bob_dest} → GroupMemberBlockedReject (НЕ
-//!    GroupMemberAdded; kp_req fan-out не происходит).
+//! 4. Alice AddGroupMember{Bob_dest} → GroupMemberBlockedReject (NOT
+//!    GroupMemberAdded; the kp_req fan-out does not happen).
 //! 5. Alice UnblockGroupMember{Bob_dest} → GroupMemberUnblocked{removed=true}.
-//! 6. Alice AddGroupMember{Bob_dest} → теперь GroupMemberAdded (kp_req
+//! 6. Alice AddGroupMember{Bob_dest} → now GroupMemberAdded (kp_req
 //!    fan-out → kp_resp → Welcome → Bob GroupCreated).
 //!
-//! Блок НЕ per-node-local: GROUP-ROLES S6c рассылает действие signed
-//! `min:member_block`'ом и сводит копии per-target LWW-регистром. Эта сцена
-//! проверяет локальный эффект блока (kp_req / add_member), синк по проводу —
-//! отдельные тесты в `group_session.rs`.
+//! The block is NOT per-node-local: GROUP-ROLES S6c distributes the action, signed
+//! as a `min:member_block`, and reconciles the per-target copies with an LWW register. This scene
+//! checks the local effect of the block (kp_req / add_member); wire sync is
+//! covered by separate tests in `group_session.rs`.
 
 use std::time::Duration;
 
@@ -77,8 +77,8 @@ async fn admin_block_2node_loopback_reject_then_unblock_then_add() {
     // --- Bob (server) ---
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -102,8 +102,8 @@ async fn admin_block_2node_loopback_reject_then_unblock_then_add() {
         .expect("alice connect");
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -206,7 +206,7 @@ async fn admin_block_2node_loopback_reject_then_unblock_then_add() {
     .await;
     assert!(removed, "unblock первого раза ⇒ removed=true");
 
-    // 6. Alice AddGroupMember(Bob) теперь успешен — Bob GroupCreated.
+    // 6. Alice AddGroupMember(Bob) now succeeds — Bob GroupCreated.
     cmd_tx_a
         .send(NodeCommand::AddGroupMember {
             group_id: alice_gid.clone(),

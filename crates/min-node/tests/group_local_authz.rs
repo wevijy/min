@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-REMOVE-NO-LOCAL-AUTHZ`: сторона, которая **начинает** действие,
-//! спрашивает права у той же матрицы [`can`], что и получатели.
+//! `GROUP-REMOVE-NO-LOCAL-AUTHZ`: the side that **starts** an action
+//! asks for permission from the same matrix [`can`] as the recipients do.
 //!
-//! Раньше локальная сторона не спрашивала ничего — ни на Invite, ни на Kick.
-//! Вся авторизация жила у получателей commit'а (`apply_commit_gated`), и
-//! это выглядело достаточным ровно до вопроса «а что происходит с
-//! инициатором». Происходило вот что: неправомочное действие успевало
-//! провернуть epoch **у него**, все остальные его Commit отвергали, и он
-//! оставался один на новой epoch'е. Не отказ, а тихий раскол — причём
-//! молчаливый: ни ошибки, ни события, а UI рисовал успех.
+//! Before, the local side asked nothing — neither on Invite nor on Kick.
+//! All authorization lived with the commit's recipients (`apply_commit_gated`), and
+//! this looked sufficient exactly up to the question "and what happens to the
+//! initiator". What happened was this: the unauthorized action managed to advance the
+//! epoch **on its side**, all the others rejected its Commit, and it
+//! remained alone on the new epoch. Not a refusal but a silent split — and
+//! silent at that: no error, no event, while the UI drew success.
 //!
-//! Докстринг `register_pending_invite` при этом утверждал, что «caller уже
-//! проверил, что мы owner/admin группы». Не проверял никто: во всём
-//! `min-node` было четыре сайта `can(...)`, и все четыре — на приёме.
+//! The `register_pending_invite` docstring, meanwhile, claimed that "the caller has already
+//! verified that we are the owner/admin of the group". Nobody verified it: throughout
+//! `min-node` there were four `can(...)` sites, and all four were on the receiving side.
 //!
-//! Проверяются обе половины класса (Invite и Kick) и обе стороны каждой:
-//! отказ неправомочному И проход правомочному. Без второй руки «отказал»
-//! неотличимо от «сломано вообще всё».
+//! Both halves of the class (Invite and Kick) are checked, and both sides of each:
+//! a refusal to the unauthorized AND a pass for the authorized. Without the second arm "refused"
+//! is indistinguishable from "everything is broken".
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::{GroupRegistry, GroupRegistryError};
 use min_node::roles::{Action, Role};
 
-/// Сцена: Алиса создаёт группу, Боб вступает по Welcome'у владельца.
-/// Возвращает `group_id`. Боб после этого — рядовой `Member`: реестр ролей
-/// группы пуст.
+/// Scene: Alice creates a group, Bob joins by the owner's Welcome.
+/// Returns `group_id`. After this Bob is an ordinary `Member`: the group's role registry
+/// is empty.
 fn alice_creates_group_and_bob_joins(
     alice: &PrivateIdentity,
     alice_reg: &mut GroupRegistry,
@@ -57,10 +57,10 @@ fn alice_creates_group_and_bob_joins(
 
 #[test]
 fn a_welcomed_member_cannot_start_an_invite() {
-    // Рядовой член жмёт «добавить участника». До правки это проходило
-    // целиком: pending-invite регистрировался, kp_req уходил, а на kp_resp
-    // Боб проворачивал у себя epoch, который остальные отвергали по
-    // `can(Member, Invite) = false` в закрытой группе.
+    // An ordinary member presses "add a participant". Before the fix this went
+    // through entirely: the pending invite was registered, kp_req went out, and on the kp_resp
+    // Bob advanced the epoch on his side, which the others rejected by
+    // `can(Member, Invite) = false` in a closed group.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
@@ -108,8 +108,8 @@ fn a_welcomed_member_cannot_start_an_invite() {
 
 #[test]
 fn the_owner_still_starts_invites() {
-    // Контрольная рука к предыдущему тесту. Без неё «Боб получил отказ»
-    // неотличимо от «гейт отвергает вообще всех».
+    // A control arm for the previous test. Without it "Bob got a refusal"
+    // is indistinguishable from "the gate rejects absolutely everyone".
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
@@ -177,13 +177,13 @@ fn an_admin_starts_an_invite_once_his_promotion_lands() {
 
 #[test]
 fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
-    // Единственный путь, которым рядовой член честно получает чужой
-    // credential: побыть админом и позвать кого-то лично. Понижение обязано
-    // забирать право обратно — иначе «понизили» означает лишь «перестали
-    // рисовать кнопку», а действие остаётся доступным.
+    // The only path by which an ordinary member honestly gets someone else's
+    // credential: be an admin and invite someone personally. Demotion must
+    // take the right back — otherwise "demoted" would mean merely "the button is no longer drawn",
+    // while the action stays available.
     //
-    // Проверяется и epoch: сам по себе `Err` не сказал бы, успела ли сессия
-    // мутировать. Мутировавшая сессия при отказе — это и есть раскол.
+    // The epoch is checked as well: `Err` on its own would not say whether the session
+    // had mutated. A mutated session on refusal is exactly the split.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
@@ -201,12 +201,12 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
         &mut bob_store,
     );
 
-    // Владелец повышает Боба до Admin коммитом, и Боб его применяет.
+    // The owner promotes Bob to Admin with a commit, and Bob applies it.
     let bob_dest = lxmf_dest(&bob);
     let promotion = change_role(&mut alice_reg, &mut alice_store, &gid, &bob, Role::Admin);
     apply(&mut bob_reg, &bob, &mut bob_store, &promotion, &alice);
 
-    // Админ зовёт Кэрол лично ⇒ её credential попадает в карту Боба.
+    // The admin invites Carol personally ⇒ her credential lands in Bob's map.
     let carol_source: [u8; ADDRESS_LEN] = carol.public().hash();
     bob_reg
         .register_pending_invite(&bob, &gid, carol_source, 2_000)
@@ -232,7 +232,7 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
         "сцена подразумевает известный credential — иначе упрёмся не в тот отказ"
     );
 
-    // Владелец понижает Боба обратно.
+    // The owner demotes Bob back.
     let demotion = change_role(&mut alice_reg, &mut alice_store, &gid, &bob, Role::Member);
     apply(&mut bob_reg, &bob, &mut bob_store, &demotion, &alice);
     assert_eq!(bob_reg.role_of(&gid, &bob_dest), Some(Role::Member));
@@ -302,7 +302,7 @@ fn apply(
     .expect("the commit lands");
 }
 
-/// LXMF delivery-dest — тот же ключ, которым группа адресует членов.
+/// LXMF delivery dest — the same key with which the group addresses members.
 fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&id.public(), "lxmf", &["delivery"])
         .expect("single_input")

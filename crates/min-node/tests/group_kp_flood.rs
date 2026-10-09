@@ -1,34 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `KP-MINT-UNBOUNDED` на уровне узла: поток чужих `min:kp_req` не имеет
-//! права растить память узла без предела, и легитимное приглашение под этим
-//! потоком обязано доезжать.
+//! `KP-MINT-UNBOUNDED` at the node level: a stream of foreign `min:kp_req` has no
+//! right to grow the node's memory without limit, and a legitimate invitation under this
+//! stream must still get through.
 //!
-//! Вход в `handle_kp_request` фильтруется всего двумя условиями (`node.rs`:
-//! «есть path» и «не заблокирован в наших группах»), поэтому источником
-//! потока годится любой анонсировавшийся пир. Каждая выдача клала приватный
-//! init-key в singleton-`Identity` и не убирала его никогда: замер на родителе
-//! — 1996 Б на запрос, 200 запросов = 404 КБ, и это ровно линия без верха.
+//! Entry into `handle_kp_request` is filtered by only two conditions (`node.rs`:
+//! "a path exists" and "not blocked in our groups"), so any peer that announced itself
+//! serves as the source of the stream. Each issue put a private init key into the
+//! singleton `Identity` and never removed it: a measurement on the parent
+//! — 1996 B per request, 200 requests = 404 KB, and this is exactly a line with no ceiling.
 //!
-//! Единица наблюдения здесь — счётчики реестра, а байтовый замер живёт в
-//! `min-ratchet/tests/keypackage_cap.rs` (там он выражен через
-//! `serialize_state`, существовавший и до фикса, и падает на родителе).
+//! The unit of observation here is the registry counters; the byte measurement lives in
+//! `min-ratchet/tests/keypackage_cap.rs` (there it is expressed via
+//! `serialize_state`, which existed before the fix too, and fails on the parent).
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::GroupRegistry;
 use min_ratchet::MAX_PENDING_KEY_PACKAGES;
 
-/// Разные адреса-источники для потока: `i`-й запрос приходит от `i`-го пира.
-/// Достаточно различимости — содержимое адреса ни на что здесь не влияет.
+/// Different source addresses for the stream: the `i`-th request comes from the `i`-th peer.
+/// Distinguishability is enough — the content of the address affects nothing here.
 fn distinct_source(i: usize) -> [u8; ADDRESS_LEN] {
     let mut out = [0u8; ADDRESS_LEN];
     out[..8].copy_from_slice(&(i as u64).to_be_bytes());
     out
 }
 
-/// Приглашающий создаёт группу, приглашённый отдаёт KeyPackage, приглашающий
-/// возвращает Welcome. `spam_before_welcome` — сколько ЧУЖИХ `kp_req`
-/// приглашённый обслуживает между выдачей своего KeyPackage'а и приходом
-/// Welcome'а (ровно то окно, в котором его может вытеснить поток).
+/// The inviter creates the group, the invitee hands over a KeyPackage, the inviter
+/// returns the Welcome. `spam_before_welcome` — how many FOREIGN `kp_req`s
+/// the invitee serves between issuing its KeyPackage and the arrival of the
+/// Welcome (exactly the window in which the stream can evict it).
 fn invite_under_flood(
     inviter: &PrivateIdentity,
     inviter_reg: &mut GroupRegistry,
@@ -44,13 +44,13 @@ fn invite_under_flood(
     let kp = invitee_reg
         .handle_kp_request(invitee, inviter.public().hash(), 1_000)
         .expect("kp_req");
-    // `KP-REQ-NO-RATE-LIMIT`: источники потока обязаны быть РАЗНЫМИ. Повтор от
-    // одного источника с тех пор бесплатен (тот же KeyPackage возвращается,
-    // ничего не чеканится), и «поток» из одного адреса перестал бы что-либо
-    // мерить — см. `a_retry_storm_from_one_source_mints_once` ниже.
-    // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: часть потока теперь получает
-    // отказ (бюджет чеканок на окно), и это законный исход — считаем, а не
-    // паникуем.
+    // `KP-REQ-NO-RATE-LIMIT`: the sources of the stream must be DIFFERENT. A repeat from
+    // one source has since become free (the same KeyPackage is returned,
+    // nothing is minted), and a "stream" from one address would stop
+    // measuring anything — see `a_retry_storm_from_one_source_mints_once` below.
+    // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: part of the stream now gets a
+    // refusal (the minting budget per window), and that is a legitimate outcome — we count it,
+    // we do not panic.
     for i in 0..spam_before_welcome {
         let _ = invitee_reg.handle_kp_request(invitee, distinct_source(i), 1_000);
     }
@@ -87,12 +87,12 @@ fn kp_request_flood_is_capped() {
         MAX_PENDING_KEY_PACKAGES,
         "поток обязан упереться в кап, а не в объём памяти"
     );
-    // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: поток теперь упирается в
-    // бюджет чеканок на окно РАНЬШЕ, чем в вытеснение. Прежде здесь стояло
-    // `evicted == flood - cap` (192 вытеснения) — то есть кап держал память,
-    // но платил за это чужими приватными init-key'ями, среди которых был и
-    // тот, которым жертва расшифровывала бы свой Welcome. Теперь цену платит
-    // 65-й источник в окне: ему отказано.
+    // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: the stream now hits the
+    // minting budget per window BEFORE eviction. Previously this stood as
+    // `evicted == flood - cap` (192 evictions) — that is, the cap held the memory,
+    // but paid for it with other people's private init keys, among which was
+    // the one with which the victim would decrypt its own Welcome. Now the price is paid by
+    // source 65 in the window: it is refused.
     assert_eq!(
         reg.evicted_keypackage_count(),
         0,
@@ -109,20 +109,20 @@ fn kp_request_flood_is_capped() {
 
 #[test]
 fn a_retry_storm_from_one_source_mints_once() {
-    // `KP-REQ-NO-RATE-LIMIT`. Записано это было про спамера, но механизм
-    // оказался ШТАТНЫМ: `KP_REQ_RETRY_INTERVAL` = 5 с, приглашающий повторяет
-    // kp_req пока не получит ответ, и один зависший инвайт даёт 12 запросов в
-    // минуту. До правки этого хватало, чтобы за ~5 минут прокрутить весь пул
-    // из 64 — своим же приглашением, без единого чужого пакета. Приватный
-    // init-key выданного KeyPackage'а вытеснялся, приехавший Welcome не
-    // декодировался, приглашение умирало молча.
+    // `KP-REQ-NO-RATE-LIMIT`. It was recorded as being about a spammer, but the mechanism
+    // turned out to be ROUTINE: `KP_REQ_RETRY_INTERVAL` = 5 s, the inviter repeats
+    // kp_req until it gets a reply, and one stuck invite produces 12 requests per
+    // minute. Before the fix this was enough to cycle through the whole pool of
+    // 64 in ~5 minutes — by its own invitation, without a single foreign packet.
+    // The private init key of the issued KeyPackage was evicted, the arriving Welcome
+    // did not decode, and the invitation died silently.
     let inviter = PrivateIdentity::generate();
     let invitee = PrivateIdentity::generate();
     let mut reg = GroupRegistry::new();
     let src = inviter.public().hash();
 
     let first = reg.handle_kp_request(&invitee, src, 1_000).expect("kp_req");
-    // Час ретраев раз в 5 секунд — сильно больше капа.
+    // An hour of retries every 5 seconds — far more than the cap.
     for i in 1..=(MAX_PENDING_KEY_PACKAGES * 3) {
         let again = reg
             .handle_kp_request(&invitee, src, 1_000 + (i as i64) * 5_000)
@@ -144,9 +144,9 @@ fn a_retry_storm_from_one_source_mints_once() {
 
 #[test]
 fn legitimate_invite_survives_flood_below_the_cap() {
-    // Кап не имеет права ломать штатный сценарий: выдал KeyPackage → пришёл
-    // Welcome → вступил. Проверяем при заполненной под завязку очереди
-    // (на один запрос меньше капа — легитимная запись ещё жива).
+    // The cap has no right to break the standard scenario: issue a KeyPackage → the
+    // Welcome arrives → join. We check with the queue filled to the brim
+    // (one request below the cap — the legitimate record is still alive).
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
@@ -169,8 +169,8 @@ fn legitimate_invite_survives_flood_below_the_cap() {
         .expect("под капом приглашение обязано доехать");
     assert_eq!(joined.group_id, gid);
 
-    // И вступивший обязан читать — «член, который ничего не расшифровывает»
-    // здесь был бы тем же молчаливым исходом, что в F4.
+    // And the joiner must read — "a member who decrypts nothing"
+    // here would be the same silent outcome as in F4.
     let ct = alice_reg
         .session_mut(&gid)
         .expect("сессия Алисы")
@@ -188,17 +188,17 @@ fn legitimate_invite_survives_flood_below_the_cap() {
 
 #[test]
 fn flood_past_the_cap_costs_the_stranger_not_the_invite() {
-    // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`. Прежде этот тест назывался
-    // `flood_past_the_cap_kills_the_pending_invite` и фиксировал цену капа как
-    // ПРИНЯТУЮ: распределённый поток вытеснял приватный init-key жертвы, её
-    // Welcome не декодировался, приглашение умирало молча, а приглашающий уже
-    // провернул epoch. Цена переехала: бюджет чеканок на окно отказывает
-    // 65-му источнику, и вытеснять живое приглашение больше нечем.
+    // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`. Previously this test was called
+    // `flood_past_the_cap_kills_the_pending_invite` and recorded the price of the cap as
+    // ACCEPTED: the distributed stream evicted the victim's private init key, its
+    // Welcome did not decode, the invitation died silently, and the inviter had already
+    // advanced the epoch. The price moved: the minting budget per window refuses the
+    // source 65, and there is nothing left to evict a live invitation with.
     //
-    // Источники здесь РАЗНЫЕ, и это существенно: повтор от одного источника
-    // ничего не чеканит (`KP-REQ-NO-RATE-LIMIT`), так что мерилась ровно
-    // распределённая форма. Per-source лимит её не снимал по построению:
-    // каждый адрес под своим капом.
+    // The sources here are DIFFERENT, and this matters: a repeat from one source
+    // mints nothing (`KP-REQ-NO-RATE-LIMIT`), so exactly the distributed form was measured.
+    // A per-source limit did not remove it by construction:
+    // each address is under its own cap.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
@@ -228,9 +228,9 @@ fn flood_past_the_cap_costs_the_stranger_not_the_invite() {
 
 #[test]
 fn joining_returns_the_slot() {
-    // Вступление обязано освобождать слот: иначе каждая группа, в которую
-    // узел когда-либо вступал, съедала бы место у ЖИВЫХ приглашений, и
-    // эффективная ёмкость капа падала бы с каждым join'ом.
+    // Joining must free the slot: otherwise every group a node has ever joined would
+    // consume space from LIVE invitations, and the effective capacity of the cap
+    // would fall with each join.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let mut alice_store = min_store::Store::open_in_memory().expect("alice store");

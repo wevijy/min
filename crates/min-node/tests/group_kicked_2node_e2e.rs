@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F9 S3 gate: **kicked-side notif через 2 ПОЛНЫХ `node_loop` поверх
-//! loopback-TCP**, end-to-end доказательство min:mls_kicked wire + receiver
+//! GROUP-FS F9 S3 gate: **kicked-side notification over 2 FULL `node_loop`s over
+//! loopback TCP**, an end-to-end proof of the min:mls_kicked wire + receiver
 //! tombstone-leave + GroupKicked event.
 //!
-//! Сценарий:
+//! Scenario:
 //! 1. Mutual discovery Alice↔Bob.
-//! 2. F4: Alice creates {Bob} → epoch=1, обе стороны в группе.
+//! 2. F4: Alice creates {Bob} → epoch=1, both sides in the group.
 //! 3. F8 S1 + F9 S3: Alice `RemoveGroupMember{bob_dest}`.
 //!    - Alice: GroupMemberRemoved (epoch=2).
-//!    - Alice fan-out'ит Commit + **min:mls_kicked hint к Bob'у** (F9 S3 new).
+//!    - Alice fans out the Commit + **min:mls_kicked hint to Bob** (F9 S3 new).
 //!    - Bob receive min:mls_kicked → am_member_of=true → tombstone-leave →
 //!      emit GroupKicked.
-//! 4. Asserts (после shutdown, reopen Bob's store):
+//! 4. Asserts (after shutdown, reopen of Bob's store):
 //!    - row.blob.is_empty() == true (tombstone).
 //!    - row.previous_membership == true (sticky F9-S1).
 //!
-//! Проверка «sender == owner» сделана (SEC-1 P1): `mls_kicked` не от
-//! owner'а дропается, legacy-entry без зафиксированного owner'а — тоже
-//! (fail-closed). Forge-ветки покрыты `mls_kicked_owner_check.rs`.
+//! The "sender == owner" check is done (SEC-1 P1): `mls_kicked` not from the
+//! owner is dropped, and a legacy entry without a recorded owner is too
+//! (fail-closed). The forge branches are covered by `mls_kicked_owner_check.rs`.
 
 use std::time::Duration;
 
@@ -82,8 +82,8 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
     // --- Bob (server) ---
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -107,8 +107,8 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
         .expect("alice connect");
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
