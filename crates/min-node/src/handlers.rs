@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Обработчики входящих пакетов и helpers для построения self-announce.
+//! Handlers for incoming packets and helpers for building the self-announce.
 //!
-//! Извлечено из `min-cli/src/main.rs` при выделении `min-node` (Stage 4).
-//! Эти функции вызываются из `node_loop` для каждого `TransportEvent::Packet`.
+//! Extracted from `min-cli/src/main.rs` when `min-node` was split out (Stage 4).
+//! These functions are called from `node_loop` for every `TransportEvent::Packet`.
 
 use min_identity::ADDRESS_LEN;
 use std::time::Duration;
@@ -96,7 +96,7 @@ pub(crate) fn past_stamp(tag: u8) -> [u8; 10] {
     [tag, tag, tag, tag, tag, 0, tag, tag, tag, tag]
 }
 
-/// 5 random + 5 big-endian unix-seconds — формат reference RNS `Identity.get_random_hash`.
+/// 5 random + 5 big-endian unix-seconds — the format of reference RNS `Identity.get_random_hash`.
 pub fn generate_random_hash() -> [u8; 10] {
     random_hash_at(Clock::real())
 }
@@ -110,19 +110,19 @@ pub fn random_hash_at(clock: Clock) -> [u8; 10] {
     out
 }
 
-/// Собрать AnnouncePacket с нашим LXMF-destination и random_hash.
+/// Build an AnnouncePacket with our LXMF destination and random_hash.
 ///
-/// `app_data` — уже закодированная полезная нагрузка announce (MSGR-PROFILE:
-/// `profile::encode(name, status)`); собирается один раз в `node_loop` как
-/// loop-local `announce_app_data`, поэтому **содержимое** визитки у всех
-/// announce-сайтов (тик, propagation, PathRequest-reply, ResolveContact) одно.
+/// `app_data` — the already-encoded announce payload (MSGR-PROFILE:
+/// `profile::encode(name, status)`); it is built once in `node_loop` as the
+/// loop-local `announce_app_data`, so the **contents** of the profile card are the same at
+/// all announce sites (tick, propagation, PathRequest reply, ResolveContact).
 ///
-/// **Байт-идентичности между ними больше нет, и это намеренно**
-/// (`PATH-RESPONSE-CONTEXT`): ответ на path-request собирается
-/// [`build_path_response_announce`] и несёт контекст `0x0B`. Прежний инвариант
-/// «все announce-сайты байт-идентичны» означал, что на трассе ответ на запрос
-/// пути неотличим от периодической визитки, — то есть терял ровно то
-/// различение, ради которого RNS этот контекст и завёл.
+/// **There is no longer byte identity between them, and this is deliberate**
+/// (`PATH-RESPONSE-CONTEXT`): the reply to a path request is built by
+/// [`build_path_response_announce`] and carries context `0x0B`. The former invariant
+/// "all announce sites are byte-identical" meant that on the wire a reply to a path request was
+/// indistinguishable from the periodic profile card — that is, it lost exactly the
+/// distinction for whose sake RNS introduced that context.
 pub fn build_self_announce(
     me: &PrivateIdentity,
     app_data: &[u8],
@@ -132,19 +132,19 @@ pub fn build_self_announce(
     AnnouncePacket::build(me, my_lxmf_dest, random_hash_at(clock), app_data)
 }
 
-/// `PATH-RESPONSE-CONTEXT`: наша визитка **как ответ на path-request** —
-/// то же содержимое, что у тиковой, плюс контекст `0x0B`
-/// ([`min_packet::announce::CONTEXT_PATH_RESPONSE`]). RNS делает это через
+/// `PATH-RESPONSE-CONTEXT`: our profile card **as a reply to a path-request** —
+/// the same contents as the periodic one, plus context `0x0B`
+/// ([`min_packet::announce::CONTEXT_PATH_RESPONSE`]). RNS does this through
 /// `destination.announce(path_response=True)` (`Transport.py:2930`).
 ///
-/// Отдельная функция, а не флаг на месте: продюсер обязан быть пинуемым
-/// тестом, иначе «мы ставим контекст» проверялось бы только сценой, где число
-/// path-request'ов плавает от seed'а к seed'у.
+/// A separate function rather than a flag at the call site: the producer must be pinnable by a
+/// test, otherwise "we set the context" would be checked only by a scene where the number of
+/// path requests drifts from seed to seed.
 ///
-/// Подпись это не задевает: `build_signed_data` покрывает
-/// `destination_hash ‖ public_key ‖ name_hash ‖ random_hash ‖ app_data`, а
-/// контекст-байт в неё не входит — поэтому пометка не ломает `verify` у
-/// принимающей стороны и не двигает golden-вектор визитки.
+/// The signature is not affected: `build_signed_data` covers
+/// `destination_hash ‖ public_key ‖ name_hash ‖ random_hash ‖ app_data`, and the
+/// context byte is not included in it — so the mark does not break `verify` on the
+/// receiving side and does not move the golden vector of the profile card.
 pub fn build_path_response_announce(
     me: &PrivateIdentity,
     app_data: &[u8],
@@ -156,20 +156,20 @@ pub fn build_path_response_announce(
     answer
 }
 
-/// `ANNOUNCE-SEND-NO-MTU-GATE`: собрать провод визитки, **зафиксировав** выход
-/// за бюджет релея.
+/// `ANNOUNCE-SEND-NO-MTU-GATE`: build the wire form of the profile card, **recording** an overrun
+/// of the relay budget.
 ///
-/// До этой правки путь announce не звал `mtu::ensure_relayable` ни разу — ни
-/// тик, ни ответ на path-request, ни визитка propagation-узла. Гарантию даёт не
-/// эта проверка, а бюджет профиля (`profile::ANNOUNCE_APP_DATA_BUDGET`,
-/// сторожится `worst_case_announce_fits_the_relay_budget`); здесь — сторож на
-/// случай нового поля в `app_data`: тогда в логе будет причина, а не молчаливая
-/// невидимость узла за первым же релеем.
+/// Before this fix the announce path never called `mtu::ensure_relayable` — neither the
+/// tick, nor the path-request reply, nor the propagation node's profile card. The guarantee
+/// comes not from this check but from the profile budget (`profile::ANNOUNCE_APP_DATA_BUDGET`,
+/// guarded by `worst_case_announce_fits_the_relay_budget`); here is a watchdog for the
+/// case of a new field in `app_data`: then the log will hold the reason, rather than the node
+/// silently becoming invisible behind the first relay.
 ///
-/// Почему не отказ, а запись в лог: своя визитка — единственный способ быть
-/// найденным. Уронить её отправку значит выключить узел из сети ради того,
-/// чтобы он не отправил слишком длинный пакет. Тот же выбор и по той же
-/// причине, что у [`crate::sender`] на пути обычного сообщения.
+/// Why a log record rather than a refusal: one's own profile card is the only way to be
+/// found. Dropping its sending means switching the node off the network in order to stop it
+/// sending an overlong packet. The same choice, for the same reason, as [`crate::sender`] makes
+/// on the ordinary message path.
 pub fn announce_wire_observed(packet: &AnnouncePacket, path: &'static str) -> Vec<u8> {
     let wire = packet.to_bytes();
     if let Err(e) = min_packet::mtu::ensure_relayable(&wire) {
@@ -184,20 +184,20 @@ pub fn announce_wire_observed(packet: &AnnouncePacket, path: &'static str) -> Ve
     wire
 }
 
-/// Загрузить snapshot known_destinations с диска и засеять in-RAM PathTable.
-/// Записи старше DEFAULT_PATH_TTL пропускаются (de facto startup-GC).
+/// Load the snapshot of known_destinations from disk and seed the in-RAM PathTable.
+/// Records older than DEFAULT_PATH_TTL are skipped (a de facto startup GC).
 ///
-/// `KNOWN-DEST-NEVER-PURGED`: пропустить строку при чтении и удалить её —
-/// разные вещи, и до сих пор делалось только первое. Здесь же таблица и
-/// чистится: просроченные строки и всё сверх RAM-потолка уходят с диска, а не
-/// продолжают его занимать. Это стартовая уборка, а не периодическая;
-/// периодическая должна стоять рядом с `path_table.gc` в тике `node_loop`.
+/// `KNOWN-DEST-NEVER-PURGED`: skipping a row when reading it and deleting it are
+/// different things, and until now only the first was done. Here the table is also
+/// cleaned: expired rows and everything above the RAM ceiling leave the disk rather than
+/// continuing to occupy it. This is startup cleanup, not periodic;
+/// the periodic one must sit next to `path_table.gc` in the `node_loop` tick.
 ///
-/// `PATH-WARMUP-UNORDERED-OVER-CAP`: грузятся самые свежие
-/// [`min_path::MAX_KNOWN_DESTINATIONS`] строк, и `last_seen` каждой выводится
-/// из её собственной отметки на диске. Раньше всем ставилось одно и то же
-/// `now`, поэтому при переполнении `min_by_key` выбирал среди РАВНЫХ по
-/// порядку обхода `HashMap` — какие пути переживут старт, решал не возраст.
+/// `PATH-WARMUP-UNORDERED-OVER-CAP`: the freshest
+/// [`min_path::MAX_KNOWN_DESTINATIONS`] rows are loaded, and each row's `last_seen` is derived
+/// from its own mark on disk. Previously everyone was given one and the same
+/// `now`, so on overflow `min_by_key` chose among items EQUAL in the order of the
+/// `HashMap` traversal — which paths survive the start was decided not by age.
 pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut PathTable) {
     let now_ms = clock.unix_ms_i64();
     let ttl_ms = min_path::DEFAULT_PATH_TTL.as_millis() as i64;
@@ -213,14 +213,14 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
             return;
         }
     };
-    // `PATH-WARMUP-UNORDERED-OVER-CAP`: с диска строки приходят СВЕЖИМИ ВПЕРЁД
-    // (`ORDER BY last_seen_ms DESC`) — так выбираются те самые
-    // `MAX_KNOWN_DESTINATIONS`, которые стоит поднимать. Но засевать в этом же
-    // порядке нельзя: RAM-потолок вытесняет самую старую из уже лежащих,
-    // поэтому засеянная последней — то есть самая старая — вытеснила бы более
-    // свежую. Порядок выбора и порядок засева здесь противоположны, и разводит
-    // их именно этот разворот; менять на `ASC` в SQL было бы неверно, там
-    // сортировка отвечает за ВЫБОР строк, а не за порядок вставки.
+    // `PATH-WARMUP-UNORDERED-OVER-CAP`: rows come from disk FRESHEST FIRST
+    // (`ORDER BY last_seen_ms DESC`) — that is how the very
+    // `MAX_KNOWN_DESTINATIONS` worth raising are selected. But they cannot be seeded in this same
+    // order: the RAM ceiling evicts the oldest of those already in place, so the one seeded last —
+    // that is, the oldest — would evict a fresher one. The selection order and the seeding order
+    // are opposite here, and it is exactly this reversal that separates them; changing it to `ASC`
+    // in the SQL would be wrong: there
+    // the sort decides WHICH rows are chosen, not the insert order.
     loaded.reverse();
     let mut warmed = 0usize;
     let mut stale = 0usize;
@@ -237,11 +237,11 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
         if kd.hops == crate::pq_bundle_session::NO_PATH_HOPS {
             continue;
         }
-        // ANNOUNCE-A2: identity_pub персистится в двух видах — hybrid (2016B,
-        // S8c bound: hash() = адрес) и core-only (64B, PQ-бандл ещё не
-        // получен). Второй вид тоже поднимаем: путь к пиру не должен зависеть
-        // от того, качали ли мы уже его PQ-ключ. Классический путь
-        // (X25519-шифрование, Ed25519-verify) работает на core-ключах.
+        // ANNOUNCE-A2: identity_pub is persisted in two forms — hybrid (2016 B,
+        // S8c bound: hash() = the address) and core-only (64 B, the PQ bundle not yet
+        // received). The second form is raised too: the path to a peer must not depend
+        // on whether we have already fetched its PQ key. The classical path
+        // (X25519 encryption, Ed25519 verify) works on the core keys.
         let pub_id = match PublicIdentity::from_stored_bytes(&kd.identity_pub) {
             Ok(p) => p,
             Err(e) => {
@@ -257,44 +257,44 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
             hops: kd.hops,
             transport_id: kd.next_hop,
             app_data: Vec::new(),
-            // `PATH-WARMUP-UNORDERED-OVER-CAP`: возраст записи переносится с
-            // диска, а не обнуляется. `checked_sub` — потому что `Instant` не
-            // умеет уходить раньше старта процесса: там, где отметка старше
-            // самого процесса, берём момент старта (запись всё равно самая
-            // старая из возможных).
+            // `PATH-WARMUP-UNORDERED-OVER-CAP`: the record's age is carried over
+            // the disk, rather than being zeroed. `checked_sub` — because `Instant` cannot
+            // go earlier than the process start: where the mark is older than the
+            // process itself, the start moment is taken (the record is still the
+            // oldest possible).
             last_seen: now_instant
                 .checked_sub(Duration::from_millis(
                     now_ms.saturating_sub(kd.last_seen_ms).max(0) as u64,
                 ))
                 .unwrap_or(now_instant),
-            // PKT-F15: снапшот на диске визитку не хранит ⇒ отвечать за этот
-            // путь на чужой path-request мы не сможем, пока не услышим свежую.
+            // PKT-F15: the on-disk snapshot does not keep the profile card ⇒ we cannot answer for
+            // this path to a foreign path-request until we hear a fresh one.
             announce_wire: None,
         };
         table.seed(kd.dest_hash, entry);
         warmed += 1;
     }
     if warmed + stale > 0 {
-        // `unbound` — сколько путей подняты без PQ-ключа. Это не ошибка, а
-        // объём работы для ленивой подтяжки бандла (A4).
+        // `unbound` — how many paths were raised without a PQ key. This is not an error but
+        // a volume of work for lazy fetching of the bundle (A4).
         info!(warmed, stale, unbound, "PathTable warm-up from disk");
     }
 }
 
-/// `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`: core-ключ, УЖЕ привязанный к
-/// этому адресу, независимо от того, замкнут ли он PQ-бандлом.
+/// `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`: a core key ALREADY bound to
+/// this address, regardless of whether it is closed by a PQ bundle.
 ///
-/// Отличается от [`crate::pq_bundle_session::bound_identity`] вопросом, а не
-/// источником: тот отвечает «проверен ли пир» и потому отбрасывает core-only
-/// запись, а здесь нужно «какой ключ занял слот». Оба носителя по построению
-/// держат ПЕРВЫЙ увиденный ключ — RAM через `kept_identity` в
-/// `PathTable::record_at`, диск через `DO UPDATE SET` без `identity_pub`, —
-/// поэтому это одно значение, а не два мнения. Спрашиваются оба, потому что
-/// `PathTable::gc` может убрать RAM-запись при живой строке на диске.
+/// It differs from [`crate::pq_bundle_session::bound_identity`] by the question, not the
+/// source: that one answers "is the peer verified" and therefore discards a core-only
+/// record, whereas here we need "which key occupied the slot". Both carriers by construction
+/// hold the FIRST key seen — RAM via `kept_identity` in
+/// `PathTable::record_at`, disk via `DO UPDATE SET` without `identity_pub` —
+/// so this is one value, not two opinions. Both are asked because
+/// `PathTable::gc` may remove the RAM record while the row on disk is alive.
 ///
-/// Возвращается `None` ровно тогда, когда об адресе не известно ничего: слот
-/// свободен, визитку принимаем как TOFU-подсказку (цена слима A5,
-/// зафиксирована в `unknown_peer_announce_is_accepted_as_core_only_hint`).
+/// Returns `None` exactly when nothing is known about the address: the slot is
+/// free, and we accept the profile card as a TOFU hint (the price of the A5 slim,
+/// recorded in `unknown_peer_announce_is_accepted_as_core_only_hint`).
 fn pinned_core_key(
     dest: &[u8; ADDRESS_LEN],
     table: &PathTable,
@@ -311,28 +311,28 @@ fn pinned_core_key(
         })
 }
 
-/// `ANNOUNCE-A5-COREONLY-TOFU` + `GROUP-FABRICATED-IN-OWNERS-NAME`: снять
-/// **непроверенный** слот адреса с обоих носителей. Возвращает
-/// `(строка снята, путь снят)`.
+/// `ANNOUNCE-A5-COREONLY-TOFU` + `GROUP-FABRICATED-IN-OWNERS-NAME`: remove the
+/// **unverified** slot of the address from both carriers. Returns
+/// `(record removed, path removed)`.
 ///
-/// Вызывается по доказательству ошибочности записи: сегодня это
-/// `PqBundleError::AddressMismatch` (бандл приехал и не сошёлся с адресом) и
-/// расхождение ключа слота с ключом, прочитанным человеком с экрана в QR
+/// Called on proof that the record is erroneous: today this is
+/// `PqBundleError::AddressMismatch` (the bundle arrived and did not match the address) and
+/// a mismatch of the slot's key with the key read by a human from the QR screen
 /// (design `GROUP-ROLE-CERTS-V2`).
 ///
-/// # Почему функция, а не два вызова подряд
+/// # Why a function, and not two calls in a row
 ///
-/// Вердикт «запись непроверенная» выносит ровно один из двух носителей —
-/// хранилище, где условие `length(identity_pub) = CORE_PUBLIC_LEN` стоит **в
-/// самом SQL** и hybrid-строку не удаляет никогда, чей бы код его ни позвал.
-/// У [`PathTable::remove`] такого условия нет вовсе: это безусловный
-/// `HashMap::remove`, о проверенности он не знает ничего. Позови их
-/// независимо — и адрес, замкнутый PQ-бандлом, терял бы путь, то есть
-/// оговорка «проверенную запись правило не сдвинет» была бы верна ровно
-/// наполовину.
+/// The verdict "the record is unverified" is issued by exactly one of the two carriers —
+/// the store, where the condition `length(identity_pub) = CORE_PUBLIC_LEN` stands **in
+/// the SQL itself** and never deletes a hybrid row, whichever code calls it.
+/// [`PathTable::remove`] has no such condition at all: it is an unconditional
+/// `HashMap::remove` and knows nothing about verification. Call them
+/// independently — and an address closed by a PQ bundle would lose its path, so the
+/// caveat "a verified record will not be shifted by the rule" would be true only
+/// halfway.
 ///
-/// Поэтому порядок здесь несущий, а связка — «и», а не «и то, и другое»:
-/// хранилище решает, путь исполняет.
+/// Hence the order here is load-bearing, and the link is "and", not "both":
+/// the store decides, the path executes.
 pub fn drop_unverified_slot(
     store: &min_store::Store,
     table: &mut PathTable,
@@ -350,29 +350,29 @@ pub fn drop_unverified_slot(
     (forgotten, path_removed)
 }
 
-/// Обработать входящий announce: verify подписи, persist в known_destinations,
-/// record в PathTable. Возвращает `Some(AnnounceOutcome)` если verify прошёл,
-/// `None` если announce отвергнут.
+/// Process an incoming announce: verify the signature, persist into known_destinations,
+/// record into PathTable. Returns `Some(AnnounceOutcome)` if verify passed,
+/// `None` if the announce was rejected.
 ///
-/// ANNOUNCE-A5: перед verify поднимаем **уже проверенную** identity этого
-/// адреса, если она у нас есть. Слим-визитка PQ-ключа не несёт, поэтому адрес
-/// в ней проверяем ровно тогда, когда ключ известен из PQ-бандла — и тогда
-/// подделка отвергается (`DestinationMismatch`), то есть путь известного пира
-/// перехватить нельзя. Для незнакомого адреса проверять нечем: визитка даёт
-/// только «путь туда есть», а личность замкнёт бандл (A4).
+/// ANNOUNCE-A5: before verify we raise the **already verified** identity of this
+/// address, if we have it. The slim profile card does not carry the PQ key, so the address
+/// in it is checked exactly when the key is known from the PQ bundle — and then a
+/// forgery is rejected (`DestinationMismatch`), so the path of a known peer cannot be
+/// intercepted. For an unknown address there is nothing to check against: the card gives
+/// only "a path there exists", and the identity will be closed by the bundle (A4).
 pub fn handle_incoming_announce(
     clock: Clock,
     announce: &AnnouncePacket,
     table: &mut PathTable,
     store: Option<&min_store::Store>,
 ) -> Option<AnnounceOutcome> {
-    // `PATH-RECORD-HAS-NO-HOPS-CEILING`: RNS держит потолок хопов в том же
-    // условии, что и приём пути (`Transport.py:1737`: `packet.hops <
-    // PATHFINDER_M+1`). У нас потолок стоял только на релее
-    // (`relay::MAX_HOPS`), а приём писал запись при любом `hops` до 255 —
-    // защита была одна, и её отсутствие здесь означало, что путь с заведомо
-    // невозможного расстояния всё равно занимает слот. Константа та же самая,
-    // а не её копия: два числа разошлись бы молча.
+    // `PATH-RECORD-HAS-NO-HOPS-CEILING`: RNS keeps the hop ceiling in the same
+    // condition as path acceptance (`Transport.py:1737`: `packet.hops <
+    // PATHFINDER_M+1`). We had the ceiling only on the relay
+    // (`relay::MAX_HOPS`), while acceptance wrote a record at any `hops` up to 255 —
+    // there was one defence, and its absence here meant that a path of a plainly
+    // impossible distance still occupied a slot. The constant is the very same one,
+    // not a copy of it: two numbers would drift apart silently.
     if announce.hops > crate::relay::MAX_HOPS {
         warn!(
             hops = announce.hops,
@@ -382,28 +382,28 @@ pub fn handle_incoming_announce(
         );
         return None;
     }
-    // `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`: остаток закрытой
-    // `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`. Та закрыла КЛЮЧИ на обоих
-    // носителях, но МАРШРУТ оставила сменяемым, и это было сознательно: после
-    // слима A5 визитка всегда core-only, значит для пира, чей PQ-бандл ещё не
-    // подтянут, она — единственный источник `next_hop`. Запретить core-only
-    // визитке трогать путь нельзя: узел перестал бы освежать маршрут почти ко
-    // всем.
+    // `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`: the remainder of the closed
+    // `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`. That one closed the KEYS on both
+    // carriers, but left the ROUTE changeable, and this was deliberate: after the A5 slim
+    // the profile card is always core-only, so for a peer whose PQ bundle has not yet
+    // been fetched it is the only source of `next_hop`. Forbidding a core-only
+    // card to touch the path is not possible: the node would stop refreshing the route for
+    // almost everyone.
     //
-    // Но «той же визитке» и «любой визитке» — разные разрешения. Адрес
-    // коммитит к core-ключам (`PublicIdentity::hash` хеширует их вместе с
-    // ML-DSA), поэтому у ЧЕСТНОЙ визитки на занятый адрес core-ключ ровно тот,
-    // что уже стоит в записи; подобрать другой = сломать SHA-256. Значит
-    // сверка с занявшим слот ключом штатное обновление пути пропускает целиком
-    // и отсекает ровно перехват. Без неё `verify` адрес не сверял вовсе
-    // (сверка стоит под `if let Some(mldsa_public)`), и визитка с чужими
-    // core-ключами доезжала до `known_dest_upsert` и `PathTable::record_at`.
+    // But "the same card" and "any card" are different permissions. The address
+    // commits to the core keys (`PublicIdentity::hash` hashes them together with
+    // ML-DSA), so an HONEST card for an occupied address carries exactly the core key that
+    // is already in the record; picking another would mean breaking SHA-256. So the check
+    // against the key occupying the slot lets through a normal path update in full and
+    // cuts off exactly an interception. Without it `verify` did not check the address at all
+    // (the check sits under `if let Some(mldsa_public)`), and a card with foreign
+    // core keys reached `known_dest_upsert` and `PathTable::record_at`.
     //
-    // Схождение сети это не ломает: TOFU-первопроходца по-прежнему сменяет
-    // документированный путь `ANNOUNCE-A5-COREONLY-TOFU` —
-    // `known_dest_forget_unverified` + `PathTable::remove` по доказательству
-    // `PqBundleError::AddressMismatch`, — а он чистит ОБА носителя, то есть и
-    // эту привязку.
+    // Convergence of the network is not broken by this: the TOFU of the first arrival still
+    // replaces the documented path `ANNOUNCE-A5-COREONLY-TOFU` —
+    // `known_dest_forget_unverified` + `PathTable::remove` on proof of
+    // `PqBundleError::AddressMismatch` — and it clears BOTH carriers, that is, this
+    // binding too.
     if let Some(pinned) = pinned_core_key(&announce.destination_hash, table, store) {
         if pinned != announce.public_key {
             warn!(
@@ -417,7 +417,7 @@ pub fn handle_incoming_announce(
     let known_mldsa = known.as_ref().and_then(|id| id.mldsa_public());
     match announce.verify(known_mldsa) {
         Ok(pub_id) => {
-            // SEC-7: app_data несёт display-name (PII) — логируем только длину.
+            // SEC-7: app_data carries the display name (PII) — we log only the length.
             tracing::info!(
                 destination = %hex::encode(announce.destination_hash),
                 address_verified = known_mldsa.is_some(),
@@ -425,10 +425,10 @@ pub fn handle_incoming_announce(
                 "announce received"
             );
             if let Some(s) = store {
-                // ANNOUNCE-A2: персистим в том виде, в каком знаем пира. После
-                // A5 визитка всегда core-only (64B) — и это не потеря: hybrid
-                // приезжает бандлом, а core-only upsert по конструкции не может
-                // затереть уже добытый PQ-материал (см. `known_dest_upsert`).
+                // ANNOUNCE-A2: we persist in the form in which we know the peer. After
+                // A5 the profile card is always core-only (64 B) — not a loss: the hybrid
+                // arrives in the bundle, while a core-only upsert by construction cannot
+                // overwrite the PQ material already obtained (see `known_dest_upsert`).
                 let identity_pub = pub_id.stored_bytes();
                 let entry = min_store::known_dest::KnownDest {
                     dest_hash: announce.destination_hash,
@@ -436,27 +436,27 @@ pub fn handle_incoming_announce(
                     next_hop: announce.transport_id,
                     hops: announce.hops,
                     last_seen_ms: clock.unix_ms_i64(),
-                    // ANNOUNCE-A5: офлайн ML-KEM пре-ключ больше не ездит в
-                    // announce (`prekey_len = 0`) — его единственный источник
-                    // теперь PQ-бандл (A3b). Разбирать его отсюда значило бы
-                    // держать второй, всегда пустой путь к тому же полю.
+                    // ANNOUNCE-A5: the offline ML-KEM pre-key no longer travels in the
+                    // announce (`prekey_len = 0`) — its only source is now the PQ
+                    // bundle (A3b). Parsing it here would mean
+                    // keeping a second, always-empty path to the same field.
                     prekey: None,
                 };
                 if let Err(e) = s.known_dest_upsert(&entry) {
                     warn!(error = %e, "known_dest_upsert failed");
                 }
             }
-            // Хеш проверенной identity — только если она у нас есть. У
-            // core-only записи `hash()` даёт хеш core-ключей той же ширины:
-            // значение, которое выглядит адресом, но им не является (класс A1),
-            // поэтому наружу отдаём `None`, а не правдоподобный мусор.
+            // The hash of the verified identity — only if we have one. For a core-only
+            // record, `hash()` gives the hash of the core keys at the same width:
+            // a value that looks like an address but is not one (class A1),
+            // so we output `None` outwards, not a plausible garbage.
             let identity_hash = known.as_ref().map(|id| id.hash());
-            // `SIM-PATHTABLE-REAL-CLOCK`: отметка берётся у [`Clock`], а не у
-            // `Instant::now()` внутри `PathTable::record`. Под виртуальными
-            // часами (min-sim) шкалы расходятся: `last_seen` жил на wall-оси,
-            // а `PathTable::gc` сравнивает его с `clock.now()` — то есть с
-            // виртуальной. Инвариант `Clock` («под Virtual ВСЕ mono-значения
-            // узла происходят из `clock.now()`») здесь нарушался.
+            // `SIM-PATHTABLE-REAL-CLOCK`: the mark is taken from [`Clock`], not from
+            // `Instant::now()` inside `PathTable::record`. Under virtual clocks
+            // (min-sim) the scales diverge: `last_seen` lived on the wall axis,
+            // while `PathTable::gc` compares it with `clock.now()` — that is, with the
+            // virtual one. The `Clock` invariant ("under Virtual ALL the node's mono values
+            // come from `clock.now()`") was violated here.
             table.record_announce_at(announce, pub_id, clock.now(), emission_now_secs(clock));
             Some(AnnounceOutcome {
                 destination_hash: announce.destination_hash,
@@ -471,73 +471,73 @@ pub fn handle_incoming_announce(
     }
 }
 
-/// SEC flood-guard: максимум записей в `inbound_spool`. Переполнение = drop
-/// как до spool.
+/// SEC flood guard: the maximum number of records in `inbound_spool`. Overflow = drop
+/// as before the spool.
 ///
-/// Прежний комментарий обещал «каждая — sealed DM ≤ нескольких КБ ⇒ суммарно
-/// ~единицы МБ». Обещание пережило свою посылку: константу не трогали,
-/// изменился её ВХОД. Follow-up завёл второй сайт — [`ingest_link_lxmf`] зовёт
-/// [`spool_locked_inbound`] для Resource-over-Link крупных вложений, и туда
-/// приезжает вложение целиком.
+/// The former comment promised "each one — a sealed DM of at most a few KB ⇒ in total
+/// ~a few MB". The promise outlived its premise: the constant was not touched, but
+/// its INPUT changed. A follow-up added a second site — [`ingest_link_lxmf`] calls
+/// [`spool_locked_inbound`] for Resource-over-Link large attachments, and an attachment
+/// arrives there whole.
 ///
-/// Замер (`tests/spool_flood_guard_counts_bytes.rs`, дерево до правки): 12
-/// сообщений с вложением ⇒ **524 457 байт на строку**, страж при этом видит
-/// «12 из 500» и молчит. Потолок был **250 МиБ**, а не «единицы МБ», то есть
-/// исчерпание диска телефона.
+/// Measurement (`tests/spool_flood_guard_counts_bytes.rs`, the tree before the fix): 12
+/// messages with an attachment ⇒ **524 457 bytes per row**, while the guard sees
+/// "12 of 500" and stays silent. The ceiling was **250 MiB**, not "a few MB", i.e.
+/// exhaustion of the phone's disk.
 ///
-/// Само вложение упирается не в `MAX_EFFICIENT_SIZE` (1 МиБ), как можно было
-/// бы решить по Resource-пути, а в `min_lxmf` `MAX_BIN_OR_STR_BYTES` = 512
-/// КиБ: замер порога 524_288 ⇒ `files=1`, 524_289 ⇒ `files=0`. Отсюда и
-/// «250», а не «500».
+/// The attachment itself is bounded not by `MAX_EFFICIENT_SIZE` (1 MiB), as one might
+/// decide from the Resource path, but by `min_lxmf` `MAX_BIN_OR_STR_BYTES` = 512
+/// KiB: measured threshold 524_288 ⇒ `files=1`, 524_289 ⇒ `files=0`. Hence
+/// "250", not "500".
 const MAX_SPOOL_ROWS: i64 = 500;
 
-/// SEC flood-guard, вторая ось: потолок спула в БАЙТАХ.
+/// SEC flood guard, second axis: the spool ceiling in BYTES.
 ///
-/// Одной оси строк мало — счёт строк ничего не знает о размере строки, а
-/// разница между ними на этом пути трёхтысячекратная (153 Б у голого DM
-/// против 524 457 Б у DM с вложением; оба числа сняты прибором выше).
+/// One axis of rows alone is too little — a row count knows nothing about the size of a row, and
+/// the difference between them on this path is three-thousandfold (153 B for a bare DM
+/// against 524 457 B for a DM with an attachment; both numbers are taken by the instrument above).
 ///
-/// Точная форма — `SELECT SUM(length(sealed))` — потребовала бы нового метода
-/// в `min-store`; здесь бюджет держится тем, что **разрешённое число строк
-/// зависит от размера той, которую собираются записать**
-/// ([`spool_row_allowance`]). Для потока однородных записей — а флуд именно
-/// такой — это тот же бюджет; для смеси размеров он даёт то же самое с
-/// точностью до одной самой крупной строки, потому что крупную отвергают,
-/// как только строк набралось больше её собственной квоты.
+/// The exact form — `SELECT SUM(length(sealed))` — would require a new method
+/// in `min-store`; here the budget holds because **the allowed number of rows
+/// depends on the size of the one about to be written**
+/// ([`spool_row_allowance`]). For a stream of uniform records — and a flood is exactly
+/// such — this is the same budget; for a mix of sizes it gives the same thing to within
+/// one largest row, because the largest is refused
+/// as soon as the rows gathered exceed its own quota.
 const MAX_SPOOL_BYTES: usize = 32 * 1024 * 1024;
 
-/// Накладные расходы `seal_to_self` поверх полезной нагрузки записи.
+/// The overhead of `seal_to_self` over the payload of the record.
 ///
-/// Измерено на сцене замера: вложение 524 288 Б ⇒ sealed-строка 524 457 Б
-/// под классической печатью; печать к эпохе 0 (TASK-170 шаг 6) длиннее на
-/// ML-KEM-шифртекст и заголовок офлайн-конверта. Пин —
+/// Measured on the measurement scene: an attachment of 524 288 B ⇒ a sealed row of 524 457 B
+/// under the classical seal; the seal at epoch 0 (TASK-170 step 6) is longer by the
+/// ML-KEM ciphertext and the offline-envelope header. The pin —
 /// `spool_seal_overhead_tests`.
-/// Бюджет считается по нагрузке, поэтому фактический объём на диске выше не
-/// более чем на `строк × SPOOL_SEAL_OVERHEAD`.
+/// The budget is computed by the load, so the actual volume on disk is higher
+/// by no more than `rows × SPOOL_SEAL_OVERHEAD`.
 const SPOOL_SEAL_OVERHEAD: usize = 1763;
 
-/// Сколько строк спула разрешено, если очередная весит `record_bytes`.
+/// How many spool rows are allowed if the next one weighs `record_bytes`.
 ///
-/// Голый DM (сотни байт) получает прежние [`MAX_SPOOL_ROWS`] — поведение
-/// мелких сообщений правка не меняет. DM с вложением в 512 КиБ получает
-/// 62 строки, то есть те же 32 МиБ.
+/// A bare DM (hundreds of bytes) gets the former [`MAX_SPOOL_ROWS`] — the behaviour of
+/// small messages is not changed by this fix. A DM with a 512 KiB attachment gets
+/// 62 rows, i.e. the same 32 MiB.
 fn spool_row_allowance(record_bytes: usize) -> i64 {
     let weighed = MAX_SPOOL_BYTES / (record_bytes + SPOOL_SEAL_OVERHEAD).max(1);
     MAX_SPOOL_ROWS.min(weighed as i64).max(1)
 }
 
-/// FT-net4 bug-2/7 (sealed inbound spool): `inbox_insert` упал. Если причина —
-/// `Locked` (DEK свёрнут в фоне) и включена фоновая доставка, не теряем
-/// сообщение: пакуем поля в [`crate::spool::SpoolRecord`], запечатываем к
-/// своей эпохе 0 (`seal_to_self` — DEK не нужен, безопасно при locked) и
-/// кладём raw в opaque `spool_append` (пишет при locked).
-/// `drain_inbound_spool` на foreground распечатает и перенесёт
-/// в inbox + emit. Возвращает `true`, если запись ушла в spool. Любая иная
-/// ошибка (или toggle OFF) — текущий warn+drop. Зовётся из ОБОИХ путей приёма:
-/// opportunistic direct-LXMF (`handle_incoming_data`, inline image/files) И
-/// Resource-over-Link крупных вложений (`ingest_link_lxmf` — follow-up закрыт,
-/// `me`/toggle протянуты в сигнатуру). `SpoolRecord` v2 несёт вложение ⇒ drain
-/// восстановит. См. `crate::spool` (module doc).
+/// FT-net4 bug-2/7 (sealed inbound spool): `inbox_insert` failed. If the cause is
+/// `Locked` (the DEK collapsed in the background) and background delivery is on, we do not lose the
+/// message: we pack the fields into [`crate::spool::SpoolRecord`], seal it to
+/// our own epoch 0 (`seal_to_self` — the DEK is not needed, safe when locked), and
+/// put it raw into the opaque `spool_append` (it writes when locked).
+/// `drain_inbound_spool` on the foreground will decrypt it and move it
+/// into the inbox + emit. Returns `true` if the record went into the spool. Any other
+/// error (or toggle OFF) — the current warn+drop. Called from BOTH receive paths:
+/// opportunistic direct LXMF (`handle_incoming_data`, inline images/files) AND
+/// Resource-over-Link large attachments (`ingest_link_lxmf` — follow-up closed,
+/// `me`/toggle threaded into the signature). `SpoolRecord` v2 carries the attachment ⇒ drain
+/// restores it. See `crate::spool` (module doc).
 /// A message the group handlers consume. A locked store must not spool it
 /// as a 1-1 row: the row keeps none of these fields, and the MLS handshake
 /// would be lost with them. One list for both spool sites — the copies had
@@ -567,9 +567,9 @@ fn spool_locked_inbound(
     background_delivery: bool,
     lxmf: &min_lxmf::LxmfMessage,
     received_at: i64,
-    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: хэш едет в spool вместе с телом.
-    // Считать его на drain'е было бы не из чего — подписанного wire'а там уже
-    // нет, а восстановить его из полей записи нельзя байт-в-байт.
+    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: the hash travels into the spool together with the body.
+    // Computing it on drain would have nothing to compute from — the signed wire is no longer
+    // there, and it cannot be restored from the record's fields byte for byte.
     msg_hash: [u8; min_identity::TRUNCATED_HASH_LEN],
 ) -> bool {
     if !matches!(insert_err, min_store::StoreError::Locked) {
@@ -580,12 +580,12 @@ fn spool_locked_inbound(
         warn!("inbox_insert Locked + фоновая доставка OFF — drop");
         return false;
     }
-    // SEC: flood-guard — без капа verified-пир мог бы заливать сообщения,
-    // пока приложение свёрнуто, и забить диск (unbounded inbound_spool).
-    // Err от spool_count = fail-closed drop (та же деградация, что и до spool).
+    // SEC: flood guard — without a cap a verified peer could flood messages
+    // while the app is backgrounded and fill the disk (unbounded inbound_spool).
+    // An Err from spool_count = fail-closed drop (the same degradation as before the spool).
     //
-    // Нагрузка считается ДО `seal_to_self`: обречённая запись не должна
-    // покупать себе гибридную печать по полумегабайту.
+    // The load is computed BEFORE `seal_to_self`: a doomed record must not
+    // buy itself a hybrid seal for half a megabyte.
     let record_bytes = lxmf.content.len()
         + lxmf.title.len()
         + lxmf.reply_quote.as_ref().map_or(0, |q| q.len())
@@ -619,8 +619,8 @@ fn spool_record(
         ttl_secs: lxmf.ttl_secs,
         reply_quote,
         lxmf_timestamp: lxmf.timestamp,
-        // FT-net4 bug-2/7 follow-up: inline-вложения переживают locked-DEK.
-        // inbox персистит лишь первый файл ⇒ спулим первый (паритет drain).
+        // FT-net4 bug-2/7 follow-up: inline attachments survive a locked DEK.
+        // The inbox persists only the first file ⇒ we spool the first one (drain parity).
         image: lxmf.image.clone(),
         file: lxmf.files.first().cloned(),
         msg_hash: Some(msg_hash),
@@ -686,25 +686,25 @@ fn append_sealed_to_spool(
     }
 }
 
-/// Несёт ли LXMF мета-груз, ради которого он и построен. Такой пакет
-/// пуст по `content`/`title` — весь смысл лежит в `fields[0xFD]` — и в
-/// 1-1 историю попадать не должен: там он виден пользователю пустой
-/// строкой.
+/// Whether the LXMF carries the meta payload it was built for. Such a packet
+/// is empty by `content`/`title` — the whole point lies in `fields[0xFD]` — and it
+/// must not get into the 1-1 history: there it is visible to the user as an empty
+/// line.
 ///
-/// Перечисление ОДНО на оба приёмника (`handle_incoming_data` —
-/// одиночный пакет, [`ingest_link_lxmf`] — груз, собранный Resource'ом).
-/// Раньше список был скопирован в оба места, и правили его по одному
-/// полю за раз: комментарии рядом хранят два таких захода — «пустая
-/// строка на каждый chat-open/флип» (добавили `noss`/`ss_taken`) и «на
-/// каждый role-change/block fan-out» (добавили `role_change`/
-/// `member_block`). Групповые и roster-поля не добавил ни один из них,
-/// поэтому здесь перечислен весь класс сразу: 1-1, roster и MLS.
+/// The enumeration is ONE for both receivers (`handle_incoming_data` —
+/// the single packet, [`ingest_link_lxmf`] — the payload assembled by a Resource).
+/// Previously the list was copied into both places and edited one field at a time:
+/// the comments next to it keep two such passes — "an empty line on each chat-open/flip"
+/// (added `noss`/`ss_taken`) and "on each role-change/block fan-out" (added `role_change`/
+/// `member_block`). None of them added the group and roster fields,
+/// so here the whole class is enumerated at once: 1-1, roster and MLS.
+/// so the whole class is listed here at once: 1-1, roster and MLS.
 ///
-/// `channel_id` намеренно не тут — channel-post несёт непустой content и
-/// отсекается отдельным `is_channel_post` (это roster-история, а не
-/// пустышка).
+/// `channel_id` is deliberately not here — a channel post carries non-empty content and
+/// is cut off by the separate `is_channel_post` (it is roster history, not an empty
+/// placeholder).
 fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
-    // 1-1 мета.
+    // 1-1 meta.
     lxmf.read_to.is_some()
         || lxmf.delivery_ack.is_some()
         || lxmf.reaction.is_some()
@@ -715,7 +715,7 @@ fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.nofwd.is_some()
         || lxmf.avatar.is_some()
         || lxmf.ss_taken
-        // Roster: членство и модерация.
+        // Roster: membership and moderation.
         || lxmf.member_block.is_some()
         || lxmf.roster_leave.is_some()
         || lxmf.roster_remove.is_some()
@@ -740,10 +740,10 @@ fn push_delivery_proofs(
     }
 }
 
-/// Обработать входящий DATA-пакет (single destination).
+/// Process an incoming DATA packet (single destination).
 ///
-/// Возвращает PROOF-байты + опциональный `LxmfOutcome` (если payload оказался
-/// корректным LXMF-сообщением, не обязательно verified).
+/// Returns the PROOF bytes + an optional `LxmfOutcome` (if the payload turned out to be
+/// a correct LXMF message, not necessarily verified).
 ///
 /// Holds no pairs, so a single packet to the delivery address opens nothing
 /// here (TASK-170 §8); it still takes a pair ack and propagation traffic.
@@ -792,7 +792,7 @@ pub fn handle_incoming_data_paired(
     pairs: Option<&mut PairRegistry>,
 ) -> DataOutcome {
     let mut out = DataOutcome::default();
-    // Link-адресованные пакеты сюда не относятся — их разбирает
+    // Link-addressed packets do not belong here — they are parsed by
     // `handle_incoming_link_data`.
     let Some(dest_hash) = data.target.as_single() else {
         return out;
@@ -800,9 +800,9 @@ pub fn handle_incoming_data_paired(
     let dest_is_delivery = dest_hash == my_lxmf_dest_hash;
     let dest_is_propagation = my_propagation_dest_hash.is_some_and(|h| dest_hash == h);
     if !dest_is_delivery && !dest_is_propagation {
-        // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: гейт молчал целиком.
-        // Поведение не меняется — пакет по-прежнему гасится здесь и сейчас,
-        // наружу уходит только отметка о том, что он погашен ЗДЕСЬ.
+        // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: the gate was completely silent.
+        // The behaviour does not change — the packet is still dropped here and now,
+        // only the mark that it was dropped HERE goes outwards.
         out.not_our_destination = true;
         return out;
     }
@@ -816,18 +816,18 @@ pub fn handle_incoming_data_paired(
         }
     };
 
-    // C-S2 SEC-3: одиночный пакет к propagation-destination может нести
-    // конверт — нода кладёт его в очередь opaque (decrypt'ить ей нечем, это и
-    // есть инвариант). Опознаём разбором outer-заголовка (prefix + версия +
-    // длина), а НЕ первым байтом.
+    // C-S2 SEC-3: a single packet to the propagation destination may carry
+    // an envelope — the node queues it as opaque (it has nothing to decrypt it with, and
+    // that is the invariant). We recognise it by parsing the outer header (prefix + version +
+    // length), NOT by the first byte.
     //
-    // Прежняя однобайтовая подсказка ошибалась на каждом 256-м классическом
-    // пакете (эфемерный X25519 равномерно случаен и начинался с 0xC0), и ради
-    // этого держалась ветка «не открылось конвертом — пробуй классически».
-    // Вместе с `ver=2` (`PKT-F18`) исчезла и она: открывать конверт этому пути
-    // больше нечем — живой `ver=3` открывает delivery-Resource по статическому
-    // ML-KEM-ключу (`node.rs`, P3-D), которого здесь нет. К delivery-
-    // destination конверт поэтому и не адресуют.
+    // The former one-byte hint was wrong on every 256-th classical
+    // packet (the ephemeral X25519 is uniformly random and started with 0xC0), and for the sake of
+    // this the branch "not opened as an envelope — try classical" was kept.
+    // Together with `ver=2` (`PKT-F18`) it disappeared too: this path has
+    // nothing left with which to open an envelope — a live `ver=3` opens the delivery
+    // Resource by the static ML-KEM key (`node.rs`, P3-D), which is not here. That is why
+    // destination.
     let looks_like_envelope = dest_is_propagation
         && min_crypto::propagation::parse_envelope_outer(&data.encrypted_token).is_ok();
 
@@ -841,8 +841,8 @@ pub fn handle_incoming_data_paired(
             warn!("propagation envelope без store — drop");
             return out;
         };
-        // Link'а нет ⇒ `LINKIDENTIFY` быть не могло ⇒ загружающий анонимен
-        // и платит по общему правилу.
+        // There is no Link ⇒ `LINKIDENTIFY` could not have happened ⇒ the uploader is anonymous
+        // and pays under the general rule.
         let outcome = crate::propagation::ingest_propagation_envelope(
             s,
             &data.encrypted_token,
@@ -851,19 +851,19 @@ pub fn handle_incoming_data_paired(
             &mut gate.stamp_work(),
         );
         out.propagation_ingest = Some(outcome);
-        // `PKT-F10b-UPLOAD-REJECT-SILENT`: proof — ПОСЛЕ решения, а не до него.
-        // Здесь он стоял первой строкой ветки, и заливающий получал
-        // подтверждение приёма на конверт, который нода тут же выбрасывала:
-        // это не отсутствие сигнала, а неверный сигнал. Mirror
-        // `LXMRouter.py:2129-2136` — `packet.prove()` вызывается ТОЛЬКО когда
-        // все сообщения передачи прошли проверку штампа.
+        // `PKT-F10b-UPLOAD-REJECT-SILENT`: the proof — AFTER the decision, not before it.
+        // It used to stand as the first line of the branch, and the uploader received
+        // a receipt for an envelope which the node immediately threw away:
+        // that is not an absence of a signal but a wrong signal. Mirror of
+        // `LXMRouter.py:2129-2136` — `packet.prove()` is called ONLY when
+        // all the transfer's messages have passed the stamp check.
         //
-        // Назвать причину на этом пути нечем, и это структурная граница, а не
-        // недоделка: одиночный пакет приходит без Link'а, обратного канала к
-        // заливающему нет (конверт для ноды непрозрачен — из него не достать
-        // даже адрес отправителя). Отсутствие proof'а читается заливающим как
-        // «не долетело», и на этом пути это единственная правда, которую нода
-        // может сказать.
+        // Nothing here can name the cause: this is a structural boundary, not an
+        // unfinished job: a single packet arrives without a Link, there is no return channel to the
+        // uploader (the envelope is opaque to the node — not even the sender's address can be
+        // taken out of it). The absence of a proof is read by the uploader as
+        // "did not get through", and on this path it is the only truth the node
+        // can tell.
         if outcome.accepted() {
             out.proofs.push(
                 min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
@@ -877,15 +877,15 @@ pub fn handle_incoming_data_paired(
         }
         return out;
     } else {
-        // DELIV-REPLAY-AFTER-ROW-DELETE: replay ДО decrypt — зеркало
-        // Link-пути (`handle_incoming_link_data`). Единственным дедупом здесь
-        // был UNIQUE-индекс по `inbox.msg_hash` (миграция 0022), но ключ
-        // живёт ВНУТРИ строки: удалили строку (TTL эфемерных, удаление
-        // переписки, retention-кап) — потеряли ключ — пакет проходит заново.
-        // Nonce лежит в конверте и от строки не зависит.
+        // DELIV-REPLAY-AFTER-ROW-DELETE: replay BEFORE decrypt — a mirror of the
+        // Link path (`handle_incoming_link_data`). The only dedup here
+        // was the UNIQUE index on `inbox.msg_hash` (migration 0022), but the key
+        // lives INSIDE the row: delete the row (TTL of ephemerals, deleting a
+        // conversation, the retention cap) — the key is lost — and the packet passes again.
+        // The nonce lies in the envelope and does not depend on the row.
         //
-        // msg_hash сюда не годится принципиально: он считается ПОСЛЕ decrypt,
-        // а ценность в том, чтобы дропнуть до него.
+        // msg_hash is unsuitable here on principle: it is computed AFTER decrypt,
+        // while the point is to drop before it.
         //
         // TASK-170 §3.3: a pair ack travels open — it holds no secret: the
         // tag is a MAC under the seed. It carries no LXMF and is not proved:
@@ -925,13 +925,13 @@ pub fn handle_incoming_data_paired(
             warn!("single data слишком короткий для AEAD-nonce, drop");
             return out;
         };
-        // Домен-байт отделяет single-пространство от link-пространства:
-        // Link кладёт nonce24 в те же младшие 24B и оставляет хвост нулями.
-        // Живым риском столкновение не было — оно требовало бы совпадения 24
-        // случайных байт (2^-192). Ценность байта в другом и она больше: он
-        // делает пространства ЯВНО непересекающимися, поэтому если один из
-        // путей когда-нибудь поменяет вывод nonce_id (скажем, Link займёт
-        // `[24..32]`), они не начнут сталкиваться тихо.
+        // The domain byte separates the single space from the link space:
+        // Link puts nonce24 into the same low 24 B and leaves the tail as zeros.
+        // A live collision risk was absent — it would require a coincidence of 24
+        // random bytes (2^-192). The byte's value lies elsewhere and it is greater: it
+        // makes the spaces EXPLICITLY disjoint, so if one of the
+        // paths ever changes the nonce_id output (say, Link takes
+        // `[24..32]`), they will not begin to collide silently.
         let mut nonce_id = [0u8; 32];
         nonce_id[..24].copy_from_slice(&nonce24);
         nonce_id[24] = NONCE_DOMAIN_PAIR;
@@ -969,18 +969,18 @@ pub fn handle_incoming_data_paired(
         // genuine packet as a replay for the whole TTL.
         nonce_tracker.record(nonce_id, clock.unix_ms_i64());
         single_nonce = nonce_id;
-        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: proof отсюда УБРАН, он уехал за
-        // проверку подписи (ниже, под `if verified`). Расшифровка знакомством
-        // не является: наш core-публичный ключ едет в каждой визитке, поэтому
-        // запечатать нам может кто угодно, кто слышал одну, — а мы отвечали на
-        // это подтверждением приёма. Подтверждение уходило и когда LXMF вовсе
-        // не разобрался (`min_lxmf::parse` ниже возвращает из функции), и
-        // когда подпись известного отправителя не сошлась. У RNS решение о
-        // proof'е принимает `proof_strategy` адресата, и дефолт там —
+        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: the proof is REMOVED from here, it moved behind
+        // the signature check (below, under `if verified`). Decryption by acquaintance
+        // is not that: our core public key travels in every profile card, so anyone who has heard
+        // can seal to us — and we answered that with a receipt. The receipt went out even when LXMF
+        // did not parse at all (`min_lxmf::parse` below returns from the function), and
+        // when the signature of a known sender did not match. In RNS the decision about the
+        // proof is made by the addressee's `proof_strategy`, and its default there is
+        // not to prove
         // `PROVE_NONE` (`Destination.py:160`).
         //
-        // Legacy propagation-batch (без envelope) убран под CC-1 clean break:
-        // пара открывается только к delivery-destination.
+        // The legacy propagation batch (without an envelope) was removed under CC-1 clean break:
+        // the pair is opened only to the delivery destination.
         pt
     };
 
@@ -1004,50 +1004,50 @@ pub fn handle_incoming_data_paired(
     }
     out.pair_envelope = Some(PairCounter::EnvelopeOpened);
 
-    // source_hash теперь = LXMF delivery-dest отправителя (не identity-hash),
-    // а path_table键ован dest-hash → прямой lookup вместо скана по identity.
+    // source_hash is now the sender's LXMF delivery dest (not the identity hash),
+    // and path_table is keyed by dest-hash → a direct lookup instead of a scan by identity.
     let source_pub: Option<PublicIdentity> = table
         .get(&lxmf.source_hash)
         .map(|entry| entry.public_identity.clone());
 
-    // `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: подписи мало — она
-    // сходится и у core-only псевдонима. `min_lxmf::verify` сверяет
-    // `lxmf_source_hash(pub) == source_hash`, а `PublicIdentity::hash()` у
-    // записи без ML-DSA считается по одним core-ключам, то есть адрес НЕ
-    // коммитит к PQ-ключу. Значит атакующий, взявший своим адресом этот самый
-    // хеш, самосогласован: слим-визитка на него принимается, и LXMF с этим
-    // `source_hash` проходит `verify`. `verified` при этом шунтировал бы гейт
-    // удержания ниже целиком — вместе со всеми стоками, которые он охраняет.
+    // `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: a signature alone is too little — it
+    // matches also for a core-only alias. `min_lxmf::verify` checks
+    // `lxmf_source_hash(pub) == source_hash`, and `PublicIdentity::hash()` for a record without
+    // ML-DSA is computed from the core keys alone, that is, the address does NOT
+    // commit to a PQ key. So an attacker who takes this very hash as his address is
+    // self-consistent: a slim profile card is accepted for him, and an LXMF with this
+    // `source_hash` passes `verify`. `verified` would then bypass the hold gate below
+    // entirely — together with all the sinks it guards.
     let verified = source_pub.as_ref().is_some_and(|pub_id| {
         pub_id.is_pq_bound() && min_lxmf::verify(&lxmf, pub_id, &plaintext).is_ok()
     });
 
-    // ANNOUNCE-A5: отправителя знаем, но только по слим-визитке — проверить
-    // его подпись нечем. `min_lxmf::verify` сверяет `lxmf_source_hash`,
-    // выводимый из ПОЛНОЙ identity, а у core-only записи её не пересчитать.
+    // ANNOUNCE-A5: we know the sender, but only from the slim profile card — there is
+    // nothing to check its signature with. `min_lxmf::verify` checks `lxmf_source_hash`,
+    // derived from the FULL identity, and for a core-only record it cannot be recomputed.
     //
-    // Это ровно то же правило, что A4 ввёл для handshake'а, третьей точкой
-    // входа: **непроверенная личность — повод подтянуть бандл, а не принять
-    // сообщение наполовину.** Наполовину значило бы: тело срезано SEC-5,
-    // meta-поля (kp_req/welcome/reaction) обнулены — и при этом proof
-    // отправителю УЖЕ ушёл, то есть он считает доставленным то, что мы
-    // выбросили. Поэтому выходим до любых побочных эффектов: без proof'а
-    // отправитель повторит, а к повтору бандл будет подтянут.
+    // This is exactly the rule A4 introduced for the handshake, at a third entry point:
+    // **an unverified identity is a reason to fetch the bundle, not to accept the
+    // message halfway.** Halfway would mean: the body is cut by SEC-5, the meta fields
+    // (kp_req/welcome/reaction) are zeroed — and yet the proof has ALREADY gone to the
+    // sender, so he counts as delivered what we threw away. Hence we exit before any side
+    // effects: without a proof the sender will repeat, and by the repeat
+    // the bundle will be fetched.
     //
-    // `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: условие покрывает и третий случай —
-    // отправителя, которого мы не знаем ВОВСЕ. Раньше он единственный шёл
-    // дальше, и там его добивал SEC-5: `LxmfOutcome::from_parsed` при
-    // `verified = false` обнуляет все поля, включая `group_msg`, — а у
-    // группового fan-out'а повтора нет, так что сообщение исчезало навсегда,
-    // причём с уже отправленным proof'ом. Порядок «пакет от соседа приехал
-    // раньше визитки его автора» в mesh'е обычный, а не краевой: замер на
-    // `group_member_relay_offline_owner` давал 3 срыва из 20.
+    // `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: the condition also covers the third case —
+    // a sender whom we do not know AT ALL. Previously it alone went further, and there
+    // SEC-5 finished it off: `LxmfOutcome::from_parsed` with `verified = false` zeroes all
+    // `verified = false` zeroes all fields, including `group_msg` — and a group fan-out has no
+    // repeat, so the message vanished for good, and with an already sent proof at that.
+    // The order "a packet from a neighbour arrived before the card of its author" is ordinary
+    // in a mesh, not an edge case: a measurement on
+    // `group_member_relay_offline_owner` gave 3 failures out of 20.
     //
-    // Проверенная подделка (`source_pub` привязан, подпись не сошлась) сюда НЕ
-    // попадает — иначе очередь придержанных набивалась бы чужим мусором.
+    // A verified forgery (`source_pub` bound, the signature did not match) does NOT
+    // get here — otherwise the held queue would fill with someone else's garbage.
     if !verified && !source_pub.as_ref().is_some_and(|p| p.is_pq_bound()) {
-        // `out.proofs.clear()` здесь больше не нужен и потому снят: до
-        // проверки подписи в него ничего не кладётся
+        // `out.proofs.clear()` is no longer needed here and so was removed: before the
+        // signature check nothing is put into it
         // (`PROOF-SENT-BEFORE-SIGNATURE-CHECK`).
         out.needs_bundle = Some((lxmf.source_hash, plaintext.clone()));
         tracing::debug!(
@@ -1067,7 +1067,7 @@ pub fn handle_incoming_data_paired(
         "VERIFY-FAIL"
     };
 
-    // SEC-7: НЕ логируем plaintext content/source в release (фильтр ≥INFO).
+    // SEC-7: we do NOT log the plaintext content/source in release (filter ≥INFO).
     tracing::debug!(
         status = verify_status,
         timestamp = lxmf.timestamp,
@@ -1075,31 +1075,31 @@ pub fn handle_incoming_data_paired(
         "lxmf message"
     );
 
-    // FT-net4 bug-2/7: true ⇒ сообщение ушло в sealed spool (locked-DEK путь).
-    // Тогда live-outcome подавляем (`out.lxmf = None` ниже): единственный emit
-    // будет на `drain_inbound_spool` после unlock — иначе двойной LxmfReceived
-    // (live сейчас + drain на foreground).
+    // FT-net4 bug-2/7: true ⇒ the message went into the sealed spool (the locked-DEK path).
+    // Then the live outcome is suppressed (`out.lxmf = None` below): the only emit
+    // will be on `drain_inbound_spool` after unlock — otherwise a double LxmfReceived
+    // (live now + drain on the foreground).
     let mut spooled = false;
-    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: ключ дедупа входящих — тот же
-    // `truncated_hash` подписанного wire'а, которым отправитель метит строку
-    // очереди и который получатель возвращает в delivery-ACK'е.
+    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: the dedup key of incoming — the same
+    // `truncated_hash` of the signed wire, which the sender marks the queue row with
+    // and which the recipient returns in the delivery ACK.
     let msg_hash = min_identity::truncated_hash(&plaintext);
     let mut duplicate = false;
     if verified {
-        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: оба proof'а — транспортный и
-        // LXMF-овый — уходят ЗДЕСЬ, то есть после `parse` и после того, как
-        // подпись отправителя сошлась. Их порядок в `out.proofs` прежний.
+        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: both proofs — the transport one and
+        // the LXMF one — go out HERE, that is, after `parse` and after the
+        // sender's signature has matched. Their order in `out.proofs` is unchanged.
         push_delivery_proofs(&mut out, packet_hash, me);
         nonce_tracker.mark_proven(&single_nonce);
-        // MSGR-READ/REACT: meta-сообщения (empty content+title + либо
-        // min:read_to, либо min:react_*) НЕ попадают в inbox — node.rs
-        // применит к outbox/inbox через свой dispatcher. PROOF выше уже
-        // отправлен (let sender knows we got it).
-        // MSGR-CHANNEL C-S2: channel-post (`min:channel` set) — тоже НЕ
-        // в inbox (это roster-history, не DM-thread). Иначе subscriber
-        // получил бы И ChannelPostReceived И LxmfReceived с тем же
-        // контентом — duplicate display. Persist channel-post = carry
-        // (отдельная таблица roster_posts; UI пока live-only).
+        // MSGR-READ/REACT: meta messages (empty content+title + either
+        // min:read_to, or min:react_*) do NOT get into the inbox — node.rs
+        // applies them to the outbox/inbox through its own dispatcher. The PROOF above has
+        // already been sent (let the sender know we got it).
+        // MSGR-CHANNEL C-S2: a channel post (`min:channel` set) is also NOT
+        // in the inbox (it is roster history, not a DM thread). Otherwise the subscriber
+        // would get BOTH ChannelPostReceived AND LxmfReceived with the same
+        // with the content — duplicate display. Persist channel-post = carry
+        // (separate roster_posts table; the UI is still live-only).
         let is_meta_msg =
             lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(&lxmf);
         let is_channel_post = lxmf.channel_id.is_some();
@@ -1110,16 +1110,16 @@ pub fn handle_incoming_data_paired(
                 } else {
                     Some(lxmf.title.as_slice())
                 };
-                // MSGR-EPHEMERAL E2: один received_at для insert И expiry
-                // (from-received — копия получателя; mesh-задержка не должна
-                // истечь до доставки, research advisor #4). sweep удалит
-                // (E1b-node-1). ttl=None ⇒ не исчезает (как раньше).
+                // MSGR-EPHEMERAL E2: one received_at for both insert AND expiry
+                // (from-received — the recipient's copy; mesh delay must not
+                // expire before delivery, research advisor #4). sweep will delete
+                // (E1b-node-1). ttl=None ⇒ does not disappear (as before).
                 let received_at = clock.unix_ms_i64();
-                // MSGR-ATTACH/FILE persist (v17, bug-2): картинка/файл переживают
-                // рестарт. MSGR-REPLY: snapshot цитаты. MSGR-READ: sender-set
-                // wire-timestamp (cursor receipt'а). PROD-STORE-TX: всё одним
-                // атомарным INSERT'ом вместо insert+4 сеттера (краш между ними
-                // оставлял частичную строку).
+                // MSGR-ATTACH/FILE persist (v17, bug-2): picture/file survives a
+                // restart. MSGR-REPLY: snapshot of the quote. MSGR-READ: sender-set
+                // wire-timestamp (receipt cursor). PROD-STORE-TX: everything in one
+                // atomic INSERT instead of insert + 4 setters (a crash between them
+                // left a partial row).
                 let img = lxmf.image.as_ref();
                 let f0 = lxmf.files.first();
                 match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
@@ -1137,9 +1137,9 @@ pub fn handle_incoming_data_paired(
                     msg_hash: Some(&msg_hash),
                 }) {
                     Ok(Some(_inbox_id)) => {}
-                    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: копия уже лежит в
-                    // inbox'е. PROOF выше уже отправлен — и это правильно:
-                    // молчание на дубль означало бы для отправителя потерю.
+                    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: a copy already sits in the
+                    // inbox. PROOF above has already been sent — and that is correct:
+                    // silence on a duplicate would mean loss for the sender.
                     Ok(None) => {
                         duplicate = true;
                         tracing::debug!(
@@ -1147,17 +1147,17 @@ pub fn handle_incoming_data_paired(
                             "дубль входящего 1-1 — строки не добавляем",
                         );
                     }
-                    // FT-net4 bug-2/7: Err(Locked) (фон, DEK свёрнут) + toggle ON
-                    // ⇒ в sealed spool вместо drop; иначе warn+drop (внутри хелпера).
-                    // Спулим text-DM И inline-вложения — opportunistic image/files
-                    // (single-packet под парой, `pair_send::seal_for_peer`)
-                    // долетают сюда, а `SpoolRecord` v2 их несёт ⇒ drain восстановит
-                    // фото/файл. Исключаем ОДИН класс — group-meta (kp/welcome/
-                    // commit/group_msg/...): empty-content долетают сюда, но спул+
-                    // suppress сломал бы `handle_incoming_group_meta` (node.rs гейтит
-                    // `if let Some(lxmf)`), потеряв MLS-handshake в фоне. Resource-
-                    // over-Link (крупные вложения) теперь спулится симметрично —
-                    // `ingest_link_lxmf` зовёт тот же `spool_locked_inbound`.
+                    // FT-net4 bug-2/7: Err(Locked) (background, DEK collapsed) + toggle ON
+                    // ⇒ into the sealed spool instead of drop; otherwise warn+drop (in the helper).
+                    // Spool both text DMs AND inline attachments — opportunistic image/files
+                    // (single packet under the pair, `pair_send::seal_for_peer`) arrive here,
+                    // and `SpoolRecord` v2 carries them ⇒ drain restores the photo/file.
+                    // Exclude ONE class — group-meta (kp/welcome/
+                    // commit/group_msg/...): empty-content also arrives here, but spool+
+                    // suppress would break `handle_incoming_group_meta` (node.rs gates on
+                    // `if let Some(lxmf)`), losing the MLS handshake in the background.
+                    // Resource-over-Link (large attachments) now spools symmetrically —
+                    // `ingest_link_lxmf` calls the same `spool_locked_inbound`.
                     Err(e) => {
                         if carries_group_meta(&lxmf) {
                             warn!(error = %e,
@@ -1180,41 +1180,41 @@ pub fn handle_incoming_data_paired(
         }
     }
 
-    // SEC-5: при verified=false plaintext-content наверх НЕ уходит (см.
-    // `LxmfOutcome::from_parsed` — единственная точка построения).
+    // SEC-5: with verified=false the plaintext content does NOT go up
+    // (see `LxmfOutcome::from_parsed` — the single construction point).
     let mut outcome = LxmfOutcome::from_parsed(lxmf, verified);
-    // UX-D-3: пакет пришёл через ретрансляторы — флаг живёт даже при
-    // verified=false (это metadata пути, не plaintext-content; SEC-5
-    // НЕ нарушаем).
+    // UX-D-3: the packet arrived via relays — the flag lives even with
+    // verified=false (it is path metadata, not plaintext content; SEC-5
+    // is NOT violated).
     outcome.via_relay = data.hops > 0;
     outcome.duplicate = duplicate;
-    // FT-net4 bug-2/7: если ушло в spool (locked) — НЕ отдаём live-outcome,
-    // чтобы node.rs не эмитил LxmfReceived сейчас (drain эмитит на unlock).
-    // PROOF'ы (out.proofs) уже отправлены — sender видит доставку, retransmit
-    // не сработает; именно поэтому spool обязателен (single-shot opportunistic).
+    // FT-net4 bug-2/7: if it went into the spool (locked) — do NOT hand out
+    // the live outcome, so node.rs does not emit LxmfReceived now (drain emits on unlock).
+    // PROOFs (out.proofs) are already sent — the sender sees delivery, retransmit
+    // will not fire; that is exactly why the spool is mandatory (single-shot opportunistic).
     if !spooled {
         out.lxmf = Some(outcome);
     } else {
-        // FT-net4 bug-2/7 (M4): сигналим node.rs эмитить контент-less
-        // BackgroundMessageSpooled (FGS-нотиф пока свёрнуто). source_hash =
-        // delivery-dest отправителя (для имени-lookup'а на нотиф-стороне).
-        // `outcome.source_hash` — metadata (не SEC-5-strip'ается), цел при
-        // verified=false; `lxmf` уже moved в `from_parsed`.
+        // FT-net4 bug-2/7 (M4): signal node.rs to emit a content-less
+        // BackgroundMessageSpooled (the FGS notification is still collapsed). source_hash =
+        // the sender's delivery-dest (for the name lookup on the notification side).
+        // `outcome.source_hash` is metadata (not SEC-5-stripped), intact at
+        // verified=false; `lxmf` has already been moved into `from_parsed`.
         out.spooled_sender = Some(outcome.source_hash);
     }
     out
 }
 
-/// R4b-integ: финализировать signed-LXMF, собранный по Resource-over-
-/// Link. Тело уже Link- и Resource-decrypted `ResourceLinkContext`'ом —
-/// это напрямую wire signed-LXMF (БЕЗ identity-encrypt'а, в отличие от
-/// opportunistic-пути). Parse → source-lookup в PathTable → verify →
-/// inbox_insert (+ttl). Зеркало verified-ветки [`handle_incoming_data`]
-/// БЕЗ PROOF (Resource несёт собственный proof). `None` — не парсится.
+/// R4b-integ: finalize a signed LXMF assembled over Resource-over-
+/// Link. The body is already Link- and Resource-decrypted by `ResourceLinkContext`
+/// — this is directly the wire signed LXMF (WITHOUT identity-encrypt, unlike the
+/// opportunistic path). Parse → source lookup in PathTable → verify →
+/// inbox_insert (+ttl). Mirror of the verified branch of [`handle_incoming_data`]
+/// WITHOUT PROOF (the Resource carries its own proof). `None` — does not parse.
 /// `resource_rhash_hex` — MSGR-ATTACH-progress receiver-bar. `Some(hex)` ⇒
-/// caller — Resource-completion-path (node.rs ~1979), сохраняем rhash в
-/// outcome для UI-маппинга в `ResourceReceiveProgress`. `None` ⇒ secure-
-/// session-app-path (RatchetAction::DecryptedApp), нет Resource.
+/// caller is the Resource-completion path (node.rs ~1979); the rhash is kept in
+/// outcome for UI mapping into `ResourceReceiveProgress`. `None` ⇒ secure-
+/// session app path (RatchetAction::DecryptedApp), there is no Resource.
 pub fn ingest_link_lxmf(
     clock: Clock,
     raw_signed_lxmf: &[u8],
@@ -1224,11 +1224,11 @@ pub fn ingest_link_lxmf(
     background_delivery: bool,
     resource_rhash_hex: Option<String>,
 ) -> Option<LxmfOutcome> {
-    // `GROUP-SIZE-CEILING-IS-SILENT`: сюда приходит груз, собранный
-    // носителем — Resource поверх поднятого Link'а либо придержанное
-    // входящее, уже склеенное из фрагментов. Оба заплатили за вход, поэтому
-    // MLS-полям управления предлагаются потолки носителя, а не одиночного
-    // пакета (`handle_incoming_data` остаётся на строгих).
+    // `GROUP-SIZE-CEILING-IS-SILENT`: what arrives here is a payload assembled by
+    // the carrier — a Resource over an established Link, or a held inbound
+    // already glued together from fragments. Both paid for entry, so MLS
+    // control fields are offered the carrier's ceilings, not a single
+    // packet's (`handle_incoming_data` stays on the strict ones).
     let lxmf = match min_lxmf::parse_carried(raw_signed_lxmf) {
         Ok(m) => m,
         Err(e) => {
@@ -1236,40 +1236,40 @@ pub fn ingest_link_lxmf(
             return None;
         }
     };
-    // FT-net4 bug-2/7 (Resource-over-Link follow-up): true ⇒ verified DM ушёл
-    // в sealed spool из-за locked-DEK (фон). Подавляет live-emit (drain
-    // эмитит на unlock), node.rs шлёт `BackgroundMessageSpooled`. Зеркало
-    // `handle_incoming_data` для Resource-over-Link крупных вложений.
+    // FT-net4 bug-2/7 (Resource-over-Link follow-up): true ⇒ a verified DM went
+    // into the sealed spool due to a locked DEK (background). Suppresses live emit (drain
+    // emits on unlock), node.rs sends `BackgroundMessageSpooled`. Mirror of
+    // `handle_incoming_data` for Resource-over-Link large attachments.
     let mut spooled = false;
-    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: см. `handle_incoming_data` — ключ
-    // дедупа один и тот же на обоих путях приёма.
+    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: see `handle_incoming_data` — the dedup key
+    // is the same on both receive paths.
     let msg_hash = min_identity::truncated_hash(raw_signed_lxmf);
     let mut duplicate = false;
 
-    // source_hash = delivery-dest отправителя → прямой lookup в path_table.
+    // source_hash = the sender's delivery-dest → direct lookup in path_table.
     let source_pub: Option<PublicIdentity> = table
         .get(&lxmf.source_hash)
         .map(|entry| entry.public_identity.clone());
-    // `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: зеркало
-    // `handle_incoming_data` — самосогласованный core-only псевдоним проходит
-    // `verify` без единого PQ-байта, поэтому привязка требуется отдельно.
+    // `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: mirror of
+    // `handle_incoming_data` — a self-consistent core-only alias passes
+    // `verify` without a single PQ byte, so the binding is required separately.
     let verified = source_pub.as_ref().is_some_and(|pub_id| {
         pub_id.is_pq_bound() && min_lxmf::verify(&lxmf, pub_id, raw_signed_lxmf).is_ok()
     });
 
-    // `A5-OPPORTUNISTIC-HOLD-LIMITS`, смежная половина: то же правило, что у
-    // одиночного пакета (`handle_incoming_data`), третьей точкой входа.
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`, adjacent half: the same rule as
+    // of a single packet (`handle_incoming_data`), the third entry point.
     //
-    // Link классический, и Resource по нему может прислать тот, чью подпись
-    // проверить нечем: незнакомец либо пир, известный только по слим-визитке.
-    // Здесь такое письмо доезжало наверх с телом, СРЕЗАННЫМ SEC-5, — то есть
-    // пользователь видел пустой пузырь, а сообщение при этом было потеряно
-    // навсегда. Правило одно на оба приёма: непроверяемая личность — повод
-    // подтянуть бандл, а не принять сообщение наполовину.
+    // The Link is classic, and a Resource over it can come from someone whose signature
+    // cannot be checked: a stranger, or a peer known only from a slim profile card.
+    // Such a letter used to come up with its body STRIPPED by SEC-5, so the user
+    // saw an empty bubble while the message was lost
+    // forever. One rule for both receive paths: an unverifiable identity is a reason
+    // to fetch the bundle, not to accept the message halfway.
     //
-    // Проверенная подделка (привязанный отправитель, подпись не сошлась) сюда
-    // НЕ попадает — её исход остаётся прежним (SEC-5-срез), иначе очередь
-    // придержанных набивалась бы чужим мусором.
+    // A verified forgery (bound sender, signature mismatch) does NOT land here, its outcome
+    // stays as before (SEC-5 strip); otherwise the held queue would fill with others' junk.
+    // would otherwise fill up with others' junk.
     if !verified && !source_pub.as_ref().is_some_and(|p| p.is_pq_bound()) {
         warn!(
             source = %hex::encode(lxmf.source_hash),
@@ -1284,10 +1284,10 @@ pub fn ingest_link_lxmf(
     }
 
     if verified {
-        // MSGR-READ/REACT: meta-сообщения НЕ попадают в inbox (см.
-        // handle_incoming_data — тот же скип-критерий).
-        // MSGR-CHANNEL C-S2: channel-post тоже НЕ в inbox (roster-история,
-        // не DM-thread). Persist channel-post = carry.
+        // MSGR-READ/REACT: meta messages do NOT go into the inbox (see
+        // handle_incoming_data, the same skip criterion).
+        // MSGR-CHANNEL C-S2: channel-post is NOT in the inbox either (roster history,
+        // not a DM thread). Persist channel-post = carry.
         let is_meta_msg =
             lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(&lxmf);
         let is_channel_post = lxmf.channel_id.is_some();
@@ -1299,15 +1299,15 @@ pub fn ingest_link_lxmf(
                     Some(lxmf.title.as_slice())
                 };
                 let received_at = clock.unix_ms_i64();
-                // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: путь переведён с
-                // `inbox_insert` + четыре сеттера на тот же атомарный
-                // `inbox_insert_full`, что и opportunistic-ветка. Причина не в
-                // красоте: дедуп решает UNIQUE-индекс НА ВСТАВКЕ, и при
-                // ignored-INSERT'е сеттерам некуда было бы писать — они
-                // молча уехали бы в чужую строку по `last_insert_rowid()`.
-                // Заодно снимается класс «краш между insert и сеттером
-                // оставил частичную строку» (PROD-STORE-TX), который в этой
-                // ветке оставался единственным в проекте.
+                // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: the path moved from
+                // `inbox_insert` + four setters to the same atomic `inbox_insert_full`
+                // as the opportunistic branch. The reason is not aesthetics: dedup is
+                // decided by the UNIQUE index ON INSERT, and with an ignored INSERT the
+                // setters would have nowhere to write; they would silently land in
+                // someone else's row via `last_insert_rowid()`. It also removes the class
+                // 'crash between insert and setter left a partial row' (PROD-STORE-TX),
+                // which was the only such case left in the project
+                // in this branch.
                 let img = lxmf.image.as_ref();
                 let f0 = lxmf.files.first();
                 match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
@@ -1325,9 +1325,9 @@ pub fn ingest_link_lxmf(
                     msg_hash: Some(&msg_hash),
                 }) {
                     Ok(Some(_inbox_id)) => {}
-                    // Копия уже в inbox'е (прямая доставка + офлайн-конверт с
-                    // ноды поверх неё). Подтверждение приёма всё равно уходит
-                    // выше по стеку — см. `ingest_secure_app_body`.
+                    // A copy is already in the inbox (direct delivery + an offline envelope from
+                    // the node on top of it). The delivery receipt still goes out
+                    // further up the stack, see `ingest_secure_app_body`.
                     Ok(None) => {
                         duplicate = true;
                         tracing::debug!(
@@ -1336,13 +1336,13 @@ pub fn ingest_link_lxmf(
                         );
                     }
                     // FT-net4 bug-2/7 (Resource-over-Link follow-up): Err(Locked)
-                    // (фон, DEK свёрнут) + toggle ON ⇒ в sealed spool вместо
-                    // drop. `SpoolRecord` v2 несёт крупное вложение (image/file)
-                    // ⇒ drain восстановит на unlock. Зеркало `handle_incoming_
-                    // data`: group-meta (kp/welcome/commit/...) НЕ спулим —
-                    // `handle_incoming_group_meta` (node.rs) обрабатывает MLS-
-                    // handshake на возвращённом `lxmf` независимо от inbox, а
-                    // empty-content спул дал бы фантомную нотиф+пустую строку.
+                    // (background, DEK collapsed) + toggle ON ⇒ into the sealed spool instead of
+                    // drop. `SpoolRecord` v2 carries the large attachment (image/file)
+                    // ⇒ drain restores it on unlock. Mirror of `handle_incoming_
+                    // data`: group-meta (kp/welcome/commit/...) is NOT spooled;
+                    // `handle_incoming_group_meta` (node.rs) handles the MLS-
+                    // handshake on the returned `lxmf` independently of the inbox, and an
+                    // empty-content spool would produce a phantom notification and an empty row.
                     Err(e) => {
                         if carries_group_meta(&lxmf) {
                             warn!(error = %e,
@@ -1365,138 +1365,138 @@ pub fn ingest_link_lxmf(
         }
     }
 
-    // SEC-5: при verified=false plaintext-content наверх НЕ уходит.
+    // SEC-5: with verified=false the plaintext content does NOT go up.
     let mut outcome = LxmfOutcome::from_parsed(lxmf, verified);
-    // `resource_rhash_hex` — wire-метка пути, не plaintext-content, поэтому
-    // НЕ обнуляем при verified=false (она нужна и unverified UI'у для
-    // удаления placeholder'а прогресс-бара).
+    // `resource_rhash_hex` is a wire path label, not plaintext content, so
+    // it is NOT zeroed for verified=false (the unverified UI needs it too, to
+    // remove the progress-bar placeholder).
     outcome.resource_rhash_hex = resource_rhash_hex;
     outcome.duplicate = duplicate;
-    // `UX-D-3-resource-via-relay`: у одиночного пакета флаг берётся из
-    // `data.hops` — числа хопов, которые прошёл ИМЕННО этот пакет. У груза,
-    // собранного Resource'ом, такого числа нет вовсе: хопы стоят на пакетах
-    // Link'а, а собранное тело их не наследует. Поэтому крупное вложение,
-    // приехавшее ровно тем же маршрутом, что и текст, иконку «через релей»
-    // не получало — не потому, что маршрут другой, а потому, что мерить было
-    // нечем.
+    // `UX-D-3-resource-via-relay`: for a single packet the flag comes from
+    // `data.hops`, the number of hops THIS packet went through. A payload
+    // assembled by a Resource has no such number at all: the hops sit on the
+    // Link's packets, and the assembled body does not inherit them. So a large attachment
+    // that arrived by exactly the same route as the text did not get the 'via relay'
+    // icon, not because the route was different, but because there was nothing
+    // to measure it with.
     //
-    // Тот же вопрос («шло ли через чужие узлы») здесь отвечает расстояние до
-    // отправителя из path-table: оно записано из `hops` его announce. Это
-    // ОЦЕНКА длины маршрута, а не сам маршрут: запись живёт своей жизнью и
-    // может обновиться после того, как Link уже поднят. Обновление на более
-    // короткий путь при релейном Link'е даёт ложный минус — безопасно (иконки
-    // не будет там, где она была бы уместна); обновление на более длинный при
-    // прямом Link'е даёт ложный плюс, и он противоречит правилу ниже. Лечится
-    // это только запоминанием `hops` на момент establish'а; отдельной строкой
-    // это не заведено, потому что случай редкий, а цена — состояние на Link.
+    // The same question (did it pass through others' nodes) is answered here by the
+    // distance to the sender from the path table, recorded from the `hops` of its announce.
+    // This is an ESTIMATE of the route length, not the route itself: the entry lives
+    // its own life and may be updated after the Link is already up. An update to a shorter
+    // path on a relayed Link gives a false negative, which is safe (no icon where it would
+    // have been appropriate); an update to a longer one on a direct Link gives a false
+    // positive and contradicts the rule below. Only remembering `hops` at establish time
+    // fixes this; it is not filed as a separate item, because the case is rare and the
+    // cost is state on the Link.
     //
-    // Пути не знаем (`None`) — оставляем `false`: иконка обязана означать
-    // «точно через релей», а не «возможно».
+    // If the path is unknown (`None`), leave `false`: the icon must mean
+    // 'certainly via relay', not 'possibly'.
     outcome.via_relay = crate::link_budget::hops_to(&outcome.source_hash, Some(table), store)
         .is_some_and(|h| h > 0);
-    // FT-net4 bug-2/7: ушло в spool (locked, фон) ⇒ сигналим node.rs НЕ эмитить
-    // LxmfReceived сейчас (drain эмитит на unlock), а отправить контент-less
-    // `BackgroundMessageSpooled`. spool возможен только в verified-ветке ⇒
-    // `source_hash` достоверен.
+    // FT-net4 bug-2/7: went into the spool (locked, background) ⇒ signal node.rs NOT to emit
+    // LxmfReceived now (drain emits on unlock), but to send a content-less
+    // `BackgroundMessageSpooled`. The spool is only possible in the verified branch ⇒
+    // `source_hash` is reliable.
     if spooled {
         outcome.spooled_sender = Some(outcome.source_hash);
     }
     Some(outcome)
 }
 
-/// G7: исход обработки входящего DataPacket-over-Link. Сейчас единственная
-/// «наверх» причина — успешный LINK_IDENTIFY (caller emit'ит
-/// `NodeEvent::LinkIdentified`). Остальные context-arms тихие (только меняют
-/// registry-состояние через `note_inbound`/`close`).
-// `Eq` снят вместе с появлением `request`: у REQUEST'а есть `time` (f64
-// отправителя, `Link.py:490`), а `f64` не `Eq` — сравнивать исходы по-прежнему
-// можно, но только через `PartialEq`.
+/// G7: outcome of processing an incoming DataPacket-over-Link. Right now the only
+/// reason surfaced upward is a successful LINK_IDENTIFY (the caller emits
+/// `NodeEvent::LinkIdentified`). The other context arms are silent (they only change
+/// registry state via `note_inbound`/`close`).
+// `Eq` was dropped together with the appearance of `request`: a REQUEST has a `time` (f64
+// of the sender, `Link.py:490`), and `f64` is not `Eq`. Outcomes can still be compared,
+// but only via `PartialEq`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LinkDataOutcome {
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: пакет погашен потому, что живой
-    /// сессии с таким `link_id` нет (чужой либо истёкший Link). Строка лога
-    /// на этой ветке была, числа не было.
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: the packet was dropped because there is no live
+    /// session with such a `link_id` (a foreign or expired Link). The log line
+    /// on this branch existed; the number did not.
     ///
-    /// Флаг, а не счёт на месте: см. [`crate::events::DataOutcome::
-    /// not_our_destination`] — та же причина (сигнатура обработчика).
+    /// A flag, not a count, in place: see [`crate::events::DataOutcome::
+    /// not_our_destination`], the same reason (handler signature).
     pub no_live_link: bool,
-    /// `PKT-F13-channel-unwired`: пакет по живому Link'у, чей context не
-    /// разбирает ни один арм, — байт указан.
+    /// `PKT-F13-channel-unwired`: a packet on a live Link whose context no arm
+    /// decodes; the byte is given.
     ///
-    /// Запись строки говорит «пакет провалился бы в catch-all», и это было
-    /// ПРЕДСКАЗАНИЕ: на ветке стоял `tracing::debug!` и больше ничего, то
-    /// есть ни один прогон не мог ни подтвердить его, ни опровергнуть.
-    /// Флаг делает предсказание измеримым, ничего не меняя в маршрутизации:
-    /// подключение `min-channel` — отдельная работа, и подделывать её здесь
-    /// нечем и незачем.
+    /// The log record says 'the packet would fall into the catch-all', and that was a
+    /// PREDICTION: the branch had only a `tracing::debug!` and nothing else, so no run
+    /// could confirm or refute it. The flag makes the prediction measurable
+    /// without changing routing: connecting `min-channel` is separate work,
+    /// and faking it here is pointless.
+    /// neither possible nor needed.
     ///
-    /// Тот же приём, что у [`Self::no_live_link`] и
-    /// `RELAY-DOES-NOT-CHECK-MTU`: сначала вынести в наблюдаемое, потом
-    /// решать, что с этим делать.
+    /// The same technique as [`Self::no_live_link`] and `RELAY-DOES-NOT-CHECK-MTU`:
+    /// first make it observable, then decide what to do about it.
+    /// decide what to do about it.
     pub unknown_context: Option<u8>,
-    /// G7: initiator успешно идентифицировался по LINK_IDENTIFY proof'у
-    /// (signature над `link_id ‖ pubkey64` валидна). pubkey64 = X25519_pub(32)
+    /// G7: the initiator identified successfully by its LINK_IDENTIFY proof
+    /// (signature over `link_id ‖ pubkey64` is valid). pubkey64 = X25519_pub(32)
     /// ‖ Ed25519_pub(32) — mirror RNS `Identity.get_public_key()`.
     pub identified: Option<([u8; 16], [u8; 64])>,
     /// Rule E of `LINK-PQ-UPGRADE` (§5.4): an upload on this Link was denied
     /// the `allow_unstamped` exception because its classically bound core is a
     /// configured peer's. Counted as `link_identify_peer_core_classic`.
     pub peer_core_classic_withheld: bool,
-    /// RNS-2: responder получил keepalive-probe (`0xFF`) — caller должен
-    /// отправить echo-reply (`build_keepalive_reply_packet`) обратно
-    /// initiator'у. Mirror `Link.py:1149-1153`.
+    /// RNS-2: the responder received a keepalive probe (`0xFF`); the caller must
+    /// send an echo reply (`build_keepalive_reply_packet`) back to the
+    /// initiator. Mirror of `Link.py:1149-1153`.
     pub keepalive_reply: Option<[u8; 16]>,
-    /// A-S4c2-link-reuse: peer закрыл Link (LINKCLOSE, proof сошёлся) —
-    /// сессия уже выселена из LinkRegistry; caller синхронизирует
-    /// зависимые state'ы (`RatchetRegistry::on_link_closed`).
+    /// A-S4c2-link-reuse: the peer closed the Link (LINKCLOSE, proof matched);
+    /// the session is already evicted from LinkRegistry. The caller synchronizes
+    /// dependent states (`RatchetRegistry::on_link_closed`).
     pub closed_link_id: Option<[u8; 16]>,
-    /// ANNOUNCE-A3b + `SIM-FIND-13-S4`: пир просит часть PQ-бандла —
-    /// `(link_id, запрос: адрес, какая часть, вызов)`. Адрес НЕ проверен на «наш»
-    /// намеренно: узел держит несколько destination'ов, и решать, чей бандл он
-    /// вправе выдать, должен слой, который эти destination'ы знает (node_loop),
-    /// а не декодер пакета.
+    /// ANNOUNCE-A3b + `SIM-FIND-13-S4`: the peer asks for a part of the PQ bundle:
+    /// `(link_id, request: address, which part, call)`. The address is deliberately NOT
+    /// checked for being 'ours': the node holds several destinations, and deciding whose
+    /// bundle it may hand out must be done by the layer that knows those destinations (node_loop),
+    /// not by the packet decoder.
     pub pq_bundle_request: Option<([u8; 16], min_ratchet::pq_bundle::PqBundleRequest)>,
     /// TASK-170 §3.0: the asked node is past this node's share —
     /// `(link_id, seconds to the end of its window)`. Whether the Link is one
     /// of this node's pulls or questions is the node loop's to decide.
     pub pq_bundle_busy: Option<([u8; 16], u16)>,
-    /// `PKT-F10d` **G1**: пришёл REQUEST по установленному Link'у —
-    /// `(link_id, request_id, запрос)`. Реестра `path_hash → handler` нет:
-    /// caller ровно один — propagation-синк.
+    /// `PKT-F10d` **G1**: a REQUEST arrived over an established Link:
+    /// `(link_id, request_id, request)`. There is no `path_hash → handler` registry:
+    /// the caller is exactly one, the propagation sync.
     ///
-    /// `request_id` считается ЗДЕСЬ, по расшифрованным байтам
-    /// (`truncated_hash(plain)`), — ровно так же, как его посчитал
-    /// отправитель над теми же байтами (`Link.py:492-497`). Считать его у
-    /// вызывающего значило бы отдать наружу plaintext лишь ради хеша.
+    /// `request_id` is computed HERE, from the decrypted bytes
+    /// (`truncated_hash(plain)`), exactly as the sender computed it over the same bytes
+    /// (`Link.py:492-497`). Computing it in the caller would expose plaintext for a hash.
+    /// would mean exposing the plaintext just for a hash.
     ///
-    /// Путь (`path_hash`) НЕ проверен намеренно: какие пути обслуживает узел,
-    /// знает `node_loop` (у него destination'ы и конфиг), а не декодер пакета —
-    /// та же граница, что у [`Self::pq_bundle_request`].
+    /// The path (`path_hash`) is deliberately NOT checked: which paths the node serves is known
+    /// to `node_loop` (it has the destinations and the config), not to the packet decoder,
+    /// the same boundary as [`Self::pq_bundle_request`].
     pub request: Option<(
         [u8; 16],
         [u8; min_packet::request::TRUNCATED_HASH_LEN],
         min_packet::request::Request,
     )>,
-    /// `PKT-F10d` **G1**: пришёл RESPONSE — `(link_id, ответ)`. Сверять
-    /// `request_id` с ожидаемым обязан `node_loop`: реестр незакрытых запросов
-    /// (вместе с их таймаутом) живёт у него.
+    /// `PKT-F10d` **G1**: a RESPONSE arrived: `(link_id, response)`. Checking the
+    /// `request_id` against the expected one is the job of `node_loop`: the registry of
+    /// unfinished requests (together with their timeout) lives there.
     pub response: Option<([u8; 16], min_packet::request::Response)>,
-    /// `PKT-F10b` + `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF` (**нода**):
-    /// исход заливки по этому Link'у, который надо назвать заливающему. Пакет
-    /// собирает и шлёт `node_loop`
+    /// `PKT-F10b` + `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF` (**node**):
+    /// the outcome of an upload over this Link, which must be named to the uploader. The packet
+    /// is built and sent by `node_loop`.
     /// (`crate::propagation::build_upload_verdict_packet`).
     pub upload_verdict_out: Option<([u8; 16], crate::propagation::UploadVerdict)>,
-    /// То же, но (**клиент**): нода вынесла вердикт по НАШЕЙ заливке на этом
-    /// Link'е. Отдельное поле от [`Self::upload_verdict_out`]: одно значит «мы
-    /// ответили», другое — «ответили нам», и на одном Link'е обе стороны в
-    /// принципе возможны.
+    /// The same, but (**client**): the node issued a verdict on OUR upload over this
+    /// Link. A separate field from [`Self::upload_verdict_out`]: one means 'we replied',
+    /// the other 'they replied to us', and on one Link both sides are in principle possible.
+    /// possible in principle.
     ///
-    /// Оба поля раньше несли только отказ, потому что успех был молчаливым.
+    /// Both fields used to carry only a refusal, because success was silent.
     pub upload_verdict_in: Option<([u8; 16], crate::propagation::UploadVerdict)>,
-    /// `PROP-PEER-SYNC-INSTRUMENT` (**нода**): link-пакет нёс конверт, и
-    /// нода его разобрала — исход приёма для счётчиков. Отдельно от
-    /// [`Self::upload_verdict_out`]: вердикт склеивает `Stored` и `Duplicate`
-    /// в один `Accepted`, а прибору нужны оба.
+    /// `PROP-PEER-SYNC-INSTRUMENT` (**node**): the link packet carried an envelope, and
+    /// the node parsed it: the receive outcome for the counters. Separate from
+    /// [`Self::upload_verdict_out`]: the verdict merges `Stored` and `Duplicate` into
+    /// one `Accepted`, while the instrument needs both.
     pub propagation_ingest: Option<crate::propagation::IngestOutcome>,
     /// TASK-170 §3.3: a pair ack arrived on this Link; see
     /// [`crate::events::DataOutcome::pair_ack`].
@@ -1505,7 +1505,7 @@ pub struct LinkDataOutcome {
     pub opened: Option<[u8; 16]>,
 }
 
-/// Расшифровать входящий DataPacket-over-Link и диспатчнуть по context.
+/// Decrypt an incoming DataPacket-over-Link and dispatch it by context.
 pub fn handle_incoming_link_data(
     clock: Clock,
     data: &DataPacket,
@@ -1529,15 +1529,15 @@ pub fn handle_incoming_link_data(
             ..Default::default()
         };
     };
-    // S4 (WIRE-CRYPTO-2): non-Resource Link-data расшифровывается через
-    // `open_link` (XChaCha20-Poly1305). `expected_dir` = наш rx_dir
-    // (anti-reflection): отражённый назад наш же пакет несёт наш tx_dir →
-    // AEAD-тег не сойдётся. key=64B base из registry (HKDF→32B внутри open_link).
+    // S4 (WIRE-CRYPTO-2): non-Resource Link data is decrypted via
+    // `open_link` (XChaCha20-Poly1305). `expected_dir` = our rx_dir
+    // (anti-reflection): our own packet reflected back carries our tx_dir,
+    // so the AEAD tag will not match. key = 64B base from the registry (HKDF inside open_link).
     let Some(expected_dir) = registry.get(&link_id).map(|s| s.role.rx_dir()) else {
         return LinkDataOutcome::default();
     };
-    // S4 replay ДО decrypt: nonce_id из 24B AEAD-nonce (заменяет trailing-HMAC;
-    // тег теперь 16B). Captured-replay даёт тот же nonce → drop без decrypt.
+    // S4 replay BEFORE decrypt: nonce_id comes from the 24B AEAD nonce
+    // (replacing the trailing HMAC; the tag is now 16B). A captured replay gives the same nonce.
     let Some(nonce24) = min_crypto::link_nonce_of(&data.encrypted_token) else {
         warn!("link data слишком короткий для AEAD-nonce, drop");
         return LinkDataOutcome::default();
@@ -1582,9 +1582,9 @@ pub fn handle_incoming_link_data(
         min_packet::CONTEXT_KEEPALIVE => {
             // RNS-2, mirror Link.py:974 + 1149-1153:
             // - responder + probe 0xFF → refresh + echo-reply 0xFE;
-            // - reply 0xFE (любая роль) → refresh, без echo;
-            // - initiator + probe 0xFF → игнор БЕЗ refresh (исключение
-            //   в Link.py::receive — чужой probe не признак живости peer'а).
+            // - reply 0xFE (any role) → refresh, no echo;
+            // - initiator + probe 0xFF → ignore WITHOUT refresh (exception
+            //   in Link.py::receive: a foreign probe is not a sign of the peer being alive).
             let role = registry.get(&link_id).map(|s| s.role);
             match (role, plain.as_slice()) {
                 (Some(link_state::LinkRole::Responder), [link_state::KEEPALIVE_PROBE]) => {
@@ -1629,9 +1629,9 @@ pub fn handle_incoming_link_data(
             info!(link_id = %hex::encode(link_id), "Link torn down by peer (LINKCLOSE)");
         }
         min_packet::request::REQUEST_CONTEXT => {
-            // `PKT-F10d` G1: caller — propagation-синк. Реестр путей не заводится:
-            // обслуживаемый путь ровно один, и решает про него `node_loop`,
-            // который знает destination'ы узла и его конфиг.
+            // `PKT-F10d` G1: the caller is the propagation sync. No path registry is created:
+            // the served path is exactly one, and `node_loop` decides about it,
+            // which knows the node's destinations and config.
             registry.note_inbound(&link_id, now);
             match min_packet::request::Request::unpack(&plain) {
                 Ok(req) => {
@@ -1655,8 +1655,8 @@ pub fn handle_incoming_link_data(
             }
         }
         min_packet::request::RESPONSE_CONTEXT => {
-            // `PKT-F10d` G1: реестр незакрытых запросов держит `node_loop`
-            // (по одному на sync-Link), здесь только разбор.
+            // `PKT-F10d` G1: the registry of unfinished requests is held by `node_loop`
+            // (one per sync Link); here there is only parsing.
             registry.note_inbound(&link_id, now);
             match min_packet::request::Response::unpack(&plain) {
                 Ok(resp) => {
@@ -1684,9 +1684,9 @@ pub fn handle_incoming_link_data(
             outcome.pair_ack = Some(plain.to_vec());
         }
         min_packet::CONTEXT_PQ_BUNDLE_REQ => {
-            // ANNOUNCE-A3b: «дай PQ-бандл вот этого адреса». Ответ строит
-            // node_loop (нужны identity + destination'ы узла + Resource поверх
-            // этого же Link'а) — здесь только разбор.
+            // ANNOUNCE-A3b: 'give the PQ bundle of this address'. The response is built
+            // by node_loop (it needs the node's identity + destinations + a Resource over
+            // this same Link), here there is only parsing.
             registry.note_inbound(&link_id, now);
             // TASK-170 §3.0: the context also carries the "busy" answer,
             // told from a request by its first byte.
@@ -1721,9 +1721,9 @@ pub fn handle_incoming_link_data(
             }
         }
         min_packet::identify::LINKIDENTIFY_CONTEXT => {
-            // G7: initiator подписал `link_id ‖ pubkey64` своим Ed25519,
-            // мы валидируем и (при успехе) фиксируем pubkey64 в session.
-            // Mirror `Link.py:1015-1024` `validate_request_proof`-аналога.
+            // G7: the initiator signed `link_id ‖ pubkey64` with its Ed25519,
+            // we validate and (on success) record pubkey64 in the session.
+            // Mirror of the `validate_request_proof`-like step in `Link.py:1015-1024`.
             registry.note_inbound(&link_id, now);
             match min_packet::identify::IdentifyProof::unpack(&plain) {
                 Ok(proof) => match proof.verify(&link_id) {
@@ -1764,8 +1764,8 @@ pub fn handle_incoming_link_data(
             let kind = registry.get(&link_id).map(|s| s.target_kind);
             match kind {
                 Some(link_state::LinkTargetKind::Propagation) => {
-                    // Кто заливает — знает только реестр сессий: `LINKIDENTIFY`
-                    // по этому же Link'у мог назвать ключ загружающего.
+                    // Who is uploading is known only to the session registry: `LINKIDENTIFY`
+                    // on this same Link could name the uploader's key.
                     let (policy, withheld) = gate.for_link_uploader(
                         registry.verified_identity(&link_id),
                         registry.classic_peer_core(&link_id),
@@ -1782,7 +1782,7 @@ pub fn handle_incoming_link_data(
                     outcome.upload_verdict_out = verdict.map(|verdict| (link_id, verdict));
                 }
                 _ => {
-                    // SEC-7: plaintext payload не в release-логи (≥INFO).
+                    // SEC-7: plaintext payload is not written to release logs (≥INFO).
                     tracing::debug!(
                         link_id = %hex::encode(link_id),
                         text_len = plain.len(),
@@ -1793,10 +1793,10 @@ pub fn handle_incoming_link_data(
         }
         crate::propagation::PROPAGATION_VERDICT_CONTEXT => {
             // `PKT-F10b-UPLOAD-REJECT-SILENT` + `PROP-UPLOAD-DELIVERED-ON-
-            // TRANSPORT-PROOF` (клиентская половина): нода назвала исход нашей
-            // заливки. Mirror `LXMRouter.propagation_transfer_signalling_packet`
-            // (`LXMRouter.py:2498-2511`). Решение по строке очереди принимает
-            // `node_loop` — здесь только разбор.
+            // TRANSPORT-PROOF` (client half): the node named the outcome of our
+            // upload. Mirror of `LXMRouter.propagation_transfer_signalling_packet`
+            // (`LXMRouter.py:2498-2511`). The decision on the queue entry is made by
+            // `node_loop`; here there is only parsing.
             registry.note_inbound(&link_id, now);
             match crate::propagation::decode_upload_verdict(&plain) {
                 Some(verdict) => {
@@ -1821,11 +1821,11 @@ pub fn handle_incoming_link_data(
             }
         }
         min_packet::LRRTT_CONTEXT => {
-            // RNS-C2-S3b: peer (initiator) прислал измеренный handshake-RTT
-            // (`Link.py:440`). Decode → сохранить в сессии (питает Resource-
-            // ретрансмиссию). bad-decode = ignore + keep-link: пакет дешифрован
-            // (AEAD-аутентичен), но payload кривой ⇒ только дропаем значение,
-            // линк живёт (note_inbound уже освежил keepalive).
+            // RNS-C2-S3b: the peer (initiator) sent a measured handshake RTT
+            // (`Link.py:440`). Decode, then store in the session (feeds the Resource
+            // retransmission). bad decode = ignore and keep the link: the packet was decrypted
+            // (AEAD-authentic), but the payload is malformed, so only the value is dropped;
+            // the link stays alive (note_inbound has already refreshed the keepalive).
             registry.note_inbound(&link_id, now);
             match min_packet::decode_rtt(&plain) {
                 Ok(rtt) if rtt.is_finite() && rtt >= 0.0 => {
@@ -1865,24 +1865,24 @@ pub fn handle_incoming_link_data(
     outcome
 }
 
-/// Link-propagation push после link-layer decrypt'а. **C-S2 SEC-3:**
-/// plaintext разбирается как outer-заголовок конверта:
-/// - разобрался (`0xC0 || ver=3|4`) → ingest opaque БЕЗ parse'а LXMF
-///   (нода не должна видеть content даже через Link-путь);
-/// - `0xC0`, но не конверт → legacy plain-batch либо сожжённая версия, drop;
-/// - иначе → неизвестный dispatch, drop.
+/// Link propagation push after the link-layer decrypt. **C-S2 SEC-3:**
+/// the plaintext is parsed as the outer envelope header:
+/// - parsed (`0xC0 || ver=3|4`) → ingest opaque WITHOUT parsing the LXMF
+///   (the node must not see content even via the Link path);
+/// - `0xC0` but not an envelope → legacy plain batch or a burned version, drop;
+/// - otherwise → unknown dispatch, drop.
 ///
-/// **Оплата (`PKT-F10b`) проверяется внутри `ingest_propagation_envelope`** —
-/// по байтам конверта, без расшифровки. `policy` приносит сюда решение
-/// «этот загружающий уже впущен оператором», потому что знает его только
-/// вызывающий: имя доказывается `LINKIDENTIFY` по тому же Link'у.
+/// **Payment (`PKT-F10b`) is checked inside `ingest_propagation_envelope`**
+/// on the envelope bytes, without decryption. `policy` brings in the decision
+/// 'this uploader is already admitted by the operator', because only the caller
+/// knows it: the name is proven by `LINKIDENTIFY` on the same Link.
 ///
-/// Возвращает `(исход приёма, что назвать заливающему)`. Пакет строит
-/// `node_loop` — у него transport и роль сессии, а у этой функции нет ни того,
-/// ни другого. Вердикт `None` = отвечать нечего (не наша заливка либо сбой
-/// хранилища, который клиент обязан прочитать как «повтори», а не как исход).
-/// Исход `None` = до `ingest_propagation_envelope` дело не дошло
-/// (`PROP-PEER-SYNC-INSTRUMENT`: считаются только разобранные конверты).
+/// Returns `(receive outcome, what to name to the uploader)`. The packet is built by
+/// `node_loop`: it has the transport and the session role, and this function has neither.
+/// The verdict `None` = nothing to reply (not our upload, or a storage failure which
+/// the client must read as 'retry', not as an outcome).
+/// Outcome `None` = the case never reached `ingest_propagation_envelope`
+/// (`PROP-PEER-SYNC-INSTRUMENT`: only parsed envelopes are counted).
 fn handle_propagation_data(
     plain: &[u8],
     store: Option<&min_store::Store>,
@@ -1908,9 +1908,9 @@ fn handle_propagation_data(
         (Some(outcome), outcome.verdict())
     } else if prefix_match {
         warn!("Link-propagation: 0xC0 не разобрался как конверт (legacy batch / сожжённый ver) — drop");
-        // Байты пришли по Link'у, значит отвечать ЕСТЬ куда: это заливка,
-        // просто негодная. Молчание здесь было бы тем же дефектом, что и на
-        // неоплаченном конверте.
+        // The bytes came over the Link, so there IS somewhere to reply: this is an upload,
+        // just an unusable one. Silence here would be the same defect as on an
+        // unpaid envelope.
         (
             None,
             Some(crate::propagation::UploadVerdict::Rejected(
@@ -1919,18 +1919,18 @@ fn handle_propagation_data(
         )
     } else {
         warn!("Link-propagation: неизвестный dispatch-префикс, drop");
-        // А это уже не заливка вовсе — отвечать «твой конверт негоден» на
-        // чужой протокол значило бы утверждать про байты то, чего мы не знаем.
+        // This is not an upload at all — replying 'your envelope is unusable' to
+        // someone else protocol would mean asserting what we do not know about those bytes.
         (None, None)
     }
 }
 
-/// Responder-side LR handler: проверить адресацию, derive session key, подписать LP,
-/// зарегистрировать сессию, отослать LP инициатору точечно (`transport.send_to`).
+/// Responder-side LR handler: check the addressing, derive the session key, sign LP,
+/// register the session, and send LP to the initiator directly (`transport.send_to`).
 ///
-/// `Some(LinkOutcome)` — link зарегистрирован (даже если LP send_to упал —
-/// local state считает link активным, watchdog поймает несовпадение).
-/// `None` — LR не к нашему destination, пропущен.
+/// `Some(LinkOutcome)` — the link is registered (even if the LP send_to failed:
+/// local state treats the link as active, and the watchdog will catch the mismatch).
+/// `None` — LR is not addressed to our destination, skipped.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_incoming_link_request<T: Transport>(
     clock: Clock,
@@ -1971,10 +1971,10 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
     from: TransportAddr,
     link_registry: &mut LinkRegistry,
 ) -> Option<LinkOutcome> {
-    // Шаг 4.5 Phase 2b: LR может быть к delivery- или propagation-destination
-    // (один identity-keypair, разные name_hash). Тегируем сессию для dispatch
-    // link-data. Тот же `me` для DH/подписи LP — RNS допускает несколько
-    // destination'ов на одну identity.
+    // Step 4.5 Phase 2b: LR may be addressed to a delivery or propagation destination
+    // (one identity keypair, different name_hash). Tag the session for dispatch of
+    // link data. The same `me` for DH/LP signature — RNS allows several
+    // destinations for one identity.
     // `CHANNEL-S1`: a hosted channel answers with its own key; the caller
     // passes it only for a channel address of this node.
     let (target_kind, me) = if lr.destination_hash == my_lxmf_dest.hash {
@@ -1999,10 +1999,10 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
 
     let link_id = compute_link_id(lr);
 
-    // SIM-FIND-4: дубликат LR (flood в петлевой топологии даёт ≥2 копии) НЕ
-    // должен ре-ключить сессию — initiator уже закоммитился на ключ из первого
-    // LP, свежий ephemeral = перманентная дивергенция ключей. Идемпотентность:
-    // ре-шлём сохранённый байт-идентичный LP (заодно лечит потерянный LP).
+    // SIM-FIND-4: a duplicate LR (flooding in a loop topology yields ≥2 copies) must NOT
+    // re-key the session: the initiator has already committed to the key from the first
+    // LP, and a fresh ephemeral = permanent key divergence. Idempotence: re-send the stored
+    // byte-identical LP (which also heals a lost LP).
     if let Some(existing) = link_registry.get(&link_id) {
         if let Some(lp_wire) = existing.responder_lp_wire.clone() {
             tracing::debug!(
@@ -2014,9 +2014,9 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
                 warn!(error = %e, peer = ?from, "duplicate-LR LP re-send failed");
             }
         } else {
-            // Сессия с этим link_id есть, но мы initiator (LP не хранили) —
-            // коллизия невозможна by construction (link_id = hash полей LR
-            // инициатора); дубль просто дропаем.
+            // A session with this link_id exists, but we are the initiator (the LP was not stored):
+            // a collision is impossible by construction (link_id = hash of the fields of the LR
+            // from the initiator); the duplicate is simply dropped.
             tracing::debug!(
                 link_id = %hex::encode(link_id),
                 peer = ?from,
@@ -2031,8 +2031,8 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
     let my_long_term_ed25519_pub = me.public().sign_pub_bytes();
 
     let shared = my_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
-    // SEC-4: key-material обёрнут на месте вычисления — zeroize при любом
-    // выходе из функции (включая early-return ниже).
+    // SEC-4: key material is wrapped at the point of computation — zeroized on any
+    // exit from the function (including the early return below).
     let derived_key: Zeroizing<[u8; 64]> =
         Zeroizing::new(min_crypto::derive_session_key(&shared, &link_id));
 
@@ -2084,17 +2084,17 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
         },
     });
 
-    // `LINK-COUNT-UNCAPPED`: срабатывание капа — это ОДНА строка на КАЖДЫЙ
-    // чужой LR, то есть под флудом ~96 строк/с с двумя hex'ами в каждой.
-    // Поэтому `debug`, а не `warn`: иначе ограниченная по памяти атака
-    // превращалась бы в неограниченную по логу и диску. Наблюдаемость даёт
-    // счётчик `responder_links_evicted` (он же уезжает в кампанию min-sim) —
-    // прибор, а не строка в stderr, которую всё равно никто не читает.
+    // `LINK-COUNT-UNCAPPED`: triggering the cap gives ONE line for EACH
+    // foreign LR, so under a flood it is ~96 lines/s, two hex values in each.
+    // Hence `debug`, not `warn`: otherwise an attack bounded in memory would
+    // become unbounded in logs and on disk. Observability is provided by the
+    // `responder_links_evicted` counter (which also goes into the min-sim campaign),
+    // an instrument rather than a stderr line that nobody reads anyway.
     //
-    // Вытесненному пиру мы НЕ шлём LINKCLOSE намеренно: teardown уходит
-    // `broadcast`'ом (см. STALE-арм `node_loop`), то есть один чужой LR
-    // порождал бы кадр ВСЕМ соседям — готовый усилитель. Пир узнаёт о смерти
-    // Link'а своим watchdog'ом, ровно для этого тот и нужен.
+    // We deliberately do NOT send LINKCLOSE to an evicted peer: the teardown goes out via
+    // `broadcast` (see the STALE arm of `node_loop`), so one foreign LR would
+    // produce a frame to ALL neighbours — a ready-made amplifier. The peer learns of the
+    // Link's death from its own watchdog, which is exactly what it is for.
     if let Some(ref v) = evicted {
         tracing::debug!(
             evicted_link_id = %hex::encode(v.link_id),
@@ -2106,7 +2106,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
         );
     }
 
-    // SEC-7: НЕ логируем материал session-ключа (даже preview).
+    // SEC-7: we do NOT log the session key material (not even a preview).
     info!(
         link_id = %hex::encode(link_id),
         live_links = link_registry.len(),
@@ -2125,10 +2125,10 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
     })
 }
 
-/// PROOF receipt: lookup в proof_index, verify, mark_delivered. Возвращает
-/// `Some(ProofOutcome)` если PROOF был верифицирован и outbox-строка
-/// помечена delivered; `None` — PROOF проигнорирован (неизвестный
-/// packet_hash, verify-fail, нет identity в path-table и т.п.).
+/// PROOF receipt: lookup in proof_index, verify, mark_delivered. Returns
+/// `Some(ProofOutcome)` if the PROOF was verified and the outbox row was
+/// marked delivered; `None` — the PROOF was ignored (unknown
+/// packet_hash, verify failure, no identity in the path table, etc.).
 pub fn handle_incoming_proof(
     proof: &min_packet::ProofPacket,
     store: &min_store::Store,
@@ -2210,9 +2210,9 @@ pub fn handle_incoming_proof(
     }
 }
 
-/// Гейт для тестов, которые про диспетчеризацию, а не про оплату входа:
-/// нода БЕЗ анти-спама (`enforce_stamps = false`) — валидная прод-конфигурация,
-/// а не тестовая лазейка. Сам `PKT-F10b` проверяется отдельно
+/// A gate for tests that are about dispatch, not about payment for entry:
+/// a node WITHOUT anti-spam (`enforce_stamps = false`) is a valid production configuration,
+/// not a test loophole. `PKT-F10b` itself is checked separately
 /// (`crate::propagation::ingest_policy_tests`, `tests/propagation_stamp.rs`).
 #[cfg(test)]
 pub(crate) fn no_stamp_gate() -> crate::propagation::PropagationGate {
@@ -2265,40 +2265,40 @@ pub(crate) fn under_test_pair(
 }
 
 #[cfg(test)]
-// Печать здесь — справка об ИСПОЛНЕНИИ (оба показания на обоих
-// носителях, ДО и ПОСЛЕ), а не отладочный след в библиотеке.
-// Workspace-линт `print_stdout` снят адресно на этот модуль — тот же
-// приём, что в `config.rs` и `stamp.rs`.
+// Printing here is evidence of EXECUTION (both readings on both
+// carriers, BEFORE and AFTER), not a debug trace inside the library.
+// The workspace lint `print_stdout` is lifted for this module specifically — the same
+// technique as in `config.rs` and `stamp.rs`.
 #[allow(clippy::print_stdout)]
 mod drop_unverified_slot_tests {
-    //! `GROUP-FABRICATED-IN-OWNERS-NAME` §5.6, поправка третьего раунда
-    //! опровергателя.
+    //! `GROUP-FABRICATED-IN-OWNERS-NAME` §5.6, the third-round correction by the
+    //! refuter.
     //!
-    //! Документ обосновывает безопасность снятия слота фразой «проверенную
-    //! (hybrid) строку метод не удаляет никогда — условие стоит в самом SQL».
-    //! Про `known_dest_forget_unverified` это правда; про `PathTable::remove`
-    //! — нет, это безусловный `HashMap::remove`. У опровергателя это чтение
-    //! двух функций, не прогон; здесь оно становится прогоном.
+    //! The document justifies the safety of removing a slot with the phrase 'a verified
+    //! (hybrid) row is never removed by the method — the condition sits in the SQL itself'.
+    //! That is true of `known_dest_forget_unverified`; it is not true of `PathTable::remove`,
+    //! which is an unconditional `HashMap::remove`. For the refuter this was a reading of
+    //! two functions, not a run; here it becomes a run.
     //!
-    //! **Пред-регистрация обоих исходов.** Печатаются оба показания, а не
-    //! вердикт:
+    //! **Pre-registration of both outcomes.** Both readings are printed, not a
+    //! verdict:
     //!
-    //! | засеяно | строка после | путь после |
+    //! | seeded | row after | path after |
     //! |---|---|---|
-    //! | hybrid (`HYBRID_PUBLIC_LEN` = 2016 Б) | осталась | остался |
-    //! | core-only (`CORE_PUBLIC_LEN` = 64 Б) | снята | снят |
+    //! | hybrid (`HYBRID_PUBLIC_LEN` = 2016 B) | stays | stays |
+    //! | core-only (`CORE_PUBLIC_LEN` = 64 B) | removed | removed |
     //!
-    //! **Справка об исполнении.** Обе руки читают состояние ДО и ПОСЛЕ, на
-    //! обоих носителях: 2 носителя × 2 момента × 2 руки = 8 показаний, и ни
-    //! одно из них не «не упало». Рука core-only — не «для полноты»: без неё
-    //! лечение «никогда ничего не снимать» прошло бы руку hybrid целиком.
+    //! **Evidence of execution.** Both arms read the state BEFORE and AFTER, on
+    //! both carriers: 2 carriers × 2 moments × 2 arms = 8 readings, none of them 'did not fail'.
+    //! The core-only arm is not 'for completeness': without it the fix 'never remove anything'
+    //! would pass the hybrid arm entirely.
 
     use super::*;
     use min_identity::{CORE_PUBLIC_LEN, HYBRID_PUBLIC_LEN};
     use min_store::known_dest::KnownDest;
 
-    /// Сцена: строка `known_destinations` плюс запись `PathTable` на один и
-    /// тот же адрес. `verified` выбирает ширину `identity_pub`.
+    /// Scene: a `known_destinations` row plus a `PathTable` entry for the same
+    /// address. `verified` selects the width of `identity_pub`.
     fn scene(verified: bool) -> (min_store::Store, PathTable, [u8; ADDRESS_LEN]) {
         let peer = PrivateIdentity::generate();
         let dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
@@ -2396,18 +2396,18 @@ mod drop_unverified_slot_tests {
 
 #[cfg(test)]
 mod path_response_context_tests {
-    //! `PATH-RESPONSE-CONTEXT`: продюсер контекста `0x0B`.
+    //! `PATH-RESPONSE-CONTEXT`: the producer of context `0x0B`.
     //!
-    //! До этой правки продюсера не было вовсе: ответ на path-request собирался
-    //! тем же `build_self_announce`, поэтому `path_response (0x0B)` = 0 передач
-    //! во всех 27 сценах симулятора при живом `path_request`, а поле
-    //! `is_path_response` существовало только на приём.
+    //! Before this fix there was no producer at all: the reply to a path request was built by
+    //! the same `build_self_announce`, so `path_response (0x0B)` = 0 transmissions in all 27
+    //! scenes of the simulator with a live `path_request`, and the `is_path_response` field
+    //! existed only on receive.
 
     use super::*;
     use min_identity::ADDRESS_LEN;
     use min_packet::announce::{CONTEXT_NONE, CONTEXT_PATH_RESPONSE};
 
-    /// Смещение контекст-байта в HEADER_1-announce: flags(1) + hops(1) + адрес.
+    /// Offset of the context byte in a HEADER_1 announce: flags(1) + hops(1) + address.
     const CONTEXT_AT: usize = 1 + 1 + ADDRESS_LEN;
 
     fn me_and_dest() -> (PrivateIdentity, Destination) {
@@ -2424,9 +2424,9 @@ mod path_response_context_tests {
         assert_eq!(answer.to_bytes()[CONTEXT_AT], CONTEXT_PATH_RESPONSE);
     }
 
-    /// Контрольная рука: тиковая визитка обязана ОСТАТЬСЯ `CONTEXT_NONE`.
-    /// Без неё «контекст ставится» было бы неотличимо от «контекст стоит
-    /// всегда», а это пометило бы весь announce-трафик узла как ответы.
+    /// Control arm: the tick card MUST stay `CONTEXT_NONE`.
+    /// Without it, 'the context is set' would be indistinguishable from 'the context is
+    /// always set', and that would mark all the node's announce traffic as replies.
     #[test]
     fn the_periodic_card_stays_context_none() {
         let (me, dest) = me_and_dest();
@@ -2435,10 +2435,10 @@ mod path_response_context_tests {
         assert_eq!(tick.to_bytes()[CONTEXT_AT], CONTEXT_NONE);
     }
 
-    /// Пометка не трогает подпись: `build_signed_data` контекст-байт не
-    /// покрывает. Если это когда-нибудь перестанет быть правдой, ответ на
-    /// path-request перестанет верифицироваться у получателя — то есть
-    /// сломается ровно то, ради чего он посылается.
+    /// Marking does not touch the signature: `build_signed_data` does not cover the context
+    /// byte. If that ever stops being true, the reply to a path request would stop verifying
+    /// at the receiver — that is, exactly the thing it is sent for would break.
+    /// it breaks exactly what it is sent for.
     #[test]
     fn marking_does_not_break_verification() {
         let (me, dest) = me_and_dest();
@@ -2447,8 +2447,8 @@ mod path_response_context_tests {
             .verify(None)
             .expect("помеченный ответ обязан верифицироваться");
 
-        // И байты, кроме контекста, совпадают с непомеченной визиткой той же
-        // сборки — то есть пометка меняет РОВНО один байт.
+        // And the bytes other than the context match an unmarked card from the same
+        // build — that is, the marking changes EXACTLY one byte.
         let mut plain = answer.clone();
         plain.is_path_response = false;
         let (a, b) = (answer.to_bytes(), plain.to_bytes());
@@ -2460,21 +2460,21 @@ mod path_response_context_tests {
 
 #[cfg(test)]
 mod envelope_prefix_collision_tests {
-    //! Метка конверта (`0xC0`) — подсказка, а не дискриминатор.
+    //! The envelope marker (`0xC0`) is a hint, not a discriminator.
     //!
-    //! У классического пакета `encrypted_token` начинается с эфемерного
-    //! X25519-ключа, первый байт которого равномерно случаен. Раньше каждый
-    //! 256-й такой пакет уходил в разбор SEC-3-конверта, не открывался и
-    //! ТИХО терялся — причём proof отправителю уже был отправлен, так что
-    //! потеря выглядела доставкой. Наружу это вылезало лишь как
-    //! «перемежающийся» падающий тест (`sec5_unverified_strip`, 1 прогон из 4
-    //! на полном `--workspace`).
+    //! In a classic packet, `encrypted_token` starts with an ephemeral
+    //! X25519 key whose first byte is uniformly random. Previously every
+    //! 256-th such packet went into SEC-3 envelope parsing, did not open,
+    //! and was SILENTLY LOST, and the proof had already been sent to the sender, so the
+    //! loss looked like delivery. It surfaced only as an 'intermittent' failing test
+    //! (`sec5_unverified_strip`, 1 run out of 4 on a full `--workspace`).
+    //! on a full `--workspace` run).
     use super::*;
     use min_identity::{Destination, PrivateIdentity};
 
-    /// Собрать одиночный пакет под парой, у которого первый байт конверта
-    /// совпал с меткой SEC-3. Перебор — единственный способ: байт берётся из
-    /// эфемерного ключа, задать его нельзя.
+    /// Build a single packet under the pair whose first envelope byte
+    /// matches the SEC-3 marker. Brute force is the only way: the byte comes from the
+    /// ephemeral key, which cannot be set.
     fn paired_packet_with_envelope_prefix(
         recipient: &PrivateIdentity,
         dest_hash: [u8; ADDRESS_LEN],
@@ -2510,12 +2510,12 @@ mod envelope_prefix_collision_tests {
             "заготовка теста: пакет обязан выглядеть конвертом"
         );
 
-        // `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: визитка Alice кладётся в таблицу
-        // ЯВНО. Раньше здесь стояла пустая `PathTable`, и тест проходил только
-        // потому, что сообщение от неизвестного отправителя шло дальше (с
-        // обнулённым SEC-5 телом). Предмет теста — коллизия первого байта, а не
-        // приём от незнакомца, поэтому сцена собирается той же, какой её видит
-        // узел на практике: автор известен и проверяем.
+        // `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: Alice's card is put into the table
+        // EXPLICITLY. Previously an empty `PathTable` stood here, and the test passed only
+        // because a message from an unknown sender went on further (with the
+        // SEC-5 body zeroed). The subject of the test is the first-byte collision, not
+        // receiving from a stranger, so the scene is built the way the node
+        // actually sees it: the author is known and verifiable.
         let mut table = PathTable::new();
         table.record(
             &min_packet::AnnouncePacket::build(
@@ -2556,22 +2556,22 @@ mod envelope_prefix_collision_tests {
 
 #[cfg(test)]
 mod unknown_source_tests {
-    //! `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: отправитель, которого мы ещё НЕ
-    //! знаем вовсе (в `path_table` записи нет), — третий случай приёма, и до
-    //! этой правки единственный, у которого не было ни удержания, ни повтора.
+    //! `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: a sender we do NOT know at all (there is
+    //! no entry in `path_table`) is the third receive case, and until this fix the only
+    //! one with neither holding nor retry.
     //!
-    //! Два соседних случая разобраны: знаем и проверили ⇒ принимаем; знаем
-    //! только по слим-визитке ⇒ [`DataOutcome::needs_bundle`], сообщение ждёт
-    //! привязки и разбирается заново. А «не знаем совсем» проваливалось в
-    //! `verified = false`, где `LxmfOutcome::from_parsed` обнуляет ВСЕ поля —
-    //! включая `group_msg`. Групповое сообщение исчезало молча, повтора у
-    //! оппортунистического fan-out'а нет, и отправителю при этом уже уходил
-    //! proof: потеря выглядела доставкой.
+    //! The two neighbouring cases are covered: known and verified ⇒ accept; known
+    //! only from a slim card ⇒ [`DataOutcome::needs_bundle`], the message waits for
+    //! binding and is parsed again. But 'not known at all' fell into
+    //! `verified = false`, where `LxmfOutcome::from_parsed` zeroes ALL fields,
+    //! including `group_msg`. A group message disappeared silently, the opportunistic
+    //! fan-out has no retry, and the sender had already been sent the
+    //! proof, so the loss looked like delivery.
     //!
-    //! Порядок событий в mesh'е делает это обычным, а не краевым: пакет
-    //! приходит по TCP/BLE от соседа сразу, а визитка отправителя — своим
-    //! тиком (до секунды позже). Замер на `group_member_relay_offline_owner`:
-    //! 3 срыва из 20 прогонов до правки.
+    //! The event order in the mesh makes this ordinary, not an edge case: the packet
+    //! arrives over TCP/BLE from a neighbour immediately, while the sender's card comes
+    //! with its own tick (up to a second later). Measured on `group_member_relay_offline_owner`:
+    //! 3 failures out of 20 runs before the fix.
     use super::*;
     use min_identity::{Destination, PrivateIdentity};
 
@@ -2590,8 +2590,8 @@ mod unknown_source_tests {
             Destination::single_input(&sender.public(), "lxmf", &["delivery"]).unwrap();
         let (data, mut pairs) = under_test_pair(&me, my_lxmf.hash, sender_lxmf.hash, &wire);
 
-        // Ключевое условие сцены: таблица путей ПУСТА — визитка отправителя
-        // ещё не доехала.
+        // The key condition of the scene: the path table is EMPTY, the sender's card
+        // has not arrived yet.
         let out = handle_incoming_data_paired(
             Clock::real(),
             &data,
@@ -2623,13 +2623,13 @@ mod unknown_source_tests {
         );
     }
 
-    /// `GROUP-SIZE-CEILING-IS-SILENT` шаг 2: груз, собранный Resource'ом,
-    /// разбирается потолками НОСИТЕЛЯ.
+    /// `GROUP-SIZE-CEILING-IS-SILENT` step 2: a payload assembled by a Resource is
+    /// checked against the CARRIER's ceilings.
     ///
-    /// Рука берёт Welcome между двумя потолками и утверждает обе половины
-    /// разом: одиночный пакет его теряет (DoS-резист цел), а этот вход —
-    /// отдаёт байт-в-байт. Без второй половины первая читалась бы как
-    /// «потолок поднят везде», без первой — зелень ничего не различала бы.
+    /// The arm takes a Welcome between two ceilings and asserts both halves at once:
+    /// a single packet drops it (DoS resistance intact), while this entry point
+    /// passes it byte for byte. Without the second half the first would read as
+    /// 'ceiling raised everywhere'; without the first, the green result would tell nothing apart.
     #[test]
     fn resource_over_link_reads_a_welcome_past_the_single_packet_cap() {
         let sender = PrivateIdentity::generate();
@@ -2678,12 +2678,12 @@ mod unknown_source_tests {
         );
     }
 
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`, смежная половина того же правила.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`, the adjacent half of the same rule.
     ///
-    /// Link классический ⇒ Resource может прислать и тот, чью подпись
-    /// проверить нечем. Такое письмо доезжало наверх обычным исходом, но с
-    /// телом, срезанным SEC-5: пользователь видел ПУСТОЙ ПУЗЫРЬ, а само
-    /// сообщение исчезало — повторов у Resource-плеча нет.
+    /// The Link is classic ⇒ a Resource can also deliver one from someone whose signature
+    /// cannot be checked. Such a letter used to come up as an ordinary outcome, but with a
+    /// body stripped by SEC-5: the user saw an EMPTY BUBBLE, and the message itself
+    /// disappeared — the Resource arm has no retries.
     #[test]
     fn resource_over_link_from_an_unknown_sender_is_held_not_shown_empty() {
         let sender = PrivateIdentity::generate();
@@ -2692,7 +2692,7 @@ mod unknown_source_tests {
         let store = min_store::Store::open_in_memory().unwrap();
         let raw = min_lxmf::build(&sender, my_lxmf.hash, 1700.0, b"the body you must not show");
 
-        // Таблица путей пуста — отправителя не знаем вовсе.
+        // The path table is empty — we do not know the sender at all.
         let out = ingest_link_lxmf(
             Clock::real(),
             &raw,
@@ -2725,12 +2725,12 @@ mod unknown_source_tests {
 
 #[cfg(test)]
 mod proof_after_verify_tests {
-    //! `PROOF-SENT-BEFORE-SIGNATURE-CHECK`. Транспортный proof уходил сразу
-    //! после `min_crypto::decrypt` — то есть до `min_lxmf::parse` и до
-    //! проверки подписи. Расшифровка знакомством не является: наш
-    //! core-публичный ключ едет в каждой визитке, поэтому запечатать нам может
-    //! кто угодно, кто слышал одну, и получить в ответ подтверждение приёма.
-    //! У RNS решение о proof'е принимает `proof_strategy` адресата, дефолт —
+    //! `PROOF-SENT-BEFORE-SIGNATURE-CHECK`. The transport proof was sent right
+    //! after `min_crypto::decrypt`, that is, before `min_lxmf::parse` and before
+    //! the signature check. Decryption by acquaintance is not that: our
+    //! core public key travels in every profile card, so anyone who has heard one
+    //! can seal to us and get a delivery receipt back.
+    //! In RNS the proof decision belongs to the addressee's `proof_strategy`; the default
     //! `PROVE_NONE` (`Destination.py:160`).
     use super::*;
     use min_identity::{Destination, PrivateIdentity};
@@ -2756,8 +2756,8 @@ mod proof_after_verify_tests {
             b"s",
         );
         let mut table = PathTable::new();
-        // Отправитель известен и PQ-привязан — гейт удержания A5 к нему не
-        // применяется, значит вопрос решает ровно подпись.
+        // The sender is known and PQ-bound — the A5 hold gate does not apply to them,
+        // so the signature alone decides the question.
         assert!(table.record(&announce, sender.public()));
         assert!(table.get(&sender_dest.hash).unwrap().is_pq_bound());
         Scene {
@@ -2789,8 +2789,8 @@ mod proof_after_verify_tests {
         )
     }
 
-    /// Положительный контроль сцены: настоящее сообщение proof получает.
-    /// Без него «нет proof'а» ниже читалось бы как сломанный приём вообще.
+    /// Positive control of the scene: a genuine message does get a proof.
+    /// Without it, 'no proof' below would read as receive being broken altogether.
     #[test]
     fn verified_message_still_gets_its_proofs() {
         let s = scene();
@@ -2803,8 +2803,8 @@ mod proof_after_verify_tests {
         assert!(!out.proofs.is_empty(), "принятому сообщению proof уходит");
     }
 
-    /// Кто угодно, кто слышал нашу визитку, может запечатать нам мусор.
-    /// Разобрать его как LXMF нельзя — и подтверждать приём тоже нельзя.
+    /// Anyone who has heard our card can seal junk to us.
+    /// It cannot be parsed as LXMF — and a receipt cannot be sent for it either.
     #[test]
     fn undecodable_payload_gets_no_proof() {
         let s = scene();
@@ -2816,9 +2816,9 @@ mod proof_after_verify_tests {
         );
     }
 
-    /// Самая острая рука: отправитель ИЗВЕСТЕН и привязан, поэтому гейт
-    /// удержания A5 его пропускает, а подпись не сходится. До фикса такому
-    /// пакету уходил транспортный proof.
+    /// The sharpest arm: the sender is KNOWN and bound, so the A5 hold gate lets it through,
+    /// and the signature does not match. Before the fix such a packet got a transport
+    /// proof.
     #[test]
     fn known_sender_with_broken_signature_gets_no_proof() {
         let s = scene();
@@ -2895,11 +2895,11 @@ mod group_catchup_meta_tests {
 
 #[cfg(test)]
 mod channel_post_tests {
-    //! MSGR-CHANNEL C-S2 — регрессия: channel-post НЕ должен попадать в
-    //! inbox subscriber'а (это roster-история, не DM). До фикса handlers.rs
-    //! is_meta_msg-чека был дубликат: ChannelPostReceived эмитился +
-    //! inbox_insert тоже срабатывал ⇒ subscriber видел пост И в roster-view,
-    //! И в DM-thread с owner'ом.
+    //! MSGR-CHANNEL C-S2 regression: a channel-post must NOT land in the subscriber's
+    //! inbox (it is roster history, not a DM). Before the fix the `is_meta_msg` check in
+    //! handlers.rs was duplicated: ChannelPostReceived was emitted and
+    //! inbox_insert also fired ⇒ the subscriber saw the post BOTH in the roster view
+    //! AND in the DM thread with the owner.
     use super::*;
     use min_identity::{Destination, PrivateIdentity};
     use min_packet::AnnouncePacket;
@@ -2933,11 +2933,11 @@ mod channel_post_tests {
             .unwrap();
         let rid_hex = hex::encode(rid);
 
-        // Bob's PathTable знает Alice (нужен для verify-ветки).
+        // Bob's PathTable knows Alice (needed for the verify branch).
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
 
-        // Alice кодирует channel-post → Bob (DataPacket).
+        // Alice encodes a channel-post → Bob (DataPacket).
         let raw =
             min_lxmf::build_channel_post(&alice, bob_lxmf.hash, 1.0, b"hello channel", &rid_hex);
         let (data, mut pairs) = under_test_pair(
@@ -2961,7 +2961,7 @@ mod channel_post_tests {
             Some(&mut pairs),
         );
 
-        // outcome.lxmf.channel_id == Some — это channel-post.
+        // outcome.lxmf.channel_id == Some — this is a channel-post.
         let lxmf = outcome.lxmf.expect("lxmf разобран");
         assert_eq!(
             lxmf.channel_id.as_deref(),
@@ -2970,7 +2970,7 @@ mod channel_post_tests {
         );
         assert!(lxmf.verified, "Alice known via PathTable → verified");
 
-        // Главный инвариант: inbox пуст (channel-post НЕ как DM).
+        // Main invariant: the inbox is empty (the channel-post is NOT stored as a DM).
         let inbox = store.inbox_list(10).unwrap();
         assert!(
             inbox.is_empty(),
@@ -2981,8 +2981,8 @@ mod channel_post_tests {
 
     #[test]
     fn regular_dm_still_inserted_after_fix() {
-        // Регрессия другой стороны: фикс is_channel_post НЕ ломает обычный
-        // путь — DM без channel_id всё ещё пишется в inbox.
+        // Regression on the other side: the is_channel_post fix must NOT break the
+        // ordinary path — a DM without channel_id is still written to the inbox.
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
@@ -3016,9 +3016,9 @@ mod channel_post_tests {
         assert_eq!(inbox[0].content, b"normal dm");
     }
 
-    /// SCRSEC-2 FT-net3 bug-3: screen-policy (`min:noss`) — пустой meta-LXMF.
-    /// Должен пройти как outcome (node.rs эмитит ScreenPolicyReceived), но НЕ
-    /// попасть в inbox — иначе пустая строка на каждый chat-open/флип.
+    /// SCRSEC-2 FT-net3 bug-3: screen policy (`min:noss`) — an empty meta LXMF.
+    /// It must pass as an outcome (node.rs emits ScreenPolicyReceived), but NOT
+    /// land in the inbox — otherwise an empty line on every chat open or flip.
     #[test]
     fn screen_policy_not_inserted_into_inbox() {
         let alice = PrivateIdentity::generate();
@@ -3029,8 +3029,8 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
 
-        // FWD-POLICY (единица 15): политика чата едет ОДНИМ пакетом с обоими
-        // флагами — проверяем именно его, а не старую однофлаговую форму.
+        // FWD-POLICY (unit 15): the chat policy travels in ONE packet with both
+        // flags — we check exactly that form, not the old single-flag one.
         let raw = min_lxmf::build_screen_policy(&alice, bob_lxmf.hash, 1.0, true, true);
         let (data, mut pairs) = under_test_pair(
             &bob,
@@ -3068,8 +3068,8 @@ mod channel_post_tests {
         );
     }
 
-    /// SCRSEC-2 FT-net3 bug-3: screenshot-notify (`min:ss_taken`) — тот же
-    /// инвариант (пустой meta-LXMF не засоряет inbox).
+    /// SCRSEC-2 FT-net3 bug-3: screenshot notify (`min:ss_taken`) — the same
+    /// invariant (an empty meta LXMF does not clutter the inbox).
     #[test]
     fn screenshot_taken_not_inserted_into_inbox() {
         let alice = PrivateIdentity::generate();
@@ -3112,7 +3112,7 @@ mod channel_post_tests {
     }
 
     /// GROUP-ROLES FT-net regression (v11): signed `min:member_block`
-    /// (admin-block fan-out, пустой meta-LXMF) не попадает в inbox.
+    /// (admin-block fan-out, an empty meta LXMF) does not land in the inbox.
     #[test]
     fn member_block_not_inserted_into_inbox() {
         let alice = PrivateIdentity::generate();
@@ -3161,9 +3161,9 @@ mod channel_post_tests {
         );
     }
 
-    /// FT-net4 bug-2/7: verified DM при locked-Store (DEK свёрнут, фон) +
-    /// фоновая доставка ON ⇒ `inbox_insert` даёт `Err(Locked)`, сообщение
-    /// уходит в sealed spool (НЕ drop), inbox остаётся пуст до unlock.
+    /// FT-net4 bug-2/7: a verified DM with a locked Store (DEK collapsed, background) +
+    /// background delivery ON ⇒ `inbox_insert` gives `Err(Locked)`, the message
+    /// goes into the sealed spool (NOT dropped), and the inbox stays empty until unlock.
     #[test]
     fn locked_inbound_spooled_when_background_on() {
         let alice = PrivateIdentity::generate();
@@ -3206,8 +3206,8 @@ mod channel_post_tests {
             1,
             "Locked + bg ON ⇒ сообщение в spool"
         );
-        // M4: spooled_sender = delivery-dest отправителя ⇒ node.rs эмитит
-        // контент-less BackgroundMessageSpooled (FGS-нотиф пока свёрнуто).
+        // M4: spooled_sender = the sender's delivery-dest ⇒ node.rs emits a
+        // content-less BackgroundMessageSpooled (the FGS notification is still collapsed).
         let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
         assert_eq!(
             outcome.spooled_sender,
@@ -3216,17 +3216,17 @@ mod channel_post_tests {
         );
     }
 
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: то же сообщение, доехавшее
-    /// дважды (прямая доставка + офлайн-конверт с propagation-ноды поверх
-    /// неё), даёт РОВНО ОДНУ строку в inbox'е — и второй раз честно
-    /// сообщает об этом флагом `duplicate`.
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: the same message arriving
+    /// twice (direct delivery + an offline envelope from a propagation node on top
+    /// of it) gives EXACTLY ONE row in the inbox — and the second time honestly
+    /// reports this with the `duplicate` flag.
     ///
-    /// **Вторая половина важнее первой:** дубль всё равно возвращается как
-    /// `Some(outcome)` с `verified = true`. Ровно на этом стоит подтверждение
-    /// приёма (`ingest_secure_app_body` кладёт `pending_acks` по
-    /// `is_body && verified`), а без ACK'а отправитель не отличил бы дубль от
-    /// потери и слал бы повтор до самого TTL очереди — то есть «дедуп»
-    /// превратился бы в вечный шторм.
+    /// **The second half matters more than the first:** the duplicate is still returned
+    /// as `Some(outcome)` with `verified = true`. That is exactly what the receipt rests on
+    /// (`ingest_secure_app_body` queues `pending_acks` by `is_body && verified`), and without
+    /// an ACK the sender could not tell a duplicate from a loss and would keep resending
+    /// until the queue's TTL: 'dedup' would turn into
+    /// an eternal storm.
     #[test]
     fn duplicate_inbound_inserts_once_but_still_acks() {
         let alice = PrivateIdentity::generate();
@@ -3237,9 +3237,9 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
 
-        // Байт-идентичная копия — ровно то, что делает повтор delivery-тика и
-        // офлайн-конверт: тот же билдер, тот же зафиксированный wire-ts,
-        // Ed25519 детерминирован.
+        // A byte-identical copy is exactly what the delivery-tick repeat and
+        // the offline envelope do: the same builder, the same fixed wire-ts,
+        // Ed25519 is deterministic.
         let raw = min_lxmf::build_with_attachments(
             &alice,
             bob_lxmf.hash,
@@ -3270,9 +3270,9 @@ mod channel_post_tests {
         );
     }
 
-    /// Контрфакт к тесту выше: РАЗНЫЕ сообщения от того же пира дедуп не
-    /// трогает. Без него «дедуп» мог бы схлопывать переписку целиком, и
-    /// первый тест это бы не заметил.
+    /// Counter-check to the test above: DIFFERENT messages from the same peer are not
+    /// touched by dedup. Without it, 'dedup' could collapse the whole correspondence,
+    /// and the first test would not notice.
     #[test]
     fn distinct_messages_from_same_peer_both_land() {
         let alice = PrivateIdentity::generate();
@@ -3304,13 +3304,13 @@ mod channel_post_tests {
         assert_eq!(store.inbox_list(10).unwrap().len(), 2);
     }
 
-    /// `UX-D-3-resource-via-relay`: крупное вложение, приехавшее Resource'ом
-    /// от пира за ретрансляторами, помечается `via_relay` — как и текст от
-    /// того же пира. Раньше флаг ставил только одиночный пакет, и одна и та же
-    /// переписка выглядела «через релей» ровно до первого вложения.
+    /// `UX-D-3-resource-via-relay`: a large attachment that came by Resource from a peer
+    /// behind relays is marked `via_relay`, just like the text from the same peer. Previously
+    /// only a single packet set the flag, so the same correspondence looked 'via relay' right
+    /// up to the first attachment.
     ///
-    /// Расстояние берётся из path-table (`hops` announce отправителя) —
-    /// собранный Resource'ом груз своего hop-счётчика не имеет.
+    /// The distance is taken from the path table (the `hops` of the sender's announce),
+    /// since a payload assembled by a Resource has no hop counter of its own.
     #[test]
     fn resource_lxmf_from_relayed_peer_is_marked_via_relay() {
         let alice = PrivateIdentity::generate();
@@ -3352,9 +3352,9 @@ mod channel_post_tests {
         );
     }
 
-    /// Контрольная рука к тесту выше. Без неё «ставим `true` всегда» прошло бы
-    /// проверку: сосед в одном хопе — не релей, и иконка у него означала бы
-    /// ровно ничего.
+    /// A control arm for the test above. Without it, 'always set `true`' would pass
+    /// the check: a neighbour one hop away is not a relay, and the icon would mean
+    /// nothing at all for it.
     #[test]
     fn resource_lxmf_from_direct_neighbour_is_not_via_relay() {
         let alice = PrivateIdentity::generate();
@@ -3363,7 +3363,7 @@ mod channel_post_tests {
 
         let store = min_store::Store::open_in_memory().unwrap();
         let mut table = PathTable::new();
-        // `make_announce` даёт `hops = 0` — пир услышан напрямую.
+        // `make_announce` gives `hops = 0` — the peer was heard directly.
         table.record(&make_announce(&alice), alice.public());
 
         let raw = min_lxmf::build_with_attachments(
@@ -3391,11 +3391,11 @@ mod channel_post_tests {
         assert!(!out.via_relay, "прямой сосед — не через релей");
     }
 
-    /// FT-net4 bug-2/7 (Resource-over-Link follow-up): крупное вложение,
-    /// пришедшее по Resource-over-Link (`ingest_link_lxmf`), при locked-DEK
-    /// (фон) + toggle ON уходит в sealed spool (НЕ drop) и сигналит
-    /// `spooled_sender` ⇒ node.rs шлёт `BackgroundMessageSpooled`. Закрывает
-    /// последний residual трека attachment-spool (раньше этот путь дропал).
+    /// FT-net4 bug-2/7 (Resource-over-Link follow-up): a large attachment that arrived
+    /// over Resource-over-Link (`ingest_link_lxmf`) with a locked DEK (background) +
+    /// toggle ON goes into the sealed spool (NOT dropped) and signals
+    /// `spooled_sender` ⇒ node.rs sends `BackgroundMessageSpooled`. Closes the
+    /// last residual of the attachment-spool track (this path used to drop).
     #[test]
     fn resource_lxmf_attachment_spooled_when_locked_bg_on() {
         let alice = PrivateIdentity::generate();
@@ -3407,8 +3407,8 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
 
-        // raw signed-LXMF с картинкой — тело Resource-over-Link (уже Link/
-        // Resource-decrypted, БЕЗ identity-encrypt'а, как в проде).
+        // raw signed LXMF with a picture — the body of Resource-over-Link (already
+        // Link/Resource-decrypted, WITHOUT identity-encrypt, as in production).
         let img = vec![0x89u8; 4096];
         let raw = min_lxmf::build_with_attachments(
             &alice,
@@ -3440,9 +3440,9 @@ mod channel_post_tests {
         );
     }
 
-    /// FT-net4 bug-2/7: тот же сценарий, но фоновая доставка OFF ⇒ текущий
-    /// hard-drop (spool пуст). Red-line максимальной паранойи: ноль in-flight
-    /// буфера на диске ценой потери фоновых сообщений.
+    /// FT-net4 bug-2/7: the same scenario, but background delivery OFF ⇒ the current
+    /// hard drop (the spool stays empty). Red line of maximum paranoia: zero in-flight
+    /// buffer on disk at the cost of losing background messages.
     #[test]
     fn locked_inbound_dropped_when_background_off() {
         let alice = PrivateIdentity::generate();
@@ -3483,11 +3483,11 @@ mod channel_post_tests {
         );
     }
 
-    /// FT-net4 bug-2/7 regression: group-meta (kp_req, empty content) при
-    /// locked-Store + bg ON НЕ должен попадать в spool (SpoolRecord не несёт
-    /// group-поля) И НЕ подавлять out.lxmf — иначе node.rs пропустил бы
-    /// `handle_incoming_group_meta` (гейт `if let Some(lxmf)`), сломав
-    /// MLS-handshake в фоне + всплыл бы пустой LxmfReceived на drain.
+    /// FT-net4 bug-2/7 regression: group-meta (kp_req, empty content) with a
+    /// locked Store + bg ON must NOT go into the spool (SpoolRecord does not carry
+    /// group fields) AND must NOT suppress out.lxmf — otherwise node.rs would skip
+    /// `handle_incoming_group_meta` (the `if let Some(lxmf)` gate), breaking the
+    /// MLS handshake in the background, and an empty LxmfReceived would pop up on drain.
     #[test]
     fn locked_group_meta_not_spooled_outcome_preserved() {
         let alice = PrivateIdentity::generate();
@@ -3536,10 +3536,10 @@ mod channel_post_tests {
         );
     }
 
-    /// FT-net4 bug-2/7 follow-up: opportunistic DM с inline-вложением при
-    /// locked-Store + bg ON ТЕПЕРЬ спулится (`SpoolRecord` v2 несёт image/files)
-    /// ⇒ drain восстановит фото. out.lxmf подавлен (как text-DM);
-    /// `BackgroundMessageSpooled` эмитит drain на unlock.
+    /// FT-net4 bug-2/7 follow-up: an opportunistic DM with an inline attachment under
+    /// a locked Store + bg ON NOW spools (`SpoolRecord` v2 carries image/files)
+    /// ⇒ drain restores the photo. out.lxmf is suppressed (as for a text DM);
+    /// `BackgroundMessageSpooled` is emitted by drain on unlock.
     #[test]
     fn locked_inline_attachment_spooled() {
         let alice = PrivateIdentity::generate();
@@ -3550,7 +3550,7 @@ mod channel_post_tests {
         let mut table = PathTable::new();
         table.record(&make_announce(&alice), alice.public());
 
-        // Маленькое вложение ⇒ opportunistic plain DataPacket (доходит сюда).
+        // A small attachment ⇒ opportunistic plain DataPacket (it arrives here).
         let raw = min_lxmf::build_with_attachments(
             &alice,
             bob_lxmf.hash,
@@ -3686,10 +3686,10 @@ mod channel_post_tests {
 #[cfg(test)]
 mod link_context_tests {
     //! G7 LINK_IDENTIFY + G8 REQUEST/RESPONSE receiver-side arms:
-    //! build packet с правильным контекстом, скармливаем
-    //! `handle_incoming_link_data` поверх LinkRegistry с известным
-    //! session-key — проверяем поведение arm'а (G7 = слот+outcome;
-    //! G8 v1 = scope-cut log-and-drop, без mutation).
+    //! build a packet with the right context, feed it to
+    //! `handle_incoming_link_data` over a LinkRegistry with a known
+    //! session key — check the behaviour of the arm (G7 = slot + outcome;
+    //! G8 v1 = scope-cut log-and-drop, without mutation).
     use super::*;
     use min_identity::PrivateIdentity;
     use std::time::Instant;
@@ -3704,7 +3704,7 @@ mod link_context_tests {
         key: [u8; 64],
         role: link_state::LinkRole,
     ) -> link_state::LinkSession {
-        // last_inbound в прошлом — чтобы тесты могли отличить refresh от no-op.
+        // last_inbound in the past — so the tests can tell a refresh from a no-op.
         let then = Instant::now() - std::time::Duration::from_secs(100);
         link_state::LinkSession {
             link_id,
@@ -3808,7 +3808,7 @@ mod link_context_tests {
         let mut registry = link_state::LinkRegistry::new();
         let _ = registry.insert(fresh_session(link_id, key));
 
-        // 100 байт мусора (PROOF_DATA_LEN=128, длина не сойдётся).
+        // 100 bytes of junk (PROOF_DATA_LEN=128, the length will not match).
         let garbage = vec![0xCDu8; 100];
         let pkt = encrypt_link_packet(
             link_id,
@@ -3833,10 +3833,10 @@ mod link_context_tests {
         assert_eq!(registry.verified_identity(&link_id), None);
     }
 
-    /// WIRE-CRYPTO-2 S4: строит входящий Link `DataPacket` через `seal_link`
-    /// (XChaCha20-Poly1305). `session_role` — роль СЕССИИ в registry (= «мы»);
-    /// `handle_incoming_link_data` ждёт `expected_dir = session_role.rx_dir()`,
-    /// поэтому пакет, как пришедший от ПИРА, печатается тем же dir.
+    /// WIRE-CRYPTO-2 S4: builds an incoming Link `DataPacket` via `seal_link`
+    /// (XChaCha20-Poly1305). `session_role` is the SESSION role in the registry (= 'us');
+    /// `handle_incoming_link_data` expects `expected_dir = session_role.rx_dir()`,
+    /// so the packet, as if arriving from the PEER, is stamped with the same dir.
     fn encrypt_link_packet(
         link_id: [u8; 16],
         key: &[u8; 64],
@@ -3881,8 +3881,8 @@ mod link_context_tests {
         assert_eq!(outcome.unknown_context, None);
     }
 
-    /// ANNOUNCE-A3b: запрос бандла доезжает до node_loop'а вместе с адресом,
-    /// который просят, — решение «наш ли это адрес» принимается выше.
+    /// ANNOUNCE-A3b: the bundle request reaches node_loop together with the address
+    /// being asked for — the decision 'is this our address' is made above.
     #[test]
     fn pq_bundle_request_arm_surfaces_wanted_address() {
         let link_id = [0xB1u8; 16];
@@ -3929,7 +3929,7 @@ mod link_context_tests {
             ))
         );
 
-        // Битый payload того же контекста — тихий drop, Link жив.
+        // A corrupted payload of the same context — a silent drop, the Link stays alive.
         let bad = encrypt_link_packet(
             link_id,
             &key,
@@ -3984,7 +3984,7 @@ mod link_context_tests {
 
     #[test]
     fn keepalive_probe_on_responder_echoes_reply_and_refreshes() {
-        // RNS-2: responder на probe 0xFF — note_inbound + keepalive_reply.
+        // RNS-2: responder on probe 0xFF — note_inbound + keepalive_reply.
         let link_id = [0xD1u8; 16];
         let key = [0xD2u8; 64];
         let mut registry = link_state::LinkRegistry::new();
@@ -4026,7 +4026,7 @@ mod link_context_tests {
 
     #[test]
     fn lrrtt_records_link_rtt() {
-        // RNS-C2-S3b: валидный LRRTT-пакет → registry.rtt заполнен, link жив.
+        // RNS-C2-S3b: a valid LRRTT packet → registry.rtt is filled, the link is alive.
         let link_id = [0xE1u8; 16];
         let key = [0xE2u8; 64];
         let mut registry = link_state::LinkRegistry::new();
@@ -4068,8 +4068,8 @@ mod link_context_tests {
 
     #[test]
     fn lrrtt_bad_decode_keeps_link() {
-        // RNS-C2-S3b: кривой LRRTT-payload (не msgpack f64) → rtt остаётся
-        // None, но линк ЖИВ (ignore + keep-link, не teardown).
+        // RNS-C2-S3b: a malformed LRRTT payload (not msgpack f64) → rtt stays
+        // None, but the link is ALIVE (ignore + keep-link, not teardown).
         let link_id = [0xE3u8; 16];
         let key = [0xE4u8; 64];
         let mut registry = link_state::LinkRegistry::new();
@@ -4106,8 +4106,8 @@ mod link_context_tests {
 
     #[test]
     fn keepalive_reply_on_initiator_refreshes_no_echo() {
-        // RNS-2: initiator на reply 0xFE — note_inbound, БЕЗ нового echo
-        // (иначе бесконечный пинг-понг).
+        // RNS-2: initiator on reply 0xFE — note_inbound, WITHOUT a new echo
+        // (otherwise an endless ping-pong).
         let link_id = [0xD3u8; 16];
         let key = [0xD4u8; 64];
         let mut registry = link_state::LinkRegistry::new();
@@ -4153,8 +4153,8 @@ mod link_context_tests {
 
     #[test]
     fn keepalive_probe_on_initiator_ignored_no_refresh() {
-        // Mirror Link.py:974: initiator НЕ считает чужой probe признаком
-        // живости и не отвечает.
+        // Mirror Link.py:974: the initiator does NOT count a foreign probe as a sign
+        // of life and does not reply.
         let link_id = [0xD5u8; 16];
         let key = [0xD6u8; 64];
         let mut registry = link_state::LinkRegistry::new();
@@ -4193,8 +4193,8 @@ mod link_context_tests {
 
     #[test]
     fn g8_request_decoded_logged_no_state_mutation() {
-        // G8 v1 scope-cut: REQUEST arm decode + trace + drop, без mutation.
-        // Тест ловит регрессии «крэш на REQUEST» и «outcome populated».
+        // G8 v1 scope-cut: REQUEST arm decode + trace + drop, without mutation.
+        // The test catches regressions 'crash on REQUEST' and 'outcome populated'.
         let link_id = [0x77u8; 16];
         let key = [0x88u8; 64];
         let mut registry = link_state::LinkRegistry::new();
@@ -4224,9 +4224,9 @@ mod link_context_tests {
             &no_stamp_gate(),
         );
 
-        // `PKT-F10d` G1: раньше здесь стояло `outcome == default` («G8 v1 не
-        // мутирует исход, потребителя нет»). Потребитель появился —
-        // propagation-синк, — и REQUEST обязан доехать до `node_loop`.
+        // `PKT-F10d` G1: previously this held `outcome == default` ('G8 v1 does not
+        // mutate the outcome, there is no consumer'). A consumer appeared —
+        // the propagation sync — and the REQUEST must reach `node_loop`.
         let (out_link, request_id, out_req) = outcome
             .request
             .expect("REQUEST должен доехать до node_loop");
@@ -4287,7 +4287,7 @@ mod link_context_tests {
         let mut registry = link_state::LinkRegistry::new();
         let _ = registry.insert(fresh_session(link_id, key));
 
-        // 5 байт мусора — не msgpack-array-3.
+        // 5 bytes of junk — not a msgpack array-3.
         let pkt = encrypt_link_packet(
             link_id,
             &key,
@@ -4311,15 +4311,15 @@ mod link_context_tests {
 
 #[cfg(test)]
 mod warm_up_tests {
-    //! ANNOUNCE-A2: путь к пиру должен переживать рестарт независимо от того,
-    //! получен ли уже его PQ-бандл. До A2 warm-up умел читать только hybrid
-    //! (2016B) и на core-only записи молча терял путь.
+    //! ANNOUNCE-A2: the path to a peer must survive a restart regardless of whether
+    //! its PQ bundle has already been received. Before A2, warm-up could only read hybrid
+    //! (2016 B) and silently lost the path on core-only entries.
     use super::*;
     use min_identity::Destination;
     use min_store::known_dest::KnownDest;
 
-    /// Записать в `known_destinations` строку о пире, про которого известны
-    /// только core-ключи (PQ-бандл ещё не запрашивали).
+    /// Write to `known_destinations` a row about a peer for which only
+    /// the core keys are known (the PQ bundle has not been requested yet).
     fn seed_core_only(
         store: &min_store::Store,
         clock: Clock,
@@ -4341,7 +4341,7 @@ mod warm_up_tests {
         dest
     }
 
-    /// Гейт A2: рестарт с core-only записью НЕ теряет путь.
+    /// A2 gate: a restart with a core-only entry does NOT lose the path.
     #[test]
     fn warm_up_restores_path_from_core_only_record() {
         let clock = Clock::real();
@@ -4357,18 +4357,18 @@ mod warm_up_tests {
             .expect("путь поднят из core-only записи");
         assert_eq!(entry.hops, 3);
         assert_eq!(entry.transport_id, Some([0x42; ADDRESS_LEN]));
-        // Ключи те же ⇒ classic-путь (шифрование к пиру, verify подписи) готов.
+        // The keys match ⇒ the classic path (encryption to the peer, signature check) is ready.
         assert_eq!(entry.public_identity.to_bytes(), peer.public().to_bytes());
-        // PQ-ключа нет, и таблица про это честно говорит — это вход для A4.
+        // There is no PQ key, and the table says so honestly — this is the input for A4.
         assert!(!entry.is_pq_bound());
-        // Адрес по такой identity не восстанавливается: он коммитит к ML-DSA
-        // pub, которого у нас нет. Ключ таблицы — адрес из announce, не hash().
+        // The address cannot be recovered from such an identity: it commits to an ML-DSA
+        // pub key that we do not have. The table key is the address from the announce, not hash().
         assert_eq!(entry.identity_hash(), None);
         assert_ne!(entry.public_identity.hash(), dest.identity_hash);
     }
 
-    /// Регрессия: bound-запись по-прежнему поднимается как bound, и её адрес
-    /// пересчитывается из identity (S8c).
+    /// Regression: a bound entry is still brought up as bound, and its address
+    /// is recomputed from the identity (S8c).
     #[test]
     fn warm_up_restores_bound_record_as_bound() {
         let clock = Clock::real();
@@ -4397,8 +4397,8 @@ mod warm_up_tests {
 
 #[cfg(test)]
 mod path_admission_tests {
-    //! Правила приёма пути, которых у нас не было, а у RNS они стоят в одном
-    //! условии с записью в таблицу (`Transport.py:1731-1740`).
+    //! Path-acceptance rules we did not have, while RNS has them in one
+    //! condition with the table write (`Transport.py:1731-1740`).
     use super::*;
     use min_identity::Destination;
     use min_packet::AnnouncePacket;
@@ -4411,11 +4411,11 @@ mod path_admission_tests {
         (a, dest)
     }
 
-    /// `PATH-RECORD-HAS-NO-HOPS-CEILING`: релей дропал на `MAX_HOPS`, а приём
-    /// пути писал запись при любом `hops` до 255 — защита была одна.
+    /// `PATH-RECORD-HAS-NO-HOPS-CEILING`: the relay dropped at `MAX_HOPS`, while path
+    /// acceptance wrote the entry for any `hops` up to 255 — there was only one defence.
     ///
-    /// Контрфакт на той же сцене (`hops` ровно по потолку) проходит, значит
-    /// красное — про потолок, а не про сломанный приём.
+    /// A counter-check on the same scene (`hops` exactly at the ceiling) passes, so the red
+    /// is about the ceiling, not about broken acceptance.
     #[test]
     fn announce_beyond_the_hop_ceiling_is_not_recorded() {
         let clock = Clock::real();
@@ -4444,16 +4444,16 @@ mod path_admission_tests {
         assert!(table.get(&at_dest.hash).is_some());
     }
 
-    /// `PATH-WARMUP-UNORDERED-OVER-CAP`: когда строк на диске больше
-    /// RAM-потолка, старт обязан оставить САМЫЕ СВЕЖИЕ, а не произвольные.
-    /// До фикса всем записям ставился один и тот же `last_seen`, и
-    /// `min_by_key` выбирал среди равных по порядку обхода `HashMap`.
+    /// `PATH-WARMUP-UNORDERED-OVER-CAP`: when there are more rows on disk than the RAM
+    /// ceiling, startup must keep the MOST RECENT ones, not arbitrary ones.
+    /// Before the fix every entry got the same `last_seen`, and
+    /// `min_by_key` picked among equals by the `HashMap` iteration order.
     #[test]
     fn warm_up_over_cap_keeps_the_freshest_paths() {
         let clock = Clock::real();
         let store = min_store::Store::open_in_memory().unwrap();
         let now_ms = clock.unix_ms_i64();
-        // 6 записей, возраст различается минутами; RAM-потолок — 4.
+        // 6 entries, ages differ by minutes; the RAM ceiling is 4.
         let mut dests = Vec::new();
         for i in 0..6u8 {
             let peer = PrivateIdentity::generate();
@@ -4465,7 +4465,7 @@ mod path_admission_tests {
                     identity_pub: core_only.stored_bytes(),
                     next_hop: None,
                     hops: i,
-                    // i = 0 самая старая, i = 5 самая свежая.
+                    // i = 0 is the oldest, i = 5 is the freshest.
                     last_seen_ms: now_ms - (6 - i as i64) * 60_000,
                     prekey: None,
                 })
@@ -4494,8 +4494,8 @@ mod path_admission_tests {
         }
     }
 
-    /// `KNOWN-DEST-NEVER-PURGED`: просроченная строка теперь не только
-    /// пропускается при чтении, но и уходит с диска.
+    /// `KNOWN-DEST-NEVER-PURGED`: an expired row is now not only
+    /// skipped on read, but also removed from disk.
     #[test]
     fn warm_up_prunes_expired_rows_from_disk() {
         let clock = Clock::real();
@@ -4536,17 +4536,17 @@ mod path_admission_tests {
 
 #[cfg(test)]
 mod slim_announce_tests {
-    //! ANNOUNCE-A5: приём слим-визитки. Проверяется не кодек (он в min-packet),
-    //! а **решение узла**: чем он проверяет адрес и что делает, когда проверить
-    //! нечем.
+    //! ANNOUNCE-A5: receiving slim profile cards. The codec is not checked (it lives in
+    //! min-packet), but the **node's decision**: how it checks the address and what it does when
+    //! there is nothing to check it with.
     use super::*;
     use min_identity::Destination;
     use min_packet::AnnouncePacket;
     use min_store::known_dest::KnownDest;
 
-    /// Собрать визитку, называющую ЧУЖОЙ адрес, и честно подписать её своим
-    /// ключом. Ровно то, что после слима может сделать кто угодно: адрес в
-    /// визитке больше не пересчитывается из её же содержимого.
+    /// Build a card naming a FOREIGN address and honestly sign it with our own
+    /// key. Exactly what anyone can do after slimming: the address in the card is no longer
+    /// recomputed from its own contents.
     fn forge_announce_for(attacker: &PrivateIdentity, victim_dest: &Destination) -> AnnouncePacket {
         let attacker_dest =
             Destination::single_input(&attacker.public(), "lxmf", &["delivery"]).unwrap();
@@ -4560,19 +4560,19 @@ mod slim_announce_tests {
         forged.name_hash = victim_dest.name_hash;
         forged.hops = 1;
         forged.transport_id = Some([0xEE; ADDRESS_LEN]);
-        // Переподписываем — иначе тест ловил бы битую подпись, а не адрес.
+        // Re-sign — otherwise the test would catch a broken signature, not the address.
         let rebuilt = AnnouncePacket::build(attacker, victim_dest, forged.random_hash, b"");
         forged.signature = rebuilt.signature;
         forged
     }
 
-    /// **Гейт A5.** Путь пира, чей PQ-бандл уже подтянут, перехватить нельзя:
-    /// адрес пересчитывается из core-ключей визитки и ИЗВЕСТНОГО ML-DSA-ключа,
-    /// и с чужими core-ключами не сходится.
+    /// **The A5 gate.** The path of a peer whose PQ bundle has already been fetched cannot be
+    /// intercepted: the address is recomputed from the card's core keys and the KNOWN ML-DSA key,
+    /// and does not match with foreign core keys.
     ///
-    /// Если этот тест начнёт падать — слим-announce перестал защищать
-    /// известные пути, то есть любой сосед сможет молча увести на себя трафик
-    /// к проверенному контакту.
+    /// If this test starts failing, the slim announce has stopped protecting
+    /// known paths, which means any neighbour could silently divert traffic to itself
+    /// toward a verified contact.
     #[test]
     fn known_peer_path_survives_forged_announce() {
         let clock = Clock::real();
@@ -4582,7 +4582,7 @@ mod slim_announce_tests {
         let victim_dest =
             Destination::single_input(&victim.public(), "lxmf", &["delivery"]).unwrap();
 
-        // Бандл жертвы уже подтянут (A3b/A4) — на диске bound-запись.
+        // The victim's bundle has already been fetched (A3b/A4) — a bound entry is on disk.
         store
             .known_dest_upsert(&KnownDest {
                 dest_hash: victim_dest.hash,
@@ -4597,8 +4597,8 @@ mod slim_announce_tests {
         warm_up_path_table(clock, &store, &mut table);
 
         let forged = forge_announce_for(&attacker, &victim_dest);
-        // Санити: подпись у подделки безупречна — отвергнуть её может только
-        // адресная привязка.
+        // Sanity: the forgery's signature is flawless — only the address binding
+        // can reject it.
         assert!(forged.verify(None).is_ok());
 
         assert!(
@@ -4611,10 +4611,10 @@ mod slim_announce_tests {
         assert_eq!(entry.transport_id, None, "next_hop не уведён на атакующего");
     }
 
-    /// Обратная сторона той же монеты и **зафиксированная цена слима**: о
-    /// незнакомом адресе проверять нечего, визитка принимается как подсказка о
-    /// пути. Личность замкнёт PQ-бандл (A4), до тех пор запись core-only и
-    /// `identity_hash` наружу не отдаётся.
+    /// The other side of the same coin, and the **accepted cost of slimming**: for an
+    /// unknown address there is nothing to check, the card is accepted as a hint about the
+    /// path. Identity will close with the PQ bundle (A4); until then the entry is core-only
+    /// and `identity_hash` is not handed out.
     #[test]
     fn unknown_peer_announce_is_accepted_as_core_only_hint() {
         let clock = Clock::real();
@@ -4638,9 +4638,9 @@ mod slim_announce_tests {
         assert!(!row.is_pq_bound());
     }
 
-    /// Регрессия A2/A4 на живом пути приёма: визитка проверенного пира
-    /// освежает путь и **не понижает** его identity — иначе узел качал бы
-    /// 6.9 КБ бандла после каждого announce.
+    /// Regression A2/A4 on the live receive path: a verified peer's card
+    /// refreshes the path and does **not downgrade** its identity — otherwise the node would
+    /// fetch the 6.9 KB bundle after every announce.
     #[test]
     fn known_peer_announce_refreshes_path_without_losing_pq_key() {
         let clock = Clock::real();
@@ -4687,17 +4687,17 @@ mod slim_announce_tests {
         );
     }
 
-    /// `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`. Остаток закрытой
-    /// `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`: та закрыла КЛЮЧИ на обоих
-    /// носителях, а МАРШРУТ остался сменяемым. У пира, известного только по
-    /// core-ключу, `bound_identity` даёт `None` ⇒ адресная сверка в
-    /// `AnnouncePacket::verify` не выполняется вовсе, и визитка с чужими
-    /// core-ключами на тот же адрес доезжала до `known_dest_upsert` и
-    /// `PathTable::record_at`, переставляя `next_hop` на атакующего.
+    /// `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`. The remainder of the closed
+    /// `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`: that one closed the KEYS on both
+    /// carriers, but the ROUTE stayed replaceable. For a peer known only by its
+    /// core key, `bound_identity` gives `None` ⇒ the address check in
+    /// `AnnouncePacket::verify` is not run at all, and a card with foreign
+    /// core keys for the same address reached `known_dest_upsert` and
+    /// `PathTable::record_at`, moving `next_hop` onto the attacker.
     ///
-    /// Цена ровно та и не больше: ключи не подменяются (тест
-    /// `core_only_announce_never_rebinds_a_known_identity` в `min-path`),
-    /// поэтому это DoS-по-маршруту, а не подмена личности.
+    /// The cost is exactly that and no more: the keys are not substituted (test
+    /// `core_only_announce_never_rebinds_a_known_identity` in `min-path`),
+    /// so this is a route-DoS, not an identity substitution.
     #[test]
     fn core_only_peer_route_is_not_rebound_by_foreign_core_key() {
         let clock = Clock::real();
@@ -4707,8 +4707,8 @@ mod slim_announce_tests {
         let victim_dest =
             Destination::single_input(&victim.public(), "lxmf", &["delivery"]).unwrap();
 
-        // Сцена: пир известен ТОЛЬКО по core-ключу — PQ-бандл ещё не подтянут.
-        // Это штатное состояние после слима A5, а не редкий угол.
+        // Scene: the peer is known ONLY by its core key — the PQ bundle has not been fetched yet.
+        // This is the normal state after A5 slimming, not a rare corner.
         let mut honest = AnnouncePacket::build(
             &victim,
             &victim_dest,
@@ -4733,9 +4733,9 @@ mod slim_announce_tests {
             "предусловие: маршрут ведёт через честный релей"
         );
 
-        // Подделка: чужие core-ключи на тот же адрес, честная самоподпись,
-        // метка эмиссии ВЫШЕ честной — правило повторов её не отсеет, то есть
-        // отвергнуть её может только привязка ключа к адресу.
+        // Forgery: foreign core keys for the same address, an honest self-signature,
+        // an emission stamp ABOVE the honest one — the replay rule will not filter it out,
+        // so only the key-to-address binding can reject it.
         let forged = forge_announce_for(&attacker, &victim_dest);
         assert!(forged.verify(None).is_ok(), "подпись подделки безупречна");
         assert_eq!(
@@ -4770,15 +4770,15 @@ mod slim_announce_tests {
         );
     }
 
-    /// **Контрольная рука** к тесту выше. Штатный сценарий, ради которого
-    /// core-only визитке вообще разрешено трогать путь (`min-path/src/lib.rs`,
-    /// комментарий `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`): после слима A5
-    /// визитка ВСЕГДА core-only, значит для пира, чей бандл ещё не подтянут,
-    /// она — единственный источник маршрута. Пир переехал / сменил релей ⇒
-    /// `next_hop` обязан поехать за ним.
+    /// **Control arm** for the test above. The routine scenario for which a core-only card
+    /// is allowed to touch the path at all (`min-path/src/lib.rs`, comment
+    /// `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`): after A5 slimming a card is ALWAYS
+    /// core-only, so for a peer whose bundle has not been fetched it is the only source of
+    /// the route. The peer moved / changed relay ⇒ `next_hop` must follow it.
+    /// Without this arm, the green test above cannot tell 'the substitution was closed'
+    /// from 'route updating was switched off entirely'.
+    /// This arm tells the two apart.
     ///
-    /// Без этой руки зелёный тест выше не отличает «закрыли подмену» от
-    /// «выключили обновление пути вообще».
     #[test]
     fn core_only_peer_route_still_follows_its_own_next_announce() {
         let clock = Clock::real();
@@ -4800,7 +4800,7 @@ mod slim_announce_tests {
             "предусловие сцены: запись core-only"
         );
 
-        // Тот же пир, тот же core-ключ, метка эмиссии выше, ДРУГОЙ релей.
+        // The same peer, the same core key, an emission stamp above, a DIFFERENT relay.
         let mut moved =
             AnnouncePacket::build(&peer, &dest, crate::handlers::past_stamp(0x21), b"peer");
         moved.hops = 3;
@@ -4826,16 +4826,16 @@ mod slim_announce_tests {
         assert_eq!(row.hops, 3, "диск: hops освежились");
     }
 
-    /// **Вторая контрольная рука, к самому лечению.** Привязка ключа к слоту
-    /// делает непроверенную запись несменяемой, и это уже было замечено:
-    /// документированный выход — `ANNOUNCE-A5-COREONLY-TOFU`
-    /// (`Store::known_dest_forget_unverified` + `PathTable::remove` по
-    /// доказательству `PqBundleError::AddressMismatch`, `node.rs`). Пока он
-    /// чистит ОБА носителя, слот открывается следующей визитке и сеть
-    /// сходится.
+    /// **Second control arm, aimed at the cure itself.** Binding a key to a slot
+    /// makes an unverified entry non-replaceable, and this was already noticed:
+    /// the documented way out is `ANNOUNCE-A5-COREONLY-TOFU`
+    /// (`Store::known_dest_forget_unverified` + `PathTable::remove` on the evidence of
+    /// `PqBundleError::AddressMismatch`, `node.rs`). While it clears BOTH carriers,
+    /// the slot opens for the next card and the network
+    /// converges.
     ///
-    /// Если эта рука покраснеет, лечение выше заперло пира до истечения TTL —
-    /// то есть заменило DoS-по-маршруту на DoS-по-адресу.
+    /// If this arm turns red, the cure above has locked the peer out until the TTL expires —
+    /// that is, it has replaced route-DoS with address-DoS.
     #[test]
     fn route_pin_is_released_by_the_documented_tofu_forget() {
         let clock = Clock::real();
@@ -4845,7 +4845,7 @@ mod slim_announce_tests {
         let victim_dest =
             Destination::single_input(&victim.public(), "lxmf", &["delivery"]).unwrap();
 
-        // Слот занял НЕ тот, кому адрес принадлежит (TOFU-первопроходец).
+        // The slot was taken by NOT the address's owner (the TOFU pioneer).
         let squat = forge_announce_for(&squatter, &victim_dest);
         let mut table = PathTable::new();
         assert!(
@@ -4858,8 +4858,8 @@ mod slim_announce_tests {
             "предусловие: слот занят захватчиком"
         );
 
-        // Настоящий владелец в этот момент протолкнуться не может — так и
-        // задумано, иначе привязки не существует.
+        // The real owner cannot get through at this moment — that is by design,
+        // otherwise there would be no binding.
         let mut honest = AnnouncePacket::build(
             &victim,
             &victim_dest,
@@ -4872,8 +4872,8 @@ mod slim_announce_tests {
             "предусловие: пока слот занят, чужой core-ключ его не сменяет"
         );
 
-        // Бандл приехал и не сошёлся с адресом — доказательство ошибки.
-        // Ровно то, что делает `node.rs` на `PqBundleError::AddressMismatch`.
+        // The bundle arrived and did not match the address — proof of error.
+        // Exactly what `node.rs` does on `PqBundleError::AddressMismatch`.
         assert!(
             store
                 .known_dest_forget_unverified(victim_dest.hash)
@@ -4882,7 +4882,7 @@ mod slim_announce_tests {
         );
         assert!(table.remove(&victim_dest.hash), "RAM-зеркало тоже очищено");
 
-        // Слот открыт: следующая визитка заводит адрес заново.
+        // The slot is open: the next card registers the address anew.
         assert!(
             handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_some(),
             "после документированного забывания слот обязан открыться"
@@ -4907,29 +4907,29 @@ mod slim_announce_tests {
 
 #[cfg(test)]
 mod pq_binding_gate_tests {
-    //! `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: `verified` шунтировал
-    //! гейт удержания целиком, и купить его можно было без единого PQ-байта.
+    //! `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: `verified` bypassed
+    //! the hold gate entirely, and it could be bought without a single PQ byte.
     //!
-    //! `min_lxmf::verify` сверяет `lxmf_source_hash(pub) == source_hash`, а
-    //! `PublicIdentity::hash()` у записи без ML-DSA считается по одним
-    //! core-ключам. Значит адрес, ВЫВЕДЕННЫЙ из core-only-вида собственных
-    //! ключей, самосогласован: слим-визитка на него принимается (адрес
-    //! визитки с её же ключами не сверяется — `slim_announce_tests`), и LXMF
-    //! с этим `source_hash` проходит `verify`. Дальше открывались все
-    //! verified-гейтед стоки — inbox, sealed-спул, диспетчер group-meta, — а
-    //! ответить такому псевдониму мы не смогли бы никогда (привязка упала бы
-    //! `AddressMismatch`): односторонний «проверенный» канал внутрь.
+    //! `min_lxmf::verify` checks `lxmf_source_hash(pub) == source_hash`, and
+    //! `PublicIdentity::hash()` for an entry without ML-DSA is computed from the
+    //! core keys alone. So an address DERIVED from the core-only form of one's own
+    //! keys is self-consistent: a slim card for it is accepted (the address of a card is
+    //! not checked against its own keys — `slim_announce_tests`), and an LXMF with this
+    //! `source_hash` passes `verify`. Then all the verified-gated sinks opened — inbox,
+    //! sealed spool, the group-meta dispatcher — and we could never reply to such an
+    //! alias (the binding would fail: `AddressMismatch`).
+    //! a one-way 'verified' channel inward.
     use super::*;
     use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 
-    /// Заголовок LXMF-wire: `dest ‖ src ‖ signature`. В `min-lxmf` он
-    /// `pub(crate)`, поэтому складывается здесь из двух публичных констант,
-    /// а не пишется числом.
+    /// The LXMF wire header: `dest ‖ src ‖ signature`. In `min-lxmf` it is
+    /// `pub(crate)`, so it is assembled here from two public constants
+    /// rather than written as a number.
     const LXMF_HEADER_LEN: usize = min_lxmf::DESTINATION_LEN * 2 + min_lxmf::SIGNATURE_LEN;
 
-    /// Псевдоним: адрес = `lxmf.delivery` от core-only вида ключей `att`.
-    /// Приватного ключа тут ровно один — тот же, — поэтому подпись под таким
-    /// адресом сходится, а PQ-половины у адреса нет по построению.
+    /// Alias: the address = `lxmf.delivery` of the core-only form of the `att` keys.
+    /// There is exactly one private key here — the same one — so the signature under such
+    /// an address verifies, and the address has no PQ half by construction.
     fn core_only_alias(att: &PrivateIdentity) -> (PublicIdentity, Destination) {
         let core = att.public().to_bytes();
         let core_only = PublicIdentity::from_bytes(&core[..]).expect("core-only 64B");
@@ -4941,10 +4941,10 @@ mod pq_binding_gate_tests {
         (core_only, dest)
     }
 
-    /// Подписанный wire, чей `source_hash` подменён на `claimed_source`, а
-    /// подпись **пересчитана честно** ключом `att` — тот же приём, что у
-    /// `forge_announce_for`: тест обязан ловить адресную привязку, а не
-    /// битую подпись.
+    /// A signed wire whose `source_hash` is replaced with `claimed_source`, and whose
+    /// signature is **honestly recomputed** with the `att` key — the same technique as
+    /// `forge_announce_for`: the test must catch the address binding, not a
+    /// broken signature.
     fn wire_claiming_source(
         att: &PrivateIdentity,
         dest: [u8; ADDRESS_LEN],
@@ -4969,8 +4969,8 @@ mod pq_binding_gate_tests {
         wire
     }
 
-    /// Сцена целиком: визитка псевдонима принята узлом, письмо от него
-    /// самосогласовано. Проходит ли оно — и есть предмет теста.
+    /// The whole scene: the alias's card is accepted by the node, and the letter from it
+    /// is self-consistent. Whether it passes is the subject of the test.
     fn feed_alias_message(hold_gate_scene: bool) -> (DataOutcome, PathTable) {
         let clock = Clock::real();
         let store = min_store::Store::open_in_memory().unwrap();
@@ -4979,8 +4979,8 @@ mod pq_binding_gate_tests {
 
         let att = PrivateIdentity::generate();
         let (core_only, alias_dest) = core_only_alias(&att);
-        // Привязанный контроль: тот же отправитель, но на СВОЁМ (bound)
-        // адресе и с полной визиткой в таблице.
+        // Bound control: the same sender, but at ITS OWN (bound) address,
+        // with a full card in the table.
         let bound_dest = Destination::single_input(&att.public(), "lxmf", &["delivery"]).unwrap();
 
         let mut table = PathTable::new();
@@ -5015,9 +5015,9 @@ mod pq_binding_gate_tests {
         );
 
         let wire = wire_claiming_source(&att, my_lxmf.hash, source_dest, 1700.0, b"alias body");
-        // **Прибор посылки**: письмо самосогласовано — подпись и адрес
-        // сходятся отдельным вызовом. Без этого тест мог бы зеленеть на
-        // битой подписи и ничего не говорить о привязке.
+        // **Instrument of the send**: the letter is self-consistent — the signature and the address
+        // match in a separate call. Without this the test could turn green on a
+        // broken signature and say nothing about the binding.
         let parsed = min_lxmf::parse(&wire).expect("wire разбирается");
         min_lxmf::verify(&parsed, &source_pub, &wire)
             .expect("предусловие сцены: min_lxmf::verify сходится на этом отправителе");
@@ -5057,9 +5057,9 @@ mod pq_binding_gate_tests {
         );
     }
 
-    /// Положительный контроль на той же сцене: гейт закрылся не для всех.
-    /// Привязанный отправитель с той же подписью проходит, значит красное в
-    /// тесте выше — про PQ-привязку, а не про сломанный приём вообще.
+    /// A positive control on the same scene: the gate was not closed for everyone.
+    /// A bound sender with the same signature passes, so the red in the
+    /// test above is about the PQ binding, not about receive being broken altogether.
     #[test]
     fn pq_bound_sender_is_still_verified() {
         let (out, _) = feed_alias_message(false);
@@ -5070,10 +5070,10 @@ mod pq_binding_gate_tests {
             out.needs_bundle.is_none(),
             "бандл тянуть не за чем — он уже привязан"
         );
-        // Их ДВА, и это не описка: транспортный (`ProofKind::Packet`) и
-        // LXMF-овый (`ProofKind::Lxmf`) уходят парой — ровно так, как их
-        // оставил фикс `PROOF-SENT-BEFORE-SIGNATURE-CHECK`, перенёсший обоих
-        // за проверку подписи, не тронув их числа.
+        // There are TWO of them, and this is not a typo: the transport one (`ProofKind::Packet`)
+        // and the LXMF one (`ProofKind::Lxmf`) go out as a pair — exactly as the
+        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK` fix left them, having moved both
+        // behind the signature check without touching their count.
         assert_eq!(
             out.proofs.len(),
             2,
