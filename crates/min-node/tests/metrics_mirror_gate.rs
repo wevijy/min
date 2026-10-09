@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `METRICS-MIRROR-HAS-NO-GATE`: `Metrics` и `MetricsSnapshot` зеркалят друг
-//! друга вручную, а `snapshot()` перечисляет поля по одному без `..Default`.
+//! `METRICS-MIRROR-HAS-NO-GATE`: `Metrics` and `MetricsSnapshot` mirror each other
+//! by hand, and `snapshot()` lists the fields one by one without `..Default`.
 //!
-//! Компилятор держал ровно одну сторону: поле, добавленное только в
-//! `MetricsSnapshot`, не собирается (литерал обязан заполнить все поля), а
-//! поле, добавленное только в `Metrics`, собиралось **молча** и наружу не
-//! выходило — прибор слеп без единой красной руки.
+//! The compiler held exactly one side: a field added only to
+//! `MetricsSnapshot` does not compile (the literal must fill every field), while a
+//! field added only to `Metrics` compiled **silently** and did not leave the process —
+//! the instrument was blind without a single red arm.
 //!
-//! Вторую сторону теперь держат два разных прибора:
+//! The second side is now held by two different instruments:
 //! - `const _: () = assert!(size_of::<Metrics>() == size_of::<MetricsSnapshot>())`
-//!   в самом `metrics.rs` — компиляционный, ловит расхождение ЧИСЛА;
-//! - эта рука — читает текст файла и сверяет **имена** трёх множеств, чего
-//!   размер не видит (поле можно добавить в оба типа и присвоить из чужого
-//!   источника: счёт сойдётся, а значение будет чужим).
+//!   in `metrics.rs` itself — compile-time, it catches a mismatch in the NUMBER of fields;
+//! - this arm — reads the file's text and checks the **names** of the three sets, which
+//!   the size does not see (a field can be added to both types and assigned from a foreign
+//!   source: the count will match, but the value will be someone else's).
 //!
-//! Ноль здесь читается как «прибор сломался», а не «расхождений нет»: каждое
-//! множество проверяется на непустоту и на согласие с независимым счётом.
+//! Zero here reads as "the instrument broke", not as "there are no mismatches": each
+//! set is checked for non-emptiness and for agreement with an independent count.
 
 use std::collections::BTreeSet;
 
 const METRICS_RS: &str = include_str!("../src/node/metrics.rs");
 
-/// Имена `pub`-полей структуры `header` в исходнике.
+/// Names of the `pub` fields of the `header` struct in the source.
 fn struct_field_names(src: &str, header: &str) -> BTreeSet<String> {
     let after = src
         .split_once(header)
@@ -38,10 +38,10 @@ fn struct_field_names(src: &str, header: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Пары `(поле снимка, поле-источник)` из литерала в `Metrics::snapshot`.
-/// Пробелы снимаются целиком: rustfmt разрывает длинные присваивания на три
-/// строки, и построчный разбор занизил бы счёт — ровно тот отказ, который
-/// «ложное занижение вместо ложного нуля».
+/// Pairs `(snapshot field, source field)` from the literal in `Metrics::snapshot`.
+/// Whitespace is stripped entirely: rustfmt breaks long assignments over three
+/// lines, and a line-by-line parse would undercount — exactly the failure that
+/// "a false undercount rather than a false zero".
 fn snapshot_assignments(src: &str) -> Vec<(String, String)> {
     let after = src
         .split_once("pub fn snapshot(&self) -> MetricsSnapshot {")
@@ -71,8 +71,8 @@ fn metrics_and_snapshot_mirror_each_other_field_for_field() {
     let snapshot = struct_field_names(METRICS_RS, "pub struct MetricsSnapshot {");
     let assignments = snapshot_assignments(METRICS_RS);
 
-    // Справка об исполнении: прибор что-то РАЗОБРАЛ. Пустое множество здесь
-    // означало бы «шаблон не знает формы», а не «полей нет».
+    // Execution proof: the instrument DID parse something. An empty set here
+    // would mean "the template does not know the form", not "there are no fields".
     assert!(
         metrics.len() > 50,
         "разобрано лишь {} полей Metrics — шаблон не знает формы объявления",
@@ -97,7 +97,7 @@ fn metrics_and_snapshot_mirror_each_other_field_for_field() {
         "поля есть в MetricsSnapshot и нет в Metrics: {only_in_snapshot:?}"
     );
 
-    // Источник каждого присваивания — одноимённое поле, а не соседнее.
+    // The source of each assignment is the identically named field, not a neighbour.
     let mismatched: Vec<_> = assignments
         .iter()
         .filter(|(field, source)| field != source)
@@ -108,8 +108,8 @@ fn metrics_and_snapshot_mirror_each_other_field_for_field() {
         "поле снимка читает ЧУЖОЙ счётчик: {mismatched:?}"
     );
 
-    // И ни один счётчик не прочитан дважды (второе поле осталось бы без
-    // своего источника, а счёт при этом сошёлся бы).
+    // And no counter is read twice (the second field would be left without
+    // its own source, while the count would still match).
     let distinct: BTreeSet<_> = assignments.iter().map(|(f, _)| f.clone()).collect();
     assert_eq!(
         distinct.len(),

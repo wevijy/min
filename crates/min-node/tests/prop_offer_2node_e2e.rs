@@ -42,7 +42,7 @@ const ARM_DEADLINE: Duration = Duration::from_secs(120);
 
 fn node_config(peer_hex: String) -> Config {
     let mut c = Config::default();
-    // Cards every second: decision F1(б) gives a peer no other way to be
+    // Cards every second: decision F1(b) gives a peer no other way to be
     // found, so without them the arm would measure nothing.
     c.announce.self_interval_secs = 1;
     c.propagation.enabled = true;

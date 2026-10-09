@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-FIND-4: дубликат LinkRequest (flood в петлевой топологии) НЕ должен
-//! ре-ключить responder-сессию. Ожидание: идемпотентность — повторный LR с тем
-//! же link_id ре-шлёт байт-идентичный LP, derived_key не меняется, initiator
-//! (закоммитившийся на первый LP) сходится с responder'ом по ключу.
+//! SIM-FIND-4: a duplicate LinkRequest (flood in a loop topology) must NOT
+//! re-key the responder session. Expectation: idempotence, i.e. a repeated LR with the
+//! same link_id re-sends a byte-identical LP, derived_key does not change, and the initiator
+//! (which committed to the first LP) converges with the responder on the key.
 //!
-//! Repro-класс: `crates/min-sim/scenarios/triangle3.toml` / `ring5_static.toml`
-//! (0/60 secure establishment до фикса).
+//! Repro class: `crates/min-sim/scenarios/triangle3.toml` / `ring5_static.toml`
+//! (0/60 secure establishment before the fix).
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::handlers::handle_incoming_link_request;
@@ -16,7 +16,7 @@ use min_packet::link::LinkProof;
 use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
 
-/// MockTransport — фиксирует send_to-payload'ы (LP responder'а).
+/// MockTransport — captures send_to payloads (the responder's LP).
 struct MockTransport {
     sent: Arc<Mutex<Vec<Vec<u8>>>>,
 }
@@ -60,7 +60,7 @@ async fn dup_lr_does_not_rekey_and_resends_identical_lp() {
     let (transport, sent) = MockTransport::new();
     let mut registry = LinkRegistry::new();
 
-    // Первый LR — нормальный establishment.
+    // First LR — normal establishment.
     let outcome1 = handle_incoming_link_request(
         clock,
         &built.lr,
@@ -78,7 +78,7 @@ async fn dup_lr_does_not_rekey_and_resends_identical_lp() {
         .derived_key(&built.pending.expected_link_id)
         .expect("сессия в registry");
 
-    // Дубликат того же LR (flood-копия).
+    // Duplicate of the same LR (flood copy).
     let outcome2 = handle_incoming_link_request(
         clock,
         &built.lr,
@@ -131,7 +131,7 @@ async fn initiator_key_matches_responder_after_dup_lr() {
         .await;
     }
 
-    // Initiator принимает ПЕРВЫЙ LP (как в реальном flow) и коммитится на ключ.
+    // The initiator accepts the FIRST LP (as in the real flow) and commits to the key.
     let first_lp_wire = sent.lock().unwrap()[0].clone();
     let lp = LinkProof::from_bytes(&first_lp_wire).expect("LP парсится");
     let initiator_key =

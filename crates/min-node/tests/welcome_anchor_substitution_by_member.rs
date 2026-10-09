@@ -72,8 +72,8 @@ impl Transport for MockTransport {
     }
 }
 
-/// Сцена: Alice — владелец, Bob — рядовой участник, Carol — новичок,
-/// на которого Alice уже выпустила Welcome.
+/// Scene: Alice is the owner, Bob is an ordinary member, Carol is a newcomer,
+/// for whom Alice has already issued a Welcome.
 struct Scene {
     alice: PrivateIdentity,
     bob: PrivateIdentity,
@@ -112,7 +112,7 @@ fn build_scene() -> Scene {
         .create_group(&alice, &[bob_id], &mut alice_store, 1_000)
         .unwrap();
 
-    // Bob вступает по-настоящему: он current member, а не посторонний.
+    // Bob joins for real: he is a current member, not an outsider.
     let mut bob_store = min_store::Store::open_in_memory().unwrap();
     let mut bob_reg = GroupRegistry::new();
     let bob_kp = bob_reg
@@ -137,7 +137,7 @@ fn build_scene() -> Scene {
         "Bob именно РЯДОВОЙ участник (не owner, не admin)",
     );
 
-    // Alice добавляет Carol → welcome_for_carol.
+    // Alice adds Carol → welcome_for_carol.
     let carol_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_reg = GroupRegistry::new();
     alice_reg
