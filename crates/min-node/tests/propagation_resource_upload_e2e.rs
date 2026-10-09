@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 //! PQ-BODY-1 **P2-A**: propagation upload leg switched single-packet →
-//! **Link+Resource**. Доказывает, что крупный (multi-part) SEC-3 envelope
-//! заливается на propagation-ноду через direct-Link + Resource-нарезку, а
-//! нода сохраняет его **opaque** (decrypt НЕ может — нет приватного ключа
-//! получателя). Это снимает single-packet size-лимит, из-за которого
-//! PQ-конверт ver=3 (ML-KEM CT 1568B) не проходил.
+//! **Link+Resource**. Proves that a large (multi-part) SEC-3 envelope
+//! is uploaded to the propagation node via a direct Link + Resource split, and
+//! the node stores it **opaque** (it cannot decrypt — it lacks the private key of the
+//! recipient). This lifts the single-packet size limit that blocked the
+//! PQ envelope ver=3 (ML-KEM CT 1568B) from getting through.
 //!
-//! Топология (mirror `resource_e2e.rs` inline-driver ↔ реальный сервер, но
-//! сервер = ПОЛНЫЙ `node_loop` prop-нода):
+//! Topology (mirror of `resource_e2e.rs` inline-driver ↔ a real server, but
+//! the server = a FULL prop-node `node_loop`):
 //!   node-C = TCP-server `node_loop`, `my_propagation_dest = Some(C.prop)`.
-//!   A      = inline `TcpAnnounceClient` — сам гонит LR→LP→Resource ADV/parts,
-//!            имитируя upload-плечо `try_pq_offline_propagation` с точным
-//!            контролем над байтами (envelope-agnostic transport).
+//!   A      = inline `TcpAnnounceClient` — it drives LR→LP→Resource ADV/parts itself,
+//!            imitating the upload arm of `try_pq_offline_propagation` with exact
+//!            control over the bytes (envelope-agnostic transport).
 //!
-//! Приёмная ветка (Edit D) — генуинно новый код: Resource поверх
-//! Propagation-link несёт `0xC0`-envelope, node.rs роутит его в
-//! `ingest_propagation_envelope`, НЕ пытаясь parse'ить как LXMF.
+//! The receiving branch (Edit D) is genuinely new code: a Resource over the
+//! Propagation link carries a `0xC0` envelope, and node.rs routes it to
+//! `ingest_propagation_envelope`, WITHOUT trying to parse it as LXMF.
 
 use std::time::Duration;
 
@@ -32,31 +32,31 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Стоимость PoW для этого прогона: и у отправителя, и у ноды. Продуктовые
-/// 13 бит стоят секунды (`stamp_cost_price_measured`) — в e2e это был бы налог,
-/// а не проверка.
+/// PoW cost for this run: both for the sender and for the node. Production
+/// 13 bits cost seconds (`stamp_cost_price_measured`) — in e2e that would be a tax,
+/// not a check.
 const UPLOAD_STAMP_COST: u32 = 4;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn propagation_upload_resource_multipart_opaque() {
-    // --- участники ---
-    let sender = PrivateIdentity::generate(); // A (offline-отправитель)
-    let bob = PrivateIdentity::generate(); // B (офлайн-получатель, только цель envelope)
-    let node = PrivateIdentity::generate(); // C (propagation-нода)
+    // --- participants ---
+    let sender = PrivateIdentity::generate(); // A (offline sender)
+    let bob = PrivateIdentity::generate(); // B (offline recipient, only the envelope's target)
+    let node = PrivateIdentity::generate(); // C (propagation node)
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let node_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"]).unwrap();
     let bob_dest = bob_lxmf.hash;
     let node_prop_hash = node_prop.hash;
     let node_pub64 = node.public().to_bytes();
 
-    // Крупный SEC-3 envelope (>single-part) — заставляет Resource нарезать.
-    // Тело ~3 KB моделирует размер PQ-конверта (ML-KEM CT 1568B + LXMF).
+    // A large SEC-3 envelope (>single-part) — forces the Resource to split.
+    // The body of ~3 KB models the size of the PQ envelope (ML-KEM CT 1568B + LXMF).
     let big_content = vec![0x5Au8; 3000];
     let lxmf_raw = min_lxmf::build(&sender, bob_dest, 1_700.0, &big_content);
     let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
-    // `PKT-F10b`: заливаем то, что заливает production по дефолту — оплаченный
-    // `ver=4`. Стоимость тестовая (перебор обязан быть мгновенным), нода ниже
-    // сконфигурирована на неё же: разойдись эти два числа — заливку отвергнут.
+    // `PKT-F10b`: we upload what production uploads by default — a paid
+    // `ver=4`. The cost is a test cost (the search must be instant), and the node below
+    // is configured for the same value: if these two numbers diverge, the upload is rejected.
     let mut envelope = min_ratchet::offline_envelope::seal_offline_envelope_stamped_body(
         &bob_dest,
         &bob.public().encryption_pub_bytes(),
@@ -76,7 +76,7 @@ async fn propagation_upload_resource_multipart_opaque() {
         envelope.len()
     );
 
-    // --- node-C: полный node_loop как propagation-нода (TCP-server) ---
+    // --- node C: a full node_loop as the propagation node (TCP server) ---
     let c_db = tmp_db("c");
     let server = min_transport::serve("127.0.0.1:0", None)
         .await
@@ -85,8 +85,8 @@ async fn propagation_upload_resource_multipart_opaque() {
     let cancel_c = CancellationToken::new();
     let mut config = Config::default();
     config.propagation.enabled = true;
-    // Анти-спам остаётся ВКЛЮЧЁННЫМ (прод-дефолт) — снижена только цена
-    // перебора: тест про транспорт конверта, а не про стоимость работы.
+    // Anti-spam stays ENABLED (production default) — only the cost of
+    // the search is reduced: the test is about envelope transport, not about the cost of work.
     config.propagation.stamp_cost = UPLOAD_STAMP_COST;
     let c_lxmf =
         Destination::single_input(&PrivateIdentity::generate().public(), "lxmf", &["delivery"])
@@ -107,17 +107,17 @@ async fn propagation_upload_resource_multipart_opaque() {
     let tc = MultiTransport::new(vec![Iface::Server(server)]);
     let jc = tokio::spawn(async move { node_loop(tc, ctx_c).await });
 
-    // --- A: inline-драйвер (upload-плечо) ---
+    // --- A: inline driver (upload arm) ---
     let mut client = TcpAnnounceClient::connect(&c_addr, None)
         .await
         .expect("A connect to C");
 
-    // 1. LR к prop-dest ноды (node_pub нужен для link-хэндшейка — в реале
-    //    берётся из path_table после prop self-announce).
+    // 1. LR to the node's prop-dest (node_pub is needed for the link handshake — in reality
+    //    it is taken from path_table after the prop self-announce).
     let built = build_direct_link_request(node_prop_hash, node_pub64);
     client.send_link_request(&built.lr).await.expect("send LR");
 
-    // 2. LP от C → derive session key.
+    // 2. LP from C → derive session key.
     let dk_a = loop {
         match client.recv_packet(Duration::from_secs(10)).await {
             Ok(Some(IncomingPacket::LinkProof(lp))) => {
@@ -131,10 +131,10 @@ async fn propagation_upload_resource_multipart_opaque() {
     };
     let lid = built.pending.expected_link_id;
 
-    // 3. Resource ADV с envelope как payload. Используем ResourceLinkContext
-    //    (НЕ ResourceLinkState) — его seal_link/open_link (WIRE-CRYPTO-2 S4
-    //    directional AEAD) совпадает с тем, что ждёт node_loop C; ручной
-    //    Token::encrypt (CBC) сюда не подходит.
+    // 3. Resource ADV with the envelope as payload. We use ResourceLinkContext
+    //    (NOT ResourceLinkState) — its seal_link/open_link (WIRE-CRYPTO-2 S4
+    //    directional AEAD) matches what node_loop C expects; a manual
+    //    Token::encrypt (CBC) does not fit here.
     let mut a_ctx = ResourceLinkContext::new(dk_a, lid, min_node::events::LinkRole::Initiator);
     let (ctx0, adv0) = a_ctx
         .start_send_tracked(
@@ -151,8 +151,8 @@ async fn propagation_upload_resource_multipart_opaque() {
         .await
         .expect("send ADV");
 
-    // 4. Гоним REQ↔parts до тишины (loopback multi-part оседает <1s; 3s
-    //    без пакета от C = transfer settled → C уже ingest'нул в loop).
+    // 4. Drive REQ↔parts until silence (loopback multi-part settles in <1s; 3s
+    //    without a packet from C = transfer settled → C has already ingested into the loop).
     loop {
         match client.recv_packet(Duration::from_secs(3)).await {
             Ok(Some(IncomingPacket::Data(dp))) => {
@@ -168,12 +168,12 @@ async fn propagation_upload_resource_multipart_opaque() {
                 }
             }
             Ok(Some(_)) => continue,
-            Ok(None) => break, // тишина = transfer завершён
+            Ok(None) => break, // silence = transfer complete
             Err(_) => break,
         }
     }
 
-    // 5. Останавливаем C, переоткрываем db, проверяем opaque-ingest.
+    // 5. Stop C, reopen the db, check the opaque ingest.
     cancel_c.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jc).await;
 
@@ -190,8 +190,8 @@ async fn propagation_upload_resource_multipart_opaque() {
         q[0].payload[0], 0xC0,
         "хранится как opaque envelope (0xC0), НЕ расшифрован"
     );
-    // C decrypt НЕ может (нет B's priv) — структурно; parse_outer видит
-    // только маршрутный dest_hash (= B).
+    // C cannot decrypt (no B's priv) — structurally; parse_outer sees
+    // only the routing dest_hash (= B).
     let outer =
         min_crypto::propagation::parse_envelope_outer(&q[0].payload).expect("parse_envelope_outer");
     assert_eq!(

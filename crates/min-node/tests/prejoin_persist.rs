@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `F4-PREJOIN-STATE-NOT-PERSISTED`: pre-join состояние узла обязано пережить
-//! рестарт процесса.
+//! `F4-PREJOIN-STATE-NOT-PERSISTED`: the pre-join state of a node must survive a
+//! process restart.
 //!
-//! Вступившие группы рестарт переживают (`GroupRegistry::restore_from_store`),
-//! а всё, что происходит ДО вступления, жило только в RAM. Дороже всех
-//! `identity` — singleton pre-join `Identity`, в провайдере которой оседают
-//! **приватные init-key** всех выданных нами KeyPackage'ей. Отдал KeyPackage →
-//! рестарт → приехавший Welcome не декодируется, и приглашение умирает
-//! **молча**: приглашающий уже провернул epoch и считает нас членом.
-//! Замер до правки — ровно это: `Library("No matching key package was found
+//! Joined groups survive a restart (`GroupRegistry::restore_from_store`), but
+//! everything that happens BEFORE joining lived only in RAM. The most costly of all is the
+//! `identity` — the pre-join `Identity` singleton, in whose provider the
+//! **private init keys** of all KeyPackages we issued settle. Hand out a KeyPackage →
+//! restart → the arriving Welcome does not decode, and the invitation dies
+//! **silently**: the inviter has already advanced the epoch and counts us as a member.
+//! Measured before the fix — exactly this: `Library("No matching key package was found
 //! in the key store.")`.
 //!
-//! **Почему сцена идёт через `handle_incoming_group_meta`, а не через реестр
-//! напрямую.** Запись снимка живёт в вызывающем (сигнатуру `handle_kp_request`
-//! с её тридцатью тест-сайтами правка не трогает), поэтому реестровый тест
-//! проверял бы механизм и не заметил бы, если провязку однажды снимут. Здесь
-//! входом служит настоящий `min:kp_req` с провода.
+//! **Why the scene goes through `handle_incoming_group_meta`, and not through the registry
+//! directly.** The snapshot write lives in the caller (the `handle_kp_request` signature
+//! with its thirty test sites is not touched by the fix), so a registry test
+//! would check the mechanism and would not notice if the wiring were ever removed. Here the
+//! entry point is a real `min:kp_req` from the wire.
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 mod common;
 
-/// Ловит broadcast'ы: ответный `min:kp_resp` уезжает именно так.
+/// Catches broadcasts: the reply `min:kp_resp` travels exactly this way.
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
 }
@@ -69,7 +69,7 @@ fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Входящий `min:kp_req` от Alice — ровно то, что приходит по проводу.
+/// An incoming `min:kp_req` from Alice — exactly what arrives over the wire.
 fn kp_request_from(sender: &PrivateIdentity, recipient: [u8; ADDRESS_LEN]) -> LxmfOutcome {
     let wire = min_lxmf::build_kp_request(sender, recipient, 5.0);
     let parsed = min_lxmf::parse(&wire).expect("parse kp_req");
@@ -77,7 +77,7 @@ fn kp_request_from(sender: &PrivateIdentity, recipient: [u8; ADDRESS_LEN]) -> Lx
     LxmfOutcome::from_parsed(parsed, /* verified = */ true)
 }
 
-/// Боб отдаёт KeyPackage через настоящий обработчик входящего kp_req.
+/// Bob hands out a KeyPackage through the real incoming kp_req handler.
 async fn bob_answers_kp_request(
     bob: &PrivateIdentity,
     bob_reg: &mut GroupRegistry,
@@ -108,19 +108,19 @@ async fn bob_answers_kp_request(
         "kp_req обязан быть поглощён group-meta обработчиком"
     );
 
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: считаем СООБЩЕНИЯ, а не
-    // кадры. kp_resp несёт KeyPackage и вылезает за `ORIGINATOR_WIRE_MAX`,
-    // поэтому уезжает нарезкой; «кадров ровно один» стало утверждением о
-    // размере сообщения, а не о том, что ответ один. Склейка через
-    // `common::group_meta_messages` краснеет и от лишнего ответа, и от
-    // недосланной части.
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: we count MESSAGES, not
+    // frames. kp_resp carries a KeyPackage and exceeds `ORIGINATOR_WIRE_MAX`,
+    // so it travels fragmented; "exactly one frame" became an assertion about the
+    // size of the message, not about the reply being single. Reassembly via
+    // `common::group_meta_messages` turns red both on an extra reply and on an
+    // undelivered part.
     let msgs =
         common::group_meta_messages(&transport.broadcasts.lock().unwrap(), alice, &bob.public());
     assert_eq!(msgs.len(), 1, "ровно один kp_resp в эфир");
 
-    // Те же байты KeyPackage'а, что уехали в kp_resp: повтор от ТОГО ЖЕ
-    // источника ничего не чеканит и отдаёт выданное (`KP-REQ-NO-RATE-LIMIT`).
-    // Разбирать зашифрованный kp_resp ради них было бы дороже и хрупче.
+    // The same KeyPackage bytes that went out in kp_resp: a repeat from the SAME
+    // source mints nothing and returns the one already issued (`KP-REQ-NO-RATE-LIMIT`).
+    // Decrypting kp_resp for their sake would be costlier and more fragile.
     bob_reg
         .handle_kp_request(bob, lxmf_dest(alice), min_node::Clock::real().unix_ms_i64())
         .expect("повтор отдаёт уже выданный KeyPackage")
@@ -140,12 +140,12 @@ async fn prejoin_identity_survives_restart() {
         .create_group(&alice, &[bob_src], &mut alice_store, 1_000)
         .expect("create_group");
 
-    // Боб выдаёт KeyPackage — приватный init-key оседает в его pre-join
-    // identity, и вместе с ним обязан лечь снимок.
+    // Bob hands out a KeyPackage — the private init key settles in Bob's pre-join
+    // identity, and the snapshot must land together with it.
     let mut bob_reg = GroupRegistry::new();
     let kp = bob_answers_kp_request(&bob, &mut bob_reg, &mut bob_store, &alice).await;
 
-    // ─── рестарт Боба: реестр умирает, store переживает ───
+    // ─── Bob restarts: the registry dies, the store survives ───
     drop(bob_reg);
     let mut bob_reg = GroupRegistry::new();
     bob_reg
@@ -162,8 +162,8 @@ async fn prejoin_identity_survives_restart() {
         .expect("приглашение обязано пережить рестарт приглашённого");
     assert_eq!(joined.group_id, gid);
 
-    // Вступил — значит обязан читать. «Член, который ничего не расшифровывает»
-    // здесь был бы тем же молчаливым исходом, ради которого тест и написан.
+    // Joined — so it must be able to read. "A member that decrypts nothing"
+    // here would be the same silent outcome that the test was written for.
     let ct = alice_reg
         .session_mut(&gid)
         .expect("сессия Алисы")
@@ -179,9 +179,9 @@ async fn prejoin_identity_survives_restart() {
     );
 }
 
-/// Контрольная рука к предыдущему: незапертый store обязан ЗАПИСАТЬ снимок, а
-/// не просто «не упасть». Без неё «приглашение доехало» неотличимо от «оно и
-/// так доезжало».
+/// The control arm for the previous one: the unlocked store must WRITE the snapshot, and
+/// not merely "not crash". Without it "the invitation arrived" is indistinguishable from "it
+/// would have arrived anyway".
 #[tokio::test]
 async fn kp_request_writes_a_versioned_snapshot() {
     let alice = PrivateIdentity::generate();
@@ -202,9 +202,9 @@ async fn kp_request_writes_a_versioned_snapshot() {
         .expect("снимок обязан лечь");
     assert_eq!(first.version, 1);
 
-    // Второй источник ⇒ новый KeyPackage ⇒ новая версия снимка. Повтор от того
-    // же источника версию НЕ двигал бы (`KP-REQ-NO-RATE-LIMIT` отдаёт тот же
-    // KP), поэтому источник здесь другой.
+    // A second source ⇒ a new KeyPackage ⇒ a new snapshot version. A repeat from the same
+    // source would NOT move the version (`KP-REQ-NO-RATE-LIMIT` returns the same
+    // KP), so the source here is a different one.
     let carol = PrivateIdentity::generate();
     bob_answers_kp_request(&bob, &mut bob_reg, &mut bob_store, &carol).await;
     assert_eq!(
@@ -218,11 +218,11 @@ async fn kp_request_writes_a_versioned_snapshot() {
     );
 }
 
-/// **Главное требование задачи, и оно про ЗАПИСЬ, а не про чтение.** Запертый
-/// Tier-2 DEK (`SEC-9`, экран заблокирован) обязан оставлять выдачу
-/// KeyPackage'а рабочей: до персистентности она в этой ситуации спокойно шла
-/// через RAM, и естественный `?` на `Err(Locked)` превратил бы запертый экран
-/// в «вас нельзя пригласить в группу».
+/// **The main requirement of the task, and it is about WRITING, not reading.** A locked
+/// Tier-2 DEK (`SEC-9`, screen locked) must leave the KeyPackage issuance working:
+/// before persistence it went through RAM happily in this situation, and the natural
+/// `?` on `Err(Locked)` would turn the locked screen into
+/// "you cannot be invited to a group".
 #[tokio::test]
 async fn kp_request_survives_locked_dek() {
     let alice = PrivateIdentity::generate();

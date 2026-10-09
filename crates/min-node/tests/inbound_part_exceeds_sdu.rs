@@ -1,27 +1,27 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `INBOUND-MTU-UNENFORCED` — красно-зелёная пара по остатку строки.
+//! `INBOUND-MTU-UNENFORCED` — a red-green pair for the remainder of the line.
 //!
-//! Что запись уже установила замером 2026-08-31 (разрыв 148.4×) и что здесь
-//! перепроверяется своим прибором: приёмник Resource'а кладёт `part_data` в
-//! слот, ни с чем не сверяя его длину, — `sdu` участвует только в `accept()`
-//! при расчёте `total_parts` и на приёмнике **не хранится**
+//! What the entry already established by a 2026-08-31 measurement (a 148.4× gap) and what is
+//! re-verified here with its own instrument: the Resource receiver puts `part_data` into a
+//! slot without checking its length against anything — `sdu` is used only in `accept()`
+//! when computing `total_parts` and is **not stored** at the receiver
 //! (`grep -c 'self\.sdu' crates/min-resource/src/receiver.rs` = 0).
 //!
-//! Глобальный бюджет разрыв не зажимает **по построению**: он номинирован в
-//! ОБЪЯВЛЕННЫХ байтах (`incoming_declared_bytes` + `adv.t`), а память
-//! расходуется на ДОСТАВЛЕННЫЕ.
+//! The global budget does not clamp the gap **by construction**: it is denominated in the
+//! DECLARED bytes (`incoming_declared_bytes` + `adv.t`), while memory
+//! is consumed by the DELIVERED ones.
 //!
-//! Пред-регистрация, оба исхода названы ДО прогона:
-//! · удержано ≫ объявлено ⇒ дефект жив, и лечение обязано сравнивать длину
-//!   part'а с тем самым `sdu`, от которого считался `total_parts`;
-//! · удержано ≈ объявлено ⇒ что-то уже режет длину, посылка опровергнута,
-//!   и надо назвать — что.
+//! Pre-registration, both outcomes named BEFORE the run:
+//! · retained ≫ declared ⇒ the defect is alive, and the fix must compare the length of
+//!   the part with the same `sdu` from which `total_parts` was computed;
+//! · retained ≈ declared ⇒ something already clips the length, the premise is refuted,
+//!   and it must be named — what.
 //!
-//! Лечение живёт в `resource_session.rs` — файле руки C. Оно НЕ «проверять
-//! MTU на приёме» (потолок кадра `MAX_PENDING_FRAME` = 64 КиБ зажать до 500 Б
-//! нельзя, это убило бы preauth-фрагменты и сам Resource), а «part длиннее
-//! `sdu` невалиден по протоколу Resource».
+//! The fix lives in `resource_session.rs` — the file of arm C. It is NOT "check the
+//! MTU on receive" (the frame ceiling `MAX_PENDING_FRAME` = 64 KiB cannot be clamped to 500 B,
+//! it would kill preauth fragments and the Resource itself), but "a part longer than
+//! `sdu` is invalid per the Resource protocol".
 
 use min_node::resource_session::ResourceLinkState;
 use min_packet::resource::{
@@ -31,13 +31,13 @@ use min_resource::consts::SDU;
 use min_resource::hash::map_hash;
 
 const DK: [u8; 64] = [0x7Au8; 64];
-/// Кадр, который транспорт пропускает: `MAX_PENDING_FRAME` = 64 КиБ.
-/// 60 КиБ — заведомо в пределах кадра и в 142 раза больше `SDU` = 431.
+/// A frame the transport lets through: `MAX_PENDING_FRAME` = 64 KiB.
+/// 60 KiB — certainly within the frame and 142 times `SDU` = 431.
 const OVERSIZE: usize = 60 * 1024;
-/// Один полный сегмент хэш-карты. Больше не нужно: механизм линеен по слотам.
+/// One full hash-map segment. More is not needed: the mechanism is linear in slots.
 const PARTS: usize = 74;
 
-/// Part номер `i` — ровно `OVERSIZE` байт, различимые между собой.
+/// Part number `i` — exactly `OVERSIZE` bytes, distinguishable from each other.
 fn oversize_part(i: usize) -> Vec<u8> {
     let mut v = vec![0u8; OVERSIZE];
     v[0] = i as u8;
@@ -45,11 +45,11 @@ fn oversize_part(i: usize) -> Vec<u8> {
     v
 }
 
-/// Объявление, чья хэш-карта указывает на негабаритные part'ы.
+/// An announcement whose hash map points at oversized parts.
 ///
-/// Объявленный размер честен по арифметике (`t = n × SDU`, иначе `accept`
-/// отвергнет по `n`), и в этом весь фокус: бюджет считает `t`, а приедет
-/// в 142 раза больше.
+/// The declared size is honest by arithmetic (`t = n × SDU`, otherwise `accept`
+/// would reject it on `n`), and that is the whole point: the budget counts `t`, while
+/// 142 times more will arrive.
 fn advertisement_pointing_at_oversize_parts() -> ResourceAdvertisement {
     let random_hash = vec![0xA1u8, 0xB2, 0xC3, 0xD4];
     let mut m = Vec::with_capacity(PARTS * MAPHASH_LEN);
@@ -71,8 +71,8 @@ fn advertisement_pointing_at_oversize_parts() -> ResourceAdvertisement {
     }
 }
 
-/// Прогнать сцену: объявление + `feed` негабаритных part'ов.
-/// Возвращает `(объявлено, пик заполненных слотов, отказов по длине)`.
+/// Run the scene: the announcement + `feed` of the oversized parts.
+/// Returns `(declared, peak of filled slots, refusals by length)`.
 fn run_scene(feed: usize) -> (usize, usize, u64) {
     let mut state = ResourceLinkState::new(DK);
     let adv = advertisement_pointing_at_oversize_parts();
@@ -95,15 +95,15 @@ fn run_scene(feed: usize) -> (usize, usize, u64) {
     (declared, peak, refused)
 }
 
-/// Негабаритный part не попадает в слот, а объявленный бюджет остаётся тем,
-/// чем был.
+/// An oversized part does not land in a slot, and the declared budget stays
+/// what it was.
 ///
-/// ДО лечения та же рука давала `peak = 73`, то есть 4 484 KiB удержанных
-/// против 31 KiB объявленных — **142×**.
+/// BEFORE the fix the same arm gave `peak = 73`, i.e. 4 484 KiB retained
+/// against 31 KiB declared — **142×**.
 #[test]
 fn a_part_longer_than_the_sdu_never_reaches_a_slot() {
-    // На один меньше полного набора: полный набор запустил бы сборку и снял
-    // приёмник, а рука мерит именно удержание.
+    // One fewer than the full set: the full set would start the assembly and tear down
+    // the receiver, while the arm measures exactly the retention.
     let (declared, peak, refused) = run_scene(PARTS - 1);
     let retained = peak * OVERSIZE;
     println!(
@@ -116,9 +116,9 @@ fn a_part_longer_than_the_sdu_never_reaches_a_slot() {
         "MEASURE разрыв удержано/объявлено = ×{:.1} (до правки было ×146.4)",
         retained as f64 / declared.max(1) as f64
     );
-    // Справка об исполнении: рука утверждает, что путь ИСПОЛНЯЛСЯ — каждый
-    // поданный part дошёл до потолка и был им отвергнут. Без счётчика ноль
-    // слотов значил бы «не видно», а не «не легло».
+    // Proof of execution: the arm asserts that the path RAN — every
+    // submitted part reached the ceiling and was rejected by it. Without a counter a zero
+    // of slots would mean "not visible", not "did not land".
     assert_eq!(
         refused,
         (PARTS - 1) as u64,
@@ -130,11 +130,11 @@ fn a_part_longer_than_the_sdu_never_reaches_a_slot() {
     );
 }
 
-/// Контрфакт на ТОЙ ЖЕ сцене: единственный подменённый рычаг — длина part'а.
+/// Counterfactual on the SAME scene: the only swapped lever is the length of the part.
 ///
-/// Без него «ноль слотов» читалось бы как «сцена вообще не работает»: карта
-/// могла бы не совпасть, приёмник мог бы не завестись, `route` мог бы
-/// молчать по любой другой причине.
+/// Without it "zero slots" would read as "the scene does not work at all": the map
+/// could fail to match, the receiver could fail to come up, `route` could
+/// stay silent for any other reason.
 #[test]
 fn the_same_scene_with_parts_of_exactly_sdu_fills_its_slots() {
     let random_hash = vec![0xA1u8, 0xB2, 0xC3, 0xD4];

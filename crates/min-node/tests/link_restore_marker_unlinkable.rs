@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR` (P2).
 //!
-//! Красная рука ДО фикса: `restore_marker` в restore-LR был детерминированной
-//! функцией одного `StateFingerprint` — два вызова `build_restore_link_request`
-//! с ОДНИМ И ТЕМ ЖЕ persisted-state (= одна пара, реконнект на том же epoch'е)
-//! отдавали байт-в-байт одинаковый маркер на проводе. Пассивный наблюдатель,
-//! видящий LR как broadcast, коррелирует реконнекты одной пары по этому
-//! неизменному значению — та самая анонимность, которую должна давать
-//! эфемерность инициатора (`link_initiator.rs:101`), маркер отменял.
+//! Red arm BEFORE the fix: `restore_marker` in the restore-LR was a deterministic
+//! function of a single `StateFingerprint` — two calls to `build_restore_link_request`
+//! with the SAME persisted state (= one pair, a reconnect within the same epoch)
+//! gave byte-identical markers on the wire. A passive observer who sees the LR as a broadcast
+//! correlates reconnects of one pair by this
+//! unchanging value — the very anonymity that the initiator's ephemerality
+//! (`link_initiator.rs:101`) should provide was cancelled by the marker.
 //!
-//! Лечение (задача `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR`, волна 4
-//! рука K + это лечение руки N): инициатор на каждой попытке генерит свежие
-//! 16 байт `salt` и шлёт `blinded = SHA-256(fingerprint‖salt)[:16]` вместо голого
-//! fingerprint'а. Два реконнекта одной пары теперь дают РАЗНЫЕ байты.
+//! Fix (task `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR`, wave 4
+//! arm K + the fix of arm N): on every attempt the initiator generates fresh
+//! 16 bytes of `salt` and sends `blinded = SHA-256(fingerprint‖salt)[:16]` instead of the bare
+//! fingerprint. Two reconnects of one pair now give DIFFERENT bytes.
 //!
-//! Второй тест в этом файле — что ответчик по-прежнему находит свою сессию
-//! (иначе фикс ломает restore): гонялся ДО фикса тоже (как baseline).
+//! The second test in this file — that the responder still finds its session
+//! (otherwise the fix would break restore): it also ran BEFORE the fix (as a baseline).
 #![allow(clippy::print_stdout)]
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
@@ -25,8 +25,8 @@ use min_ratchet::{Identity, Session, StateFingerprint};
 use min_store::mls_state::MlsStateIndex;
 use min_store::Store;
 
-/// Живая 1:1 MLS-сессия (Alice+Bob через Welcome) — как в `link_restore.rs`'s
-/// собственных тестах (`pair_synced_sessions`).
+/// A live 1:1 MLS session (Alice+Bob via Welcome) — as in `link_restore.rs`'s
+/// own tests (`pair_synced_sessions`).
 fn pair_synced_sessions() -> (Session, Session) {
     let alice = Identity::new(b"alice").unwrap();
     let bob = Identity::new(b"bob").unwrap();
@@ -41,9 +41,9 @@ fn pair_synced_sessions() -> (Session, Session) {
     (alice_session, bob_session)
 }
 
-/// Красная рука: N реконнектов одной пары на одном epoch'е — сколько из них
-/// байт-в-байт совпали с первым. До фикса: N-1 из N-1 (детерминированная
-/// функция от неизменного входа). После фикса: 0.
+/// Red arm: N reconnects of one pair within one epoch — how many of them
+/// matched the first byte-for-byte. Before the fix: N-1 of N-1 (a deterministic
+/// function of an unchanging input). After the fix: 0.
 #[test]
 fn restore_marker_wire_bytes_differ_across_reconnects() {
     let peer = PrivateIdentity::generate();
@@ -54,15 +54,15 @@ fn restore_marker_wire_bytes_differ_across_reconnects() {
         fingerprint: [0x42u8; 16],
     };
 
-    // ВАЖНО: сравниваем ИМЕННО `restore_marker`, а не весь `lr.to_bytes()`.
-    // Первая версия этого теста сравнивала whole-wire LR и молча получала
-    // 0 коллизий ДО фикса — но по неверной причине: LR несёт ещё и свежий
-    // эфемерный x25519/ed25519 инициатора (`link_initiator.rs:101`,
-    // `PrivateIdentity::generate()` на каждый вызов), который и так меняется
-    // каждый реконнект и маскирует то, что маркер внутри не менялся вовсе.
-    // Изолированное сравнение поля — то же самое разделение, что в замере
-    // волны 3 (`LR len=118 marker_at=Some(94) needle_len=24`: 64/118 байт —
-    // это как раз обе pubkey, а маркер среди них не движется).
+    // IMPORTANT: we compare EXACTLY `restore_marker`, not the whole `lr.to_bytes()`.
+    // The first version of this test compared the whole-wire LR and silently got
+    // 0 collisions BEFORE the fix — but for the wrong reason: the LR also carries the fresh
+    // ephemeral x25519/ed25519 of the initiator (`link_initiator.rs:101`,
+    // `PrivateIdentity::generate()` on each call), which changes anyway
+    // at every reconnect and masks the fact that the marker inside did not change at all.
+    // An isolated comparison of the field — the same separation as in the measurement of
+    // wave 3 (`LR len=118 marker_at=Some(94) needle_len=24`: 64/118 bytes —
+    // those are exactly both pubkeys, and the marker among them does not move).
     const RECONNECTS: usize = 8;
     let mut markers = Vec::with_capacity(RECONNECTS);
     for _ in 0..RECONNECTS {
@@ -79,11 +79,11 @@ fn restore_marker_wire_bytes_differ_across_reconnects() {
          с первым — коррелятор всё ещё на проводе",
         RECONNECTS - 1
     );
-    // Литерал-трипвайр (maintainer, замечание 2): полное struct-равенство маркеров
-    // прошло бы и на фиксированной соли, если бы `blinded` каким-то другим
-    // путём отличался при неизменном salt'е — эта проверка изолированно
-    // требует, чтобы САМА соль была свежей на каждом вызове, а не только
-    // производный `blinded`.
+    // Literal tripwire (maintainer, remark 2): full struct equality of the markers
+    // would also pass with a fixed salt, if `blinded` differed some other
+    // way with an unchanged salt — this check requires in isolation
+    // that the SALT itself be fresh on every call, not only the
+    // derived `blinded`.
     assert_ne!(
         markers[0].salt, markers[1].salt,
         "salt должен быть свежим на КАЖДОМ вызове — иначе несцепляемость \
@@ -91,9 +91,9 @@ fn restore_marker_wire_bytes_differ_across_reconnects() {
     );
 }
 
-/// Не-регрессия: ответчик по-прежнему находит свою сессию по маркеру.
-/// Гонялась ДО фикса (baseline — уже проходит на старом коде) И после
-/// (доказательство, что anti-correlation фикс не сломал matching).
+/// Non-regression: the responder still finds its session by the marker.
+/// Ran BEFORE the fix (baseline — already passes on the old code) AND after
+/// (proof that the anti-correlation fix did not break matching).
 #[test]
 fn responder_still_resolves_matching_marker() {
     let (alice_session, bob_session) = pair_synced_sessions();

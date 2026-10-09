@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! S6-A capstone: весь PQ-Link pipeline в композиции, детерминированно
-//! (без сокетов/async). Доказывает, что A1 (фрагментер) + A2 (guard +
+//! S6-A capstone: the whole PQ-Link pipeline in composition, deterministically
+//! (no sockets/async). Proves that A1 (fragmenter) + A2 (guard +
 //! cookie) + A3 (transcript-KDF) + A4a (PQ-LR/LP wire) + A4b (handshake
-//! compute) складываются end-to-end: обе стороны выводят идентичный
-//! session-base через фрагментированный обмен с анти-amplification cookie.
+//! compute) fit together end-to-end: both sides derive an identical
+//! session-base via a fragmented exchange with an anti-amplification cookie.
 //!
-//! Honest-boundary: реальная async node-loop проводка (dispatch-hook в
-//! transport recv, реальные сокеты) = A4c; здесь — протокол-логика на
-//! реальных примитивах через in-memory обмен байтами.
+//! Honest boundary: the real async node-loop wiring (dispatch hook in
+//! transport recv, real sockets) = A4c; here — protocol logic on
+//! real primitives via an in-memory byte exchange.
 
 use min_identity::ADDRESS_LEN;
 use std::time::Instant;
@@ -24,14 +24,14 @@ const HS_ID: [u8; 16] = [0x77; 16];
 const COOKIE_SECRET: [u8; 32] = [0xC0; 32];
 const RNS_MTU: usize = 500;
 
-/// `TransportAddr` инициатора, как его наблюдает responder (anti-amplification
-/// привязка cookie — R2: к transport-observed source, не к payload-addr).
+/// `TransportAddr` of the initiator, as the responder observes it (anti-amplification
+/// cookie binding — R2: to the transport-observed source, not to the payload address).
 fn initiator_addr() -> TransportAddr {
     TransportAddr::Ble([0x1A; ADDRESS_LEN])
 }
 
-/// Сериализовать addr в байты для cookie-MAC (в реале — то, по чему
-/// responder реально шлёт ответ).
+/// Serialize addr to bytes for the cookie MAC (in reality — what the
+/// responder actually sends the reply to).
 fn addr_bytes(a: &TransportAddr) -> Vec<u8> {
     match a {
         TransportAddr::Ble(id) => id.to_vec(),
@@ -44,7 +44,7 @@ fn addr_bytes(a: &TransportAddr) -> Vec<u8> {
     }
 }
 
-/// Прогнать набор фрагментов через guard, вернуть собранный пакет.
+/// Run a set of fragments through the guard, return the assembled packet.
 fn reassemble(
     guard: &mut PreauthGuard,
     frags: &[Vec<u8>],
@@ -68,7 +68,7 @@ fn pq_link_full_pipeline_matching_base() {
     let init_addr = initiator_addr();
     let init_src = addr_bytes(&init_addr);
 
-    // ── Initiator: строим PQ-LR ────────────────────────────────────────
+    // ── Initiator: build PQ-LR ────────────────────────────────────────
     let responder = PrivateIdentity::generate();
     let responder_lt_pub = responder.public().to_bytes();
     let built = build_pq_link_request(
@@ -77,21 +77,21 @@ fn pq_link_full_pipeline_matching_base() {
         Some(Box::new(responder.mldsa_public_bytes())),
     );
     let lr_wire = built.lr.to_bytes();
-    // PQ-LR крупнее MTU ⇒ реально фрагментируется (ML-KEM EK 1568B).
+    // PQ-LR is larger than the MTU ⇒ it really fragments (ML-KEM EK 1568B).
     assert!(lr_wire.len() > RNS_MTU, "PQ-LR должен превышать MTU");
 
-    // ── A2 anti-amplification: cookie round-trip ДО reassembly ──────────
+    // ── A2 anti-amplification: cookie round-trip BEFORE reassembly ──────────
     let ts = 1000u64;
     let issued = cookie::mint(&COOKIE_SECRET, &init_src, ts);
-    // responder верифицирует эхо-нутый cookie перед тем как коммитить буфер
+    // responder verifies the echoed cookie before committing the buffer
     assert!(
         cookie::verify(&COOKIE_SECRET, &init_src, &issued, ts, 5),
         "валидный cookie должен пройти"
     );
-    // спуфнутый источник cookie не получит/не подделает
+    // a spoofed-source cookie will neither be obtained nor forged
     assert!(!cookie::verify(&COOKIE_SECRET, b"spoofed", &issued, ts, 5));
 
-    // ── A1 фрагментация LR → A2 guard reassembly у responder'а ──────────
+    // ── A1 fragmentation LR → A2 guard reassembly at the responder ──────────
     let lr_frags = fr.fragment(HS_ID, &lr_wire);
     assert!(lr_frags.len() >= 4, "EK-LR ≈ 4 фрага при MTU 500");
     let mut resp_guard = PreauthGuard::new();
@@ -108,7 +108,7 @@ fn pq_link_full_pipeline_matching_base() {
         "PQ-LP (CT 1568B) тоже фрагментируется"
     );
 
-    // ── A1 фрагментация LP → A2 guard reassembly у инициатора ───────────
+    // ── A1 fragmentation LP → A2 guard reassembly at the initiator ───────────
     let lp_frags = fr.fragment(HS_ID, &lp_wire);
     let mut init_guard = PreauthGuard::new();
     let resp_addr = TransportAddr::Ble([0x2B; ADDRESS_LEN]);
@@ -119,10 +119,10 @@ fn pq_link_full_pipeline_matching_base() {
         "reassembled LP несёт CT"
     );
 
-    // ── Initiator: verify-подпись-над-CT → finish → base ────────────────
+    // ── Initiator: verify signature-over-CT → finish → base ────────────────
     let init_base = finish_pq_link(built.pending, &lp_parsed).expect("finish_pq_link");
 
-    // ── Цель S6-A: обе стороны вывели идентичный quantum-resistant base ──
+    // ── S6-A goal: both sides derived an identical quantum-resistant base ──
     assert_eq!(
         &init_base[..],
         &resp_base[..],
@@ -130,9 +130,9 @@ fn pq_link_full_pipeline_matching_base() {
     );
 }
 
-/// Tamper во фрагменте LP (после reassembly даёт битый CT) ⇒ подпись-над-CT
-/// не сойдётся ⇒ finish отвергает (integrity pre-auth закрыт Ed25519, не
-/// reassembler'ом).
+/// Tamper in a LP fragment (after reassembly yields a broken CT) ⇒ the signature-over-CT
+/// will not match ⇒ finish rejects (integrity pre-auth is closed by Ed25519, not
+/// by the reassembler).
 #[test]
 fn tampered_lp_fragment_rejected_at_finish() {
     let now = Instant::now();
@@ -147,9 +147,9 @@ fn tampered_lp_fragment_rejected_at_finish() {
     let lr = LinkRequest::from_bytes(&built.lr.to_bytes()).unwrap();
     let (lp, _) = respond_pq_link(&lr, &responder).expect("respond");
     let mut lp_wire = lp.to_bytes();
-    // S8c-6: хвост payload'а теперь = ML-DSA-65 подпись (3309B, последний
-    // опциональный компонент wire-порядка). Порча последнего байта ⇒ ML-DSA
-    // verify против bound-ключа провалится.
+    // S8c-6: the payload tail is now the ML-DSA-65 signature (3309B, the last
+    // optional component of the wire order). Corrupting the last byte ⇒ ML-DSA
+    // verify against the bound key will fail.
     let n = lp_wire.len();
     lp_wire[n - 1] ^= 0xFF;
 
@@ -158,6 +158,6 @@ fn tampered_lp_fragment_rejected_at_finish() {
     let resp_addr = TransportAddr::Ble([0x2B; ADDRESS_LEN]);
     let lp_bytes = reassemble(&mut init_guard, &lp_frags, resp_addr, now);
     let lp_parsed = LinkProof::from_bytes(&lp_bytes).expect("parse LP");
-    // ML-DSA подпись испорчена ⇒ verify против bound ML-DSA pub не проходит.
+    // ML-DSA signature corrupted ⇒ verify against the bound ML-DSA pub does not pass.
     assert!(finish_pq_link(built.pending, &lp_parsed).is_none());
 }
