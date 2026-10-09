@@ -28,7 +28,7 @@
 //!   preserve forward secrecy" — and Carol stays at E for good.
 //!   Expected after the treatment: `Ok`, Carol E → E+1.
 //!
-//! Прогон: `cargo test -p min-node --test group_refusal_outside_the_gate`.
+//! Run: `cargo test -p min-node --test group_refusal_outside_the_gate`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
 use min_node::group_session::{GroupRegistry, GroupRegistryError, HandleCommitOut};

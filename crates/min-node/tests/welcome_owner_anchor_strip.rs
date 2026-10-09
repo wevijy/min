@@ -66,14 +66,14 @@ fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Alice — owner, Bob — член (он же атакующий), Carol — новичок, для которого
-/// Alice выпустила Welcome.
+/// Alice — owner, Bob — a member (the attacker too), Carol — a newcomer, for whom
+/// Alice issued the Welcome.
 struct Scene {
     alice: PrivateIdentity,
     bob: PrivateIdentity,
     carol: PrivateIdentity,
-    /// Реестр Carol'ы, в котором лежит приватный init-key её KeyPackage'а:
-    /// join возможен только из него (`join_from_welcome` потребляет Identity).
+    /// Carol's registry, which holds the private init key of the KeyPackage:
+    /// join is possible only from it (`join_from_welcome` consumes the Identity).
     carol_reg: GroupRegistry,
     carol_store: min_store::Store,
     welcome_for_carol: Vec<u8>,
@@ -130,8 +130,8 @@ fn scene() -> Scene {
     }
 }
 
-/// Прогнать входящий welcome-LXMF через ноду Carol'ы, вернуть, кого она
-/// записала владельцем группы.
+/// Feed an incoming welcome-LXMF through Carol's node and return who it
+/// recorded as the group owner.
 async fn carol_owner_after(
     s: &mut Scene,
     wire: Vec<u8>,

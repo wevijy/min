@@ -50,7 +50,7 @@ const PREKEY_WANTED_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
 fn node_config(peer_hex: String, enforce_stamps: bool) -> Config {
     let mut c = Config::default();
-    // Cards every second: decision F1(б) gives a peer no other way to be
+    // Cards every second: decision F1(b) gives a peer no other way to be
     // found, so the arm would measure nothing without them.
     c.announce.self_interval_secs = 1;
     c.propagation.enabled = true;
