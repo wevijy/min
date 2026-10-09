@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -73,6 +80,7 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             SectionLabel(stringResource(R.string.iface_appearance))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                LanguageRow()
                 AccentRow(selected = store.accentIndex, onSelect = { store.setAccentIndex(it) })
                 SegmentRow(
                     title = stringResource(R.string.iface_dark_theme),
@@ -127,6 +135,51 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
             }
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+}
+
+/**
+ * Opens the language picker: on Android 13+ the per-app one (the app's
+ * languages come from the generated locale config), below that the system
+ * language settings, which the app follows.
+ */
+@Composable
+private fun LanguageRow() {
+    val ctx = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    val current = locale.getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button) {
+                val system = Intent(Settings.ACTION_LOCALE_SETTINGS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val perApp = Intent(
+                        Settings.ACTION_APP_LOCALE_SETTINGS,
+                        Uri.fromParts("package", ctx.packageName, null),
+                    )
+                    // Some vendor builds drop the per-app screen; the system one stays.
+                    try {
+                        ctx.startActivity(perApp)
+                    } catch (_: ActivityNotFoundException) {
+                        ctx.startActivity(system)
+                    }
+                } else {
+                    ctx.startActivity(system)
+                }
+            }
+            .heightIn(min = MinDimens.touchTarget)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            stringResource(R.string.iface_language),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Text(current, color = MaterialTheme.minColors.text2, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

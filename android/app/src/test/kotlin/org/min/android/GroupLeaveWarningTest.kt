@@ -26,8 +26,8 @@ class GroupLeaveWarningTest {
 
     /** Locale → (word for local deletion, word for the owner, word for the key). */
     private val locales = mapOf(
-        "values" to Triple("удален", "владелец", "ключ"),
-        "values-en" to Triple("removed", "owner", "key"),
+        "values" to Triple("removed", "owner", "key"),
+        "values-ru" to Triple("удален", "владелец", "ключ"),
     )
 
     private fun resRoot(): File {
