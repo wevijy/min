@@ -37,8 +37,8 @@ class IntroUriTest {
         for (n in lengths) {
             val original = card(n)
             val back = IntroUri.parse(IntroUri.build(original))
-            assertNotNull("длина $n не разобралась", back)
-            assertArrayEquals("длина $n разъехалась", original, back)
+            assertNotNull("length $n did not parse", back)
+            assertArrayEquals("length $n drifted", original, back)
             checked++
         }
         // Evidence of execution: the hand asserts it PASSED all the lengths.
@@ -63,7 +63,7 @@ class IntroUriTest {
         // Pick an input where the standard alphabet actually yields `+` or `/`.
         val raw = ByteArray(300) { (it * 17 + 251).toByte() }
         val std = Base64.getEncoder().withoutPadding().encodeToString(raw)
-        assertTrue("нужен вход с + или /", std.any { it == '+' || it == '/' })
+        assertTrue("needs input with + or /", std.any { it == '+' || it == '/' })
         assertNull(IntroUri.parse("min://intro?c=$std"))
     }
 

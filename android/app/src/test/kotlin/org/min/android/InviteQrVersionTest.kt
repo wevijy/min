@@ -57,10 +57,10 @@ class InviteQrVersionTest {
         val quietZone = 4
         for (len in listOf(177, 246, 309)) {
             val s = body(len)
-            assertEquals("длина сцены $len", len, s.length)
+            assertEquals("scene length $len", len, s.length)
             val v = version(s)
             assertEquals(
-                "версия $v по энкодеру не сходится с шириной матрицы на $len символах",
+                "version $v from the encoder does not match the matrix width at $len characters",
                 17 + 4 * v + 2 * quietZone,
                 matrixWidth(s),
             )
@@ -75,11 +75,11 @@ class InviteQrVersionTest {
         println("QR-VERSIONS byte/L: 177 -> v$v177, 246 -> v$v246, 309 -> v$v309")
 
         assertTrue(
-            "246 символов тяжелее версии 12 (получилось v$v246) — выбор §5.6 к автору",
+            "246 characters is heavier than version 12 (got v$v246) — the §5.6 choice goes to the user",
             v246 <= 12,
         )
         assertTrue(
-            "246 (v$v246) и 309 (v$v309) разошлись больше чем на одну версию",
+            "246 (v$v246) and 309 (v$v309) differ by more than one version",
             v309 - v246 <= 1,
         )
         // Monotonicity is a control on the instrument: if a longer string gave a

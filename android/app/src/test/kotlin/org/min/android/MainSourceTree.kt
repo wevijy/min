@@ -37,7 +37,7 @@ internal object MainSourceTree {
         )
         val root = candidates.firstOrNull { it.isDirectory }
         assertTrue(
-            "не найден каталог исходников (cwd=${File(".").absolutePath}) — прибор сломан",
+            "source directory not found (cwd=${File(".").absolutePath}) — the probe is broken",
             root != null,
         )
         return root!!
@@ -53,7 +53,7 @@ internal object MainSourceTree {
     /** The named site by its path from [root]. No file ⇒ a red arm, not an empty parse. */
     fun file(relative: String): File {
         val f = File(root(), relative)
-        assertTrue("нет файла $relative — прибор смотрит не туда (файл переехал?)", f.isFile)
+        assertTrue("no file $relative — the probe is looking in the wrong place (file moved?)", f.isFile)
         return f
     }
 
@@ -140,7 +140,7 @@ internal object MainSourceTree {
             }
         }
         check(out.length == text.length) {
-            "маска изменила длину (${out.length} против ${text.length}) — смещения врут"
+            "the mask changed the length (${out.length} vs ${text.length}) — offsets are wrong"
         }
         return out.toString()
     }
@@ -156,7 +156,7 @@ internal object MainSourceTree {
             '(' -> ')'
             '{' -> '}'
             '[' -> ']'
-            else -> error("не открывающая скобка: '$open'")
+            else -> error("not an opening bracket: '$open'")
         }
         var depth = 0
         var i = openIndex

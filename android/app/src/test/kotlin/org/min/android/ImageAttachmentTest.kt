@@ -74,10 +74,10 @@ class ImageAttachmentTest {
         for ((w, h) in headers) {
             considered++
             val sample = ImageAttachment.inboundSampleSize(w, h, ImageAttachment.MAX_INBOUND_EDGE)
-            assertTrue("sample должен быть степенью двойки: $sample", sample > 0 && sample and (sample - 1) == 0)
+            assertTrue("sample must be a power of two: $sample", sample > 0 && sample and (sample - 1) == 0)
             val longEdge = maxOf(w, h) / sample
             assertTrue(
-                "кадр ${w}x$h при sample=$sample даёт длинную сторону $longEdge > потолка",
+                "frame ${w}x$h at sample=$sample gives a long edge $longEdge > ceiling",
                 longEdge <= ImageAttachment.MAX_INBOUND_EDGE,
             )
         }
@@ -98,7 +98,7 @@ class ImageAttachmentTest {
         // (6.4 GB in ARGB_8888). After the ceiling — no more than 4 MiB.
         val sample = ImageAttachment.inboundSampleSize(40_000, 40_000, ImageAttachment.MAX_INBOUND_EDGE)
         val pixels = (40_000L / sample) * (40_000L / sample)
-        assertTrue("пикселей после даунсэмпла: $pixels", pixels <= 1024L * 1024L)
+        assertTrue("pixels after downsample: $pixels", pixels <= 1024L * 1024L)
     }
 
     // ── Format by signature ──────────────────────────────────────────────
