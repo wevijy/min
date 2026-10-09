@@ -41,12 +41,12 @@ import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 
 /**
- * IDEXPORT #1 — настройки recovery-пароля. Set/Change = wrap текущего
- * DEK ([IdentityDek.load], узел запущен ⇒ DEK на месте) под новым
- * паролём + атомарный [RecoverySession.persistPassword]. «Выйти» (только
- * если пароль задан, Fork C) = `recoverySession.logout()` (атомарно
- * флаг+wipe `sec1_dek_*`) → ACTION_STOP Service → `resetNode()`;
- * `requires` StateFlow → MainActivity сам перекомпонует в RecoveryGate.
+ * IDEXPORT #1 — the recovery-password settings. Set/Change = wrap the current
+ * DEK ([IdentityDek.load], the node is running ⇒ the DEK is in place) under the new
+ * password + an atomic [RecoverySession.persistPassword]. "Log out" (only
+ * if a password is set, Fork C) = `recoverySession.logout()` (atomically
+ * flag+wipe `sec1_dek_*`) → ACTION_STOP Service → `resetNode()`;
+ * `requires` StateFlow → MainActivity itself recomposes into RecoveryGate.
  */
 @Composable
 fun RecoverySettingsScreen(onBack: () -> Unit) {
@@ -62,20 +62,21 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     fun persist(password: String, current: String) {
-        // `RECOVERY-PASSWORD-KDF-ON-MAIN-THREAD`: тут синхронно шли открытие
-        // Keystore (GCM-unwrap DEK) и Argon2id `m=19456 KiB, t=2, p=1`
-        // (`crates/min-crypto/src/recovery.rs`) — прямо на UI-потоке. Зеркальный
-        // путь проверки того же пароля (`RecoveryGateScreen`) давно делает это
-        // в `Dispatchers.IO`: правильная форма проекту известна и была
-        // применена в одном сайте из двух.
+        // `RECOVERY-PASSWORD-KDF-ON-MAIN-THREAD`: here the opening of the
+        // Keystore (GCM unwrap of the DEK) and Argon2id `m=19456 KiB, t=2, p=1`
+        // (`crates/min-crypto/src/recovery.rs`) went synchronously — right on the UI thread. The
+        // mirror
+        // path of checking the same password (`RecoveryGateScreen`) has long done this
+        // on `Dispatchers.IO`: the right shape is known to the project and was
+        // applied at one site out of two.
         if (busy) return
         busy = true
         scope.launch {
             val blob = withContext(Dispatchers.IO) {
-                // Узел запущен (мы в Settings, requires=false) ⇒ DEK доступен.
+                // The node is running (we are in Settings, requires=false) ⇒ the DEK is available.
                 val dek = IdentityDek.load(ctx) ?: return@withContext null
                 // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: recoveryWrapDek —
-                // синхронный FFI-вызов, безопасно занулить сразу после.
+                // a synchronous FFI call, safe to zero right after.
                 try {
                     app.nodeRepository.recoveryWrapDek(dek, password)
                 } finally {
@@ -174,13 +175,13 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
                             return@launch
                         }
                         showLogout = false
-                        // (3)+(4) teardown централизован в Activity (владелец
+                        // (3)+(4) the teardown is centralized in the Activity (the owner
                         // bind-lifecycle): stop+unbind → Service onDestroy →
-                        // старый Arc<NodeApi> дропается (Rust Drop зануляет
-                        // DEK + гасит runtime). Без unbind'а bound-Service НЕ
-                        // уничтожается по stopSelf() → на re-auth висел бы
-                        // stale-Service со stopped-узлом. Паттерн
-                        // `(ctx as? MainActivity)` = как applyScreenSecurity.
+                        // the old Arc<NodeApi> is dropped (Rust Drop zeroes
+                        // the DEK + stops the runtime). Without unbind the bound Service is NOT
+                        // destroyed by stopSelf() → on re-auth a stale Service
+                        // with a stopped node would hang around. The pattern
+                        // `(ctx as? MainActivity)` = like applyScreenSecurity.
                         (ctx as? MainActivity)?.onRecoveryLogout()
                     }
                 }) {
@@ -208,7 +209,7 @@ private fun WrongSecret(shown: Boolean, message: Int) {
     )
 }
 
-/** Ввод нового recovery-пароля + подтверждение (политика + совпадение). */
+/** Input of a new recovery password + confirmation (policy + match). */
 @Composable
 private fun PasswordSetDialog(
     title: String,
@@ -281,9 +282,9 @@ private fun PasswordField(value: String, onChange: (String) -> Unit, label: Stri
         label = { Text(label) },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
-        // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: маскировка меняет только
-        // отрисовку. Отключить обучение и подсказки стороннюю клавиатуру просит
-        // `TYPE_TEXT_VARIATION_PASSWORD`, а его выставляет keyboardType.
+        // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: masking changes only
+        // the rendering. To turn off learning and suggestions, a third-party keyboard asks
+        // for `TYPE_TEXT_VARIATION_PASSWORD`, and keyboardType sets it.
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
     )
 }

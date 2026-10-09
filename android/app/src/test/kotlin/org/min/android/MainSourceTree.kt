@@ -5,28 +5,29 @@ import java.io.File
 import org.junit.Assert.assertTrue
 
 /**
- * Прибор «исходный текст main-модуля» для правил, у которых в plain-JVM
- * рантайма нет.
+ * An instrument "main-module source text" for rules that have no
+ * runtime in plain JVM.
  *
- * Чем набран keyboardType у поля, `remember` там или `rememberSaveable`, в
- * каком диспетчере идёт вызов — всё это свойства `@Composable`-функций и
- * lifecycle-наблюдателей. Снять их исполнением значит поднять Compose-рантайм
- * либо Robolectric, то есть завести новую зависимость ради четырёх правил.
- * Прецедент и то же обоснование — [SealedPrefsDisciplineTest].
+ * What sets the keyboardType of a field, whether it is `remember` or `rememberSaveable`, in
+ * which dispatcher a call runs — all of these are properties of `@Composable`
+ * functions and lifecycle observers. Measuring them by execution means bringing up the Compose
+ * runtime
+ * or Robolectric, i.e. adding a new dependency for the sake of four rules.
+ * Precedent and the same rationale — [SealedPrefsDisciplineTest].
  *
- * Граница прибора названа честно: это парсер текста, а не компилятор. Поэтому
- * каждое правило рядом со своим вердиктом печатает счётчик рассмотренного и
- * сверяет его с независимым счётом — ноль и занижение обязаны читаться как
- * «шаблон не знает формы», а не как «нарушений нет».
+ * The boundary of the instrument is named honestly: this is a text parser, not a compiler. So
+ * each rule prints, next to its verdict, a counter of what it examined and
+ * checks it against an independent count — zero and an undercount must read as
+ * "the template does not know the shape", not as "there are no violations".
  */
 internal object MainSourceTree {
 
     /**
-     * Корень main-исходников — каталог ПАКЕТА, а не source set: под
-     * `src/main/kotlin` лежит ровно один пакет, и координата вида
-     * `ui/chat/ChatScreen.kt` совпадает с той, какой запись бэклога называет
-     * сайт. Рабочий каталог Gradle-теста = каталог модуля, но полагаться на
-     * это молча нельзя: нет каталога ⇒ красная рука, а не пустой разбор.
+     * The root of the main sources is the PACKAGE directory, not the source set: under
+     * `src/main/kotlin` lies exactly one package, and a coordinate such as
+     * `ui/chat/ChatScreen.kt` matches the one the backlog entry names
+     * for the site. The Gradle test working directory = the module directory, but this cannot be
+     * relied upon silently: no directory ⇒ a red arm, not an empty parse.
      */
     fun root(): File {
         val candidates = listOf(
@@ -42,33 +43,33 @@ internal object MainSourceTree {
         return root!!
     }
 
-    /** Все `.kt` main-модуля. */
+    /** All `.kt` files of the main module. */
     fun files(): List<File> =
         root().walkTopDown().filter { it.isFile && it.extension == "kt" }.sorted().toList()
 
-    /** Путь файла относительно [root] — стабильная координата для сообщений. */
+    /** The file path relative to [root] — a stable coordinate for messages. */
     fun relative(file: File): String = file.relativeTo(root()).path
 
-    /** Named-сайт по пути от [root]. Нет файла ⇒ красная рука, а не пустой разбор. */
+    /** The named site by its path from [root]. No file ⇒ a red arm, not an empty parse. */
     fun file(relative: String): File {
         val f = File(root(), relative)
         assertTrue("нет файла $relative — прибор смотрит не туда (файл переехал?)", f.isFile)
         return f
     }
 
-    /** Номер строки по смещению в тексте (1-based). */
+    /** Line number by the offset in the text (1-based). */
     fun lineAt(text: String, offset: Int): Int =
         text.substring(0, offset).count { it == '\n' } + 1
 
     /**
-     * Тот же текст той же длины, но содержимое комментариев, строковых и
-     * символьных литералов забито пробелами.
+     * The same text of the same length, but the contents of comments, string and
+     * character literals are filled with spaces.
      *
-     * Смещения сохраняются один в один, поэтому по маске можно балансировать
-     * скобки и искать подстроки, а номер строки считать по исходнику. Без
-     * маски и то и другое врёт: в этом дереве комментарии длиннее кода, и
-     * слова `keyboardOptions`, `rememberSaveable`, `disarm` встречаются в них
-     * ровно там, где проверяется их отсутствие.
+     * Offsets are preserved one to one, so by the mask one can balance
+     * brackets and search substrings, and count line numbers against the source. Without
+     * the mask both go wrong: in this tree comments are longer than the code, and the
+     * words `keyboardOptions`, `rememberSaveable`, `disarm` occur in them
+     * exactly where their absence is checked.
      */
     fun masked(text: String): String {
         val out = StringBuilder(text.length)
@@ -84,7 +85,7 @@ internal object MainSourceTree {
                     }
                 }
                 c == '/' && i + 1 < n && text[i + 1] == '*' -> {
-                    // Блочные комментарии Kotlin вкладываются — считаем глубину.
+                    // Kotlin block comments nest — we count the depth.
                     var depth = 0
                     while (i < n) {
                         if (text[i] == '/' && i + 1 < n && text[i + 1] == '*') {
@@ -145,9 +146,9 @@ internal object MainSourceTree {
     }
 
     /**
-     * Индекс парного закрывающего символа для открывающего в [openIndex].
-     * Считать по [masked]-тексту, иначе скобка из строки или комментария
-     * уводит баланс. `-1` = пары нет.
+     * The index of the paired closing character for the opening one at [openIndex].
+     * Count over the [masked] text, otherwise a bracket from a string or comment
+     * skews the balance. `-1` = there is no pair.
      */
     fun matching(masked: String, openIndex: Int): Int {
         val open = masked[openIndex]
@@ -172,7 +173,7 @@ internal object MainSourceTree {
         return -1
     }
 
-    /** Сколько раз [needle] встречается в [haystack] — независимый счёт. */
+    /** How many times [needle] occurs in [haystack] — an independent count. */
     fun countOf(haystack: String, needle: String): Int {
         var from = 0
         var count = 0

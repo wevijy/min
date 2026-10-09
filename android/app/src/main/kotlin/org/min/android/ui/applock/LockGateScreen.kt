@@ -67,23 +67,24 @@ import org.min.android.ui.theme.minColors
 internal const val GATE_BIOMETRICS: Int = BiometricManager.Authenticators.BIOMETRIC_STRONG
 
 /**
- * MSGR-APPLOCK A3 — экран-замок. Перекрывает весь UI пока PIN не
- * введён (gate решает MainActivity по [AppLockVault.isEnabled]).
+ * MSGR-APPLOCK A3 — the lock screen. It covers the whole UI until the PIN is
+ * entered (the gate is decided by MainActivity via [AppLockVault.isEnabled]).
  *
- * Throttle (security↔UX, BUG-NEW-5): после неверного ввода —
- * экспоненциальная пауза [AppLockCrypto.throttleDelayMs]. Счётчик
- * `failedAttempts` persistent в [SharedPreferences] (переживает
- * рестарт процесса и `am force-stop` — закрытие ADB-loop bypass).
- * Сам sleep делается ВНУТРИ [AppLockVault.verify] (suspend),
- * поэтому UI не может обойти throttle simple-restart'ом.
+ * Throttle (security↔UX, BUG-NEW-5): after a wrong entry —
+ * an exponential pause [AppLockCrypto.throttleDelayMs]. The counter
+ * `failedAttempts` is persistent in [SharedPreferences] (it survives a
+ * process restart and `am force-stop` — this closes the ADB-loop bypass).
+ * The sleep itself happens INSIDE [AppLockVault.verify] (suspend),
+ * so the UI cannot bypass the throttle with a simple restart.
  *
- * Биометрия = optional поверх PIN (auto-prompt + fallback-кнопка).
+ * Biometrics = optional on top of the PIN (auto-prompt + fallback button).
  *
- * «Забыли PIN?» — честно: recovery-flow НЕТ (PIN не восстановим, он
- * лишь deterrent). Сброс = [AppLockVault.forgotPinReset] (замок снят);
- * сами сообщения целы (их at-rest защищает SEC-1, не app-lock). Именно
- * `forgotPinReset`, а не `disable`: сброс без доказанного владения
- * закрывает показ backup-фразы (`AppLockVault.SecretAccess.DENIED`).
+ * "Forgot PIN?" — honestly: there is NO recovery flow (the PIN cannot be recovered, it is
+ * only a deterrent). The reset = [AppLockVault.forgotPinReset] (the lock is removed);
+ * the messages themselves are intact (they are protected at rest by SEC-1, not by the app lock).
+ * Precisely
+ * `forgotPinReset`, not `disable`: a reset without proven ownership
+ * closes the display of the backup phrase (`AppLockVault.SecretAccess.DENIED`).
  */
 @Composable
 fun LockGateScreen(
@@ -92,13 +93,13 @@ fun LockGateScreen(
 ) {
     var pin by remember { mutableStateOf("") }
     var failed by remember { mutableIntStateOf(vault.failedAttempts()) }
-    var lockRemaining by remember { mutableIntStateOf(0) } // сек до разблокировки ввода
+    var lockRemaining by remember { mutableIntStateOf(0) } // seconds until input unlocks
     var error by remember { mutableStateOf(false) }
     var showForgot by remember { mutableStateOf(false) }
     var inFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    // Throttle-таймер: тикаем lockRemaining → 0 (ввод заблокирован пока >0).
+    // Throttle timer: ticks lockRemaining → 0 (input is blocked while >0).
     LaunchedEffect(lockRemaining) {
         if (lockRemaining > 0) {
             delay(1000)
@@ -112,8 +113,8 @@ fun LockGateScreen(
     fun submit() {
         if (inFlight) return
         inFlight = true
-        // Throttle живёт ВНУТРИ vault.verify (suspend) — закрывает
-        // ADB-loop bypass. UI лишь отражает оставшееся время.
+        // The throttle lives INSIDE vault.verify (suspend) — it closes the
+        // ADB-loop bypass. The UI only reflects the remaining time.
         val delaySec = (AppLockCrypto.throttleDelayMs(failed) / 1000).toInt()
         if (delaySec > 0) lockRemaining = delaySec
         scope.launch {
@@ -142,11 +143,11 @@ fun LockGateScreen(
             ) == BiometricManager.BIOMETRIC_SUCCESS
     }
     fun promptBiometric() {
-        // Cold-path: на стандартном Compose-in-Activity ctx = host
-        // Activity (FragmentActivity после A4-свитча). Если обёртка
-        // Compose-контекста вернёт null — НЕ молчим: лог + PIN-fallback
-        // (кнопка/кейпад остаются). Сам путь не проверен on-device
-        // (нет enrolled-отпечатка на эмуляторе) — honest-boundary.
+        // Cold path: on a standard Compose-in-Activity the ctx is the host
+        // Activity (FragmentActivity after the A4 switch). If the wrapper
+        // of the Compose context returns null — we do NOT stay silent: log + PIN fallback
+        // (the button/keypad remain). The path itself is not verified on the device
+        // (there is no enrolled fingerprint on the emulator) — an honest boundary.
         val activity = ctx as? FragmentActivity ?: run {
             Timber.w("APPLOCK: biometric ctx is not FragmentActivity — PIN fallback")
             return
@@ -168,8 +169,8 @@ fun LockGateScreen(
                 .build(),
         )
     }
-    // Авто-prompt один раз при входе на экран (Telegram-like); если
-    // юзер отменил — остаётся PIN + кнопка ниже как fallback.
+    // Auto-prompt once on entering the screen (Telegram-like); if
+    // the user cancels — the PIN + the button below remain as a fallback.
     LaunchedEffect(Unit) { if (bioOk) promptBiometric() }
 
     // TASK-190: MainActivity is not locked to portrait; in landscape the gate is
@@ -198,7 +199,7 @@ fun LockGateScreen(
         )
         Spacer(Modifier.height(24.dp))
 
-        // Индикатор-точки (растут по мере ввода; max 12).
+        // Indicator dots (they grow as input is entered; max 12).
         val dotsLabel = stringResource(R.string.applock_digits_entered, pin.length)
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -236,7 +237,7 @@ fun LockGateScreen(
 
         Spacer(Modifier.height(24.dp))
 
-        // Цифровая клавиатура: 1-9, [⌫ 0 ✓].
+        // Digital keypad: 1-9, [⌫ 0 ✓].
         val rows = listOf(
             listOf("1", "2", "3"),
             listOf("4", "5", "6"),
@@ -292,10 +293,10 @@ fun LockGateScreen(
             confirmButton = {
                 DialogPrimaryButton(stop = true, onClick = {
                     showForgot = false
-                    // `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: НЕ `disable()`.
-                    // Оба снимают замок, но `forgotPinReset` оставляет метку «владение
-                    // не доказано», и гейт backup-фразы её читает. С `disable()` этот
-                    // тап выдавал BIP39-мнемонику на соседнем экране.
+                    // `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: NOT `disable()`.
+                    // Both remove the lock, but `forgotPinReset` leaves the mark "ownership
+                    // not proven", and the backup-phrase gate reads it. With `disable()` this
+                    // tap gave the BIP39 mnemonic on the neighbouring screen.
                     vault.forgotPinReset()
                     onUnlocked()
                 }) {
