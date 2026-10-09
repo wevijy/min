@@ -41,13 +41,13 @@ const BLOCK: usize = 16;
 pub enum TokenError {
     #[error("invalid key length {0}: expected 64")]
     InvalidKeyLength(usize),
-    #[error("token слишком короткий: {got} байт (минимум {min})")]
+    #[error("token too short: {got} bytes (minimum {min})")]
     TooShort { got: usize, min: usize },
-    #[error("HMAC tag не совпадает (tampered/wrong key)")]
+    #[error("HMAC tag mismatch (tampered/wrong key)")]
     BadHmac,
-    #[error("AES-CBC ciphertext не кратен 16 байтам")]
+    #[error("AES-CBC ciphertext is not a multiple of 16 bytes")]
     BadCiphertextLen,
-    #[error("PKCS#7 padding невалидный")]
+    #[error("invalid PKCS#7 padding")]
     BadPadding,
 }
 

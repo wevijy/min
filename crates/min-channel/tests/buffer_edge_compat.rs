@@ -31,12 +31,12 @@ fn corpus_boundaries_match_our_constants() {
     assert_eq!(
         root["max_chunk_len"].as_u64().expect("max_chunk_len"),
         MAX_CHUNK_LEN as u64,
-        "корпус нарезан по чужому MAX_CHUNK_LEN"
+        "corpus sliced by foreign MAX_CHUNK_LEN"
     );
     assert_eq!(
         root["max_data_len"].as_u64().expect("max_data_len"),
         MAX_DATA_LEN as u64,
-        "корпус нарезан по чужому MAX_DATA_LEN"
+        "corpus sliced by foreign MAX_DATA_LEN"
     );
 }
 
@@ -46,10 +46,7 @@ fn corpus_boundaries_match_our_constants() {
 fn edge_vectors_compress_byte_exact() {
     let root = corpus();
     let vectors = root["vectors"].as_array().expect("vectors array");
-    assert!(
-        !vectors.is_empty(),
-        "пустой golden — генератор не отработал"
-    );
+    assert!(!vectors.is_empty(), "empty golden — generator did not run");
 
     for v in vectors {
         let desc = v["desc"].as_str().unwrap_or("<no desc>");
@@ -58,14 +55,14 @@ fn edge_vectors_compress_byte_exact() {
         assert_eq!(
             plain.len() as u64,
             v["plain_len"].as_u64().unwrap(),
-            "vector «{desc}»: длина plaintext'а разъехалась с заявленной"
+            "vector '{desc}': plaintext length diverged from the declared one"
         );
 
         let got = compress_chunk(&plain).expect("compress_chunk");
         assert_eq!(
             got,
             golden,
-            "vector «{desc}» (plain_len={}): compress НЕ byte-exact vs python-rns bz2",
+            "vector '{desc}' (plain_len={}): compress NOT byte-exact vs python-rns bz2",
             plain.len()
         );
     }
@@ -90,7 +87,7 @@ fn edge_vectors_decompress_respects_the_chunk_limit() {
         if legit {
             within += 1;
             let back = decompress_chunk(&golden)
-                .unwrap_or_else(|e| panic!("vector «{desc}»: легитимный чанк отвергнут: {e}"));
+                .unwrap_or_else(|e| panic!("vector '{desc}': legitimate chunk rejected: {e}"));
             assert_eq!(
                 back, plain,
                 "vector «{desc}»: decompress roundtrip mismatch"
@@ -100,7 +97,7 @@ fn edge_vectors_decompress_respects_the_chunk_limit() {
             assert_eq!(
                 decompress_chunk(&golden),
                 Err(BufferError::ChunkTooLarge),
-                "vector «{desc}»: чанк за лимитом обязан быть отвергнут bomb-guard'ом"
+                "vector '{desc}': chunk over the limit must be rejected by the bomb guard"
             );
         }
     }
@@ -109,7 +106,7 @@ fn edge_vectors_decompress_respects_the_chunk_limit() {
     // guard would simply never run, and the test would still be green.
     assert!(
         within > 0 && past > 0,
-        "корпус не покрывает обе стороны границы"
+        "corpus does not cover both sides of the boundary"
     );
 }
 
@@ -127,6 +124,6 @@ fn the_corpus_actually_contains_expanding_bodies() {
         .count();
     assert!(
         expanding >= 3,
-        "корпус снова стал «удобным»: тел, которые bz2 расширяет, всего {expanding}"
+        "corpus became 'convenient' again: bodies that bz2 expands, total {expanding}"
     );
 }

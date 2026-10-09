@@ -18,10 +18,7 @@ const V: &str = include_str!("../../../tests/interop/buffer_vectors.json");
 fn buffer_bz2_golden_vectors_byte_exact() {
     let root: Value = serde_json::from_str(V).expect("buffer_vectors.json parse");
     let vectors = root["vectors"].as_array().expect("vectors array");
-    assert!(
-        !vectors.is_empty(),
-        "пустой golden — генератор не отработал"
-    );
+    assert!(!vectors.is_empty(), "empty golden — generator did not run");
 
     for (i, v) in vectors.iter().enumerate() {
         let plain = hex::decode(v["plain_hex"].as_str().unwrap()).unwrap();
@@ -32,7 +29,7 @@ fn buffer_bz2_golden_vectors_byte_exact() {
         assert_eq!(
             got,
             golden,
-            "vector {i} (plain_len={}): compress НЕ byte-exact vs python-rns bz2",
+            "vector {i} (plain_len={}): compress NOT byte-exact vs python-rns bz2",
             plain.len()
         );
 

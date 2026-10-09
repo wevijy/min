@@ -20,10 +20,7 @@ fn buffer_writer_golden_byte_exact() {
     let root: Value = serde_json::from_str(V).expect("buffer_writer_vectors.json parse");
     let stream_id = root["stream_id"].as_u64().expect("stream_id") as u16;
     let vectors = root["vectors"].as_array().expect("vectors array");
-    assert!(
-        !vectors.is_empty(),
-        "пустой golden — генератор не отработал"
-    );
+    assert!(!vectors.is_empty(), "empty golden — generator did not run");
 
     for vec in vectors {
         let name = vec["name"].as_str().unwrap();
@@ -45,21 +42,21 @@ fn buffer_writer_golden_byte_exact() {
             let want = hex::decode(exp["pack_hex"].as_str().unwrap()).unwrap();
             assert_eq!(
                 got, want,
-                "{name} step {step}: pack НЕ byte-exact vs python-rns RawChannelWriter"
+                "{name} step {step}: pack NOT byte-exact vs python-rns RawChannelWriter"
             );
             assert_eq!(
                 processed,
                 exp["processed"].as_u64().unwrap() as usize,
-                "{name} step {step}: processed_length расходится"
+                "{name} step {step}: processed_length diverges"
             );
             assert_eq!(
                 msg.compressed,
                 exp["compressed"].as_bool().unwrap(),
                 "{name} step {step}: compressed"
             );
-            assert!(!msg.eof, "{name} step {step}: data-чанк не должен быть eof");
+            assert!(!msg.eof, "{name} step {step}: data chunk must not be eof");
 
-            assert!(processed > 0, "{name} step {step}: нет прогресса");
+            assert!(processed > 0, "{name} step {step}: no progress");
             cursor += processed;
             step += 1;
         }
@@ -69,12 +66,8 @@ fn buffer_writer_golden_byte_exact() {
         let eof = w.finish();
         let eof_got = eof.to_bytes().expect("eof to_bytes");
         let eof_want = hex::decode(eof_exp["pack_hex"].as_str().unwrap()).unwrap();
-        assert_eq!(eof_got, eof_want, "{name}: EOF-сентинел НЕ byte-exact");
-        assert!(eof.eof && !eof.compressed, "{name}: EOF флаги");
-        assert_eq!(
-            step + 1,
-            expected.len(),
-            "{name}: число сообщений расходится"
-        );
+        assert_eq!(eof_got, eof_want, "{name}: EOF sentinel NOT byte-exact");
+        assert!(eof.eof && !eof.compressed, "{name}: EOF flags");
+        assert_eq!(step + 1, expected.len(), "{name}: message count diverges");
     }
 }

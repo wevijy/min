@@ -48,11 +48,11 @@ const V1_KEY_LEN: usize = 64;
 
 #[derive(Debug, Error)]
 pub enum AtRestError {
-    #[error("не запечатано (нет маркера MNK1)")]
+    #[error("not sealed (no MNK1 marker)")]
     NotSealed,
-    #[error("неподдерживаемая версия запечатывания: {0}")]
+    #[error("unsupported seal version: {0}")]
     UnsupportedVersion(u8),
-    #[error("расшифровка не удалась (неверный DEK, домен, место или повреждение)")]
+    #[error("decryption failed (wrong DEK, domain, place or corruption)")]
     Decrypt,
 }
 

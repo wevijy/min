@@ -15,12 +15,12 @@ use min_crypto::pair_envelope::{self, PAIR_SEED_LEN};
 use min_identity::PrivateIdentity;
 
 fn parse_hex(label: &str, s: &str) -> Vec<u8> {
-    hex::decode(s).unwrap_or_else(|e| panic!("{label} не hex: {e}"))
+    hex::decode(s).unwrap_or_else(|e| panic!("{label} is not hex: {e}"))
 }
 
 fn load_priv(label: &str, hex_s: &str) -> PrivateIdentity {
     let bytes = parse_hex(label, hex_s);
-    assert_eq!(bytes.len(), 64, "{label} должен быть 64 байта (128 hex)");
+    assert_eq!(bytes.len(), 64, "{label} must be 64 bytes (128 hex)");
     let mut arr = [0u8; 64];
     arr.copy_from_slice(&bytes);
     PrivateIdentity::from_private_bytes(&arr)
@@ -64,7 +64,7 @@ fn main() {
                 pair_seed_hex = Some(args[i].clone());
             }
             other => {
-                eprintln!("неизвестный аргумент: {other}");
+                eprintln!("unknown argument: {other}");
                 std::process::exit(2);
             }
         }
@@ -74,7 +74,7 @@ fn main() {
     let seed: [u8; PAIR_SEED_LEN] =
         parse_hex("pair-seed", &pair_seed_hex.expect("--pair-seed-hex"))
             .try_into()
-            .expect("pair-seed должен быть 32 байта");
+            .expect("pair-seed must be 32 bytes");
 
     match cmd {
         "encrypt" => {
@@ -90,12 +90,12 @@ fn main() {
             let me = load_priv("my-priv", &my_priv.expect("--my-priv-hex"));
             let env = parse_hex("envelope", &envelope_hex.expect("--envelope-hex"));
             let plain = pair_envelope::open(&me, &env, |_| Some(zeroize::Zeroizing::new(seed)))
-                .expect("decrypt должен пройти")
+                .expect("decrypt must succeed")
                 .plaintext;
             println!("plaintext_hex={}", hex::encode(plain));
         }
         other => {
-            eprintln!("неизвестная команда: {other}");
+            eprintln!("unknown command: {other}");
             std::process::exit(2);
         }
     }

@@ -1071,7 +1071,7 @@ mod tests {
         let mut c = Channel::new(o);
         let t0 = Instant::now();
         for _ in 0..n {
-            let id = c.send(&msg(b"x"), t0).expect("окно обязано пускать");
+            let id = c.send(&msg(b"x"), t0).expect("window must admit");
             c.on_delivered(id);
         }
         (c.window(), c.window_max(), c.window_min)
@@ -1091,12 +1091,12 @@ mod tests {
         assert_eq!(
             (max_before, min_before),
             (WINDOW_MAX_SLOW, WINDOW_MIN),
-            "до порога потолок обязан остаться стартовым"
+            "before the threshold the ceiling must stay at the start value"
         );
 
         let (_, max_at, min_at) = drive_deliveries(0.05, FAST_RATE_THRESHOLD);
-        assert_eq!(max_at, WINDOW_MAX_FAST, "на пороге потолок → fast");
-        assert_eq!(min_at, WINDOW_MIN_LIMIT_FAST, "пол окна поднимается с ним");
+        assert_eq!(max_at, WINDOW_MAX_FAST, "at the threshold ceiling → fast");
+        assert_eq!(min_at, WINDOW_MIN_LIMIT_FAST, "window floor rises with it");
     }
 
     /// `PKT-F3`: a medium RTT gives the medium tier, not the fast one.
@@ -1115,10 +1115,7 @@ mod tests {
     fn s2c_slow_rtt_never_raises_the_ceiling() {
         let rtt = (RTT_MEDIUM + RTT_SLOW) / 2.0; // > RTT_MEDIUM, but < RTT_SLOW
         let (_, max, min) = drive_deliveries(rtt, FAST_RATE_THRESHOLD * 5);
-        assert_eq!(
-            max, WINDOW_MAX_SLOW,
-            "медленный линк остаётся на slow-потолке"
-        );
+        assert_eq!(max, WINDOW_MAX_SLOW, "slow link stays at slow ceiling");
         assert_eq!(min, WINDOW_MIN);
     }
 
@@ -1140,7 +1137,7 @@ mod tests {
         c.outlet_mut().rtt = 1.0;
         let id = c.send(&msg(b"x"), t0).unwrap();
         c.on_delivered(id);
-        assert_eq!(c.window_max(), WINDOW_MAX_SLOW, "серия обязана сброситься");
+        assert_eq!(c.window_max(), WINDOW_MAX_SLOW, "streak must reset");
 
         // Back to fast: the threshold builds from zero, not "topped up".
         c.outlet_mut().rtt = 0.05;
@@ -1148,7 +1145,7 @@ mod tests {
             let id = c.send(&msg(b"x"), t0).unwrap();
             c.on_delivered(id);
         }
-        assert_eq!(c.window_max(), WINDOW_MAX_SLOW, "порог ещё не добран");
+        assert_eq!(c.window_max(), WINDOW_MAX_SLOW, "threshold not yet reached");
         let id = c.send(&msg(b"x"), t0).unwrap();
         c.on_delivered(id);
         assert_eq!(c.window_max(), WINDOW_MAX_FAST);
@@ -1179,7 +1176,7 @@ mod tests {
                             left -= 1;
                         }
                         Err(ChannelError::NotReady) => break,
-                        Err(e) => panic!("неожиданная ошибка send: {e:?}"),
+                        Err(e) => panic!("unexpected send error: {e:?}"),
                     }
                 }
                 peak = peak.max(inflight.len());
@@ -1204,16 +1201,16 @@ mod tests {
         assert_eq!(
             (rounds_before, peak_before),
             (14, 5),
-            "ДО: потолок 5 ⇒ 14 раундов, пик in-flight 5"
+            "BEFORE: ceiling 5 ⇒ 14 rounds, peak in-flight 5"
         );
         assert_eq!(
             (rounds_after, peak_after),
             (7, 24),
-            "ПОСЛЕ: тир поднимает потолок ⇒ 7 раундов, пик in-flight 24"
+            "AFTER: tier raises ceiling ⇒ 7 rounds, peak in-flight 24"
         );
         assert!(
             rounds_after < rounds_before && peak_after > peak_before,
-            "подъём потолка обязан сократить раунды и поднять параллелизм"
+            "raising the ceiling must cut rounds and raise parallelism"
         );
     }
 
@@ -1226,7 +1223,7 @@ mod tests {
         let a = c.send(&msg(b"a"), t0).unwrap();
         let ev = drive_to_exhaustion(&mut c, t0);
         assert_eq!(ev, vec![ChannelEvent::DeliveryFailed(a)]);
-        assert!(!c.outlet().timed_out, "дефолт НЕ должен рвать Link");
+        assert!(!c.outlet().timed_out, "default must NOT tear down the Link");
     }
 
     // ────────────── CHAN-RX-RING-UNBOUNDED-FORWARD ──────────────────
@@ -1268,8 +1265,7 @@ mod tests {
                 let window = window_admits(next_rx, sequence);
                 assert!(
                     !window || upstream,
-                    "новый страж пустил seq={sequence} при next_rx={next_rx}, \
-                     которого upstream не пускал"
+                    "new guard admitted seq={sequence} at next_rx={next_rx}, which upstream did not admit"
                 );
                 upstream_admitted += u32::from(upstream);
                 window_admitted += u32::from(window);
@@ -1279,25 +1275,25 @@ mod tests {
         assert_eq!(
             checked,
             anchors.len() as u32 * 65_536,
-            "проверено пар: {checked}"
+            "pairs checked: {checked}"
         );
         // The new guard lets through EXACTLY the window at each position — not derived from
         // the run, but computed from the constant (otherwise the pin would be circular).
         assert_eq!(
             window_admitted,
             anchors.len() as u32 * WINDOW_MAX as u32,
-            "допущено новым стражем: {window_admitted}"
+            "admitted by new guard: {window_admitted}"
         );
         // MEASUREMENT of upstream on the same scene. The number is not round, because
         // positions right at the `u16` ceiling fall into the wrap branch `:429-433` and
         // lose some of the "lagging" ones: 65536+65535+65489+65488+64536+49+49.
         assert_eq!(
             upstream_admitted, 326_682,
-            "допущено upstream-стражем: {upstream_admitted}"
+            "admitted by upstream guard: {upstream_admitted}"
         );
         assert!(
             upstream_admitted / window_admitted > 900,
-            "усиление {upstream_admitted}/{window_admitted} обязано быть в сотни раз"
+            "amplification {upstream_admitted}/{window_admitted} must be hundreds of times"
         );
     }
 
@@ -1322,11 +1318,11 @@ mod tests {
                 c.receive(&frame(sequence as u16, &body))
                     .unwrap()
                     .is_empty(),
-                "дыра открыта — доставки быть не может"
+                "hole open — delivery is impossible"
             );
             fed += 1;
         }
-        assert_eq!(fed, FLOOD, "справка об исполнении: скормлено кадров {fed}");
+        assert_eq!(fed, FLOOD, "execution note: frames fed {fed}");
 
         // Counterfactual — the same stream through the upstream guard.
         let upstream_admitted = (1..=FLOOD)
@@ -1336,16 +1332,16 @@ mod tests {
         let ring = c.rx_len();
         assert_eq!(
             upstream_admitted, FLOOD as usize,
-            "ДО: upstream пускал в кольцо ВСЕ {FLOOD} кадров"
+            "BEFORE: upstream put ALL {FLOOD} frames into the ring"
         );
         assert_eq!(
             ring,
             WINDOW_MAX as usize - 1,
-            "ПОСЛЕ: кольцо ограничено окном"
+            "AFTER: ring bounded by the window"
         );
         assert!(
             upstream_admitted / ring > 80,
-            "усиление {upstream_admitted}/{ring} обязано быть на два порядка"
+            "amplification {upstream_admitted}/{ring} must be two orders of magnitude"
         );
     }
 
@@ -1357,17 +1353,28 @@ mod tests {
         let mut c = ch();
         let last_in = WINDOW_MAX - 1;
         assert!(c.receive(&frame(last_in, b"edge")).unwrap().is_empty());
-        assert_eq!(c.rx_len(), 1, "последний в окне обязан лечь в кольцо");
+        assert_eq!(
+            c.rx_len(),
+            1,
+            "the last one in the window must land in the ring"
+        );
         assert!(c.receive(&frame(WINDOW_MAX, b"over")).unwrap().is_empty());
-        assert_eq!(c.rx_len(), 1, "первый за окном обязан быть дропнут");
+        assert_eq!(
+            c.rx_len(),
+            1,
+            "the first one past the window must be dropped"
+        );
     }
 
     /// The legitimate wrap inside the window was not broken by the guard replacement: `next_rx`
     /// is at the very ceiling, the sequence is already past zero — this is an EXPECTED packet.
     #[test]
     fn s2a_wrap_inside_the_window_survives_the_guard() {
-        assert!(window_admits(0xFFF0, 0x0002), "дистанция 18 < WINDOW_MAX");
-        assert!(!window_admits(0xFFF0, 0x0030), "дистанция 64 уже вне окна");
+        assert!(window_admits(0xFFF0, 0x0002), "distance 18 < WINDOW_MAX");
+        assert!(
+            !window_admits(0xFFF0, 0x0030),
+            "distance 64 is already outside the window"
+        );
     }
 
     // ────────────── CHAN-TEARDOWN-KEEPS-RX-RING ─────────────────────
@@ -1389,13 +1396,13 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
-        assert_eq!(c.rx_len(), 3, "справка: кольцо действительно набрано");
+        assert_eq!(c.rx_len(), 3, "note: ring indeed filled");
         // The transmit half reaches teardown.
         c.send(&msg(b"a"), t0).unwrap();
         let ev = drive_to_exhaustion(&mut c, t0);
         assert_eq!(ev, vec![ChannelEvent::LinkTimedOut]);
         assert_eq!(c.tx_len(), 0);
-        assert_eq!(c.rx_len(), 0, "teardown обязан унести и приёмное кольцо");
+        assert_eq!(c.rx_len(), 0, "teardown must also release the receive ring");
     }
 
     // ────────────── CHAN-RTT-UNBOUNDED-TIMEOUT ──────────────────────
@@ -1420,21 +1427,21 @@ mod tests {
             o.rtt = rtt;
             let mut c = Channel::new(o);
             let t0 = Instant::now();
-            let id = c.send(&msg(b"x"), t0).expect("send обязан пройти");
+            let id = c.send(&msg(b"x"), t0).expect("send must succeed");
             // Evidence of execution: the deadline path was EXECUTED, not "did not crash".
             assert!(
                 c.tick(t0).is_empty(),
-                "rtt={rtt}: дедлайн обязан быть в будущем"
+                "rtt={rtt}: deadline must be in the future"
             );
             let ev = c.tick(t0 + PACKET_TIMEOUT_MAX);
             assert_eq!(
                 ev,
                 vec![ChannelEvent::Retried(id)],
-                "rtt={rtt}: окно обязано истечь не позже PACKET_TIMEOUT_MAX"
+                "rtt={rtt}: window must expire no later than PACKET_TIMEOUT_MAX"
             );
             driven += 1;
         }
-        assert_eq!(driven, hostile.len(), "прогнано значений: {driven}");
+        assert_eq!(driven, hostile.len(), "values driven: {driven}");
     }
 
     /// The second half of the same defect, which "does not panic" does not catch:
@@ -1445,11 +1452,11 @@ mod tests {
         let (_, max_nan, _) = drive_deliveries(f64::NAN, FAST_RATE_THRESHOLD * 2);
         assert_eq!(
             max_nan, WINDOW_MAX_SLOW,
-            "NaN — это «RTT не измерен», а не «линк быстрый»"
+            "NaN means 'RTT not measured', not 'link is fast'"
         );
         // Scene control: on an honest fast RTT the same arm does raise the ceiling.
         let (_, max_fast, _) = drive_deliveries(0.05, FAST_RATE_THRESHOLD);
-        assert_eq!(max_fast, WINDOW_MAX_FAST, "различитель жив");
+        assert_eq!(max_fast, WINDOW_MAX_FAST, "discriminator alive");
     }
 
     // ────────────── CHAN-FAILMESSAGE-STALLS-PEER-RX ─────────────────
@@ -1486,9 +1493,13 @@ mod tests {
         assert_eq!(
             drive_to_exhaustion(&mut tx, t0),
             vec![ChannelEvent::DeliveryFailed(lost)],
-            "сцена: политика обязана быть FailMessageKeepLink"
+            "scene: policy must be FailMessageKeepLink"
         );
-        assert_eq!(tx.tx_len(), 0, "отправитель свободен — это и есть девиация");
+        assert_eq!(
+            tx.tx_len(),
+            0,
+            "sender is free — that is the deviation itself"
+        );
 
         // (2) After that the sender carries on as if nothing happened, and everything arrives.
         //     The frame with sequence 0 is not handed to the peer: it was not delivered, and
@@ -1502,18 +1513,18 @@ mod tests {
                 .outlet()
                 .sent_raw
                 .last()
-                .expect("кадр сериализован")
+                .expect("frame serialized")
                 .clone();
             tx.on_delivered(id); // the peer confirmed — the window was freed
             delivered += rx.receive(&raw).unwrap().len();
             fed += 1;
         }
-        assert_eq!(fed, AFTER, "справка об исполнении: скормлено кадров {fed}");
-        assert_eq!(delivered, 0, "приёмник не отдал наверх ни одного сообщения");
+        assert_eq!(fed, AFTER, "execution note: frames fed {fed}");
+        assert_eq!(delivered, 0, "receiver did not pass up a single message");
         assert_eq!(
             rx.rx_len(),
             WINDOW_MAX as usize - 1,
-            "кольцо упёрлось в окно: всё, что за ним, потеряно"
+            "the ring hit the window: everything past it is lost"
         );
 
         // (3) The price of the hole in frames: nothing closes it, but if frame 0
@@ -1521,13 +1532,9 @@ mod tests {
         let drained = rx.receive(&frame(0, b"lost")).unwrap().len();
         assert_eq!(
             drained, WINDOW_MAX as usize,
-            "закрывший кадр плюс кольцо сливаются разом"
+            "the closing frame plus the ring merge at once"
         );
-        assert_eq!(
-            (AFTER + 1) as usize - drained,
-            13,
-            "потеряно насовсем, кадров"
-        );
+        assert_eq!((AFTER + 1) as usize - drained, 13, "lost for good, frames");
 
         // (4) Scene control: the same stream without the hole goes through in full.
         let mut ok = ch();
@@ -1538,8 +1545,8 @@ mod tests {
         assert_eq!(
             ok_delivered,
             (AFTER + 1) as usize,
-            "различитель жив: без дыры приёмник отдаёт всё"
+            "discriminator alive: without a hole the receiver hands over everything"
         );
-        assert_eq!(ok.rx_len(), 0, "кольцо пусто — дыры нет");
+        assert_eq!(ok.rx_len(), 0, "ring empty — no hole");
     }
 }

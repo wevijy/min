@@ -79,7 +79,7 @@ pub fn seal(suite: CryptoSuite, key: &[u8; 32], aad_context: &[u8], plaintext: &
                 aad: &aad,
             },
         )
-        .expect("XChaCha20-Poly1305 encrypt (alloc) не падает на валидных входах");
+        .expect("XChaCha20-Poly1305 encrypt (alloc) does not fail on valid inputs");
 
     let mut out = Vec::with_capacity(SUITE_TAG_LEN + AEAD_NONCE_LEN + ct.len());
     out.push(suite_tag);
@@ -201,23 +201,16 @@ mod tests {
     #[test]
     fn nonce_of_matches_sealed_nonce() {
         let wire = seal(SUITE, &KEY, b"ctx", b"payload");
-        let n = nonce_of(&wire).expect("wire длиннее suite_tag+nonce");
+        let n = nonce_of(&wire).expect("wire is longer than suite_tag+nonce");
         // the nonce sits right after the suite_tag byte.
         assert_eq!(&n[..], &wire[1..1 + AEAD_NONCE_LEN]);
-        assert_eq!(
-            nonce_of(&[0u8; AEAD_NONCE_LEN]),
-            None,
-            "слишком короткий → None"
-        );
+        assert_eq!(nonce_of(&[0u8; AEAD_NONCE_LEN]), None, "too short → None");
     }
 
     #[test]
     fn nonce_is_random_per_seal() {
         let a = seal(SUITE, &KEY, b"ctx", b"same");
         let b = seal(SUITE, &KEY, b"ctx", b"same");
-        assert_ne!(
-            a, b,
-            "две печати того же plaintext должны различаться по nonce"
-        );
+        assert_ne!(a, b, "two seals of the same plaintext must differ by nonce");
     }
 }

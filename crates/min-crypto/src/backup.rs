@@ -83,15 +83,15 @@ const AND_KEK_INFO: &[u8] = b"min-backup-and-kek-v2";
 
 #[derive(Debug, Error)]
 pub enum BackupError {
-    #[error("не backup-blob (нет маркера MNB1) или обрезан")]
+    #[error("not a backup blob (no MNB1 marker) or truncated")]
     NotBackup,
-    #[error("неподдерживаемая версия backup-blob: {0}")]
+    #[error("unsupported backup-blob version: {0}")]
     UnsupportedVersion(u8),
-    #[error("неверный пароль или мнемоника (какой из двух — неизвестно)")]
+    #[error("wrong password or mnemonic (which of the two — unknown)")]
     WrongSecrets,
-    #[error("плечо распечатано, но содержимое не прошло HMAC (порча/подмена)")]
+    #[error("arm opened, but contents failed HMAC (corruption/substitution)")]
     Corrupt,
-    #[error("ошибка argon2 (параметры/буфер): {0}")]
+    #[error("argon2 error (parameters/buffer): {0}")]
     Kdf(String),
 }
 
@@ -139,7 +139,7 @@ pub fn wrap(
 
     let kek = wrap_kek(passphrase, mnemonic_entropy, &salt)?;
     let arm = at_rest::seal(&cek[..], &kek, BACKUP_WRAP_DOMAIN, BACKUP_ARM_PLACE);
-    let arm_len = u16::try_from(arm.len()).expect("arm-блоб 32B << u16::MAX");
+    let arm_len = u16::try_from(arm.len()).expect("arm blob 32B << u16::MAX");
 
     let mut out = Vec::with_capacity(HEADER_LEN + arm.len() + sealed_content.len());
     out.extend_from_slice(&MAGIC);
@@ -287,8 +287,8 @@ mod tests {
         assert_eq!(&blob[..4], b"MNB1");
         assert_eq!(blob[4], VERSION);
         let p = parse(&blob).unwrap();
-        assert_eq!(&p.arm[..4], b"MNK1", "плечо — at_rest-конверт");
-        assert_eq!(&p.content[..4], b"MNK1", "содержимое — at_rest-конверт");
+        assert_eq!(&p.arm[..4], b"MNK1", "arm is an at_rest envelope");
+        assert_eq!(&p.content[..4], b"MNK1", "contents are an at_rest envelope");
     }
 
     #[test]
@@ -393,7 +393,7 @@ mod tests {
         let e = entropy();
         let b1 = wrap(CONTENT, PASS, &e).unwrap();
         let b2 = wrap(CONTENT, PASS, &e).unwrap();
-        assert_ne!(b1, b2, "CEK+соль случайны на каждый wrap");
+        assert_ne!(b1, b2, "CEK+salt random on every wrap");
         assert_eq!(unwrap(&b1, PASS, &e).unwrap(), CONTENT);
         assert_eq!(unwrap(&b2, PASS, &e).unwrap(), CONTENT);
     }
@@ -419,11 +419,11 @@ mod tests {
         let blob = wrap(CONTENT, PASS, &entropy()).unwrap();
         assert!(
             !blob.windows(CONTENT.len()).any(|w| w == CONTENT),
-            "сырое содержимое не должно утечь в blob"
+            "raw contents must not leak into the blob"
         );
         assert!(
             !blob.windows(16).any(|w| w == entropy()),
-            "entropy не должна утечь в blob"
+            "entropy must not leak into the blob"
         );
     }
 

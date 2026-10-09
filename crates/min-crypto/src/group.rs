@@ -77,16 +77,16 @@ pub enum ChannelMsgError {
     #[error("aead: {0}")]
     Aead(#[from] AeadError),
     /// Decryption succeeded, but the inner part is shorter than the 64-byte signature prefix.
-    #[error("inner короче подписи: {0} < {AUTHOR_SIG_LEN}")]
+    #[error("inner shorter than signature: {0} < {AUTHOR_SIG_LEN}")]
     TooShort(usize),
     /// The signature does not verify: the sender does not hold the channel's private key
     /// (knowledge of the PSK is NOT enough for authorship), or the message was
     /// tampered with / replayed from another channel (dest_hash binding).
-    #[error("подпись автора невалидна")]
+    #[error("author signature invalid")]
     BadAuthorSignature,
     /// The embedded `sender_pub` of a group message does not parse into a
     /// valid `PublicIdentity` (broken or tampered blob).
-    #[error("sender identity невалидна")]
+    #[error("sender identity invalid")]
     BadSenderIdentity,
 }
 

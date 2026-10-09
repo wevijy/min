@@ -330,6 +330,6 @@ mod tests {
     fn nonce_random_per_seal() {
         let a = seal_link(&BASE, &LID, LINK_DIR_INITIATOR, 0, b"same");
         let b = seal_link(&BASE, &LID, LINK_DIR_INITIATOR, 0, b"same");
-        assert_ne!(a, b, "nonce должен быть случайным per-seal");
+        assert_ne!(a, b, "nonce must be random per seal");
     }
 }

@@ -379,10 +379,7 @@ mod tests {
     fn empty_input_roundtrips() {
         // python `bz2.compress(b"")` — a valid empty bz2 stream.
         let c = compress_chunk(&[]).expect("compress empty");
-        assert!(
-            !c.is_empty(),
-            "bz2 пустого входа всё равно имеет header/footer"
-        );
+        assert!(!c.is_empty(), "bz2 of empty input still has header/footer");
         assert_eq!(
             decompress_chunk(&c).expect("decompress empty"),
             Vec::<u8>::new()
@@ -396,7 +393,7 @@ mod tests {
         let bomb = compress_chunk(&bomb_plain).expect("compress bomb");
         assert!(
             bomb.len() < MAX_CHUNK_LEN,
-            "сжатый bomb компактен ({} B), разжатый = 4*лимит",
+            "compressed bomb is compact ({} B), decompressed = 4*limit",
             bomb.len()
         );
         assert_eq!(decompress_chunk(&bomb), Err(BufferError::ChunkTooLarge));
@@ -441,7 +438,7 @@ mod tests {
             .collect();
         let w = RawChannelWriter::new(1);
         let (msg, processed) = w.write_chunk(&blob).unwrap();
-        assert!(!msg.compressed, "псевдо-случай не должен ужаться < segment");
+        assert!(!msg.compressed, "pseudo-case must not shrink below segment");
         assert_eq!(processed, MAX_DATA_LEN);
         assert_eq!(msg.data.len(), MAX_DATA_LEN);
         assert_eq!(msg.data, &blob[..MAX_DATA_LEN]);
@@ -454,7 +451,7 @@ mod tests {
         let plain = vec![0xABu8; 4096];
         let w = RawChannelWriter::new(42);
         let (msg, processed) = w.write_chunk(&plain).unwrap();
-        assert!(msg.compressed, "однородный 4 КиБ обязан сжаться");
+        assert!(msg.compressed, "uniform 4 KiB must compress");
         assert!(!msg.eof);
         assert!(msg.data.len() < MAX_DATA_LEN && msg.data.len() < processed);
         // comp_try=1 ⇒ segment = the whole input (4096 ≤ MAX_CHUNK_LEN).
@@ -470,7 +467,7 @@ mod tests {
         let w = RawChannelWriter::new(3);
         let (msg, processed) = w.write_chunk(&plain).unwrap();
         assert!(msg.compressed);
-        assert!(processed <= MAX_CHUNK_LEN, "клемп: processed={processed}");
+        assert!(processed <= MAX_CHUNK_LEN, "clamp: processed={processed}");
         assert_eq!(decompress_chunk(&msg.data).unwrap(), vec![0u8; processed]);
     }
 
@@ -494,13 +491,13 @@ mod tests {
         let mut reassembled: Vec<u8> = Vec::new();
         while cursor < original.len() {
             let (msg, processed) = w.write_chunk(&original[cursor..]).unwrap();
-            assert!(processed > 0, "прогресс обязателен");
+            assert!(processed > 0, "progress is required");
             let piece = if msg.compressed {
                 decompress_chunk(&msg.data).unwrap()
             } else {
                 msg.data.clone()
             };
-            assert_eq!(piece.len(), processed, "разжатое = поглощённый префикс");
+            assert_eq!(piece.len(), processed, "decompressed = absorbed prefix");
             reassembled.extend_from_slice(&piece);
             cursor += processed;
         }
@@ -556,7 +553,7 @@ mod tests {
     fn s4c_read_blocks_then_eof_drains_empty() {
         // python `_read`: empty AND not eof → None; eof → b"" (not None).
         let mut r = RawChannelReader::new(2);
-        assert_eq!(r.read(16), None, "нет данных, не eof → would-block (None)");
+        assert_eq!(r.read(16), None, "no data, not eof → would-block (None)");
         let eof = StreamDataMessage {
             stream_id: 2,
             eof: true,
@@ -565,11 +562,7 @@ mod tests {
         };
         assert_eq!(r.on_message(&eof).unwrap(), Some(0));
         assert!(r.is_eof());
-        assert_eq!(
-            r.read(16),
-            Some(Vec::new()),
-            "eof, дренировано → Some(empty)"
-        );
+        assert_eq!(r.read(16), Some(Vec::new()), "eof, drained → Some(empty)");
     }
 
     #[test]
@@ -585,7 +578,7 @@ mod tests {
         assert_eq!(r.read(3), Some(b"abc".to_vec()));
         assert_eq!(r.read(2), Some(b"de".to_vec()));
         assert_eq!(r.read(100), Some(b"fgh".to_vec()));
-        assert_eq!(r.read(1), None, "осушено, не eof → None");
+        assert_eq!(r.read(1), None, "drained, not eof → None");
     }
 
     #[test]
@@ -621,7 +614,7 @@ mod tests {
         reader.on_message(&writer.finish()).unwrap();
         assert!(reader.is_eof());
         let got = reader.read(usize::MAX).unwrap();
-        assert_eq!(got, original, "writer↔reader round-trip байт-в-байт");
+        assert_eq!(got, original, "writer↔reader round-trip byte-for-byte");
     }
 
     // ────────────── BUF-ACCEPTS-DATA-AFTER-EOF ──────────────────────
@@ -640,14 +633,14 @@ mod tests {
         };
         assert_eq!(r.on_message(&data(false, b"first")).unwrap(), Some(5));
         assert_eq!(r.on_message(&data(true, b"")).unwrap(), Some(5));
-        assert!(r.is_eof(), "справка: сентинел действительно принят");
+        assert!(r.is_eof(), "note: sentinel was indeed accepted");
 
         // A tail after EOF — a rejection, and the buffer did NOT grow from it.
         assert_eq!(
             r.on_message(&data(false, b"second")),
             Err(BufferError::DataAfterEof)
         );
-        assert_eq!(r.available(), 5, "отвергнутое не должно попасть в буфер");
+        assert_eq!(r.available(), 5, "rejected data must not reach the buffer");
         // A compressed tail is rejected there too — before decompression.
         let packed = compress_chunk(b"second").unwrap();
         assert_eq!(
@@ -686,18 +679,18 @@ mod tests {
             match r.on_message(&msg) {
                 Ok(Some(_)) => accepted += 1,
                 Err(BufferError::BufferOverflow { .. }) => refused += 1,
-                other => panic!("неожиданный исход: {other:?}"),
+                other => panic!("unexpected outcome: {other:?}"),
             }
         }
-        assert_eq!(accepted + refused, FLOOD, "справка: скормлено {FLOOD}");
+        assert_eq!(accepted + refused, FLOOD, "note: fed {FLOOD}");
         // Counterfactual — the same stream without the ceiling: upstream would have accepted ALL.
         assert_eq!(
             FLOOD * MAX_CHUNK_LEN,
             MAX_BUFFER_LEN * 4,
-            "ДО: 4 МиБ нечитанного за {FLOOD} сообщений"
+            "BEFORE: 4 MiB of unread data across {FLOOD} messages"
         );
         assert_eq!(accepted, MAX_BUFFER_LEN / MAX_CHUNK_LEN);
-        assert_eq!(r.available(), MAX_BUFFER_LEN, "ПОСЛЕ: ровно потолок");
+        assert_eq!(r.available(), MAX_BUFFER_LEN, "AFTER: exactly the ceiling");
 
         // The ceiling is back-pressure, not the death of the stream: the reader took
         // the bytes, and there is room again.

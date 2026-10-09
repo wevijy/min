@@ -38,7 +38,7 @@ pub const COOKIE_LEN: usize = COOKIE_TS_LEN + COOKIE_MAC_LEN;
 
 fn mac_over(secret: &[u8; COOKIE_SECRET_LEN], src: &[u8], ts_secs: u64) -> HmacSha256 {
     // expect: HMAC accepts a key of any length (PRF extension) — does not fail.
-    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC ключ любой длины");
+    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC key of any length");
     mac.update(src);
     mac.update(&ts_secs.to_be_bytes());
     mac

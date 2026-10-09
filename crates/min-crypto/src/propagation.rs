@@ -50,11 +50,11 @@ pub const PROPAGATION_ENVELOPE_HEADER_LEN: usize = 1 + 1 + DEST_HASH_LEN + EPH_P
 
 #[derive(Debug, Error)]
 pub enum PropagationEnvelopeError {
-    #[error("envelope короче минимума: {got} < {min}")]
+    #[error("envelope shorter than minimum: {got} < {min}")]
     TooShort { got: usize, min: usize },
-    #[error("неизвестный prefix-байт: 0x{got:02X}")]
+    #[error("unknown prefix byte: 0x{got:02X}")]
     WrongPrefix { got: u8 },
-    #[error("неподдерживаемая version: {got} (ожидаем {expected})")]
+    #[error("unsupported version: {got} (expected {expected})")]
     WrongVersion { got: u8, expected: u8 },
 }
 
@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(outer.version, PROPAGATION_ENVELOPE_VER_PQ_STAMPED);
         assert_eq!(outer.dest_hash, dh);
         assert_eq!(outer.stamp, Some(&[0xEE; ENVELOPE_STAMP_LEN][..]));
-        assert_eq!(outer.token_bytes.len(), 48, "хвост без штампа");
+        assert_eq!(outer.token_bytes.len(), 48, "tail without stamp");
         assert_eq!(outer.stamp_material, &bytes[..n - ENVELOPE_STAMP_LEN]);
         // The material covers the prefix, the version and dest_hash ⇒ the stamp cannot be
         // moved to another envelope.
@@ -214,7 +214,7 @@ mod tests {
             let err = parse_envelope_outer(&bytes).unwrap_err();
             assert!(
                 matches!(err, PropagationEnvelopeError::WrongVersion { got, expected: 3 } if got == ver),
-                "ver={ver} должен быть отвергнут по версии"
+                "ver={ver} must be rejected by version"
             );
         }
     }

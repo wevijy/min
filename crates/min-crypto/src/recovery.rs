@@ -46,13 +46,13 @@ const RECOVERY_PLACE: &[u8] = b"recovery.dek";
 
 #[derive(Debug, Error)]
 pub enum RecoveryError {
-    #[error("не recovery-blob (нет маркера MNR1) или обрезан")]
+    #[error("not a recovery blob (no MNR1 marker) or truncated")]
     NotRecovery,
-    #[error("неподдерживаемая версия recovery-blob: {0}")]
+    #[error("unsupported recovery-blob version: {0}")]
     UnsupportedVersion(u8),
-    #[error("неверный пароль или повреждённый recovery-blob")]
+    #[error("wrong password or corrupted recovery blob")]
     WrongPassword,
-    #[error("ошибка argon2 (параметры/буфер): {0}")]
+    #[error("argon2 error (parameters/buffer): {0}")]
     Kdf(String),
 }
 
@@ -190,7 +190,7 @@ mod tests {
         let k = dek();
         let b1 = wrap(&k, "same-password-123").unwrap();
         let b2 = wrap(&k, "same-password-123").unwrap();
-        assert_ne!(b1, b2, "соль случайна на каждый wrap → blob'ы различны");
+        assert_ne!(b1, b2, "salt random per wrap → blobs differ");
         assert_eq!(unwrap(&b1, "same-password-123").unwrap(), k);
         assert_eq!(unwrap(&b2, "same-password-123").unwrap(), k);
     }
@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(&blob[HEADER_LEN..HEADER_LEN + 4], b"MNK1");
         assert!(
             !blob.windows(DEK_LEN).any(|w| w == k),
-            "сырой DEK не должен утечь в blob"
+            "raw DEK must not leak into the blob"
         );
     }
 
