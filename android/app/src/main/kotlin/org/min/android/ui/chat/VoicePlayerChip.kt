@@ -31,13 +31,13 @@ import org.min.android.ui.theme.minColors
 import timber.log.Timber
 
 /**
- * `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`: сколько байт отдать в буфер
- * `MediaDataSource` при чтении с позиции [position]. `-1` — конец потока
- * (контракт `MediaDataSource.readAt`).
+ * `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`: how many bytes to hand to the buffer
+ * of `MediaDataSource` when reading from position [position]. `-1` — end of stream
+ * (the `MediaDataSource.readAt` contract).
  *
- * Отдельной функцией, а не телом анонимного класса: сам `MediaDataSource` —
- * Android-класс, plain-JVM его не создаст, а арифметика границ проверяется.
- * Ошибка здесь тихая — плеер просто «не играет».
+ * As a separate function, not the body of an anonymous class: `MediaDataSource` itself is
+ * an Android class, plain JVM will not create it, while the bounds arithmetic is checked.
+ * An error here is silent — the player simply "does not play".
  */
 internal fun voiceReadAt(
     data: ByteArray,
@@ -55,7 +55,7 @@ internal fun voiceReadAt(
     return n
 }
 
-/** Источник для [MediaPlayer] прямо из памяти — на диск ничего не ложится. */
+/** A source for [MediaPlayer] straight from memory — nothing is written to disk. */
 private class ByteArrayMediaSource(private val data: ByteArray) : MediaDataSource() {
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int =
         voiceReadAt(data, position, buffer, offset, size)
@@ -66,19 +66,19 @@ private class ByteArrayMediaSource(private val data: ByteArray) : MediaDataSourc
 }
 
 /**
- * MSGR-VOICE: chip-плеер для входящего voice-note.
+ * MSGR-VOICE: the chip player for an incoming voice note.
  *
- * **Байты не покидают память.** Раньше расшифрованное тело писалось в
- * `<cache>/voice_<hashcode>.<ext>` открытым текстом, а удалялось только в
- * `onDispose` — смерть процесса с открытым чатом оставляла файл на диске в
- * обход Tier-2 (тела запечатаны под DEK), и само имя файла, будучи
- * детерминированным отпечатком содержимого, подтверждало наличие *известного*
- * клипа по одному листингу каталога (`VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`).
- * `MediaPlayer` умеет читать из [MediaDataSource] с API 23 (minSdk 29).
+ * **Bytes never leave memory.** Previously the decrypted body was written to
+ * `<cache>/voice_<hashcode>.<ext>` in plaintext and removed only in
+ * `onDispose` — a process death with the chat open left the file on disk, bypassing
+ * Tier-2 (bodies sealed under the DEK), and the file name itself, being a deterministic
+ * fingerprint of the content, confirmed the presence of a *known* clip from a single
+ * directory listing (`VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`).
+ * `MediaPlayer` can read from [MediaDataSource] since API 23 (minSdk 29).
  *
- * Минимально: ▶ / ⏸ переключатель + длительность (заменена размером KB —
- * MediaPlayer.duration требует prepared callback, оставляем простое
- * отображение).
+ * Minimal: ▶ / ⏸ toggle + duration (replaced by the size in KB —
+ * MediaPlayer.duration requires a prepared callback, so we keep a plain
+ * display).
  */
 @Composable
 fun VoicePlayerChip(
@@ -100,9 +100,9 @@ fun VoicePlayerChip(
         playing = false
         preparing = false
     }
-    // MEDIA-VOICE-OPUS: контейнер MediaPlayer определяет по содержимому, а не
-    // по имени — расширение здесь больше ни на что не влияет и потому не
-    // участвует (прежде оно задавало имя временного файла).
+    // MEDIA-VOICE-OPUS: the MediaPlayer container is detected from the content, not
+    // from the name — the extension affects nothing here and so is not
+    // used (it used to set the temp file name).
     val player = remember(bytes) {
         runCatching {
             MediaPlayer().apply {
@@ -158,7 +158,7 @@ fun VoicePlayerChip(
                 .size(36.dp)
                 .semantics { contentDescription = cd },
         ) {
-            // ▶ / ⏸ unicode-символы — устойчиво доступны без material-icons-extended.
+            // ▶ / ⏸ unicode symbols — reliably available without material-icons-extended.
             Text(
                 text = if (playing) "⏸" else "▶",
                 color = MaterialTheme.colorScheme.primary,

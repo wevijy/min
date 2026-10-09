@@ -5,32 +5,32 @@ import java.net.URI
 import java.net.URLDecoder
 
 /**
- * GROUP-FS F10 S4b: парсер QR-invite URL. Зеркало [ContactUri], тот же
- * plain-JVM подход (URLDecoder + java.net.URI), чтобы юнит-тесты не
- * упирались в android.net.Uri stub. Формат:
+ * GROUP-FS F10 S4b: parser for the QR invite URL. Mirror of [ContactUri], the same
+ * plain-JVM approach (URLDecoder + java.net.URI), so unit tests do not
+ * hit the android.net.Uri stub. Format:
  *
  *     min://invite?gid=<group_id_hex>&inviter=<dest_hex>&key=<ed25519_hex>&token=<token_hex>
  *
- * - `gid` — hex MLS group_id (произвольная длина; backend cap'ит до
- *   MAX_GROUP_ID_BYTES=64 на wire).
- * - `inviter` — LXMF dest-hash инвайтера (ширина = [AddressWidth], проверяется
- *   через `ContactHash.normalize`; принимается также grouped-формат, если
- *   когда-нибудь решим хранить QR с пробелами).
- * - `key` — 32-байт hex (64 chars) Ed25519-ключ подписи инвайтера.
- * - `token` — 32-байт hex (64 chars) одноразовый invite-token.
+ * - `gid` — hex MLS group_id (arbitrary length; the backend caps it at
+ *   MAX_GROUP_ID_BYTES=64 on the wire).
+ * - `inviter` — LXMF dest-hash of the inviter (width = [AddressWidth], checked
+ *   via `ContactHash.normalize`; the grouped form is accepted too, in case we
+ *   ever decide to store a QR with spaces).
+ * - `key` — 32-byte hex (64 chars) Ed25519 signing key of the inviter.
+ * - `token` — 32-byte hex (64 chars) one-shot invite token.
  *
- * `GROUP-FABRICATED-IN-OWNERS-NAME`: `key` обязателен, и это hard cutover.
- * Адрес — хеш трёх ключей, а owner binding группы вправе поставить ЛЮБОЙ
- * адрес рядом с ЛЮБЫМ ключом подписи; поэтому пин на один адрес сходился на
- * группе, сфабрикованной от имени владельца. Якорь — сам ключ, прочитанный
- * человеком с экрана.
+ * `GROUP-FABRICATED-IN-OWNERS-NAME`: `key` is required, and this is a hard cutover.
+ * The address is a hash of three keys, and the group owner binding may pair ANY
+ * address with ANY signing key; so pinning one address converged on a group
+ * fabricated on the owner's behalf. The anchor is the key itself, read by a
+ * person from the screen.
  *
- * Старый QR (без `key`) поэтому не разбирается — см. [looksLikeInvite]: узел
- * не имеет права угадывать ключ, а «принять без сверки» вернуло бы ровно ту
- * дыру, ради которой поле заведено. Зовущий отличает такой QR от мусора и
- * говорит человеку, что приглашение надо выпустить заново.
+ * An old QR (without `key`) is therefore not parsed — see [looksLikeInvite]: the node
+ * has no right to guess the key, and "accept without a check" would bring back exactly the
+ * hole the field was added to close. The caller tells such a QR apart from garbage and
+ * tells the person the invite must be issued again.
  *
- * Невалид (любая часть) ⇒ `null` (forward-compat: не падаем).
+ * Invalid (any part) ⇒ `null` (forward-compat: we do not crash).
  */
 data class InviteUri(
     val groupIdHex: String,
@@ -80,10 +80,10 @@ data class InviteUri(
         }
 
         /**
-         * `min://invite?…`, разобравшийся или нет. Нужен ровно затем, чтобы
-         * отказ [parse] не выглядел как «это не наш QR»: приглашение старого
-         * формата разбираться перестало, и человеку надо сказать именно это, а
-         * не «нужен 32-символьный hex-адрес».
+         * `min://invite?…`, parsed or not. Needed exactly so that a [parse] refusal
+         * does not look like "this is not our QR": an old-format invite stopped
+         * parsing, and the person must be told exactly that, not that a 32-char hex
+         * address is needed.
          */
         fun looksLikeInvite(raw: String): Boolean {
             val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return false
@@ -93,7 +93,7 @@ data class InviteUri(
         private fun Char.isHex(): Boolean =
             this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 
-        /** Helper для emitter-сайта (показ QR в GroupChatScreen). */
+        /** Helper for the emitter site (showing the QR in GroupChatScreen). */
         fun build(
             groupIdHex: String,
             inviterHashHex: String,

@@ -10,28 +10,28 @@ import uniffi.min_ffi.RosterInfo
 import uniffi.min_ffi.RosterMemberInfo
 
 /**
- * ROSTER-DESTHASH: адрес wire-сигнала roster'а обязан быть тем, который
- * посчитал Rust, и НЕ обязан ничему в ключевом материале.
+ * ROSTER-DESTHASH: the address of the roster's wire signal must be the one
+ * computed by Rust, and it must NOT be derived from any key material.
  *
- * Тест — контрфакт к мёртвому зеркалу `pubkeyHexToDestHashHex`: оно выводило
- * адрес из `memberIdentityHex`, требуя ровно 128 символов, и на живом
- * hybrid-hex молча отдавало `null`. Поэтому каждая проверка прогоняется на
- * ДВУХ формах ключа разной длины: любая попытка снова что-то вычислить в
- * Kotlin даст на них разные ответы и упадёт здесь.
+ * The test is a counterfactual to the dead mirror `pubkeyHexToDestHashHex`: it derived
+ * the address from `memberIdentityHex`, requiring exactly 128 characters, and on a live
+ * hybrid hex it silently returned `null`. So every check runs on TWO key forms of
+ * different length: any attempt to compute the address again in Kotlin gives
+ * different answers on them and fails here.
  */
 class RosterWireTargetTest {
 
     private companion object {
         /**
-         * Форма, в которой FFI реально отдаёт identity (hybrid: core ‖ ML-DSA
-         * pub). Точная длина тесту не важна и намеренно ни с чем не сверяется —
-         * важно лишь, что она НЕ равна 128 символам, на которые было
-         * рассчитано снятое зеркало.
+         * The form in which FFI actually returns the identity (hybrid: core ‖ ML-DSA
+         * pub). The exact length does not matter to the test and is deliberately not
+         * checked against anything — what matters is only that it is NOT 128 characters,
+         * the length the retired mirror was written for.
          */
         const val HYBRID_HEX_LIKE = "ab"
         const val HYBRID_HEX_REPEATS = 1008
 
-        /** Старая (core-64) форма — ровно то, что зеркало умело переваривать. */
+        /** The old (core-64) form — exactly what the mirror was able to digest. */
         const val CORE_HEX_REPEATS = 64
     }
 
@@ -62,8 +62,8 @@ class RosterWireTargetTest {
 
     @Test
     fun member_wire_target_does_not_depend_on_identity_material() {
-        // Один и тот же адрес при двух разных ключевых блобах: адрес не
-        // выводится из ключа на Kotlin-стороне — он приходит готовым.
+        // The same address with two different key blobs: the address is not
+        // derived from the key on the Kotlin side — it arrives ready.
         val dest = addrHex("a1b2c3d4")
         val hybrid = HYBRID_HEX_LIKE.repeat(HYBRID_HEX_REPEATS)
         val core = HYBRID_HEX_LIKE.repeat(CORE_HEX_REPEATS)

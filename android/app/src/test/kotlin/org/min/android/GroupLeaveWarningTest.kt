@@ -7,32 +7,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `F8-leave-warn-ui` — предупреждение при выходе из группы называет ОБА
- * последствия, и на обоих языках.
+ * `F8-leave-warn-ui` — the warning on leaving a group names BOTH
+ * consequences, in both languages.
  *
- * «Покинуть группу» на нашей стороне = локальный tombstone: MLS-состояние
- * зануляется, строка остаётся ради rejoin. Нативного SelfRemove мы не шлём
- * (`GROUP-SELF-REMOVE-NO-PROPOSAL`), fan-out `min:mls_left` — это UI-подсказка,
- * а не wire-Commit: epoch остальных продвигает только последующий
- * `RemoveGroupMember` от владельца
- * (`crates/min-node/src/events.rs:851-863`). До него оставшиеся продолжают
- * шифровать и на leaf ушедшего.
+ * "Leave group" on our side = a local tombstone: MLS state zeroed, the row kept for rejoin.
+ * We send no native SelfRemove (`GROUP-SELF-REMOVE-NO-PROPOSAL`); the fan-out
+ * `min:mls_left` is a UI hint, not a wire Commit: the others' epoch advances only
+ * with a later `RemoveGroupMember` from the owner
+ * (`crates/min-node/src/events.rs:851-863`). Until then
+ * the remaining members keep encrypting
+ * to the departed member's leaf as well.
  *
- * Диалог обещал только удаление локальных сообщений — то есть тот же класс,
- * что устаревший комментарий: читатель верит обещанию целиком. Проверяется
- * обещание, а не текст: ищутся слова-различители, не формулировка.
+ * The dialog promised only deleting local messages — the same class as a stale
+ * comment: the reader trusts the promise whole. The promise is checked, not the text:
+ * the distinguishing words are searched for, not the exact wording.
  */
 class GroupLeaveWarningTest {
 
-    /** Локаль → (слово про локальное удаление, слово про владельца, слово про ключ). */
+    /** Locale → (word for local deletion, word for the owner, word for the key). */
     private val locales = mapOf(
         "values" to Triple("удален", "владелец", "ключ"),
         "values-en" to Triple("removed", "owner", "key"),
     )
 
     private fun resRoot(): File {
-        // Рабочий каталог Gradle-теста = каталог модуля; молча на это не
-        // полагаемся — не найдя дерева, тест обязан краснеть.
+        // The Gradle test working dir is the module dir; we do not rely on it
+        // silently — if the tree is not found, the test must go red.
         val candidates =
             listOf(File("src/main/res"), File("app/src/main/res"), File("android/app/src/main/res"))
         val root = candidates.firstOrNull { it.isDirectory }
