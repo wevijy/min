@@ -8,17 +8,17 @@ import org.junit.runner.RunWith
 import uniffi.min_ffi.addressLen
 
 /**
- * WIDTH-DRIFT S2 — сверка ширины адреса с **живым** `libmin_ffi.so`.
+ * WIDTH-DRIFT S2 — cross-check of the address width against the **live** `libmin_ffi.so`.
  *
- * Что доказывает сверх JVM-теста `AddressWidthTest`: тот сравнивает
- * [AddressWidth] с числом, вытащенным из Rust-**исходника** на этапе Gradle-
- * конфигурации, а этот — с числом, которое отдаёт реально загруженная
- * нативная библиотека. Разойтись они могут ровно в том случае, ради которого
- * тест и написан: APK собран поверх устаревшего `.so` (в проекте уже был
- * прецедент stale sideload'а — `versionCode` статичен и подмену не выдаёт).
+ * What it proves beyond the JVM test `AddressWidthTest`: that one compares
+ * [AddressWidth] with a number extracted from the Rust **source** at the Gradle
+ * configuration stage, while this one compares it with the number that the actually loaded
+ * native library reports. They can diverge exactly in the case the test was written for:
+ * the APK was built on top of a stale `.so` (the project already had a stale-sideload
+ * precedent: `versionCode` is static and does not reveal the swap).
  *
- * **Граница (честно):** on-device, в JVM-гейт не входит — гоняется
- * `./gradlew connectedDebugAndroidTest` на эмуляторе/устройстве.
+ * **Boundary (honestly):** on-device, not part of the JVM gate; it runs with
+ * `./gradlew connectedDebugAndroidTest` on an emulator or device.
  */
 @RunWith(AndroidJUnit4::class)
 class AddressWidthFfiInstrumentedTest {

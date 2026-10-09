@@ -51,16 +51,16 @@ import timber.log.Timber
 import uniffi.min_ffi.RosterInfo
 
 /**
- * UI-1/UI-2 (GROUP roster track) — список owned+joined roster'ов
- * + скан invite-QR (accept). Старый owner-only канал снят: каналы
- * создаются на экране discovery. Тап по строке → [RosterViewScreen]
- * (UI-3, feed + composer); members/invite/delete доступны там через
- * 3-dot menu в header.
+ * UI-1/UI-2 (GROUP roster track) — list of owned+joined rosters
+ * + scan of the invite QR (accept). The old owner-only channel is removed: channels are
+ * created on the discovery screen. Tapping a row → [RosterViewScreen]
+ * (UI-3, feed + composer); members/invite/delete are available there via the
+ * 3-dot menu in the header.
  *
- * UX-bug-1: подписан на [NodeUiState.rostersChangedTick] — при incoming
- * roster-membership-change событиях (`RosterMemberLeft` /
- * `RosterMemberRemoved` / `RosterRemovedSelf`) экран перечитывает список,
- * иначе запись могла «пропасть» из UI без перезахода в Settings.
+ * UX-bug-1: subscribed to [NodeUiState.rostersChangedTick] — on incoming
+ * roster-membership-change events (`RosterMemberLeft` /
+ * `RosterMemberRemoved` / `RosterRemovedSelf`) the screen re-reads the list;
+ * otherwise an entry could "disappear" from the UI without re-entering Settings.
  */
 @Composable
 fun RostersScreen(
@@ -86,9 +86,9 @@ fun RostersScreen(
                 val list = nodeVm.rosterList(activeIdentity)
                 rosters = list
                 loadError = null
-                // UX-unified: держим NodeUiState.rosters в синке после
-                // create/accept — иначе главный feed увидит изменение
-                // только после следующего roster-membership event'а.
+                // UX-unified: keep NodeUiState.rosters in sync after
+                // create/accept; otherwise the main feed would see the change
+                // only after the next roster-membership event.
                 nodeVm.refreshRosters()
             } catch (t: Throwable) {
                 Timber.w(t, "roster list load failed")
@@ -132,9 +132,9 @@ fun RostersScreen(
                         ScanOptions()
                             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                             .setBeepEnabled(false)
-                            // FT-2: портретный capture + lock — иначе дефолтная
-                            // CaptureActivity переворачивает экран в landscape
-                            // (каналы/группы; зеркало NewChatDialog).
+                            // FT-2: portrait capture + lock; otherwise the default
+                            // CaptureActivity rotates the screen to landscape
+                            // (channels/groups; mirror of NewChatDialog).
                             .setCaptureActivity(PortraitCaptureActivity::class.java)
                             .setOrientationLocked(true)
                             .setPrompt(scanPrompt),
@@ -195,7 +195,7 @@ internal fun RostersList(
 }
 
 /**
- * Парсить `minroster:<hex>` → ByteArray. `null` если префикс/hex невалиден.
+ * Parses `minroster:<hex>` → ByteArray. `null` if the prefix/hex is invalid.
  */
 internal fun parseRosterUri(scanned: String): ByteArray? {
     val prefix = "minroster:"

@@ -6,20 +6,21 @@ import android.view.WindowManager
 import com.journeyapps.barcodescanner.CaptureActivity
 
 /**
- * FT-2: портретный capture-экран для скана контакт-QR. Дефолтная
- * `CaptureActivity` из zxing-android-embedded форсит sensor-landscape, из-за
- * чего экран переворачивался даже при выключенном автоповороте. Ориентация
- * этого сабкласса жёстко задана `android:screenOrientation="portrait"` в
- * манифесте; `setOrientationLocked(true)` на вызывающей стороне фиксирует её.
+ * FT-2: portrait capture screen for scanning contact QR codes. The default
+ * `CaptureActivity` from zxing-android-embedded forces sensor-landscape, which
+ * made the screen rotate even with auto-rotate off. The orientation of
+ * this subclass is hard-coded via `android:screenOrientation="portrait"` in
+ * the manifest; `setOrientationLocked(true)` on the calling side locks it.
  */
 class PortraitCaptureActivity : CaptureActivity() {
     /**
-     * SCRSEC-2: QR-сканер — ОТДЕЛЬНАЯ Activity, вне окна [MainActivity].
-     * TASK-213: FLAG_SECURE всегда, а не по тоглу [MinApp.selfScreenSecurity]:
-     * сканер читает и приглашения в группу/ростер, а приглашение даёт
-     * членство. Показывающая сторона закрыта независимо от тоглов
-     * (`MinDialog(secure = true)`), снимающая — тоже. Отдельной Activity не
-     * достаётся и гашение снимка в «недавних» от замка в [MainActivity].
+     * SCRSEC-2: the QR scanner is a SEPARATE Activity, outside the [MainActivity] window.
+     * TASK-213: FLAG_SECURE always, not per the [MinApp.selfScreenSecurity] toggle:
+     * the scanner also reads group/roster invitations, and an invitation grants
+     * membership. The displaying side is protected independently of the toggles
+     * (`MinDialog(secure = true)`), and so is the side that takes screenshots.
+     * The separate Activity does not inherit the recents-snapshot blanking
+     * on lock from [MainActivity].
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
