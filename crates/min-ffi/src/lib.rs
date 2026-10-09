@@ -7496,9 +7496,8 @@ mod config_error_kind_tests {
     //! fail-closed on all errors immediately runs into "an everyday typo must not
     //! block the node from starting", while `warn`+default leaves the measured
     //! regression (`ifac_two_segment_android_path_tests`). This arm does NOT
-    //! decide the fork and does NOT touch the fallback — it shows exactly what there is now to
-    //! decide
-    //! with.
+    //! decide the fork and does NOT touch the fallback: it shows exactly what there
+    //! now is to decide it with.
     //!
     //! The instrument is set on `NodeApi::config_error_kind` — the same function through
     //! which the production `load_config_reporting` prints `kind` in `warn!`, and
