@@ -8,11 +8,11 @@
 //! The 64-byte derived key splits as signing_key = derived[..32],
 //! encryption_key = derived[32..].
 //!
-//! Wire-format одного Token'а (без ephemeral_pub):
+//! Wire format of one Token (without ephemeral_pub):
 //! ```text
 //! iv (16) || aes-cbc_ciphertext (PKCS7-padded, multiple of 16) || hmac_sha256 (32)
 //! ```
-//! HMAC покрывает `iv || ciphertext`.
+//! The HMAC covers `iv || ciphertext`.
 
 #[cfg(test)]
 use aes::cipher::BlockModeEncrypt;
@@ -52,9 +52,9 @@ pub enum TokenError {
 }
 
 pub struct Token {
-    // SEC-4: ключевой материал зануляется при drop (heap-буфер не переживает
-    // Token, не утекает в swap/crash-dump). Zeroizing<Vec<u8>> деref'ится в
-    // &[u8] на всех внутренних call-site (new_from_slice(s)).
+    // SEC-4: key material is wiped on drop (the heap buffer does not survive
+    // Token and does not leak into swap/crash dumps). Zeroizing<Vec<u8>> derefs into
+    // &[u8] at all internal call sites (new_from_slice(s)).
     signing_key: Zeroizing<Vec<u8>>,
     encryption_key: Zeroizing<Vec<u8>>,
 }
@@ -68,7 +68,7 @@ impl Token {
         }
     }
 
-    /// Зашифровать с явным IV. Возвращает `iv || ciphertext || hmac`.
+    /// Encrypt with an explicit IV. Returns `iv || ciphertext || hmac`.
     #[cfg(test)]
     pub(crate) fn encrypt_with_iv(&self, plaintext: &[u8], iv: [u8; IV_LEN]) -> Vec<u8> {
         let padded = pkcs7::pad(plaintext);
@@ -87,7 +87,7 @@ impl Token {
         out
     }
 
-    /// Зашифровать со случайным IV (стандартный путь для encrypt).
+    /// Encrypt with a random IV (the standard path for encrypt).
     #[cfg(test)]
     pub(crate) fn encrypt(&self, plaintext: &[u8]) -> Vec<u8> {
         let mut iv = [0u8; IV_LEN];
@@ -95,7 +95,7 @@ impl Token {
         self.encrypt_with_iv(plaintext, iv)
     }
 
-    /// Расшифровать. Проверяет HMAC constant-time, потом снимает AES-CBC и PKCS#7.
+    /// Decrypt. Verifies the HMAC in constant time, then strips AES-CBC and PKCS#7.
     pub fn decrypt(&self, token: &[u8]) -> Result<Vec<u8>, TokenError> {
         let min = IV_LEN + BLOCK + HMAC_LEN;
         if token.len() < min {

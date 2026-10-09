@@ -1,70 +1,70 @@
 // SPDX-License-Identifier: Apache-2.0
 //! WIRE-CRYPTO-2 S1 — crypto-suite tag (SEC-12 crypto-agility, hard cutover).
 //!
-//! Каждый AEAD-конверт wire-слоя (Identity-envelope / Link-session / GROUP-PSK /
-//! propagation) после cutover'а начинается с одного `suite_tag`-байта и **этот же
-//! байт — первое поле AAD** на каждом сайте (P0-B, advisor-frozen 2026-06-23):
+//! Every AEAD envelope of the wire layer (Identity envelope / Link session / GROUP-PSK /
+//! propagation) after the cutover begins with a single `suite_tag` byte, and **this same
+//! byte is the first field of the AAD** at every site (P0-B, advisor-frozen 2026-06-23):
 //!
 //! ```text
 //! envelope = [ suite_tag(1) || <suite-specific body> ]
 //! AAD      = [ suite_tag(1) || <site-specific context> || nonce ]
 //! ```
 //!
-//! Привязка `suite_tag` в AAD = anti-downgrade: атакующий не может подменить
-//! tag на «слабый» suite, не сломав AEAD-тег (тот же приём, что `wrapper_hmac`
-//! над `version` в `wrapper.rs`). Декодер диспетчеризует по tag'у
-//! **fail-closed**: неизвестный или legacy-байт ⇒ `Err`, не молчаливый
-//! mis-parse. Урок v5↔v6 (2026-06-01): `source_hash` сменил смысл
-//! (identity-hash → delivery-dest) без метки на проводе, сборки до и после
-//! правки перестали понимать друг друга, а отличить чужой формат было нечем —
-//! приёмка требовала обоих устройств на новой сборке.
+//! Binding `suite_tag` in the AAD = anti-downgrade: an attacker cannot substitute the
+//! tag with a "weaker" suite without breaking the AEAD tag (the same trick as `wrapper_hmac`
+//! over `version` in `wrapper.rs`). The decoder dispatches on the tag
+//! **fail-closed**: an unknown or legacy byte ⇒ `Err`, not a silent
+//! mis-parse. Lesson v5↔v6 (2026-06-01): `source_hash` changed meaning
+//! (identity-hash → delivery-dest) with no label on the wire; builds before and after the
+//! change stopped understanding each other, and there was no way to tell a foreign format —
+//! acceptance required both devices to run the new build.
 //!
-//! **Жёсткий cutover (RNS-compat НЕ держим).** Pre-launch + ноль юзеров ⇒
-//! flag-day: эмитится только текущий suite, прежний classic-RNS байт (`0x01`,
-//! X25519+AES-256-CBC+HMAC) отвергается явно. RNS-совместимости на wire больше
-//! нет — это сознательный размен: стойкость важнее совместимости с пока малой сетью.
+//! **Hard cutover (RNS compatibility is NOT maintained).** Pre-launch + zero users ⇒
+//! flag day: only the current suite is emitted; the former classic-RNS byte (`0x01`,
+//! X25519+AES-256-CBC+HMAC) is rejected explicitly. RNS compatibility on the wire no longer
+//! exists — a deliberate trade-off: strength matters more than compatibility with a small network.
 
 use thiserror::Error;
 
 /// Tag classic-RNS suite (X25519 + AES-256-CBC + HMAC-SHA256 + Ed25519).
-/// Зарезервирован для **явного отказа** на cutover'е — на wire не эмитится.
+/// Reserved for an **explicit rejection** at cutover — not emitted on the wire.
 pub const SUITE_TAG_CLASSIC_RNS_CBC: u8 = 0x01;
 
 /// Tag cutover-suite (WIRE-CRYPTO-2): XChaCha20-Poly1305 AEAD +
-/// X25519&ML-KEM-1024 KEM + Ed25519&ML-DSA-65 подписи.
+/// X25519&ML-KEM-1024 KEM + Ed25519&ML-DSA-65 signatures.
 pub const SUITE_TAG_XCHACHA_PQ_HYBRID: u8 = 0x02;
 
-/// Crypto-suite, выбираемый `suite_tag`-байтом в начале AEAD-конверта.
+/// Crypto suite, selected by the `suite_tag` byte at the start of the AEAD envelope.
 ///
-/// Hard-cutover: единственный живой вариант — [`CryptoSuite::XChaChaPqHybrid`].
-/// Classic-RNS suite намеренно **не** представлен как живой вариант — его tag
-/// распознаётся только чтобы отвергнуть (см. [`CryptoSuite::from_tag`]).
+/// Hard cutover: the only live variant is [`CryptoSuite::XChaChaPqHybrid`].
+/// The classic-RNS suite is deliberately **not** represented as a live variant — its tag
+/// is recognised only in order to reject it (see [`CryptoSuite::from_tag`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CryptoSuite {
-    /// XChaCha20-Poly1305 (random 192-бит nonce, без counter) + X25519&ML-KEM-1024
-    /// + Ed25519&ML-DSA-65. Max-security профиль (decided 2026-06-23).
+    /// XChaCha20-Poly1305 (random 192-bit nonce, no counter) + X25519&ML-KEM-1024
+    /// + Ed25519&ML-DSA-65. Max-security profile (decided 2026-06-23).
     XChaChaPqHybrid,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SuiteError {
-    /// Legacy classic-RNS suite-байт на cutover-wire — отвергнут (no-compat).
+    /// Legacy classic-RNS suite byte on the cutover wire — rejected (no-compat).
     #[error("legacy classic-RNS suite tag 0x{0:02x} rejected (hard cutover, no RNS compat)")]
     LegacyRejected(u8),
-    /// Неизвестный/зарезервированный tag — fail-closed.
+    /// Unknown/reserved tag — fail-closed.
     #[error("unknown crypto-suite tag 0x{0:02x}")]
     Unknown(u8),
 }
 
 impl CryptoSuite {
-    /// `suite_tag`-байт этого suite (первый байт конверта и AAD).
+    /// The `suite_tag` byte of this suite (the first byte of the envelope and the AAD).
     pub fn tag(self) -> u8 {
         match self {
             CryptoSuite::XChaChaPqHybrid => SUITE_TAG_XCHACHA_PQ_HYBRID,
         }
     }
 
-    /// Распознать suite по tag-байту. Fail-closed: legacy и неизвестные ⇒ `Err`.
+    /// Recognise the suite from the tag byte. Fail-closed: legacy and unknown ⇒ `Err`.
     pub fn from_tag(tag: u8) -> Result<Self, SuiteError> {
         match tag {
             SUITE_TAG_XCHACHA_PQ_HYBRID => Ok(CryptoSuite::XChaChaPqHybrid),

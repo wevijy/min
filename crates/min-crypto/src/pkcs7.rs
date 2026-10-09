@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! PKCS#7 padding для AES-CBC (16-байтовый блок).
+//! PKCS#7 padding for AES-CBC (16-byte block).
 
 const BLOCK: usize = 16;
 
@@ -12,7 +12,7 @@ pub fn pad(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Снять PKCS#7 padding. Возвращает `None` если padding невалидный.
+/// Strip PKCS#7 padding. Returns `None` if the padding is invalid.
 pub fn unpad(data: &[u8]) -> Option<Vec<u8>> {
     if data.is_empty() || data.len() % BLOCK != 0 {
         return None;
@@ -45,7 +45,7 @@ mod tests {
     #[test]
     fn unpad_rejects_invalid_length() {
         assert!(unpad(&[0u8; 0]).is_none());
-        assert!(unpad(&[0u8; 7]).is_none()); // не кратно 16
+        assert!(unpad(&[0u8; 7]).is_none()); // not a multiple of 16
     }
 
     #[test]
@@ -61,7 +61,7 @@ mod tests {
     fn unpad_rejects_inconsistent_pad_bytes() {
         let mut bad = vec![0u8; 16];
         bad[14] = 0xFF;
-        bad[15] = 2; // должны быть [2, 2] в конце
+        bad[15] = 2; // must be [2, 2] at the end
         assert!(unpad(&bad).is_none());
     }
 }

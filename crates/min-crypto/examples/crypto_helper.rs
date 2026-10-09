@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CLI-помощник для interop-тестов Шага 2b: the single-packet envelope under
+//! CLI helper for the Step 2b interop tests: the single-packet envelope under
 //! a pair (TASK-170 §8); the classic identity envelope is gone.
 //!
 //! Subcommands:
 //!   encrypt --recipient-priv-hex <128> --pair-seed-hex <64> --plaintext-hex <hex>  -> envelope_hex=<hex>
 //!   decrypt --my-priv-hex <128> --pair-seed-hex <64> --envelope-hex <hex>          -> plaintext_hex=<hex>
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// debug trace. The rule "only tracing in libraries" (workspace lint
+// print_stdout) does not apply to it, so it is lifted locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_crypto::pair_envelope::{self, PAIR_SEED_LEN};

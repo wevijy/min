@@ -1,51 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Stateless anti-amplification cookie для pre-auth PQ Link-handshake
-//! (S6-A, слайс A2).
+//! Stateless anti-amplification cookie for the pre-auth PQ Link handshake
+//! (S6-A, slice A2).
 //!
-//! Угроза: ML-KEM-1024 EK/CT (1568B) фрагментируется на транспорте и
-//! собирается ДО аутентификации ⇒ amplification/reflection: атакующий
-//! шлёт мелкий первый фрагмент со spoofed source, responder аллоцирует
-//! reassembly-буфер и/или отвечает большим LinkProof «жертве».
+//! Threat: ML-KEM-1024 EK/CT (1568 B) is fragmented in transport and
+//! reassembled BEFORE authentication ⇒ amplification/reflection: an attacker
+//! sends a small first fragment with a spoofed source, the responder allocates
+//! a reassembly buffer and/or replies with a large LinkProof to the "victim".
 //!
-//! Защита (advisor-checkpoint S6-A, R2): responder при первом контакте
-//! НЕ аллоцирует буфер, а возвращает **stateless cookie** = усечённый
-//! HMAC(secret, src ‖ ts) к **transport-observed source** (значению, по
-//! которому реально пойдёт ответ — НЕ к заявленному в payload addr).
-//! Инициатор эхо-ит cookie; только при валидном эхо responder коммитит
-//! память. Stateless: responder не держит состояния между mint и verify,
-//! `secret` — его ротируемый ключ.
+//! Defence (advisor checkpoint S6-A, R2): on first contact the responder
+//! does NOT allocate a buffer, but returns a **stateless cookie** = a truncated
+//! HMAC(secret, src ‖ ts) bound to the **transport-observed source** (the value to
+//! which the reply will actually go — NOT the address claimed in the payload).
+//! The initiator echoes the cookie; only on a valid echo does the responder commit
+//! memory. Stateless: the responder keeps no state between mint and verify,
+//! `secret` is its rotating key.
 //!
-//! На mesh (RNS) cookie режет ТОЛЬКО blind-spoofed amplification (атакующий
-//! не на reply-пути cookie не получит). Прямой DoS от directly-connected
-//! пира режется per-source cap + TTL (см. `min-transport::preauth_guard`),
-//! НЕ cookie — это эксплицитная модель угроз R2.
+//! On the mesh (RNS) the cookie blocks ONLY blind-spoofed amplification (an attacker
+//! does not receive the cookie on the reply path). Direct DoS from a directly-connected
+//! peer is limited by a per-source cap + TTL (see `min-transport::preauth_guard`),
+//! NOT by the cookie — this is the explicit threat model R2.
 //!
-//! Wire-формат cookie: `ts(8, u64 BE secs) ‖ mac(16)` = [`COOKIE_LEN`] байт.
+//! Wire format of the cookie: `ts(8, u64 BE secs) ‖ mac(16)` = [`COOKIE_LEN`] bytes.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Длина ротируемого секрета responder'а.
+/// Length of the responder's rotating secret.
 pub const COOKIE_SECRET_LEN: usize = 32;
-/// Длина временной метки в cookie (u64 BE, секунды эпохи).
+/// Length of the timestamp in the cookie (u64 BE, epoch seconds).
 pub const COOKIE_TS_LEN: usize = 8;
-/// Длина усечённого HMAC-тега в cookie.
+/// Length of the truncated HMAC tag in the cookie.
 pub const COOKIE_MAC_LEN: usize = 16;
-/// Полная длина cookie на wire: `ts(8) ‖ mac(16)`.
+/// Full length of the cookie on the wire: `ts(8) ‖ mac(16)`.
 pub const COOKIE_LEN: usize = COOKIE_TS_LEN + COOKIE_MAC_LEN;
 
 fn mac_over(secret: &[u8; COOKIE_SECRET_LEN], src: &[u8], ts_secs: u64) -> HmacSha256 {
-    // expect: HMAC принимает ключ любой длины (PRF-расширение) — не падает.
+    // expect: HMAC accepts a key of any length (PRF extension) — does not fail.
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC ключ любой длины");
     mac.update(src);
     mac.update(&ts_secs.to_be_bytes());
     mac
 }
 
-/// Сминтить cookie для `src` (transport-observed source bytes) на момент
-/// `ts_secs` (wall-clock секунды responder'а).
+/// Mint a cookie for `src` (transport-observed source bytes) at the moment
+/// `ts_secs` (the responder's wall-clock seconds).
 pub fn mint(secret: &[u8; COOKIE_SECRET_LEN], src: &[u8], ts_secs: u64) -> [u8; COOKIE_LEN] {
     let tag = mac_over(secret, src, ts_secs).finalize().into_bytes();
     let mut out = [0u8; COOKIE_LEN];
@@ -54,11 +54,11 @@ pub fn mint(secret: &[u8; COOKIE_SECRET_LEN], src: &[u8], ts_secs: u64) -> [u8; 
     out
 }
 
-/// Проверить эхо-нутый `cookie` против `src`. Валиден, если:
-/// тег совпадает (const-time) И `ts` не в будущем И `now − ts ≤ window`.
+/// Check an echoed `cookie` against `src`. Valid if:
+/// the tag matches (constant time) AND `ts` is not in the future AND `now − ts ≤ window`.
 ///
-/// `now_secs` — текущее wall-clock responder'а; `window_secs` — окно
-/// свежести (≥ RTT handshake'а, обычно несколько секунд).
+/// `now_secs` — the responder's current wall-clock; `window_secs` — the freshness
+/// window (≥ the handshake RTT, usually a few seconds).
 pub fn verify(
     secret: &[u8; COOKIE_SECRET_LEN],
     src: &[u8],
@@ -73,11 +73,11 @@ pub fn verify(
     ts_bytes.copy_from_slice(&cookie[..COOKIE_TS_LEN]);
     let ts_secs = u64::from_be_bytes(ts_bytes);
 
-    // Свежесть: не из будущего, не старше окна.
+    // Freshness: not from the future, not older than the window.
     if ts_secs > now_secs || now_secs - ts_secs > window_secs {
         return false;
     }
-    // Const-time проверка усечённого тега.
+    // Constant-time check of the truncated tag.
     mac_over(secret, src, ts_secs)
         .verify_truncated_left(&cookie[COOKIE_TS_LEN..])
         .is_ok()
@@ -94,7 +94,7 @@ mod tests {
     fn mint_verify_roundtrip() {
         let c = mint(&SECRET, SRC, 1000);
         assert_eq!(c.len(), COOKIE_LEN);
-        assert!(verify(&SECRET, SRC, &c, 1003, 5)); // 3с спустя, окно 5
+        assert!(verify(&SECRET, SRC, &c, 1003, 5)); // 3 s later, window 5
     }
 
     #[test]
@@ -113,13 +113,13 @@ mod tests {
     #[test]
     fn rejects_expired() {
         let c = mint(&SECRET, SRC, 1000);
-        assert!(!verify(&SECRET, SRC, &c, 1006, 5)); // 6с > окно 5
+        assert!(!verify(&SECRET, SRC, &c, 1006, 5)); // 6 s > window 5
     }
 
     #[test]
     fn rejects_future_ts() {
         let c = mint(&SECRET, SRC, 2000);
-        assert!(!verify(&SECRET, SRC, &c, 1000, 5)); // ts в будущем
+        assert!(!verify(&SECRET, SRC, &c, 1000, 5)); // ts in the future
     }
 
     #[test]
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn rejects_tampered_ts() {
         let mut c = mint(&SECRET, SRC, 1000);
-        c[0] ^= 0x01; // двигаем ts → mac не сойдётся
+        c[0] ^= 0x01; // move ts → mac will not match
         assert!(!verify(&SECRET, SRC, &c, 1001, 5));
     }
 

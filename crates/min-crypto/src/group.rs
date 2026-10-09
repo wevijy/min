@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP/канал симметричный секрет (PSK) — AEAD-ключ для GROUP-destination.
+//! GROUP/channel symmetric secret (PSK) — the AEAD key for the GROUP destination.
 //!
-//! WIRE-CRYPTO-2 S5 (2026-06-23): payload канала/группы шифруется
-//! **XChaCha20-Poly1305 AEAD** ([`crate::aead`]) ключом, выведенным HKDF из 64B
-//! PSK. Hard cutover с прежнего `Token(psk)` (AES-256-CBC+HMAC, byte-exact
-//! python-rns GROUP) — крипто-стойкость > RNS-совместимость
-//! (размен сознательный: сеть пока мала). Random-192-бит nonce безопасен под
-//! переиспользуемым PSK при МНОГИХ независимых отправителях (коллизия ~2^96,
-//! без координации) — это и есть мотив XChaCha для GROUP. AAD биндит
-//! `suite_tag‖group_dest_hash‖nonce`: anti-downgrade + анти-cross-channel
-//! replay на самом AEAD-слое. Sender-привязка обеспечена встроенной Ed25519-
-//! подписью (недоступна до расшифровки ⇒ в AAD не входит, там избыточна).
+//! WIRE-CRYPTO-2 S5 (2026-06-23): the channel/group payload is encrypted with
+//! **XChaCha20-Poly1305 AEAD** ([`crate::aead`]) under a key derived by HKDF from 64B
+//! PSK. Hard cutover from the former `Token(psk)` (AES-256-CBC+HMAC, byte-exact
+//! python-rns GROUP) — cryptographic strength > RNS compatibility
+//! (a deliberate trade-off: the network is still small). A random 192-bit nonce is safe under a
+//! reused PSK with MANY independent senders (collision ~2^96,
+//! without coordination) — that is the reason for XChaCha in GROUP. AAD binds
+//! `suite_tag‖group_dest_hash‖nonce`: anti-downgrade + anti-cross-channel
+//! replay at the AEAD layer itself. Sender binding is provided by the built-in Ed25519
+//! signature (unavailable before decryption ⇒ not in AAD, redundant there).
 
 use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use thiserror::Error;
@@ -21,23 +21,23 @@ use crate::hkdf_kdf::derive_array;
 use crate::suite::CryptoSuite;
 use crate::token::TokenError;
 
-/// Длина PSK канала/группы — 64 байта (red-line хранения проекта).
+/// Length of a channel/group PSK — 64 bytes (the project's storage red line).
 pub const GROUP_SECRET_LEN: usize = 64;
 
-/// Domain-sep для вывода 32B XChaCha-ключа GROUP-слоя из 64B PSK.
+/// Domain separator for deriving the 32-byte XChaCha key of the GROUP layer from the 64B PSK.
 const GROUP_AEAD_INFO: &[u8] = b"min-group-aead-v2";
 
-/// Симметричный секрет канала/группы (RNS GROUP PSK).
+/// Symmetric secret of a channel/group (RNS GROUP PSK).
 ///
-/// Сырьё зануляется при `Drop` (`Zeroizing`) — secret-at-rest hygiene
-/// (SEC-4: раньше сырьё не занулялось — рек. №1 арх-ревью). К адресу
-/// destination НЕ относится: GROUP-адрес считается как SINGLE
-/// (`min-identity::Destination::group_input`); PSK только шифрует payload.
+/// The raw material is zeroed on `Drop` (`Zeroizing`) — secret-at-rest hygiene
+/// (SEC-4: raw material used to be left unzeroed — architecture review rec. #1). It does not
+/// apply to the destination address: the GROUP address is computed as SINGLE
+/// (`min-identity::Destination::group_input`); the PSK only encrypts the payload.
 pub struct GroupSecret(Zeroizing<[u8; GROUP_SECRET_LEN]>);
 
 impl GroupSecret {
-    /// Принимает ровно 64 байта (AES-256). Иная длина → ошибка
-    /// (зеркало `Token::from_derived_key` для невалидной длины).
+    /// Accepts exactly 64 bytes (AES-256). Any other length → error
+    /// (mirrors `Token::from_derived_key` for an invalid length).
     pub fn from_bytes(psk: &[u8]) -> Result<Self, TokenError> {
         if psk.len() != GROUP_SECRET_LEN {
             return Err(TokenError::InvalidKeyLength(psk.len()));
@@ -47,51 +47,51 @@ impl GroupSecret {
         Ok(Self(buf))
     }
 
-    /// WIRE-CRYPTO-2 S5: вывести 32B XChaCha20-ключ из 64B PSK (HKDF,
-    /// domain-sep [`GROUP_AEAD_INFO`]). salt не нужен — PSK уже общий секрет.
-    /// Зануление — свойство типа ([`Zeroizing`]), caller ничего не должен.
+    /// WIRE-CRYPTO-2 S5: derive a 32-byte XChaCha20 key from the 64B PSK (HKDF,
+    /// domain separator [`GROUP_AEAD_INFO`]). No salt needed — the PSK is already a secret.
+    /// Zeroing is a property of the type ([`Zeroizing`]); the caller has to do nothing.
     fn aead_key(&self) -> Zeroizing<[u8; 32]> {
         derive_array::<32>(&self.0[..], None, GROUP_AEAD_INFO)
     }
 }
 
 impl core::fmt::Debug for GroupSecret {
-    /// Секрет не печатается (как `PrivateIdentity` в `min-identity`).
+    /// The secret is not printed (as `PrivateIdentity` in `min-identity`).
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("GroupSecret(<redacted 64B>)")
     }
 }
 
-/// Доменный сепаратор подписи автора канала. Байт-строка (`&[u8]`, без
-/// whitespace: хвостовой пробел строкового литерала искажался при записи) —
-/// сепаратор НЕ обычная `&str`, и проверяется non-circular в тестах.
+/// Domain separator of the channel author's signature. A byte string (`&[u8]`, without
+/// whitespace: a trailing space in a string literal got corrupted when written) —
+/// the separator is NOT a plain `&str`, and it is checked non-circularly in tests.
 const CHANNEL_AUTHOR_SIG_DOMAIN: &[u8] = b"min:chan:authsig:v1";
 
-/// Длина Ed25519-подписи автора (префикс inner-blob'а).
+/// Length of the author's Ed25519 signature (prefix of the inner blob).
 const AUTHOR_SIG_LEN: usize = min_identity::ED25519_SIG_LEN;
 
-/// Ошибка открытия авторского сообщения канала.
+/// Error opening a channel author's message.
 #[derive(Debug, Error)]
 pub enum ChannelMsgError {
-    /// AEAD-слой: чужой/битый шифртекст, неверный PSK, подмена AAD/suite/nonce.
+    /// AEAD layer: foreign/corrupt ciphertext, wrong PSK, tampered AAD/suite/nonce.
     #[error("aead: {0}")]
     Aead(#[from] AeadError),
-    /// Расшифровка прошла, но inner короче 64-байтового sig-префикса.
+    /// Decryption succeeded, but the inner part is shorter than the 64-byte signature prefix.
     #[error("inner короче подписи: {0} < {AUTHOR_SIG_LEN}")]
     TooShort(usize),
-    /// Подпись не сходится: отправитель не владеет приватным ключом
-    /// канала (знания PSK НЕдостаточно для авторства), либо сообщение
-    /// подменено / реплейнуто из другого канала (dest_hash binding).
+    /// The signature does not verify: the sender does not hold the channel's private key
+    /// (knowledge of the PSK is NOT enough for authorship), or the message was
+    /// tampered with / replayed from another channel (dest_hash binding).
     #[error("подпись автора невалидна")]
     BadAuthorSignature,
-    /// Встроенный `sender_pub` группового сообщения не парсится в
-    /// валидный `PublicIdentity` (битый/подменённый блоб).
+    /// The embedded `sender_pub` of a group message does not parse into a
+    /// valid `PublicIdentity` (broken or tampered blob).
     #[error("sender identity невалидна")]
     BadSenderIdentity,
 }
 
-/// Материал, который подписывает автор: `domain ‖ channel_dest_hash ‖
-/// payload`. Привязка к `dest_hash` блокирует cross-channel replay.
+/// Material the author signs: `domain ‖ channel_dest_hash ‖
+/// payload`. Binding to `dest_hash` blocks cross-channel replay.
 fn author_signed_material(channel_dest_hash: &[u8; ADDRESS_LEN], payload: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(CHANNEL_AUTHOR_SIG_DOMAIN.len() + 16 + payload.len());
     m.extend_from_slice(CHANNEL_AUTHOR_SIG_DOMAIN);
@@ -100,10 +100,10 @@ fn author_signed_material(channel_dest_hash: &[u8; ADDRESS_LEN], payload: &[u8])
     m
 }
 
-/// Запечатать авторское broadcast-сообщение канала (Вариант B, app-level,
-/// НЕ wire): автор подписывает `domain‖dest_hash‖payload`, затем
-/// `Token(psk)`-шифруется `sig(64)‖payload`. Подпись — внутри уже
-/// golden-проверенного Token-payload'а ⇒ нулевая новая wire-поверхность.
+/// Seal the author's broadcast message of a channel (Variant B, app-level,
+/// NOT wire): the author signs `domain‖dest_hash‖payload`, then
+/// `Token(psk)`-encrypts `sig(64)‖payload`. The signature sits inside the already
+/// golden-verified Token payload ⇒ zero new wire surface.
 pub fn seal_channel_message(
     secret: &GroupSecret,
     author: &PrivateIdentity,
@@ -123,13 +123,13 @@ pub fn seal_channel_message(
     )
 }
 
-/// Открыть и проверить авторское сообщение канала: `Token(psk)`-decrypt,
-/// затем verify подписи против известного `PublicIdentity` канала
-/// (подписчик знает pubkey из destination/announce out-of-band).
+/// Open and verify a channel author's message: `Token(psk)` decrypt,
+/// then verify the signature against the known channel `PublicIdentity`
+/// (the subscriber knows the pubkey from the destination/announce out-of-band).
 ///
-/// Ошибка, если: PSK/HMAC/padding не сходятся (`Token`), inner короче
-/// подписи, ИЛИ подпись невалидна (чужой автор без приватного ключа
-/// канала / подмена / cross-channel replay).
+/// Error if: PSK/HMAC/padding do not match (`Token`), the inner part is shorter than
+/// the signature, OR the signature is invalid (a foreign author without the channel
+/// private key / tampering / cross-channel replay).
 pub fn open_channel_message(
     secret: &GroupSecret,
     author_pub: &PublicIdentity,
@@ -151,28 +151,28 @@ pub fn open_channel_message(
     Ok(payload.to_vec())
 }
 
-/// Доменный сепаратор подписи отправителя в МНОГОАВТОРСКОЙ группе.
-/// Отличен от канального (`CHANNEL_AUTHOR_SIG_DOMAIN`): другая
-/// конструкция (sender_pub встроен) ⇒ доменная изоляция против
-/// cross-construction confusion. `&[u8]`, non-circular в тестах.
+/// Domain separator of the sender's signature in a MULTI-AUTHOR group.
+/// Different from the channel one (`CHANNEL_AUTHOR_SIG_DOMAIN`): a different
+/// construction (sender_pub embedded) ⇒ domain isolation against
+/// cross-construction confusion. `&[u8]`, non-circular in tests.
 const GROUP_MSG_SIG_DOMAIN: &[u8] = b"min:group:authsig:v1";
 
-/// Длина встроенного `PublicIdentity` отправителя (X25519‖Ed25519).
+/// Length of the embedded sender `PublicIdentity` (X25519‖Ed25519).
 const SENDER_PUB_LEN: usize = min_identity::CORE_PUBLIC_LEN;
 
-/// Открытое групповое сообщение: проверенный отправитель + payload.
-/// RORO — получатель не знает отправителя заранее, получает его на
-/// выходе (для контакт-бука / метки «незнакомец» — поздний UX-слайс).
+/// Open group message: a verified sender + payload.
+/// RORO — the recipient does not know the sender in advance, gets it on
+/// output (for the contact book / "stranger" label — a later UX slice).
 #[derive(Debug)]
 pub struct GroupMessage {
-    /// Чей Ed25519 проверил подпись (identity-hash → резолв контакта).
+    /// Whose Ed25519 verified the signature (identity hash → contact resolution).
     pub sender: PublicIdentity,
     pub payload: Vec<u8>,
 }
 
-/// Материал подписи групп-сообщения: `domain ‖ dest_hash ‖
-/// sender_pub ‖ payload`. sender_pub в подписи ⇒ нельзя пере-навесить
-/// чужое сообщение на другого участника; dest_hash ⇒ нет cross-group
+/// Signature material of a group message: `domain ‖ dest_hash ‖
+/// sender_pub ‖ payload`. sender_pub in the signature ⇒ one cannot re-attach
+/// someone else's message to another member; dest_hash ⇒ no cross-group replay.
 /// replay.
 fn group_signed_material(
     group_dest_hash: &[u8; ADDRESS_LEN],
@@ -188,19 +188,19 @@ fn group_signed_material(
     m
 }
 
-/// Запечатать сообщение МНОГОАВТОРСКОЙ группы (дешёвый путь: статический
-/// PSK + per-sender подпись, БЕЗ forward secrecy).
+/// Seal a MULTI-AUTHOR group message (cheap path: static
+/// PSK + per-sender signature, WITHOUT forward secrecy).
 ///
-/// **Продакшн этим не пользуется**: реальные группы идут через MLS
-/// (`min-ratchet`), у которого FS есть; вне `min-crypto` вызовов нет,
-/// живые — только собственные тесты крейта. Прежняя пометка «FS = отдельный
-/// милстоун» устарела: милстоун закрыт другим механизмом, а не здесь.
+/// **Production does not use this**: real groups go through MLS
+/// (`min-ratchet`), which has FS; outside `min-crypto` there are no calls,
+/// only the crate's own tests use it. The former note "FS = a separate
+/// milestone" is obsolete: the milestone was closed by another mechanism, not here.
 ///
-/// Любой участник (знающий PSK) шлёт; каждое
-/// сообщение криптографически атрибутировано его identity. App-level,
-/// НЕ wire (внутри уже golden-проверенного `Token(psk)`). Обобщение
-/// одноавторского `seal_channel_message` (там автор = владелец канала,
-/// pubkey известен; тут — встроен).
+/// Any member (who knows the PSK) can send; every
+/// message is cryptographically attributed to its identity. App-level,
+/// NOT wire (inside the already golden-verified `Token(psk)`). A generalization of
+/// the single-author `seal_channel_message` (there the author is the channel owner,
+/// pubkey known; here it is embedded).
 pub fn seal_group_message(
     secret: &GroupSecret,
     sender: &PrivateIdentity,
@@ -221,14 +221,14 @@ pub fn seal_group_message(
     aead::seal(CryptoSuite::XChaChaPqHybrid, &key, group_dest_hash, &inner)
 }
 
-/// Открыть и проверить сообщение группы: `Token(psk)`-decrypt →
-/// разобрать `sender_pub ‖ sig ‖ payload` → восстановить identity
-/// отправителя → verify его подписи. Возвращает проверенного
-/// отправителя (для резолва «кто это» / метки «незнакомец»).
+/// Open and verify a group message: `Token(psk)` decrypt →
+/// parse `sender_pub ‖ sig ‖ payload` → restore the sender's identity
+/// → verify its signature. Returns the verified sender
+/// (for resolving "who is it" / the "stranger" label).
 ///
-/// Ошибка: PSK/HMAC (`Token`); короче 128-байт префикса (`TooShort`);
-/// `sender_pub` не парсится (`BadSenderIdentity`); подпись не сходится
-/// (`BadAuthorSignature`) — подмена / cross-group replay.
+/// Error: PSK/HMAC (`Token`); shorter than the 128-byte prefix (`TooShort`);
+/// `sender_pub` does not parse (`BadSenderIdentity`); signature does not verify
+/// (`BadAuthorSignature`) — tampering / cross-group replay.
 pub fn open_group_message(
     secret: &GroupSecret,
     group_dest_hash: &[u8; ADDRESS_LEN],
@@ -266,9 +266,9 @@ pub fn open_group_message(
 mod domain_tests {
     use super::{CHANNEL_AUTHOR_SIG_DOMAIN, GROUP_MSG_SIG_DOMAIN};
 
-    /// Non-circular: точные байты сепараторов (ловит
-    /// whitespace/NUL-искажение Write-инструментом). Плюс инвариант:
-    /// каналный и групповой домены РАЗЛИЧНЫ (доменная изоляция).
+    /// Non-circular: exact separator bytes (catches
+    /// whitespace/NUL corruption by the Write tool). Plus an invariant:
+    /// the channel and group domains are DIFFERENT (domain isolation).
     #[test]
     fn sig_domains_exact_bytes_and_distinct() {
         assert_eq!(
@@ -293,10 +293,10 @@ mod domain_tests {
 
 #[cfg(test)]
 mod aead_forge_tests {
-    //! White-box форджи: требуют сырого AEAD-seal под групповым ключом (через
-    //! приватный `aead_key`), недоступного integration-тестам после S4/S5
-    //! схлопывания публичного `token()`. Проверяют, что валидный AEAD-конверт
-    //! всё равно отвергается на auth-слое (подпись / длина).
+    //! White-box forgeries: they require a raw AEAD seal under the group key (via the
+    //! private `aead_key`), which integration tests cannot reach after the S4/S5
+    //! collapse of the public `token()`. They check that a valid AEAD envelope
+    //! is still rejected at the auth layer (signature / length).
     use super::*;
 
     const PSK: [u8; GROUP_SECRET_LEN] = [0x7C; GROUP_SECRET_LEN];
@@ -319,15 +319,15 @@ mod aead_forge_tests {
         assert_eq!(format!("{secret:?}"), "GroupSecret(<redacted 64B>)");
     }
 
-    /// Знание PSK НЕ даёт авторства: валидный AEAD-конверт с pubkey Боба и
-    /// мусорной подписью → `BadAuthorSignature` (Боб не давал подписи).
+    /// Knowing the PSK does NOT grant authorship: a valid AEAD envelope with Bob's pubkey and
+    /// a garbage signature → `BadAuthorSignature` (Bob gave no signature).
     #[test]
     fn cannot_impersonate_another_member() {
         let secret = GroupSecret::from_bytes(&PSK).unwrap();
         let bob = PrivateIdentity::generate();
         let mut inner = Vec::new();
         inner.extend_from_slice(&bob.public().to_bytes()); // sender_pub = Bob
-        inner.extend_from_slice(&[0u8; AUTHOR_SIG_LEN]); // подпись, которой Боб не давал
+        inner.extend_from_slice(&[0u8; AUTHOR_SIG_LEN]); // signature Bob never gave
         inner.extend_from_slice(b"i am totally bob");
         let key = secret.aead_key();
         let forged = aead::seal(CryptoSuite::XChaChaPqHybrid, &key, &DH, &inner);
@@ -337,8 +337,8 @@ mod aead_forge_tests {
         ));
     }
 
-    /// Внутренний блоб короче 128-байт префикса (`sender_pub64 ‖ sig64`) →
-    /// `TooShort` после успешной AEAD-расшифровки.
+    /// Inner blob shorter than the 128-byte prefix (`sender_pub64 ‖ sig64`) →
+    /// `TooShort` after successful AEAD decryption.
     #[test]
     fn truncated_inner_rejected() {
         let secret = GroupSecret::from_bytes(&PSK).unwrap();

@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! IDEXPORT трек **#1** — recovery-password. Запечатывает 32-байтовый
-//! device-DEK под паролём, чтобы пользователь мог **выйти из аккаунта**
-//! (Keystore-обёртка DEK стирается) и **войти обратно по паролю**.
+//! IDEXPORT track **#1** — recovery password. Seals the 32-byte
+//! device DEK under a password, so that the user can **sign out of the account**
+//! (the Keystore wrapper of the DEK is erased) and **sign back in with the password**.
 //!
-//! Шифр — `at_rest` (XChaCha20-Poly1305), **без PQ**: обмена ключами нет.
-//! Argon2id выводит ТОЛЬКО KEK (key-encryption-key) из пароля. Blob,
-//! записанный до версии 2 конверта, открывается: без пароля его не
-//! перезапечатать.
+//! The cipher is `at_rest` (XChaCha20-Poly1305), **without PQ**: there is no key exchange.
+//! Argon2id derives ONLY the KEK (key-encryption key) from the password. A blob
+//! A blob written before envelope version 2 can still be opened, but without the password it
+//! cannot be resealed.
 //!
-//! **#1 ≠ BIP39 25-е слово-passphrase** — это разные звери: #1 = локальная
-//! ре-аутентификация в sealed-аккаунт на этом устройстве; мнемоника =
-//! восстановление identity. Пользователи путают — фиксируется намеренно.
+//! **#1 ≠ the BIP39 25th-word passphrase** — these are different things: #1 is local
+//! re-authentication to the sealed account on this device; the mnemonic is
+//! identity recovery. Users confuse them — this is recorded intentionally.
 //!
-//! Формат blob'а:
+//! Blob format:
 //! ```text
 //! MAGIC(4)=b"MNR1" || VERSION(1) || salt(16) || at_rest::seal(dek, kek, RECOVERY_DOMAIN, RECOVERY_PLACE)
 //! ```
 //!
-//! Параметры Argon2id запинены по OWASP Password Storage Cheat Sheet
-//! (mobile-минимум, second-recommended): `m=19456 KiB, t=2, p=1`.
-//! Тюнинг параметров в будущем ⇒ bump MAGIC `MNR1`→`MNR2` (param-agility:
-//! старый blob распознаётся по магии и расшифровывается старыми
-//! параметрами).
+//! The Argon2id parameters are pinned per the OWASP Password Storage Cheat Sheet
+//! (mobile minimum, second-recommended): `m=19456 KiB, t=2, p=1`.
+//! Tuning the parameters in the future ⇒ bump MAGIC `MNR1`→`MNR2` (parameter agility:
+//! an old blob is recognised by its magic and decrypted with the old
+//! parameters).
 
 use rand::rand_core::UnwrapErr;
 use rand::rngs::SysRng;
@@ -31,15 +31,15 @@ use zeroize::Zeroizing;
 
 use crate::at_rest::{self, DEK_LEN};
 
-/// Маркер recovery-blob'а: `MNR1` (Min Recovery, v1). Отличает от
-/// at-rest `MNK1` и несёт версию параметров Argon2id.
+/// Marker of the recovery blob: `MNR1` (Min Recovery, v1). Distinguishes it from
+/// at-rest `MNK1` and carries the Argon2id parameter version.
 const MAGIC: [u8; 4] = *b"MNR1";
 const VERSION: u8 = 1;
 use crate::pwkdf::SALT_LEN;
 const HEADER_LEN: usize = 4 + 1 + SALT_LEN; // MAGIC(4) + VERSION(1) + salt(16)
 
-/// HKDF-домен внутреннего `at_rest`-конверта. Изолирует recovery-обёрнутый
-/// DEK от identity (`min-identity-at-rest-v1`) и store (`min-store-blob-v1`).
+/// HKDF domain of the internal `at_rest` envelope. Isolates the recovery-wrapped
+/// DEK from the identity (`min-identity-at-rest-v1`) and the store (`min-store-blob-v1`).
 const RECOVERY_DOMAIN: &[u8] = b"min-recovery-dek-v1";
 /// Place of the sealed DEK inside a recovery blob.
 const RECOVERY_PLACE: &[u8] = b"recovery.dek";
@@ -56,15 +56,15 @@ pub enum RecoveryError {
     Kdf(String),
 }
 
-/// Argon2id(пароль, соль) → 32-байтовый KEK. Тонкий делегат к
-/// [`crate::pwkdf`] — параметры и реализация общие с [`crate::backup`].
-/// Результат в [`Zeroizing`] (advisor #4: иначе «zeroize DEK in-memory» = ложь).
+/// Argon2id(password, salt) → 32-byte KEK. A thin delegate to
+/// [`crate::pwkdf`] — the parameters and implementation are shared with [`crate::backup`].
+/// The result is in [`Zeroizing`] (advisor #4: otherwise "zeroize DEK in memory" would be false).
 fn derive_kek(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; DEK_LEN]>, RecoveryError> {
     crate::pwkdf::argon2id_kek(password, salt).map_err(RecoveryError::Kdf)
 }
 
-/// Запечатать `dek` под `password`. Свежая криптослучайная соль на
-/// КАЖДЫЙ вызов (один пароль → разные blob'ы; KDF не реюзится).
+/// Seal `dek` under `password`. A fresh cryptographic salt on
+/// EVERY call (one password → different blobs; the KDF is not reused).
 pub fn wrap(dek: &[u8; DEK_LEN], password: &str) -> Result<Vec<u8>, RecoveryError> {
     let mut salt = [0u8; SALT_LEN];
     UnwrapErr(SysRng).fill_bytes(&mut salt);
@@ -78,9 +78,9 @@ pub fn wrap(dek: &[u8; DEK_LEN], password: &str) -> Result<Vec<u8>, RecoveryErro
     Ok(out)
 }
 
-/// Распечатать recovery-blob. Неверный пароль / порча / подмена →
-/// [`RecoveryError::WrongPassword`] (НЕ паника и НЕ мусорный ключ —
-/// тег `at_rest`-конверта ловит это до возврата).
+/// Unseal a recovery blob. A wrong password / corruption / tampering →
+/// [`RecoveryError::WrongPassword`] (NOT a panic and NOT a garbage key —
+/// the `at_rest` envelope tag catches it before returning).
 pub fn unwrap(blob: &[u8], password: &str) -> Result<[u8; DEK_LEN], RecoveryError> {
     if blob.len() < HEADER_LEN || blob[..MAGIC.len()] != MAGIC {
         return Err(RecoveryError::NotRecovery);
@@ -133,7 +133,7 @@ mod tests {
     fn tampered_blob_rejected() {
         let mut blob = wrap(&dek(), "passw0rd-strong").unwrap();
         let last = blob.len() - 1;
-        blob[last] ^= 0x01; // порча ct/HMAC
+        blob[last] ^= 0x01; // corrupt ct/HMAC
         assert!(matches!(
             unwrap(&blob, "passw0rd-strong").unwrap_err(),
             RecoveryError::WrongPassword
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn tampered_salt_rejected() {
-        // Подмена соли → другой KEK → тег at_rest ловит (не мусор).
+        // Salt substitution → a different KEK → the at_rest tag catches it (not garbage).
         let mut blob = wrap(&dek(), "passw0rd-strong").unwrap();
         blob[MAGIC.len() + 1] ^= 0xFF;
         assert!(matches!(
@@ -162,7 +162,7 @@ mod tests {
             RecoveryError::NotRecovery
         ));
         let mut blob = wrap(&dek(), "passw0rd-strong").unwrap();
-        blob[MAGIC.len()] = 0xFF; // версия
+        blob[MAGIC.len()] = 0xFF; // version
         assert!(matches!(
             unwrap(&blob, "passw0rd-strong").unwrap_err(),
             RecoveryError::UnsupportedVersion(0xFF)
@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(&blob[..4], b"MNR1");
         assert_eq!(blob[4], VERSION);
         assert!(blob.len() > HEADER_LEN);
-        // inner начинается at_rest-маркером MNK1.
+        // the inner part begins with the at_rest marker MNK1.
         assert_eq!(&blob[HEADER_LEN..HEADER_LEN + 4], b"MNK1");
         assert!(
             !blob.windows(DEK_LEN).any(|w| w == k),
@@ -210,12 +210,12 @@ mod tests {
         );
     }
 
-    /// Non-circular golden: RFC 9106 §5.3 Argon2id KAT (внешний
-    /// авторитет, НЕ из крейта). Доказывает, что `argon2`-крейт считает
-    /// спец-корректный Argon2id (вариант=id, version=0x13). Параметры
-    /// KAT (secret+AD, m=32,t=3,p=4) ОТЛИЧНЫ от продовых — задача KAT
-    /// «библиотека верна», корректность продовых параметров → из
-    /// round-trip тестов.
+    /// Non-circular golden: RFC 9106 §5.3 Argon2id KAT (an external
+    /// authority, NOT from the crate). Proves that the `argon2` crate computes a
+    /// spec-correct Argon2id (variant=id, version=0x13). The parameters of the
+    /// KAT (secret+AD, m=32,t=3,p=4) DIFFER from the production ones — the KAT's task is
+    /// "the library is correct"; the correctness of the production parameters comes from the
+    /// round-trip tests.
     #[test]
     fn argon2id_rfc9106_kat() {
         let mut pb = ParamsBuilder::new();
