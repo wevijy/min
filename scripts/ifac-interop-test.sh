@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# IFAC Slice 4 — операционная interop-верификация против ЖИВОГО python-rnsd.
+# IFAC Slice 4 — operational interop verification against a LIVE python-rnsd.
 #
-# НЕ повтор wire-red-line (он закрыт Slice 1: 5 golden byte-exact vs python-rns).
-# Это differential-smoke: «реально ли наша IFAC-обвязка говорит с настоящим
-# rnsd». Контроль — один варьируемый бит: IFAC-конфиг Min-стороны.
+# NOT a repeat of the wire red-line (closed by Slice 1: 5 golden byte-exact vs python-rns).
+# This is a differential smoke test: "does our IFAC wiring really talk to a real
+# rnsd". The control is one varied bit: the IFAC config of the Min side.
 #
-#   Positive: Min[IFAC seg] → rnsd[IFAC seg matching]  ⇒ rnsd принимает announce
-#   Negative: Min[no IFAC]  → rnsd[IFAC seg]           ⇒ rnsd МОЛЧА дропает
+#   Positive: Min[IFAC seg] → rnsd[IFAC seg matching]  ⇒ rnsd accepts the announce
+#   Negative: Min[no IFAC]  → rnsd[IFAC seg]           ⇒ rnsd SILENTLY drops it
 #
-# rnsd дропает IFAC-mismatch БЕЗ лога (Transport.py: `else: return`, RNS-source-
-# verified — нет RNS.log нигде). Поэтому ассерт — на ПРИНЯТЫЙ announce:
+# rnsd drops an IFAC mismatch WITHOUT a log (Transport.py: `else: return`, RNS source
+# verified — no RNS.log anywhere). So the assert is on an ACCEPTED announce:
 # Identity.py:591/593 `RNS.log("Valid announce for <hex>...", LOG_EXTREME)`,
-# loglevel=7 в конфиге ⇒ строка эмитится.差 = presence vs absence в одном окне
-# (positive уже доказал что harness рабочий → контролирует «Min не стартанул»).
+# loglevel=7 in the config ⇒ the line is emitted. Difference = presence vs absence in one window
+# (positive already proved the harness works → it controls for "Min did not start").
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-MIN_BIN="${MIN_BIN:-$REPO_ROOT/target/debug/min}"   # debug = свежий (IFAC-activated)
+MIN_BIN="${MIN_BIN:-$REPO_ROOT/target/debug/min}"   # debug = fresh (IFAC-activated)
 RNS_BIN="${RNS_BIN:-$HOME/.local/bin/rnsd}"
 
 WORK="$(mktemp -d /tmp/min-ifac-interop.XXXXXX)"
@@ -31,10 +31,10 @@ PORT="${PORT:-4252}"
 
 NET_NAME="ifac-interop-net"
 PASSPHRASE="slice4-shared-secret"
-IFAC_BITS=128            # 16 байт — RNS TCP DEFAULT_IFAC_SIZE; bits в обоих конфигах
+IFAC_BITS=128            # 16 bytes — RNS TCP DEFAULT_IFAC_SIZE; bits in both configs
 
 mkdir -p "$RNSD_CFG" "$MIN_CFG/min"
-export XDG_CONFIG_HOME="$MIN_CFG"   # min резолвит config.toml + <id>.identity отсюда
+export XDG_CONFIG_HOME="$MIN_CFG"   # min resolves config.toml + <id>.identity from here
 
 RNSD_PID=""
 cleanup() {
@@ -45,7 +45,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-write_rnsd_cfg() {  # rnsd с IFAC на TCPServerInterface (ключи RNS-source-verified)
+write_rnsd_cfg() {  # rnsd with IFAC on a TCPServerInterface (keys RNS-source-verified)
     cat > "$RNSD_CFG/config" <<EOF
 [reticulum]
   enable_transport = yes

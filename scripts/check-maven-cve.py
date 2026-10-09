@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""CVE-проверка Android-зависимостей по базе OSV.
+"""CVE check of the Android dependencies against the OSV database.
 
-Читает разрешённый граф из `android/**/gradle.lockfile`, а не список прямых
-координат из build.gradle.kts: прямых зависимостей 17, разрешается 123, и CVE
-обычно прячется именно в транзитивных. Без lock-файлов скрипт падает, а не
-проверяет что найдёт — «проверено 17 из 123» читается как «проверено».
+Reads the resolved graph from `android/**/gradle.lockfile`, not the list of direct
+coordinates from build.gradle.kts: there are 17 direct dependencies, 123 resolve, and a CVE
+usually hides in the transitive ones. Without lock files the script fails rather than
+checking whatever it finds — "checked 17 of 123" reads as "checked".
 
-Сеть нужна (api.osv.dev), поэтому в offline-цепочку gate.sh не входит.
+It needs the network (api.osv.dev), so it is not part of the offline gate.sh chain.
 
-    scripts/check-maven-cve.py        # 0 = чисто, 1 = находки, 2 = не смог
+    scripts/check-maven-cve.py        # 0 = clean, 1 = findings, 2 = could not check
 """
 
 import glob
@@ -24,7 +24,7 @@ TREE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def read_lockfiles() -> dict[tuple[str, str], set[str]]:
-    """Координаты вида group:artifact -> версия, со списком файлов-источников."""
+    """Coordinates of the form group:artifact -> version, with the list of source files."""
     found: dict[tuple[str, str], set[str]] = {}
     pattern = os.path.join(TREE, "android", "**", "gradle.lockfile")
     for path in glob.glob(pattern, recursive=True):

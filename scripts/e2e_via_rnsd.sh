@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# e2e Шага 3c: Alice ↔ Bob через rnsd-relay БЕЗ pre-shared --to-pub.
+# e2e of Step 3c: Alice ↔ Bob via an rnsd relay WITHOUT a pre-shared --to-pub.
 #
 # Flow:
-#  1. rnsd запускается с enable_transport=yes (scripts/rnsd-test.sh).
-#  2. Alice (`min run --server`) подключается к rnsd, периодически anno'ит свой LXMF destination.
-#  3. Bob (`min send --server ... --to <alice_hash>` БЕЗ --to-pub) делает path-request
-#     к rnsd и получает path-response (announce от rnsd) с публичным ключом Alice.
-#  4. Bob encrypt'ит LXMF и шлёт data через rnsd → Alice печатает `[lxmf verified]`.
+#  1. rnsd starts with enable_transport=yes (scripts/rnsd-test.sh).
+#  2. Alice (`min run --server`) connects to rnsd and periodically announces its LXMF destination.
+#  3. Bob (`min send --server ... --to <alice_hash>` WITHOUT --to-pub) sends a path-request
+#     to rnsd and gets a path-response (an announce from rnsd) with Alice's public key.
+#  4. Bob encrypts the LXMF and sends data via rnsd → Alice prints `[lxmf verified]`.
 #
-# Закрывает known limit Шага 2: без path-request Bob должен был знать pub key заранее.
+# Closes the known limit of Step 2: without a path-request Bob had to know the pub key in advance.
 #
-# Требует: alice.identity и bob.identity в ~/.config/min/.
+# Requires: alice.identity and bob.identity in ~/.config/min/.
 
 set -euo pipefail
 
@@ -43,9 +43,9 @@ if ! kill -0 "$RNSD_PID" 2>/dev/null; then
 fi
 
 echo "==> [2/4] starting Alice (logs → $ALICE_LOG)"
-# aspect=delivery: совпадает с тем, куда `min send` шлёт LXMF (lxmf.delivery),
-# и с `identity-show --aspect delivery`. Если использовать другой aspect,
-# Alice зарегистрируется на другом destination_hash и Bob промахнётся.
+# aspect=delivery: matches where `min send` sends LXMF (lxmf.delivery)
+# and `identity-show --aspect delivery`. With another aspect
+# Alice registers on another destination_hash and Bob misses it.
 "$MIN_BIN" run --identity alice --server 127.0.0.1:4242 --aspect delivery --seconds 30 \
     >"$ALICE_LOG" 2>&1 &
 ALICE_PID=$!

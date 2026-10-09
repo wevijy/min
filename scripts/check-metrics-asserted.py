@@ -1,36 +1,36 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Каждое поле `MetricsSnapshot` обязано быть названо хотя бы одним `assert`'ом.
+"""Every `MetricsSnapshot` field must be named by at least one `assert`.
 
-Зачем. Счётчик проходит три стадии — объявлен, инкрементируется, попадает в
-снапшот, — и все три может пройти, не будучи прочитанным ни одним тестом.
-Такой счётчик неотличим от украшения: он молча отдаёт ноль, а ноль читается как
-«механизма не было». Ровно это случилось с `held_inbound_restore_refused`
-(заведён, проведён в снапшот, не прочитан) и было замечено только потому, что
-рядом искали другой дефект.
+Why. A counter goes through three stages — declared, incremented, put into
+the snapshot — and can pass all three without being read by a single test.
+Such a counter is indistinguishable from a decoration: it silently yields zero, and zero reads as
+"the mechanism never ran". Exactly this happened to `held_inbound_restore_refused`
+(created, wired into the snapshot, never read), and it was noticed only because
+someone was hunting another defect nearby.
 
-Проверка механическая и потому дешёвая: поля структуры против упоминаний в
-`assert`-строках тестов. Она НЕ утверждает, что счётчик проверен осмысленно —
-только что кто-то на него смотрит. Это слабое утверждение, и оно намеренно
-слабое: сильное («счётчик проверен по делу») скриптом не выражается, а слабое
-ловит целый класс — украшения.
+The check is mechanical and therefore cheap: the struct's fields against mentions in
+the tests' `assert` lines. It does NOT claim that a counter is checked meaningfully —
+only that someone looks at it. This is a weak claim, and it is deliberately
+weak: the strong one ("checked properly") is not expressible by a script, while the weak one
+catches a whole class — decorations.
 
-Место: `scripts/gate.sh metrics`. Не в `rust`: правится редко. Цена этой
-отдельности известна и измерена с двух сторон: прогон стоит 0,16–0,20 с (три
-прогона подряд 2026-09-21 — «секунды», которыми это отделение обосновывали
-изначально, замером не подтвердились), а режим, который никто не зовёт,
-ломается незаметно — см. ниже.
+Place: `scripts/gate.sh metrics`. Not in `rust`: rarely edited. The price of this
+separation is known and measured from both sides: a run costs 0.16–0.20 s (three
+consecutive runs 2026-09-21 — the "seconds" originally used to justify the separation
+were not confirmed by measurement), while a mode nobody calls
+breaks unnoticed — see below.
 
-**Файл структуры ищется, а не задан литералом.** Литерал тут уже устаревал:
-скрипт родился 2026-08-23 с путём `crates/min-node/src/node.rs`, 2026-08-26
-объявление уехало в `crates/min-node/src/node/metrics.rs` (`5a2fde3b`), и
-26 дней режим выходил по собственной защите, ничего не проверяя
-(`METRICS-GUARD-READS-THE-WRONG-FILE`). Поиск ограничен `src`-деревьями
-крейтов и требует объявления с начала строки: тестовое зеркало
-(`crates/min-node/tests/metrics_mirror_gate.rs`) держит ту же фразу строковым
-литералом с отступом и под шаблон не попадает. Найдено не ровно одно место ⇒
-выход с ошибкой: из двух объявлений выбор «первого попавшегося» — это уже
-разбор не той структуры, а он неотличим от разбора правильной.
+**The struct's file is searched for, not given as a literal.** A literal already went stale here:
+the script was born 2026-08-23 with the path `crates/min-node/src/node.rs`; on 2026-08-26
+the declaration moved to `crates/min-node/src/node/metrics.rs` (`5a2fde3b`), and
+for 26 days the mode exited through its own safeguard, checking nothing
+(`METRICS-GUARD-READS-THE-WRONG-FILE`). The search is limited to the crates' `src` trees
+and requires the declaration at the start of a line: the test mirror
+(`crates/min-node/tests/metrics_mirror_gate.rs`) holds the same phrase as an indented string
+literal and does not match the pattern. Anything but exactly one hit ⇒
+an error exit: with two declarations, picking "the first one found" already means
+parsing the wrong struct, and that is indistinguishable from parsing the right one.
 """
 import re
 import sys
@@ -39,13 +39,13 @@ from pathlib import Path
 TREE = Path(__file__).resolve().parent.parent
 CRATES = TREE / "crates"
 
-# Снимок непрочитанных на 2026-08-23 (31 из 50), сокращён 2026-09-21 до 22:
-# у девяти счётчиков появился читатель. Это ХРАПОВИК, а не разрешение: список
-# вправе только СОКРАЩАТЬСЯ. Красный с первого дня гейтом не бывает — его
-# отключат; но новый счётчик, добавленный без единого читателя, обязан
-# краснеть сразу, пока автор ещё в файле.
-# Убрал счётчик из этого списка — не возвращай его: значит кто-то завёл руку,
-# и потеря этой руки должна быть видна.
+# Snapshot of the unread ones on 2026-08-23 (31 of 50), cut on 2026-09-21 to 22:
+# nine counters gained a reader. This is a RATCHET, not a permission: the list
+# may only SHRINK. A gate that is red from day one does not exist — it
+# gets switched off; but a new counter added without a single reader must
+# go red at once, while its author is still in the file.
+# Removed a counter from this list — do not bring it back: it means someone added an arm,
+# and losing that arm must be visible.
 BASELINE_UNREAD = {
     "announce_relay_fanout",
     "delivery_redrive_ack_window",
@@ -77,7 +77,7 @@ FIELD = re.compile(r"^\s+pub ([a-z_0-9]+):", re.M)
 
 
 def locate_declaration() -> Path:
-    """Единственный файл, ОБЪЯВЛЯЮЩИЙ `MetricsSnapshot`."""
+    """The single file that DECLARES `MetricsSnapshot`."""
     scanned = 0
     hits = []
     for path in sorted(CRATES.rglob("*.rs")):
@@ -86,9 +86,9 @@ def locate_declaration() -> Path:
         scanned += 1
         if DECL.search(path.read_text(encoding="utf-8", errors="replace")):
             hits.append(path)
-    # Ноль просмотренных файлов дал бы «объявление не найдено» по той же
-    # причине, по какой его даёт переименование структуры, — а лечения у них
-    # разные. Поэтому счёт просмотренного идёт в текст ошибки.
+    # Zero scanned files would give "declaration not found" for the same
+    # reason that renaming the struct gives it — and their cures
+    # differ. So the scanned count goes into the error text.
     if len(hits) != 1:
         sys.exit(
             f"check-metrics-asserted: объявлений MetricsSnapshot найдено "
@@ -108,7 +108,7 @@ def fields() -> list[str]:
         sys.exit("check-metrics-asserted: структура MetricsSnapshot не найдена — "
                  "разбор недействителен")
     found = FIELD.findall(m.group(1))
-    # Пустой разбор молча читался бы как «все поля покрыты».
+    # An empty parse would silently read as "all fields covered".
     if len(found) < 10:
         sys.exit(f"check-metrics-asserted: разобрано лишь {len(found)} полей — "
                  f"формат структуры уехал, проверка недействительна")
@@ -116,29 +116,29 @@ def fields() -> list[str]:
 
 
 def read_by_tests() -> tuple[set[str], int, int]:
-    """Имена, упомянутые где-либо в ТЕСТОВОМ коде крейтов.
+    """Names mentioned anywhere in the crates' TEST code.
 
-    ⚠️ **Утверждение намеренно слабое, и вот почему оно не сильнее.** Первая
-    редакция требовала имя на строке со словом `assert` — и объявила
-    неназванными 43 поля из 50. Это не находка, а ложные срабатывания:
-    `assert!` здесь многострочный, а значение почти всегда связывают в
-    переменную строкой выше. Страж с такой долей ложных — не гейт, а шум,
-    который отключат в первый же день.
-    Поэтому проверяется то, что и наблюдалось в природе: счётчик, которого нет
-    в тестах ВООБЩЕ. Это ловит украшения — поля, заведённые и не прочитанные
-    никем, — и не ловит «прочитан, но проверен небрежно». Второе скриптом не
-    выражается, и делать вид, что выражается, дороже, чем не проверять.
+    ⚠️ **The claim is deliberately weak, and here is why it is not stronger.** The first
+    revision required the name on a line with the word `assert` — and declared
+    43 fields of 50 unnamed. That is not a finding but false positives:
+    `assert!` here spans several lines, and the value is almost always bound to
+    a variable on the line above. A guard with that many false positives is not a gate but noise
+    that gets switched off on the first day.
+    So what is checked is what was observed in the wild: a counter absent
+    from the tests AT ALL. This catches decorations — fields created and read by
+    nobody — and does not catch "read, but checked carelessly". The latter cannot be
+    expressed by a script, and pretending it can costs more than not checking.
 
-    Возвращает ещё и два счёта — справку об исполнении. Без них «читается
-    тестами 120 из 120» одинаково выглядит и когда прочитано всё, и когда
-    обход зацепил не те файлы.
+    It also returns two counts — a proof of execution. Without them "read
+    by tests: 120 of 120" looks the same both when everything was read and when
+    the walk caught the wrong files.
     """
     seen: set[str] = set()
     total = tested = 0
     for path in CRATES.rglob("*.rs"):
         total += 1
         text = path.read_text(encoding="utf-8", errors="replace")
-        # Тестовый код: файлы в tests/ целиком либо модули под cfg(test).
+        # Test code: files in tests/ entirely, or modules under cfg(test).
         if "tests" in path.parts:
             body = text
         elif "#[cfg(test)]" in text:
@@ -153,9 +153,9 @@ def read_by_tests() -> tuple[set[str], int, int]:
 def main() -> int:
     names = fields()
     seen, total, tested = read_by_tests()
-    # Обход, не нашедший тестового кода, пометил бы непрочитанными ВСЕ поля:
-    # это красный, а не зелёный, но красный с неверной причиной — автор пошёл
-    # бы заводить 120 рук вместо того, чтобы чинить обход.
+    # A walk that found no test code would mark ALL fields as unread:
+    # that is red, not green, but red with the wrong reason — the author would go
+    # and add 120 arms instead of fixing the walk.
     if tested < 50:
         sys.exit(f"check-metrics-asserted: тестовых файлов найдено {tested} из "
                  f"{total} .rs — обход дерева сломан, проверка недействительна")

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Запуск reference Python rnsd с изолированной конфигурацией для interop smoke-test
-# Шага 1c. Слушает на 127.0.0.1:4242 как TCPServerInterface, без transport-mode
-# (мы не релей) и без dynamic_mtu (workaround Issue #92 совместимости MTU).
+# Runs the reference Python rnsd with an isolated config for the interop smoke test
+# of Step 1c. Listens on 127.0.0.1:4242 as a TCPServerInterface, without transport mode
+# (we are not a relay) and without dynamic_mtu (workaround for MTU compatibility Issue #92).
 
 set -euo pipefail
 
@@ -16,9 +16,9 @@ mkdir -p "${CFG_DIR}"
 
 cat > "${CFG_DIR}/config" <<EOF
 [reticulum]
-  # Test-config only: enable_transport = yes чтобы rnsd ретранслировал announce
-  # между подключёнными клиентами (нужно для reverse-direction smoke-test).
-  # В production-клиенте Min значение по умолчанию должно быть "no" (threat-model §Слой 2).
+  # Test-config only: enable_transport = yes so that rnsd relays announces
+  # between connected clients (needed for the reverse-direction smoke test).
+  # In the production Min client the default must be "no" (threat-model §Layer 2).
   enable_transport = yes
   share_instance = no
   shared_instance_port = 37428
@@ -39,6 +39,6 @@ EOF
 
 echo "rnsd config at: ${CFG_DIR}/config"
 echo "listening on:   ${LISTEN_HOST}:${LISTEN_PORT}"
-# PYTHONUNBUFFERED=1 — иначе Python буферизует stdout и логи rnsd не видны до больших порций.
+# PYTHONUNBUFFERED=1 — otherwise Python buffers stdout and rnsd logs show up only in big chunks.
 export PYTHONUNBUFFERED=1
 exec "${RNS_BIN}" --config "${CFG_DIR}" "$@"
