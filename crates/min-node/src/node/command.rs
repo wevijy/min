@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Обработка `NodeCommand` — команд, приходящих в узел снаружи.
+//! Handling of `NodeCommand` — commands that arrive at the node from outside.
 //!
 //! Moved out of `node.rs`. Visibility is widened only for `on_command`, called
 //! by `node_loop`'s command arm, and `handle_command`, called from `node.rs`.
@@ -115,10 +115,10 @@ pub(super) async fn on_command<T: Transport>(
         .await;
         return;
     }
-    // FT-net4 bug-2/7 (M3): тоггл живёт как loop-local
-    // (мутируется только здесь, читается на receive-path) —
-    // перехватываем до dispatch, не протягивая &mut через
-    // god-сигнатуру handle_command.
+    // FT-net4 bug-2/7 (M3): the toggle lives as loop-local
+    // (mutated only here, read on the receive path) —
+    // intercepted before dispatch, without threading &mut through
+    // the god signature handle_command.
     if let NodeCommand::SetBackgroundDelivery { enabled } = command {
         state.background_delivery = enabled;
         info!(
@@ -127,9 +127,9 @@ pub(super) async fn on_command<T: Transport>(
         );
         return;
     }
-    // MSGR-DELIVERY: тумблер досылки исходящих в фоне
-    // (mirror SetBackgroundDelivery — loop-local, читается
-    // только delivery-тиком).
+    // MSGR-DELIVERY: the toggle for background resend of outgoing
+    // (mirror of SetBackgroundDelivery — loop-local, read
+    // only by the delivery tick).
     if let NodeCommand::SetBackgroundResend { enabled } = command {
         state.background_resend = enabled;
         info!(
@@ -161,10 +161,10 @@ pub(super) async fn on_command<T: Transport>(
         );
         return;
     }
-    // `PKT-F10d` G1: «забери мою почту». Перехват здесь,
-    // а не в `handle_command`, — тому нужны ещё две
-    // loop-local вещи (`config.propagation` и карта
-    // sync-Link'ов), а его сигнатура и без того god-.
+    // `PKT-F10d` G1: "fetch my mail". Intercepted here,
+    // and not in `handle_command` — it needs two more
+    // loop-local things (`config.propagation` and the map of
+    // sync Links), and its signature is already a god one without them.
     if let NodeCommand::SyncPropagation = command {
         begin_propagation_sync(
             clock,
@@ -177,9 +177,9 @@ pub(super) async fn on_command<T: Transport>(
         .await;
         return;
     }
-    // MSGR-DELIVERY: ручной повтор — воскрешаем строку
-    // очереди; отправит ближайший delivery-тик тем же
-    // путём, что и оригинал (без понижения транспорта).
+    // MSGR-DELIVERY: manual retry — revive the queue row;
+    // the nearest delivery tick will send it by the same
+    // path as the original (without a transport downgrade).
     if let NodeCommand::ResendOutbox { send_id } = command {
         let now_ms = clock.unix_ms_i64();
         match state.store.outbox_revive_for_resend(&send_id, now_ms) {
@@ -195,9 +195,9 @@ pub(super) async fn on_command<T: Transport>(
                 );
             }
             Ok(None) => {
-                // Строки нет либо она уже доставлена —
-                // повторять нечего (не ошибка: пользователь
-                // мог нажать на устаревшем экране).
+                // No row, or it is already delivered —
+                // nothing to retry (not an error: the user
+                // may have pressed on a stale screen).
                 debug!(%send_id,
                                 "MSGR-DELIVERY: повтор без подходящей строки");
             }
@@ -310,10 +310,10 @@ pub(super) async fn on_command<T: Transport>(
             .await;
         return;
     }
-    // MSGR-PROFILE: обновить self-статус → пересобрать
+    // MSGR-PROFILE: update self-status → rebuild
     // state.announce_app_data (mirror SetBackgroundDelivery: loop-local,
-    // перехват до god-сигнатуры handle_command). Следующий
-    // announce-тик несёт новый статус.
+    // interception before the god signature of handle_command). The next
+    // announce tick carries the new status.
     if let NodeCommand::SetProfileStatus { status } = command {
         state.profile_status = status;
         state.announce_app_data = crate::profile::encode_with_endpoint(
@@ -328,11 +328,11 @@ pub(super) async fn on_command<T: Transport>(
         );
         return;
     }
-    // OPT-2-followup: MLS encrypt + CAS-save уходят в
-    // spawn_blocking, которому нужны owned Store/RatchetRegistry
-    // — недостижимо через &mut в god-сигнатуре handle_command.
-    // Перехват до dispatch (mirror SetBackgroundDelivery),
-    // владение возвращается из хелпера.
+    // OPT-2-followup: MLS encrypt + CAS-save go into
+    // spawn_blocking, which needs owned Store/RatchetRegistry
+    // — unreachable through &mut in the god signature of handle_command.
+    // Interception before dispatch (mirror of SetBackgroundDelivery),
+    // ownership returns from the helper.
     if let NodeCommand::SendLxmfSecure {
         send_id,
         recipient_hash,
@@ -361,9 +361,9 @@ pub(super) async fn on_command<T: Transport>(
             std::mem::take(&mut state.ratchet_registry),
             transport,
             events_tx,
-            // Explicit P1a-путь outbox-строки не заводит
-            // ⇒ ни истории, ни повтора (UI на него больше
-            // не ходит — шлёт через SendLxmf).
+            // The explicit P1a path of an outbox row does not create
+            // ⇒ neither history nor retry (the UI no longer goes there —
+            // it sends through SendLxmf).
             None,
             None,
             delivery_policy,
@@ -374,11 +374,11 @@ pub(super) async fn on_command<T: Transport>(
         state.ratchet_registry = reg;
         return;
     }
-    // C1: DekUnlock — drain spool'а после unlock тяжёлый
-    // (blocking-IO на каждую строку) ⇒ уносится в spawn_blocking
-    // с owned-Store-move (недостижимо через &mut в god-сигнатуре
-    // handle_command). Перехват до dispatch (mirror
-    // SendLxmfSecure), владение Store возвращается из хелпера.
+    // C1: DekUnlock — draining the spool after unlock is heavy
+    // (blocking IO per row) ⇒ moved into spawn_blocking
+    // with an owned Store move (unreachable through &mut in the god signature
+    // handle_command). Interception before dispatch (mirror of
+    // SendLxmfSecure), ownership of Store returns from the helper.
     if let NodeCommand::DekUnlock { dek } = command {
         state.store = handle_dek_unlock(
             dek,
@@ -396,12 +396,12 @@ pub(super) async fn on_command<T: Transport>(
         state.ratchet_registry.persist_unsaved(&mut state.store);
         return;
     }
-    // PQ-BODY-1 P1b: флип дефолта — тело 1-1 роутится через secure-MLS
-    // (fail-closed, БЕЗ opportunistic-fallback); что считается телом 1-1 —
-    // `sends_secure`. Чистые channel-посты проваливаются в handle_command →
-    // воронка пар. Перехват здесь — mirror SendLxmfSecure:
-    // secure-send нужен owned Store/RatchetRegistry для spawn_blocking
-    // encrypt (недостижимо через &mut god-сигнатуры handle_command).
+    // PQ-BODY-1 P1b: flip of the default — a 1-1 body is routed through secure MLS
+    // (fail-closed, WITHOUT opportunistic fallback); what counts as a 1-1 body is
+    // `sends_secure`. Plain channel posts fall through to handle_command →
+    // the pairs funnel. Interception here — mirror of SendLxmfSecure:
+    // the secure send needs owned Store/RatchetRegistry for spawn_blocking
+    // encrypt (unreachable through &mut of the god signature handle_command).
     if sends_secure(&command) {
         let NodeCommand::SendLxmf {
             send_id,
@@ -485,11 +485,11 @@ fn build_post(
     }
 }
 
-/// Диспатч входящей команды от caller'а. Stage-4 Phase 3b: PathTable hit →
-/// собираем DataPacket и отправляем; PathTable miss → broadcast PathRequest,
-/// заводим/дополняем `PendingResolve` в `pending_path` (Phase 3d: несколько
-/// waiter'ов на один dest), ждём AnnounceReceived (resume) или исчерпание
-/// retry'ев (Failed{NoPath}).
+/// Dispatch of an incoming command from the caller. Stage-4 Phase 3b: PathTable hit →
+/// build a DataPacket and send it; PathTable miss → broadcast a PathRequest,
+/// create/extend `PendingResolve` in `pending_path` (Phase 3d: several
+/// waiters on one dest), wait for AnnounceReceived (resume) or exhaustion of
+/// retries (Failed{NoPath}).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_command<T: Transport>(
     clock: Clock,
@@ -518,8 +518,8 @@ pub(super) async fn handle_command<T: Transport>(
             // MSGR-CHANNEL C-S1, TASK-170 §8: only a pure channel post gets
             // here; the command arm routes the rest secure (`sends_secure`).
             // A direct call with anything else is refused, since there is no
-            // classic envelope to build it with. G-S1: rel_from_hex обязателен
-            // в паре с channel_id_hex для relay-постов.
+            // classic envelope to build it with. G-S1: rel_from_hex is mandatory
+            // in a pair with channel_id_hex for relay posts.
             let Some(cid) = channel_id_hex.filter(|_| image.is_none() && files.is_empty()) else {
                 warn!(send_id = %send_id, "SendLxmf: not a channel post — refused");
                 emit(
@@ -534,7 +534,7 @@ pub(super) async fn handle_command<T: Transport>(
                 return;
             };
 
-            // --- HIT: путь известен — отправляем сразу. ---
+            // --- HIT: the path is known — send at once. ---
             if let Some(path_entry) = state.path_table.get(&recipient_hash) {
                 let recipient_pub = path_entry.public_identity.clone();
                 let timestamp = clock.unix_secs_f64();
@@ -615,7 +615,7 @@ pub(super) async fn handle_command<T: Transport>(
                 return;
             }
 
-            // --- MISS: path неизвестен — поднимаем pathfinder state machine. ---
+            // --- MISS: the path is unknown — start the pathfinder state machine. ---
             // TASK-188, TASK-170 §7.1: a post is signed now, without B's key,
             // so its row keeps the channel while the path resolves.
             let timestamp = clock.unix_secs_f64();
@@ -688,9 +688,9 @@ pub(super) async fn handle_command<T: Transport>(
             };
             match state.pending_path.entry(recipient_hash) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
-                    // Уже есть in-flight path-резолюция на этот dest —
-                    // присоединяемся waiter'ом. НЕ ре-broadcast'им PR и НЕ
-                    // трогаем attempt/phase: общий retry-clock дорешает путь.
+                    // An in-flight path resolution for this dest already exists —
+                    // join as a waiter. Do NOT re-broadcast the PR and do NOT
+                    // touch attempt/phase: the common retry clock will finish the path.
                     e.get_mut().waiters.push(waiter);
                 }
                 std::collections::hash_map::Entry::Vacant(e) => {
@@ -750,31 +750,31 @@ pub(super) async fn handle_command<T: Transport>(
             .await;
         }
         NodeCommand::DekLock => {
-            // SEC-9: APPLOCK lock — обнулить DEK в живом Store, чтобы
-            // reactive путь не писал plaintext на диск (Err(Locked) → drop).
+            // SEC-9: APPLOCK lock — zero the DEK in the live Store, so that the
+            // reactive path does not write plaintext to disk (Err(Locked) → drop).
             state.store.lock();
             info!("SEC-9: Store locked — DEK обнулён, новые seal/open будут отклонены");
         }
         NodeCommand::DekUnlock { .. } => {
-            // C1: перехватывается в node_loop до dispatch (owned-Store-move в
-            // spawn_blocking для тяжёлого spool-drain'а — недостижимо через
-            // &mut в god-сигнатуре handle_command). Сюда не доходит; арм только
-            // для exhaustiveness (mirror SetBackgroundDelivery/SetProfileStatus).
+            // C1: intercepted in node_loop before dispatch (owned Store move into
+            // spawn_blocking for the heavy spool drain — unreachable through
+            // &mut in the god signature handle_command). It does not get here; the arm is
+            // only for exhaustiveness (mirror of SetBackgroundDelivery/SetProfileStatus).
             debug_assert!(false, "DekUnlock должен перехватываться в node_loop");
         }
         NodeCommand::SetBackgroundDelivery { .. } => {
-            // FT-net4 bug-2/7 (M3): перехватывается в node_loop до dispatch
-            // (мутирует loop-local). Сюда не доходит; арм только для
-            // exhaustiveness. debug_assert ловит регресс в тестах, release
-            // — тихий no-op (узел переживает).
+            // FT-net4 bug-2/7 (M3): intercepted in node_loop before dispatch
+            // (mutates loop-local). It does not get here; the arm is only for
+            // exhaustiveness. debug_assert catches a regression in tests, release
+            // — a silent no-op (the node survives).
             debug_assert!(
                 false,
                 "SetBackgroundDelivery должен перехватываться в node_loop"
             );
         }
         NodeCommand::SetBackgroundResend { .. } => {
-            // MSGR-DELIVERY: тоже перехватывается в node_loop (mirror
-            // SetBackgroundDelivery) — арм только для exhaustiveness.
+            // MSGR-DELIVERY: also intercepted in node_loop (mirror of
+            // SetBackgroundDelivery) — the arm is only for exhaustiveness.
             debug_assert!(
                 false,
                 "SetBackgroundResend должен перехватываться в node_loop"
@@ -787,22 +787,22 @@ pub(super) async fn handle_command<T: Transport>(
             debug_assert!(false, "SetPowerState должен перехватываться в node_loop");
         }
         NodeCommand::ResendOutbox { .. } => {
-            // MSGR-DELIVERY: перехватывается в node_loop (нужен owned Store).
+            // MSGR-DELIVERY: intercepted in node_loop (needs owned Store).
             debug_assert!(false, "ResendOutbox должен перехватываться в node_loop");
         }
         NodeCommand::SetProfileStatus { .. } => {
-            // MSGR-PROFILE: перехватывается в node_loop до dispatch (мутирует
-            // loop-local profile_status/announce_app_data). Сюда не доходит;
-            // арм только для exhaustiveness (mirror SetBackgroundDelivery).
+            // MSGR-PROFILE: intercepted in node_loop before dispatch (mutates
+            // loop-local profile_status/announce_app_data). It does not get here;
+            // the arm is only for exhaustiveness (mirror of SetBackgroundDelivery).
             debug_assert!(false, "SetProfileStatus должен перехватываться в node_loop");
         }
         NodeCommand::ForgetContact { peer_hash } => {
-            // Contact-delete S2: атомарный hard-wipe per-peer state'а
-            // (Store + state.path_table + state.ratchet_registry). Поэтапно, не
-            // транзакционно через все три (Store-tx гарантирует свою
-            // атомарность; in-memory state наследует Store-итог);
-            // partial failure (Locked Store) → in-memory cleanup всё
-            // равно делаем, чтобы peer не «воскрес» через path-hit.
+            // Contact-delete S2: atomic hard-wipe of the per-peer state
+            // (Store + state.path_table + state.ratchet_registry). Step by step, not
+            // transactionally across all three (the Store transaction guarantees its own
+            // atomicity; the in-memory state inherits the Store outcome);
+            // partial failure (Locked Store) → in-memory cleanup is still done
+            // anyway, so that the peer does not "come back to life" via a path hit.
             let store_stats = match state.store.forget_contact(&peer_hash) {
                 Ok(s) => Some(s),
                 Err(e) => {
@@ -827,10 +827,10 @@ pub(super) async fn handle_command<T: Transport>(
             );
         }
         NodeCommand::ResetRatchet { peer_credential_pk } => {
-            // A-S1 S4a: User-инициированный сброс persisted MLS-state после
-            // SessionDesyncDetected. Idempotent: нет строки → Ok(false), не
-            // ошибка. Locked Store → silent log + drop (UI получит свежий
-            // drift event при следующей попытке restore-LR).
+            // A-S1 S4a: user-initiated reset of the persisted MLS state after
+            // SessionDesyncDetected. Idempotent: no row → Ok(false), not an
+            // error. Locked Store → silent log + drop (the UI will get a fresh
+            // drift event at the next restore-LR attempt).
             match state.store.mls_state_delete(&peer_credential_pk) {
                 Ok(true) => info!(
                     cred = %hex::encode(&peer_credential_pk),
@@ -849,7 +849,7 @@ pub(super) async fn handle_command<T: Transport>(
             }
         }
         NodeCommand::EstablishSecureSession { dest_hash } => {
-            // A-S4c2: idempotent если уже Established.
+            // A-S4c2: idempotent if already Established.
             if state.ratchet_registry.is_established(&dest_hash) {
                 info!(
                     dest = %hex::encode(dest_hash),
@@ -860,13 +860,13 @@ pub(super) async fn handle_command<T: Transport>(
             request_secure_session(dest_hash, me, transport, events_tx, state).await;
         }
         NodeCommand::RequestPqBundle { dest_hash } => {
-            // ANNOUNCE-A3b: core-ключи пира нужны и для Link'а (verify LP), и
-            // для проверки бандла. Берём из path-table (RAM) либо из
-            // `known_destinations` (диск) — вторая ветка важна: после слима
-            // (A5) запись о пире вполне может быть core-only и пережившей
-            // рестарт. Пир, о котором не известно ничего, — честный отказ, а
-            // не PathRequest: подтяжка бандла нужна тому, кого мы уже видели
-            // (ленивый триггер по отправке — A4).
+            // ANNOUNCE-A3b: the peer's core keys are needed both for the Link (verify LP), and
+            // for checking the bundle. Taken from the path table (RAM) or from
+            // `known_destinations` (disk) — the second branch matters: after the slim-down
+            // (A5) a peer record may well be core-only and survive a
+            // restart. A peer about whom nothing is known is an honest refusal, and not
+            // a PathRequest: fetching the bundle is for someone we have already seen
+            // (lazy trigger on send — A4).
             let peer_pub = state
                 .path_table
                 .get(&dest_hash)
@@ -881,10 +881,10 @@ pub(super) async fn handle_command<T: Transport>(
                 });
             match peer_pub {
                 Some(p) => {
-                    // Явная команда «дай мне ключи этого пира» = осознанное
-                    // действие пользователя (QR/NFC/«добавить в контакты»,
-                    // `meet_over_air` в сценах). Полный комплект, включая
-                    // часть Б.
+                    // An explicit command "give me this peer's keys" is a conscious
+                    // action of the user (QR/NFC/"add to contacts",
+                    // `meet_over_air` in the scenes). The full set, including
+                    // part B.
                     let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
                     initiate_bundle_pull(
                         dest_hash,
@@ -918,10 +918,10 @@ pub(super) async fn handle_command<T: Transport>(
             responder_pub64,
             responder_mldsa_pub,
         } => {
-            // S6-A4c: построить PQ-LR (X25519+ML-KEM-1024), нарезать на
-            // framed-фрагменты под random hs_id, broadcast'нуть. Responder
-            // реассемблит → respond_pq_link → шлёт LP-фрагменты обратно;
-            // на их reassembly initiator finish'ит сессию (см. recv-arm).
+            // S6-A4c: build the PQ-LR (X25519+ML-KEM-1024), slice it into
+            // framed fragments under a random hs_id, broadcast it. The responder
+            // reassembles → respond_pq_link → sends LP fragments back;
+            // on their reassembly the initiator finishes the session (see the recv arm).
             let hs_id: [u8; 16] = {
                 use rand::Rng;
                 let mut h = [0u8; 16];
@@ -945,14 +945,14 @@ pub(super) async fn handle_command<T: Transport>(
             );
         }
         NodeCommand::ResolveContact { dest_hash } => {
-            // FT-1: bootstrap identity-обмена при QR-add. (1) self-announce —
-            // peer узнаёт наш pub-key (verify на входящем); (2) PathRequest —
-            // мы узнаём path/identity peer'а (он ответит self-announce'ом через
-            // own-dest PathRequest-handler). HIT уже есть → PathRequest не нужен
-            // (path известен), но self-announce всё равно полезен, чтобы peer
-            // нас выучил, если он ещё нет. Light-weight: НЕ поднимает Link.
-            // Self-announce через общий `state.announce_limiter` (инвариант "rate-cap
-            // общий", node.rs тик/propagation) — не плодим uncapped announce.
+            // FT-1: bootstrap of the identity exchange at QR-add. (1) self-announce —
+            // the peer learns our pub-key (verify on the incoming one); (2) PathRequest —
+            // we learn the path/identity of the peer (it will answer with a self-announce
+            // via the own-dest PathRequest handler). If a HIT already exists → no PathRequest
+            // is needed (path known), but the self-announce is still useful, so that the peer
+            // learns us if it does not yet. Lightweight: does NOT bring up a Link.
+            // Self-announce via the shared `state.announce_limiter` (invariant "rate-cap
+            // shared", node.rs tick/propagation) — we do not spawn uncapped announces.
             let now_rc = clock.now();
             let raw = crate::handlers::announce_wire_observed(
                 &build_self_announce(me, &state.announce_app_data, my_lxmf_dest, clock),
@@ -974,12 +974,12 @@ pub(super) async fn handle_command<T: Transport>(
             if !had_path {
                 broadcast_path_request(dest_hash, transport).await;
             }
-            // `BUNDLE-B-LAZY-PULL`: добавление в контакты — то самое осознанное
-            // действие, ради которого офлайн пре-ключ и нужен. Отмечаем
-            // намерение здесь; часть Б приедет либо сразу (личность уже
-            // проверена ⇒ догон), либо прицепом к первой подтяжке бандла.
-            // Кнопки «подтянуть ключ» в UI нет намеренно: смысл действия —
-            // «это мой собеседник», а не «скачай 5003 байта».
+            // `BUNDLE-B-LAZY-PULL`: adding to contacts is exactly the conscious
+            // action for which the offline pre-key is needed. The intent is noted here;
+            // part B arrives either at once (identity already verified ⇒ catch-up),
+            // or attached to the first bundle fetch.
+            // There is no "pull the key" button in the UI on purpose: the meaning of the action is
+            // "this is my correspondent", not "download 5003 bytes".
             let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
             if let Some((bound_pub, noted)) =
                 plan_prekey_top_up(dest_hash, &state.store, &state.path_table, noted)
@@ -1004,21 +1004,21 @@ pub(super) async fn handle_command<T: Transport>(
             );
         }
         NodeCommand::SendLxmfSecure { .. } => {
-            // OPT-2-followup: перехватывается в node_loop до dispatch
-            // (handle_send_secure — spawn_blocking требует owned Store/
-            // RatchetRegistry, недостижимо через &mut этой сигнатуры).
-            // Сюда не доходит; арм только для exhaustiveness. debug_assert
-            // ловит регресс в тестах, release — тихий no-op.
+            // OPT-2-followup: intercepted in node_loop before dispatch
+            // (handle_send_secure — spawn_blocking requires owned Store/
+            // RatchetRegistry, unreachable through &mut of this signature).
+            // It does not get here; the arm is only for exhaustiveness. debug_assert
+            // catches a regression in tests, release — a silent no-op.
             debug_assert!(false, "SendLxmfSecure должен перехватываться в node_loop");
         }
         NodeCommand::SendReadReceipt {
             peer_hash,
             read_to_f64,
         } => {
-            // MSGR-READ: empty-content LXMF read-receipt. HIT-only (нет
-            // path ⇒ silent drop; volatile cursor устаревает быстрее
-            // propagation-доставки). НЕ инсёртим в outbox (meta-сообщение,
-            // statusless — UI не видит) и НЕ ждём PROOF.
+            // MSGR-READ: empty-content LXMF read receipt. HIT-only (no
+            // path ⇒ silent drop; the volatile cursor goes stale faster than
+            // propagation delivery). We do NOT insert into outbox (a meta message,
+            // statusless — the UI does not see it) and do NOT wait for PROOF.
             let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
                 None => {
@@ -1061,16 +1061,16 @@ pub(super) async fn handle_command<T: Transport>(
             target_ts_f64,
             emoji,
         } => {
-            // MSGR-REACT: (1) local-echo — применить к нашему state.store ДО
-            // wire-отправки, UI обновляется мгновенно (advisor #2: REACT
-            // отличается от READ-receipt'а — реактор видит свою реакцию
-            // немедленно, не ждёт delivery-loop). (2) HIT-only opportunistic
-            // wire-send (нет path ⇒ silent drop; в propagation не сваливаем —
-            // реакция волатильна).
+            // MSGR-REACT: (1) local echo — apply to our state.store BEFORE
+            // wire send, the UI updates instantly (advisor #2: REACT differs from a
+            // READ receipt — the reactor sees its own reaction at once, without waiting
+            // for the delivery loop). (2) HIT-only opportunistic
+            // wire send (no path ⇒ silent drop; we do not fall back to propagation —
+            // a reaction is volatile).
             //
-            // Lookup-порядок для local-echo: inbox первым (более частый
-            // сценарий — реагируем на peer'ово сообщение), outbox fallback
-            // (self-react на собственное). Симметричен apply_incoming_reaction.
+            // Lookup order for local echo: inbox first (the more frequent
+            // scenario — reacting to a peer's message), outbox as fallback
+            // (self-react to one's own). Symmetric to apply_incoming_reaction.
             let now = clock.unix_ms_i64();
             let mut applied = 0u64;
             match state.store.inbox_set_reaction(
@@ -1082,7 +1082,7 @@ pub(super) async fn handle_command<T: Transport>(
             ) {
                 Ok(n) if n > 0 => applied = n,
                 Ok(_) => {
-                    // Fallback: self-react на свой outbox.
+                    // Fallback: self-react to our own outbox.
                     match state.store.outbox_set_reaction(
                         peer_hash,
                         target_ts_f64,
@@ -1111,7 +1111,7 @@ pub(super) async fn handle_command<T: Transport>(
                 },
             );
 
-            // Wire-отправка (HIT-only).
+            // Wire send (HIT-only).
             let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
                 None => {
@@ -1151,9 +1151,9 @@ pub(super) async fn handle_command<T: Transport>(
             );
         }
         NodeCommand::SendTyping { peer_hash } => {
-            // MSGR-TYPING: meta-LXMF опт-индикатор. Send-side debounce ≥5s
-            // делается на UI-стороне; здесь HIT-only opportunistic — typing
-            // волатильный, в propagation не сваливаем. НЕ инсёртим в outbox.
+            // MSGR-TYPING: meta-LXMF typing indicator. The send-side debounce ≥5s
+            // is done on the UI side; here it is HIT-only opportunistic — typing
+            // is volatile, we do not fall back to propagation. We do NOT insert into the outbox.
             let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
                 None => {
@@ -1191,10 +1191,10 @@ pub(super) async fn handle_command<T: Transport>(
             );
         }
         NodeCommand::SendAvatar { peer_hash, avatar } => {
-            // MSGR-PROFILE (единица 16): микро-аватар — meta-LXMF, HIT-only
-            // opportunistic (mirror SendScreenPolicy). Перебор потолка
-            // отсекаем ЗДЕСЬ и громко: пакет без байт доехал бы к пиру
-            // «пустым аватаром», и он бы не понял, что фото не влезло.
+            // MSGR-PROFILE (unit 16): the micro-avatar — meta-LXMF, HIT-only
+            // opportunistic (mirror of SendScreenPolicy). The ceiling overrun
+            // is cut off HERE and loudly: a packet without bytes would reach the peer as
+            // an "empty avatar", and it would not understand that the photo did not fit.
             if avatar.len() > min_lxmf::MAX_AVATAR_BYTES || avatar.is_empty() {
                 tracing::warn!(
                     peer = %hex::encode(peer_hash),
@@ -1246,7 +1246,7 @@ pub(super) async fn handle_command<T: Transport>(
             no_screenshot,
             no_forward,
         } => {
-            // SCRSEC-2 A: meta-LXMF с текущей политикой A. HIT-only
+            // SCRSEC-2 A: meta-LXMF with the current policy A. HIT-only
             // opportunistic (volatile sync); path-miss → silent drop.
             let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
@@ -1287,7 +1287,7 @@ pub(super) async fn handle_command<T: Transport>(
             );
         }
         NodeCommand::SendScreenshotTaken { peer_hash } => {
-            // SCRSEC-2 уведомление: meta-LXMF «я сделал скриншот». HIT-only
+            // SCRSEC-2 notification: meta-LXMF "I took a screenshot". HIT-only
             // opportunistic (mirror SendTyping); path-miss → silent drop.
             let path_entry = match state.path_table.get(&peer_hash) {
                 Some(p) => p,
@@ -1329,9 +1329,9 @@ pub(super) async fn handle_command<T: Transport>(
             owner_hash,
             roster_id_hex,
         } => {
-            // GROUP-leave-wire S2: HIT-only opportunistic; Android уже
-            // выполнил roster_delete локально, здесь только wire-нотификация
-            // owner'а. Path-miss → silent drop (volatile membership-sync).
+            // GROUP-leave-wire S2: HIT-only opportunistic; Android has already
+            // done roster_delete locally, here only the wire notification to the
+            // owner. Path miss → silent drop (volatile membership sync).
             let Some(path_entry) = state.path_table.get(&owner_hash) else {
                 tracing::debug!(
                     owner = %hex::encode(owner_hash),
@@ -1373,9 +1373,9 @@ pub(super) async fn handle_command<T: Transport>(
             roster_id_hex,
             invite_sig,
         } => {
-            // `ONBOARD-3`: вступивший по ссылке просит владельца завести его
-            // членом. `roster_accept` уже записал roster локально, здесь
-            // только wire.
+            // `ONBOARD-3`: someone who joined by link asks the owner to enter him
+            // as a member. `roster_accept` has already recorded the roster locally, here
+            // only the wire.
             let Ok(sig) = <[u8; min_lxmf::ROSTER_JOIN_SIG_LEN]>::try_from(invite_sig.as_slice())
             else {
                 warn!(
@@ -1388,12 +1388,12 @@ pub(super) async fn handle_command<T: Transport>(
                 warn!(roster = %roster_id_hex, "SendRosterJoin: невалидный roster_id");
                 return;
             };
-            // Ключ владельца берём из СВОЕЙ строки roster'а, а не из
-            // `state.path_table`: он приехал вместе со ссылкой. Гейт по пути отнял
-            // бы единственный шанс вступить у того, кто ссылку только что
-            // отсканировал, — `broadcast` внутри `send_opportunistic` пути не
-            // требует, он нужен был лишь ради чужого публичного ключа (то же
-            // рассуждение у fan-out'а `SendRosterRemove` ниже).
+            // The owner's key is taken from OUR OWN roster row, not from
+            // `state.path_table`: it arrived together with the link. A path gate would take
+            // away the only chance to join from someone who has just scanned the link —
+            // `broadcast` in `send_opportunistic` needs no path; it was only for
+            // another's public key (same reasoning as the `SendRosterRemove` fan-out below).
+            // the same reasoning as for the fan-out of `SendRosterRemove` below).
             let owner_identity = match state.store.roster_get(&roster_id) {
                 Ok(Some(row)) => row.owner_identity,
                 Ok(None) => {
@@ -1423,10 +1423,10 @@ pub(super) async fn handle_command<T: Transport>(
             let timestamp = clock.unix_secs_f64();
             let signed =
                 min_lxmf::build_roster_join(me, owner_hash, timestamp, &roster_id_hex, &sig);
-            // `send_opportunistic`, а не свой `identity_encrypt`: только он
-            // держит fail-closed ANNOUNCE-A5 и придержит просьбу до
-            // `PqBundleBound`, если бандл владельца ещё не подтянут
-            // (`ROSTER-REMOVE-A5-UNBOUND` — тот же класс).
+            // `send_opportunistic`, not our own `identity_encrypt`: only it
+            // keeps the fail-closed ANNOUNCE-A5 and holds the request until
+            // `PqBundleBound`, if the owner's bundle has not yet been fetched
+            // (`ROSTER-REMOVE-A5-UNBOUND` — the same class).
             let sent = send_opportunistic(
                 transport,
                 me,
@@ -1569,32 +1569,32 @@ pub(super) async fn handle_command<T: Transport>(
             roster_id_hex,
             member_identity_hex,
         } => {
-            // GROUP-remove-wire: owner уже снял члена локально
-            // (`RosterViewScreen.kt` зовёт `rosterRemoveMember` до этой
-            // команды), здесь — только wire. Нотификаций ДВЕ, и они
-            // независимы:
-            //   (1) исключённому — его UI закроет roster (RosterRemovedSelf);
-            //   (2) fan-out остальным членам — иначе исключённый остаётся в
-            //       ИХ копии roster'а до полного re-share
-            //       (`ROSTER-REMOVE-NO-FANOUT`). До этой правки ветку
-            //       `RosterMemberRemoved` приёмника не порождал никто.
+            // GROUP-remove-wire: the owner has already removed the member locally
+            // (`RosterViewScreen.kt` calls `rosterRemoveMember` before this
+            // command), here only the wire. There are TWO notifications, and they are
+            // independent:
+            //   (1) to the excluded one — its UI will close the roster (RosterRemovedSelf);
+            //   (2) fan-out to the other members — otherwise the excluded one stays in
+            //       THEIR copy of the roster until a full re-share
+            //       (`ROSTER-REMOVE-NO-FANOUT`). Before this fix the
+            //       `RosterMemberRemoved` branch of the receiver was produced by nobody.
             //
-            // Обе идут через `send_opportunistic`, а не через собственный
-            // `identity_encrypt`: только он держит fail-closed ANNOUNCE-A5.
-            // Пир, известный лишь по слим-визитке (core-only, PQ-бандл ещё не
-            // подтянут), НЕ адресуем физически — `min_crypto::pair_envelope::seal` солит
-            // HKDF хешем core-ключей, получатель солит своим настоящим, и
-            // AEAD-тег не сходится. Свой шифр здесь клал в эфир заведомо
-            // неоткрываемый пакет: замер на свежеподнятом узле дал
-            // `is_pq_bound = false`, и нотификация исключённому не доезжала
-            // ВООБЩЕ (`ROSTER-REMOVE-A5-UNBOUND`). `send_opportunistic`
-            // вместо этого придержит её и повторит по `PqBundleBound`.
+            // Both go through `send_opportunistic`, not through our own
+            // `identity_encrypt`: only it keeps the fail-closed ANNOUNCE-A5.
+            // A peer known only by a slim card (core-only, PQ bundle not yet
+            // fetched) is NOT addressed physically — `min_crypto::pair_envelope::seal` salts
+            // HKDF with the hash of the core keys, the recipient salts with its real one, and
+            // the AEAD tag does not match. Our own cipher here put onto the air a packet
+            // that was certainly unopenable: a measurement on a freshly raised node gave
+            // `is_pq_bound = false`, and the notification to the excluded one did not
+            // arrive AT ALL (`ROSTER-REMOVE-A5-UNBOUND`). `send_opportunistic`
+            // instead holds it and retries on `PqBundleBound`.
             let timestamp = clock.unix_secs_f64();
 
-            // (1) Исключённого в roster'е уже нет ⇒ его публичный ключ берём
-            //     из state.path_table (HIT-only, как и было). Path-miss = пропуск,
-            //     а НЕ выход из обработчика: недоступность исключённого не
-            //     должна лишать нотификации остальных.
+            // (1) The excluded one is no longer in the roster ⇒ we take his public key
+            //     from state.path_table (HIT-only, as before). A path miss = skip,
+            //     and NOT an exit from the handler: the unavailability of the excluded one
+            //     must not deprive the others of their notifications.
             match state.path_table.get(&member_hash) {
                 Some(path_entry) => {
                     let recipient_pub = path_entry.public_identity.clone();
@@ -1637,12 +1637,12 @@ pub(super) async fn handle_command<T: Transport>(
                 ),
             }
 
-            // (2) Fan-out остальным членам. Ключи берём из roster'а, а не из
-            //     state.path_table: адресат нам известен по членству, и гейт по
-            //     path'у здесь ничего не даёт — `broadcast` не требует пути,
-            //     он нужен был только ради чужого публичного ключа. Зеркалит
-            //     owner-relay канальных постов (`relay_channel_post`), тот
-            //     тоже фанится по stored identity без path-гейта.
+            // (2) Fan-out to the other members. Keys are taken from the roster, not from
+            //     state.path_table: the addressee is known to us by membership, and the path gate
+            //     gives nothing here — `broadcast` does not require a path,
+            //     it was needed only for another's public key. It mirrors the
+            //     owner relay of channel posts (`relay_channel_post`), which
+            //     also fans out by stored identity without a path gate.
             let Some(roster_id) = parse_roster_id_hex_node(&roster_id_hex) else {
                 warn!(
                     roster = %roster_id_hex,
@@ -1661,9 +1661,9 @@ pub(super) async fn handle_command<T: Transport>(
                 }
             };
             let me_identity = me.public().to_bytes();
-            // Исключённый в списке уже отсутствует при штатном порядке; сверка
-            // по core-64 страхует от caller'а, который дёрнул wire ДО
-            // локального снятия, — иначе он получил бы пакет дважды.
+            // The excluded one is already absent from the list in the normal order; the check
+            // by core-64 guards against a caller who fired the wire BEFORE the
+            // local removal — otherwise he would get the packet twice.
             let removed_core = parse_member_identity_hex(&member_identity_hex);
             for member in members {
                 if member.member_identity.get(..64) == Some(&me_identity[..]) {
@@ -1675,7 +1675,7 @@ pub(super) async fn handle_command<T: Transport>(
                     }
                 }
                 // S8c: member_identity = hybrid (2016B) ⇒ BOUND identity ⇒
-                // dest = binding-адрес, на котором член реально слушает.
+                // dest = the binding address on which the member actually listens.
                 let member_pub = match min_identity::PublicIdentity::from_hybrid_bytes(
                     &member.member_identity,
                 ) {
@@ -1733,12 +1733,12 @@ pub(super) async fn handle_command<T: Transport>(
             name,
             initial_members,
         } => {
-            // GROUP-FS F4: создаём MLS-группу + emit GroupCreated + шлём
-            // kp_req к каждому initial_member opportunistic HIT-only (mirror
-            // SendTyping). Pending-invite TTL (1h) регистрируется внутри
-            // state.group_registry.create_group; tick-prune эмитит
-            // GroupMemberInviteFailed на TTL expire.
-            let _ = name; // F4-scope: name пока не персистится на wire-уровне
+            // GROUP-FS F4: create the MLS group + emit GroupCreated + send
+            // kp_req to each initial_member opportunistic HIT-only (mirror of
+            // SendTyping). The pending-invite TTL (1h) is registered inside
+            // state.group_registry.create_group; the tick prune emits
+            // GroupMemberInviteFailed on TTL expiry.
+            let _ = name; // F4-scope: name is not yet persisted at the wire level
             let now_ms = clock.unix_ms_i64();
             let group_id = match state.group_registry.create_group(
                 me,
@@ -1752,23 +1752,23 @@ pub(super) async fn handle_command<T: Transport>(
                     return;
                 }
             };
-            // Save-before-emit: persist уже сделан внутри create_group.
-            // owner на этот момент видит себя как единственного member'а;
-            // приглашённые добавятся через GroupCreated-after-Welcome flow.
-            // `F4-PREJOIN`: сама группа персистится внутри, а вот
-            // pending-invites на её initial_members — нет; без них рестарт до
-            // прихода kp_resp'ов оставил бы группу без единого приглашённого.
+            // Save-before-emit: persist has already been done inside create_group.
+            // At this moment the owner sees himself as the only member;
+            // the invited ones are added through the GroupCreated-after-Welcome flow.
+            // `F4-PREJOIN`: the group itself is persisted inside, but the
+            // pending invites for its initial_members are not; without them a restart before
+            // the arrival of the kp_resp's would leave the group with not a single invited member.
             state.group_registry.persist_prejoin(me, &mut state.store);
             emit(
                 events_tx,
                 NodeEvent::GroupCreated {
                     group_id: group_id.clone(),
                     members: vec![my_lxmf_dest_hash(me)],
-                    // Owner-path всегда fresh — create_group эмит новую entry.
+                    // The owner path is always fresh — create_group emits a new entry.
                     previous_membership: false,
                 },
             );
-            // Opportunistic kp_req к каждому initial member.
+            // Opportunistic kp_req to each initial member.
             let now_f64 = clock.unix_secs_f64();
             for peer_hash in &initial_members {
                 let Some(path_entry) = state.path_table.get(peer_hash) else {
@@ -1810,9 +1810,9 @@ pub(super) async fn handle_command<T: Transport>(
             group_id,
             plaintext,
         } => {
-            // GROUP-FS F5: MLS encrypt → fan-out HIT-only к known members.
-            // Encrypt ОДИН раз (общий group key MLS); тот же ciphertext
-            // едет каждому. Per-member ack (read-receipt aggregation) — F6.
+            // GROUP-FS F5: MLS encrypt → HIT-only fan-out to the known members.
+            // Encrypt ONCE (the common MLS group key); the same ciphertext
+            // goes to each. Per-member ack (read-receipt aggregation) — F6.
             //
             // `GROUP-HISTORY-DOUBLE-ROW-ON-DRAINED-POST`: a post written with
             // the transport off already has its history row
@@ -1863,12 +1863,12 @@ pub(super) async fn handle_command<T: Transport>(
                     return;
                 }
             };
-            // GROUP-WIRE-NO-SIZE-GATE: `encode_payload` при превышении cap'а
-            // МОЛЧА не выписывает поле `min:mls_app_msg` и отдаёт валидный
-            // пустой meta-LXMF (`min-lxmf/src/lib.rs`, фильтр `app_msg`).
-            // Получатель такой пакет игнорирует, а отправитель до этой правки
-            // получал `Delivered`. Гарантированная потеря с враньём в UI ⇒
-            // честный `Failed` ДО отправки и до записи в историю.
+            // GROUP-WIRE-NO-SIZE-GATE: when `encode_payload` exceeds the cap
+            // it SILENTLY does not write the `min:mls_app_msg` field and returns a valid
+            // empty meta-LXMF (`min-lxmf/src/lib.rs`, the `app_msg` filter).
+            // The recipient ignores such a packet, and before this fix the sender
+            // got `Delivered`. A guaranteed loss with a lie in the UI ⇒
+            // an honest `Failed` BEFORE sending and before writing to history.
             if (ciphertext.len() as u64) > min_lxmf::MAX_GROUP_MSG_BYTES {
                 warn!(
                     group = %hex::encode(&group_id),
@@ -1894,8 +1894,8 @@ pub(super) async fn handle_command<T: Transport>(
             }
             let recipients = session.other_members_credentials();
             if recipients.is_empty() {
-                // Owner до Welcome: только мы в группе. Encrypt прошёл,
-                // но fan-out некуда — UX-честный Failed.
+                // Owner before Welcome: only we are in the group. Encrypt passed,
+                // but there is nowhere to fan out — an honest UX `Failed`.
                 emit(
                     events_tx,
                     NodeEvent::SendReceipt {
@@ -1908,20 +1908,20 @@ pub(super) async fn handle_command<T: Transport>(
                 return;
             }
             let now_f64 = clock.unix_secs_f64();
-            // Resolve member-credential (32B Ed25519 sign-pub из MLS) →
-            // (lxmf_dest_hash, full_public_identity). credential НЕ
-            // содержит X25519 enc-half, поэтому восстановить
-            // PublicIdentity напрямую невозможно — берём из state.path_table
-            // entries, где полная identity сохранена с announce'а
-            // (mirror F4 source_resolved паттерн node.rs:200-205).
+            // Resolve the member credential (32B Ed25519 sign-pub from MLS) →
+            // (lxmf_dest_hash, full_public_identity). The credential does NOT
+            // contain the X25519 enc-half, so the PublicIdentity cannot be restored
+            // directly — we take it from the state.path_table
+            // entries, where the full identity was saved from the announce
+            // (mirror of the F4 source_resolved pattern node.rs:200-205).
             let mut wire_sent: usize = 0;
-            // ANNOUNCE-A5: сколько получателей ждут своего PQ-бандла. Их копии
-            // придержаны и уедут на `PqBundleBound` — это «в очереди», а не
-            // «доставлено» и не «не дошло».
+            // ANNOUNCE-A5: how many recipients are waiting for their PQ bundle. Their copies
+            // are held and will go on `PqBundleBound` — this is "queued", not
+            // "delivered" and not "did not arrive".
             let mut held: usize = 0;
-            // `QUEUE-1`: а вот эти копии НЕ уедут никогда — очередь придержанных
-            // к получателю была полна. Считать их вместе с `held` значило бы
-            // сказать пользователю «в очереди» про то, что уже уничтожено.
+            // `QUEUE-1`: but these copies will NEVER go — the queue of those held
+            // for the recipient was full. Counting them together with `held` would mean
+            // telling the user "queued" about what has already been destroyed.
             let mut dropped: usize = 0;
             // TASK-170 §5 step 5: a member who waits for its part B gets the
             // plaintext, shared by all who wait, and a catch-up on release —
@@ -2031,9 +2031,9 @@ pub(super) async fn handle_command<T: Transport>(
                         held += 1;
                         crate::events::GroupCopy::WaitingForBundle
                     }
-                    // `QUEUE-1`: до этой правки попадало в `held` и через него
-                    // выставляло `SendStatus::Queued` — то есть выброшенная
-                    // копия показывалась пользователю как «в очереди».
+                    // `QUEUE-1`: before this fix it fell into `held` and through it
+                    // set `SendStatus::Queued` — that is, the thrown-away
+                    // copy was shown to the user as "queued".
                     OpportunisticSend::Dropped => {
                         dropped += 1;
                         crate::events::GroupCopy::Lost
@@ -2048,11 +2048,11 @@ pub(super) async fn handle_command<T: Transport>(
                         status: copy,
                     },
                 );
-                // `GROUP-FANOUT-LOG-SAYS-SENT-WHEN-HELD`: строка стояла ПОСЛЕ
-                // `match` и говорила «sent» одинаково для всех трёх исходов —
-                // придержанная и выброшенная копии в логе выглядели
-                // отправленными. Исход печатается фактический; три исхода
-                // заведены именно ради этого различения.
+                // `GROUP-FANOUT-LOG-SAYS-SENT-WHEN-HELD`: the line stood AFTER the
+                // `match` and said "sent" identically for all three outcomes —
+                // the held and the thrown-away copies looked like sent ones in the log.
+                // The actual outcome is printed now; the three outcomes were introduced
+                // precisely for this distinction.
                 tracing::debug!(
                     peer = %hex::encode(dest_hash),
                     group = %hex::encode(&group_id),
@@ -2075,19 +2075,19 @@ pub(super) async fn handle_command<T: Transport>(
                     kind: ProofKind::Packet,
                 }
             } else if held > 0 {
-                // A5: ни одна копия не ушла, но и не потеряна — все получатели
-                // ждут подтяжки бандла. Сказать `Delivered` было бы враньём в
-                // сторону UI, `Failed` — враньём в другую.
+                // A5: no copy has gone out, but none is lost either — all recipients
+                // are waiting for the bundle fetch. Saying `Delivered` would be a lie
+                // toward the UI, `Failed` a lie in the other direction.
                 //
-                // `QUEUE-1`: `held > 0` проверяется РАНЬШЕ `dropped > 0`
-                // намеренно. Если хоть одна копия реально придержана, сообщение
-                // ещё поедет, и `Queued` — правда; частичную потерю показывает
-                // `warn!` ниже. Ложью `Queued` был только случай, когда
-                // придержанных нет вовсе, а `held` был раздут выброшенными.
+                // `QUEUE-1`: `held > 0` is checked BEFORE `dropped > 0`
+                // on purpose. If even one copy is really held, the message
+                // it still goes, and `Queued` is true; a partial loss is shown by the
+                // `warn!` below. `Queued` was a lie only in the case where
+                // there are no held copies at all, and `held` was inflated by the thrown-away ones.
                 SendStatus::Queued
             } else if dropped > 0 {
-                // Ни одной придержанной копии — все, кому не ушло, выброшены
-                // переполнением. Раньше это давало `Queued`.
+                // Not a single held copy — everyone to whom it did not go was thrown away
+                // by overflow. Previously this gave `Queued`.
                 SendStatus::Failed {
                     reason: format!(
                         "held-send queue full for all {dropped} reachable member(s) \
@@ -2109,12 +2109,12 @@ pub(super) async fn handle_command<T: Transport>(
                      очереди придержанных"
                 );
             }
-            // F5-group-history-ffi: persist outgoing — даже если ни одного
-            // получателя не дошло (wire_sent == 0), мы это сообщение
-            // **отправляли** ⇒ UI должен показать в истории как mine.
+            // F5-group-history-ffi: persist the outgoing message — even if not a single
+            // recipient was reached (wire_sent == 0), we **did send** this message
+            // ⇒ the UI must show it in history as mine.
             // ts = the message's stamp (`msg_ts_ms`).
-            // Sender = my_lxmf_dest_hash(me) (наш LXMF dest для консистентности;
-            // mine=true ⇒ UI рисует справа независимо от sender).
+            // Sender = my_lxmf_dest_hash(me) (our LXMF dest, for consistency;
+            // mine=true ⇒ the UI draws it on the right regardless of the sender).
             if !already_in_history {
                 if let Err(e) = state.store.group_inbox_insert(
                     &group_id,
@@ -2134,16 +2134,16 @@ pub(super) async fn handle_command<T: Transport>(
             group_id,
             member_dest_hash,
         } => {
-            // GROUP-FS F6 S2: добавить нового члена в существующую группу.
-            // Регистрируем pending-invite (TTL 1h) и шлём kp_req к новому
-            // члену opportunistic HIT-only (mirror CreateGroup invite path).
-            // На kp_resp `handle_kp_response` сделает add_member → выдаст
-            // (welcome к новому, commit к existing_members) — fan-out
-            // commit'а живёт в `handle_incoming_group_meta` ниже.
+            // GROUP-FS F6 S2: add a new member to an existing group.
+            // Register a pending invite (TTL 1h) and send kp_req to the new
+            // member opportunistic HIT-only (mirror of the CreateGroup invite path).
+            // On kp_resp, `handle_kp_response` does add_member → produces
+            // (welcome to the new one, commit to existing_members) — the fan-out of the
+            // commit lives in `handle_incoming_group_meta` below.
             //
-            // GROUP-FS F10 S2: admin-block reject. Если target ∈ blocked
-            // в этой группе — отвергаем invite до register_pending_invite
-            // + kp_req fan-out (без побочных эффектов на группу).
+            // GROUP-FS F10 S2: admin-block reject. If the target ∈ blocked
+            // in this group — reject the invite before register_pending_invite
+            // and the kp_req fan-out (without side effects on the group).
             if state
                 .group_registry
                 .is_blocked(&group_id, &member_dest_hash)
@@ -2219,11 +2219,11 @@ pub(super) async fn handle_command<T: Transport>(
             group_id,
             member_dest_hash,
         } => {
-            // GROUP-FS F8 S1: удалить члена. Commit fan-out HIT-only к
-            // оставшимся (mirror F6 S2 add). Отказ (unknown group / dest_hash /
-            // self / цель — владелец) уходит наверх событием: раньше здесь был
-            // только `warn!`, и админ жал «удалить», не получая ни изменения,
-            // ни объяснения — отказ существовал лишь в логе устройства.
+            // GROUP-FS F8 S1: remove a member. Commit fan-out HIT-only to the
+            // remaining ones (mirror of F6 S2 add). A refusal (unknown group / dest_hash /
+            // self / the target is the owner) goes up as an event: previously here there was
+            // only a `warn!`, and the admin pressed "remove" without getting either a change
+            // or an explanation — the refusal existed only in the device log.
             let outcome = match state.group_registry.remove_member(
                 me,
                 &group_id,
@@ -2253,8 +2253,8 @@ pub(super) async fn handle_command<T: Transport>(
             let now_ms = clock.unix_ms_i64();
             let now_f64 = clock.unix_secs_f64();
 
-            // Commit fan-out HIT-only к оставшимся членам. Path-miss =
-            // silent drop (S3 retry лечит — outstanding queue ниже).
+            // Commit fan-out HIT-only to the remaining members. Path miss =
+            // silent drop (the S3 retry heals it — the outstanding queue below).
             for cred in &outcome.fanout_targets {
                 let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
                     state.path_table.destinations().find_map(|(d, entry)| {
@@ -2306,7 +2306,7 @@ pub(super) async fn handle_command<T: Transport>(
                 );
             }
 
-            // S3 retry queue: Commit к оставшимся, target_epoch = new_epoch.
+            // S3 retry queue: Commit to the remaining ones, target_epoch = new_epoch.
             let commit: std::sync::Arc<[u8]> = outcome.commit_bytes.as_slice().into();
             for cred in &outcome.fanout_targets {
                 state.group_registry.record_outstanding(
@@ -2318,13 +2318,13 @@ pub(super) async fn handle_command<T: Transport>(
                 );
             }
 
-            // GROUP-FS F9 S3: min:mls_kicked hint удалённому (best-effort
+            // GROUP-FS F9 S3: min:mls_kicked hint to the removed one (best-effort
             // HIT-only opportunistic, mirror F8 mls_left fan-out). Receiver
-            // mark'ает previous_membership=true + drop'ает local entry.
-            // Сам по себе НЕ MLS-Commit; продвижение epoch'и происходит на
-            // оставшихся через Commit выше. Удалённый узнаёт о факте через
-            // (a) apply_commit (если он получит наш Commit — он его не
-            // декриптит после remove) или (b) этот mls_kicked notif.
+            // marks previous_membership=true + drops the local entry.
+            // It is NOT an MLS Commit by itself; the epoch advances on the
+            // remaining ones through the Commit above. The removed one learns of the fact via
+            // (a) apply_commit (if it receives our Commit — it cannot decrypt it after
+            // the removal) or (b) this mls_kicked notification.
             let kicked_dest = outcome.removed_dest_hash;
             let kicked_pub = state
                 .path_table
@@ -2373,10 +2373,10 @@ pub(super) async fn handle_command<T: Transport>(
             );
         }
         NodeCommand::LeaveGroup { group_id } => {
-            // GROUP-FS F8 S2: добровольный leave. Snapshot fanout-targets
-            // ДО drop'а, broadcast min:mls_left hint, затем drop local +
+            // GROUP-FS F8 S2: voluntary leave. Snapshot the fan-out targets
+            // BEFORE the drop, broadcast the min:mls_left hint, then drop the local
             // delete row. Failure (unknown group / state.store-error) — silent
-            // log + ничего не эмит (idempotent).
+            // log + emit nothing (idempotent).
             let outcome = match state
                 .group_registry
                 .leave_group(&group_id, &mut state.store)
@@ -2457,7 +2457,7 @@ pub(super) async fn handle_command<T: Transport>(
             group_id,
             member_dest_hash,
         } => {
-            // GROUP-ROLES S6c: signed admin-unblock (зеркало).
+            // GROUP-ROLES S6c: signed admin-unblock (mirror).
             dispatch_member_block(
                 clock,
                 group_id,
@@ -2471,26 +2471,26 @@ pub(super) async fn handle_command<T: Transport>(
             .await;
         }
         NodeCommand::GenerateInviteToken { group_id } => {
-            // GROUP-FS F10 S4: owner генерит 32-байт token + сохраняет в
-            // pending-table (TTL=1h, mirror pending_invites). Эмитим
-            // InviteTokenGenerated; UI собирает min://invite URL для QR.
+            // GROUP-FS F10 S4: the owner generates a 32-byte token + saves it into the
+            // pending table (TTL=1h, mirror of pending_invites). Emits
+            // InviteTokenGenerated; the UI assembles the min://invite URL for the QR.
             let now_ms = clock.unix_ms_i64();
             match state
                 .group_registry
                 .generate_invite_token(&group_id, now_ms)
             {
                 Ok(token) => {
-                    // `F4-PREJOIN`: токен уехал в QR, который уже показан на
-                    // экране. Рестарт до скана делал бы этот QR мёртвым.
+                    // `F4-PREJOIN`: the token went into the QR, which is already shown on the
+                    // screen. A restart before the scan would make this QR dead.
                     state.group_registry.persist_prejoin(me, &mut state.store);
                     emit(
                         events_tx,
                         NodeEvent::InviteTokenGenerated {
                             group_id,
-                            // `GROUP-FABRICATED-IN-OWNERS-NAME`: тот же ключ,
-                            // которым этот узел подпишет GroupInfo своих
-                            // Welcome'ов (`Identity::from_min_identity` кладёт
-                            // `sign_pub_bytes` и в credential, и в signer).
+                            // `GROUP-FABRICATED-IN-OWNERS-NAME`: the same key
+                            // with which this node will sign the GroupInfo of its
+                            // Welcomes (`Identity::from_min_identity` puts
+                            // `sign_pub_bytes` both into the credential and into the signer).
                             inviter_key: me.public().sign_pub_bytes(),
                             token,
                         },
@@ -2511,28 +2511,28 @@ pub(super) async fn handle_command<T: Transport>(
             group_id,
             token,
         } => {
-            // GROUP-FS F10 S4: scanner-side. Отправляем к inviter LXMF
-            // с `min:qr_invite=<token>`. Inviter валидирует token →
-            // triggers AddGroupMember(self). Welcome придёт обычным
-            // kp_req/kp_resp/Welcome flow; UI получит GroupCreated.
+            // GROUP-FS F10 S4: scanner side. Send to the inviter an LXMF
+            // with `min:qr_invite=<token>`. The inviter validates the token →
+            // triggers AddGroupMember(self). The Welcome arrives through the usual
+            // kp_req/kp_resp/Welcome flow; the UI will get GroupCreated.
             let now_f64 = clock.unix_secs_f64();
-            // `GROUP-FABRICATED-IN-OWNERS-NAME`: пин взводится ДО всякой
-            // отправки и независимо от того, уедет ли token. Человек уже
-            // прочёл ключ с экрана приглашающего — с этого момента любой
-            // Welcome обязан сверяться с ним, каким бы путём он ни приехал.
-            // Взводить пин только на успешной отправке значило бы: не нашли
-            // пути ⇒ сверять нечем ⇒ принимаем от кого угодно.
+            // `GROUP-FABRICATED-IN-OWNERS-NAME`: the pin is armed BEFORE any
+            // send and regardless of whether the token goes out. The person has already
+            // read the key from the inviter's screen — from this moment any
+            // Welcome must be checked against it, whichever path it came by.
+            // Arming the pin only on a successful send would mean: no path found ⇒
+            // nothing to check against ⇒ accept from anyone.
             state.group_registry.expect_welcome_owner(
                 inviter_dest_hash,
                 inviter_key,
                 group_id,
                 clock.unix_ms_i64(),
             );
-            // `F4-PREJOIN`: пин обязан пережить рестарт, и это не удобство, а
-            // security. `welcome_owner_allowed` пропускает всё, когда карта
-            // ПУСТА (нет QR-сессии ⇒ нечего сверять), поэтому потеря карты
-            // читается как «ожиданий нет» — то есть fail-OPEN: приехавший после
-            // рестарта Welcome перестал бы сверяться с отсканированным inviter'ом.
+            // `F4-PREJOIN`: the pin must survive a restart, and this is not a convenience but a
+            // security matter. `welcome_owner_allowed` lets everything through when the map
+            // is EMPTY (no QR session ⇒ nothing to check against), so the loss of the map
+            // reads as "no expectations" — that is, fail-OPEN: a Welcome arriving after a
+            // restart would stop being checked against the scanned inviter.
             state.group_registry.persist_prejoin(me, &mut state.store);
             let Some(path_entry) = state.path_table.get(&inviter_dest_hash) else {
                 tracing::debug!(
@@ -2541,27 +2541,27 @@ pub(super) async fn handle_command<T: Transport>(
                 );
                 return;
             };
-            // `GROUP-FABRICATED-IN-OWNERS-NAME`, вторая половина (S-a): слим-
-            // визитка PQ-ключа не несёт, поэтому адрес из неё не пересчитать —
-            // кто угодно вправе назвать в визитке ЛЮБОЙ адрес и честно
-            // подписать её своим ключом (`min-packet/src/announce.rs`).
-            // Занявшего слот дальше защищает `pinned_core_key`
-            // (`handlers.rs`), и честная визитка Alice после подделки
-            // отвергается навсегда. Token, уехавший в такой слот, достался бы
-            // подложившему — он вступил бы по нему сам.
+            // `GROUP-FABRICATED-IN-OWNERS-NAME`, second half (S-a): a slim card
+            // does not carry the PQ key, so the address cannot be recomputed from it —
+            // anyone may name ANY address in a card and honestly
+            // sign it with their key (`min-packet/src/announce.rs`).
+            // Whoever took the slot is further protected by `pinned_core_key`
+            // (`handlers.rs`), and Alice's honest card after the forgery is
+            // rejected forever. A token that went into such a slot would reach the
+            // forger — he would join through it himself.
             //
-            // Ключ из QR читан человеком с экрана, то есть это второе
-            // доказательство ошибочности записи, не слабее уже принятого
-            // `PqBundleError::AddressMismatch`. Снимаем непроверенный слот на
-            // ОБОИХ носителях (`known_dest_forget_unverified` не трогает
-            // hybrid-строку — условие стоит в самом SQL) и ждём честную
-            // визитку; пин при этом остался взведён, а UI видит то же
-            // состояние, что при отсутствии пути.
+            // The key from the QR was read by a person from the screen, so this is a second
+            // proof that the record is wrong, no weaker than the already accepted
+            // `PqBundleError::AddressMismatch`. We remove the unverified slot on
+            // BOTH carriers (`known_dest_forget_unverified` does not touch the
+            // hybrid row — the condition is in the SQL itself) and wait for an honest
+            // card; the pin meanwhile stays armed, and the UI sees the same
+            // state as when there is no path.
             if path_entry.public_identity.sign_pub_bytes() != inviter_key {
-                // Снятие обоих носителей — одна операция, и связка в ней «и»:
-                // вердикт о проверенности выносит хранилище, путь снимается
-                // только по нему. Разбор, почему два независимых вызова здесь
-                // неверны, — в докблоке `drop_unverified_slot`.
+                // Removing both carriers is one operation, and the link in it is "and":
+                // the verdict on verification is made by the storage, and the path is removed
+                // only by it. The reasoning on why two independent calls here
+                // are wrong is in the doc block of `drop_unverified_slot`.
                 let (forgotten, path_removed) = crate::handlers::drop_unverified_slot(
                     &state.store,
                     &mut state.path_table,
@@ -2745,11 +2745,11 @@ pub(super) async fn handle_command<T: Transport>(
             }
         }
         NodeCommand::RequestGroupRoles { group_id, dests } => {
-            // GROUP-ROLES S7: snapshot ролей для UI-гидрации. `role_of`
-            // авторитетен (`F` над состоянием группы, переживает рестарт). Unknown
-            // group ⇒ role_of=None для всех ⇒ пустой `members`. `openness_of`
-            // даёт invite-policy Member (Open ⇒ можно). Command→event (без
-            // oneshot: NodeCommand=Clone). Live-дельты — отдельным GroupRoleChanged.
+            // GROUP-ROLES S7: the snapshot of roles for UI hydration. `role_of`
+            // is authoritative (`F` over the group state, survives a restart). Unknown
+            // group ⇒ role_of=None for all ⇒ an empty `members`. `openness_of`
+            // gives the invite policy of Member (Open ⇒ allowed). Command→event (without
+            // oneshot: NodeCommand=Clone). Live deltas go as a separate GroupRoleChanged.
             let (members, open, my_invite_role) =
                 group_roles_snapshot(&state.group_registry, &group_id, &dests);
             let only_inviter_vouches = state.group_registry.only_inviter_vouches(&group_id);
@@ -2765,11 +2765,11 @@ pub(super) async fn handle_command<T: Transport>(
             );
         }
         NodeCommand::RequestGroupBlocklist { group_id } => {
-            // `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: гидрация live-only карты
-            // блокировок в UI. Отдаём существующим событием по одному на
-            // заблокированного — `inserted = false`, потому что состояние
-            // здесь не менялось (обработчик на стороне UI идемпотентен и
-            // это поле игнорирует).
+            // `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: hydration of the live-only block map
+            // into the UI. We hand it over as an existing event, one per
+            // blocked entry — `inserted = false`, because the state
+            // has not changed here (the handler on the UI side is idempotent and
+            // ignores this field).
             let events = group_blocklist_events(&state.group_registry, &group_id);
             debug!(
                 group = %hex::encode(&group_id),
@@ -2780,10 +2780,10 @@ pub(super) async fn handle_command<T: Transport>(
                 emit(events_tx, ev);
             }
         }
-        // `PKT-F10d` G1: перехватывается в `node_loop` до диспатча (ему нужны
-        // loop-local `config.propagation` и карта sync-Link'ов). Сюда команда
-        // доходит только если перехват сняли — тогда синк молча перестал бы
-        // работать, поэтому здесь не `{}`, а громкая строка.
+        // `PKT-F10d` G1: intercepted in `node_loop` before dispatch (it needs the
+        // loop-local `config.propagation` and the map of sync Links). The command reaches
+        // here only if the interception was removed — then the sync would silently stop
+        // working, so here it is not `{}` but a loud string.
         NodeCommand::SyncPropagation => {
             warn!("SyncPropagation дошла до handle_command — перехват в node_loop потерян");
         }
@@ -2813,14 +2813,14 @@ pub(super) async fn handle_command<T: Transport>(
     }
 }
 
-/// GROUP-ROLES S6c: local admin-block/unblock как
-/// signed действие. actor=self (owner-pin / роль по `F`);
-/// `apply_member_block` enforce'ит `can(actor, Kick, target)`+иерархию и
-/// атомарно персистит blob V6 (LWW по подписанному ts). При реальной смене
-/// состояния — emit ack-event (`GroupMemberBlocked`/`GroupMemberUnblocked`,
+/// GROUP-ROLES S6c: local admin-block/unblock as
+/// signed action. actor=self (owner-pin / role by `F`);
+/// `apply_member_block` enforces `can(actor, Kick, target)` + hierarchy and
+/// atomically persists blob V6 (LWW by signed ts). On a real state change
+/// — emits ack-event (`GroupMemberBlocked`/`GroupMemberUnblocked`,
 /// `inserted`/`removed`=true) + opportunistic fan-out signed `min:member_block`
-/// оставшимся членам (HIT-only). На reject/unknown —
-/// silent warn; no-op (уже в этом state / stale-ts) — ack без fan-out.
+/// to the remaining members (HIT-only). On reject/unknown —
+/// silent warn; no-op (already in this state / stale ts) — ack without fan-out.
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_member_block<T: Transport>(
     clock: Clock,
@@ -2844,8 +2844,8 @@ async fn dispatch_member_block<T: Transport>(
     );
     let actor_dest = lxmf_dest_hash_of(&me.public());
     let actor_identity = me.public().hash();
-    // S6c: единый ts для self-apply и fan-out ⇒ узлы сходятся к идентичному
-    // `(blocked, ts)` (LWW). Подписывается внутри build_member_block.
+    // S6c: a single ts for self-apply and fan-out ⇒ the nodes converge to an identical
+    // `(blocked, ts)` (LWW). Signed inside build_member_block.
     let now_f64 =
         group_registry.own_member_block_ts(&group_id, &member_dest_hash, clock.unix_secs_f64());
     let applied = match group_registry.apply_member_block(
@@ -2869,8 +2869,8 @@ async fn dispatch_member_block<T: Transport>(
             return;
         }
     };
-    // Реальная смена состояния ⇒ ack с inserted/removed=true + fan-out;
-    // no-op (Ok(None)) ⇒ ack с false, без fan-out.
+    // A real state change ⇒ ack with inserted/removed=true + fan-out;
+    // a no-op (Ok(None)) ⇒ ack with false, without fan-out.
     let changed = applied == Some(blocked);
     emit(
         events_tx,
@@ -2891,9 +2891,9 @@ async fn dispatch_member_block<T: Transport>(
     if !changed {
         return;
     }
-    // Fan-out signed min:member_block оставшимся членам (HIT-only opportunistic,
-    // mirror role_change S4). Path-miss = silent drop: конвергенция по ts лечит
-    // расхождение при следующем действии.
+    // Fan-out of the signed min:member_block to the remaining members (HIT-only opportunistic,
+    // mirror of role_change S4). Path miss = silent drop: convergence by ts heals
+    // the divergence at the next action.
     for cred in group_registry.other_members_credentials(&group_id) {
         let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
             path_table.destinations().find_map(|(d, entry)| {
@@ -3012,23 +3012,23 @@ async fn fan_out_group_commit<T: Transport>(
     }
 }
 
-/// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: роли членов группы + её
-/// openness для UI-гидрации.
+/// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: the roles of the group's members + its
+/// openness for UI hydration.
 ///
-/// Вынесено из арма по той же причине, что и [`group_blocklist_events`]:
-/// `handle_command` из теста не заводится.
+/// Moved out of the arm for the same reason as [`group_blocklist_events`]:
+/// `handle_command` cannot be set up from a test.
 fn group_roles_snapshot(
     group_registry: &crate::group_session::GroupRegistry,
     group_id: &[u8],
     dests: &[[u8; ADDRESS_LEN]],
 ) -> (Vec<([u8; ADDRESS_LEN], u8)>, bool, u8) {
-    // `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: объединение присланного
-    // списка с тем, что узел знает сам. Прежде фильтр шёл ТОЛЬКО по
-    // присланному, то есть ответ был отражением той же уехавшей копии, и
-    // потерянный член не возвращался в зеркало никогда. Объединение, а не
-    // замена: у вызывающего могут быть адреса, которых узел не знает
-    // (не анонсировавшийся член — граница `known_member_dests`), и терять их
-    // на гидрации значило бы менять один перекос на другой.
+    // `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: merging the list sent in
+    // with what the node knows itself. Previously the filter ran ONLY on the
+    // list sent in, so the answer reflected the same departed copy, and
+    // a lost member never returned to the mirror. A merge, not a replacement:
+    // the caller may hold addresses the node does not know (a member that did not
+    // announce — the `known_member_dests` boundary), and losing them on hydration
+    // would trade one skew for another.
     let mut wanted: Vec<[u8; ADDRESS_LEN]> = dests.to_vec();
     wanted.extend(group_registry.known_member_dests(group_id));
     wanted.sort_unstable();
@@ -3048,12 +3048,12 @@ fn group_roles_snapshot(
     (members, open, my_invite_role)
 }
 
-/// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: события-гидрация для одной группы.
+/// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: hydration events for one group.
 ///
-/// Вынесено из арма отдельной функцией не ради красоты: `handle_command`
-/// имеет god-сигнатуру на два десятка параметров и из теста не заводится,
-/// поэтому без выноса зелёная рука могла бы утверждать только «скомпилилось»,
-/// а не «путь исполнен».
+/// Moved out of the arm as a separate function not for beauty's sake: `handle_command`
+/// has a god signature of two dozen parameters and cannot be set up from a test,
+/// so without the extraction a green arm could assert only "it compiled",
+/// and not "the path was executed".
 fn group_blocklist_events(
     group_registry: &crate::group_session::GroupRegistry,
     group_id: &[u8],
@@ -3064,7 +3064,7 @@ fn group_blocklist_events(
         .map(|member_dest_hash| NodeEvent::GroupMemberBlocked {
             group_id: group_id.to_vec(),
             member_dest_hash,
-            // Состояние не менялось — это гидрация, а не новое действие.
+            // The state did not change — this is hydration, not a new action.
             inserted: false,
         })
         .collect()
@@ -3083,14 +3083,14 @@ mod roster_snapshot_tests {
             .hash
     }
 
-    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`, третье плечо: снимок ролей
-    /// обязан быть авторитетным, а не отражением уехавшей копии.
+    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`, the third leg: the snapshot of roles
+    /// must be authoritative, not a reflection of the departed copy.
     ///
-    /// Сцена: владелец знает трёх членов (себя, Боба, Кэрол), а зеркало в UI
-    /// после фона помнит одного себя — ровно то, что делают потери событий на
-    /// обеих сторонах. Прежний арм фильтровал по присланному списку, поэтому
-    /// на запрос гидрации отвечал теми же одним адресом: пересинхронизоваться
-    /// было не у кого.
+    /// Scene: the owner knows three members (himself, Bob, Carol), while the UI mirror
+    /// after backgrounding remembers only himself — exactly what event losses do on
+    /// both sides. The previous arm filtered by the list sent in, so it answered
+    /// the hydration request with the same single address: resync was
+    /// impossible — there was no one to resync with.
     #[test]
     fn the_snapshot_is_authoritative_not_a_mirror_of_the_caller() {
         let alice = PrivateIdentity::generate();
@@ -3122,7 +3122,7 @@ mod roster_snapshot_tests {
             "справка об исполнении: узел действительно знает троих",
         );
 
-        // Зеркало UI после фона: помнит только себя.
+        // The UI mirror after backgrounding: it remembers only itself.
         let drifted_mirror = [alice_dest];
         let (members, _open, _my_invite_role) =
             group_roles_snapshot(&alice_reg, &gid, &drifted_mirror);
@@ -3207,10 +3207,10 @@ mod blocklist_snapshot_tests {
     use crate::group_session::GroupRegistry;
     use min_identity::PrivateIdentity;
 
-    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`. До правки спросить «кто заблокирован»
-    /// было нечем: наружу торчали только предикаты, то есть проверить можно
-    /// было лишь догадку. UI, чья карта блокировок live-only и на старте
-    /// процесса пуста, после рестарта не показывал «Разблокировать».
+    /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`. Before the fix, there was nothing to ask "who is
+    /// blocked" with: only predicates were exposed, so one could check only
+    /// a guess. A UI whose block map is live-only and empty at process start
+    /// did not show "Unblock" after a restart.
     #[test]
     fn the_snapshot_lists_exactly_those_blocked_now() {
         let owner = PrivateIdentity::generate();
@@ -3269,17 +3269,17 @@ mod blocklist_snapshot_tests {
     }
 }
 
-/// `ROLE-CHANGE-FANOUT-NO-RESYNC`, ОТПРАВЛЯЮЩАЯ половина.
+/// `ROLE-CHANGE-FANOUT-NO-RESYNC`, the SENDING half.
 ///
-/// Приёмная половина (очередь отложенных commit'ов, `a74d711`) научила
-/// опоздавшего члена размотать цепочку, КОГДА роль до него доедет. Здесь
-/// меряется, доедет ли она вообще: рассылка `min:role_change` была
-/// одноразовой, промах пути = silent drop, и после арма у узла не оставалось
-/// ничего, чем повторить.
+/// The receiving half (the queue of deferred commits, `a74d711`) taught
+/// a late member to unwind the chain WHEN the role reaches it. Here
+/// we measure whether it reaches it at all: the `min:role_change` broadcast was
+/// one-shot, a path miss = silent drop, and after the arm the node had nothing
+/// with which to repeat it.
 ///
-/// Сцена — production-арм целиком (`handle_command`), а не выдержка из него:
-/// запись, которую надо было завести, живёт именно в арме, и вынесенный
-/// хелпер доказывал бы только сам себя.
+/// The scene is the production arm as a whole (`handle_command`), not an excerpt from it:
+/// the record that had to be kept lives precisely in the arm, and an extracted
+/// helper would prove only itself.
 #[cfg(test)]
 mod role_change_fanout_retry_tests {
     use super::*;
@@ -3288,8 +3288,8 @@ mod role_change_fanout_retry_tests {
     use min_identity::PrivateIdentity;
     use min_transport::{Transport, TransportAddr, TransportEvent};
 
-    /// Эфир, в который ничего не уходит: сцена меряет ПАМЯТЬ узла о
-    /// неразосланном, а не факт отправки.
+    /// An air into which nothing goes out: the scene measures the node's MEMORY of
+    /// the unsent, not the fact of sending.
     struct NullTransport;
     impl Transport for NullTransport {
         async fn broadcast(&self, _b: Vec<u8>) -> usize {
@@ -3312,8 +3312,8 @@ mod role_change_fanout_retry_tests {
             .hash
     }
 
-    /// Владелец + двое членов в MLS-группе. `path_table` НЕ заполняется —
-    /// это и есть промах пути из записи: у обоих адресатов рассылки пути нет.
+    /// The owner plus two members in an MLS group. `path_table` is NOT filled —
+    /// this is exactly the record's path miss: neither broadcast addressee has a path.
     struct Scene {
         alice: PrivateIdentity,
         alice_dest: [u8; ADDRESS_LEN],
@@ -3362,14 +3362,14 @@ mod role_change_fanout_retry_tests {
         }
     }
 
-    /// Прогнать production-арм `ChangeGroupRole` поверх сцены.
+    /// Run the production arm `ChangeGroupRole` over the scene.
     ///
-    /// `handle_command` берёт `state: &mut NodeLoopState` целиком, а `Scene`
-    /// живёт по своим двум полям (`store`, `reg`) через весь тест-файл —
-    /// поэтому они на время вызова выселяются в `state` через
-    /// `mem::replace` (placeholder тут же и заменяется) и возвращаются в
-    /// `s` после `.await`. Остальные 34 поля `NodeLoopState` этому арму не
-    /// нужны — свежий, ни разу не читаемый после вызова минимум.
+    /// `handle_command` takes `state: &mut NodeLoopState` whole, while `Scene`
+    /// lives on its two fields (`store`, `reg`) through the whole test file —
+    /// so for the duration of the call they are moved out into `state` via
+    /// `mem::replace` (the placeholder is replaced right away) and returned to
+    /// `s` after `.await`. The other 34 fields of `NodeLoopState` are not needed
+    /// by this arm — a fresh minimum that has never been read after the call.
     async fn promote_bob_to_admin(s: &mut Scene) {
         let my_lxmf_dest =
             min_identity::Destination::single_input(&s.alice.public(), "lxmf", &["delivery"])
@@ -3466,15 +3466,15 @@ mod role_change_fanout_retry_tests {
         s.reg = state.group_registry;
     }
 
-    /// Главная рука. На дефектной редакции `outstanding_count()` = 0: смена
-    /// роли, не доехавшая с первого раза, забыта навсегда.
+    /// The main arm. On the defective revision `outstanding_count()` = 0: a role change
+    /// that did not arrive the first time is forgotten forever.
     #[tokio::test]
     async fn a_promotion_that_missed_every_path_is_still_remembered() {
         let mut s = build_scene();
         promote_bob_to_admin(&mut s).await;
 
-        // Справка об исполнении: без неё «0 отложенных» значило бы «арм не
-        // дошёл до рассылки», а не «рассылке нечего оставить после себя».
+        // Execution proof: without it, "0 outstanding" would mean "the arm did not
+        // reach the broadcast", and not "there is nothing left after the broadcast".
         assert_eq!(
             s.reg.role_of(&s.gid, &s.bob_dest),
             Some(Role::Admin),
@@ -3490,8 +3490,8 @@ mod role_change_fanout_retry_tests {
         );
     }
 
-    /// Вторая половина лечения: записанное действительно повторяется, и
-    /// повтор несёт ТОТ ЖЕ commit на той же epoch'е. A commit rebuilt on
+    /// The second half of the cure: what was recorded really is repeated, and
+    /// the repeat carries THE SAME commit at the same epoch. A commit rebuilt on
     /// retry would be a second commit for the same epoch, which the members
     /// could not both apply.
     #[tokio::test]
@@ -3499,9 +3499,9 @@ mod role_change_fanout_retry_tests {
         let mut s = build_scene();
         promote_bob_to_admin(&mut s).await;
 
-        // Тики отсчитываются от реальных часов: `record_outstanding` кладёт
-        // `last_sent_ms` от них же, и синтетический ноль дал бы «повторов нет»
-        // по отрицательной дельте, а не по существу.
+        // Ticks are counted from real clocks: `record_outstanding` puts
+        // `last_sent_ms` from them too, and a synthetic zero would give "no repeats"
+        // by a negative delta, and not by substance.
         let t_after_ms = Clock::real().unix_ms_i64();
         let mut seen: Vec<(u64, std::sync::Arc<[u8]>)> = Vec::new();
         for tick in 1..=2 {
