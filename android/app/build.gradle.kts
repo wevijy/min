@@ -8,31 +8,31 @@ plugins {
     id("io.github.takahirom.roborazzi")
 }
 
-// Release-подпись: creds из gitignored keystore.properties (provision'ит build
-// host / user — НЕ генерим prod-ключ односторонне).
+// Release signing: credentials come from the gitignored keystore.properties (provisioned by the
+// build host / user — we do NOT generate a prod key one-sidedly).
 //
-// RELEASE-APK-DEBUG-SIGNED: нет файла → release подписывается debug-ключом,
-// приватная часть которого есть у каждого разработчика Android SDK. Такой APK
-// нельзя раздавать: любой соберёт «обновление», которое система примет.
-// Ключ отложен решением автора, поэтому сборку не запрещаем, а **метим
-// артефакт так, чтобы принять его за релизный было нечем** — см. блок
-// `release {}` ниже.
+// RELEASE-APK-DEBUG-SIGNED: no file → release is signed with the debug key,
+// whose private part every Android SDK developer has. Such an APK
+// must not be handed out: anyone can build an "update" that the system would accept.
+// The key is postponed by the decision, so we do not forbid the build, but **mark the
+// artifact so that there is nothing to mistake it for a release one** — see the
+// `release {}` block below.
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) FileInputStream(keystorePropsFile).use { load(it) }
 }
 
-// VERSION-DRIFT: единственный источник версии продукта — `[workspace.package]
-// version` в корневом Cargo.toml. Тот же приём, что `rustAddressLen` ниже, и по
-// той же причине: пока номер стоял здесь литералом, Android ушёл на 0.0.14, Cargo
-// остался на 0.0.1, и однажды версия поехала назад (0.4.0 → 0.0.7).
+// VERSION-DRIFT: the only source of the product version is `[workspace.package]
+// version` in the root Cargo.toml. The same trick as `rustAddressLen` below, and for the
+// same reason: while the number sat here as a literal, Android went to 0.0.14, Cargo
+// stayed at 0.0.1, and at one point the version went backwards (0.4.0 → 0.0.7).
 //
-// Не нашли версию ⇒ падаем на конфигурации, а не собираем APK по молчаливо
-// устаревшему литералу.
+// Version not found ⇒ we fail at configuration, rather than build an APK from a silently
+// outdated literal.
 val cargoVersion: String = run {
     val src = rootProject.projectDir.parentFile.resolve("Cargo.toml")
-    // Закрывающая кавычка записана классом ["], а не литералом: raw-строка,
-    // оканчивающаяся кавычкой, даёт """" — валидно, но читается как опечатка.
+    // The closing quote is written as a character class ["], not as a literal: a raw string
+    // ending in a quote gives """" — valid, but it reads like a typo.
     Regex("""^version\s*=\s*["](\d+)\.(\d+)\.(\d+)["]""", RegexOption.MULTILINE)
         .find(src.readText())
         ?.let { "${it.groupValues[1]}.${it.groupValues[2]}.${it.groupValues[3]}" }
@@ -43,12 +43,12 @@ val cargoVersion: String = run {
         )
 }
 
-// versionCode монотонно растёт вместе с semver (Play отвергает дубликат) и
-// стабилен между ветками — в отличие от счётчика сборок. Схема
-// major*10000 + minor*100 + patch: для 0.0.15 даёт 15, то есть на единицу выше
-// уже установленного на устройствах 14. Разряды по 100 на minor/patch — потолок
-// схемы, дальше 99 не считает; при подходе к нему менять схему, а не молча
-// переполнять.
+// versionCode grows monotonically with semver (Play rejects duplicates) and is stable
+// across branches — unlike a build counter. The scheme is
+// major*10000 + minor*100 + patch: for 0.0.15 it gives 15, one above
+// the 14 already installed on devices. The minor/patch digits are 100 each — the ceiling of
+// the scheme, it does not count past 99; when approaching it, change the scheme rather than
+// silently overflow.
 val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull()
     ?: cargoVersion.split(".").map(String::toInt).let { (maj, min, pat) ->
         require(min < 100 && pat < 100) {
@@ -58,15 +58,15 @@ val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNu
         maj * 10000 + min * 100 + pat
     }
 
-// versionName = чистый semver. Кодовое имя фазы («-groupwire») убрано: по SemVer
-// суффикс через дефис означает ПРЕ-релиз, сортирующийся НИЖЕ той же версии без
-// него — обратное задуманному. Роль «отличить, что стоит на телефоне» уже
-// выполняет BuildConfig.GIT_SHA ниже.
+// versionName = plain semver. The phase codename ("-groupwire") was removed: under SemVer
+// a suffix after a hyphen means a PRE-release, which sorts BELOW the same version without
+// it — the opposite of what was intended. The role of "telling which build is on the phone"
+// is already played by BuildConfig.GIT_SHA below.
 val appVersionName = (project.findProperty("versionName") as String?) ?: cargoVersion
 
-// Короткий git-SHA в BuildConfig: позволяет отличать установленный билд в UI
-// (stale sideload неразличим по статичному versionCode). Считается на этапе
-// configure с безопасным fallback "unknown" (нет git / detached / ошибка).
+// Short git SHA in BuildConfig: it lets the UI tell the installed build apart (a stale
+// sideload is indistinguishable by the static versionCode). It is computed at the
+// configure stage, with a safe fallback "unknown" (no git / detached / error).
 val gitSha: String = try {
     providers.exec { commandLine("git", "rev-parse", "--short", "HEAD") }
         .standardOutput.asText.get().trim()
@@ -74,15 +74,15 @@ val gitSha: String = try {
     "unknown"
 }
 
-// WIDTH-DRIFT S2 (FFI-CONST-SYNC): ширина протокольного адреса — единый
-// источник в Rust (`min-identity::ADDRESS_LEN`). Kotlin-компилятор за границу
-// не смотрит, поэтому значение вытаскивается здесь, на этапе конфигурации, и
-// уезжает в BuildConfig; `AddressWidth` (единственная Kotlin-точка ширины)
-// читает его оттуда. Так прод-код не может отстать от Rust'а литералом — ровно
-// то, чем пять сайтов застряли на 16 байтах после расширения адреса до 24.
+// WIDTH-DRIFT S2 (FFI-CONST-SYNC): the width of the protocol address has a single
+// source in Rust (`min-identity::ADDRESS_LEN`). The Kotlin compiler does not look across
+// the boundary, so the value is pulled out here, at the configure stage, and it
+// flows into BuildConfig; `AddressWidth` (the only Kotlin point of width) reads it
+// from there. This way production code cannot fall behind Rust with a literal — exactly
+// what five sites got stuck on at 16 bytes after the address was widened to 24.
 //
-// Не нашли константу ⇒ падаем на конфигурации, а не собираем APK по молчаливо
-// устаревшему значению: тихо неверная ширина хуже красной сборки.
+// Constant not found ⇒ we fail at configuration, rather than build an APK from a silently
+// outdated value: a silently wrong width is worse than a red build.
 val rustAddressLen: Int = run {
     val src = rootProject.projectDir.parentFile.resolve("crates/min-identity/src/lib.rs")
     val match = Regex("""pub\s+const\s+ADDRESS_LEN\s*:\s*usize\s*=\s*(\d+)\s*;""")
@@ -95,15 +95,15 @@ val rustAddressLen: Int = run {
     match.groupValues[1].toInt()
 }
 
-// KOTLIN-RUST-CONST-DUPLICATES-UNGUARDED: байт роли группы. `GroupRole.toU8()`
-// (`GroupStore.kt`) — вторая копия `Role::to_u8` (`crates/min-node/src/roles.rs`),
-// и едет она по FFI в `changeGroupRole`/`GroupRolesSnapshot`. Расхождение
-// проявилось бы не отказом, а ТИХИМ понижением прав: `GroupRole.fromU8`
-// fail-safe'ит неизвестный байт в `Member`.
+// KOTLIN-RUST-CONST-DUPLICATES-UNGUARDED: the group role byte. `GroupRole.toU8()`
+// (`GroupStore.kt`) is a second copy of `Role::to_u8` (`crates/min-node/src/roles.rs`),
+// and it travels over FFI in `changeGroupRole`/`GroupRolesSnapshot`. A divergence would show
+// up not as a refusal but as a SILENT demotion of rights: `GroupRole.fromU8`
+// fail-safes an unknown byte into `Member`.
 //
-// Тот же приём, что `rustAddressLen`: вытаскиваем соответствие из Rust-исходника
-// на этапе конфигурации и сверяем тестом. Не нашли — падаем на конфигурации,
-// а не собираем APK по молчаливо устаревшей копии.
+// The same trick as `rustAddressLen`: we extract the correspondence from the Rust source at
+// the configure stage and check it with a test. If not found — we fail at configuration,
+// rather than build an APK from a silently outdated copy.
 val rustRoleWireBytes: String = run {
     val src = rootProject.projectDir.parentFile.resolve("crates/min-node/src/roles.rs")
     val text = src.readText()
@@ -139,11 +139,11 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
-        // WIDTH-DRIFT S2: см. `rustAddressLen` выше. Читать через
-        // `AddressWidth`, а не напрямую.
+        // WIDTH-DRIFT S2: see `rustAddressLen` above. Read it through
+        // `AddressWidth`, not directly.
         buildConfigField("int", "RUST_ADDRESS_LEN", "$rustAddressLen")
-        // KOTLIN-RUST-CONST-DUPLICATES-UNGUARDED: см. `rustRoleWireBytes` выше.
-        // Формат — `Owner=0,Admin=1,Member=2`; сверяет `GroupRoleWireTest`.
+        // KOTLIN-RUST-CONST-DUPLICATES-UNGUARDED: see `rustRoleWireBytes` above.
+        // Format — `Owner=0,Admin=1,Member=2`; checked by `GroupRoleWireTest`.
         buildConfigField("String", "RUST_ROLE_WIRE_BYTES", "\"$rustRoleWireBytes\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -165,22 +165,22 @@ android {
         }
         release {
             isMinifyEnabled = true
-            // shrinkResources включим после того, как minify+R8 зелёные на
-            // устройстве (advisor: сначала minify-only, затем ужимать).
+            // shrinkResources will be enabled after minify+R8 are green on the
+            // device (advisor: minify-only first, then shrink).
             isShrinkResources = false
             isDebuggable = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // RELEASE-APK-DEBUG-SIGNED. Молчаливый фолбэк на debug-подпись
-            // заменён на помеченный: суффикс уезжает и в applicationId, и в
-            // versionName, поэтому такой APK (а) не встаёт обновлением поверх
-            // настоящего `org.min.android`, (б) виден как debug-signed на
-            // экране «О приложении» и в `adb shell pm list packages`.
-            // Снимается появлением `keystore.properties`, не правкой этого
-            // файла. Перебить в CI-подобном прогоне: `-PallowDebugSignedRelease`
-            // не предусмотрен намеренно — обхода быть не должно.
+            // RELEASE-APK-DEBUG-SIGNED. The silent fallback to debug signing was replaced
+            // by a marked one: the suffix goes into both applicationId and
+            // versionName, so such an APK (a) does not install as an update over the real
+            // `org.min.android`, (b) is visible as debug-signed on the "About" screen and
+            // in `adb shell pm list packages`.
+            // It is removed by the appearance of `keystore.properties`, not by editing this
+            // file. To override it in a CI-like run: `-PallowDebugSignedRelease` is deliberately
+            // not provided — there must be no bypass.
             if (keystorePropsFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
@@ -204,8 +204,8 @@ android {
     }
     buildFeatures {
         compose = true
-        // AGP 8 требует явный флаг для генерации BuildConfig (VERSION_NAME/
-        // VERSION_CODE/GIT_SHA — показываем версию билда на экране «О приложении»).
+        // AGP 8 requires an explicit flag to generate BuildConfig (VERSION_NAME/
+        // VERSION_CODE/GIT_SHA — we show the build version on the "About" screen).
         buildConfig = true
     }
     // MOBILE-UI-SKILL: Roborazzi renders every @Preview on the JVM (Robolectric);
@@ -246,23 +246,23 @@ dependencies {
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.navigation:navigation-compose:2.10.2")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    // MSGR-APPLOCK A4: ProcessLifecycleOwner (relock ТОЛЬКО при фоне
-    // всего процесса — не при picker/scanner external-Activity; иначе
-    // ломался бы каждый attach, advisor) + BiometricPrompt (требует
-    // FragmentActivity; тянет androidx.fragment транзитивно).
+    // MSGR-APPLOCK A4: ProcessLifecycleOwner (relock ONLY when the whole process goes to
+    // the background — not on a picker/scanner external Activity; otherwise every attach
+    // would break, advisor) + BiometricPrompt (requires a FragmentActivity; it pulls in
+    // androidx.fragment transitively).
     implementation("androidx.lifecycle:lifecycle-process:2.11.0")
     implementation("androidx.biometric:biometric:1.1.0")
-    // biometric:1.1.0 тянет fragment:1.2.5 (старый — ломает
-    // registerForActivityResult lint/runtime). Явно поднимаем до
-    // версии, выровненной с activity-compose 1.13.x / lifecycle 2.11.x.
+    // biometric:1.1.0 pulls in fragment:1.2.5 (the old one breaks
+    // registerForActivityResult lint/runtime). We explicitly raise it to a version
+    // aligned with activity-compose 1.13.x / lifecycle 2.11.x.
     implementation("androidx.fragment:fragment:1.9.1")
     implementation("com.google.zxing:core:3.5.4") // QR encode (no camera)
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // QR scan (UX-C)
     implementation("com.jakewharton.timber:timber:5.0.1") // structured logging
 
     testImplementation("junit:junit:4.13.2")
-    // BUG-NEW-5: suspend AppLockVault.verify() требует runTest для
-    // плоских plain-JVM unit-тестов (без instrumented-инфры).
+    // BUG-NEW-5: the suspend AppLockVault.verify() requires runTest for
+    // plain JVM unit tests (without instrumented infrastructure).
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     // MOBILE-UI-SKILL: JVM screenshots of @Previews (Roborazzi + Robolectric).
     testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
@@ -273,8 +273,8 @@ dependencies {
     testImplementation("io.github.takahirom.roborazzi:roborazzi-compose-preview-scanner-support:1.75.0")
     testImplementation("io.github.sergio-sastre.ComposablePreviewScanner:android:0.9.3")
 
-    // SEC-1c: on-device proof (реальный Keystore-cipher + ciphertext-на-диске
-    // + legacy-миграция). Только test-scope, в APK не попадает.
+    // SEC-1c: on-device proof (a real Keystore cipher + ciphertext on disk
+    // + legacy migration). Test scope only; it does not go into the APK.
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     // Compose ui-test, versions from compose-bom.
@@ -283,26 +283,25 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
-// PROD-ANDROID-FGS #3 (решение автора 2026-09-10, AskUserQuestion): вторая
-// половина design-tradeoff'а из network_security_config. Приложение разрешает
-// cleartext на произвольные node-IP — это НЕ уязвимость (весь трафик Min
-// шифрован своим слоем независимо от TLS), а страховка от того, что ОС
-// оборвёт стороннюю библиотеку, если та однажды пошлёт что-то открытым
-// текстом. Эта задача — страховка на СБОРКЕ: падает, если в classpath попала
-// HTTP-клиентская (а не HTTPS-only) сторонняя библиотека, то есть если само
-// разрешение cleartext стало бы дырой, а не только подстраховкой.
+// PROD-ANDROID-FGS #3 (the decision 2026-09-10, AskUserQuestion): the second
+// half of the design trade-off from network_security_config. The app allows cleartext to
+// arbitrary node IPs — this is NOT a vulnerability (all Min traffic is encrypted by its own
+// layer independently of TLS), but insurance against the OS cutting off a third-party
+// library if it ever sends something in plain text. This task is insurance at BUILD time:
+// it fails if an HTTP client (not HTTPS-only) third-party library lands on the classpath,
+// i.e. if the cleartext permission itself would become a hole rather than just insurance.
 //
-// Список не претендует на исчерпывающий реестр всех HTTP-библиотек мира —
-// покрывает реально существующие популярные (OkHttp, Retrofit, Volley, Apache
-// HttpClient и его Android-форк, Ktor client).
+// The list does not claim to be an exhaustive registry of all HTTP libraries in the world —
+// it covers the real popular ones (OkHttp, Retrofit, Volley, Apache
+// HttpClient and its Android fork, Ktor client).
 val forbiddenHttpClientLibraries = listOf(
     "com.squareup.okhttp3" to null, // OkHttp 3/4/5
-    "com.squareup.okhttp" to null, // OkHttp 2.x — другой groupId
-    "com.squareup.retrofit2" to null, // Retrofit — типично поверх OkHttp
+    "com.squareup.okhttp" to null, // OkHttp 2.x — a different groupId
+    "com.squareup.retrofit2" to null, // Retrofit — typically on top of OkHttp
     "com.android.volley" to "volley",
     "org.apache.httpcomponents" to null, // Apache HttpClient/HttpCore 4.x
     "org.apache.httpcomponents.client5" to null, // Apache HttpClient 5.x
-    "cz.msebera.android" to "httpclient", // Android-форк HttpClient (после удаления из API23 SDK)
+    "cz.msebera.android" to "httpclient", // Android fork of HttpClient (removed in API23 SDK)
     "io.ktor" to null, // ktor-client-* / ktor-http-*
 )
 
@@ -310,25 +309,23 @@ val checkNoHttpClientLibraries by tasks.registering {
     group = "verification"
     description = "PROD-ANDROID-FGS #3: падает, если в debugRuntimeClasspath " +
         "влинкована HTTP-клиентская (не HTTPS-only) сторонняя библиотека."
-    // Гейт безопасности, не оптимизация сборки — UP-TO-DATE не должен молчать
-    // про новый classpath (см. общий барьер про зелёное на прежнем кэше).
+    // Security gate, not a build optimisation — UP-TO-DATE must not stay silent
+    // about a new classpath (see the general barrier about green on the previous cache).
     outputs.upToDateWhen { false }
 
     doLast {
-        // configurations.getByName — намеренно внутри doLast (execution time):
-        // на configuration time variant-специфичные конфигурации AGP ("debug…")
-        // ещё не гарантированно зарегистрированы под своим именем.
+        // configurations.getByName is deliberately inside doLast (execution time):
+        // at configuration time the variant-specific AGP configurations ("debug…")
+        // are not yet guaranteed to be registered under their name.
         //
-        // Проверяем debugRuntimeClasspath, не release: releaseRuntimeClasspath /
-        // releaseAnnotationProcessorClasspath на этом дереве вообще не
-        // резолвятся — `dependencyLocking { lockAllConfigurations() }`
-        // (`../build.gradle.kts`) требует lock-state, которого для
-        // release-конфигураций ещё нет (`./gradlew :app:assembleRelease` падает
-        // тем же способом уже сейчас, независимо от этой задачи —
-        // пред-существующий пробел, не в скоупе PROD-ANDROID-FGS). Кроме
-        // implementation, в dependencies{} один debugImplementation —
-        // ui-test-manifest (без сети), поэтому debugRuntimeClasspath
-        // видит всё, что видел бы release, и этот манифест сверху.
+        // We check debugRuntimeClasspath, not release: releaseRuntimeClasspath /
+        // releaseAnnotationProcessorClasspath do not resolve at all in this tree —
+        // `dependencyLocking { lockAllConfigurations() }` (`../build.gradle.kts`) requires
+        // lock state that the release configurations do not have yet
+        // (`./gradlew :app:assembleRelease` fails the same way right now, regardless of this task —
+        // a pre-existing gap, not in the PROD-ANDROID-FGS scope). Besides implementation,
+        // the dependencies{} block has one debugImplementation — ui-test-manifest (no network),
+        // so debugRuntimeClasspath sees everything release would see, plus this manifest on top.
         val runtimeClasspath = configurations.getByName("debugRuntimeClasspath")
         val hits = runtimeClasspath.incoming.resolutionResult.allComponents
             .mapNotNull { it.moduleVersion }

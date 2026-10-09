@@ -39,9 +39,9 @@ import org.min.android.ui.recovery.RecoveryGateScreen
 import org.min.android.ui.theme.MinTheme
 
 /**
- * Единственная Activity. Биндит MinService по lifecycle (onStart/onStop) и
- * публикует binder в [AppContainer]; ViewModel'и читают его реактивно.
- * NodeApi напрямую не трогает (владелец — MinApp singleton, decision A).
+ * The only Activity. Binds MinService by lifecycle (onStart/onStop) and
+ * publishes the binder into [AppContainer]; ViewModels read it reactively.
+ * It does not touch NodeApi directly (its owner is the MinApp singleton, decision A).
  */
 class MainActivity : FragmentActivity() {
 
@@ -59,35 +59,35 @@ class MainActivity : FragmentActivity() {
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* silent if denied */ }
 
-    // Шаг 6 S4: BLE-права (API31+ SCAN/ADVERTISE/CONNECT). Silent-deny —
-    // узел работает по Wi-Fi/TCP без BLE (graceful degrade в BleRadioManager).
+    // Step 6 S4: BLE permissions (API31+ SCAN/ADVERTISE/CONNECT). Silent deny —
+    // the node works over Wi-Fi/TCP without BLE (graceful degrade in BleRadioManager).
     private val blePermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { /* silent */ }
 
-    // MSGR-APPLOCK A4: vault + реактивное «замок включён». `isEnabled()`
-    // не реактивен сам по себе → держим snapshot-state-поле,
-    // обновляемое в onStart() (возврат из фона / после включения в
-    // Settings → recomposition gate'а).
+    // MSGR-APPLOCK A4: vault + reactive "lock enabled". `isEnabled()`
+    // is not reactive by itself → we hold a snapshot-state field,
+    // updated in onStart() (return from background / after enabling it in
+    // Settings → recomposition of the gate).
     private val appLockVault by lazy { AppLockVault.real(MinApp.from(this).prefs) }
     private val lockEnabled = mutableStateOf(false)
 
-    // IDEXPORT #1: тот же singleton, что Settings-logout и RecoveryGate
-    // (MinApp.recoverySession). `requires` StateFlow → перекомпозиция
-    // gate'а сразу при logout (foreground, без backgrounding).
+    // IDEXPORT #1: the same singleton as Settings-logout and RecoveryGate
+    // (MinApp.recoverySession). `requires` StateFlow → the gate recomposes
+    // right away on logout (foreground, without backgrounding).
     private val recoverySession by lazy { MinApp.from(this).recoverySession }
 
-    // MSGR-NOTIFY N2: deep-link из single-sender нотифа → прямо в чат.
-    // snapshot-state (тёплый onNewIntent → recomposition). Extras
-    // срезаются с intent СРАЗУ (advisor): иначе ротация (Activity
-    // recreate, поле сброшено в null, но getIntent() прежний) повторно
-    // навигировала бы в чат. После навигации nav-граф зовёт
-    // onDeepLinkConsumed → null (защита от re-nav на lock/unlock-цикле).
+    // MSGR-NOTIFY N2: deep link from a single-sender notification → straight into the chat.
+    // snapshot-state (a warm onNewIntent → recomposition). Extras are
+    // stripped from the intent IMMEDIATELY (advisor): otherwise a rotation (Activity
+    // recreate, the field is reset to null, but getIntent() is still the old one) would
+    // navigate into the chat again. After navigation the nav graph calls
+    // onDeepLinkConsumed → null (protection against re-nav on a lock/unlock cycle).
     private val pendingChat = mutableStateOf<Pair<String, String>?>(null)
 
     /**
-     * Считать и СРЕЗАТЬ chat-extra из intent. Идемпотентно: повторный
-     * вызов после Activity-recreate вернёт null — «consumed» живёт в
-     * самом intent, не в volatile-поле.
+     * Read and STRIP the chat extra from the intent. Idempotent: a repeated
+     * call after an Activity recreate returns null — the "consumed" state lives in
+     * the intent itself, not in a volatile field.
      */
     private fun consumeChatExtra() {
         val i = intent ?: return
@@ -98,17 +98,17 @@ class MainActivity : FragmentActivity() {
         pendingChat.value = hash to name
     }
 
-    // ONBOARD-1: deep-link `min://intro?c=...` (визитка-ссылка) → экран
-    // обмена. Зеркалит MSGR-NOTIFY N2 выше: snapshot-state + срез из intent
-    // СРАЗУ, а не только "чей это intent" — иначе Activity-recreate
-    // (ротация, lock/unlock) повторно навигировал бы в экран визитки.
-    // Полную проверку (формат `c=`, магия, подписи) этот класс не делает —
-    // её единственный владелец IntroUri.parse → intro_card_import (Rust);
-    // здесь только "какая это из четырёх схем", то же решение, что в
-    // manifest data-фильтре.
+    // ONBOARD-1: deep link `min://intro?c=...` (a contact-card link) → the exchange
+    // screen. Mirrors MSGR-NOTIFY N2 above: snapshot-state + stripping from the intent
+    // IMMEDIATELY, not just "whose intent is this" — otherwise an Activity recreate
+    // (rotation, lock/unlock) would navigate to the contact-card screen again.
+    // This class does not do the full check (format of `c=`, magic, signatures);
+    // its only owner is IntroUri.parse → intro_card_import (Rust).
+    // Here it only decides "which of the four schemes is this", the same decision as
+    // the manifest data filter.
     private val pendingIntroLink = mutableStateOf<String?>(null)
 
-    /** Считать и СРЕЗАТЬ intro-ссылку из intent.data. Идемпотентно, как выше. */
+    /** Read and STRIP the intro link from intent.data. Idempotent, as above. */
     private fun consumeIntroLink() {
         val i = intent ?: return
         val uri = i.data ?: return
@@ -126,16 +126,16 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // FT-7: edge-to-edge. targetSdk35 форсит edge-to-edge; делаем бары
-        // прозрачными ЯВНО (иначе непрозрачный windowBackground темы рисует
-        // белую полосу за статус-баром). Auto-detectDarkMode по uiMode
-        // совпадает с isSystemInDarkTheme в MinTheme → контраст иконок баров
-        // корректен в обоих режимах.
+        // FT-7: edge-to-edge. targetSdk35 forces edge-to-edge; we make the bars
+        // transparent EXPLICITLY (otherwise the theme's opaque windowBackground draws a
+        // white stripe behind the status bar). Auto-detectDarkMode by uiMode
+        // matches isSystemInDarkTheme in MinTheme → the bar icon contrast is
+        // correct in both modes.
         enableEdgeToEdge()
-        // SCRSEC-2: базовый FLAG_SECURE окна = тоггл B (self-block, default
-        // OFF). Экран чата добавляет per-screen причину (peer-noss) через
-        // setScreenSecure(true). Применяем до setContent, чтобы окно создалось
-        // в корректном состоянии.
+        // SCRSEC-2: the base FLAG_SECURE of the window = toggle B (self-block, default
+        // OFF). The chat screen adds a per-screen reason (peer-noss) via
+        // setScreenSecure(true). Applied before setContent, so that the window is created
+        // in the correct state.
         setScreenSecure(false)
         maybeRequestNotifications()
         maybeRequestBlePermissions()
@@ -143,8 +143,8 @@ class MainActivity : FragmentActivity() {
         consumeChatExtra()
         consumeIntroLink()
         setContent {
-            // IFACE-BACKING: тема/акцент/размер текста из InterfaceStore
-            // (snapshot-state) → весь UI перекомпозируется при смене настройки.
+            // IFACE-BACKING: theme / accent / text size from InterfaceStore
+            // (snapshot-state) → the whole UI recomposes when the setting changes.
             val iface = MinApp.from(this).interfaceStore
             val useDark = when (iface.themeMode) {
                 InterfaceStore.ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -157,11 +157,11 @@ class MainActivity : FragmentActivity() {
                 textScale = iface.textScale,
             ) {
                 Surface(
-                    // FT-7: Surface заполняет весь экран БЕЗ inset'а — брендовый
-                    // background рисуется edge-to-edge (в т.ч. за прозрачным
-                    // статус-баром, убирая белую полосу). safeDrawingPadding
-                    // переехал на внутренний Box → инсетится только контент
-                    // (нижний navigation-bar inset сохранён, он часть safeDrawing).
+                    // FT-7: the Surface fills the whole screen WITHOUT an inset — the brand
+                    // background is drawn edge-to-edge (including behind the transparent
+                    // status bar, removing the white stripe). safeDrawingPadding
+                    // moved to the inner Box → only the content gets the inset
+                    // (the bottom navigation-bar inset is kept, it is part of safeDrawing).
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
@@ -175,19 +175,19 @@ class MainActivity : FragmentActivity() {
                     Box(
                         modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
                     ) {
-                    // MSGR-APPLOCK A3/A4: gate перекрывает ВЕСЬ UI пока
-                    // PIN не введён. `lockEnabled` = snapshot-state поле
-                    // Activity (обновляется в onStart → recomposition на
-                    // возврате из фона / после включения в Settings).
-                    // `unlocked` = сеансовый флаг (ProcessLifecycleOwner
+                    // MSGR-APPLOCK A3/A4: the gate covers the WHOLE UI until the
+                    // PIN is entered. `lockEnabled` = the snapshot-state field of the
+                    // Activity (updated in onStart → recomposition on return from
+                    // background / after enabling it in Settings).
+                    // `unlocked` = the session flag (ProcessLifecycleOwner
                     // ON_STOP → AppContainer.lock()).
                     val enabled by lockEnabled
                     val unlocked by AppContainer.unlocked.collectAsState()
-                    // IDEXPORT #1: RecoveryGate ПЕРЕД LockGate —
-                    // recovery фундаментальнее (нет DEK → узел не
-                    // работает → PIN не релевантен). onReauthed =
+                    // IDEXPORT #1: RecoveryGate BEFORE LockGate —
+                    // recovery is more fundamental (no DEK → the node does not
+                    // work → the PIN is not relevant). onReauthed =
                     // onOnboardingComplete (startNodeService+bindNode:
-                    // та же «поднять узел» семантика; флаг уже снят
+                    // the same "bring the node up" semantics; the flag is already cleared
                     // completeReauth → canRunNode=true).
                     val requires by recoverySession.requires.collectAsState()
                     if (requires) {
@@ -200,15 +200,15 @@ class MainActivity : FragmentActivity() {
                             vault = appLockVault,
                             onUnlocked = {
                                 AppContainer.setUnlocked(true)
-                                // SEC-9: разблокировка Rust-стороны после
-                                // успешного PIN/биометрии — DEK берём из
-                                // Keystore-обёрнутого blob'а (IdentityDek уже
-                                // развёрнут раз при создании NodeApi; здесь
-                                // повторно загружаем для FFI). load() возвращает
-                                // null если sec1_dek_* пуст (legacy/no-DEK install)
-                                // — тогда unlock пропускаем, Store работает в
-                                // legacy-passthrough режиме (`dek=None,
-                                // locked=false` после lock_dek() выше).
+                                // SEC-9: unlocking the Rust side after a
+                                // successful PIN/biometric — the DEK is taken from the
+                                // Keystore-wrapped blob (IdentityDek is already
+                                // unwrapped once when NodeApi is created; here it is
+                                // loaded again for the FFI). load() returns
+                                // null if sec1_dek_* is empty (legacy / no-DEK install)
+                                // — then the unlock is skipped, and the Store runs in
+                                // legacy passthrough mode (`dek=None,
+                                // locked=false` after lock_dek() above).
                                 IdentityDek.load(this@MainActivity)?.let { dek ->
                                     MinApp.from(this@MainActivity).unlockNodeDekAsync(dek)
                                 }
@@ -216,12 +216,12 @@ class MainActivity : FragmentActivity() {
                         )
                     } else {
                         MinNavGraph(
-                            // IDEXPORT #1: читать live, НЕ захват 1× в
+                            // IDEXPORT #1: read LIVE, NOT a 1× capture
                             // onCreate — gate-toggle (RecoveryGate/
-                            // LockGate → MinNavGraph) пересоздаёт граф;
-                            // stale `onboarded`=false (процесс, делавший
-                            // онбординг) регрессировал бы re-auth в
-                            // онбординг (баг найден on-device).
+                            // LockGate → MinNavGraph) rebuilds the graph;
+                            // a stale `onboarded`=false (the process that did
+                            // onboarding) would regress re-auth into
+                            // onboarding (a bug found on-device).
                             isOnboarded = MinApp.from(this@MainActivity).isOnboarded,
                             onOnboarded = ::onOnboardingComplete,
                             deepLinkChat = pendingChat.value,
@@ -238,28 +238,28 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // MSGR-APPLOCK A4: пере-читать «замок включён» на каждый ON_START
-        // (возврат из фона / включили в Settings) → recomposition gate'а.
-        // Relock делает ProcessLifecycleOwner ON_STOP (AppContainer.lock()).
+        // MSGR-APPLOCK A4: re-read "lock enabled" on every ON_START
+        // (return from background / enabled in Settings) → recomposition of the gate.
+        // The relock is done by ProcessLifecycleOwner ON_STOP (AppContainer.lock()).
         lockEnabled.value = appLockVault.isEnabled()
-        // SEC-9 bug-A фикс: ON_STOP ВСЕГДА зануляет DEK (защита от дампа
-        // памяти). Восстановление (`unlockDek`) было привязано ТОЛЬКО к
-        // LockGate.onUnlocked — т.е. срабатывало лишь когда задан PIN. Без
-        // PIN (дефолт) LockGate не показывается → DEK оставался None →
-        // любой `read_identity` (start_combined/start_ble транспорт-рестарт,
-        // history-load, send) падал «DEK не предоставлен»: ломалась и
-        // переписка, И discovery (узел не мог пере-стартовать announce).
-        // Фикс: когда app-lock ВЫКЛ — восстановить DEK прямо здесь (DEK из
-        // Android Keystore, PIN не нужен). Идемпотентно (unlockDek повторно =
-        // no-op). Если PIN ЗАДАН — НЕ трогаем: LockGate остаётся security-
-        // границей и сам зовёт unlockNodeDekAsync после ввода PIN.
+        // SEC-9 bug-A fix: ON_STOP ALWAYS zeroes the DEK (protection against a memory
+        // dump). Restoration (`unlockDek`) was tied ONLY to
+        // LockGate.onUnlocked — i.e. it fired only when a PIN was set. Without a
+        // PIN (the default) LockGate is not shown → the DEK stayed None →
+        // any `read_identity` (start_combined / start_ble transport restart,
+        // history load, send) failed with "DEK not provided": both messaging
+        // AND discovery broke (the node could not restart the announce).
+        // Fix: when app-lock is OFF, restore the DEK right here (the DEK comes from the
+        // Android Keystore, no PIN needed). Idempotent (a repeated unlockDek =
+        // no-op). If a PIN IS set — we do NOT touch it: LockGate stays the security
+        // boundary and itself calls unlockNodeDekAsync after the PIN is entered.
         if (!lockEnabled.value) {
             IdentityDek.load(this)?.let { dek ->
                 MinApp.from(this).unlockNodeDekAsync(dek)
             }
         }
-        // До онбординга / без identity узла нет — не биндим (Service не
-        // создаётся, нет idle-FGS). Тот же предикат, что и FGS-старт в MinApp.
+        // Before onboarding / without a node identity there is nothing to bind to (the Service
+        // is not created, no idle FGS). The same predicate as the FGS start in MinApp.
         if (MinApp.from(this).canRunNode()) bindNode()
     }
 
@@ -269,24 +269,24 @@ class MainActivity : FragmentActivity() {
         bound = true
     }
 
-    /** Вызывается nav-графом при завершении онбординга: поднять + забиндить узел. */
+    /** Called by the nav graph when onboarding completes: bring up and bind the node. */
     fun onOnboardingComplete() {
         MinApp.from(this).startNodeService()
         bindNode()
     }
 
     /**
-     * IDEXPORT #1 B2-logout teardown (вызывает RecoverySettingsScreen
-     * после `recoverySession.logout()`). Активити — владелец bind-
-     * lifecycle, поэтому stop+unbind тут: иначе bound-Service НЕ
-     * уничтожается по `stopSelf()` (Android держит bound-сервис живым),
-     * старый `NodeApi` висит остановленным, а на re-auth `startService`
-     * не пересоздаёт инстанс → узел не поднимется. unbind → Service
-     * onDestroy → старый `Arc<NodeApi>` refcount→0 → Rust `Drop`
-     * (зануляет DEK + гасит runtime; best-effort, реальная B2-граница
-     * = disk-wipe `sec1_dek_*`, уже сделан атомарно в `logout()`).
-     * `requires` StateFlow уже true → UI в RecoveryGate. На re-auth
-     * `onOnboardingComplete()` поднимет СВЕЖИЙ Service+NodeApi.
+     * IDEXPORT #1 B2-logout teardown (called by RecoverySettingsScreen
+     * after `recoverySession.logout()`). The activity owns the bind
+     * lifecycle, so stop+unbind happens here: otherwise the bound Service is NOT
+     * destroyed by `stopSelf()` (Android keeps a bound service alive),
+     * the old `NodeApi` hangs stopped, and on re-auth `startService`
+     * does not recreate the instance → the node would not come up. unbind → Service
+     * onDestroy → the old `Arc<NodeApi>` refcount→0 → Rust `Drop`
+     * (zeroes the DEK + stops the runtime; best-effort, the real B2 boundary
+     * is the disk wipe of `sec1_dek_*`, already done atomically in `logout()`).
+     * `requires` StateFlow is already true → the UI is in RecoveryGate. On re-auth
+     * `onOnboardingComplete()` brings up a FRESH Service+NodeApi.
      */
     fun onRecoveryLogout() {
         startService(
@@ -301,15 +301,15 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * IDEXPORT #3-S3 restore teardown (шаг A). Симметрично
-     * [onRecoveryLogout]: stop+unbind → Service onDestroy → старый
-     * `Arc<NodeApi>` (со СТАРЫМ device-DEK) refcount→0 → Rust `Drop`
-     * зануляет DEK+runtime. Без unbind'а bound-Service пережил бы
-     * `stopSelf()` → restore поднял бы новый NodeApi поверх живого
-     * старого (старый DEK, нечитаемый restored-архив). После
-     * [BackupRestore] шага E экран зовёт [onOnboardingComplete] (F):
-     * свежий Service+NodeApi, `IdentityDek.getOrCreate` отдаст уже
-     * сохранённый (шаг C) backup-DEK.
+     * IDEXPORT #3-S3 restore teardown (step A). Symmetric to
+     * [onRecoveryLogout]: stop+unbind → Service onDestroy → the old
+     * `Arc<NodeApi>` (with the OLD device DEK) refcount→0 → Rust `Drop`
+     * zeroes the DEK + runtime. Without the unbind the bound Service would survive
+     * `stopSelf()` → restore would bring up a new NodeApi on top of the live
+     * old one (the old DEK, unreadable for the restored archive). After
+     * [BackupRestore] step E the screen calls [onOnboardingComplete] (F):
+     * a fresh Service+NodeApi, and `IdentityDek.getOrCreate` returns the
+     * backup DEK already saved (step C).
      */
     fun onRestoreTeardown() {
         startService(
@@ -333,18 +333,18 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * SCRSEC-2: пересчитать FLAG_SECURE окна. `secure = B (self-block pref) ||
-     * extraSecure`, где `extraSecure` — per-screen причина (на экране чата =
-     * собеседник попросил не скринить, `peerNoScreenshot`). Идемпотентно,
-     * зовётся из onCreate (`false` = база), Privacy-тогла B и DisposableEffect
-     * ChatScreen (вход/выход чата). Single-Activity ⇒ окно одно, флаг ставит
-     * активный экран; recents-thumbnail затирается тем же флагом.
+     * SCRSEC-2: recompute the window's FLAG_SECURE. `secure = B (self-block pref) ||
+     * extraSecure`, where `extraSecure` is the per-screen reason (on the chat screen =
+     * the counterpart asked not to be screenshotted, `peerNoScreenshot`). Idempotent,
+     * called from onCreate (`false` = base), from the Privacy toggle B and from the
+     * ChatScreen DisposableEffect (entering/leaving the chat). Single activity ⇒ one window; the
+     * active screen sets the flag; the recents thumbnail is overwritten by the same flag.
      */
     fun setScreenSecure(extraSecure: Boolean) {
         lastExtraSecure = extraSecure
-        // `APPLOCK-DOES-NOT-BLANK-RECENTS-SNAPSHOT`: в формуле не было замка,
-        // а снимок задачи система делает ДО гейта. Решение — в
-        // [ScreenSecurityPolicy] (там же и проверяется).
+        // `APPLOCK-DOES-NOT-BLANK-RECENTS-SNAPSHOT`: the formula had no lock in it,
+        // while the system takes the task snapshot BEFORE the gate. The decision lives in
+        // [ScreenSecurityPolicy] (where it is also checked).
         val policy = ScreenSecurityPolicy.decide(
             selfBlock = MinApp.from(this).selfScreenSecurity,
             extraSecure = extraSecure,
@@ -363,9 +363,9 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * Последняя причина текущего экрана — чтобы пересчитать политику, не
-     * потеряв её. Замок включают, не покидая приложения, поэтому формулу
-     * надо пересобрать перед снимком задачи, а не только на входе в экран.
+     * The last reason of the current screen — so that the policy is recomputed without
+     * losing it. The lock is switched on without leaving the app, so the formula
+     * has to be rebuilt before the task snapshot, not only on entering the screen.
      */
     private var lastExtraSecure = false
 
@@ -384,20 +384,20 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Снимок для «Недавних» система делает при уходе в фон: политику
-        // пересчитываем здесь, иначе включённый в этой же сессии app-lock
-        // применился бы только со следующего запуска.
+        // The system takes the snapshot for "Recents" when the app goes to the background:
+        // we recompute the policy here, otherwise an app lock enabled in this same session
+        // would only apply from the next launch.
         setScreenSecure(lastExtraSecure)
     }
 
-    // SCRSEC-2 M3: детект скриншота окна через ScreenCaptureCallback (API 34+).
+    // SCRSEC-2 M3: detection of a window screenshot via ScreenCaptureCallback (API 34+).
     private var screenCaptureCb: Activity.ScreenCaptureCallback? = null
 
     /**
-     * SCRSEC-2 M3: слушать скриншоты текущего окна (только API 34+). Callback
-     * срабатывает ЛИШЬ если окно НЕ FLAG_SECURE (иначе скрин физически
-     * невозможен) ⇒ это fallback-путь при A=OFF. ChatScreen вызывает на входе
-     * в чат; `onCapture` шлёт пиру `min:ss_taken`. Идемпотентно (один cb).
+     * SCRSEC-2 M3: listen for screenshots of the current window (API 34+ only). The callback
+     * fires ONLY if the window is NOT FLAG_SECURE (otherwise a screenshot is physically
+     * impossible) ⇒ this is the fallback path when A=OFF. ChatScreen calls it on entering
+     * the chat; `onCapture` sends `min:ss_taken` to the peer. Idempotent (one cb).
      */
     fun startScreenshotDetection(onCapture: () -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
@@ -407,7 +407,7 @@ class MainActivity : FragmentActivity() {
         registerScreenCaptureCallback(mainExecutor, cb)
     }
 
-    /** SCRSEC-2 M3: перестать слушать скриншоты (выход из чата). */
+    /** SCRSEC-2 M3: stop listening for screenshots (leaving the chat). */
     fun stopScreenshotDetection() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
         screenCaptureCb?.let { unregisterScreenCaptureCallback(it) }
@@ -421,8 +421,8 @@ class MainActivity : FragmentActivity() {
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) return
-        // Повторный показ (юзер отклонял) → объясняем, ЗАЧЕМ нужно: FGS-узел
-        // не может работать в фоне без своей нотификации.
+        // A repeated prompt (the user had declined) → we explain WHY it is needed: an FGS node
+        // cannot work in the background without its own notification.
         if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
             AlertDialog.Builder(this)
                 .setMessage(R.string.perm_notif_rationale)
@@ -437,10 +437,10 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * Шаг 6 S4: запросить BLE-права (API31+: SCAN/ADVERTISE/CONNECT).
-     * pre-12 BLE-скан идёт через FINE_LOCATION (legacy) — там
-     * отдельный flow не делаем (Wi-Fi/TCP покрывает MVP). Silent-deny:
-     * [BleRadioManager] gracefully no-op'ит без прав.
+     * Step 6 S4: request the BLE permissions (API31+: SCAN/ADVERTISE/CONNECT).
+     * A pre-12 BLE scan goes through FINE_LOCATION (legacy) — there we do not
+     * build a separate flow (Wi-Fi/TCP covers the MVP). Silent deny:
+     * [BleRadioManager] gracefully no-ops without the permissions.
      */
     private fun maybeRequestBlePermissions() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return

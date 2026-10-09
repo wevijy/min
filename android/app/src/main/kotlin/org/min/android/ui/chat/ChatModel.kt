@@ -4,45 +4,45 @@ package org.min.android.ui.chat
 import androidx.compose.runtime.Immutable
 
 /**
- * Статус исходящего сообщения (сводится из SendReceipt).
+ * Status of an outgoing message (collapsed from SendReceipt).
  *
- * `WAITING` — `PREKEY-NO-USER-SURFACE`: прямой путь не сложился, офлайн-плечо
- * не собралось, письмо ждёт возвращения адресата (до 7 суток). Отдельно от
- * `SENDING` потому, что раньше оба состояния рисовались одними часами: «шлём
- * прямо сейчас» и «ждём неделю» пользователь различить не мог.
+ * `WAITING` — `PREKEY-NO-USER-SURFACE`: the direct path did not come together, the offline leg
+ * did not assemble, the letter waits for the addressee to come back (up to 7 days). Kept apart from
+ * `SENDING` because both states used to be drawn with the same clock: the user could not tell
+ * "sending right now" from "waiting a week".
  *
- * Приходит только живым событием: история чата поднимается из `messages.db`,
- * где ждущая строка неотличима от отправляемой (обе `in_flight`) ⇒ после
- * перезапуска пузырь показывает `SENDING`, пока узел не откажет офлайн-плечу
- * снова (`OFFLINE-WAIT-NOT-DURABLE`).
+ * It arrives only as a live event: chat history is loaded from `messages.db`,
+ * where a waiting row is indistinguishable from a sending one (both `in_flight`) ⇒ after
+ * a restart the bubble shows `SENDING` until the node again refuses the offline leg
+ * (`OFFLINE-WAIT-NOT-DURABLE`).
  */
 /**
- * `LOCAL` (единица 12) — заметка в «Избранном». По проводу не ехала,
- * состояния доставки у неё НЕТ, поэтому пузырь не рисует ни часов, ни
- * галочек: любой значок из этого ряда был бы враньём про доставку.
+ * `LOCAL` (unit 12) — a note in "Favourites". It did not travel over the wire,
+ * it has NO delivery state, so the bubble draws neither a clock nor
+ * ticks: any badge from this row would be a lie about delivery.
  *
- * `AWAITING_TRANSPORT` (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`) — сообщение
- * написано, когда не был включён ни один транспорт: узел не работал, и
- * отправлять было нечем и некуда. Письмо лежит в `messages.db` и уедет само,
- * как только транспорт появится. Отдельно от `SENDING` потому, что «шлём
- * прямо сейчас» и «сети нет вовсе» — разные вещи, и переживает рестарт (в
- * отличие от `WAITING`).
+ * `AWAITING_TRANSPORT` (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`) — the message was
+ * written when no transport was enabled: the node did not run, and there was
+ * nothing and nowhere to send it. The letter lies in `messages.db` and goes by itself
+ * as soon as a transport appears. Kept apart from `SENDING` because "sending
+ * right now" and "no network at all" are different things, and it survives a restart (unlike
+ * `WAITING`).
  */
 /**
- * Состояние отправленного сообщения.
+ * State of a sent message.
  *
- * `STORED_ON_NODE` (UI-STORED-ON-NODE-GLYPH) — конверт принят
- * propagation-узлом, но адресат его ещё НЕ забрал. Это отдельное состояние, а
- * не оттенок «в пути»: Rust различал его с самого начала, а Kotlin сводил к
- * `SENDING`, и пользователь не мог отличить «письмо в очереди у меня» от
- * «письмо уже на узле и ждёт адресата».
+ * `STORED_ON_NODE` (UI-STORED-ON-NODE-GLYPH) — the envelope was accepted by a
+ * propagation node, but the addressee has NOT yet picked it up. This is a separate state, and
+ * not a shade of "in transit": Rust distinguished it from the start, while Kotlin collapsed it into
+ * `SENDING`, and the user could not tell "the letter is in my queue" from
+ * "the letter is already on the node and waiting for the addressee".
  */
 enum class MsgStatus { SENDING, WAITING, AWAITING_TRANSPORT, STORED_ON_NODE, DELIVERED, FAILED, LOCAL }
 
 /**
- * Одно сообщение чата (in-memory, Phase 4e — не персистится между запусками).
- * `@Immutable` — гарантирует Compose стабильность элемента списка (skip
- * recomposition при неизменном instance), контрактно: все поля val/stable.
+ * One chat message (in-memory, Phase 4e — not persisted between launches).
+ * `@Immutable` — guarantees Compose stability of the list element (skips
+ * recomposition when the instance is unchanged); contractually all fields are val/stable.
  */
 @Immutable
 data class ChatMsg(
@@ -53,67 +53,67 @@ data class ChatMsg(
     val sendId: String? = null,
     val status: MsgStatus = MsgStatus.SENDING,
     val verified: Boolean = true,
-    // MSGR-REPLY R3+persist: цитата-снимок (self-contained, не reply-to-id).
-    // Persisted: history-backfill восстанавливает из messages.db v7
+    // MSGR-REPLY R3+persist: the quote snapshot (self-contained, not a reply-to id).
+    // Persisted: history backfill restores it from messages.db v7
     // (HistoryItem.reply_quote → ChatMsg.replyQuote).
     val replyQuote: String? = null,
-    // MSGR-ATTACH R4c: изображение-вложение (P1). `imageType` —
+    // MSGR-ATTACH R4c: image attachment (P1). `imageType` —
     // "png"/"jpg"/"webp" (LXMF FIELD_IMAGE). Persisted (messages.db v17):
-    // history() отдаёт `imageType`/`imageSize`, сами байты — лениво.
+    // history() returns `imageType`/`imageSize`; the bytes themselves are lazy.
     val imageBytes: ByteArray? = null,
     val imageType: String? = null,
-    // MSGR-FILE R4d (P2): произвольный файл (LXMF FIELD_FILE_
-    // ATTACHMENTS 0x05). `fileName` = имя; `fileBytes` = контент.
-    // Persisted так же, как картинка. UX берёт один файл за раз; wire
-    // поддерживает список (R4b-wire).
+    // MSGR-FILE R4d (P2): an arbitrary file (LXMF FIELD_FILE_
+    // ATTACHMENTS 0x05). `fileName` = the name; `fileBytes` = the content.
+    // Persisted the same way as a picture. The UX takes one file at a time; the wire
+    // supports a list (R4b-wire).
     val fileName: String? = null,
     val fileBytes: ByteArray? = null,
-    // PROD-ANDROID-ATTACH-RAM: размер вложения в байтах (без самих байт).
-    // history() даёт size, а байты НЕ грузит — Bubble рисует placeholder/чип
-    // по size и лениво подтягивает байты через NodeViewModel.loadAttachment
-    // (OOM-fix: байты ≤500 строк больше не висят в messages StateFlow).
-    // live-rx/send по-прежнему несут imageBytes/fileBytes (недавние, bounded).
+    // PROD-ANDROID-ATTACH-RAM: attachment size in bytes (without the bytes themselves).
+    // history() gives the size but does NOT load the bytes — the Bubble draws a placeholder / chip
+    // by size and pulls the bytes lazily via NodeViewModel.loadAttachment
+    // (OOM fix: bytes of ≤500 rows no longer hang in the messages StateFlow).
+    // live rx/send still carry imageBytes/fileBytes (recent, bounded).
     val imageSize: Int? = null,
     val fileSize: Int? = null,
-    // MSGR-READ (v8): wall-clock момент применения read-receipt'а
-    // (outbox.read_at_ms). `null` ⇒ ✓✓ серая «доставлено». Не-`null` ⇒
-    // ✓✓ blue «прочитано». Inbox-сообщения всегда null (не показывают
-    // receipt на стороне получателя).
+    // MSGR-READ (v8): the wall-clock moment the read receipt was applied
+    // (outbox.read_at_ms). `null` ⇒ grey ✓✓ "delivered". Non-`null` ⇒
+    // blue ✓✓ "read". Inbox messages are always null (they do not show a
+    // receipt on the recipient's side).
     val readAtMs: Long? = null,
-    // MSGR-REACT (v9): sender-set LXMF wire-timestamp — identifier для
-    // wire-реакций. NodeViewModel.react передаёт это в send_reaction как
-    // target_ts. `null` = legacy/pre-v8 строка (long-press → React
-    // отключён, нечем targetnut'ь).
+    // MSGR-REACT (v9): the sender-set LXMF wire timestamp — an identifier for
+    // wire reactions. NodeViewModel.react passes it to send_reaction as
+    // target_ts. `null` = legacy / pre-v8 row (long press → React is
+    // disabled, there is nothing to target).
     val lxmfTimestampF64: Double? = null,
-    // MSGR-REACT (v9): emoji реакции текущего устройства. `null` =
-    // не реагировал/снял. Bubble рисует chip под текстом.
+    // MSGR-REACT (v9): the emoji reaction of the current device. `null` =
+    // did not react / removed it. The Bubble draws a chip under the text.
     val reactionMineEmoji: String? = null,
-    // MSGR-REACT (v9): emoji реакции peer'а. `null` = peer не реагировал.
+    // MSGR-REACT (v9): the emoji reaction of the peer. `null` = the peer did not react.
     val reactionTheirsEmoji: String? = null,
-    // MSGR-EDITDEL (v12): новый text после редактирования (если было).
-    // UI рисует editContent в Bubble + лейбл «(ред.)». `null` ⇒ оригинал.
+    // MSGR-EDITDEL (v12): new text after an edit (if there was one).
+    // The UI draws editContent in the Bubble + an "(edited)" label. `null` ⇒ the original.
     val editContent: String? = null,
     val editAtMs: Long? = null,
-    // MSGR-EDITDEL (v12): `!= null` ⇒ автор удалил; Bubble placeholder.
+    // MSGR-EDITDEL (v12): `!= null` ⇒ the author deleted it; the Bubble placeholder.
     val deletedAtMs: Long? = null,
-    // MSGR-ATTACH-progress receiver-bar: `!= null` ⇒ это inbound сообщение
-    // пришло через Resource-over-Link (крупное вложение). Совпадает с
-    // `NodeEvent::ResourceReceiveProgress.rhash_hex` → ChatScreen берёт
-    // `ui.receiveProgress[msg.rhashHex]` для прогресс-бара на не-mine
-    // bubble. Transient (в отличие от replyQuote/imageType): осмыслен только
-    // пока идёт приём, в history не восстанавливается.
+    // MSGR-ATTACH-progress receiver bar: `!= null` ⇒ this inbound message
+    // arrived via Resource-over-Link (a large attachment). Matches
+    // `NodeEvent::ResourceReceiveProgress.rhash_hex` → ChatScreen takes
+    // `ui.receiveProgress[msg.rhashHex]` for the progress bar on a non-mine
+    // bubble. Transient (unlike replyQuote / imageType): meaningful only
+    // while receiving is in progress; it is not restored in history.
     val rhashHex: String? = null,
-    // UX-D-3 (2026-05-28): пакет шёл через ретрансляторы (transport hops > 0).
-    // Bubble рисует мелкую «↔↔» иконку рядом с timestamp. Source —
-    // NodeEvent::LxmfReceived.viaRelay (FFI mirror). Transient как rhashHex.
+    // UX-D-3 (2026-05-28): the packet went through relays (transport hops > 0).
+    // The Bubble draws a small "↔↔" icon next to the timestamp. Source —
+    // NodeEvent::LxmfReceived.viaRelay (FFI mirror). Transient, like rhashHex.
     val viaRelay: Boolean = false,
-    // SCRSEC-2 M3: сервис-строка (не bubble) — напр. «N сделал скриншот».
-    // Рендерится центрированной серой строкой; `mine`/`status` неприменимы.
-    // Transient (in-memory, как остальной chat-state до persist-carry).
+    // SCRSEC-2 M3: a service row (not a bubble), e.g. "N took a screenshot".
+    // Rendered as a centred grey row; `mine` / `status` do not apply.
+    // Transient (in-memory, like the rest of the chat state before persist-carry).
     val system: Boolean = false,
 )
 
-/** Превью чата для списка. */
+/** Chat preview for the list. */
 @Immutable
 data class ChatPreview(
     val peerHashHex: String,

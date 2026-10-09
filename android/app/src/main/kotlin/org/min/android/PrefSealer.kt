@@ -10,46 +10,46 @@ import org.min.android.security.getOrCreateKeystoreMasterKey
 import timber.log.Timber
 
 /**
- * SEC-1c: запечатывание чувствительных значений в `min_prefs.xml` at-rest.
+ * SEC-1c: sealing of sensitive values in `min_prefs.xml` at rest.
  *
- * Threat-model — тот же, что SEC-1 ([IdentityDek]): offline-извлечение
- * диска / forensic-образ / `adb backup` (уже `allowBackup=false`) / чтение
- * `filesDir` другим приложением. SEC-1 запечатывает `<name>.identity`
- * (Tier-1) и тела сообщений (Tier-2); SEC-1c закрывает Tier-3 — **адресную
- * книгу** (`contact.<hash>` → человеческий alias). Это соц-граф: связка
- * dest-hash ↔ имя де-анонимизирует сетевую метадату при offline-доступе.
+ * Threat model — the same as SEC-1 ([IdentityDek]): offline extraction of the
+ * disk / forensic image / `adb backup` (already `allowBackup=false`) / reading of
+ * `filesDir` by another app. SEC-1 seals `<name>.identity`
+ * (Tier-1) and message bodies (Tier-2); SEC-1c closes Tier-3 — the **address
+ * book** (`contact.<hash>` → human alias). It is a social graph: the link
+ * dest-hash ↔ name de-anonymises network metadata under offline access.
  *
- * **Scope v1 — адресная книга; META-1 (2026-09-26) добавил скаляры**
- * [MinApp.SEALED_PREF_KEYS]: адреса узлов и имя активной личности. Довод
- * «публичный адрес не секрет» отвергнут решением автора 2026-09-25: на диске
- * он даёт forensic-доступу связку устройство↔узел. Довод «имя личности и так
- * видно в имени файла» устарел с SEC-13 (имена файлов солёные).
+ * **Scope v1 — the address book; META-1 (2026-09-26) added scalars**
+ * [MinApp.SEALED_PREF_KEYS]: node addresses and the name of the active identity. The argument
+ * "a public address is not a secret" was rejected by the decision 2026-09-25: on disk
+ * it gives forensic access the link device↔node. The argument "the identity's name is already
+ * visible in the file name" is outdated since SEC-13 (file names are salted).
  *
- * Крипто-схема — дословно [IdentityDek] (proven on-device), но **отдельный
- * Keystore-alias** (key-isolation: компрометация/wipe одного домена не
- * затрагивает другой; нет cross-domain GCM-IV-reuse). DEK-indirection из
- * [IdentityDek] здесь НЕ нужна (она существует ради raw-байт для Rust-FFI;
- * Kotlin-internal sealing FFI не пересекает) → прямой Keystore-cipher
- * per-value: `"s1c:" + base64(iv ‖ ct)`, свежий 12-байтовый GCM-IV на
- * значение.
+ * The crypto scheme is verbatim [IdentityDek] (proven on-device), but a **separate
+ * Keystore alias** (key isolation: a compromise / wipe of one domain
+ * does not touch the other; no cross-domain GCM-IV reuse). The DEK indirection from
+ * [IdentityDek] is NOT needed here (it exists for the raw bytes of the Rust FFI;
+ * Kotlin-internal sealing does not cross the FFI) → a direct Keystore cipher,
+ * per value: `"s1c:" + base64(iv ‖ ct)`, a fresh 12-byte GCM IV for each
+ * value.
  *
- * Error-policy отличается от [IdentityDek] (там loud-throw: identity
- * нечитаема → краш честнее тихой потери). Здесь домен иной: один битый
- * sealed-контакт НЕ должен брикать всю книгу. Политика — **log + null**
- * (трактуем как отсутствующий: контакт деградирует до hex-заглушки, книга
- * жива). Решающее доменное отличие — поэтому вынесено в KDoc.
+ * The error policy differs from [IdentityDek] (there a loud throw: an identity that
+ * is unreadable → a crash is more honest than a silent loss). Here the domain is different: one
+ * broken sealed contact must NOT brick the whole book. The policy is **log + null**
+ * (treated as absent: the contact degrades to a hex placeholder, the book
+ * stays alive). This decisive domain difference is therefore put in the KDoc.
  *
- * Граница верификации (честная, как SEC-1 Tier-2): крипто-примитив =
- * Keystore AES-256-GCM, тот же механизм, что SEC-1 (on-device proof в
- * этом слайсе — другой ключ+формат+call-site, не SEC-1 precedent);
- * decorator + legacy-миграция = plain-JVM unit-locked ([ValueSealer]-шов,
+ * Verification boundary (honest, as for SEC-1 Tier-2): the crypto primitive is
+ * Keystore AES-256-GCM, the same mechanism as SEC-1 (on-device proof in
+ * this slice — a different key, format and call site, not the SEC-1 precedent);
+ * the decorator and the legacy migration are plain-JVM unit-locked ([ValueSealer] seam,
  * `SealingContactPrefsTest`).
  */
 interface ValueSealer {
-    /** Зашифровать UTF-8 строку. Возвращает непрозрачный body (без sentinel). */
+    /** Encrypt a UTF-8 string. Returns an opaque body (without the sentinel). */
     fun seal(plaintext: String): String
 
-    /** Расшифровать body. `null` при любой крипто-ошибке (битый/чужой формат). */
+    /** Decrypt a body. `null` on any crypto error (a damaged / foreign format). */
     fun unseal(blob: String): String?
 }
 
@@ -72,13 +72,13 @@ fun sealedContactPrefs(prefs: SharedPreferences): ContactPrefs = SealingContactP
 )
 
 /**
- * Декоратор [ContactPrefs]: прозрачно запечатывает значения через
- * [ValueSealer] и мигрирует legacy-plaintext при чтении.
+ * A decorator for [ContactPrefs]: transparently seals values through
+ * [ValueSealer] and migrates legacy plaintext on read.
  *
- * Sentinel `"s1c:"` принадлежит декоратору, НЕ sealer: `unseal→null`
- * двусмыслен (legacy-plaintext vs corrupt-ciphertext), а реакции разные
- * (мигрировать vs treat-missing) — различить можно только по наличию
- * префикса до вызова unseal.
+ * The sentinel `"s1c:"` belongs to the decorator, NOT to the sealer: `unseal→null`
+ * is ambiguous (legacy plaintext vs corrupt ciphertext), while the reactions differ
+ * (migrate vs treat-as-missing) — they can be told apart only by the presence
+ * of the prefix before the call to unseal.
  */
 class SealingContactPrefs(
     private val inner: ContactPrefs,
@@ -98,16 +98,16 @@ class SealingContactPrefs(
         val raw = inner.getString(key) ?: return null
         if (raw.startsWith(PREF_SEAL_SENTINEL)) {
             opened[key]?.let { (blob, value) -> if (blob == raw) return value }
-            // Запечатано (актуальное или битое). unseal→null = corrupt →
-            // log+treat-missing (контакт станет hex-заглушкой, книга жива).
+            // Sealed (current or broken). unseal→null = corrupt →
+            // log + treat as missing (the contact becomes a hex placeholder, the book stays alive).
             val value = sealer.unseal(raw.removePrefix(PREF_SEAL_SENTINEL))
             opened[key] = raw to value
             return value
         }
-        // Legacy plaintext (до SEC-1c): отдать как есть И тут же
-        // переписать запечатанным — one-time прозрачная миграция на
-        // чтении (как SEC-1 Tier-1 S2). Тихо ломается только этот путь —
-        // покрыт явным тестом.
+        // Legacy plaintext (before SEC-1c): return it as is AND at once
+        // rewrite it sealed — a one-time transparent migration on
+        // read (like SEC-1 Tier-1 S2). Only this path can break silently —
+        // it is covered by an explicit test.
         inner.putString(key, PREF_SEAL_SENTINEL + sealer.seal(raw))
         return raw
     }
@@ -173,22 +173,22 @@ class SealingLockStore(
 }
 
 /**
- * Боевая [ValueSealer]: AES-256-GCM на hardware-backed Keystore-ключе
- * (TEE/StrongBox). Зеркалит [IdentityDek] (`wrap`/`unwrap`) — отдельный
- * alias ради key-isolation. Доступен только на устройстве (Keystore нет
- * в plain-JVM unit-тесте) → логика верифицируется через [ValueSealer]-шов.
+ * The production [ValueSealer]: AES-256-GCM on a hardware-backed Keystore key
+ * (TEE / StrongBox). It mirrors [IdentityDek] (`wrap` / `unwrap`) — a separate
+ * alias for the sake of key isolation. Available only on a device (there is no Keystore
+ * in a plain-JVM unit test) → the logic is verified through the [ValueSealer] seam.
  */
 object PrefSealer : ValueSealer {
 
     private const val MASTER_ALIAS = "min_sec1c_prefs_master"
     private const val GCM_TAG_BITS = 128
-    private const val GCM_IV_LEN = 12 // AndroidKeyStore GCM требует ровно 12 байт
+    private const val GCM_IV_LEN = 12 // AndroidKeyStore GCM requires exactly 12 bytes
 
     override fun seal(plaintext: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        // ENCRYPT без GCMParameterSpec: с Keystore-ключом ручной IV на
-        // encrypt бросает InvalidAlgorithmParameterException — IV отдаёт
-        // провайдер (как IdentityDek.wrap).
+        // ENCRYPT without GCMParameterSpec: with a Keystore key a manual IV on
+        // encrypt throws InvalidAlgorithmParameterException — the provider supplies the IV
+        // (as in IdentityDek.wrap).
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreMasterKey(MASTER_ALIAS))
         val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(cipher.iv + ct, Base64.NO_WRAP)
@@ -206,7 +206,7 @@ object PrefSealer : ValueSealer {
         )
         cipher.doFinal(ct).toString(Charsets.UTF_8)
     } catch (e: Exception) {
-        // Битый/чужой/обрезанный blob: не брикаем книгу — log+null.
+        // A broken / foreign / truncated blob: we do not brick the book — log + null.
         Timber.w(e, "SEC-1c: unseal failed, treating contact as missing")
         null
     }

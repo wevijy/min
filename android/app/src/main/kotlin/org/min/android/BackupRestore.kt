@@ -4,45 +4,44 @@ package org.min.android
 import java.io.File
 
 /**
- * IDEXPORT #3 restore — brick-критичная оркестрация над [LockStore] +
- * файловыми операциями. Без Compose/Keystore/FFI → plain-JVM
- * unit-тестируемо (зеркало [RecoverySession]/[RecoveryGuard]).
+ * IDEXPORT #3 restore — brick-critical orchestration over [LockStore] +
+ * file operations. No Compose / Keystore / FFI → plain JVM,
+ * unit-testable (a mirror of [RecoverySession] / [RecoveryGuard]).
  *
- * **🔴 BRICK-критичный порядок (advisor-чекпоинт 2026-05-19):**
- *  - **A** teardown узла (Activity: stop+unbind+resetNode).
- *  - **B′** [clearForRestore] — ОДИН atomic write: `onboarded=false`,
- *    `active=null`, recovery-prefs очищены. (DEK-blob НЕ трогаем —
- *    шаг C перезапишет; старый blob без identity-файлов = не brick.)
- *  - **B** [wipeIdentityFiles] — удалить `*.identity`/`*.seed`/store.
- *  - **C** `IdentityDek.store(content.dek)` — backup-DEK под Keystore.
- *  - **D** `backupImportApply(force=true)` — db→seed→identity-ПОСЛЕДНИМ.
- *  - **E** [finalizeRestore] — ОДИН atomic write: `onboarded=true`,
+ * **🔴 BRICK-critical order (advisor checkpoint 2026-05-19):**
+ *  - **A** teardown of the node (Activity: stop+unbind+resetNode).
+ *  - **B′** [clearForRestore] — ONE atomic write: `onboarded=false`,
+ *    `active=null`, recovery prefs cleared. (The DEK blob is NOT touched —
+ *    step C overwrites it; an old blob without identity files is not a brick.)
+ *  - **B** [wipeIdentityFiles] — delete `*.identity` / `*.seed` / store.
+ *  - **C** `IdentityDek.store(content.dek)` — the backup DEK under Keystore.
+ *  - **D** `backupImportApply(force=true)` — db → seed → identity LAST.
+ *  - **E** [finalizeRestore] — ONE atomic write: `onboarded=true`,
  *    `active=name`.
- *  - **F** resetNode + onOnboardingComplete (свежий Service+NodeApi).
+ *  - **F** resetNode + onOnboardingComplete (a fresh Service+NodeApi).
  *
- * Любой краш в зазорах ⇒ либо «first-install» (онбординг, без brick),
- * либо «полностью восстановлено». Нет окна, где `onboarded=true`
- * указывает на отсутствующие файлы (потому B′ ДО B, E ПОСЛЕ D).
+ * Any crash in the gaps ⇒ either "first install" (onboarding, no brick),
+ * or "fully restored". There is no window in which `onboarded=true`
+ * points at missing files (hence B′ BEFORE B, E AFTER D).
  */
 object BackupRestore {
 
     /**
-     * Refuse-предикат: восстановление поверх существующего аккаунта
-     * запрещено (нужна явная «Стереть и восстановить»). Намеренно по
-     * prefs, НЕ по скану диска: после «B′-затем-краш» повторный restore
-     * попадёт на first-install (force=true в D подчистит осиротевший
-     * `.identity` от прерванной попытки) — дешевле, чем детектить
-     * «брошенный restore».
+     * Refuse predicate: restoring over an existing account is forbidden (an explicit
+     * "Wipe and restore" is needed). Deliberately based on prefs, NOT on a disk scan: after
+     * "B′ then crash" a repeated restore lands on first install (force=true in D cleans up the
+     * orphaned `.identity` of the interrupted attempt) — cheaper than detecting an
+     * "abandoned restore".
      */
     fun hasExistingAccount(isOnboarded: Boolean, activeIdentity: String?): Boolean =
         isOnboarded && activeIdentity != null
 
-    /** M2 fingerprint: `9414b06e…9c4a` (как #1-S4) — сверка с записанным. */
+    /** M2 fingerprint: `9414b06e…9c4a` (as in #1-S4) — checked against the recorded one. */
     fun fingerprint(destinationHashHex: String): String =
         if (destinationHashHex.length < 12) destinationHashHex
         else "${destinationHashHex.take(8)}…${destinationHashHex.takeLast(4)}"
 
-    /** B′: очистить указатели аккаунта + recovery (один atomic commit). */
+    /** B′: clear the account pointers + recovery (one atomic commit). */
     fun clearForRestore(store: LockStore) {
         store.write(
             strings = mapOf(
@@ -57,7 +56,7 @@ object BackupRestore {
         )
     }
 
-    /** E: указать восстановленный аккаунт (один atomic commit). */
+    /** E: point to the restored account (one atomic commit). */
     fun finalizeRestore(store: LockStore, name: String) {
         store.write(
             strings = mapOf(MinApp.KEY_ACTIVE_ID to name),
@@ -66,11 +65,11 @@ object BackupRestore {
     }
 
     /**
-     * B: удалить identity-файлы (`*.identity`, `*.seed`) и per-identity
-     * store-каталоги. Вызывать ПОСЛЕ [clearForRestore] и teardown узла.
+     * B: delete the identity files (`*.identity`, `*.seed`) and the per-identity
+     * store directories. Call AFTER [clearForRestore] and the node teardown.
      *
-     * Необратимо. Боевой путь восстановления с 2026-09-01 идёт не сюда, а в
-     * [stageForRestore] — см. `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
+     * Irreversible. The production restore path since 2026-09-01 does not go here but into
+     * [stageForRestore] — see `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
      */
     fun wipeIdentityFiles(filesDir: File) {
         identityEntries(filesDir).forEach { f ->
@@ -78,7 +77,7 @@ object BackupRestore {
         }
     }
 
-    /** Что уносится восстановлением: `*.identity`, `*.seed`, `<name>/messages.db`. */
+    /** What the restore takes away: `*.identity`, `*.seed`, `<name>/messages.db`. */
     private fun identityEntries(filesDir: File): List<File> =
         filesDir.listFiles().orEmpty().filter { f ->
             when {
@@ -89,12 +88,12 @@ object BackupRestore {
             }
         }
 
-    /** Каталог, куда [stageForRestore] уносит прежний аккаунт до применения. */
+    /** The directory where [stageForRestore] moves the previous account before the apply. */
     const val STAGING_DIR_NAME = ".restore-staging"
 
     /**
-     * Точка отката: перенесённые файлы прежнего аккаунта плюс снимок
-     * указателей, которые снял [clearForRestore].
+     * The restore point: the moved files of the previous account plus the snapshot
+     * of the pointers taken by [clearForRestore].
      */
     data class RestorePoint(
         val staging: File,
@@ -103,31 +102,31 @@ object BackupRestore {
         val recoveryBlob: String?,
         val recoverySet: Boolean,
         val requiresPassphrase: Boolean,
-        /** Сколько записей унесено — счётчик рассмотренного, а не «получилось». */
+        /** How many records were moved — a count of what was examined, not of "it worked". */
         val staged: Int,
-        /** Записи, которые перенести не удалось: откат уже неполон. */
+        /** Records that could not be moved: the rollback is already incomplete. */
         val failed: List<String>,
     )
 
     /**
-     * `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK` — B′+B одним шагом, но
-     * **обратимо**.
+     * `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK` — B′+B in one step, but
+     * **reversible**.
      *
-     * Прежний порядок стирал прежний аккаунт ([wipeIdentityFiles]) ДО того,
-     * как `backupImportApply` хоть раз посмотрел на содержимое backup'а.
-     * Падение на шаге C или D (испорченный blob, нет места, отказ Keystore)
-     * оставляло пользователя без обоих аккаунтов сразу: старый удалён,
-     * новый не записан. Обратимости здесь не было никакой — только
-     * `runCatching { … }.isSuccess` и надпись «не удалось».
+     * The former order erased the previous account ([wipeIdentityFiles]) BEFORE
+     * `backupImportApply` had looked at the backup's content even once.
+     * A failure at step C or D (a damaged blob, no space, a Keystore refusal)
+     * left the user without both accounts at once: the old one deleted,
+     * the new one not written. There was no reversibility at all — only
+     * `runCatching { … }.isSuccess` and the message "failed".
      *
-     * Теперь файлы не удаляются, а переезжают в [STAGING_DIR_NAME] тем же
-     * `renameTo` (тот же том ⇒ переименование каталога, не копия — иначе на
-     * гигабайтной базе шаг стоил бы времени и места). Успех ⇒
-     * [discardRestorePoint], провал ⇒ [rollbackRestore].
+     * Now the files are not deleted but moved to [STAGING_DIR_NAME] by the same
+     * `renameTo` (the same volume ⇒ a directory rename, not a copy — otherwise on a
+     * gigabyte database the step would cost time and space). Success ⇒
+     * [discardRestorePoint], failure ⇒ [rollbackRestore].
      *
-     * Порядок B′-до-B сохранён: снимок указателей снимается до
-     * [clearForRestore], сам clear — до переноса файлов. Окна, в котором
-     * `onboarded=true` указывает на отсутствующие файлы, по-прежнему нет.
+     * The order B′-before-B is kept: the pointer snapshot is taken before
+     * [clearForRestore], and the clear itself happens before the files are moved. There is still
+     * no window in which `onboarded=true` points at missing files.
      */
     fun stageForRestore(filesDir: File, store: LockStore): RestorePoint {
         val point = RestorePoint(
@@ -140,8 +139,8 @@ object BackupRestore {
             staged = 0,
             failed = emptyList(),
         )
-        // Хвост прерванной попытки — уже не откат ни для чего: его точка
-        // отката не пережила процесс. Убираем, иначе он подменит собой новый.
+        // The tail of an interrupted attempt is no longer a rollback for anything: its restore
+        // point did not survive the process. We remove it, otherwise it would replace the new one.
         point.staging.deleteRecursively()
         clearForRestore(store)
         point.staging.mkdirs()
@@ -159,10 +158,10 @@ object BackupRestore {
     }
 
     /**
-     * Откат: вернуть унесённое на место и восстановить указатели.
+     * Rollback: put the moved items back in place and restore the pointers.
      *
-     * Возвращает `true`, только если на место встало **всё**: частичный
-     * откат — это уже другое состояние, и звать его успешным нельзя.
+     * Returns `true` only if **everything** went back in place: a partial
+     * rollback is already another state, and it cannot be called a success.
      */
     fun rollbackRestore(filesDir: File, store: LockStore, point: RestorePoint): Boolean {
         var restored = 0
@@ -170,8 +169,8 @@ object BackupRestore {
         for (entry in point.staging.listFiles().orEmpty()) {
             total++
             val target = File(filesDir, entry.name)
-            // Полу-записанный новый аккаунт уступает место прежнему: он
-            // недействителен по построению — `backupImportApply` не дошёл.
+            // The half-written new account gives way to the previous one: it is
+            // invalid by construction — `backupImportApply` did not get that far.
             if (target.exists()) {
                 if (target.isDirectory) target.deleteRecursively() else target.delete()
             }
@@ -192,7 +191,7 @@ object BackupRestore {
         return restored == total && point.failed.isEmpty()
     }
 
-    /** Успешное восстановление: прежний аккаунт больше не нужен. */
+    /** A successful restore: the previous account is no longer needed. */
     fun discardRestorePoint(point: RestorePoint) {
         point.staging.deleteRecursively()
     }
