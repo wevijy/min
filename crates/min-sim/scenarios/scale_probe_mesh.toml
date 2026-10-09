@@ -1,16 +1,16 @@
-# SIM-2 P0: зонд стоимости СТЕПЕНИ узла (full_mesh = N−1 соседей).
+# SIM-2 P0: cost probe of node DEGREE (full_mesh = N−1 neighbours).
 #
-# Парный к scale_probe_ring.toml: та же нагрузка, максимальная степень.
-# Разница между ними и даёт цену одного соседа.
+# Paired with scale_probe_ring.toml: same load, maximum degree.
+# The difference between them gives the cost of one neighbour.
 #
-# Замер 2026-07-25 (24 ядра / 30 ГБ, release), с трафиком:
-#   N=25 → 2.6 с / 36 МБ · N=50 → 7.1 с / 79 МБ
-#   N=100 → 22.5 с / 222 МБ · N=200 → 82.7 с / 764 МБ
-# Рост ~N^1.9 (N² приёмов). Против ring на тех же N: ×4.3 → ×17.6 по времени.
-# Отсюда цена соседа ≈ 2 мс/узел ⇒ реалистичная толпа (k≈30) стоит ~×3 к ring.
+# Measurement 2026-07-25 (24 cores / 30 GB, release), with traffic:
+#   N=25 → 2.6 s / 36 MB · N=50 → 7.1 s / 79 MB
+#   N=100 → 22.5 s / 222 MB · N=200 → 82.7 s / 764 MB
+# Growth ~N^1.9 (N² passes). Against ring at the same N: ×4.3 → ×17.6 in time.
+# Hence the cost of one neighbour ≈ 2 ms/node ⇒ a realistic crowd (k≈30) costs ~×3 vs ring.
 #
-# ВАЖНО: full_mesh — не модель толпы (в толпе степень ограничена радиусом),
-# а верхняя граница. Реалистичную плотность даст топология из P2.
+# IMPORTANT: full_mesh is not a model of a crowd (in a crowd the degree is limited by radius),
+# but an upper bound. A realistic density will be given by the topology from P2.
 #
 #   for N in 25 50 100 200; do
 #     cargo run -p min-sim --release --example run_scenario -- \
@@ -19,10 +19,10 @@
 #   done
 schema_version = 1
 name = "scale_probe_mesh"
-# SIM-PROBE-NOT-A-RELIABILITY-SCENE: доставка здесь 0.000 ПО ПОСТАНОВКЕ —
-# сообщению не хватает бюджета на ~100 хопов, и не должно хватать. Сцена
-# меряет CPU и память под флудом. Без этого флага её ноль стоит в сводке
-# кампании в одной колонке с настоящей доставкой и читается как провал сети.
+# SIM-PROBE-NOT-A-RELIABILITY-SCENE: delivery here is 0.000 by design —
+# the message lacks budget for ~100 hops, and must lack it. The scene
+# measures CPU and memory under flooding. Without this flag its zero sits in the campaign
+# summary in one column with real delivery and reads as a network failure.
 delivery_is_metric = false
 seed = 1
 nodes = 100
