@@ -1155,7 +1155,7 @@ mod ingest_policy_tests {
     /// `PROP-EVICT-AFTER-ACCEPT-SILENT`: eviction may carry off the envelope with the SAME
     /// call that accepted it (a fresh row's age in the weight is clamped to one,
     /// so the weight = size). Before the fix the function still answered `Stored`, and the
-    /// client — after the one — would read it as `Accepted`, that is, "lies on the node",
+    /// client — after the unit 1 — would read it as `Accepted`, that is, "lies on the node",
     /// although nothing lies there.
     ///
     /// The eviction policy is NOT changed by this: the newcomer must take part in the
