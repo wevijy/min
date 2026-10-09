@@ -20,7 +20,7 @@ use min_identity::{Destination, PrivateIdentity};
 use min_packet::DataPacket;
 
 fn parse_hex(label: &str, s: &str) -> Vec<u8> {
-    hex::decode(s).unwrap_or_else(|e| panic!("{label} не hex: {e}"))
+    hex::decode(s).unwrap_or_else(|e| panic!("{label} is not hex: {e}"))
 }
 
 fn main() {
@@ -56,7 +56,7 @@ fn main() {
                 pair_seed_hex = Some(args[i].clone());
             }
             other => {
-                eprintln!("неизвестный аргумент: {other}");
+                eprintln!("unknown argument: {other}");
                 std::process::exit(2);
             }
         }
@@ -67,7 +67,7 @@ fn main() {
         "recipient-priv",
         &recipient_priv.expect("--recipient-priv-hex"),
     );
-    assert_eq!(prv_bytes.len(), 64, "recipient-priv должен быть 64 байта");
+    assert_eq!(prv_bytes.len(), 64, "recipient-priv must be 64 bytes");
     let mut arr = [0u8; 64];
     arr.copy_from_slice(&prv_bytes);
     let recipient = PrivateIdentity::from_private_bytes(&arr);
@@ -75,14 +75,14 @@ fn main() {
     let app = app.expect("--app");
     let aspect_refs: Vec<&str> = aspects.iter().map(|s| s.as_str()).collect();
     let dest = Destination::single_input(&recipient.public(), &app, &aspect_refs)
-        .expect("точки запрещены");
+        .expect("points are forbidden");
 
     let plaintext = parse_hex("plaintext", &plaintext_hex.expect("--plaintext-hex"));
 
     let seed: [u8; PAIR_SEED_LEN] =
         parse_hex("pair-seed", &pair_seed_hex.expect("--pair-seed-hex"))
             .try_into()
-            .expect("pair-seed должен быть 32 байта");
+            .expect("pair-seed must be 32 bytes");
     let envelope = pair_envelope::seal(&recipient.public(), &seed, &plaintext);
     let packet = DataPacket::new(dest.hash, envelope, 0x00);
     let wire = packet.to_bytes();

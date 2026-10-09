@@ -222,13 +222,15 @@ pub struct LinkProof {
 
 #[derive(Debug, Error)]
 pub enum LinkParseError {
-    #[error("слишком короткий буфер: {got} байт, минимум {min}")]
+    #[error("buffer too short: {got} bytes, minimum {min}")]
     TooShort { got: usize, min: usize },
-    #[error("неподдерживаемые flags 0x{0:02x}: ожидался LINK_REQUEST (SINGLE+LR) или LRPROOF (LINK+PROOF)")]
+    #[error(
+        "unsupported flags 0x{0:02x}: expected LINK_REQUEST (SINGLE+LR) or LRPROOF (LINK+PROOF)"
+    )]
     UnsupportedFlags(u8),
-    #[error("неожиданный context 0x{got:02x}, ожидался 0x{expected:02x}")]
+    #[error("unexpected context 0x{got:02x}, expected 0x{expected:02x}")]
     BadContext { expected: u8, got: u8 },
-    #[error("неожиданная длина payload: {got} байт, ожидалось {expected_min} или {expected_max}")]
+    #[error("unexpected payload length: {got} bytes, expected {expected_min} or {expected_max}")]
     BadPayloadLen {
         expected_min: usize,
         expected_max: usize,
@@ -671,10 +673,7 @@ mod tests {
         let mut lr_without = lr.clone();
         lr_without.signalling = None;
         let id_without = compute_link_id(&lr_without);
-        assert_eq!(
-            id_with, id_without,
-            "link_id должен игнорировать signalling_bytes"
-        );
+        assert_eq!(id_with, id_without, "link_id must ignore signalling_bytes");
     }
 
     // A-S1-S2: restore-marker wire-roundtrip + link_id invariant + reject.
@@ -730,12 +729,12 @@ mod tests {
         let id_marker = compute_link_id(&lr_marker);
         assert_eq!(
             id_no, id_marker,
-            "restore_marker НЕ contributes в link_id (как и signalling)"
+            "restore_marker does NOT contribute to link_id (nor does signalling)"
         );
         // And through the signalling=None combination too.
         lr_no_marker.signalling = None;
         let id_no_sig = compute_link_id(&lr_no_marker);
-        assert_eq!(id_no, id_no_sig, "regression-проверка signalling");
+        assert_eq!(id_no, id_no_sig, "regression check of signalling");
     }
 
     #[test]

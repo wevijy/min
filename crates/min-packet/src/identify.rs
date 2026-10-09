@@ -49,7 +49,7 @@ pub use crate::link::LINK_ID_LEN;
 pub enum IdentifyError {
     #[error("IDENTIFY payload length {got}, expected {PROOF_DATA_LEN}")]
     Length { got: usize },
-    #[error("Ed25519 verify failed (signature не совпадает с link_id‖pubkey)")]
+    #[error("Ed25519 verify failed (signature does not match link_id‖pubkey)")]
     BadSignature,
     #[error("Ed25519 verifying-key parse failed: {0}")]
     BadKey(String),

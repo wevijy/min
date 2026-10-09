@@ -34,7 +34,7 @@ fn channel_golden_vectors_byte_exact() {
     assert_eq!(
         root["smt_stream_data"].as_u64().expect("smt_stream_data"),
         SMT_STREAM_DATA as u64,
-        "SMT_STREAM_DATA разошёлся с python-rns"
+        "SMT_STREAM_DATA diverged from python-rns"
     );
 
     // (1) Envelope framing.

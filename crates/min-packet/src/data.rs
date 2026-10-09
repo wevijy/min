@@ -140,9 +140,9 @@ pub struct DataPacket {
 
 #[derive(Debug, Error)]
 pub enum DataParseError {
-    #[error("слишком короткий буфер: {got} байт, минимум {min}")]
+    #[error("buffer too short: {got} bytes, minimum {min}")]
     TooShort { got: usize, min: usize },
-    #[error("неподдерживаемые flags 0x{0:02x}: ожидался базовый DATA-пакет к SINGLE")]
+    #[error("unsupported flags 0x{0:02x}: expected a base DATA packet to SINGLE")]
     UnsupportedFlags(u8),
 }
 

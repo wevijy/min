@@ -20,9 +20,9 @@ pub const ESC_MASK: u8 = 0x20;
 
 #[derive(Debug, Error)]
 pub enum HdlcError {
-    #[error("HDLC frame обрывается на ESC без следующего байта")]
+    #[error("HDLC frame aborts on ESC without a next byte")]
     DanglingEsc,
-    #[error("HDLC frame пустой между FLAG-байтами")]
+    #[error("HDLC frame is empty between FLAG bytes")]
     EmptyFrame,
 }
 
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(
             rx_buf,
             p2_full[..5].to_vec(),
-            "частичный p2 остался в буфере"
+            "partial p2 remained in the buffer"
         );
 
         rx_buf.extend_from_slice(&p2_full[5..]);

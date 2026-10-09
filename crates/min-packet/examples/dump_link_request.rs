@@ -21,11 +21,11 @@ use min_identity::ADDRESS_LEN;
 use min_packet::link::{compute_link_id, signalling_bytes, LinkRequest, RNS_MTU, SIGNALLING_MODE};
 
 fn parse_hex_array<const N: usize>(s: &str, label: &str) -> [u8; N] {
-    let bytes = hex::decode(s).unwrap_or_else(|e| panic!("{label} не hex: {e}"));
+    let bytes = hex::decode(s).unwrap_or_else(|e| panic!("{label} is not hex: {e}"));
     assert_eq!(
         bytes.len(),
         N,
-        "{label} должен быть {N} байт ({} hex chars), получено {} байт",
+        "{label} must be {N} bytes ({} hex chars), got {} bytes",
         N * 2,
         bytes.len()
     );
@@ -60,7 +60,7 @@ fn main() {
                 no_signalling = true;
                 i += 1;
             }
-            other => panic!("неизвестный аргумент {other}"),
+            other => panic!("unknown argument {other}"),
         }
     }
 

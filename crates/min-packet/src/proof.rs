@@ -74,11 +74,11 @@ impl ProofKind {
 
 #[derive(Debug, Error)]
 pub enum ProofParseError {
-    #[error("неверная длина: {got} байт, ожидается {expected}")]
+    #[error("invalid length: {got} bytes, expected {expected}")]
     WrongLen { got: usize, expected: usize },
-    #[error("неподдерживаемые flags 0x{0:02x}: ожидался SINGLE+PROOF (HEADER_1)")]
+    #[error("unsupported flags 0x{0:02x}: expected SINGLE+PROOF (HEADER_1)")]
     UnsupportedFlags(u8),
-    #[error("неизвестный PROOF context 0x{0:02x}")]
+    #[error("unknown PROOF context 0x{0:02x}")]
     UnknownContext(u8),
 }
 
@@ -312,7 +312,7 @@ mod tests {
 
         packet[1] = 5; // only hops changed
         let h1 = compute_packet_hash(&packet).unwrap();
-        assert_eq!(h0, h1, "hops не должен влиять на packet_hash");
+        assert_eq!(h0, h1, "hops must not affect packet_hash");
     }
 
     #[test]
@@ -326,7 +326,7 @@ mod tests {
 
         packet[0] |= 0b0010_0000; // context_flag=1
         let h1 = compute_packet_hash(&packet).unwrap();
-        assert_eq!(h0, h1, "context_flag не должен влиять на packet_hash");
+        assert_eq!(h0, h1, "context_flag must not affect packet_hash");
     }
 
     /// SIM-FIND-12: `packet_hash` MUST be INVARIANT to a relay. The sender hashes its
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(
             compute_packet_hash(&h1_wire).unwrap(),
             compute_packet_hash(&h2_wire).unwrap(),
-            "transport_id релея не должен входить в packet_hash"
+            "relay's transport_id must not enter packet_hash"
         );
     }
 

@@ -78,22 +78,22 @@ pub struct PathRequest {
 
 #[derive(Debug, Error)]
 pub enum PathParseError {
-    #[error("слишком короткий буфер: {got} байт, минимум {min}")]
+    #[error("buffer too short: {got} bytes, minimum {min}")]
     TooShort { got: usize, min: usize },
-    #[error("неподдерживаемые flags 0x{0:02x}: ожидался PLAIN+DATA path-request")]
+    #[error("unsupported flags 0x{0:02x}: expected PLAIN+DATA path-request")]
     UnsupportedFlags(u8),
-    #[error("неожиданный context 0x{0:02x}, ожидался 0x00 для path-request")]
+    #[error("unexpected context 0x{0:02x}, expected 0x00 for path-request")]
     UnexpectedContext(u8),
     /// The lengths are COMPUTED from the constants, not inlined as numbers: at the 16→24 cutover
     /// the literals "32 / 48" survived the width change and lied (`PATH-REQ-ERRSTR-STALE-WIDTH`),
     /// because the compiler does not check the format string.
     #[error(
-        "неверная длина payload: {got} байт, ожидается {} (target+tag) или {} (target+transport_id+tag)",
+        "invalid payload length: {got} bytes, expected {} (target+tag) or {} (target+transport_id+tag)",
         ADDRESS_LEN + TAG_LEN,
         ADDRESS_LEN + ADDRESS_LEN + TAG_LEN
     )]
     BadPayloadLen { got: usize },
-    #[error("destination_hash в заголовке не равен константному PATH_REQUEST hash")]
+    #[error("destination_hash in the header does not equal the constant PATH_REQUEST hash")]
     WrongDestinationHash,
 }
 
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(
             hex::encode(&h[..16]),
             "6b9f66014d9853faab220fba47d02761",
-            "первые 16 байт path-request dest_hash должны совпадать с RNS reference",
+            "first 16 bytes of the path-request dest_hash must match the RNS reference",
         );
         assert_eq!(h.len(), ADDRESS_LEN);
     }

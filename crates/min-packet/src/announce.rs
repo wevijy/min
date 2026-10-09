@@ -128,15 +128,15 @@ pub struct AnnouncePacket {
 
 #[derive(Debug, Error)]
 pub enum AnnounceParseError {
-    #[error("слишком короткий буфер: {got} байт, минимум {min}")]
+    #[error("buffer too short: {got} bytes, minimum {min}")]
     TooShort { got: usize, min: usize },
-    #[error("неожиданный context = 0x{0:02x}, ожидался 0x00 (NONE) или 0x0B (PATH_RESPONSE)")]
+    #[error("unexpected context = 0x{0:02x}, expected 0x00 (NONE) or 0x0B (PATH_RESPONSE)")]
     UnexpectedContext(u8),
     #[error(
         "unsupported flags 0x{0:02x}: expected an announce to SINGLE without the context flag"
     )]
     UnsupportedFlags(u8),
-    #[error("app_data {got} байт превышает потолок {max}")]
+    #[error("app_data {got} bytes exceeds the ceiling {max}")]
     AppDataTooLong { got: usize, max: usize },
 }
 
@@ -366,11 +366,11 @@ impl AnnouncePacket {
 
 #[derive(Debug, Error)]
 pub enum AnnounceVerifyError {
-    #[error("публичный ключ невалиден (нельзя восстановить Ed25519/X25519)")]
+    #[error("public key invalid (Ed25519/X25519 cannot be recovered)")]
     InvalidPublicKey,
-    #[error("подпись announce невалидна")]
+    #[error("announce signature invalid")]
     BadSignature,
-    #[error("destination_hash не совпадает с адресом, вычисленным из core-ключей визитки и известного ML-DSA-ключа пира (S8c)")]
+    #[error("destination_hash does not match the address computed from the card's core keys and the peer's known ML-DSA key (S8c)")]
     DestinationMismatch,
 }
 
@@ -452,7 +452,7 @@ mod tests {
         let rh = make_random_hash(0x11);
         let bytes = AnnouncePacket::build(&id, &dest, rh, b"").to_bytes();
 
-        assert_eq!(bytes.len(), 175, "слим-announce обязан быть 175 Б");
+        assert_eq!(bytes.len(), 175, "slim announce must be 175 B");
         assert_eq!(bytes.len(), MIN_ANNOUNCE_LEN);
 
         let mut at = 0usize;
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(&bytes[at..at + RANDOM_HASH_LEN], &rh[..]);
         at += RANDOM_HASH_LEN;
         at += SIGNATURE_LEN;
-        assert_eq!(at, 175, "после подписи буфер обязан кончиться");
+        assert_eq!(at, 175, "buffer must be exhausted after the signature");
     }
 
     #[test]
@@ -482,15 +482,15 @@ mod tests {
 
         // An unknown peer: the signature checks out, the identity comes back core-only —
         // no address is computed from it, and this is visible in the type.
-        let verified = announce.verify(None).expect("должен валидироваться");
+        let verified = announce.verify(None).expect("must be validated");
         assert!(!verified.is_pq_bound());
         assert_eq!(verified.to_bytes(), id.public().to_bytes());
 
         // A known peer: the address is recomputed and matches.
         let bound = announce
             .verify(Some(&id.mldsa_public_bytes()))
-            .expect("адрес обязан сойтись у известного пира");
-        assert!(!bound.is_pq_bound(), "визитка ключей не добавляет");
+            .expect("address must match for a known peer");
+        assert!(!bound.is_pq_bound(), "the key card adds nothing");
     }
 
     #[test]
@@ -606,7 +606,7 @@ mod tests {
         // The signature stays valid — it does not cover the context.
         let verified = parsed
             .verify(Some(&id.mldsa_public_bytes()))
-            .expect("path-response announce должен валидироваться");
+            .expect("path-response announce must be validated");
         assert_eq!(verified.to_bytes(), id.public().to_bytes());
     }
 
@@ -619,7 +619,7 @@ mod tests {
     fn from_bytes_accepts_app_data_at_cap_and_rejects_one_byte_over() {
         assert_eq!(
             MAX_APP_DATA_LEN, 512,
-            "потолок сменился — обнови числа ниже"
+            "the ceiling changed — update the numbers below"
         );
 
         let id = PrivateIdentity::generate();
@@ -632,8 +632,8 @@ mod tests {
             &vec![0xAB; MAX_APP_DATA_LEN],
         )
         .to_bytes();
-        assert_eq!(at_cap.len(), 687, "175 Б визитки + 512 Б app_data");
-        let parsed = AnnouncePacket::from_bytes(&at_cap).expect("ровно потолок обязан пройти");
+        assert_eq!(at_cap.len(), 687, "175 B card + 512 B app_data");
+        let parsed = AnnouncePacket::from_bytes(&at_cap).expect("exactly the ceiling must pass");
         assert_eq!(parsed.app_data.len(), MAX_APP_DATA_LEN);
         // The signature covers app_data — an accepted card must remain valid.
         assert!(parsed.verify(Some(&id.mldsa_public_bytes())).is_ok());
@@ -647,7 +647,7 @@ mod tests {
         .to_bytes();
         let err = AnnouncePacket::from_bytes(&over).unwrap_err();
         let AnnounceParseError::AppDataTooLong { got, max } = err else {
-            panic!("отказ обязан назвать причину, получено: {err}");
+            panic!("refusal must name the reason, got: {err}");
         };
         assert_eq!(got, 513);
         assert_eq!(max, 512);
@@ -671,9 +671,9 @@ mod tests {
         announce.transport_id = Some([0x33; ADDRESS_LEN]);
 
         let bytes = announce.to_bytes();
-        assert_eq!(bytes.len(), 711, "199 Б визитки с transport_id + 512 Б");
+        assert_eq!(bytes.len(), 711, "199 B card with transport_id + 512 B");
         assert_eq!(bytes.len(), MIN_ANNOUNCE_LEN_HEADER2 + MAX_APP_DATA_LEN);
-        let parsed = AnnouncePacket::from_bytes(&bytes).expect("HEADER_2 на потолке проходит");
+        let parsed = AnnouncePacket::from_bytes(&bytes).expect("HEADER_2 at the ceiling passes");
         assert_eq!(parsed.app_data.len(), MAX_APP_DATA_LEN);
         assert_eq!(parsed.transport_id, Some([0x33; ADDRESS_LEN]));
     }
@@ -697,11 +697,11 @@ mod tests {
             &vec![0x00; TRANSPORT_DE_FACTO_APP_DATA],
         )
         .to_bytes();
-        assert_eq!(flood.len(), 64 * 1024, "столько пролезало в read-буфер");
+        assert_eq!(flood.len(), 64 * 1024, "this much fit into the read buffer");
 
         let err = AnnouncePacket::from_bytes(&flood).unwrap_err();
         let AnnounceParseError::AppDataTooLong { got, max } = err else {
-            panic!("64 КиБ обязаны быть отвергнуты по имени, получено: {err}");
+            panic!("64 KiB must be rejected by name, got: {err}");
         };
         assert_eq!(got, TRANSPORT_DE_FACTO_APP_DATA);
         assert_eq!(max, MAX_APP_DATA_LEN);
@@ -725,10 +725,10 @@ mod tests {
         )
         .to_bytes();
 
-        assert_eq!(bytes.len(), 187, "визитка после слима A5");
-        let parsed = AnnouncePacket::from_bytes(&bytes).expect("своя визитка обязана проходить");
+        assert_eq!(bytes.len(), 187, "card after slim A5");
+        let parsed = AnnouncePacket::from_bytes(&bytes).expect("own card must pass");
         assert_eq!(parsed.app_data.len(), OUR_APP_DATA_LEN);
-        assert_eq!(MAX_APP_DATA_LEN / OUR_APP_DATA_LEN, 42, "запас потолка");
+        assert_eq!(MAX_APP_DATA_LEN / OUR_APP_DATA_LEN, 42, "ceiling headroom");
     }
 
     #[test]

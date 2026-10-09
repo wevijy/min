@@ -157,7 +157,12 @@ mod tests {
                 continue;
             }
             let parsed = PacketFlags::unpack(byte);
-            assert_eq!(parsed.pack(), byte, "byte 0x{:02x} не roundtrip'ит", byte);
+            assert_eq!(
+                parsed.pack(),
+                byte,
+                "byte 0x{:02x} does not roundtrip",
+                byte
+            );
         }
     }
 }

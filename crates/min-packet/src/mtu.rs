@@ -122,7 +122,7 @@ const _: () = assert!(MTU > HEADER_MAXSIZE_LINK + IFAC_MIN_SIZE + LINK_ENVELOPE_
 /// The packet does not fit the budget. An analogue of RNS's
 /// `IOError("Packet size ... exceeds MTU ...")` (`Packet.py:236`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("пакет {len} Б превышает бюджет {max} Б")]
+#[error("packet {len} B exceeds the budget {max} B")]
 pub struct OversizeError {
     /// The actual length of the wire buffer.
     pub len: usize,
@@ -168,8 +168,8 @@ mod tests {
     /// survived the `ADDRESS_LEN` 16 → 24 migration silently.
     #[test]
     fn budget_numbers_of_today() {
-        assert_eq!(ADDRESS_LEN, 24, "адрес сменил ширину — пересчитай ниже");
-        assert_eq!(LINK_ID_LEN, 16, "link_id сменил ширину — пересчитай ниже");
+        assert_eq!(ADDRESS_LEN, 24, "address changed width — recompute below");
+        assert_eq!(LINK_ID_LEN, 16, "link_id changed width — recompute below");
         assert_eq!(MTU, 500);
         assert_eq!(HEADER_MINSIZE_SINGLE, 27);
         assert_eq!(HEADER_MAXSIZE_SINGLE, 51);

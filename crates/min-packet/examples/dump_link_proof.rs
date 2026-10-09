@@ -27,11 +27,11 @@ use min_packet::link::{
 };
 
 fn parse_hex_array<const N: usize>(s: &str, label: &str) -> [u8; N] {
-    let bytes = hex::decode(s).unwrap_or_else(|e| panic!("{label} не hex: {e}"));
+    let bytes = hex::decode(s).unwrap_or_else(|e| panic!("{label} is not hex: {e}"));
     assert_eq!(
         bytes.len(),
         N,
-        "{label} должен быть {N} байт ({} hex chars), получено {} байт",
+        "{label} must be {N} bytes ({} hex chars), got {} bytes",
         N * 2,
         bytes.len()
     );
@@ -71,7 +71,7 @@ fn main() {
                 responder_identity_seed = Some(args[i + 1].clone());
                 i += 2;
             }
-            other => panic!("неизвестный аргумент {other}"),
+            other => panic!("unknown argument {other}"),
         }
     }
 
