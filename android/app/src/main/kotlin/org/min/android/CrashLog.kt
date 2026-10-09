@@ -7,16 +7,16 @@ import java.io.PrintWriter
 import java.io.StringWriter
 
 /**
- * PROD-OBS-CRASH: ловит необработанные исключения Kotlin и дописывает
- * stacktrace в ротируемый файл `filesDir/logs/crash.log`, затем делегирует
- * прежнему default-handler'у (системный диалог/рестарт сохраняются).
+ * PROD-OBS-CRASH: catches unhandled Kotlin exceptions and appends the
+ * stacktrace to a rotating file `filesDir/logs/crash.log`, then delegates to
+ * the previous default handler (the system dialog / restart are preserved).
  *
- * Зачем: в release-сборке Timber дерево не сажается (privacy — ноль логов
- * в logcat), поэтому Kotlin-краши в проде недиагностируемы. Rust logcat-мост
- * (`paranoid_android`) покрывает только нативную сторону ⇒ асимметрия. Этот
- * файл закрывает Kotlin-половину: лог переживает рестарт и шарится из «О
- * приложении». Stacktrace'ы секретов не содержат (аудит: секреты в логи не
- * текут).
+ * Why: in the release build Timber does not get planted (privacy — zero logs
+ * in logcat), so Kotlin crashes in production are undiagnosable. The Rust logcat bridge
+ * (`paranoid_android`) covers only the native side ⇒ an asymmetry. This
+ * file closes the Kotlin half: the log survives a restart and is shared from "About
+ * the app". Stacktraces contain no secrets (audit: secrets do not leak into
+ * logs).
  */
 object CrashLog {
     private const val DIR = "logs"
@@ -24,14 +24,14 @@ object CrashLog {
     private const val ROTATED = "crash.1.log"
     private const val MAX_BYTES = 256L * 1024
 
-    /** Файл текущего лога (под filesDir — переживает рестарт, не виден file-manager'ам). */
+    /** The current log file (under filesDir — survives restarts, not visible to file managers). */
     fun logFile(context: Context): File =
         File(File(context.filesDir, DIR).apply { mkdirs() }, FILE)
 
     /**
-     * Установить глобальный uncaught-handler. Зовётся однажды из
-     * [MinApp.onCreate]. Цепляется к прежнему handler'у, чтобы не сломать
-     * системную обработку краша (дамп ANR/Play-vitals остаётся).
+     * Install the global uncaught handler. Called once from
+     * [MinApp.onCreate]. Chains to the previous handler so as not to break
+     * the system crash handling (the ANR / Play vitals dump remains).
      */
     fun install(context: Context) {
         val appContext = context.applicationContext
@@ -42,7 +42,7 @@ object CrashLog {
         }
     }
 
-    /** Дописать блок stacktrace; ротация при превышении [MAX_BYTES]. */
+    /** Append a stacktrace block; rotate when [MAX_BYTES] is exceeded. */
     private fun append(context: Context, thread: Thread, throwable: Throwable) {
         val file = logFile(context)
         if (file.length() > MAX_BYTES) {

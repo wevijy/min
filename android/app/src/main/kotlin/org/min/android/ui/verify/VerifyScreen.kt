@@ -42,17 +42,17 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * MSGR-VERIFY: экран сверки безопасности с контактом.
+ * MSGR-VERIFY: the safety verification screen with a contact.
  *
- * Показывает safety-number (детерминирован из пары dest-hash, симметричен —
- * у собеседника тот же) и собственный contact-QR. Сценарии (advisor):
- *  - **Личная встреча:** собеседник сканирует QR → авто-verified (UX-C
- *    scan-флоу, slice 2c) — повторная ручная сверка номера не нужна.
- *  - **Untrusted-канал** (текст/на слух): сверить число голосом/глазами,
- *    совпало ⇒ нет MITM ⇒ вручную «Отметить проверенным».
+ * Shows the safety number (derived from the pair of dest-hashes, symmetric —
+ * the counterpart has the same one) and our own contact QR. Scenarios (advisor):
+ *  - **In person:** the counterpart scans the QR → auto-verified (UX-C
+ *    scan flow, slice 2c) — no repeat manual number check is needed.
+ *  - **Untrusted channel** (text/by ear): compare the number by voice or by eye,
+ *    if it matches ⇒ no MITM ⇒ manually tap "Mark as verified".
  *
- * Крипто здоровó и без этого (announce enforce-ит dest-hash↔pubkey); экран
- * закрывает доверенность канала доставки dest-hash + human-сравниваемость.
+ * The crypto is sound even without this (announce enforces dest-hash↔pubkey); the screen
+ * covers trust in the delivery channel for dest-hash + human-comparable display.
  */
 @Composable
 fun VerifyScreen(
@@ -154,7 +154,7 @@ fun VerifyScreen(
     }
 }
 
-/** Деривация номера безопасна к некорректному hash (UI не должен падать). */
+/** Deriving the number is safe against an invalid hash (the UI must not crash). */
 @Composable
 private fun rememberSafetyNumber(ownHashHex: String, peerHashHex: String): String? =
     androidx.compose.runtime.remember(ownHashHex, peerHashHex) {

@@ -5,17 +5,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Единица 11 цикла `min-v1-e2e`, ЗАМЕР порядка ленты. Три руки на ОДНОЙ
- * сцене из пяти чатов; печать позиций уходит в лог гейта, чтобы числа в
- * отчёте не пересказывались, а читались.
+ * Unit 11 of the `min-v1-e2e` cycle, a MEASUREMENT of the feed order. Three arms on ONE
+ * scene of five chats; the position printout goes into the gate log, so that the numbers in
+ * the report are read rather than retold.
  *
- * Рука «до» — дословно та строка, что стояла в `NodeViewModel`
- * (`sortedByDescending { it.lastActivityMs }`) до единицы 11. Она здесь не
- * для красоты: без неё «стало лучше» неотличимо от «всегда так было».
+ * The "before" arm — verbatim the line that stood in `NodeViewModel`
+ * (`sortedByDescending { it.lastActivityMs }`) before unit 11. It is here not for
+ * beauty: without it, "it got better" is indistinguishable from "it was always so".
  */
 class FeedOrderTest {
 
-    /** Сцена: пять чатов трёх типов, «Мама» — самый давний. */
+    /** Scene: five chats of three types, "Mama" is the oldest. */
     private fun scene(pinnedKeys: Set<String> = emptySet()): List<FeedItem> = listOf(
         FeedItem.Direct("aa11", "Аня", "", 5_000L, 0, FeedItem.directKey("aa11") in pinnedKeys),
         FeedItem.Group("bb22", "Соседи", "", 4_000L, 0, FeedItem.groupKey("bb22") in pinnedKeys),
@@ -24,7 +24,7 @@ class FeedOrderTest {
         FeedItem.Direct("ee55", "Мама", "", 1_000L, 0, FeedItem.directKey("ee55") in pinnedKeys),
     )
 
-    /** Рука «до»: строка агрегатора до единицы 11, скопированная дословно. */
+    /** The "before" arm: the aggregator line before unit 11, copied verbatim. */
     private fun beforeArm(items: List<FeedItem>): List<FeedItem> =
         items.sortedByDescending { it.lastActivityMs }
 
@@ -48,7 +48,7 @@ class FeedOrderTest {
 
     @Test
     fun without_pins_order_is_byte_for_byte_the_before_arm() {
-        // Контроль: механизм не трогает того, кто им не пользуется.
+        // Control: the mechanism does not touch whoever does not use it.
         val items = scene()
         val ordered = items.orderedForFeed()
         println("[единица 11] рука=после,ничего-не-закреплено pos(Мама)=${positionOf(ordered, "Мама")}")

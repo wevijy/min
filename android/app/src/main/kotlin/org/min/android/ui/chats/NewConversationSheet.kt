@@ -30,18 +30,18 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * UX-unified: bottom-sheet New-Conversation FAB. Dumb-компонент — три
- * callback'а, никакого state'а. Все три ветки (new chat / new group /
- * new channel) реализованы как переиспользование существующих flow'ов:
+ * UX-unified: bottom-sheet New-Conversation FAB. A dumb component — three
+ * callbacks, no state at all. All three branches (new chat / new group /
+ * new channel) are implemented by reusing the existing flows:
  *
- *  - `onNewChat` — открыть `NewChatDialog` в host'е (паттерн уже есть в
+ *  - `onNewChat` — open `NewChatDialog` in the host (the pattern already exists in
  *    `ChatListScreen.showNewChat`).
- *  - `onNewGroup` — навигировать на `Routes.GROUPS` (там FAB →
+ *  - `onNewGroup` — navigate to `Routes.GROUPS` (there the FAB →
  *    `CreateGroupDialog`).
- *  - `onNewChannel` — навигировать на `Routes.ROSTERS` (там FAB →
+ *  - `onNewChannel` — navigate to `Routes.ROSTERS` (there the FAB →
  *    `CreateRosterDialog`).
  *
- * Доп. тап «на роутер» — честный tradeoff против дублирования диалогов.
+ * The extra tap "to the router" is an honest tradeoff against duplicating dialogs.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

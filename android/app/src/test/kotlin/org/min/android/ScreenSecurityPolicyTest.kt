@@ -9,15 +9,15 @@ import org.junit.Test
 /**
  * `APPLOCK-DOES-NOT-BLANK-RECENTS-SNAPSHOT`.
  *
- * Прежняя формула была `selfBlock || extraSecure` — замок в неё не входил, и
- * последний экран висел в «Недавних» до гейта. Здесь зафиксировано, что
- * замок закрывает снимок задачи на ОБОИХ API-ветках, и что цена (запрет
- * собственных скриншотов) платится только там, где иначе никак.
+ * The earlier formula was `selfBlock || extraSecure` — the lock was not part of it, and
+ * the last screen hung in "Recents" before the gate. Here it is recorded that
+ * the lock covers the task snapshot on BOTH API branches, and that the cost (banning
+ * one's own screenshots) is paid only where there is no other way.
  */
 class ScreenSecurityPolicyTest {
 
     private val api33 = 33
-    private val api29 = 29 // minSdk проекта
+    private val api29 = 29 // project minSdk
 
     @Test
     fun default_state_leaves_both_levers_off() {
@@ -29,8 +29,8 @@ class ScreenSecurityPolicyTest {
 
     @Test
     fun app_lock_blanks_the_task_snapshot_on_api33() {
-        // Именно эта комбинация и была дырой: замок включён, тоггл self-block
-        // выключен по умолчанию ⇒ раньше снимок разрешался.
+        // This very combination was the hole: the lock is on, the self-block toggle
+        // is off by default ⇒ before, the snapshot was allowed.
         val p = ScreenSecurityPolicy.decide(
             selfBlock = false, extraSecure = false, appLockEnabled = true, sdkInt = api33,
         )
@@ -66,7 +66,7 @@ class ScreenSecurityPolicyTest {
 
     @Test
     fun no_combination_ever_allows_a_snapshot_while_the_lock_is_on() {
-        // Перечисляющая проверка, а не пример: счётчик рассмотренного = 8.
+        // Enumerating check, not an example: the counter of cases considered = 8.
         var considered = 0
         for (self in listOf(false, true)) {
             for (extra in listOf(false, true)) {

@@ -2,23 +2,23 @@
 package org.min.android
 
 /**
- * Нормализатор LXMF destination-hash, введённого пользователем при старте
- * нового чата. Принимает как «сырой» hex, так и формат, который показывает
- * `IdentityScreen` (сгруппированный по 4 с пробелами), и опциональный
- * префикс `0x` — частые артефакты копипаста.
+ * Normalizer of the LXMF destination hash entered by the user when starting
+ * a new chat. Accepts both a "raw" hex and the format shown by
+ * `IdentityScreen` (grouped by 4 with spaces), and an optional
+ * `0x` prefix — common copy-paste artifacts.
  *
- * Каноника: ширина адреса берётся из [AddressWidth] (произведена от Rust
- * `min-identity::ADDRESS_LEN`), НЕ литералом — WIDTH-DRIFT S1: здесь стояло
- * 32 (16 байт) и после расширения адреса до 24 байт `normalize` возвращал
- * `null` на любом настоящем адресе, роняя скан контакт-QR, скан QR-инвайта и
- * ручной ввод адреса. Любая внутренняя/внешняя whitespace вырезается.
+ * Canonical: the address width is taken from [AddressWidth] (derived from Rust
+ * `min-identity::ADDRESS_LEN`), NOT a literal — WIDTH-DRIFT S1: this used to hold
+ * 32 (16 bytes), and after the address was widened to 24 bytes `normalize` returned
+ * `null` for any real address, breaking the contact-QR scan, the invite-QR scan and
+ * manual address entry. Any internal/external whitespace is stripped.
  *
- * @return lowercase-hex ширины [AddressWidth.HEX_CHARS], либо `null` если
- *   вход невалиден.
+ * @return lowercase hex of width [AddressWidth.HEX_CHARS], or `null` if
+ *   the input is invalid.
  */
 object ContactHash {
 
-    /** Ширина адреса в hex-символах (= `ADDRESS_LEN` × 2). */
+    /** Address width in hex characters (= `ADDRESS_LEN` × 2). */
     val HEX_LEN: Int = AddressWidth.HEX_CHARS
 
     fun normalize(raw: String): String? {
