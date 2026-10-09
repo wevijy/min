@@ -1,39 +1,39 @@
-# `PROP-PEER-SYNC-ABSENT`, слой 3 — сцена приёмки синка между нодами-
-# хранилищами (`PROP-PEER-SYNC`, прибор — `PROP-PEER-SYNC-
+# `PROP-PEER-SYNC-ABSENT`, layer 3 — the acceptance scene for sync between the
+# storage nodes (`PROP-PEER-SYNC`, the instrument — `PROP-PEER-SYNC-
 # INSTRUMENT`).
 #
-# Сцена: S(0) — A(1) — B(2) — R(3), линия. A и B — propagation-ноды и пиры
-# друг друга; S — клиент A, R — клиент B. Relay'ев нет (`node_config.relay`
-# пуст), поэтому announce R до A и S не доходит, а announce S — до B и R:
-# транспортного пути S↔R не существует НИ В ОДИН момент прогона, и A не может
-# пушнуть R по его announce. Единственный мост S→R — пировый хоп A→B. На том же
-# свойстве держится контрфакт `propagation_offline.toml`.
+# Scene: S(0) — A(1) — B(2) — R(3), a line. A and B are propagation nodes and peers
+# of each other; S is a client of A, R is a client of B. There are no relays (`node_config.relay`
+# is empty), so the announce of R does not reach A and S, and the announce of S does not reach B and R:
+# there is no transport path S↔R at ANY moment of the run, and A cannot push
+# R over its announce. The only bridge S→R is the peer hop A→B. The same
+# property underpins the counterfactual `propagation_offline.toml`.
 #
-# Ход (виртуальное время): t≈5 с S шлёт РОВНО одно сообщение R (period_ms >
-# duration_ms); сессия к R не встаёт (пути нет); t≈35 с истекает
-# `SECURE_SEND_ESTABLISH_TTL` → S запечатывает офлайн-конверт и заливает его на
-# A (Link+Resource). Дальше — только слой 3: A толкает конверт B тем же плечом
-# заливки (решение F9, 2026-09-19), B отдаёт его R по announce R либо по
-# авто-синку R.
+# Course (virtual time): at t≈5 s S sends EXACTLY one message to R (period_ms >
+# duration_ms); the session to R does not come up (no path); at t≈35 s the
+# `SECURE_SEND_ESTABLISH_TTL` expires → S seals an offline envelope and uploads it to
+# A (Link+Resource). From here on — only layer 3: A pushes the envelope to B over the same arm
+# upload arm (decision F9, 2026-09-19), and B hands it to R on R's announce or on
+# R's auto-sync.
 #
-# ⚠️ Отклонение от плана §3.3: там `workload.kind = "none"` и действие `send`.
-# Но при `workload = none` харнес e2e-отчёта не строит вовсе (`harness.rs`,
-# ветка `Workload::None` — `e2e = None`), и `e2e.delivered` в кампании не
-# появился бы. Поэтому одна отправка сделана так же, как в
-# `propagation_offline.toml`: `uniform` с периодом длиннее окна.
+# ⚠️ Deviation from plan §3.3: there `workload.kind = "none"` and action `send`.
+# But with `workload = none` the e2e report harness is not built at all (`harness.rs`,
+# the `Workload::None` branch — `e2e = None`), and `e2e.delivered` would not
+# appear in the campaign. So the single send is done the same way as in
+# `propagation_offline.toml`: `uniform` with a period longer than the window.
 #
-# Руки — рычаги `--set` на этом же файле:
-#   основная      — как есть (`peering = "mutual"`);
-#   контрфакт     — `--set propagation.peering=off`: пиров нет ни у кого;
-#   односторонняя — `--set propagation.peering=one_sided`: A знает B, B не
-#                   знает A. При пуше (F9) B принимает заливку A как клиентскую,
-#                   если штамп проходит цену B (F2): в симуляторе цена
-#                   принудительно 0 у всех (`harness.rs`, `PKT-F10b`);
-#   с потерями    — `--set link.loss_p=0.05`.
-# Пиры через транзитный узел — отдельная сцена `prop_peer_sync_transit.toml`
-# (топология рычагом-скаляром не меняется).
+# Arms — levers `--set` on this same file:
+#   main           — as is (`peering = "mutual"`);
+#   counterfactual — `--set propagation.peering=off`: there are no peers for anyone;
+#   one-sided      — `--set propagation.peering=one_sided`: A knows B, B does not
+#                    knows A. On push (F9) B accepts A's upload as a client one,
+#                    if the stamp passes B's price (F2): in the simulator the price
+#                    is forced to 0 for everyone (`harness.rs`, `PKT-F10b`);
+#   with losses    — `--set link.loss_p=0.05`.
+# Peers through a transit node — a separate scene `prop_peer_sync_transit.toml`
+# (the topology is not changed by a scalar lever).
 #
-# Пред-регистрация и базовый прогон до слоя 3 —
+# Pre-registration and the baseline run before layer 3 —
 # `docs/prereg_prop_peer_sync_baseline_2026-09-19.txt`.
 schema_version = 1
 name = "prop_peer_sync"
@@ -46,14 +46,14 @@ kind = "line"
 
 [link]
 preset = "tcp_lan"
-# Рычаг руки «с потерями»; ноль записан явно, чтобы рука читалась из файла.
+# Lever of the "with losses" arm; zero is written explicitly so the arm can be read from the file.
 loss_p = 0.0
 
 [workload]
 kind = "uniform"
-# Успеть услышать визитки нод (интервал 2 с) до отправки.
+# Long enough to hear the nodes' business cards (interval 2 s) before sending.
 warmup_ms = 5000
-# Больше окна ⇒ отправка ровно одна, в начале окна (t≈5 с).
+# Longer than the window ⇒ exactly one send, at the start of the window (t≈5 s).
 period_ms = 310000
 payload_bytes = 128
 pairs = "fixed"
@@ -74,7 +74,7 @@ clients = [3]
 peers = [1]
 
 [node_config]
-# relay намеренно пуст: A и B — ноды-хранилища, а не транспортные relay.
+# relay is deliberately empty: A and B are storage nodes, not transport relays.
 self_announce_interval_secs = 2
-# Пре-ключ адресата у S и SEC-5 у R — ровно как в `propagation_offline.toml`.
+# The recipient pre-key at S and SEC-5 at R — exactly as in `propagation_offline.toml`.
 known_peers = [[0, 3], [3, 0]]

@@ -1,44 +1,44 @@
-# SIM-CAMPAIGN-1 Q2: жизнеспособность secure 1-1 на BLE-классе линка.
-# Длинный warmup: establishment должен пережить потерю announce'ов.
+# SIM-CAMPAIGN-1 Q2: viability of secure 1-1 on a BLE-class link.
+# Long warmup: establishment must survive the loss of announces.
 #
-# A5/A7: посылка сменилась. Раньше узким местом была визитка (~5428 Б ≈ 31
-# фрагмент по 180 Б ⇒ p_pkt ≈ 0.47 при p_frag = 0.02) — теперь она 187 Б = 2
-# фрагмента. Узкое место переехало на первый контакт: подтяжка PQ-бандла,
-# 6.9 КБ Resource'ом. Замер SIM-FIND-13 на этом сценарии: без потерь — ровно
-# ОДНА передача бандла в каждую сторону; при p_frag = 0.02 — 11 передач за
-# 180 с (TTL подтяжки 30 с, резюма нет, почти собранные 7 КБ выбрасываются).
-# ЧИСЛО ПЕРЕДАЧ — замер; сопровождавшие его «p50 = 34 мс / 30 с» сняты как
-# непубликуемые, см. блок ниже.
+# A5/A7: the premise has changed. Previously the bottleneck was the business card (~5428 B ≈ 31
+# fragments of 180 B ⇒ p_pkt ≈ 0.47 at p_frag = 0.02) — now it is 187 B = 2
+# fragments. The bottleneck moved to the first contact: pulling the PQ bundle,
+# 6.9 KB as a Resource. The SIM-FIND-13 measurement on this scene: without losses — exactly
+# ONE transmission of the bundle in each direction; at p_frag = 0.02 — 11 transmissions in
+# 180 s (pull TTL 30 s, no resume, the nearly assembled 7 KB is discarded).
+# THE NUMBER OF TRANSMISSIONS is a measurement; the accompanying "p50 = 34 ms / 30 s" were removed as
+# unpublishable, see the block below.
 #
-# ⚠️ КОЛОНКИ p50/p95 НИЖЕ НЕ ПЕРЕПУБЛИКОВЫВАТЬ (`SIM-GATE-LOAD-SENSITIVITY`,
-# 2026-08-06). Все они кратны 30 с + p50 — это не «задержка», а СЧЁТЧИК стен
-# `PQ_BUNDLE_PULL_TTL`, умноженный на 30 с и записанный в миллисекундах
-# (30034 = одна стена, 115034 ≈ четыре, 35034 ≈ одна). На соседней сцене
-# (`ble_crowd`, 132 прогона) показано, что этот счётчик при ФИКСИРОВАННОМ
-# seed'е гуляет на единицы — прогон не байт-детерминирован (`SIM-DET-RNG`),
-# — то есть перцентиль перепрыгивает через целую стену от прогона к прогону.
-# Колонка «попыток подтяжки» в той же таблице — та же величина, но без
-# умножения на стену: публиковать надо её. Дельта S3 (4 → 2 попытки, 2 → 0
-# смертей на передаче) на счётчиках устояла; в задержках её пере-снять не на
-# чем, эта сцена в замер 2026-08-06 не входила.
+# ⚠️ THE p50/p95 COLUMNS BELOW MUST NOT BE REPUBLISHED (`SIM-GATE-LOAD-SENSITIVITY`,
+# 2026-08-06). All of them are multiples of 30 s + p50 — these are not a "latency" but the COUNTER of
+# wall hits of `PQ_BUNDLE_PULL_TTL`, multiplied by 30 s and recorded in milliseconds
+# (30034 = one wall, 115034 ≈ four, 35034 ≈ one). On a neighbouring scene
+# (`ble_crowd`, 132 runs) it was shown that this counter, at a FIXED
+# seed, drifts by units — the run is not byte-deterministic (`SIM-DET-RNG`),
+# — that is, the percentile jumps across a whole wall from run to run.
+# The "pull attempts" column in the same table is the same quantity, but without the
+# multiplication by the wall: it is that one that must be published. The S3 delta (4 → 2 attempts, 2 → 0
+# deaths per transfer) held on the counters; there is nothing to re-measure it on in latencies,
+# this scene was not part of the 2026-08-06 measurement.
 #
-# --- SIM-FIND-13-S3 2026-07-30: ЭТО ЛЕЧИТСЯ, И РЕЗЮМ ДЛЯ ЭТОГО НЕ НУЖЕН ---
-# Замер p_frag=0.02 на 5 seed'ах (9..13), медианы:
+# --- SIM-FIND-13-S3 2026-07-30: THIS IS CURED, AND A RESUME IS NOT NEEDED FOR IT ---
+# Measurement at p_frag=0.02 over 5 seeds (9..13), medians:
 #
-#  правка                                p50      p95     попыток  смертей
-#                                                        подтяжки  на передаче
-#  без правок S3                      30034 мс 115034 мс     4         2
-#  + повтор ADV + повтор запроса          34 мс  85034 мс     3         1
-#  + TTL по прогрессу (все три)           34 мс  35034 мс     2         0
+#  fix                                   p50      p95     pull     deaths
+#                                                        attempts  per transfer
+#  without S3 fixes                   30034 ms 115034 ms     4         2
+#  + ADV repeat + request repeat         34 ms  85034 ms     3         1
+#  + progress-based TTL (all three)      34 ms  35034 ms     2         0
 #
-# Два — это МИНИМУМ (по одной подтяжке в каждую сторону), то есть первый
-# контакт доходит с первой попытки. Достаточно было не убивать передачу,
-# которая идёт: TTL считается от последнего пришедшего байта, а не от начала.
-# Причины прежних 4 попыток: запрос бандла (26 Б) и advertisement Resource'а
-# были одноразовыми, а стена TTL 30 с рубила живую передачу на ~34%
-# собранности (`SIM-FIND-13-S3`).
+# Two is the MINIMUM (one pull in each direction): the first contact arrives on its first attempt.
+# It was enough not to kill the transfer that is under way,
+# the TTL being counted from the last byte received rather than from the start.
+# Reasons for the earlier 4 attempts: the bundle request (26 B) and the Resource advertisement
+# were one-shot, and the 30 s TTL wall cut a live transfer at ~34% of
+# assembly (`SIM-FIND-13-S3`).
 # Sweep: --set link.p_frag=0.005…0.05 --set link.frag_payload=180
-#        (frag_payload ОБЯЗАТЕЛЕН вместе с p_frag) × --set seed=9,10,11.
+#        (frag_payload IS REQUIRED together with p_frag) × --set seed=9,10,11.
 schema_version = 1
 name = "ble_secure_1_1"
 seed = 9
@@ -51,15 +51,15 @@ kind = "direct"
 [link]
 preset = "ble"
 
-# `SIM-RADIO-WITHOUT-MEDIUM` (2026-08-02). Секции здесь не было, и это задевало
-# главный результат сцены: числа `SIM-FIND-13-S4` («первый контакт p95 35.0 →
-# 5.3 с, ×6.6» — headline СНЯТ 2026-08-06, см. блок про стены TTL в шапке:
-# 35.0 с это «одна стена», 5.3 с — «ни одной», и переход между ними
-# перцентиль делает и без всякой правки) снимались тут же, а деление бандла
-# экономит именно ЭФИР — при
-# бесконечном канале экономить было нечего. Раннер предупреждал об этом на
-# каждом прогоне в stderr; замеры снимались со stdout.
-# Числа до 2026-08-02 с нынешними НЕ сопоставимы.
+# `SIM-RADIO-WITHOUT-MEDIUM` (2026-08-02). There was no section here, and this affected
+# the scene's main result: the numbers of `SIM-FIND-13-S4` ("first contact p95 35.0 →
+# 5.3 s, ×6.6" — the headline was WITHDRAWN 2026-08-06, see the TTL-wall block in the header:
+# 35.0 s is "one wall", 5.3 s is "none", and the percentile makes the transition between them
+# without any change either) were recorded right here, and bundle splitting saves
+# precisely AIR — with an
+# infinite channel there was nothing to save. The runner warned about this on
+# every run in stderr; the measurements were taken from stdout.
+# Numbers before 2026-08-02 are NOT comparable with current ones.
 [medium]
 preset = "ble"
 

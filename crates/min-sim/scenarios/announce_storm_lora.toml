@@ -1,18 +1,18 @@
-# SIM-CAMPAIGN-1 Q4: announce-шторм на LoRa-классе линка — узкая полоса.
-# Вопрос: offered utilization радиоканала vs N при редком announce (240 s).
+# SIM-CAMPAIGN-1 Q4: announce storm on a LoRa-class link — narrow band.
+# Question: offered utilization of the radio channel vs N at a rare announce (240 s).
 # Sweep: --set nodes=5,10,20.
 #
-# --- ПОПРАВКА 2026-08-02 (`SIM-RADIO-WITHOUT-MEDIUM`) ---
-# Сценарий задавал вопрос про ЁМКОСТЬ канала, не имея секции `[medium]`, то
-# есть на модели с БЕСКОНЕЧНЫМ эфиром: ни airtime, ни CSMA, ни очереди
-# передатчика. Ответить на свой вопрос он не мог физически, и раннер печатал
-# об этом предупреждение на каждом прогоне — в stderr, куда никто не смотрел.
-# Секция добавлена; числа до 2026-08-02 с нынешними НЕ сопоставимы.
+# --- AMENDMENT 2026-08-02 (`SIM-RADIO-WITHOUT-MEDIUM`) ---
+# The scenario asked about the CAPACITY of the channel without a `[medium]` section, that
+# is, on a model with an INFINITE medium: no airtime, no CSMA, no transmitter
+# queue. It could not physically answer its own question, and the runner printed
+# a warning about this on every run — to stderr, where nobody looked.
+# The section was added; numbers before 2026-08-02 are NOT comparable with current ones.
 #
-# Вторая поправка, к посылке: «PQ-announce ~5.4KB» не существует с
-# `ANNOUNCE-A5` — визитка 187 Б. Прежний вывод `SIM-FIND-7` («LoRa мёртв
-# полностью») снимался на 5.4-килобайтном announce И на бесконечном эфире,
-# то есть дважды не про сегодняшнюю систему.
+# Second amendment, to the premise: "PQ-announce ~5.4KB" does not exist with
+# `ANNOUNCE-A5` — the business card is 187 B. The previous conclusion of `SIM-FIND-7` ("LoRa is dead
+# completely") was drawn on a 5.4 KB announce AND on an infinite medium,
+# that is, twice not about today's system.
 schema_version = 1
 name = "announce_storm_lora"
 seed = 42
@@ -25,7 +25,7 @@ kind = "full_mesh"
 [link]
 preset = "lora"
 
-# Без этой секции сцена не отвечает на собственный вопрос (см. шапку).
+# Without this section the scene does not answer its own question (see the header).
 [medium]
 preset = "lora"
 
