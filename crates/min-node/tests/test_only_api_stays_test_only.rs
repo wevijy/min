@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-META-CAP-DEAD-BUILDERS` + `MIN-CRYPTO-GROUP-API-DEAD`: живой
-//! публичный API, которым продакшн не пользуется, обязан оставаться
-//! тест-инструментом — и это должно проверяться, а не подразумеваться.
+//! `GROUP-META-CAP-DEAD-BUILDERS` + `MIN-CRYPTO-GROUP-API-DEAD`: a live
+//! public API that production does not use must remain
+//! a test-only tool — and this must be checked, not assumed.
 //!
 //! The entries used to include `build_mls_welcome` and
 //! `GroupRegistry::handle_welcome`: a Welcome without the creator's anchor and
@@ -15,19 +15,19 @@
 //! call site the test is green; once one appears it fails, and the author of
 //! the change reads why.
 //!
-//! ## Чего этот гейт НЕ ловит, и это надо знать
+//! ## What this gate does NOT catch, and why you need to know
 //!
-//! Тест-код отделяется от продакшн-кода двумя способами: файл целиком
-//! пропускается, если он называется `tests.rs` (такой подключают как
-//! `#[cfg(test)] mod tests;`, и маркера внутри него нет), а в остальных
-//! файлах тестовым считается всё после первого `#[cfg(test)]`. Отсюда две
-//! известные границы: продакшн-функция, дописанная ПОСЛЕ тест-модуля, гейтом
-//! замечена не будет, и продакшн-код, положенный в файл с именем `tests.rs`,
-//! — тоже. Лучше знать границу инструмента, чем считать её нулевой.
+//! Test code is separated from production code in two ways: a whole file
+//! is skipped if it is named `tests.rs` (such a file is included as
+//! `#[cfg(test)] mod tests;`, and it has no marker inside), while in the others
+//! files everything after the first `#[cfg(test)]` counts as test code. Hence two
+//! known limits: a production function appended AFTER the test module will not be
+//! noticed by the gate, nor will production code in a file named `tests.rs`,
+//! either. Better to know the tool's limit than to assume it is zero.
 
 use std::path::{Path, PathBuf};
 
-/// Символы, которые обязаны остаться тест-инструментом, и почему.
+/// Symbols that must remain test-only tools, and why.
 const TEST_ONLY: &[(&str, &str)] = &[
     (
         "seal_group_message",
@@ -91,15 +91,15 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
         } else if path.extension().is_some_and(|x| x == "rs")
             && path.file_name().is_some_and(|f| f != "tests.rs")
         {
-            // `tests.rs` — файл, подключаемый как `#[cfg(test)] mod tests;`,
-            // то есть тестовый ЦЕЛИКОМ. Внутри него маркера `#[cfg(test)]`
-            // нет, поэтому построчное отсечение его не распознаёт.
+            // `tests.rs` — a file included as `#[cfg(test)] mod tests;`,
+            // that is, wholly test code. It contains no `#[cfg(test)]` marker,
+            // so the line-by-line cutoff does not recognize it.
             out.push(path);
         }
     }
 }
 
-/// Продакшн-половина файла: всё до первого `#[cfg(test)]`.
+/// The production half of a file: everything before the first `#[cfg(test)]`.
 fn production_part(text: &str) -> &str {
     match text.find("#[cfg(test)]") {
         Some(i) => &text[..i],
@@ -136,7 +136,7 @@ fn test_only_api_has_no_production_call_sites() {
                 if !line.contains(&call) || line.contains(&definition) {
                     continue;
                 }
-                // Ссылка в комментарии/докстринге — не вызов.
+                // A reference in a comment/doc string is not a call.
                 let code = line.trim_start();
                 if code.starts_with("//") || code.starts_with("///") || code.starts_with("*") {
                     continue;
@@ -160,10 +160,10 @@ fn test_only_api_has_no_production_call_sites() {
     );
 }
 
-/// Контрольная рука: гейт обязан уметь ЛОВИТЬ, а не только зеленеть.
+/// Control arm: the gate must be able to CATCH, not only turn green.
 ///
-/// Без неё «нарушений нет» неотличимо от «сканер ничего не ищет» — ровно тот
-/// класс, в котором ноль без контрольной руки читается как покрытие.
+/// Without it "no violations" is indistinguishable from "the scanner searches for nothing"
+/// — exactly the class in which a zero without a control arm reads as coverage.
 #[test]
 fn the_gate_actually_detects_a_call_site() {
     let sample = "fn caller() {\n    let _ = seal_group_message(&key, &pt);\n}\n\

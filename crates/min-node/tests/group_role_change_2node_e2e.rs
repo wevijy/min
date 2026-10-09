@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 //! GROUP-ROLES S4 gate, re-cut when roles became group state: **send-side `ChangeGroupRole` →
-//! role-registry commit fan-out → apply at the member** через 2 ПОЛНЫХ
-//! `node_loop` поверх loopback-TCP. End-to-end доказательство: owner
-//! промоутит члена, commit нового реестра доезжает, член применяет его через
-//! `V`, и роль, прочитанная `F`, переживает перезапуск.
+//! role-registry commit fan-out → apply at the member** via 2 FULL
+//! `node_loop` over loopback-TCP. End-to-end proof: owner
+//! promotes a member, the commit of the new registry arrives, the member applies it via
+//! `V`, and the role read by `F` survives a restart.
 //!
-//! Сценарий:
+//! Scenario:
 //! 1. Mutual discovery Alice↔Bob.
-//! 2. F4: Alice creates {Bob} → epoch=1, обе стороны в группе; реестр пуст,
-//!    Bob для себя — Member.
+//! 2. F4: Alice creates {Bob} → epoch=1, both sides in the group; the registry is empty,
+//!    Bob's own view: Member.
 //! 3. S4: Alice `ChangeGroupRole{gid, bob_dest, Admin}`.
-//!    - Alice: GroupRoleChanged (self-view, commit смёрджен локально).
-//!    - Alice fan-out'ит commit Bob'у.
-//!    - Bob применяет commit (`V` пропускает запись владельца) →
+//!    - Alice: GroupRoleChanged (self-view, commit merged locally).
+//!    - Alice fans the commit out to Bob.
+//!    - Bob applies the commit (`V` skips the owner's record) →
 //!      GroupRoleChanged.
-//! 4. Asserts (после shutdown, reopen Bob's store + restore registry):
-//!    - Bob role_of(gid, bob_dest) == Admin (роль пережила wire+persist).
+//! 4. Asserts (after shutdown, reopen Bob's store + restore registry):
+//!    - Bob role_of(gid, bob_dest) == Admin (the role survived wire+persist).
 
 use std::time::Duration;
 
@@ -64,8 +64,8 @@ where
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn role_change_2node_loopback_bob_promoted_to_admin() {
     let alice = PrivateIdentity::generate();
-    // Bob из фиксированных сидов: нужно пере-создать тот же identity для
-    // restore_from_store после shutdown (PrivateIdentity не Clone).
+    // Bob from fixed seeds: the same identity must be re-created for
+    // restore_from_store after shutdown (PrivateIdentity is not Clone).
     let bob = PrivateIdentity::from_seeds([0xB0u8; 32], [0xB1u8; 32]);
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
@@ -84,8 +84,8 @@ async fn role_change_2node_loopback_bob_promoted_to_admin() {
     // --- Bob (server) ---
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invite without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -109,8 +109,8 @@ async fn role_change_2node_loopback_bob_promoted_to_admin() {
         .expect("alice connect");
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invite without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),

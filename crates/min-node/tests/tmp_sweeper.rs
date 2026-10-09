@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `TEST-TMPDIR-LEFTOVERS`: подметание остатков ПРОШЛЫХ прогонов.
+//! `TEST-TMPDIR-LEFTOVERS`: sweeping leftovers of PAST runs.
 //!
-//! Сцена изолированная — сборщик получает корень явным аргументом, поэтому
-//! настоящий `/tmp` тест не трогает и от соседних сессий не зависит.
+//! The scene is isolated — the sweeper receives the root as an explicit argument, so
+//! the test never touches the real `/tmp` and does not depend on neighboring sessions.
 //!
-//! Проверяются обе половины сборщика по отдельности, потому что у него их
-//! две и живут они из разных мест: **префикс** (что вообще наше) и
-//! **отсечка по времени** (что уже мертво). Страж, знающий только одну,
-//! отчитался бы зелёным, стерев чужое либо живое.
+//! Both halves of the sweeper are checked separately, because it has them
+//! two, and they come from different places: **prefix** (what is ours at all) and
+//! **time cutoff** (what is already dead). A guard that knows only one,
+//! would report green after erasing a foreign or a live entry.
 
 mod common;
 
@@ -15,8 +15,8 @@ use std::time::{Duration, SystemTime};
 
 use common::{sweep_stale_scene_dirs, tmp_db, TMP_LEFTOVER_TTL};
 
-/// Свой корень под сцену: берём каталог, который `tmp_db` уже сделал
-/// безусловно уникальным, и работаем внутри него.
+/// Own root for the scene: take a directory that `tmp_db` already made
+/// unconditionally unique, and work inside it.
 fn scratch_root() -> std::path::PathBuf {
     let db = tmp_db("sweeper");
     db.parent().unwrap().to_path_buf()
@@ -44,8 +44,8 @@ fn sweeper_takes_our_stale_entries_and_leaves_everything_else() {
     let foreign_dir = touch_dir(&root, "systemd-private-something");
     let foreign_file = touch_file(&root, "unrelated.db");
 
-    // --- рука 1: отсечка в БУДУЩЕМ ⇒ по времени мертво всё, значит
-    // единственный оставшийся различитель — префикс.
+    // --- arm 1: cutoff in the FUTURE ⇒ everything is dead by time, so
+    // the only remaining discriminator is the prefix.
     let removed = sweep_stale_scene_dirs(&root, SystemTime::now() + Duration::from_secs(3600));
     assert_eq!(
         removed, 2,
@@ -56,7 +56,7 @@ fn sweeper_takes_our_stale_entries_and_leaves_everything_else() {
     assert!(foreign_dir.exists(), "стёрт ЧУЖОЙ каталог");
     assert!(foreign_file.exists(), "стёрт ЧУЖОЙ файл");
 
-    // --- рука 2: наши входы на месте, отсечка в ПРОШЛОМ ⇒ ничего не мертво.
+    // --- arm 2: our entries in place, cutoff in the PAST ⇒ nothing is dead.
     let stale_dir = touch_dir(&root, "min-somescene-1-2-3");
     let stale_file = touch_file(&root, "min-store-sec9-1-2-locked.db");
     let removed = sweep_stale_scene_dirs(&root, SystemTime::now() - Duration::from_secs(3600));
@@ -67,8 +67,8 @@ fn sweeper_takes_our_stale_entries_and_leaves_everything_else() {
     assert!(stale_dir.exists(), "убран СВЕЖИЙ каталог — улика падения");
     assert!(stale_file.exists(), "убран СВЕЖИЙ файл");
 
-    // Отсечка по умолчанию — сутки: улику сегодняшнего падения сборщик не
-    // видит по построению.
+    // The default cutoff is one day: the sweeper does not see the evidence of
+    // today's failure by construction.
     assert_eq!(TMP_LEFTOVER_TTL, Duration::from_secs(24 * 60 * 60));
 
     std::fs::remove_dir_all(&root).unwrap();
