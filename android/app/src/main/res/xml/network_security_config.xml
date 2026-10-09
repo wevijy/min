@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Min wire-protocol сам шифрован (XChaCha20-Poly1305 AEAD под suite-tag
-     0x02, гибрид X25519 & ML-KEM-1024 — min-crypto SUITE_TAG_XCHACHA_PQ_HYBRID), TLS
-     поверх не нужен. Прежняя редакция называла боевым суитом
-     AES-256-CBC + HMAC-SHA-256: он отменён WIRE-CRYPTO-2 (2026-06-22) и на
-     wire больше не эмитится (SUITE_TAG_CLASSIC_RNS_CBC распознаётся только чтобы
-     отвергнуть). CLEARTEXT-PERMITTED-APP-WIDE: прежняя редакция держала
-     `cleartextTrafficPermitted="true"` «для adb-reverse 127.0.0.1 и
-     LAN-литералов 192.168.x / 10.x». Посылка неверна для механизма: этот флаг
-     читают только cleartext-aware клиенты (HttpURLConnection / OkHttp /
-     Cronet / WebView / MediaPlayer по http-URL), а транспорт Min — сырые
-     сокеты `tokio::net::TcpStream` в `crates/min-transport/src/tcp_client.rs`
-     и `tcp_server.rs`, которых политика не касается вовсе. Ни одного
-     cleartext-aware клиента в приложении нет (grep по `android/`: 0 попаданий
-     на HttpURLConnection / okhttp / Retrofit / WebView / Cronet / Ktor; в
-     `Cargo.lock` 0 пакетов reqwest / hyper), поэтому `false` ничего не
-     закрывает из работающего — и отбирает у будущего кода право уйти в сеть
-     открытым текстом молча. Подсетевого исключения тут и не выразить:
-     `<domain>` берёт имя или литерал, но не диапазон. Сторож пары
-     «политика ⇄ отсутствие потребителей» — `NetworkSecurityPolicyTest`. -->
+<!-- The Min wire protocol is itself encrypted (XChaCha20-Poly1305 AEAD under suite-tag
+     0x02, hybrid X25519 & ML-KEM-1024 — min-crypto SUITE_TAG_XCHACHA_PQ_HYBRID), so TLS
+     on top is not needed. The previous revision named as the production suite
+     AES-256-CBC + HMAC-SHA-256: it was retired by WIRE-CRYPTO-2 (2026-06-22) and is
+     no longer emitted on the wire (SUITE_TAG_CLASSIC_RNS_CBC is recognised only to
+     reject it). CLEARTEXT-PERMITTED-APP-WIDE: the previous revision kept
+     `cleartextTrafficPermitted="true"` "for adb-reverse 127.0.0.1 and
+     LAN literals 192.168.x / 10.x". The premise is wrong for the mechanism: this flag
+     is read only by cleartext-aware clients (HttpURLConnection / OkHttp /
+     Cronet / WebView / MediaPlayer on an http URL), while Min's transport is raw
+     sockets `tokio::net::TcpStream` in `crates/min-transport/src/tcp_client.rs`
+     and `tcp_server.rs`, which the policy does not touch at all. There is not a single
+     cleartext-aware client in the app (grep over `android/`: 0 hits
+     on HttpURLConnection / okhttp / Retrofit / WebView / Cronet / Ktor; in
+     `Cargo.lock` 0 packages reqwest / hyper), so `false` closes nothing
+     that works — and takes from future code the right to go onto the network
+     in plain text silently. A subnet exception cannot be expressed here anyway:
+     `<domain>` takes a name or a literal, but not a range. The guard of the pair
+     "policy ⇄ absence of consumers" is `NetworkSecurityPolicyTest`. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

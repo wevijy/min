@@ -290,7 +290,7 @@
     <string name="msg_status_waiting">Waiting for recipient</string>
     <string name="msg_status_awaiting_transport">Waiting for a network</string>
     <string name="msg_retry_hint">Tap to send again</string>
-    <!-- Единица 11: закрепление чата вверху ленты (device-local). -->
+    <!-- Unit 11: pinning a chat to the top of the list (device-local). -->
     <string name="saved_title">Saved</string>
     <string name="saved_open">Saved messages</string>
     <string name="saved_save_message">Save to Saved</string>
