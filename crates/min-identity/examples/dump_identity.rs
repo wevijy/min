@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Сгенерировать identity и destination, вывести в stdout в формате для interop-теста.
+//! Generate an identity and destination, print them to stdout in the format for the interop test.
 //!
-//! Запуск: `cargo run -p min-identity --example dump_identity -- --app min --aspect chat`
+//! Run: `cargo run -p min-identity --example dump_identity -- --app min --aspect chat`
 //!
-//! Формат stdout (по строкам, по KEY=VALUE — стабильный для парсинга):
+//! stdout format (line by line, KEY=VALUE — stable for parsing):
 //!   pub_bytes_hex=<128 hex chars>           (X25519 pub || Ed25519 pub)
 //!   identity_hash_hex=<32 hex chars>
 //!   app=<app_name>
-//!   aspects=<aspect1,aspect2,...>          (пустая строка если нет aspects)
+//!   aspects=<aspect1,aspect2,...>          (empty line if there are no aspects)
 //!   destination_hash_hex=<32 hex chars>
 //!
-//! Python-скрипт `tests/interop/verify_with_rns.py` парсит этот вывод и сверяет
-//! хеши с тем, что выдаёт reference `python-rns`.
+//! The Python script `tests/interop/verify_with_rns.py` parses this output and checks
+//! the hashes against what the reference `python-rns` produces.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// debug trace. The rule "only tracing in libraries" (workspace lint
+// print_stdout) does not apply to it, so it is lifted locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::{Destination, PrivateIdentity};
