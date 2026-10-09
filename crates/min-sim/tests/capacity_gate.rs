@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-2 P2 S6: **гейт ёмкости** — кривая «толпа → доставка» под порогом.
+//! SIM-2 P2 S6: **capacity gate**: the "crowd → delivery" curve must stay above the threshold.
 //!
-//! Зачем тест, а не отчёт: до него падение ёмкости обнаруживалось глазами на
-//! разовом прогоне, то есть в лучшем случае через недели, в худшем — на
-//! площади. Здесь изменение протокола, роняющее мелкую толпу, валит `cargo
+//! Why a test and not a report: before it, a capacity drop was spotted by eye on a
+//! one-off run, i.e. at best weeks later, at worst in the field. Here a protocol change
+//! that drops a small crowd fails `cargo
 //! test`.
 //!
-//! **Пороги — ПОЛ, а не цель.** Они заметно ниже наблюдаемой медианы:
-//! сигнал должен означать «сломали», а не «повезло с seed'ом».
+//! **Thresholds are a FLOOR, not a target.** They sit well below the observed median:
+//! a signal must mean "we broke it", not "lucky with the seed".
 //!
-//! # Пере-базирование ANNOUNCE-A7 (5 seed'ов, release, 2026-07-29)
+//! # Re-baselining ANNOUNCE-A7 (5 seeds, release, 2026-07-29)
 //!
-//! Кривая снята заново после A5 (визитка 7008 → 187 Б) и A6 (дедуп
-//! announce-релея) — и не «до/после по памяти», а **контрфактом**: вторая
-//! рука прогнана на `df16e0b` (A4 закрыт, слима ещё нет) тем же сценарием, на
-//! тех же seed'ах и на той же модели среды (диф `medium.rs` между руками —
-//! только комментарии). Механизм подтяжки бандла в контрфакте УЖЕ есть (его
-//! принёс A4), поэтому разница между руками — ровно слим.
+//! The curve was re-measured after A5 (business card 7008 → 187 B) and A6 (dedup of
+//! announce relaying), and not as "before/after from memory" but as a **counterfactual**:
+//! arm was run on `df16e0b` (A4 closed, no slim yet) with the same scenario,
+//! the same seeds and the same medium model (the diff of `medium.rs` between the arms
+//! comments only). The bundle-pull mechanism in the counterfactual is ALREADY present
+//! brought by A4), so the difference between the arms is exactly the slim.
 //!
-//! Доставка, медиана 5 seed'ов, `до слима → после`:
+//! Delivery, median of 5 seeds, `before slim → after`:
 //!
-//! | N | знакомые (`all_to_one`) | незнакомцы (`random`) |
+//! | N | acquaintances (`all_to_one`) | strangers (`random`) |
 //! |---|---|---|
 //! | 5 | 0.500 → **0.997** | 0.993 → 0.993 |
 //! | 10 | 0.223 → **0.997** | 0.917 → 0.843 |
@@ -29,89 +29,91 @@
 //! | 40 | 0.047 → **0.217** | 0.487 → **0.100** |
 //! | 80 | 0.047 → 0.037 | 0.290 → **0.057** |
 //!
-//! **Слим не улучшил и не ухудшил ёмкость — он перенёс цену.** Там, где
-//! собеседники повторяются, сеть выросла в 2–4.5 раза и колено уехало с «уже
-//! при пяти» на 10–15 человек. Там, где каждое сообщение адресовано новому
-//! человеку, она во столько же раз просела: ключи больше не приезжают в
-//! визитке за чужой счёт, и первый контакт стоит подтяжки PQ-бандла (6.9 КБ
-//! юникастом против 128 Б полезной нагрузки, `SIM-FIND-13`).
+//! **The slim neither improved nor worsened capacity: it moved the cost.** Where
+//! conversation partners repeat, the network grew 2–4.5 times and the knee moved from "already
+//! at five" to 10–15 people. Where each message goes to a new person, it dropped by as
+//! person, it dropped by as many times: keys no longer arrive in
+//! the business card at someone else's expense, and first contact costs a PQ-bundle pull (6.9 KB
+//! as unicast versus 128 B of payload, `SIM-FIND-13`).
 //!
-//! Отсюда три точки гейта: `random` при N=15 сторожит цену знакомства,
-//! `all_to_one` при N=15 — установившуюся ёмкость, N=5 — «связь вообще
-//! работает» (метки уточнены ниже, §S4: к моменту закрытия последнего слайса
-//! `SIM-FIND-13` режимы поменялись ролями). Слить их в одно число значило бы прятать одно за
-//! другим: до A7
-//! ровно так и вышло — «установившийся режим слим улучшил» было выведено из
-//! сравнения `all_to_one` ПОСЛЕ с `random` ДО, то есть разных сцен. Вывод
-//! уцелел, но подтвердился только теперь, когда обе руки одинаковые.
+//! Hence three gate points: `random` at N=15 guards the cost of acquaintance,
+//! `all_to_one` at N=15 guards the steady-state capacity, N=5 guards "connectivity
+//! works at all" (labels clarified below, §S4: by the time the last slice of
+//! `SIM-FIND-13` closed, the regimes had swapped roles). Merging them into one number would mean
+//! hiding one
+//! behind another: before A7
+//! exactly that happened: "the steady-state regime was improved by the slim" was deduced from a
+//! comparison of `all_to_one` AFTER with `random` BEFORE, i.e. different scenes. The conclusion
+//! survived, but was confirmed only now, when both arms are identical.
 //!
-//! Занятость эфира на этих точках: N=5 — 2.7%, N=15 `random` — 13.3%,
-//! N=15 `all_to_one` — 4.7%. Доля announce в эфире: **0.25–0.62%** против
-//! 22–26% (незнакомцы) и 9–11% (знакомые) до слима.
+//! Air occupancy at these points: N=5 — 2.7%, N=15 `random` — 13.3%,
+//! N=15 `all_to_one` — 4.7%. Share of announce in the air: **0.25–0.62%** versus
+//! 22–26% (strangers) and 9–11% (acquaintances) before the slim.
 //!
-//! # SIM-FIND-13 S2 эту кривую НЕ сдвинул — проверено обеими руками
+//! # SIM-FIND-13 S2 did NOT shift this curve: checked with both arms
 //!
-//! Направленная пересылка по пути Link'а (S2) радикально вылечила многохоповые
-//! сцены (`ble_sparse` r=30: занятость 113% → 18%, доставка 0.02 → 0.26), а
-//! ⚠️ — про «113%» см. `SIM-BUSY-FRACTION-IS-A-SUM-NOT-A-UNION`: обе цифры
-//! этой пары сняты СУММОЙ эфирных времён, слышимых узлом, то есть с двойным
-//! счётом перекрытий, и величина тогда не была ограничена единицей. С
-//! 2026-09-01 занятость считается объединением интервалов, поэтому пару
-//! «113% → 18%» цитировать как проценты нельзя — цитируется её ЗНАК
-//! (шестикратное падение), который от способа счёта не зависит. Сам гейт
-//! ниже стоит на `full_mesh`, где перекрытий почти нет и обе метрики
-//! совпадали (`ble_crowd` N=5: 0.02414 против 0.02487), и его пороги правка
-//! не двигает —
-//! здесь не изменила ничего: 5 seed'ов, `random` 0.987/0.833/0.410/0.323/
-//! 0.113/0.053 против A7 0.993/0.843/0.487/0.257/0.100/0.057; `all_to_one`
-//! 0.993/0.927/0.820/0.620/0.190/0.047 против 0.997/0.997/0.780/0.570/0.217/
-//! 0.037. Все дельты внутри разброса по seed'ам.
+//! Directed forwarding along the Link path (S2) radically cured multi-hop
+//! scenes (`ble_sparse` r=30: occupancy 113% → 18%, delivery 0.02 → 0.26), but
+//! ⚠️ — about "113%" see `SIM-BUSY-FRACTION-IS-A-SUM-NOT-A-UNION`: both figures of this pair
+//! were taken as a SUM of air times heard by a node, i.e. with double counting of overlaps, and the
+//! of overlaps, and the value was then not bounded by one. With
+//! 2026-09-01 occupancy is a union of intervals, so the pair
+//! "113% → 18%" must not be quoted as percentages: only its SIGN is quoted
+//! (a sixfold drop), which does not depend on the counting method. The gate itself
+//! below sits on `full_mesh`, where overlaps are almost absent and both metrics
+//! coincided (`ble_crowd` N=5: 0.02414 against 0.02487), and its thresholds the fix
+//! did not move:
+//! here it changed nothing: 5 seeds, `random` 0.987/0.833/0.410/0.323/
+//! 0.113/0.053 against A7 0.993/0.843/0.487/0.257/0.100/0.057; `all_to_one`
+//! 0.993/0.927/0.820/0.620/0.190/0.047 against 0.997/0.997/0.780/0.570/0.217/
+//! 0.037. All deltas are within the spread across seeds.
 //!
-//! **Причина структурная, а не «правка слабая»:** `ble_crowd` — full_mesh, то
-//! есть ОДИН широковещательный домен, где каждый слышит каждого напрямую.
-//! Маршрутизировать там нечего: путь до адресата всегда в один хоп. S2
-//! убирает лишние ретрансляции транзитных узлов, а в этой сцене транзитных
-//! узлов нет. Значит потолок толпы (10–15 знакомых / 5–10 незнакомцев)
-//! двигают не маршруты, а конкуренция за эфир и цена первого контакта.
-//! Не выводить из «S2 помог сцене X» ожидание, что он поможет и здесь.
+//! **The cause is structural, not "the fix was weak":** `ble_crowd` is full_mesh, i.e.
+//! ONE broadcast domain where everyone hears everyone directly. There is nothing to route there:
+//! the path to the addressee is always one hop. S2 removes unnecessary relaying by transit nodes,
+//! and in this scene there are no transit nodes. So the crowd ceiling (10–15 acquaintances /
+//! 5–10 strangers) is driven not by routes but by contention for the air and by the cost of first
+//! contact. Do not infer from "S2 helped scene X" that it will help here too.
 //!
-//! # SIM-FIND-13 S4: расщепление ОСТАЁТСЯ, но обе его подписи перевернулись
 //!
-//! Расщепление на два режима заводилось как временное — «пока `SIM-FIND-13`
-//! открыт, первый контакт дороже, потом схлопнем». Слово «временно» снято по
-//! замеру, а не по сроку (статус самой записи `SIM-FIND-13` ведётся
-//! внутренне, здесь только числа). Контрфакт-рука — worktree на `90761b5`
-//! (S4-кодек уже есть, ПРОВОДКИ ещё нет: первый контакт тянет монолит 6915 Б),
-//! после — `4c66309`; между руками нет ничего, кроме S4. Плюс третья рука —
-//! HEAD, чтобы отделить S4 от волны D. 5 seed'ов, release, медианы:
+//! # SIM-FIND-13 S4: the split REMAINS, but both of its signs have flipped
 //!
-//! | N=15, `ble_crowd`      | до S4 (`90761b5`) | S4 (`4c66309`) | HEAD |
+//! The split into two regimes was introduced as temporary: "while `SIM-FIND-13`
+//! is open, first contact is dearer, later we will collapse it". The word "temporary" was removed
+//! by a measurement, not by a deadline (the status of the `SIM-FIND-13` record itself is
+//! tracked internally, here only the numbers). Counterfactual arm: a worktree at `90761b5`
+//! (the S4 codec already exists, the WIRING does not yet: first contact pulls the 6915 B monolith),
+//! after: `4c66309`; between the arms there is nothing except S4. Plus a third arm:
+//! HEAD, to separate S4 from wave D. 5 seeds, release, medians:
+//!
+//! | N=15, `ble_crowd` | before S4 (`90761b5`) | S4 (`4c66309`) | HEAD |
 //! |------------------------|---|---|---|
-//! | `random`, доставка     | 0.907 [0.867..0.953] | 0.960 [0.930..0.970] | **0.983** [0.957..0.993] |
+//! | `random`, delivery | 0.907 [0.867..0.953] | 0.960 [0.930..0.970] | **0.983** [0.957..0.993] |
 //! | `random`, p50          | **1295** [288..1787] | 63 [63..77] | **50** [47..57] |
-//! | `all_to_one`, доставка | 0.847 [0.713..0.993] | 0.853 [0.643..0.997] | **0.847** [0.707..1.000] |
+//! | `all_to_one`, delivery | 0.847 [0.713..0.993] | 0.853 [0.643..0.997] | **0.847**
+//! [0.707..1.000] |
 //!
-//! **Первое опровержение: режим первого контакта больше не дорогой — он
-//! ДЕШЕВЛЕ установившегося** (0.983 против 0.847). Посылка A7 «незнакомцы
-//! платят подтяжку, знакомые нет» на этой точке кончилась: цена знакомства
-//! ушла в третий знак, а `all_to_one` упирается в СВОЁ — все 14 отправителей
-//! адресуют узел 0, и узкое место там радио одного приёмника, а не ёмкость
-//! толпы. Метки точек поэтому переписаны: `random` = нагрузка размазана по
-//! толпе, `all_to_one` = концентрация на одном стоке.
+//! **First refutation: the first-contact regime is no longer expensive: it is now CHEAPER
+//! than the steady state** (0.983 against 0.847). A7's premise "strangers pay the pull,
+//! acquaintances do not" ended at this point: the cost of acquaintance
+//! went into the third digit, while `all_to_one` runs into ITS OWN limit: all 14 senders
+//! address node 0, and the bottleneck there is the radio of one receiver, not the capacity
+//! of the crowd. The point labels were therefore rewritten: `random` = load spread over the
+//! crowd, `all_to_one` = concentration on one sink.
 //!
-//! **Схлопывать всё равно нельзя, и по той же причине, что в A7:** одно число
-//! спрятало бы одно узкое место за другим. Изменилось только то, КАКОЕ узкое
-//! место в какой точке.
+//! **Collapsing them is still not allowed, for the same reason as in A7:** one number would
+//! hide one bottleneck behind another. Only WHICH bottleneck, at which point, has changed.
 //!
-//! **Второе опровержение: пол по доставке не может сторожить S4.** Разница
-//! между руками по доставке (0.907 → 0.983) меньше собственного разброса
-//! `random` в старом режиме, и любой пол, зелёный на HEAD, остаётся зелёным на
-//! контрфакте. Механизм виден не в доставке, а в p50: 1295 мс против 50 мс,
-//! разделение полное (худший HEAD 57 мс против лучшего контрфакта 288 мс).
-//! Отсюда [`MID_CROWD_FIRST_CONTACT_P50_CEILING_MS`] — он и есть сторож S4.
 //!
-//! Пере-базировать (вторая рука — тот же вызов на дереве контрфакта из
-//! «Пере-базирования ANNOUNCE-A7» выше: A4 закрыт, слима ещё нет):
+//! **Second refutation: a delivery floor cannot guard S4.** The difference between the arms in
+//! delivery (0.907 → 0.983) is smaller than the own spread of `random` in the old regime, and any
+//! floor that is green on HEAD stays green on the counterfactual. The mechanism shows not in
+//! delivery but in p50: 1295 ms against 50 ms, the separation is complete
+//! (worst HEAD 57 ms against best counterfactual 288 ms).
+//! Hence [`MID_CROWD_FIRST_CONTACT_P50_CEILING_MS`]: it is the guard of S4.
+//!
+//! Re-baseline (the second arm is the same call on the counterfactual tree from
+//! "Re-baselining ANNOUNCE-A7" above: A4 closed, no slim yet):
 //! ```text
 //! cargo run -p min-sim --release --example run_campaign -- \
 //!     crates/min-sim/scenarios/ble_crowd.toml --seeds 5 \
@@ -122,9 +124,9 @@
 //!     --set workload.pairs=all_to_one --set workload.sink=0
 //! ```
 //!
-//! Тест использует ТОТ ЖЕ файл сценария, что и ручные прогоны
-//! (`include_str!`): гейт, меряющий свою собственную копию условий, охраняет
-//! не то, что люди запускают.
+//! The test uses THE SAME scenario file as the manual runs
+//! (`include_str!`): a gate that measures its own copy of the conditions guards
+//! not what people actually run.
 
 use std::collections::BTreeMap;
 
@@ -133,150 +135,153 @@ use min_sim::{load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLe
 
 const SCENARIO: &str = include_str!("../scenarios/ble_crowd.toml");
 
-/// Seed'ы гейта. Три — компромисс: одиночный прогон шумит на единицы
-/// процентов (`SIM-DET-RNG`), пять удваивают время теста ради третьего знака.
+/// Gate seeds. Three is a compromise: a single run is noisy by units of
+/// percent (`SIM-DET-RNG`), five doubles the test time for the sake of a third digit.
 const SEEDS: [u64; 3] = [1, 2, 3];
 
-/// Мелкая толпа: связь обязана работать почти всегда.
+/// Small crowd: connectivity must work almost always.
 const SMALL_CROWD: u32 = 5;
 const SMALL_CROWD_DELIVERY_FLOOR: f64 = 0.90;
-/// Средняя толпа.
+/// Medium crowd.
 const MID_CROWD: u32 = 15;
-/// Пол для режима «каждое сообщение — новый собеседник» (`pairs = random`):
-/// нагрузка размазана по толпе, и в неё входит цена первого контакта.
+/// Floor for the "every message to a new conversation partner" mode (`pairs = random`):
+/// load is spread over the crowd, and it includes the cost of first contact.
 ///
-/// **Возвращён с 0.35 на 0.85 при снятии слова «временно» (S4).** 0.35
-/// ставился против замера A7 0.487 [0.403..0.540] и был обещан временным: он
-/// ловил обвал режима, пока сам режим лежал. Замер HEAD — **0.983
-/// [0.957..0.993]** (5 seed'ов), то есть под старым полом молча проходил бы
-/// регресс в 2.8 раза. Порог, который не сработает на возврате к A7, охраняет
-/// пустоту.
+/// **Returned from 0.35 to 0.85 when the word "temporary" was removed (S4).** 0.35
+/// was set against the A7 measurement of 0.487 [0.403..0.540] and was promised as temporary:
+/// it caught a collapse of the regime while the regime itself was down. The HEAD measurement is
+/// **0.983
+/// [0.957..0.993]** (5 seeds), so under the old floor a regression by 2.8 times would silently
+/// pass.
+/// regression by 2.8 times. A threshold that does not fire on a return to A7 guards
+/// an empty set.
 ///
-/// **Почему запас здесь уже, чем у [`MID_CROWD_STEADY_FLOOR`]** (0.85 при
-/// худшем seed'е 0.957 против 0.65 при худшем 0.707): запас калибруется по
-/// СОБСТВЕННОМУ разбросу точки, а он у этих двух точек разный на порядок —
-/// 3.6 п.п. у `random` против 29 п.п. у `all_to_one`. Единое правило «столько-
-/// то процентов от худшего» дало бы здесь мёртвый порог, а там — красный гейт
-/// от расстановки узлов.
+/// **Why the margin here is narrower than for [`MID_CROWD_STEADY_FLOOR`]** (0.85 with a
+/// worst seed of 0.957 against 0.65 with a worst of 0.707): the margin is calibrated against
+/// the point's OWN spread, and it differs by an order of magnitude between these two points:
+/// 3.6 pp for `random` against 29 pp for `all_to_one`. A single rule "so many
+/// percent off the worst" would give a dead threshold here and a red gate there
+/// from node placement.
 const MID_CROWD_FIRST_CONTACT_FLOOR: f64 = 0.85;
-/// Потолок медианной задержки в том же режиме — сторож ИМЕННО S4-разделения
-/// PQ-бандла на части А/Б.
+/// Ceiling of the median delay in the same regime: the guard PRECISELY of the S4 split of the
+/// PQ bundle into parts A/B.
 ///
-/// Почему отдельная метрика, а не пол по доставке: см. шапку. Разделение
-/// сокращает БЛОКИРУЮЩУЮ часть знакомства (1964 Б вместо 6915 Б), а не
-/// суммарные байты — часть Б всё равно едет, просто фоном. На толпе, где эфир
-/// не забит, это видно как задержка первого сообщения и почти не видно как
-/// доставка.
+/// Why a separate metric and not a delivery floor: see the header. The split
+/// reduces the BLOCKING part of acquaintance (1964 B instead of 6915 B), not the
+/// total bytes: part B still travels, just in the background. On a crowd where the air is
+/// not saturated this shows as the delay of the first message and is almost invisible as
+/// delivery.
 ///
-/// Замер: HEAD 50 мс [47..57] (5 seed'ов; повтор с `--jobs 1` дал 50 [46..55]),
-/// контрфакт `90761b5` — 1295 мс [288..1787]. Потолок 150 мс лежит в 2.6 раза
-/// выше худшего HEAD-seed'а и вдвое ниже ЛУЧШЕГО seed'а контрфакта, то есть
-/// гейт краснеет на возврате монолита и не краснеет на разбросе. Проверено
-/// обеими руками: на `90761b5` этот assert падает (`p50 1787 мс [289..2289]`),
-/// на HEAD проходит.
+/// Measurement: HEAD 50 ms [47..57] (5 seeds; a repeat with `--jobs 1` gave 50 [46..55]),
+/// counterfactual `90761b5` — 1295 ms [288..1787]. The 150 ms ceiling lies 2.6 times
+/// above the worst HEAD seed and twice below the BEST seed of the counterfactual, i.e.
+/// the gate turns red on a return of the monolith and does not turn red on the spread. Verified
+/// with both arms: on `90761b5` this assert fails (`p50 1787 ms [289..2289]`),
+/// on HEAD it passes.
 ///
-/// **Чего он не ловит сам по себе.** Перцентиль считается по ДОШЕДШИМ
-/// сообщениям, поэтому регресс, который не задерживает первое сообщение, а
-/// убивает его по [`min_node::pq_bundle_session::PQ_BUNDLE_PULL_TTL`], в p50 не
-/// виден. Эту дыру закрывает не он, а [`MID_CROWD_FIRST_CONTACT_FLOOR`]: пока
-/// доставка обязана быть ≥ 0.85, «умереть вместо того чтобы ждать» может
-/// спрятать не больше 15% сообщений. Двойка порогов здесь работает только
-/// вместе — снимать один, оставляя другой, нельзя.
+/// **What it does not catch by itself.** The percentile is computed over DELIVERED
+/// messages, so a regression that does not delay the first message but kills it by
+/// [`min_node::pq_bundle_session::PQ_BUNDLE_PULL_TTL`] is not visible in p50. This hole is closed
+/// not by it but by [`MID_CROWD_FIRST_CONTACT_FLOOR`]: while
+/// delivery must be ≥ 0.85, "dying instead of waiting" can
+/// hide no more than 15% of messages. The pair of thresholds works only
+/// together: removing one while keeping the other is not allowed.
 ///
-/// **Потолок был поднят 150 → 15000 мс и возвращён.** Шаг 3
-/// `LINK-PQ-DELIVERY-LEGS` апгрейдил
-/// чатовый Link до BUNDLE, и R тянул бандл I заново, хотя M3 уже доказал его
-/// личность: p50 по seed'ам 555 / 5295 / 6038 мс (release, `run_campaign`),
-/// эфир 97–102 с. Фикс сохраняет доказанную M3 личность пира, известного
-/// по визитке: подтяжки `ToVerify` 97 → 0 (seed 1), p50 56 / 68 / 60 мс, эфир
-/// 73–77 с (release, 3 seed'а). Контрфакт `90761b5` — фиксированный коммит,
-/// его 1787 мс от HEAD не зависят, поэтому 150 мс снова отделяют возврат
-/// монолита от разброса.
+/// **The ceiling was raised 150 → 15000 ms and then returned.** Step 3
+/// `LINK-PQ-DELIVERY-LEGS` upgraded the chat
+/// Link to BUNDLE, and R pulled bundle I again although M3 had already proven its identity:
+/// p50 across seeds 555 / 5295 / 6038 ms (release, `run_campaign`),
+/// air 97–102 s. The fix preserves the M3-proven identity of a peer known from the
+/// business card: `ToVerify` pulls 97 → 0 (seed 1), p50 56 / 68 / 60 ms, air
+/// 73–77 s (release, 3 seeds). The counterfactual `90761b5` is a fixed commit,
+/// its 1787 ms do not depend on HEAD, so 150 ms again separates a return of the
+/// monolith from the spread.
 const MID_CROWD_FIRST_CONTACT_P50_CEILING_MS: f64 = 150.0;
-/// Пол режима «все пишут одному» (`pairs = all_to_one`): первый контакт
-/// амортизирован, зато вся нагрузка сходится на радио одного приёмника.
-/// Замер A7 0.780 [0.697..0.997]; та же точка ДО слима (контрфакт `df16e0b`) —
-/// **0.210**; замер HEAD после S4 — 0.847 [0.707..1.000], то есть точка стоит
-/// на месте, а разброс по seed'ам у неё почти в треть шкалы.
+/// Floor of the "everyone writes to one" regime (`pairs = all_to_one`): first contact
+/// is amortised, but the whole load converges on one receiver's radio.
+/// A7 measurement 0.780 [0.697..0.997]; the same point BEFORE the slim (counterfactual `df16e0b`) —
+/// **0.210**; the HEAD measurement after S4 — 0.847 [0.707..1.000], i.e. the point stands
+/// still, and its spread across seeds is almost a third of the scale.
 ///
-/// Пол оставлен на 0.65 сознательно: он и так лежит на 0.92 от ХУДШЕГО
-/// наблюдаемого seed'а, и поднимать его при таком разбросе значило бы
-/// получать красный гейт от расстановки узлов, а не от регресса.
+/// The floor is left at 0.65 deliberately: it already lies at 0.92 of the WORST
+/// observed seed, and raising it with such a spread would mean
+/// getting a red gate from node placement, not from a regression.
 const MID_CROWD_STEADY_FLOOR: f64 = 0.65;
-/// Потолок доли эфира под announce на мелкой толпе. Ловит ровно тот регресс,
-/// ради которого затевался `SIM-FIND-7`: раздутая визитка съедает ёмкость
-/// ещё до того, как это видно по доставке.
+/// Ceiling of the air share taken by announce on a small crowd. It catches exactly the regression
+/// for which `SIM-FIND-7` was started: an inflated business card eats capacity
+/// before it is visible in delivery.
 ///
-/// A7 опустил его с 5% до 1.5% по арифметике, а не «на всякий случай». Замер
-/// 0.37% [0.33..0.39]. Визитка 187 Б — это 2 BLE-фрагмента; возврат ОДНОГО
-/// лишь ML-KEM-пре-ключа (1568 Б) даёт 10 фрагментов, то есть впятеро больше
-/// эфира ⇒ ≈1.9%. Под потолком 5% такой возврат прошёл бы молча — а это
-/// самый вероятный вид регресса: не «положим обратно всё», а «положим
-/// обратно одну мелочь, чтобы не тянуть бандл».
+/// A7 lowered it from 5% to 1.5% by arithmetic, not "just in case". Measurement
+/// 0.37% [0.33..0.39]. A 187 B business card is 2 BLE fragments; returning ONE
+/// ML-KEM pre-key (1568 B) alone gives 10 fragments, i.e. five times more
+/// air ⇒ ≈1.9%. Under a 5% ceiling such a return would pass silently: and this is the
+/// most likely kind of regression: not "put everything back", but "put
+/// back one small thing so as not to pull the bundle".
 const ANNOUNCE_AIRTIME_CEILING_PCT: f64 = 1.5;
-/// `SIM-BUNDLE-SIZE-IS-THE-REMAINDER`: потолок доли эфира под Resource-парты
-/// в режиме первого контакта.
+/// `SIM-BUNDLE-SIZE-IS-THE-REMAINDER`: ceiling of the air share taken by Resource parts
+/// in the first-contact regime.
 ///
-/// **Что эта строка утверждала и почему ей нужен сторож.** После слима
-/// визитки (A5/A7) и разделения бандла на части А/Б (S4) главной статьёй
-/// радио-расхода плотной сцены стала не служебная рассылка, а сам материал
-/// знакомства: части бандла едут Resource'ом, и это
-/// `PQ_BUNDLE_PART_A_WIRE_LEN + PQ_BUNDLE_PART_B_WIRE_LEN` = 1964 + 5003 Б
-/// на каждого нового собеседника. Отсюда и вывод строки — **разделением
-/// А/Б остаток не берётся**: разделение переносит цену во времени (часть Б
-/// уезжает фоном, см. [`MID_CROWD_FIRST_CONTACT_P50_CEILING_MS`]), но не
-/// уменьшает байты. Уменьшить их может только меньший бандл.
+/// **What this line asserted and why it needs a guard.** After the slim of the
+/// business card (A5/A7) and the split of the bundle into parts A/B (S4), the main
+/// item of radio spend in a dense scene became not the service broadcast but the material
+/// of acquaintance itself: the bundle parts travel as a Resource, and this is
+/// `PQ_BUNDLE_PART_A_WIRE_LEN + PQ_BUNDLE_PART_B_WIRE_LEN` = 1964 + 5003 B
+/// per each new conversation partner. Hence the conclusion of the line: **the remainder is NOT
+/// reduced by the A/B split**: the split moves the cost in time (part B
+/// travels in the background, see [`MID_CROWD_FIRST_CONTACT_P50_CEILING_MS`]), but does not
+/// reduce the bytes. Only a smaller bundle can reduce them.
 ///
-/// До этого потолка вывод жил как разовый замер в бэклоге: доля Resource-парт
-/// в кампанию выводится (`airctx.resource_part_pct`, `campaign.rs`), но её
-/// никто не читал, и возврат монолита прошёл бы здесь молча — по доставке он
-/// не виден (см. §S4 в шапке), а по `p50` виден только пока часть Б
-/// блокирует отправку.
+/// Until this ceiling, the conclusion lived as a one-off measurement in the backlog: the share of
+/// Resource parts
+/// per campaign is derived (`airctx.resource_part_pct`, `campaign.rs`), but
+/// nobody read it, and a return of the monolith would pass here silently: it is not
+/// visible by delivery (see §S4 in the header), and by `p50` it is visible only while part B
+/// blocks the send.
 ///
-/// **Замеры.** Эта точка (`ble_crowd`, N = [`MID_CROWD`], `pairs = random`,
-/// seed'ы [`SEEDS`], debug, дерево 2026-09-01): медиана **46.3%**
-/// [45.3..46.7]. Запись в бэклоге на прошлом дереве — 58.3% при 75.5% до
-/// разделения.
+/// **Measurements.** This point (`ble_crowd`, N = [`MID_CROWD`], `pairs = random`,
+/// seeds [`SEEDS`], debug, tree of 2026-09-01): median **46.3%**
+/// [45.3..46.7]. The backlog entry on the previous tree: 58.3% with 75.5% before
+/// the split.
 ///
-/// **Потолок поднят 60% → 70%, решение автора 2026-09-15
-/// (`RELAY-DOES-NOT-CHECK-MTU`).** PQ-хендшейк переехал с фрагментации на
-/// Resource поверх поднятого Link'а (дизайн R) — цена ML-KEM-ключа (1568 Б)
-/// больше не размазана по кадрам, а идёт отдельными Resource-партиями,
-/// легитимно увеличив долю эфира на знакомстве: **66.5% [66.3..66.7]**
-/// (`random`, то же дерево, `d15a08af`) и **41.6% [40.99..41.85]**
-/// (`all_to_one`/`Pairs::Repeating`, тот же прогон). Оба числа выше старого
-/// потолка 60% — это не регресс, а измеренная цена уже одобренного дизайна.
+/// **Ceiling raised 60% → 70%, the decision 2026-09-15
+/// (`RELAY-DOES-NOT-CHECK-MTU`).** The PQ handshake moved from fragmentation to a
+/// Resource over the raised Link (design R): the cost of the ML-KEM key (1568 B)
+/// is no longer spread over frames but travels as separate Resource parts, legitimately
+/// raising the air share at acquaintance: **66.5% [66.3..66.7]**
+/// (`random`, same tree, `d15a08af`) and **41.6% [40.99..41.85]**
+/// (`all_to_one`/`Pairs::Repeating`, same run). Both figures are above the old
+/// ceiling of 60%: this is not a regression but the measured cost of an already approved design.
 ///
-/// Потолок не поднят «под факт»: замер на удлинённом окне сцены (тот же
-/// `MID_CROWD`, `all_to_one`, `duration_ms` вместо стандартных 300000)
-/// показал самоамортизацию — **40.2% (5 мин) → 19.8% (15 мин) → 10.8%
-/// (30 мин) → 4.6% (1 час)** при неизменной толпе. Рост — цена разового
-/// бурста первых знакомств на коротком окне гейта, не постоянный налог на
-/// эфир; 70% лежит с запасом над обоими измеренными на стандартном
-/// 5-минутном окне значениями (66.7 и 41.85 верхних границ) и по-прежнему
-/// ниже режима «монолит».
+/// The ceiling was not raised "to fit the fact": a measurement on a lengthened scene window (same
+/// `MID_CROWD`, `all_to_one`, `duration_ms` instead of the standard 300000)
+/// showed self-amortisation: **40.2% (5 min) → 19.8% (15 min) → 10.8%
+/// (30 min) → 4.6% (1 hour)** with the crowd unchanged. The growth is the cost of a one-off
+/// burst of first acquaintances in a short gate window, not a permanent tax on the
+/// air; 70% lies with a margin above both values measured on the standard
+/// 5-minute window (66.7 and 41.85 upper bounds), and is still
+/// below the "monolith" regime.
 ///
-/// **Потолок поднят 70% → 75% (`LINK-PQ-DELIVERY-LEGS`
-/// шаг 3).** M1 и M3 апгрейда чатового Link'а
-/// несут ML-KEM-1024 и едут Resource'ом, то есть в ту же долю: **71.8%
-/// [71.7..72.1]** (`random`, 3 seed'а, debug, дерево шага 3 поверх
-/// `a4b5414d`). Разброс 0.4 п.п., запас до потолка — 3 п.п., то есть
-/// впятеро больше разброса: потолок краснеет на лишней Resource-стадии в
-/// знакомстве и не краснеет на расстановке узлов. Часть этой цены — повторная
-/// подтяжка бандла, которую уберёт `CHAT-UPGRADE-REPULLS-THE-BUNDLE`; после
-/// неё потолок перемерить вниз.
+/// **Ceiling raised 70% → 75% (`LINK-PQ-DELIVERY-LEGS`
+/// step 3).** M1 and M3 of the chat Link upgrade
+/// carry ML-KEM-1024 and travel as a Resource, i.e. into the same share: **71.8%
+/// [71.7..72.1]** (`random`, 3 seeds, debug, tree of step 3 on top of
+/// `a4b5414d`). Spread 0.4 pp, margin to the ceiling 3 pp, i.e. five times
+/// the spread: the ceiling turns red on an extra Resource stage in acquaintance and does not
+/// turn red on node placement. Part of this cost is the repeated bundle pull, which
+/// `CHAT-UPGRADE-REPULLS-THE-BUNDLE` will remove; after
+/// it the ceiling should be re-measured downward.
 const BUNDLE_PARTS_AIRTIME_CEILING_PCT: f64 = 75.0;
 
-/// Как выбираются пары отправитель→получатель: со случайными почти каждое
-/// сообщение — первый контакт (цена бандла), с `all_to_one` собеседники
-/// повторяются (установившийся режим).
+/// How sender→receiver pairs are chosen: with random ones almost every message is
+/// first contact (the bundle cost), with `all_to_one` conversation partners
+/// repeat (steady state).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pairs {
     Random,
     Repeating,
 }
 
-/// Прогон одной точки в собственном paused-рантайме.
+/// Runs one point in its own paused runtime.
 fn run_point(nodes: u32, seed: u64, pairs: Pairs) -> BTreeMap<String, f64> {
     let mut value: toml::Value = toml::from_str(SCENARIO).expect("сценарий парсится");
     set_toml_path(&mut value, "nodes", &nodes.to_string()).expect("--set nodes");
@@ -300,8 +305,8 @@ fn run_point(nodes: u32, seed: u64, pairs: Pairs) -> BTreeMap<String, f64> {
     metrics_of(&out.summary)
 }
 
-/// Все seed'ы точки — параллельно (прогоны независимы: свой рантайм, свои
-/// узлы, свой store).
+/// All seeds of the point: in parallel (runs are independent: each its own runtime, its own
+/// nodes, its own store).
 fn point_stats(nodes: u32, pairs: Pairs) -> BTreeMap<String, Aggregate> {
     let runs: Vec<BTreeMap<String, f64>> = std::thread::scope(|scope| {
         let handles: Vec<_> = SEEDS
@@ -354,16 +359,17 @@ fn ble_crowd_capacity_stays_above_floor() {
         delivery_mid.max
     );
 
-    // Сторож S4: блокирующая часть знакомства. Отдельно от доставки, потому
-    // что возврат монолита виден в задержке первого сообщения и НЕ виден в
-    // доставке (см. шапку — обе руки замерены).
+    // S4 guard: the blocking part of acquaintance. Separate from delivery, because
+    // the monolith's return shows up in the delay of the first message and does NOT show up in
+    // delivery (see the header: both arms are measured).
     //
-    // `e2e.p50_ms` — первый НЕОБЯЗАТЕЛЬНЫЙ ключ, на который опирается этот
-    // гейт: `metrics_of` кладёт его только когда в прогоне была хоть одна
-    // доставка. Поэтому и наличие, и ПОЛНОТА выборки проверяются явно:
-    // агрегат, собранный по двум seed'ам из трёх, считает медианой минимум
-    // (`nearest_rank` при n=2) и тихо превращает сторожа в «лучший из
-    // выживших».
+    // `e2e.p50_ms` is the FIRST OPTIONAL key this gate relies on: `metrics_of` puts it only when
+    // the
+    // gate: `metrics_of` sets it only when the run had at least one delivery.
+    // Therefore both presence and COMPLETENESS of the sample are checked explicitly:
+    // an aggregate built from two seeds out of three takes the median as the minimum
+    // (`nearest_rank` at n=2) and silently turns the guard into "the best of the
+    // survivors".
     let p50_mid = *mid.get("e2e.p50_ms").unwrap_or_else(|| {
         panic!(
             "толпа {MID_CROWD}, случайные пары: ни один seed не дал ни одной \
@@ -401,11 +407,12 @@ fn ble_crowd_capacity_stays_above_floor() {
         delivery_steady.max
     );
 
-    // `SIM-BUNDLE-SIZE-IS-THE-REMAINDER`: главная статья радио-расхода
-    // знакомства. Ключ НЕОБЯЗАТЕЛЬНЫЙ (`airctx.*` появляется только у
-    // механизма, который сцена реально исполняла), поэтому и наличие, и
-    // полнота выборки проверяются явно: пропавший ключ означал бы, что
-    // подтяжки бандла в сцене не было вовсе, — и потолок сторожил бы пустоту.
+    // `SIM-BUNDLE-SIZE-IS-THE-REMAINDER`: the main item of radio spend of
+    // acquaintance. The key is OPTIONAL (`airctx.*` appears only for the
+    // mechanism the scene actually executed), therefore both presence and
+    // completeness of the sample are checked explicitly: a missing key would mean the
+    // bundle pull did not happen in the scene at all, and the ceiling would be guarding an empty
+    // set.
     let bundle_share = *mid.get("airctx.resource_part_pct").unwrap_or_else(|| {
         panic!(
             "толпа {MID_CROWD}, случайные пары: Resource-парты не вышли в эфир \
@@ -441,17 +448,18 @@ fn ble_crowd_capacity_stays_above_floor() {
         announce_share.median
     );
 
-    // Мелкая толпа не должна упираться в передатчик: переполнение очереди
-    // при пяти участниках означало бы, что сломана не ёмкость, а модель или
-    // темп отправки.
+    // A small crowd must not hit the transmitter: a queue overflow
+    // with five participants would mean that the broken thing is not the capacity but the model or
+    // the
+    // sending pace.
     assert_eq!(
         small["medium.queue_drops"].max, 0.0,
         "очередь передатчика переполнилась при {SMALL_CROWD} участниках"
     );
 
-    // Санити модели: рост толпы обязан поднимать занятость эфира. Если это
-    // перестало выполняться — сломана врезка среды, и все пороги выше
-    // проверяют пустоту.
+    // Sanity check of the model: crowd growth must raise air occupancy. If this
+    // stopped holding, the medium's hook-up is broken, and all the thresholds above
+    // would be checking an empty set.
     assert!(
         mid["medium.busy_mean"].median > small["medium.busy_mean"].median,
         "занятость эфира не растёт с толпой: {:.3} при {MID_CROWD} против \

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SimInterface` — реализация `min_transport::Transport` поверх [`crate::SimNet`].
+//! `SimInterface` — implementation of `min_transport::Transport` on top of [`crate::SimNet`].
 
 use std::io;
 
@@ -8,12 +8,12 @@ use tokio::sync::mpsc;
 
 use crate::net::{NodeId, SimNet};
 
-/// `Transport`-обёртка над одним узлом [`SimNet`].
+/// `Transport` wrapper over a single node of [`SimNet`].
 ///
-/// Подставляется в `min_node::node_loop::<SimInterface>` один-в-один вместо
-/// `ServerHandle`/`AutoInterfaceHandle` — `node_loop` дженерик по `T: Transport`
-/// (`crates/min-node/src/node.rs:1688`) и не видит разницы между реальным
-/// TCP-транспортом и симулированным.
+/// Substituted into `min_node::node_loop::<SimInterface>` one-to-one in place of
+/// `ServerHandle`/`AutoInterfaceHandle`: `node_loop` is generic over `T: Transport`
+/// (`crates/min-node/src/node.rs:1688`) and does not see a difference between the real
+/// TCP transport and the simulated one.
 pub struct SimInterface {
     id: NodeId,
     net: SimNet,
@@ -66,13 +66,13 @@ impl Transport for SimInterface {
         self.net.queue_drops(self.id)
     }
 
-    /// `ANNOUNCE-CAP-BANDWIDTH`: **знаем** — сцена задаёт полосу явно.
+    /// `ANNOUNCE-CAP-BANDWIDTH`: **known**, the scene sets the bandwidth explicitly.
     ///
-    /// Это первое плечо, отвечающее не `None`: продакшн-транспорты полосы не
-    /// знают (у IP-сокета её нет вовсе, у BLE нет connection-interval'а), а
-    /// здесь она — параметр модели канала, то есть ровно измеренная величина
-    /// в терминах сцены. Берётся самая узкая среди рёбер узла: announce
-    /// уходит широковещательно и занимает эфир каждого плеча.
+    /// This is the first arm that answers not `None`: production transports do not
+    /// know it (an IP socket has none at all, BLE has no connection interval), and
+    /// here it is a channel-model parameter, i.e. exactly the measured quantity
+    /// in terms of the scene. The narrowest of the node's edges is taken: the announce
+    /// goes out as a broadcast and occupies the air of every arm.
     fn capacity_bps(&self) -> Option<u64> {
         self.net.narrowest_bandwidth_bps(self.id)
     }

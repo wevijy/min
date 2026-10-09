@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SimNet` — граф узлов симулятора + доставка пакетов по [`crate::LinkModel`].
+//! `SimNet` — simulator node graph + packet delivery over [`crate::LinkModel`].
 
 use std::collections::HashMap;
 use std::io;
@@ -20,30 +20,30 @@ use crate::medium::{Frame, MediumModel, MediumReport, RadioState};
 use crate::report::{LatencyStats, SimReport};
 use crate::trace::{PktClass, PktCtx, PktOutcome, TraceEvent, TraceRecord, TraceSink};
 
-/// `SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: соль RNG модели среды.
+/// `SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: RNG salt of the medium model.
 ///
-/// До 2026-09-01 один `StdRng` кормил и CSMA-backoff, и потери/reorder/дубли.
-/// Число заборов за передачу зависит от числа соседей, наличия `[medium]` и
-/// числа кадров ⇒ **любая правка, меняющая счёт передач, пере-фазировала
-/// поток потерь**, и «до/после» на одном seed'е переставало быть парной
-/// выборкой — то есть контрфактный метод проекта бил мимо. Соль разводит
-/// потоки тем же приёмом, что уже применён рядом: `WORKLOAD_SEED_SALT`
-/// (`harness.rs`) и `LAYOUT_SEED_SALT` (`geo.rs`).
+/// Until 2026-09-01 one `StdRng` fed both the CSMA backoff and the loss/reorder/dup draws.
+/// The number of draws per transmission depends on the number of neighbours, on whether
+/// `[medium]` is present and on the number of frames ⇒ **any change that alters the count
+/// of transmissions re-phased the loss stream**, so "before/after" on one seed stopped
+/// being a paired sample, and the project's counterfactual method missed. The salt separates
+/// the streams with the same trick already applied next to it: `WORKLOAD_SEED_SALT`
+/// (`harness.rs`) and `LAYOUT_SEED_SALT` (`geo.rs`).
 const MEDIUM_SEED_SALT: u64 = 0x5349_4d31_4d45_4449; // "SIM1MEDI"
 
-/// P0: класс и hop-счётчик одной передачи — то, чего трейсу не хватало,
-/// чтобы отделить служебный трафик от полезного и ретрансляцию флуда от
-/// исходной отправки.
+/// P0: the class and hop counter of one transmission, what the trace lacked
+/// to separate service traffic from payload, and flood relaying from the
+/// original send.
 ///
-/// `Copy` и считается один раз на передачу (не на адресата): разбор на
-/// каждого соседа стоил бы O(degree) на широковещание, а именно
-/// широковещание нас и интересует по стоимости.
+/// `Copy`, computed once per transmission (not per destination): parsing for each
+/// neighbour would cost O(degree) per broadcast, and broadcasts are exactly what
+/// we care about cost-wise.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PktMeta {
     pub(crate) class: PktClass,
     pub(crate) hops: Option<u8>,
-    /// `SIM-COVERAGE-MATRIX`: механизм внутри класса, из открытого
-    /// context-байта заголовка. `None` — класс без контекста.
+    /// `SIM-COVERAGE-MATRIX`: the mechanism within the class, from the open
+    /// context byte of the header. `None` means a class without context.
     pub(crate) ctx: Option<PktCtx>,
 }
 
@@ -90,27 +90,27 @@ impl PktMeta {
     }
 }
 
-/// Первый синтетический TCP-порт, используемый для кодирования [`NodeId`] в
-/// [`TransportAddr::Tcp`] (см. `synth_addr`/`id_of_addr`).
+/// First synthetic TCP port used to encode a [`NodeId`] in
+/// [`TransportAddr::Tcp`] (see `synth_addr`/`id_of_addr`).
 const SYNTH_PORT_BASE: u16 = 20_000;
 
-/// Идентификатор узла внутри одного [`SimNet`]. Присваивается по порядку
-/// регистрации (`SimNet::add_node`), 0-based.
+/// Node identifier inside one [`SimNet`]. Assigned in registration order
+/// (`SimNet::add_node`), 0-based.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
 
-/// Синтетический адрес узла на "wire" симулятора.
+/// Synthetic node address on the simulator's "wire".
 ///
-/// `min_transport::TransportAddr` не имеет варианта под симулятор (его нельзя
-/// добавить без правки `min-transport`, что вне периметра SIM-1 S1) —
-/// переиспользуем `TransportAddr::Tcp`, тот же opaque-по-equality паттерн,
-/// которым уже ключуют peer'ов `ServerHandle`/`node_loop`. `node_loop` не
-/// знает и не должен знать, что адрес не настоящий сокет.
+/// `min_transport::TransportAddr` has no variant for the simulator (it cannot be
+/// added without editing `min-transport`, which is outside the SIM-1 S1 perimeter) —
+/// so we reuse `TransportAddr::Tcp`, the same opaque-by-equality pattern that
+/// `ServerHandle`/`node_loop` already key peers by. `node_loop` does not
+/// know, and must not know, that the address is not a real socket.
 ///
 /// Each node is its own loopback host (`127.1.x.y`), not a port of one:
 /// a node narrows a TCP hop to its host (TASK-145, `anon_key`), and on one
 /// host the whole simulated crowd shared every per-hop budget — measured on
-/// TASK-170 4в-3, where `ble_crowd_capacity` fell to 0.577 on the shared
+/// TASK-170 4b-3, where `ble_crowd_capacity` fell to 0.577 on the shared
 /// "answers about itself" budget and passed with a host per node.
 fn synth_addr(id: NodeId) -> SocketAddr {
     let [_, _, hi, lo] = id.0.to_be_bytes();
@@ -130,7 +130,7 @@ fn id_of_addr(addr: TransportAddr) -> Option<NodeId> {
     }
 }
 
-/// Нормализует пару узлов для симметричного ключа `links` (неориентированное ребро).
+/// Normalises a pair of nodes into a symmetric key for `links` (undirected edge).
 pub(crate) fn edge_key(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
     if a <= b {
         (a, b)
@@ -141,42 +141,42 @@ pub(crate) fn edge_key(a: NodeId, b: NodeId) -> (NodeId, NodeId) {
 
 struct SimNetInner {
     inboxes: HashMap<NodeId, mpsc::UnboundedSender<TransportEvent>>,
-    /// Adjacency: кто с кем соединён (симметрично заполняется в `connect`).
+    /// Adjacency: who is connected to whom (filled symmetrically in `connect`).
     peers: HashMap<NodeId, Vec<NodeId>>,
     links: HashMap<(NodeId, NodeId), LinkModel>,
-    /// Поток случайности КАНАЛА: потери, reorder-джиттер, дубли.
+    /// CHANNEL randomness stream: loss, reorder jitter, duplicates.
     rng: StdRng,
-    /// `SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: отдельный поток
-    /// случайности СРЕДЫ (CSMA-backoff). Отдельный именно затем, чтобы
-    /// правка, меняющая число передач, не сдвигала фазу потока потерь.
+    /// `SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: a separate randomness stream
+    /// for the MEDIUM (CSMA backoff). Kept separate precisely so that a change
+    /// that alters the number of transmissions does not shift the loss stream's phase.
     backoff_rng: StdRng,
     clock: VirtualClock,
     report: SimReport,
-    /// S4: опциональный sink NDJSON-трейса (link_up/link_down/pkt).
+    /// S4: optional NDJSON trace sink (link_up/link_down/pkt).
     trace: Option<TraceSink>,
-    /// P1: параметры общей среды. `None` — модель до P1 (бесконечная
-    /// ёмкость): каждая пара «отправитель-адресат» получает свою полосу.
+    /// P1: shared-medium parameters. `None` is the pre-P1 model (infinite
+    /// capacity): each sender-destination pair gets its own bandwidth.
     medium: Option<MediumModel>,
-    /// P1: состояние радио каждого узла (очередь, занятость, приёмы).
-    /// Пусто, пока среда выключена.
+    /// P1: radio state of each node (queue, busy state, receptions).
+    /// Empty while the medium is disabled.
     radios: HashMap<NodeId, RadioState>,
-    /// `SYNC-IDENTIFY-RETRY`: тестовый хук точечной потери — см. [`DropHook`].
-    /// Нужен, чтобы контрфактом смоделировать потерю конкретного пакета без
-    /// общей потери канала (`Scenario`/`LinkModel.loss` бьёт по всем пакетам
-    /// сразу и не даёт различить «потеряли identify» от «потеряли что
-    /// угодно»). `None` — хук выключен, обычный прогон.
+    /// `SYNC-IDENTIFY-RETRY`: test hook for targeted loss, see [`DropHook`].
+    /// Needed to model the loss of a specific packet counterfactually without
+    /// a loss on the whole channel (`Scenario`/`LinkModel.loss` hits all packets at
+    /// once and cannot tell "identify was lost" from "anything was lost").
+    /// `None` means the hook is off: a normal run.
     drop_hook: Option<DropHook>,
 }
 
-/// Точечная потеря для тестов: следующие `remaining` пакетов с этим `ctx` —
-/// к `to`, если он задан, иначе к кому угодно. Исчерпавшись, хук снимается.
+/// Targeted loss for tests: the next `remaining` packets with this `ctx` —
+/// to `to`, if it is set, otherwise to anyone. Once exhausted, the hook is removed.
 ///
-/// Адресат и счёт добавлены 2026-09-18 вместе с паритетом нарезки групповой
-/// меты: одна потерянная часть теперь восстанавливается, поэтому сцене,
-/// которой нужно действительно ПОТЕРЯТЬ сообщение, надо стереть две части
-/// одному получателю. Без адресата «первые два пакета» широковещательной
-/// части в полной сетке — это одна и та же часть к двум соседям, и паритет
-/// её чинит.
+/// The destination and count were added 2026-09-18 with the parity fix for group meta
+/// slicing: one lost part is now recovered, so a scene that must actually LOSE a message
+/// has to erase two parts for one receiver. Without a destination, "the first two
+/// packets" of a broadcast part on a full grid are one part sent to two neighbours,
+/// and parity repairs it.
+/// (the fix works per part, not per count).
 #[derive(Debug, Clone, Copy)]
 struct DropHook {
     ctx: PktCtx,
@@ -185,7 +185,7 @@ struct DropHook {
 }
 
 impl SimNetInner {
-    /// Съесть один пакет хуком, если он под него подходит.
+    /// Consume one packet with the hook, if it fits.
     fn take_injected_drop(&mut self, ctx: Option<PktCtx>, target: NodeId) -> bool {
         let Some(hook) = self.drop_hook.as_mut() else {
             return false;
@@ -212,24 +212,24 @@ impl SimNetInner {
     }
 }
 
-/// Детерминированная сеть симулятора: граф узлов + модель каждого ребра.
+/// Deterministic simulator network: a node graph + a model of each edge.
 ///
-/// Дешёвый `Clone` (`Arc`-хэндл вокруг `Mutex<SimNetInner>`) — раздаётся
-/// каждому [`SimInterface`], который держит свою копию для исходящих
-/// операций (`Transport::broadcast`/`send_to` берут `&self`, поэтому вся
-/// мутируемая часть спрятана за `Mutex`).
+/// Cheap `Clone` (an `Arc` handle around `Mutex<SimNetInner>`) — handed out to
+/// each [`SimInterface`], which keeps its own copy for outgoing
+/// operations (`Transport::broadcast`/`send_to` take `&self`, so the whole
+/// mutable part sits behind a `Mutex`).
 ///
-/// Блокировка — `std::sync::Mutex`: критические секции никогда не держат
-/// lock через `.await` (RNG-roll + расчёт задержки — чистая синхронная
-/// работа), поэтому async `tokio::sync::Mutex` был бы избыточен (KISS).
+/// Locking uses `std::sync::Mutex`: critical sections never hold the lock across
+/// `.await` (RNG roll + delay computation is pure synchronous work),
+/// so an async `tokio::sync::Mutex` would be redundant (KISS).
 #[derive(Clone)]
 pub struct SimNet {
     inner: Arc<Mutex<SimNetInner>>,
 }
 
 impl SimNet {
-    /// Новая пустая сеть с seeded RNG — фиксированный `seed` даёт
-    /// воспроизводимый прогон (потери/дубли/reorder детерминированы).
+    /// New empty network with a seeded RNG: a fixed `seed` gives a
+    /// reproducible run (loss/duplicates/reorder are deterministic).
     pub fn new(seed: u64) -> Self {
         Self {
             inner: Arc::new(Mutex::new(SimNetInner {
@@ -248,9 +248,9 @@ impl SimNet {
         }
     }
 
-    /// `SYNC-IDENTIFY-RETRY` тестовый хук: дропнуть первый попавшийся пакет с
-    /// заданным `ctx`, остальные (включая последующие с тем же `ctx`)
-    /// пропустить как обычно. Однократный — второй вызов взводит хук заново.
+    /// `SYNC-IDENTIFY-RETRY` test hook: drop the first packet with the given
+    /// `ctx`, let the others (including later ones with the same `ctx`) through
+    /// as usual. One-shot: a second call re-arms the hook.
     pub fn drop_first_pkt_with_ctx(&self, ctx: PktCtx) {
         self.inner.lock().expect("SimNet mutex poisoned").drop_hook = Some(DropHook {
             ctx,
@@ -259,8 +259,8 @@ impl SimNet {
         });
     }
 
-    /// Дропнуть следующие `count` пакетов с этим `ctx`, адресованных `to`;
-    /// пакеты к другим узлам хук не трогает и не считает.
+    /// Drop the next `count` packets with this `ctx` addressed to `to`;
+    /// packets to other nodes are neither touched nor counted by the hook.
     pub fn drop_pkts_to_with_ctx(&self, to: NodeId, ctx: PktCtx, count: usize) {
         assert!(count > 0, "хук на ноль пакетов — это не хук");
         self.inner.lock().expect("SimNet mutex poisoned").drop_hook = Some(DropHook {
@@ -270,16 +270,16 @@ impl SimNet {
         });
     }
 
-    /// `ANNOUNCE-CAP-BANDWIDTH`: самая УЗКАЯ полоса среди рёбер узла, бит/с.
+    /// `ANNOUNCE-CAP-BANDWIDTH`: the NARROWEST bandwidth among the node's edges, bit/s.
     ///
-    /// `None`, если у узла нет ни одного ребра — «не знаю», а не ноль:
-    /// нулевая полоса означала бы «канала нет», и лимитер посчитал бы бюджет
-    /// нулевым, то есть запретил бы announce вовсе.
+    /// `None` if the node has no edges at all: "unknown", not zero,
+    /// because zero bandwidth would mean "no channel" and the limiter would compute
+    /// a zero budget, i.e. forbid announces entirely.
     ///
-    /// Почему минимум, а не сумма и не среднее: announce уходит
-    /// **широковещательно**, он занимает эфир каждого плеча, и бюджет обязан
-    /// уважать самое тесное из них. Тот же довод, по которому `MultiTransport`
-    /// берёт минимум из известных полос.
+    /// Why the minimum and not the sum or the average: an announce goes out
+    /// **as a broadcast**, it occupies the air of every arm, so the budget must
+    /// respect the tightest of them. The same argument by which `MultiTransport`
+    /// takes the minimum of the known bands.
     pub fn narrowest_bandwidth_bps(&self, id: NodeId) -> Option<u64> {
         let inner = self.inner.lock().expect("SimNet mutex poisoned");
         inner
@@ -301,23 +301,23 @@ impl SimNet {
         inner.radios.get(&id).map_or(0, |radio| radio.queue_drops)
     }
 
-    /// Подключить sink NDJSON-трейса (S4). События до вызова не буферятся.
+    /// Attach an NDJSON trace sink (S4). Events before the call are not buffered.
     pub fn set_trace(&self, sink: TraceSink) {
         self.inner.lock().expect("SimNet mutex poisoned").trace = Some(sink);
     }
 
-    /// P1: включить модель общей среды. Без вызова сеть работает как до P1 —
-    /// с бесконечной ёмкостью канала.
+    /// P1: enable the shared-medium model. Without the call the network works as pre-P1,
+    /// with infinite channel capacity.
     ///
-    /// Со включённой средой источником времени сериализации становится
-    /// [`MediumModel::bitrate_bps`], а `LinkModel::bandwidth_bps` из расчёта
-    /// выпадает: полоса общая, а не «своя на каждое ребро». `LinkModel`
-    /// продолжает отвечать за задержку стека, потери, дубли и MTU.
+    /// With the medium enabled, the source of serialization time becomes
+    /// [`MediumModel::bitrate_bps`], and `LinkModel::bandwidth_bps` drops out of the
+    /// calculation: the band is shared, not "its own on each edge". `LinkModel`
+    /// still covers the stack's latency, loss, duplicates and MTU.
     pub fn set_medium(&self, model: MediumModel) {
         self.inner.lock().expect("SimNet mutex poisoned").medium = Some(model);
     }
 
-    /// Сводка модели среды; `None` — среда выключена.
+    /// Summary of the medium model; `None` means the medium is disabled.
     pub fn medium_report(&self) -> Option<MediumReport> {
         let inner = self.inner.lock().expect("SimNet mutex poisoned");
         let model = inner.medium?;
@@ -353,9 +353,9 @@ impl SimNet {
             report.collisions += radio.collisions;
             airtime_us += radio.tx_airtime_us;
             deferral_us += radio.deferral_us;
-            // Объединение уже посчитано (`RadioState::note_heard`), поэтому
-            // доля не может превысить единицу иначе как хвостом передачи,
-            // которая на момент снятия отчёта ещё идёт.
+            // The union is already computed (`RadioState::note_heard`), so the
+            // share cannot exceed one except through the tail of a transmission
+            // that is still in progress when the report is taken.
             let busy = (radio.heard_union_us as f64 / elapsed_us as f64).min(1.0);
             busy_sum += busy;
             report.busy_fraction_max = report.busy_fraction_max.max(busy);
@@ -390,9 +390,9 @@ impl SimNet {
         Some(report)
     }
 
-    /// Зарегистрировать новый узел, вернуть его [`NodeId`] и подключённый
-    /// [`SimInterface`] (реализует `min_transport::Transport` — подставляется
-    /// в `min_node::node_loop` без изменений на его стороне).
+    /// Register a new node, return its [`NodeId`] and the connected
+    /// [`SimInterface`] (implements `min_transport::Transport`, plugged into
+    /// `min_node::node_loop` without changes on its side).
     pub fn add_node(&self) -> (NodeId, SimInterface) {
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
         let id = NodeId(inner.inboxes.len() as u32);
@@ -421,10 +421,10 @@ impl SimNet {
         SimInterface::new(id, self.clone(), rx)
     }
 
-    /// Связать два узла двунаправленным каналом `link`. Оба видят друг друга
-    /// как peer'а для `broadcast`/`broadcast_except`. Эмитит
-    /// `TransportEvent::PeerConnected` в обе стороны (зеркалит поведение
-    /// реальных транспортов при установлении соединения).
+    /// Link two nodes with a bidirectional channel `link`. Both see each other
+    /// as peers for `broadcast`/`broadcast_except`. Emits
+    /// `TransportEvent::PeerConnected` to both sides (mirrors the behaviour of
+    /// real transports when a connection is established).
     pub fn connect(&self, a: NodeId, b: NodeId, link: LinkModel) {
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
         inner.peers.entry(a).or_default().push(b);
@@ -439,11 +439,11 @@ impl SimNet {
         }
     }
 
-    /// Разорвать ребро `a`—`b`: снять adjacency в обе стороны, убрать
-    /// `LinkModel`, эмитить `TransportEvent::PeerDisconnected` обоим
-    /// (зеркалит `connect`). Пакеты, уже запланированные к доставке
-    /// (`schedule_delivery` до разрыва), долетают — «в полёте» их разрыв
-    /// канала не отменяет (физическая семантика). Ребра нет — no-op.
+    /// Tear down edge `a`—`b`: remove adjacency both ways, drop the
+    /// `LinkModel`, emit `TransportEvent::PeerDisconnected` to both
+    /// (mirrors `connect`). Packets already scheduled for delivery
+    /// (`schedule_delivery` before the teardown) still arrive: "in flight" they are
+    /// not cancelled by the channel teardown (physical semantics). No edge: no-op.
     pub fn disconnect(&self, a: NodeId, b: NodeId) {
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
         if inner.links.remove(&edge_key(a, b)).is_none() {
@@ -468,7 +468,7 @@ impl SimNet {
         id_of_addr(addr)
     }
 
-    /// Виртуальное время сети (мс с момента `SimNet::new`).
+    /// Virtual network time (ms since `SimNet::new`).
     pub fn now_ms(&self) -> u64 {
         self.inner
             .lock()
@@ -477,7 +477,7 @@ impl SimNet {
             .now_ms()
     }
 
-    /// Снимок метрик, накопленных на текущий момент.
+    /// Snapshot of the metrics accumulated so far.
     pub fn report(&self) -> SimReport {
         self.inner
             .lock()
@@ -486,11 +486,11 @@ impl SimNet {
             .clone()
     }
 
-    /// `from` шлёт `bytes` всем peer'ам, кроме `except` (если задан).
-    /// Возвращает число адресатов, которым доставка **запланирована**
-    /// (зеркалит `ServerHandle`/`AutoInterfaceHandle`-семантику возврата:
-    /// "скольким начали слать", не "сколько реально дошло" — реальная
-    /// доставка асинхронна и подчиняется `LinkModel`).
+    /// `from` sends `bytes` to all peers except `except` (if set).
+    /// Returns the number of destinations for which delivery is **scheduled**
+    /// (mirrors the return semantics of `ServerHandle`/`AutoInterfaceHandle`:
+    /// "how many started sending", not "how many actually arrived" — the real
+    /// delivery is asynchronous and subject to `LinkModel`).
     pub(crate) async fn broadcast(
         &self,
         from: NodeId,
@@ -508,19 +508,19 @@ impl SimNet {
                 .filter(|p| Some(*p) != except)
                 .collect()
         };
-        // P0: классифицируем один раз на широковещание, а не на адресата.
+        // P0: classify once per broadcast, not per destination.
         let meta = PktMeta::classify(&bytes);
-        // `NOTE-TX-SKIPPED-FOR-ISOLATED-BROADCASTER`: считаем ВСЕГДА, в том
-        // числе когда соседей нет. Прежняя редакция стояла под
-        // `!targets.is_empty()` и тем противоречила контракту [`Self::note_tx`]
-        // («исполняет ли сцена механизм», а не «услышал ли кто-то»): узел,
-        // оставшийся без рёбер, механизм исполняет, а в `tx_by_ctx` не
-        // попадал — то есть давал ровно тот ноль, который читается как
-        // «механизма нет».
+        // `NOTE-TX-SKIPPED-FOR-ISOLATED-BROADCASTER`: count ALWAYS, including
+        // when there are no neighbours. The previous revision sat under
+        // `!targets.is_empty()` and thereby contradicted the contract of [`Self::note_tx`]
+        // ("does the scene exercise the mechanism", not "did anyone hear it"): a node
+        // left without edges does exercise the mechanism, but never reached
+        // `tx_by_ctx` — i.e. it produced exactly the zero that reads as
+        // "there is no mechanism".
         self.note_tx(meta);
-        // P1: со средой широковещание — ОДНА передача, сколько бы соседей ни
-        // слушало. Без неё (модель до P1) — k независимых доставок, каждая со
-        // своей полосой; отсюда и брались ложно-оптимистичные цифры ёмкости.
+        // P1: with a medium a broadcast is ONE transmission, however many neighbours
+        // listen. Without it (pre-P1 model) it is k independent deliveries, each with
+        // its own bandwidth; that is where the falsely optimistic capacity figures came from.
         if self.medium_enabled() {
             return self.enqueue_frame(
                 from,
@@ -560,8 +560,8 @@ impl SimNet {
         let meta = PktMeta::classify(&bytes);
         self.note_tx(meta);
         if self.medium_enabled() {
-            // Адресная отправка на радио — та же занятость эфира, что и
-            // широковещание: соседи всё равно слышат, просто адресат один.
+            // Addressed sending on radio occupies the air just like a broadcast:
+            // neighbours hear it anyway, the addressee is simply one.
             self.enqueue_frame(
                 from,
                 Frame {
@@ -576,12 +576,12 @@ impl SimNet {
         Ok(())
     }
 
-    /// `SIM-COVERAGE-MATRIX`: учесть ПЕРЕДАЧУ (не приём) в разрезе механизма.
+    /// `SIM-COVERAGE-MATRIX`: account the TRANSMISSION (not reception) per mechanism.
     ///
-    /// Зовётся один раз на передачу, до розыгрыша потерь и до очереди
-    /// передатчика: вопрос таблицы покрытия — «исполняет ли сцена механизм»,
-    /// а не «доехал ли пакет». Иначе клетка гасла бы на сцене с потерями и
-    /// читалась бы как «механизма нет».
+    /// Called once per transmission, before loss is rolled and before the
+    /// transmitter queue: the coverage-table question is "does the scene exercise the
+    /// mechanism", not "did the packet arrive". Otherwise the cell would go dark on a
+    /// scene with losses and read as "no mechanism".
     fn note_tx(&self, meta: PktMeta) {
         let Some(ctx) = meta.ctx else { return };
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
@@ -599,13 +599,13 @@ impl SimNet {
             .is_some()
     }
 
-    /// Поставить кадр в очередь передатчика. Возвращает число адресатов,
-    /// которым передача запланирована (`0` при переполнении очереди —
-    /// зеркалит семантику `broadcast`: «скольким начали слать»).
+    /// Put a frame into the transmitter queue. Returns the number of destinations
+    /// for which transmission is scheduled (`0` on queue overflow, mirrors the
+    /// `broadcast` semantics: "how many started sending").
     ///
-    /// Переполнение — drop-tail и ВИДИМАЯ потеря
-    /// ([`PktOutcome::QueueDrop`]): именно она отделяет «сеть перегружена»
-    /// от «сеть потеряла пакет в эфире».
+    /// Overflow is drop-tail and a VISIBLE loss
+    /// ([`PktOutcome::QueueDrop`]): this is exactly what separates "the network is
+    /// overloaded" from "the network lost a packet on the air".
     fn enqueue_frame(&self, from: NodeId, frame: Frame) -> usize {
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
         let Some(model) = inner.medium else {
@@ -634,16 +634,15 @@ impl SimNet {
         }
 
         let accepted = frame.targets.len();
-        // `QUEUE-DEPTH-SAMPLE-SATURATES`: замер берётся ПОСЛЕ отсечки
-        // переполнения, то есть только у кадров, которые в очередь реально
-        // встали. Прежняя редакция писала его до отсечки, и каждый
-        // отброшенный кадр добавлял ещё один замер, равный потолку: на
-        // сцене «40 предложено, 4 влезли» 36 замеров из 40 были потолком,
-        // так что распределение глубины описывало не занятость очереди, а
-        // число отказов — величину, у которой уже есть свой счётчик
-        // ([`RadioState::queue_drops`]). Диапазон замера теперь
-        // `[0, queue_depth)`: потолок недостижим по построению, и «очередь
-        // полна» больше не выглядит так же, как «переполнена вдесятеро».
+        // `QUEUE-DEPTH-SAMPLE-SATURATES`: the sample is taken AFTER the overflow cut,
+        // i.e. only for frames that actually got into the queue. The previous revision
+        // wrote it before the cut, and every discarded frame added one more sample equal
+        // to the ceiling: in a scene "40 offered, 4 fit" 36 of the 40 samples were the
+        // ceiling, so the depth distribution described not the queue occupancy but the
+        // number of refusals, a quantity that already has its own counter
+        // ([`RadioState::queue_drops`]). The sampling range is now
+        // `[0, queue_depth)`: the ceiling is unreachable by construction, and "the queue
+        // is full" no longer looks the same as "overflowing tenfold".
         radio.queue_depth_samples.push(radio.queue.len() as u64);
         radio.queue.push_back(frame);
         let need_spawn = !radio.tx_running;
@@ -659,9 +658,9 @@ impl SimNet {
         accepted
     }
 
-    /// Передатчик одного узла: пока в очереди есть кадры — слушает эфир,
-    /// отступает при занятости, занимает среду на время кадра, раздаёт приёмы
-    /// адресатам. Один кадр за раз — это и есть half-duplex-передатчик.
+    /// A node's transmitter: while there are frames in the queue it listens to the air,
+    /// backs off when busy, occupies the medium for the frame's duration, and hands out
+    /// receptions to addressees. One frame at a time: this is the half-duplex transmitter.
     async fn run_tx(self, node: NodeId) {
         loop {
             let (frame, model) = {
@@ -685,17 +684,17 @@ impl SimNet {
         }
     }
 
-    /// Listen-before-talk: пока слышно чужую передачу — ждать её конца плюс
-    /// случайную отсрочку из растущего окна конкуренции. После
-    /// `max_backoff` попыток узел передаёт всё равно — реальные радио не
-    /// откладывают кадр вечно, и получившаяся коллизия должна быть видна.
+    /// Listen-before-talk: while someone else's transmission is audible, wait for its end
+    /// plus a random delay from a growing contention window. After
+    /// `max_backoff` attempts the node transmits anyway: real radios do not
+    /// defer a frame forever, and the resulting collision must be visible.
     ///
-    /// Перед первой же попыткой станция ВСЕГДА отсиживает случайное число
-    /// слотов, даже если эфир свободен. Это не украшение: под виртуальными
-    /// часами события массово попадают в один и тот же момент времени, и без
-    /// начального разброса узлы стартуют строго синхронно — модель
-    /// показывала бы коллизии там, где их порождает дискретность времени, а
-    /// не физика. В реальном DCF ту же роль играет обязательный backoff.
+    /// Before the very first attempt the station ALWAYS sits out a random number
+    /// of slots, even if the air is free. This is not decoration: under virtual
+    /// clocks events pile up at the same instant, and without an initial spread
+    /// the nodes start strictly in sync: the model would show collisions where
+    /// they come from discrete time, not physics. In real DCF the same role is
+    /// played by the mandatory backoff.
     async fn carrier_sense(&self, node: NodeId, model: &MediumModel) {
         let initial_us = {
             let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
@@ -718,9 +717,9 @@ impl SimNet {
                     return;
                 }
                 let backoff = model.backoff_us(attempt, &mut inner.backoff_rng);
-                // Ждём конца чужой передачи + отсрочка. Слагаемое `busy_until
-                // − now` гарантирует продвижение виртуального времени даже
-                // при нулевом розыгрыше отсрочки — иначе цикл завис бы.
+                // Wait for the end of someone else's transmission, plus the delay. The term
+                // `busy_until − now` guarantees virtual time advances even with a zero
+                // random delay, otherwise the loop would hang.
                 let wait = (busy_until - now_us) + backoff;
                 if let Some(radio) = inner.radios.get_mut(&node) {
                     radio.deferral_us += wait;
@@ -731,7 +730,7 @@ impl SimNet {
         }
     }
 
-    /// До какого момента передаёт хоть кто-то из соседей `node`.
+    /// Until what moment any of `node`'s neighbours is transmitting.
     fn neighbour_busy_until_us(inner: &SimNetInner, node: NodeId) -> u64 {
         inner
             .peers
@@ -747,8 +746,8 @@ impl SimNet {
             .unwrap_or(0)
     }
 
-    /// Занять эфир под кадр и раздать приёмы адресатам. Возвращает эфирное
-    /// время кадра (мкс) — на него передатчик засыпает.
+    /// Occupy the air for a frame and hand out receptions to addressees. Returns the
+    /// frame's airtime (µs): the transmitter sleeps for it.
     fn begin_transmission(&self, from: NodeId, frame: &Frame, model: &MediumModel) -> u64 {
         let airtime_us = model.airtime_us(frame.bytes.len());
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
@@ -761,16 +760,16 @@ impl SimNet {
             radio.tx_airtime_us += airtime_us;
             radio.note_heard(now_us, end_us);
             *radio.airtime_by_class.entry(frame.meta.class).or_insert(0) += airtime_us;
-            // Кадр БЕЗ контекста всё равно обязан попасть в разбор: он уже в
-            // знаменателе (`tx_airtime_us`), и молчаливый пропуск дал бы сумму
-            // долей меньше 100% без ключа, объясняющего недостачу. Это ровно то
-            // «ноль без различителя», ради снятия которого разбор и заведён,
-            // поэтому такие кадры складываются в `Unparsed`.
+            // A frame WITHOUT context must still go into the breakdown: it is already in the
+            // denominator (`tx_airtime_us`), and a silent skip would give a sum of shares
+            // below 100% with no key explaining the shortfall. This is exactly the "zero
+            // without a discriminator" that the breakdown was built to remove, so such
+            // frames go into `Unparsed`.
             let ctx = frame.meta.ctx.unwrap_or(PktCtx::Unparsed);
             *radio.airtime_by_ctx.entry(ctx).or_insert(0) += airtime_us;
         }
-        // Занятость канала — свойство окрестности: соседи «слышат» эфир,
-        // даже если кадр адресован не им.
+        // Channel occupancy is a property of the neighbourhood: neighbours "hear" the air
+        // even if the frame is not addressed to them.
         let neighbours = inner.peers.get(&from).cloned().unwrap_or_default();
         for nb in &neighbours {
             if let Some(radio) = inner.radios.get_mut(nb) {
@@ -784,15 +783,14 @@ impl SimNet {
         airtime_us
     }
 
-    /// Начать приём кадра у одного адресата: MTU, розыгрыш потери, регистрация
-    /// приёма (для обнаружения коллизий) и отложенная доставка.
+    /// Start receiving a frame at one addressee: MTU, loss roll, registration
+    /// of the reception (for collision detection) and deferred delivery.
     ///
-    /// Окно приёма берётся равным окну передачи `[now_us, end_us)`, то есть
-    /// задержка стека (`LinkModel::latency_ms`) на геометрию коллизий не
-    /// влияет — она добавляется уже к моменту доставки. Настоящая задержка
-    /// распространения в радиусе действия радио пренебрежимо мала по
-    /// сравнению с эфирным временем кадра, а `latency_ms` в пресетах
-    /// описывает стек, а не полёт сигнала.
+    /// The reception window is taken equal to the transmission window `[now_us, end_us)`,
+    /// so the stack latency (`LinkModel::latency_ms`) does not affect collision geometry:
+    /// it is added at delivery time. The real propagation delay within radio range is
+    /// negligible next to the frame's airtime, and `latency_ms` in the presets describes
+    /// the stack, not the flight of the signal.
     #[allow(clippy::too_many_arguments)]
     fn start_reception(
         &self,
@@ -804,7 +802,7 @@ impl SimNet {
         end_us: u64,
         airtime_us: u64,
     ) {
-        // Ребро могло исчезнуть, пока кадр стоял в очереди, — принимать некому.
+        // The edge may have disappeared while the frame sat in the queue: no one to accept it.
         let Some(link) = inner.links.get(&edge_key(from, target)).copied() else {
             return;
         };
@@ -828,7 +826,7 @@ impl SimNet {
             drop_with(inner, PktOutcome::MtuDrop);
             return;
         }
-        // `SYNC-IDENTIFY-RETRY`: точечный дроп, не завязанный на `LinkModel.loss`.
+        // `SYNC-IDENTIFY-RETRY`: a targeted drop, not tied to `LinkModel.loss`.
         if inner.take_injected_drop(meta.ctx, target) {
             drop_with(inner, PktOutcome::Loss);
             return;
@@ -874,8 +872,8 @@ impl SimNet {
         }
     }
 
-    /// Кадр погиб в эфире: наложилась чужая передача либо получатель в этот
-    /// момент передавал сам.
+    /// The frame died on the air: someone else's transmission overlapped, or the receiver
+    /// was itself transmitting at that moment.
     fn report_collision(
         &self,
         from: NodeId,
@@ -901,11 +899,11 @@ impl SimNet {
         });
     }
 
-    /// Прокатать RNG за loss/dup/reorder, посчитать задержку по `LinkModel`
-    /// ребра `from-target`, заспавнить доставляющую tokio-задачу. Под
-    /// `#[tokio::test(start_paused = true)]` `tokio::time::sleep` внутри неё
-    /// виртуализирована — реального ожидания нет, но относительный порядок
-    /// доставки и накопленные `latency_ms` в отчёте соответствуют модели.
+    /// Roll the RNG for loss/dup/reorder, compute the delay from the `LinkModel` of the
+    /// edge `from-target`, spawn the delivering tokio task. Under
+    /// `#[tokio::test(start_paused = true)]` `tokio::time::sleep` inside it is
+    /// virtualised: there is no real waiting, but the relative delivery order and the
+    /// accumulated `latency_ms` in the report match the model.
     fn schedule_delivery(&self, from: NodeId, target: NodeId, bytes: Vec<u8>, meta: PktMeta) {
         let (drop_pkt, delay_ms, copies) = {
             let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
@@ -915,9 +913,9 @@ impl SimNet {
                 .copied()
                 .unwrap_or_else(LinkModel::ideal);
             if bytes.len() > link.mtu && link.mtu_policy == MtuPolicy::Drop {
-                // Датаграммный канал: пакет больше MTU теряется. При
-                // `MtuPolicy::Fragment` пакет проходит — цену платит
-                // `LossModel::PerFragment` + serialization по полному объёму.
+                // Datagram channel: a packet larger than the MTU is lost. With
+                // `MtuPolicy::Fragment` the packet gets through: the cost is paid by
+                // `LossModel::PerFragment` + serialization over the full volume.
                 inner.report.lost += 1;
                 inner.emit_trace(TraceEvent::Pkt {
                     from: from.0,
@@ -931,7 +929,7 @@ impl SimNet {
                 });
                 return;
             }
-            // `SYNC-IDENTIFY-RETRY`: точечный дроп, не завязанный на `LinkModel.loss`.
+            // `SYNC-IDENTIFY-RETRY`: targeted drop, not tied to `LinkModel.loss`.
             let injected_drop = inner.take_injected_drop(meta.ctx, target);
             let loss_p = link.loss.packet_loss_p(bytes.len());
             let drop_pkt = injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0));
@@ -979,11 +977,11 @@ impl SimNet {
         }
     }
 
-    /// Распарсить сырые wire-байты в `IncomingPacket` (тот же парсер, что
-    /// использует `tcp_client`/`tcp_server` — SimNet не HDLC-кадрирует,
-    /// `Transport::broadcast` контракт и так принимает уже-un-framed байты,
-    /// см. `min-transport/src/tcp_client.rs:send_raw` vs `try_parse_packet`)
-    /// и положить в inbox адресата.
+    /// Parse raw wire bytes into an `IncomingPacket` (the same parser that
+    /// `tcp_client`/`tcp_server` use — SimNet does not HDLC-frame,
+    /// and the `Transport::broadcast` contract accepts already-un-framed bytes anyway,
+    /// see `min-transport/src/tcp_client.rs:send_raw` vs `try_parse_packet`)
+    /// and put it into the addressee's inbox.
     fn deliver(
         &self,
         from: NodeId,
@@ -1065,25 +1063,25 @@ mod medium_tests {
     use super::*;
     use crate::interface::SimInterface;
 
-    /// Кадр произвольных байт. Слой среды (эфир, очередь, коллизии) считает
-    /// их ДО разбора пакета, поэтому валидный wire-формат здесь не нужен: на
-    /// доставке такой кадр станет `ParseDrop`, что для проверок ёмкости
-    /// безразлично. Так тест не тянет зависимость на `min-packet` и не
-    /// платит за генерацию PQ-ключей.
+    /// A frame of arbitrary bytes. The medium layer (air, queue, collisions) counts
+    /// them BEFORE the packet is parsed, so a valid wire format is not needed here: on
+    /// delivery such a frame becomes `ParseDrop`, which is immaterial for capacity checks.
+    /// This way the test does not pull a dependency on `min-packet` and does not
+    /// pay for generating PQ keys.
     fn frame(len: usize) -> Vec<u8> {
         vec![0xA5; len]
     }
 
-    /// Рёбра — `LinkModel::ideal()` намеренно: эти тесты проверяют СРЕДУ, и
-    /// розыгрыш потерь на радио-линке (BLE даёт ~21% на 2 КБ) маскировал бы
-    /// коллизии случайными пропаданиями. Эфирное время всё равно берётся из
-    /// [`MediumModel`], а не из `LinkModel::bandwidth_bps`.
+    /// Edges are `LinkModel::ideal()` deliberately: these tests check the MEDIUM, and
+    /// a loss roll on a radio link (BLE gives ~21% at 2 KB) would mask
+    /// collisions with random drops. Air time is still taken from
+    /// [`MediumModel`], not from `LinkModel::bandwidth_bps`.
     fn clean_link() -> LinkModel {
         LinkModel::ideal()
     }
 
-    /// Сеть-звезда со включённой средой. Интерфейсы возвращаются, чтобы их
-    /// не уронил `drop` — иначе закроются inbox'ы адресатов.
+    /// Star network with the medium enabled. The interfaces are returned so that
+    /// `drop` does not discard them — otherwise the addressees' inboxes would close.
     fn star_net(
         medium: MediumModel,
         leaves: u32,
@@ -1103,18 +1101,18 @@ mod medium_tests {
         (net, hub, leaf_ids, ifaces)
     }
 
-    /// Модель обязана УМЕТЬ ДЕГРАДИРОВАТЬ. До P1 предложенная нагрузка любой
-    /// величины проходила молча — именно поэтому цифры ёмкости были
-    /// ложно-оптимистичными. Здесь перегруз обязан упереться в очередь и
-    /// вынести часть кадров как видимую потерю.
+    /// The model MUST be able to DEGRADE. Before P1 an offered load of any
+    /// magnitude went through silently, which is exactly why the capacity figures were
+    /// falsely optimistic. Here an overload must hit the queue and push out part of the
+    /// frames as a visible loss.
     #[tokio::test(start_paused = true)]
     async fn offered_load_above_capacity_drops_tail_and_carries_less() {
         let mut model = MediumModel::preset_ble();
         model.queue_depth = 4;
         let (net, hub, _leaves, _ifaces) = star_net(model, 1);
 
-        // 40 кадров подряд без единого await: передатчик не успевает вытолкнуть
-        // ни одного, очередь переполняется на пятом.
+        // 40 frames in a row without a single await: the transmitter does not manage
+        // to push out even one, and the queue overflows on the fifth.
         for _ in 0..40 {
             net.broadcast(hub, None, frame(512)).await;
         }
@@ -1129,11 +1127,11 @@ mod medium_tests {
             "carried load обязан быть НИЖЕ offered при перегрузе"
         );
         let depth = report.queue_depth.expect("были замеры глубины");
-        // `QUEUE-DEPTH-SAMPLE-SATURATES`, замер до/после на ЭТОЙ сцене:
-        // было `count = 40`, `max = 4` (потолок), стало
-        // `count = 4`, `p50 = 1`, `max = 3`. Разница — 36 замеров,
-        // которые писались за отвергнутые кадры и все до одного равнялись
-        // потолку.
+        // `QUEUE-DEPTH-SAMPLE-SATURATES`, before/after measurement on THIS scene:
+        // was `count = 40`, `max = 4` (the ceiling), became
+        // `count = 4`, `p50 = 1`, `max = 3`. The difference is 36 samples,
+        // which were written for rejected frames, and all of them equal the
+        // ceiling.
         assert_eq!(
             depth.count, 4,
             "замер глубины берётся только у ВСТАВШИХ в очередь кадров \
@@ -1147,21 +1145,20 @@ mod medium_tests {
         );
     }
 
-    /// Различитель, ради которого замер и переехал за отсечку
-    /// (`QUEUE-DEPTH-SAMPLE-SATURATES`): «очередь полна» и «очередь
-    /// переполнена вдесятеро» обязаны читаться РАЗНЫМИ числами.
+    /// The discriminator for which the sample was moved past the cut
+    /// (`QUEUE-DEPTH-SAMPLE-SATURATES`): "queue is full" and "queue overflowed tenfold"
+    /// must read as DIFFERENT numbers.
     ///
-    /// Обе руки — одна и та же сцена, отличается только предложенная
-    /// нагрузка (40 кадров против 400). До правки распределение глубины у них
-    /// совпадало полностью (обе выборки на 90+% состояли из замеров-потолков),
-    /// то есть перегруз в десять раз был по этой метрике невидим. После —
-    /// глубина у обеих одинакова ПО СМЫСЛУ (очередь одна и та же), а
-    /// различает руки счётчик отказов, у которого для этого и есть своя
-    /// клетка.
+    /// Both arms are the same scene; only the offered load differs
+    /// (40 frames against 400). Before the fix their depth distributions matched fully
+    /// (both samples were 90+% ceiling samples), so a tenfold overload was invisible by
+    /// this metric. Afterwards the depth is the same for both IN MEANING (one and the same
+    /// queue), and the arms are told apart by the refusal counter, which has its own cell
+    /// for exactly that.
     ///
-    /// Справка об исполнении: рука утверждает, что обе сцены реально прошли
-    /// переполнение (`queue_drops > 0` у каждой), — иначе она сравнивала бы
-    /// две недогруженные очереди и зеленела бы на чём угодно.
+    /// Execution proof: the arm asserts that both scenes actually overflowed
+    /// (`queue_drops > 0` in each), otherwise it would compare two under-loaded queues
+    /// and would turn green on anything.
     #[tokio::test(start_paused = true)]
     async fn queue_depth_no_longer_hides_a_tenfold_overload() {
         async fn offer(frames: usize) -> MediumReport {
@@ -1190,11 +1187,11 @@ mod medium_tests {
             (40, 400),
             "предложенная нагрузка руками не различается"
         );
-        // Единственное число, которое обязано различать руки, — отказы.
+        // The only number that must tell the arms apart is the refusals.
         assert_eq!((full.queue_drops, tenfold.queue_drops), (36, 396));
 
-        // А глубина обязана перестать зависеть от числа отказов: одна и та же
-        // очередь на одном и том же потолке.
+        // The depth must stop depending on the refusal count: the same
+        // queue at the same ceiling.
         let (d_full, d_ten) = (
             full.queue_depth.expect("замеры глубины"),
             tenfold.queue_depth.expect("замеры глубины"),
@@ -1211,14 +1208,14 @@ mod medium_tests {
         );
     }
 
-    /// Обратная сторона: при нагрузке НИЖЕ ёмкости не теряется ничего.
-    /// Без этого предыдущий тест не отличал бы модель от сломанной.
+    /// The other side: under a load BELOW capacity nothing is lost.
+    /// Without this the previous test could not tell the model from a broken one.
     #[tokio::test(start_paused = true)]
     async fn load_below_capacity_is_carried_in_full() {
         let (net, hub, _leaves, _ifaces) = star_net(MediumModel::preset_ble(), 1);
         for _ in 0..5 {
             net.broadcast(hub, None, frame(512)).await;
-            // 512 Б на 700 кбит/с ≈ 6.9 мс эфира — 50 мс с запасом хватает.
+            // 512 B at 700 kbit/s ≈ 6.9 ms of air — 50 ms is enough with margin.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let report = net.medium_report().expect("среда включена");
@@ -1265,22 +1262,22 @@ mod medium_tests {
         );
     }
 
-    /// `BANDWIDTH-BPS-HALF-DEAD-UNDER-MEDIUM`: со включённой средой
-    /// `LinkModel::bandwidth_bps` не участвует в эфирном времени — и остаётся
-    /// живым для бюджета announce.
+    /// `BANDWIDTH-BPS-HALF-DEAD-UNDER-MEDIUM`: with the medium enabled
+    /// `LinkModel::bandwidth_bps` takes no part in air time, and stays
+    /// alive for the announce budget.
     ///
-    /// Знать это надо ровно потому, что развёртка по `--set
-    /// link.bandwidth_bps=…` на сцене с `[medium]` выглядит исполненной:
-    /// прогоны идут, числа ёмкости стоят на месте, и это читается как
-    /// «полоса ни на что не влияет». На самом деле источник
-    /// serialization-времени там — [`MediumModel::bitrate_bps`]
-    /// (докблок [`SimNet::set_medium`]), а `bandwidth_bps` кормит
-    /// [`SimNet::narrowest_bandwidth_bps`], то есть потолок announce-бюджета
-    /// узла.
+    /// This must be known precisely because a sweep over `--set
+    /// link.bandwidth_bps=…` on a scene with `[medium]` looks executed:
+    /// the runs go through, the capacity numbers stay put, and this reads as
+    /// "bandwidth affects nothing". In fact the source
+    /// of serialization time there is [`MediumModel::bitrate_bps`]
+    /// (doc block of [`SimNet::set_medium`]), and `bandwidth_bps` feeds
+    /// [`SimNet::narrowest_bandwidth_bps`], i.e. the ceiling of the announce budget
+    /// of the node.
     ///
-    /// Обе половины нужны вместе: одна половина «эфир не изменился» зеленела
-    /// бы и на поле, которое вообще никем не читается, — тогда это была бы
-    /// другая находка и другая правка.
+    /// Both halves are needed together: the single half "air did not change" would turn
+    /// green even on a field that nobody reads, and then this would be
+    /// a different finding and a different fix.
     #[tokio::test(start_paused = true)]
     async fn bandwidth_bps_is_inert_for_airtime_and_live_for_the_announce_budget() {
         let mut airtimes = Vec::new();
@@ -1318,23 +1315,23 @@ mod medium_tests {
         );
     }
 
-    /// `NOTE-TX-SKIPPED-FOR-ISOLATED-BROADCASTER`: узел без соседей механизм
-    /// ИСПОЛНЯЕТ, и таблица покрытия обязана это видеть.
+    /// `NOTE-TX-SKIPPED-FOR-ISOLATED-BROADCASTER`: a node without neighbours
+    /// EXECUTES the mechanism, and the coverage table must see that.
     ///
-    /// До правки счёт стоял под `!targets.is_empty()`, то есть отвечал на
-    /// вопрос «услышал ли кто-нибудь», хотя докблок [`SimNet::note_tx`]
-    /// обещает ровно обратное — «исполняет ли сцена механизм». Цена ошибки
-    /// не теоретическая: в прямой паре уход адресата оставляет отправителя
-    /// без рёбер (`docs/sim-coverage-matrix.md`), и все его дальнейшие
-    /// широковещания давали в `tx_by_ctx` ноль — то есть тот самый ноль,
-    /// который читается как «механизма нет».
+    /// Before the fix the count sat under `!targets.is_empty()`, i.e. it answered
+    /// the question "did anyone hear it", although the doc block of [`SimNet::note_tx`]
+    /// promises exactly the opposite: "does the scene exercise the mechanism". The cost
+    /// of the error is not theoretical: in a direct pair, the addressee leaving leaves the
+    /// sender without edges (`docs/sim-coverage-matrix.md`), and all its subsequent
+    /// broadcasts gave zero in `tx_by_ctx`: that very zero
+    /// that reads as "there is no mechanism".
     ///
-    /// Асимметрия, которую правка заодно снимает: со включённой средой такой
-    /// кадр всё равно уходил в [`SimNet::enqueue_frame`] и занимал эфир, то
-    /// есть в `airtime_by_ctx` попадал, а в `tx_by_ctx` — нет.
+    /// An asymmetry the fix also removes: with the medium enabled such a
+    /// frame still went into [`SimNet::enqueue_frame`] and occupied the air, so
+    /// it did land in `airtime_by_ctx`, but not in `tx_by_ctx`.
     ///
-    /// Обе половины руки нужны: без второй (узел С соседом) зелёный результат
-    /// был бы совместим со счётчиком, который считает вообще всё подряд.
+    /// Both halves of the arm are needed: without the second (a node WITH a neighbour)
+    /// a green result would be compatible with a counter that counts everything in a row.
     #[tokio::test(start_paused = true)]
     async fn isolated_broadcaster_is_counted_as_an_executed_mechanism() {
         let net = SimNet::new(1);
@@ -1347,7 +1344,7 @@ mod medium_tests {
             "передача узла без соседей не попала в разбор по механизмам"
         );
 
-        // Вторая половина: с соседом счёт тот же и не задваивается.
+        // Second half: with a neighbour the count is the same and is not doubled.
         let (peer, _peer_iface) = net.add_node();
         net.connect(lonely, peer, clean_link());
         let started = net.broadcast(lonely, None, frame(512)).await;
@@ -1359,9 +1356,9 @@ mod medium_tests {
         );
     }
 
-    /// Главная правка P1: широковещание — ОДНА передача, а не по одной на
-    /// соседа. До этого 30 соседей стоили как 30 передач, и плотная толпа в
-    /// модели обходилась бесплатно.
+    /// The main P1 fix: a broadcast is ONE transmission, not one per
+    /// neighbour. Before this, 30 neighbours cost as 30 transmissions, and a dense crowd
+    /// in the model came for free.
     #[tokio::test(start_paused = true)]
     async fn broadcast_airtime_is_independent_of_degree() {
         let model = MediumModel::preset_ble();
@@ -1380,8 +1377,8 @@ mod medium_tests {
         );
     }
 
-    /// CSMA работает: два узла, которые СЛЫШАТ друг друга, разъезжаются во
-    /// времени — оба кадра доходят, ценой отсрочки.
+    /// CSMA works: two nodes that HEAR each other spread apart in
+    /// time, and both frames get through, at the price of a deferral.
     #[tokio::test(start_paused = true)]
     async fn carrier_sense_defers_the_second_transmitter() {
         let net = SimNet::new(7);
@@ -1397,9 +1394,9 @@ mod medium_tests {
         let report = net.medium_report().expect("среда включена");
         assert_eq!(report.tx_frames, 2, "оба кадра ушли в эфир");
         assert_eq!(report.collisions, 0, "listen-before-talk снял столкновение");
-        // 2048 Б на 700 кбит/с ≈ 24 мс эфира. Ожидание больше 20 мс means
-        // второй досиживал ЧУЖУЮ передачу, а не только начальный разброс
-        // по слотам (тот не превышает cw_min × slot = 2.5 мс).
+        // 2048 B at 700 kbit/s ≈ 24 ms of air. A wait longer than 20 ms means
+        // the second node sat out SOMEONE ELSE's transmission, not just the initial
+        // spread over slots (that does not exceed cw_min × slot = 2.5 ms).
         assert!(
             report.deferral_ms >= 20,
             "второй передатчик обязан был досидеть чужой кадр, ждал {} мс",
@@ -1407,10 +1404,10 @@ mod medium_tests {
         );
     }
 
-    /// Скрытый терминал: `a` и `b` не слышат друг друга, но оба слышны `c`.
-    /// Carrier sense их не спасает — оба кадра гибнут у общего соседа.
-    /// Этот эффект — причина, по которой ёмкость меша падает быстрее, чем
-    /// подсказывает арифметика полосы.
+    /// Hidden terminal: `a` and `b` do not hear each other, but both are heard by `c`.
+    /// Carrier sense does not save them: both frames die at the shared neighbour.
+    /// This effect is the reason mesh capacity falls faster than
+    /// bandwidth arithmetic suggests.
     #[tokio::test(start_paused = true)]
     async fn hidden_terminals_collide_at_the_shared_neighbour() {
         let net = SimNet::new(3);
@@ -1418,7 +1415,7 @@ mod medium_tests {
         let (a, _ia) = net.add_node();
         let (b, _ib) = net.add_node();
         let (c, _ic) = net.add_node();
-        // Рёбер a—b НЕТ: друг друга они не слышат.
+        // There is NO a—b edge: they do not hear each other.
         net.connect(a, c, clean_link());
         net.connect(b, c, clean_link());
 
@@ -1431,9 +1428,9 @@ mod medium_tests {
             report.collisions, 2,
             "оба кадра обязаны погибнуть у общего соседа"
         );
-        // Начальный разброс по слотам (≤ 2.5 мс) есть всегда, но чужой кадр
-        // (~24 мс) никто не досиживал — именно этим скрытый терминал и
-        // отличается от честной конкуренции в соседнем тесте.
+        // The initial spread over slots (≤ 2.5 ms) is always there, but a foreign frame
+        // (~24 ms) nobody sat out, and that is exactly how a hidden terminal
+        // differs from fair contention in the neighbouring test.
         assert!(
             report.deferral_ms < 20,
             "друг друга они не слышат, досиживать было нечего: {} мс",
@@ -1441,14 +1438,14 @@ mod medium_tests {
         );
     }
 
-    /// `SIM-BUSY-FRACTION-IS-A-SUM-NOT-A-UNION`: две наложившиеся передачи
-    /// занимают эфир общего соседа ОДИН раз, по объединению.
+    /// `SIM-BUSY-FRACTION-IS-A-SUM-NOT-A-UNION`: two overlapping transmissions
+    /// occupy the shared neighbour's air ONCE, as a union.
     ///
-    /// Сцена — скрытый терминал: `a` и `b` друг друга не слышат, carrier
-    /// sense их не разводит, и оба кадра приходят к `c` внахлёст. Пока
-    /// занятость складывалась, `c` «слышал» вдвое больше эфира, чем прошло
-    /// времени; величина не была ограничена единицей, и в публикацию попала
-    /// **занятость 113%** — арифметика метрики, а не перегрузка эфира.
+    /// The scene is a hidden terminal: `a` and `b` do not hear each other, carrier
+    /// sense does not separate them, and both frames reach `c` overlapping. While
+    /// busy-time was summed, `c` "heard" twice as much air as had elapsed
+    /// time; the value was not bounded by one, and **113% busy** got into
+    /// the publication: a metric artefact, not air overload.
     #[tokio::test(start_paused = true)]
     async fn busy_fraction_unions_overlapping_transmissions() {
         const LEN: usize = 2_048;
@@ -1458,7 +1455,7 @@ mod medium_tests {
         let (a, _ia) = net.add_node();
         let (b, _ib) = net.add_node();
         let (c, _ic) = net.add_node();
-        // Ребра a—b НЕТ: друг друга они не слышат.
+        // There is NO a—b edge: they do not hear each other.
         net.connect(a, c, clean_link());
         net.connect(b, c, clean_link());
 
@@ -1467,9 +1464,9 @@ mod medium_tests {
         tokio::time::sleep(Duration::from_secs(5)).await;
 
         let report = net.medium_report().expect("среда включена");
-        // Справка об исполнении: наложение действительно состоялось. Без неё
-        // сравнение ниже прошло бы и на сцене, где передачи разъехались, —
-        // то есть сторожило бы пустоту.
+        // Execution proof: the overlap really happened. Without it
+        // the comparison below would also pass on a scene where the transmissions drifted
+        // apart, i.e. it would guard an empty result.
         assert_eq!(
             report.collisions, 2,
             "передачи обязаны были наложиться у общего соседа"
@@ -1497,8 +1494,8 @@ mod medium_tests {
         );
     }
 
-    /// Аналитическая граница: узел не может передавать дольше, чем идёт
-    /// время. Ловит ошибки учёта эфира (двойной счёт, отрицательные окна).
+    /// Analytic bound: a node cannot transmit for longer than time elapses.
+    /// Catches air-accounting errors (double counting, negative windows).
     #[tokio::test(start_paused = true)]
     async fn own_airtime_never_exceeds_elapsed_time() {
         let (net, hub, leaves, _ifaces) = star_net(MediumModel::preset_ble(), 3);
@@ -1520,21 +1517,21 @@ mod medium_tests {
         }
     }
 
-    /// `SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: поток случайности
-    /// КАНАЛА (потери/reorder/дубли) не имеет права пере-фазироваться от
-    /// числа розыгрышей CSMA-backoff.
+    /// `SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: the randomness stream
+    /// of the CHANNEL (loss/reorder/duplicates) must not be re-phased by the
+    /// number of CSMA-backoff draws.
     ///
-    /// Почему это сторожит именно метод, а не косметику: контрфактный метод
-    /// проекта («до/после на одном seed'е») предполагает парную выборку. Пока
-    /// оба механизма ели один поток, число заборов за передачу зависело от
-    /// числа соседей, наличия `[medium]` и числа кадров — и правка, меняющая
-    /// счёт передач, сдвигала фазу потерь. «До/после» тогда сравнивало разные
-    /// розыгрыши, а не разные механизмы.
+    /// Why this guards the method itself and not a cosmetic detail: the project's
+    /// counterfactual method ("before/after on one seed") assumes a paired sample. While
+    /// both mechanisms ate one stream, the number of draws per transmission depended on
+    /// the number of neighbours, on `[medium]` being present and on the number of frames,
+    /// and a change altering the transmission count shifted the loss phase. "Before/after"
+    /// then compared different draws, not different mechanisms.
     #[test]
     fn medium_backoff_draws_do_not_rephase_the_loss_stream() {
-        /// Сколько заборов backoff'а имитирует «правка, изменившая счёт
-        /// передач». Число некруглое намеренно: кратное периоду выравнивание
-        /// маскировало бы сдвиг фазы.
+        /// How many backoff draws simulate "a change that altered the transmission
+        /// count". The number is deliberately not round: a multiple of the period would
+        /// align and mask the phase shift.
         const BACKOFF_DRAWS: usize = 37;
 
         fn streams_after(backoff_draws: usize) -> (Vec<bool>, Vec<u64>) {
@@ -1554,16 +1551,16 @@ mod medium_tests {
         let (loss_idle, backoff_idle) = streams_after(0);
         let (loss_busy, backoff_busy) = streams_after(BACKOFF_DRAWS);
 
-        // Справка об исполнении: заборы backoff'а действительно состоялись и
-        // действительно сдвинули СВОЙ поток. Без этой проверки тест зеленел бы
-        // и на мёртвом `backoff_us`, ничего не сторожа.
+        // Execution proof: the backoff draws really happened and really shifted THEIR
+        // OWN stream. Without this check the test would turn green even on a dead
+        // `backoff_us`, guarding nothing.
         assert_ne!(
             backoff_idle, backoff_busy,
             "{BACKOFF_DRAWS} заборов не сдвинули поток среды — забор мёртв, \
              и сравнение потоков канала ниже ничего не доказывает"
         );
-        // Положительный контроль на сам поток канала: вырожденный (сплошь
-        // true или сплошь false) совпал бы с собой при любом сдвиге фазы.
+        // Positive control on the channel stream itself: a degenerate one (all
+        // true or all false) would coincide with itself under any phase shift.
         assert!(
             loss_idle.iter().any(|b| *b) && loss_idle.iter().any(|b| !*b),
             "поток канала вырожден: {loss_idle:?}"
@@ -1576,16 +1573,16 @@ mod medium_tests {
         );
     }
 
-    /// Без `[medium]` поведение обязано остаться прежним — иначе все
-    /// прежние прогоны на проводных пресетах стали бы несопоставимы.
+    /// Without `[medium]` the behaviour must stay the same, otherwise all
+    /// earlier runs on wired presets would become incomparable.
     #[tokio::test(start_paused = true)]
     async fn without_medium_there_is_no_report_and_no_queue() {
         let net = SimNet::new(1);
         let (a, _ia) = net.add_node();
         let (b, _ib) = net.add_node();
         net.connect(a, b, LinkModel::preset_tcp_lan());
-        // Все 100 кадров приняты к отправке: очереди передатчика нет, значит
-        // и drop-tail'а нет — сколько предложили, столько и запланировано.
+        // All 100 frames were accepted for sending: there is no transmitter queue, so
+        // there is no drop-tail either: as many offered as scheduled.
         for _ in 0..100 {
             assert_eq!(net.broadcast(a, None, frame(512)).await, 1);
         }

@@ -1,63 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SIM-OPPORTUNISTIC-SCENE`: страж красной линии «нет тихого отката 1-1 в
-//! открытый текст».
+//! `SIM-OPPORTUNISTIC-SCENE`: guard of the red line "no silent 1-1 fallback to
+//! plaintext".
 //!
-//! **Как этот файл появился.** Строка бэклога говорила: контекст
-//! `PktCtx::Lxmf` (LXMF, адресованный destination'у, а не `link_id`) равен
-//! нулю во всех 27 сценах, и читала это как дыру покрытия — «сцены нет».
-//! Посылка верна: продакшн такой пакет строит (`node.rs:13143` в
-//! `resume_pending_send`, докблок над функцией говорит «вложений нет →
-//! обычный opportunistic»), а ни одна сцена его не исполняла.
+//! **How this file came to be.** The backlog line said: the context
+//! `PktCtx::Lxmf` (LXMF addressed to the destination, not to a `link_id`) equals
+//! zero in all 27 scenes, and read it as a coverage hole: "no scene".
+//! The premise is right: production builds such a packet (`node.rs:13143` in
+//! `resume_pending_send`, the doc block above the function says "no attachments → ordinary
+//! opportunistic"), but no scene exercised it.
 //!
-//! **Лечение оказалось неверным для 1-1.** Расписание научили одиночной отправке
-//! (`ScheduledAction::Send` — прежде его не было, как не было `group_create`
-//! до того же дня), сцену написали
-//! (`scenarios/opportunistic_resume.toml`: отправка в момент, когда пути
-//! заведомо нет), и счётчик **остался нулём**:
+//! **The fix turned out to be wrong for 1-1.** The schedule learned single send
+//! (`ScheduledAction::Send` — it did not exist before, just as `group_create` did not exist
+//! until the same day), a scene was written
+//! (`scenarios/opportunistic_resume.toml`: send at a moment when the path is
+//! known to be absent), and the counter **stayed zero**:
 //!
-//! | рука | `lxmf` | что поехало вместо |
+//! | arm | `lxmf` | what went out instead |
 //! |---|---|---|
-//! | `known_peers = [[0,1]]` (пре-ключ засеян) | **0** | `link_request` 2, `ratchet` 8, `pq_bundle_req` 1, `resource_part` 5 |
-//! | без `known_peers` | **0** | `link_request` 3, `ratchet` 8, **`pq_bundle_req` 3**, `resource_part` 23 |
+//! | `known_peers = [[0,1]]` (pre-key seeded) | **0** | `link_request` 2, `ratchet` 8,
+//! `pq_bundle_req` 1, `resource_part` 5 |
+//! | without `known_peers` | **0** | `link_request` 3, `ratchet` 8, **`pq_bundle_req` 3**,
+//! `resource_part` 23 |
 //!
-//! Вторая рука — контрфакт к очевидному объяснению «его увёл засеянный
-//! пре-ключ». Без засева узел **не падает в открытый текст**, а подтягивает
-//! PQ-бандл по эфиру и всё равно едет secure. Значит дело не в подготовке
-//! сцены, а в построении: 1-1 fail-closed, как и обещает `events.rs:735`
-//! («БЕЗ тихого opportunistic-fallback'а … честный `Failed`»).
+//! The second arm is a counterfactual to the obvious explanation "the seeded
+//! pre-key". Without seeding the node **does not fall back to plaintext**, but pulls
+//! the PQ bundle over the air and still goes out secure. So the cause is not the scene
+//! preparation but the construction: 1-1 fails closed, as promised by `events.rs:735`
+//! ("NO silent opportunistic fallback … an honest `Failed`").
 //!
-//! **Что поэтому сторожит этот тест.** Не покрытие, а свойство: сообщение,
-//! отправленное до схождения пути, обязано уехать secure либо не уехать
-//! вовсе — но не открытым текстом. Тихий откат был бы регрессом красной
-//! линии проекта и на глаз не виден: доставка бы даже улучшилась.
+//! **What this test therefore guards.** Not coverage but a property: a message
+//! sent before the paths converge must go out secure or not go out
+//! at all, but never as plaintext. A silent fallback would be a regression of the red
+//! line of the project and is not visible by eye: delivery would even improve.
 //!
-//! ⚠️ **Ноль здесь утверждение о механизме, а не «ничего не нашли».**
-//! Различитель приложен второй половиной проверки: `link_request > 0` —
-//! то есть сцена ДОШЛА до отправки, а не молча ничего не сделала. Без этой
-//! половины тест был бы зелёным и на сломанной сцене — ровно класс «нет
-//! инструмента = ложное покрытие», из-за которого строка и заводилась.
+//! ⚠️ **Zero here is a claim about a mechanism, not "nothing found".**
+//! The discriminator is attached as a second half of the check: `link_request > 0`
+//! i.e. the scene REACHED the send, rather than silently doing nothing. Without this
+//! half the test would be green even on a broken scene: exactly the class "no
+//! instrument = false coverage", for which the line was opened.
 //!
-//! ⚠️ **ПОПРАВКА ТОГО ЖЕ ДНЯ, к собственному выводу.** Первая редакция этого
-//! файла заключала: «по графу вызовов путь достижим, по поведению — нет».
-//! **Неверно.** Обмер всех 31 сцены показал, что ветку исполняет
-//! `group_air_cost` — `lxmf = 28`, плюс `proof_lxmf` и `proof_packet` по 15.
-//! Групповое сообщение уже зашифровано MLS, поэтому едет адресованным
-//! destination'у, а не `link_id`, и secure-Link ему не нужен. Ошибка вышла
-//! оттого, что «ноль во всех сценах» я взял из `docs/sim-coverage-matrix.md`,
-//! снятой 2026-08-02, вместо того чтобы перемерить (`SIM-COVERAGE-MATRIX-STALE`).
+//! ⚠️ **CORRECTION OF THE SAME DAY, to my own conclusion.** The first revision of this
+//! file concluded: "by the call graph the path is reachable, by behaviour it is not".
+//! **Wrong.** Measuring all 31 scenes showed that the branch is executed by
+//! `group_air_cost` — `lxmf = 28`, plus `proof_lxmf` and `proof_packet` at 15 each.
+//! A group message is already encrypted by MLS, so it goes out addressed to the
+//! destination, not to a `link_id`, and it does not need a secure Link. The error came
+//! from taking "zero in all scenes" from `docs/sim-coverage-matrix.md`,
+//! captured 2026-08-02, instead of re-measuring (`SIM-COVERAGE-MATRIX-STALE`).
 //!
-//! Что от вывода уцелело и что этот тест поэтому сторожит: **1-1 переписка
-//! в открытый текст не падает** — ни с засеянным пре-ключом, ни без него.
-//! Групповой путь — легитимный пользователь того же контекста, и запрещать
-//! его тест не должен; поэтому сцена здесь именно 1-1 на двух узлах.
-//! Разбирается в `min-node`, сценой не решается.
+//! What survived from the conclusion, and what this test therefore guards: **1-1 correspondence
+//! in plaintext does not happen** — neither with the seeded pre-key nor without it.
+//! The group path is a legitimate user of the same context, and forbidding it
+//! is not this test's job; therefore the scene here is exactly 1-1 between two nodes.
+//! This is resolved in `min-node`, not by the scene.
 
 use min_sim::trace::PktCtx;
 use min_sim::{load_scenario_str, run_once, RunOnceArgs, TraceLevel};
 
 const SCENARIO: &str = include_str!("../scenarios/opportunistic_resume.toml");
 
-/// Прогон сцены на заданном seed'е; возвращает `(lxmf, link_request)`.
+/// Run the scene at a given seed; returns `(lxmf, link_request)`.
 fn run(seed: u64, toml: &str) -> (u64, u64) {
     let mut loaded = load_scenario_str(toml).expect("сценарий парсится");
     loaded.scenario.seed = seed;
@@ -77,23 +79,23 @@ fn run(seed: u64, toml: &str) -> (u64, u64) {
     )
 }
 
-/// Три seed'а: разброс здесь не ожидается (свойство, а не перцентиль), но
-/// одиночный прогон выводом не является — `OsRng` в крипто-пути даёт разные
-/// байты, и «ноль на одном seed'е» от «ноль всегда» отличает только повтор.
+/// Three seeds: no spread is expected here (a property, not a percentile), but
+/// a single run is not evidence, because `OsRng` in the crypto path gives different
+/// bytes, and "zero on one seed" differs from "always zero" only by a repeat.
 #[test]
 fn one_to_one_send_before_path_never_goes_clear() {
     for seed in [1_u64, 2, 3] {
         let (lxmf, link_request) = run(seed, SCENARIO);
 
-        // Половина первая: сцена дошла до отправки. Без неё ноль ниже
-        // означал бы «ничего не происходило», а не «не поехало открытым».
+        // First half: the scene reached the send. Without it the zero below
+        // would mean "nothing happened", not "did not go out in plaintext".
         assert!(
             link_request > 0,
             "seed {seed}: сцена не дошла до отправки (link_request = 0) — \
              ноль по lxmf ничего не доказывает, чинить сцену, а не код"
         );
 
-        // Половина вторая: и при этом ни одного открытого 1-1 пакета.
+        // Second half: and at the same time not a single plaintext 1-1 packet.
         assert_eq!(
             lxmf, 0,
             "seed {seed}: 1-1 сообщение уехало ОТКРЫТЫМ ТЕКСТОМ \
