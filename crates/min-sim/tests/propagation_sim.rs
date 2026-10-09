@@ -1,33 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
-//! PKT-F9b: **сцена офлайн-плеча propagation** — и её контрфакты.
+//! PKT-F9b: **offline-leg propagation scene** and its counterfactuals.
 //!
-//! Что было до неё: `harness.rs` ставил всем узлам `my_propagation_dest = None`,
-//! ни один сценарий не задавал `propagation.node_dest_hex`. Значит вся ветка
-//! офлайн-фолбэка (заливка на ноду, хранение, доставка с ноды, delete-on-proof)
-//! в симуляторе не исполнялась ни разу — её отказы не мерились ничем.
+//! What came before it: `harness.rs` set `my_propagation_dest = None` on every node,
+//! and no scenario set `propagation.node_dest_hex`. So the whole branch
+//! of the offline fallback (upload to the node, storage, delivery, delete-on-proof)
+//! never ran in the simulator, so its failures were measured by nothing.
 //!
-//! Сцена (`scenarios/propagation_offline.toml`): A(0) → C(1, propagation-нода)
-//! → B(2, адресат). Транспортного пути A↔B нет НИКОГДА (C не relay), адресат
-//! отсутствует в момент отправки и возвращается через 55 с. Отправка ровно
-//! одна: на плотной сцене соседнее сообщение поднимает сессию само, и
-//! офлайн-плечо не понадобилось бы.
+//! Scene (`scenarios/propagation_offline.toml`): A(0) → C(1, propagation node)
+//! → B(2, recipient). There is NO transport path A↔B, ever (C is not a relay); the recipient
+//! is absent at the moment of sending and returns after 55 s. Exactly one send:
+//! one. On a dense scene a neighbouring message brings the session up by itself, and
+//! the offline leg would not be needed.
 //!
-//! Замер (5 seed'ов, `run_campaign`, 2026-07-30):
+//! Measurement (5 seeds, `run_campaign`, 2026-07-30):
 //!
-//! | рука                                   | доставка              | p50    |
+//! | arm                                    | delivery              | p50    |
 //! |----------------------------------------|-----------------------|--------|
-//! | нода настроена (основная)              | **1.000** [1.0..1.0]  | 57.0 с |
+//! | node configured (main)                 | **1.000** [1.0..1.0]  | 57.0 s |
 //! | `propagation.enabled = false`          | **0.000** [0.0..0.0]  | —      |
 //!
-//! Логи прогона показывают именно тот путь, о котором находка: `P3-C.2: secure
+//! The run logs show exactly the path the finding is about: `P3-C.2: secure
 //! timeout → PQ offline envelope → propagation upload` → `P2-A: propagation
 //! envelope via Resource ingested (opaque)` → `propagation delivery: recipient
 //! online` → `P3-D: PQ offline envelope (ver=3) opened → LXMF` → `delivery
 //! proven → propagation entry deleted`.
 //!
-//! Ниже, кроме основной руки и главного контрфакта, ещё два: они отделяют
-//! «нода в сцене есть» от «клиент про неё знает» и показывают, что предыдущее
-//! знакомство сторон — не декорация сцены, а предусловие механизма.
+//! Below, besides the main arm and the main counterfactual, there are two more: they separate
+//! "node is in the scene" from "client knows about it", and show that the prior
+//! acquaintance of the parties is not scene decoration but a precondition of the mechanism.
 
 use min_sim::{
     load_scenario_str, run_once, LoadedScenario, NodeId, RunOnceArgs, TraceLevel, WorkloadReport,
@@ -35,8 +35,8 @@ use min_sim::{
 
 const SCENARIO: &str = include_str!("../scenarios/propagation_offline.toml");
 
-/// Прогнать сцену с точечной правкой уже загруженного сценария (контрфакты
-/// трогают массивы — `--set` умеет только скаляры).
+/// Run the scene with a point edit of an already loaded scenario (counterfactuals
+/// touch arrays — `--set` only handles scalars).
 fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> WorkloadReport {
     let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
     mutate(&mut loaded);
@@ -54,8 +54,8 @@ fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> WorkloadReport {
     out.summary.e2e.expect("workload задан ⇒ e2e-отчёт есть")
 }
 
-/// Основная рука: адресата в момент отправки нет, прямого пути к нему нет
-/// вовсе — и сообщение всё равно доходит, потому что переждало на ноде.
+/// Main arm: the recipient is absent at the moment of sending, there is no direct path to it
+/// at all — and the message still arrives, because it waited on the node.
 #[test]
 fn offline_recipient_is_served_by_propagation_node() {
     let e2e = run_scene(|_| {});
@@ -69,9 +69,10 @@ fn offline_recipient_is_served_by_propagation_node() {
     );
 }
 
-/// Главный контрфакт: та же сцена, тот же seed, те же знакомства — нет только
-/// propagation-роли. Без него сцена не измеряла бы ничего: первая версия любой
-/// такой сцены проходит и без правки.
+/// Main counterfactual: the same scene, the same seed, the same acquaintances — only the
+/// propagation role is missing. Without it the scene would measure nothing: the first version
+/// of any
+/// such scene passes even without the edit.
 #[test]
 fn same_scene_without_propagation_node_delivers_nothing() {
     let e2e = run_scene(|loaded| loaded.scenario.propagation = None);
@@ -84,9 +85,9 @@ fn same_scene_without_propagation_node_delivers_nothing() {
     );
 }
 
-/// Нода в сцене есть, но отправитель про неё не знает (`clients` пуст) —
-/// заливать некуда. Отделяет присутствие ноды от настроенного клиента:
-/// `propagation.node_dest_hex` — половина механизма, и её отказ виден отдельно.
+/// The node is in the scene, but the sender does not know about it (`clients` is empty) —
+/// nowhere to upload. Separates the node's presence from a configured client:
+/// `propagation.node_dest_hex` is half of the mechanism, and its failure is visible on its own.
 #[test]
 fn propagation_node_without_configured_client_delivers_nothing() {
     let e2e = run_scene(|loaded| {
@@ -108,10 +109,11 @@ fn propagation_node_without_configured_client_delivers_nothing() {
     );
 }
 
-/// Знакомство сторон — предусловие, а не декорация. После ANNOUNCE-A5 статический
-/// ML-KEM пре-ключ в визитке не ездит: его источник — PQ-бандл, а он тянется
-/// Link'ом у ПРИСУТСТВУЮЩЕГО пира. Значит у отсутствующего адресата взять пре-ключ
-/// неоткуда, и офлайн-конверт (ver=3) собрать не из чего.
+/// Acquaintance of the parties is a precondition, not decoration. After ANNOUNCE-A5 the static
+/// ML-KEM prekey does not travel in the business card: its source is the PQ bundle, which is
+/// fetched
+/// over the Link from a PRESENT peer. So the absent recipient's prekey cannot be taken
+/// from anywhere, and the offline envelope (ver=3) cannot be built.
 #[test]
 fn without_prior_acquaintance_offline_envelope_cannot_be_sealed() {
     let e2e = run_scene(|loaded| loaded.scenario.known_peers.clear());
@@ -124,9 +126,9 @@ fn without_prior_acquaintance_offline_envelope_cannot_be_sealed() {
     );
 }
 
-/// Роли сцены доезжают до узлов: propagation-dest есть ровно у ноды.
-/// Гейт против тихого регресса проводки — без него `my_propagation_dest = None`
-/// вернулось бы незамеченным, а сцена молча стала бы мерить пустоту.
+/// Scene roles reach the nodes: the propagation dest exists on the node alone.
+/// A gate against a silent wiring regression — without it `my_propagation_dest = None`
+/// would come back unnoticed, and the scene would silently measure emptiness.
 #[test]
 fn propagation_dest_is_wired_only_into_the_node() {
     let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
@@ -189,9 +191,9 @@ fn pq_sync_leg_completes_without_link_identify() {
             .expect("спавн сцены");
             run.net
                 .drop_first_pkt_with_ctx(min_sim::PktCtx::LinkIdentify);
-            // Событийно ждём ПЕРВЫЙ терминальный исход синка узла A (id=0) —
-            // `Linking`/`Requested` пропускаем как промежуточные фазы одной и
-            // той же (единственной) попытки.
+            // Event-driven: we wait for the FIRST terminal outcome of node A's (id=0) sync —
+            // `Linking`/`Requested` are skipped as intermediate phases of one and
+            // the same (only) attempt.
             let status = loop {
                 match run
                     .next_event()
