@@ -1,7 +1,7 @@
-# Сходимость по хопам: цепочка из 8 узлов, все средние — relay.
-# Вопрос: time-to-first-delivery 0→7 (path-request/announce-конвергенция).
-# SIM-FIND-1 закрыт: relay теперь форвардит LR/LP/Proof флудом (hops-guard),
-# secure-default 1-1 (P1b) устанавливается end-to-end через relay-хопы.
+# Convergence by hops: a chain of 8 nodes, all middle ones are relays.
+# Question: time-to-first-delivery 0→7 (path-request/announce convergence).
+# SIM-FIND-1 closed: relay now forwards LR/LP/Proof by flood (hops-guard),
+# secure-default 1-1 (P1b) is established end-to-end across relay hops.
 # Sweep: --set nodes=5 / --set link.loss_p=0.1
 schema_version = 1
 name = "line_convergence"
