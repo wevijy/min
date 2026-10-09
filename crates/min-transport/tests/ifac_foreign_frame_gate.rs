@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — приёмка гейта, не замер.
+//! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — acceptance of the gate, not a measurement.
 //!
-//! Гейт стоит в `try_parse_packet` и гасит кадр, у которого стоит
-//! [`min_transport::IFAC_WRAPPED_BIT`], — то есть кадр ЧУЖОГО IFAC-сегмента,
-//! дошедший до разбора необёрнутым. Здесь проверяется четыре вещи, и каждая
-//! рукой:
+//! The gate sits in `try_parse_packet` and suppresses a frame that has
+//! [`min_transport::IFAC_WRAPPED_BIT`] set — that is, a frame of a FOREIGN IFAC segment
+//! that reached parsing unwrapped. Four things are checked here, and each
+//! by an arm:
 //!
-//! 1. признак не задевает законный трафик — все 128 законных байтов `flags`
-//!    перечислены поимённо;
-//! 2. признак действительно стоит на КАЖДОМ обёрнутом кадре — не по имени
-//!    константы, а по кадру, построенному настоящим `apply_outbound`;
-//! 3. узел без сегмента гасит чужие кадры и СЧИТАЕТ их;
-//! 4. три соседних случая не сломаны: свой сегмент слышит своих, свой сегмент
-//!    по-прежнему отбивает чужих на токене, сеть без IFAC не задета вовсе.
+//! 1. the marker does not touch legitimate traffic — all 128 legitimate `flags` bytes
+//!    are enumerated by name;
+//! 2. the marker really is set on EVERY wrapped frame — not by the constant's name,
+//!    but by a frame built by the real `apply_outbound`;
+//! 3. a node without a segment suppresses foreign frames and COUNTS them;
+//! 4. the three neighbouring cases are not broken: one's own segment hears its own,
+//!    one's own segment still rejects foreigners by token, a network without IFAC is not
+//!    touched at all.
 //!
-//! Счётчик процессный, поэтому руки, читающие его, сериализованы [`SERIAL`];
-//! утверждения — о ПРИРОСТЕ, а не об абсолюте, кроме одного
-//! порядко-независимого: как только в процессе случилось хоть одно гашение,
-//! «сказано вслух» равно единице навсегда.
+//! The counter is per process, so the arms that read it are serialised by [`SERIAL`];
+//! the assertions are about the INCREMENT, not the absolute, except for one
+//! order-independent one: as soon as at least one suppression has happened in the process,
+//! "said aloud" equals one forever.
 
-// Печать в stdout — назначение файла: счётчик рассмотренного обязан быть
-// виден, иначе ноль читается как «не видно», а не как «не было».
+// Printing to stdout is the purpose of the file: the examined counter must be
+// visible, otherwise zero reads as "not visible" rather than "did not happen".
 #![allow(clippy::print_stdout)]
 
 use std::sync::Mutex;
@@ -37,8 +38,8 @@ use min_transport::{
     IFAC_WRAPPED_BIT,
 };
 
-/// Счётчик гашений один на процесс, а руки утверждают о его приросте —
-/// значит идти они обязаны по одной.
+/// The suppression counter is one per process, and the arms assert about its increment —
+/// so they must run one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -49,25 +50,25 @@ fn seg(name: &str) -> IfacContext {
     IfacContext::new(Some(name), Some("pw"), 16)
 }
 
-/// Announce ровно в том виде, в каком он уходит на провод у узла с сегментом
+/// An Announce exactly in the form in which it goes onto the wire from a node with a segment
 /// `tx_ifac` (`AutoInterfaceHandle::broadcast` → `apply_outbound` → `send_to`).
 fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     apply_outbound(Some(tx_ifac), &plain_announce()).into_owned()
 }
 
-/// Законный announce БЕЗ всякой обёртки — так говорит сеть, где IFAC не
-/// пользуется никто.
+/// A legitimate announce WITHOUT any wrapper — this is how a network speaks where IFAC is
+/// used by nobody.
 fn plain_announce() -> Vec<u8> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
     AnnouncePacket::build(&id, &dest, [3u8; 10], b"gate").to_bytes()
 }
 
-// ------------------------------------------------------- 1. признак не ложный
+// ------------------------------------------------------- 1. marker is not false
 
-/// Ни один законный байт `flags` не несёт бит обёртки. Перечислены ВСЕ
-/// 2×2×2×4×4 = 128 комбинаций: «ноль совпадений» здесь читается только вместе
-/// со счётчиком рассмотренного.
+/// No legitimate `flags` byte carries the wrapper bit. ALL of them are listed:
+/// 2×2×2×4×4 = 128 combinations: "zero matches" here is read only together
+/// with the counter of what was examined.
 #[test]
 fn all_128_legal_flags_bytes_are_free_of_the_wrapped_bit() {
     let mut considered = 0usize;
@@ -113,12 +114,12 @@ fn all_128_legal_flags_bytes_are_free_of_the_wrapped_bit() {
     );
 }
 
-// ------------------------------------------------- 2. признак стоит на кадре
+// ------------------------------------------------- 2. marker is set on the frame
 
-/// Признак привязан к МЕХАНИЗМУ, а не к имени константы: кадры строит
-/// настоящий `apply_outbound`, и бит проверяется на них. Если `wrap_outbound`
-/// перестанет форсить бит, эта рука покраснеет, а `IFAC_WRAPPED_BIT` останется
-/// прежним.
+/// The marker is bound to the MECHANISM, not to the constant's name: the frames are built by
+/// the real `apply_outbound`, and the bit is checked on them. If `wrap_outbound`
+/// stops forcing the bit, this arm will turn red, while `IFAC_WRAPPED_BIT` will remain
+/// as before.
 #[test]
 fn every_frame_apply_outbound_produces_carries_the_wrapped_bit() {
     const FRAMES: usize = 200;
@@ -135,13 +136,13 @@ fn every_frame_apply_outbound_produces_carries_the_wrapped_bit() {
     assert_eq!(without, 0, "бит стоит не на всех кадрах — гейт дырявый");
 }
 
-// ------------------------------------ 3. узел без сегмента гасит и считает
+// ------------------------------------ 3. a node without a segment suppresses and counts
 
-/// Главная рука. Узел БЕЗ сегмента получает `FRAMES` кадров соседа С
-/// сегментом. После гейта наверх обязано уезжать ТОЛЬКО то, у чего первый байт
-/// совпал с `PREAUTH_FRAG_MARKER` (он законно несёт тот же бит, и ветка
-/// маркера стоит выше гейта) — то есть ни одного `Data`, ни одного
-/// `Announce`, ничего релеемого.
+/// The main arm. A node WITHOUT a segment receives `FRAMES` frames from a neighbour WITH
+/// a segment. After the gate, ONLY what has a first byte
+/// matching `PREAUTH_FRAG_MARKER` may go upward (it legitimately carries the same bit, and
+/// the branch of the marker sits above the gate) — that is, not a single `Data`, not a single
+/// `Announce`, nothing relayable.
 #[test]
 fn a_node_without_a_segment_drops_foreign_frames_and_counts_them() {
     const FRAMES: usize = 4000;
@@ -199,8 +200,8 @@ fn a_node_without_a_segment_drops_foreign_frames_and_counts_them() {
         gated > 0,
         "ноль гашений на {FRAMES} кадрах: гейт не исполнился, числа выше читать нельзя"
     );
-    // Порядко-независимо: как только в процессе случилось хоть одно гашение,
-    // «сказано вслух» равно единице и остаётся ею.
+    // Order-independent: as soon as at least one suppression has happened in the process,
+    // "said aloud" equals one and stays one.
     assert_eq!(
         foreign_segment_frames_spoken(),
         1,
@@ -208,10 +209,10 @@ fn a_node_without_a_segment_drops_foreign_frames_and_counts_them() {
     );
 }
 
-// ---------------------------------------------- 4. три соседних случая целы
+// ---------------------------------------------- 4. the three neighbouring cases are intact
 
-/// Сосед 1: узел С сегментом получает СВОЙ кадр. Обязан получить его целым, и
-/// гейт при этом обязан молчать — `unwrap_inbound` снимает бит.
+/// Neighbour 1: a node WITH a segment receives its OWN frame. It must receive it whole, and
+/// the gate must stay silent in this case — `unwrap_inbound` clears the bit.
 #[test]
 fn a_node_with_the_same_segment_still_receives_its_own() {
     const FRAMES: usize = 50;
@@ -241,9 +242,9 @@ fn a_node_with_the_same_segment_still_receives_its_own() {
     assert_eq!(gated, 0, "гейт задел законный трафик своего сегмента");
 }
 
-/// Сосед 2: узел С сегментом получает ЧУЖОЙ кадр. Он и раньше гасился — на
-/// несовпадении токена, ДО разбора. Гейт этого не отменяет и в эту ветку не
-/// вмешивается: его счётчик обязан остаться нулевым.
+/// Neighbour 2: a node WITH a segment receives a FOREIGN frame. It was suppressed before too — on
+/// token mismatch, BEFORE parsing. The gate does not cancel this and does not
+/// intervene in this branch: its counter must remain zero.
 #[test]
 fn a_node_with_a_different_segment_still_drops_at_the_token() {
     const FRAMES: usize = 50;
@@ -275,8 +276,8 @@ fn a_node_with_a_different_segment_still_drops_at_the_token() {
     );
 }
 
-/// Сосед 3: сеть, где IFAC не пользуется НИКТО. Все законные типы кадров
-/// проходят разбор ровно как раньше, гейт молчит.
+/// Neighbour 3: a network where NOBODY uses IFAC. All legitimate frame types
+/// are parsed exactly as before, the gate stays silent.
 #[test]
 fn a_network_without_ifac_is_untouched() {
     let _guard = serial();
@@ -284,8 +285,8 @@ fn a_network_without_ifac_is_untouched() {
 
     let announce = plain_announce();
     let data = DataPacket::new([7u8; ADDRESS_LEN], vec![0x5Au8; 160], 0).to_bytes();
-    // Настоящий фрагмент, а не заглушка: различитель pre-auth стал двойным
-    // (маркер И структурные нули заголовка) — см. `PREAUTH_FRAG_MARKER`.
+    // A real fragment, not a stub: the pre-auth discriminator became double
+    // (the marker AND the structural zeros of the header) — see `PREAUTH_FRAG_MARKER`.
     let mut fragment = vec![PREAUTH_FRAG_MARKER];
     fragment.extend_from_slice(&[0x11u8; 16]); // hs_id
     fragment.extend_from_slice(&0u16.to_be_bytes()); // seq = 0
@@ -299,7 +300,7 @@ fn a_network_without_ifac_is_untouched() {
     ];
     let mut parsed = 0usize;
     for (name, raw) in cases {
-        // Тот же водопровод, что у узла без сегмента: байты идут как есть.
+        // The same plumbing as for a node without a segment: the bytes go through as is.
         let passed = apply_inbound(None, raw.to_vec()).expect("без сегмента — как есть");
         let outcome = try_parse_packet(&passed);
         println!(

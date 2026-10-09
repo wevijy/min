@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `Iface` — статический enum-диспетчер над конкретными транспортами.
+//! `Iface` — a static enum dispatcher over the concrete transports.
 //!
-//! Шаг 6 (S0): подготовка multi-iface. `trait Transport` объявлен
-//! `#[allow(async_fn_in_trait)]` (RPITIT) → НЕ dyn-compatible без
-//! `async-trait`-зависимости. Enum со статической диспетчеризацией даёт
-//! единообразную итерацию (`Vec<Iface>` в [`MultiTransport`]) без новых
-//! зависимостей. `Iface::Ble` добавляется в S2.
+//! Step 6 (S0): multi-iface preparation. `trait Transport` is declared
+//! `#[allow(async_fn_in_trait)]` (RPITIT) → NOT dyn-compatible without
+//! an `async-trait` dependency. An enum with static dispatch gives uniform
+//! iteration (`Vec<Iface>` in [`MultiTransport`]) without new dependencies.
+//! `Iface::Ble` is added in S2.
 //!
 //! [`MultiTransport`]: crate::multi::MultiTransport
 
@@ -17,12 +17,12 @@ use crate::tcp_client::TcpClientHandle;
 use crate::tcp_server::ServerHandle;
 use crate::transport::{Transport, TransportAddr, TransportEvent};
 
-/// Один сетевой интерфейс узла. Делегирует [`Transport`] нижележащему
-/// конкретному хендлу через `match` (static dispatch, ноль dyn).
+/// One network interface of the node. Delegates [`Transport`] to the underlying
+/// concrete handle via `match` (static dispatch, zero dyn).
 ///
-/// Полностью квалифицированный вызов `Transport::method(h, …)` —
-/// чтобы не словить inherent-метод (`AutoInterfaceHandle::broadcast`
-/// имеет одноимённый inherent с другой сигнатурой).
+/// A fully qualified call `Transport::method(h, …)` — to avoid hitting the inherent method
+/// (`AutoInterfaceHandle::broadcast` has an inherent method of the same name with a
+/// different signature).
 pub enum Iface {
     Server(ServerHandle),
     Client(TcpClientHandle),
@@ -49,8 +49,8 @@ impl Transport for Iface {
         }
     }
 
-    /// `ANNOUNCE-CAP-BANDWIDTH`: чистая делегация — знание о полосе живёт
-    /// у конкретного плеча, а не у обёртки над вариантами.
+    /// `ANNOUNCE-CAP-BANDWIDTH`: pure delegation — knowledge of the bandwidth lives
+    /// in the concrete arm, not in the wrapper over the variants.
     fn capacity_bps(&self) -> Option<u64> {
         match self {
             Iface::Server(t) => t.capacity_bps(),

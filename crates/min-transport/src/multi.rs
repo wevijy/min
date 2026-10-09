@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `MultiTransport` — fan-out обёртка над `Vec<Iface>`.
+//! `MultiTransport` — a fan-out wrapper over `Vec<Iface>`.
 //!
-//! Шаг 6 (S0). `node_loop<T: Transport>` остаётся generic: тесты
-//! (`propagation_client`/`propagation_node`/`node_loop_stress`) подают
-//! собственные `impl Transport` напрямую — смена сигнатуры на
-//! `Vec<Iface>` сломала бы именно эти e2e, т.е. gate
-//! wire-нейтральности S0. `MultiTransport` сам `impl Transport` ⇒
-//! один `T`, fan-out спрятан внутри, ноль изменений call-сайтов.
+//! Step 6 (S0). `node_loop<T: Transport>` stays generic: the tests
+//! (`propagation_client`/`propagation_node`/`node_loop_stress`) supply
+//! their own `impl Transport` directly — changing the signature to
+//! `Vec<Iface>` would break exactly these e2e tests, i.e. the gate
+//! of S0 wire-neutrality. `MultiTransport` itself `impl Transport` ⇒
+//! one `T`, the fan-out is hidden inside, zero changes at the call sites.
 //!
-//! N=1 ⇒ прозрачный forwarder (wire-нейтрально — доказывается
-//! зелёными `attachment_e2e`/`ifac_e2e`/`resource_e2e`/`propagation_*`).
+//! N=1 ⇒ a transparent forwarder (wire-neutral — proven by
+//! the green `attachment_e2e`/`ifac_e2e`/`resource_e2e`/`propagation_*`).
 
 use std::collections::HashMap;
 use std::future::{poll_fn, Future};
@@ -23,47 +23,47 @@ use sha2::{Digest, Sha256};
 use crate::iface::Iface;
 use crate::transport::{Transport, TransportAddr, TransportEvent};
 
-/// LRU-потолок таблицы (BLE-rate медленный — память не давит).
+/// LRU cap of the table (BLE rate is slow — memory is not under pressure).
 const TUNNEL_CAP: usize = 256;
-/// TTL записи: дольше — ложные drop'ы легит-трафика; короче — петля
-/// успеет дважды. ~30s покрывает relay-RTT гетеро-mesh с запасом.
+/// Entry TTL: longer — false drops of legitimate traffic; shorter — a loop
+/// gets through twice. ~30s covers the relay RTT of a heterogeneous mesh with margin.
 const TUNNEL_TTL: Duration = Duration::from_secs(30);
 
-/// G9 tunnel-table: anti-loop при гетерогенном relay (BLE↔Wi-Fi).
+/// G9 tunnel-table: anti-loop for a heterogeneous relay (BLE↔Wi-Fi).
 ///
-/// Активируется **только при `ifaces.len() ≥ 2`** и **только на
-/// relay-пути** (`broadcast_except` — node.rs:499/508/520
-/// `prepare_relayed_*`; self-announce идёт через `broadcast` и НЕ
-/// дедуплицируется ⇒ легит-ретрансмиты целы). N=1 ⇒ прозрачно
-/// (S0-инвариант: Reticulum hop-limit/`broadcast_except(from)`/
-/// `our_transport_id` уже анти-loop'ят single-iface).
+/// Activated **only when `ifaces.len() ≥ 2`** and **only on the
+/// relay path** (`broadcast_except` — node.rs:499/508/520
+/// `prepare_relayed_*`; self-announce goes through `broadcast` and is NOT
+/// deduplicated ⇒ legitimate retransmissions survive). N=1 ⇒ transparent
+/// (S0 invariant: Reticulum hop-limit/`broadcast_except(from)`/
+/// `our_transport_id` already anti-loop single-iface).
 ///
-/// Ключ = trunc-16 SHA-256 сырого relay-пакета (Reticulum trunc-hash
-/// конвенция). Тот же пакет, прилетевший петлёй ⇒ тот же хеш ⇒ relay
-/// подавляется (семантика RNS «transport уже обработал пакет»).
+/// Key = trunc-16 SHA-256 of the raw relay packet (Reticulum trunc-hash
+/// convention). The same packet arriving via a loop ⇒ the same hash ⇒ relay
+/// is suppressed (the RNS semantics of "transport has already processed the packet").
 #[derive(Default)]
 pub struct TunnelTable {
-    /// НЕ адрес: ключ — усечённый SHA-256 самого relay-пакета, остаётся
-    /// 16-байтовым при расширении адреса.
+    /// NOT an address: the key is a truncated SHA-256 of the relay packet itself, it stays
+    /// 16 bytes when the address is extended.
     seen: HashMap<[u8; 16], Instant>,
 }
 
 impl TunnelTable {
-    /// `true` ⇒ этот пакет уже релеился в пределах TTL (петля —
-    /// не релеить повторно). `false` ⇒ первый раз (записан, релеить).
+    /// `true` ⇒ this packet has already been relayed within the TTL (a loop —
+    /// do not relay again). `false` ⇒ first time (recorded, relay).
     ///
-    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: истечение читается **у своей
-    /// записи**, а не безусловным `retain`'ом всей карты на каждом
-    /// relay-пакете. Прежний порядок делал два полных прохода на пакет:
-    /// `retain` (46% вызова) и `min_by_key` при вытеснении (30%) — против 20%
-    /// на обязательный SHA-256; на занятой таблице доля `retain`'а росла
-    /// 0.121 → 0.329 → 0.759 при занятости 16 → 64 → 256 (release, N=100 000,
-    /// 7 повторов, медиана).
+    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: expiry is read **at its own
+    /// entry**, not by an unconditional `retain` of the whole map on every
+    /// relay packet. The previous order made two full passes per packet:
+    /// `retain` (46% of the call) and `min_by_key` on eviction (30%) — against 20%
+    /// for the mandatory SHA-256; on an occupied table the share of `retain` grew
+    /// 0.121 → 0.329 → 0.759 at occupancy 16 → 64 → 256 (release, N=100 000,
+    /// 7 repetitions, median).
     ///
-    /// Комментарий «дёшево при cap=256» описывал ОДИН проход и был верен про
-    /// него: цена не в размере карты, а в том, что проходов столько же,
-    /// сколько пакетов. Решение при этом не изменилось — запись за TTL
-    /// читается здесь ровно так же, как её читало отсутствие после `retain`'а.
+    /// The comment "cheap at cap=256" described ONE pass and was correct about
+    /// it: the cost is not in the size of the map, but in the fact that there are as many passes
+    /// as there are packets. The decision did not change — an entry past its TTL
+    /// is read here exactly as it was read by the absence left after `retain`.
     fn already_relayed(&mut self, bytes: &[u8]) -> bool {
         let now = Instant::now();
         let digest = Sha256::digest(bytes);
@@ -74,7 +74,7 @@ impl TunnelTable {
             if now.duration_since(*seen_at) < TUNNEL_TTL {
                 return true;
             }
-            // Запись протухла — это тот же случай, что «не видели».
+            // The entry has expired — this is the same case as "never seen".
             *seen_at = now;
             return false;
         }
@@ -83,9 +83,9 @@ impl TunnelTable {
         false
     }
 
-    /// Освободить место под новую запись: сперва снять протухшие, и лишь если
-    /// это не помогло — вытеснить старейшую. Оба полных прохода живут здесь,
-    /// то есть раз на [`TUNNEL_CAP`] вставок, а не раз на пакет.
+    /// Free space for a new entry: first remove the expired ones, and only if
+    /// that did not help — evict the oldest. Both full passes live here,
+    /// that is, once per [`TUNNEL_CAP`] insertions, not once per packet.
     fn make_room(&mut self, now: Instant) {
         if self.seen.len() < TUNNEL_CAP {
             return;
@@ -103,9 +103,9 @@ impl TunnelTable {
 mod tunnel_table_tests {
     use super::*;
 
-    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: перенос истечения к записи не
-    /// меняет решения. Дубль в окне подавляется, уникальный пакет проходит,
-    /// а таблица не перерастает потолок.
+    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: moving expiry to the entry does not
+    /// change decisions. A duplicate within the window is suppressed, a unique packet passes,
+    /// and the table does not outgrow the cap.
     #[test]
     fn dedup_decision_survives_the_lazy_expiry() {
         let mut t = TunnelTable::default();
@@ -125,18 +125,18 @@ mod tunnel_table_tests {
             );
             assert!(t.seen.len() <= TUNNEL_CAP, "потолок пробит на {i}");
         }
-        // Справка об исполнении: путь вставки пройден каждой из probes
-        // итераций, то есть потолок держали не «ноль попыток».
+        // Execution proof: the insertion path was passed by each of the probes
+        // iterations, that is, the cap was held, not "zero attempts".
         assert_eq!(t.seen.len(), TUNNEL_CAP);
         assert_eq!(probes, TUNNEL_CAP * 4);
     }
 
-    /// Ключ записи, посчитанный НЕ вызовом [`TunnelTable::already_relayed`].
+    /// The entry key, computed WITHOUT a call to [`TunnelTable::already_relayed`].
     ///
-    /// Иначе проверить «лежит ли запись» было бы нечем: сам предикат при
-    /// промахе ВСТАВЛЯЕТ запись и тем вытесняет ещё одну — прибор менял бы
-    /// то, что мерит. Формула повторена руками (литерал-трипвайр): смена
-    /// ключа в коде обязана покраснеть здесь, а не быть унаследованной.
+    /// Otherwise checking "is the entry there" would be impossible: the predicate itself on a
+    /// miss INSERTS the entry and thereby evicts another — the instrument would change
+    /// what it measures. The formula is repeated by hand (a literal tripwire): a change
+    /// of the key in the code must turn red here, not be inherited.
     fn key_of(bytes: &[u8]) -> [u8; 16] {
         let digest = Sha256::digest(bytes);
         let mut key = [0u8; 16];
@@ -144,29 +144,29 @@ mod tunnel_table_tests {
         key
     }
 
-    /// `TUNNEL-CAP-EVICTION-UNMEASURED`: цена потолка — снята, а не оценена.
+    /// `TUNNEL-CAP-EVICTION-UNMEASURED`: the cost of the cap — measured, not estimated.
     ///
-    /// **Что именно мерится.** Запись бэклога спрашивала «дают ли 257
-    /// различных пакетов релейные петли». Прибор здесь отвечает на половину,
-    /// которая живёт в этом модуле: **сколько записей подавления теряется и
-    /// на каком по счёту пакете**. Топологического следствия он не
-    /// показывает и не притворяется, что показывает.
+    /// **What exactly is measured.** The backlog entry asked "do 257
+    /// distinct packets give relay loops". The instrument here answers half of it,
+    /// the part that lives in this module: **how many suppression entries are lost, and
+    /// at which packet number**. It does not show the topological consequence
+    /// and does not pretend that it does.
     ///
-    /// **Результат — окно в пакетах, а не в секундах.** Вытеснение
-    /// один-к-одному: каждый пакет сверх потолка снимает ровно одну прежнюю
-    /// запись, при живом TTL. То есть подавление петли держится не
-    /// [`TUNNEL_TTL`], а `TUNNEL_CAP` релей-пакетов — что короче, то и
-    /// действует.
+    /// **The result is a window in packets, not in seconds.** Eviction
+    /// is one-for-one: each packet beyond the cap removes exactly one earlier
+    /// entry, while the TTL is alive. That is, loop suppression holds not
+    /// by [`TUNNEL_TTL`] but by `TUNNEL_CAP` relay packets — whichever is shorter, that one
+    /// applies.
     ///
-    /// Обе руки обязательны: без первой зеленела бы таблица, теряющая записи
-    /// раньше потолка; без второй — таблица, не теряющая их вовсе.
+    /// Both arms are required: without the first, a table that loses entries before
+    /// the cap would be green; without the second, a table that does not lose them at all.
     #[test]
     fn suppression_window_is_the_cap_in_packets_not_the_ttl() {
-        // Литерал-трипвайр: числа выписаны руками, а не взяты из тех же
-        // констант, которыми считает код, — иначе тест пошёл бы за ними и от
-        // смены значения не покраснел. Отсюда же читается темп, выше которого
-        // окно упирается в потолок, а не в TTL: 256 / 30 с ≈ 8.5 релей-пакетов
-        // в секунду.
+        // Literal tripwire: the numbers are written out by hand, not taken from the same
+        // constants the code computes with — otherwise the test would follow them and would
+        // not turn red on a value change. The rate above which the window is capped by the cap
+        // rather than by the TTL is also read from here: 256 / 30 s ≈ 8.5 relay packets
+        // per second.
         assert_eq!(TUNNEL_CAP, 256);
         assert_eq!(TUNNEL_TTL, Duration::from_secs(30));
 
@@ -174,7 +174,7 @@ mod tunnel_table_tests {
         let victim: &[u8] = b"echo of a relayed packet";
         assert!(!t.already_relayed(victim), "первая встреча — релеим");
 
-        // Рука 1: потолок минус одна запись — жертва ещё на месте.
+        // Arm 1: the cap minus one entry — the victim is still in place.
         let mut inserted = 0usize;
         for i in 0..TUNNEL_CAP - 1 {
             assert!(!t.already_relayed(&(i as u64).to_be_bytes()));
@@ -187,7 +187,7 @@ mod tunnel_table_tests {
             "до потолка запись обязана жить: TTL {TUNNEL_TTL:?} не истёк"
         );
 
-        // Рука 2: ещё один чужой пакет — и жертва вытеснена, хотя её TTL цел.
+        // Arm 2: one more foreign packet — and the victim is evicted, although its TTL is intact.
         assert!(!t.already_relayed(&(u64::MAX).to_be_bytes()));
         assert_eq!(t.seen.len(), TUNNEL_CAP, "потолок не сдвинулся");
         assert!(
@@ -195,14 +195,14 @@ mod tunnel_table_tests {
             "запись пережила {TUNNEL_CAP}-й пакет — окно шире потолка"
         );
 
-        // Следствие, ради которого мерили: тот же байт-в-байт кадр,
-        // прилетевший петлёй, теперь релеится ВТОРОЙ раз.
+        // The consequence the measurement was for: the same byte-for-byte frame,
+        // arriving via the loop, is now relayed a SECOND time.
         assert!(
             !t.already_relayed(victim),
             "подавление потеряно — это и есть цена вытеснения"
         );
-        // И ровно второй, а не бесконечно: повторная вставка восстановила
-        // запись, третья копия снова подавляется. Дубль ограничен.
+        // Exactly a second time, not endlessly: the repeat insertion restored
+        // the entry, and a third copy is suppressed again. The duplicate is bounded.
         assert!(
             t.already_relayed(victim),
             "после переучёта — снова подавлен"
@@ -210,32 +210,32 @@ mod tunnel_table_tests {
     }
 }
 
-/// Узел держит несколько интерфейсов одновременно (Шаг 6: BLE +
-/// AutoInterface). Send-методы fan-out'ят по всем; `recv` сливает
-/// события всех `Iface` в один поток (dep-free select_all).
+/// A node holds several interfaces at once (Step 6: BLE +
+/// AutoInterface). The send methods fan out to all of them; `recv` merges
+/// the events of all `Iface`s into one stream (dep-free select_all).
 pub struct MultiTransport {
     ifaces: Vec<Iface>,
-    /// Round-robin старт для `recv`-poll — иначе `ifaces[0]` голодал
-    /// бы остальных под нагрузкой (advisor).
+    /// Round-robin start for the `recv` poll — otherwise `ifaces[0]` would starve
+    /// the others under load (advisor).
     next: usize,
-    /// G9. `Mutex` т.к. `broadcast_except` = `&self` (trait); лочится
-    /// КРАТКО (sync hash+check), guard дропается ДО async fan-out —
-    /// никакого holding-across-await.
+    /// G9. A `Mutex` because `broadcast_except` = `&self` (trait); it is locked
+    /// BRIEFLY (sync hash+check), the guard is dropped BEFORE the async fan-out —
+    /// no holding across an await.
     tunnel: Mutex<TunnelTable>,
 }
 
 impl MultiTransport {
-    /// `F12-BROADCAST-DROP-UNCOUNTED`: сколько кадров отбросил каждый
-    /// интерфейс, в порядке `ifaces`. Сумма без разбивки называет «сколько»,
-    /// но не «кто», а лечение у перегруженного TCP-пира и у BLE разное.
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: how many frames each dropped
+    /// interface, in the order of `ifaces`. A total without a breakdown names "how many",
+    /// but not "who", and the cure for an overloaded TCP peer and for BLE is different.
     pub fn dropped_frames_per_iface(&self) -> Vec<u64> {
         self.ifaces.iter().map(|i| i.dropped_frames()).collect()
     }
 
     /// # Panics
-    /// Если `ifaces` пуст: `recv` на пустом наборе парковался бы
-    /// навсегда (`Poll::Pending`) — это lockup, ловим на конструкции,
-    /// не в runtime (advisor).
+    /// If `ifaces` is empty: `recv` on an empty set would park
+    /// forever (`Poll::Pending`) — this is a lockup; we catch it at construction,
+    /// not at runtime (advisor).
     pub fn new(ifaces: Vec<Iface>) -> Self {
         assert!(
             !ifaces.is_empty(),
@@ -249,23 +249,23 @@ impl MultiTransport {
     }
 }
 
-/// Dep-free конкурентный join: поллит все футуры одновременно до готовности
-/// и возвращает сумму их `usize`-выходов. В отличие от последовательного
-/// await-цикла, медленный/полумёртвый iface больше НЕ сериализует fan-out за
-/// собой — суммарная задержка = самый медленный один iface, а не сумма всех.
-/// Ноль новых deps (тот же `poll_fn`-паттерн, что и в `recv`). Завершённые
-/// футуры повторно не поллятся (`done[i]`-гейт).
+/// Dep-free concurrent join: polls all futures at once until ready
+/// and returns the sum of their `usize` outputs. Unlike a sequential
+/// await loop, a slow/half-dead iface no longer serialises the fan-out behind
+/// itself — the total latency = the slowest single iface, not the sum of all.
+/// Zero new deps (the same `poll_fn` pattern as in `recv`). Completed
+/// futures are not polled again (the `done[i]` gate).
 ///
-/// Здесь снят head-of-line-blocking живых-но-медленных. Зависший iface общий
-/// return больше не держит, но НЕ из-за таймаута: все четыре `broadcast`'а под
-/// этим join'ом ставят кадр в очередь **неблокирующим** `try_send` и роняют
-/// его при переполнении (`ServerSender::broadcast`, `TcpClientHandle::
-/// broadcast`, `BleTransportHandle::broadcast`, UDP-датаграмма
+/// Head-of-line blocking of live-but-slow ones is removed here. A hung iface, in the shared
+/// return, no longer holds it, but NOT because of a timeout: all four `broadcast`s under
+/// this join enqueue the frame with a **non-blocking** `try_send` and drop
+/// it on overflow (`ServerSender::broadcast`, `TcpClientHandle::
+/// broadcast`, `BleTransportHandle::broadcast`, a UDP datagram
 /// `auto_iface`) — `F12-TX-STALL-UNBOUNDED-AWAIT`. `SEND_ENQUEUE_TIMEOUT`
-/// сюда не относится: он сторожит `send_to`/`send_to_peer`, а те через
-/// `join_sum` не идут. Цена — дропнутый кадр, а не зависший узел; счётчик
-/// дропов см. `dropped_frames`. Per-socket dead-marker (не поллить мёртвый
-/// сокет вовсе) остаётся оптимизацией, а не корректностью.
+/// does not belong here: it guards `send_to`/`send_to_peer`, and those do not go through
+/// `join_sum`. The price is a dropped frame, not a hung node; the counter
+/// of drops: see `dropped_frames`. A per-socket dead marker (do not poll a dead
+/// socket at all) remains an optimisation, not a correctness matter.
 async fn join_sum<F: Future<Output = usize>>(futs: Vec<F>) -> usize {
     let mut pinned: Vec<_> = futs.into_iter().map(Box::pin).collect();
     let mut done: Vec<Option<usize>> = vec![None; pinned.len()];
@@ -289,36 +289,36 @@ async fn join_sum<F: Future<Output = usize>>(futs: Vec<F>) -> usize {
 }
 
 impl Transport for MultiTransport {
-    /// `F12-BROADCAST-DROP-UNCOUNTED`: сумма по интерфейсам. Разбивку даёт
-    /// [`MultiTransport::dropped_frames_per_iface`] — на мультиинтерфейсном
-    /// узле сумма не отвечает на вопрос «какой линк захлёбывается».
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: the total over interfaces. The breakdown is given by
+    /// [`MultiTransport::dropped_frames_per_iface`] — on a multi-interface
+    /// node the total does not answer "which link is choking".
     fn dropped_frames(&self) -> u64 {
         self.ifaces.iter().map(|i| i.dropped_frames()).sum()
     }
 
-    /// `ANNOUNCE-CAP-BANDWIDTH`: САМАЯ УЗКАЯ из известных полос, а не сумма.
+    /// `ANNOUNCE-CAP-BANDWIDTH`: the NARROWEST of the known bands, not the sum.
     ///
-    /// Сумма была бы неверна по смыслу вопроса: announce уходит в broadcast на
-    /// ВСЕ плечи, то есть одно и то же сообщение занимает эфир каждого. Узел с
-    /// быстрым Wi-Fi и медленным BLE не получает от их сложения права шуметь —
-    /// его ограничивает медленное плечо. Плечи, не знающие своей полосы, из
-    /// расчёта выпадают: неизвестное не должно ни повышать оценку, ни занижать
-    /// её до нуля.
+    /// A sum would be wrong for the question's meaning: the announce goes via broadcast to
+    /// ALL arms, that is, the same message occupies the air of each. A node with
+    /// fast Wi-Fi and slow BLE does not gain the right to be noisy from adding them up —
+    /// it is limited by the slow arm. Arms that do not know their band are
+    /// dropped from the calculation: the unknown must neither raise the estimate nor lower
+    /// it to zero.
     fn capacity_bps(&self) -> Option<u64> {
         self.ifaces.iter().filter_map(|i| i.capacity_bps()).min()
     }
 
-    /// `RELAY-DOES-NOT-CHECK-MTU`: минимум по плечам, но **неизвестное здесь
-    /// обнуляет ответ**, а не выпадает из минимума.
+    /// `RELAY-DOES-NOT-CHECK-MTU`: the minimum over arms, but **the unknown here
+    /// zeroes the answer**, rather than dropping out of the minimum.
     ///
-    /// Разница с [`Self::capacity_bps`] прямо над этим методом — не
-    /// небрежность и не копипаста с поправкой. Там вопрос «сколько мы вправе
-    /// шуметь», и плечо, не знающее своей полосы, не должно ни повышать
-    /// оценку, ни ронять её в ноль. Здесь вопрос «влезет ли кадр», и он
-    /// задаётся перед fan-out'ом, который уйдёт на ВСЕ плечи разом: одно
-    /// плечо с неизвестным потолком делает неизвестным общий ответ. Выкинь
-    /// его из минимума — и получишь «влезает», опираясь на плечи, которые
-    /// этот кадр даже не понесут.
+    /// The difference from [`Self::capacity_bps`] right above this method is not
+    /// carelessness nor a copy-paste with a correction. There the question is
+    /// "how much we are entitled to be noisy", and an arm that does not know its
+    /// band must neither raise the estimate, nor drop it to zero. Here the question
+    /// is "will the frame fit", and it is asked before a fan-out that goes to ALL
+    /// arms at once: one arm with an unknown ceiling makes the shared answer unknown.
+    /// Drop it from the minimum — and you get "it fits", relying on arms that
+    /// this frame will not even carry.
     fn mtu(&self) -> Option<usize> {
         self.ifaces
             .iter()
@@ -327,8 +327,8 @@ impl Transport for MultiTransport {
     }
 
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
-        // Конкурентный fan-out (не последовательный await) — один медленный
-        // iface не тормозит доставку остальным пирам (sum→max латентность).
+        // Concurrent fan-out (not a sequential await) — one slow
+        // iface does not slow delivery to the other peers (sum→max latency).
         match self.ifaces.len() {
             0 => 0,
             1 => self.ifaces[0].broadcast(bytes).await,
@@ -345,22 +345,22 @@ impl Transport for MultiTransport {
     }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
-        // G9 (только dual-transport): `broadcast_except` = relay-путь
-        // (node.rs prepare_relayed_*). При ≥2 iface тот же пакет может
-        // вернуться петлёй через другой iface ⇒ dedup по хешу. N=1 ⇒
-        // прозрачно (S0-инвариант). Lock КРАТКИЙ — sync, до await.
+        // G9 (dual-transport only): `broadcast_except` = the relay path
+        // (node.rs prepare_relayed_*). With ≥2 ifaces the same packet can
+        // come back via a loop through another iface ⇒ dedup by hash. N=1 ⇒
+        // transparent (S0 invariant). The lock is BRIEF — sync, before the await.
         if self.ifaces.len() >= 2 {
             let mut t = self.tunnel.lock().expect("tunnel mutex poisoned");
             if t.already_relayed(&bytes) {
-                return 0; // петля — этот пакет уже релеился.
+                return 0; // a loop — this packet has already been relayed.
             }
         }
-        // Каждый Iface сам матчит вариант `except`: на iface-источнике
-        // echo-peer исключается, на прочих — полный broadcast (это и
-        // есть корректный relay fan-out; анти-loop seam уже в impl'ах
+        // Each Iface matches the `except` variant itself: on the source iface
+        // the echo peer is excluded, on the others — a full broadcast (this is
+        // the correct relay fan-out; the anti-loop seam is already in the impls
         // ServerHandle/AutoInterfaceHandle/TcpClientHandle/Ble).
-        // Конкурентный fan-out (см. `broadcast`): медленный iface не
-        // сериализует relay остальным.
+        // Concurrent fan-out (see `broadcast`): a slow iface does not
+        // serialise the relay for the others.
         match self.ifaces.len() {
             0 => 0,
             1 => self.ifaces[0].broadcast_except(except, bytes).await,
@@ -381,20 +381,20 @@ impl Transport for MultiTransport {
     }
 
     async fn send_to(&self, addr: TransportAddr, mut bytes: Vec<u8>) -> io::Result<()> {
-        // Раньше пакет клонировался ДЛЯ КАЖДОГО iface и «не тот» отсеивался
-        // своим `InvalidInput`-guard'ом — до N−1 лишних копий полного пакета
-        // на каждую адресную отправку. Теперь перебираются только владельцы.
+        // Previously the packet was cloned FOR EACH iface and the "wrong" one was filtered out
+        // by its own `InvalidInput` guard — up to N−1 extra copies of the full packet
+        // on every addressed send. Now only the owners are iterated.
         //
-        // Перебор, а не `find`: один Tcp-адрес принадлежит и `ServerHandle`
-        // (владеет любым Tcp), и `TcpClientHandle` (владеет своим пиром), так
-        // что кандидатов может быть двое. Возвращаем первый Ok, иначе
-        // последнюю ошибку (node.rs — log+continue, retry-семантики нет).
+        // Iteration, not `find`: one Tcp address belongs to both `ServerHandle`
+        // (owns any Tcp) and `TcpClientHandle` (owns its own peer), so
+        // there can be two candidates. We return the first Ok, otherwise
+        // the last error (node.rs — log+continue, there is no retry semantics).
         let owners: Vec<&Iface> = self.ifaces.iter().filter(|i| i.owns(&addr)).collect();
         let last = owners.len();
         let mut last_err = None;
         for (idx, iface) in owners.into_iter().enumerate() {
-            // Последнему кандидату буфер отдаётся движением — ноль копий в
-            // самом частом случае (единственный владелец).
+            // The buffer is handed to the last candidate by move — zero copies in
+            // the most frequent case (the sole owner).
             let payload = if idx + 1 == last {
                 std::mem::take(&mut bytes)
             } else {
@@ -414,17 +414,17 @@ impl Transport for MultiTransport {
     }
 
     async fn recv(&mut self) -> Option<TransportEvent> {
-        // dep-free select_all: poll каждого `iface.recv()` по кругу.
-        // `min-transport` без `futures` (ноль новых deps, #3).
-        // Cancel-safe: нижние recv = mpsc (cancel-safe) либо
-        // `tokio::select!` над mpsc (`AutoInterfaceHandle::recv`,
-        // transport.rs:139 — `live_peers.read()` ПОСЛЕ select-резолва,
-        // вне cancel-точки); `futs` пересоздаётся каждый вызов recv,
-        // node_loop пересоздаёт recv каждую итерацию select!.
+        // dep-free select_all: poll each `iface.recv()` in turn.
+        // `min-transport` without `futures` (zero new deps, #3).
+        // Cancel-safe: the lower recvs are mpsc (cancel-safe) or
+        // `tokio::select!` over mpsc (`AutoInterfaceHandle::recv`,
+        // transport.rs:139 — `live_peers.read()` AFTER the select resolves,
+        // outside the cancel point); `futs` is recreated on each recv call,
+        // node_loop recreates recv on every select! iteration.
         //
-        // N>1 close-семантика (один iface вернул None ≠ узел закрыт) —
-        // вводится в S2; при N=1 поведение тождественно прежнему
-        // (single-iface close → node_loop exit) ⇒ wire-нейтрально.
+        // N>1 close semantics (one iface returned None ≠ node closed) —
+        // introduced in S2; with N=1 the behaviour is identical to the previous one
+        // (single-iface close → node_loop exit) ⇒ wire-neutral.
         let len = self.ifaces.len();
         let start = self.next;
         self.next = (self.next + 1) % len;
@@ -451,8 +451,8 @@ mod join_tests {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
-    /// Футура, которая один раз возвращает Pending (будит себя), затем Ready(n).
-    /// Проверяет, что `join_sum` не зависает на pending-фьючере и суммирует все.
+    /// A future that returns Pending once (waking itself), then Ready(n).
+    /// Checks that `join_sum` does not hang on a pending future and sums them all.
     struct PendOnce {
         polled: bool,
         val: usize,

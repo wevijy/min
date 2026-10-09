@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Persistent TCP-клиент с HDLC framing'ом для обмена Reticulum announce-пакетами.
+//! Persistent TCP client with HDLC framing for exchanging Reticulum announce packets.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -23,10 +23,10 @@ use crate::obfs::{client_handshake, spawn_pump, spawn_pump_io, ClientObfs};
 use crate::tcp_server::{PEER_IDLE_TIMEOUT, PEER_WRITE_TIMEOUT};
 use crate::transport::SEND_ENQUEUE_TIMEOUT;
 
-/// Размер буфера приёма за один read. 8192 — компромисс между латентностью и аллокациями.
+/// Receive buffer size per read. 8192 is a compromise between latency and allocations.
 const READ_CHUNK: usize = 8192;
-/// Максимальный размер незавершённого frame в буфере. Защита от malicious peer,
-/// который шлёт мегабайты без FLAG. 64 KiB достаточно для любого валидного Reticulum-пакета.
+/// Maximum size of an incomplete frame in the buffer. Protection against a malicious peer
+/// that sends megabytes without a FLAG. 64 KiB is enough for any valid Reticulum packet.
 const MAX_PENDING_FRAME: usize = 64 * 1024;
 
 #[derive(Debug, Error)]
@@ -41,8 +41,8 @@ pub enum ClientError {
     PeerClosed,
     #[error("буфер frame превысил {limit} байт, peer возможно malicious")]
     FrameTooLarge { limit: usize },
-    /// `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: соединение молчало в обе
-    /// стороны дольше потолка простоя и закрыто нами.
+    /// `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: the connection was silent in both
+    /// directions for longer than the idle cap and was closed by us.
     #[error("соединение простаивало дольше {}s и закрыто", .after.as_secs())]
     IdleTimeout { after: std::time::Duration },
     /// `TCP-PEER-WRITE-NO-TIMEOUT` (TASK-214): the peer took no bytes of an
@@ -78,22 +78,22 @@ pub(crate) async fn open_conn(
     Ok(Box::new(spawn_pump(stream, session, obfs.params())))
 }
 
-/// Persistent клиент: устанавливает TCP, держит соединение, шлёт исходящие announce,
-/// принимает входящие до явного `close()` или закрытия peer'ом.
+/// Persistent client: establishes TCP, holds the connection, sends outgoing announces,
+/// and receives incoming ones until an explicit `close()` or the peer closes it.
 pub struct TcpAnnounceClient {
     stream: Box<dyn Conn>,
     rx_buf: Vec<u8>,
-    /// Пакеты, распарсенные из одного read-батча, но ещё не отданные
-    /// caller'у. Раньше `try_extract_packet` возвращал первый пакет батча,
-    /// а остальные кадры выбрасывал (уже сдренированы из `rx_buf`) —
-    /// silent packet loss, когда, например, LinkProof приходит в одном
-    /// чтении с announce.
+    /// Packets parsed from one read batch but not yet handed
+    /// to the caller. Previously `try_extract_packet` returned the first packet of the batch,
+    /// and discarded the other frames (already drained from `rx_buf`) —
+    /// silent packet loss, when, for example, a LinkProof arrives in the same
+    /// read as an announce.
     pending: VecDeque<IncomingPacket>,
     ifac: Option<IfacContext>,
 }
 
 impl TcpAnnounceClient {
-    /// Подключиться к `addr` (например `127.0.0.1:4242`).
+    /// Connect to `addr` (for example `127.0.0.1:4242`).
     pub async fn connect(addr: &str, ifac: Option<IfacContext>) -> Result<Self, ClientError> {
         Self::connect_obfs(addr, ifac, None).await
     }
@@ -120,22 +120,22 @@ impl TcpAnnounceClient {
         })
     }
 
-    /// Отправить announce-пакет. Сериализуется, оборачивается HDLC, пишется в сокет.
+    /// Send an announce packet. Serialised, wrapped in HDLC, written to the socket.
     pub async fn send_announce(&mut self, packet: &AnnouncePacket) -> Result<(), ClientError> {
         self.send_raw(&packet.to_bytes()).await
     }
 
-    /// Отправить data-пакет (зашифрованный envelope внутри).
+    /// Send a data packet (encrypted envelope inside).
     pub async fn send_data(&mut self, packet: &DataPacket) -> Result<(), ClientError> {
         self.send_raw(&packet.to_bytes()).await
     }
 
-    /// Отправить LINK_REQUEST (initiator side).
+    /// Send a LINK_REQUEST (initiator side).
     pub async fn send_link_request(&mut self, packet: &LinkRequest) -> Result<(), ClientError> {
         self.send_raw(&packet.to_bytes()).await
     }
 
-    /// Отправить PATH_REQUEST (PLAIN-data к фиксированному `rnstransport.path.request` адресу).
+    /// Send a PATH_REQUEST (PLAIN data to the fixed `rnstransport.path.request` address).
     pub async fn send_path_request(&mut self, packet: &PathRequest) -> Result<(), ClientError> {
         self.send_raw(&packet.to_bytes()).await
     }
@@ -152,7 +152,7 @@ impl TcpAnnounceClient {
         Ok(())
     }
 
-    /// Прочитать один входящий announce. Не-announce frame'ы пропускаются.
+    /// Read one incoming announce. Non-announce frames are skipped.
     pub async fn recv_announce(
         &mut self,
         timeout: Duration,
@@ -163,7 +163,7 @@ impl TcpAnnounceClient {
                 if let IncomingPacket::Announce(a) = pkt {
                     return Ok(Some(a));
                 }
-                // Data — пропускаем для этого метода.
+                // Data — skipped for this method.
             }
 
             if self.rx_buf.len() > MAX_PENDING_FRAME {
@@ -193,7 +193,7 @@ impl TcpAnnounceClient {
         }
     }
 
-    /// Прочитать **любой** входящий пакет (Announce или Data).
+    /// Read **any** incoming packet (Announce or Data).
     pub async fn recv_packet(
         &mut self,
         timeout: Duration,
@@ -227,15 +227,15 @@ impl TcpAnnounceClient {
         }
     }
 
-    /// Корректно закрыть соединение (half-close write side).
+    /// Close the connection cleanly (half-close the write side).
     pub async fn close(&mut self) -> Result<(), ClientError> {
         self.stream.shutdown().await?;
         Ok(())
     }
 
-    /// Попытаться выделить и распарсить один пакет (Announce или Data) из буфера.
-    /// Все полные кадры батча парсятся сразу и складываются в `pending` —
-    /// caller получает их по одному без потерь.
+    /// Try to extract and parse one packet (Announce or Data) from the buffer.
+    /// All complete frames of the batch are parsed at once and stored in `pending` —
+    /// the caller receives them one by one without loss.
     fn try_extract_packet(&mut self) -> Result<Option<IncomingPacket>, ClientError> {
         if let Some(p) = self.pending.pop_front() {
             return Ok(Some(p));
@@ -246,30 +246,30 @@ impl TcpAnnounceClient {
     }
 }
 
-/// S6-A4c marker-байт pre-Link фрагмента PQ-handshake'а. Префиксует КАЖДЫЙ
-/// generic-фрагмент ([`crate::preauth_frag`]) на wire. Marker снимается на
-/// парсе; `IncomingPacket::PreauthFragment` несёт сырой фрагмент
+/// S6-A4c marker byte of a pre-Link PQ handshake fragment. Prefixes EVERY
+/// generic fragment ([`crate::preauth_frag`]) on the wire. The marker is stripped at
+/// parse time; `IncomingPacket::PreauthFragment` carries the raw fragment
 /// (`[hs_id|seq|total|payload]`).
 ///
-/// ⚠️ **Значение сменено с `0xFF` на `0x0A` (`IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`).**
-/// Прежнее опиралось на верхние биты `11`, невозможные у `flags`, — и ровно
-/// этим ломалось об IFAC: обёртка форсит бит 7 (`ifac.rs:154`), а снимает его
-/// безусловно (`:213`), так что подписанный `0xFF` возвращался как `0x7F` и
-/// кадр гибнул на несовпадении токена. Замер: с одним сегментом доходило
-/// 0 фрагментов из 3, без сегмента — 3 из 3.
+/// ⚠️ **Value changed from `0xFF` to `0x0A` (`IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`).**
+/// The previous value relied on the top bits `11`, impossible for `flags`, — and it broke
+/// precisely on IFAC: the wrapper forces bit 7 (`ifac.rs:154`), and strips it
+/// unconditionally (`:213`), so a signed `0xFF` came back as `0x7F` and
+/// the frame died on a token mismatch. Measurement: with one segment, 0 of 3
+/// fragments got through, without a segment — 3 of 3.
 ///
-/// `0x0A` = `(packet_type = LinkRequest, destination_type = Plain)`, бит 7
-/// снят. Пара законная по `PacketFlags`, но **не собирается ни одним нашим
-/// строителем** (`LinkRequest` строится только с `Single` —
-/// `min-packet/src/link.rs:187,454`; `Plain` — только с `Data`) и не
-/// обслуживается ни одним армом `try_parse_packet` ⇒ сегодня падала бы в
-/// дефолтный арм.
+/// `0x0A` = `(packet_type = LinkRequest, destination_type = Plain)`, bit 7
+/// cleared. The pair is legal per `PacketFlags`, but **is not built by any of our
+/// builders** (`LinkRequest` is built only with `Single` —
+/// `min-packet/src/link.rs:187,454`; `Plain` — only with `Data`) and is not
+/// served by any arm of `try_parse_packet` ⇒ today it would fall into the
+/// default arm.
 ///
-/// Свободного значения без бита 7 не существует в принципе: `PacketFlags::pack`
-/// биективно накрывает все 128 байт `0x00..0x7F` (рука
-/// `all_128_legal_flags_bytes_are_free_of_the_wrapped_bit`). Поэтому маркер
-/// перестал быть структурно невозможным и различитель стал **двойным**: маркер
-/// И [`crate::preauth_frag::header_high_bytes_are_free`].
+/// A free value without bit 7 does not exist in principle: `PacketFlags::pack`
+/// bijectively covers all 128 bytes `0x00..0x7F` (the arm
+/// `all_128_legal_flags_bytes_are_free_of_the_wrapped_bit`). Therefore the marker
+/// stopped being structurally impossible and the discriminator became **double**: the marker
+/// AND [`crate::preauth_frag::header_high_bytes_are_free`].
 pub const PREAUTH_FRAG_MARKER: u8 = 0x0A;
 
 // Variant sizes are inherently large and skewed by post-quantum wire material
@@ -285,17 +285,18 @@ pub enum IncomingPacket {
     LinkProof(LinkProof),
     PathRequest(PathRequest),
     Proof(min_packet::ProofPacket),
-    /// S6-A4c: фрагмент pre-Link PQ-handshake'а (`[hs_id|seq|total|payload]`,
-    /// marker-байт уже снят). Реассемблится node-loop'ом через
-    /// [`crate::preauth_guard::PreauthGuard`] до парса LR/LP.
+    /// S6-A4c: a pre-Link PQ handshake fragment (`[hs_id|seq|total|payload]`,
+    /// marker byte already stripped). Reassembled by the node loop through
+    /// [`crate::preauth_guard::PreauthGuard`] before parsing LR/LP.
     PreauthFragment(Vec<u8>),
 }
 
-/// Почему кадр не стал пакетом. `PARSE-FAILURE-WARNS-PER-PACKET`.
+/// Why the frame did not become a packet. `PARSE-FAILURE-WARNS-PER-PACKET`.
 ///
-/// Причины разделены, а не слиты в одну: «announce от соседа другой версии»
-/// и «битый HDLC на линии» лечатся по-разному, и одноразовое предупреждение
-/// по одной причине не должно гасить первое предупреждение по другой.
+/// The causes are kept separate rather than merged into one: "an announce from a
+/// neighbour of another version"
+/// and "broken HDLC on the line" are cured differently, and a one-off warning
+/// for one cause must not suppress the first warning for another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParseFailure {
     Announce,
@@ -304,12 +305,12 @@ pub enum ParseFailure {
     LinkRequest,
     LinkProof,
     Proof,
-    /// Кадр не прошёл HDLC-раскадрирование.
+    /// The frame failed HDLC deframing.
     Hdlc,
 }
 
-/// Все причины поимённо. Существует ради счётчика рассмотренного: рука,
-/// перебирающая причины, обязана видеть их все, а не те, что вспомнил автор.
+/// All causes by name. It exists for the sake of the examined counter: an arm
+/// iterating the causes must see all of them, not only those the author remembered.
 pub const PARSE_FAILURE_KINDS: [ParseFailure; 7] = [
     ParseFailure::Announce,
     ParseFailure::PathRequest,
@@ -320,30 +321,30 @@ pub const PARSE_FAILURE_KINDS: [ParseFailure; 7] = [
     ParseFailure::Hdlc,
 ];
 
-/// Сколько кадров погашено по каждой причине и сколько раз об этом сказано.
+/// How many frames were suppressed per cause and how many times it was reported.
 ///
-/// Счётчики процессные, а не на интерфейс, по той же причине, что и у
+/// The counters are per process, not per interface, for the same reason as in
 /// [`crate::ifac::note_foreign_segment_frame`]: [`try_parse_packet`] —
-/// свободная функция, состояния интерфейса в ней нет.
+/// a free function, there is no interface state in it.
 static PARSE_FAILURES: [AtomicU64; PARSE_FAILURE_KINDS.len()] =
     [const { AtomicU64::new(0) }; PARSE_FAILURE_KINDS.len()];
 static PARSE_FAILURES_SPOKEN: [AtomicU64; PARSE_FAILURE_KINDS.len()] =
     [const { AtomicU64::new(0) }; PARSE_FAILURE_KINDS.len()];
 
-/// Учесть погашенный кадр и решить, говорить ли вслух.
+/// Account for the suppressed frame and decide whether to speak up.
 ///
-/// `PARSE-FAILURE-WARNS-PER-PACKET`: раньше каждый неразобравшийся кадр давал
-/// безусловный `warn!`, и дефолтный фильтр CLI (`EnvFilter::new("info")`) его
-/// пропускал. Замер на боевом `target/debug/min`: 2000 негодных кадров → лог
-/// +2003 строки, 427 696 байт при ~8 Б на кадр на проводе, то есть **усиление
-/// записи на диск ≈26×** от неаутентифицированного пира. Вторым эффектом
-/// одноразовые диагностики тонули в шуме.
+/// `PARSE-FAILURE-WARNS-PER-PACKET`: previously each unparsed frame produced an
+/// unconditional `warn!`, and the CLI default filter (`EnvFilter::new("info")`) let it through
+/// unchanged. Measurement on the real `target/debug/min`: 2000 bad frames → log
+/// +2003 lines, 427 696 bytes at ~8 B per frame on the wire, that is, **an amplification
+/// of disk writes ≈26×** from an unauthenticated peer. As a second effect
+/// the one-off diagnostics drowned in the noise.
 ///
-/// `true` — сказать (первый случай этой причины за процесс), `false` — молчать.
-/// Решение живёт здесь и больше нигде — по тому же правилу, что у
-/// `auto_iface::data::DataDropCounts::diagnose`: «сказал на первом» и
-/// «промолчал на втором» различаются только тем, что решение можно позвать
-/// напрямую и посчитать `true`.
+/// `true` — speak (the first case of this cause in the process), `false` — stay silent.
+/// The decision lives here and nowhere else — by the same rule as in
+/// `auto_iface::data::DataDropCounts::diagnose`: "spoke on the first" and
+/// "stayed silent on the second" differ only in that the decision can be called
+/// directly and counted as `true`.
 pub fn note_parse_failure(kind: ParseFailure) -> bool {
     let i = kind as usize;
     if PARSE_FAILURES[i].fetch_add(1, Ordering::Relaxed) != 0 {
@@ -353,18 +354,18 @@ pub fn note_parse_failure(kind: ParseFailure) -> bool {
     true
 }
 
-/// Сколько кадров погашено по этой причине за жизнь процесса.
+/// How many frames were suppressed for this cause over the process lifetime.
 pub fn parse_failures(kind: ParseFailure) -> u64 {
     PARSE_FAILURES[kind as usize].load(Ordering::Relaxed)
 }
 
-/// Сколько раз об этой причине сказано вслух. Пара к [`parse_failures`]:
-/// расхождение и есть «предупредили один раз, а случилось N».
+/// How many times this cause was reported aloud. A pair to [`parse_failures`]:
+/// the divergence is exactly "warned once, but N happened".
 pub fn parse_failures_spoken(kind: ParseFailure) -> u64 {
     PARSE_FAILURES_SPOKEN[kind as usize].load(Ordering::Relaxed)
 }
 
-/// Один сайт гашения: посчитать, сказать один раз, дальше в `trace`.
+/// One suppression site: count it, say it once, after that in `trace`.
 fn note_and_log(kind: ParseFailure, err: &dyn std::fmt::Display) {
     if note_parse_failure(kind) {
         warn!(
@@ -379,38 +380,39 @@ fn note_and_log(kind: ParseFailure, err: &dyn std::fmt::Display) {
     }
 }
 
-/// Попытаться распарсить wire-байты как один из известных пакет-типов.
+/// Try to parse the wire bytes as one of the known packet types.
 ///
-/// Dispatch'ит по байту `flags` (packet_type + destination_type), а затем
-/// делегирует конкретному парсеру. Это быстрее и устойчивее, чем
-/// каскад "пробуем парсер за парсером" (избегаем TooShort / mismatch'ей).
+/// Dispatches on the `flags` byte (packet_type + destination_type), and then
+/// delegates to the concrete parser. This is faster and more robust than
+/// a cascade of "try parser after parser" (avoids TooShort / mismatches).
 ///
-/// Здесь же стоит гейт чужого IFAC-сегмента
-/// ([`crate::ifac::has_ifac_wrapped_bit`]): это единственное место в
-/// библиотеке, где конструируется [`IncomingPacket`], поэтому один гейт
-/// закрывает все приёмные пути сразу.
+/// The gate for a foreign IFAC segment also sits here
+/// ([`crate::ifac::has_ifac_wrapped_bit`]): this is the only place in the
+/// library where [`IncomingPacket`] is constructed, so one gate
+/// closes all receive paths at once.
 pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
     if raw.is_empty() {
         return None;
     }
-    // `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`: кадр чужого IFAC-сегмента,
-    // дошедший до разбора необёрнутым. `wrap_outbound` форсит
-    // `IFAC_WRAPPED_BIT` безусловно, а законный `flags` его не несёт никогда,
-    // поэтому бит и есть признак. Гейт стоит ЗДЕСЬ, а не на двух приёмных
-    // конвейерах, потому что `IncomingPacket` конструируется в этой функции и
-    // больше нигде в библиотеке — значит закрыты TCP, UDP-плоскость
-    // AutoInterface и BLE разом, а не по одному.
+    // `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`: a frame of a foreign IFAC segment
+    // that reached parsing unwrapped. `wrap_outbound` forces
+    // `IFAC_WRAPPED_BIT` unconditionally, and a legitimate `flags` never carries it,
+    // so the bit is the marker. The gate sits HERE, not on the two receive
+    // pipelines, because `IncomingPacket` is constructed in this function and
+    // nowhere else in the library — so TCP, the UDP plane
+    // of AutoInterface and BLE are closed at once, not one by one.
     //
-    // ⚠️ Порядок веток сменён вместе с `PREAUTH_FRAG_MARKER`: раньше ветка
-    // маркера обязана была стоять ВЫШЕ, потому что у `0xFF` бит 7 стоял
-    // законно. Теперь у маркера бита нет, и гейт идёт первым — а значит
-    // «кадр с битом» больше не имеет ни одного законного исключения. Это не
-    // косметика: прежний порядок был единственным местом, где бит 7 означал
-    // две разные вещи.
+    // ⚠️ The order of the branches was changed together with `PREAUTH_FRAG_MARKER`:
+    // previously the branch
+    // of the marker had to come ABOVE, because with `0xFF` bit 7 was set
+    // legitimately. Now the marker has no bit, and the gate goes first — so
+    // "a frame with the bit" no longer has a single legitimate exception. This is not
+    // cosmetic: the previous order was the only place where bit 7 meant
+    // two different things.
     //
-    // Узла С сегментом это не касается: `unwrap_inbound` снимает бит
-    // (`unmasked[0] & 0x7F`), поэтому его собственный трафик сюда с битом не
-    // приходит, а чужой отбрасывается раньше, по несовпадению токена.
+    // This does not concern a node WITH a segment: `unwrap_inbound` strips the bit
+    // (`unmasked[0] & 0x7F`), so its own traffic does not arrive here with the bit,
+    // while a foreign one is dropped earlier, on a token mismatch.
     if crate::ifac::has_ifac_wrapped_bit(raw) {
         if let Some(diag) = crate::ifac::note_foreign_segment_frame() {
             warn!(first_byte = raw[0], len = raw.len(), "{diag}");
@@ -422,11 +424,11 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
         );
         return None;
     }
-    // S6-A4c: pre-Link PQ-handshake фрагмент. Различитель ДВОЙНОЙ — маркер и
-    // структурная проверка заголовка, — потому что маркер после смены значения
-    // сам по себе больше не невозможен для `flags` (см. PREAUTH_FRAG_MARKER).
-    // Вторая половина ничего законного не отбрасывает: старшие байты
-    // `seq`/`total` у принимаемого фрагмента нулевые по клампам приёмника.
+    // S6-A4c: pre-Link PQ handshake fragment. The discriminator is DOUBLE — the marker and
+    // the structural header check, — because after the value change the marker
+    // by itself is no longer impossible for `flags` (see PREAUTH_FRAG_MARKER).
+    // The second half discards nothing legitimate: the high bytes of
+    // `seq`/`total` of an accepted fragment are zero by the receiver's clamps.
     if raw[0] == PREAUTH_FRAG_MARKER && crate::preauth_frag::header_high_bytes_are_free(&raw[1..]) {
         return Some(IncomingPacket::PreauthFragment(raw[1..].to_vec()));
     }
@@ -487,7 +489,7 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
     }
 }
 
-/// Удобный one-shot: подключиться, отправить один announce, корректно закрыть.
+/// Convenient one-shot: connect, send one announce, close cleanly.
 pub async fn send_announce(addr: &str, packet: &AnnouncePacket) -> Result<(), ClientError> {
     let mut client = TcpAnnounceClient::connect(addr, None).await?;
     client.send_announce(packet).await?;
@@ -495,53 +497,53 @@ pub async fn send_announce(addr: &str, packet: &AnnouncePacket) -> Result<(), Cl
     Ok(())
 }
 
-// ----- Persistent handle для node_loop (Шаг 4 Phase 2c) -----
+// ----- Persistent handle for node_loop (Step 4 Phase 2c) -----
 
-/// Buffer outbound bytes между caller и writer task.
+/// Buffers outbound bytes between the caller and the writer task.
 ///
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: было 64 — см. разбор у
-/// `tcp_server::OUTBOUND_PEER_CAPACITY`, откуда взято и число. Здесь очередь
-/// одна на всё соединение, поэтому она же и есть весь исходящий бюджет узла-клиента.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: it was 64 — see the analysis at
+/// `tcp_server::OUTBOUND_PEER_CAPACITY`, where the number is also taken from. Here the queue
+/// is one for the whole connection, so it is also the entire outbound budget of the client node.
 const OUTBOUND_CAPACITY: usize = 512;
-/// Buffer events между reader task и caller.
+/// Buffers events between the reader task and the caller.
 const CLIENT_EVENTS_CAPACITY: usize = 64;
 
-/// Событие persistent TCP-клиента (для интеграции с `node_loop`).
+/// An event of the persistent TCP client (for integration with `node_loop`).
 #[derive(Debug)]
 pub enum ClientEvent {
-    /// Соединение установлено (эмитится до spawn'а handler'а).
+    /// Connection established (emitted before the handler is spawned).
     Connected { peer_addr: SocketAddr },
-    /// Распарсенный входящий пакет.
+    /// A parsed incoming packet.
     Packet {
         from: SocketAddr,
         packet: Box<IncomingPacket>,
     },
-    /// Соединение закрыто (peer dropped или мы закрылись).
+    /// Connection closed (the peer dropped it or we closed it).
     Disconnected { peer_addr: SocketAddr },
 }
 
-/// Cheap-clone sender persistent клиента. Один peer — `broadcast` ≡ `send_to_peer`.
+/// Cheap-clone sender of the persistent client. One peer — `broadcast` ≡ `send_to_peer`.
 #[derive(Clone)]
 pub struct TcpClientSender {
     peer_addr: SocketAddr,
     outbound: mpsc::Sender<Vec<u8>>,
-    /// `F12-BROADCAST-DROP-UNCOUNTED`: сколько кадров отброшено переполненной
-    /// очередью. См. `ServerSender::dropped`.
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: how many frames were dropped by the full
+    /// queue. See `ServerSender::dropped`.
     dropped: Arc<AtomicU64>,
 }
 
 impl TcpClientSender {
-    /// Адрес единственного peer'а.
+    /// The address of the sole peer.
     pub fn peer_addr(&self) -> SocketAddr {
         self.peer_addr
     }
 
-    /// Отправить raw-bytes (HDLC-обрамление делает writer task).
+    /// Send raw bytes (the HDLC framing is done by the writer task).
     ///
-    /// Адресный путь. Ждёт места в очереди **не дольше**
-    /// [`SEND_ENQUEUE_TIMEOUT`]: writer task стоит в `write_all` ровно
-    /// столько, сколько пир не читает, а `node_loop` зовёт это прямо из
-    /// арма `select!` — неограниченное ожидание здесь вешает узел целиком
+    /// The addressed path. Waits for room in the queue **no longer than**
+    /// [`SEND_ENQUEUE_TIMEOUT`]: the writer task sits in `write_all` exactly
+    /// as long as the peer does not read, and `node_loop` calls this directly from
+    /// a `select!` arm — an unbounded wait here would hang the whole node
     /// (`F12-TX-STALL-UNBOUNDED-AWAIT`).
     pub async fn send(&self, bytes: Vec<u8>) -> Result<(), TcpClientSendError> {
         match tokio::time::timeout(SEND_ENQUEUE_TIMEOUT, self.outbound.send(bytes)).await {
@@ -551,10 +553,10 @@ impl TcpClientSender {
         }
     }
 
-    /// Best-effort постановка в очередь без ожидания writer'а — семантика
-    /// broadcast'а (зеркало `ServerSender::broadcast`, `tcp_server.rs`).
-    /// `false` = очередь полна (пир не читает) либо handler ушёл: кадр
-    /// дропается, вызывающий не блокируется.
+    /// Best-effort enqueue without waiting for the writer — the semantics
+    /// of a broadcast (a mirror of `ServerSender::broadcast`, `tcp_server.rs`).
+    /// `false` = the queue is full (the peer does not read) or the handler is gone: the frame
+    /// is dropped, the caller is not blocked.
     pub fn try_send(&self, bytes: Vec<u8>) -> bool {
         if self.outbound.try_send(bytes).is_ok() {
             return true;
@@ -567,8 +569,8 @@ impl TcpClientSender {
         false
     }
 
-    /// Сколько кадров отброшено на переполненной очереди за всё время жизни
-    /// подключения. Монотонно растёт.
+    /// How many frames were dropped on the full queue over the lifetime
+    /// of the connection. Grows monotonically.
     pub fn dropped_frames(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
@@ -582,32 +584,32 @@ pub enum TcpClientSendError {
     EnqueueTimeout,
 }
 
-/// Persistent TCP-клиент с фоновым handler'ом. Аналог [`ServerHandle`] для
-/// исходящего соединения: один peer, `events` приходят с reader task,
-/// `sender()` уходят в writer task через select!-loop.
+/// Persistent TCP client with a background handler. An analogue of [`ServerHandle`] for
+/// an outgoing connection: one peer, `events` arrive from the reader task,
+/// `sender()` goes to the writer task via a select! loop.
 ///
 /// [`ServerHandle`]: crate::tcp_server::ServerHandle
 pub struct TcpClientHandle {
     peer_addr: SocketAddr,
-    /// События от handler task'а. **Single-consumer** (mpsc receiver).
+    /// Events from the handler task. **Single-consumer** (mpsc receiver).
     pub events: mpsc::Receiver<ClientEvent>,
     sender: TcpClientSender,
 }
 
 impl TcpClientHandle {
-    /// Адрес peer'а, к которому подключены.
+    /// The address of the peer that is connected.
     pub fn peer_addr(&self) -> SocketAddr {
         self.peer_addr
     }
 
-    /// Получить cheap-clone sender'а для outbound.
+    /// Get a cheap-clone sender for outbound.
     pub fn sender(&self) -> TcpClientSender {
         self.sender.clone()
     }
 }
 
-/// Подключиться persistent'но: установить TCP, spawn'нуть handler-task и
-/// вернуть [`TcpClientHandle`]. Эмитит `ClientEvent::Connected` сразу же.
+/// Connect persistently: establish TCP, spawn the handler task and
+/// return a [`TcpClientHandle`]. Emits `ClientEvent::Connected` right away.
 pub async fn connect_persistent(
     addr: &str,
     ifac: Option<IfacContext>,
@@ -620,7 +622,7 @@ pub async fn connect_persistent(
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_CAPACITY);
     let (events_tx, events_rx) = mpsc::channel::<ClientEvent>(CLIENT_EVENTS_CAPACITY);
 
-    // Capacity > 0 — отправка не заблокирует, очередь сразу с Connected.
+    // Capacity > 0 — sending will not block; the queue starts with Connected.
     events_tx
         .send(ClientEvent::Connected { peer_addr })
         .await
@@ -772,8 +774,8 @@ async fn supervise_client(
     }
 }
 
-/// Один длинный handler-task для persistent client'а. По аналогии с
-/// `tcp_server::handle_peer`: select! между чтением из stream и outbound mpsc.
+/// One long handler task for the persistent client. By analogy with
+/// `tcp_server::handle_peer`: select! between reading from the stream and the outbound mpsc.
 async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     peer_addr: SocketAddr,
@@ -826,7 +828,7 @@ async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                         trace!(%peer_addr, bytes = framed.len(), "client sent outbound");
                     }
-                    None => return Ok(()), // sender side dropped (handle ушёл)
+                    None => return Ok(()), // sender side dropped (handle is gone)
                 }
             }
             _ = tokio::time::sleep_until(idle_deadline) => {
@@ -837,16 +839,16 @@ async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// Разобрать все законченные HDLC-кадры из `rx_buf` в пакеты.
+/// Parse all completed HDLC frames from `rx_buf` into packets.
 ///
-/// Конвейер `drain_hdlc_frames → hdlc_decode_frame → apply_inbound →
-/// try_parse_packet` был выписан ТРИЖДЫ (здесь, в `drain_client_frames` и в
-/// `tcp_server::drain_frames`) и отличался только тем, куда кладётся
-/// результат. Хелперы существовали и раньше — дублировалась склейка.
+/// The pipeline `drain_hdlc_frames → hdlc_decode_frame → apply_inbound →
+/// try_parse_packet` was written out THREE times (here, in `drain_client_frames` and in
+/// `tcp_server::drain_frames`) and differed only in where the
+/// result goes. The helpers already existed — only the gluing was duplicated.
 ///
-/// Синхронная и чистая: диспетчеризация остаётся у вызывающих.
-/// `peer` — только для логов; у announce-клиента адреса нет, и раньше его
-/// строки шли без контекста вовсе.
+/// Synchronous and pure: dispatch stays with the callers.
+/// `peer` — for logs only; the announce client has no address, and previously its
+/// lines went out with no context at all.
 pub(crate) fn parse_frames(
     rx_buf: &mut Vec<u8>,
     peer: Option<SocketAddr>,
@@ -863,7 +865,7 @@ pub(crate) fn parse_frames(
                 continue;
             }
         };
-        // IFAC: снять обёртку (None ⇒ чужой сегмент/forged/non-IFAC → drop).
+        // IFAC: strip the wrapper (None ⇒ foreign segment/forged/non-IFAC → drop).
         let Some(raw) = apply_inbound(ifac, decoded) else {
             trace!(?peer, "IFAC reject (не наш сегмент), пропускаем");
             continue;
@@ -935,10 +937,10 @@ mod tests {
         );
     }
 
-    /// S6-A4c: marker распознаётся как PreauthFragment, marker снят.
+    /// S6-A4c: the marker is recognised as PreauthFragment, the marker stripped.
     ///
-    /// Тело обязано быть настоящим фрагментом: различитель двойной, и кадр из
-    /// четырёх произвольных байт фрагментом больше не считается.
+    /// The body must be a genuine fragment: the discriminator is double, and a frame of
+    /// four arbitrary bytes no longer counts as a fragment.
     #[test]
     fn preauth_marker_recognized_and_stripped() {
         let body = real_fragment_body();
@@ -952,9 +954,10 @@ mod tests {
         }
     }
 
-    /// Кадр под маркером, но с занятым старшим байтом `total`, фрагментом НЕ
-    /// считается: это вторая половина различителя, и без неё маркер `0x0A`
-    /// перехватывал бы чужой мусор.
+    /// A frame under the marker but with a set high byte of `total` is NOT
+    /// counted as a fragment: this is the second half of the discriminator, and without it
+    /// the marker `0x0A`
+    /// would intercept foreign garbage.
     #[test]
     fn the_marker_alone_is_not_enough_to_be_a_preauth_fragment() {
         let mut body = real_fragment_body();
@@ -970,12 +973,12 @@ mod tests {
         );
     }
 
-    /// Пара `(packet_type, destination_type)` маркера не обслуживается ни
-    /// одним армом разбора — трипвайр на случай, если такой арм заведут.
+    /// The marker's pair `(packet_type, destination_type)` is not served by any
+    /// parsing arm — a tripwire in case such an arm is ever added.
     ///
-    /// Привязка к МЕХАНИЗМУ, а не к списку арм'ов: если пара станет
-    /// разбираемой, кадр под маркером без структурных нулей вернёт `Some`, и
-    /// рука покраснеет.
+    /// Bound to the MECHANISM, not to the list of arms: if the pair becomes
+    /// parseable, a frame under the marker without structural zeros will return `Some`, and
+    /// the arm will turn red.
     #[test]
     fn the_marker_pair_is_parsed_by_no_arm() {
         let mut body = real_fragment_body();
@@ -988,7 +991,7 @@ mod tests {
         );
     }
 
-    /// Минимальное валидное тело фрагмента: `[hs_id:16][seq:2][total:2][data]`,
+    /// The minimal valid fragment body: `[hs_id:16][seq:2][total:2][data]`,
     /// `seq = 0`, `total = 1`.
     fn real_fragment_body() -> Vec<u8> {
         let mut body = vec![0x11u8; crate::preauth_frag::HS_ID_LEN];
@@ -998,11 +1001,11 @@ mod tests {
         body
     }
 
-    /// Классический announce-flags-байт (0x01) НЕ перехватывается marker'ом.
+    /// The classic announce flags byte (0x01) is NOT intercepted by the marker.
     #[test]
     fn classical_flags_not_misparsed_as_preauth() {
-        // 0x01 = announce-single; парсер пойдёт в AnnouncePacket-ветку (и
-        // вернёт None на коротком вводе) — но НЕ в PreauthFragment.
+        // 0x01 = announce-single; the parser goes into the AnnouncePacket branch (and
+        // returns None on a short input) — but NOT into PreauthFragment.
         assert!(!matches!(
             try_parse_packet(&[0x01, 0x00]),
             Some(IncomingPacket::PreauthFragment(_))

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TCP-транспорт с HDLC-кадрированием поверх tokio.
+//! TCP transport with HDLC framing on top of tokio.
 //!
-//! - `tcp_client` — наш узел подключается к удалённому серверу (rnsd или другой Min-инстанс).
-//! - `tcp_server` (Шаг 3a) — наш узел сам слушает входящие TCP-подключения,
-//!   позволяя peer-to-peer без rnsd.
+//! - `tcp_client` — our node connects to a remote server (rnsd or another Min instance).
+//! - `tcp_server` (Step 3a) — our node itself listens for incoming TCP connections,
+//!   allowing peer-to-peer operation without rnsd.
 
 pub mod auto_iface;
 pub mod ble;
@@ -22,8 +22,8 @@ pub mod tls;
 pub mod tls_client;
 pub mod transport;
 
-/// `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: мок-пара только под `test-support`
-/// (см. докблок `ble::mock`-объявления).
+/// `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: mock pair only under `test-support`
+/// (see the doc block of the `ble::mock` declaration).
 #[cfg(any(test, feature = "test-support"))]
 pub use ble::{mock_ble_pair, mock_ble_pair_with_mtu, MockBlePair, MOCK_PEER_A, MOCK_PEER_B};
 pub use ble::{

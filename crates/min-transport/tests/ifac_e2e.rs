@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! IFAC Slice 3c — end-to-end через РЕАЛЬНЫЕ loopback-сокеты.
+//! IFAC Slice 3c — end-to-end through REAL loopback sockets.
 //!
-//! Прогоняет полный transport-стек (`serve` ↔ `TcpAnnounceClient`):
-//! настоящий TCP, HDLC-кадрирование, `apply_outbound`/`apply_inbound`,
-//! `try_parse_packet`. Тестируем ВОДОПРОВОД (доставка/дроп по членству в
-//! сегменте), НЕ крипто — она golden-cross-тестится в `ifac_compat.rs`
-//! (advisor: держать тест узким, 4 кейса, `127.0.0.1:0` против flaky-портов).
+//! Runs the full transport stack (`serve` ↔ `TcpAnnounceClient`):
+//! real TCP, HDLC framing, `apply_outbound`/`apply_inbound`,
+//! `try_parse_packet`. We test the PLUMBING (delivery/drop by membership in the
+//! segment), NOT the crypto — it is golden-cross-tested in `ifac_compat.rs`
+//! (advisor: keep the test narrow, 4 cases, `127.0.0.1:0` against flaky ports).
 
 use std::time::Duration;
 
@@ -13,40 +13,40 @@ use min_identity::{Destination, PrivateIdentity};
 use min_packet::AnnouncePacket;
 use min_transport::{serve, IfacContext, IncomingPacket, ServerEvent, TcpAnnounceClient};
 
-/// IFAC-сегмент с заданным именем сети (общий passphrase, размер 16Б).
+/// IFAC segment with the given network name (shared passphrase, size 16 B).
 fn seg(name: &str) -> IfacContext {
     IfacContext::new(Some(name), Some("pw"), 16)
 }
 
-/// Сколько ждать события от сервера. Loopback-доставка — суб-100мс, и обе
-/// стороны исхода теперь приезжают СОБЫТИЕМ, а не молчанием: полторы секунды
-/// здесь с запасом. Истечение дедлайна означает сломанный прибор, а не
-/// «дропнуто», и трактуется именно так.
+/// How long to wait for events from the server. Loopback delivery is sub-100 ms, and both
+/// sides of the outcome now arrive as an EVENT, not as silence: one and a half seconds
+/// here with margin. Expiry of the deadline means a broken instrument, not
+/// "dropped", and it is treated exactly that way.
 const EVENT_DEADLINE: Duration = Duration::from_millis(1500);
 
-/// Поднять сервер на `127.0.0.1:0`, отправить один announce клиентом и
-/// закрыть запись; вернуть `true` если сервер доставил **Announce**,
-/// `false` если сервер дочитал соединение до конца, Announce не эмитив.
+/// Bring up a server on `127.0.0.1:0`, send one announce from the client and
+/// close the write side; return `true` if the server delivered an **Announce**,
+/// `false` if the server read the connection to the end without emitting an Announce.
 ///
-/// **Дроп доказывается положительным признаком, а не отсутствием события.**
-/// После `send_announce` клиент делает half-close: сервер дочитывает всё
-/// присланное, дренирует кадры в `events` и лишь ПОТОМ эмитит
-/// `PeerDisconnected` — тот же task и тот же канал, значит порядок FIFO.
-/// Поэтому `PeerDisconnected` без предшествующего Announce — свидетельство,
-/// что membership-gate пакет съел, а не что прибор не успел.
+/// **A drop is proven by a positive sign, not by the absence of an event.**
+/// After `send_announce` the client does a half-close: the server reads everything
+/// sent, drains the frames into `events` and only AFTER that emits
+/// `PeerDisconnected` — the same task and the same channel, so the order is FIFO.
+/// Therefore a `PeerDisconnected` without a preceding Announce is evidence
+/// that the membership gate swallowed the packet, not that the instrument was too slow.
 ///
-/// Не дождавшись ни того, ни другого — ПАДАЕТ, а не отдаёт `false`:
-/// `IFAC-E2E-TIMEOUT-IS-A-FALSE-GREEN`. Раньше таймаут возвращался как
-/// «дропнут», и для трёх `!delivered`-утверждений файла это был ЛОЖНЫЙ
-/// ЗЕЛЁНЫЙ: под нагрузкой тест переставал проверять что-либо, оставаясь
-/// зелёным. Это хуже падения — ложный красный видно, ложный зелёный нет.
+/// If neither arrives — it FAILS, rather than returning `false`:
+/// `IFAC-E2E-TIMEOUT-IS-A-FALSE-GREEN`. Previously the timeout was returned as
+/// "dropped", and for the three `!delivered` assertions of the file this was a FALSE
+/// GREEN: under load the test stopped checking anything while staying
+/// green. This is worse than a failure — a false red is visible, a false green is not.
 ///
 /// **NOTE-IFAC-E2E-FLAKE (closed 2026-05-28):** assert-on-non-Announce
-/// раньше panic'ал на mangled-IFAC байтах, которые под parallel-load
-/// изредка `try_parse_packet`'ятся в DataPacket/LinkRequest вместо
-/// clean-drop (root = `[NOTE-HDR-IFAC-BIT]` — явный IFAC_FLAG=0x80, не
-/// в этом слайсе). Здесь сужаем семантику: «доставлено» = Announce, всё
-/// прочее = «не доставлено как ожидаемое» — ждём дальше, до
+/// it used to panic on mangled IFAC bytes that under parallel load
+/// occasionally get `try_parse_packet`'ed into DataPacket/LinkRequest instead of
+/// a clean drop (root = `[NOTE-HDR-IFAC-BIT]` — an explicit IFAC_FLAG=0x80, not
+/// in this slice). Here we narrow the semantics: "delivered" = Announce, everything
+/// else = "not delivered as expected" — we keep waiting, until
 /// `PeerDisconnected`.
 async fn delivered(server_ifac: Option<IfacContext>, client_ifac: Option<IfacContext>) -> bool {
     let mut server = serve("127.0.0.1:0", server_ifac).await.expect("serve bind");
@@ -60,8 +60,8 @@ async fn delivered(server_ifac: Option<IfacContext>, client_ifac: Option<IfacCon
         .await
         .expect("client connect");
     client.send_announce(&packet).await.expect("send announce");
-    // Half-close ПОСЛЕ flush'а: FIN идёт следом за уже отправленными байтами,
-    // сервер успевает дренировать кадры. Это и делает дроп наблюдаемым.
+    // Half-close AFTER the flush: the FIN follows the bytes already sent,
+    // the server manages to drain the frames. This is what makes the drop observable.
     client.close().await.expect("client half-close");
 
     let outcome = tokio::time::timeout(EVENT_DEADLINE, async {
@@ -72,23 +72,23 @@ async fn delivered(server_ifac: Option<IfacContext>, client_ifac: Option<IfacCon
                         return Some(true);
                     }
                     // Mangled IFAC bytes occasionally parse as non-Announce
-                    // под parallel-load; это «не та доставка» — ждём дальше,
-                    // исход закроет PeerDisconnected. Ловим
-                    // [NOTE-HDR-IFAC-BIT] как видимое событие, не панику.
+                    // under parallel load; this is "not that delivery" — we keep waiting,
+                    // the outcome will be closed by PeerDisconnected. We catch
+                    // [NOTE-HDR-IFAC-BIT] as a visible event, not a panic.
                     continue;
                 }
-                // Соединение дочитано до конца, Announce не приходил ⇒ дроп.
+                // The connection was read to the end, no Announce came ⇒ drop.
                 Some(ServerEvent::PeerDisconnected { .. }) => return Some(false),
-                Some(_) => continue, // PeerConnected — игнор
-                None => return None, // канал закрыт: тоже НЕ дроп, а сломанный прибор
+                Some(_) => continue, // PeerConnected — ignored
+                None => return None, // channel closed: also NOT a drop, but a broken instrument
             }
         }
     })
     .await;
 
-    // `IFAC-E2E-TIMEOUT-IS-A-FALSE-GREEN`: исчерпание канала, таймаут и
-    // настоящий дроп обязаны различаться ЗДЕСЬ, а не сливаться в один `false`
-    // у вызывающего.
+    // `IFAC-E2E-TIMEOUT-IS-A-FALSE-GREEN`: channel exhaustion, timeout and
+    // a real drop must be distinguished HERE, not merged into one `false`
+    // at the caller.
     match outcome {
         Ok(Some(delivered)) => delivered,
         Ok(None) => panic!(
@@ -130,13 +130,13 @@ async fn mismatched_segment_dropped() {
 
 #[tokio::test]
 async fn asymmetric_mixed_network_dropped() {
-    // non-IFAC клиент → IFAC-сервер: нет 0x80-флага ⇒ дроп на unwrap.
+    // non-IFAC client → IFAC server: no 0x80 flag ⇒ drop on unwrap.
     assert!(
         !delivered(Some(seg("alpha")), None).await,
         "non-IFAC клиент на IFAC-сервере должен дропаться"
     );
-    // IFAC-клиент → non-IFAC сервер: сервер отдаёт wrapped-байты в
-    // try_parse_packet (panic-safe) — не парсится, Packet не эмитится.
+    // IFAC client → non-IFAC server: the server hands wrapped bytes to
+    // try_parse_packet (panic-safe) — they do not parse, no Packet is emitted.
     assert!(
         !delivered(None, Some(seg("alpha"))).await,
         "IFAC-клиент на non-IFAC сервере не должен парситься"

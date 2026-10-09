@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `IFAC-OVERSIZE-FRAME-PANICS-HKDF` — удалённая паника ДО аутентификации.
+//! `IFAC-OVERSIZE-FRAME-PANICS-HKDF` — a remote panic BEFORE authentication.
 //!
-//! Обе стороны IFAC-обёртки заказывают HKDF-поток длиной с сам кадр, а
-//! HKDF-SHA256 отдаёт не больше `255 * 32 = 8160` байт за `expand`. Сверх
-//! этого `hkdf_kdf::derive` (`min-crypto/src/hkdf_kdf.rs:25`) закрывает
-//! `Err(InvalidLength)` через `.expect` ⇒ паника. Стражей перед `derive` было
-//! ровно два и **оба только снизу**.
+//! Both sides of the IFAC wrapper request an HKDF stream the length of the frame itself, and
+//! HKDF-SHA256 yields no more than `255 * 32 = 8160` bytes per `expand`. Beyond
+//! that, `hkdf_kdf::derive` (`min-crypto/src/hkdf_kdf.rs:25`) returns
+//! `Err(InvalidLength)` via `.expect` ⇒ panic. There were exactly two guards before `derive`
+//! and **both only from below**.
 //!
-//! **Сцена различает механизм по длине, а не по коду.** Обе руки идут одним и
-//! тем же путём (настоящий `serve`, настоящий TCP, HDLC, `apply_inbound`) и
-//! отличаются одним байтом длины кадра: 8160 — контроль, 8161 — рука.
-//! Без потолка контроль зелёный, а рука валит `tokio::spawn`-блок
-//! `handle_peer`, и тогда `lock_peers(&peers).remove(&peer_addr)`
-//! (`tcp_server.rs:289`) не исполняется никогда ⇒ ни `PeerDisconnected`, ни
-//! возврат `peer_count()` к нулю. Именно эти два наблюдаемых следствия здесь
-//! и проверяются: тест утверждает, что путь ИСПОЛНЕН, а не что «не упало».
+//! **The scene distinguishes the mechanism by length, not by code.** Both arms go the same
+//! path (real `serve`, real TCP, HDLC, `apply_inbound`) and
+//! differ by one byte of frame length: 8160 — control, 8161 — arm.
+//! Without the cap the control is green, and the arm brings down the `tokio::spawn` block
+//! of `handle_peer`, and then `lock_peers(&peers).remove(&peer_addr)`
+//! (`tcp_server.rs:289`) never executes ⇒ neither `PeerDisconnected` nor
+//! the return of `peer_count()` to zero. Exactly these two observable consequences are checked
+//! here: the test asserts that the path was EXECUTED, not that it "did not fail".
 
 use std::time::Duration;
 
@@ -24,30 +24,31 @@ use min_transport::{serve, ServerEvent};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
-/// Loopback-доставка суб-100мс; полторы секунды с запасом. Истечение дедлайна
-/// здесь означает, что peer-task не дожил до `remove` + `PeerDisconnected`, —
-/// то есть ровно разматывание паники, а не «прибор не успел».
+/// Loopback delivery is sub-100 ms; one and a half seconds with margin. Expiry of the deadline
+/// here means that the peer task did not live to `remove` + `PeerDisconnected`, —
+/// that is, exactly the unwinding of a panic, not "the instrument was too slow".
 const EVENT_DEADLINE: Duration = Duration::from_millis(1500);
 
 fn seg() -> IfacContext {
     IfacContext::new(Some("alpha"), Some("pw"), 16)
 }
 
-/// Кадр длиной `len`, несущий бит IFAC-обёртки в старшем байте.
+/// A frame of length `len`, carrying the IFAC wrapper bit in the high byte.
 ///
-/// Бит обязателен: в `unwrap_inbound_with` он проверяется отдельным стражем, и
-/// без него кадр отсеивается ДО `derive`, то есть контрфакт был бы слеп.
+/// The bit is required: in `unwrap_inbound_with` it is checked by a separate guard, and
+/// without it the frame is filtered out BEFORE `derive`, that is, the counterfactual would
+/// be blind.
 fn wrapped_bit_frame(len: usize) -> Vec<u8> {
     let mut frame = vec![0xA5u8; len];
     frame[0] = 0x80;
     frame
 }
 
-/// Скормить серверу с IFAC-сегментом один кадр длиной `len` и дождаться,
-/// пока peer-task **завершится штатно**.
+/// Feed the server with an IFAC segment one frame of length `len` and wait
+/// until the peer task **finishes normally**.
 ///
-/// Возвращает `true`, если пришёл `PeerDisconnected` и карта пиров опустела,
-/// `false` — если ни того, ни другого за [`EVENT_DEADLINE`].
+/// Returns `true` if `PeerDisconnected` arrived and the peer map became empty,
+/// `false` — if neither happened within [`EVENT_DEADLINE`].
 async fn peer_task_survives(len: usize) -> bool {
     let mut server = serve("127.0.0.1:0", Some(seg())).await.expect("serve bind");
     let sender = server.sender();
@@ -59,9 +60,9 @@ async fn peer_task_survives(len: usize) -> bool {
         .await
         .expect("write oversize frame");
     stream.flush().await.expect("flush");
-    // Half-close ПОСЛЕ flush'а: сервер дочитывает кадр, разбирает его и лишь
-    // потом видит EOF. Живой peer-task обязан на этом выйти из `handle_peer`,
-    // снять себя из карты и эмитнуть `PeerDisconnected`.
+    // Half-close AFTER the flush: the server reads the frame to the end, parses it, and only
+    // then sees EOF. A live peer task must on this exit `handle_peer`,
+    // remove itself from the map and emit `PeerDisconnected`.
     stream.shutdown().await.expect("half-close");
 
     let saw_disconnect = tokio::time::timeout(EVENT_DEADLINE, async {
@@ -79,9 +80,9 @@ async fn peer_task_survives(len: usize) -> bool {
     saw_disconnect && sender.peer_count() == 0
 }
 
-/// Рука: кадр на один байт длиннее потолка HKDF. Без фикса — паника в
-/// `hkdf_kdf::derive`, peer-task умирает, запись в карте пиров остаётся
-/// навсегда.
+/// Arm: a frame one byte longer than the HKDF cap. Without the fix — a panic in
+/// `hkdf_kdf::derive`, the peer task dies, the entry in the peer map remains
+/// forever.
 #[tokio::test]
 async fn oversize_frame_does_not_kill_the_peer_task() {
     assert!(
@@ -92,8 +93,8 @@ async fn oversize_frame_does_not_kill_the_peer_task() {
     );
 }
 
-/// Контроль на той же сцене: ровно потолок. Зелёный и до фикса — значит
-/// различитель это длина кадра, а не что-либо ещё в стенде.
+/// Control on the same scene: exactly the cap. Green even before the fix — means
+/// the discriminator is the frame length, not anything else in the rig.
 #[tokio::test]
 async fn control_frame_at_the_ceiling_is_handled_normally() {
     assert!(
@@ -103,12 +104,12 @@ async fn control_frame_at_the_ceiling_is_handled_normally() {
     );
 }
 
-/// Прямой замер порога на самой функции: где именно расходятся руки.
+/// A direct measurement of the threshold on the function itself: where exactly the arms diverge.
 ///
-/// Утверждение «путь исполнен»: каждая длина реально проходит
-/// `apply_inbound` и возвращает `None` (токен не сойдётся ни у одной из них),
-/// а не отбрасывается раньше — счётчик рассмотренного печатается длиной
-/// массива.
+/// The claim "the path was executed": each length really goes through
+/// `apply_inbound` and returns `None` (the token matches for none of them),
+/// and is not discarded earlier — the examined counter is printed as the length
+/// of the array.
 #[test]
 fn apply_inbound_rejects_every_length_above_the_ceiling() {
     let ctx = seg();

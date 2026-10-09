@@ -1,93 +1,93 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — ЗАМЕР №4: **есть ли у чужого
-//! кадра структурный признак, доступный узлу БЕЗ секрета сегмента.**
-//! Лечения здесь нет.
+//! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — MEASUREMENT #4: **does a foreign
+//! frame have a structural marker available to a node WITHOUT the segment secret.**
+//! There is no fix here.
 //!
-//! # Гипотеза, которую надо было убить
+//! # The hypothesis that had to be killed
 //!
-//! «IFAC добавляет к кадру поле известного размера (`ifac_size = 16`), значит
-//! у обёрнутого кадра длина не сходится с заявленной структурой, и строгая
-//! проверка длины отбраковала бы все такие кадры.» Проверяется **круговым
-//! разбором**: разобранный пакет сериализуется обратно, и длина сравнивается
-//! с входной. Расходится ⇒ остаток есть, и его видно. Сходится ⇒ гипотеза
-//! мертва.
+//! "IFAC adds a field of known size to the frame (`ifac_size = 16`), so
+//! the length of a wrapped frame does not match the declared structure, and a strict
+//! length check would reject all such frames." It is checked by a **round trip**:
+//! the parsed packet is serialised back, and the length is compared
+//! with the input. Divergence ⇒ a remainder exists and is visible. Agreement ⇒ the hypothesis
+//! is dead.
 //!
-//! Контроль обязателен: тот же круговой разбор прогоняется по корпусу
-//! ЗАКОННЫХ пакетов. Без него «длины сошлись» ничего не значит — может, у
-//! прибора вообще нет разрешающей способности.
+//! A control is mandatory: the same round trip is run over a corpus of
+//! LEGITIMATE packets. Without it "the lengths agreed" means nothing — perhaps the
+//! instrument has no resolving power at all.
 //!
-//! # Второй признак, который прибор ищет заодно
+//! # A second marker that the instrument looks for at the same time
 //!
-//! Байт `flags`: `PacketFlags::pack` собирает его из полей, и `header_type`
-//! занимает биты 7-6, принимая ровно два значения (`Header1 = 0`,
-//! `Header2 = 1`). Значит **бит 7 законный упаковщик никогда не ставит**.
-//! А `wrap_outbound` (`ifac.rs:94`) ставит его принудительно:
-//! `masked.push((byte ^ mask[i]) | 0x80)`. Прибор считает долю кадров с
-//! установленным битом 7 отдельно у чужих кадров и отдельно у законных.
+//! The `flags` byte: `PacketFlags::pack` assembles it from fields, and `header_type`
+//! occupies bits 7-6, taking exactly two values (`Header1 = 0`,
+//! `Header2 = 1`). So **a legitimate packer never sets bit 7**.
+//! And `wrap_outbound` (`ifac.rs:94`) sets it forcibly:
+//! `masked.push((byte ^ mask[i]) | 0x80)`. The instrument counts the share of frames with
+//! bit 7 set, separately for foreign frames and separately for legitimate ones.
 //!
-//! Пространство законных байтов перебирается **исчерпывающе** (2 × 2 × 2 × 4
-//! × 4 = 64 комбинации полей), а не выборкой сборщиков: выборка пропустила бы
-//! ту комбинацию, которой в сборщиках сегодня нет, а завтра появится.
+//! The space of legitimate bytes is enumerated **exhaustively** (2 × 2 × 2 × 4
+//! × 4 = 64 field combinations), not by a sample of builders: a sample would miss
+//! the combination that no builder produces today but that will appear tomorrow.
 //!
-//! # Что найдено (2026-08-25, worktree на `8820459`)
+//! # What was found (2026-08-25, worktree at `8820459`)
 //!
-//! Стенд: **8000** построенных кадров соседа, **595** разобрались (7.44%) —
-//! `Data` 539 · `PreauthFragment` 55 · `Announce` 1. Контроль: **128**
-//! комбинаций полей `PacketFlags` (весь декартов перебор) и **12** законных
-//! кадров от настоящих сборщиков.
+//! Rig: **8000** built frames of the neighbour, **595** parsed (7.44%) —
+//! `Data` 539 · `PreauthFragment` 55 · `Announce` 1. Control: **128**
+//! field combinations of `PacketFlags` (the whole Cartesian enumeration) and **12** legitimate
+//! frames from the real builders.
 //!
-//! * **Гипотеза о длине МЕРТВА.** Круговой разбор сошёлся по длине у **595 из
-//!   595**; распределение дельты — единственная корзина `+0`. Причина видна в
-//!   самом замере: выживают только те классы, у которых полезная нагрузка —
-//!   «весь остаток буфера» (`Data`, `Announce` c `app_data`,
-//!   `PreauthFragment`), поэтому лишние 16 байт читаются как более длинное
-//!   тело и ни с чем не спорят. Классы с фиксированной длиной (`Proof`,
-//!   `LinkRequest`, `LinkProof`) до этой проверки не доживают — они
-//!   отвергаются раньше, на `header_type`. Прибор при этом НЕ слеп: на 12
-//!   законных кадрах круговой разбор совпал **байт-в-байт**, 12 из 12.
-//! * **Признак есть, и он не в длине, а в бите 7 байта `flags`.**
-//!   `8000 из 8000` обёрнутых кадров несут его (и `header_type ∈ {2,3}` —
-//!   тоже 8000 из 8000), тогда как законный упаковщик не ставит его ни разу:
-//!   `0` из 128 комбинаций, максимальный законный байт `0x7F`. Из
-//!   разобравшихся признак ловит **595 из 595**, в том числе **539 из 539**
-//!   `Data` — то есть все, что сегодня ретранслируются.
-//! * **Коллизии больше нет, и это тоже названо числом:** прежде
-//!   `PREAUTH_FRAG_MARKER = 0xFF` был единственным законным кадром Min с
-//!   установленным битом 7 (1 из 12 в корпусе), и ветка маркера обязана была
-//!   стоять ВЫШЕ гейта. После `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` маркер —
-//!   `0x0A`, законных кадров с битом 7 **0 из 12**, и порядок обратный: гейт
-//!   первым. Чужие кадры, чей замаскированный байт совпал с маркером, теперь
-//!   обязаны пройти и вторую половину различителя (структурные нули
-//!   заголовка), поэтому остаток заведомо не больше прежнего; величина
-//!   печатается прогоном ниже.
+//! * **The length hypothesis is DEAD.** The round trip agreed on length for **595 of
+//!   595**; the delta distribution is a single bin `+0`. The reason is visible in
+//!   the measurement itself: only those classes survive whose payload is
+//!   "the whole rest of the buffer" (`Data`, `Announce` with `app_data`,
+//!   `PreauthFragment`), so the extra 16 bytes are read as a longer
+//!   body and contradict nothing. Classes with a fixed length (`Proof`,
+//!   `LinkRequest`, `LinkProof`) do not survive to this check — they
+//!   are rejected earlier, on `header_type`. The instrument is NOT blind though: on 12
+//!   legitimate frames the round trip matched **byte for byte**, 12 of 12.
+//! * **The marker exists, and it is not in the length but in bit 7 of the `flags` byte.**
+//!   `8000 of 8000` wrapped frames carry it (and `header_type ∈ {2,3}` —
+//!   also 8000 of 8000), whereas a legitimate packer never sets it:
+//!   `0` of 128 combinations, the maximum legitimate byte is `0x7F`. Of
+//!   those parsed, the marker catches **595 of 595**, including **539 of 539**
+//!   `Data` — that is, everything that is relayed today.
+//! * **There is no collision any more, and this is also named by a number:** before,
+//!   `PREAUTH_FRAG_MARKER = 0xFF` was the only legitimate Min frame with
+//!   bit 7 set (1 of 12 in the corpus), and the marker branch had to
+//!   sit ABOVE the gate. After `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` the marker is
+//!   `0x0A`, legitimate frames with bit 7 are **0 of 12**, and the order is reversed: the gate
+//!   goes first. Foreign frames whose masked byte matched the marker must now
+//!   also pass the second half of the discriminator (the structural zeros
+//!   of the header), so the remainder is certainly no larger than before; the magnitude
+//!   is printed by the run below.
 //!
-//! # Побочная находка, замеренная этим же прибором, — вылечена
+//! # A side finding, measured by this same instrument — fixed
 //!
-//! **`wrap_outbound`/`unwrap_inbound` не круговые для кадра, у которого бит 7
-//! уже стоял.** TX пишет `raw[0] | 0x80` (`ifac.rs:154`), RX восстанавливает
-//! `unmasked[0] & 0x7F` (`ifac.rs:213`) — исходный бит теряется, подпись
-//! считается над другими байтами, токен не сходится. Наблюдение было: из 12
-//! законных кадров **свой собственный сегмент отбрасывал 1** — ровно
-//! `PreauthFragment`. Контрфакт изолировал причину: один и тот же буфер трёх
-//! длин (6 / 64 / 480 Б) переживал свой сегмент **0 раз из 3** с первым
-//! байтом `0xFF` и **3 раза из 3** с `0x7F`, то есть дело было в бите, а не в
-//! длине и не в «фрагменте».
+//! **`wrap_outbound`/`unwrap_inbound` are not round trips for a frame whose bit 7
+//! was already set.** TX writes `raw[0] | 0x80` (`ifac.rs:154`), RX restores
+//! `unmasked[0] & 0x7F` (`ifac.rs:213`) — the original bit is lost, the signature
+//! is computed over other bytes, the token does not match. The observation was: of 12
+//! legitimate frames **its own segment discarded 1** — exactly
+//! `PreauthFragment`. The counterfactual isolated the cause: one and the same buffer of three
+//! lengths (6 / 64 / 480 B) survived its own segment **0 times of 3** with a first
+//! byte `0xFF` and **3 times of 3** with `0x7F`, so the matter was in the bit, not in the
+//! length and not in the "fragment".
 //!
-//! Лечение — ветка C строки `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: маркер
-//! переехал на `0x0A` (бита 7 нет), различитель стал двойным. Руки выше
-//! теперь сторожат **отсутствие** потерь, а не фиксируют их наличие.
+//! The fix — branch C of `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: the marker
+//! moved to `0x0A` (no bit 7), the discriminator became double. The arms above
+//! now guard the **absence** of losses, rather than record their presence.
 //!
-//! Следствие: на интерфейсе с IFAC-сегментом pre-Link PQ-handshake
-//! (`min-node/src/pq_link.rs:293` `frame_fragment`) не доехал бы ни одним
-//! фрагментом. ⚠️ **Достижимость этого в продакшне мной НЕ замерена**
-//! (UNCONFIRMED): PQ-Link в продакшн не проведён — чужой вывод, рамка
-//! `1570caf`. Замерено ровно то, что написано выше, — поведение пары
+//! Consequence: on an interface with an IFAC segment the pre-Link PQ handshake
+//! (`min-node/src/pq_link.rs:293` `frame_fragment`) would not have got through with a single
+//! fragment. ⚠️ **Reachability of this in production has NOT been measured by me**
+//! (UNCONFIRMED): PQ-Link has not been wired into production — a conclusion of someone else, frame
+//! `1570caf`. Exactly what is written above was measured — the behaviour of the pair
 //! `apply_outbound`/`apply_inbound`.
 //!
-//! Запуск стенда:
+//! Run the rig:
 //! `cargo test -p min-transport --test ifac_foreign_frame_signature -- --ignored --nocapture`
 
-// Печать в stdout — НАЗНАЧЕНИЕ файла (замерный стенд), а не отладочный след.
+// Printing to stdout is the PURPOSE of the file (a measurement rig), not a debug trace.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
@@ -100,19 +100,19 @@ use min_transport::ifac::{apply_inbound, apply_outbound, IfacContext};
 use min_transport::tcp_client::{try_parse_packet, IncomingPacket};
 use min_transport::PREAUTH_FRAG_MARKER;
 
-/// Сколько кадров соседа построить для стенда. При доле разбора ≈7% это ≈560
-/// разобранных кадров — хватает, чтобы ноль в любой клетке читался как
-/// «клетки нет», а не «не выпало».
+/// How many neighbour frames to build for the rig. At a parse share of ≈7% this is ≈560
+/// parsed frames — enough so that a zero in any cell reads as
+/// "no cell", not "did not come up".
 const FRAMES: usize = 8_000;
 
-/// Параметры чужого сегмента — те же, что у замеров №1-№3.
+/// Parameters of the foreign segment — the same as for measurements #1-#3.
 const IFAC_NETWORK: &str = "alpha";
 const IFAC_PASSPHRASE: &str = "pw";
 const IFAC_SIZE_BYTES: usize = 16;
 
-// ------------------------------------------------------------------- сцена
+// ------------------------------------------------------------------- scene
 
-/// Кадр соседа С сегментом, уже прошедший `apply_outbound`.
+/// A neighbour's frame WITH a segment, already through `apply_outbound`.
 fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
@@ -120,7 +120,7 @@ fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     apply_outbound(Some(tx_ifac), &raw).into_owned()
 }
 
-/// Сериализовать разобранный пакет обратно в wire-байты.
+/// Serialise a parsed packet back into wire bytes.
 fn reserialize(pkt: &IncomingPacket) -> Vec<u8> {
     match pkt {
         IncomingPacket::Announce(a) => a.to_bytes(),
@@ -150,10 +150,10 @@ fn kind_of(pkt: &IncomingPacket) -> &'static str {
     }
 }
 
-// -------------------------------------------------- пространство байтов flags
+// -------------------------------------------------- flags byte space
 
-/// ВСЕ байты `flags`, которые способен выдать законный упаковщик: полный
-/// декартов перебор полей [`PacketFlags`], а не выборка сборщиков.
+/// ALL `flags` bytes that a legitimate packer can produce: the full
+/// Cartesian enumeration of the [`PacketFlags`] fields, not a sample of builders.
 fn packable_flag_bytes() -> (usize, Vec<u8>) {
     let headers = [HeaderType::Header1, HeaderType::Header2];
     let transports = [TransportType::Broadcast, TransportType::Transport];
@@ -197,9 +197,9 @@ fn packable_flag_bytes() -> (usize, Vec<u8>) {
     (candidates, out)
 }
 
-/// Корпус ЗАКОННЫХ кадров: по одному от каждого сборщика, оба header-типа там,
-/// где они бывают. Нужен как контроль — без него «у чужих бит стоит» ничего не
-/// отделяет.
+/// Corpus of LEGITIMATE frames: one from each builder, both header types where
+/// they occur. Needed as a control — without it "foreign frames have the bit set" means nothing
+/// on its own.
 fn legit_corpus() -> Vec<(&'static str, Vec<u8>)> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
@@ -247,9 +247,9 @@ fn legit_corpus() -> Vec<(&'static str, Vec<u8>)> {
     let proof_pkt = ProofPacket::build([0x08; 16], ProofKind::Packet, &id);
     let proof_lxmf = ProofPacket::build([0x09; 16], ProofKind::Lxmf, &id);
 
-    // Настоящий фрагмент: различитель pre-auth двойной — маркер И структурные
-    // нули заголовка (`IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`), заглушка из пяти
-    // байт фрагментом больше не считается.
+    // A real fragment: the pre-auth discriminator is double — the marker AND the structural
+    // zeros of the header (`IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`), a five-
+    // byte stub no longer counts as a fragment.
     let mut preauth = vec![PREAUTH_FRAG_MARKER];
     preauth.extend_from_slice(&[0xAAu8; 16]);
     preauth.extend_from_slice(&0u16.to_be_bytes());
@@ -272,11 +272,11 @@ fn legit_corpus() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-// ------------------------------------------------------------------ контроль
+// ------------------------------------------------------------------ control
 
-/// Контрольная половина, дешёвая и потому не `#[ignore]`: без неё числа стенда
-/// читать нельзя. Утверждает две вещи и обе печатает со счётчиком
-/// рассмотренного.
+/// The control half, cheap and therefore not `#[ignore]`: without it the rig's numbers
+/// cannot be read. It asserts two things and prints both with the counter
+/// of what was examined.
 #[test]
 fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
     let (candidates, bytes) = packable_flag_bytes();
@@ -338,40 +338,40 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
         roundtrip_bytes_ok
     );
 
-    // ⚠️ Прежде здесь стояло `bit7 == 1`: маркер pre-Link фрагмента был
-    // единственным законным кадром с битом 7, и это была названная числом цена
-    // признака. `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` эту цену снял — маркер
-    // переехал на `0x0A`, и законных исключений у признака больше нет ни
-    // одного. Ноль здесь сильнее единицы: пока он держится, «кадр с битом 7»
-    // означает ровно одно — чужой сегмент.
+    // ⚠️ Previously this stood as `bit7 == 1`: the pre-Link fragment marker was
+    // the only legitimate frame with bit 7, and this was the price of the marker, named by a number
+    // of the marker. `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` removed this price — the marker
+    // moved to `0x0A`, and the marker has no legitimate exceptions any more, not
+    // a single one. Zero here is stronger than one: as long as it holds, "a frame with bit 7"
+    // means exactly one thing — a foreign segment.
     assert_eq!(
         bit7, 0,
         "законный кадр с битом 7 вернулся ({bit7} шт.) — у признака чужого \
          сегмента снова появилось исключение, и гейт снова двусмыслен"
     );
-    // Разрешающая способность кругового разбора: на законных кадрах он обязан
-    // сходиться, иначе «сошлось у чужих» ничего не значит.
+    // The resolving power of the round trip: on legitimate frames it must
+    // agree, otherwise "agreed for foreign ones" means nothing.
     assert!(
         roundtrip_len_ok >= parsed,
         "круговой разбор не сходится по длине даже на законных кадрах — \
          прибор без разрешающей способности"
     );
 
-    // Третья половина контроля: две законные дороги, по которым кадр приходит
-    // на разбор, и на обеих бит 7 обязан быть СНЯТ. Иначе признак,
-    // поставленный перед `try_parse_packet`, убил бы свой же трафик.
+    // The third half of the control: two legitimate roads by which a frame arrives
+    // for parsing, and on both bit 7 must be CLEARED. Otherwise the marker,
+    // placed before `try_parse_packet`, would kill its own traffic too.
     let ours = IfacContext::new(Some(IFAC_NETWORK), Some(IFAC_PASSPHRASE), IFAC_SIZE_BYTES);
     let mut no_segment_bit7 = 0usize;
     let mut same_segment_bit7 = 0usize;
     let mut same_segment_unwrapped = 0usize;
     let mut lost_in_own_segment: Vec<&'static str> = Vec::new();
     for (name, raw) in &corpus {
-        // Дорога 1: сегмента нет ни у кого — `apply_outbound(None, ..)` отдаёт
-        // байты как есть.
+        // Road 1: nobody has a segment — `apply_outbound(None, ..)` hands over
+        // the bytes as is.
         if apply_outbound(None, raw)[0] & 0x80 != 0 {
             no_segment_bit7 += 1;
         }
-        // Дорога 2: сегмент одинаковый — обёртка снимается `apply_inbound`.
+        // Road 2: the same segment — the wrapper is removed by `apply_inbound`.
         let framed = apply_outbound(Some(&ours), raw).into_owned();
         match apply_inbound(Some(&ours), framed) {
             Some(unwrapped) => {
@@ -394,17 +394,17 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
         same_segment_bit7, 0,
         "после `apply_inbound` со своим сегментом бит 7 обязан быть снят"
     );
-    // Ни один законный кадр не несёт бит 7 и на дороге «без сегмента».
+    // No legitimate frame carries bit 7 on the "without a segment" road either.
     assert_eq!(
         no_segment_bit7, 0,
         "без сегмента бит 7 не должен встречаться ни у одного законного кадра"
     );
-    // ⚠️ Здесь стояла ПОБОЧНАЯ НАХОДКА этого прибора, ставшая строкой
-    // `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: `wrap_outbound` писал `raw[0] | 0x80`,
-    // `unwrap_inbound` восстанавливал `unmasked[0] & 0x7F`, и кадр с уже
-    // стоявшим битом (маркер `0xFF`) не переживал СВОЙ ЖЕ сегмент — потерь
-    // было 1 из 12. Вылечено сменой маркера на `0x0A`; теперь список потерь
-    // пуст, и пустым обязан остаться.
+    // ⚠️ Here stood the SIDE FINDING of this instrument, which became the line
+    // `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: `wrap_outbound` wrote `raw[0] | 0x80`,
+    // `unwrap_inbound` restored `unmasked[0] & 0x7F`, and a frame with an already
+    // set bit (marker `0xFF`) did not survive its OWN segment — losses
+    // were 1 of 12. Fixed by changing the marker to `0x0A`; now the list of losses
+    // is empty, and it must remain empty.
     assert_eq!(
         lost_in_own_segment,
         Vec::<&str>::new(),
@@ -412,9 +412,9 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
          это регресс `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`"
     );
 
-    // Контрфакт к побочной находке: причина — именно уже стоящий бит 7, а не
-    // длина кадра и не «фрагмент». Один и тот же буфер, отличающийся ровно
-    // этим битом, и три длины, чтобы длина не путалась с причиной.
+    // Counterfactual to the side finding: the cause is precisely the already set bit 7, not
+    // the frame length and not the "fragment". The same buffer, differing exactly
+    // by this bit, and three lengths, so that length is not confused with the cause.
     let mut survived_with_bit7 = 0usize;
     let mut survived_without_bit7 = 0usize;
     let mut checked = 0usize;
@@ -443,7 +443,7 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
     );
 }
 
-// -------------------------------------------------------------------- стенд
+// -------------------------------------------------------------------- rig
 
 #[test]
 #[ignore = "стенд ~25 с (сборка PQ-announce ≈2.7 мс на кадр)"]

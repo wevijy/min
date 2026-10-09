@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! IFAC — Interface Authentication Codes (Reticulum Шаг 4).
+//! IFAC — Interface Authentication Codes (Reticulum step 4).
 //!
-//! Чистый byte-exact порт reference-реализации python-rns 1.2.5:
-//! - KDF-цепочка — `RNS/Reticulum.py:898-915` (+ `IFAC_SALT` :149).
+//! A pure byte-exact port of the reference implementation python-rns 1.2.5:
+//! - KDF chain — `RNS/Reticulum.py:898-915` (+ `IFAC_SALT` :149).
 //! - TX wrap   — `RNS/Transport.py:1042-1069`.
 //! - RX unwrap — `RNS/Transport.py:1390-1420`.
 //!
-//! Self-contained: модуль не трогает packet-parse / HDLC / node-loop. Cross-
-//! тестируется byte-exact против `tests/interop/ifac_vectors.json` (golden из
-//! РЕАЛЬНОГО python-rns; проектный wire red-line — self-consistent тестов мало).
+//! Self-contained: the module does not touch packet-parse / HDLC / node-loop. Cross-
+//! tested byte-exact against `tests/interop/ifac_vectors.json` (golden taken from
+//! a REAL python-rns; the project's wire red-line — self-consistent tests are not enough).
 //!
-//! Девиация от reference (hardening, wire-идентично, стек неизменён): сравнение
-//! IFAC-токена — constant-time (`subtle::ConstantTimeEq`) вместо обычного `==`
-//! в RNS. Решение accept/reject и формат на проводе байт-в-байт те же; убран
-//! timing-side-channel на проверке MAC. См. `docs/how-min-works.md` §8.
+//! Deviation from the reference (hardening, wire-identical, stack unchanged): the comparison
+//! of the IFAC token is constant-time (`subtle::ConstantTimeEq`) instead of a plain `==`
+//! in RNS. The accept/reject decision and the wire format are byte-for-byte the same; removed
+//! the timing side channel on MAC verification. See `docs/how-min-works.md` §8.
 
 use min_crypto::hkdf_kdf;
 use std::borrow::Cow;
@@ -25,114 +25,114 @@ use min_identity::full_hash;
 use min_identity::PrivateIdentity;
 use subtle::ConstantTimeEq;
 
-/// Соль IFAC-KDF. Протокол-константа Reticulum (`Reticulum.py:149`,
+/// Salt of the IFAC KDF. A protocol constant of Reticulum (`Reticulum.py:149`,
 /// `IFAC_SALT = bytes.fromhex("adf54d88...e55cff8")`).
 pub const IFAC_SALT: [u8; 32] = [
     0xad, 0xf5, 0x4d, 0x88, 0x2c, 0x9a, 0x9b, 0x80, 0x77, 0x1e, 0xb4, 0x99, 0x5d, 0x70, 0x2d, 0x4a,
     0x3e, 0x73, 0x33, 0x91, 0xb2, 0xa0, 0xf5, 0x3f, 0x41, 0x6d, 0x9f, 0x90, 0x7e, 0x55, 0xcf, 0xf8,
 ];
 
-/// Бит, которым кадр IFAC-сегмента опознаётся на проводе.
+/// The bit by which an IFAC-segment frame is recognised on the wire.
 ///
-/// `wrap_outbound_with` форсирует его в старшем байте КАЖДОГО исходящего
-/// кадра, причём ПОСЛЕ маскирования (`(byte ^ mask[i]) | 0x80`), то есть он
-/// стоит безусловно и от ключа сегмента не зависит. Законный байт `flags`
-/// его не несёт никогда: `PacketFlags::pack` кладёт `header_type` (0 или 1)
-/// сдвигом на 6, поэтому старший бит у всех 128 законных комбинаций нулевой.
+/// `wrap_outbound_with` forces it in the high byte of EVERY outgoing
+/// frame, AFTER masking (`(byte ^ mask[i]) | 0x80`), so it
+/// is set unconditionally and does not depend on the segment key. A legitimate `flags` byte
+/// never carries it: `PacketFlags::pack` puts `header_type` (0 or 1)
+/// shifted by 6, so the high bit is zero for all 128 legitimate combinations.
 ///
-/// Исключений больше нет. `PREAUTH_FRAG_MARKER` был единственным, пока
-/// равнялся `0xFF`: бит стоял у него по построению, и гейт в
-/// [`crate::tcp_client::try_parse_packet`] вынужденно стоял ПОСЛЕ ветки
-/// маркера — то есть чужой кадр, чей замаскированный байт совпал с `0xFF`,
-/// проходил мимо гейта. После `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` маркер —
-/// `0x0A`, бита обёртки не несёт, и порядок обратный: **гейт первым**.
+/// There are no exceptions any more. `PREAUTH_FRAG_MARKER` was the only one, while
+/// it equalled `0xFF`: the bit was set in it by construction, and the gate in
+/// [`crate::tcp_client::try_parse_packet`] was necessarily placed AFTER the marker
+/// branch — that is, a foreign frame whose masked byte matched `0xFF`
+/// slipped past the gate. After `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` the marker is
+/// `0x0A`, carries no wrap bit, and the order is reversed: **the gate first**.
 pub const IFAC_WRAPPED_BIT: u8 = 0x80;
 
-/// Потолок кадра, который IFAC вообще способен обработать, в байтах.
+/// The ceiling on frame size that IFAC can process at all, in bytes.
 ///
-/// Обе стороны обёртки заказывают HKDF-поток длиной **с сам кадр**
-/// (`hkdf_kdf::derive(..., raw.len() + ifac_size)` на TX,
-/// `..., wrapped.len()` на RX). HKDF-SHA256 по RFC 5869 §2.3 отдаёт не больше
-/// `255 * HashLen` за один `expand`, то есть `255 * 32 = 8160` байт; сверх
-/// этого `hkdf` 0.12 возвращает `Err(InvalidLength)`, а `hkdf_kdf::derive`
-/// закрывает ошибку `.expect` ⇒ паника.
+/// Both sides of the wrapper request an HKDF stream of **the length of the frame itself**
+/// (`hkdf_kdf::derive(..., raw.len() + ifac_size)` on TX,
+/// `..., wrapped.len()` on RX). HKDF-SHA256 per RFC 5869 §2.3 returns at most
+/// `255 * HashLen` per single `expand`, that is `255 * 32 = 8160` bytes; beyond
+/// that, `hkdf` 0.12 returns `Err(InvalidLength)`, and `hkdf_kdf::derive`
+/// turns the error into `.expect` ⇒ panic.
 ///
-/// `IFAC-OVERSIZE-FRAME-PANICS-HKDF`: до этой константы стражей перед
-/// `derive` было ровно два и оба **только снизу** (`len > 2 + ifac_size` и
-/// старший бит байта 0). Одна датаграмма в 8161 Б на приёмный путь —
-/// удалённая паника ДО аутентификации. Порог замерен: 8160 — чистый `None`,
-/// 8161 — паника.
+/// `IFAC-OVERSIZE-FRAME-PANICS-HKDF`: before this constant there were exactly two guards before
+/// `derive`, and both were **only from below** (`len > 2 + ifac_size` and
+/// the high bit of byte 0). A single 8161 B datagram on the receive path is
+/// a remote panic BEFORE authentication. The threshold was measured: 8160 — a clean `None`,
+/// 8161 — a panic.
 ///
-/// ⚠️ Следствие переписано 2026-09-01 вместе с флипом `[profile.release]` на
-/// `panic = "unwind"`: процесс больше не умирает, но паника здесь уходит в
-/// фоновый таск приёмного пути, а барьер UniFFI стоит на вызове через
-/// границу, а не на `spawn`. То есть таск умирает молча, и узел выглядит
-/// живым — отслеживается внутри как `PANIC-IN-BACKGROUND-TASK-IS-SILENT`.
-/// Для удалённого триггера ДО аутентификации это не смягчение, а смена вида
-/// отказа: было «упало заметно», стало «замолчало незаметно».
+/// ⚠️ The consequence was rewritten 2026-09-01 together with the flip of `[profile.release]` to
+/// `panic = "unwind"`: the process no longer dies, but here the panic goes into
+/// a background task of the receive path, and the UniFFI barrier sits on the call across
+/// the boundary, not on `spawn`. So the task dies silently, and the node looks
+/// alive — it is tracked internally as `PANIC-IN-BACKGROUND-TASK-IS-SILENT`.
+/// For a remote trigger BEFORE authentication this is not a mitigation but a change of the kind
+/// of failure: it was "crashed visibly", it became "went silent unnoticed".
 pub const IFAC_MAX_FRAME_LEN: usize = 255 * 32;
 
-/// Минимальный размер IFAC-токена в байтах — RNS `IFAC_MIN_SIZE`
+/// Minimum size of the IFAC token in bytes — RNS `IFAC_MIN_SIZE`
 /// (`Reticulum.py:148`).
 pub const IFAC_MIN_SIZE_BYTES: usize = 1;
 
-/// Максимальный размер IFAC-токена в байтах — длина Ed25519-подписи, из
-/// хвоста которой токен и вырезается (`signature[64 - ifac_size..]`).
+/// Maximum size of the IFAC token in bytes — the length of the Ed25519 signature, from
+/// whose tail the token is cut out (`signature[64 - ifac_size..]`).
 ///
-/// `IFAC-SIZE-CONFIG-UNDERFLOW`: границы сверху не было ни одной. Размер
-/// приезжает из `config.toml` в БИТАХ и делится на 8 без потолка
+/// `IFAC-SIZE-CONFIG-UNDERFLOW`: there was no upper bound at all. The size
+/// comes from `config.toml` in BITS and is divided by 8 without a ceiling
 /// (`min-node/src/config.rs`, `InterfaceConfig::ifac_size_bytes`:
-/// `Some(bits) if bits >= IFAC_MIN_BITS => (bits / 8)`), поэтому
-/// `ifac_size = 1000` давало 125 байт и `64 - 125` уходило в underflow.
-/// Замер на дереве: debug — `debug_assert` «ifac_size out of range», release
+/// `Some(bits) if bits >= IFAC_MIN_BITS => (bits / 8)`), so
+/// `ifac_size = 1000` gave 125 bytes and `64 - 125` went into underflow.
+/// Measured on the tree: debug — `debug_assert` "ifac_size out of range", release
 /// — `range start index 18446744073709551555 out of range for slice of
-/// length 64`, то есть паника на ПЕРВОМ пакете в любую сторону. Величина не с
-/// провода, а из конфига ⇒ это отсутствующая валидация, а не атака.
-/// (Профиль release с 2026-09-01 — `panic = "unwind"`; здесь это меняет вид
-/// отказа, а не факт: интерфейс замолкает вместо гибели процесса.)
+/// length 64`, that is a panic on the FIRST packet in either direction. The value is not from the
+/// wire but from the config ⇒ this is missing validation, not an attack.
+/// (The release profile since 2026-09-01 is `panic = "unwind"`; here this changes the kind
+/// of failure, not the fact: the interface goes silent instead of the process dying.)
 pub const IFAC_MAX_SIZE_BYTES: usize = 64;
 
-/// Зажать размер IFAC-токена в допустимый диапазон.
+/// Clamp the size of the IFAC token into the permitted range.
 ///
-/// Единственный владелец правила: и [`IfacContext`], и свободные
-/// `wrap_outbound` / `unwrap_inbound` зовут его на входе, поэтому граница
-/// держится не на одном входе, а на всех. Внутри диапазона значение не
-/// трогается — байты на проводе для законных конфигов те же.
+/// The sole owner of the rule: both [`IfacContext`] and the free
+/// `wrap_outbound` / `unwrap_inbound` call it on entry, so the boundary
+/// holds not at one entry but at all of them. Inside the range the value is not
+/// touched — the bytes on the wire for legitimate configs are the same.
 ///
-/// Зажатие, а не отказ: сигнатуры обёртки исхода «нельзя» не несут
-/// (`wrap_outbound` отдаёт `Vec`), а отказ обёртки на TX означал бы тихую
-/// отправку кадра БЕЗ IFAC — то есть fail-open там, где конфиг просил
-/// сегментацию. Отказ конфигу — дело загрузчика конфига, и он живёт в
+/// Clamping, not refusal: the outbound wrapper signatures do not carry a "not allowed"
+/// (`wrap_outbound` returns a `Vec`), and a wrapper refusal on TX would mean a silent
+/// send of the frame WITHOUT IFAC — that is, fail-open where the config asked for
+/// segmentation. Refusing the config is the config loader's job, and it lives in
 /// `min-node` (`Config::validate_ifac`).
 pub fn clamp_ifac_size(size_bytes: usize) -> usize {
     size_bytes.clamp(IFAC_MIN_SIZE_BYTES, IFAC_MAX_SIZE_BYTES)
 }
 
-/// Сколько кадров чужого IFAC-сегмента погашено гейтом за жизнь процесса.
+/// How many foreign-IFAC-segment frames the gate has dropped over the life of the process.
 static FOREIGN_SEGMENT_FRAMES: AtomicU64 = AtomicU64::new(0);
-/// Сколько РАЗ об этом сказано вслух (ровно один, дальше молча).
+/// How many TIMES this was said aloud (exactly one; silent after that).
 static FOREIGN_SEGMENT_SPOKEN: AtomicU64 = AtomicU64::new(0);
 
-/// Несёт ли кадр [`IFAC_WRAPPED_BIT`].
+/// Whether the frame carries [`IFAC_WRAPPED_BIT`].
 ///
-/// Предикат намеренно НЕ знает про `PREAUTH_FRAG_MARKER` — и теперь ему и
-/// нечего знать: маркер бита не несёт, так что исключать нечего. Имя
-/// нейтральное: вызов «есть ли бит» не должен читаться как «кадр чужой».
+/// The predicate deliberately does NOT know about `PREAUTH_FRAG_MARKER` — and now it has
+/// nothing to know: the marker carries no bit, so there is nothing to exclude. The name
+/// is neutral: a call to "is the bit there" must not read as "a foreign frame".
 pub fn has_ifac_wrapped_bit(raw: &[u8]) -> bool {
     raw.first().is_some_and(|b| b & IFAC_WRAPPED_BIT != 0)
 }
 
-/// Учесть погашенный кадр чужого сегмента и решить, говорить ли вслух.
+/// Account for a dropped foreign-segment frame and decide whether to speak aloud.
 ///
-/// `Some(текст)` — сказать (первый случай за процесс), `None` — молчать.
-/// Решение живёт здесь и больше нигде — по той же причине, что и у
-/// `auto_iface::data::DataDropCounts`: «сказал на первом» и
-/// «промолчал на втором» различаются только тем, что решение можно позвать
-/// напрямую и посчитать `Some`'ы.
+/// `Some(text)` — say it (the first case in the process), `None` — stay silent.
+/// The decision lives here and nowhere else — for the same reason as in
+/// `auto_iface::data::DataDropCounts`: "said it on the first" and
+/// "stayed silent on the second" differ only in that the decision can be called
+/// directly and the `Some`s counted.
 ///
-/// Счётчик процессный, а не на интерфейс, намеренно: гейт стоит в
-/// `try_parse_packet`, через который проходит ЕДИНСТВЕННОЕ место, где
-/// `IncomingPacket` вообще конструируется, — а состояния интерфейса там нет.
+/// The counter is per process, not per interface, deliberately: the gate sits in
+/// `try_parse_packet`, which the ONLY place where
+/// `IncomingPacket` is constructed at all passes through — and there is no interface state there.
 pub fn note_foreign_segment_frame() -> Option<&'static str> {
     if FOREIGN_SEGMENT_FRAMES.fetch_add(1, Ordering::Relaxed) != 0 {
         return None;
@@ -149,23 +149,23 @@ pub fn note_foreign_segment_frame() -> Option<&'static str> {
     )
 }
 
-/// Сколько кадров чужого сегмента погашено гейтом (за жизнь процесса).
+/// How many foreign-segment frames the gate has dropped (over the life of the process).
 pub fn foreign_segment_frames_dropped() -> u64 {
     FOREIGN_SEGMENT_FRAMES.load(Ordering::Relaxed)
 }
 
-/// Сколько раз о гашении сказано вслух. Пара к
-/// [`foreign_segment_frames_dropped`]: расхождение между ними и есть
-/// «предупредили один раз, а случилось N».
+/// How many times the drop was reported aloud. A pair with
+/// [`foreign_segment_frames_dropped`]: a divergence between them is exactly
+/// "warned once, but N happened".
 pub fn foreign_segment_frames_spoken() -> u64 {
     FOREIGN_SEGMENT_SPOKEN.load(Ordering::Relaxed)
 }
 
-/// Вывести 64-байтовый IFAC-ключ из имени сети и/или passphrase сегмента.
+/// Derive the 64-byte IFAC key from the network name and/or the segment passphrase.
 ///
 /// `ifac_origin = full_hash(network_name)? || full_hash(passphrase)?`,
-/// затем `HKDF(ikm=full_hash(ifac_origin), salt=IFAC_SALT, info=∅, len=64)`.
-/// Оба параметра опциональны (как в RNS: задаётся хотя бы один).
+/// then `HKDF(ikm=full_hash(ifac_origin), salt=IFAC_SALT, info=∅, len=64)`.
+/// Both parameters are optional (as in RNS: at least one is given).
 pub fn derive_ifac_key(network_name: Option<&str>, passphrase: Option<&str>) -> [u8; 64] {
     let mut ifac_origin: Vec<u8> = Vec::new();
     if let Some(name) = network_name {
@@ -181,11 +181,11 @@ pub fn derive_ifac_key(network_name: Option<&str>, passphrase: Option<&str>) -> 
     out
 }
 
-/// Обернуть исходящий кадр IFAC-аутентификацией (`Transport.py:1042-1069`).
+/// Wrap an outgoing frame with IFAC authentication (`Transport.py:1042-1069`).
 ///
-/// `raw` — сериализованный пакет (≥2 байта заголовка). Возвращает кадр
-/// длиной `raw.len() + ifac_size`: токен встраивается открытым (позиции
-/// `2..2+ifac_size`), заголовок и payload XOR-маскируются HKDF-потоком.
+/// `raw` — the serialised packet (≥2 bytes of header). Returns a frame
+/// of length `raw.len() + ifac_size`: the token is embedded in the clear (positions
+/// `2..2+ifac_size`), and the header and payload are XOR-masked with the HKDF stream.
 pub fn wrap_outbound(raw: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> Vec<u8> {
     wrap_outbound_with(
         raw,
@@ -195,12 +195,12 @@ pub fn wrap_outbound(raw: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> Vec<u
     )
 }
 
-/// То же, но с уже развёрнутой identity — горячий путь через [`IfacContext`].
+/// The same, but with an already expanded identity — the hot path through [`IfacContext`].
 ///
-/// Разворачивание Ed25519-ключа из 64 байт делалось НА КАЖДЫЙ пакет в обе
-/// стороны, хотя док `IfacContext` прямо обещает «деривится ОДИН раз при
-/// setup'е интерфейса (не на пакет)». Байты на проводе те же — `sign`
-/// детерминирован.
+/// Expanding the Ed25519 key from 64 bytes was done FOR EVERY packet in both
+/// directions, although the `IfacContext` doc explicitly promises "derived ONCE at
+/// interface setup (not per packet)". The bytes on the wire are the same — `sign`
+/// is deterministic.
 fn wrap_outbound_with(
     raw: &[u8],
     ident: &PrivateIdentity,
@@ -208,13 +208,13 @@ fn wrap_outbound_with(
     ifac_size: usize,
 ) -> Vec<u8> {
     debug_assert!(raw.len() >= 2, "packet must carry >= 2 header bytes");
-    // `IFAC-SIZE-CONFIG-UNDERFLOW`: прежде здесь стоял `debug_assert`, то есть
-    // в release границы не было вовсе.
+    // `IFAC-SIZE-CONFIG-UNDERFLOW`: previously there was a `debug_assert` here, that is,
+    // in release there was no bound at all.
     let ifac_size = clamp_ifac_size(ifac_size);
-    // Верхняя граница — предусловие вызывающего: кадр строим мы сами и он
-    // ограничен MTU интерфейса, тогда как на RX длину выбирает чужой. Поэтому
-    // здесь `debug_assert` рядом с двумя другими предусловиями, а на RX —
-    // безусловный отказ.
+    // The upper bound is the caller's precondition: we build the frame ourselves and it
+    // is bounded by the interface MTU, whereas on RX the length is chosen by a stranger. Therefore
+    // here a `debug_assert` sits next to two other preconditions, while on RX
+    // it is an unconditional refusal.
     debug_assert!(
         raw.len() + ifac_size <= IFAC_MAX_FRAME_LEN,
         "frame too long for IFAC HKDF stream"
@@ -243,11 +243,11 @@ fn wrap_outbound_with(
     masked
 }
 
-/// Снять IFAC-обёртку и проверить токен (`Transport.py:1390-1420`).
+/// Strip the IFAC wrapper and verify the token (`Transport.py:1390-1420`).
 ///
-/// `None` — кадр не принадлежит этому IFAC-сегменту: нет high-bit флага,
-/// слишком короткий, либо токен не сошёлся (forged / чужая сеть). Reticulum
-/// в этих случаях молча отбрасывает пакет — единый исход без причины.
+/// `None` — the frame does not belong to this IFAC segment: no high-bit flag,
+/// too short, or the token does not match (forged / foreign network). Reticulum
+/// silently drops the packet in these cases — a single outcome with no reason given.
 pub fn unwrap_inbound(wrapped: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> Option<Vec<u8>> {
     unwrap_inbound_with(
         wrapped,
@@ -257,22 +257,22 @@ pub fn unwrap_inbound(wrapped: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> 
     )
 }
 
-/// То же, но с уже развёрнутой identity — горячий путь через [`IfacContext`].
+/// The same, but with an already expanded identity — the hot path through [`IfacContext`].
 fn unwrap_inbound_with(
     wrapped: &[u8],
     ident: &PrivateIdentity,
     ifac_key: &[u8; 64],
     ifac_size: usize,
 ) -> Option<Vec<u8>> {
-    // `IFAC-SIZE-CONFIG-UNDERFLOW`: та же граница, что на TX, — иначе она
-    // держалась бы только на одном входе.
+    // `IFAC-SIZE-CONFIG-UNDERFLOW`: the same bound as on TX — otherwise it would
+    // hold only at one entry.
     let ifac_size = clamp_ifac_size(ifac_size);
     if wrapped.len() <= 2 + ifac_size {
         return None;
     }
-    // Единственный страж сверху. Длину здесь выбирает отправитель, а
-    // `hkdf_kdf::derive` ниже заказывает поток ровно этой длины и паникует
-    // при `> IFAC_MAX_FRAME_LEN` (`IFAC-OVERSIZE-FRAME-PANICS-HKDF`).
+    // The only guard from above. The length is chosen here by the sender, and
+    // `hkdf_kdf::derive` below requests a stream of exactly that length and panics
+    // at `> IFAC_MAX_FRAME_LEN` (`IFAC-OVERSIZE-FRAME-PANICS-HKDF`).
     if wrapped.len() > IFAC_MAX_FRAME_LEN {
         return None;
     }
@@ -307,25 +307,25 @@ fn unwrap_inbound_with(
     }
 }
 
-/// IFAC-контекст интерфейса: производный 64-байтовый ключ + размер токена
-/// в БАЙТАХ. Деривится ОДИН раз при setup'е интерфейса (не на пакет).
+/// The IFAC context of an interface: the derived 64-byte key + the token size
+/// in BYTES. Derived ONCE at interface setup (not per packet).
 ///
-/// Без `Debug` намеренно — ключ секретный (паттерн `PrivateIdentity`),
-/// чтобы не утёк в логи (goal п.7).
+/// Without `Debug` deliberately — the key is secret (the `PrivateIdentity` pattern),
+/// so that it does not leak into logs (goal item 7).
 #[derive(Clone)]
 pub struct IfacContext {
     key: [u8; 64],
     size: usize,
-    /// Развёрнутая один раз Ed25519-identity. `Arc`, а не поле: сам
-    /// `PrivateIdentity` намеренно не `Clone` (защита от silent-copy
-    /// ключевого материала), а `IfacContext` клонируется — `Arc` разделяет,
-    /// а не копирует, что этот инвариант и имеет в виду.
+    /// The Ed25519 identity, expanded once. An `Arc`, not a field: the
+    /// `PrivateIdentity` is deliberately not `Clone` (protection against a silent copy of
+    /// the key material), while `IfacContext` is cloned — the `Arc` shares,
+    /// rather than copies, which is what this invariant means.
     ident: Arc<PrivateIdentity>,
 }
 
 impl IfacContext {
-    /// Собрать из имени сети и/или passphrase IFAC-сегмента. `size_bytes`
-    /// резолвит вызывающий из `InterfaceConfig::ifac_size_bytes()`.
+    /// Build from the network name and/or the IFAC segment passphrase. `size_bytes`
+    /// is resolved by the caller from `InterfaceConfig::ifac_size_bytes()`.
     pub fn new(network_name: Option<&str>, passphrase: Option<&str>, size_bytes: usize) -> Self {
         let key = derive_ifac_key(network_name, passphrase);
         let size = clamp_ifac_size(size_bytes);
@@ -347,21 +347,21 @@ impl IfacContext {
     }
 }
 
-/// TX-водопровод (DRY client+server): `Some` — обернуть IFAC; `None` — байты
-/// как есть (backward-compat, wire-идентично текущему поведению).
+/// TX plumbing (DRY client+server): `Some` — wrap with IFAC; `None` — bytes
+/// as-is (backward compatibility, wire-identical to the current behaviour).
 pub fn apply_outbound<'a>(ctx: Option<&IfacContext>, raw: &'a [u8]) -> Cow<'a, [u8]> {
     match ctx {
         Some(c) => Cow::Owned(wrap_outbound_with(raw, &c.ident, &c.key, c.size)),
-        // `Cow`, а не `to_vec()`: при выключенном IFAC (конфигурация по
-        // умолчанию) полная копия пакета делалась на КАЖДУЮ отправку, и
-        // следом `hdlc_encode` копировал второй раз.
+        // `Cow`, not `to_vec()`: with IFAC disabled (the default configuration),
+        // a full copy of the packet was made on EVERY send, and
+        // `hdlc_encode` then copied it a second time.
         None => Cow::Borrowed(raw),
     }
 }
 
-/// RX-водопровод (DRY client+server): `Some` — снять обёртку (`None` ⇒
-/// отбросить пакет: чужой сегмент / forged / non-IFAC); `None` ctx — кадр
-/// как есть (отсев мусора — дальше, в panic-safe `try_parse_packet`).
+/// RX plumbing (DRY client+server): `Some` — strip the wrapper (`None` ⇒
+/// drop the packet: foreign segment / forged / non-IFAC); `None` ctx — the frame
+/// as-is (garbage filtering happens later, in the panic-safe `try_parse_packet`).
 pub fn apply_inbound(ctx: Option<&IfacContext>, frame: Vec<u8>) -> Option<Vec<u8>> {
     match ctx {
         Some(c) => unwrap_inbound_with(&frame, &c.ident, &c.key, c.size),

@@ -1,47 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `F12-TX-STALL-UNBOUNDED-AWAIT` gate: broadcast не имеет права вставать
-//! навсегда из-за одного пира, который перестал читать.
+//! `F12-TX-STALL-UNBOUNDED-AWAIT` gate: a broadcast has no right to stall
+//! forever because of one peer that has stopped reading.
 //!
-//! Механизм (до фикса): `handle_client` сливает `out_rx` и пишет в сокет
-//! `write_all`. Пир, который принял соединение и не читает, закрывает
-//! TCP-окно ⇒ `write_all` встаёт ⇒ `out_rx` перестаёт сливаться ⇒
-//! bounded `mpsc(OUTBOUND_CAPACITY)` заполняется ⇒ `Transport::broadcast`
-//! у `TcpClientHandle` уходил в `outbound.send().await` без таймаута.
-//! Выше по стеку `MultiTransport::broadcast` ждёт готовности ВСЕХ ifaces,
-//! поэтому один такой пир вешал любой broadcast узла целиком.
+//! Mechanism (before the fix): `handle_client` drains `out_rx` and writes to the socket
+//! `write_all`. A peer that accepted the connection and does not read closes the
+//! TCP window ⇒ `write_all` stalls ⇒ `out_rx` stops draining ⇒
+//! the bounded `mpsc(OUTBOUND_CAPACITY)` fills up ⇒ `Transport::broadcast`
+//! in `TcpClientHandle` went into `outbound.send().await` without a timeout.
+//! Higher up the stack `MultiTransport::broadcast` waits for ALL ifaces to be ready,
+//! so one such peer hung any broadcast of the node as a whole.
 //!
-//! `tcp_server` тот же случай решает `try_send` + drop — здесь проверяем,
-//! что клиентская половина ведёт себя так же.
+//! `tcp_server` solves the same case with `try_send` + drop — here we check
+//! that the client half behaves the same way.
 
 use std::time::Duration;
 
 use min_transport::{connect_persistent, serve, Iface, MultiTransport, Transport};
 use tokio::net::TcpListener;
 
-/// Крупные пакеты — чтобы socket-буферы loopback'а (tcp_wmem+tcp_rmem,
-/// суммарно единицы МиБ) забились за сотни итераций, а не за сотни тысяч.
+/// Large packets — so that the loopback socket buffers (tcp_wmem+tcp_rmem,
+/// a few MiB in total) fill up in hundreds of iterations, not hundreds of thousands.
 const JAM_PACKET: usize = 128 * 1024;
-/// Бюджет с запасом над суммой максимумов Linux-буферов + сама очередь.
+/// A budget with margin over the sum of the Linux buffer maxima + the queue itself.
 ///
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: было 512 при очереди на 64
-/// кадра. Очередь выросла до 512 (одно сегментированное сообщение — до 255
-/// кадров, и дроп любого хоронит его целиком), и 512 раундов перестали её
-/// переполнять: сцена отчиталась `dropped == 0`, то есть условие не
-/// воспроизводилось вовсе. Различитель у теста уже стоял и покраснел —
-/// поэтому здесь удвоение, а не «подгоним под зелёный».
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: it was 512 with a queue of 64
+/// frames. The queue grew to 512 (one segmented message — up to 255
+/// frames, and a drop of any one buries it whole), and 512 rounds stopped
+/// overflowing it: the scene reported `dropped == 0`, that is, the condition was not
+/// reproduced at all. The test's discriminator was already in place and turned red —
+/// hence the doubling here, rather than "tuning it to green".
 const JAM_ROUNDS: usize = 1024;
-/// Ни один `broadcast` не имеет права стоять дольше этого: у него
-/// best-effort-семантика, а вызывается он прямо из `node_loop`.
+/// No `broadcast` has the right to stand longer than this: it has
+/// best-effort semantics, and it is called directly from `node_loop`.
 const BROADCAST_BUDGET: Duration = Duration::from_secs(3);
 
-/// Пир, который принял соединение и НИКОГДА не читает. `TcpStream`
-/// удерживается живым, RST не шлётся — ровно half-open-по-данным.
+/// A peer that accepted the connection and NEVER reads. The `TcpStream`
+/// is kept alive, no RST is sent — exactly half-open by data.
 async fn spawn_deaf_peer() -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let task = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        // Ни одного read: окно закрывается, писатель встаёт.
+        // Not a single read: the window closes, the writer stalls.
         std::future::pending::<()>().await;
         drop(stream);
     });
@@ -69,18 +69,18 @@ async fn client_broadcast_never_blocks_on_deaf_peer() {
         }
     }
 
-    // Различитель: зелёный тест без единого drop'а означал бы, что очередь
-    // так и не заполнилась, то есть проверять было нечего.
+    // Discriminator: a green test without a single drop would mean that the queue
+    // never filled up, that is, there was nothing to check.
     assert!(
         dropped > 0,
         "очередь ни разу не переполнилась — сцена не воспроизвела условие \
          (увеличь JAM_ROUNDS/JAM_PACKET)"
     );
 
-    // `F12-BROADCAST-DROP-UNCOUNTED`: потеря обязана быть НАЗВАНА, а не только
-    // выведена из уменьшенного числа успешных отправок. «Отправлено нулю
-    // пиров» и «пиров нет» до этого выглядели одинаково, то есть ноль читался
-    // как «потерь не было».
+    // `F12-BROADCAST-DROP-UNCOUNTED`: the loss must be NAMED, not only
+    // inferred from a reduced number of successful sends. "Sent to zero
+    // peers" and "no peers" looked the same before this, that is, zero read
+    // as "there were no losses".
     assert_eq!(
         Transport::dropped_frames(&client),
         dropped as u64,
@@ -93,8 +93,8 @@ async fn client_broadcast_never_blocks_on_deaf_peer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn multi_fanout_survives_one_deaf_iface() {
-    // Живой iface: настоящий TCP-сервер (пиров нет — broadcast вернёт 0,
-    // но future обязана резолвиться).
+    // A live iface: a real TCP server (no peers — the broadcast will return 0,
+    // but the future must resolve).
     let server = serve("127.0.0.1:0", None).await.unwrap();
     let (addr, peer) = spawn_deaf_peer().await;
     let client = connect_persistent(&addr, None).await.unwrap();
@@ -113,9 +113,9 @@ async fn multi_fanout_survives_one_deaf_iface() {
             });
     }
 
-    // `F12-BROADCAST-DROP-UNCOUNTED`: разбивка, а не только сумма. На узле с
-    // несколькими интерфейсами «сколько потеряли» не отвечает на «какой линк
-    // захлёбывается», а лечение у перегруженного TCP-пира и у BLE разное.
+    // `F12-BROADCAST-DROP-UNCOUNTED`: the breakdown, not only the sum. On a node with
+    // several interfaces "how many were lost" does not answer "which link
+    // is choking", and the cure for an overloaded TCP peer and for BLE is different.
     let per_iface = multi.dropped_frames_per_iface();
     assert_eq!(per_iface.len(), 2, "разбивка обязана быть по интерфейсам");
     assert_eq!(

@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ANNOUNCE-CAP-BANDWIDTH`: полоса интерфейса как ответ транспорта.
+//! `ANNOUNCE-CAP-BANDWIDTH`: the interface band as a transport answer.
 //!
-//! Бюджет лимитера announce'ов — процент от полосы, и до появления
-//! [`Transport::capacity_bps`] полоса приходила ТОЛЬКО из конфига узла
-//! (дефолт 1 Мбит/с). На медленном интерфейсе такой бюджет завышен на
-//! порядки, то есть лимитера там фактически нет.
+//! The announce limiter's budget is a percentage of the band, and until
+//! [`Transport::capacity_bps`] appeared the band came ONLY from the node config
+//! (default 1 Mbit/s). On a slow interface such a budget is overstated by
+//! orders of magnitude, that is, there is effectively no limiter there.
 //!
-//! Здесь проверяется не арифметика лимитера (она в `min-node`), а контракт
-//! транспортного слоя: продакшн-транспорт отвечает на вопрос ЯВНО, и его
-//! ответ доезжает через обёртки `Iface`/`MultiTransport`, не подменяясь
-//! дефолтом трейта по дороге.
+//! What is checked here is not the limiter's arithmetic (it lives in `min-node`), but the contract
+//! of the transport layer: a production transport answers the question EXPLICITLY, and its
+//! answer reaches through the `Iface`/`MultiTransport` wrappers without being replaced
+//! by the trait default along the way.
 //!
-//! Сегодня все продакшн-плечи честно отвечают «не знаю» (`None`) — каждое со
-//! своим разбором причины в докблоке. Это и есть приёмка «на дефолте ничего
-//! не меняется»: пока никто не измеряет полосу, значение остаётся конфигурным.
+//! Today all production arms honestly answer "don't know" (`None`) — each with
+//! its own explanation of the cause in the doc block. This is the acceptance of
+//! "on the default nothing changes": while nobody measures the band, the value stays
+//! configured.
 
 use min_identity::ADDRESS_LEN;
 use min_transport::{
@@ -38,9 +39,9 @@ async fn connected_ble(peer: [u8; ADDRESS_LEN]) -> (BleTransportHandle, BleRadio
     (h, port)
 }
 
-/// BLE знает согласованный MTU, но не connection-interval, а без него полоса
-/// GATT-нотификаций не выводится. Ответ — `None`, и он написан в `impl`'е
-/// явно: «не реализовано» и «измерено: неизвестно» обязаны различаться.
+/// BLE knows the negotiated MTU but not the connection interval, and without it the band
+/// of GATT notifications cannot be derived. The answer is `None`, and it is written in the `impl`
+/// explicitly: "not implemented" and "measured: unknown" must be distinguishable.
 #[tokio::test]
 async fn ble_answers_unknown_explicitly() {
     let (h, _port) = connected_ble([0xB1; ADDRESS_LEN]).await;
@@ -51,10 +52,10 @@ async fn ble_answers_unknown_explicitly() {
     );
 }
 
-/// Обёртка над вариантами своего мнения о полосе не имеет — только
-/// делегирует. Тест держит именно цепочку: `MultiTransport` → `Iface` → плечо.
-/// Без него подмена дефолтом трейта где-нибудь по дороге прошла бы незаметно,
-/// ровно как это случилось с `dropped_frames` (`QUEUE-2`).
+/// The wrapper over the variants has no opinion of its own about the band — it only
+/// delegates. The test holds exactly the chain: `MultiTransport` → `Iface` → arm.
+/// Without it, a substitution by the trait default somewhere along the way would pass unnoticed,
+/// just as it happened with `dropped_frames` (`QUEUE-2`).
 #[tokio::test]
 async fn the_wrappers_pass_the_answer_through() {
     let (h, _port) = connected_ble([0xB2; ADDRESS_LEN]).await;

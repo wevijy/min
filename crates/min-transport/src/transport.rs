@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Абстракция транспорта для `min-node::node_loop`.
+//! Transport abstraction for `min-node::node_loop`.
 //!
-//! Объединяет [`tcp_server::ServerHandle`] и [`auto_iface::AutoInterfaceHandle`]
-//! (а в Шаге 6 — BLE) под единым trait'ом, чтобы event-loop не дублировался
-//! по числу транспортов.
+//! Unifies [`tcp_server::ServerHandle`] and [`auto_iface::AutoInterfaceHandle`]
+//! (and in Step 6 — BLE) under a single trait, so that the event loop is not duplicated
+//! per number of transports.
 //!
 //! [`tcp_server::ServerHandle`]: crate::tcp_server::ServerHandle
 //! [`auto_iface::AutoInterfaceHandle`]: crate::auto_iface::AutoInterfaceHandle
@@ -15,30 +15,30 @@ use std::time::Duration;
 
 use crate::IncomingPacket;
 
-/// Потолок ожидания места в per-peer outbound-очереди на **адресном**
-/// пути ([`Transport::send_to`]). Единственная точка правды по этому
-/// числу для всех транспортов.
+/// Cap on waiting for room in the per-peer outbound queue on the **addressed**
+/// path ([`Transport::send_to`]). The single source of truth for this
+/// number for all transports.
 ///
-/// `F12-TX-STALL-UNBOUNDED-AWAIT`: writer task стоит в `write_all` ровно
-/// столько, сколько пир не читает; очередь bounded, поэтому
-/// `send().await` без потолка — это неограниченное ожидание внутри арма
-/// `select!` в `node_loop`, то есть stall ВСЕГО узла (announce,
-/// path-request, delivery, keepalive) из-за одного half-open пира.
+/// `F12-TX-STALL-UNBOUNDED-AWAIT`: the writer task sits in `write_all` exactly
+/// as long as the peer does not read; the queue is bounded, so
+/// `send().await` without a cap is an unbounded wait inside a `select!` arm
+/// in `node_loop`, that is, a stall of the WHOLE node (announce,
+/// path-request, delivery, keepalive) because of one half-open peer.
 ///
-/// Величина: полная очередь на 64 кадра на самом медленном поддерживаемом
-/// линке (BLE, ~5 КБ/с; 64 фрагмента ≈ 12 КБ) сливается за ~2.5 с ⇒ 5 с
-/// это двукратный запас над легитимной backpressure. Всё, что дольше, —
-/// пир перестал потреблять, а не «медленный».
+/// The magnitude: a full queue of 64 frames on the slowest supported
+/// link (BLE, ~5 KB/s; 64 fragments ≈ 12 KB) drains in ~2.5 s ⇒ 5 s
+/// is a two-fold margin over legitimate backpressure. Anything longer —
+/// the peer has stopped consuming, not "is slow".
 ///
-/// Broadcast-путь потолка не использует вовсе: у него best-effort
-/// семантика `try_send` + drop (см. `ServerSender::broadcast`).
+/// The broadcast path does not use the cap at all: it has best-effort
+/// `try_send` + drop semantics (see `ServerSender::broadcast`).
 pub const SEND_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Адрес peer'а внутри одного транспорта. Opaque для caller'а — сравнивается на
-/// equality для anti-loop (broadcast_except) и адресной отправки.
+/// The address of a peer within one transport. Opaque to the caller — compared by
+/// equality for anti-loop (broadcast_except) and addressed sending.
 ///
-/// `Udp` хранит `scope_id` (ifindex), потому что link-local IPv6 `fe80::*` без
-/// scope не маршрутизируется.
+/// `Udp` stores `scope_id` (ifindex), because link-local IPv6 `fe80::*` without
+/// a scope is not routable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportAddr {
     Tcp(SocketAddr),
@@ -46,13 +46,13 @@ pub enum TransportAddr {
         addr: Ipv6Addr,
         scope_id: u32,
     },
-    /// BLE-пир (Шаг 6). Ключ = 16-байтовый identity-hash, НЕ MAC/RPA
-    /// (D2: ble-reticulum ключует `spawned_interfaces[id_hash]`;
-    /// MAC-ротация решается Kotlin-стороной, в Rust не протекает).
+    /// BLE peer (Step 6). Key = 16-byte identity hash, NOT the MAC/RPA
+    /// (D2: ble-reticulum keys `spawned_interfaces[id_hash]`;
+    /// MAC rotation is handled on the Kotlin side and does not leak into Rust).
     Ble([u8; ADDRESS_LEN]),
 }
 
-/// Событие, прилетевшее наверх в `node_loop` от транспорта.
+/// An event that arrives up to `node_loop` from a transport.
 #[derive(Debug)]
 pub enum TransportEvent {
     PeerConnected(TransportAddr),
@@ -63,110 +63,111 @@ pub enum TransportEvent {
     },
 }
 
-/// Общий контракт транспорта.
+/// The common transport contract.
 ///
-/// Send-операции на `&self` (без `mut`), чтобы можно было клонировать sender
-/// в спавн'нутые обработчики. `recv` берёт `&mut self`, потому что эксклюзивно
-/// читает из канала событий.
+/// Send operations take `&self` (without `mut`), so that the sender can be cloned
+/// into spawned handlers. `recv` takes `&mut self`, because it reads exclusively
+/// from the event channel.
 ///
-/// Stage 4 будет использовать `tokio::select! { ev = transport.recv() => ... }`.
+/// Stage 4 will use `tokio::select! { ev = transport.recv() => ... }`.
 #[allow(async_fn_in_trait)]
 pub trait Transport: Send {
-    /// Broadcast `bytes` всем подключённым peer'ам. Возвращает число успешных отправок.
+    /// Broadcast `bytes` to all connected peers. Returns the number of successful sends.
     async fn broadcast(&self, bytes: Vec<u8>) -> usize;
 
-    /// Broadcast всем КРОМЕ `except` (anti-loop при relay).
+    /// Broadcast to everyone EXCEPT `except` (anti-loop on relay).
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize;
 
-    /// Послать одному peer'у. `Err` если peer не найден / disconnected.
+    /// Send to one peer. `Err` if the peer is not found / disconnected.
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()>;
 
-    /// Лежит ли `addr` в адресном пространстве этого транспорта.
+    /// Whether `addr` lies in this transport's address space.
     ///
-    /// Правило «`except` не мой ⇒ полный broadcast» было переписано вручную в
-    /// каждом impl'е; здесь оно названо один раз. Гранулярность у impl'ов
-    /// РАЗНАЯ и это намеренно: `ServerHandle` владеет любым `Tcp`,
-    /// `TcpClientHandle` — только своим пиром. Поэтому один адрес может
-    /// принадлежать двум транспортам, и [`crate::multi::MultiTransport`]
-    /// перебирает всех владельцев, а не берёт первого.
+    /// The rule "`except` is not mine ⇒ full broadcast" was rewritten by hand in
+    /// every impl; here it is named once. The granularity of the impls is
+    /// DIFFERENT, and this is intentional: `ServerHandle` owns any `Tcp`,
+    /// `TcpClientHandle` — only its own peer. So one address may
+    /// belong to two transports, and [`crate::multi::MultiTransport`]
+    /// iterates over all owners instead of taking the first.
     ///
-    /// Дефолт `true` — для тест-заглушек с одним адресным пространством.
+    /// Default `true` — for test stubs with a single address space.
     fn owns(&self, addr: &TransportAddr) -> bool {
         let _ = addr;
         true
     }
 
-    /// Следующее событие. `None` = транспорт закрылся.
+    /// The next event. `None` = the transport has closed.
     async fn recv(&mut self) -> Option<TransportEvent>;
 
-    /// `F12-BROADCAST-DROP-UNCOUNTED`: сколько кадров транспорт отбросил на
-    /// переполненных очередях за всё время жизни. Монотонно растёт.
+    /// `F12-BROADCAST-DROP-UNCOUNTED`: how many frames the transport dropped on
+    /// full queues over its lifetime. Grows monotonically.
     ///
-    /// Дроп намеренный (`try_send` вместо `send().await` —
-    /// `F12-TX-STALL-UNBOUNDED-AWAIT`), но до этого наружу шло только
-    /// уменьшенное число успешных отправок, и «трое из пяти» было
-    /// неотличимо от «пиров всего трое». Ноль без различителя читается как
-    /// «потерь не было», а значит инструмента не было вовсе.
+    /// The drop is intentional (`try_send` instead of `send().await` —
+    /// `F12-TX-STALL-UNBOUNDED-AWAIT`), but before this only a
+    /// reduced number of successful sends went outward, and "three of five" was
+    /// indistinguishable from "only three peers in total". A zero without a discriminator reads as
+    /// "there were no losses", which means there was no instrument at all.
     ///
-    /// Дефолт `0` — для тест-заглушек, у которых очереди нет вовсе.
+    /// Default `0` — for test stubs that have no queue at all.
     ///
-    /// `QUEUE-2`: продакшн-транспорт обязан реализовать этот метод ЯВНО, даже
-    /// когда ответ — ноль (см. `impl` для `AutoInterfaceHandle`). Дефолт,
-    /// доставшийся по умолчанию, неотличим от измеренного нуля, и именно так
-    /// BLE полгода отвечал `0` при живых дропах: разбивка `MultiTransport` на
-    /// Android была `[0, 0]` — то самое число, ради которого её и заводили.
+    /// `QUEUE-2`: a production transport must implement this method EXPLICITLY, even
+    /// when the answer is zero (see the `impl` for `AutoInterfaceHandle`). A default
+    /// that is inherited is indistinguishable from a measured zero, and that is exactly how
+    /// BLE answered `0` for half a year while drops were live: the `MultiTransport` breakdown on
+    /// Android was `[0, 0]` — the very number it was introduced for.
     fn dropped_frames(&self) -> u64 {
         0
     }
 
-    /// `ANNOUNCE-CAP-BANDWIDTH`: пропускная способность интерфейса, бит/с,
-    /// если транспорт её знает. `None` — не знает.
+    /// `ANNOUNCE-CAP-BANDWIDTH`: the interface's throughput, bit/s,
+    /// if the transport knows it. `None` — does not know it.
     ///
-    /// Нужна лимитеру announce'ов: его бюджет — процент от полосы, и до этого
-    /// метода полоса бралась ТОЛЬКО из конфига узла
-    /// (`announce.capacity_bps`, дефолт 1 Мбит/с). На медленном интерфейсе
-    /// такой бюджет завышен на порядки, то есть лимитера там фактически нет,
-    /// — а знает полосу именно транспорт, не конфиг.
+    /// The announce rate limiter needs it: its budget is a percentage of the band, and until this
+    /// method the band was taken ONLY from the node config
+    /// (`announce.capacity_bps`, default 1 Mbit/s). On a slow interface
+    /// such a budget is overstated by orders of magnitude, that is, there is effectively
+    /// no limiter there,
+    /// — and it is the transport, not the config, that knows the band.
     ///
-    /// `None`, а не «дефолт 1 Мбит/с»: неизвестную полосу нельзя выдавать за
-    /// измеренную (тот же довод, что у [`Transport::dropped_frames`], где
-    /// доставшийся по умолчанию ноль был неотличим от измеренного). Выбор
-    /// между ответом транспорта и значением конфига делает вызывающий, и он
-    /// же обязан этот выбор назвать в логе.
+    /// `None`, not "default 1 Mbit/s": an unknown band must not be passed off as a
+    /// measured one (the same argument as for [`Transport::dropped_frames`], where
+    /// an inherited default zero was indistinguishable from a measured one). The choice
+    /// between the transport's answer and the config value is made by the caller, and it
+    /// is also obliged to name that choice in the log.
     ///
-    /// Продакшн-транспорт реализует метод ЯВНО — включая случай «не знаю»,
-    /// чтобы «не реализовано» и «измерено: неизвестно» не сливались.
+    /// A production transport implements the method EXPLICITLY — including the "don't know" case,
+    /// so that "not implemented" and "measured: unknown" do not merge.
     fn capacity_bps(&self) -> Option<u64> {
         None
     }
 
-    /// `RELAY-DOES-NOT-CHECK-MTU`: самый крупный wire-кадр, который это плечо
-    /// несёт ЦЕЛИКОМ. `None` — не знаем.
+    /// `RELAY-DOES-NOT-CHECK-MTU`: the largest wire frame that this arm
+    /// carries WHOLE. `None` — we do not know.
     ///
-    /// **Зачем отдельный метод, а не константа.** Потолок, которым релей
-    /// сегодня меряет негабарит, — глобальная RNS-константа
-    /// `min_packet::mtu::RELAYED_WIRE_MAX` = 499 Б, и она про ЧУЖОЙ провод.
-    /// Дословный дроп по ней 2026-09-01 положил групповую доставку целиком:
-    /// под потолок попал штатный PQ-трафик (MLS Welcome ≈4040 Б, Commit
-    /// ≈575 Б), который наши собственные плечи несут без единой потери. То
-    /// есть 499 — не консервативная оценка, а неверное число: MTU принадлежит
-    /// ПЛЕЧУ, и спрашивать его надо у плеча.
+    /// **Why a separate method rather than a constant.** The cap by which the relay
+    /// measures oversize today is a global RNS constant
+    /// `min_packet::mtu::RELAYED_WIRE_MAX` = 499 B, and it is about a FOREIGN wire.
+    /// A literal drop by it on 2026-09-01 took down group delivery entirely:
+    /// standard PQ traffic fell under the cap (MLS Welcome ≈4040 B, Commit
+    /// ≈575 B), which our own arms carry without a single loss. That
+    /// is, 499 is not a conservative estimate but a wrong number: the MTU belongs
+    /// to the ARM, and it must be asked of the arm.
     ///
-    /// **`None` — это ответ, а не пропуск** (тот же довод, что у
-    /// [`Transport::capacity_bps`]). Плечо, на другом конце которого может
-    /// оказаться посторонний RNS-узел, своего потолка не знает: у нас
-    /// 64 КиБ, у него 500 Б, а кто там сегодня — из типа плеча не следует.
-    /// Выдать в такой ситуации своё число значило бы повторить ошибку 499 в
-    /// обратную сторону.
+    /// **`None` is an answer, not a skip** (the same argument as for
+    /// [`Transport::capacity_bps`]). An arm at whose other end may
+    /// be a foreign RNS node does not know its own cap: ours is
+    /// 64 KiB, his is 500 B, and who is there today does not follow from the arm's type.
+    /// Giving our own number in such a situation would repeat the 499 error in
+    /// the opposite direction.
     ///
-    /// **Композиция у `MultiTransport` НЕ такая, как у `capacity_bps`**, и это
-    /// не мелочь: там неизвестное выпадает из минимума, здесь — обнуляет
-    /// ответ. Релейный fan-out уходит на ВСЕ плечи разом, поэтому одно плечо
-    /// с неизвестным потолком делает неизвестным общий.
+    /// **The composition in `MultiTransport` is NOT like that of `capacity_bps`**, and this
+    /// is not a detail: there the unknown drops out of the minimum, here it zeroes
+    /// the answer. The relay fan-out goes to ALL arms at once, so one arm
+    /// with an unknown cap makes the shared one unknown.
     ///
-    /// Потребителя у метода пока нет — решение о дропе на релее живёт в
-    /// `min-node` (`relay::oversize_for_relay`), и переводить его на per-leg
-    /// потолок отдельным ходом.
+    /// The method has no consumer yet — the decision to drop on the relay lives in
+    /// `min-node` (`relay::oversize_for_relay`), and switching it to a per-leg
+    /// cap is a separate step.
     fn mtu(&self) -> Option<usize> {
         None
     }
@@ -183,14 +184,16 @@ impl Transport for ServerHandle {
         self.sender().dropped_frames()
     }
 
-    /// `ANNOUNCE-CAP-BANDWIDTH`: **не знаем.** У IP-сокета нет полосы — она
-    /// у среды под ним, а её сокет не видит (Wi-Fi, сотовая, туннель поверх
-    /// LoRa — всё это один и тот же `TcpStream`). Отвечать «1 Гбит/с, ведь
-    /// это Ethernet» значило бы выдать догадку за измерение; полосу здесь
-    /// задаёт оператор через `announce.capacity_bps`.
+    /// `ANNOUNCE-CAP-BANDWIDTH`: **we do not know.** An IP socket has no band — it
+    /// belongs to the medium beneath it, and its socket does not see it (Wi-Fi, cellular,
+    /// a tunnel over
+    /// LoRa — all of these are the same `TcpStream`). Answering "1 Gbit/s, because
+    /// it is Ethernet" would pass a guess off as a measurement; the band here
+    /// is set by the operator via `announce.capacity_bps`.
     ///
-    /// Метод реализован ЯВНО, хотя ответ совпадает с дефолтом трейта: иначе
-    /// «не реализовано» и «измерено: неизвестно» стали бы одним ответом.
+    /// The method is implemented EXPLICITLY, although the answer matches the trait default:
+    /// otherwise
+    /// "not implemented" and "measured: unknown" would become one answer.
     fn capacity_bps(&self) -> Option<u64> {
         None
     }
@@ -206,8 +209,8 @@ impl Transport for ServerHandle {
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
         match except {
             TransportAddr::Tcp(addr) => self.sender().broadcast_except(addr, bytes).await,
-            // Не наше адресное пространство → полный broadcast всем
-            // TCP-пирам (корректный relay fan-out на другой iface).
+            // Not our address space → full broadcast to all
+            // TCP peers (correct relay fan-out on another iface).
             _ => self.sender().broadcast(bytes).await,
         }
     }
@@ -242,12 +245,12 @@ impl Transport for ServerHandle {
     }
 }
 
-/// `QUEUE-2`: UDP-отправка отказала конкретным пирам.
+/// `QUEUE-2`: UDP sending failed for specific peers.
 ///
-/// `AutoInterfaceHandle::broadcast` возвращает `Vec<(addr, io::Error)>`, а
-/// `impl Transport` брал из него **только длину** и вычитал её из `sent`.
-/// То есть «сеть отказала пятерым» приезжало наверх как просто меньшее число,
-/// неотличимое от «пиров было меньше», а сама ошибка не печаталась нигде.
+/// `AutoInterfaceHandle::broadcast` returns `Vec<(addr, io::Error)>`, and
+/// `impl Transport` took **only the length** from it and subtracted it from `sent`.
+/// That is, "the network refused five" arrived upward as just a smaller number,
+/// indistinguishable from "there were fewer peers", and the error itself was printed nowhere.
 fn log_send_errors(site: &str, errors: &[(std::net::Ipv6Addr, io::Error)]) {
     for (addr, e) in errors {
         tracing::debug!(
@@ -260,24 +263,24 @@ fn log_send_errors(site: &str, errors: &[(std::net::Ipv6Addr, io::Error)]) {
 }
 
 impl Transport for AutoInterfaceHandle {
-    /// `QUEUE-2`: ноль здесь — **утверждение, а не умолчание**, и потому
-    /// написан явно. `AutoInterface` пишет прямо в UDP-сокет
-    /// (`auto_iface::data::send_to`): bounded-очереди, на которой можно
-    /// переполниться, у него нет ни одной, так что дропа этого класса не
-    /// бывает по построению.
+    /// `QUEUE-2`: zero here is **an assertion, not a default**, and therefore
+    /// written explicitly. `AutoInterface` writes straight to the UDP socket
+    /// (`auto_iface::data::send_to`): it has no bounded queue on which
+    /// it could overflow, so a drop of this class does not
+    /// happen by construction.
     ///
-    /// Не путать с ошибками `send_to` — те реальны и теперь логируются
-    /// (см. [`log_send_errors`]), но это отказ сокета, а не отброшенный кадр:
-    /// лечится он сменой сети, а не разгрузкой линка.
+    /// Do not confuse with `send_to` errors — those are real and are now logged
+    /// (see [`log_send_errors`]), but this is a socket failure, not a dropped frame:
+    /// it is cured by changing the network, not by unloading the link.
     fn dropped_frames(&self) -> u64 {
         0
     }
 
-    /// `ANNOUNCE-CAP-BANDWIDTH`: **не знаем.** `AutoInterface` — UDP поверх
-    /// произвольного link-local интерфейса (Wi-Fi, Ethernet, USB-tether); имя
-    /// интерфейса о полосе не говорит ничего, а ядро её не сообщает
-    /// переносимо. Догадка по имени была бы хуже честного «не знаю»: на ней
-    /// лимитер посчитал бы бюджет от несуществующей полосы.
+    /// `ANNOUNCE-CAP-BANDWIDTH`: **we do not know.** `AutoInterface` — UDP over
+    /// an arbitrary link-local interface (Wi-Fi, Ethernet, USB tether); the name
+    /// of the interface says nothing about the band, and the kernel does not report it
+    /// portably. A guess from the name would be worse than an honest "don't know": on it
+    /// the limiter would compute its budget from a non-existent band.
     fn capacity_bps(&self) -> Option<u64> {
         None
     }
@@ -301,8 +304,8 @@ impl Transport for AutoInterfaceHandle {
                 log_send_errors("broadcast_except", &errors);
                 total.saturating_sub(errors.len())
             }
-            // Не наше адресное пространство → полный broadcast всем
-            // UDP-пирам (корректный relay fan-out на другой iface).
+            // Not our address space → full broadcast to all
+            // UDP peers (correct relay fan-out on another iface).
             _ => {
                 let total = self.live_peer_count().await;
                 let errors = AutoInterfaceHandle::broadcast(self, &bytes).await;
@@ -323,10 +326,10 @@ impl Transport for AutoInterfaceHandle {
     }
 
     async fn recv(&mut self) -> Option<TransportEvent> {
-        // BUG-2: tokio::select! cancel-safety — после select-резолва оба
-        // арма СТРОГО synchronous (никаких `.await`). scope_id для packet-
-        // арма приходит в самом tuple от `data::recv_loop` (= точный ifindex
-        // источника датаграммы), не через `live_peers.read().await`-lookup.
+        // BUG-2: tokio::select! cancel-safety — after the select resolves, both
+        // arms are STRICTLY synchronous (no `.await`). scope_id for the packet
+        // arm arrives in the tuple itself from `data::recv_loop` (= the exact ifindex
+        // of the datagram source), not via a `live_peers.read().await` lookup.
         tokio::select! {
             peer_ev = self.peer_events.recv() => {
                 let peer_ev = peer_ev?;
@@ -335,9 +338,10 @@ impl Transport for AutoInterfaceHandle {
                         TransportAddr::Udp { addr: state.addr, scope_id: state.scope_id },
                     ),
                     PeerEvent::Disconnected(addr) => {
-                        // peer уже удалён из live_peers — fallback 0 ok, scope не нужен
-                        // для post-disconnect: send_to не вызывается, anti-loop match
-                        // не запускается.
+                        // the peer is already removed from live_peers — fallback 0 is ok,
+                        // scope is not needed
+                        // for post-disconnect: send_to is not called, the anti-loop match
+                        // is not run.
                         TransportEvent::PeerDisconnected(
                             TransportAddr::Udp { addr, scope_id: 0 },
                         )
@@ -360,20 +364,20 @@ impl Transport for TcpClientHandle {
         self.sender().dropped_frames()
     }
 
-    /// `ANNOUNCE-CAP-BANDWIDTH`: **не знаем** — та же причина, что у
-    /// [`ServerHandle::capacity_bps`]: полоса принадлежит среде под сокетом,
-    /// а сокет её не видит.
+    /// `ANNOUNCE-CAP-BANDWIDTH`: **we do not know** — the same reason as for
+    /// [`ServerHandle::capacity_bps`]: the band belongs to the medium under the socket,
+    /// and the socket does not see it.
     fn capacity_bps(&self) -> Option<u64> {
         None
     }
 
     async fn broadcast(&self, bytes: Vec<u8>) -> usize {
-        // У client'а только один peer → broadcast ≡ send_to_peer.
+        // The client has only one peer → broadcast ≡ send_to_peer.
         //
-        // `try_send` + drop, а не `send().await`: семантика broadcast'а
-        // best-effort (зеркало `ServerSender::broadcast`), а ожидание
-        // здесь вешало `node_loop` навсегда на пире, который перестал
-        // читать (`F12-TX-STALL-UNBOUNDED-AWAIT`).
+        // `try_send` + drop, not `send().await`: the broadcast semantics
+        // are best-effort (a mirror of `ServerSender::broadcast`), and waiting
+        // here hung `node_loop` forever on a peer that had stopped
+        // reading (`F12-TX-STALL-UNBOUNDED-AWAIT`).
         usize::from(self.sender().try_send(bytes))
     }
 
@@ -383,7 +387,7 @@ impl Transport for TcpClientHandle {
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
         if self.owns(&except) {
-            0 // единственный пир и есть исключённый
+            0 // the sole peer is the excluded one
         } else {
             self.broadcast(bytes).await
         }

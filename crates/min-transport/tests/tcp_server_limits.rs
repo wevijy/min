@@ -1,29 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT` — обе половины строки.
+//! `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT` — both halves of the line.
 //!
-//! Замер, которым строка заведена: 3000 попыток → 3000 установлено, **0
-//! отказов**; через 7.5 с простоя все 3000 держатся, RSS 3.9 → 48 МБ.
-//! Первая половина — потолок одновременных соединений, вторая — таймаут
-//! простоя у `handle_peer`.
+//! The measurement that opened the line: 3000 attempts → 3000 established, **0
+//! refusals**; after 7.5 s of idleness all 3000 are held, RSS 3.9 → 48 MB.
+//! The first half is the cap on concurrent connections, the second is the timeout
+//! of idleness in `handle_peer`.
 //!
-//! Обе руки утверждают, что путь ИСПОЛНЕН, а не что «не упало»: у потолка
-//! наблюдаемое — счётчик отказов и число записей в карте пиров, у простоя —
-//! событие `PeerDisconnected` и виртуальное время, за которое оно наступило.
+//! Both arms assert that the path was EXECUTED, not that it "did not fail": for the cap
+//! the observables are the refusal counter and the number of entries in the peer map, for idleness
+//! —
+//! the `PeerDisconnected` event and the virtual time over which it occurred.
 
 use std::time::Duration;
 
 use min_transport::{serve, ServerEvent, MAX_TCP_PEERS, PEER_IDLE_TIMEOUT, PEER_WRITE_TIMEOUT};
 use tokio::net::TcpStream;
 
-/// Сколько ждём, пока accept-loop переварит пачку соединений. Не сон, а
-/// потолок ожидания схождения: фиксированный сон превращает медленную машину
-/// во флаки.
+/// How long we wait for the accept loop to digest a batch of connections. Not a sleep, but
+/// a cap on the wait for convergence: a fixed sleep turns a slow machine
+/// into a flaky one.
 const CONVERGENCE_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Первая половина: сверх потолка соединения отвергаются, и отказ посчитан.
+/// First half: connections beyond the cap are refused, and the refusal is counted.
 ///
-/// Контроль внутри той же руки — ровно `MAX_TCP_PEERS` записей в карте: без
-/// него «отказы есть» было бы неотличимо от «сервер отверг вообще всех».
+/// A control inside the same arm — exactly `MAX_TCP_PEERS` entries in the map: without
+/// it, "there are refusals" would be indistinguishable from "the server rejected everyone".
 #[tokio::test]
 async fn the_listener_refuses_connections_above_the_cap() {
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -45,7 +46,7 @@ async fn the_listener_refuses_connections_above_the_cap() {
         "счётчик рассмотренного: столько соединений реально установлено"
     );
 
-    // Ждём СХОЖДЕНИЯ счётчика отказов, а не спим наугад.
+    // Wait for the refusal counter to CONVERGE, rather than sleeping at random.
     let deadline = tokio::time::Instant::now() + CONVERGENCE_DEADLINE;
     while sender.refused_connections() < extra as u64 {
         assert!(
@@ -73,26 +74,26 @@ async fn the_listener_refuses_connections_above_the_cap() {
     drop(server);
 }
 
-/// Вторая половина: молчащее соединение закрывается нами.
+/// Second half: a silent connection is closed by us.
 ///
-/// Время виртуальное (`start_paused`), иначе рука стоила бы 12 минут. Именно
-/// поэтому исход проверяется НЕ фактом закрытия, а тем, СКОЛЬКО виртуального
-/// времени на него ушло: закрытие «сразу» означало бы любую другую причину
-/// (ошибка сокета, EOF, снятая задача), и вывод про таймаут был бы ложным.
+/// Time is virtual (`start_paused`), otherwise the arm would cost 12 minutes. Exactly
+/// for this reason the outcome is checked NOT by the fact of closing, but by HOW MUCH virtual
+/// time it took: an "immediate" close would mean any other cause
+/// (a socket error, EOF, a cancelled task), and the conclusion about the timeout would be false.
 #[tokio::test(start_paused = true)]
 async fn a_silent_connection_is_closed_after_the_idle_timeout() {
     let mut server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let sender = server.sender();
     let addr = server.local_addr;
 
-    // Соединение держим открытым и не пишем в него ни байта.
+    // Keep the connection open and do not write a single byte to it.
     let _idle = TcpStream::connect(addr).await.expect("connect");
 
     let started = tokio::time::Instant::now();
     let mut saw_connected = false;
-    // Внешний потолок втрое выше проверяемого: без него дерево БЕЗ ветви
-    // простоя не краснело бы, а висело — таймеров не осталось бы вовсе, и
-    // виртуальные часы стояли бы на месте.
+    // The outer cap is three times the one being checked: without it, a tree WITHOUT the branch
+    // of idleness would not turn red but hang — no timers would remain at all, and
+    // the virtual clock would stand still.
     let outcome = tokio::time::timeout(PEER_IDLE_TIMEOUT * 3, async {
         loop {
             match server.events.recv().await {
