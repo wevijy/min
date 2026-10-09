@@ -22,7 +22,7 @@ attack surface, not an afterthought.
 | **Transports** | Bluetooth LE (advertise, GATT, fragmentation, Ed25519 challenge/response auth) · local Wi-Fi via multicast discovery · TCP |
 | **Messaging** | 1:1 chats · MLS groups · broadcast channels · attachments, files, voice notes |
 | **Delivery** | Store-and-forward through propagation nodes when the recipient is offline · retry with backoff · per-message delivery state |
-| **Privacy** | Screenshot blocking · no-forward policy · read receipts off · typing indicators off · disappearing messages · per-chat blocking and mute |
+| **Privacy** | Screenshot blocking · no-forward policy · read receipts and typing indicators (both on by default, each can be turned off) · disappearing messages · per-chat blocking and mute |
 | **At rest** | Identity keys, message bodies, and the address book sealed under a device key held by the Android Keystore; the message database encrypted as a whole with SQLCipher |
 | **Recovery** | Encrypted profile backup with a passphrase **and** a BIP-39 mnemonic |
 
