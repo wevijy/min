@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Шаг 6 S6a relay-механизм + **SIM-FIND-1 multi-hop secure 1-1**: релей
-//! (BLE+Wi-Fi dual-transport) форвардит announce/path кросс-iface (взаимное
-//! path-обучение A↔C через B), И **после SIM-FIND-1** форвардит также
-//! LinkRequest/LinkProof (флуд, hops-guard) ⇒ secure-Link A↔C встаёт транзитом
-//! через B, тело 1-1 доставляется **secure-MLS** (`verified=true`). Fail-closed
-//! сохранён в СИЛЬНОЙ форме: тело приходит ТОЛЬКО secure (opportunistic-fallback
-//! убран P1b) — никакой plaintext-утечки. Прямая 1-1 — `ratchet_e2e::
-//! secure_default_flip_*`; simulator-покрытие multi-hop — `topology_sim::
+//! Step 6 S6a relay mechanism + **SIM-FIND-1 multi-hop secure 1-1**: the relay
+//! (BLE+Wi-Fi dual transport) forwards announce/path across interfaces (mutual
+//! path learning A↔C through B), AND **after SIM-FIND-1** it also forwards
+//! LinkRequest/LinkProof (flood, hops guard) ⇒ a secure Link A↔C comes up transiting
+//! through B, and the 1-1 body is delivered over **secure MLS** (`verified=true`). Fail-closed
+//! is kept in its STRONG form: the body arrives ONLY via secure (opportunistic fallback
+//! removed by P1b) — no plaintext leak. The direct 1-1 is covered by `ratchet_e2e::
+//! secure_default_flip_*`; multi-hop simulator coverage is `topology_sim::
 //! line3_relay_delivers_end_to_end`.
 //!
-//! Топология (3 ПОЛНЫХ `node_loop`):
-//!   A = MultiTransport[Iface::Ble]            (BLE-only, пир = B)
+//! Topology (3 FULL `node_loop`s):
+//!   A = MultiTransport[Iface::Ble]            (BLE only, peer = B)
 //!   B = MultiTransport[Iface::Ble, Iface::Server]  transport.mode=On
 //!                                             (dual-transport RELAY)
 //!   C = MultiTransport[Iface::Client → B]     (Wi-Fi/TCP-only)
 //!
-//! Эмулятор/железо НЕ нужны (S6b = физ-радио honest-boundary).
+//! No emulator/hardware is NEEDED (S6b = physical radio, honest boundary).
 
 use std::time::Duration;
 
@@ -34,7 +34,7 @@ fn fast_announce(relay: bool) -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = 1;
     if relay {
-        c.transport.mode = TransportMode::On; // B форвардит чужой трафик
+        c.transport.mode = TransportMode::On; // B forwards foreign traffic
     }
     c
 }
@@ -50,7 +50,7 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
     let a_dest = a_lxmf.hash;
     let c_dest = c_lxmf.hash;
 
-    // B = relay-нода: BLE (к A) + TCP-server (к C) одновременно.
+    // B = relay node: BLE (to A) + TCP server (to C) at the same time.
     let pair = mock_ble_pair(); // pair.a ↔ pair.b (BLE A↔B)
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let addr = server.local_addr.to_string();
@@ -114,8 +114,8 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
     let ta = MultiTransport::new(vec![Iface::Ble(pair.a)]);
     let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
 
-    // 1. A узнаёт path к C — C-announce должен прийти РЕЛЕЕМ через B
-    //    по BLE (доказывает Wi-Fi→BLE relay-направление).
+    // 1. A learns the path to C — the C announce must come through the relay B
+    //    over BLE (proves the Wi-Fi→BLE relay direction).
     let saw_c = async {
         loop {
             match eva_rx.recv().await {
@@ -131,8 +131,8 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
         .await
         .expect("A должен узнать C через BLE-relay от B (Wi-Fi→BLE)");
 
-    // 2. C узнаёт A (verify) — A-announce релеем через B по TCP
-    //    (доказывает BLE→Wi-Fi relay-направление).
+    // 2. C learns A (verify) — the A announce is relayed through B over TCP
+    //    (proves the BLE→Wi-Fi relay direction).
     let saw_a = async {
         loop {
             match evc_rx.recv().await {
@@ -148,11 +148,11 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
         .await
         .expect("C должен узнать A через TCP-relay от B (BLE→Wi-Fi)");
 
-    // 3. A шлёт обычный 1-1 SendLxmf к C. После P1b это перехватывается
-    //    secure-роутингом: A поднимает secure-Link к C. После SIM-FIND-1
-    //    LinkRequest/LinkProof релеятся флудом через B (BLE↔TCP) ⇒ Link
-    //    встаёт транзитом, MLS-handshake (BUNDLE поверх Data, тоже релеится)
-    //    завершается, тело доставляется secure.
+    // 3. A sends a plain 1-1 SendLxmf to C. After P1b this is intercepted by
+    //    secure routing: A brings up a secure Link to C. After SIM-FIND-1
+    //    LinkRequest/LinkProof are relayed by flood through B (BLE↔TCP) ⇒ the Link
+    //    comes up transiting, the MLS handshake (BUNDLE over Data, also relayed)
+    //    completes, and the body is delivered securely.
     let payload = b"relayed across bluetooth and wifi".to_vec();
     cmd_tx
         .send(NodeCommand::SendLxmf {
@@ -170,11 +170,11 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
         .await
         .unwrap();
 
-    // 4. SIM-FIND-1 ГАРАНТИЯ: C получает тело 1-1 транзитом через релей —
-    //    ТОЛЬКО secure (`verified=true`). Fail-closed сохранён: opportunistic-
-    //    fallback убран P1b, поэтому единственный путь тела = secure-Link, и
-    //    его установка теперь возможна благодаря relay LR/LP. Handshake через
-    //    dual-transport (BLE↔TCP) не мгновенен — окно 30s.
+    // 4. SIM-FIND-1 GUARANTEE: C receives the 1-1 body in transit through the relay —
+    //    ONLY via secure (`verified=true`). Fail-closed is kept: the opportunistic
+    //    fallback was removed by P1b, so the only path of the body is the secure Link, and
+    //    its establishment is now possible thanks to the relay LR/LP. The handshake over
+    //    the dual transport (BLE↔TCP) is not instantaneous — the window is 30s.
     let received = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match evc_rx.recv().await {

@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PKT-F12-mtu-policy` (было: PQ-BODY-1 P1b fail-closed gate): крупное 1-1
-//! вложение **доезжает** — Resource'ом поверх secure-Link'а. Прежде этот файл
-//! фиксировал ровно обратное: `Resource-over-secure-Link = carry`, и крупное
-//! вложение получало честный `Failed`. Проводка приёмного плеча этот приговор
-//! сняла.
+//! `PKT-F12-mtu-policy` (formerly: PQ-BODY-1 P1b fail-closed gate): a large 1-1
+//! attachment **arrives** — as a Resource over the secure Link. Previously this file
+//! recorded exactly the opposite: `Resource-over-secure-Link = carry`, and a large
+//! attachment got an honest `Failed`. The wiring of the receiving arm lifted
+//! that verdict.
 //!
-//! Что осталось red-line'ом и проверяется здесь: **тихого opportunistic-
-//! fallback'а нет**. Вложение едет по MLS-сессии (обе стороны видят
-//! `SecureSessionEstablished` до доставки) и приходит `resource_rhash_hex =
-//! Some`, то есть Resource'ом, а не переросшим single-packet'ом.
+//! What remained a red line and is checked here: **there is no silent opportunistic
+//! fallback**. The attachment travels over the MLS session (both sides see
+//! `SecureSessionEstablished` before delivery) and arrives with `resource_rhash_hex =
+//! Some`, i.e. as a Resource, not as an oversized single packet.
 //!
-//! Граница не исчезла, а переехала: тело больше `MAX_EFFICIENT_SIZE` по-
-//! прежнему даёт честный `Failed` — шаг 6.
+//! The boundary did not vanish, it moved: a body larger than `MAX_EFFICIENT_SIZE` still
+//! gives an honest `Failed` — step 6.
 //!
-//! Два ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ loopback-TCP сокетов.
+//! Two FULL `node_loop`s over REAL loopback TCP sockets.
 //! node-B = `serve()` (responder), node-A = `connect_persistent()`
-//! (initiator). node-B анонсит delivery-dest → node-A path HIT;
-//! взаимный announce → source-verify.
+//! (initiator). node-B announces its delivery dest → node-A path HIT;
+//! mutual announce → source verify.
 
 use std::time::Duration;
 
@@ -31,9 +31,9 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// ~200 KB детерминированное псевдослучайное «изображение» —
-/// заведомо > `SECURE_BODY_LXMF_MAX` (440) ⇒ в secure single-packet не лезет
-/// ⇒ `PKT-F12-mtu-policy` выбирает Resource поверх secure-Link'а.
+/// A deterministic pseudo-random "image" of ~200 KB —
+/// certainly > `SECURE_BODY_LXMF_MAX` (440) ⇒ it does not fit into a secure single packet
+/// ⇒ `PKT-F12-mtu-policy` picks a Resource over the secure Link.
 fn make_image(seed: u32, len: usize) -> Vec<u8> {
     let mut v = vec![0u8; len];
     let mut s = seed;
@@ -46,15 +46,15 @@ fn make_image(seed: u32, len: usize) -> Vec<u8> {
 
 fn fast_announce_config() -> Config {
     let mut c = Config::default();
-    c.announce.self_interval_secs = 1; // peer узнаёт нас быстро
+    c.announce.self_interval_secs = 1; // the peer learns about us quickly
     c
 }
 
-/// Что node-B-коллектор поднимает наверх из своего `events_tx`.
+/// What the node-B collector lifts up from its `events_tx`.
 enum BMsg {
     AliceAnnounced,
-    /// `PKT-F12-mtu-policy`: теперь доставка ДОЛЖНА случиться, поэтому носим
-    /// и payload (byte-equal), и `rhash` (различитель транспорта).
+    /// `PKT-F12-mtu-policy`: delivery MUST now happen, so we carry
+    /// both the payload (byte-equal) and `rhash` (the transport discriminator).
     Lxmf {
         image: Option<(String, Vec<u8>)>,
         rhash: Option<String>,
@@ -62,10 +62,10 @@ enum BMsg {
     SecureEstablished,
 }
 
-/// `PKT-F12-mtu-policy`: крупное 1-1 вложение доезжает Resource'ом поверх
-/// secure-Link'а — byte-equal и по MLS-сессии. Red-line PQ-BODY-1 держится:
-/// тихого opportunistic-fallback'а нет. Граница переехала на
-/// `MAX_EFFICIENT_SIZE` (шаг 6), а не исчезла.
+/// `PKT-F12-mtu-policy`: a large 1-1 attachment arrives as a Resource over the
+/// secure Link — byte-equal and over the MLS session. The PQ-BODY-1 red line holds:
+/// there is no silent opportunistic fallback. The boundary moved to
+/// `MAX_EFFICIENT_SIZE` (step 6), it did not disappear.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn large_1to1_attachment_rides_secure_resource() {
     let alice = PrivateIdentity::generate();
@@ -95,7 +95,7 @@ async fn large_1to1_attachment_rides_secure_resource() {
     };
     let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
 
-    // node-B-коллектор: пробрасывает alice-announce + LxmfReceived.
+    // node-B collector: forwards the alice announce + LxmfReceived.
     let (b_tx, mut b_rx) = mpsc::channel::<BMsg>(16);
     let bcoll = tokio::spawn(async move {
         while let Some(ev) = evb_rx.recv().await {
@@ -148,7 +148,7 @@ async fn large_1to1_attachment_rides_secure_resource() {
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
 
-    // 1. Ждём, пока node-A узнает path к bob (HIT-предусловие).
+    // 1. Wait until node-A learns the path to bob (HIT precondition).
     let bob_dest_hash = bob_lxmf.hash;
     let saw_bob = async {
         loop {
@@ -165,9 +165,9 @@ async fn large_1to1_attachment_rides_secure_resource() {
         .await
         .expect("node-A должен получить announce node-B (path HIT)");
 
-    // 2. Ждём, пока node-B узнает alice (source-verify предусловие).
+    // 2. Wait until node-B learns alice (source-verify precondition).
     let saw_alice = async {
-        // Никаких loop'ов — первым сообщением обязан быть announce.
+        // No loops: the first message must be an announce.
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
             Some(BMsg::Lxmf { .. }) => panic!("LXMF до отправки команды?!"),
@@ -179,8 +179,8 @@ async fn large_1to1_attachment_rides_secure_resource() {
         .await
         .expect("node-B должен получить announce node-A (verify)");
 
-    // 3. node-A шлёт ~200 KB изображение обычным 1-1 SendLxmf (channel None).
-    //    После флипа P1b это перехватывается secure-роутингом.
+    // 3. node-A sends a ~200 KB image as a plain 1-1 SendLxmf (channel None).
+    //    After the P1b flip this is intercepted by secure routing.
     let img = make_image(0xA77AC4ED, 200_000);
     let send_id = "attach-1".to_string();
     cmd_tx
@@ -199,10 +199,10 @@ async fn large_1to1_attachment_rides_secure_resource() {
         .await
         .unwrap();
 
-    // 4. node-B получает вложение — и получает его ПО MLS-СЕССИИ. Порядок
-    //    событий у получателя load-bearing: `SecureSessionEstablished` обязан
-    //    прийти РАНЬШЕ тела. Тихий opportunistic-fallback (red-line
-    //    PQ-BODY-1) сессии не поднимал бы вовсе — он бы просто шёл в обход.
+    // 4. node-B receives the attachment — and receives it OVER THE MLS SESSION. The order
+    //    of events at the receiver is load-bearing: `SecureSessionEstablished` must
+    //    arrive BEFORE the body. A silent opportunistic fallback (red line
+    //    PQ-BODY-1) would not bring the session up at all — it would simply bypass it.
     let got = async {
         let mut secure_seen = false;
         loop {
@@ -233,7 +233,7 @@ async fn large_1to1_attachment_rides_secure_resource() {
         "PKT-F12-mtu-policy: вложение обязано ехать Resource'ом"
     );
 
-    // 5. Отправитель не должен видеть отказа — прежний carry-`Failed` снят.
+    // 5. The sender must not see a refusal — the former carry-`Failed` is removed.
     let receipt = async {
         loop {
             match eva_rx.recv().await {
@@ -254,10 +254,10 @@ async fn large_1to1_attachment_rides_secure_resource() {
         "PKT-F12-mtu-policy: крупное вложение больше не Failed, got {status:?}"
     );
 
-    // 6. Граница не исчезла, а переехала: тело больше `MAX_EFFICIENT_SIZE`
-    //    Resource собрать не может ⇒ честный `Failed` ДО handshake и ДО
-    //    encrypt'а (иначе `ResourceSender::new` упал бы internal'ом, а ratchet
-    //    успел бы продвинуться на неотправленное).
+    // 6. The boundary did not vanish, it moved: a body larger than `MAX_EFFICIENT_SIZE`
+    //    cannot be assembled as a Resource ⇒ an honest `Failed` BEFORE the handshake and BEFORE
+    //    encrypt (otherwise `ResourceSender::new` would fail internally, and the ratchet
+    //    would have advanced over an unsent message).
     let huge = make_image(0x0BADF00D, min_resource::consts::MAX_EFFICIENT_SIZE + 4096);
     let huge_id = "attach-huge".to_string();
     cmd_tx

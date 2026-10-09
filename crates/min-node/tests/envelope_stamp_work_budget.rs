@@ -1,22 +1,22 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY` — красно-зелёная пара к
-//! лечению, а не к находке.
+//! `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY` — the red-green pair for the
+//! fix, not for the finding.
 //!
-//! Находку меряет соседний файл (`envelope_stamp_cost_asymmetry.rs`): цена
-//! ОДНОЙ проверки против положительного контроля. Здесь мерится другое и
-//! именно то, что лечится, — **сколько workblock'ов покупает поток мусора**.
-//! Цена одной проверки лечением не меняется и не может: проверяющий обязан
-//! считать работу раньше, чем узнает, платил ли отправитель.
+//! The finding is measured by the neighboring file (`envelope_stamp_cost_asymmetry.rs`):
+//! the cost of ONE check against the positive control. Here something else is measured,
+//! and precisely what the fix addresses: **how many workblocks a stream of garbage buys**.
+//! The cost of one check is not changed by the fix and cannot be: the verifier must
+//! compute the work before it learns whether the sender paid.
 //!
-//! Справка об исполнении: рука утверждает не «не упало», а что путь пройден —
-//! каждый конверт **дошёл до вердикта** (`InvalidStamp` = workblock посчитан,
-//! `Throttled` = ведро отказало ДО workblock'а), и сумма двух счётчиков равна
-//! числу поданных конвертов. Ноль в любом из них читается как «не видно»
-//! только вместе с этой суммой.
+//! Execution reference: the arm asserts not "did not crash" but that the path was traversed —
+//! each envelope **reached a verdict** (`InvalidStamp` = workblock computed,
+//! `Throttled` = the bucket refused BEFORE the workblock), and the two counters' sum equals the
+//! number of envelopes submitted. Zero in either of them reads as "not visible"
+//! only together with this sum.
 //!
-//! Сцена зафиксирована: часы стоят (`NOW_MS` не растёт), поэтому ведро не
-//! пополняется в ходе прогона и число зелёной руки детерминировано.
+//! The scene is fixed: the clock stands still (`NOW_MS` does not grow), so the bucket
+//! refills during the run, and the green arm's number is deterministic.
 
 use min_crypto::propagation::{
     ENVELOPE_STAMP_LEN, PROPAGATION_ENVELOPE_HEADER_LEN, PROPAGATION_ENVELOPE_PREFIX,
@@ -30,18 +30,18 @@ use min_node::propagation::{
 use min_store::Store;
 use std::time::Instant;
 
-/// Момент времени сцены. Один и тот же на все заливки: часы стоят ⇒ ведро
-/// пополняется ровно на ноль, и то, что прошло, прошло из стартового burst'а.
+/// The moment of the scene. The same for all fills: the clock stands still ⇒ the bucket
+/// refills by exactly zero, and what passed, passed from the initial burst.
 const NOW_MS: i64 = 1_700_000_000_000;
 
-/// Сколько конвертов подаёт поток. Заметно больше ёмкости ведра — иначе
-/// зелёная рука не отличалась бы от красной по построению.
+/// How many envelopes the stream submits. Noticeably more than the bucket capacity, otherwise
+/// the green arm would not differ from the red one by construction.
 const FLOOD: usize = 160;
 
-/// Минимальный конверт, который проходит разбор заголовка и не несёт ни
-/// одного осмысленного байта: prefix, `ver=4`, дальше мусор. 58 + 32 = 90 Б.
-/// `seed` делает конверты различными — чтобы дедуп по `SHA-256(конверт)` не
-/// закрыл поток вместо ведра и не подменил собой различитель.
+/// The minimal envelope that passes header parsing and carries not
+/// a single meaningful byte: prefix, `ver=4`, then garbage. 58 + 32 = 90 B.
+/// `seed` makes the envelopes distinct, so that dedup by `SHA-256(envelope)` does not close
+/// the stream instead of the bucket and substitute itself for the discriminator.
 fn garbage_envelope(seed: u16) -> Vec<u8> {
     let mut v = vec![0x5A; PROPAGATION_ENVELOPE_HEADER_LEN + ENVELOPE_STAMP_LEN];
     v[0] = PROPAGATION_ENVELOPE_PREFIX;
@@ -51,17 +51,17 @@ fn garbage_envelope(seed: u16) -> Vec<u8> {
     v
 }
 
-/// Гейт с боевым дефолтом анти-спама: `enforce_stamps = true`, допуск `Open`.
-/// Ровно та политика, при которой снят замер строки.
+/// The gate with the production anti-spam default: `enforce_stamps = true`, admission `Open`.
+/// Exactly the policy under which the line's measurement was taken.
 fn enforcing_gate() -> PropagationGate {
     PropagationGate::from_config(&PropagationConfig::default())
 }
 
-/// Поток мусора от анонима покупает не больше одного всплеска работы.
+/// A garbage stream from an anonymous source buys no more than one burst of work.
 ///
-/// **ДО лечения** (`171852f`): 160 конвертов — 160 посчитанных workblock'ов,
-/// отказов ведра ноль, потому что ведра не было.
-/// **ПОСЛЕ**: workblock'ов ровно `burst`, остальное отвергнуто до работы.
+/// **BEFORE the fix** (`171852f`): 160 envelopes — 160 workblocks computed,
+/// zero bucket refusals, because there was no bucket.
+/// **AFTER**: exactly `burst` workblocks, the rest rejected before the work.
 #[test]
 fn a_flood_of_garbage_buys_only_one_burst_of_work() {
     let store = Store::open_in_memory().expect("in-memory store");
@@ -88,8 +88,8 @@ fn a_flood_of_garbage_buys_only_one_burst_of_work() {
     }
     let elapsed = started.elapsed();
 
-    // Справка об исполнении: путь пройден каждым конвертом, посторонних
-    // исходов нет, и счётчики не молчат оба сразу.
+    // Execution reference: each envelope traversed the path, there are no
+    // extraneous outcomes, and the counters do not both stay silent.
     assert_eq!(
         paid_workblock + refused_before_work + other,
         FLOOD,
@@ -97,10 +97,10 @@ fn a_flood_of_garbage_buys_only_one_burst_of_work() {
     );
     assert_eq!(other, 0, "посторонних исходов на этой сцене быть не должно");
 
-    // Ёмкость ведра выводится из той же константы, что и прод-ставка, а не
-    // повторяется числом: тест, следующий за константой, от смены значения
-    // не краснеет, но здесь сторожится НЕ значение, а то, что поток
-    // ограничен всплеском, а не длиной потока.
+    // The bucket capacity is derived from the same constant as the production rate, not
+    // repeated as a number: a test following the constant does not turn red on a change of value,
+    // but here what is guarded is NOT the value, but that the stream is
+    // limited by the burst, not by the length of the stream.
     let burst = STAMP_WORK_CHECKS_PER_SEC * STAMP_WORK_BURST_SECS;
     println!(
         "MEASURE flood={FLOOD} workblock'ов={paid_workblock} \
@@ -117,10 +117,10 @@ fn a_flood_of_garbage_buys_only_one_burst_of_work() {
     );
 }
 
-/// Контрфакт на той же сцене: со снятым ведром поток покупает **всё**.
+/// Counterfactual on the same scene: with the bucket removed the stream buys **everything**.
 ///
-/// Без этой руки «160 → 62» не отличить от «сцена сама по себе короткая»:
-/// она подменяет ровно один рычаг и читает оба исхода.
+/// Without this arm, "160 → 62" cannot be told apart from "the scene is simply short":
+/// it substitutes exactly one lever and reads both outcomes.
 #[test]
 fn with_the_budget_removed_the_same_flood_buys_every_workblock() {
     let store = Store::open_in_memory().expect("in-memory store");
@@ -142,17 +142,17 @@ fn with_the_budget_removed_the_same_flood_buys_every_workblock() {
     );
 }
 
-/// Ставка живая, а не только всплеск: часы идут — ведро пополняется.
+/// The rate is live, not only the burst: the clock runs — the bucket refills.
 ///
-/// Читается вместе с предыдущей рукой: там часы стоят и после всплеска не
-/// проходит ничто; здесь между заливками проходит секунда, и проходит ровно
-/// то, что за неё накопилось.
+/// Read together with the previous arm: there the clock stands still and after the burst
+/// nothing passes; here a second passes between fills, and exactly
+/// what accumulated during it passes.
 #[test]
 fn the_bucket_refills_with_the_clock() {
     let store = Store::open_in_memory().expect("in-memory store");
     let gate = enforcing_gate();
 
-    // Выжечь стартовый всплеск.
+    // Burn the initial burst.
     let burst = (STAMP_WORK_CHECKS_PER_SEC * STAMP_WORK_BURST_SECS).ceil() as u16 + 1;
     for seed in 0..burst {
         let _ = ingest_propagation_envelope(
@@ -176,7 +176,7 @@ fn the_bucket_refills_with_the_clock() {
         "всплеск выжжен — следующая заливка отвергается до работы"
     );
 
-    // Секунда спустя — ставка вернула право считать.
+    // A second later — the rate has returned the right to compute.
     let after_a_second = ingest_propagation_envelope(
         &store,
         &garbage_envelope(u16::MAX - 1),

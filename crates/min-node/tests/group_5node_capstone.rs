@@ -1,42 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F12 capstone gate (plan-line 138 verbatim; advisor-checkpoint
-//! окончательно: 6-node setup был эмпирически flaky на loopback-TCP — race
-//! в early discovery phase. 5-node scope мирится с plan-text 138 строкой
-//! «5 узлов, group из 4 → Add 5-го → Remove 1 → byte-exact verify roster
-//! + epoch consistency для всех 4 живых членов»).
+//! finally: the 6-node setup was empirically flaky on loopback TCP — a race
+//! in the early discovery phase. The 5-node scope reconciles with plan-text line 138
+//! "5 nodes, a group of 4 → Add member 5 → Remove 1 → byte-exact verify of the roster
+//! + epoch consistency for all 4 living members").
 //!
 //! Scope:
 //!   Phase 1: 5-node loopback-TCP, mutual discovery.
-//!   Phase 2: group из 4 (Alice owner + Bob + Carol + Dave) → epoch=3.
-//!   Phase 3: Add 5-го (Eve) → epoch=4 (5-member).
+//!   Phase 2: group of 4 (Alice owner + Bob + Carol + Dave) → epoch=3.
+//!   Phase 3: Add member 5 (Eve) → epoch=4 (5-member).
 //!   Phase 4: Remove 1 (Eve) → epoch=5 (back to 4 living: Alice+Bob+Carol+Dave).
-//!   Phase 5: epoch-consistency sanity — 1 app-msg от Alice доходит до
-//!            Bob+Carol+Dave byte-equal (доказывает MLS state одинаковая).
+//!   Phase 5: epoch-consistency sanity — 1 app-msg from Alice reaches
+//!            Bob+Carol+Dave byte-equal (proves the MLS state is identical).
 //!
-//! Carries (explicit surface к автору в session-end notes):
+//! Carry-overs (explicit surface to the user in the session-end notes):
 //!   - `[F12-stress-100-frame-loss]` — plan-line 139 «100 messages stress»
-//!     flaky на текущем F6/transport layer; root-cause = backpressure +
-//!     fan-out race. Member-relay-offline-owner gate доказан отдельным
-//!     тестом `group_member_relay_offline_owner.rs` (без stress).
+//!     flaky on the current F6/transport layer; root cause = backpressure +
+//!     fan-out race. The member-relay-offline-owner gate is proven by a separate
+//!     test `group_member_relay_offline_owner.rs` (no stress).
 //!   - `[F12-roster-byte-exact-snapshot]` — direct store-snapshot byte-
-//!     compare через mls_groups_load reopen всех 4 узлов требует test-
-//!     helper для фиксации Store-path до spawn'а. Capstone Phase 5
-//!     ВЖЕ доказывает byte-exact-equivalent roster через MLS-invariant:
-//!     различный roster ⇒ различный epoch_secret через tree-key-derivation
-//!     ⇒ decrypt fail полностью. Bob+Carol+Dave decrypt'ом byte-equal app-
-//!     msg на одинаковом epoch=5 = strong proof одинаковой MLS-tree-derived
-//!     state. Store-snapshot helper = future ergonomic-improvement, не gap
-//!     в proof.
-//!   - `[F9-auto-remove-on-mls-left]` — auto-remove на receive `min:mls_left`
-//!     отложен; F12 поэтому НЕ тестирует leave-flow (Phase 5 plan-text
-//!     «leave 1» — был в expanded scope; для F12-pure-capstone скип).
-//!   - ~~`[F12-capstone-flake-on-cold]`~~ — **снят 2026-08-10**. Тест был
-//!     `#[ignore]` из-за cold-start flake (~20% timeout-rate), чтобы не
-//!     блочить milestone-gate. Подозреваемый `F12-TX-STALL-UNBOUNDED-AWAIT`
-//!     закрыт (`e0bd06e`, правка по классу на шести сайтах), и замер на HEAD
-//!     дал **20 из 20 зелёных**. Порог снятия был ≤ 1/20, так что `#[ignore]`
-//!     убран, а не «наверное уже чинится». Вернётся флейк — заводить строку с
-//!     НОВОЙ причиной, а не эту: прежняя относилась к закрытому багу.
+//!     comparison via an mls_groups_load reopen of all 4 nodes requires a test
+//!     helper that fixes the Store path before spawn. Capstone Phase 5
+//!     ALREADY proves a byte-exact-equivalent roster through the MLS invariant:
+//!     a different roster ⇒ a different epoch_secret via tree-key derivation
+//!     ⇒ decrypt fails completely. Bob+Carol+Dave decrypting the byte-equal app-
+//!     msg at the same epoch=5 = a strong proof of the same MLS-tree-derived
+//!     state. The Store-snapshot helper is a future ergonomic improvement, not a gap
+//!     in the proof.
+//!   - `[F9-auto-remove-on-mls-left]` — auto-remove on receiving `min:mls_left`
+//!     is deferred; F12 therefore does NOT test the leave flow (Phase 5 plan text
+//!     "leave 1" was in the expanded scope; skipped for F12-pure-capstone).
+//!   - ~~`[F12-capstone-flake-on-cold]`~~ — **lifted 2026-08-10**. The test was
+//!     `#[ignore]` because of a cold-start flake (~20% timeout rate), so as not to block
+//!     the milestone gate. The suspect `F12-TX-STALL-UNBOUNDED-AWAIT`
+//!     was closed (`e0bd06e`, a class-wide fix at six sites), and a measurement at HEAD
+//!     gave **20 of 20 green**. The lifting threshold was ≤ 1/20, so `#[ignore]`
+//!     was removed, not "probably being fixed already". If the flake returns, open a line with a
+//!     NEW cause, not this one: the former belongs to a closed bug.
 
 use std::time::Duration;
 
@@ -110,8 +110,8 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
     // ===== Bob (hub-relay, mode=On) =====
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(1024);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -133,8 +133,8 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
     let alice_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(1024);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(32);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -156,8 +156,8 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
     let carol_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (evc_tx, evc_rx) = mpsc::channel::<NodeEvent>(1024);
     let (cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evc_rx = common::events_answering_invites(evc_rx, cmd_tx_c.clone());
     let ctx_c = NodeContext {
         clock: Default::default(),
@@ -179,8 +179,8 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
     let dave_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (evd_tx, evd_rx) = mpsc::channel::<NodeEvent>(1024);
     let (cmd_tx_d, cmd_rx_d) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evd_rx = common::events_answering_invites(evd_rx, cmd_tx_d.clone());
     let ctx_d = NodeContext {
         clock: Default::default(),
@@ -202,8 +202,8 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
     let eve_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (eve_tx_, eve_rx) = mpsc::channel::<NodeEvent>(1024);
     let (cmd_tx_e, cmd_rx_e) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eve_rx = common::events_answering_invites(eve_rx, cmd_tx_e.clone());
     let ctx_e = NodeContext {
         clock: Default::default(),
@@ -221,7 +221,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
     let te = MultiTransport::new(vec![Iface::Client(eve_client)]);
     let je = tokio::spawn(async move { node_loop(te, ctx_e).await });
 
-    // ---- Phase 1: mutual discovery — Alice знает Bob/Carol/Dave/Eve. ----
+    // ---- Phase 1: mutual discovery — Alice knows Bob/Carol/Dave/Eve. ----
     for d in [bob_dest, carol_dest, dave_dest, eve_dest] {
         wait_for_tag(
             "alice-discover",
@@ -237,7 +237,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         .await;
     }
 
-    // ---- Phase 2: group из 4 — Alice creates{Bob}, adds Carol + Dave → epoch=3. ----
+    // ---- Phase 2: group of 4 — Alice creates{Bob}, adds Carol + Dave → epoch=3. ----
     cmd_tx_a
         .send(NodeCommand::CreateGroup {
             name: "F12 capstone-5node".into(),
@@ -276,7 +276,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         assert_eq!(got, expected_epoch);
     }
 
-    // ---- Phase 3: Add 5-го (Eve) → epoch=4. ----
+    // ---- Phase 3: Add member 5 (Eve) → epoch=4. ----
     cmd_tx_a
         .send(NodeCommand::AddGroupMember {
             group_id: gid.clone(),
@@ -311,7 +311,7 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
     )
     .await;
 
-    // ---- Phase 4: Remove 1 (Eve) → epoch=5; back to 4 живых. ----
+    // ---- Phase 4: Remove 1 (Eve) → epoch=5; back to 4 living. ----
     cmd_tx_a
         .send(NodeCommand::RemoveGroupMember {
             group_id: gid.clone(),
@@ -336,12 +336,12 @@ async fn capstone_5node_group_of_4_add_5th_remove_1() {
         .await;
     assert_eq!(eve_removed_epoch, 5, "Remove Eve ⇒ epoch=5");
 
-    // ---- Phase 5: epoch-consistency sanity. После Remove Eve, 4 живых
-    //              (Alice+Bob+Carol+Dave) на epoch=5. Ждём CommitApplied
-    //              epoch=5 на Bob/Carol/Dave → доказывает roster sync.
-    //              Затем Alice шлёт 1 app-msg, и все 3 receiver'а decrypt'ят
-    //              byte-equal — это доказывает same MLS state byte-identical
-    //              (косвенный byte-exact roster verify через plan-line 138).
+    // ---- Phase 5: epoch-consistency sanity. After Remove Eve, 4 living
+    //              (Alice+Bob+Carol+Dave) on epoch=5. Wait for CommitApplied
+    //              epoch=5 on Bob/Carol/Dave → proves the roster sync.
+    //              Then Alice sends 1 app-msg, and all 3 receivers decrypt
+    //              byte-equal — this proves the same MLS state, byte-identical
+    //              (indirect byte-exact roster verify via plan line 138).
     for (rx, tag) in [
         (&mut evb_rx, "bob-e5"),
         (&mut evc_rx, "carol-e5"),

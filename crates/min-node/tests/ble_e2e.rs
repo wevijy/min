@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Шаг 6 S2 load-bearing gate: **два ПОЛНЫХ `node_loop` обмениваются
-//! реальным Reticulum-трафиком поверх BLE-транспорта.**
+//! Step 6 S2 load-bearing gate: **two FULL `node_loop`s exchange
+//! real Reticulum traffic over the BLE transport.**
 //!
-//! Параллель `attachment_e2e.rs` (TCP), только «провод» = mock-BLE
-//! (`mock_ble_pair`: фрагментация + reassembly + identity-keyed
-//! peer-map через tokio-mpsc, имитирующий GATT-чанк-трубу). Эмулятор
-//! не имеет BLE-радио (honest-boundary) → реальное радио = S6
-//! (2 физ-устройства); здесь доказываем, что Reticulum едет через
-//! `BleTransportHandle` сквозь живой `select!` обоих узлов.
+//! A parallel to `attachment_e2e.rs` (TCP), except that the "wire" is a mock BLE
+//! (`mock_ble_pair`: fragmentation + reassembly + an identity-keyed
+//! peer map over tokio mpsc, imitating the GATT chunk pipe). The emulator
+//! has no BLE radio (honest boundary) → the real radio is S6
+//! (2 physical devices); here we prove that Reticulum travels through
+//! `BleTransportHandle` across the live `select!` of both nodes.
 //!
-//! Двунаправленность доказана: announce A→B (node-B verify alice) +
-//! announce B→A (node-A path HIT к bob) + LXMF-контент A→B
-//! байт-в-байт + verified. Малое сообщение ⇒ opportunistic direct
-//! (без Resource-over-Link) — фокус на «BLE несёт пакеты», не на
-//! Resource (тот доказан `attachment_e2e` transport-agnostic).
+//! Bidirectionality is proven: announce A→B (node-B verifies alice) +
+//! announce B→A (node-A path HIT to bob) + LXMF content A→B
+//! byte for byte + verified. A small message ⇒ opportunistic direct
+//! (without a Resource over a Link) — the focus is "BLE carries packets", not
+//! the Resource (that one is proven by `attachment_e2e`, transport-agnostic).
 
 use std::time::Duration;
 
@@ -48,11 +48,11 @@ async fn lxmf_over_ble_2node_mock_pair() {
     let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
 
-    // Mock-BLE пара: a↔b уже «видят» друг друга как connected-пиров
-    // (PeerConnected эмитится релеем сразу); фрагментация реальна.
+    // Mock-BLE pair: a↔b already "see" each other as connected peers
+    // (PeerConnected is emitted by the relay at once); fragmentation is real.
     let pair = mock_ble_pair();
 
-    // --- node-B (responder) над Iface::Ble(b) ---
+    // --- node-B (responder) over Iface::Ble(b) ---
     let store_b = Store::open(tmp_db("b"), None).unwrap();
     let cancel_b = CancellationToken::new();
     let (evb_tx, mut evb_rx) = mpsc::channel::<NodeEvent>(256);
@@ -91,7 +91,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
         }
     });
 
-    // --- node-A (initiator) над Iface::Ble(a) ---
+    // --- node-A (initiator) over Iface::Ble(a) ---
     let store_a = Store::open(tmp_db("a"), None).unwrap();
     let cancel_a = CancellationToken::new();
     let (eva_tx, mut eva_rx) = mpsc::channel::<NodeEvent>(256);
@@ -112,7 +112,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
     let transport_a = MultiTransport::new(vec![Iface::Ble(pair.a)]);
     let join_a = tokio::spawn(async move { node_loop(transport_a, ctx_a).await });
 
-    // 1. node-A узнаёт path к bob (B→A announce через BLE = HIT).
+    // 1. node-A learns the path to bob (B→A announce over BLE = HIT).
     let saw_bob = async {
         loop {
             match eva_rx.recv().await {
@@ -128,7 +128,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
         .await
         .expect("node-A должен получить announce node-B по BLE (path HIT)");
 
-    // 2. node-B узнаёт alice (A→B announce через BLE = verify).
+    // 2. node-B learns alice (A→B announce over BLE = verify).
     let saw_alice = async {
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
@@ -140,7 +140,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
         .await
         .expect("node-B должен получить announce node-A по BLE (verify)");
 
-    // 3. node-A шлёт малый LXMF (opportunistic direct через BLE).
+    // 3. node-A sends a small LXMF (opportunistic direct over BLE).
     let payload = b"hello over bluetooth".to_vec();
     cmd_tx
         .send(NodeCommand::SendLxmf {
@@ -158,8 +158,8 @@ async fn lxmf_over_ble_2node_mock_pair() {
         .await
         .unwrap();
 
-    // 4. node-B собрал LXMF байт-в-байт + verified (дренируем повторные
-    //    alice-announce, идущие каждую 1s).
+    // 4. node-B assembled the LXMF byte for byte + verified (drain the repeated
+    //    alice announces, which come every 1s).
     let (content, verified) = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match b_rx.recv().await {

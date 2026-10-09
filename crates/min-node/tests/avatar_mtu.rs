@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Единица 16: геометрия одного пакета для микро-аватара.
+//! Unit 16: the geometry of one packet for a micro-avatar.
 //!
-//! Потолок `min_lxmf::MAX_AVATAR_BYTES` выбран не на глаз, а из бюджета
-//! SINGLE-пакета: аватар обязан уехать ОДНИМ opportunistic-пакетом, потому
-//! что Resource-путь (многопакетная передача) в v1 ещё не построен. Этот
-//! тест — сторож числа: подвинется MTU, шапка LXMF или потолок — тест
-//! покраснеет, а не разъедется молча.
+//! The ceiling `min_lxmf::MAX_AVATAR_BYTES` was chosen not by eye but from the budget
+//! of a SINGLE packet: the avatar MUST go out as ONE opportunistic packet, because
+//! the Resource path (multi-packet transfer) is not built yet in v1. This
+//! test is a guard on the number: if the MTU, the LXMF header or the ceiling moves, the test
+//! turns red instead of drifting silently.
 
 use min_identity::PrivateIdentity;
 use min_lxmf::MAX_AVATAR_BYTES;
@@ -27,14 +27,14 @@ fn avatar_at_the_cap_fits_a_single_packet() {
     );
 }
 
-/// Прибор проверен на различение: аватар вдвое больше потолка бюджет ПРОБИВАЕТ.
-/// Без этой руки первый assert доказывал бы лишь то, что число маленькое.
+/// The instrument is checked for discrimination: an avatar twice the ceiling DOES break the budget.
+/// Without this arm, the first assert would prove only that the number is small.
 #[test]
 fn twice_the_cap_would_not_fit() {
     let alice = PrivateIdentity::generate();
     let too_big = vec![0xABu8; MAX_AVATAR_BYTES * 2];
-    // Билдер такой аватар на провод не выпишет (кап на кодировании), поэтому
-    // меряем «сколько бы вышло»: тот же пакет + недостающие байты.
+    // The builder will not write such an avatar onto the wire (a cap on encoding), so we
+    // measure "how much it would be": the same packet + the missing bytes.
     let wire = min_lxmf::build_avatar(&alice, DEST, 1.0, &too_big);
     let hypothetical = wire.len() + too_big.len();
     assert!(
