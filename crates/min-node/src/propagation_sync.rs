@@ -75,8 +75,8 @@ pub const TRANSIENT_ID_LEN: usize = 16;
 /// already correct, and it would show up as a vanished queue.
 const _: () = assert!(
     TRANSIENT_ID_LEN == min_store::TRANSIENT_ID_LEN_AT_MIGRATION_0026,
-    "ширина transient_id изменилась: `0026_propagation_transient_id_cutover.sql` написан \
-     под старую и удалит корректные строки — добавьте новую миграцию-cutover"
+    "transient_id width changed: `0026_propagation_transient_id_cutover.sql` was written for the \
+        old one and will delete correct rows — add a new cutover migration"
 );
 
 /// Payload version. Not a flag: a change of the field set changes the length, and parsing
@@ -699,7 +699,7 @@ mod tests {
             - min_packet::mtu::AEAD_WIRE_OVERHEAD;
         assert!(
             wire.len() <= budget,
-            "полный список {} Б не влезает в бюджет пакета {budget} Б",
+            "full list {} B does not fit the packet budget {budget} B",
             wire.len()
         );
     }
@@ -720,7 +720,7 @@ mod tests {
             - min_packet::mtu::AEAD_WIRE_OVERHEAD;
         assert!(
             wire.len() <= budget,
-            "полный want {} Б не влезает в бюджет пакета {budget} Б",
+            "full want {} B does not fit the packet budget {budget} B",
             wire.len()
         );
     }

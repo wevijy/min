@@ -603,7 +603,7 @@ mod tests {
         v1.extend_from_slice(&rec.content);
 
         let back = SpoolRecord::decode(&v1).unwrap();
-        assert_eq!(back, rec, "v1 декодится как v2 с image/file=None");
+        assert_eq!(back, rec, "v1 decodes as v2 with image/file=None");
     }
 
     #[test]

@@ -468,9 +468,9 @@ mod tests {
         assert_eq!(
             p.name.len(),
             MAX_NAME_BYTES,
-            "имя обязано быть под потолком"
+            "the name must be under the ceiling"
         );
-        assert_eq!(p.status.len(), MAX_STATUS_BYTES, "статус — тоже");
+        assert_eq!(p.status.len(), MAX_STATUS_BYTES, "the status too");
     }
 
     /// The same ceiling on the v1 branch: the class is common, there are two sites.
@@ -508,7 +508,7 @@ mod tests {
         assert!(p.name.len() <= MAX_NAME_BYTES);
         assert!(
             !p.name.contains('\u{FFFD}'),
-            "обрезка порвала символ пополам: {:?}",
+            "truncation split a character in half: {:?}",
             p.name
         );
         assert!(p.name.chars().all(|c| c == 'я'));
@@ -518,8 +518,15 @@ mod tests {
     fn legacy_fallback_name_is_capped_at_max_name_bytes() {
         let legacy = "я".repeat(200); // 400 B of raw UTF-8 without a tag
         let dec = decode(legacy.as_bytes());
-        assert_eq!(dec.name.len(), 128, "ровно потолок: 64 символа по 2 байта");
-        assert!(!dec.name.contains('\u{FFFD}'), "обрезка не рвёт UTF-8");
+        assert_eq!(
+            dec.name.len(),
+            128,
+            "exactly the ceiling: 64 characters of 2 bytes each"
+        );
+        assert!(
+            !dec.name.contains('\u{FFFD}'),
+            "truncation does not split UTF-8"
+        );
         assert!(legacy.starts_with(&dec.name));
         assert_eq!(dec.status, "");
     }
@@ -559,7 +566,7 @@ mod tests {
         assert_eq!(
             min_packet::announce::MIN_ANNOUNCE_LEN_HEADER1 + 12,
             187,
-            "потолок обязан быть заведомо выше того, что мы шлём"
+            "the ceiling must be clearly above what we send"
         );
 
         // A trap for the future: with a pre-key the profile does NOT fit the receive ceiling
@@ -585,8 +592,8 @@ mod tests {
         let wire = min_packet::AnnouncePacket::build(&me, &dest, [0x11; 10], &app_data).to_bytes();
         assert!(
             min_packet::mtu::ensure_relayable(&wire).is_ok(),
-            "визитка максимального профиля — {} Б при бюджете {} Б: мы способны \
-             выпустить announce, который сами же не переретранслируем",
+            "the maximum-profile card is {} B against a budget of {} B: we are able to emit an \
+                announce that we ourselves would not re-relay",
             wire.len(),
             min_packet::mtu::ORIGINATOR_WIRE_MAX,
         );

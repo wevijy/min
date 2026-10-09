@@ -568,7 +568,7 @@ impl PqLinkState {
             Ok(GuardOutcome::Complete(b)) => b,
             Ok(GuardOutcome::Pending) => return PqDispatch::Pending,
             Err(e) => {
-                tracing::trace!(error = %e, ?from, "preauth guard отверг фрагмент");
+                tracing::trace!(error = %e, ?from, "preauth guard rejected a fragment");
                 return PqDispatch::GuardRejected;
             }
         };
@@ -578,11 +578,11 @@ impl PqLinkState {
         // LinkRequest+Single, LP = Proof+Link (both from_bytes validate the flags).
         if let Ok(lr) = LinkRequest::from_bytes(&bytes) {
             if lr.initiator_mlkem_ek.is_none() {
-                tracing::debug!(?from, "PQ pre-Link LR без ML-KEM EK — fail-closed");
+                tracing::debug!(?from, "PQ pre-Link LR without ML-KEM EK — fail-closed");
                 return PqDispatch::Pending;
             }
             if !is_for_me(&lr) {
-                tracing::debug!(?from, "PQ LR не к нашему destination — игнор");
+                tracing::debug!(?from, "PQ LR not to our destination — ignored");
                 return PqDispatch::Pending;
             }
             if !self.responder_enabled {
@@ -595,7 +595,10 @@ impl PqLinkState {
             // a source that the attacker chooses itself on the UDP leg. The gate
             // sits between `is_for_me` and this work.
             if !self.charge_respond_budget(now) {
-                tracing::debug!(?from, "PQ LR: бюджет pre-auth ответов в окне исчерпан");
+                tracing::debug!(
+                    ?from,
+                    "PQ LR: pre-auth response budget exhausted in the window"
+                );
                 return PqDispatch::RespondBudgetExhausted;
             }
             let Some((lp, base)) = respond_pq_link(&lr, me) else {
@@ -620,7 +623,7 @@ impl PqLinkState {
 
         if let Ok(lp) = LinkProof::from_bytes(&bytes) {
             let Some(pending) = self.initiated.remove(&lp.link_id) else {
-                tracing::debug!(?from, "PQ LP без матчинг pending — игнор");
+                tracing::debug!(?from, "PQ LP without a matching pending — ignored");
                 return PqDispatch::Pending;
             };
             let dest_hash = pending.dest_hash;
@@ -631,7 +634,7 @@ impl PqLinkState {
                 .remove(&link_id)
                 .map(|t| now.saturating_duration_since(t).as_secs_f64());
             let Some(base) = finish_pq_link(pending, &lp) else {
-                tracing::debug!(?from, "finish_pq_link отверг LP (verify/CT)");
+                tracing::debug!(?from, "finish_pq_link rejected LP (verify/CT)");
                 return PqDispatch::Pending;
             };
             return PqDispatch::FinishAndEstablish {
@@ -642,7 +645,11 @@ impl PqLinkState {
             };
         }
 
-        tracing::trace!(?from, len = bytes.len(), "reassembled пакет не LR и не LP");
+        tracing::trace!(
+            ?from,
+            len = bytes.len(),
+            "reassembled packet is neither LR nor LP"
+        );
         PqDispatch::Pending
     }
 }
@@ -665,11 +672,7 @@ mod tests {
 
         let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
         let init_base = finish_pq_link(built.pending, &lp).expect("finish");
-        assert_eq!(
-            &init_base[..],
-            &resp_base[..],
-            "session-base должен совпасть"
-        );
+        assert_eq!(&init_base[..], &resp_base[..], "session-base must match");
     }
 
     /// Signature over the CT: a tampered CT ⇒ the initiator's verify fails ⇒ None.
@@ -724,11 +727,12 @@ mod tests {
         let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
         assert!(
             lp.responder_mldsa_sig.is_some(),
-            "предпосылка теста: LP несёт ML-DSA-подпись, сверять её не с чем"
+            "test precondition: LP carries an ML-DSA signature, there is nothing to check it \
+                against"
         );
         assert!(
             finish_pq_link(built.pending, &lp).is_none(),
-            "Link открылся на одном Ed25519 — гибрид требует обеих половин"
+            "the Link opened on Ed25519 alone — the hybrid requires both halves"
         );
     }
 
@@ -756,12 +760,12 @@ mod tests {
         assert_eq!(
             st.initiated.len(),
             MAX_INITIATED_LINKS,
-            "{ATTEMPTS} инициаций без единого LP оставили таблицу без потолка"
+            "{ATTEMPTS} initiations without a single LP left the table without a ceiling"
         );
         assert_eq!(
             st.sent_at.len(),
             st.initiated.len(),
-            "sent_at обязан ходить с initiated в паре — иначе TTL мерит не то"
+            "sent_at must go together with initiated — otherwise TTL measures the wrong thing"
         );
     }
 
@@ -781,7 +785,7 @@ mod tests {
             [0x77; 16],
             now,
         );
-        assert_eq!(st.initiated.len(), 1, "первая инициация записана");
+        assert_eq!(st.initiated.len(), 1, "first initiation recorded");
         let later = now + PQ_INITIATED_TTL + std::time::Duration::from_secs(1);
         st.initiate(
             [0x22; ADDRESS_LEN],
@@ -793,7 +797,7 @@ mod tests {
         assert_eq!(
             st.initiated.len(),
             1,
-            "протухшая инициация осталась жить рядом со свежей"
+            "the stale initiation survived alongside the fresh one"
         );
     }
 
@@ -885,7 +889,10 @@ mod tests {
             hs_id,
             now,
         );
-        assert!(init.framed_fragments.len() >= 4, "PQ-LR > MTU ⇒ ≥4 фрага");
+        assert!(
+            init.framed_fragments.len() >= 4,
+            "PQ-LR > MTU ⇒ ≥4 fragments"
+        );
         // the marker is present on every fragment.
         assert!(init
             .framed_fragments
@@ -908,13 +915,14 @@ mod tests {
                     resp_out = Some((link_id, base, framed_lp_fragments));
                 }
                 PqDispatch::Pending => {}
-                PqDispatch::GuardRejected => panic!("guard отверг собственный LR-фрагмент"),
-                PqDispatch::RespondBudgetExhausted => panic!("бюджет ответов не мог кончиться"),
-                PqDispatch::FinishAndEstablish { .. } => panic!("responder не finish'ит"),
+                PqDispatch::GuardRejected => panic!("guard rejected its own LR fragment"),
+                PqDispatch::RespondBudgetExhausted => panic!("response budget cannot run out"),
+                PqDispatch::FinishAndEstablish { .. } => panic!("responder does not finish"),
                 PqDispatch::ResponderDisabled => panic!("the responder is enabled here"),
             }
         }
-        let (resp_link_id, resp_base, lp_frags) = resp_out.expect("responder собрал LR + ответил");
+        let (resp_link_id, resp_base, lp_frags) =
+            resp_out.expect("responder assembled LR + replied");
 
         // The initiator reassembles the LP → finish.
         let mut init_out = None;
@@ -930,20 +938,20 @@ mod tests {
                 } => {
                     assert_eq!(link_id, init.expected_link_id);
                     assert_eq!(dest_hash, dest);
-                    assert!(rtt.is_some(), "RTT измерен (initiate записал sent_at)");
+                    assert!(rtt.is_some(), "RTT measured (initiate recorded sent_at)");
                     init_out = Some((link_id, base));
                 }
                 PqDispatch::Pending => {}
-                PqDispatch::GuardRejected => panic!("guard отверг собственный LP-фрагмент"),
-                PqDispatch::RespondBudgetExhausted => panic!("initiator не тратит бюджет ответов"),
-                PqDispatch::RespondAndEstablish { .. } => panic!("initiator не respond'ит"),
-                PqDispatch::ResponderDisabled => panic!("initiator не respond'ит"),
+                PqDispatch::GuardRejected => panic!("guard rejected its own LP fragment"),
+                PqDispatch::RespondBudgetExhausted => panic!("initiator spends no response budget"),
+                PqDispatch::RespondAndEstablish { .. } => panic!("initiator does not respond"),
+                PqDispatch::ResponderDisabled => panic!("initiator does not respond"),
             }
         }
-        let (init_link_id, init_base) = init_out.expect("initiator собрал LP + finish'нул");
+        let (init_link_id, init_base) = init_out.expect("initiator assembled LP + finished");
 
-        assert_eq!(init_link_id, resp_link_id, "link_id совпадает");
-        assert_eq!(&init_base[..], &resp_base[..], "session-base идентичен");
+        assert_eq!(init_link_id, resp_link_id, "link_id matches");
+        assert_eq!(&init_base[..], &resp_base[..], "session-base is identical");
     }
 
     /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: within the window, the
@@ -1018,24 +1026,25 @@ mod tests {
                     reached_gate += 1;
                 }
                 other => panic!(
-                    "LR #{i} не дошёл до гейта: {}",
+                    "LR #{i} did not reach the gate: {}",
                     match other {
-                        PqDispatch::Pending => "Pending (LR не собрался)",
-                        PqDispatch::GuardRejected => "GuardRejected (сцена задевает DoS-guard)",
-                        _ => "FinishAndEstablish (не тот конец)",
+                        PqDispatch::Pending => "Pending (LR not assembled)",
+                        PqDispatch::GuardRejected =>
+                            "GuardRejected (the scene touches the DoS guard)",
+                        _ => "FinishAndEstablish (wrong end)",
                     }
                 ),
             }
         }
         assert_eq!(
             reached_gate, total,
-            "справка об исполнении: все поданные LR обязаны дойти до гейта"
+            "execution proof: all submitted LRs must reach the gate"
         );
         assert_eq!(
             answered, PQ_RESPOND_BUDGET_PER_WINDOW,
-            "ответов ровно на бюджет окна"
+            "responses exactly at the window budget"
         );
-        assert_eq!(refused, EXTRA, "остальные LR остались без PQ-ответа");
+        assert_eq!(refused, EXTRA, "the remaining LRs got no PQ response");
 
         // The window rolls: beyond its edge the budget is full again.
         let after = t0 + PQ_RESPOND_WINDOW + std::time::Duration::from_millis(1);
@@ -1050,8 +1059,8 @@ mod tests {
         );
         assert!(
             matches!(outcome, PqDispatch::RespondAndEstablish { .. }),
-            "за границей окна responder обязан отвечать снова — \
-             иначе бюджет был бы не потолком ставки, а обрывом связи"
+            "beyond the window the responder must answer again — otherwise the budget would be a \
+                connection cut-off instead of a rate ceiling"
         );
     }
 
@@ -1072,17 +1081,18 @@ mod tests {
         );
         assert!(
             built.lr.initiator_mlkem_ek.is_some(),
-            "restore-LR несёт ML-KEM EK"
+            "restore-LR carries ML-KEM EK"
         );
         let marker = built
             .lr
             .restore_marker
-            .expect("restore-marker должен попасть на wire");
+            .expect("restore-marker must reach the wire");
         assert_eq!(marker.epoch, 7);
         assert_eq!(
             marker.blinded,
             blind_restore_fingerprint(&[0x99u8; 16], &marker.salt),
-            "blinded = SHA-256(fingerprint‖salt)[:16] над правильным fingerprint'ом и salt'ом с wire"
+            "blinded = SHA-256(fingerprint‖salt)[:16] over the correct fingerprint and salt from \
+                the wire"
         );
         // A full handshake over the restore LR ⇒ a symmetric base.
         let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
@@ -1107,7 +1117,7 @@ mod tests {
         let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
         assert!(
             finish_pq_link(built.pending, &lp).is_none(),
-            "Ed25519 ok, но bound ML-DSA ≠ подписавший ⇒ reject"
+            "Ed25519 ok, but bound ML-DSA ≠ signer ⇒ reject"
         );
     }
 

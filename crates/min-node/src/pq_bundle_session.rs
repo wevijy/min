@@ -911,13 +911,13 @@ pub fn part_b_ceiling(now_secs: u64) -> u64 {
 
 #[derive(Debug, Error)]
 pub enum BundleBindError {
-    #[error("бандл не разобран: {0}")]
+    #[error("bundle not parsed: {0}")]
     Parse(PqBundleError),
     /// The peer's core keys are unknown — there is nothing to check the bundle against. This
     /// must not happen: the request is sent to an address about which we know something.
-    #[error("core-ключи пира {peer} неизвестны — проверить бандл не против чего")]
+    #[error("core keys of peer {peer} unknown — nothing to check the bundle against")]
     UnknownPeer { peer: String },
-    #[error("бандл отвергнут: {0}")]
+    #[error("bundle rejected: {0}")]
     Verify(PqBundleError),
     /// TASK-170 §3.0 future ceiling: no honest slot is valid this far ahead.
     #[error("part B valid until {valid_until}, past the future ceiling {ceiling}")]
@@ -926,7 +926,7 @@ pub enum BundleBindError {
     /// is older than the held one.
     #[error("part B valid until {got} rolls back the held {held}")]
     Rollback { held: u64, got: u64 },
-    #[error("persist не удался: {0}")]
+    #[error("persist failed: {0}")]
     Store(String),
 }
 
@@ -969,13 +969,13 @@ pub struct IntroCardBound {
 
 #[derive(Debug, Error)]
 pub enum IntroCardError {
-    #[error("визитка не разобрана: {0}")]
+    #[error("card not parsed: {0}")]
     Malformed(String),
     /// The core keys in the card do not match its own address. The only thing that
     /// makes the card self-verifying: the keys cannot be replaced while keeping the address.
-    #[error("визитка отвергнута: {0}")]
+    #[error("card rejected: {0}")]
     Verify(PqBundleError),
-    #[error("persist не удался: {0}")]
+    #[error("persist failed: {0}")]
     Store(String),
     /// `ONBOARD-1`: the card's pre-key is older than `valid_until + PREKEY_GRACE_SECS` —
     /// the epoch it is signed with has already left the peer's grace window
@@ -986,7 +986,7 @@ pub enum IntroCardError {
     /// a fresh one in the announce": a silent write of a dead key would lead to
     /// "sent — not delivered", indistinguishable from a hang.
     #[error(
-        "визитка отвергнута: пре-ключ протух {valid_until}+{grace} < {now} — нужна свежая ссылка"
+        "card rejected: pre-key expired {valid_until}+{grace} < {now} — a fresh link is needed"
     )]
     Expired {
         valid_until: u64,
@@ -1185,11 +1185,11 @@ mod tests {
 
         assert!(
             !pull.expired(t0 + PQ_BUNDLE_PULL_TTL - Duration::from_secs(1)),
-            "до конца окна тишины попытка жива"
+            "before the end of the silence window the attempt is alive"
         );
         assert!(
             pull.expired(t0 + PQ_BUNDLE_PULL_TTL),
-            "полное окно тишины — мертва"
+            "the full silence window — dead"
         );
 
         // Bytes flowed at the 25th second ⇒ at the 50th the attempt is alive, although by the old
@@ -1197,14 +1197,14 @@ mod tests {
         pull.note_progress(t0 + Duration::from_secs(25));
         assert!(
             !pull.expired(t0 + Duration::from_secs(50)),
-            "передача с прогрессом переживает прежнюю стену TTL"
+            "a transfer with progress survives the previous TTL wall"
         );
 
         // …but not forever: progress 5 s before the ceiling does not cancel it.
         pull.note_progress(t0 + PQ_BUNDLE_PULL_HARD_TTL - Duration::from_secs(5));
         assert!(
             pull.expired(t0 + PQ_BUNDLE_PULL_HARD_TTL),
-            "жёсткий потолок кончает попытку даже при свежем прогрессе"
+            "the hard ceiling ends the attempt even with fresh progress"
         );
     }
 
@@ -1531,16 +1531,16 @@ mod tests {
             &store,
             9_000,
         )
-        .expect_err("бандл атакующего не должен привязаться к адресу жертвы");
+        .expect_err("the attacker's bundle must not bind to the victim's address");
         assert!(
             matches!(err, BundleBindError::Verify(PqBundleError::AddressMismatch)),
-            "ожидался отказ по адресной привязке, получено: {err}"
+            "expected a refusal by address binding, got: {err}"
         );
 
         let row = store.known_dest_get(victim.dest.hash).unwrap().unwrap();
         assert!(
             !row.is_pq_bound(),
-            "отвергнутый бандл не должен попасть в store"
+            "a rejected bundle must not reach the store"
         );
         assert!(row.prekey.is_none());
         assert!(!table.get(&victim.dest.hash).unwrap().is_pq_bound());
@@ -1554,7 +1554,7 @@ mod tests {
         let mut table = PathTable::new();
         let p = peer();
         let err = bind_verified_part_a(&p.part_a_wire(), p.dest.hash, &mut table, &store, 9_000)
-            .expect_err("без core-ключей проверка невозможна");
+            .expect_err("without core keys verification is impossible");
         assert!(matches!(err, BundleBindError::UnknownPeer { .. }));
         assert!(store.known_dest_get(p.dest.hash).unwrap().is_none());
     }
@@ -1757,7 +1757,7 @@ mod tests {
             PqReadiness::NeedsBundle(core) => {
                 assert_eq!(core.to_bytes(), p.core().to_bytes());
             }
-            _ => panic!("core-only запись обязана требовать бандл"),
+            _ => panic!("a core-only record must require a bundle"),
         }
     }
 
@@ -1782,7 +1782,7 @@ mod tests {
 
         match pq_readiness(&p.dest.hash, &table, &store) {
             PqReadiness::Bound(id) => assert_eq!(id.hash(), p.dest.identity_hash),
-            _ => panic!("после привязки бандл больше не нужен"),
+            _ => panic!("after binding the bundle is no longer needed"),
         }
     }
 
@@ -2293,7 +2293,7 @@ mod tests {
         for cut in 0..card.len() {
             assert!(
                 bind_verified_intro_card(&card[..cut], &store, 9_000).is_err(),
-                "префикс длины {cut} принят как целая визитка"
+                "length prefix {cut} accepted as a whole card"
             );
         }
         assert!(bind_verified_intro_card(&card, &store, 9_000).is_ok());
@@ -2373,14 +2373,14 @@ mod tests {
 
         let now_ms = (dead_since() as i64 + 1) * 1000;
         let err = bind_verified_intro_card(&card, &store, now_ms)
-            .expect_err("визитка с мёртвым пре-ключом не должна приниматься");
+            .expect_err("a card with a dead pre-key must not be accepted");
         assert!(
             matches!(err, IntroCardError::Expired { valid_until, .. } if valid_until == p.spk.valid_until),
-            "ожидался Expired с валидным полем valid_until, получено: {err}"
+            "expected Expired with a valid valid_until field, got: {err}"
         );
         assert!(
             store.known_dest_get(p.dest.hash).unwrap().is_none(),
-            "отвергнутая по протуханию визитка не должна попасть в store"
+            "a card rejected for expiry must not reach the store"
         );
     }
 
@@ -2395,7 +2395,7 @@ mod tests {
 
         let now_ms = dead_since() as i64 * 1000;
         let bound = bind_verified_intro_card(&card, &store, now_ms)
-            .expect("на границе grace-окна пре-ключ ещё живой");
+            .expect("at the grace-window boundary the pre-key is still alive");
         assert_eq!(bound.dest_hash, p.dest.hash);
         assert!(store.known_dest_get(p.dest.hash).unwrap().is_some());
     }

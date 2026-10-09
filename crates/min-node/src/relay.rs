@@ -748,7 +748,7 @@ pub fn prepare_relayed_data(
         tracing::debug!(
             len,
             max = min_packet::mtu::RELAYED_WIRE_MAX,
-            "RELAY-OVERSIZE: негабаритный Data дропнут на релее"
+            "RELAY-OVERSIZE: oversized Data dropped at the relay"
         );
         return None;
     }
@@ -1480,7 +1480,7 @@ mod tests {
             }
             assert!(
                 c.len() <= cap,
-                "карта переросла потолок на итерации {i}: {}",
+                "the map outgrew the ceiling at iteration {i}: {}",
                 c.len()
             );
         }
@@ -1488,9 +1488,9 @@ mod tests {
         // so the cap was exercised by a thousand attempts, not zero.
         assert_eq!(
             accepted, 1000,
-            "все ключи уникальны — каждый прошёл вставку"
+            "all keys are unique — each passed insertion"
         );
-        assert_eq!(c.len(), cap, "карта стоит ровно на потолке");
+        assert_eq!(c.len(), cap, "the map stands exactly at the ceiling");
     }
 
     /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: expiry is read from the record itself,
@@ -1507,11 +1507,11 @@ mod tests {
         // one second here would measure not the dedup but that very rule.
         assert!(
             !d.try_record([1; 16], 3, t0 + Duration::from_millis(100)),
-            "внутри TTL и внутри зазора — дубликат"
+            "within TTL and within the gap — duplicate"
         );
         assert!(
             d.try_record([1; 16], 3, t0 + Duration::from_secs(11)),
-            "за TTL запись обязана читаться как новая, без явного gc"
+            "past TTL the record must read as new, without an explicit gc"
         );
     }
 
@@ -1522,7 +1522,7 @@ mod tests {
         for i in 0..(REVERSE_PATH_CAP as u32 + 500) {
             let mut key = [0u8; 16];
             key[..4].copy_from_slice(&i.to_be_bytes());
-            assert!(d.try_record(key, 1, t0), "ключ {i} уникален");
+            assert!(d.try_record(key, 1, t0), "key {i} is unique");
             assert!(d.len() <= REVERSE_PATH_CAP);
         }
         assert_eq!(d.len(), REVERSE_PATH_CAP);
@@ -1544,17 +1544,17 @@ mod tests {
     fn oversize_is_seen_exactly_at_the_budget_edge() {
         let our = [1; ADDRESS_LEN];
         let base = prepare_relayed_data(&data_with_token(0), our)
-            .expect("пустой пакет обязан пройти")
+            .expect("an empty packet must pass")
             .wire_len();
         let room = min_packet::mtu::RELAYED_WIRE_MAX - base;
 
         let exact = prepare_relayed_data(&data_with_token(room), our)
-            .expect("кадр ровно по бюджету проходит");
+            .expect("a frame exactly at budget passes");
         assert_eq!(exact.wire_len(), min_packet::mtu::RELAYED_WIRE_MAX);
         assert_eq!(
             oversize_for_relay(&exact),
             None,
-            "ровно по бюджету — не негабарит"
+            "exactly at budget — not oversized"
         );
 
         // One byte over budget, `prepare_relayed_data` now drops the frame
@@ -1568,11 +1568,11 @@ mod tests {
         assert_eq!(
             oversize_for_relay(&over),
             Some(min_packet::mtu::RELAYED_WIRE_MAX + 1),
-            "на байт больше бюджета — негабарит, и длина названа"
+            "one byte over budget — oversized, and the length is named"
         );
         assert!(
             prepare_relayed_data(&data_with_token(room + 1), our).is_none(),
-            "негабарит теперь дропается на релее"
+            "oversized is now dropped at the relay"
         );
     }
 
@@ -1597,8 +1597,8 @@ mod tests {
         let welcome_sized = data_with_token(4040);
         assert!(
             prepare_relayed_data(&welcome_sized, our).is_none(),
-            "негабарит дропается: легитимный трафик такой длины релеем больше \
-             не проносится сырым"
+            "oversized is dropped: legitimate traffic of that length is no longer carried raw by \
+                the relay"
         );
         // 64 KiB — beyond any legitimate frame. Also dropped.
         assert!(prepare_relayed_data(&data_with_token(64 * 1024), our).is_none());
@@ -1626,7 +1626,7 @@ mod tests {
     fn packet_dedup_kills_loop_copy_but_passes_retransmit() {
         let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
         let t0 = Instant::now();
-        assert!(d.try_record([7; 16], 0, t0), "первая копия релеится");
+        assert!(d.try_record([7; 16], 0, t0), "the first copy is relayed");
 
         // The copy came back around the loop: more hops. The LR window (500 ms) would have
         // let it through — exactly this gap produced the storm. The hops rule suppresses
@@ -1639,7 +1639,7 @@ mod tests {
         // the delivery retry.
         assert!(
             d.try_record([7; 16], 0, t0 + Duration::from_secs(1)),
-            "ретрансмит на том же расстоянии обязан пройти"
+            "a retransmit at the same distance must pass"
         );
     }
 
@@ -1736,7 +1736,7 @@ mod tests {
         )));
         assert!(
             is_send(&relay_announce(&second, [1; ADDRESS_LEN], None, &mut d, t0)),
-            "новая визитка того же автора — не дубль"
+            "a new card from the same author is not a duplicate"
         );
     }
 
@@ -1795,7 +1795,10 @@ mod tests {
         let mut forged = AnnouncePacket::build(&attacker, &victim_dest, [3u8; 10], b"");
         forged.destination_hash = victim_dest.hash;
         forged.name_hash = victim_dest.name_hash;
-        assert!(forged.verify(None).is_ok(), "подпись подделки валидна");
+        assert!(
+            forged.verify(None).is_ok(),
+            "the forgery's signature is valid"
+        );
 
         let known = victim.mldsa_public_bytes();
         assert!(matches!(
@@ -1824,7 +1827,7 @@ mod tests {
             relay_announce(&broken, [1; ADDRESS_LEN], None, &mut d, t0),
             AnnounceRelay::Unverified(_)
         ));
-        assert!(d.is_empty(), "отвергнутая визитка не попала в таблицу");
+        assert!(d.is_empty(), "the rejected card did not reach the table");
         assert!(
             is_send(&relay_announce(
                 &genuine,
@@ -1833,7 +1836,7 @@ mod tests {
                 &mut d,
                 t0
             )),
-            "настоящая визитка обязана пройти после отвергнутой"
+            "the genuine card must pass after the rejected one"
         );
     }
 
@@ -1852,7 +1855,10 @@ mod tests {
         let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
         let t0 = Instant::now();
         assert!(d.try_record([1; 16], 0, t0));
-        assert!(d.try_record([2; 16], 0, t0), "другой пакет — не дубликат");
+        assert!(
+            d.try_record([2; 16], 0, t0),
+            "another packet is not a duplicate"
+        );
     }
 
     #[test]
@@ -1889,7 +1895,7 @@ mod tests {
         assert!(t.take(&[9; 16], t0).is_some());
         assert!(
             t.take(&[9; 16], t0).is_none(),
-            "одна проходка LR авторизует один возврат LP"
+            "one LR pass authorizes one LP return"
         );
     }
 
@@ -1918,7 +1924,7 @@ mod tests {
         assert_eq!(
             t.take(&[9; 16], t0 + Duration::from_secs(2)),
             Some("peer-B"),
-            "свежий обратный путь важнее старого"
+            "a fresh return path matters more than the old one"
         );
     }
 
@@ -1961,7 +1967,7 @@ mod tests {
         // The signature stays valid — the router's wire bytes do not touch the signed fields.
         let _ = parsed
             .verify(None)
-            .expect("подпись переживает релей: hops/transport_id в неё не входят");
+            .expect("the signature survives the relay: hops/transport_id are not part of it");
     }
 
     #[test]
@@ -2013,7 +2019,7 @@ mod tests {
         assert_eq!(
             min_packet::compute_link_id(&r),
             min_packet::compute_link_id(&lr),
-            "link_id не должен зависеть от hops"
+            "link_id must not depend on hops"
         );
     }
 
@@ -2028,8 +2034,16 @@ mod tests {
         let t0 = Instant::now();
         t.record(L1, LinkSide::Initiator, 10, t0);
         t.record(L1, LinkSide::Responder, 20, t0);
-        assert_eq!(t.next_hop(&L1, &10, t0), Some(20), "от инициатора — дальше");
-        assert_eq!(t.next_hop(&L1, &20, t0), Some(10), "обратно — к инициатору");
+        assert_eq!(
+            t.next_hop(&L1, &10, t0),
+            Some(20),
+            "from the initiator — onward"
+        );
+        assert_eq!(
+            t.next_hop(&L1, &20, t0),
+            Some(10),
+            "back — to the initiator"
+        );
     }
 
     /// We know only one side (the LP came back not through us) ⇒ there is no next_hop,
@@ -2087,11 +2101,7 @@ mod tests {
                 t0 + Duration::from_millis(i as u64),
             );
         }
-        assert!(
-            t.len() <= REVERSE_PATH_CAP,
-            "таблица выросла до {}",
-            t.len()
-        );
+        assert!(t.len() <= REVERSE_PATH_CAP, "the table grew to {}", t.len());
     }
 
     /// Topology changes — a repeated write of a side updates the neighbour, not
@@ -2161,7 +2171,7 @@ mod tests {
                     ),
                     LinkRequestRelay::Duplicate
                 ),
-                "копия по петле (hops={hops}) через {after}s обязана глохнуть"
+                "a copy looping (hops={hops}) must die out after {after}s"
             );
         }
     }
@@ -2213,8 +2223,8 @@ mod tests {
             &mut d,
             t0 + Duration::from_millis(20),
         ) {
-            LinkRequestRelay::Send { lr, .. } => assert_eq!(lr.hops, 1, "релей инкрементит hops"),
-            other => panic!("короткий путь обязан пройти, получено {other:?}"),
+            LinkRequestRelay::Send { lr, .. } => assert_eq!(lr.hops, 1, "relay increments hops"),
+            other => panic!("the short path must pass, got {other:?}"),
         }
     }
 
@@ -2235,7 +2245,7 @@ mod tests {
         assert_ne!(
             min_packet::compute_link_id(&first),
             min_packet::compute_link_id(&second),
-            "разные эфемерные ключи обязаны давать разный link_id"
+            "different ephemeral keys must give a different link_id"
         );
         assert!(matches!(
             relay_link_request(&second, &mut d, t0 + Duration::from_millis(10)),
@@ -2256,7 +2266,7 @@ mod tests {
                 let relayed = prepare_relayed_link_request(&lr).unwrap();
                 assert_eq!(link_id, min_packet::compute_link_id(&relayed));
             }
-            other => panic!("ожидался Send, получено {other:?}"),
+            other => panic!("expected Send, got {other:?}"),
         }
     }
 
@@ -2356,11 +2366,11 @@ mod tests {
 
         assert!(
             matches!(forged_out, ProofRelay::Unverified),
-            "подделка: {forged_out:?}"
+            "forgery: {forged_out:?}"
         );
         assert!(
             matches!(genuine_out, ProofRelay::Send { via: 7, .. }),
-            "настоящий Proof после подделки: {genuine_out:?}"
+            "genuine Proof after the forgery: {genuine_out:?}"
         );
     }
 
@@ -2375,11 +2385,11 @@ mod tests {
 
         match first {
             ProofRelay::Send { proof, via: 7 } => assert_eq!(proof.hops, genuine.hops + 1),
-            other => panic!("настоящий Proof: {other:?}"),
+            other => panic!("genuine Proof: {other:?}"),
         }
         assert!(
             matches!(second, ProofRelay::NoReversePath),
-            "дубль ответа: {second:?}"
+            "duplicate response: {second:?}"
         );
     }
 
@@ -2394,11 +2404,11 @@ mod tests {
 
         assert!(
             matches!(blind, ProofRelay::UnknownProver),
-            "без ключа: {blind:?}"
+            "without a key: {blind:?}"
         );
         assert!(
             matches!(seen, ProofRelay::Send { via: 7, .. }),
-            "ключ появился: {seen:?}"
+            "key appeared: {seen:?}"
         );
     }
 
@@ -2415,11 +2425,11 @@ mod tests {
 
         assert!(
             matches!(dropped, ProofRelay::HopLimit),
-            "исчерпанный счётчик: {dropped:?}"
+            "exhausted counter: {dropped:?}"
         );
         assert!(
             matches!(relayed, ProofRelay::Send { via: 7, .. }),
-            "настоящий Proof после исчерпанного: {relayed:?}"
+            "genuine Proof after exhaustion: {relayed:?}"
         );
     }
 
@@ -2536,7 +2546,7 @@ mod tests {
             relay_link_proof(&forged, peeked.as_ref(), Some(&responder.public())),
             LinkProofRelay::Unverified
         ));
-        assert_eq!(table.len(), 1, "подделка не потребляет запись");
+        assert_eq!(table.len(), 1, "a forgery does not consume the record");
 
         let genuine = genuine_classic_lp(&lr, &responder);
         let peeked = table.peek(&link_id, now).cloned();
@@ -2567,7 +2577,7 @@ mod tests {
         ));
         assert!(
             crate::link_initiator::complete_initiated_link(&built.pending, &lp).is_some(),
-            "конечная точка обязана принять тот же LP"
+            "the endpoint must accept the same LP"
         );
     }
 
@@ -2664,7 +2674,7 @@ mod tests {
     /// A table with the path to the announce's author, set up by the normal announce intake.
     fn table_with_path(announce: &AnnouncePacket) -> min_path::PathTable {
         let mut t = min_path::PathTable::new();
-        let pub_id = announce.verify(None).expect("тестовая визитка валидна");
+        let pub_id = announce.verify(None).expect("the test card is valid");
         t.record(announce, pub_id);
         t
     }
@@ -2681,13 +2691,16 @@ mod tests {
         let PathAnswer::Send(wire) =
             path_answer_from_table(&pr, table.get(&card.destination_hash), US)
         else {
-            panic!("путь известен ⇒ обязаны ответить");
+            panic!("path known ⇒ must answer");
         };
-        let answer = AnnouncePacket::from_bytes(&wire).expect("ответ парсится");
+        let answer = AnnouncePacket::from_bytes(&wire).expect("the response parses");
         assert_eq!(answer.destination_hash, card.destination_hash);
-        assert_eq!(answer.hops, 3, "ре-эмиссия = ещё один хоп");
+        assert_eq!(answer.hops, 3, "re-emission = one more hop");
         assert_eq!(answer.transport_id, Some(US));
-        assert_eq!(answer.signature, card.signature, "подпись авторская");
+        assert_eq!(
+            answer.signature, card.signature,
+            "the signature is the author's"
+        );
     }
 
     /// Non-looping: the answer must remain a VERIFIABLE announce. If the
@@ -2702,12 +2715,12 @@ mod tests {
         let PathAnswer::Send(wire) =
             path_answer_from_table(&pr, table.get(&card.destination_hash), US)
         else {
-            panic!("путь известен ⇒ обязаны ответить");
+            panic!("path known ⇒ must answer");
         };
-        let answer = AnnouncePacket::from_bytes(&wire).expect("ответ парсится");
+        let answer = AnnouncePacket::from_bytes(&wire).expect("the response parses");
         assert!(
             answer.verify(None).is_ok(),
-            "ре-эмитированная визитка обязана проходить verify"
+            "a re-emitted card must pass verify"
         );
     }
 
@@ -2791,7 +2804,7 @@ mod tests {
         let PathAnswer::Send(wire) =
             path_answer_from_table(&pr, table.get(&card.destination_hash), US)
         else {
-            panic!("путь известен");
+            panic!("path known");
         };
 
         // The neighbour has already seen this announce at a distance of 1 hop.
@@ -2805,14 +2818,17 @@ mod tests {
         ));
 
         let answer = AnnouncePacket::from_bytes(&wire).unwrap();
-        assert!(answer.is_path_response, "ответ обязан нести контекст 0x0B");
+        assert!(
+            answer.is_path_response,
+            "the response must carry context 0x0B"
+        );
         assert!(
             matches!(
                 relay_announce(&answer, [0x02; ADDRESS_LEN], None, &mut dedup, t0),
                 AnnounceRelay::PathResponse
             ),
-            "ответ из таблицы соседи ретранслировать не должны — и причина \
-             обязана быть названной, а не совпадением ключей дедупа"
+            "neighbours must not relay a response from the table — and the reason must be named, \
+                not a coincidence of dedup keys"
         );
     }
 
@@ -2824,7 +2840,7 @@ mod tests {
     #[test]
     fn marking_the_answer_breaks_the_free_dedup_suppression() {
         let card = fake_announce(1);
-        let relayed = prepare_relayed_announce(&card, US).expect("hops в пределах");
+        let relayed = prepare_relayed_announce(&card, US).expect("hops within bounds");
         let plain_key = min_packet::compute_packet_hash(&relayed.to_bytes()).unwrap();
 
         let mut marked = relayed.clone();
@@ -2833,8 +2849,8 @@ mod tests {
 
         assert_ne!(
             plain_key, marked_key,
-            "если ключи совпали — контекст в хеш не входит, и всё рассуждение \
-             про потерю бесплатного подавления неверно"
+            "if the keys matched — the context is not in the hash, and the whole reasoning about \
+                losing free suppression is wrong"
         );
 
         // And the direct consequence: a marked answer is NOT caught by dedup
@@ -2844,7 +2860,7 @@ mod tests {
         assert!(dedup.try_record(plain_key, card.hops, t0));
         assert!(
             dedup.try_record(marked_key, card.hops, t0),
-            "помеченный ответ для дедупа — НОВЫЙ пакет, то есть был бы отрелеен"
+            "a marked response for dedup is a NEW packet, i.e. it would be relayed"
         );
     }
 
@@ -2901,7 +2917,8 @@ mod tests {
         assert_eq!(
             (allowed, considered),
             (40, 40),
-            "детектор всплеска сработал на трафике ниже порога — это квота, а не детектор"
+            "the burst detector fired on traffic below the threshold — this is a quota, not a \
+                detector"
         );
         assert!(!l.is_limiting(&NEIGHBOUR_A));
     }
@@ -2915,7 +2932,7 @@ mod tests {
         assert_eq!(considered, 100);
         assert!(
             allowed < 5,
-            "всплеск 20 Гц пропустил {allowed} из {considered} запросов"
+            "a 20 Hz burst let through {allowed} of {considered} requests"
         );
         assert!(l.is_limiting(&NEIGHBOUR_A));
     }
@@ -2927,14 +2944,17 @@ mod tests {
         let mut l = PathRequestRelayLimiter::<u32>::new();
         let t0 = Instant::now();
         let (flood_allowed, _) = feed(&mut l, NEIGHBOUR_A, t0, 100, Duration::from_millis(50));
-        assert!(flood_allowed < 5, "сосед A не задушен, тест бессмыслен");
+        assert!(
+            flood_allowed < 5,
+            "neighbour A is not choked, the test is meaningless"
+        );
 
         // B sends rarely, interleaved in time with A's flow.
         let (allowed, considered) = feed(&mut l, NEIGHBOUR_B, t0, 5, Duration::from_secs(1));
         assert_eq!(
             (allowed, considered),
             (5, 5),
-            "легитимный сосед B потерял запросы из-за потока соседа A"
+            "legitimate neighbour B lost requests due to neighbour A's flood"
         );
     }
 
@@ -2985,7 +3005,7 @@ mod tests {
         assert_eq!(
             l.tracked_sources(),
             PATH_REQUEST_MAX_SOURCES,
-            "рассмотрено {over} соседей, потолок {PATH_REQUEST_MAX_SOURCES}"
+            "{over} neighbours considered, ceiling {PATH_REQUEST_MAX_SOURCES}"
         );
     }
 }

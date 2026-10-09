@@ -214,10 +214,10 @@ mod tests {
         let mut b = GlobalRxBudget::new(1000);
         assert!(b.can_admit(1000));
         b.apply_delta(600);
-        assert!(b.can_admit(400), "600 + 400 = 1000 = ровно на краю");
+        assert!(b.can_admit(400), "600 + 400 = 1000 = exactly at the edge");
         assert!(!b.can_admit(401), "600 + 401 > 1000");
         b.apply_delta(400);
-        assert!(!b.can_admit(1), "бюджет полон");
+        assert!(!b.can_admit(1), "budget full");
     }
 
     #[test]
@@ -234,10 +234,10 @@ mod tests {
     fn reconcile_flags_and_corrects_drift() {
         let mut b = GlobalRxBudget::new(1000);
         b.apply_delta(500);
-        assert!(!b.reconcile(500), "сошлось — drift не растёт");
+        assert!(!b.reconcile(500), "matched — drift does not grow");
         assert_eq!(b.drift(), 0);
-        assert!(b.reconcile(480), "разошлось на 20");
-        assert_eq!(b.level(), 480, "скорректирован к факту");
+        assert!(b.reconcile(480), "diverged by 20");
+        assert_eq!(b.level(), 480, "corrected to the fact");
         assert_eq!(b.drift(), 1);
     }
 
@@ -246,7 +246,7 @@ mod tests {
         // Counterfactual of the cumulative arm: refill_bps = 0 ⇒ pure occupancy.
         let mut b = GlobalRxBudget::new(1000); // rate lifted
         for _ in 0..100 {
-            assert!(b.can_admit(1000), "занятость свободна — пускает всегда");
+            assert!(b.can_admit(1000), "occupancy free — always admits");
             b.apply_delta(1000); // admission
             b.apply_delta(-1000); // assembly frees occupancy
         }
@@ -259,20 +259,21 @@ mod tests {
         // by assembly, but the rate tokens are not.
         let mut b = GlobalRxBudget::with_refill(2000, 100);
         b.refill(0.0);
-        assert!(b.can_admit(1000), "burst свободен");
+        assert!(b.can_admit(1000), "burst free");
         b.apply_delta(1000); // tokens 2000→1000, occupancy 1000
         b.apply_delta(-1000); // assembly: occupancy 0, tokens REMAINED 1000
-        assert_eq!(b.level(), 0, "занятость освобождена");
-        assert_eq!(b.tokens(), 1000.0, "но токены ставки не вернулись");
+        assert_eq!(b.level(), 0, "occupancy released");
+        assert_eq!(b.tokens(), 1000.0, "but rate tokens did not come back");
         b.refill(0.0); // no time has passed — does not refill
-        assert!(b.can_admit(1000), "второй ещё влезает (burst)");
+        assert!(b.can_admit(1000), "the second still fits (burst)");
         b.apply_delta(1000);
         b.apply_delta(-1000);
-        assert_eq!(b.tokens(), 0.0, "ведро пусто");
+        assert_eq!(b.tokens(), 0.0, "bucket empty");
         b.refill(0.0);
         assert!(
             !b.can_admit(1000),
-            "третий отказан ставкой, хотя занятость 0 — накопительная дыра закрыта"
+            "the third is refused by the rate even though occupancy is 0 — the accumulation hole \
+                is closed"
         );
     }
 
@@ -285,9 +286,9 @@ mod tests {
         assert_eq!(b.tokens(), 0.0);
         b.refill(5.0); // 5 s × 100 B/s = 500 tokens
         assert_eq!(b.tokens(), 500.0);
-        assert!(b.can_admit(500), "пополнилось ровно на 500");
-        assert!(!b.can_admit(501), "но не больше");
+        assert!(b.can_admit(500), "refilled by exactly 500");
+        assert!(!b.can_admit(501), "but no more");
         b.refill(1_000.0); // lots of time — but not above cap (burst)
-        assert_eq!(b.tokens(), 2000.0, "потолок ведра = cap");
+        assert_eq!(b.tokens(), 2000.0, "bucket ceiling = cap");
     }
 }

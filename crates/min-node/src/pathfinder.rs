@@ -174,7 +174,7 @@ pub(crate) async fn resolve_core_via_path_request(
                     tracing::debug!(
                         got = %hex::encode(announce.destination_hash),
                         want = %hex::encode(target_hash),
-                        "announce от другого destination, пропускаем",
+                        "announce from another destination, skipping",
                     );
                     continue;
                 }
@@ -191,7 +191,7 @@ pub(crate) async fn resolve_core_via_path_request(
                 return Ok(verified);
             }
             Some(other) => {
-                tracing::debug!(?other, "пакет не announce, пропускаем");
+                tracing::debug!(?other, "packet is not an announce, skipping");
             }
             None => {
                 return Err(PathfinderError::PathTimeout {

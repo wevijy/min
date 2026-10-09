@@ -248,7 +248,7 @@ mod envelope_stamp_tests {
             assert_ne!(
                 envelope_stamp_material(&tampered[..split]),
                 material,
-                "правка байта {pos} обязана менять материал работы"
+                "editing byte {pos} must change the work material"
             );
         }
     }
@@ -275,7 +275,7 @@ mod envelope_stamp_tests {
         assert!(!validate_envelope_stamp(&envelope, TEST_COST));
         assert!(
             !validate_envelope_stamp(&envelope, 0),
-            "даже при cost=0 отсутствующий штамп не считается валидным"
+            "even at cost=0 a missing stamp does not count as valid"
         );
     }
 
@@ -296,7 +296,7 @@ mod envelope_stamp_tests {
         assert_eq!(
             &envelope[envelope.len() - ENVELOPE_STAMP_LEN..],
             &[0u8; ENVELOPE_STAMP_LEN],
-            "счётчик стартует с нуля ⇒ первый кандидат нулевой"
+            "the counter starts at zero ⇒ the first candidate is zero"
         );
     }
 
@@ -305,7 +305,7 @@ mod envelope_stamp_tests {
     /// stamp_cost_price`. `#[ignore]`, because seconds in a regular test run are
     /// not a check but a tax.
     #[test]
-    #[ignore = "замер цены PoW, не проверка поведения"]
+    #[ignore = "PoW cost price measurement, not a behaviour check"]
     fn stamp_cost_price_measured() {
         for cost in [10u32, 13, 16] {
             let material = [0x5Au8; 32];

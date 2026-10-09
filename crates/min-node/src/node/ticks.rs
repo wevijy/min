@@ -599,7 +599,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
                     peer = %hex::encode(dest),
                     reason = why.as_str(),
                     queued = queue.len(),
-                    "офлайн-плечо не собрано — сообщение ждёт прямого пути",
+                    "offline leg not assembled — message waits for a direct path",
                 );
             }
             // `LINK-PQ-ALL-LEGS`: the delivery leg needs the whole `&mut state`
@@ -642,7 +642,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
                 debug!(
                     outbox_id = item.outbox_id,
                     peer = %hex::encode(dest),
-                    "MSGR-DELIVERY: establish не успел — сообщение остаётся в очереди",
+                    "MSGR-DELIVERY: establish did not finish in time — message stays queued",
                 );
             }
             state.store = store;
@@ -833,7 +833,7 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
         tracing::debug!(
             peer = %hex::encode(peer_hash),
             group = %hex::encode(&group_id),
-            "A5: повтор kp_req по pending-invite"
+            "A5: kp_req retry for a pending invite"
         );
     }
 }
@@ -892,7 +892,7 @@ pub(super) async fn on_path_retry<T: Transport>(
         let crate::relay::PathAnswer::Send(wire) = answer else {
             tracing::debug!(
                 target = %hex::encode(target),
-                "F15: за время grace отвечать стало нечем",
+                "F15: during grace there is nothing left to answer with",
             );
             continue;
         };
@@ -903,7 +903,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             }
             tracing::debug!(
                 target = %hex::encode(target),
-                "F15: ответ на path-request скушан rate-cap'ом",
+                "F15: the path-request response was eaten by the rate cap",
             );
             continue;
         }
@@ -912,7 +912,7 @@ pub(super) async fn on_path_retry<T: Transport>(
         tracing::debug!(
             target = %hex::encode(target),
             receivers = n,
-            "F15: ответили на чужой path-request из своей таблицы",
+            "F15: answered a foreign path-request from our own table",
         );
     }
 
@@ -993,7 +993,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             info!(
                 link_id = %hex::encode(link_id),
                 waited_s = st.response_wait.as_secs(),
-                "PKT-F10d G1: нода приняла Link, но на запрос не ответила"
+                "PKT-F10d G1: node accepted the Link but did not answer the request"
             );
             emit(
                 events_tx,
@@ -1249,7 +1249,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                 dest = %hex::encode(prl.peer_dest_hash),
                 waited_s = prl.lp_wait.as_secs(),
                 restore = prl.restore.is_some(),
-                "PKT-F16: окно ожидания LinkProof истекло"
+                "PKT-F16: LinkProof wait window expired"
             );
             if prl.restore.is_some() {
                 // A-S1 S3c: the restore-LR did not get an LP — the responder has no
@@ -1343,8 +1343,8 @@ pub(super) async fn on_path_retry<T: Transport>(
             crate::ratchet_session::ExpiredBy::StageExhausted => {
                 tracing::debug!(
                     dest = %hex::encode(dest_hash),
-                    "COLD-START: стадия handshake'а исчерпала \
-                     ретрансмиты — запись снята под новую попытку"
+                    "COLD-START: handshake stage exhausted its retransmits — record dropped for \
+                        a new attempt"
                 );
             }
         }
@@ -1477,7 +1477,7 @@ pub(super) async fn on_group_pending<T: Transport>(
             tracing::debug!(
                 cred = %hex::encode(&retry.target_cred),
                 group = %hex::encode(&retry.group_id),
-                "F6 S3 retry: no path для target — skip (next tick попробует ещё)",
+                "F6 S3 retry: no path for target — skip (the next tick will try again)",
             );
             continue;
         };
@@ -1613,7 +1613,7 @@ pub(super) async fn on_group_pending<T: Transport>(
     if dropped > 0 {
         tracing::debug!(
             dropped,
-            "GROUP-FS F6 S3: gc_expired_buffered дропнул stale ct'ы",
+            "GROUP-FS F6 S3: gc_expired_buffered dropped stale cts",
         );
     }
     // `WELCOME-DEDUP-GC-NEVER-CALLED`: the cleaner of the dedup window of
@@ -1624,7 +1624,7 @@ pub(super) async fn on_group_pending<T: Transport>(
     if dedup_dropped > 0 {
         tracing::debug!(
             dropped = dedup_dropped,
-            "GROUP-FS F6 S4: gc_expired_welcome_dedup дропнул stale-записи",
+            "GROUP-FS F6 S4: gc_expired_welcome_dedup dropped stale records",
         );
     }
     // `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: the same cleanup for unfinished
@@ -1634,7 +1634,7 @@ pub(super) async fn on_group_pending<T: Transport>(
     if frag_dropped > 0 {
         tracing::debug!(
             dropped = frag_dropped,
-            "GROUP-META-FRAG-BUFS-NEVER-EXPIRE: gc_expired_frag_bufs дропнул stale-нарезки",
+            "GROUP-META-FRAG-BUFS-NEVER-EXPIRE: gc_expired_frag_bufs dropped stale slices",
         );
     }
 }

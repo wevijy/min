@@ -64,7 +64,7 @@ pub fn build_ratchet_datapacket(
             body = plain.len(),
             len = e.len,
             budget = e.max,
-            "PKT-F12: secure-пакет за размерным бюджетом (накладные MLS-over-Link ≈206 Б)"
+            "PKT-F12: secure packet over the size budget (MLS-over-Link overhead ≈206 B)"
         );
     }
     wire
@@ -151,14 +151,15 @@ mod tests {
         let at_cap = vec![0x11u8; SECURE_RETRY_FRAME_MAX];
         let soft = build_ratchet_datapacket(&at_cap, &link_id, 0, 0, &key);
         let hard = build_ratchet_datapacket_checked(&at_cap, &link_id, 0, 0, &key)
-            .expect("кадр, который уже уезжал одним пакетом, обязан повториться так же");
+            .expect("a frame that already went out as one packet must be repeated the same way");
         // Byte-by-byte comparison is pointless — `seal_link` takes a random nonce;
         // what must match is the SHAPE: the same header and the same length.
-        assert_eq!(soft.len(), hard.len(), "две политики, один формат");
-        assert_eq!(soft[..19], hard[..19], "заголовок Link-пакета тот же");
+        assert_eq!(soft.len(), hard.len(), "two policies, one format");
+        assert_eq!(soft[..19], hard[..19], "the Link packet header is the same");
         assert!(
             mtu::ensure_relayable(&hard).is_err(),
-            "и он ШТАТНО за бюджетом MTU — иначе тест не про то, про что кажется"
+            "and it is NORMALLY over the MTU budget — otherwise the test is not about what it \
+                seems to be"
         );
 
         // Exactly the class of body for which `PKT-F12-mtu-policy` set up
@@ -169,7 +170,7 @@ mod tests {
                 assert_eq!(len, 200_000);
                 assert_eq!(max, SECURE_RETRY_FRAME_MAX);
             }
-            other => panic!("ожидался RetryFrameBelongsToResource, получено {other:?}"),
+            other => panic!("expected RetryFrameBelongsToResource, got {other:?}"),
         }
         assert!(
             build_ratchet_datapacket_checked(
@@ -180,7 +181,7 @@ mod tests {
                 &key
             )
             .is_err(),
-            "граница точная: один байт сверх потолка уже принадлежит Resource-пути"
+            "the boundary is exact: one byte over the ceiling already belongs to the Resource path"
         );
     }
 
@@ -204,7 +205,7 @@ mod tests {
 
         // The packet overhead does not depend on the text length.
         let empty_lxmf = min_lxmf::build_with_fields(&alice, bob_dest.hash, 1.0, b"", None, None);
-        assert_eq!(empty_lxmf.len(), 127, "пустое LXMF-тело");
+        assert_eq!(empty_lxmf.len(), 127, "empty LXMF body");
         assert_eq!(
             build(b"").len() - empty_lxmf.len(),
             mtu::HEADER_MINSIZE_SINGLE + mtu::SINGLE_ENVELOPE_OVERHEAD,

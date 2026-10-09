@@ -57,7 +57,7 @@ pub fn apply_incoming_roster_join(
     if !roster_invite::verify_invite_sig(me, &row.name, row.policy, row.created_at_ms, invite_sig) {
         warn!(
             roster = %roster_id_hex,
-            "rost_join: подпись инвайта не сошлась — drop",
+            "rost_join: invite signature mismatch — drop",
         );
         return None;
     }
@@ -70,7 +70,7 @@ pub fn apply_incoming_roster_join(
         Ok(None) => {
             warn!(
                 source = %hex::encode(source_hash),
-                "rost_join: отправитель неизвестен path-снимку — drop",
+                "rost_join: sender unknown to the path snapshot — drop",
             );
             return None;
         }
@@ -90,14 +90,14 @@ pub fn apply_incoming_roster_join(
     if !known.is_pq_bound() {
         warn!(
             source = %hex::encode(source_hash),
-            "rost_join: отправитель известен только по слим-визитке — drop",
+            "rost_join: sender known only by a slim card — drop",
         );
         return None;
     }
     let joiner = match PublicIdentity::from_stored_bytes(&known.identity_pub) {
         Ok(p) => p,
         Err(e) => {
-            warn!(error = %e, "rost_join: identity снимка невалидна — drop");
+            warn!(error = %e, "rost_join: snapshot identity invalid — drop");
             return None;
         }
     };
@@ -107,7 +107,7 @@ pub fn apply_incoming_roster_join(
     if lxmf_dest_hash_of(&joiner) != Some(source_hash) {
         warn!(
             source = %hex::encode(source_hash),
-            "rost_join: identity снимка не сводится к адресу отправителя — drop",
+            "rost_join: snapshot identity does not reduce to the sender's address — drop",
         );
         return None;
     }
@@ -117,7 +117,7 @@ pub fn apply_incoming_roster_join(
         Ok(true) => {
             warn!(
                 roster = %roster_id_hex,
-                "rost_join: автор заблокирован в этом roster'е — drop",
+                "rost_join: author blocked in this roster — drop",
             );
             return None;
         }
@@ -169,7 +169,7 @@ mod tests {
     }
 
     fn dest_of(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
-        lxmf_dest_hash_of(&id.public()).expect("адрес выводится")
+        lxmf_dest_hash_of(&id.public()).expect("the address is derived")
     }
 
     /// Scene of the owner: their own roster + an entry for the joiner in the snapshot of the
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(
             store.roster_list_members(&rid).unwrap().len(),
             1,
-            "в roster'е остался один владелец",
+            "exactly one owner remains in the roster",
         );
     }
 

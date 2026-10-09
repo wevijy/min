@@ -305,14 +305,14 @@ impl PeerTable {
             if own_propagation_dest.is_some_and(|own| own == hash) {
                 tracing::warn!(
                     entry = %hex::encode(hash),
-                    "propagation.peers: собственный адрес узла — запись игнорируется"
+                    "propagation.peers: the node's own address — entry is ignored"
                 );
                 continue;
             }
             if peers.iter().any(|p| p.dest_hash() == hash) {
                 tracing::warn!(
                     entry = %hex::encode(hash),
-                    "propagation.peers: адрес повторён — запись игнорируется"
+                    "propagation.peers: address repeated — entry is ignored"
                 );
                 continue;
             }
@@ -380,14 +380,14 @@ mod tests {
     #[test]
     fn new_peer_is_due_immediately_and_not_claimed_alive() {
         let p = PropPeer::new(A);
-        assert!(p.is_due(0), "к новому пиру идём сразу");
-        assert!(!p.is_alive(), "«не проверяли» не равно «отвечает»");
+        assert!(p.is_due(0), "a new peer is contacted right away");
+        assert!(!p.is_alive(), "'not checked' is not the same as 'responds'");
         assert_eq!(p.last_heard_ms(), None);
         assert_eq!(p.consecutive_failures(), 0);
         assert_eq!(
             p.unreachable_for_ms(1_000),
             None,
-            "не слышанный ни разу пир молчит не «0 мс», а неизвестно сколько"
+            "a peer never heard from is silent not for '0 ms', but for an unknown amount"
         );
     }
 
@@ -403,7 +403,10 @@ mod tests {
             p.record_unreachable(now);
             seen.push((p.consecutive_failures(), p.next_attempt_ms() - now));
             assert!(!p.is_alive());
-            assert!(!p.is_due(now), "сразу после отказа идти рано");
+            assert!(
+                !p.is_due(now),
+                "it is too early to go right after a refusal"
+            );
         }
         assert_eq!(
             seen,
@@ -412,7 +415,7 @@ mod tests {
                 (2, 2 * PEER_SYNC_BACKOFF_STEP_MS),
                 (3, 3 * PEER_SYNC_BACKOFF_STEP_MS),
             ],
-            "рост линейный и с шагом эталона — три перехода реально исполнены"
+            "growth is linear and steps by the reference — three transitions really executed"
         );
     }
 
@@ -429,17 +432,20 @@ mod tests {
         assert_eq!(
             p.next_attempt_ms() - now,
             PEER_SYNC_BACKOFF_MAX_MS,
-            "сцена: пир сидит в максимальном интервале"
+            "scene: the peer sits at the maximum interval"
         );
         assert!(!p.is_due(now));
 
         p.note_card(now, true);
-        assert!(p.is_due(now), "визитка вернула пира в очередь немедленно");
+        assert!(
+            p.is_due(now),
+            "the card put the peer back in the queue immediately"
+        );
         assert_eq!(p.consecutive_failures(), 0);
         assert!(p.is_serving());
         assert!(
             !p.is_alive(),
-            "визитка — это «пир говорит», а не «наш Link поднялся»"
+            "a card means 'the peer speaks', not 'our Link came up'"
         );
     }
 
@@ -451,14 +457,18 @@ mod tests {
         assert_eq!(table.len(), 2);
         table
             .get_mut(&A)
-            .expect("пир A в таблице")
+            .expect("peer A in the table")
             .note_card(5_000, false);
-        assert!(!table.get_mut(&A).expect("A на месте").is_serving());
+        assert!(!table.get_mut(&A).expect("A is in place").is_serving());
         assert!(
-            table.get_mut(&B).expect("B на месте").is_serving(),
-            "контроль: соседа визитка A не трогает"
+            table.get_mut(&B).expect("B is in place").is_serving(),
+            "control: a card from A does not touch the neighbour"
         );
-        assert_eq!(table.len(), 2, "из списка оператора пир не выбывает");
+        assert_eq!(
+            table.len(),
+            2,
+            "a peer does not drop out of the operator's list"
+        );
     }
 
     /// `Throttled` is a pause, not a failure: the deadline of the next attempt moves by
@@ -468,11 +478,15 @@ mod tests {
     fn a_throttled_peer_waits_without_being_called_unreachable() {
         let mut p = PropPeer::new(A);
         p.record_unreachable(1_000);
-        assert_eq!(p.consecutive_failures(), 1, "сцена: один отказ уже был");
+        assert_eq!(
+            p.consecutive_failures(),
+            1,
+            "scene: one refusal has already happened"
+        );
 
         p.record_throttled(2_000, crate::peer_sync::PEER_SYNC_THROTTLE_PAUSE_MS);
         assert_eq!(p.consecutive_failures(), 0);
-        assert!(p.is_alive(), "ответивший пир достижим");
+        assert!(p.is_alive(), "the peer that answered is reachable");
         assert!(!p.is_due(2_000 + crate::peer_sync::PEER_SYNC_THROTTLE_PAUSE_MS - 1));
         assert!(p.is_due(2_000 + crate::peer_sync::PEER_SYNC_THROTTLE_PAUSE_MS));
     }
@@ -480,9 +494,9 @@ mod tests {
     #[test]
     fn backoff_is_capped_and_the_cap_is_reached() {
         let uncapped = PEER_SYNC_BACKOFF_MAX_MS / PEER_SYNC_BACKOFF_STEP_MS;
-        assert!(uncapped >= 2, "сцена: потолок выше одного шага");
+        assert!(uncapped >= 2, "scene: the ceiling is above one step");
         assert_eq!(
-            backoff_ms(u32::try_from(uncapped).expect("шагов до потолка мало")),
+            backoff_ms(u32::try_from(uncapped).expect("too few steps to the ceiling")),
             PEER_SYNC_BACKOFF_MAX_MS
         );
         assert_eq!(backoff_ms(u32::MAX), PEER_SYNC_BACKOFF_MAX_MS);
@@ -501,7 +515,7 @@ mod tests {
         assert_eq!(
             p.consecutive_failures(),
             5,
-            "сцена: backoff действительно набран"
+            "scene: the backoff really accumulated"
         );
         assert!(!p.is_due(6_000));
 
@@ -509,7 +523,7 @@ mod tests {
         assert!(p.is_alive());
         assert_eq!(p.consecutive_failures(), 0);
         assert_eq!(p.last_heard_ms(), Some(6_000));
-        assert!(p.is_due(6_000), "после ответа идти можно немедленно");
+        assert!(p.is_due(6_000), "after an answer one may go immediately");
         assert_eq!(p.unreachable_for_ms(6_000), None);
     }
 
@@ -520,22 +534,27 @@ mod tests {
     fn long_silent_peer_stays_in_the_table() {
         const REFERENCE_MAX_UNREACHABLE_MS: u64 = 14 * 24 * 60 * 60 * 1_000;
         let mut table = PeerTable::from_config(&[A], None);
-        let p = table.get_mut(&A).expect("пир заведён");
+        let p = table.get_mut(&A).expect("peer created");
         p.record_reachable(0);
         p.record_unreachable(1_000);
 
         let long_after = REFERENCE_MAX_UNREACHABLE_MS + 1_000;
-        let p = table.get_mut(&A).expect("пир на месте");
+        let p = table.get_mut(&A).expect("peer in place");
         assert_eq!(
             p.unreachable_for_ms(long_after),
             Some(long_after),
-            "молчание считается от последнего ответа"
+            "silence is counted from the last answer"
         );
-        assert_eq!(table.len(), 1, "срок молчания не удаляет пира из списка");
+        assert_eq!(
+            table.len(),
+            1,
+            "the silence period does not remove the peer from the list"
+        );
         assert!(table.contains(&A));
         assert!(
-            table.get_mut(&A).expect("пир на месте").is_due(long_after),
-            "к молчащему пиру всё равно идём — потолок backoff'а не даёт ссылке стать вечной"
+            table.get_mut(&A).expect("peer in place").is_due(long_after),
+            "we still go to a silent peer — the backoff ceiling keeps the link from becoming \
+                permanent"
         );
     }
 
@@ -544,7 +563,7 @@ mod tests {
         let table = PeerTable::from_config(&[B, A, B, A], Some(&A));
         assert_eq!(table.len(), 1);
         assert!(table.contains(&B));
-        assert!(!table.contains(&A), "собственный адрес не сосед");
+        assert!(!table.contains(&A), "our own address is not a neighbour");
         assert_eq!(
             table.iter().map(|p| *p.dest_hash()).collect::<Vec<_>>(),
             vec![B]
@@ -557,7 +576,7 @@ mod tests {
         assert_eq!(
             table.iter().map(|p| *p.dest_hash()).collect::<Vec<_>>(),
             vec![B, A],
-            "порядок оператора сохранён"
+            "the operator's order is preserved"
         );
         assert!(!table.is_empty());
         assert!(PeerTable::default().is_empty());

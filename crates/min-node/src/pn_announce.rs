@@ -191,7 +191,7 @@ mod tests {
     fn pn_app_data_is_not_a_profile_name() {
         let pn = encode(true, 1, 10, "node-c");
         let p = crate::profile::decode(&pn);
-        assert_eq!(p.name, "", "PN-визитка не имя контакта");
+        assert_eq!(p.name, "", "PN card is not a contact name");
         assert_eq!(p.status, "");
         assert!(p.mlkem_prekey.is_none());
     }

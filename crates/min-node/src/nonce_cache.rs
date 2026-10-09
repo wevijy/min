@@ -329,18 +329,18 @@ mod tests {
         assert_eq!(
             accepted,
             SET as u32 * ROUNDS as u32,
-            "справка об исполнении: каждый повтор обязан приниматься заново \
-             (иначе рука не прошла путь пост-TTL-приёма)"
+            "execution proof: every repeat must be accepted anew (otherwise the arm did not go \
+                through the post-TTL acceptance path)"
         );
         assert_eq!(
             c.len(),
             SET as usize,
-            "потолок ёмкости в этой сцене не включается — она про очередь"
+            "the capacity ceiling is not engaged in this scene — it is about the queue"
         );
         assert_eq!(
             c.order.len(),
             c.seen.len(),
-            "очередь и карта обязаны быть одной длины"
+            "the queue and the map must have the same length"
         );
     }
 

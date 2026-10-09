@@ -1811,7 +1811,7 @@ mod tests {
             assert_eq!(
                 unwrap_secure_resource(&[foreign, SECURE_RESOURCE_VER, 0xAA]),
                 None,
-                "префикс {foreign:#04X} принадлежит другому грузу"
+                "prefix {foreign:#04X} belongs to another payload"
             );
         }
     }
@@ -1839,8 +1839,8 @@ mod tests {
         lxmf[1] = SECURE_RESOURCE_VER;
         assert!(
             unwrap_secure_resource(&lxmf).is_some(),
-            "тег сам по себе не отличает открытый LXMF от MLS-груза — \
-             демукс держится на контексте Link'а"
+            "a tag alone does not tell plain LXMF from MLS payload — demux relies on the Link \
+                context"
         );
     }
 
@@ -1876,7 +1876,7 @@ mod tests {
             assert_eq!(
                 unwrap_handshake_resource(&[foreign, HANDSHAKE_RESOURCE_VER, 0xAA]),
                 None,
-                "префикс {foreign:#04X} принадлежит другому грузу"
+                "prefix {foreign:#04X} belongs to another payload"
             );
         }
     }
@@ -1928,8 +1928,8 @@ mod tests {
                 |_| None,
                 &mut store_b,
             )
-            .expect("маркер: пустой plain не отвергается");
-        assert!(acts.is_empty(), "маркер не порождает действий");
+            .expect("marker: an empty plain is not rejected");
+        assert!(acts.is_empty(), "the marker produces no actions");
         assert!(bob.accepts_resource_handshake(&link_id));
 
         // the Link died before the Resource-BUNDLE_REQUEST arrived: the marker
@@ -1992,7 +1992,7 @@ mod tests {
             alice_lookup,
             &mut store_b,
         )
-        .expect("маркер");
+        .expect("marker");
         assert!(bob.accepts_resource_handshake(&link_id));
 
         let bob_acts = bob
@@ -2119,14 +2119,18 @@ mod tests {
             lookup,
             &mut store_b,
         )
-        .expect("первый BUNDLE_REQUEST");
+        .expect("the first BUNDLE_REQUEST");
         // The initiator's address is now known — the bundle-fetch trigger sits right here.
         assert_eq!(bob.dest_for_link(&link_id), Some(alice_dest));
         assert!(bob.drop_pending_responder(&alice_dest));
-        assert_eq!(bob.dest_for_link(&link_id), None, "link-мэппинг тоже снят");
+        assert_eq!(
+            bob.dest_for_link(&link_id),
+            None,
+            "link mapping removed too"
+        );
         assert!(
             !bob.drop_pending_responder(&alice_dest),
-            "идемпотентно: снимать больше нечего"
+            "idempotent: nothing left to remove"
         );
 
         // A repeat of the same request (the initiator's retransmit) is served again.
@@ -2141,7 +2145,7 @@ mod tests {
                 lookup,
                 &mut store_b,
             )
-            .expect("повтор BUNDLE_REQUEST после снятия pending");
+            .expect("BUNDLE_REQUEST repeat after pending removal");
         assert!(matches!(again[0], RatchetAction::SendOnLink { .. }));
         assert_eq!(bob.dest_for_link(&link_id), Some(alice_dest));
     }
@@ -2155,7 +2159,7 @@ mod tests {
         let mut bob = RatchetRegistry::new(bob_dest);
         assert!(
             !bob.drop_pending_responder(&alice_dest),
-            "пустой registry — no-op"
+            "empty registry — no-op"
         );
     }
 
@@ -2416,7 +2420,7 @@ mod tests {
         };
         assert_eq!(
             r1, r2,
-            "дубль BUNDLE_REQUEST обязан дать идентичный RESPONSE"
+            "a duplicate BUNDLE_REQUEST must yield an identical RESPONSE"
         );
 
         // Alice completes on the FIRST RESPONSE (the real arrival order).
@@ -2464,7 +2468,7 @@ mod tests {
                 alice_lookup,
                 &mut store_b,
             )
-            .expect("bob on WELCOME — до фикса здесь дивергенция состояний");
+            .expect("bob on WELCOME — before the fix there was state divergence here");
         assert!(matches!(
             bob_acts[0],
             RatchetAction::Established {
@@ -2529,7 +2533,7 @@ mod tests {
         let now = Instant::now();
         assert!(bob.tick_retransmits(now).is_empty());
         let retx = bob.tick_retransmits(now + HS_RETRANSMIT_BASE);
-        assert_eq!(retx.len(), 1, "RESPONSE обязан ретранслироваться");
+        assert_eq!(retx.len(), 1, "RESPONSE must be relayed");
         let RatchetAction::SendOnLink {
             plain: response_kp, ..
         } = &retx[0]
@@ -2562,7 +2566,7 @@ mod tests {
 
         // WELCOME retransmit from alice — bob completes on it.
         let wretx = alice.tick_retransmits(now + HS_RETRANSMIT_BASE * 2);
-        assert_eq!(wretx.len(), 1, "WELCOME обязан ретранслироваться");
+        assert_eq!(wretx.len(), 1, "WELCOME must be relayed");
         let RatchetAction::SendOnLink {
             plain: welcome_plain,
             ..
@@ -2685,15 +2689,15 @@ mod tests {
                 bob_lookup,
                 &mut store_a,
             )
-            .expect("дубль RESPONSE не должен быть ошибкой");
+            .expect("a duplicate RESPONSE must not be an error");
         let RatchetAction::SendOnLink {
             plain: welcome2, ..
         } = &dup[0]
         else {
-            panic!("ожидался ре-send WELCOME")
+            panic!("expected a WELCOME re-send")
         };
-        assert_eq!(&welcome1, welcome2, "WELCOME ре-send байт-идентичен");
-        assert!(alice.is_established(&bob_dest), "сессия alice цела");
+        assert_eq!(&welcome1, welcome2, "WELCOME re-send is byte-identical");
+        assert!(alice.is_established(&bob_dest), "alice's session intact");
     }
 
     /// Identity-binding MITM reject: peer_pub_lookup returns a DIFFERENT Ed25519
@@ -2785,13 +2789,13 @@ mod tests {
                 a,
                 RatchetAction::Failed { reason, .. } if reason.contains("identity-binding")
             )),
-            "ожидался Failed(identity-binding), получили {alice_acts:?}"
+            "expected Failed(identity-binding), got {alice_acts:?}"
         );
         assert!(
             !alice_acts
                 .iter()
                 .any(|a| matches!(a, RatchetAction::Established { .. })),
-            "Established НЕ должен возникнуть при mismatch"
+            "Established must NOT arise on mismatch"
         );
     }
 
@@ -2857,7 +2861,7 @@ mod tests {
             .expect("low recv");
         assert!(
             acts.is_empty(),
-            "low (my < peer) должен игнорить чужой bundle при concurrent init, получили {acts:?}"
+            "low (my < peer) must ignore the foreign bundle on concurrent init, got {acts:?}"
         );
 
         // Symmetrically: a low bundle → high must accept it (drop its own Initiator,
@@ -2890,7 +2894,7 @@ mod tests {
                 |a| matches!(a, RatchetAction::SendOnLink { wrapper_flags, .. }
                                   if *wrapper_flags == F_MLS_HANDSHAKE)
             ),
-            "high (my > peer) должен ответить RESPONSE_AND_KP (transition в Responder)"
+            "high (my > peer) must answer RESPONSE_AND_KP (transition to Responder)"
         );
     }
 
@@ -2959,7 +2963,7 @@ mod tests {
         // Bob is still a PendingResponder — the store is empty for bob.
         assert!(
             store_b.mls_state_load(&alice_dest).unwrap().is_none(),
-            "bob persist должен случиться ТОЛЬКО при transition в Established"
+            "bob's persist must happen ONLY on transition to Established"
         );
 
         let RatchetAction::SendOnLink {
@@ -3033,8 +3037,8 @@ mod tests {
         // if persist had not happened, the action would not have been returned to the caller.
         let _ = alice.encrypt_app(&bob_dest, b"hi", &mut store_a).unwrap();
         let row_a2 = store_a.mls_state_load(&bob_dest).unwrap().unwrap();
-        assert_eq!(row_a2.version, 2, "encrypt должен инкрементить версию");
-        assert_ne!(row_a2.blob, row_a.blob, "blob изменился после encrypt");
+        assert_eq!(row_a2.version, 2, "encrypt must increment the version");
+        assert_ne!(row_a2.blob, row_a.blob, "blob changed after encrypt");
     }
 
     /// A-S1-persist S4: e2e restart recovery.
@@ -3274,9 +3278,9 @@ mod tests {
 
         assert!(alice.remove(&bob_dest));
         assert!(!alice.entries.contains_key(&bob_dest));
-        assert_eq!(alice.link_to_dest.len(), 1, "оба bob-link'а удалены");
+        assert_eq!(alice.link_to_dest.len(), 1, "both bob links removed");
         assert!(alice.link_to_dest.contains_key(&[0x22; 16]));
-        assert!(alice.entries.contains_key(&eve_dest), "eve нетронут");
+        assert!(alice.entries.contains_key(&eve_dest), "eve untouched");
         // Idempotent.
         assert!(!alice.remove(&bob_dest));
     }
@@ -3390,19 +3394,23 @@ mod tests {
         assert_eq!(
             expired_on,
             vec![(bob_dest, ExpiredBy::StageExhausted)],
-            "исчерпавшая ретрансмиты стадия обязана сниматься до TTL, и причина \
-             обязана отличаться от TTL — по ней UI решает, показывать ли ошибку"
+            "a stage that exhausted its retransmits must be removed before TTL, and the reason \
+                must differ from TTL — the UI decides from it whether to show an error"
         );
-        assert_eq!(counted_on, 1, "счётчик обязан различать причину снятия");
+        assert_eq!(
+            counted_on, 1,
+            "the counter must distinguish the removal reason"
+        );
         assert!(
             !reg_on.link_to_dest.contains_key(&link_id),
-            "mapping снятого link'а не должен пережить запись"
+            "the mapping of a removed link must not outlive the record"
         );
 
         let (expired_off, counted_off, _) = arm(false);
         assert!(
             expired_off.is_empty(),
-            "с выключенным fail-fast запись обязана досидеть до TTL — это контрфактная рука"
+            "with fail-fast disabled the record must sit until TTL — this is the counterfactual \
+                arm"
         );
         assert_eq!(counted_off, 0);
 
@@ -3434,7 +3442,7 @@ mod tests {
         }
         assert!(
             with_grace.gc_expired(now).is_empty(),
-            "с отсрочкой запись обязана дожить: окно стадии ещё не закрыто"
+            "with a delay the record must live on: the stage window is not closed yet"
         );
     }
 
@@ -3492,7 +3500,7 @@ mod tests {
         assert!(alice.clear_orphaned_initiator(&bob_dest));
         alice
             .start_initiator(bob_dest, &alice_pid)
-            .expect("после clear сирота снят — init проходит");
+            .expect("after clear the orphan is removed — init goes through");
 
         // Post-LP (link_id set, BUNDLE in flight): NOT removed.
         alice
@@ -3626,7 +3634,7 @@ mod tests {
         assert!(!alice.is_established(&bob_dest));
         assert!(!bob.is_established(&alice_dest));
         assert!(alice.dest_for_link(&link_id).is_none());
-        assert_eq!(alice.on_link_closed(&link_id), None, "идемпотентно");
+        assert_eq!(alice.on_link_closed(&link_id), None, "idempotent");
 
         // The persisted snapshot survived the detach → restore on a NEW Link
         // (production: restore-LR fast path) and the exchange continues.
@@ -3759,11 +3767,14 @@ mod tests {
 
         // The old link1 dies: the entry (rebound to link2) is NOT touched.
         assert_eq!(bob.on_link_closed(&link1), None);
-        assert!(bob.dest_for_link(&link1).is_none(), "stale mapping почищен");
+        assert!(
+            bob.dest_for_link(&link1).is_none(),
+            "stale mapping cleaned up"
+        );
         assert_eq!(
             bob.dest_for_link(&link2),
             Some(alice_dest),
-            "актуальный mapping жив"
+            "the current mapping is alive"
         );
         // The live link2 dies → PendingResponder honestly aborts.
         assert_eq!(
@@ -3928,7 +3939,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(lid, link_id, "encrypt должен идти по ожидаемому link'у");
+        assert_eq!(lid, link_id, "encrypt must go over the expected link");
         let wire = wrap_for_ratchet(&ct, &link_id, sender_dir, F_MLS_APP_MESSAGE, &link_key);
         let acts = receiver
             .reg
@@ -3986,7 +3997,7 @@ mod tests {
             .expect("bundle → rekey slot");
         assert!(
             matches!(racts[0], RatchetAction::SendOnLink { .. }),
-            "ожидался RESPONSE_AND_KP"
+            "expected RESPONSE_AND_KP"
         );
     }
 
@@ -4030,7 +4041,7 @@ mod tests {
         // The overhead does not depend on the body size (±1 B — the length varint in MLS).
         let min_ovh = *overheads.iter().min().unwrap();
         let max_ovh = *overheads.iter().max().unwrap();
-        assert_eq!((min_ovh, max_ovh), (206, 207), "накладные secure-пути");
+        assert_eq!((min_ovh, max_ovh), (206, 207), "secure-path overhead");
 
         // What it adds up from — we do not guess, we break it down.
         let non_mls = mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD;
@@ -4103,7 +4114,7 @@ mod tests {
         let ver_after = a.store.mls_state_load(&b.dest).unwrap().unwrap().version;
         assert!(
             ver_after > ver_before,
-            "CAS-цепочка продолжена: {ver_after} > {ver_before}"
+            "CAS chain continued: {ver_after} > {ver_before}"
         );
     }
 
@@ -4117,7 +4128,7 @@ mod tests {
         run_handshake(&mut a, &mut b, link1, key1);
         open_rekey_slot(&mut a, &b, [0x02u8; 16], [0x22u8; 64]);
 
-        assert!(a.reg.is_established(&b.dest), "сессия жива при rekey");
+        assert!(a.reg.is_established(&b.dest), "session alive on rekey");
         exchange(
             &mut a,
             &mut b,
@@ -4170,7 +4181,7 @@ mod tests {
                 lookup_for(&b),
                 &mut a.store,
             )
-            .expect("bundle открывает rekey-слот");
+            .expect("bundle opens the rekey slot");
         let RatchetAction::SendOnLink {
             plain: response, ..
         } = &racts[0]
@@ -4200,10 +4211,13 @@ mod tests {
             .unwrap_err();
         assert!(
             err.to_string().contains("identity-binding"),
-            "ожидался MITM-reject, получили: {err}"
+            "expected MITM-reject, got: {err}"
         );
-        assert!(a.reg.dest_for_link(&link2).is_none(), "rekey-mapping снят");
-        assert!(a.reg.is_established(&b.dest), "старая сессия нетронута");
+        assert!(
+            a.reg.dest_for_link(&link2).is_none(),
+            "rekey mapping removed"
+        );
+        assert!(a.reg.is_established(&b.dest), "the old session untouched");
         exchange(
             &mut a,
             &mut b,
@@ -4226,17 +4240,20 @@ mod tests {
         open_rekey_slot(&mut a, &b, link2, key2);
 
         let Some(Entry::Established { rekey, .. }) = a.reg.entries.get_mut(&b.dest) else {
-            panic!("ожидался Established с rekey")
+            panic!("expected Established with rekey")
         };
         rekey.as_mut().expect("slot").started_at = Instant::now() - Duration::from_secs(120);
 
         let expired = a.reg.gc_expired(Instant::now());
-        assert!(expired.is_empty(), "тихий clear, без Failed: {expired:?}");
+        assert!(
+            expired.is_empty(),
+            "silent clear, without Failed: {expired:?}"
+        );
         assert!(matches!(
             a.reg.entries.get(&b.dest),
             Some(Entry::Established { rekey: None, .. })
         ));
-        assert!(a.reg.dest_for_link(&link2).is_none(), "mapping почищен");
+        assert!(a.reg.dest_for_link(&link2).is_none(), "mapping cleaned up");
         exchange(
             &mut a,
             &mut b,
@@ -4286,7 +4303,7 @@ mod tests {
         assert!(a.reg.dest_for_link(&link1).is_none());
         assert!(
             a.reg.dest_for_link(&link2).is_none(),
-            "rekey-mapping почищен вместе с entry"
+            "rekey mapping cleaned up together with the entry"
         );
     }
 
@@ -4335,7 +4352,7 @@ mod tests {
             .encrypt_app(&phantom.dest, b"from another session", &mut ghost.store)
             .expect("encrypt")
         else {
-            panic!("encrypt_app обязан отдать SendOnLink")
+            panic!("encrypt_app must return SendOnLink")
         };
         ct
     }
@@ -4384,11 +4401,11 @@ mod tests {
         // The first two misses are not yet a diagnosis: a single one can be normal.
         for i in 0..(DESYNC_DECRYPT_FAILURES - 1) {
             let r = feed_as_if_from(&mut bob, &alice, lid, key, &ct);
-            assert!(r.is_err(), "промах #{i} не должен ничего эмитить");
+            assert!(r.is_err(), "miss #{i} must not emit anything");
         }
 
         let acts = feed_as_if_from(&mut bob, &alice, lid, key, &ct)
-            .expect("на пороге промах перестаёт быть ошибкой и становится диагнозом");
+            .expect("at the threshold a miss stops being an error and becomes a diagnosis");
         match &acts[..] {
             [RatchetAction::DesyncDetected {
                 dest_hash,
@@ -4396,19 +4413,22 @@ mod tests {
                 own_epoch,
                 peer_epoch,
             }] => {
-                assert_eq!(*dest_hash, alice.dest, "расхождение именно с этим пиром");
+                assert_eq!(
+                    *dest_hash, alice.dest,
+                    "the divergence is with this very peer"
+                );
                 assert!(
                     !peer_credential_pk.is_empty(),
-                    "UI адресует сброс credential'ом — пустой бесполезен"
+                    "the UI addresses the reset by credential — an empty one is useless"
                 );
                 // Both sides right after the handshake sit on epoch 1 (MLS
                 // after add_member), so here it is exactly 1/1: the divergence
                 // here is not by epoch but by state within one epoch — and
                 // the event must be able to say this, not just "bad".
-                assert_eq!(*own_epoch, 1, "наша эпоха");
-                assert_eq!(*peer_epoch, 1, "эпоха отправителя из публичной шапки");
+                assert_eq!(*own_epoch, 1, "our epoch");
+                assert_eq!(*peer_epoch, 1, "the sender's epoch from the public header");
             }
-            other => panic!("ожидали ровно DesyncDetected, получили {other:?}"),
+            other => panic!("expected exactly DesyncDetected, got {other:?}"),
         }
     }
 
@@ -4511,7 +4531,7 @@ mod tests {
             .on_link_established_as_initiator(bob.dest, mlid)
             .expect("lp");
         let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
-            panic!("ожидали BUNDLE_REQUEST")
+            panic!("expected BUNDLE_REQUEST")
         };
         let mut spoofed = bundle.clone();
         spoofed[1..1 + INITIATOR_DEST_HASH_LEN].copy_from_slice(&alice.dest);
@@ -4544,7 +4564,7 @@ mod tests {
             let r = feed_as_if_from(&mut bob, &alice, mlid, mkey, &ct);
             assert!(
                 r.is_err(),
-                "кадр #{i} с чужого link'а разобран как кадр Алисы: {:?}",
+                "frame #{i} from a foreign link was parsed as Alice's frame: {:?}",
                 r.ok()
             );
         }

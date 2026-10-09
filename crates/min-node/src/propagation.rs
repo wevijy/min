@@ -757,7 +757,7 @@ pub fn ingest_propagation_envelope(
     if !policy.admitted {
         tracing::warn!(
             dest = %hex::encode(outer.dest_hash),
-            "propagation ingest: загружающий не в allow-списке допуска — drop (NotAdmitted)"
+            "propagation ingest: uploader not on the admission allow-list — drop (NotAdmitted)"
         );
         return IngestOutcome::Rejected(UploadReject::NotAdmitted);
     }
@@ -775,7 +775,7 @@ pub fn ingest_propagation_envelope(
         Ok(false) => {}
         // We could not ask — we do not pass a guess off as a fact: we go the common path,
         // where the same row is caught by `ON CONFLICT(transient_id) DO NOTHING`.
-        Err(e) => tracing::warn!(error = %e, "propagation_contains до оплаты сорвался"),
+        Err(e) => tracing::warn!(error = %e, "propagation_contains before payment failed"),
     }
     // `PROP-SEEN-TABLE`: the same envelope that already left the queue by the
     // end of its life (delivered, or expired) is an echo, not new mail — the
@@ -806,7 +806,7 @@ pub fn ingest_propagation_envelope(
             tracing::warn!(
                 refused = work.refused(),
                 per_sec = STAMP_WORK_CHECKS_PER_SEC,
-                "propagation ingest: бюджет проверок штампа исчерпан — 0xF6 до работы"
+                "propagation ingest: stamp check budget exhausted — 0xF6 before work"
             );
             return IngestOutcome::Rejected(UploadReject::Throttled);
         }
@@ -815,7 +815,7 @@ pub fn ingest_propagation_envelope(
                 version = outer.version,
                 stamped = outer.stamp.is_some(),
                 cost = policy.stamp_cost,
-                "propagation ingest: конверт без валидного envelope-штампа — drop (PKT-F10b)"
+                "propagation ingest: envelope without a valid envelope stamp — drop (PKT-F10b)"
             );
             return IngestOutcome::Rejected(UploadReject::InvalidStamp);
         }
@@ -848,7 +848,7 @@ pub fn ingest_propagation_envelope(
             policy.max_queue_bytes_per_dest,
         ) {
             Ok(n) if n > 0 => {
-                tracing::info!(evicted = n, "propagation queue: вытеснено по потолку")
+                tracing::info!(evicted = n, "propagation queue: evicted by the ceiling")
             }
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "propagation_evict_to_fit failed"),
@@ -862,7 +862,8 @@ pub fn ingest_propagation_envelope(
                 tracing::warn!(
                     tid = %hex::encode(tid),
                     size = envelope_bytes.len(),
-                    "propagation ingest: конверт вытеснен тем же вызовом, что его принял — отказ вместо молчания"
+                    "propagation ingest: envelope evicted by the same call that accepted it — \
+                        refusal instead of silence"
                 );
                 return IngestOutcome::Rejected(UploadReject::QueueFull);
             }
@@ -870,7 +871,7 @@ pub fn ingest_propagation_envelope(
             // (`NodeFault`) the client reads as "retry", and a false `Stored` would
             // cost it the message.
             Err(e) => {
-                tracing::warn!(error = %e, "propagation_contains после вытеснения сорвался");
+                tracing::warn!(error = %e, "propagation_contains after eviction failed");
                 return IngestOutcome::NodeFault;
             }
         }
@@ -910,7 +911,7 @@ pub fn ingest_propagation_batch(
         tracing::warn!(
             total = messages.len(),
             cap = MAX_BATCH_INGEST,
-            "propagation ingest: batch обрезан (flood guard)"
+            "propagation ingest: batch truncated (flood guard)"
         );
     }
     let messages = &messages[..messages.len().min(MAX_BATCH_INGEST)];
@@ -1023,14 +1024,14 @@ mod tests {
         assert_eq!(
             ingest_propagation_batch(&store, std::slice::from_ref(&unstamped), 100, true),
             0,
-            "enforce=true должен отбросить сообщение без валидного stamp"
+            "enforce=true must drop a message without a valid stamp"
         );
         assert!(store.propagation_list_for_dest(&bob_d).unwrap().is_empty());
 
         assert_eq!(
             ingest_propagation_batch(&store, &[unstamped], 101, false),
             1,
-            "enforce=false (accept-all) хранит как раньше"
+            "enforce=false (accept-all) stores as before"
         );
         assert_eq!(store.propagation_list_for_dest(&bob_d).unwrap().len(), 1);
     }
@@ -1121,7 +1122,7 @@ mod ingest_policy_tests {
                 &mut StampWorkBudget::unlimited()
             ),
             IngestOutcome::Rejected(UploadReject::InvalidStamp),
-            "ver=3 от незнакомца = вход без оплаты, и причина названа"
+            "ver=3 from a stranger = entry without payment, and the reason is named"
         );
         assert!(store.propagation_list_for_dest(&dest).unwrap().is_empty());
     }
@@ -1147,8 +1148,8 @@ mod ingest_policy_tests {
         assert_eq!(q.len(), 1);
         assert_eq!(
             q[0].payload, envelope,
-            "хранится конверт целиком, вместе со штампом: доставлять получателю \
-             нужно ровно те байты, которые пришли"
+            "the envelope is stored whole, together with the stamp: the recipient must be \
+                delivered exactly the bytes that arrived"
         );
     }
 
@@ -1182,11 +1183,11 @@ mod ingest_policy_tests {
                 &mut StampWorkBudget::unlimited()
             ),
             IngestOutcome::Rejected(UploadReject::QueueFull),
-            "конверта в очереди нет — значит и `Stored` быть не может"
+            "no envelope in the queue — so `Stored` cannot be either"
         );
         assert!(
             store.propagation_list_for_dest(&dest).unwrap().is_empty(),
-            "и хранилище подтверждает: не лёг"
+            "and the store confirms: it did not land"
         );
     }
 
@@ -1268,7 +1269,7 @@ mod ingest_policy_tests {
                 &mut StampWorkBudget::unlimited()
             ),
             IngestOutcome::Stored,
-            "впущенный оператором грузит без работы"
+            "an operator-admitted uploader uploads without work"
         );
         assert_eq!(store.propagation_list_for_dest(&dest).unwrap().len(), 1);
     }
@@ -1384,7 +1385,7 @@ mod ingest_policy_tests {
                 &mut StampWorkBudget::unlimited(),
             ),
             IngestOutcome::Stored,
-            "Open пускает всех — оплаченный конверт незнакомца сохранён"
+            "Open admits everyone — a stranger's paid envelope is stored"
         );
 
         // Product — AllowList with one member.
@@ -1402,7 +1403,7 @@ mod ingest_policy_tests {
                 &mut StampWorkBudget::unlimited(),
             ),
             IngestOutcome::Rejected(UploadReject::NotAdmitted),
-            "приватная нода не пускает незнакомца, хотя конверт оплачен"
+            "a private node does not admit a stranger even though the envelope is paid"
         );
         // The anonymous path (there is no Link ⇒ no identity) is not admitted either.
         assert_eq!(
@@ -1414,7 +1415,7 @@ mod ingest_policy_tests {
                 &mut StampWorkBudget::unlimited()
             ),
             IngestOutcome::Rejected(UploadReject::NotAdmitted),
-            "приватная нода не пускает анонима"
+            "a private node does not admit an anonymous one"
         );
         // A list member is admitted; the paid envelope is stored.
         assert_eq!(
@@ -1426,7 +1427,7 @@ mod ingest_policy_tests {
                 &mut StampWorkBudget::unlimited(),
             ),
             IngestOutcome::Stored,
-            "член списка проходит допуск"
+            "a list member passes admission"
         );
         assert_eq!(
             store_priv.propagation_list_for_dest(&dest).unwrap().len(),
@@ -1453,7 +1454,7 @@ mod ingest_policy_tests {
         for i in 0..3 {
             assert!(
                 !throttle.is_throttled(vi, 0.0),
-                "до порога ({i}) ещё не затроттлен"
+                "up to the threshold ({i}) not yet throttled"
             );
             let envelope = unstamped_envelope(&bob, dest, b"free ride");
             let ingest = ingest_propagation_envelope(
@@ -1463,16 +1464,19 @@ mod ingest_policy_tests {
                 gate.for_uploader(vi),
                 &mut StampWorkBudget::unlimited(),
             );
-            assert!(ingest.reject().is_some(), "неоплаченный конверт отвергнут");
+            assert!(ingest.reject().is_some(), "an unpaid envelope is rejected");
             throttle.record_reject(vi, 0.0);
         }
 
         // The threshold is reached — the next request is throttled (both arms read this).
-        assert!(throttle.is_throttled(vi, 0.0), "3 отказа в окне ⇒ 0xF6");
+        assert!(
+            throttle.is_throttled(vi, 0.0),
+            "3 refusals in the window ⇒ 0xF6"
+        );
         // The window has expired — the throttle is lifted.
         assert!(
             !throttle.is_throttled(vi, 61.0),
-            "за окном троттл снимается (TTL)"
+            "past the window the throttle is lifted (TTL)"
         );
     }
 
@@ -1490,14 +1494,17 @@ mod ingest_policy_tests {
         for _ in 0..100 {
             off.record_reject(vi, 0.0);
         }
-        assert!(!off.is_throttled(vi, 0.0), "after=0 не троттлит никогда");
+        assert!(!off.is_throttled(vi, 0.0), "after=0 never throttles");
 
         // Enabled, but there is no identity — record and is_throttled are both no-ops.
         let mut on = PropagationThrottle::new(1, 60.0);
         for _ in 0..100 {
             on.record_reject(None, 0.0);
         }
-        assert!(!on.is_throttled(None, 0.0), "аноним не троттлится");
+        assert!(
+            !on.is_throttled(None, 0.0),
+            "an anonymous one is not throttled"
+        );
     }
 
     /// `enforce_stamps = false` — a node without anti-spam. A valid configuration
@@ -1557,11 +1564,11 @@ mod ingest_policy_tests {
             .sum();
         assert!(
             total <= 4096,
-            "очередь получателя удержана под потолком: {total} Б"
+            "the recipient's queue held under the ceiling: {total} B"
         );
         assert!(
             !store.propagation_list_for_dest(&dest).unwrap().is_empty(),
-            "вытеснение не должно опустошать очередь целиком"
+            "eviction must not empty the queue entirely"
         );
     }
 
@@ -1594,8 +1601,12 @@ mod ingest_policy_tests {
             &mut StampWorkBudget::unlimited(),
         );
         assert_eq!(second, IngestOutcome::Duplicate);
-        assert!(second.accepted(), "дубликат принят, а не отвергнут");
-        assert_eq!(second.reject(), None, "дубликату отказывать не за что");
+        assert!(second.accepted(), "the duplicate is accepted, not rejected");
+        assert_eq!(
+            second.reject(),
+            None,
+            "there is no reason to refuse the duplicate"
+        );
         assert_eq!(store.propagation_list_for_dest(&dest).unwrap().len(), 1);
     }
 
@@ -1672,7 +1683,7 @@ mod upload_verdict_tests {
         for err in [0xF4u8, 0xF5, 0xF6] {
             assert_ne!(
                 PROP_VERDICT_ACCEPTED, err,
-                "код приёма занял место кода ошибки LXMF"
+                "the accept code took the place of the LXMF error code"
             );
         }
         // `ERROR_THROTTLED` is now parsed as a refusal, not as "accepted".
@@ -1694,12 +1705,12 @@ mod upload_verdict_tests {
             assert_ne!(
                 PROP_VERDICT_ACCEPTED,
                 reject.to_byte(),
-                "код приёма совпал с кодом отказа {reject:?}"
+                "the accept code matched the refusal code {reject:?}"
             );
             assert_eq!(
                 UploadVerdict::from_byte(reject.to_byte()),
                 Some(UploadVerdict::Rejected(reject)),
-                "код отказа обязан разбираться отказом, а не приёмом"
+                "a refusal code must be parsed as a refusal, not as an acceptance"
             );
         }
     }
@@ -1747,7 +1758,7 @@ mod upload_verdict_tests {
                 min_crypto::LINK_DIR_RESPONDER,
                 &pkt.encrypted_token,
             )
-            .expect("клиент открывает вердикт ключом того же Link'а");
+            .expect("the client opens the verdict with the key of the same Link");
             assert_eq!(decode_upload_verdict(&plain), Some(verdict));
         }
     }
