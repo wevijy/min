@@ -56,7 +56,7 @@ class GroupReducerTest {
         val isRejoin = GroupReducer.onGroupCreated(
             store, GID, listOf(ME, ALICE, BOB), ME, pending, previousMembership = false,
         )
-        // Welcomed-путь не трогает pendingNames (мы не инициатор).
+        // The Welcomed path does not touch pendingNames (we are not the initiator).
         assertEquals(listOf("Я не должен попасть"), pending.toList())
         assertEquals(GroupRole.Member, store.roleFor(GID))
         assertEquals(setOf(ALICE, BOB), store.knownMembers(GID).toSet())
@@ -67,7 +67,7 @@ class GroupReducerTest {
     @Test
     fun on_created_welcomed_filters_self_from_others_list() {
         val store = GroupStore(FakeRedPrefs())
-        // Случай: members явно содержит нас вторым (порядок MLS не гарантирован).
+        // Case: members explicitly include us second (MLS ordering is not guaranteed).
         GroupReducer.onGroupCreated(
             store, GID, listOf(ALICE, ME, BOB), ME, ArrayDeque(),
             previousMembership = false,
@@ -94,8 +94,8 @@ class GroupReducerTest {
 
     @Test
     fun on_created_owner_path_returns_false_even_if_prev_true() {
-        // F11-S2 invariant: owner-create_group всегда эмит prev=false из Rust;
-        // если когда-нибудь нарушится — owner-path ВСЁ РАВНО не rejoin.
+        // F11-S2 invariant: owner-create_group always emits prev=false from Rust;
+        // if this ever breaks, the owner path STILL does not rejoin.
         val store = GroupStore(FakeRedPrefs())
         val isRejoin = GroupReducer.onGroupCreated(
             store, GID, listOf(ME), ME, ArrayDeque(), previousMembership = true,
@@ -193,7 +193,7 @@ class GroupReducerTest {
         assertEquals("Family", store.nameFor(GID))
         GroupReducer.onGroupLeft(store, GID)
         assertNull(store.nameFor(GID))
-        // `fromWire(null)` fallback = Member (см. GroupRole.fromWire).
+        // `fromWire(null)` fallback = Member (see GroupRole.fromWire).
         assertEquals(GroupRole.Member, store.roleFor(GID))
         assertEquals(emptyList<String>(), store.knownMembers(GID))
     }

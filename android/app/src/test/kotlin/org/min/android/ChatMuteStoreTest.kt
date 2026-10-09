@@ -19,7 +19,7 @@ private class FakeMutePrefs : ContactPrefs {
     }
 }
 
-/** TASK-182 п. 13: «Без уведомлений» for groups and channels. */
+/** TASK-182 item 13: the "Without notifications" UI label, for groups and channels. */
 class ChatMuteStoreTest {
 
     @Test

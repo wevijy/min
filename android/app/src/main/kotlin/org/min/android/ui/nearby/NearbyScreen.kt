@@ -89,11 +89,11 @@ fun NearbyScreen(
                     )
                 }
                 item {
-                    // Announce-события (источник `ui.nearby`) НЕ несут transport-
-                    // тег, поэтому раздельные «Wi-Fi»/«Bluetooth» бакеты были
-                    // дезинформацией (BLE всегда хардкод 0). Честно: одна секция
-                    // «обнаружено рядом» со всеми найденными узлами независимо от
-                    // того, по какому транспорту пришёл announce.
+                    // Announce events (source `ui.nearby`) do NOT carry a transport
+                    // tag, so the separate "Wi-Fi"/"Bluetooth" buckets were
+                    // misinformation (BLE was always hardcoded to 0). Honestly: one
+                    // "discovered nearby" section with all found nodes, regardless of
+                    // which transport the announce arrived on.
                     GroupHeader(MaterialTheme.minColors.accent, stringResource(R.string.net_nearby_label), ui.nearby.size)
                 }
                 if (ui.nearby.isEmpty()) {
@@ -146,7 +146,7 @@ fun NearbyScreen(
     }
 }
 
-/** Amber-soft hero с radar-пульсом: «Рядом с вами N» / «В интернете вас не видно». */
+/** Amber-soft hero with a radar pulse: "Near you N" / "Not visible on the internet". */
 @Composable
 private fun HeroStrip(peerCount: Int, scanning: Boolean) {
     val accent = MaterialTheme.minColors.accent
@@ -227,7 +227,7 @@ private fun RadarRing(color: Color) {
     )
 }
 
-/** Две карточки-тумблера транспорта (Wi-Fi / Bluetooth), провод к transport.mode. */
+/** Two transport toggle cards (Wi-Fi / Bluetooth), wired to transport.mode. */
 @Composable
 private fun TransportToggles(
     wifiOn: Boolean,
