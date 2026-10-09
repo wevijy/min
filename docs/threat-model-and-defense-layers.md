@@ -483,7 +483,7 @@ given by the rest of the stack does not hold at the radio level.
 > "the censor as one of the main adversaries of the network needs to be added to
 > the threat model". Before this edit there was no network censorship in the
 > document at all. Instrument:
-> `grep -ic 'DPI\|block\|censor\|TSPU\|RKN'` over the file before the edit gave
+> `grep -ic 'DPI\|блокиров\|цензур\|ТСПУ\|РКН'` over the Russian original before the edit gave
 > **1 hit in 458 lines**, and that one was about blocking military identifiers
 > (§3), that is, about us as the blocker, not about us as the blocked.
 > The scope of the section was named by the user in the same place and consists of
