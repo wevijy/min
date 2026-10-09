@@ -16,14 +16,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * MSGR-APPLOCK A2 on-device proof: боевой [AppLockSealer] на реальном
- * `AndroidKeyStore` (TEE/StrongBox) + полный [AppLockVault] поверх
- * реального `SharedPreferences` (то, что физически в xml).
+ * MSGR-APPLOCK A2 on-device proof: the real [AppLockSealer] on a real
+ * `AndroidKeyStore` (TEE/StrongBox) + the full [AppLockVault] on top of a
+ * real `SharedPreferences` (what physically lands in the xml).
  *
- * Закрывает то, что plain-JVM unit (FakeSealer) принципиально не
- * может: настоящий Keystore-cipher, отсутствие plaintext-PIN на диске,
- * wrong-PIN-reject через весь крипто-стек. Отдельный alias+формат vs
- * SEC-1c → НЕ precedent, нужен свой device-proof (advisor).
+ * Covers what the plain-JVM unit (FakeSealer) fundamentally cannot
+ * do: a real Keystore cipher, no plaintext PIN on disk,
+ * wrong-PIN rejection through the whole crypto stack. A separate alias+format vs
+ * SEC-1c → NOT a precedent; it needs its own device proof (advisor).
  */
 @RunWith(AndroidJUnit4::class)
 class AppLockSealerInstrumentedTest {
@@ -46,7 +46,7 @@ class AppLockSealerInstrumentedTest {
             assertTrue("sentinel присутствует", blob.startsWith("s1c_pin:"))
             assertTrue("roundtrip на реальном Keystore", AppLockSealer.unseal(blob)!!.contentEquals(data))
         }
-        // Свежий GCM-IV на значение → один и тот же plaintext = разные blob.
+        // A fresh GCM IV per value → the same plaintext gives different blobs.
         val d = ByteArray(48) { 9 }
         assertNotEquals(AppLockSealer.seal(d), AppLockSealer.seal(d))
     }
@@ -65,7 +65,7 @@ class AppLockSealerInstrumentedTest {
         val v = AppLockVault(store, AppLockSealer)
         v.setPin("2580")
 
-        // Свежий инстанс над тем же prefs — имитация рестарта процесса.
+        // A fresh instance over the same prefs — simulates a process restart.
         val reopened = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)
         assertTrue("верный PIN после рестарта", runBlocking { reopened.verify("2580") })
         assertFalse(
@@ -74,7 +74,7 @@ class AppLockSealerInstrumentedTest {
         )
         assertTrue(reopened.isEnabled())
 
-        // На диске — sentinel'ный ciphertext, НЕ plaintext-PIN.
+        // On disk — the sentinel ciphertext, NOT the plaintext PIN.
         val onDisk = realPrefs().getString(AppLockVault.KEY_CRED, null)!!
         assertTrue(onDisk.startsWith("s1c_pin:"))
         assertFalse("PIN не лежит plaintext'ом", onDisk.contains("2580"))
@@ -82,10 +82,10 @@ class AppLockSealerInstrumentedTest {
 
     @Test
     fun pin_persists_across_vault_recreation_restart() {
-        // FT-5 regression: PIN+enabled должны переживать рестарт процесса.
-        // setPin через боевой Keystore-sealer + реальный SharedPreferences,
-        // затем свежий Vault поверх ТОГО ЖЕ prefs (имитация рестарта) —
-        // флаг enabled и verify обязаны сохраниться.
+        // FT-5 regression: PIN+enabled must survive a process restart.
+        // setPin through the real Keystore sealer + the real SharedPreferences,
+        // then a fresh Vault over THE SAME prefs (simulating a restart) —
+        // the enabled flag and verify must be preserved.
         AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer).setPin("1379")
 
         val restarted = AppLockVault(AppLockVault.sharedStore(realPrefs()), AppLockSealer)

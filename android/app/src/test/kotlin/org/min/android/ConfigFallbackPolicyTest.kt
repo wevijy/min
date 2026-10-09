@@ -6,26 +6,26 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 /**
- * `FFI-CONFIG-ERRORS-SWALLOWED`, Kotlin-половина варианта 3.
+ * `FFI-CONFIG-ERRORS-SWALLOWED`, the Kotlin half of variant 3.
  *
- * Прибор — та же функция, которую зовёт экран. Вопрос не «компилируется ли»,
- * а «различает ли она ветки, которые различает Rust»: если все три `kind`
- * схлопнутся в одну формулировку, плашка появится, но подсказка будет не про
- * то, и пользователь пойдёт исправлять не тот файл.
+ * The instrument is the same function the screen calls. The question is not "does it compile",
+ * but "does it distinguish the branches that Rust distinguishes": if all three `kind`s
+ * collapse into one wording, the banner will appear but the hint will be about the wrong
+ * thing, and the user will go fix the wrong file.
  *
- * ⚠️ Список входов держится в паре с боевым различителем
- * `NodeApi::config_error_kind` (`crates/min-ffi/src/lib.rs`, разбор
- * `ConfigError` исчерпывающий). Строки берутся ровно те, что печатает Rust.
+ * ⚠️ The list of inputs is kept in pair with the live discriminator
+ * `NodeApi::config_error_kind` (`crates/min-ffi/src/lib.rs`, the
+ * `ConfigError` match is exhaustive). The strings are taken exactly as Rust prints them.
  */
 class ConfigFallbackPolicyTest {
 
-    /** Все три ветки, которые сегодня умеет отдать Rust. */
+    /** All three branches that Rust can return today. */
     private val fromRust = listOf("read", "malformed", "unsupported")
 
     @Test
     fun every_kind_rust_can_send_gets_its_own_reason() {
         val mapped = fromRust.map { configFallbackReason(it) }
-        // Справка об исполнении: перебран весь список, а не первый элемент.
+        // Execution proof: the whole list was walked, not just the first element.
         assertEquals("рассмотрено веток", 3, mapped.size)
         assertEquals(
             "две ветки схлопнулись в одну формулировку",
@@ -38,9 +38,9 @@ class ConfigFallbackPolicyTest {
     }
 
     /**
-     * КОНТРОЛЬ: незнакомая ветка не имеет права стать «показывать нечего».
-     * Новый вариант `ConfigError` в Rust появится раньше, чем строка здесь, и
-     * тихое молчание вернуло бы ровно тот дефект, ради которого всё это.
+     * CONTROL: an unknown branch must not be allowed to become "nothing to show".
+     * A new `ConfigError` variant in Rust will appear before the string here, and
+     * a silent blank would bring back exactly the defect this is all for.
      */
     @Test
     fun an_unknown_kind_still_shows_something() {
@@ -48,7 +48,7 @@ class ConfigFallbackPolicyTest {
         assertEquals(ConfigFallbackReason.UNKNOWN, configFallbackReason(""))
     }
 
-    /** Значение с чужой стороны шва приходит как есть — форму приводим сами. */
+    /** A value from the other side of the seam arrives as is — we normalize the form ourselves. */
     @Test
     fun formatting_from_the_other_side_does_not_lose_the_branch() {
         assertEquals(ConfigFallbackReason.UNSUPPORTED, configFallbackReason(" Unsupported "))
