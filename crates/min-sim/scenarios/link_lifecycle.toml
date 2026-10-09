@@ -1,52 +1,52 @@
-# `SIM-LINK-LIFECYCLE-SCENE`: жизненный цикл Link'а — keepalive, эхо, STALE,
+# `SIM-LINK-LIFECYCLE-SCENE`: Link lifecycle — keepalive, echo, STALE,
 # teardown.
 #
-# Зачем. Замер `SIM-COVERAGE-MATRIX` (2026-08-02) показал, что `keepalive`
-# (0xFA) и `link_close` (0xFC) не исполняются НИ ОДНОЙ сценой, и это не забытая
-# сцена, а арифметика: `KEEPALIVE` = 360 с, teardown = `STALE_TIME +
-# STALE_GRACE` = 725 с (`link_state.rs:30-42`), а самая длинная сцена С ЛИНКАМИ
-# была 300 с. Значит вся ветка `TickAction::SendKeepalive` → эхо `0xFE` →
-# освежение `last_inbound` → `SendTeardown` → чистка `resource_links` жила
-# только в рассуждениях.
+# Why. Measurement `SIM-COVERAGE-MATRIX` (2026-08-02) showed that `keepalive`
+# (0xFA) and `link_close` (0xFC) are executed by NO scene, and this is not a forgotten
+# scene but arithmetic: `KEEPALIVE` = 360 s, teardown = `STALE_TIME +
+# STALE_GRACE` = 725 s (`link_state.rs:30-42`), and the longest scene WITH LINKS
+# was 300 s. So the whole branch `TickAction::SendKeepalive` → echo `0xFE` →
+# refresh of `last_inbound` → `SendTeardown` → cleanup of `resource_links` lived
+# only in reasoning.
 #
-# На этих рассуждениях стоят две закрытые правки, и обе стоит уметь проверить:
-#   - `PKT-F8`: «`note_inbound` освежается keepalive-эхом, поэтому при
-#     отвечающем пире Link не стареет ВОВСЕ»;
-#   - `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: «Link живёт в реестре ещё 725 с
-#     после ухода пира, признака „его там нет" у отправителя нет».
+# Two closed fixes stand on this reasoning, and both should be checkable:
+#   - `PKT-F8`: "`note_inbound` is refreshed by the keepalive echo, so with a
+#     responding peer the Link does NOT age AT ALL";
+#   - `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: "the Link lives in the registry for 725 s
+#     after the peer leaves; the sender has no sign of 'it is not there'".
 #
-# Ход прогона (виртуальное время):
-#   t=5s     A(0) шлёт РОВНО ОДНО сообщение (period_ms > duration_ms) →
-#            поднимается secure-Link A↔B через relay C(1); LRRTT уходит здесь
+# Run progress (virtual time):
+#   t=5s     A(0) sends EXACTLY ONE message (period_ms > duration_ms) →
+#            a secure Link A↔B is brought up via relay C(1); LRRTT goes out here
 #            (`PKT-F6b`);
-#   t≈365s   тишина ≥ KEEPALIVE ⇒ A шлёт keepalive-probe; B ОТВЕЧАЕТ эхом
-#            (0xFE) ⇒ `last_inbound` у A освежается — это и есть посылка
-#            `PKT-F8`, впервые исполненная;
-#   t=400s   B уходит из сети (рвутся его топологические рёбра);
-#   t≈725s   вторая probe — уже без ответа;
-#   t≈1085s  тишина ≥ STALE_TIME от ЭХА (365 с), а не от establish'а (5 с) ⇒
+#   t≈365s   silence ≥ KEEPALIVE ⇒ A sends a keepalive probe; B REPLIES with an echo
+#            (0xFE) ⇒ `last_inbound` at A is refreshed — this is the evidence of
+#            `PKT-F8`, executed for the first time;
+#   t=400s   B leaves the network (its topology edges are cut);
+#   t≈725s   second probe — now with no reply;
+#   t≈1085s  silence ≥ STALE_TIME since the ECHO (365 s), not since establish (5 s) ⇒
 #            Active → Stale;
-#   t≈1090s  Stale + STALE_GRACE ⇒ teardown, LINKCLOSE в эфир.
+#   t≈1090s  Stale + STALE_GRACE ⇒ teardown, LINKCLOSE onto the air.
 #
-# **Три узла, а не два, и это load-bearing.** В прямой паре уход B оставляет A
-# вовсе без соседей, и его keepalive/LINKCLOSE уходят в `broadcast` с нулём
-# адресатов — то есть на провод не попадают и в `tx_by_ctx` не считаются.
-# Сцена мерила бы тишину. С relay C(1) исходящее A остаётся видимым на проводе
-# и после ухода адресата.
+# **Three nodes, not two, and this is load-bearing.** In a direct pair B leaving leaves A
+# with no neighbours at all, and its keepalive/LINKCLOSE go into `broadcast` with zero
+# addressees — that is, they never reach the wire and are not counted in `tx_by_ctx`.
+# The scene would measure silence. With relay C(1) A's outgoing traffic stays visible on the wire
+# even after the addressee leaves.
 #
-# **`known_peers` засеян намеренно:** сцена про жизненный цикл Link'а, а не про
-# первый контакт. Без засева прогон начинался бы подтяжкой PQ-бандла, и её
-# трафик (Resource в обе стороны) освежал бы `last_inbound` в неудобный момент.
+# **`known_peers` is seeded deliberately:** the scene is about the Link lifecycle, not about
+# first contact. Without seeding the run would start with a PQ-bundle pull, and its
+# traffic (a Resource in both directions) would refresh `last_inbound` at an inconvenient moment.
 #
-# Момент ухода (400 с) выбран МЕЖДУ первой и второй probe: раньше — и эхо не
-# успеет случиться (не проверим `PKT-F8`), позже 725 с — и вторая probe уже
-# уйдёт при живом пире, то есть отсчёт STALE сдвинется ещё на 360 с и сцена
-# вырастет впустую.
+# The departure moment (400 s) was chosen BETWEEN the first and second probe: earlier — and the echo
+# would not have time to happen (we would not check `PKT-F8`); later than 725 s — and the second probe would
+# go out with the peer alive, i.e. the STALE countdown would shift by another 360 s and the scene would
+# grow for nothing.
 schema_version = 1
 name = "link_lifecycle"
 seed = 1
 nodes = 3
-# Хватает до teardown'а (~1090 с) с запасом на один watchdog-тик (5 с).
+# Enough to reach teardown (~1090 s) with margin for one watchdog tick (5 s).
 duration_ms = 1200000
 
 [topology]
@@ -58,9 +58,9 @@ preset = "tcp_lan"
 [workload]
 kind = "uniform"
 warmup_ms = 5000
-# Больше окна нагрузки ⇒ отправка ровно одна. Любое следующее сообщение
-# освежало бы `last_inbound` ответным ACK'ом и отодвигало бы keepalive —
-# сцена меряла бы разговор, а не молчащий Link.
+# More than the load window ⇒ exactly one send. Any next message would
+# refresh `last_inbound` with a reply ACK and push back the keepalive —
+# the scene would measure a conversation, not a silent Link.
 period_ms = 1300000
 payload_bytes = 64
 pairs = "fixed"
@@ -68,12 +68,12 @@ fixed = [[0, 2]]
 
 [node_config]
 relay = [1]
-# 20 мин прогона: интервал 60 с даёт ~20 анонсов на узел. Чаще — лишний эфир,
-# который к жизненному циклу Link'а отношения не имеет.
+# 20 min run: a 60 s interval gives ~20 announces per node. More often — extra air,
+# which has no bearing on the Link lifecycle.
 self_announce_interval_secs = 60
 known_peers = [[0, 2], [2, 0]]
 
-# Адресат уходит МЕЖДУ первой (365 с) и второй (725 с) probe.
+# The addressee leaves BETWEEN the first (365 s) and second (725 s) probe.
 [[schedule]]
 at_ms = 400000
 action = "node_offline"

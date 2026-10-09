@@ -1,23 +1,23 @@
-# `PROP-PEER-SYNC-ABSENT`, слой 3 — рука «пиры через транзитный узел»
+# `PROP-PEER-SYNC-ABSENT`, layer 3 — the arm "peers via a transit node"
 # (2026-09-19, `PROP-PEER-SYNC`).
 #
-# Сцена: S(0) — A(1) — T(2) — B(3) — R(4), линия. A и B — пиры, но НЕ соседи:
-# между ними T, и T — единственный relay сцены. Что это меняет против
+# Scene: S(0) — A(1) — T(2) — B(3) — R(4), a line. A and B are peers but NOT neighbours:
+# T is between them, and T is the only relay of the scene. What this changes compared to
 # `prop_peer_sync.toml`:
-# - путь A к B есть только из визитки B, ретранслированной T (решение F1(б):
-#   запроса пути к пиру нет), и он двухшаговый;
-# - Link A→B идёт через чужой узел, то есть рука исполняет пировый хоп поверх
-#   транспорта, а не по прямому ребру.
+# - the path from A to B exists only from B's business card, relayed by T (decision F1(b):
+#   there is no path request to a peer), and it is two-step;
+# - the Link A→B goes through a foreign node, i.e. the arm runs the peer hop over the transport,
+#   not over a direct edge.
 #
-# Почему обхода нет и здесь. T ретранслирует только то, что слышит: визитки и
-# announce'ы A и B. Announce S слышит один A, announce R — один B, а A и B не
-# relay. Значит путь S↔R не складывается ни в один момент, и мост S→R —
-# по-прежнему только пировый хоп. Это утверждение сцены, и его проверяет
-# контрфакт `--set propagation.peering=off` (0 доставок), а наличие у A пути к
-# визитке B через T — тест `prop_peer_sim.rs`.
+# Why there is no bypass here either. T relays only what it hears: the business cards and
+# announces of A and B. The announce of S is heard by A alone, the announce of R by B alone, and A and B are not
+# relays. So the S↔R path does not come together at any moment, and the bridge S→R is
+# still only a peer hop. This is the scene's claim, and it is verified by the
+# counterfactual `--set propagation.peering=off` (0 deliveries), while A having a path to
+# B's business card via T is the test `prop_peer_sim.rs`.
 #
-# Руки — те же рычаги, что у `prop_peer_sync.toml` (`propagation.peering`,
-# `link.loss_p`). Пред-регистрация —
+# The arms — the same levers as `prop_peer_sync.toml` (`propagation.peering`,
+# `link.loss_p`). Pre-registration —
 # `docs/prereg_prop_peer_sync_baseline_2026-09-19.txt`.
 schema_version = 1
 name = "prop_peer_sync_transit"
@@ -55,7 +55,7 @@ clients = [4]
 peers = [1]
 
 [node_config]
-# T — транзит между пирами. Больше relay'ев нет.
+# T — transit between the peers. There are no more relays.
 relay = [2]
 self_announce_interval_secs = 2
 known_peers = [[0, 4], [4, 0]]

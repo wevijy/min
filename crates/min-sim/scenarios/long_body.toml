@@ -1,39 +1,39 @@
-# `SIM-LONG-BODY-SCENE`: длинное 1-1 тело едет secure-Resource'ом по эфиру.
+# `SIM-LONG-BODY-SCENE`: a long 1-1 body travels over the air as a secure Resource.
 #
-# Зачем. `PKT-F12-mtu-policy` перевёл тело сверх `SECURE_BODY_LXMF_MAX` (440 Б)
-# с честного отказа на Resource поверх того же secure-Link'а. Корректность
-# доказана двумя 2-узловыми e2e (`ratchet_e2e`, `attachment_e2e`), а **цена на
-# эфире не мерена вовсе**: замер `SIM-COVERAGE-MATRIX` (2026-08-02) показал, что
-# у всех 27 сцен `payload_bytes` = 64 либо 128, то есть порога 440 не достигает
-# никто и secure-Resource не исполняется ни одной сценой.
+# Why. `PKT-F12-mtu-policy` moved a body beyond `SECURE_BODY_LXMF_MAX` (440 B)
+# from an honest refusal to a Resource over the same secure Link. Correctness is
+# proven by two 2-node e2e tests (`ratchet_e2e`, `attachment_e2e`), but the **cost on
+# the air is not measured at all**: the `SIM-COVERAGE-MATRIX` measurement (2026-08-02) showed that
+# all 27 scenes have `payload_bytes` = 64 or 128, that is, none reaches the 440 threshold
+# and no scene executes a secure Resource.
 #
-# На этой же сцене висят ещё два вопроса, и оба про размер передачи:
-#   - `PKT-F3` — потолок окна `WINDOW_MAX_SLOW` = 10. Окно стартует с 4 и растёт
-#     на 1 за раунд, поэтому до потолка оно дошло бы только на передаче
-#     **≥ 40 частей** (4+5+6+7+8+9 = 39), то есть ≥ ~17 КБ при `SDU` = 431.
-#     Бандл (5 и 12 частей) до него не дотягивал никогда.
-#   - `resource_hmu` (0x04) — карта хешей исчерпывается тоже только на крупной
-#     передаче; 0 передач во всех 27 сценах.
-# Обе точки берутся свипом: `--set workload.payload_bytes=32768`.
+# Two more questions hang on this same scene, and both are about transfer size:
+#   - `PKT-F3` — the ceiling of the window `WINDOW_MAX_SLOW` = 10. The window starts at 4 and grows
+#     by 1 per round, so it would reach the ceiling only on a transfer of
+#     **≥ 40 parts** (4+5+6+7+8+9 = 39), that is ≥ ~17 KB at `SDU` = 431.
+#     The bundle (5 and 12 parts) never came close to it.
+#   - `resource_hmu` (0x04) — the hash map is also exhausted only on a large
+#     transfer; 0 transfers in all 27 scenes.
+# Both points are taken by a sweep: `--set workload.payload_bytes=32768`.
 #
-# **Почему `known_peers` засеян.** Без засева прогон начинается с подтяжки
-# PQ-бандла — а она едет тем же Resource'ом (5 частей + 12). Её части легли бы
-# в те же счётчики `resource_*`, что и части тела, и утверждение «secure-Resource
-# исполняется» стало бы непроверяемым: непонятно, чьи это части. Засев убирает
-# подтяжку целиком (`pq_bundle_pull_started` = 0) и оставляет в Resource-счётчиках
-# ровно тело.
+# **Why `known_peers` is seeded.** Without seeding the run starts with a pull of the
+# PQ bundle — and that travels over the same Resource (5 parts + 12). Its parts would land in
+# the same `resource_*` counters as the body's parts, and the claim "secure Resource
+# is executed" would become unverifiable: it would be unclear whose parts these are. Seeding removes
+# the pull entirely (`pq_bundle_pull_started` = 0) and leaves in the Resource counters
+# exactly the body.
 #
-# **Почему BLE, а не tcp_lan.** Довод, на котором принималась сама политика,
-# ровно про эфир: у Resource ARQ по частям, потеря чинится ретрансмитом ОДНОЙ
-# части, тогда как переросший single-packet рассыпается на фрагменты и потеря
-# любого убивает целое. Арифметика этой сцены (`p_frag` = 0.02, фрагмент 180 Б):
-#   - часть Resource'а ≈ 470 Б wire = 3 фрагмента ⇒ p ≈ 1 − 0.98³ ≈ **5.9%**,
-#     и потеря стоит ре-запроса одной части;
-#   - тело 4096 Б одним пакетом ≈ 4.3 КБ = 24 фрагмента ⇒ p ≈ 1 − 0.98²⁴ ≈
-#     **38.4%**, и потеря стоит всего сообщения.
-# Контрфакт «переросший single-packet» требует поднять `SECURE_BODY_LXMF_MAX`,
-# то есть отдельной сборки — он в `tests/long_body_sim.rs` не живёт, его руку
-# гоняют вручную (см. разбор в `docs/sim-coverage-matrix.md`).
+# **Why BLE and not tcp_lan.** The argument on which the policy itself was adopted
+# is exactly about the air: a Resource has per-part ARQ, a loss is repaired by retransmitting ONE
+# part, whereas an outgrown single packet falls apart into fragments and a loss of
+# any one kills the whole. The arithmetic of this scene (`p_frag` = 0.02, fragment 180 B):
+#   - a Resource part ≈ 470 B wire = 3 fragments ⇒ p ≈ 1 − 0.98³ ≈ **5.9%**,
+#     and a loss costs a re-request of one part;
+#   - a 4096 B body in one packet ≈ 4.3 KB = 24 fragments ⇒ p ≈ 1 − 0.98²⁴ ≈
+#     **38.4%**, and a loss costs the whole message.
+# The counterfactual "outgrown single packet" requires raising `SECURE_BODY_LXMF_MAX`,
+# that is, a separate build — it does not live in `tests/long_body_sim.rs`; its arm is
+# run by hand (see the analysis in `docs/sim-coverage-matrix.md`).
 schema_version = 1
 name = "long_body"
 seed = 9
@@ -51,17 +51,17 @@ preset = "ble"
 
 [workload]
 kind = "uniform"
-# Как в `ble_secure_1_1`: establish обязан пережить потерю announce'ов.
+# As in `ble_secure_1_1`: establish must survive the loss of announces.
 warmup_ms = 60000
 period_ms = 15000
-# Заведомо за порогом 440 Б и достаточно, чтобы Resource шёл ~10 частями:
-# ceil(4096/431) = 10. Меньше — и передача укладывается в одно окно ARQ,
-# то есть сцена перестаёт отличаться от короткого сообщения.
+# Certainly above the 440 B threshold and enough for the Resource to go in ~10 parts:
+# ceil(4096/431) = 10. Fewer — and the transfer fits in one ARQ window,
+# that is, the scene stops differing from a short message.
 payload_bytes = 4096
 pairs = "fixed"
 fixed = [[0, 1]]
 
 [node_config]
 self_announce_interval_secs = 5
-# См. шапку: убирает подтяжку бандла из Resource-счётчиков.
+# See the header: removes the bundle pull from the Resource counters.
 known_peers = [[0, 1], [1, 0]]

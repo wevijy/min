@@ -1,211 +1,211 @@
-# SIM-2 P2 S3: РАЗРЕЖЁННАЯ ТОЛПА — узлы НЕ слышат друг друга напрямую.
+# SIM-2 P2 S3: SPARSE CROWD — nodes do NOT hear each other directly.
 #
-# `ble_crowd.toml` (full_mesh) — плотная толпа в помещении: один
-# широковещательный домен, верхняя граница конкуренции за эфир. Этот
-# сценарий про противоположный и более тяжёлый для announce режим: площадь,
-# люди расставлены по кругу радиусом заметно больше дальности радио, поэтому
-# доставка требует РЕЛЕЯ, а announce размножается по хопам. В `line_conv_L5`
-# расслоение копий по хопам вышло 57/43/29/15 — здесь оно превращается в
-# долю эфира.
+# `ble_crowd.toml` (full_mesh) — a dense crowd in a room: one
+# broadcast domain, an upper bound on contention for the air. This
+# scenario is about the opposite and heavier mode for announces: an area,
+# people spread in a circle with a radius noticeably larger than the radio range, so
+# delivery requires a RELAY, and the announce multiplies across hops. In `line_conv_L5`
+# the spread of copies across hops came out 57/43/29/15 — here it turns into a
+# share of the air.
 #
-# Плотность задаётся ОДНИМ числом: `radius_m` при фиксированной
-# `max_range_m`. При radius=60 / range=30 средняя степень узла ≈ 7 (площадь
-# слышимости к площади толпы). Хотите гуще — уменьшайте радиус:
-#   --set radio.radius_m=30   (плотнее, ближе к full_mesh)
-#   --set radio.radius_m=120  (реже, длиннее цепочки релея)
+# Density is set by ONE number: `radius_m` at a fixed
+# `max_range_m`. At radius=60 / range=30 the average node degree ≈ 7 (the audibility area
+# relative to the crowd's area). Want it denser — reduce the radius:
+#   --set radio.radius_m=30   (denser, closer to full_mesh)
+#   --set radio.radius_m=120  (sparser, longer relay chains)
 #
-# Сцена зависит от seed'а: каждый seed кампании — другая расстановка людей.
-# Одна случайная сцена результатом не является, поэтому только кампанией:
+# The scene depends on the seed: each campaign seed is a different arrangement of people.
+# A single random scene is not a result, so only by campaign:
 #   cargo run -p min-sim --release --example run_campaign -- \
 #     crates/min-sim/scenarios/ble_sparse.toml \
 #     --seeds 5 --sweep radio.radius_m=30,60,90,120 --out target/sim-out/sparse
 #
-# `relay_all = true` обязателен: без TransportMode::On у всех узлов
-# многохоповой доставки просто не существует, и сценарий мерил бы не
-# разрежённую сеть, а её обрывки.
+# `relay_all = true` is mandatory: without TransportMode::On on all nodes
+# multi-hop delivery simply does not exist, and the scenario would measure not a
+# sparse network but its fragments.
 #
-# --- ПЕРВЫЙ ЗАМЕР 2026-07-26 (3 seed'а, N=30): СЕТЬ НЕ РАБОТАЕТ ВООБЩЕ ---
-#   радиус  степень узла  занятость  кадров tx  очередь-дропы  доставка
-#     30 м      15.9        96.4%      289 556     619 649      0.000
-#     60 м       5.3        57.5%      453 323     232 397      0.000
-#     90 м       2.5         3.1%       10 460         404      0.000
-#    120 м       1.6         0.2%        1 019           0      0.000
-# Контроль (радиус 30, тот же граф, relay_all = false): доставка 0.030,
-# занятость 2.8%, announce 81% эфира.
+# --- FIRST MEASUREMENT 2026-07-26 (3 seeds, N=30): THE NETWORK DOES NOT WORK AT ALL ---
+#   radius  node degree  occupancy  frames tx  queue drops  delivery
+#     30 m      15.9        96.4%      289 556     619 649      0.000
+#     60 m       5.3        57.5%      453 323     232 397      0.000
+#     90 m       2.5         3.1%       10 460         404      0.000
+#    120 m       1.6         0.2%        1 019           0      0.000
+# Control (radius 30, same graph, relay_all = false): delivery 0.030,
+# occupancy 2.8%, announce 81% of the air.
 #
-# Замер вскрыл ДВЕ РАЗНЫЕ поломки, наложенные друг на друга:
-# 1. `SIM-FIND-10` — при степени узла ≳ 5 включается широковещательный
-#    шторм: 300 сообщений приложения порождают сотни тысяч кадров, эфир
-#    занят на 57-96%. Причина в коде: relay `LinkProof`/`Data`/`Proof`
-#    (node.rs, arms рядом с SIM-FIND-1) идёт БЕЗ подавления дублей —
-#    единственный ограничитель это счётчик хопов MAX_HOPS = 128, поэтому
-#    в топологии с циклами копия живёт 128 ретрансляций (в трейсе видно
-#    ровное плато hops 118..128 по тысячам копий). У LinkRequest и
-#    PathRequest dedup есть (TagCache), у остальных — нет.
-# 2. `SIM-FIND-11` — при малой степени шторма нет, но announce (31
-#    фрагмент) не переживает даже ОДИН хоп на дистанции: эффективный
-#    радиус визитки ~4.7 м против ~30 м у однофрагментного пакета
-#    (тест `geo::announce_effective_radius_collapses_with_fragment_count`).
-#    Отсюда announce = 81-83% эфира почти пустого канала и нулевая
-#    доставка.
+# The measurement revealed TWO DIFFERENT breakages, layered on top of each other:
+# 1. `SIM-FIND-10` — at node degree ≳ 5 a broadcast storm switches on:
+#    300 application messages generate hundreds of thousands of frames, the air
+#    is busy 57-96%. The cause in the code: relay of `LinkProof`/`Data`/`Proof`
+#    (node.rs, arms next to SIM-FIND-1) goes WITHOUT duplicate suppression —
+#    the only limiter is the hop counter MAX_HOPS = 128, so in a
+#    topology with cycles a copy lives through 128 retransmissions (the trace shows a
+#    flat plateau of hops 118..128 across thousands of copies). LinkRequest and
+#    PathRequest have dedup (TagCache), the rest do not.
+# 2. `SIM-FIND-11` — at low degree there is no storm, but the announce (31
+#    fragments) does not survive even ONE hop at distance: the effective
+#    radius of the business card is ~4.7 m versus ~30 m for a single-fragment packet
+#    (test `geo::announce_effective_radius_collapses_with_fragment_count`).
+#    Hence announce = 81-83% of the air of an almost empty channel and zero
+#    delivery.
 #
-# --- ПОСЛЕ ЗАКРЫТИЯ SIM-FIND-10 2026-07-27 (5 seed'ов, N=30, медианы) ---
-#   радиус  степень узла  занятость  кадров tx  очередь-дропы  доставка
-#     30 м      15.9        74.2%       49 920       1 052      0.100
-#     60 м       5.3         6.4%       10 266           0      0.023
-#     90 м       2.5         0.7%        2 231           0      0.000
-#    120 м       1.6         0.2%        1 019           0      0.000
-# Шторма больше нет: на 60 м кадры упали в 44 раза, очередь не переполняется,
-# доставка впервые ненулевая. Гейт против возврата — `tests/relay_storm_gate.rs`.
-# Санити модели: на 120 м (степень 1.6, циклов нет) число кадров не изменилось
-# вообще — подавлять было нечего, и подавление ничего не съело.
+# --- AFTER CLOSING SIM-FIND-10 2026-07-27 (5 seeds, N=30, medians) ---
+#   radius  node degree  occupancy  frames tx  queue drops  delivery
+#     30 m      15.9        74.2%       49 920       1 052      0.100
+#     60 m       5.3         6.4%       10 266           0      0.023
+#     90 m       2.5         0.7%        2 231           0      0.000
+#    120 m       1.6         0.2%        1 019           0      0.000
+# No storm any more: at 60 m the frames fell 44 times, the queue does not overflow,
+# delivery is nonzero for the first time. The guard against regression — `tests/relay_storm_gate.rs`.
+# Model sanity: at 120 m (degree 1.6, no cycles) the frame count did not change
+# at all — there was nothing to suppress, and suppression consumed nothing.
 #
-# --- A7 2026-07-29: ПОСЛЕ СЛИМА (A5) И ДЕДУПА РЕЛЕЯ (A6), 5 seed'ов ---
-# `SIM-FIND-11` снят: визитка 187 Б = 2 фрагмента, её доля в эфире упала с
-# 22-78% до 0.7-4.5% (медианы; на самой разрежённой точке, где канал почти
-# пуст, отдельные seed'ы дают до 12%). Но сцена не заработала — сменился
-# плательщик.
+# --- A7 2026-07-29: AFTER THE SLIM (A5) AND THE RELAY DEDUP (A6), 5 seeds ---
+# `SIM-FIND-11` is closed: the business card 187 B = 2 fragments, its share of the air fell from
+# 22-78% to 0.7-4.5% (medians; at the sparsest point, where the channel is almost
+# empty, individual seeds give up to 12%). But the scene did not work — the
+# payer changed.
 #
-#           СЛУЧАЙНЫЕ ПАРЫ (300 знакомств)  |  ПОВТОРНЫЕ (all_to_one, 29)
-#  радиус  занятость кадр/сообщ  доставка   |  занятость кадр/сообщ доставка
-#    30 м    87.4%      967       0.000     |    86.4%      887      0.000
-#    60 м    38.0%      404       0.010     |    13.6%      148      0.047
-#    90 м     2.0%       35       0.007     |       —         —         —
-#   120 м     0.2%        6       0.000     |       —         —         —
+#           RANDOM PAIRS (300 acquaintances)  |  REPEATED (all_to_one, 29)
+#  radius  occupancy frames/msg  delivery   |  occupancy frames/msg delivery
+#    30 m    87.4%      967       0.000     |    86.4%      887      0.000
+#    60 m    38.0%      404       0.010     |    13.6%      148      0.047
+#    90 m     2.0%       35       0.007     |       —         —         —
+#   120 m     0.2%        6       0.000     |       —         —         —
 #
-# Контрфакт на df16e0b (A4 закрыт, слима ещё нет; подтяжка бандла там УЖЕ
-# есть), те же seed'ы:
-#    30 м    74.3%      346       0.100     |    28.6%       87      0.037
-#    60 м     6.1%       32       0.020     |     2.1%       16      0.000
+# Counterfactual at df16e0b (A4 closed, the slim not yet in; the bundle pull is ALREADY
+# there), same seeds:
+#    30 m    74.3%      346       0.100     |    28.6%       87      0.037
+#    60 m     6.1%       32       0.020     |     2.1%       16      0.000
 #
-# ЧТО ЭТО ГОВОРИТ. На разрежённых точках (90-120 м) слим помог: эфир почти
-# пуст, а доставка перестала быть тождественным нулём. На ПЛОТНОЙ точке
-# (30 м, степень 15.9) стало заметно хуже: занятость 74% → 87%, кадров на
-# сообщение 346 → 967 (это уровень шторма SIM-FIND-10, полученный другим
-# путём), очередь-дропы 5 тыс. → 182 тыс., остаточная доставка 0.100 → 0.000.
+# WHAT THIS SAYS. At the sparse points (90-120 m) the slim helped: the air is nearly
+# empty, and delivery stopped being identically zero. At the DENSE point
+# (30 m, degree 15.9) it became noticeably worse: occupancy 74% → 87%, frames per
+# message 346 → 967 (this is the storm level of SIM-FIND-10, reached by another
+# route), queue drops 5 thousand → 182 thousand, residual delivery 0.100 → 0.000.
 #
-# И это НЕ «просто много незнакомцев»: рука с повторными парами оставляет
-# всего 29 первых контактов на прогон — и всё равно даёт 86% занятости при
-# нулевой доставке (до слима та же рука: 28.6% и 0.037). Разбор эфира по
-# классам (--trace packets, 30 м, повторные пары):
+# And this is NOT "just a lot of strangers": the arm with repeated pairs leaves
+# only 29 first contacts per run — and still gives 86% occupancy at
+# zero delivery (before the slim the same arm: 28.6% and 0.037). An analysis of the air by
+# class (--trace packets, 30 m, repeated pairs):
 #     Data 54.6% · LinkRequest 42.1% · LinkProof 2.1% · Announce 1.2%
-# --- SIM-FIND-13-S1 2026-07-29: ЭТИ 42% ОКАЗАЛИСЬ ПЕТЛЁЙ, А НЕ ПОПЫТКАМИ ---
-# Вывод строкой выше («попытки установить сессию не сходятся») был НЕВЕРЕН.
-# Разбор трейса той же точки: 394 оригинала LinkRequest дали 530 163
-# ретрансляции (усиление ×1346), причём копии стоят РОВНЫМ плато по всем 128
-# уровням хопов. У повторных попыток гистограмма хопов затухает; плоское
-# плато — подпись копии, которая ходит по петле до исчерпания счётчика.
-# Причина: relay LR подавлял дубли ОКНОМ 500 мс (SIM-FIND-4), а копия обходит
-# меш дольше окна. Тот же класс, что SIM-FIND-10 закрыл для Data и A6 для
-# announce, — но арм LR не пересмотрели, потому что дедуп в нём формально был.
+# --- SIM-FIND-13-S1 2026-07-29: THESE 42% TURNED OUT TO BE A LOOP, NOT ATTEMPTS ---
+# The conclusion in the line above ("attempts to establish a session do not add up") was WRONG.
+# Analysis of the trace of the same point: 394 originals of LinkRequest gave 530 163
+# retransmissions (amplification ×1346), and the copies form a FLAT plateau across all 128
+# hop levels. Retried attempts have a decaying hop histogram; a flat
+# plateau is the signature of a copy that loops until the counter runs out.
+# Cause: relay LR suppressed duplicates with a 500 ms WINDOW (SIM-FIND-4), while the copy goes around
+# the mesh longer than the window. The same class that SIM-FIND-10 closed for Data and A6 for
+# announce — but the LR arm was not revisited, because dedup was formally present in it.
 #
-#           СЛУЧАЙНЫЕ ПАРЫ                |  ПОВТОРНЫЕ (all_to_one)
-#  радиус  занятость кадр/сообщ  доставка |  занятость кадр/сообщ доставка
-#    30 м   113.5%    412..491    0.020   |     — (те же 5 seed'ов)
-# (до правки на повторных: 86.4% · 693..938 · 0.000; очередь-дропы
-#  66–146 тыс. → 3.9–15.8 тыс.; доля LinkRequest в эфире 72.4% → 2.3%)
+#           RANDOM PAIRS                |  REPEATED (all_to_one)
+#  radius  occupancy frames/msg delivery |  occupancy frames/msg delivery
+#    30 m   113.5%    412..491    0.020   |     — (the same 5 seeds)
+# (before the fix on repeats: 86.4% · 693..938 · 0.000; queue drops
+#  66–146 thousand → 3.9–15.8 thousand; LinkRequest share of the air 72.4% → 2.3%)
 #
-# На точке гейта (60 м, степень 5.3) правка не изменила НИЧЕГО — 39..201
-# кадров на сообщение против 36..219: петлевой амплификации нужны циклы.
+# At the gate point (60 m, degree 5.3) the fix changed NOTHING — 39..201
+# frames per message versus 36..219: loop amplification needs cycles.
 #
-# Остаток после S1 виден чисто: `Data` = 96% эфира плотной точки при усилении
-# 25.2 ≈ числу узлов, то есть штатный флуд. И 100% этого `Data` адресовано
-# `link_id`, а не адресу (`DataTarget::Single` — ноль передач).
+# The remainder after S1 is visible cleanly: `Data` = 96% of the air at the dense point with
+# amplification 25.2 ≈ the number of nodes, that is, the routine flood. And 100% of this `Data` is addressed to
+# `link_id`, not to an address (`DataTarget::Single` — zero transmissions).
 #
-# --- SIM-FIND-13-S2 2026-07-30: ПЕРЕСЫЛКА ПО ПУТИ LINK'А. СЦЕНА ЗАРАБОТАЛА ---
-# Путь Link'а прокладывает сам handshake: LR прошёл от инициатора, LP вернулся
-# от отвечающего, и каждый транзитный узел видел обоих соседей. Дальше трафик
-# линка идёт по этой паре, а не широковещанием.
+# --- SIM-FIND-13-S2 2026-07-30: FORWARDING ALONG THE LINK'S PATH. THE SCENE WORKED ---
+# The Link's path is laid by the handshake itself: LR went from the initiator, LP came back
+# from the responder, and every transit node saw both neighbours. From then on the link's
+# traffic goes along this pair, not by broadcast.
 #
-#  радиус  занятость  кадр/сообщ  очередь-дропы  доставка
-#    30 м   18.3%       58..117       18..494     0.263 [0.137..0.437]
-#    60 м    1.5%        17..32        0..0       0.017 [0.000..0.103]
-# (после S1 на 30 м: 113.5% · 412..491 · 3.9–15.8 тыс. · 0.020)
+#  radius  occupancy  frames/msg  queue drops  delivery
+#    30 m   18.3%       58..117       18..494     0.263 [0.137..0.437]
+#    60 m    1.5%        17..32        0..0       0.017 [0.000..0.103]
+# (after S1 at 30 m: 113.5% · 412..491 · 3.9–15.8 thousand · 0.020)
 #
-# ОТРИЦАТЕЛЬНЫЙ РЕЗУЛЬТАТ, важнее самой правки: первая версия при неизвестном
-# пути уходила в широковещание — «безопасный» фолбэк. Он обнулил механизм
-# ЦЕЛИКОМ (406..480 кадров против 412..491 без него), потому что узлы вне
-# цепочки как раз и не знают пути — и продолжали флудить. Замена фолбэка на
-# ДРОП дала числа выше: предохранитель против потери сообщений был тем, что
-# мешал им доходить.
+# A NEGATIVE RESULT, more important than the fix itself: the first version, with an unknown
+# path, went to broadcast — a "safe" fallback. It wiped out the mechanism
+# ENTIRELY (406..480 frames versus 412..491 without it), because nodes off the
+# chain are exactly the ones that do not know the path — and went on flooding. Replacing the fallback with
+# a DROP gave the numbers above: the safety valve against losing messages was what
+# was keeping them from arriving.
 #
-# Плотная точка всё ещё не «работает» в смысле продукта (доставка 0.26), но
-# сломанной больше не является: занятость упала в 6 раз, очередь не
-# захлёбывается. Остаток `SIM-FIND-13` — резюм подтяжки бандла (TTL 30 с,
-# почти собранные 7 КБ выбрасываются) и цена первого контакта как таковая.
+# The dense point still does not "work" in the product sense (delivery 0.26), but it is no
+# longer broken: occupancy fell 6 times, the queue does not
+# choke. The remainder of `SIM-FIND-13` is the bundle pull resume (TTL 30 s, nearly
+# assembled 7 KB are discarded) and the cost of first contact as such.
 #
-# ⚠️ ВАЖНО ДЛЯ ЧТЕНИЯ ТАБЛИЦ S1 и S2 ВЫШЕ: они сняты на РУКЕ ПОВТОРНЫХ ПАР
+# ⚠️ IMPORTANT FOR READING TABLES S1 AND S2 ABOVE: they were taken on the HAND OF REPEATED PAIRS
 #   --set workload.pairs=all_to_one --set workload.sink=0
-# а дефолт этого файла — `pairs = random`, то есть 300 первых контактов против
-# 29. На дефолтной руке та же точка r=30 даёт занятость 55-60% и доставку
-# 0.08-0.11. Это НЕ шум и НЕ нагрузка машины (проверено: --jobs 1 даёт то же,
-# что --jobs 8). Обе руки честны, сравнивать их между собой — нельзя.
+# but this file's default is `pairs = random`, that is, 300 first contacts versus
+# 29. On the default arm the same point r=30 gives occupancy 55-60% and delivery
+# 0.08-0.11. This is NOT noise and NOT machine load (verified: --jobs 1 gives the same
+# as --jobs 8). Both arms are honest; they must not be compared with each other.
 #
-# --- SIM-FIND-13-S3 2026-07-30: РЕЗЮМ БЫЛ НЕ ТЕМ МЕХАНИЗМОМ ---
-# Воронка подтяжки (счётчики node.pq_*, дефолтная рука random, 5 seed'ов,
-# r=30): начато 322 → Link+запрос ушёл 304 → запрос ДОШЁЛ 235 (77%) → пир
-# ответил 235 (100%) → ADV дошёл 168 (71%) → привязано 104 (32%).
-# Из 185 смертей «на передаче» две трети не получили НИ ОДНОГО part'а, а
-# получившие собрали 34% — «почти собранные 7 КБ» не подтвердились, потолок
-# резюма ≈11% цены передач.
-# Настоящая причина: и запрос (26 Б), и advertisement были ОДНОРАЗОВЫМИ.
+# --- SIM-FIND-13-S3 2026-07-30: THE SUMMARY WAS NOT THE MECHANISM ---
+# Bundle pull funnel (node.pq_* counters, default arm random, 5 seeds,
+# r=30): started 322 → Link+request sent 304 → request ARRIVED 235 (77%) → peer
+# answered 235 (100%) → ADV arrived 168 (71%) → bound 104 (32%).
+# Of 185 deaths "during transfer", two thirds received NOT A SINGLE part, and those
+# that did receive them assembled 34% — the "nearly assembled 7 KB" was not confirmed; the ceiling of
+# resume ≈11% of the cost of transfers.
+# The real cause: both the request (26 B) and the advertisement were ONE-SHOT.
 #
-#  правка                 запрос дошёл  привязано  доставка  занятость
-#  без правок S3               77%         100      0.080      59.1%
-#  + повтор ADV                74%          94      0.083      64.7%
-#  + повтор запроса            92%         100      0.073      65.1%
-#  + TTL по прогрессу          92%         125      0.080      67.2%
+#  fix                    request arrived  bound  delivery  occupancy
+#  without fixes of S3          77%         100      0.080      59.1%
+#  + repeat ADV                 74%          94      0.083      64.7%
+#  + repeat request             92%         100      0.073      65.1%
+#  + TTL by progress            92%         125      0.080      67.2%
 #
-# ОТРИЦАТЕЛЬНЫЙ РЕЗУЛЬТАТ с механизмом: каждая правка делает обещанное, а
-# доставка не двигается — сцена ограничена ЭФИРОМ. Разбор (--trace packets):
-# Data = 84.2% эфира, и 78% байт этого Data — Resource-парты бандла. Две
-# трети всего радио плотной сцены = 6.9-КБ связки ключей. Любая правка,
-# добавляющая пакеты, превращает «умереть рано и дёшево» в «умереть поздно и
-# дорого». Те же три правки в НЕзабитой сцене (ble_secure_1_1, 2 узла,
-# p_frag=0.02) дают попыток подтяжки 4 → 2. Сопровождавшее «p95 115 с → 35 с»
-# снято 2026-08-06 (`SIM-GATE-LOAD-SENSITIVITY`): это те же попытки,
-# умноженные на 30-секундную стену `PQ_BUNDLE_PULL_TTL`, и перцентиль
-# перепрыгивает через целую стену от прогона к прогону при том же seed'е.
-# Дельта живёт на счётчике попыток; в задержках её публиковать нечем.
-# Дальше — только размер бандла: split it into verify/prekey parts (S4 below).
+# A NEGATIVE RESULT with a mechanism: each fix does what was promised, yet
+# delivery does not move — the scene is limited by the AIR. Analysis (--trace packets):
+# Data = 84.2% of the air, and 78% of the bytes of this Data are the bundle's Resource parts. Two
+# thirds of all the radio of the dense scene = the 6.9 KB key bundle. Any fix
+# that adds packets turns "die early and cheap" into "die late and
+# expensive". The same three fixes in an UNclogged scene (ble_secure_1_1, 2 nodes,
+# p_frag=0.02) give pull attempts 4 → 2. The accompanying "p95 115 s → 35 s"
+# was withdrawn on 2026-08-06 (`SIM-GATE-LOAD-SENSITIVITY`): these are the same attempts
+# multiplied by the 30-second wall of `PQ_BUNDLE_PULL_TTL`, and the percentile
+# jumps across a whole wall from run to run with the same seed.
+# The delta lives on the attempt counter; there is nothing to publish it in the latencies.
+# Next — only the bundle size: split it into verify/prekey parts (S4 below).
 #
-# --- SIM-FIND-13-S4 2026-08-11: РАЗДЕЛЕНИЕ БАНДЛА ЭТУ СЦЕНУ НЕ СДВИНУЛО ---
-# S4 разделил бандл на часть А (1964 Б, адрес проверяем) и часть Б (4963 Б,
-# офлайновый пре-ключ, едет фоном). Аргумент S4 был адресован ИМЕННО этой
-# сцене — «две трети радио суть 6.9-КБ связки ключей» снято здесь. Перемерено
-# на трёх руках: `90761b5` (S4-кодек есть, проводки нет ⇒ первый контакт тянет
-# монолит 6915 Б), `4c66309` (S4 целиком), HEAD. Одна сцена, seed'ы 1..5,
-# release, СВОЙ target-каталог на каждую руку. Дефолтная рука (`random`, r=30):
+# --- SIM-FIND-13-S4 2026-08-11: SPLITTING THE BUNDLE DID NOT SHIFT THIS SCENE ---
+# S4 split the bundle into part A (1964 B, the address is verifiable) and part B (4963 B,
+# the offline prekey, travels in the background). The S4 argument was addressed EXACTLY to this
+# scene — "two thirds of the radio are 6.9 KB key bundles" — is withdrawn here. Measured again
+# on three arms: `90761b5` (S4 codec present, wiring absent ⇒ first contact pulls the
+# monolith of 6915 B), `4c66309` (S4 whole), HEAD. One scene, seeds 1..5,
+# release, ITS OWN target directory per arm. The default arm (`random`, r=30):
 #
-#   рука         доставка              кадр/сообщ  занятость  байт на проводе
-#   до S4        0.083 [0.037..0.097]  372         81.7%      74.77 МБ
-#   S4           0.090 [0.043..0.113]  380         79.6%      74.39 МБ
-#   HEAD         0.113 [0.090..0.137]  448         80.2%      79.25 МБ
+#   arm          delivery              frames/msg  occupancy  bytes on the wire
+#   before S4    0.083 [0.037..0.097]  372         81.7%      74.77 MB
+#   S4           0.090 [0.043..0.113]  380         79.6%      74.39 MB
+#   HEAD         0.113 [0.090..0.137]  448         80.2%      79.25 MB
 #
-# Разбор эфира по классам и механизмам (медианы 5 seed'ов; инструмент —
-# `medium.airtime_share_by_ctx_pct`, заведён этим же слайсом: до него разбор
-# был только по ОДНОМУ прогону `--trace packets`, без медианы):
+# Analysis of the air by class and mechanism (medians of 5 seeds; the instrument —
+# `medium.airtime_share_by_ctx_pct`, introduced by this very slice: before it the analysis
+# was only from ONE run of `--trace packets`, without a median):
 #
-#   рука     Data   LinkRequest LinkProof Announce  Resource-парты  из них в Data
-#   до S4    82.0%    10.7%       5.7%     1.6%     75.5% эфира       92.1%
-#   S4       79.9%    12.2%       6.5%     1.6%     71.5% эфира       89.2%
-#   HEAD     69.9%    19.3%       9.2%     1.4%     58.3% эфира       83.5%
+#   arm      Data   LinkRequest LinkProof Announce  Resource parts  of which in Data
+#   before S4 82.0%    10.7%       5.7%     1.6%     75.5% of air       92.1%
+#   S4       79.9%    12.2%       6.5%     1.6%     71.5% of air       89.2%
+#   HEAD     69.9%    19.3%       9.2%     1.4%     58.3% of air       83.5%
 #
-# ПОЧЕМУ НЕ СДВИНУЛО, и это не «правка слабая». S4 сокращает БЛОКИРУЮЩУЮ часть
-# знакомства, а не сумму байт: 1964 + 4963 = 6927 Б против монолита 6915 Б —
-# то же самое, просто в другом порядке. Эта сцена ограничена ЭФИРОМ (занятость
-# 80%, коллизии 29-33%), поэтому переупорядочивание тех же байт ей не даёт
-# ничего: доставка 0.083 → 0.090 внутри разброса, байт на проводе −0.5%.
-# Единственная реальная экономия S4 здесь — сторона `PullIntent::ToVerify`,
-# которая теперь не платит за часть Б: −4 п.п. эфира под Resource-парты.
+# WHY IT DID NOT SHIFT, and this is not "the fix is weak". S4 shrinks the BLOCKING part of
+# the acquaintance, not the sum of bytes: 1964 + 4963 = 6927 B versus the monolith 6915 B —
+# the same thing, just in a different order. This scene is limited by the AIR (occupancy
+# 80%, collisions 29-33%), so reordering the same bytes gives it
+# nothing: delivery 0.083 → 0.090 within the spread, bytes on the wire −0.5%.
+# The only real saving of S4 here is the side of `PullIntent::ToVerify`,
+# which now does not pay for part B: −4 pp of air under Resource parts.
 #
-# ГДЕ S4 ВИДЕН — там, где узкое место не эфир, а ожидание: `ble_crowd` N=15,
-# случайные пары, p50 1295 мс → 63 мс (см. tests/capacity_gate.rs).
+# WHERE S4 IS VISIBLE — where the bottleneck is not the air but the wait: `ble_crowd` N=15,
+# random pairs, p50 1295 ms → 63 ms (see tests/capacity_gate.rs).
 #
-# АТРИБУЦИЯ RESOURCE-ПАРТОВ ДОКАЗАНА, А НЕ ПРЕДПОЛОЖЕНА. Рука «все знакомы со
-# всеми»: `known_peers` = все 870 направленных пар. Через `--set` она НЕ
-# ставится (`set_toml_path` кладёт скаляр, а не массив), поэтому рука собирается
-# отдельным файлом — рецепт целиком, чтобы её можно было перепрогнать:
+# THE ATTRIBUTION OF RESOURCE PARTS IS PROVEN, NOT ASSUMED. The arm "everyone knows
+# everyone": `known_peers` = all 870 directed pairs. It is NOT set through `--set`
+# (`set_toml_path` puts a scalar, not an array), so the arm is assembled in a
+# separate file — the recipe in full, so that it can be re-run:
 #   python3 - <<'EOF'
 #   import pathlib
 #   src = pathlib.Path('crates/min-sim/scenarios/ble_sparse.toml').read_text()
@@ -216,17 +216,17 @@
 #   EOF
 #   cargo run -p min-sim --release --example run_campaign -- \
 #       /tmp/sparse30_allknown.toml --seeds 5
-# Замер (HEAD, 5 seed'ов):
-#   доставка 0.290 [0.230..0.350] · занятость 32.9% · кадр/сообщ 187 ·
-#   байт на проводе 39.3 МБ · Resource-парты 0.0% эфира · pq_pull_started 0
-# То есть ВЕСЬ Resource-трафик этой сцены — подтяжка бандла и ничего больше
-# (тела сообщений едут контекстом `ratchet`, 9.7% эфира). Заодно это независимо
-# воспроизводит записанный потолок рычага: 0.290 против записанных 0.287.
+# Measurement (HEAD, 5 seeds):
+#   delivery 0.290 [0.230..0.350] · occupancy 32.9% · frames/msg 187 ·
+#   bytes on the wire 39.3 MB · Resource parts 0.0% of air · pq_pull_started 0
+# That is, ALL the Resource traffic of this scene is the bundle pull and nothing else
+# (message bodies travel in the `ratchet` context, 9.7% of air). Also, this independently
+# reproduces the recorded ceiling of the lever: 0.290 against the recorded 0.287.
 #
-# ИТОГ ПО ГЛАВНОМУ АРГУМЕНТУ. «Две трети радио — связки ключей» после S4 не
-# опровергнуто, а лишь смягчено: 58.3% эфира (+1.7% на запрос бандла) против
-# 75.5% до S4. Снимать этот остаток разделением частей нечем — только
-# сокращением суммарного размера бандла.
+# SUMMARY ON THE MAIN ARGUMENT. "Two thirds of the radio are key bundles" after S4 is not
+# refuted, only softened: 58.3% of air (+1.7% for the bundle request) versus
+# 75.5% before S4. Nothing else can remove this remainder by splitting parts —
+# only by reducing the total size of the bundle.
 schema_version = 1
 name = "ble_sparse"
 seed = 1
@@ -237,7 +237,7 @@ duration_ms = 300000
 kind = "positions"
 
 [radio]
-# Дальность BLE в помещении/на улице между телефонами — порядок 30 м.
+# BLE range indoors/outdoors between phones — on the order of 30 m.
 max_range_m = 30.0
 layout = "uniform_disc"
 radius_m = 60.0

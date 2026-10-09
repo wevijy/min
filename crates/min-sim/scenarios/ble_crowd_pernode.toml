@@ -1,18 +1,18 @@
-# SIM-2 P2 S2: ТОЛПА НА BLE, НАГРУЗКА РАСТЁТ ВМЕСТЕ С ЛЮДЬМИ.
+# SIM-2 P2 S2: CROWD ON BLE, LOAD GROWS ALONG WITH PEOPLE.
 #
-# Отличие от `ble_crowd.toml` ровно одно: `rate = "per_node"`. Там поток
-# сообщений фиксирован на всю сеть (1/с, сколько бы ни было участников) —
-# это искажало сразу два вывода:
-#   * при N=80 предложенная нагрузка была занижена в 16 раз;
-#   * доля announce в эфире «росла с N» (28% → 42%) отчасти потому, что рос
-#     только служебный трафик, а полезный стоял на месте.
-# Здесь период относится к КАЖДОМУ участнику: сетевой интервал = 30с / N.
+# The difference from `ble_crowd.toml` is exactly one thing: `rate = "per_node"`. There the
+# message flow is fixed across the whole network (1/s, however many participants there are) —
+# this distorted two conclusions at once:
+#   * at N=80 the offered load was understated 16 times;
+#   * the share of announces in the air "grew with N" (28% → 42%) partly because only the
+#     service traffic grew while the useful traffic stayed in place.
+# Here the period applies to EACH participant: the network interval = 30 s / N.
 #
-# Почему 30 с на человека: активное мероприятие, где люди переписываются, но
-# не спамят. Порядок величины важнее точности — вопрос стоит про колено
-# кривой, а не про третий знак.
+# Why 30 s per person: an active event where people write to each other but
+# do not spam. The order of magnitude matters more than precision — the question is about the knee
+# of the curve, not about the third digit.
 #
-# Развёртка (многосидовая — иначе дельта тонет в шуме):
+# Sweep (multi-seed — otherwise the delta drowns in noise):
 #   cargo run -p min-sim --release --example run_campaign -- \
 #     crates/min-sim/scenarios/ble_crowd_pernode.toml \
 #     --seeds 5 --sweep nodes=5,10,20,40,80 --out target/sim-out/crowd-pernode
@@ -40,6 +40,6 @@ pairs = "random"
 rate = "per_node"
 
 [node_config]
-# Продакшн-дефолт (config.rs:15). Занижать здесь нельзя: интервал announce —
-# главный множитель служебного трафика, и на нём стоит весь вопрос ёмкости.
+# Production default (config.rs:15). Lowering it here is not allowed: the announce interval is
+# the main multiplier of service traffic, and the whole capacity question rests on it.
 self_announce_interval_secs = 240

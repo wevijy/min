@@ -1,12 +1,12 @@
-# Announce-шторм: полный mesh из 20 узлов, без полезной нагрузки.
-# Вопрос: как растёт bytes_on_wire / CPU (verify-опы) с N при PQ-announce.
-# Sweep: --set nodes=50 (внимание: CPU прогона растёт ~N·deg).
+# Announce storm: a full mesh of 20 nodes, without payload.
+# Question: how do bytes_on_wire / CPU (verify ops) grow with N under PQ announce?
+# Sweep: --set nodes=50 (note: the CPU of the run grows ~N·deg).
 #
-# --- ПОПРАВКА 2026-08-02 (`SIM-RADIO-WITHOUT-MEDIUM`) ---
-# «Шторм» без секции `[medium]` — это шторм в канале бесконечной ёмкости:
-# байты считались, а коллизии, занятость и отбросы очереди — нет. Слово
-# «шторм» при этом означает ровно их. Секция добавлена; числа до 2026-08-02
-# с нынешними НЕ сопоставимы.
+# --- CORRECTION 2026-08-02 (`SIM-RADIO-WITHOUT-MEDIUM`) ---
+# A "storm" without a `[medium]` section is a storm on a channel of infinite
+# capacity: bytes were counted, but collisions, occupancy and queue drops were not. The word
+# "storm" here means exactly those. The section was added; numbers before 2026-08-02
+# are NOT comparable with the current ones.
 schema_version = 1
 name = "announce_storm"
 seed = 42
