@@ -863,28 +863,29 @@ pub(super) async fn on_resource_data<T: Transport>(
                 crate::blocking::join(tokio::task::spawn_blocking(move || {
                     // RATCHET-RX-JOINERROR-KILLS-NODE-LOOP: see on_ratchet_data —
                     // the same shield, the same source of risk (openmls/ML-KEM inside).
-                    let hs_res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    reg.on_resource_handshake_message(
-                        link_id,
-                        &plain_owned,
-                        link_peer,
-                        &me_bg,
-                        |dh| {
-                            let got = peer_pubs.get(dh).copied();
-                            if got.is_none() {
-                                misses_bg.fetch_add(1, Ordering::Relaxed);
-                            }
-                            got
-                        },
-                        &mut st,
-                    )
-                })) {
-                    Ok(hs_res) => hs_res,
-                    Err(_) => Err(crate::ratchet_session::RatchetSessionError::Ratchet(
-                        "паника при разборе Resource-доставленного RATCHET-сообщения перехвачена"
-                            .into(),
-                    )),
-                };
+                    let hs_res =
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            reg.on_resource_handshake_message(
+                                link_id,
+                                &plain_owned,
+                                link_peer,
+                                &me_bg,
+                                |dh| {
+                                    let got = peer_pubs.get(dh).copied();
+                                    if got.is_none() {
+                                        misses_bg.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                    got
+                                },
+                                &mut st,
+                            )
+                        })) {
+                            Ok(hs_res) => hs_res,
+                            Err(_) => Err(crate::ratchet_session::RatchetSessionError::Ratchet(
+                                "panic while parsing Resource-delivered RATCHET message caught"
+                                    .into(),
+                            )),
+                        };
                     (hs_res, st, reg)
                 }))
                 .await;

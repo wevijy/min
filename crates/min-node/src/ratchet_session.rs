@@ -709,7 +709,7 @@ impl RatchetRegistry {
         } = entry
         else {
             return Err(RatchetSessionError::Registry(
-                "ожидался PendingInitiator".into(),
+                "expected PendingInitiator".into(),
             ));
         };
         let plain = handshake.start()?;
@@ -758,7 +758,7 @@ impl RatchetRegistry {
             return Ok(vec![]);
         }
         if plain.is_empty() {
-            return Err(RatchetSessionError::Wrap("ratchet plain пуст".into()));
+            return Err(RatchetSessionError::Wrap("ratchet plain is empty".into()));
         }
         if flags & F_MLS_HANDSHAKE != 0 {
             self.dispatch_handshake(link_id, &plain, link_peer, me, &peer_pub_lookup, store)
@@ -766,7 +766,7 @@ impl RatchetRegistry {
             self.dispatch_app(link_id, &plain, store)
         } else {
             Err(RatchetSessionError::Wrap(format!(
-                "wrapper flags 0x{:02X} без MLS-флага",
+                "wrapper flags 0x{:02X} without MLS flag",
                 flags
             )))
         }
@@ -789,7 +789,7 @@ impl RatchetRegistry {
         store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         if mls_ct.is_empty() {
-            return Err(RatchetSessionError::Wrap("resource-app ct пуст".into()));
+            return Err(RatchetSessionError::Wrap("resource-app ct is empty".into()));
         }
         self.dispatch_app(link_id, mls_ct, store)
     }
@@ -813,7 +813,7 @@ impl RatchetRegistry {
         self.expected_bundle_via_resource.remove(&link_id);
         if plain.is_empty() {
             return Err(RatchetSessionError::Wrap(
-                "resource-handshake plain пуст".into(),
+                "resource-handshake plain is empty".into(),
             ));
         }
         self.dispatch_handshake(link_id, plain, link_peer, me, &peer_pub_lookup, store)
@@ -933,7 +933,9 @@ impl RatchetRegistry {
         match subtype {
             HS_TYPE_BUNDLE_REQUEST => {
                 if plain.len() < 1 + INITIATOR_DEST_HASH_LEN {
-                    return Err(RatchetSessionError::Wrap("BUNDLE_REQUEST: усечён".into()));
+                    return Err(RatchetSessionError::Wrap(
+                        "BUNDLE_REQUEST: truncated".into(),
+                    ));
                 }
                 let mut peer_dest = [0u8; ADDRESS_LEN];
                 peer_dest.copy_from_slice(&plain[1..1 + INITIATOR_DEST_HASH_LEN]);
@@ -1011,7 +1013,7 @@ impl RatchetRegistry {
                     let (got_peer_dest, response_plain) = responder.on_bundle_request(plain)?;
                     if got_peer_dest != peer_dest {
                         return Err(RatchetSessionError::Wrap(
-                            "BUNDLE_REQUEST peer_dest mismatch (внутренний инвариант)".into(),
+                            "BUNDLE_REQUEST peer_dest mismatch (internal invariant)".into(),
                         ));
                     }
                     // Last-writer-wins (mirror of the re-bundle rebind in the Pending-
@@ -1043,7 +1045,7 @@ impl RatchetRegistry {
                 let (got_peer_dest, response_plain) = responder.on_bundle_request(plain)?;
                 if got_peer_dest != peer_dest {
                     return Err(RatchetSessionError::Wrap(
-                        "BUNDLE_REQUEST peer_dest mismatch (внутренний инвариант)".into(),
+                        "BUNDLE_REQUEST peer_dest mismatch (internal invariant)".into(),
                     ));
                 }
                 self.entries.insert(
@@ -1068,7 +1070,7 @@ impl RatchetRegistry {
             HS_TYPE_RESPONSE_AND_KP => {
                 let peer_dest = *self.link_to_dest.get(&link_id).ok_or_else(|| {
                     RatchetSessionError::Registry(format!(
-                        "RESPONSE_AND_KP по неизвестному link_id {}",
+                        "RESPONSE_AND_KP for unknown link_id {}",
                         hex::encode(link_id)
                     ))
                 })?;
@@ -1099,7 +1101,7 @@ impl RatchetRegistry {
                     // (for Established a silent drop = session loss).
                     self.entries.insert(peer_dest, entry);
                     return Err(RatchetSessionError::Registry(
-                        "RESPONSE_AND_KP: ожидался PendingInitiator".into(),
+                        "RESPONSE_AND_KP: expected PendingInitiator".into(),
                     ));
                 };
                 let welcome_plain = handshake.on_response(plain)?;
@@ -1162,7 +1164,7 @@ impl RatchetRegistry {
             HS_TYPE_WELCOME => {
                 let peer_dest = *self.link_to_dest.get(&link_id).ok_or_else(|| {
                     RatchetSessionError::Registry(format!(
-                        "WELCOME по неизвестному link_id {}",
+                        "WELCOME for unknown link_id {}",
                         hex::encode(link_id)
                     ))
                 })?;
@@ -1188,7 +1190,7 @@ impl RatchetRegistry {
                     // entry back in place, do NOT drop the live Established session.
                     self.entries.insert(peer_dest, entry);
                     return Err(RatchetSessionError::Registry(
-                        "WELCOME: ожидался PendingResponder".into(),
+                        "WELCOME: expected PendingResponder".into(),
                     ));
                 };
                 handshake.on_welcome(plain)?;
@@ -1231,7 +1233,7 @@ impl RatchetRegistry {
                 }
             }
             other => Err(RatchetSessionError::Wrap(format!(
-                "неизвестный handshake subtype 0x{:02X}",
+                "unknown handshake subtype 0x{:02X}",
                 other
             ))),
         }
@@ -1256,13 +1258,13 @@ impl RatchetRegistry {
         }) = self.entries.get_mut(&peer_dest)
         else {
             return Err(RatchetSessionError::Registry(
-                "complete_rekey: ожидался Established c rekey-слотом".into(),
+                "complete_rekey: expected Established with rekey slot".into(),
             ));
         };
         let est_lid = *est_lid;
         let Some(rk) = rekey.take() else {
             return Err(RatchetSessionError::Registry(
-                "complete_rekey: rekey-слот пуст".into(),
+                "complete_rekey: rekey slot is empty".into(),
             ));
         };
         let PendingRekey {
@@ -1307,7 +1309,7 @@ impl RatchetRegistry {
                     self.link_to_dest.remove(&rk_lid);
                 }
                 Err(RatchetSessionError::Registry(format!(
-                    "rekey identity-binding: {reason} (существующая сессия сохранена)"
+                    "rekey identity-binding: {reason} (existing session kept)"
                 )))
             }
         }
@@ -1321,7 +1323,7 @@ impl RatchetRegistry {
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         let peer_dest = *self.link_to_dest.get(&link_id).ok_or_else(|| {
             RatchetSessionError::Registry(format!(
-                "app msg по неизвестному link_id {}",
+                "app msg for unknown link_id {}",
                 hex::encode(link_id)
             ))
         })?;
@@ -1340,7 +1342,7 @@ impl RatchetRegistry {
         } = entry
         else {
             return Err(RatchetSessionError::Registry(
-                "app msg на не-Established session".into(),
+                "app msg on non-Established session".into(),
             ));
         };
         // `RATCHET-LINK-BINDS-TO-CLAIMED-DEST`: the binding in `link_to_dest` is also created
@@ -1354,7 +1356,7 @@ impl RatchetRegistry {
         // `on_link_closed`.
         if *est_link_id != link_id {
             return Err(RatchetSessionError::Registry(format!(
-                "app msg по link_id {}, к которому сессия не привязана",
+                "app msg for link_id {}, which the session is not bound to",
                 hex::encode(link_id)
             )));
         }
@@ -1436,7 +1438,7 @@ impl RatchetRegistry {
         } = entry
         else {
             return Err(RatchetSessionError::Registry(
-                "encrypt_app: session не Established".into(),
+                "encrypt_app: session is not Established".into(),
             ));
         };
         let ct = session.encrypt(plaintext)?;
@@ -1759,7 +1761,7 @@ fn check_identity_binding(
         Some(p) => p,
         None => {
             return Err(format!(
-                "identity-binding: нет path_table entry для {} (peer не анонсил identity)",
+                "identity-binding: no path_table entry for {} (peer did not announce identity)",
                 hex::encode(peer_dest)
             ))
         }

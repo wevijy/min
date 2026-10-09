@@ -451,7 +451,7 @@ impl OfflinePrekeyStore {
                 x25519_pub: legacy.me.public().encryption_pub_bytes(),
             }),
             Err(e) => Err(RatchetError::OfflineEnvelope(format!(
-                "не открылся ни одной живой эпохой (перебрано {tried}) ни ключом эпохи 0: {e}"
+                "could not be opened by any live epoch (tried {tried}) nor by the epoch 0 key: {e}"
             ))),
         }
     }

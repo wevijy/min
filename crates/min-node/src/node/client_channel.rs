@@ -188,7 +188,7 @@ pub(super) fn note_failure(
                 events_tx,
                 NodeEvent::PropagationSyncState {
                     status: crate::events::PropagationSyncStatus::Failed {
-                        reason: format!("PQ-апгрейд не состоялся: {reason:?}"),
+                        reason: format!("PQ upgrade did not happen: {reason:?}"),
                     },
                 },
             );
@@ -279,7 +279,7 @@ pub(super) fn note_failure(
                 events_tx,
                 NodeEvent::SecureSessionFailed {
                     dest_hash: peer_dest,
-                    reason: format!("PQ-апгрейд не состоялся: {reason:?}"),
+                    reason: format!("PQ upgrade did not happen: {reason:?}"),
                 },
             );
         }
@@ -357,7 +357,7 @@ async fn start_chat<T: Transport>(
             events_tx,
             NodeEvent::SecureSessionFailed {
                 dest_hash: peer_dest,
-                reason: "Link исчез сразу после апгрейда".into(),
+                reason: "Link vanished right after upgrade".into(),
             },
         );
         return;
@@ -504,7 +504,7 @@ async fn start_sync<T: Transport>(
             events_tx,
             NodeEvent::PropagationSyncState {
                 status: crate::events::PropagationSyncStatus::Failed {
-                    reason: "Link исчез до запроса списка".into(),
+                    reason: "Link vanished before the list request".into(),
                 },
             },
         );

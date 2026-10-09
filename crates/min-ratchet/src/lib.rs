@@ -492,9 +492,7 @@ impl Identity {
         }
         let signer =
             SignatureKeyPair::read(provider.storage(), &snap.pub_key, SignatureScheme::ED25519)
-                .ok_or_else(|| {
-                    lib_err("snapshot: signer pubkey не найден в восстановленном storage")
-                })?;
+                .ok_or_else(|| lib_err("snapshot: signer pubkey not found in restored storage"))?;
         let credential: Credential = BasicCredential::new(snap.label.clone()).into();
         let credential_with_key = CredentialWithKey {
             credential,
@@ -894,7 +892,7 @@ impl Session {
         let gid = GroupId::from_slice(group_id_bytes);
         let group = MlsGroup::load(identity.provider.storage(), &gid)
             .map_err(lib_err)?
-            .ok_or_else(|| lib_err("reload: MlsGroup не найдена в восстановленном storage"))?;
+            .ok_or_else(|| lib_err("reload: MlsGroup not found in restored storage"))?;
         Ok(Self { identity, group })
     }
 
@@ -1696,7 +1694,7 @@ impl Session {
         self.group
             .member(removed)
             .map(|c| c.serialized_content().to_vec())
-            .ok_or_else(|| lib_err("self-leave: удаляемый leaf не найден в дереве"))
+            .ok_or_else(|| lib_err("self-leave: leaf to remove not found in tree"))
     }
 
     /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: covers the queue of pending proposals
@@ -1775,11 +1773,11 @@ impl Session {
         let me = self.group.own_leaf_index();
         let mut others = self.group.members().filter(|m| m.index != me);
         let first = others.next().ok_or_else(|| {
-            RatchetError::Library("other_member_credential: в группе только свой член".into())
+            RatchetError::Library("other_member_credential: group has only our own member".into())
         })?;
         if others.next().is_some() {
             return Err(RatchetError::Library(
-                "other_member_credential: ожидалась 1:1-группа, найдено N>2".into(),
+                "other_member_credential: expected a 1:1 group, found N>2".into(),
             ));
         }
         Ok(first.credential.serialized_content().to_vec())
@@ -1792,7 +1790,7 @@ impl Session {
             .map(|m| m.index)
             .ok_or_else(|| {
                 RatchetError::Library(format!(
-                    "member с label {:?} не найден в группе",
+                    "member with label {:?} not found in group",
                     String::from_utf8_lossy(label)
                 ))
             })

@@ -94,14 +94,14 @@ impl InitiatorBundle {
     pub fn from_wire_bytes(buf: &[u8]) -> Result<Self, RatchetError> {
         if buf.len() != PQXDH_BUNDLE_WIRE_LEN {
             return Err(RatchetError::Codec(format!(
-                "InitiatorBundle: длина {} ≠ {}",
+                "InitiatorBundle: length {} ≠ {}",
                 buf.len(),
                 PQXDH_BUNDLE_WIRE_LEN
             )));
         }
         if buf[0] != PQXDH_WIRE_VERSION {
             return Err(RatchetError::Codec(format!(
-                "InitiatorBundle: неизвестная wire-версия 0x{:02X}",
+                "InitiatorBundle: unknown wire version 0x{:02X}",
                 buf[0]
             )));
         }
@@ -137,14 +137,14 @@ impl ResponderResponse {
     pub fn from_wire_bytes(buf: &[u8]) -> Result<Self, RatchetError> {
         if buf.len() != PQXDH_RESPONSE_WIRE_LEN {
             return Err(RatchetError::Codec(format!(
-                "ResponderResponse: длина {} ≠ {}",
+                "ResponderResponse: length {} ≠ {}",
                 buf.len(),
                 PQXDH_RESPONSE_WIRE_LEN
             )));
         }
         if buf[0] != PQXDH_WIRE_VERSION {
             return Err(RatchetError::Codec(format!(
-                "ResponderResponse: неизвестная wire-версия 0x{:02X}",
+                "ResponderResponse: unknown wire version 0x{:02X}",
                 buf[0]
             )));
         }
@@ -196,7 +196,7 @@ pub fn responder_complete(
     context: &[u8],
 ) -> Result<(Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, ResponderResponse), RatchetError> {
     let ek_arr = <Key<MlkemEk>>::try_from(&bundle.mlkem_ek[..])
-        .map_err(|_| RatchetError::Library("ml-kem ek длина не 1568".into()))?;
+        .map_err(|_| RatchetError::Library("ml-kem ek length is not 1568".into()))?;
     let ek = <MlkemEk as TryKeyInit>::new(&ek_arr)
         .map_err(|e| RatchetError::Library(format!("ml-kem ek decode: {e:?}")))?;
     let mut rng = UnwrapErr(SysRng);
@@ -239,7 +239,7 @@ pub fn initiator_finish(
 ) -> Result<Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, RatchetError> {
     let ct: MlkemCt =
         <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(&response.mlkem_ct[..])
-            .map_err(|_| RatchetError::Library("ml-kem ct длина не 1568".into()))?;
+            .map_err(|_| RatchetError::Library("ml-kem ct length is not 1568".into()))?;
     let mlkem_ss = eph.mlkem_dk.decapsulate(&ct);
 
     let resp_x_pub = X25519Pub::from(response.x25519_pub);
@@ -330,7 +330,7 @@ pub fn offline_seal_derive(
     context: &[u8],
 ) -> Result<OfflineSealSender, RatchetError> {
     let ek_arr = <Key<MlkemEk>>::try_from(&recipient_mlkem_ek[..])
-        .map_err(|_| RatchetError::Library("offline-seal: ek длина не 1568".into()))?;
+        .map_err(|_| RatchetError::Library("offline-seal: ek length is not 1568".into()))?;
     let ek = <MlkemEk as TryKeyInit>::new(&ek_arr)
         .map_err(|e| RatchetError::Library(format!("offline-seal: ek decode: {e:?}")))?;
     let mut rng = UnwrapErr(SysRng);
@@ -399,7 +399,7 @@ pub fn offline_seal_recover_from_dh(
     context: &[u8],
 ) -> Result<Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, RatchetError> {
     let ct: MlkemCt = <Array<u8, <MlKem1024 as Kem>::CiphertextSize>>::try_from(&mlkem_ct[..])
-        .map_err(|_| RatchetError::Library("offline-seal: ct длина не 1568".into()))?;
+        .map_err(|_| RatchetError::Library("offline-seal: ct length is not 1568".into()))?;
     let mlkem_ss = recipient_mlkem_dk.decapsulate(&ct);
     Ok(hkdf_combine(
         x_ss,

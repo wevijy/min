@@ -177,20 +177,20 @@ pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, 
     let stamp_tail = if stamped { ENVELOPE_STAMP_LEN } else { 0 };
     if bytes.len() < OFFLINE_ENVELOPE_MIN_LEN + stamp_tail {
         return Err(RatchetError::OfflineEnvelope(format!(
-            "слишком короткий: {} < {}",
+            "too short: {} < {}",
             bytes.len(),
             OFFLINE_ENVELOPE_MIN_LEN + stamp_tail
         )));
     }
     if bytes[0] != PROPAGATION_ENVELOPE_PREFIX {
         return Err(RatchetError::OfflineEnvelope(format!(
-            "неизвестный prefix 0x{:02X}",
+            "unknown prefix 0x{:02X}",
             bytes[0]
         )));
     }
     if bytes[1] != OFFLINE_ENVELOPE_VER && !stamped {
         return Err(RatchetError::OfflineEnvelope(format!(
-            "неподдерживаемая version {} (ожидаем {} или {})",
+            "unsupported version {} (expected {} or {})",
             bytes[1], OFFLINE_ENVELOPE_VER, OFFLINE_ENVELOPE_VER_STAMPED
         )));
     }

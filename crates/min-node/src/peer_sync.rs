@@ -578,7 +578,7 @@ mod tests {
         const {
             assert!(
                 PEER_SYNC_TICK_JITTER_MS > 0,
-                "a jitter of zero would be decision F3(б), not F3(в)"
+                "a jitter of zero would be decision F3(b), not F3(c)"
             )
         };
     }

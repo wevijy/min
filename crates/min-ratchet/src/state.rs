@@ -159,7 +159,7 @@ fn push_u32(out: &mut Vec<u8>, n: u32) {
 }
 
 fn u32_from(n: usize) -> Result<u32, RatchetError> {
-    u32::try_from(n).map_err(|_| codec_err("mls-snapshot: длина > u32"))
+    u32::try_from(n).map_err(|_| codec_err("mls-snapshot: length > u32"))
 }
 
 #[cfg(test)]

@@ -786,8 +786,8 @@ pub(super) async fn on_ratchet_data<T: Transport>(
                 })) {
                     Ok(r) => r,
                     Err(_) => Err(crate::ratchet_session::RatchetSessionError::Ratchet(
-                        "паника при разборе входящего \
-                                                             RATCHET-пакета перехвачена"
+                        "panic while parsing incoming \
+                                                             RATCHET packet caught"
                             .into(),
                     )),
                 };
