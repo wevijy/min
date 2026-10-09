@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! S4: стабильный выходной контракт прогона для внешних инструментов
-//! (веб-визуализация, sweep-аналитика). Два артефакта:
+//! S4: stable output contract of a run for external tools
+//! (web visualisation, sweep analytics). Two artifacts:
 //!
-//! - **`trace.ndjson`** — поток [`TraceRecord`] (по JSON-объекту на строку,
-//!   поле `t` = виртуальные мс от старта сети, `ev` = тип события);
-//! - **`summary.json`** — один [`SummaryJson`] с метаданными топологии и
-//!   агрегатами.
+//! - **`trace.ndjson`** — stream of [`TraceRecord`] (one JSON object per line,
+//!   field `t` = virtual ms from network start, `ev` = event type);
+//! - **`summary.json`** — one [`SummaryJson`] with topology metadata and
+//!   aggregates.
 //!
-//! Контракт версионируется `SCHEMA_VERSION`; менять форму — только с
-//! инкрементом версии (веб-слой читает эти файлы без правок Rust).
+//! The contract is versioned by `SCHEMA_VERSION`; change the shape only with
+//! a version increment (the web layer reads these files without Rust edits).
 //!
-//! NB: версия ВЫХОДНОГО контракта независима от версии входного TOML
-//! ([`crate::scenario_file::SCENARIO_SCHEMA_VERSION`]). До P0 это была одна
-//! константа, из-за чего расширение артефакта потребовало бы правки всех
-//! файлов сценариев.
+//! NB: the version of the OUTPUT contract is independent of the version of the input TOML
+//! ([`crate::scenario_file::SCENARIO_SCHEMA_VERSION`]). Until P0 this was one
+//! constant, so extending the artifact would have required editing all
+//! scenario files.
 
 use std::collections::BTreeMap;
 
@@ -22,157 +22,157 @@ use serde::Serialize;
 use crate::link::LinkModel;
 use crate::report::{LatencyStats, SimReport, WorkloadReport};
 
-/// Версия схемы выходных артефактов (`summary.json` + `trace.ndjson`).
+/// Schema version of the output artifacts (`summary.json` + `trace.ndjson`).
 ///
-/// - `1` — SIM-1 S4 (исходный контракт).
-/// - `2` — P0: `summary.node_metrics` (per-node телеметрия узла).
-/// - `3` — P1: `summary.medium` (общая среда) + исходы `collision`/`queue_drop`.
-/// - `4` — SIM-FIND-10: `pkt.class` `link` РАЗДЕЛЁН на `link_request` и
-///   `link_proof`. Форма не расширилась, но значение переименовано — а это
-///   ровно то, из-за чего внешний потребитель молча перестаёт узнавать класс.
-/// - `5` — `SIM-COVERAGE-MATRIX`: у `pkt` появилось поле `ctx` ([`PktCtx`]),
-///   а у `transport` — счётчики `tx_by_ctx`/`tx_relayed_by_ctx`. Расширение
-///   аддитивное (старые поля целы), но без него весь внутрилинковый трафик
-///   лежал в одном классе `data` и «механизм сценой не исполняется» было
-///   неотличимо от «инструмента нет».
-/// - `6` — `SIM-FIND-13-S4`: у `medium` появилась `airtime_share_by_ctx_pct`
-///   — доля ЭФИРА по механизму. `tx_by_ctx` из схемы 5 считает передачи, а
-///   вопрос «сколько ёмкости съедают связки ключей» стоит в эфирном времени:
-///   одна 1964-байтная часть бандла и один 128-байтный keepalive — это одна
-///   передача каждая и в пятнадцать раз разный эфир.
+/// - `1` — SIM-1 S4 (original contract).
+/// - `2` — P0: `summary.node_metrics` (per-node node telemetry).
+/// - `3` — P1: `summary.medium` (shared medium) + `collision`/`queue_drop` outcomes.
+/// - `4` — SIM-FIND-10: `pkt.class` `link` is SPLIT into `link_request` and
+///   `link_proof`. The shape did not grow, but a value was renamed — and that is
+///   exactly what makes an external consumer silently stop recognising the class.
+/// - `5` — `SIM-COVERAGE-MATRIX`: `pkt` gained a field `ctx` ([`PktCtx`]),
+///   and `transport` gained counters `tx_by_ctx`/`tx_relayed_by_ctx`. The extension
+///   is additive (old fields intact), but without it all intra-link traffic
+///   lay in one class `data`, and "the mechanism is not exercised by the scene" was
+///   indistinguishable from "the instrument is missing".
+/// - `6` — `SIM-FIND-13-S4`: `medium` gained `airtime_share_by_ctx_pct`
+///   — the share of AIRTIME per mechanism. `tx_by_ctx` from schema 5 counts
+///   transmissions, but "how much capacity key bundles eat" is a question of airtime:
+///   one 1964-byte bundle part and one 128-byte keepalive are each one
+///   transmission, and differ fifteen-fold in airtime.
 pub const SCHEMA_VERSION: u32 = 6;
 
-/// Канал доставки trace-событий (unbounded: писатель — файл/буфер, поток
-/// событий не должен упираться в backpressure симуляции).
+/// Channel for trace events (unbounded: the writer is a file/buffer, the event stream
+/// must not hit the backpressure of the simulation).
 pub type TraceSink = tokio::sync::mpsc::UnboundedSender<TraceRecord>;
 
-/// Одна строка `trace.ndjson`.
+/// One line of `trace.ndjson`.
 #[derive(Debug, Clone, Serialize)]
 pub struct TraceRecord {
-    /// Виртуальное время события, мс от `SimNet::new`.
+    /// Virtual time of the event, ms from `SimNet::new`.
     pub t: u64,
     #[serde(flatten)]
     pub event: TraceEvent,
 }
 
-/// Исход пакета на транспортном уровне ([`TraceEvent::Pkt`]).
+/// Outcome of a packet at the transport level ([`TraceEvent::Pkt`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PktOutcome {
-    /// Доставлен (первая копия).
+    /// Delivered (first copy).
     Ok,
-    /// Потерян RNG-roll'ом ([`crate::LossModel`]).
+    /// Lost to an RNG roll ([`crate::LossModel`]).
     Loss,
-    /// Превысил MTU при [`crate::MtuPolicy::Drop`].
+    /// Exceeded the MTU under [`crate::MtuPolicy::Drop`].
     MtuDrop,
-    /// Доставлен как дубликат (вторая копия при `dup_p`).
+    /// Delivered as a duplicate (second copy with `dup_p`).
     Dup,
-    /// Не распарсился в `IncomingPacket` на доставке.
+    /// Did not parse into an `IncomingPacket` on delivery.
     ParseDrop,
-    /// P1 (schema 3): приём испорчен наложившейся передачей — коллизия в
-    /// общей среде либо собственная передача получателя (half-duplex).
+    /// P1 (schema 3): reception spoiled by an overlapping transmission — a collision in the
+    /// shared medium or the recipient's own transmission (half-duplex).
     Collision,
-    /// P1 (schema 3): не попал даже в эфир — очередь передатчика полна
-    /// (drop-tail). Признак того, что предложенная нагрузка выше ёмкости.
+    /// P1 (schema 3): did not even reach the air — the transmitter queue is full
+    /// (drop-tail). A sign that the offered load is above capacity.
     QueueDrop,
 }
 
-/// P0: класс передачи ([`TraceEvent::Pkt`]). Без него служебный трафик
-/// (announce/path-request) неотличим от полезного, а дубли флуда — от
-/// новых сообщений; доля служебного в эфире была неизмерима.
+/// P0: transmission class ([`TraceEvent::Pkt`]). Without it, service traffic
+/// (announce/path-request) is indistinguishable from useful traffic, and flood duplicates from
+/// new messages; the share of service traffic on the air was unmeasurable.
 ///
-/// Определяется ОДИН раз на передачу (в `SimNet::broadcast`/`send_to`), а
-/// не на каждого адресата — иначе разбор стоил бы O(degree) на широковещание.
+/// Determined ONCE per transmission (in `SimNet::broadcast`/`send_to`), and
+/// not per recipient — otherwise parsing would cost O(degree) per broadcast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PktClass {
     Announce,
     Data,
     PathRequest,
-    /// SIM-FIND-10: `LinkRequest` и `LinkProof` РАЗДЕЛЕНЫ. Слитый класс
-    /// `Link` скрывал ровно ту разницу, которая нужна для атрибуции шторма:
-    /// у LR relay-dedup есть (`TagCache`), у LP не было. Пока класс был
-    /// один, «Link = 77% эфира» не указывал на виновника.
+    /// SIM-FIND-10: `LinkRequest` and `LinkProof` are SPLIT. The merged class
+    /// `Link` hid exactly the difference needed to attribute the storm:
+    /// LR has relay dedup (`TagCache`), LP did not. While the class was
+    /// one, "Link = 77% of the air" did not point to the culprit.
     LinkRequest,
     LinkProof,
     Proof,
-    /// Фрагмент pre-Link PQ-handshake'а.
+    /// Fragment of the pre-Link PQ handshake.
     Preauth,
-    /// Не разобрался известным парсером.
+    /// Not parsed by any known parser.
     Unparsed,
 }
 
-/// `SIM-COVERAGE-MATRIX`: назначение пакета внутри своего класса.
+/// `SIM-COVERAGE-MATRIX`: the purpose of a packet within its class.
 ///
-/// Класс [`PktClass`] отвечает на «какого типа пакет», `PktCtx` — «какой
-/// механизм его послал». Разница существенна ровно для `Data`: в этом классе
-/// лежит ВЕСЬ внутрилинковый трафик (Resource-ARQ, MLS-handshake, keepalive,
-/// LRRTT, LINKIDENTIFY, запрос PQ-бандла, Channel), и без разделения строки
-/// `docs/packet-reliability-matrix.md` §2 неотличимы друг от друга на трейсе.
+/// Class [`PktClass`] answers "what type of packet", `PktCtx` — "which
+/// mechanism sent it". The difference matters exactly for `Data`: this class
+/// holds ALL intra-link traffic (Resource ARQ, MLS handshake, keepalive,
+/// LRRTT, LINKIDENTIFY, PQ-bundle request, Channel), and without the split the rows of
+/// `docs/packet-reliability-matrix.md` §2 are indistinguishable from each other in the trace.
 ///
-/// Источник — **открытый байт `context` в заголовке пакета**
-/// ([`min_packet::DataPacket::context`]); расшифровка не нужна, wire не
-/// меняется. Для announce тот же байт различает периодический анонс и ответ
-/// на path-request, для PROOF — подтверждение пакета и подтверждение LXMF.
+/// Source — **the open `context` byte in the packet header**
+/// ([`min_packet::DataPacket::context`]); decryption is not needed, the wire does not
+/// change. For announce the same byte distinguishes a periodic announce from a reply
+/// to a path-request, for PROOF — packet confirmation and LXMF confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PktCtx {
-    /// Announce: периодический / вынужденный анонс (`context = 0x00`).
+    /// Announce: periodic / forced announce (`context = 0x00`).
     Announce,
-    /// Announce: ответ на path-request (`context = 0x0B`).
+    /// Announce: reply to a path-request (`context = 0x0B`).
     PathResponse,
-    /// PROOF пакета (`context = 0xFF`).
+    /// PROOF of a packet (`context = 0xFF`).
     ProofPacket,
-    /// PROOF доставки LXMF (`context = 0x00`).
+    /// PROOF of LXMF delivery (`context = 0x00`).
     ProofLxmf,
-    /// Data `0x00`: LXMF — opportunistic к destination либо тело по Link'у.
+    /// Data `0x00`: LXMF — opportunistic to the destination or a body over a Link.
     Lxmf,
-    /// Data `0x01`: часть Resource'а.
+    /// Data `0x01`: part of a Resource.
     ResourcePart,
-    /// Data `0x02`: advertisement Resource'а.
+    /// Data `0x02`: advertisement of a Resource.
     ResourceAdv,
-    /// Data `0x03`: запрос частей (ARQ).
+    /// Data `0x03`: request for parts (ARQ).
     ResourceReq,
     /// Data `0x04`: hashmap update.
     ResourceHmu,
-    /// Data `0x05`: proof собранного Resource'а.
+    /// Data `0x05`: proof of an assembled Resource.
     ResourceProof,
-    /// Data `0x06`: отмена приёмником.
+    /// Data `0x06`: cancel by the receiver.
     ResourceIcl,
-    /// Data `0x07`: отмена отправителем.
+    /// Data `0x07`: cancel by the sender.
     ResourceRcl,
-    /// Data `0x0E`: Channel (сегодня не подключён — см. `PKT-F13`).
+    /// Data `0x0E`: Channel (not connected today — see `PKT-F13`).
     Channel,
-    /// Data `0x10`: PQXDH→MLS handshake либо app-сообщение в MLS.
+    /// Data `0x10`: PQXDH→MLS handshake or an app message in MLS.
     Ratchet,
-    /// Data `0x11`: запрос PQ-бандла пира.
+    /// Data `0x11`: request for the peer's PQ bundle.
     PqBundleReq,
-    /// Data `0xFA`: keepalive Link'а.
+    /// Data `0xFA`: Link keepalive.
     Keepalive,
     /// Data `0xFB`: LINKIDENTIFY.
     LinkIdentify,
     /// Data `0xFC`: LINKCLOSE.
     LinkClose,
-    /// Data `0xFE`: LRRTT (замер RTT линка).
+    /// Data `0xFE`: LRRTT (measurement of the link RTT).
     Lrrtt,
-    /// Data с контекстом вне перечисленных — сюда попадает всё, чего в
-    /// матрице ещё нет. Клетка «неизвестный механизм в эфире» намеренно
-    /// видима: молчаливое отнесение к `Lxmf` скрыло бы новый тип пакета.
+    /// Data with a context outside those listed — everything not yet
+    /// in the matrix lands here. The cell "unknown mechanism on the air" is deliberately
+    /// visible: silently filing it under `Lxmf` would hide a new packet type.
     DataOther,
-    /// PathRequest (собственного контекста у класса нет).
+    /// PathRequest (the class has no context of its own).
     PathRequest,
     /// LinkRequest.
     LinkRequest,
     /// LinkProof.
     LinkProof,
-    /// Фрагмент pre-Link PQ-handshake'а.
+    /// Fragment of the pre-Link PQ handshake.
     Preauth,
-    /// Не разобрался известным парсером.
+    /// Not parsed by any known parser.
     Unparsed,
 }
 
 impl PktCtx {
-    /// Контекст data-пакета по открытому байту заголовка.
+    /// Data-packet context from the open header byte.
     pub fn from_data_context(context: u8) -> Self {
         use min_packet::{
             CHANNEL_CONTEXT, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
@@ -201,67 +201,67 @@ impl PktCtx {
     }
 }
 
-/// Типизированные события трейса. `serde`-теги стабильны (контракт!).
+/// Typed trace events. `serde` tags are stable (contract!).
 ///
-/// NB: рёбра НАЧАЛЬНОЙ топологии поднимаются до подключения trace-sink'а
-/// (`Scenario::build`) — `link_up` в трейсе появляется только для
-/// schedule-изменений; исходный граф читайте из `summary.json.edges`.
+/// NB: the edges of the INITIAL topology are raised before the trace sink is connected
+/// (`Scenario::build`) — `link_up` appears in the trace only for
+/// schedule changes; read the initial graph from `summary.json.edges`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum TraceEvent {
-    /// Узел заспавнен.
+    /// Node spawned.
     NodeUp { node: u32 },
-    /// Ребро поднято (`SimNet::connect`, включая schedule).
+    /// Edge raised (`SimNet::connect`, including schedule).
     LinkUp { a: u32, b: u32 },
-    /// Ребро разорвано (`SimNet::disconnect`, включая schedule).
+    /// Edge torn down (`SimNet::disconnect`, including schedule).
     LinkDown { a: u32, b: u32 },
-    /// Транспортный пакет (эмитится при `--trace packets`).
+    /// Transport packet (emitted with `--trace packets`).
     Pkt {
         from: u32,
         to: u32,
         bytes: u64,
         outcome: PktOutcome,
         delay_ms: u64,
-        /// P0 (schema 2): класс передачи — доля служебного трафика в эфире.
+        /// P0 (schema 2): transmission class — the share of service traffic on the air.
         class: PktClass,
-        /// schema 5: механизм внутри класса (см. [`PktCtx`]). `None` —
-        /// пакет, который не удалось отнести ни к чему (не должен встречаться:
-        /// у всех классов сегодня есть свой `PktCtx`).
+        /// schema 5: the mechanism within the class (see [`PktCtx`]). `None` —
+        /// a packet that could not be attributed to anything (should not occur:
+        /// all classes today have their own `PktCtx`).
         #[serde(skip_serializing_if = "Option::is_none")]
         ctx: Option<PktCtx>,
-        /// P0 (schema 2): счётчик хопов из заголовка. Растёт при релее ⇒
-        /// отличает исходную передачу от ретрансляции флуда.
+        /// P0 (schema 2): hop counter from the header. Grows on relay ⇒
+        /// distinguishes the original transmission from a flood retransmission.
         #[serde(skip_serializing_if = "Option::is_none")]
         hops: Option<u8>,
     },
-    /// Workload отправил сообщение.
+    /// Workload sent a message.
     LxmfSent {
         node: u32,
         send_id: String,
         to: u32,
         bytes: u64,
     },
-    /// Workload-сообщение доставлено адресату.
+    /// Workload message delivered to the recipient.
     LxmfDelivered {
         node: u32,
         send_id: String,
         latency_ms: u64,
     },
-    /// Узел принял announce (hex dest-hash источника).
+    /// Node accepted an announce (hex dest-hash of the source).
     AnnounceRx { node: u32, dest: String },
-    /// P0: байты ушли в transport (`SendStatus::Sending`). Разделяет «не
-    /// ушло с узла» и «ушло и потерялось» — без этого обе ситуации
-    /// выглядели одинаково (`sent` без `delivered`).
+    /// P0: bytes went to the transport (`SendStatus::Sending`). Separates "did not
+    /// leave the node" from "left and was lost" — without this both situations
+    /// looked the same (`sent` without `delivered`).
     LxmfSending { node: u32, send_id: String },
-    /// P0: отправка завершилась терминальной ошибкой
-    /// (`SendStatus::Failed`). Явный отказ ≠ молчаливая потеря.
+    /// P0: the send ended with a terminal error
+    /// (`SendStatus::Failed`). An explicit refusal ≠ a silent loss.
     LxmfFailed {
         node: u32,
         send_id: String,
         reason: String,
     },
-    /// P0: установление secure-сессии провалилось. Основная причина
-    /// недоставки на secure-пути (дефолт с P1b).
+    /// P0: establishing the secure session failed. The main cause of
+    /// non-delivery on the secure path (default since P1b).
     SecureFailed {
         node: u32,
         dest: String,
@@ -269,7 +269,7 @@ pub enum TraceEvent {
     },
 }
 
-/// `summary.json` — метаданные + агрегаты одного прогона.
+/// `summary.json` — metadata + aggregates of one run.
 #[derive(Debug, Clone, Serialize)]
 pub struct SummaryJson {
     pub schema_version: u32,
@@ -277,25 +277,26 @@ pub struct SummaryJson {
     pub seed: u64,
     pub nodes: u32,
     pub duration_ms: u64,
-    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: осмысленна ли доставка как
-    /// метрика этой сцены (см. [`crate::Scenario::delivery_is_metric`]).
-    /// Едет в сводку, чтобы потребитель не читал ноль зонда как провал сети.
-    /// Структура только сериализуется, поэтому дефолта не нужно: значение
-    /// всегда приходит из сценария.
+    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: whether delivery is meaningful as a
+    /// metric for this scene (see [`crate::Scenario::delivery_is_metric`]).
+    /// It goes into the summary so the consumer does not read a probe's zero as a
+    /// network failure.
+    /// The struct is only serialised, so no default is needed: the value
+    /// always comes from the scenario.
     pub delivery_is_metric: bool,
     pub node_meta: Vec<NodeMeta>,
     pub edges: Vec<EdgeMeta>,
     pub transport: TransportSummary,
-    /// `None` при `Workload::None`.
+    /// `None` for `Workload::None`.
     pub e2e: Option<WorkloadReport>,
-    /// P0 (schema 2): per-node внутренняя телеметрия узла, индекс = `NodeId`.
-    /// Собиралась в `RunReport` с SIM-1 S1b, но не доезжала до артефакта —
-    /// из-за чего стоимость прогона (rx/tx/dropped/spooled) была невидима
-    /// внешним инструментам.
+    /// P0 (schema 2): per-node internal telemetry of the node, index = `NodeId`.
+    /// Collected into `RunReport` since SIM-1 S1b, but did not reach the artifact —
+    /// so the cost of a run (rx/tx/dropped/spooled) was invisible to
+    /// external tools.
     pub node_metrics: Vec<min_node::MetricsSnapshot>,
-    /// P1 (schema 3): сводка общей среды — занятость канала, коллизии,
-    /// отбросы очереди. `None` = сценарий без `[medium]`, то есть модель с
-    /// бесконечной ёмкостью; цифры ёмкости из такого прогона недостоверны.
+    /// P1 (schema 3): summary of the shared medium — channel occupancy, collisions,
+    /// queue drops. `None` = a scenario without `[medium]`, that is, a model with
+    /// infinite capacity; capacity figures from such a run are unreliable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub medium: Option<crate::medium::MediumReport>,
 }
@@ -305,7 +306,7 @@ pub struct NodeMeta {
     pub id: u32,
     /// Hex LXMF delivery dest-hash.
     pub dest_hash: String,
-    /// Позиция (м), если сценарий геометрический.
+    /// Position (m), if the scenario is geometric.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pos: Option<[f64; 2]>,
 }
@@ -324,12 +325,12 @@ pub struct TransportSummary {
     pub bytes_on_wire: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency: Option<LatencyStats>,
-    /// schema 5: сколько ПЕРЕДАЧ каждого механизма ушло в эфир. Считается
-    /// один раз на передачу (не на адресата), поэтому широковещание = 1.
+    /// schema 5: how many TRANSMISSIONS of each mechanism went on the air. Counted
+    /// once per transmission (not per recipient), so a broadcast = 1.
     pub tx_by_ctx: BTreeMap<PktCtx, u64>,
-    /// schema 5: из них ретрансляций (`hops > 0`). Отделяет «сцена исполняет
-    /// механизм» от «сцена исполняет его РЕЛЕЙ» — это разные клетки матрицы
-    /// (§1 против §2 в `docs/packet-reliability-matrix.md`).
+    /// schema 5: of these, relays (`hops > 0`). Separates "the scene exercises
+    /// the mechanism" from "the scene exercises its RELAY" — these are different matrix cells
+    /// (§1 vs §2 in `docs/packet-reliability-matrix.md`).
     pub tx_relayed_by_ctx: BTreeMap<PktCtx, u64>,
 }
 
@@ -372,8 +373,8 @@ mod tests {
         );
     }
 
-    /// `hops` скрывается когда неизвестен — старые потребители трейса не
-    /// должны видеть `null`.
+    /// `hops` is hidden when unknown — old trace consumers must not
+    /// see `null`.
     #[test]
     fn pkt_without_hops_omits_field() {
         let record = TraceRecord {
@@ -394,10 +395,10 @@ mod tests {
         assert!(line.contains(r#""class":"unparsed""#), "{line}");
     }
 
-    /// Не-круговая сверка: байты записаны литералами, а не через те же
-    /// константы, которыми пользуется сам маппинг. Иначе тест подтверждал бы
-    /// только «функция равна самой себе», и переименование контекста в
-    /// `min-packet` уехало бы в трейс молча.
+    /// Non-circular check: the bytes are written as literals, not via the same
+    /// constants the mapping itself uses. Otherwise the test would confirm only
+    /// "the function equals itself", and renaming a context in
+    /// `min-packet` would slip into the trace silently.
     #[test]
     fn data_context_bytes_map_to_mechanisms() {
         let cases: &[(u8, PktCtx)] = &[
@@ -424,9 +425,9 @@ mod tests {
                 "context 0x{byte:02x}"
             );
         }
-        // Неизвестный контекст обязан быть ВИДИМ отдельной клеткой, а не
-        // молча слиться с LXMF: иначе новый тип пакета не появится в
-        // таблице покрытия вовсе.
+        // An unknown context must be VISIBLE as a separate cell, not
+        // silently merged with LXMF: otherwise a new packet type will not appear in
+        // the coverage table at all.
         assert_eq!(PktCtx::from_data_context(0x42), PktCtx::DataOther);
     }
 
@@ -466,8 +467,8 @@ mod tests {
         );
     }
 
-    /// P0: телеметрия узла обязана доезжать до артефакта — раньше она
-    /// собиралась в `RunReport` и молча терялась в `run_scenario`.
+    /// P0: node telemetry must reach the artifact — before, it was
+    /// collected into `RunReport` and silently lost in `run_scenario`.
     #[test]
     fn summary_carries_node_metrics() {
         let summary = SummaryJson {
@@ -499,8 +500,8 @@ mod tests {
         assert!(json.contains(r#""node_metrics":[{"rx":7,"tx":3"#), "{json}");
     }
 
-    /// P1: сводка среды обязана доезжать до артефакта вместе с параметрами —
-    /// без них занятость канала не с чем сопоставить.
+    /// P1: the medium summary must reach the artifact together with its parameters —
+    /// without them channel occupancy has nothing to be compared against.
     #[test]
     fn summary_carries_medium_when_enabled() {
         let summary = SummaryJson {
@@ -550,9 +551,9 @@ mod tests {
             json.contains(r#""airtime_share_pct":{"announce":61.5}"#),
             "доля эфира по классам обязана доезжать до артефакта: {json}"
         );
-        // Схема 6: разбор эфира по МЕХАНИЗМУ. Пин литералом, как у соседа
-        // выше, — переименование варианта `PktCtx` меняет `summary.json` для
-        // внешнего потребителя, и это обязано быть видно тесту, а не веб-слою.
+        // Schema 6: breakdown of the air by MECHANISM. Pinned as a literal, like the neighbour
+        // above — renaming a `PktCtx` variant changes `summary.json` for an
+        // external consumer, and the test must see this, not the web layer.
         assert!(
             json.contains(r#""airtime_share_by_ctx_pct":{"resource_part":61.5}"#),
             "доля эфира по механизмам обязана доезжать до артефакта: {json}"

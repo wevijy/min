@@ -1,58 +1,58 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Виртуальные часы симулятора.
+//! Virtual clock of the simulator.
 //!
-//! Опираются на `tokio::time::Instant`. Под `#[tokio::test(start_paused = true)]`
-//! tokio-часы уже паузнуты и детерминированы (сдвигаются только по срабатыванию
-//! таймеров/`tokio::time::advance`) — `VirtualClock` не дублирует свою
-//! event-очередь, а лишь конвертирует их в монотонный `now_ms` для метрик и
-//! `SimNet`-расписания. Ручной advance ("двигать вручную" в терминах SIM-1
-//! задачи) не нужен для S1: единственный потребитель (`SimNet::schedule_delivery`)
-//! использует `tokio::time::sleep` напрямую, которая под paused-clock
-//! эквивалентна ручному продвижению очереди событий.
+//! Built on `tokio::time::Instant`. Under `#[tokio::test(start_paused = true)]`
+//! the tokio clock is already paused and deterministic (it advances only when a timer fires
+//! or on `tokio::time::advance`) — `VirtualClock` does not duplicate its own
+//! event queue, but merely converts it into a monotonic `now_ms` for metrics and
+//! `SimNet` schedules. A manual advance ("move manually" in SIM-1 terms
+//! task) is not needed for S1: the only consumer (`SimNet::schedule_delivery`)
+//! uses `tokio::time::sleep` directly, which under a paused clock
+//! is equivalent to manually advancing the event queue.
 
 use tokio::time::Instant;
 
-/// Гранулярность виртуальных часов под `#[tokio::test(start_paused = true)]`,
-/// мкс.
+/// Granularity of the virtual clock under `#[tokio::test(start_paused = true)]`,
+/// µs.
 ///
-/// **Замерено, не выведено** (`quantises_sub_millisecond_sleeps` ниже): tokio
-/// двигает паузнутое время целыми миллисекундами, поэтому `sleep` короче
-/// миллисекунды просыпается на ближайшей миллисекундной границе, а несколько
-/// разных суб-миллисекундных отсрочек просыпаются В ОДНОМ И ТОМ ЖЕ моменте.
+/// **Measured, not derived** (`quantises_sub_millisecond_sleeps` below): tokio
+/// advances paused time in whole milliseconds, so a `sleep` shorter
+/// than a millisecond wakes at the nearest millisecond boundary, and several
+/// different sub-millisecond delays wake AT THE SAME moment.
 ///
-/// Константа существует затем, чтобы модель среды могла спросить у себя,
-/// представимо ли её окно конкуренции на этих часах
-/// ([`crate::MediumModel::contention_below_clock_tick`]), — без этого вопроса
-/// коллизии `wifi_adhoc` четыре месяца публиковались как свойство CSMA, хотя
-/// были подписью квантования (`SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`).
+/// The constant exists so that the medium model can ask itself
+/// whether its contention window is representable on this clock
+/// ([`crate::MediumModel::contention_below_clock_tick`]) — without this question
+/// the collisions of `wifi_adhoc` were published for four months as a CSMA property, though
+/// they were a quantisation artifact (`SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`).
 pub const VIRTUAL_CLOCK_TICK_US: u64 = 1_000;
 
-/// Монотонные виртуальные часы, отсчитывающие миллисекунды от момента
-/// создания (`start()`).
+/// Monotonic virtual clock counting milliseconds from the moment of
+/// creation (`start()`).
 #[derive(Debug, Clone)]
 pub struct VirtualClock {
     epoch: Instant,
 }
 
 impl VirtualClock {
-    /// Завести часы от текущего tokio-time (paused под `start_paused = true`,
-    /// иначе — реальный wall-clock).
+    /// Create the clock from the current tokio time (paused under `start_paused = true`,
+    /// otherwise — the real wall clock).
     pub fn start() -> Self {
         Self {
             epoch: Instant::now(),
         }
     }
 
-    /// Сколько виртуальных миллисекунд прошло с `start()`.
+    /// How many virtual milliseconds have passed since `start()`.
     pub fn now_ms(&self) -> u64 {
         Instant::now()
             .saturating_duration_since(self.epoch)
             .as_millis() as u64
     }
 
-    /// То же в микросекундах. Нужно модели среды (P1): эфирное время кадра
-    /// на быстрых каналах — доли миллисекунды (100 Б на 20 Мбит/с = 40 мкс),
-    /// и округление до мс превратило бы занятость канала в ноль.
+    /// The same in microseconds. Needed by the medium model (P1): the airtime of a frame
+    /// on fast channels is fractions of a millisecond (100 B at 20 Mbit/s = 40 µs),
+    /// and rounding to ms would turn channel occupancy into zero.
     pub fn now_us(&self) -> u64 {
         Instant::now()
             .saturating_duration_since(self.epoch)
@@ -71,23 +71,23 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// Прибор под [`VIRTUAL_CLOCK_TICK_US`]: суб-миллисекундные отсрочки
-    /// схлопываются в ДВА момента времени, а не в шестнадцать.
+    /// Instrument for [`VIRTUAL_CLOCK_TICK_US`]: sub-millisecond delays
+    /// collapse into TWO moments in time, not sixteen.
     ///
-    /// Рука исполняет ровно тот путь, на котором стоит CSMA-backoff
-    /// (`SimNet::carrier_sense` спит
-    /// `tokio::time::sleep(Duration::from_micros(..))`), и проверяет оба
-    /// исхода, названные до прогона: отсрочки внутри тика неразличимы,
-    /// отсрочки крупнее тика различимы. Без второй половины тест зеленел бы и
-    /// на часах, которые вообще не идут.
+    /// The arm exercises exactly the path where the CSMA backoff sits
+    /// (`SimNet::carrier_sense` sleeps
+    /// `tokio::time::sleep(Duration::from_micros(..))`), and checks both
+    /// outcomes named before the run: delays within a tick are indistinguishable,
+    /// delays larger than a tick are distinguishable. Without the second half the test
+    /// would stay green on clocks that do not advance at all.
     ///
-    /// **Замер 2026-09-01 поправил предсказание.** Ожидалось «все четыре
-    /// отсрочки просыпаются в одном моменте», получено `[0, 1000, 1000,
-    /// 1000]` мкс: нулевой сон часов не двигает вовсе, а любой НЕнулевой
-    /// суб-тиковый прыгает ровно на тик. Для `wifi_adhoc` (`cw_min = 16`,
-    /// `slot_us = 9`) это значит, что всё окно конкуренции даёт **два**
-    /// различимых момента старта вместо шестнадцати, причём в поздний из них
-    /// попадают 15 розыгрышей из 16.
+    /// **Measurement 2026-09-01 corrected the prediction.** Expected "all four
+    /// delays wake at one moment", got `[0, 1000, 1000,
+    /// 1000]` µs: a zero sleep does not advance the clock at all, while any NON-zero
+    /// sub-tick sleep jumps exactly one tick. For `wifi_adhoc` (`cw_min = 16`,
+    /// `slot_us = 9`) this means the whole contention window gives **two**
+    /// distinguishable start moments instead of sixteen, and 15 draws out of 16 fall
+    /// into the later one.
     #[tokio::test(start_paused = true)]
     async fn quantises_sub_millisecond_sleeps() {
         async fn wake_at_us(sleep_us: u64) -> u64 {
@@ -96,8 +96,8 @@ mod tests {
             clock.now_us()
         }
 
-        // Всё начальное окно конкуренции `wifi_adhoc`: cw_min = 16, slot = 9 мкс,
-        // то есть отсрочка = k × 9 мкс при k ∈ 0..16.
+        // The whole initial contention window of `wifi_adhoc`: cw_min = 16, slot = 9 µs,
+        // i.e. delay = k × 9 µs for k ∈ 0..16.
         let window_us: Vec<u64> = (0..16u64).map(|slots| slots * 9).collect();
         let mut woke_at = Vec::new();
         for us in &window_us {
@@ -118,8 +118,8 @@ mod tests {
             "не двигает часы только нулевая отсрочка: {woke_at:?}"
         );
 
-        // Вторая половина: за тиком часы различают отсрочки нормально —
-        // значит первая половина про квантование, а не про стоящие часы.
+        // Second half: beyond the tick the clock distinguishes delays normally —
+        // so the first half is about quantisation, not about a stopped clock.
         let mut over_tick = Vec::new();
         for us in [1_000u64, 9_000, 90_000] {
             over_tick.push(wake_at_us(us).await);

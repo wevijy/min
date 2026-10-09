@@ -1,156 +1,157 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `min-sim` — SIM-1: детерминированный протокол-симулятор для Min.
+//! `min-sim` — SIM-1: deterministic protocol simulator for Min.
 //!
-//! [`SimInterface`] реализует `min_transport::Transport` поверх [`SimNet`] —
-//! подставляется в `min_node::node_loop::<T: Transport>` один-в-один вместо
-//! `ServerHandle`/`AutoInterfaceHandle`, без единой правки `min-node`/`min-transport`.
+//! [`SimInterface`] implements `min_transport::Transport` over [`SimNet`] —
+//! plugged into `min_node::node_loop::<T: Transport>` one-to-one in place of
+//! `ServerHandle`/`AutoInterfaceHandle`, with no edits to `min-node`/`min-transport`.
 //!
-//! ## Виртуальное время
+//! ## Virtual time
 //!
-//! Делегируется tokio: тесты-потребители должны использовать
-//! `#[tokio::test(start_paused = true)]` **без** `flavor = "multi_thread"`
-//! (current-thread runtime — детерминизм симулятора требует единственного
-//! потока планирования; multi-thread даёт недетерминированный порядок
-//! пробуждения задач). [`VirtualClock`] лишь читает paused
-//! `tokio::time::Instant`; доставка пакетов в [`SimNet`] использует
-//! `tokio::time::sleep` напрямую под тем же paused-clock.
+//! Delegated to tokio: consumer tests must use
+//! `#[tokio::test(start_paused = true)]` **without** `flavor = "multi_thread"`
+//! (current-thread runtime — the simulator's determinism requires a single
+//! scheduling thread; multi-thread gives a non-deterministic order of
+//! task wake-ups). [`VirtualClock`] only reads the paused
+//! `tokio::time::Instant`; packet delivery in [`SimNet`] uses
+//! `tokio::time::sleep` directly under the same paused clock.
 //!
-//! S1b: mono/wall-часы самого `min-node` инжектируются через
-//! `min_node::Clock` (Virtual = paused tokio-time) — время в симуляции
-//! виртуально целиком.
+//! S1b: the mono/wall clocks of `min-node` itself are injected through
+//! `min_node::Clock` (Virtual = paused tokio time) — time in the simulation
+//! is fully virtual.
 //!
-//! **Инвариант блокирующей работы (SIM-2 P0.5, доказан
-//! `tests/clock_hazard.rs`):** любая блокирующая операция на пути узла обязана
-//! идти через `tokio::task::spawn_blocking`. Незавершённые `spawn_blocking`
-//! tokio учитывает и часы при них не перематывает (прыжок ровно 0), а вот
-//! пробуждение от сырого `std::thread::spawn` рантайм за работу не считает —
-//! часы уезжают на ближайший дедлайн (в контроле — час) и **все задержки
-//! прогона становятся вымыслом молча**. Масштаб риск не усиливает: чем больше
-//! узлов, тем реже рантайм простаивает. Проба 2026-08-06 подтвердила «прыжок
-//! 0» уже не на одном ожидании, а на ~24 000 стыков блокирующих работ при
-//! единственном дедлайне в час — ровно 0 нс утечки.
+//! **Invariant of blocking work (SIM-2 P0.5, proven by
+//! `tests/clock_hazard.rs`):** any blocking operation on a node's path must
+//! go through `tokio::task::spawn_blocking`. Pending `spawn_blocking` work
+//! tokio counts it and does not rewind the clock for it (jump exactly 0), but
+//! a wake-up from a raw `std::thread::spawn` the runtime does not count as work —
+//! the clock jumps to the nearest deadline (in the control run, an hour) and **all delays
+//! of the run silently become fiction**. Scale does not amplify the risk: the more
+//! nodes, the less often the runtime sits idle. The 2026-08-06 probe confirmed "jump
+//! 0" not on one wait but on ~24,000 junctions of blocking work with a
+//! single deadline an hour away — exactly 0 ns of leakage.
 //!
-//! ## Хвостовые задержки публиковать нельзя (`SIM-GATE-LOAD-SENSITIVITY`)
+//! ## Tail latencies must not be published (`SIM-GATE-LOAD-SENSITIVITY`)
 //!
-//! И это НЕ про часы: на 132 прогонах при фиксированном seed'е `p95` гуляет
-//! 6.3–48.4 с, а ось нагрузки машины не даёт ничего (2×2 на 72 прогонах,
-//! `p = 0.97`). Причина в том, что `p95` сидит на 30-секундной стене
-//! `PQ_BUNDLE_PULL_TTL`, и по какую её сторону упадёт перцентиль, решает
-//! счётчик `node.pq_pull_timeout_handshake` (0..5 при том же seed'е —
-//! следствие потолка детерминизма ниже). **Публиковать надо счётчик, а не
-//! перцентиль на ступеньке.** `p50` (39 мс во всех 132 прогонах), доставка и
-//! занятость эфира этим не затронуты — они мимо стены. Подробности и прибор —
+//! And this is NOT about the clock: over 132 runs with a fixed seed, `p95` wanders
+//! 6.3–48.4 s, while the machine load axis gives nothing (2×2 over 72 runs,
+//! `p = 0.97`). The reason is that `p95` sits on the 30-second wall of
+//! `PQ_BUNDLE_PULL_TTL`, and which side of it the percentile falls on is decided by
+//! the `node.pq_pull_timeout_handshake` counter (0..5 with the same seed —
+//! a consequence of the determinism ceiling below). **Publish the counter, not
+//! the percentile on a step.** `p50` (39 ms in all 132 runs), delivery and channel
+//! occupancy is not affected by this — it sits off the wall. Details and instrument —
 //! `tests/clock_hazard.rs`.
 //!
-//! **Подтверждено вторым прибором 2026-08-23** (180 прогонов campaign-харнессом,
-//! точка `capacity_gate` `nodes=5, Random`, две руки с контрфактом: тихо
-//! `-c 4-11 --jobs 1` против нагрузки `-c 4,5 --jobs 3`):
+//! **Confirmed by a second instrument 2026-08-23** (180 runs with the campaign harness,
+//! point `capacity_gate` `nodes=5, Random`, two arms with a counterfactual: quiet
+//! `-c 4-11 --jobs 1` against load `-c 4,5 --jobs 3`):
 //!
-//! - доставка `mean = 0.9944`, **`sd = 0.0041`** (внутри seed'а 0.0035..0.0045),
-//!   `min = 0.9800` из ста восьмидесяти, `max = 1.0000`;
-//! - **нагрузка не даёт ничего**: медиана руки L даже чуть выше руки Q
-//!   (0.9950 против 0.9933) — то есть эффект отсутствует в измеримом виде, а
-//!   не «слабый». Совпадает с `p = 0.97` по той же оси, снятым независимо;
-//! - `0/30` троек ниже пола 0.90 в каждой руке ⇒ частота ниже 0.1; более
-//!   редкое этой выборкой не проверялось;
-//! - **пол 0.90 отстоит от типичного на 23 σ** — от шума он далеко, краснеть
-//!   без регресса не будет.
+//! - delivery `mean = 0.9944`, **`sd = 0.0041`** (within-seed: 0.0035..0.0045),
+//!   `min = 0.9800` out of 180, `max = 1.0000`;
+//! - **the load gives nothing**: the median of arm L is even slightly above arm Q
+//!   (0.9950 vs 0.9933) — that is, the effect is absent in measurable form, not
+//!   weak. Matches `p = 0.97` on the same axis, measured independently;
+//! - `0/30` triples below the floor 0.90 in each arm ⇒ frequency below 0.1; more
+//!   rarer than this sample could test was not checked;
+//! - **the 0.90 floor is 23 σ away from typical** — it is far from noise and will not
+//!   turn red without a regression.
 //!
-//! Отсюда: **число «доставка 0.887 под нагрузкой», четыре месяца стоявшее
-//! во внутреннем бэклоге как P1, недостижимо** — оно на 26 σ ниже измеренного среднего
-//! и на 0.093 ниже худшего из 180 прогонов. База той же записи (0.990)
-//! подтверждается точно (1.1 σ). Откуда взялось 0.887 — **осталось
-//! неизвестным**; условий того замера в записи не было, и подменять их
-//! догадкой не стали.
+//! Hence: **the number "delivery 0.887 under load", which stood for four months
+//! in the internal backlog as P1, is unreachable — it is 26 σ below the measured mean
+//! and 0.093 below the worst of the 180 runs. The base of the same record (0.990)
+//! is confirmed exactly (1.1 σ). Where 0.887 came from is **still
+//! unknown**; the conditions of that measurement were not in the record, and they were
+//! not replaced by a guess.
 //!
-//! Границы замера: campaign-харнесс (гейтом те же нули сняты отдельно, 0/10
-//! в тишине и 0/10 под `-c 0,1`), только точка `nodes=5`, debug. Точки
-//! `(15, Random)` и `(15, Repeating)` не проверялись — их полы 0.85 и 0.65 к
-//! спорному числу отношения не имеют. `topology.mean_degree = 4.0` ровно во
-//! всех 180 прогонах (`full_mesh` при `nodes=5`), поэтому находка о смещении
-//! малых seed'ов с `ble_sparse` сюда не переносится.
+//! Bounds of this measurement: campaign harness (the same zeros were recorded
+//! separately by the gate, 0/10
+//! in quiet and 0/10 under `-c 0,1`), only the point `nodes=5`, debug. Points
+//! `(15, Random)` and `(15, Repeating)` were not checked — their floors 0.85 and 0.65 are
+//! irrelevant to the disputed number. `topology.mean_degree = 4.0` exactly in
+//! all 180 runs (`full_mesh` at `nodes=5`), so the finding about the bias of
+//! small seeds with `ble_sparse` does not transfer here.
 //!
-//! ## Потолок детерминизма (SIM-DET-RNG — зафиксировано, не чинится)
+//! ## Determinism ceiling (SIM-DET-RNG — recorded, not fixed)
 //!
-//! Остаточная недетерминированность прогонов — **не часы**:
-//! - крипто-слой узла тянет `OsRng` (nonce/эфемерные ключи; red-line —
-//!   не сидируется) ⇒ байты и длины пакетов меняются между прогонами;
-//! - порядок итерации `HashMap` в `min-node` меняет порядок отправки
-//!   ⇒ seeded loss-поток [`SimNet`] бьёт по разным пакетам.
+//! The residual non-determinism of runs is **not the clock**:
+//! - the node's crypto layer pulls `OsRng` (nonces/ephemeral keys; red-line —
+//!   not seeded) ⇒ packet bytes and lengths change between runs;
+//! - the `HashMap` iteration order in `min-node` changes the send order
+//!   ⇒ the seeded loss stream of [`SimNet`] hits different packets.
 //!
-//! Гарантии, закреплённые determinism-тестами
-//! (`tests/topology_sim.rs::same_seed_same_send_plan`): под loss
-//! детерминирован **план отправок** — последовательность пар
-//! `(отправитель, адресат)`, которую выбирает workload-RNG; на loss-free
-//! сцене стабильны `sent` и доставка. Бит-экзактность трейсов не обещается.
-//! Полный byte-детерминизм потребовал бы сидируемого RNG в крипто-пути — за
-//! периметром симулятора.
+//! Guarantees pinned by the determinism tests
+//! (`tests/topology_sim.rs::same_seed_same_send_plan`): under loss the
+//! **send plan** is deterministic — the sequence of pairs
+//! `(sender, recipient)` that the workload RNG chooses; on a loss-free
+//! scene `sent` and delivery are stable. Bit-exactness of traces is not promised.
+//! Full byte-determinism would require a seedable RNG in the crypto path — which is
+//! outside the simulator's perimeter.
 //!
-//! ⚠️ **`SIM-LOSS-FREE-RUNS-ARE-NOT-IDENTICAL`: «loss-free прогоны идентичны
-//! полностью» — снято, было ложью.** Замер 2026-08-31: девять прогонов
-//! (`tcp_lan`, `loss_p = 0.0`, full_mesh 4, seed 7) дают одинаковые
-//! `sent`/`delivered`/`lost`/`p50`/`p95`, но `transport.bytes_on_wire` —
-//! **два разных значения** (509429 ×7, 514490 ×2, разброс 0.99%), а
-//! `transport.delivered` — 1613/1616, то есть частота расхождения 2 из 9.
-//! Тест, который эту гарантию «закреплял», сравнивал пару
-//! `(sent, delivered)` — обе половины на loss-free сцене приколочены, и
-//! ложное утверждение он поймать не мог. Байты сторожатся теперь ПОЛОСОЙ
-//! (`BYTES_ON_WIRE_SPREAD_CEIL`), а не равенством.
+//! ⚠️ **`SIM-LOSS-FREE-RUNS-ARE-NOT-IDENTICAL`: "loss-free runs are identical
+//! fully" — withdrawn, it was false.** Measured 2026-08-31: nine runs
+//! (`tcp_lan`, `loss_p = 0.0`, full_mesh 4, seed 7) give identical
+//! `sent`/`delivered`/`lost`/`p50`/`p95`, but `transport.bytes_on_wire` is
+//! **two different values** (509429 ×7, 514490 ×2, spread 0.99%), and
+//! `transport.delivered` is 1613/1616, i.e. the divergence frequency is 2 out of 9.
+//! The test that "pinned" this guarantee compared the pair
+//! `(sent, delivered)` — both halves on a loss-free scene are nailed down, and the
+//! false claim could not have been caught by it. Bytes are now guarded by a BAND
+//! (`BYTES_ON_WIRE_SPREAD_CEIL`), not by equality.
 //!
-//! ⚠️ **`SIM-SENT-IS-ARITHMETIC-NOT-EVIDENCE`: `sent` свидетельством о
-//! детерминизме не является.** `sent` инкрементируется ровно раз за итерацию
-//! цикла с фиксированным `period_ms`, то есть `sent = duration_ms /
-//! period_ms` при любом RNG: RNG выбирает, КТО шлёт, а не СКОЛЬКО. Замер:
-//! `ble_crowd`, seeds 1/2/3 × 2 повтора — `sent = 300` во всех шести
-//! (`300000/1000`). Контрфакт «`seed_from_u64` → `from_entropy`» оставил бы
-//! прежний assert зелёным; новая рука на том же контрфакте краснеет
-//! (проверено 2026-09-01).
+//! ⚠️ **`SIM-SENT-IS-ARITHMETIC-NOT-EVIDENCE`: `sent` is not evidence of
+//! determinism.** `sent` is incremented exactly once per iteration
+//! of the loop with a fixed `period_ms`, so `sent = duration_ms /
+//! period_ms` under any RNG: the RNG chooses WHO sends, not HOW MANY. Measured:
+//! `ble_crowd`, seeds 1/2/3 × 2 repeats — `sent = 300` in all six
+//! (`300000/1000`). The counterfactual "`seed_from_u64` → `from_entropy`" would leave
+//! the old assert green; a new arm on the same counterfactual turns red
+//! (checked 2026-09-01).
 //!
-//! **Следствие для ПРИЁМКИ любых правок (2026-08-23).** Раз порядок отправки
-//! недетерминирован по построению и объявлен неустранимым, то **любая правка,
-//! чья приёмка формулируется как «прогоны стали совпадать» или «разброс
-//! исчез», недостижима — независимо от того, что она правит.** Приёмка обязана
-//! опираться на **счётчик механизма**, а не на воспроизводимость прогона.
+//! **Consequence for ACCEPTANCE of any edits (2026-08-23).** Since the send order
+//! is non-deterministic by construction and declared irremovable, **any edit
+//! whose acceptance is phrased as "runs became identical" or "the spread
+//! disappeared" is unreachable — regardless of what it edits.** Acceptance must
+//! rely on a **counter of the mechanism**, not on run reproducibility.
 //!
-//! Это тот же принцип, что и в разделе про стену выше («публиковать надо
-//! счётчик, а не перцентиль на ступеньке»), только применённый к правкам, а
-//! не к публикации чисел. Конкретный случай, на котором он проверен:
-//! гипотеза «инлайнить `spawn_blocking` под `virtual_paused`, чтобы убрать
-//! зависимость порядка от планировщика ОС» — правка убрала бы ОДИН источник
-//! из двух, оставив `HashMap`-порядок, то есть её приёмку («стало
-//! детерминированно») построить нечем. Правка не делалась;
-//! разбор ведётся внутренне под именем `SIM-GATE-LOAD-SENSITIVITY`.
+//! This is the same principle as in the section about the wall above
+//! ("publish the counter, not the percentile on a step"), only applied to edits rather than
+//! to publishing numbers. The concrete case on which it was checked:
+//! the hypothesis "inline `spawn_blocking` under `virtual_paused`, to remove the
+//! dependence of order on the OS scheduler — the edit would remove ONE source out of two,
+//! leaving the `HashMap` order, so there is nothing to build its acceptance ("became
+//! deterministic") on. The edit was not made;
+//! the analysis is kept internally under the name `SIM-GATE-LOAD-SENSITIVITY`.
 //!
 //! ## Scope
 //!
-//! **SIM-1 (S1–S5):** топологии line/ring/star/mesh/граф + per-edge
-//! [`LinkOverride`]; harness ([`harness::spawn_scenario`]) — N реальных
-//! `node_loop` поверх одного [`SimNet`]; workload ([`Workload::Uniform`]) с
-//! e2e-метриками ([`LatencyStats`]); радио-модель (пресеты, [`geo`],
-//! BLE-фрагментация, schedule); TOML-runner (`examples/run_scenario.rs`) с
-//! контрактом [`trace`] (`summary.json` + `trace.ndjson`); web-вьюер и
-//! sweep-аналитика — `viz/` в корне репо (standalone, вне workspace).
+//! **SIM-1 (S1–S5):** topologies line/ring/star/mesh/graph + per-edge
+//! [`LinkOverride`]; harness ([`harness::spawn_scenario`]) — N real
+//! `node_loop`s over a single [`SimNet`]; workload ([`Workload::Uniform`]) with
+//! e2e metrics ([`LatencyStats`]); radio model (presets, [`geo`],
+//! BLE fragmentation, schedule); TOML runner (`examples/run_scenario.rs`) with
+//! the [`trace`] contract (`summary.json` + `trace.ndjson`); web viewer and
+//! sweep analytics — `viz/` at the repo root (standalone, outside the workspace).
 //!
-//! **SIM-2 (P0–P2): инструмент ёмкости.** Наблюдаемость (классы передач,
-//! per-node счётчики, атрибуция недоставки) → модель ОБЩЕЙ СРЕДЫ
-//! ([`medium`]: эфирное время, CSMA, коллизии у получателя, half-duplex,
-//! очередь передатчика) → инструменты сравнения:
+//! **SIM-2 (P0–P2): capacity instrument.** Observability (transmission classes,
+//! per-node counters, attribution of non-delivery) → model of the SHARED MEDIUM
+//! ([`medium`]: airtime, CSMA, collisions at the receiver, half-duplex,
+//! transmitter queue) → comparison tools:
 //!
-//! - [`campaign`] + `examples/run_campaign.rs` — многосидовая кампания с
-//!   развёрткой параметра; печатает медиану И разброс. **Одиночный прогон
-//!   выводом не является:** `OsRng` в крипто-слое (red-line) даёт разброс
-//!   доставки в единицы процентов, то есть порядка типичной дельты правки.
-//! - [`RateScaling`] — `period_ms` на сеть либо на участника: без этого
-//!   большие толпы меряются при нагрузке, заниженной в N раз.
-//! - [`geo::Layout`] — генератор плотности (толпа задаётся радиусом, а не
-//!   списком координат), сцена зависит от seed'а.
-//! - `tests/capacity_gate.rs` — пол кривой ёмкости в тесте.
+//! - [`campaign`] + `examples/run_campaign.rs` — multi-seed campaign with
+//!   a parameter sweep; prints the median AND the spread. **A single run is not
+//!   a conclusion by itself:** `OsRng` in the crypto layer (red-line) gives a spread
+//!   of delivery in units of percent, i.e. on the order of a typical edit delta.
+//! - [`RateScaling`] — `period_ms` per network or per participant: without this
+//!   large crowds are measured at a load lowered N times.
+//! - [`geo::Layout`] — density generator (a crowd is set by radius, not by a
+//!   list of coordinates), the scene depends on the seed.
+//! - `tests/capacity_gate.rs` — the capacity-curve floor in a test.
 //!
-//! Что этим уже найдено: `SIM-FIND-10` (relay `LinkProof`/`Data`/`Proof`
-//! без подавления дублей ⇒ широковещательный шторм в меше с циклами) и
-//! `SIM-FIND-11` (31-фрагментный announce схлопывает радиус визитки до
-//! ~4.7 м и даёт хвост p95 в десятки секунд). Детали — в шапках
-//! `scenarios/ble_crowd.toml` и `scenarios/ble_sparse.toml`.
+//! What has already been found with this: `SIM-FIND-10` (relay `LinkProof`/`Data`/`Proof`
+//! without duplicate suppression ⇒ broadcast storm in a mesh with cycles) and
+//! `SIM-FIND-11` (a 31-fragment announce collapses the node-card radius to
+//! ~4.7 m and gives a p95 tail of tens of seconds). Details are in the headers of
+//! `scenarios/ble_crowd.toml` and `scenarios/ble_sparse.toml`.
 
 pub mod campaign;
 mod clock;

@@ -83,12 +83,12 @@ fn retry_min_ms() -> u64 {
     u64::try_from(OUTSTANDING_RETRY_MIN_MS).expect("retry interval is positive")
 }
 
-/// Сколько частей одной нарезки стереть, чтобы сообщение действительно
-/// ПОТЕРЯЛОСЬ. С 2026-09-18 групповая мета несёт паритет, и одну стёртую часть
-/// приёмник восстанавливает сам — сцене про повтор тогда нечего доказывать
-/// (так три сцены этого файла и покраснели: «another path recovered it»).
-/// Две части паритет не закрывает. Сцены, чья мета помещается в один пакет,
-/// паритета не несут и по-прежнему теряют сообщение одним кадром.
+/// How many parts of one split (fragmentation) to erase so that the message is actually
+/// LOST. Since 2026-09-18 the group meta carries parity, and the receiver restores one
+/// erased part itself, so the retry scene then has nothing left to prove
+/// (this is how three scenes of this file went red: "another path recovered it").
+/// Two erased parts are not covered by parity. Scenes whose meta fits in one packet
+/// carry no parity and still lose the message with a single frame.
 const LOST_FRAGMENTS: usize = 2;
 
 fn scene_toml(nodes: u32) -> String {

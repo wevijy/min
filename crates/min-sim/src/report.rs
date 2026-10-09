@@ -1,41 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Отчёты о прогоне симулятора: транспортные метрики, перцентили, e2e-workload.
+//! Simulator run reports: transport metrics, percentiles, e2e workload.
 
-/// Метрики одного прогона `SimNet` (снимок через [`crate::SimNet::report`]).
+/// Metrics of one `SimNet` run (snapshot via [`crate::SimNet::report`]).
 #[derive(Debug, Clone, Default)]
 pub struct SimReport {
-    /// Число пакетов, успешно доставленных в inbox адресата.
+    /// Number of packets successfully delivered to the recipient's inbox.
     pub delivered: u64,
-    /// Число пакетов, потерянных (`loss_p`-roll, либо `len > mtu`).
+    /// Number of packets lost (`loss_p` roll, or `len > mtu`).
     pub lost: u64,
-    /// Задержка доставки каждого доставленного пакета, мс — сырые сэмплы.
-    /// Агрегация — [`SimReport::latency_stats`].
+    /// Delivery latency of each delivered packet, ms — raw samples.
+    /// Aggregation — [`SimReport::latency_stats`].
     pub latency_ms: Vec<u64>,
-    /// Суммарный объём байт, реально попавших на wire (доставленные пакеты).
+    /// Total number of bytes actually put on the wire (delivered packets).
     pub bytes_on_wire: u64,
-    /// Число протокольных ретрансмитов. **Всегда `0` до S2-телеметрии в
-    /// min-node** — `SimNet` видит только сырые пакеты на транспортном
-    /// уровне и не может отличить resend от нового пакета. Источник данных —
-    /// `NodeEvent::TelemetrySnapshot` (node.rs-слайс, после мержа PQ-BODY-1).
+    /// Number of protocol retransmits. **Always `0` until S2 telemetry in
+    /// min-node** — `SimNet` sees only raw packets at the transport
+    /// level and cannot tell a resend from a new packet. Data source —
+    /// `NodeEvent::TelemetrySnapshot` (node.rs slice, after the PQ-BODY-1 merge).
     pub retransmits: u64,
-    /// `SIM-COVERAGE-MATRIX`: число ПЕРЕДАЧ по механизмам
-    /// ([`crate::trace::PktCtx`]). Считается один раз на передачу, а не на
-    /// адресата — широковещание на `k` соседей это 1, а не `k` (та же
-    /// семантика, что у `airtime_by_class`).
+    /// `SIM-COVERAGE-MATRIX`: number of TRANSMISSIONS per mechanism
+    /// ([`crate::trace::PktCtx`]). Counted once per transmission, not per
+    /// recipient — a broadcast to `k` neighbours counts as 1, not `k` (same
+    /// semantics as `airtime_by_class`).
     pub tx_by_ctx: std::collections::BTreeMap<crate::trace::PktCtx, u64>,
-    /// Из них ретрансляций (`hops > 0`): клетка «релеится» таблицы §1
+    /// Of these, relays (`hops > 0`): the "relays" cell of the §1 table
     /// `docs/packet-reliability-matrix.md`.
     pub tx_relayed_by_ctx: std::collections::BTreeMap<crate::trace::PktCtx, u64>,
 }
 
 impl SimReport {
-    /// Перцентили link-level задержек доставки. `None` — не было доставок.
+    /// Percentiles of link-level delivery latency. `None` — there were no deliveries.
     pub fn latency_stats(&self) -> Option<LatencyStats> {
         LatencyStats::from_samples(&self.latency_ms)
     }
 }
 
-/// Перцентили задержек (nearest-rank по отсортированной выборке).
+/// Latency percentiles (nearest-rank over a sorted sample).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct LatencyStats {
     pub count: u64,
@@ -46,8 +46,8 @@ pub struct LatencyStats {
 }
 
 impl LatencyStats {
-    /// Nearest-rank перцентили: `value[ceil(p/100 * n) - 1]` по
-    /// отсортированной копии. `None` при пустой выборке.
+    /// Nearest-rank percentiles: `value[ceil(p/100 * n) - 1]` over a
+    /// sorted copy. `None` for an empty sample.
     pub fn from_samples(samples: &[u64]) -> Option<Self> {
         if samples.is_empty() {
             return None;
@@ -56,7 +56,7 @@ impl LatencyStats {
         sorted.sort_unstable();
         let nearest_rank = |p: u64| -> u64 {
             let n = sorted.len() as u64;
-            // ceil(p * n / 100), 1-based rank → 0-based индекс.
+            // ceil(p * n / 100), 1-based rank → 0-based index.
             let rank = (p * n).div_ceil(100).max(1);
             sorted[(rank - 1) as usize]
         };
@@ -70,39 +70,39 @@ impl LatencyStats {
     }
 }
 
-/// Итог e2e-workload'а ([`crate::Workload`]): sent/delivered считаются по
-/// `send_id`-маркерам в payload'ах, задержки — в виртуальных мс от команды
-/// отправки до `NodeEvent::LxmfReceived` у адресата.
+/// Result of the e2e workload ([`crate::Workload`]): sent/delivered are counted by
+/// `send_id` markers in the payloads, latencies in virtual ms from the send
+/// command to the recipient's `NodeEvent::LxmfReceived`.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct WorkloadReport {
     pub sent: u64,
     pub delivered: u64,
-    /// `delivered / sent`; `0.0` при `sent == 0`.
+    /// `delivered / sent`; `0.0` when `sent == 0`.
     pub delivery_ratio: f64,
     pub latency: Option<LatencyStats>,
-    /// P0: отправки, завершившиеся явным `SendStatus::Failed`.
-    /// `sent - delivered - failed` = **молчаливые** потери, то есть те, о
-    /// которых пользователь не узнаёт. Разделение введено потому, что до
-    /// P0 обе категории сливались в `sent - delivered`.
+    /// P0: sends that ended with an explicit `SendStatus::Failed`.
+    /// `sent - delivered - failed` = **silent** losses, that is, those the user
+    /// does not learn about. The split was introduced because until
+    /// P0 both categories were merged into `sent - delivered`.
     pub failed: u64,
 }
 
-/// Полный отчёт прогона: транспортный слой + e2e-workload.
+/// Full run report: transport layer + e2e workload.
 #[derive(Debug, Clone, Default)]
 pub struct RunReport {
     pub transport: SimReport,
     pub transport_latency: Option<LatencyStats>,
-    /// `None` — сценарий шёл с [`crate::Workload::None`].
+    /// `None` — the scenario ran with [`crate::Workload::None`].
     pub e2e: Option<WorkloadReport>,
-    /// S1b: per-node телеметрия узлов (индекс = `NodeId`): rx/tx/dropped/
-    /// spooled/resource_retransmits. Дополняет wire-метрики `transport`
-    /// внутренними счётчиками узла, невидимыми на trace-уровне.
+    /// S1b: per-node telemetry (index = `NodeId`): rx/tx/dropped/
+    /// spooled/resource_retransmits. Complements the wire metrics of `transport`
+    /// with internal node counters, invisible at the trace level.
     pub node_metrics: Vec<min_node::MetricsSnapshot>,
-    /// P1: сводка общей среды. `None` — сценарий без `[medium]`, то есть
-    /// модель с бесконечной ёмкостью канала: занятость, коллизии и отбросы
-    /// очереди в таком прогоне не измеряются, а цифры ёмкости недостоверны.
+    /// P1: summary of the shared medium. `None` — a scenario without `[medium]`, that is,
+    /// a model with infinite channel capacity: occupancy, collisions and queue
+    /// drops are not measured in such a run, and the capacity figures are unreliable.
     pub medium: Option<crate::medium::MediumReport>,
-    /// TASK-170 (р): `group_inbox` rows of each durable node over the groups
+    /// TASK-170 (p): `group_inbox` rows of each durable node over the groups
     /// this run created, read after the stop (index = `NodeId`); `None` for
     /// a node whose store lived in memory.
     pub group_rows: Vec<Option<usize>>,

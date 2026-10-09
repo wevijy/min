@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! S3: геометрия — позиции узлов + радиус связи → граф с деривированными
-//! линками. Латентность от дистанции НЕ деривируется (на этих масштабах
-//! доминирует технология канала, не расстояние) — база берётся из
-//! профильного [`LinkModel`], дистанция масштабирует только потери.
+//! S3: geometry — node positions + link radius → a graph with derived
+//! links. Latency from distance is NOT derived (at these scales the channel
+//! technology dominates, not distance) — the base is taken from the
+//! profile [`LinkModel`]; distance only scales the losses.
 
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -10,11 +10,11 @@ use rand::{RngExt, SeedableRng};
 use crate::link::{LinkModel, LossModel};
 use crate::net::NodeId;
 
-/// Соль RNG раскладки: поток случайности геометрии независим от
-/// SimNet-RNG (потери) и workload-RNG (выбор пар) при общем `Scenario::seed`.
+/// RNG salt of the layout: the randomness stream of the geometry is independent of
+/// the SimNet RNG (losses) and the workload RNG (pair choice) for a shared `Scenario::seed`.
 const LAYOUT_SEED_SALT: u64 = 0x5349_4d4c_4159_4f55; // "SIMLAYOU"
 
-/// Позиция узла на плоскости, метры.
+/// Position of a node on the plane, in metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position {
     pub x_m: f64,
@@ -27,36 +27,36 @@ impl Position {
     }
 }
 
-/// SIM-2 P2 S3: генератор позиций — «толпа» задаётся плотностью, а не
-/// списком координат.
+/// SIM-2 P2 S3: position generator — a "crowd" is set by density, not by a
+/// list of coordinates.
 ///
-/// Зачем: `full_mesh` (все слышат всех) — это плотная толпа в помещении,
-/// верхняя граница конкуренции за эфир. Но самый тяжёлый для announce режим
-/// другой — **разрежённая** толпа, где узлы НЕ слышат друг друга напрямую и
-/// включается релей-флуд (в `line_conv_L5` расслоение копий по хопам вышло
-/// 57/43/29/15). Руками такие сцены не выкладываются: нужен параметр
-/// плотности и повтор по seed'ам.
+/// Why: `full_mesh` (everyone hears everyone) is a dense crowd in a room, the
+/// upper bound of contention for airtime. But the mode most demanding for announce is
+/// another one — a **sparse** crowd, where nodes do NOT hear each other directly and
+/// relay flooding kicks in (in `line_conv_L5` the spread of copies by hops came out as
+/// 57/43/29/15). Such scenes are not laid out by hand: a density parameter and
+/// repetition over seeds are needed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Layout {
-    /// Равномерно по кругу радиуса `radius_m` (площадь, а не радиус,
-    /// распределена равномерно — иначе центр получается плотнее краёв).
-    /// Плотность задаётся отношением `radius_m` к `max_range_m` профиля.
+    /// Uniform over a circle of radius `radius_m` (area, not radius, is
+    /// distributed uniformly — otherwise the centre comes out denser than the edges).
+    /// Density is set by the ratio of `radius_m` to the profile's `max_range_m`.
     UniformDisc { radius_m: f64 },
-    /// Квадратная решётка с шагом `spacing_m` — детерминированная сцена без
-    /// разброса по seed'ам: полезна как контроль к случайной раскладке.
+    /// Square lattice with step `spacing_m` — a deterministic scene without
+    /// spread over seeds: useful as a control for the random layout.
     Grid { spacing_m: f64 },
 }
 
-/// Ошибка генератора раскладки.
+/// Error of the layout generator.
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {
     #[error("{param} должен быть > 0 (задано {value})")]
     NonPositive { param: &'static str, value: f64 },
 }
 
-/// Позиции `count` узлов по раскладке. `seed` — `Scenario::seed`, поэтому
-/// многосидовая кампания перебирает и геометрию толпы: одна случайная сцена
-/// результатом не является.
+/// Positions of `count` nodes per layout. `seed` is `Scenario::seed`, so
+/// a multi-seed campaign also varies the crowd geometry: one random scene
+/// is not a result.
 pub fn layout_positions(
     layout: Layout,
     count: u32,
@@ -73,7 +73,7 @@ pub fn layout_positions(
             let mut rng = StdRng::seed_from_u64(seed ^ LAYOUT_SEED_SALT);
             Ok((0..count)
                 .map(|_| {
-                    // r = R·√u даёт равномерность по ПЛОЩАДИ.
+                    // r = R·√u gives uniformity over AREA.
                     let r = radius_m * rng.random::<f64>().sqrt();
                     let theta = rng.random::<f64>() * std::f64::consts::TAU;
                     Position {
@@ -102,30 +102,30 @@ pub fn layout_positions(
     }
 }
 
-/// Радио-профиль: базовый канал + модель роста потерь с дистанцией:
+/// Radio profile: base channel + model of loss growth with distance:
 /// `p(d) = loss_floor + (loss_ceil − loss_floor) · (d / max_range_m)^loss_exp`.
-/// За `max_range_m` ребра нет. Для [`LossModel::PerFragment`]-базы (BLE)
-/// деривированное `p(d)` подставляется как `p_frag`.
+/// Beyond `max_range_m` there is no edge. For the [`LossModel::PerFragment`] base (BLE)
+/// the derived `p(d)` is substituted as `p_frag`.
 #[derive(Debug, Clone, Copy)]
 pub struct RadioProfile {
     pub base: LinkModel,
     pub max_range_m: f64,
-    /// Потери при `d → 0`.
+    /// Loss at `d → 0`.
     pub loss_floor: f64,
-    /// Потери на границе радиуса.
+    /// Loss at the radius boundary.
     pub loss_ceil: f64,
-    /// Показатель кривой (2.0 — квадратичный рост, типичная отправная точка).
+    /// Curve exponent (2.0 — quadratic growth, a typical starting point).
     pub loss_exp: f64,
 }
 
-/// Аргументы [`derive_link`] (RORO).
+/// Arguments of [`derive_link`] (RORO).
 #[derive(Debug, Clone, Copy)]
 pub struct DeriveLink<'a> {
     pub profile: &'a RadioProfile,
     pub distance_m: f64,
 }
 
-/// Канал для пары узлов на дистанции `distance_m`; `None` — вне радиуса.
+/// Channel for a pair of nodes at distance `distance_m`; `None` — outside the radius.
 pub fn derive_link(args: DeriveLink<'_>) -> Option<LinkModel> {
     let DeriveLink {
         profile,
@@ -149,8 +149,8 @@ pub fn derive_link(args: DeriveLink<'_>) -> Option<LinkModel> {
     Some(link)
 }
 
-/// Полный граф видимости по позициям: ребро для каждой пары в радиусе,
-/// линк деривирован от дистанции. Результат готов для
+/// Full visibility graph by positions: an edge for each pair within the radius,
+/// link derived from distance. The result is ready for
 /// `Topology::Graph { edges }` + `link_overrides`.
 pub fn topology_from_positions(
     positions: &[Position],
@@ -185,8 +185,8 @@ mod tests {
         }
     }
 
-    /// Сцена гейта `relay_storm_gate`: `ble_sparse` при `radius_m = 60`,
-    /// `max_range_m = 30`, 30 узлов.
+    /// Scene of the gate `relay_storm_gate`: `ble_sparse` at `radius_m = 60`,
+    /// `max_range_m = 30`, 30 nodes.
     fn sparse_profile() -> RadioProfile {
         RadioProfile {
             base: LinkModel::preset_ble(),
@@ -197,8 +197,8 @@ mod tests {
         }
     }
 
-    /// Средняя степень узла на раскладке этого seed'а — через ТОТ ЖЕ код,
-    /// которым сцену строит загрузчик, а не через перереализацию.
+    /// Average node degree on this seed's layout — through THE SAME code
+    /// that the loader uses to build the scene, not through a re-implementation.
     fn mean_degree(seed: u64) -> f64 {
         const NODES: u32 = 30;
         let positions = layout_positions(Layout::UniformDisc { radius_m: 60.0 }, NODES, seed)
@@ -207,27 +207,27 @@ mod tests {
         2.0 * edges as f64 / f64::from(NODES)
     }
 
-    /// `SIM-LOW-SEED-SPARSITY-IS-MISATTRIBUTED`: механизма, делающего МАЛЫЕ
-    /// seed'ы систематически разреженнее, в коде нет — и его не должно
-    /// появиться незаметно.
+    /// `SIM-LOW-SEED-SPARSITY-IS-MISATTRIBUTED`: no code mechanism makes SMALL seeds
+    /// systematically sparser, and none may be introduced unnoticed.
     ///
-    /// Факт разрежённости окна `[1..19]` верен (см. `relay_storm_gate.rs`),
-    /// **атрибуция была ложной**: раскладка сидируется одним
-    /// `seed ^ LAYOUT_SEED_SALT`, без `seed + index` и без `seed % k`, так
-    /// что зависимости плотности от величины seed'а взяться неоткуда.
-    /// Практическое следствие, ради которого рука и стоит: **«брать seed'ы
-    /// повыше» не лечит ничего** — лечит либо больше seed'ов, либо
-    /// фиксированный разбросанный список.
     ///
-    /// Рука сторожит корреляцию, а не среднее: появись `seed + index`,
-    /// коэффициент уедет, и она покраснеет.
+    /// The fact of sparsity in the window `[1..19]` is correct (see `relay_storm_gate.rs`),
+    /// **the attribution was wrong**: the layout is seeded by a single
+    /// `seed ^ LAYOUT_SEED_SALT`, without `seed + index` and without `seed % k`, so
+    /// density cannot depend on the magnitude of the seed in any way.
+    /// The practical consequence this check exists for: **"taking higher seeds" fixes nothing** —
+    /// the cure is either more seeds
+    /// or a fixed, spread-out list.
+    ///
+    /// The check guards the correlation, not the average: if `seed + index` appeared,
+    /// the coefficient would drift and it would turn red.
     #[test]
     fn layout_density_does_not_track_the_seed() {
-        /// Сколько seed'ов берём. Мощность: при `|r| = 0.1` и n = 400
-        /// нулевая гипотеза отвергается уверенно, а прогон остаётся
-        /// миллисекундным.
+        /// How many seeds we take. Power: at `|r| = 0.1` and n = 400
+        /// the null hypothesis is rejected confidently, while the run stays
+        /// millisecond-scale.
         const SEEDS: u64 = 400;
-        /// Потолок |корреляции|. Замер 2026-08-23 на 2000 seed'ах дал 0.019.
+        /// Ceiling of |correlation|. Measurement 2026-08-23 on 2000 seeds gave 0.019.
         const CORR_CEIL: f64 = 0.15;
 
         let degrees: Vec<f64> = (1..=SEEDS).map(mean_degree).collect();
@@ -242,8 +242,8 @@ mod tests {
         let var = |v: &[f64], m: f64| v.iter().map(|x| (x - m).powi(2)).sum::<f64>();
         let corr = cov / (var(&seeds, ms) * var(&degrees, md)).sqrt();
 
-        // Справка об исполнении: выборка не вырождена. На постоянной степени
-        // корреляция была бы NaN, а не нулём, и assert ниже прошёл бы мимо.
+        // Execution proof: the sample is not degenerate. On a constant degree
+        // the correlation would be NaN rather than zero, and the assert below would pass it by.
         let spread = degrees.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
             - degrees.iter().cloned().fold(f64::INFINITY, f64::min);
         assert!(
@@ -261,16 +261,16 @@ mod tests {
         );
     }
 
-    /// Валидация прибора выше не по кругу: он обязан воспроизвести числа,
-    /// уже записанные в дереве (`relay_storm_gate.rs`, замер 2026-08-23).
-    /// Без этой руки корреляционный тест мог бы считать что угодно.
+    /// This instrument's validation is not circular: it must reproduce the numbers
+    /// already recorded in the tree (`relay_storm_gate.rs`, measurement 2026-08-23).
+    /// Without this arm the correlation test could count anything.
     #[test]
     fn mean_degree_reproduces_the_recorded_sparse_window() {
         let window: Vec<f64> = (1..=19).map(mean_degree).collect();
         let mean = window.iter().sum::<f64>() / window.len() as f64;
         let max = window.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
         let min = window.iter().cloned().fold(f64::INFINITY, f64::min);
-        // Записанные значения: mean 5.295, max 6.13, min 4.13.
+        // Recorded values: mean 5.295, max 6.13, min 4.13.
         assert!(
             (mean - 5.295).abs() < 0.01,
             "seeds 1-19: средняя степень {mean:.4} против записанных 5.295 — \
@@ -313,9 +313,9 @@ mod tests {
             distance_m: 100.0,
         })
         .unwrap();
-        // Wi-Fi-база = PerFragment (SIM-FIND-3): дистанция масштабирует
-        // деривированное `p_frag`; при мелком (1-фрагментном) пакете
-        // p_frag ≡ packet_loss_p, поэтому кривая проверяется так же.
+        // The Wi-Fi base = PerFragment (SIM-FIND-3): distance scales the
+        // derived `p_frag`; for a small (1-fragment) packet
+        // p_frag ≡ packet_loss_p, so the curve is checked the same way.
         let p_of = |l: &LinkModel| match l.loss {
             LossModel::Uniform { p } => p,
             LossModel::PerFragment { p_frag, .. } => p_frag,
@@ -353,9 +353,9 @@ mod tests {
         assert_ne!(a, c, "другой seed — другая сцена");
     }
 
-    /// Равномерность по площади, а не по радиусу: во внешнем кольце
-    /// (r > R/√2) обязана оказаться примерно половина узлов. Наивное
-    /// `r = R·u` дало бы ~30% и незаметно сгустило бы толпу в центре.
+    /// Uniformity over area, not over radius: the outer ring
+    /// (r > R/√2) must contain about half of the nodes. A naive
+    /// `r = R·u` would give ~30% and would silently densify the crowd in the centre.
     #[test]
     fn uniform_disc_is_area_uniform_not_radius_uniform() {
         let n = 4_000;
@@ -374,7 +374,7 @@ mod tests {
         let g = layout_positions(Layout::Grid { spacing_m: 10.0 }, 4, 1).unwrap();
         let g2 = layout_positions(Layout::Grid { spacing_m: 10.0 }, 4, 999).unwrap();
         assert_eq!(g, g2, "решётка не зависит от seed'а — это контроль");
-        // 2×2 с шагом 10, центрировано: (-5,-5) (5,-5) (-5,5) (5,5).
+        // 2×2 with step 10, centred: (-5,-5) (5,-5) (-5,5) (5,5).
         assert_eq!(
             g[0],
             Position {
@@ -391,9 +391,9 @@ mod tests {
         assert!(layout_positions(Layout::Grid { spacing_m: -1.0 }, 5, 1).is_err());
     }
 
-    /// Смысл генератора: одним параметром (радиус при фиксированной
-    /// дальности) переключаться между плотной толпой и разрежённой, где
-    /// включается релей-флуд.
+    /// The purpose of the generator: with a single parameter (radius at a fixed
+    /// range) to switch between a dense crowd and a sparse one, where
+    /// relay flooding kicks in.
     #[test]
     fn radius_controls_density_of_the_crowd() {
         let profile = |range: f64| RadioProfile {
@@ -419,19 +419,19 @@ mod tests {
         );
     }
 
-    /// P2 S3/S4: сколько метров «слышимости» остаётся у пакета в
-    /// зависимости от числа фрагментов. Считается по той же кривой
-    /// `p(d)`, что и у линков сцены, поэтому это не риторика, а следствие
-    /// модели: потеря ЛЮБОГО фрагмента убивает пакет целиком, значит
-    /// эффективный радиус падает с ростом размера.
+    /// P2 S3/S4: how many metres of "audibility" a packet keeps depending on
+    /// the number of fragments. Computed by the same curve
+    /// `p(d)` as the scene's links, so this is not rhetoric but a consequence of the
+    /// model: the loss of ANY fragment kills the whole packet, so the effective
+    /// radius falls as the size grows.
     ///
-    /// Практический смысл (`SIM-FIND-11`): у тогдашнего PQ-announce
-    /// (7008 Б = 39 фрагментов BLE) радиус, на котором он доходит хотя бы в
-    /// половине случаев, — единицы метров, тогда как у однофрагментного пакета
-    /// это почти вся дальность радио. На этом ломалась разрежённая сцена
-    /// (`ble_sparse.toml`). ANNOUNCE-A5 увёл PQ-материал с broadcast-пути
-    /// (визитка = 187 Б = 2 фрагмента); тест остаётся модельным пином самой
-    /// зависимости — она никуда не делась и вернётся при любом раздуве.
+    /// Practical meaning (`SIM-FIND-11`): the then PQ announce
+    /// (7008 B = 39 BLE fragments) has a radius at which it reaches at least half
+    /// of the cases only a few metres, whereas a single-fragment packet covers
+    /// almost the whole radio range. That is what broke the sparse scene
+    /// (`ble_sparse.toml`). ANNOUNCE-A5 moved PQ material off the broadcast path
+    /// (card = 187 B = 2 fragments); the test remains a model pin of the dependency
+    /// itself — it did not go away and will return with any inflation.
     #[test]
     fn announce_effective_radius_collapses_with_fragment_count() {
         let profile = RadioProfile {
@@ -441,7 +441,7 @@ mod tests {
             loss_ceil: 0.5,
             loss_exp: 2.0,
         };
-        // Дистанция, на которой пакет доходит ровно в половине случаев.
+        // Distance at which the packet arrives in exactly half of the cases.
         let half_range_m = |bytes: usize| -> f64 {
             let mut lo = 0.0;
             let mut hi = profile.max_range_m;
@@ -460,8 +460,8 @@ mod tests {
             }
             lo
         };
-        let slim = half_range_m(167); // один BLE-фрагмент
-        let pq = half_range_m(5_428); // PQ-announce, 31 фрагмент
+        let slim = half_range_m(167); // one BLE fragment
+        let pq = half_range_m(5_428); // PQ announce, 31 fragments
         assert!(
             slim > 25.0,
             "однофрагментный пакет обязан жить почти на всей дальности, а не {slim:.1} м"
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn triangle_with_far_vertex_drops_edge() {
-        // A(0,0) — B(60,0) — C(120,0): AB и BC в радиусе 100, AC (120) — нет.
+        // A(0,0) — B(60,0) — C(120,0): AB and BC within radius 100, AC (120) — not.
         let positions = [
             Position { x_m: 0.0, y_m: 0.0 },
             Position {

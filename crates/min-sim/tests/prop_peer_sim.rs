@@ -297,7 +297,7 @@ fn the_peer_hop_carries_the_envelope_to_the_other_nodes_client() {
     // The peer hop is one-way in this scene: B begins no round and sends
     // nothing back, so the delivery above cost exactly one Link.
     //
-    // This is **not** a reading of decision F4(б), although it was written as
+    // This is **not** a reading of decision F4(b), although it was written as
     // one. The counterfactual that makes `PeerOrigins::is_from` answer `false`
     // leaves this arm green and reddens five arms in `peer_sync::tests`
     // (`target/gate-logs/cf-cf3-origins-off.log`): with `started = 0` B never
@@ -354,7 +354,7 @@ fn an_echo_offered_after_the_edge_comes_up_does_not_re_enter_the_queue() {
     );
 }
 
-/// **Decision F1(б):** the route to a peer comes from its card or not at all.
+/// **Decision F1(b):** the route to a peer comes from its card or not at all.
 /// With T no longer relaying, B's card never reaches A — and A, which has mail
 /// for B, must count the peer as unreachable instead of asking the network
 /// where it is.
