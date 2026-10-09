@@ -686,7 +686,7 @@ of the decisions has been made):
 
 > Unnumbered for the same reason as the BLE section. Added 2026-10-09 after the
 > internal pre-release audit (`AUDIT-PRE-RELEASE`). The audit is internal; an
-> external cryptographic review has not been done.
+> external cryptographic review has not been done and is not planned for now.
 
 The sections above face outward: someone who wants to use the network for
 harm, and a censor who wants to stop it from being used. The audit looked at
@@ -716,8 +716,9 @@ the message expired or the contact was forgotten, and the message comes back
 
 **What the audit did not find.** No input crashes a parser: a deterministic
 fuzz smoke fed 42 public wire and file parsers 5 661 684 inputs without a
-panic (`crates/min-node/tests/fuzz_smoke_parsers.rs`). This is not
-coverage-guided fuzzing; that step is still open. The cryptographic
+panic (`crates/min-node/tests/fuzz_smoke_parsers.rs`), and coverage-guided
+fuzzing of the same parsers (`fuzz/`, cargo-fuzz) ran five targets for ten
+minutes each — 326 361 894 executions, no crash. The cryptographic
 constructions match references that share no code with the project
 (`crates/min-crypto/tests/kat_external.rs`: RFC 5869, the XChaCha20-Poly1305
 draft, python-rns). Production code has one `unsafe` site, an

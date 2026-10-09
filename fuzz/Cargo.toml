@@ -1,0 +1,65 @@
+# Coverage-guided fuzzing of the wire and file parsers (AUDIT-PRE-RELEASE).
+#
+# Not a workspace member: libFuzzer needs a nightly toolchain and sanitizer
+# flags, and the milestone gate stays on stable. Run with
+#   cargo +nightly fuzz run <target> -- -max_total_time=<seconds>
+# from the repository root; targets are listed by `cargo fuzz list`.
+# The deterministic stable-side counterpart is
+# `crates/min-node/tests/fuzz_smoke_parsers.rs`; both feed the same parsers.
+
+[package]
+name = "min-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+min-crypto = { path = "../crates/min-crypto" }
+min-identity = { path = "../crates/min-identity" }
+min-lxmf = { path = "../crates/min-lxmf" }
+min-packet = { path = "../crates/min-packet" }
+min-ratchet = { path = "../crates/min-ratchet" }
+
+# Keeps this crate out of the parent workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "packet"
+path = "fuzz_targets/packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lxmf"
+path = "fuzz_targets/lxmf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto"
+path = "fuzz_targets/crypto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ratchet"
+path = "fuzz_targets/ratchet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hdlc"
+path = "fuzz_targets/hdlc.rs"
+test = false
+doc = false
+bench = false
