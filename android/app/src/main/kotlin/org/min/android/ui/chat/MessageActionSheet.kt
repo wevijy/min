@@ -22,7 +22,7 @@ import org.min.android.ui.components.SheetAction
 import org.min.android.ui.theme.minColors
 
 /**
- * TASK-182 п. 7: message actions as a bottom sheet (prototype `msg:` sheet)
+ * TASK-182 item 7: message actions as a bottom sheet (prototype `msg:` sheet)
  * instead of a dropdown by the bubble. Header — the message text; then the
  * reactions row and the actions with icons. Its own composable, out of
  * [Bubble], which sits near the register ceiling (`check-compose-registers`).

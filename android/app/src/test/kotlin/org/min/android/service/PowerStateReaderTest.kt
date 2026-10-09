@@ -47,7 +47,7 @@ class PowerStateReaderTest {
 
     @Test
     fun level_and_scale_combine_to_a_percent() {
-        // 3 из 5 = 60%, не сырой level.
+        // 3 of 5 = 60%, not the raw level.
         val r = PowerStateReader.fromBatteryExtras(
             status = BatteryManager.BATTERY_STATUS_NOT_CHARGING,
             level = 3,

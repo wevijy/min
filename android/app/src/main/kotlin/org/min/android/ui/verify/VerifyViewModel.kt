@@ -23,9 +23,9 @@ sealed interface VerifyUi {
 }
 
 /**
- * MSGR-VERIFY: грузит активную identity (имя + own destination-hash через
- * `identityLoad` на IO) — нужен для деривации safety-number с пиром.
- * Зеркалит паттерн `IdentityViewModel` (config-change-survival).
+ * MSGR-VERIFY: loads the active identity (name + own destination hash via
+ * `identityLoad` on IO) — needed to derive the safety number with the peer.
+ * Mirrors the `IdentityViewModel` pattern (config-change survival).
  */
 class VerifyViewModel(app: Application) : AndroidViewModel(app) {
 

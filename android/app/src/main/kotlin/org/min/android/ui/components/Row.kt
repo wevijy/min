@@ -17,8 +17,8 @@ import androidx.compose.ui.unit.dp
 import org.min.android.ui.theme.minColors
 
 /**
- * Универсальная строка-список Min.html Row: left | (title/sub) | right.
- * padding 12×16 (dense 10×16), gap 12, опциональный onClick.
+ * Min's universal list-row string, from Min.html: left | (title/sub) | right.
+ * padding 12×16 (dense 10×16), gap 12, optional onClick.
  */
 @Composable
 fun MinRow(
