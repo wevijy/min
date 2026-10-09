@@ -1,64 +1,64 @@
-# Min — Known Issues (полевые баги)
+# Min — Known Issues (field bugs)
 
-> **Статус open/closed — GitHub Issues, после публикации репозитория.** Этот
-> файл держит детальные симптомы и диагностический контекст: то, чего одна
-> строка трекера не вмещает. Закрыл баг → закрой issue, здесь оставь запись с
-> пином, чтобы через год было видно, что именно наблюдалось.
+> **Open/closed status — GitHub Issues, after the repository is published.** This
+> file keeps the detailed symptoms and diagnostic context that one tracker line
+> cannot hold. Closed a bug → close the issue, and leave an entry here with a pin,
+> so that a year later it is still visible what was actually observed.
 
-## Открытых полевых багов сейчас нет
+## There are no open field bugs right now
 
-Прежняя редакция этого раздела тут же себе противоречила: заголовок говорил
-«открытых нет», а следующий абзац называл `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
-дефектом, блокирующим v1. Строка закрыта `296ac12` (2026-08-21), среди открытых
-задач её нет, и абзац снят вместе с ней.
+The previous revision of this section contradicted itself: the heading said
+"no open ones", while the next paragraph called `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
+a defect blocking v1. The item was closed by `296ac12` (2026-08-21), it is not among
+the open tasks, and the paragraph was removed together with it.
 
-Следующая партия полевых наблюдений появится после приёмки v1 на стенде из
-двух устройств.
+The next batch of field observations will appear after v1 is accepted on a bench of
+two devices.
 
-## Как заводить новый
+## How to file a new one
 
-Одна запись = одно наблюдение пользователя, своими словами, без диагноза.
-Диагноз пишется отдельной строкой ниже и помечается как гипотеза, пока не
-измерен. Причина такой формы: за историю проекта отчёты систематически
-оказывались правы в симптоме и неправы в причине, и запись, смешавшая одно
-с другим, потом читалась как факт.
+One entry = one observation by the user, in their own words, without a diagnosis.
+The diagnosis goes in a separate line below and is marked as a hypothesis until it
+is measured. The reason for this form: across the project history, reports were
+systematically right about the symptom and wrong about the cause, and an entry that
+mixed the two was later read as fact.
 
 ```markdown
-- **[FT-N]** (P1|P2|P3) Что наблюдалось: экран, действие, что произошло
-  вместо ожидаемого. **Гипотеза:** где может быть причина (пометить как
-  гипотезу). **Как воспроизвести:** шаги.
+- **[FT-N]** (P1|P2|P3) What was observed: screen, action, what happened
+  instead of the expected result. **Hypothesis:** where the cause may be (mark it
+  as a hypothesis). **How to reproduce:** steps.
 ```
 
-## История: FT-1 … FT-11 (ручной прогон 2026-05-30, все закрыты)
+## History: FT-1 … FT-11 (manual run 2026-05-30, all closed)
 
-Первый прогон приложения живым пользователем. Нумерация 1:1 с исходным
-списком наблюдений; перенесена из прежнего списка улучшений, ныне удалённого.
+The first run of the app by a live user. Numbering 1:1 with the original
+list of observations; carried over from the previous list, now deleted.
 
-**Уровень проверки:** код + smoke на эмуляторе (`c92c8a3` — FT-7…FT-11).
-Полная проверка на двух физических устройствах входит в приёмку v1, то есть
-эти закрытия ещё будут перепроверены в поле.
+**Level of verification:** code + smoke test on an emulator (`c92c8a3` — FT-7…FT-11).
+A full check on two physical devices is part of v1 acceptance, so these closures
+will still be re-checked in the field.
 
-| # | P | Наблюдение | Закрыт |
+| # | P | Observation | Closed |
 |---|---|-----------|--------|
-| FT-1 | P1 | Сообщение собеседнику, с которым диалог начат через QR: у получателя нет ни уведомления, ни диалога | `023c6a4` — inbound-роутинг для QR-инициированных контактов |
-| FT-2 | P2 | После сканирования чужого QR свой QR больше не показывается | `2c345dd` — состояние identity-QR и ориентация сканера |
-| FT-3 | P1 · SECURITY | После установки PIN нет запроса сохранить backup-фразу, а сама фраза доступна без gate. **Реальный инцидент:** посторонний сфотографировал фразу с открытого приложения | `40c05f8` + `ea79077` — фраза унесена на экран Backup за gate |
-| FT-4 | P2 | Нельзя изменить имя и иконку профиля | `2c345dd` + `669a783` — `identity_rename` через FFI |
-| FT-5 | P1 | При перезапуске приложения настройка PIN затирается | `de3f027` — персист PIN |
-| FT-6 | P2 | Биометрию выбрать нельзя, опция отсутствует | `de3f027` — опция биометрии |
-| FT-7 | P2 | Сверху всегда белая полоса, перекрывает системный статус-бар | `59574bc` + `0380297` — edge-to-edge, `safeDrawingPadding` в корне |
-| FT-8 | P3 | Экран About не работает | `40c05f8` — U6 Settings IA |
-| FT-9 | P3 | Screen security + App lock + Blocked contacts свести в одно окно «Privacy» | `40c05f8` |
-| FT-10 | P3 | Recovery password + backup + backup phrase свести в отдельное окно | `40c05f8` + `ea79077` |
-| FT-11 | P2 | «New group» из обычного флоу и из «New channel» — два разных экрана | `576c8c9` — единый флоу создания |
+| FT-1 | P1 | A message to a counterpart with whom the dialog was started via QR: the recipient has neither a notification nor a dialog | `023c6a4` — inbound routing for QR-initiated contacts |
+| FT-2 | P2 | After scanning someone else's QR, one's own QR is no longer shown | `2c345dd` — identity-QR state and scanner orientation |
+| FT-3 | P1 · SECURITY | After setting a PIN there is no prompt to save the backup phrase, and the phrase itself is reachable without a gate. **Real incident:** a stranger photographed the phrase from the open app | `40c05f8` + `ea79077` — phrase moved to the Backup screen behind the gate |
+| FT-4 | P2 | The profile name and icon cannot be changed | `2c345dd` + `669a783` — `identity_rename` via FFI |
+| FT-5 | P1 | On app restart the PIN setting is wiped | `de3f027` — PIN persistence |
+| FT-6 | P2 | Biometrics cannot be selected, the option is missing | `de3f027` — biometrics option |
+| FT-7 | P2 | A white strip is always shown at the top, covering the system status bar | `59574bc` + `0380297` — edge-to-edge, `safeDrawingPadding` at the root |
+| FT-8 | P3 | The About screen does not work | `40c05f8` — U6 Settings IA |
+| FT-9 | P3 | Screen security + App lock + Blocked contacts to be merged into one "Privacy" window | `40c05f8` |
+| FT-10 | P3 | Recovery password + backup + backup phrase to be merged into a separate window | `40c05f8` + `ea79077` |
+| FT-11 | P2 | "New group" from the regular flow and from "New channel" are two different screens | `576c8c9` — single creation flow |
 
-Уроки этого прогона, пережившие сами баги:
+Lessons of this run that outlived the bugs themselves:
 
-- **FT-3 был не UX-дефектом, а инцидентом.** Экспозиция секрета и отсутствие
-  предложения его сохранить — две разные проблемы в одной строке; лечились
-  тоже раздельно.
-- **FT-7 оказался регрессией**, а не новым багом: `safeDrawingPadding` в корне
-  считался сделанным. Отсюда правило — inset ставится один раз в корне
-  `MainActivity`, дублирование в экранах даёт пустую полосу
-  (позже подтвердилось на IME, `a097a97`).
-- **FT-1 и FT-2 были одним QR-флоу**, разошедшимся на два симптома.
+- **FT-3 was not a UX defect but an incident.** Exposing the secret and the absence
+  of an offer to save it are two different problems in one line; they were fixed
+  separately too.
+- **FT-7 turned out to be a regression**, not a new bug: `safeDrawingPadding` at the
+  root had been considered done. Hence the rule — the inset is set once at the root
+  of `MainActivity`; duplication in screens gives an empty strip
+  (later confirmed on the IME, `a097a97`).
+- **FT-1 and FT-2 were one QR flow** that diverged into two symptoms.
