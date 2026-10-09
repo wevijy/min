@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-META-JUNK-INBOX`: групповая мета не должна оседать пустой
-//! строкой в 1-1 inbox'е.
+//! `GROUP-META-JUNK-INBOX`: group meta must not settle as an empty
+//! row in the 1-1 inbox.
 //!
-//! Оба приёмника (`handle_incoming_data` — одиночный пакет,
-//! `ingest_link_lxmf` — груз, собранный Resource'ом) решают «класть ли в
-//! inbox» по одному и тому же критерию `is_meta_msg`, и оба перечисляют
-//! мета-поля СПИСКОМ. В списке девять полей 1-1 (read_to, reaction,
-//! edit_ref, delete, typing, noss, ss_taken, role_change, member_block) и
-//! ни одного группового. Групповое сообщение — тоже пустой meta-LXMF
-//! (content и title пустые, груз в `fields[0xFD]`), поэтому критерий его
-//! не узнаёт и кладёт в 1-1 историю пустую строку — по одной на КАЖДОЕ
-//! принятое групповое сообщение, приглашение, Commit и kp-обмен.
+//! Both receivers (`handle_incoming_data` — a single packet,
+//! `ingest_link_lxmf` — a payload assembled by a Resource) decide "whether to put it into
+//! the inbox" by the same criterion `is_meta_msg`, and both enumerate the meta fields
+//! as a LIST. The list has nine 1-1 fields (read_to, reaction,
+//! edit_ref, delete, typing, noss, ss_taken, role_change, member_block) and
+//! not one group field. A group message is also an empty meta-LXMF
+//! (content and title empty, payload in `fields[0xFD]`), so the criterion
+//! does not recognise it and puts an empty row into the 1-1 history — one for EVERY
+//! accepted group message, invitation, Commit and kp exchange.
 //!
-//! Класс не новый: те же комментарии рядом с критерием фиксируют, что он
-//! уже дважды чинился точечно — «пустая строка на каждый chat-open/флип»
-//! (FT-net3 bug-3, добавили noss/ss_taken) и «на каждый role-change/block
-//! fan-out» (FT-net regression v11, добавили role_change/member_block).
-//! Групповые поля не добавил никто, поэтому здесь перечисляется весь
-//! класс сразу, а не очередное одно поле.
+//! The class is not new: the comments next to the criterion record that it
+//! was already patched point by point twice — "an empty row on every chat-open/flip"
+//! (FT-net3 bug-3, noss/ss_taken added) and "on every role-change/block
+//! fan-out" (FT-net regression v11, role_change/member_block added).
+//! No one added the group fields, so the whole class is enumerated here at once,
+//! not a single extra field.
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::clock::Clock;
@@ -29,8 +29,8 @@ fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// PathTable со знанием отправителя — иначе `verified` = false и приёмник
-/// обнулит групповые поля, то есть тест проверял бы не то.
+/// A PathTable with knowledge of the sender — otherwise `verified` = false and the receiver
+/// would zero the group fields, i.e. the test would check the wrong thing.
 fn table_knowing(sender: &PrivateIdentity) -> PathTable {
     let mut t = PathTable::new();
     t.seed(
@@ -47,8 +47,8 @@ fn table_knowing(sender: &PrivateIdentity) -> PathTable {
     t
 }
 
-/// Прогнать подписанный LXMF через Resource-приёмник и вернуть число
-/// строк, осевших в 1-1 inbox'е.
+/// Run a signed LXMF through the Resource receiver and return the number of
+/// rows settled in the 1-1 inbox.
 fn inbox_rows_after_ingest(sender: &PrivateIdentity, signed: &[u8]) -> usize {
     let me = PrivateIdentity::generate();
     let store = min_store::Store::open_in_memory().unwrap();
@@ -119,8 +119,8 @@ fn group_welcome_leaves_no_row_in_direct_inbox() {
     );
 }
 
-/// Обратная сторона критерия: обычное 1-1 сообщение обязано ОСТАТЬСЯ.
-/// Без этой руки «починка» вида «не класть ничего» прошла бы тест.
+/// The reverse side of the criterion: an ordinary 1-1 message must REMAIN.
+/// Without this arm a "fix" of the kind "don't put anything" would pass the test.
 #[test]
 fn ordinary_direct_message_still_lands_in_inbox() {
     let sender = PrivateIdentity::generate();
@@ -135,9 +135,9 @@ fn ordinary_direct_message_still_lands_in_inbox() {
     );
 }
 
-/// Roster-мета — тот же класс. Проверяется отдельно, потому что fan-out
-/// `SendRosterRemove` рассылает её КАЖДОМУ оставшемуся члену: без этой
-/// руки каждое исключение оставляло бы у всех по пустой строке.
+/// Roster meta — the same class. Checked separately, because the fan-out of
+/// `SendRosterRemove` sends it to EACH remaining member: without this
+/// arm every removal would leave an empty row at everyone.
 #[test]
 fn roster_meta_leaves_no_row_in_direct_inbox() {
     let sender = PrivateIdentity::generate();
@@ -162,7 +162,7 @@ fn roster_meta_leaves_no_row_in_direct_inbox() {
     );
 }
 
-/// Квитанция о доставке — тоже пустая мета и тоже не в историю.
+/// A delivery receipt — also empty meta and also not in the history.
 #[test]
 fn delivery_ack_leaves_no_row_in_direct_inbox() {
     let sender = PrivateIdentity::generate();

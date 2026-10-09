@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-ENVELOPE-SINGLE-PACKET-SKIPS-REPLAY-GATE`: повтор конверта не платит
-//! за PoW-проверку.
+//! `PROP-ENVELOPE-SINGLE-PACKET-SKIPS-REPLAY-GATE`: a repeat of an envelope does not pay
+//! for the PoW check.
 //!
-//! Различитель — **порядок**, а не время. Второй заход подаёт тот же конверт
-//! под заведомо непроходимой стоимостью штампа: если оплата проверяется
-//! раньше дедупа, вердикт обязан быть `Rejected(InvalidStamp)`; если раньше
-//! стоит дедуп — `Duplicate`, и workblock не считается вовсе. Часы в этом
-//! не участвуют, поэтому рука не бывает flaky.
+//! The discriminator is **order**, not time. The second pass submits the same envelope
+//! under a deliberately unpassable stamp cost: if payment is checked before
+//! dedup, the verdict must be `Rejected(InvalidStamp)`; if dedup stands first —
+//! `Duplicate`, and the workblock is not computed at all. The clock takes no part in
+//! this, so the arm is never flaky.
 //!
-//! Цена, которую это снимает, названа замером соседней строки
-//! (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`): один workblock — 1000
-//! раундов HKDF-SHA256 над 256 000 байт, единицы миллисекунд, и он считался
-//! на КАЖДЫЙ повторённый пакет.
+//! The cost this removes is named by the measurement of the neighbouring line
+//! (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`): one workblock — 1000
+//! rounds of HKDF-SHA256 over 256 000 bytes, units of milliseconds, and it was computed
+//! for EVERY repeated packet.
 
 use min_crypto::propagation::{
     PROPAGATION_ENVELOPE_HEADER_LEN, PROPAGATION_ENVELOPE_PREFIX,
@@ -23,12 +23,12 @@ use min_node::propagation::{
 use min_node::stamp::{envelope_stamp_material, generate_envelope_stamp};
 use min_store::Store;
 
-/// Дешёвая стоимость: рука обязана считаться за миллисекунды.
+/// A cheap cost: the arm must be computed in milliseconds.
 const PAID_COST: u32 = 4;
-/// Заведомо непроходимая стоимость — тот же конверт под ней штамп не сходится.
-/// Проверка стоит РОВНО столько же, сколько при `PAID_COST` (workblock от
-/// стоимости не зависит), поэтому подмена не удешевляет сцену, а только
-/// меняет вердикт.
+/// A deliberately unpassable cost — under it the same envelope's stamp does not match.
+/// The check costs EXACTLY as much as with `PAID_COST` (the workblock does not depend on
+/// the cost), so the substitution does not make the scene cheaper, it only
+/// changes the verdict.
 const UNREACHABLE_COST: u32 = 200;
 
 fn policy(cost: u32) -> IngestPolicy {
@@ -42,8 +42,8 @@ fn policy(cost: u32) -> IngestPolicy {
     }
 }
 
-/// Оплаченный конверт минимальной формы: штампу безразлично содержимое тела —
-/// он считается по байтам (см. `stamp.rs`).
+/// A paid envelope of minimal form: the stamp does not care about the body's content —
+/// it is computed over the bytes (see `stamp.rs`).
 fn paid_envelope(dest_fill: u8) -> Vec<u8> {
     let mut body = vec![dest_fill; PROPAGATION_ENVELOPE_HEADER_LEN + 64];
     body[0] = PROPAGATION_ENVELOPE_PREFIX;
@@ -59,11 +59,11 @@ fn duplicate_envelope_is_recognised_before_the_stamp_is_checked() {
     let store = Store::open_in_memory().unwrap();
     let envelope = paid_envelope(0x31);
 
-    // Справка об исполнении шага 1: конверт РЕАЛЬНО лёг в очередь, то есть
-    // дальше сравнивается дубль, а не «ничего не нашли».
-    // Ведро проверок штампа снято: рычаг этой сцены — дедуп, и ограничитель
-    // частоты (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`) на трёх заливках
-    // всё равно не сработал бы, но выключен он здесь явно, а не по счёту.
+    // Execution proof of step 1: the envelope really landed in the queue, so the
+    // comparison that follows is of a duplicate, not of "nothing found".
+    // The stamp-check bucket is removed: this scene's lever is dedup, and the rate limiter
+    // (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`) would not have fired on three floods
+    // anyway, but it is disabled here explicitly, not by count.
     let mut work = StampWorkBudget::unlimited();
 
     let first = ingest_propagation_envelope(&store, &envelope, 1_000, policy(PAID_COST), &mut work);
@@ -73,8 +73,8 @@ fn duplicate_envelope_is_recognised_before_the_stamp_is_checked() {
         "первый заход обязан сохранить"
     );
 
-    // Тот же конверт под непроходимой стоимостью. До лечения здесь
-    // считался workblock и вердикт был `Rejected(InvalidStamp)`.
+    // The same envelope under an unpassable cost. Before the fix a
+    // workblock was computed here and the verdict was `Rejected(InvalidStamp)`.
     let second = ingest_propagation_envelope(
         &store,
         &envelope,
@@ -88,9 +88,9 @@ fn duplicate_envelope_is_recognised_before_the_stamp_is_checked() {
         "дубль обязан быть опознан РАНЬШЕ проверки штампа"
     );
 
-    // Контроль посылки: под той же непроходимой стоимостью НЕ дубль
-    // по-прежнему отвергается штампом — то есть проверка не выключена,
-    // а лишь пропущена там, где отвечать на неё уже нечем.
+    // Control of the premise: under the same unpassable cost a NON-duplicate
+    // is still rejected by the stamp — i.e. the check is not disabled,
+    // only skipped where there is nothing left to answer it with.
     let other = paid_envelope(0x77);
     let fresh =
         ingest_propagation_envelope(&store, &other, 1_002, policy(UNREACHABLE_COST), &mut work);

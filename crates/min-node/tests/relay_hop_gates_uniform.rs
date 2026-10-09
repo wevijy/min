@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `RELAY-HOP-GATES-OBSERVED-THREE-WAYS` — приёмка единственности способа.
+//! `RELAY-HOP-GATES-OBSERVED-THREE-WAYS` — acceptance of the uniqueness of the method.
 //!
-//! Гейт `hops >= MAX_HOPS` стоит в `relay.rs` шесть раз
-//! (`:505/604/618/721/783/918`), по одному на релеируемый тип, и наблюдался
-//! тремя разными способами: вариантом enum'а с `trace!` (announce,
-//! link_request, link_proof), счётчиком (data) и **ничем** (path_request,
-//! proof). Одно решение, принятое шесть раз по-разному.
+//! The `hops >= MAX_HOPS` gate sits in `relay.rs` six times
+//! (`:505/604/618/721/783/918`), one per relayed type, and was observed
+//! in three different ways: an enum variant with `trace!` (announce,
+//! link_request, link_proof), a counter (data) and **nothing** (path_request,
+//! proof). One decision, made six times in different ways.
 //!
-//! **Различитель приёмки — «все шесть одинаковы», а не «стало лучше».**
-//! Поэтому каждая рука проверяет ДВЕ вещи: свой счётчик сдвинулся ровно на
-//! единицу И остальные пять не сдвинулись. Второе не украшение: без него
-//! рука, случайно задевшая соседний тип, зеленела бы одинаково с точной.
+//! **The acceptance discriminator is "all six are identical", not "it got better".**
+//! Therefore each arm checks TWO things: its own counter moved by exactly
+//! one AND the other five did not move. The second is not decoration: without it an
+//! arm that accidentally hit a neighbouring type would be green just like an exact one.
 //!
-//! **Зелёная рука, не исполнившая переход, приёмкой не считается.** Дельта 0
-//! при зелёном тесте читается как «рука не дошла до гейта», а не как «гейт не
-//! сработал», — поэтому нули стоят в `assert`, а не в комментарии.
+//! **A green arm that did not execute its transition does not count as acceptance.** A delta of 0
+//! with a green test reads as "the arm did not reach the gate", not as "the gate did not
+//! fire" — so the zeros stand in the `assert`, not in a comment.
 //!
-//! Потолок вбит **литералом `128`**, а не через `relay::MAX_HOPS`: привязка по
-//! имени ехала бы за значением константы и от смены порога не покраснела бы.
-//! Литерал — трипвайр: поднимут потолок, руки перестанут доставать до гейтов,
-//! и все шесть дельт станут нулями.
+//! The ceiling is hammered in as a **literal `128`**, not via `relay::MAX_HOPS`: binding by
+//! name would ride along with the constant's value and would not turn red on a threshold change.
+//! The literal is a tripwire: if the ceiling is raised, the arms stop reaching the gates,
+//! and all six deltas become zeros.
 //!
-//! Две руки требуют постановки сцены, и это свойство боевого кода, а не теста:
-//! у `LinkProof` hop-гейт стоит ЧЕТВЁРТЫМ (обратный путь → ключ отвечающего →
-//! подпись → хопы), у `Proof` нужна запись обратного пути. Обе сцены ставятся
-//! настоящими пакетами через тот же `node_loop`.
+//! Two arms require a staged scene, and this is a property of the production code, not of the test:
+//! `LinkProof` has its hop gate FOURTH (return path → responder's key →
+//! signature → hops), `Proof` needs a return-path record. Both scenes are set up with
+//! real packets through the same `node_loop`.
 
 #![allow(clippy::print_stdout)]
 
@@ -46,10 +46,10 @@ use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// Потолок хопов литералом — см. докблок модуля (трипвайр, не константа).
+/// Hop ceiling as a literal — see the module doc block (tripwire, not a constant).
 const OVER_HOP_LIMIT: u8 = 128;
 
-/// Шесть счётчиков одного гейта в порядке объявления.
+/// Six counters of one gate, in declaration order.
 type Gates = [u64; 6];
 
 const NAMES: [&str; 6] = [
@@ -72,7 +72,7 @@ fn gates_of(s: &MetricsSnapshot) -> Gates {
     ]
 }
 
-/// Ожидание: у гейта `idx` дельта 1, у остальных 0.
+/// Expectation: the gate `idx` has delta 1, the others 0.
 fn only(idx: usize) -> Gates {
     let mut g = [0u64; 6];
     g[idx] = 1;
@@ -88,7 +88,7 @@ fn show(g: &Gates) -> String {
         .join(" ")
 }
 
-// ------------------------------------------------------------ мок-транспорт
+// ------------------------------------------------------------ mock transport
 
 #[derive(Default, Debug)]
 struct Calls {
@@ -120,14 +120,14 @@ impl Transport for CountingTransport {
     }
 }
 
-// -------------------------------------------------------------------- сцена
+// -------------------------------------------------------------------- scene
 
-/// Прогнать `packets` через настоящий `node_loop` с включённым релеем и
-/// вернуть дельту шести счётчиков.
+/// Run `packets` through a real `node_loop` with the relay enabled and
+/// return the delta of the six counters.
 ///
-/// **Падает**, если маркер-барьер не дошёл: `node_loop` разбирает события
-/// строго по одному, поэтому приход `PeerConnected` после последнего пакета
-/// означает, что все пакеты дообработаны. Без барьера нули читать нельзя.
+/// **Panics** if the marker barrier was not reached: `node_loop` processes events
+/// strictly one at a time, so the arrival of `PeerConnected` after the last packet
+/// means all packets have been processed. Without the barrier, zeros must not be read.
 async fn hop_gate_delta(mode: TransportMode, packets: Vec<IncomingPacket>) -> Gates {
     let me = PrivateIdentity::generate();
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
@@ -215,7 +215,7 @@ async fn hop_gate_delta(mode: TransportMode, packets: Vec<IncomingPacket>) -> Ga
     delta
 }
 
-/// Общая проверка: назван гейт, названа дельта, названы соседи.
+/// Common check: the gate is named, the delta is named, the neighbours are named.
 async fn assert_only_gate(idx: usize, packets: Vec<IncomingPacket>) {
     let d = hop_gate_delta(TransportMode::On, packets).await;
     println!("{:>13}: {}", NAMES[idx], show(&d));
@@ -228,7 +228,7 @@ async fn assert_only_gate(idx: usize, packets: Vec<IncomingPacket>) {
     );
 }
 
-// ------------------------------------------------------------- строители
+// ------------------------------------------------------------- builders
 
 fn announce_of(id: &PrivateIdentity, dest: &Destination, hops: u8) -> AnnouncePacket {
     // Zero high stamp byte: an emission stamp in the past (TASK-205).
@@ -249,9 +249,9 @@ fn link_request_to(dest_hash: [u8; min_identity::ADDRESS_LEN], hops: u8) -> Link
     }
 }
 
-/// Настоящий LP: подпись собирается тем же транскриптом, что и у боевого
-/// отвечающего (`handlers.rs`), иначе `relay_link_proof` отвергнет его на
-/// ТРЕТЬЕЙ проверке и до hop-гейта рука не дойдёт.
+/// A real LP: the signature is built with the same transcript as the production
+/// responder (`handlers.rs`), otherwise `relay_link_proof` would reject it at the
+/// THIRD check and the arm would never reach the hop gate.
 fn signed_link_proof(responder: &PrivateIdentity, link_id: [u8; 16], hops: u8) -> LinkProof {
     let responder_x25519_pub = [0x66u8; 32];
     let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
@@ -273,9 +273,9 @@ fn signed_link_proof(responder: &PrivateIdentity, link_id: [u8; 16], hops: u8) -
     }
 }
 
-// --------------------------------------------------------------------- руки
+// --------------------------------------------------------------------- arms
 
-/// Отрицательный контроль: без входа не движется ни один из шести.
+/// Negative control: with no input none of the six moves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_fed_moves_no_hop_gate() {
     let d = hop_gate_delta(TransportMode::On, Vec::new()).await;
@@ -309,7 +309,7 @@ async fn data_hop_gate_is_counted() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn path_request_hop_gate_is_counted() {
-    // Гейт стоит ВТОРЫМ: сначала tag-cache, поэтому tag обязан быть свежим.
+    // The gate stands SECOND: the tag-cache comes first, so the tag must be fresh.
     let pr = PathRequest {
         target_hash: [0x31; min_identity::ADDRESS_LEN],
         tag: [0x32; 16],
@@ -325,10 +325,10 @@ async fn link_request_hop_gate_is_counted() {
     assert_only_gate(3, vec![IncomingPacket::LinkRequest(lr)]).await;
 }
 
-/// Сцена из трёх пакетов, и все три обязательны: без визитки нет ключа
-/// отвечающего, без проходки LR нет обратного пути. Оба предшественника
-/// идут с МАЛЫМ числом хопов — иначе они упрутся в собственные гейты и
-/// сдвинут соседние счётчики, что рука и поймает.
+/// A scene of three packets, and all three are required: without the card there is no
+/// responder key, without the LR pass there is no return path. Both predecessors
+/// travel with a SMALL hop count — otherwise they would hit their own gates and
+/// shift the neighbouring counters, which the arm will catch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn link_proof_hop_gate_is_counted() {
     let responder = PrivateIdentity::generate();
@@ -348,14 +348,14 @@ async fn link_proof_hop_gate_is_counted() {
     .await;
 }
 
-/// Сцена из двух пакетов: PROOF адресован `packet_hash`'ем, и без записи
-/// обратного пути он гаснет РАНЬШЕ hop-гейта («Proof без обратного пути»).
-/// Запись кладёт проходка Data.
+/// A scene of two packets: the PROOF is addressed by `packet_hash`, and without a
+/// return-path record it dies BEFORE the hop gate ("Proof without return path").
+/// The record is laid down by the Data pass-through.
 ///
-/// `packet_hash` считается по ИСХОДНЫМ байтам, а не по релеенной копии, и это
-/// не догадка: `compute_packet_hash` хеширует хвост от адресного поля, пропуская
-/// байт `hops` и `transport_id`. Если бы инвариант не держался, рука не дошла
-/// бы до гейта и дельта была бы нулём.
+/// `packet_hash` is computed over the ORIGINAL bytes, not over the relayed copy, and this is
+/// not a guess: `compute_packet_hash` hashes the tail from the address field, skipping the
+/// `hops` byte and `transport_id`. If the invariant did not hold, the arm would not reach
+/// the gate and the delta would be zero.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proof_hop_gate_is_counted() {
     let stranger = PrivateIdentity::generate();

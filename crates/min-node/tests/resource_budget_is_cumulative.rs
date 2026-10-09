@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-TRANSFER-LIMITS-UNPORTED` — накопительная половина: доказать через
-//! **боевой** путь узла, что глобальный бюджет ограничивает не только
-//! ОДНОВРЕМЕННУЮ занятость, но и НАКОПИТЕЛЬНЫЙ поток повторных завершённых
-//! передач.
+//! `PROP-TRANSFER-LIMITS-UNPORTED` — the cumulative half: to prove through the
+//! **production** path of the node that the global budget limits not only the
+//! SIMULTANEOUS occupancy, but also the CUMULATIVE flow of repeated completed
+//! transfers.
 //!
-//! Уцелевшая дыра строки: `incoming_declared_bytes()` складывает только живые
-//! приёмники, поэтому завершённая передача бюджет освобождает — и повторными
-//! синками пир вытягивает N × cap подряд, чего ни один из трёх потолков не
-//! видит. Лечение (шаг 4 слайса) — тот же `GlobalRxBudget` как token bucket:
-//! допуск ТРАТИТ токены ставки, сборка их не возвращает.
+//! The surviving hole in the line: `incoming_declared_bytes()` sums only live
+//! receivers, so a completed transfer releases the budget — and with repeated
+//! syncs a peer can pull N × cap in a row, which none of the three ceilings
+//! sees. The fix (step 4 of the slice) is the same `GlobalRxBudget` as a token bucket:
+//! admission SPENDS rate tokens, assembly does not return them.
 //!
-//! # Пред-регистрация (оба исхода названы ДО прогона)
+//! # Pre-registration (both outcomes named BEFORE the run)
 //!
-//! Рычаг сцены — `refill_bps` (контрфакт против продукта), потолок занятости
-//! `cap` в обеих руках равен размеру ОДНОЙ передачи, так что занятость никогда
-//! не лимитирует (каждая передача завершается и освобождает её) — изолирован
-//! ровно накопительный механизм.
+//! The scene's lever is `refill_bps` (a counterfactual against the product), the occupancy
+//! `cap` in both arms equals the size of ONE transfer, so occupancy never
+//! limits (each transfer completes and releases it) — exactly the cumulative
+//! mechanism is isolated.
 //!
-//! · **контрфакт `refill_bps = 0`** (ставка снята): все N завершённых передач
-//!   проходят — это и есть демонстрация сегодняшней дыры;
-//! · **продукт `refill_bps > 0`**: проходит ровно burst (= `cap` = одна
-//!   передача), следующая отказана ГЛОБАЛЬНЫМ бюджетом при СВОБОДНОЙ занятости,
-//!   а после пополнения ведра во времени приём возобновляется.
+//! · **counterfactual `refill_bps = 0`** (rate removed): all N completed transfers
+//!   pass — this is the demonstration of today's hole;
+//! · **product `refill_bps > 0`**: exactly the burst passes (= `cap` = one
+//!   transfer), the next is refused by the GLOBAL budget while occupancy is FREE,
+//!   and after the bucket is refilled over time, reception resumes.
 //!
-//! Если продукт пропустил бы столько же, сколько контрфакт, — ведро не
-//! потребляется на завершённых передачах, и лечение мнимо.
+//! If the product let through as many as the counterfactual, the bucket is not
+//! consumed on completed transfers, and the fix is imaginary.
 
-// Печать в stdout — назначение файла (замерный стенд).
+// Printing to stdout — the purpose of the file (measurement bench).
 #![allow(clippy::print_stdout)]
 
 use min_node::events::LinkRole;
@@ -37,8 +37,8 @@ use std::collections::VecDeque;
 const DK: [u8; 64] = [0x7Au8; 64];
 const LINK_ID: [u8; 16] = [0x5Cu8; 16];
 
-/// Несжимаемое тело фиксированного размера ⇒ multi-part Resource, чей
-/// объявленный размер (`adv.t`) не схлопывается bz2.
+/// An incompressible body of fixed size ⇒ a multi-part Resource, whose
+/// declared size (`adv.t`) does not collapse under bz2.
 fn body() -> Vec<u8> {
     let mut v = vec![0u8; 8192];
     let mut s: u32 = 0x1234_5678;
@@ -49,9 +49,9 @@ fn body() -> Vec<u8> {
     v
 }
 
-/// Прогнать одну передачу A→B до сборки; B идёт через ГЛОБАЛЬНЫЙ бюджет.
-/// `Some(peak_level)` — B собрал (пик занятости за передачу);
-/// `None` — B отказал ADV глобальным бюджетом (`refused_global`).
+/// Run one transfer A→B up to assembly; B goes through the GLOBAL budget.
+/// `Some(peak_level)` — B assembled it (the occupancy peak per transfer);
+/// `None` — B refused the ADV by the global budget (`refused_global`).
 fn pump_one(
     a: &mut ResourceLinkContext,
     b: &mut ResourceLinkContext,
@@ -60,7 +60,7 @@ fn pump_one(
     nonce: u8,
 ) -> Option<usize> {
     let data = body();
-    // Разные random'ы на передачу ⇒ разный resource_hash ⇒ новый приёмник.
+    // Different randoms per transfer ⇒ different resource_hash ⇒ a new receiver.
     let adv = a
         .start_send_tracked(
             &data,
@@ -105,7 +105,7 @@ fn fresh_pair() -> (ResourceLinkContext, ResourceLinkContext) {
 
 #[test]
 fn a_rate_bucket_stops_repeated_completed_transfers_that_the_occupancy_cap_lets_through() {
-    // --- Probe: снять объявленный размер одной передачи боевым путём. ---
+    // --- Probe: read the declared size of one transfer through the production path. ---
     let declared = {
         let (mut a, mut b) = fresh_pair();
         let mut probe = GlobalRxBudget::unlimited();
@@ -116,12 +116,12 @@ fn a_rate_bucket_stops_repeated_completed_transfers_that_the_occupancy_cap_lets_
         "объявлено {declared} Б — тело 8 КиБ, не сжалось"
     );
 
-    // Потолок занятости = ровно одна передача: занятость НИКОГДА не лимитирует
-    // (каждая завершается), лимитирует только ставка.
+    // Occupancy ceiling = exactly one transfer: occupancy NEVER limits
+    // (each one completes), only the rate limits.
     let cap = declared;
     const N: u8 = 4;
 
-    // --- Контрфакт: ставка снята ⇒ все N завершённых передач проходят. ---
+    // --- Counterfactual: rate removed ⇒ all N completed transfers pass. ---
     let counterfactual_completed = {
         let (mut a, mut b) = fresh_pair();
         let mut budget = GlobalRxBudget::with_refill(cap, 0);
@@ -138,13 +138,13 @@ fn a_rate_bucket_stops_repeated_completed_transfers_that_the_occupancy_cap_lets_
         "без ставки все {N} передач проходят — сегодняшняя дыра"
     );
 
-    // --- Продукт: refill_bps > 0. Burst = cap = одна передача. ---
-    // Ставка: `declared` байт в секунду ⇒ ровно одна передача пополняется за 1 с.
+    // --- Product: refill_bps > 0. Burst = cap = one transfer. ---
+    // Rate: `declared` bytes per second ⇒ exactly one transfer refills in 1 s.
     let refill_bps = declared as u64;
     let (mut a, mut b) = fresh_pair();
     let mut budget = GlobalRxBudget::with_refill(cap, refill_bps);
 
-    // Фаза burst при now=0 (пополнения нет): проходит ровно 1, остальные отказ.
+    // Burst phase at now=0 (no refill): exactly 1 passes, the rest are refused.
     let mut burst_completed = 0u8;
     let mut refused = 0u8;
     for i in 0..N {
@@ -162,8 +162,8 @@ fn a_rate_bucket_stops_repeated_completed_transfers_that_the_occupancy_cap_lets_
     assert_eq!(burst_completed, 1, "burst = cap = одна передача");
     assert_eq!(refused, N - 1, "остальные отказаны глобальным бюджетом");
 
-    // Фаза возобновления: занятость свободна (0), но приём стоит без токенов;
-    // через 1 с ведро пополняется на одну передачу — приём возобновляется.
+    // Resume phase: occupancy is free (0), but admission stands without tokens;
+    // after 1 s the bucket refills by one transfer — admission resumes.
     assert_eq!(budget.level(), 0, "после сборок занятость свободна");
     assert_eq!(
         pump_one(&mut a, &mut b, &mut budget, 0.0, 200),
