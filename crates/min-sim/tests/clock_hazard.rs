@@ -1,110 +1,110 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-2 P0.5 — риск «paused-часы ↔ `spawn_blocking`»: **закрыт по механизму**.
+//! SIM-2 P0.5 — the risk "paused clocks ↔ `spawn_blocking`": **closed by mechanism**.
 //!
-//! Симулятор гоняет настоящий `node_loop`, а тот уносит SQLite и часть крипты
-//! в `tokio::task::spawn_blocking` (28 мест в `min-node/src/node.rs`).
-//! Блокирующий пул работает на НАСТОЯЩИХ потоках, а часы симулятора
-//! виртуальные и **сами перематываются**, когда рантайм простаивает. Опасение
-//! было такое: чем больше узлов, тем чаще рантайм застаёт себя «простаивающим»
-//! в ожидании блокирующей работы — и виртуальное время уезжает вперёд, ставя
-//! потолок Tier A раньше, чем память.
+//! The simulator runs the real `node_loop`, which offloads SQLite and part of the crypto
+//! to `tokio::task::spawn_blocking` (28 sites in `min-node/src/node.rs`).
+//! The blocking pool runs on REAL threads, while the simulator's clocks are
+//! virtual and **wind themselves forward** when the runtime is idle. The worry
+//! was this: the more nodes, the more often the runtime finds itself "idle"
+//! while waiting for blocking work, and virtual time runs ahead, setting
+//! the Tier A ceiling before memory does.
 //!
-//! Замер (эти тесты) показал обратное: tokio **учитывает незавершённые
-//! `spawn_blocking`** и при них перемотку не делает — прыжок ровно 0.
-//! Опасен не блокирующий пул, а пробуждение МИМО него: сырой
-//! `std::thread::spawn` + канал даёт прыжок на весь ближайший дедлайн
-//! (в контроле ниже — час).
+//! The measurement (these tests) showed the opposite: tokio **accounts for unfinished
+//! `spawn_blocking`** and does no jump with them: the jump is exactly 0.
+//! The danger is not the blocking pool but a wake-up OUTSIDE it: a raw
+//! `std::thread::spawn` + channel gives a jump to the whole nearest deadline
+//! (in the control below it is an hour).
 //!
-//! **Отсюда инвариант симулятора:** любая блокирующая работа на пути узла
-//! обязана идти через `spawn_blocking`. Сырой поток, чей результат ждёт
-//! задача рантайма, превращает все задержки в прогоне в вымысел — молча,
-//! без единого предупреждения. На момент P0.5 в `min-node`/`min-store`/
-//! `min-transport` сырых `thread::spawn` нет.
+//! **Hence the simulator's invariant:** any blocking work on a node's path
+//! must go through `spawn_blocking`. A raw thread whose result a runtime task awaits
+//! turns all latencies in the run into fiction, silently,
+//! without a single warning. At the moment of P0.5 in `min-node`/`min-store`/
+//! `min-transport` there are no raw `thread::spawn`s.
 //!
-//! # `SIM-GATE-LOAD-SENSITIVITY`: хвост недостоверен, но часы ни при чём
+//! # `SIM-GATE-LOAD-SENSITIVITY`: the tail is unreliable, but the clocks have nothing to do with it
 //!
-//! **Замер 2026-08-06 опроверг механизм, который здесь стоял с 2026-08-05.**
-//! Записано было так: «часы прыгают сразу на ближайший дедлайн, простаивает
-//! рантайм или нет решает планировщик ОС, значит реальное время течёт в
-//! модель». Проба
-//! [`blocking_roundtrips_never_leak_fast_forward`] бьёт ровно в это место, в
-//! условиях благоприятнее сцены (единственный дедлайн — час, то есть цена
-//! любой проигранной гонки максимальна и заметна), и даёт **0 нс утечки на
-//! ~24 000 стыков блокирующих работ**. Перемотки через незавершённую работу
-//! нет: инхибит tokio (`BlockingSchedule::new` → `Clock::inhibit_auto_advance`,
-//! снятие в `release`) держится плотно.
+//! **The measurement of 2026-08-06 refuted the mechanism that stood here since 2026-08-05.**
+//! It was recorded as: "the clocks jump at once to the nearest deadline; whether
+//! the runtime is idle or not is decided by the OS scheduler, so real time flows into the
+//! model". The probe
+//! [`blocking_roundtrips_never_leak_fast_forward`] hits exactly this spot, under
+//! conditions more favourable than the scene (a single deadline: an hour, so the cost
+//! of any lost race is maximal and visible), and gives **0 ns of leak over
+//! ~24 000 joints of blocking work**. No jump across unfinished work
+//! exists: tokio's inhibit (`BlockingSchedule::new` → `Clock::inhibit_auto_advance`,
+//! released in `release`) holds tightly.
 //!
-//! **Ось нагрузки тоже не подтвердилась.** 2×2 (метроном × 32 крутящихся
-//! процесса), `ble_crowd` N=5, seed'ы 1..3, 72 прогона одним бинарём в одном
-//! окне: разброс `p95` под нагрузкой и без неё неразличим
+//! **The load axis was not confirmed either.** 2×2 (metronome × 32 spinning
+//! processes), `ble_crowd` N=5, seeds 1..3, 72 runs with one binary in one
+//! window: the spread of `p95` under load and without it is indistinguishable
 //! (Brown-Forsythe/Mann-Whitney `p = 0.97`).
 //!
-//! **Хвосту всё равно верить нельзя — по другой причине, и она не чинится.**
-//! На 132 прогонах при ФИКСИРОВАННОМ seed'е `p95` гуляет 6.3–48.4 с, и это
-//! читаемая величина: `p95` сидит на 30-секундной стене
-//! `PQ_BUNDLE_PULL_TTL`, а по какую её сторону окажется 95-й перцентиль,
-//! решает счётчик `node.pq_pull_timeout_handshake` — сколько подтяжек бандла
-//! умерло на рукопожатии. Медиана `p95` по этому счётчику: 0 → 31.0 с,
-//! 1 → 32.0 с, 2 → 34.0 с, 3 → 35.0 с, 4 → 38.0 с, 5 → 48.4 с; из 10 прогонов
-//! с `p95` ниже стены у 6 счётчик равен нулю. Сам счётчик при фиксированном
-//! seed'е гуляет 0..5, потому что прогон не байт-детерминирован
-//! (`SIM-DET-RNG`: `OsRng` в крипто-слое + порядок `HashMap`) — то же самое
-//! видно по `transport.lost` (±13%) и `bytes_on_wire` (±11%) при том же seed'е.
+//! **The tail still cannot be trusted, for another reason, and it is not fixed.**
+//! On 132 runs at a FIXED seed, `p95` wanders 6.3–48.4 s, and this is a
+//! readable quantity: `p95` sits on the 30-second wall of
+//! `PQ_BUNDLE_PULL_TTL`, and which side of it the 95-percentile lands on
+//! is decided by the counter `node.pq_pull_timeout_handshake`: how many bundle pulls
+//! died at the handshake. Median `p95` by this counter: 0 → 31.0 s,
+//! 1 → 32.0 s, 2 → 34.0 s, 3 → 35.0 s, 4 → 38.0 s, 5 → 48.4 s; of 10 runs
+//! with `p95` below the wall, 6 have the counter at zero. The counter itself at a fixed
+//! seed wanders 0..5, because the run is not byte-deterministic
+//! (`SIM-DET-RNG`: `OsRng` in the crypto layer + the `HashMap` order): the same thing
+//! is seen in `transport.lost` (±13%) and `bytes_on_wire` (±11%) at the same seed.
 //!
-//! Практическое следствие: **публиковать `p95` из min-sim нельзя** — не
-//! потому, что прибор сломан, а потому, что это перцентиль на ступеньке.
-//! Публиковать надо счётчик, который его объясняет. `p50` (39 мс во всех 132
-//! прогонах, до миллисекунды) и доставка/занятость эфира не затронуты.
+//! Practical consequence: **do not publish `p95` from min-sim**: not
+//! because the instrument is broken, but because it is a percentile on a step.
+//! Publish the counter that explains it instead. `p50` (39 ms in all 132
+//! runs, to the millisecond) and delivery/air occupancy are not affected.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of the file (binary/example/test), not
+// a debug trace. The rule "only tracing in libraries" (the workspace lint
+// print_stdout) does not apply to it, so it is lifted per-file, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
-// `std::thread::sleep` здесь — ПРЕДМЕТ теста, а не нарушение правила: файл
-// меряет, как блокирующий сон внутри `spawn_blocking` и вне его влияет на
-// виртуальные часы симулятора. Workspace-запрет (clippy.toml,
-// disallowed-methods) снят адресно на этот файл именно поэтому.
+// `std::thread::sleep` here is the SUBJECT of the test, not a violation of the rule: the file
+// measures how blocking sleep inside `spawn_blocking`, and outside it, affects the
+// simulator's virtual clocks. The workspace ban (clippy.toml,
+// disallowed-methods) is lifted per-file for this file for exactly that reason.
 #![allow(clippy::disallowed_methods)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Час виртуального времени: заведомо больше любой правдоподобной задержки
-/// в сценарии, поэтому прыжок на него ни с чем не спутать.
+/// An hour of virtual time: deliberately more than any plausible latency
+/// in a scene, so a jump to it cannot be confused with anything.
 const FAR_DEADLINE: Duration = Duration::from_secs(3600);
-/// Сколько блокирующая работа занимает НАСТОЯЩИЙ поток.
+/// How long blocking work occupies a REAL thread.
 const BLOCKING_WORK: Duration = Duration::from_millis(50);
 
-/// Повесить единственный далёкий таймер — это тот дедлайн, на который часы
-/// перемотаются, если рантайм сочтёт себя простаивающим.
+/// Hang the single distant timer: this is the deadline to which the clocks
+/// will jump if the runtime considers itself idle.
 async fn arm_far_timer() -> tokio::task::JoinHandle<()> {
     let h = tokio::spawn(async {
         tokio::time::sleep(FAR_DEADLINE).await;
     });
-    // Дать задаче дойти до своего таймера — иначе дедлайна ещё нет.
+    // Give the task time to reach its timer, otherwise there is no deadline yet.
     tokio::task::yield_now().await;
     h
 }
 
-/// Проба `SIM-GATE-LOAD-SENSITIVITY`: сколько раз подряд надо сходить в
-/// блокирующий пул, чтобы поймать перемотку. Одиночное ожидание её заведомо не
-/// ловит (соседний тест ниже даёт ровно 0), поэтому подозреваемым числился
-/// СТЫК двух блокирующих работ — момент, когда счётчик живых `spawn_blocking`
-/// касается нуля и рантайм имеет право счесть себя простаивающим.
+/// Probe `SIM-GATE-LOAD-SENSITIVITY`: how many times in a row one must go to
+/// the blocking pool to catch a jump. A single wait certainly does not
+/// catch it (the neighbouring test below gives exactly 0), so the suspect was
+/// the JOINT of two blocking works: the moment when the count of live `spawn_blocking`
+/// touches zero and the runtime is entitled to consider itself idle.
 const PROBE_ROUNDTRIPS: usize = 2_000;
-/// Сколько задач ходят в пул одновременно. Порядок прихода результатов задаёт
-/// планировщик ОС — то есть ровно тот вход, из-за которого прогон
-/// подозревался в зависимости от машины.
+/// How many tasks go to the pool at the same time. The order in which results arrive is set by
+/// the OS scheduler, i.e. exactly the input because of which the run
+/// was suspected of depending on the machine.
 const PROBE_TASKS: usize = 4;
-/// Блокирующая работа должна занимать НАСТОЯЩЕЕ время: мгновенная закрывается
-/// раньше, чем рантайм успевает застать себя простаивающим, и стык, ради
-/// которого проба заведена, просто не наступает.
+/// Blocking work must take REAL time: an instantaneous one closes
+/// before the runtime manages to find itself idle, and the joint for the sake of which
+/// the probe was set up simply does not occur.
 const PROBE_BLOCKING: Duration = Duration::from_micros(100);
 
-/// Далёкий дедлайн, который НЕ исчезает: задача-петля перевешивает таймер
-/// заново. Без этого первая же перемотка съедала бы единственный дедлайн, и
-/// вторую было бы не увидеть — а нам нужен СЧЁТЧИК, а не факт.
+/// A distant deadline that does NOT disappear: the loop task re-hangs the timer
+/// anew. Without this the first jump would eat the single deadline, and
+/// the second would be invisible: we need a COUNTER, not a fact.
 fn arm_repeating_far_timer() -> tokio::task::JoinHandle<()> {
     tokio::spawn(async {
         loop {
@@ -113,10 +113,10 @@ fn arm_repeating_far_timer() -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Сколько виртуального времени утекло за `PROBE_ROUNDTRIPS` походов в
-/// блокирующий пул. Честный ответ — ноль: блокирующая работа виртуального
-/// времени не стоит. Всё, что накопилось, — перемотка, которой не должно было
-/// быть, и цена каждой такой перемотки равна расстоянию до ближайшего дедлайна.
+/// How much virtual time leaked over `PROBE_ROUNDTRIPS` trips into
+/// the blocking pool. The honest answer is zero: blocking work of virtual
+/// time costs nothing. Whatever accumulated is a jump that should not have
+/// been, and the cost of each such jump equals the distance to the nearest deadline.
 async fn leaked_fast_forward() -> Duration {
     let far = arm_repeating_far_timer();
     tokio::task::yield_now().await;
@@ -140,26 +140,29 @@ async fn leaked_fast_forward() -> Duration {
     leaked
 }
 
-/// **Подозреваемый механизм `SIM-GATE-LOAD-SENSITIVITY`, проверенный
-/// напрямую, — и не подтвердившийся.**
+/// **The suspected mechanism `SIM-GATE-LOAD-SENSITIVITY`, checked
+/// directly, and not confirmed.**
 ///
-/// Гипотеза была: на стыке двух блокирующих работ рантайм успевает счесть себя
-/// простаивающим и уезжает СРАЗУ на ближайший дедлайн, а приехавший следом
-/// результат исполняется на всю длину прыжка позже. Условия здесь заведомо
-/// благоприятнее сцены: единственный дедлайн — ЧАС (в сцене ближайший дедлайн
-/// почти всегда рядом, то есть цена проигрыша там мала по построению), таймер
-/// перевешивается заново, чтобы утечки считались, а не терялись после первой.
+/// The hypothesis was: at the joint of two blocking works the runtime manages to consider
+/// itself
+/// idle and jumps AT ONCE to the nearest deadline, and the result arriving right after
+/// runs a whole jump's length later. The conditions here are deliberately
+/// more favourable than the scene: the single deadline is an HOUR (in the scene the nearest
+/// deadline
+/// is almost always close, so the cost of losing there is small by construction), the timer
+/// is re-hung so that leaks are counted, not lost after the first one.
 ///
-/// Замер 2026-08-06: **ровно 0 нс** утечки за 8000 походов в пул (и столько же
-/// при `PROBE_TASKS = 1`, и при мгновенной блокирующей работе вместо
-/// стомикросекундной) — суммарно ~24 000 стыков, ни одной перемотки. Механизма
-/// в этом месте нет; нестабильность хвоста в сцене объясняется не часами, а
-/// потолком детерминизма (`SIM-DET-RNG`), см. шапку модуля.
+/// Measurement 2026-08-06: **exactly 0 ns** of leak over 8000 trips into the pool (and as many
+/// at `PROBE_TASKS = 1`, and with instantaneous blocking work instead of
+/// hundred-microsecond one): ~24 000 joints in total, not one jump. The mechanism
+/// is absent at this point; the instability of the tail in the scene is explained not by
+/// clocks, but
+/// by the determinism ceiling (`SIM-DET-RNG`), see the module header.
 ///
-/// Тест держит этот ноль как инвариант: он падает, если tokio перестанет
-/// учитывать незавершённые `spawn_blocking` либо если на путь узла проберётся
-/// пробуждение мимо пула. `cargo test -p min-sim --test clock_hazard --
-/// --nocapture` печатает измеренное значение.
+/// The test holds this zero as an invariant: it fails if tokio stops
+/// counting unfinished `spawn_blocking` or if a wake-up outside the pool
+/// creeps onto the node's path. `cargo test -p min-sim --test clock_hazard --
+/// --nocapture` prints the measured value.
 #[tokio::test(start_paused = true)]
 async fn blocking_roundtrips_never_leak_fast_forward() {
     let leaked = leaked_fast_forward().await;
@@ -179,8 +182,8 @@ async fn blocking_roundtrips_never_leak_fast_forward() {
     );
 }
 
-/// Главный инвариант: ожидание `spawn_blocking` НЕ двигает виртуальные часы.
-/// Пока он держится, задержкам в больших прогонах можно верить.
+/// The main invariant: waiting on `spawn_blocking` does NOT move the virtual clocks.
+/// While it holds, latencies in large runs can be trusted.
 #[tokio::test(start_paused = true)]
 async fn awaiting_spawn_blocking_does_not_advance_virtual_clock() {
     let far = arm_far_timer().await;
@@ -200,12 +203,12 @@ async fn awaiting_spawn_blocking_does_not_advance_virtual_clock() {
     );
 }
 
-/// Контроль вырожденности. Без него предыдущий тест ничего не доказывает:
-/// «прыжка нет» могло бы означать, что перемотка не срабатывает вообще.
+/// Degeneracy control. Without it the previous test proves nothing:
+/// "no jump" could mean that the jump never fires at all.
 ///
-/// Тот же расклад, но пробуждение приходит от СЫРОГО потока через oneshot —
-/// про такой источник рантайм ничего не знает и считает себя простаивающим.
-/// Здесь прыжок обязан быть, и он же — цена нарушения инварианта модуля.
+/// The same setup, but the wake-up comes from a RAW thread via a oneshot:
+/// the runtime knows nothing about such a source and considers itself idle.
+/// Here the jump must exist, and it is also the cost of violating the module's invariant.
 #[tokio::test(start_paused = true)]
 async fn control_raw_thread_wakeup_does_advance_virtual_clock() {
     let far = arm_far_timer().await;
@@ -229,28 +232,28 @@ async fn control_raw_thread_wakeup_does_advance_virtual_clock() {
     );
 }
 
-/// Вторая линия защиты: пока в рантайме есть ГОТОВАЯ работа, перемотки нет
-/// независимо от источника пробуждения. Именно поэтому многоузловой прогон
-/// искажается МЕНЬШЕ малого — сеть почти всегда имеет что исполнять.
-/// Полагаться на это нельзя (в паузах между волнами announce рантайм пуст),
-/// но масштаб риск не усиливает — вопреки исходной гипотезе P0.5.
+/// The second line of defence: while the runtime has READY work, there is no jump
+/// regardless of the wake-up source. That is exactly why a multi-node run
+/// is distorted LESS than a small one: the network almost always has something to run.
+/// This cannot be relied on (in the pauses between announce waves the runtime is empty),
+/// but scale does not amplify the risk: contrary to the original P0.5 hypothesis.
 #[tokio::test(start_paused = true)]
 async fn busy_runtime_does_not_advance_virtual_clock() {
     let far = arm_far_timer().await;
 
-    // `SIM-CLOCK-HAZARD-RELEASE-ONLY`: занятость рантайма держится ФЛАГОМ, а
-    // не отсчётом итераций.
+    // `SIM-CLOCK-HAZARD-RELEASE-ONLY`: the runtime's busyness is held by a FLAG, and
+    // not by a count of iterations.
     //
-    // Прежняя редакция крутила ровно 100 000 `yield_now()` и молча полагалась
-    // на то, что они переживут `BLOCKING_WORK` (50 мс реального сна). Это
-    // гонка с оптимизатором и с быстротой машины: если витки успевают
-    // кончиться раньше сна, рантайм пустеет ДО прихода `rx`, tokio законно
-    // перематывает часы на дальний таймер — и тест краснеет, ничего не
-    // сломав. Ровно на это и была заведена строка бэклога («красный в
-    // release, зелёный в debug»).
+    // The former revision ran exactly 100 000 `yield_now()` and silently relied
+    // on them outliving `BLOCKING_WORK` (50 ms of real sleep). This
+    // is a race with the optimizer and with the machine's speed: if the spins finish
+    // before the sleep, the runtime empties BEFORE `rx` arrives, tokio legitimately
+    // advances the clocks to the distant timer, and the test goes red, breaking nothing
+    // at all. This is exactly what the backlog line was filed for ("red in
+    // release, green in debug").
     //
-    // Флаг убирает посылку целиком: спиннер занят, пока мы не скажем стоп,
-    // сколько бы ни длился сон и как бы быстро ни исполнялись витки.
+    // The flag removes the premise entirely: the spinner is busy until we say stop,
+    // however long the sleep lasts and however fast the spins run.
     let spinning = Arc::new(AtomicBool::new(true));
     let spin = tokio::spawn({
         let spinning = Arc::clone(&spinning);
