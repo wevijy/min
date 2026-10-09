@@ -141,7 +141,7 @@
 # 0.08-0.11. This is NOT noise and NOT machine load (verified: --jobs 1 gives the same
 # as --jobs 8). Both arms are honest; they must not be compared with each other.
 #
-# --- SIM-FIND-13-S3 2026-07-30: THE SUMMARY WAS NOT THE MECHANISM ---
+# --- SIM-FIND-13-S3 2026-07-30: RESUME WAS NOT THE MECHANISM ---
 # Bundle pull funnel (node.pq_* counters, default arm random, 5 seeds,
 # r=30): started 322 → Link+request sent 304 → request ARRIVED 235 (77%) → peer
 # answered 235 (100%) → ADV arrived 168 (71%) → bound 104 (32%).
