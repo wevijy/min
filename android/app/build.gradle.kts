@@ -198,6 +198,13 @@ android {
         }
     }
 
+    // Lists the app's languages for the Android 13+ per-app language picker
+    // (Settings → Apps → Min → Language); the default locale is named in
+    // `src/main/res/resources.properties`.
+    androidResources {
+        generateLocaleConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
