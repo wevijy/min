@@ -1,65 +1,68 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — ЗАМЕР №3 (коэффициент
-//! размножения по мешу). **Лечения здесь нет и быть не должно.**
+//! `IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES` — MEASUREMENT №3 (multiplication coefficient
+//! multiplication across the mesh). **There is no fix here and there should not be one.**
 //!
-//! # Вопрос
+//! # Question
 //!
-//! Замер №2 (`min-node/tests/ifac_foreign_frames_downstream.rs`, коммиты
-//! `453ddd6`/`7d05f23`) показал: узел БЕЗ IFAC-сегмента разбирает ~7% кадров
-//! соседа С сегментом и при `transport.mode = on` ретранслирует их дальше в
-//! свою сеть **уже без обёртки**. Осталось неизмеренным ровно одно: сколько
-//! передач порождает меш на ОДИН такой кадр. От этого числа зависит, дефект
-//! это или пыль.
+//! Measurement №2 (`min-node/tests/ifac_foreign_frames_downstream.rs`, commits
+//! `453ddd6`/`7d05f23`) showed: a node WITHOUT an IFAC segment parses ~7% of frames
+//! of a neighbour WITH a segment, and with `transport.mode = on` relays them further into
+//! its own network **already without the wrapper**. Exactly one thing remains unmeasured: how many
+//! transmissions the mesh generates for ONE such frame. Whether it is a defect or dust
+//! depends on this number.
 //!
-//! # Прибор
+//! # Instrument
 //!
-//! Сцена `min-sim` из `N` узлов, у ВСЕХ `transport.mode = On`. Кадры строятся
-//! тем же путём, что в замере №2 (`IfacContext::new(Some("alpha"), Some("pw"),
-//! 16)` → `apply_outbound` → `apply_inbound(None, …)` → `try_parse_packet`) и
-//! впрыскиваются с ОТДЕЛЬНОГО узла-инжектора: узел `SimNet` без `node_loop`,
-//! подключённый только к узлу 0. Это и есть «сосед с чужим сегментом».
+//! A `min-sim` scene of `N` nodes, ALL with `transport.mode = On`. Frames are built
+//! the same way as in measurement №2 (`IfacContext::new(Some("alpha"), Some("pw"),
+//! 16)` → `apply_outbound` → `apply_inbound(None, …)` → `try_parse_packet`) and
+//! are injected from a SEPARATE injector node: a `SimNet` node without a `node_loop`,
+//! connected only to node 0. This is exactly the "neighbour with a foreign segment".
 //!
-//! Три руки на каждой точке и каждом seed'е:
-//! * `ctrl` — та же сцена без единого впрыска (фон стартовых визиток);
-//! * `on`   — впрыск при `transport.mode = On`;
-//! * `off`  — тот же впрыск при `transport.mode = Off`. Это **контрфакт**:
-//!   он выключает подозреваемый механизм, и без него «передачи выросли» не
-//!   приписано релею.
+//! Three arms at each point and each seed:
+//! * `ctrl` — the same scene without a single injection (the background of the start-up business
+//!   cards);
+//! * `on`   — injection with `transport.mode = On`;
+//! * `off`  — the same injection with `transport.mode = Off`. This is the **counterfactual**:
+//!   it switches off the suspected mechanism, and without it "transmissions grew" is not
+//!   attributed to the relay.
 //!
-//! Коэффициент = `(tx_on − tx_ctrl − K) / K`, где `K` — число впрыснутых
-//! кадров, а вычитание `K` снимает сами передачи инжектора. `tx` — число
-//! ПЕРЕДАЧ (`SimReport::tx_by_ctx`; считается один раз на широковещание, а не
-//! на адресата).
+//! Coefficient = `(tx_on − tx_ctrl − K) / K`, where `K` is the number of injected
+//! frames, and subtracting `K` removes the injector's own transmissions. `tx` is the number of
+//! TRANSMISSIONS (`SimReport::tx_by_ctx`; counted once per broadcast, not
+//! per addressee).
 //!
-//! # Ловушка, названная до прогона
+//! # Trap, named before the run
 //!
-//! Дедуп у каждого узла свой и relay-инвариантен, поэтому «в коде есть дедуп»
-//! ничего не доказывает. Различает «дедуп работает» и «шторма нет»
-//! **гистограмма хопов**: у затухающего флуда она обрывается на диаметре
-//! сцены, у петлевой амплификации — ровное плато по всем уровням до
-//! `MAX_HOPS = 128` (так был найден `SIM-FIND-13`: 394 оригинала LR давали
-//! 530 163 ретрансляции).
+//! Dedup is per node and relay-invariant, so "there is dedup in the code"
+//! proves nothing. What distinguishes "dedup works" from "there is no storm"
+//! is **the hop histogram**: for a decaying flood it breaks off at the scene's diameter,
+//! while for loop amplification it is a flat plateau over all levels up to
+//! `MAX_HOPS = 128` (this is how `SIM-FIND-13` was found: 394 originals of LR gave
+//! 530 163 relays).
 //!
-//! ⚠️ **На природном пуле гистограмма нечитаема по построению**: у чужого
-//! кадра байт `hops` замаскирован, то есть равномерно случаен 0..255, и
-//! разброс уровней есть у ВХОДА, а не следствие релея. Поэтому есть второй
-//! пул — `anchored`: те же кадры, у которых счётчик хопов переписан в 0.
-//! Тогда каждый уровень гистограммы — это глубина каскада, и плато читается.
+//! ⚠️ **On the natural pool the histogram is unreadable by construction**: the `hops` byte of a
+//! foreign
+//! frame is masked, i.e. uniformly random 0..255, and
+//! the spread of levels belongs to the INPUT, not to the consequence of relaying. Therefore there
+//! is a second
+//! pool — `anchored`: the same frames whose hop counter is rewritten to 0.
+//! Then each histogram level is the depth of the cascade, and the plateau is readable.
 //!
-//! # Что замерено (2026-08-25, worktree на `8820459`, release)
+//! # What was measured (2026-08-25, worktree at `8820459`, release)
 //!
-//! **Коэффициент растёт с числом transport-узлов линейно и упирается не в
-//! меш, а в счётчик хопов.** Пять кампаний, **354 прогона**, 17 500
-//! построенных кадров соседа, 47 338 впрысков (у каждой пары «точка × seed»
-//! четыре впрыскивающих прогона: `on`/`off` × два пула). Ось развёртки в каждой кампании
-//! ровно одна (`nodes`), остальное закреплено и напечатано в шапке прогона.
+//! **The coefficient grows linearly with the number of transport nodes and runs into not the
+//! mesh but the hop counter.** Five campaigns, **354 runs**, 17 500
+//! built frames of the neighbour, 47 338 injections (each pair "point × seed"
+//! has four injecting runs: `on`/`off` × two pools). The sweep axis in each campaign
+//! is exactly one (`nodes`), the rest is fixed and printed in the run header.
 //!
-//! Колонка `anchored` — кадр с полным бюджетом хопов (верхняя оценка);
-//! `natural` — кадр ровно такой, каким его шлёт сосед (байт `hops`
-//! замаскирован ⇒ половина гаснет на `relay.rs:602`, а у прошедших бюджет в
-//! среднем 64 хопа).
+//! The `anchored` column is a frame with a full hop budget (upper estimate);
+//! `natural` is a frame exactly as the neighbour sends it (the `hops` byte
+//! is masked ⇒ half die at `relay.rs:602`, and those that pass have a budget of
+//! on average 64 hops).
 //!
-//! | сцена | N | natural | anchored |
+//! | scene | N | natural | anchored |
 //! |---|---|---|---|
 //! | ring, loss 0, seeds 1-3, K=286 | 3 / 5 / 8 / 12 / 20 / 30 | 0.73 / 1.22 / 1.94 / 2.90 / 4.71 / 6.84 | **3 / 5 / 8 / 12 / 20 / 30** |
 //! | mesh, loss 0, seeds 1-3, K=298 | 3 / 5 / 8 / 12 / 20 | 0.67 / 1.11 / 1.78 / 2.66 / 4.44 | **3 / 5 / 8 / 12 / 20** |
@@ -67,62 +70,64 @@
 //! | ring, loss 0, seed 1, K=108 | 50 / 100 / 300 | 6.67 / 12.02 / 18.02 | **50 / 100 / 255** |
 //! | ring, **loss 0.1**, seeds 1-5, K=263 | 20 | 2.49 [2.38..2.66] | **12.98 [12.27..13.09]** |
 //!
-//! Форма: `anchored = N` ровно (в `line` — `N − 1`: релей листа зовёт
-//! `broadcast_except` с единственным соседом-источником, адресатов ноль, и
-//! передачи не происходит). Насыщение найдено: при `N = 300` в кольце
-//! диаметр 150 больше бюджета, и коэффициент встаёт на **255 = 2·MAX_HOPS − 1**
-//! — то есть предел ставит счётчик хопов, а не размер меша.
+//! Shape: `anchored = N` exactly (in `line`: `N − 1`: the leaf's relay calls
+//! `broadcast_except` with the single source neighbour, zero addressees, and
+//! no transmission occurs). Saturation found: at `N = 300` in a ring
+//! the diameter 150 is above the budget, and the coefficient settles at **255 = 2·MAX_HOPS − 1**
+//! — that is, the limit is set by the hop counter, not by the size of the mesh.
 //!
-//! Ось seed'ов на канале без потерь **мертва по построению** (единственный
-//! поток случайности `SimNet` — потери/дубли/reorder): три seed'а дают три
-//! одинаковых до сотой прогона. Она оживает при `--loss 0.1`, и там разброс
-//! ±3% при падении коэффициента 20.00 → 12.98.
+//! The seed axis on a lossless channel is **dead by construction** (the single
+//! randomness stream of `SimNet` — loss/duplicates/reorder): three seeds give three
+//! identical ones to the hundredth of a run. It revives at `--loss 0.1`, and there the spread
+//! ±3% with the coefficient falling 20.00 → 12.98.
 //!
-//! ## Дедуп держит — и это наблюдение, а не чтение кода
+//! ## Dedup holds — and this is an observation, not code reading
 //!
-//! Гистограмма `anchored` обрывается **на диаметре сцены**, а не на 128:
-//! `line` даёт ровно `N` уровней с постоянным счётом 417 на каждом, `ring
-//! N=20` — уровни 0..11, `ring N=30` — 0..16, `mesh` — 0..2 при любом `N`.
-//! Плато по всем 128 уровням появляется ровно в одном месте — `ring N=300`
-//! (уровни 0..128), где диаметр сам больше бюджета. Второе, независимое
-//! наблюдение того же: сумма передач равна `N` **точно**, а не «около» —
-//! узел, отрелеивший копию дважды, дал бы больше.
+//! The `anchored` histogram breaks off **at the scene's diameter**, not at 128:
+//! `line` gives exactly `N` levels with a constant count of 417 on each, `ring
+//! N=20` — levels 0..11, `ring N=30` — 0..16, `mesh` — 0..2 for any `N`.
+//! The plateau over all 128 levels appears in exactly one place — `ring N=300`
+//! (levels 0..128), where the diameter itself exceeds the budget. A second, independent
+//! observation of the same thing: the sum of transmissions equals `N` **exactly**, not "about" —
+//! a node that relayed a copy twice would give more.
 //!
-//! ## Справка об исполнении
+//! ## Proof of execution
 //!
-//! * контрфакт `transport.mode = Off` дал `relay = 0` во **всех 118** чтениях
-//!   (59 троек «точка × seed» × 2 пула) — рост передач приписан релею, а не
-//!   впрыску как таковому;
-//! * `tx_ctrl` по НЕ-announce срезу равен **0** во всех прогонах: весь
-//!   не-announce эфир руки `on` порождён впрыском, вычитать нечего;
-//! * каждый впрыск утверждает, что доехал: `assert_eq!(n, 1)` на возврате
-//!   `broadcast` и `assert_eq!(injected, K)` на выходе руки;
-//! * доля разбора воспроизведена независимо от замера №2: **7.15% / 7.45% /
-//!   7.17% / 6.58% / 7.20%** против прежних 6.93% / 7.15% / 7.55%;
-//! * доля кадров соседа, которые узел РЕЛЕИТ (`relayable / built`):
-//!   70/4000 = 1.75%, 68/4000 = 1.70%, 71/4000 = 1.78% — против 1.54%,
-//!   снятых замером №2 на настоящем сокете.
+//! * the counterfactual `transport.mode = Off` gave `relay = 0` in **all 118** readings
+//!   (59 triples "point × seed" × 2 pools): the growth of transmissions is attributed to the relay,
+//!   not to
+//!   the injection as such;
+//! * `tx_ctrl` on the non-announce slice is **0** in all runs: the whole
+//!   non-announce air of the `on` arm is generated by the injection, nothing to subtract;
+//! * each injection asserts that it arrived: `assert_eq!(n, 1)` on the return of
+//!   `broadcast` and `assert_eq!(injected, K)` on the exit of the arm;
+//! * the parse share is reproduced independently of measurement №2: **7.15% / 7.45% /
+//!   7.17% / 6.58% / 7.20%** against the earlier 6.93% / 7.15% / 7.55%;
+//! * the share of the neighbour's frames that the node RELAYS (`relayable / built`):
+//!   70/4000 = 1.75%, 68/4000 = 1.70%, 71/4000 = 1.78% — against 1.54%,
+//!   measured by measurement №2 on a real socket.
 //!
-//! ## Чего числа НЕ говорят
+//! ## What the numbers do NOT say
 //!
-//! Это счёт ПЕРЕДАЧ, а не эфирного времени: сцена идёт без
-//! [`min_sim::MediumModel`], то есть без общей среды, очереди передатчика и
-//! коллизий. Вопрос «во что это обходится в эфире» здесь не задан и на этих
-//! числах не отвечается.
+//! This is a count of TRANSMISSIONS, not of air time: the scene runs without
+//! [`min_sim::MediumModel`], i.e. without a shared medium, transmitter queue and
+//! collisions. The question "what does this cost on the air" is not asked here and is not answered
+//! by these
+//! numbers.
 //!
-//! # Запуск
+//! # Run
 //!
 //! ```text
 //! cargo run -p min-sim --release --example ifac_amplification -- \
 //!     --topology ring --nodes 3,5,8,12,20 --seeds 1,2,3 --built 4000
 //! ```
 //!
-//! Ось развёртки ровно одна (`--nodes`); топология, seed-набор и пул кадров
-//! закреплены и печатаются в шапке прогона.
+//! The sweep axis is exactly one (`--nodes`); the topology, seed set and frame pool
+//! are fixed and printed in the run header.
 
-// Печать в stdout — НАЗНАЧЕНИЕ файла (замерный стенд), а не отладочный след.
-// Правило «в библиотеке только tracing» (workspace-линт `print_stdout`) к нему
-// не относится, поэтому снято адресно, а не глобально — тем же приёмом, что в
+// Printing to stdout is the PURPOSE of the file (measurement bench), not a debug trace.
+// The rule "only tracing in a library" (workspace lint `print_stdout`) does not
+// apply to it, so it is lifted per-file rather than globally, by the same device as in
 // `min-node/src/stamp.rs:186`.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
@@ -138,28 +143,28 @@ use min_transport::ifac::{apply_inbound, apply_outbound, IfacContext};
 use min_transport::tcp_client::try_parse_packet;
 use min_transport::{IncomingPacket, Transport};
 
-/// Параметры чужого IFAC-сегмента — те же, что у замера №2, чтобы доля
-/// разбора была сопоставима с уже снятыми 6.93% / 7.15% / 7.55%.
+/// Parameters of the foreign IFAC segment: the same as measurement №2, so the parse share
+/// is comparable with the already recorded 6.93% / 7.15% / 7.55%.
 const IFAC_NETWORK: &str = "alpha";
 const IFAC_PASSPHRASE: &str = "pw";
 const IFAC_SIZE_BYTES: usize = 16;
 
-/// `relay.rs:37` — гейт, на котором гаснет половина чужих кадров (байт `hops`
-/// замаскирован ⇒ равномерен 0..255).
+/// `relay.rs:37`: the gate on which half of the foreign frames die (the `hops` byte
+/// is masked ⇒ uniform 0..255).
 const MAX_HOPS: u8 = 128;
 
-/// Виртуальное время до впрыска: узлы успевают подняться и обменяться
-/// стартовыми визитками, поэтому впрыск не смешивается с загрузкой сцены.
+/// Virtual time before the injection: the nodes have time to come up and exchange
+/// start-up business cards, so the injection is not mixed with the scene's load.
 const SETTLE_MS: u64 = 5_000;
 
-/// Виртуальное окно после впрыска. Флуд отрабатывает за единицы секунд; окно
-/// берётся с запасом, чтобы «коэффициент мал» не означало «прогон закончился
-/// раньше меша».
+/// Virtual window after the injection. The flood finishes in units of seconds; the window
+/// is taken with a margin, so that "the coefficient is small" does not mean "the run ended
+/// before the mesh did".
 const DRAIN_MS: u64 = 120_000;
 
-// ------------------------------------------------------------------- пул
+// ------------------------------------------------------------------- pool
 
-/// Кадр соседа С сегментом, уже прошедший `apply_outbound`.
+/// A neighbour's frame WITH a segment, already passed through `apply_outbound`.
 fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"])
@@ -168,9 +173,9 @@ fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     apply_outbound(Some(tx_ifac), &raw).into_owned()
 }
 
-/// Пул сырых байт тех кадров, которые узел БЕЗ сегмента разберёт как пакет.
-/// Строится ОДИН раз на прогон и переиспользуется всеми точками и всеми
-/// руками: сцена замера обязана быть одна.
+/// Pool of raw bytes of those frames that a node WITHOUT a segment will parse as a packet.
+/// Built ONCE per run and reused by all points and all
+/// arms: the measurement scene must be one.
 fn parsable_foreign_frames(built: usize) -> Vec<Vec<u8>> {
     let theirs = IfacContext::new(Some(IFAC_NETWORK), Some(IFAC_PASSPHRASE), IFAC_SIZE_BYTES);
     let mut out = Vec::new();
@@ -184,13 +189,13 @@ fn parsable_foreign_frames(built: usize) -> Vec<Vec<u8>> {
     out
 }
 
-/// Пул «с закреплённым хопом»: те кадры природного пула, что разобрались как
-/// `Data` с адресацией на destination, со счётчиком хопов, переписанным в 0.
+/// Pool "with a pinned hop": those frames of the natural pool that parsed as
+/// `Data` addressed to a destination, with the hop counter rewritten to 0.
 ///
-/// Зачем: у природного кадра `hops` равномерно случаен, поэтому уровни
-/// гистограммы принадлежат ВХОДУ, а не каскаду. С закреплённым нулём каждый
-/// уровень — глубина ретрансляции, и «плато до 128» становится читаемым.
-/// Заодно это верхняя оценка коэффициента: бюджет хопов полный.
+/// Why: in a natural frame `hops` is uniformly random, so the histogram levels
+/// belong to the INPUT, not the cascade. With the zero pinned, each
+/// level is the relay depth, and "the plateau up to 128" becomes readable.
+/// At the same time this is an upper estimate of the coefficient: the hop budget is full.
 fn anchored_frames(raws: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for raw in raws {
@@ -205,11 +210,11 @@ fn anchored_frames(raws: &[Vec<u8>]) -> Vec<Vec<u8>> {
     out
 }
 
-/// Состав пула — счётчик рассмотренного, без которого коэффициент не
-/// раскладывается. Второе значение — сколько кадров вообще имеют шанс уйти
-/// широковещанием: `Data target=Single` / `PathRequest` / `LinkRequest` с
-/// `hops < MAX_HOPS` (announce гаснет на `verify`, `Data target=Link` без
-/// проложенного пути дропается, `Proof`/`LinkProof` идут обратным путём).
+/// Pool composition: a count of what was considered, without which the coefficient does not
+/// decompose. The second value: how many frames have any chance of going out
+/// by broadcast: `Data target=Single` / `PathRequest` / `LinkRequest` with
+/// `hops < MAX_HOPS` (announce dies at `verify`, `Data target=Link` without a
+/// laid path is dropped, `Proof`/`LinkProof` go back the reverse way).
 fn classify_pool(raws: &[Vec<u8>]) -> (BTreeMap<&'static str, usize>, usize) {
     let mut m: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut relayable = 0usize;
@@ -255,19 +260,19 @@ fn classify_pool(raws: &[Vec<u8>]) -> (BTreeMap<&'static str, usize>, usize) {
     (m, relayable)
 }
 
-// -------------------------------------------------------------------- рука
+// -------------------------------------------------------------------- arm
 
 struct ArmOutcome {
-    /// Все передачи прогона (`SimReport::tx_by_ctx`, сумма).
+    /// All transmissions of the run (`SimReport::tx_by_ctx`, sum).
     tx_total: u64,
-    /// Из них НЕ-announce: у впрыснутого announce релея не бывает (гаснет на
-    /// `verify`), поэтому этот срез отделяет размножение от фона визиток.
+    /// Of these, NON-announce: an injected announce is never relayed (it dies at
+    /// `verify`), so this slice separates the multiplication from the business-card background.
     tx_non_announce: u64,
-    /// Гистограмма `hops → приёмов` по НЕ-announce классам.
+    /// Histogram `hops → receptions` over NON-announce classes.
     hops_hist: BTreeMap<u8, u64>,
-    /// Сколько кадров впрыснуто этой рукой (0 у контроля).
+    /// How many frames were injected by this arm (0 for the control).
     injected: usize,
-    /// Из них НЕ-announce — вычитается из `tx_non_announce` вместе с фоном.
+    /// Of these, NON-announce: subtracted from `tx_non_announce` together with the background.
     injected_non_announce: usize,
 }
 
@@ -285,26 +290,27 @@ async fn run_arm(
     loss_p: f64,
 ) -> anyhow::Result<ArmOutcome> {
     let link = LinkModel {
-        // Ненулевая задержка: при нулевой весь каскад схлопывается в один
-        // виртуальный миг, и зазор `SAME_HOPS_RELAY_GAP` (500 мс) перестаёт
-        // различать уровни хопов — прибор терял бы ровно ту ось, ради которой
-        // написан.
+        // A non-zero delay: at zero the whole cascade collapses into one
+        // virtual instant, and the gap `SAME_HOPS_RELAY_GAP` (500 ms) stops
+        // distinguishing hop levels — the instrument would lose exactly the axis it was written
+        // for.
         latency_ms: 5,
-        // `--loss 0`: ось seed'ов почти не двигается — сидированный поток
-        // `SimNet` расходуется на потери/дубли/reorder, и на нуле потерь
-        // первые два розыгрыша ничего не решают.
-        // ⚠️ **`SIM-LOSS-FREE-RUNS-ARE-NOT-IDENTICAL`: «три побайтово
-        // одинаковых прогона» — снято, было ложью.** Замер 2026-08-31 на
-        // loss-free сцене дал два разных `transport.bytes_on_wire` из девяти
-        // прогонов (разброс 0.99%) — остаточная недетерминированность живёт в
-        // `OsRng` крипто-пути и порядке итерации `HashMap` (`SIM-DET-RNG`), а
-        // не в `SimNet`-RNG. Вывод ЭТОГО замера при этом устоял: эффекты ifac
-        // (контрфакт `off` 3/5/8/12/20 против `on` 0.73/1.22/1.94) на два
-        // порядка больше 1%-го дрожания — ложна была заявленная опора, а не
-        // результат.
-        // ⚠️ **`SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: «единственный
-        // поток случайности» неполон** — тот же `StdRng` кормит и CSMA-backoff
-        // модели среды (`net.rs`, `carrier_sense`), когда сцена её включает.
+        // `--loss 0`: the seed axis barely moves: the seeded stream
+        // of `SimNet` is spent on loss/duplicates/reorder, and at zero loss
+        // the first two draws decide nothing.
+        // ⚠️ **`SIM-LOSS-FREE-RUNS-ARE-NOT-IDENTICAL`: "three byte-identical
+        // runs" — withdrawn, it was false.** Measurement 2026-08-31 on a
+        // loss-free scene gave two different `transport.bytes_on_wire` out of nine
+        // runs (spread 0.99%): the residual non-determinism lives in
+        // the `OsRng` crypto path and the `HashMap` iteration order (`SIM-DET-RNG`), and
+        // not in the `SimNet` RNG. The conclusion of THIS measurement nevertheless held: the
+        // ifac effects
+        // (counterfactual `off` 3/5/8/12/20 against `on` 0.73/1.22/1.94) are two
+        // orders of magnitude larger than the 1% jitter: the declared support was false, not the
+        // result.
+        // ⚠️ **`SIM-SHARES-ONE-RNG-STREAM-ACROSS-MECHANISMS`: "the single
+        // randomness stream" is incomplete** — the same `StdRng` also feeds the CSMA backoff
+        // of the medium model (`net.rs`, `carrier_sense`), when the scene enables it.
         loss: min_sim::LossModel::Uniform { p: loss_p },
         ..LinkModel::ideal()
     };
@@ -322,9 +328,9 @@ async fn run_arm(
         config_fn: &|_id| {
             let mut config = Config::default();
             config.transport.mode = mode;
-            // Периодическая визитка не должна попасть в окно замера: её фон
-            // иначе смешивается с впрыском. Стартовую визитку узел шлёт всё
-            // равно, и она есть во ВСЕХ руках.
+            // A periodic business card must not fall into the measurement window: its background
+            // otherwise mixes with the injection. The node sends the start-up card anyway,
+            // and it is present in ALL arms.
             config.announce.self_interval_secs = 86_400;
             config
         },
@@ -333,15 +339,15 @@ async fn run_arm(
     let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
     run.set_trace(trace_tx);
 
-    // Дать сцене подняться ДО впрыска.
+    // Let the scene come up BEFORE the injection.
     tokio::time::sleep(Duration::from_millis(SETTLE_MS)).await;
 
     let mut injected = 0usize;
     let mut injected_non_announce = 0usize;
     if inject {
-        // Сосед с чужим сегментом: узел SimNet без `node_loop`, подключённый
-        // только к узлу 0. Он ничего не принимает (узел 0 релеит
-        // `broadcast_except(from)`), только шлёт.
+        // The neighbour with a foreign segment: a SimNet node without `node_loop`, connected
+        // only to node 0. It accepts nothing (node 0 relays
+        // `broadcast_except(from)`), it only sends.
         let (injector, iface) = run.net.add_node();
         run.net.connect(injector, NodeId(0), link);
         for raw in frames {
@@ -389,7 +395,7 @@ async fn run_arm(
     })
 }
 
-// -------------------------------------------------------------------- вывод
+// -------------------------------------------------------------------- output
 
 fn topology_of(name: &str) -> Topology {
     match name {
@@ -478,9 +484,9 @@ fn campaign(
                 loss_p,
             ))?;
 
-            // Считаем по НЕ-announce срезу: фон стартовых визиток и
-            // впрыснутые announce'ы (которые релей всё равно не берёт) из
-            // числителя уходят целиком, а не «примерно».
+            // We count on the NON-announce slice: the start-up business-card background and
+            // the injected announces (which the relay does not take in any case) are removed
+            // from the numerator entirely, not "roughly".
             let relay_on = on.tx_non_announce as i64
                 - ctrl.tx_non_announce as i64
                 - on.injected_non_announce as i64;

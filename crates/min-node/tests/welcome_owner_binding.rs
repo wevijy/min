@@ -66,7 +66,7 @@ const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 /// openmls 0.9 dropped X-Wing from the default leaf capabilities, the same
 /// 2 B per leaf: 10 B in all again.
 ///
-/// TASK-170 step 6д: the scene seals under a pair, as the send path has since
+/// TASK-170 step 6d: the scene seals under a pair, as the send path has since
 /// step 5: the pair hint adds 8 B (2385 → 2393).
 ///
 /// TASK-234: the burst names its Welcome forwarders, 3 addresses of 24 B in
@@ -651,8 +651,8 @@ fn fabricated_group_for_carol() -> (Node, Node, Vec<u8>, Vec<u8>) {
 async fn a_pinned_newcomer_refuses_a_group_whose_binding_names_someone_else() {
     let alice = Node::new();
     let (mallory, mut carol, gid, wire) = fabricated_group_for_carol();
-    // Пин на Alice со всем, что несёт её QR. `gid` берём Mallory'ев нарочно:
-    // тогда отказ ниже ставит ровно binding, а не расхождение group_id.
+    // Pin on Alice with everything the QR of Alice carries. `gid` is taken as Mallory's on purpose:
+    // then the refusal below sets exactly the binding, not a group_id mismatch.
     carol.reg.expect_welcome_owner(
         alice.dest(),
         alice.public().sign_pub_bytes(),

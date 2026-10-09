@@ -1,43 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SIM-GROUP-SCENE`: группа в симуляторе — есть ли она вообще, и чего стоит.
+//! `SIM-GROUP-SCENE`: a group in the simulator: whether it exists at all, and what it costs.
 //!
-//! **Что было.** До 2026-08-23 симулятор не умел группы как класс, и в отчётах
-//! это выглядело нулём по `kp_req` / `kp_resp` / `Welcome` — то есть
-//! неотличимо от «проблемы нет». Причина оказалась не там, где её искали:
-//! команды в узле были всегда (`CreateGroup`, `SendGroupMessage`), не хватало
-//! ровно двух действий расписания. Они добавлены (`group_create`,
-//! `group_send`), сцена — `scenarios/group_air_cost.toml`.
+//! **What it was.** Before 2026-08-23 the simulator could not handle groups as a class, and in the
+//! reports
+//! this looked like zero for `kp_req` / `kp_resp` / `Welcome`, that is,
+//! indistinguishable from "no problem". The cause turned out to be elsewhere than where it was
+//! sought:
+//! the commands in the node were always there (`CreateGroup`, `SendGroupMessage`), what was missing
+//! was
+//! exactly two schedule actions. They were added (`group_create`,
+//! `group_send`), the scene is `scenarios/group_air_cost.toml`.
 //!
-//! **Прибор — события, а не классы пакетов.** Групповой трафик целиком едет
-//! как LXMF, отдельного класса у него нет, поэтому «исполнился ли механизм»
-//! спрашивается у `NodeEvent`: `GroupCreated` эмитится и создателем, и
-//! **вступившим по Welcome'у** (`node.rs:666,804`), значит его счёт — это
-//! «сколько узлов реально имеют группу».
+//! **The instrument is events, not packet classes.** Group traffic travels entirely
+//! as LXMF, it has no separate class, so "did the mechanism run" is asked of
+//! `NodeEvent`: `GroupCreated` is emitted both by the creator and by
+//! **a node that joined via Welcome** (`node.rs:666,804`), so its count is
+//! "how many nodes really have the group".
 //!
-//! # Замер 2026-08-23, две руки по 5 seed'ов
+//! # Measurement 2026-08-23, two arms of 5 seeds each
 //!
-//! Четверо в полном меше, владелец 0 зовёт 1/2/3 на 40-й секунде, три
-//! сообщения на 90/120/150-й. Ожидание при полном успехе: `created = 4`
-//! (владелец + трое), `messages = 9` (три сообщения × трое).
+//! Four in a full mesh: owner 0 invites 1/2/3 at second 40, three
+//! messages at seconds 90/120/150. Expected under full success: `created = 4`
+//! (owner + three), `messages = 9` (three messages × three).
 //!
-//! | рука | `created` | вступили | `messages` из 9 |
+//! | arm | `created` | joined | `messages` of 9 |
 //! |---|---|---|---|
-//! | `tcp_lan`, без `[medium]` | **4 / 4 / 4 / 4 / 4** | 3 из 3 всегда | **9 / 9 / 9 / 9 / 9** |
-//! | `ble` + `[medium] ble`    | 3 / 4 / 3 / 4 / 3 | 2-3 из 3 | 3 / 6 / 3 / 6 / 4 |
+//! | `tcp_lan`, no `[medium]` | **4 / 4 / 4 / 4 / 4** | 3 of 3 always | **9 / 9 / 9 / 9 / 9** |
+//! | `ble` + `[medium] ble`    | 3 / 4 / 3 / 4 / 3 | 2-3 of 3 | 3 / 6 / 3 / 6 / 4 |
 //!
-//! **Что этим доказано.** Механизм группы исправен: на линке без потерь он
-//! даёт 100% на всех пяти seed'ах. Теряет носитель — на BLE-классе линка
-//! доезжает **треть-две трети** групповых сообщений, а вступает не всякий
-//! приглашённый. Это входное число для решения по
-//! `GROUP-META-SIZE-CLASS-VISIBLE`: там цена альтернативы (Resource-over-Link,
-//! «14× пакетов») считалась расчётом на сцене, которой не существовало.
+//! **What this proves.** The group mechanism is sound: on a lossless link it
+//! gives 100% on all five seeds. What loses is the medium: on the BLE-class link
+//! **a third to two thirds** of group messages arrive, and not every
+//! invitee joins. This is the input number for the decision on
+//! `GROUP-META-SIZE-CLASS-VISIBLE`: there the cost of the alternative (Resource-over-Link,
+//! "14× packets") was computed by calculation on a scene that did not exist.
 //!
-//! **Находка, видимая пользователю (`GROUP-ADD-MEANS-QUEUED-NOT-JOINED`).**
-//! `members_added = 3` на **каждом** seed'е обеих рук — включая те, где
-//! реально вступил один. Событие эмитится сразу после того, как владелец
-//! добавил члена в СВОЁ дерево и поставил Welcome в очередь повторов
-//! (`node.rs:1100-1131`), то есть означает «поставлено в очередь», а не
-//! «человек в группе». В интерфейсе это читается как «участников: 4».
+//! **Finding visible to the user (`GROUP-ADD-MEANS-QUEUED-NOT-JOINED`).**
+//! `members_added = 3` on **every** seed of both arms, including those where
+//! really only one joined. The event is emitted right after the owner
+//! adds a member to ITS OWN tree and enqueues the Welcome for retries
+//! (`node.rs:1100-1131`), so it means "enqueued", not
+//! "a person in the group". In the interface this reads as "members: 4".
 
 use min_node::config::Config;
 use min_node::NodeEvent;
@@ -46,23 +49,23 @@ use std::time::Duration;
 
 const SCENARIO: &str = include_str!("../scenarios/group_air_cost.toml");
 
-/// Что сцена показала про группу.
+/// What the scene showed about the group.
 #[derive(Default, Debug)]
 struct GroupOutcome {
-    /// Узлов, у которых группа реально появилась (создатель + вступившие).
+    /// Nodes on which the group really appeared (creator + those who joined).
     created: u32,
-    /// Сколько раз владелец сказал «член добавлен» — см. шапку.
+    /// How many times the owner said "member added": see the header.
     members_added: u32,
     invite_failed: u32,
     messages_received: u32,
-    /// (узел, виртуальное время приёма) — чтобы видеть, КТО не получил.
+    /// (node, virtual receipt time): to see WHO did not receive.
     received_by: Vec<(u32, u64)>,
-    /// (узел, epoch) применённых Commit'ов.
+    /// (node, epoch) of applied Commits.
     commits: Vec<(u32, u64)>,
 }
 
-/// Сцена на быстром линке без общей среды: линк и `[medium]` — ровно два
-/// изменённых предмета, всё остальное то же самое.
+/// A scene on a fast link without a shared medium: the link and `[medium]` are exactly two
+/// changed items, everything else the same.
 fn lan_variant() -> String {
     SCENARIO
         .replace("[link]\npreset = \"ble\"", "[link]\npreset = \"tcp_lan\"")
@@ -113,20 +116,20 @@ fn run_scene_on(seed: u64, scenario_toml: &str) -> GroupOutcome {
     })
 }
 
-/// Гейт механизма: на линке без потерь группа обязана сойтись целиком.
+/// Mechanism gate: on a lossless link the group must converge entirely.
 ///
-/// Числа здесь — не «типично», а **инвариант**: терять на `tcp_lan` нечему.
-/// Если этот тест покраснеет, сломан сам групповой путь (kp-обмен, Welcome,
-/// Commit или fan-out), и искать надо там, а не в носителе.
+/// The numbers here are not "typical" but an **invariant**: there is nothing to lose on `tcp_lan`.
+/// If this test goes red, the group path itself is broken (kp exchange, Welcome,
+/// Commit or fan-out), and the search must be there, not in the medium.
 #[test]
 fn on_a_lossless_link_the_whole_group_converges() {
     let lan = lan_variant();
-    // Два seed'а, а не пять: сцена дорогая (четыре узла с MLS-знакомством на
-    // 180 виртуальных секунд), а cargo гоняет тест-бинари параллельно — то
-    // есть каждый лишний прогон здесь утяжеляет станок соседним гейтам,
-    // которые нагрузочно-зависимы по замеру (`QUEUE_DROPS_CEILING`).
-    // Инвариант «на линке без потерь сходится целиком» не требует выборки:
-    // терять там нечему, и один контрпример уже опровергает.
+    // Two seeds, not five: the scene is expensive (four nodes with MLS acquaintance on
+    // 180 virtual seconds), and cargo runs test binaries in parallel: so
+    // every extra run here burdens the rig for neighbouring gates
+    // that are load-dependent by measurement (`QUEUE_DROPS_CEILING`).
+    // The invariant "on a lossless link it converges entirely" needs no sampling:
+    // there is nothing to lose there, and a single counterexample already refutes it.
     for seed in 1..=2 {
         let out = run_scene_on(seed, &lan);
         assert_eq!(
@@ -145,53 +148,54 @@ fn on_a_lossless_link_the_whole_group_converges() {
     }
 }
 
-/// Сколько раз сцена на BLE получает право показать хоть одно вступление.
+/// How many times the scene on BLE is entitled to show at least one joining.
 ///
-/// `SIM-BLE-GROUP-SCENE-FAILS-UNDER-LOAD`: «ни один приглашённый не вступил»
-/// на исправном механизме — не редкость, а исход одного прогона с частотой
-/// около 5%, и от нагрузки машины он НЕ зависит. Замер 2026-09-13, seed 1,
-/// прежнее одиночное утверждение: 14 красных из 280 прогонов без нагрузки и
-/// 1 из 88 под 4-8-кратной переподпиской двух ядер.
+/// `SIM-BLE-GROUP-SCENE-FAILS-UNDER-LOAD`: "not one invitee joined"
+/// on a sound mechanism is not rare, but the outcome of one run at a frequency
+/// of about 5%, and it does NOT depend on machine load. Measurement 2026-09-13, seed 1,
+/// the prior single assertion: 14 red out of 280 runs without load, and
+/// 1 of 88 under 4-8-fold oversubscription of two cores.
 ///
-/// Механизм — лотерея эфира, а не часы. Welcome едет нарезкой из 19-23
-/// пакетов, каждый теряется по-фрагментно (`p_frag = 0.02`), и по логам 80
-/// прогонов вступлением кончились 116 из 295 Welcome'ов, ушедших с
-/// передатчика целиком. Очередь передатчика (32 кадра) срезает хвост залпа,
-/// когда тот же пакет уходит всем членам разом, а до конца сцены помещается
-/// ровно один тик повторов (120-я секунда). Контрфакты на одном бинаре: без
-/// потерь эфира (`loss_p = 0`) — 0 красных из 120; без среза очереди
-/// (`queue_depth = 4096`) — 3 из 60, то есть срез сдвигает `created` вниз, но
-/// красного не делает; без обоих — 0 из 60 и `created = 4` в 57 прогонах.
+/// The mechanism is a lottery of the air, not a clock. Welcome travels as a slice of 19-23
+/// packets, each lost per-fragment (`p_frag = 0.02`), and from the logs of 80
+/// runs, joining ended 116 of 295 Welcomes that left
+/// the transmitter whole. The transmitter queue (32 frames) cuts the tail of the burst,
+/// when the same packet goes to all members at once, and only one retry tick fits
+/// before the end of the scene (second 120). Counterfactuals on one binary: without
+/// air loss (`loss_p = 0`): 0 red of 120; without the queue cut
+/// (`queue_depth = 4096`): 3 of 60, i.e. the cut shifts `created` down, but
+/// does not make it red; without both: 0 of 60, and `created = 4` in 57 runs.
 ///
-/// Порядок `HashMap` и `OsRng` у каждого прогона свои (`SIM-DET-RNG`); если
-/// прогоны при этом независимы, три пустых подряд на исправном механизме —
-/// около 0.05³ ≈ 1.3·10⁻⁴, а сломанный путь Welcome краснеет при любом числе
-/// попыток. Проба прекращается на первом вступлении: в ~95% случаев тест
-/// стоит, как раньше, один прогон.
+/// The `HashMap` order and `OsRng` of each run are their own (`SIM-DET-RNG`); if the
+/// runs are independent, three empty in a row on a sound mechanism are
+/// about 0.05³ ≈ 1.3·10⁻⁴, while a broken Welcome path goes red at any number of
+/// attempts. The probe stops at the first joining: in ~95% of cases the test
+/// costs as before, one run.
 const BLE_JOIN_ATTEMPTS: usize = 3;
 
-/// Сцена на BLE — **замер, а не гейт**: числа гуляют по seed'ам и по
-/// прогонам (`SIM-DET-RNG`), поэтому утверждается только то, что механизмы
-/// вообще исполняются. Величины — в шапке файла.
+/// The scene on BLE is **a measurement, not a gate**: the numbers wander across seeds and
+/// runs (`SIM-DET-RNG`), so only what the mechanisms do at all is asserted:
+/// the mechanisms are executed at all. The quantities are in the file header.
 #[test]
 fn on_ble_the_group_mechanisms_execute_at_all() {
     let mut outcomes = Vec::with_capacity(BLE_JOIN_ATTEMPTS);
     for _ in 0..BLE_JOIN_ATTEMPTS {
         let out = run_scene_on(1, SCENARIO);
-        // `GROUP-MEMBERS-ADDED-ASSERT-IS-INVARIANT`: это НЕ показатель успеха
-        // приглашения, и прежняя формулировка («владелец не досчитался
-        // приглашённых») читалась ровно так — то есть обещала различать руки,
-        // которых не различает. Замер: `members_added = 3` на КАЖДОМ seed'е
-        // обеих рук, включая те, где реально вступил один. Причина названа в
-        // шапке (`GROUP-ADD-MEANS-QUEUED-NOT-JOINED`): событие эмитится, когда
-        // владелец добавил члена в своё дерево и поставил Welcome в очередь
-        // повторов.
+        // `GROUP-MEMBERS-ADDED-ASSERT-IS-INVARIANT`: this is NOT a measure of invitation
+        // success,
+        // and the former wording ("the owner undercounted"
+        // invitees") read exactly that way, i.e. promised to tell the arms apart,
+        // which it does not distinguish. Measurement: `members_added = 3` on EVERY seed
+        // of both arms, including those where really one joined. The cause is named in
+        // the header (`GROUP-ADD-MEANS-QUEUED-NOT-JOINED`): the event is emitted when
+        // the owner added the member to its tree and enqueued the Welcome for
+        // retries.
         //
-        // Утверждение оставлено ровно как трипвайр этой семантики: если
-        // однажды событие начнёт означать «человек в группе», на BLE оно
-        // упадёт ниже трёх, и красный тест обязан читаться как «сменилось
-        // значение события», а не «сеть стала терять». Инвариант, поэтому
-        // проверяется в КАЖДОЙ попытке, а не только в последней.
+        // The assertion is kept exactly as a tripwire of this semantics: if
+        // the event one day starts to mean "a person in the group", on BLE it
+        // will fall below three, and the red test must read as "the event's"
+        // value changed", not "the network started losing". An invariant, so
+        // it is checked in EVERY attempt, not only in the last one.
         assert_eq!(
             out.members_added, 3,
             "число GroupMemberAdded ушло от инварианта «сколько Welcome'ов \

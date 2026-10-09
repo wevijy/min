@@ -1,142 +1,144 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-META-RESOURCE-FANOUT-UNMEASURED`: сколько кадров стоит групповая
-//! мета Resource'ом против нарезки — на сцене из ШЕСТИ, а не на одном грузе.
+//! `GROUP-META-RESOURCE-FANOUT-UNMEASURED`: how many frames a group's
+//! metadata costs as a Resource vs. chunking, on a scene of SIX, not on one payload.
 //!
-//! # Вопрос
+//! # Question
 //!
-//! `ROADMAP.md` v0.1 п.3 говорит: «Moving group metadata onto
+//! `ROADMAP.md` v0.1 item 3 says: "Moving group metadata onto
 //! Resource-over-Link costs roughly 14× the packets for a six-member group —
-//! a calculation, never a measurement». Число «14×» пришло из снятой
-//! `SIM-GROUP-SCENE` и не проверялось ни разу. Замер части 2
-//! (`e622a90`) ему противоречит: на ОДНОМ грузе (signed-wire 3148 Б) Resource
-//! дал 9 кадров против 16 у нарезки, то есть дешевле, а не дороже.
+//! a calculation, never a measurement". The "14×" figure came from the withdrawn
+//! `SIM-GROUP-SCENE` and was never checked. The part 2 measurement
+//! (`e622a90`) contradicts it: on ONE payload (signed-wire 3148 B) the Resource
+//! gave 9 frames against 16 for chunking, i.e. cheaper, not dearer.
 //!
-//! # Прибор (существует БЕЗ правок в узле)
+//! # Instrument (exists WITHOUT edits in the node)
 //!
-//! * **Какая рука исполнилась.** У обеих рук свой лог в `node.rs`: Resource —
-//!   `info!` «групповая мета ушла Resource'ом поверх поднятого Link'а»,
-//!   нарезка — `debug!` «групповая мета нарезана» с полем `parts`. Оба
-//!   снимаются подписчиком `tracing`, как в `welcome_relay_cost.rs`. Без них
-//!   ноль по кадрам руки неотличим от «рука ни разу не исполнилась».
-//! * **Сколько кадров ушло в эфир.** `SummaryJson.transport.tx_by_ctx` —
-//!   передачи по механизмам, счёт ОДИН РАЗ НА ПЕРЕДАЧУ (широковещание = 1),
-//!   то есть именно «пакетов», а не «доставок». Нарезка живёт в `Lxmf`
-//!   (`CONTEXT_NONE`), Resource — в `resource_*`.
-//! * **Веер.** Число мета-объектов, отправленных владельцем, считается
-//!   отдельно (счётчик залпа + число вызовов каждой руки), поэтому
-//!   утверждение «веер сокращается» проверяется, а не принимается на веру.
+//! * **Which arm executed.** Both arms have their own log in `node.rs`: Resource —
+//!   `info!` "group metadata went out as a Resource over a raised Link",
+//!   chunking — `debug!` "group metadata chunked" with the `parts` field. Both
+//!   are read by a `tracing` subscriber, as in `welcome_relay_cost.rs`. Without them
+//!   a zero in the arm's frames is indistinguishable from "the arm never executed".
+//! * **How many frames went onto the air.** `SummaryJson.transport.tx_by_ctx` —
+//!   transmissions per mechanism, counted ONCE PER TRANSMISSION (broadcast = 1),
+//!   i.e. exactly "packets", not "deliveries". Chunking lives in `Lxmf`
+//!   (`CONTEXT_NONE`), Resource in `resource_*`.
+//! * **Fan-out.** The number of meta objects sent by the owner is counted
+//!   separately (the burst counter + the number of calls of each arm), so that
+//!   the claim "the fan-out shrinks" is checked, not taken on faith.
 //!
-//! # Пред-регистрация чтения (записана ДО первого прогона)
+//! # Pre-registration of the reading (written BEFORE the first run)
 //!
-//! `K` = кадров на ОДИН мета-объект у Resource-руки, `S` = то же у нарезки.
-//! Отношение `Q = K / S`. Оценка `ROADMAP.md` утверждает `Q ≈ 14`.
+//! `K` = frames per ONE meta object in the Resource arm, `S` = the same for chunking.
+//! Ratio `Q = K / S`. The `ROADMAP.md` estimate claims `Q ≈ 14`.
 //!
-//! 1. **`Q >= 7`** (половина оценки и выше) ⇒ оценка «14×» по порядку
-//!    величины ПОДТВЕРЖДЕНА: Resource действительно кратно дороже, число в
-//!    `ROADMAP.md` можно оставить, уточнив множитель замером.
-//! 2. **`Q <= 2`** ⇒ оценка «14×» ОПРОВЕРГНУТА: разница с 14 не в точности
-//!    множителя, а в знаке утверждения. Число из `ROADMAP.md` подлежит
-//!    снятию, и вместе с ним — довод «Resource слишком дорог».
-//! 3. **`2 < Q < 7`** ⇒ оценка завышена, но направление верное: Resource
-//!    дороже, просто не в 14 раз. Число заменяется измеренным.
-//! 4. **Рука не исполнилась** (счётчик её лога = 0 на всех seed'ах) ⇒ на этой
-//!    сцене отношение НЕ СУЩЕСТВУЕТ, и это не ноль: `Q` без знаменателя или
-//!    без числителя не число. Исход честный и требует назвать, ЧЕГО не хватает
-//!    сцене, чтобы рука исполнилась.
+//! 1. **`Q >= 7`** (half the estimate and above) ⇒ the "14×" estimate by order of
+//!    magnitude is CONFIRMED: Resource is indeed several times dearer, the number in
+//!    `ROADMAP.md` may stay, with the multiplier refined by measurement.
+//! 2. **`Q <= 2`** ⇒ the "14×" estimate is REFUTED: the gap from 14 is not in the precision
+//!    of the multiplier, but in the sign of the claim. The number from `ROADMAP.md` is subject to
+//!    withdrawal, and together with it the argument "Resource is too expensive".
+//! 3. **`2 < Q < 7`** ⇒ the estimate is overstated, but the direction is right: Resource
+//!    is dearer, just not 14 times. The number is replaced by the measured one.
+//! 4. **Arm did not execute** (its log counter = 0 on all seeds) ⇒ on this
+//!    scene the ratio does NOT EXIST, and this is not zero: `Q` without a denominator or
+//!    without a numerator is not a number. The outcome is honest and requires naming WHAT the scene
+//!    lacks
+//!    for the arm to execute.
 //!
-//! Пороги 7 и 2 названы ДО прогона. Они не подбирались под результат: 7 — это
-//! «оценка верна хотя бы вдвое», 2 — «Resource не дороже нарезки более чем
-//! вдвое», между ними — полоса «дороже, но не как обещано».
+//! The thresholds 7 and 2 are named BEFORE the run. They were not tuned to the result: 7 is
+//! "the estimate is right at least by half", 2 is "Resource is not dearer than chunking by more
+//! than
+//! twice", between them is the band "dearer, but not as promised".
 //!
-//! Отдельно пред-регистрируется проверка утверждения о веере: если число
-//! мета-объектов у обеих рук одно и то же (`5` приглашённых × число
-//! мета-объектов на приглашённого), то веер входит в `K` и `S` одинаковым
-//! множителем и в `Q` сокращается. Если числа мета-объектов разойдутся —
-//! утверждение строки бэклога неверно, и это надо сказать.
+//! Separately, the check of the fan-out claim is pre-registered: if the number
+//! of meta objects in both arms is the same (`5` invitees × the number of
+//! meta objects per invitee), then the fan-out enters `K` and `S` by the same
+//! multiplier and cancels in `Q`. If the numbers of meta objects diverge,
+//! the backlog line's claim is wrong, and this must be said.
 //!
-//! # Замер 2026-09-03 (рамка: главное дерево на `4a0d758`, `min-node` и
-//! `min-packet` не правились; три прогона, seed'ы 1..=5 в каждом)
+//! # Measurement 2026-09-03 (frame: main tree at `4a0d758`, `min-node` and
+//! `min-packet` not edited; three runs, seeds 1..=5 in each)
 //!
-//! **Реализовалось чтение 2: оценка «14×» ОПРОВЕРГНУТА.** Не множителем —
-//! знаком: Resource на этой сцене дешевле нарезки, а не дороже.
+//! **Reading 2 materialised: the "14×" estimate is REFUTED.** Not by the multiplier —
+//! by sign: on this scene Resource is cheaper than chunking, not dearer.
 //!
-//! | сцена | `K` (Resource) | `S` (нарезка) | `Q` объект | `Q` байт | `Q` консерв. |
+//! | scene | `K` (Resource) | `S` (chunking) | `Q` object | `Q` bytes | `Q` conservative |
 //! |---|---|---|---|---|---|
-//! | `mesh6-lan`, прогон 1 | 12.48 | 19.58 | 0.637 | 0.578 | 0.801 |
-//! | `mesh6-lan`, прогоны 2 и 3 | 14.29 | 19.58 | 0.730 | 0.676 | 0.792 |
-//! | `mesh6-ble`, прогон 2 | 16.64 | 19.72 | 0.844 | 0.779 | 0.906 |
-//! | `mesh6-ble`, прогон 3 | 14.99 | 19.66 | 0.763 | 0.689 | 0.933 |
+//! | `mesh6-lan`, run 1 | 12.48 | 19.58 | 0.637 | 0.578 | 0.801 |
+//! | `mesh6-lan`, runs 2 and 3 | 14.29 | 19.58 | 0.730 | 0.676 | 0.792 |
+//! | `mesh6-ble`, run 2 | 16.64 | 19.72 | 0.844 | 0.779 | 0.906 |
+//! | `mesh6-ble`, run 3 | 14.99 | 19.66 | 0.763 | 0.689 | 0.933 |
 //!
-//! Худшее из всех восьми чтений — **`Q = 0.933`**, то есть Resource не
-//! дороже нарезки НИ В ОДНОМ. Оценка промахнулась в ~15–24 раза и в другую
-//! сторону.
+//! The worst of all eight readings — **`Q = 0.933`**, i.e. Resource is not
+//! dearer than chunking in ANY. The estimate missed by ~15–24 times and in the other
+//! direction.
 //!
-//! «Консервативно» = те же кадры, делённые на ЗАВЕРШЁННЫЕ передачи
-//! (`ResourceProof`), а не на заведённые: часть Resource'ов до proof'а не
-//! доходит (175 из 190 на `lan`, 191 из 205 на `ble`), и делить на
-//! заведённые значило бы записать руке R в актив недосланные кадры.
+//! "Conservative" = the same frames divided by COMPLETED transfers
+//! (`ResourceProof`), not by started ones: some Resources do not reach the proof
+//! (175 of 190 on `lan`, 191 of 205 on `ble`), and dividing by
+//! started ones would credit arm R with unsent frames as an asset.
 //!
-//! **Механизм различия — два чанка, и оба печатает сам прогон:** нарезка
-//! режет по `GROUP_META_FRAG_CHUNK_BYTES` = **208 Б**, Resource — по
-//! `LINK_MDU` = **414 Б**. Вдвое: каждый фрагмент нарезки — самостоятельное
-//! подписанное и зашифрованное LXMF-сообщение, и 167 Б его накладных
-//! (`GROUP_META_FRAG_LXMF_OVERHEAD`, `node.rs:13688`) платятся НА КАЖДЫЙ
-//! фрагмент, тогда как Resource платит их один раз на передачу. ARQ и
-//! proof (`adv` + `req` + `prf` ≈ 4 кадра на передачу) этого выигрыша не
-//! съедают.
+//! **The mechanism of the difference — two chunks, and the run itself prints both:** chunking
+//! cuts by `GROUP_META_FRAG_CHUNK_BYTES` = **208 B**, Resource by
+//! `LINK_MDU` = **414 B**. Twice: each chunking fragment is an independent
+//! signed and encrypted LXMF message, and 167 B of its overhead
+//! (`GROUP_META_FRAG_LXMF_OVERHEAD`, `node.rs:13688`) are paid ON EACH
+//! fragment, whereas Resource pays them once per transfer. ARQ and
+//! proof (`adv` + `req` + `prf` ≈ 4 frames per transfer) do not eat this gain
+//! away.
 //!
-//! **Утверждение о веере проверено, а не принято на веру, и оно верно.**
-//! Счётчик «пакетов залпа отправлено владельцем» равен **75 на всех четырёх
-//! руках с приглашением** — и холодных, и тёплых (15 на seed = 3 залпа × 5
-//! приглашённых; у `control-nogroup` приглашения нет, там 0). Веер один и тот
-//! же в обеих руках. Причина структурная и видна в коде: выбор R-или-S стоит
-//! ОДНИМ `if` ВНУТРИ `send_opportunistic` (`node.rs:14193-14207`), а тот
-//! зовётся уже по одному разу на адресата. Множитель 5 стоит выше развилки,
-//! то есть входит в `K` и в `S` одинаково и в `Q` сокращается.
+//! **The fan-out claim was checked, not taken on faith, and it is correct.**
+//! The counter "burst packets sent by the owner" equals **75 on all four
+//! arms with an invitation** — both cold and warm (15 per seed = 3 bursts × 5
+//! invitees; `control-nogroup` has no invitation, there it is 0). The fan-out is one and the same
+//! in both arms. The cause is structural and visible in the code: the choice of R-or-S sits
+//! in ONE `if` INSIDE `send_opportunistic` (`node.rs:14193-14207`), and that
+//! is already called once per addressee. The multiplier 5 sits above the fork,
+//! i.e. it enters `K` and `S` equally and cancels in `Q`.
 //!
-//! **Чего `Q` НЕ включает — цена поднятия 1-1 сессии.** Рука R по построению
-//! требует Established-сессии (`established_link_id`), и на холодной сцене
-//! она не исполняется ни разу. Цена разогрева снята контрольной рукой
-//! (`control-nogroup`, всё кроме приглашения): `Ratchet` 135 + `Lrrtt` 25 +
-//! `LinkRequest` 25 + `LinkProof` 25 = 210 кадров на 5 seed'ов = **8.4 кадра
-//! на участника**, однократно. Разложенная на 7.6 мета-объекта, которые
-//! приходятся на участника, она добавляет руке R 1.1 кадра на объект:
-//! `Q` растёт с 0.730 до **0.786** (консервативно — до 0.853). Вывод не
-//! меняется и на этом чтении.
+//! **What `Q` does NOT include — the cost of raising a 1-1 session.** Arm R by construction
+//! requires an Established session (`established_link_id`), and on a cold scene
+//! it never executes. The warm-up cost is taken by the control arm
+//! (`control-nogroup`, everything except the invitation): `Ratchet` 135 + `Lrrtt` 25 +
+//! `LinkRequest` 25 + `LinkProof` 25 = 210 frames over 5 seeds = **8.4 frames
+//! per participant**, once. Spread over the 7.6 meta objects that
+//! fall to a participant, it adds 1.1 frames per object to arm R:
+//! `Q` rises from 0.730 to **0.786** (conservatively, to 0.853). The conclusion does not
+//! change on this reading either.
 //!
-//! # Границы замера
+//! # Limits of the measurement
 //!
-//! * **Сцена тёплая по построению.** `welcome_relay_mesh6` объявляет
-//!   `workload = "none"`, 1-1 сессий в ней нет, и рука R недостижима. Это
-//!   ноль СО СПРАВКОЙ ОБ ИСПОЛНЕНИИ, а не «не видно»: `R = 0` на всех 20
-//!   прогонах холодных рук (`S-cold` и `ble-S-cold` × 5 seed'ов × 2 прогона)
-//!   при **136 434 рассмотренных событиях узла**, причём на тех же прогонах
-//!   рука S исполнилась 1073 раза. Счётчик «Resource `start_send` не завёлся»
-//!   там тоже 0, то есть отказ не в коллизии, а в отсутствии сессии.
-//!   Разогрев (пять 1-1 отправок владельца на 20..28-й секундах) —
-//!   единственный рычаг, отделяющий руку R от руки S.
-//! * **Адресная книга засеяна** (`known_peers`, все 30 пар) — это условие
-//!   АТРИБУЦИИ, а не украшение: ответ на запрос PQ-бандла едет тем же
-//!   Resource'ом. С засевом `PqBundleReq = 0` во всех руках, а контрольная
-//!   рука даёт **0 resource-кадров**, то есть все `resource_*` в тёплой руке
-//!   принадлежат мете. Вычитать не пришлось.
-//! * **Обе руки меряются на ОДНОМ прогоне** тёплой сцены (там исполняются
-//!   обе: R = 190, S = 120), а не на двух разных сценах.
-//! * **Груз рук отличается на ~8%** (4334 Б против 4014 Б на объект), поэтому
-//!   рядом с `Q` на объект всегда стоит `Q` на байт.
-//! * `SIM-DET-RNG`: прогоны одного бинаря не совпадают, поэтому публикуется
-//!   три прогона, а не один.
+//! * **The scene is warm by construction.** `welcome_relay_mesh6` declares
+//!   `workload = "none"`, there are no 1-1 sessions in it, and arm R is unreachable. This is
+//!   a zero WITH PROOF OF EXECUTION, not "not visible": `R = 0` on all 20
+//!   runs of the cold arms (`S-cold` and `ble-S-cold` × 5 seeds × 2 runs)
+//!   with **136 434 node events considered**, and in the same runs
+//!   arm S executed 1073 times. The counter "Resource `start_send` did not start"
+//!   is also 0 there, i.e. the refusal is not a collision but the absence of a session.
+//!   The warm-up (5 1-1 sends of the owner at seconds 20..28)
+//!   is the only lever separating arm R from arm S.
+//! * **The address book is seeded** (`known_peers`, all 30 pairs) — this is a condition
+//!   of ATTRIBUTION, not an ornament: the reply to a PQ-bundle request travels by the same
+//!   Resource. With seeding `PqBundleReq = 0` in all arms, and the control
+//!   arm gives **0 resource frames**, i.e. all `resource_*` in the warm arm
+//!   belong to the meta. No subtraction was needed.
+//! * **Both arms are measured in ONE run** of the warm scene (both execute there:
+//!   R = 190, S = 120), not on two different scenes.
+//! * **The payload of the arms differs by ~8%** (4334 B against 4014 B per object), so
+//!   next to `Q` per object there is always `Q` per byte.
+//! * `SIM-DET-RNG`: runs of one binary do not coincide, so
+//!   three runs are published, not one.
 //!
-//! # Как гонять
+//! # How to run
 //!
 //! ```text
-//! cargo run -p min-sim --example group_meta_arms          # все пять рук
-//! cargo run -p min-sim --example group_meta_arms -- warm  # только тёплые
+//! # all five arms
+//! # warm arms only
 //! ```
 
-// Печать в stdout здесь — НАЗНАЧЕНИЕ файла (пример-замер), а не отладочный
-// след. Правило «в библиотеке только tracing» (workspace-линт print_stdout)
-// к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout here is the PURPOSE of the file (example measurement), not a debug
+// trace. The rule "only tracing in a library" (workspace lint print_stdout)
+// does not apply to it, so it is lifted per-file, not globally.
 #![allow(clippy::print_stdout)]
 
 use std::fmt::Write as _;
@@ -147,31 +149,31 @@ use min_sim::{load_scenario_str, run_once, RunOnceArgs, TraceLevel};
 
 const MESH6: &str = include_str!("../scenarios/welcome_relay_mesh6.toml");
 
-/// Кампания: seed'ы 1..=5. Одна случайная сцена результатом не является.
+/// Campaign: seeds 1..=5. One random scene is not a result.
 const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 
 const C_EVENTS: usize = 0;
-/// «групповая мета ушла Resource'ом поверх поднятого Link'а» (`info!`).
+/// "group metadata went out as a Resource over a raised Link" (`info!`).
 const C_RESOURCE_PUSH: usize = 1;
-/// «групповая мета нарезана» (`debug!`), одна запись = один мета-объект.
+/// "group metadata chunked" (`debug!`), one record = one meta object.
 const C_SEGMENTED: usize = 2;
-/// Сумма поля `parts` по всем записям нарезки = кадров нарезки.
+/// Sum of the `parts` field over all chunking records = chunking frames.
 const C_SEG_PARTS: usize = 3;
-/// «add-burst: один пакет залпа отправлен» — сколько мета-объектов вообще
-/// пошло в веер.
+/// "add-burst: one burst packet sent" — how many meta objects in total
+/// went into the fan-out.
 const C_BURST_SENT: usize = 4;
-/// «пакет за размерным бюджетом» — негабаритная мета, не вылеченная ни одной
-/// рукой (обе отказались).
+/// "packet over the size budget" — oversized meta, not cured by either
+/// arm (both refused).
 const C_OVER_BUDGET: usize = 5;
-/// Нарезка отказалась: частей больше, чем вмещает индекс.
+/// Chunking refused: more parts than the index can hold.
 const C_SEG_REFUSED: usize = 6;
-/// Фрагмент нарезки сам за бюджетом (лечение не состоялось).
+/// A chunking fragment is itself over budget (the cure did not happen).
 const C_FRAG_OVER: usize = 7;
-/// Resource: `start_send` не завёлся (коллизия), мета ушла нарезкой.
+/// Resource: `start_send` did not start (collision), meta went out by chunking.
 const C_RES_FAILED: usize = 8;
-/// Сумма `bytes` по Resource-пушам — груз, который несла рука R.
+/// Sum of `bytes` over the Resource pushes — the payload that arm R carried.
 const C_RES_BYTES: usize = 9;
-/// Сумма `len` по нарезкам — груз, который несла рука S.
+/// Sum of `len` over the chunks — the payload that arm S carried.
 const C_SEG_BYTES: usize = 10;
 const C_N: usize = 11;
 
@@ -225,17 +227,17 @@ fn snapshot_counters() -> [u64; C_N] {
     out
 }
 
-/// Подписчик-счётчик: сообщение плюс поле `parts` (число кадров нарезки
-/// известно только из него — по логу «нарезана» видно, что рука исполнилась,
-/// но не на сколько частей).
+/// Subscriber counter: the message plus the `parts` field (the number of chunking frames
+/// is known only from it — the "chunked" log shows that the arm executed,
+/// but not into how many parts).
 struct ArmCounter;
 
 #[derive(Default)]
 struct Visited {
     message: String,
     parts: Option<u64>,
-    /// `len` у нарезки, `bytes` у Resource-пуша — оба означают длину
-    /// signed-wire, то есть один и тот же груз в разных руках.
+    /// `len` for chunking, `bytes` for a Resource push — both mean the length
+    /// of the signed wire, i.e. the same payload in different arms.
     load: Option<u64>,
 }
 
@@ -308,28 +310,28 @@ impl tracing::Subscriber for ArmCounter {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Полный меш на быстром линке без общей среды: два изменённых предмета
-/// (линк и `[medium]`), всё остальное — то же самое. Та же подмена, что в
-/// `welcome_relay_cost.rs`, — рука `mesh6-lan` там даёт 25 вступлений из 25,
-/// то есть механизм на ней исполняется целиком.
+/// Full mesh on a fast link without a shared medium: two changed items
+/// (the link and `[medium]`), everything else the same. The same substitution as in
+/// `welcome_relay_cost.rs`: the `mesh6-lan` arm there gives 25 joins of 25,
+/// i.e. the mechanism executes in full on it.
 fn lan_variant() -> String {
     MESH6
         .replace("[link]\npreset = \"ble\"", "[link]\npreset = \"tcp_lan\"")
         .replace("[medium]\npreset = \"ble\"", "")
 }
 
-/// Разогрев: владелец шлёт каждому приглашённому одно 1-1 сообщение ДО
-/// приглашения.
+/// Warm-up: the owner sends each invitee one 1-1 message BEFORE
+/// the invitation.
 ///
-/// Это и есть единственный рычаг руки R: `push_group_meta_via_resource`
-/// спрашивает `RatchetRegistry::established_link_id`, то есть требует
-/// **поднятой 1-1 MLS-сессии** с адресатом, а не просто Link'а. Сцена
-/// `welcome_relay_mesh6` объявляет `workload = "none"`, поэтому 1-1 сессий в
-/// ней нет ни одной и рука R недостижима по построению.
+/// This is the only lever of arm R: `push_group_meta_via_resource`
+/// asks `RatchetRegistry::established_link_id`, i.e. requires
+/// **a raised 1-1 MLS session** with the addressee, not merely a Link. The scene
+/// `welcome_relay_mesh6` declares `workload = "none"`, so there are no 1-1 sessions in
+/// it at all, and arm R is unreachable by construction.
 ///
-/// Времена: сообщения на 20..28-й секундах (announce'ы идут с 5-й, путь к
-/// этому моменту сошёлся), приглашение остаётся на 60-й — разогрев обязан
-/// закончиться раньше него.
+/// Timings: messages at seconds 20..28 (announces go from the 5th, the path to
+/// this point has converged), the invitation stays at second 60 — the warm-up must
+/// finish before it.
 fn warm_prelude() -> String {
     let mut out = String::new();
     for (i, member) in (1u32..=5).enumerate() {
@@ -342,15 +344,15 @@ fn warm_prelude() -> String {
     out
 }
 
-/// Все 30 направленных пар в `known_peers`: адресная книга засеяна ДО старта,
-/// то есть подтяжек PQ-бандла в сцене нет вовсе (как в `meet_then_offline`).
+/// All 30 directed pairs in `known_peers`: the address book is seeded BEFORE the start,
+/// i.e. there are no PQ-bundle pulls in the scene at all (as in `meet_then_offline`).
 ///
-/// Это не украшение сцены, а **условие атрибуции**. Ответ на запрос
-/// PQ-бандла едет тем же Resource'ом, что и мета (`A3b`), поэтому на сцене с
-/// подтяжками `resource_*`-кадры принадлежат двум механизмам сразу и
-/// разделить их можно только вычитанием. С засеянной книгой вычитать нечего:
-/// счётчик `PqBundleReq` обязан быть нулём, и это проверяется, а не
-/// предполагается.
+/// This is not a scene ornament but an **attribution condition**. The reply to a request
+/// for the PQ bundle travels by the same Resource as the meta (`A3b`), so on a scene with
+/// pulls the `resource_*` frames belong to two mechanisms at once, and
+/// they can be separated only by subtraction. With a seeded book there is nothing to subtract:
+/// the `PqBundleReq` counter must be zero, and this is checked, not
+/// assumed.
 fn known_peers_all() -> String {
     let mut pairs: Vec<String> = Vec::new();
     for who in 0u32..6 {
@@ -363,10 +365,10 @@ fn known_peers_all() -> String {
     format!("known_peers = [{}]\n", pairs.join(", "))
 }
 
-/// Сцена без приглашения: тот же разогрев, тот же seed, но группы нет.
-/// Контроль для атрибуции: всё, что она напечатала в `resource_*`, — НЕ
-/// групповая мета. Ожидание — ноль, и ноль здесь читается вместе со
-/// счётчиком рассмотренных событий узла.
+/// A scene without an invitation: the same warm-up, the same seed, but no group.
+/// Control for attribution: everything it printed in `resource_*` is NOT
+/// group meta. The expectation is zero, and the zero here is read together with the
+/// node's counter of considered events.
 fn strip_group_create(toml_text: &str) -> String {
     let mut out = String::new();
     let mut skipping = false;
@@ -376,7 +378,7 @@ fn strip_group_create(toml_text: &str) -> String {
         }
         if line.trim() == "action = \"group_create\"" {
             skipping = true;
-            // Убрать уже записанный заголовок блока.
+            // Remove the block header already written.
             if let Some(pos) = out.rfind("[[schedule]]") {
                 out.truncate(pos);
             }
@@ -389,14 +391,14 @@ fn strip_group_create(toml_text: &str) -> String {
     out
 }
 
-/// Собрать сцену: `mesh6-lan` + засеянная книга + (опционально) разогрев
-/// 1-1 и (опционально) само приглашение.
+/// Build the scene: `mesh6-lan` + seeded book + (optionally) warm-up
+/// 1-1 and (optionally) the invitation itself.
 ///
-/// Разогрев вставляется ПЕРЕД `[node_config]`, а не в конец файла: секция
-/// `[node_config]` закрывается первым же `[[schedule]]` после неё, и
-/// дописанный в хвост разогрев унёс бы `self_announce_interval_secs` вместе
-/// с `known_peers`. Замечено по счётчику `Announce` — 35 против 1446 на пяти
-/// seed'ах, то есть контроль мерил ДРУГУЮ сцену.
+/// The warm-up is inserted BEFORE `[node_config]`, not at the end of the file: the section
+/// `[node_config]` is closed by the first `[[schedule]]` after it, and
+/// a warm-up appended at the tail would carry `self_announce_interval_secs` away together
+/// with `known_peers`. Noticed from the `Announce` counter — 35 against 1446 on five
+/// seeds, i.e. the control was measuring a DIFFERENT scene.
 fn build_scene(warm: bool, with_group: bool, lan: bool) -> String {
     let base = if lan {
         lan_variant()
@@ -472,9 +474,10 @@ fn resource_frames(m: &std::collections::BTreeMap<PktCtx, u64>) -> u64 {
 fn main() {
     tracing::subscriber::set_global_default(ArmCounter).expect("подписчик ставится один раз");
 
-    // Механизм различия — два разных чанка. Числа берёт компилятор из дерева,
-    // а не автор из головы: смена ширины адреса или AEAD-сюиты пересчитает их
-    // сама, и отчёт не превратится в ложь молча.
+    // The mechanism of the difference — two different chunks. The numbers are taken by the
+    // compiler from the tree,
+    // not by the author from memory: a change of address width or AEAD suite recomputes them
+    // itself, and the report will not silently turn into a lie.
     println!(
         "чанк нарезки GROUP_META_FRAG_CHUNK_BYTES = {} Б; Resource SDU (LINK_MDU) = {} Б",
         min_node::GROUP_META_FRAG_CHUNK_BYTES,
@@ -533,9 +536,9 @@ fn main() {
             println!("    {k:?}: {v}");
         }
 
-        // Справка об исполнении рядом с числом: подтяжек PQ-бандла обязано
-        // быть 0, иначе `resource_*` принадлежит двум механизмам и число
-        // ниже неверно.
+        // Proof of execution next to the number: PQ-bundle pulls must be
+        // 0, otherwise `resource_*` belongs to two mechanisms and the number
+        // below is wrong.
         let pq = ctx_total.get(&PktCtx::PqBundleReq).copied().unwrap_or(0);
         let res = resource_frames(&ctx_total);
         let done = ctx_total.get(&PktCtx::ResourceProof).copied().unwrap_or(0);
@@ -548,10 +551,10 @@ fn main() {
             let bytes = total[C_RES_BYTES] as f64 / total[C_RESOURCE_PUSH] as f64;
             println!("    рука R: {k:.3} кадров на мета-объект, груз {bytes:.0} Б");
             println!("    рука R: {:.4} кадра на 100 Б груза", 100.0 * k / bytes);
-            // Не всякий заведённый Resource доходит до proof'а. Делить кадры
-            // на ЗАВЕДЁННЫЕ передачи — занизить цену руки R, поэтому рядом
-            // стоит консервативное чтение: те же кадры на ЗАВЕРШЁННЫЕ
-            // передачи (`ResourceProof`). Вывод обязан держаться на обоих.
+            // Not every started Resource reaches the proof. Dividing frames
+            // by STARTED transfers understates arm R's cost, so next to it
+            // stands the conservative reading: the same frames over COMPLETED
+            // transfers (`ResourceProof`). The conclusion must hold on both.
             println!(
                 "    завершённых Resource-передач (ResourceProof): {done} из {} заведённых",
                 total[C_RESOURCE_PUSH]
@@ -573,9 +576,9 @@ fn main() {
             arm_s = Some((s, bytes));
         }
 
-        // Отношение считается ВНУТРИ сцены: обе руки на одном прогоне, одних
-        // seed'ах и одном веере — иначе сравнивались бы разные сцены.
-        // Одна рука не исполнилась ⇒ исход 4 пред-регистрации, а не ноль.
+        // The ratio is computed WITHIN the scene: both arms in one run, the same
+        // seeds and one fan-out — otherwise different scenes would be compared.
+        // One arm did not execute ⇒ outcome 4 of the pre-registration, not zero.
         println!("  --- отношение Q на этой сцене ---");
         match (arm_r, arm_s) {
             (Some((kr, br, kd)), Some((ks, bs))) => {

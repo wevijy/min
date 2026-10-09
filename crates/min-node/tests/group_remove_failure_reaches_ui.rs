@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-ADMIN-REMOVE-NO-CRED-MAP`, вторая половина: отказ удаления обязан
-//! доходить до UI, а не оседать в `warn!` на устройстве.
+//! `GROUP-ADMIN-REMOVE-NO-CRED-MAP`, second half: a removal refusal must reach
+//! the UI, rather than settling in a `warn!` on the device.
 //!
-//! Регистр-уровень (кого можно удалять и почему нет) уже покрыт
-//! `group_admin_remove.rs`. Здесь проверяется ровно шов между регистром и
-//! наружу: `handle_command` на `Err` из `remove_member` эмитит
+//! The register level (who may be removed and why not) is already covered by
+//! `group_admin_remove.rs`. Here exactly the seam between the register and the
+//! outside is checked: `handle_command` on `Err` from `remove_member` emits
 //! `NodeEvent::GroupMemberRemoveFailed`.
 //!
-//! Тест **однонодовый и без пиров** намеренно: отказ рождается локально, до
-//! любого fan-out'а, и втягивать в сцену второй `node_loop` значило бы мерить
-//! не тот шов. Сцену держим редкой по той же причине — плотная соседним
-//! трафиком чинила бы дефект за нас.
+//! The test is deliberately **single-node and without peers**: the refusal is born locally, before
+//! any fan-out, and pulling a second `node_loop` into the scene would mean measuring
+//! the wrong seam. The scene is kept sparse for the same reason — dense neighbouring
+//! traffic would fix the defect for us.
 //!
-//! Контрольная рука ЕСТЬ и она обязательна: без неё «пришло событие отказа»
-//! не отличается от «узел отвергает вообще всё». Поэтому рядом проверяется,
-//! что успешное создание группы по-прежнему даёт `GroupCreated`.
+//! The control arm EXISTS and it is mandatory: without it "a refusal event arrived"
+//! is indistinguishable from "the node rejects everything". So next to it we check
+//! that a successful group creation still yields `GroupCreated`.
 
 use std::time::Duration;
 
@@ -71,15 +71,15 @@ async fn refusing_to_remove_a_stranger_reaches_the_ui_instead_of_the_log() {
         shutdown: Some(cancel.clone()),
         commands: Some(cmd_rx),
     };
-    // Слушающий сокет, к которому никто не подключается: эфир пуст намеренно —
-    // отказ рождается локально, до любого fan-out'а. Совсем без интерфейсов
-    // нельзя, `MultiTransport` требует хотя бы один (иначе recv-lockup).
+    // A listening socket that nobody connects to: the air is empty on purpose —
+    // the refusal is born locally, before any fan-out. We cannot go without interfaces
+    // entirely: `MultiTransport` requires at least one (otherwise recv lockup).
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let join = tokio::spawn(async move {
         node_loop(MultiTransport::new(vec![Iface::Server(server)]), ctx).await
     });
 
-    // Контрольная рука: узел вообще работает и умеет отвечать успехом.
+    // Control arm: the node works at all and can answer with success.
     cmd_tx
         .send(NodeCommand::CreateGroup {
             name: "team".to_string(),
@@ -93,8 +93,8 @@ async fn refusing_to_remove_a_stranger_reaches_the_ui_instead_of_the_log() {
     })
     .await;
 
-    // Собственно проверка: удаляем того, кого никогда не приглашали. Регистр
-    // обязан отказать, а отказ — доехать наружу.
+    // The check itself: remove someone who was never invited. The register
+    // must refuse, and the refusal must travel outside.
     let stranger = [0x5au8; min_identity::ADDRESS_LEN];
     cmd_tx
         .send(NodeCommand::RemoveGroupMember {

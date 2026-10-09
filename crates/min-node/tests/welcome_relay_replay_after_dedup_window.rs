@@ -1,38 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `MLS-WELCOME-RELAY-UNVERIFIED` — последняя непокрытая рука.
+//! `MLS-WELCOME-RELAY-UNVERIFIED` — the last uncovered arm.
 //!
-//! `welcome_anchor_substitution_by_member.rs` закрыл дизайн-вопрос замером:
-//! релей не может (и не должен) сверять содержимое Welcome'а, подмену ловит
-//! получатель при join'е (сейчас — по owner binding). Непокрытым там
-//! осталось ровно одно и названо прямо в его шапке: **повтор ВАЛИДНОГО
-//! старого Welcome'а релеем после истечения дедуп-окна**
-//! (`WELCOME_DEDUP_TTL_MS` = 5 мин, `group_session.rs:213`). Внутри окна
-//! повтор дропается (`welcome_dedup_bounded.rs`) — за окном было
-//! `UNCONFIRMED`, потому что зависело от того, потреблён ли KeyPackage
-//! новичка, а этого никто не мерил.
+//! `welcome_anchor_substitution_by_member.rs` settled the design question by measurement:
+//! a relay can not (and must not) check the content of a Welcome; a substitution is caught
+//! by the recipient at join (now — via the owner binding). Left uncovered there was
+//! exactly one thing, named directly in its header: **a replay of a VALID
+//! old Welcome by a relay after the dedup window has expired**
+//! (`WELCOME_DEDUP_TTL_MS` = 5 min, `group_session.rs:213`). Inside the window the
+//! replay is dropped (`welcome_dedup_bounded.rs`) — beyond the window it was
+//! `UNCONFIRMED`, because it depended on whether the newcomer's KeyPackage had been consumed,
+//! and nobody had measured that.
 //!
-//! Сцена — тот же харнесс (owner Alice / рядовой участник-релей Bob /
-//! новичок Carol), что и в анализе подмены владельца, но здесь Welcome
-//! ПОДЛИННЫЙ (выпущен настоящим владельцем Alice): это не атака, а штатный
-//! повтор релеем.
+//! The scene is the same harness (owner Alice / ordinary member-relay Bob /
+//! newcomer Carol) as in the owner-substitution analysis, but here the Welcome is
+//! GENUINE (issued by the real owner Alice): this is not an attack, but a routine
+//! replay by the relay.
 //!
-//! Оба исхода читались заранее (см. `MLS-WELCOME-RELAY-UNVERIFIED`):
-//! * Carol вступает второй раз ⇒ находка (реальный баг повторного join'а);
-//! * Carol не вступает второй раз ⇒ строка закрывается замером, при
-//!   условии что назван ТЕКСТ отказа, а не только факт невступления.
+//! Both outcomes were read in advance (see `MLS-WELCOME-RELAY-UNVERIFIED`):
+//! * Carol joins a second time ⇒ a finding (a real bug of the repeated join);
+//! * Carol does not join a second time ⇒ the line is closed by measurement,
+//!   provided the refusal TEXT is named, not only the fact of non-joining.
 //!
-//! Измеренный итог: **не вступает**, и отказ — не дедуп (тот за окном молчит
-//! по построению) и не "уже состоим" (`join_welcome`'s rollback-protection,
-//! `group_session.rs:2778`), а на шаг раньше — openmls отказывается
-//! разобрать Welcome ВООБЩЕ (`WelcomeError::NoMatchingKeyPackage`, текст
-//! "No matching key package was found in the key store."), потому что
-//! KeyPackage новичка уже потрачен первым join'ом
-//! (`Identity::forget_welcome_keypackages`, `min-ratchet/src/lib.rs:470`) и
-//! вычищен из singleton'а ДО повторного
-//! `try_clone()`. То есть свежесть здесь держится не окном дедупа (оно
-//! бессильно после истечения по построению), а тем, что MLS
-//! forward-secrecy делает init-key одноразовым независимо от времени —
-//! окно дедупа лишь экономит эту работу внутри своих 5 минут.
+//! The measured result: **does not join**, and the refusal is not the dedup (that one
+//! stays silent by construction) nor 'already a member' (`join_welcome`'s rollback-protection,
+//! `group_session.rs:2778`), but one step earlier — openmls refuses
+//! to parse the Welcome AT ALL (`WelcomeError::NoMatchingKeyPackage`, text
+//! "No matching key package was found in the key store."), because the newcomer's
+//! KeyPackage was already spent by the first join
+//! (`Identity::forget_welcome_keypackages`, `min-ratchet/src/lib.rs:470`) and
+//! wiped from the singleton BEFORE the repeated
+//! `try_clone()`. So freshness here is held not by the dedup window (it is powerless
+//! after its expiry by construction), but by the fact that MLS
+//! forward secrecy makes the init key one-time regardless of time —
+//! the dedup window merely saves this work within its 5 minutes.
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::{GroupRegistry, WELCOME_DEDUP_TTL_MS};
@@ -78,10 +78,10 @@ impl Transport for MockTransport {
     }
 }
 
-/// Сцена: Alice — владелец, Bob — рядовой участник (в этой руке — честный
-/// релей, ничего не подделывает), Carol — новичок с уже выпущенным Welcome.
-/// Копия сцены из `welcome_anchor_substitution_by_member.rs` (интеграционные
-/// тесты — отдельные бинари, общий код между ними — только `common/mod.rs`).
+/// Scene: Alice — the owner, Bob — an ordinary member (in this arm — an honest
+/// relay that forges nothing), Carol — a newcomer with an already issued Welcome.
+/// A copy of the scene from `welcome_anchor_substitution_by_member.rs` (integration
+/// tests are separate binaries — the shared code between them is only `common/mod.rs`).
 struct Scene {
     bob: PrivateIdentity,
     carol: PrivateIdentity,
@@ -112,9 +112,9 @@ fn build_scene() -> Scene {
         .create_group(&alice, &[bob_id], &mut alice_store, 1_000)
         .unwrap();
 
-    // Bob вступает по-настоящему: он current member, а не посторонний —
-    // именно поэтому он держит валидные байты Welcome'а Carol по построению
-    // (`group_member_relay_owner_proxy.rs` демонстрирует их пересылку).
+    // Bob joins for real: he is a current member, not an outsider —
+    // exactly why he holds valid Welcome bytes for Carol by construction
+    // (`group_member_relay_owner_proxy.rs` demonstrates their forwarding).
     let mut bob_store = min_store::Store::open_in_memory().unwrap();
     let mut bob_reg = GroupRegistry::new();
     let bob_kp = bob_reg
@@ -134,7 +134,7 @@ fn build_scene() -> Scene {
         .unwrap();
     assert!(bob_reg.am_member_of(&gid), "Bob — участник группы");
 
-    // Alice добавляет Carol → welcome_for_carol.
+    // Alice adds Carol → welcome_for_carol.
     let carol_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_reg = GroupRegistry::new();
     // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol scanned Alice's QR, so
@@ -179,11 +179,11 @@ fn build_scene() -> Scene {
     }
 }
 
-/// Подать Carol один и тот же wire ещё раз, на заданном `clock`. Копия
-/// `feed_carol` из `welcome_anchor_substitution_by_member.rs` с добавленным
-/// параметром `Clock` — оригинал хардкодит `Clock::real()`, а этой руке
-/// нужны виртуальные часы paused-рантайма, чтобы продвинуть время за
-/// `WELCOME_DEDUP_TTL_MS` без реального 5-минутного сна.
+/// Feed Carol the same wire once more, at a given `clock`. A copy of
+/// `feed_carol` from `welcome_anchor_substitution_by_member.rs` with an added
+/// `Clock` parameter — the original hardcodes `Clock::real()`, while this arm
+/// needs the virtual clock of the paused runtime to advance time past
+/// `WELCOME_DEDUP_TTL_MS` without a real 5-minute sleep.
 async fn feed_carol(
     scene: &mut Scene,
     wire: &[u8],
@@ -214,10 +214,10 @@ async fn feed_carol(
 async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() {
     let mut scene = build_scene();
 
-    // Залповая релейная форма (`min:mls_welcome_relay`), тем же путём, что
-    // и штатный форвардинг member'ом-релеем: Bob подписывает LXMF-конверт
-    // (он — фактический отправитель байтов), Welcome внутри — от Alice, и
-    // владельца называет owner binding в нём, а не поле конверта.
+    // The bulk relay form (`min:mls_welcome_relay`), by the same path as the usual
+    // forwarding by a member-relay: Bob signs the LXMF envelope
+    // (he is the actual sender of the bytes), the Welcome inside is from Alice, and
+    // the owner is named by the owner binding inside it, not by an envelope field.
     let wire = min_lxmf::build_mls_welcome_relay(
         &scene.bob,
         scene.carol_dest,
@@ -230,8 +230,8 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
     .expect("fits the cap");
     let bob_pub = scene.bob.public();
 
-    // Первая доставка: t0. Контроль — Carol обязана вступить, иначе ниже
-    // «не вступила второй раз» неотличимо от «сцена не доезжает вообще».
+    // First delivery: t0. Control — Carol must join, otherwise below
+    // 'did not join a second time' is indistinguishable from 'the scene does not arrive at all'.
     let clock = Clock::virtual_paused(1_000_000);
     let handled_first = feed_carol(&mut scene, &wire, &bob_pub, clock).await;
     assert!(handled_first, "первая доставка: relay arm сработал");
@@ -245,17 +245,17 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
         "первая доставка: владелец взят из owner binding = Alice",
     );
 
-    // Продвигаем виртуальные часы ЗА дедуп-окно: `TTL + 1` — та самая
-    // граница, названная в бэклоге. Внутри окна повтор дропается дедупом
-    // (`welcome_dedup_bounded.rs`), здесь дедуп заведомо бессилен.
+    // We advance the virtual clock PAST the dedup window: `TTL + 1` — exactly the
+    // boundary named in the backlog. Inside the window a replay is dropped by dedup
+    // (`welcome_dedup_bounded.rs`); here dedup is surely powerless.
     tokio::time::advance(Duration::from_millis((WELCOME_DEDUP_TTL_MS + 1) as u64)).await;
 
-    // Вторая доставка ТЕХ ЖЕ байт релеем — за окном дедупа.
+    // Second delivery of THE SAME bytes by the relay — beyond the dedup window.
     let handled_second = feed_carol(&mut scene, &wire, &bob_pub, clock).await;
 
-    // ГЛАВНЫЙ ЗАМЕР: оба исхода читались заранее. Handled=true (арм
-    // сработал, сообщение дошло до join-логики, а не отсеялось раньше) +
-    // остаётся членом РОВНО той же группы, без отката/задвоения.
+    // THE MAIN MEASUREMENT: both outcomes were read in advance. Handled=true (the arm
+    // fired, the message reached the join logic and was not discarded earlier) +
+    // remains a member of EXACTLY the same group, without rollback or duplication.
     assert!(
         handled_second,
         "вторая доставка: relay arm обязан сработать (не отсеяться дедупом — \
@@ -272,12 +272,12 @@ async fn relay_replays_valid_welcome_after_dedup_window_carol_does_not_rejoin() 
         "вторая доставка: владелец не изменился — состояние группы не откатилось",
     );
 
-    // Справка об исполнении: ЧЕМ именно отказал повторный join, а не только
-    // факт «не вступила». `handle_incoming_group_meta` глотает ошибку в
-    // `warn!` (node.rs), поэтому текст читаем тем же приёмом, что и
-    // `the_check_that_fires_is_named_owner_binding` — тем же входом на слой
-    // ниже, напрямую через `handle_welcome` (дедупа там нет, он только в
-    // node.rs, поэтому вызов воспроизводит и без адванса часов).
+    // Execution evidence: WHAT exactly refused the repeated join, not only the
+    // fact of 'did not join'. `handle_incoming_group_meta` swallows the error into a
+    // `warn!` (node.rs), so the text is read by the same technique as
+    // `the_check_that_fires_is_named_owner_binding` — the same entry point one layer
+    // lower, directly via `handle_welcome` (there is no dedup there, it lives only in
+    // node.rs, so the call reproduces without advancing the clock).
     let err = scene
         .carol_reg
         .handle_welcome(

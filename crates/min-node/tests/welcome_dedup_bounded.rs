@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `WELCOME-DEDUP-GC-NEVER-CALLED`: дедуп-окно Welcome'ов росло на всё время
-//! жизни процесса.
+//! `WELCOME-DEDUP-GC-NEVER-CALLED`: the Welcome dedup window grew for the
+//! whole life of the process.
 //!
-//! Единственный чистильщик из продакшна не звался ни разу (греп по всем
-//! `*.rs` давал определение и два вызова внутри его собственного unit-теста),
-//! потолка у карты не было, а сама карта целиком уезжает в sealed-blob
-//! `group_prejoin` на каждом write-through — то есть её размер это ещё и цена
-//! каждой записи снимка. Замер соседней руки: 500 001 запись, RSS +42 МБ.
+//! The only collector from production was never called (a grep over all
+//! `*.rs` gave the definition and two calls inside its own unit test),
+//! the map had no ceiling, and the whole map goes into the sealed blob
+//! `group_prejoin` on every write-through, so its size is also the price of
+//! each snapshot write. Measured in a neighbouring arm: 500 001 entries, RSS +42 MB.
 //!
 //! Two halves of the fix, two arms: the cap is checked by behaviour, and the
 //! wiring of the cleaner into `node_loop` by the text of `node_loop`'s sources,
@@ -15,9 +15,9 @@
 
 use min_node::group_session::{GroupRegistry, MAX_WELCOME_DEDUP_ENTRIES, WELCOME_DEDUP_TTL_MS};
 
-/// Различных Welcome'ов подаём заведомо больше потолка — так, чтобы обрезка
-/// сработала не один раз. Все в пределах TTL: обрезка по сроку годности
-/// на этой сцене недостижима, и работает именно потолок.
+/// We feed deliberately more distinct Welcomes than the ceiling, so that the trimming
+/// fires more than once. All within TTL: trimming by expiry is unreachable
+/// on this scene, and it is the ceiling that works.
 const FLOOD: usize = MAX_WELCOME_DEDUP_ENTRIES * 5;
 
 #[test]
@@ -27,15 +27,15 @@ fn distinct_welcomes_do_not_grow_the_dedup_window_without_bound() {
 
     let mut seen_as_duplicate = 0usize;
     for i in 0..FLOOD {
-        // Сырые байты, а не валидный Welcome: хеш считается до всякой
-        // проверки, и атакующему валидность не нужна.
+        // Raw bytes, not a valid Welcome: the hash is computed before any
+        // check, and the attacker does not need validity.
         let bytes = format!("welcome-{i}").into_bytes();
         if reg.is_welcome_duplicate(&bytes, now_ms) {
             seen_as_duplicate += 1;
         }
     }
 
-    // Справка об исполнении: все FLOOD штук реально прошли путь вставки.
+    // Execution proof: all FLOOD items really went through the insert path.
     assert_eq!(
         seen_as_duplicate, 0,
         "все {FLOOD} payload'ов различны ⇒ ни один не должен читаться дублем"
@@ -47,9 +47,9 @@ fn distinct_welcomes_do_not_grow_the_dedup_window_without_bound() {
     );
 }
 
-/// Положительный контроль: обрезка не ломает саму дедупликацию. Свежая
-/// запись, сделанная последней, читается дублем — то есть «зелёное» выше не
-/// объясняется тем, что окно перестало помнить что-либо вовсе.
+/// Positive control: trimming does not break deduplication itself. A fresh
+/// entry, written last, reads as a duplicate, so the green result above is not
+/// explained by the window having stopped remembering anything at all.
 #[test]
 fn dedup_still_recognises_a_repeat_within_the_window() {
     let mut reg = GroupRegistry::new();
@@ -67,8 +67,8 @@ fn dedup_still_recognises_a_repeat_within_the_window() {
     );
 }
 
-/// Провязка чистильщика в `node_loop`. Компилятор её не требует: функция
-/// `pub`, и её единственными вызывающими три года были собственные тесты.
+/// Wiring of the collector in `node_loop`. The compiler does not require it:
+/// the function is `pub`, and for three years its only callers were its own tests.
 /// The discriminator is the text of `node_loop`'s sources, not behaviour: the
 /// tick runs on a 60-second interval, and running a full `node_loop` for it
 /// costs more than reading a line. It pairs with the behavioural arm above and

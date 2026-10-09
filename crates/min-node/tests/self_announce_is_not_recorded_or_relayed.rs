@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SELF-ANNOUNCE-RECORDED-AND-RELAYED` — приёмка: визитка о СВОЁМ адресе не
-//! попадает ни в таблицу путей, ни в эфир.
+//! `SELF-ANNOUNCE-RECORDED-AND-RELAYED` — acceptance: an announce about OUR OWN address does not
+//! land in either the path table or on the air.
 //!
-//! ## Что было
+//! ## What was
 //!
-//! Гейта «адрес не наш» не было ни на одном из двух потребителей: визитка о
-//! нашем собственном delivery-адресе писалась в свою же таблицу (запись
-//! `handle_incoming_announce`) и ретранслировалась (`relay_packet`). У RNS на
-//! это два независимых гейта — `Transport.py:1695-1700` (релей) и `:1736-1738`
-//! (запись). Цена: занятый слот таблицы, строка на диске с ЧУЖИМ `next_hop`
-//! (путь «к себе через соседа») и лишний эфир.
+//! There was no "address is not ours" gate in either of the two consumers: the announce about
+//! our own delivery address was written into its own table (the record
+//! of `handle_incoming_announce`) and relayed (`relay_packet`). RNS has two independent gates for
+//! this — `Transport.py:1695-1700` (relay) and `:1736-1738`
+//! (record). The cost: an occupied table slot, a line on disk with a FOREIGN `next_hop`
+//! (a path "to ourselves via a neighbour"), and extra airtime.
 //!
-//! ## Различитель
+//! ## Discriminator
 //!
-//! Два числа на руку, оба снимаются приборами разной природы:
+//! Two numbers per arm, both read by instruments of different natures:
 //!
-//! - `AnnounceReceived` с этим адресом в полосе событий — след **записи**
-//!   (событие эмитится только после `handle_incoming_announce`);
-//! - кадр в эфире, разбирающийся как `AnnouncePacket` с этим адресом, — след
-//!   **ретрансляции**.
+//! - `AnnounceReceived` with this address in the event stream — a trace of the **record**
+//!   (the event is emitted only after `handle_incoming_announce`);
+//! - a frame on the air that parses as an `AnnouncePacket` with this address — a trace of
+//!   the **relaying**.
 //!
-//! Одна и та же сцена гоняется дважды, рычаг один — ЧЕЙ адрес в визитке.
-//! Контрольная рука (визитка незнакомца) обязана дать 1 и 1: без неё оба нуля
-//! у своей визитки читались бы как «сцена не исполнилась».
+//! One and the same scene is run twice; the lever is one — WHOSE address is in the announce.
+//! The control arm (an announce from a stranger) must give 1 and 1: without it, both zeros
+//! for its own announce would read as "the scene did not execute".
 
 #![allow(clippy::print_stdout)]
 
@@ -62,8 +62,8 @@ impl Transport for RecordingTransport {
     }
 }
 
-/// Подписанная визитка, пришедшая к нам с одного хопа (`hops = 1`) — то есть
-/// не наша собственная эмиссия, а копия, вернувшаяся через соседа.
+/// A signed announce that arrived at us from one hop (`hops = 1`) — that is,
+/// not our own emission, but a copy that came back via a neighbour.
 fn card(owner: &PrivateIdentity, dest: &Destination) -> AnnouncePacket {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -77,7 +77,7 @@ fn card(owner: &PrivateIdentity, dest: &Destination) -> AnnouncePacket {
     c
 }
 
-/// Чья визитка прилетает узлу.
+/// Whose announce arrives at the node.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Whose {
     Ours,
@@ -85,9 +85,9 @@ enum Whose {
 }
 
 struct Arm {
-    /// Записей в таблицу путей по этому адресу (по событиям узла).
+    /// Records into the path table for this address (from the node's events).
     recorded: usize,
-    /// Кадров с этим адресом, ушедших в эфир.
+    /// Frames with this address that went out on the air.
     relayed: usize,
 }
 
@@ -98,20 +98,20 @@ async fn arm(whose: Whose) -> Arm {
     let stranger_dest =
         Destination::single_input(&stranger.public(), "lxmf", &["delivery"]).unwrap();
 
-    // Визитку строим ДО передачи `me` в контекст — идентичность туда уезжает
-    // по значению.
+    // Build the announce BEFORE passing `me` into the context — the identity goes there
+    // by value.
     let (incoming, watched): (AnnouncePacket, [u8; ADDRESS_LEN]) = match whose {
         Whose::Ours => (card(&me, &my_lxmf_dest), my_lxmf_dest.hash),
         Whose::AStranger => (card(&stranger, &stranger_dest), stranger_dest.hash),
     };
 
     let mut config = Config::default();
-    // Собственная периодическая визитка молчит: она несёт тот же адрес, что
-    // и рука `Ours`, и смешалась бы со счётчиком эфира.
+    // Our own periodic announce stays silent: it carries the same address as
+    // the `Ours` arm, and would mix into the airtime counter.
     config.announce.self_interval_secs = 3600;
-    // Дефолт — `Off`, и при нём `relay_packet` не зовётся вовсе: обе руки
-    // дали бы ноль ретрансляций по одной причине, а предмет строки —
-    // ретрансляция. Включаем явно.
+    // The default is `Off`, and with it `relay_packet` is not called at all: both arms would
+    // give zero relays for one reason, while the subject of the entry is
+    // the relay. We enable it explicitly.
     config.transport.mode = TransportMode::On;
 
     let cancel = CancellationToken::new();
@@ -159,9 +159,9 @@ async fn arm(whose: Whose) -> Arm {
         .await
         .expect("node_loop жив");
 
-    // Маркер-барьер: события разбираются по одному, поэтому `PeerConnected`
-    // означает, что визитка уже дообработана. Без него оба нуля читались бы
-    // как «не успели посмотреть».
+    // Marker barrier: events are handled one at a time, so `PeerConnected`
+    // means the announce has already been processed. Without it both zeros would read
+    // as "did not get to look yet".
     transport_tx
         .send(TransportEvent::PeerConnected(neighbour))
         .await
@@ -187,11 +187,11 @@ async fn arm(whose: Whose) -> Arm {
     let _ = tokio::time::timeout(Duration::from_secs(10), join).await;
 
     let frames = sent.lock().expect("mutex").clone();
-    // `transport_id.is_some()` отделяет РЕТРАНСЛЯЦИЮ от собственной эмиссии:
-    // `prepare_relayed_announce` проставляет туда наш transport-id, а своя
-    // визитка уходит HEADER_1 без него. Без этого различителя стартовая
-    // визитка узла считалась бы ретрансляцией в руке `Ours` — так и вышло на
-    // первом заходе (relayed=1 при выключенном релее вовсе).
+    // `transport_id.is_some()` separates a RELAY from our own emission:
+    // `prepare_relayed_announce` stamps our transport id there, while our own
+    // announce goes out as HEADER_1 without it. Without this discriminator the node's
+    // startup announce would count as a relay in the `Ours` arm — and that is what happened on
+    // the first pass (relayed=1 with the relay turned off entirely).
     let relayed = frames
         .iter()
         .filter(|b| {

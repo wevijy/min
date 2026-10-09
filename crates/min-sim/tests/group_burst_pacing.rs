@@ -21,7 +21,7 @@
 //! gaps) — giving three checkable gaps across the run.
 //!
 //! **Instrument.** The node reports each burst send in a `debug!` line
-//! («F6 add-burst: один пакет залпа отправлен opportunistic») carrying
+//! whose message starts with "F6 add-burst:" (a Russian literal, see line 92) carrying
 //! `new_epoch`; a counting subscriber timestamps each occurrence with
 //! `tokio::time::Instant::now()` (paused-clock-aware) and groups them by
 //! epoch — one epoch per `add_member` call, so sends of the SAME burst are

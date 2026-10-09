@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-PEER-SYNC-INSTRUMENT`, шаг 1: счётчики приёма конверта на ноде.
+//! `PROP-PEER-SYNC-INSTRUMENT`, step 1: envelope-ingest counters on the node.
 //!
-//! У `ingest_propagation_envelope` три прод-входа: Resource по Link'у
-//! (`node/recv_resource.rs`), одиночный пакет к propagation-destination'у и
-//! link-пакет (`handlers.rs`). До этого исход приёма уходил только в `tracing`,
-//! и «B принял тело от пира» в сцене симулятора было нечем прочитать.
+//! `ingest_propagation_envelope` has three production entry points: a Resource over a Link
+//! (`node/recv_resource.rs`), a single packet to the propagation destination, and a
+//! link packet (`handlers.rs`). Until now the ingest outcome went only to `tracing`,
+//! and "B accepted the body from a peer" in the simulator scene had nothing to read it by.
 //!
-//! Рука на КАЖДЫЙ вход: новый конверт даёт `prop_ingest_stored + 1`, повтор
-//! тех же байт — `prop_ingest_duplicate + 1`. Вход, не проведённый к счётчику,
-//! краснеет своим шагом, и сообщение называет вход. Отдельно — отказы F2
-//! (штамп и допуск): их поля должны двигаться тоже, иначе «ноль отказов» в
-//! сцене пира читался бы как «тело прошло».
+//! An arm for EACH entry: a new envelope gives `prop_ingest_stored + 1`, a repeat of the
+//! same bytes — `prop_ingest_duplicate + 1`. An entry not wired to a counter turns red on its
+//! own step, and the message names the entry. Separately — the F2 rejections
+//! (stamp and admission): their fields must move too, otherwise "zero rejections" in
+//! the peer scene would read as "the body passed".
 //!
-//! Нода — полный `node_loop` за TCP-сервером; заливающий — inline-драйвер,
-//! как в `propagation_resource_upload_e2e.rs`: он сам гонит LR→LP→пакеты и
-//! Resource, поэтому байты конверта и порядок входов задаёт тест.
+//! The node is a full `node_loop` behind a TCP server; the uploader is an inline driver,
+//! as in `propagation_resource_upload_e2e.rs`: it drives LR→LP→packets and the
+//! Resource itself, so the test sets the envelope bytes and the order of entries.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,15 +34,15 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Цена штампа ноды. Тестовая: перебор должен быть мгновенным, а проверка
-/// штампа — настоящей (`enforce_stamps` остаётся включённым).
+/// The node's stamp cost. A test value: the search must be instant, while the stamp
+/// check stays real (`enforce_stamps` remains enabled).
 const STAMP_COST: u32 = 4;
 
-/// Сколько ждать, пока `node_loop` дообработает шаг. На loopback шаг занимает
-/// миллисекунды; окно — только потолок, после которого шаг объявляется красным.
+/// How long to wait for `node_loop` to finish a step. On loopback a step takes
+/// milliseconds; the window is only a ceiling, after which the step is declared red.
 const STEP_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Исходы приёма, которые меряет эта задача.
+/// The ingest outcomes this task measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Ingest {
     stored: u64,
@@ -60,7 +60,7 @@ fn ingest_of(s: &MetricsSnapshot) -> Ingest {
     }
 }
 
-/// Нода за TCP-сервером и её счётчики.
+/// The node behind a TCP server and its counters.
 struct Node {
     addr: String,
     prop_hash: [u8; ADDRESS_LEN],
@@ -89,8 +89,8 @@ async fn spawn_node(tag: &str, admission: PropagationAdmission) -> Node {
     let addr = server.local_addr.to_string();
     let metrics = Arc::new(Metrics::default());
     let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(256);
-    // Полосу событий дренируем: переполненная полоса не меняет счётчиков, но
-    // тест не должен опираться и на это.
+    // We drain the event band: a full band does not change counters, but the
+    // test must not rely on that either.
     tokio::spawn(async move { while ev_rx.recv().await.is_some() {} });
     let cancel = CancellationToken::new();
     let ctx = NodeContext {
@@ -117,8 +117,8 @@ async fn spawn_node(tag: &str, admission: PropagationAdmission) -> Node {
     }
 }
 
-/// Конверт `ver=3` (без штампа) либо оплаченный `ver=4` для случайного
-/// адресата. Тело уникально по `tag`, значит и `transient_id` тоже.
+/// An envelope `ver=3` (without a stamp) or a paid `ver=4` for a random
+/// recipient. The body is unique per `tag`, so `transient_id` is too.
 fn envelope(tag: &str, stamped: bool) -> Vec<u8> {
     let bob = PrivateIdentity::generate();
     let alice = PrivateIdentity::generate();
@@ -145,7 +145,7 @@ fn envelope(tag: &str, stamped: bool) -> Vec<u8> {
     env
 }
 
-/// Драйвер заливающего: TCP-клиент, поднятый к ноде Link и Resource-контекст.
+/// The uploader's driver: a TCP client raised to the node's Link and Resource context.
 struct Uploader {
     client: TcpAnnounceClient,
     link_id: [u8; 16],
@@ -199,9 +199,9 @@ impl Uploader {
             .expect("send link packet");
     }
 
-    /// Начать Resource с конвертом. `nonce` разводит случайные поля двух
-    /// передач одних и тех же байт: хеш Resource'а тогда разный, и нода
-    /// обязана дойти до приёма конверта, а не отбросить передачу как повтор.
+    /// Start a Resource with the envelope. `nonce` separates the random fields of two
+    /// transfers of the same bytes: the Resource hash is then different, and the node
+    /// must reach envelope ingest rather than discard the transfer as a repeat.
     async fn start_resource(&mut self, env: &[u8], nonce: u8) {
         let (ctx, adv) = self
             .resource
@@ -220,9 +220,9 @@ impl Uploader {
             .expect("send ADV");
     }
 
-    /// Гнать обмен (REQ ↔ parts Resource'а) и ждать, пока счётчики ноды не
-    /// станут `want`. Возвращает последнее увиденное значение: при провале
-    /// шага сообщение показывает, до чего дошло.
+    /// Drive the exchange (REQ ↔ the Resource's parts) and wait until the node's counters
+    /// reach `want`. Returns the last value seen: on a failed step the message shows how far
+    /// it got.
     async fn pump_until(&mut self, node: &Node, want: Ingest) -> Ingest {
         let deadline = tokio::time::Instant::now() + STEP_DEADLINE;
         loop {
@@ -252,10 +252,10 @@ async fn stop(node: Node) {
     let _ = tokio::time::timeout(Duration::from_secs(5), node.join).await;
 }
 
-/// Каждый из трёх входов двигает `stored` на новом конверте и `duplicate` на
-/// повторе. Шаги идут по одному, и после каждого сверяется ВЕСЬ набор полей:
-/// лишнее движение (дубль, засчитанный как новый, или отказ) видно так же,
-/// как отсутствие движения.
+/// Each of the three entries moves `stored` on a new envelope and `duplicate` on a
+/// repeat. Steps run one at a time, and after each the WHOLE set of fields is checked:
+/// an extra move (a duplicate counted as new, or a rejection) is seen just as
+/// the absence of a move.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_ingest_entry_counts_stored_and_duplicate() {
     let node = spawn_node("sites", PropagationAdmission::Open).await;
@@ -271,7 +271,7 @@ async fn every_ingest_entry_counts_stored_and_duplicate() {
     let resource = envelope("via-resource", true);
     let mut want = Ingest::default();
 
-    // Вход 1: одиночный пакет к propagation-destination'у.
+    // Entry 1: a single packet to the propagation destination.
     up.send_single(&node, &single).await;
     want.stored += 1;
     let seen = up.pump_until(&node, want).await;
@@ -287,7 +287,7 @@ async fn every_ingest_entry_counts_stored_and_duplicate() {
         "одиночный пакет: повтор не засчитан как Duplicate"
     );
 
-    // Вход 2: link-пакет по Link'у к propagation-destination'у.
+    // Entry 2: a link packet over the Link to the propagation destination.
     up.send_link_packet(&link).await;
     want.stored += 1;
     let seen = up.pump_until(&node, want).await;
@@ -300,8 +300,8 @@ async fn every_ingest_entry_counts_stored_and_duplicate() {
     let seen = up.pump_until(&node, want).await;
     assert_eq!(seen, want, "link-пакет: повтор не засчитан как Duplicate");
 
-    // Вход 3: Resource по тому же Link'у — плечо, которым заливает клиент и,
-    // по решению F9, будет заливать пир.
+    // Entry 3: a Resource over the same Link — the path the uploader uses and, by
+    // decision F9, the one the peer will use.
     up.start_resource(&resource, 1).await;
     want.stored += 1;
     let seen = up.pump_until(&node, want).await;
@@ -314,13 +314,13 @@ async fn every_ingest_entry_counts_stored_and_duplicate() {
     stop(node).await;
 }
 
-/// F2: отказы по штампу и по допуску двигают каждый своё поле и не трогают
-/// `stored`. Две ноды, потому что допуск проверяется РАНЬШЕ штампа: на
-/// приватной ноде неоплаченный конверт отвергся бы допуском, и отказ по
-/// штампу там не наблюдаем.
+/// F2: stamp and admission rejections each move their own field and do not touch
+/// `stored`. Two nodes, because admission is checked BEFORE the stamp: on a
+/// private node an unpaid envelope would be rejected by admission, and the
+/// stamp rejection would not be observable there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stamp_and_admission_refusals_have_their_own_counters() {
-    // Открытая нода, цена > 0: `ver=3` без штампа не оплачен.
+    // Open node, price > 0: `ver=3` without a stamp is unpaid.
     let open = spawn_node("refuse-stamp", PropagationAdmission::Open).await;
     let mut up = Uploader::connect(&open).await;
     up.send_single(&open, &envelope("unpaid", false)).await;
@@ -335,7 +335,7 @@ async fn stamp_and_admission_refusals_have_their_own_counters() {
     );
     stop(open).await;
 
-    // Приватная нода с пустым списком: не пускают никого, оплата не спасает.
+    // Private node with an empty list: nobody is let in, payment does not help.
     let private = spawn_node("refuse-admission", PropagationAdmission::AllowList).await;
     let mut up = Uploader::connect(&private).await;
     up.send_single(&private, &envelope("paid-but-private", true))

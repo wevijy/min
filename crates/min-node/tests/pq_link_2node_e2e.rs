@@ -83,10 +83,10 @@ async fn preauth_pq_link_request_is_not_answered() {
     let transport_a = MultiTransport::new(vec![Iface::Ble(pair.a)]);
     let join_a = tokio::spawn(async move { node_loop(transport_a, ctx_a).await });
 
-    // node-A инициирует PQ-Link к bob (responder_pub64 = bob long-term,
-    // responder_mldsa_pub = bob bound ML-DSA; в реале резолвятся из announce/
-    // path-table — тут даём прямо). S8c-6: bound ML-DSA pub ⇒ инициатор verify'ит
-    // ML-DSA подпись LP против него (полный anti-PQ-театр путь через node_loop).
+    // node-A initiates a PQ-Link to bob (responder_pub64 = bob long-term,
+    // responder_mldsa_pub = bob bound ML-DSA; in reality they are resolved from the announce/
+    // path table — given here directly). S8c-6: bound ML-DSA pub ⇒ the initiator verifies the
+    // ML-DSA signature of the LP against it (the full anti-PQ theatre path via node_loop).
     cmd_tx
         .send(NodeCommand::InitiatePqLink {
             dest_hash: bob_dest_hash,

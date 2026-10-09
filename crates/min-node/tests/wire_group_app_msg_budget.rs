@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-WIRE-RESOURCE-CUT` — база замера: сколько РЕАЛЬНО занимает на
-//! проводе групповое app-сообщение и где проходит потолок текста.
+//! `GROUP-WIRE-RESOURCE-CUT` — the base of the measurement: how much a group app message
+//! ACTUALLY takes on the wire, and where the text ceiling runs.
 //!
-//! Зачем отдельный замер. Числа `plaintext + 412` и «≈63 Б текста» жили
-//! только в комментариях (`node.rs` send_opportunistic,
-//! `min-lxmf/src/lib.rs`, шапка `group_wire_size_gate.rs`) и не были
-//! запинены ни одним assert'ом. Хуже: та же шапка рядом утверждает, что
-//! «hello mesh» (10 Б) даёт wire 432 Б, а из правила `plaintext + 412`
-//! выходит 422 — два числа в одном абзаце противоречат друг другу, и по
-//! коду нельзя было сказать, какое из них враньё. Здесь оба проверяются
-//! сложением по слоям, без обращения к самим комментариям.
+//! Why a separate measurement. The numbers `plaintext + 412` and '≈63 B of text' lived
+//! only in comments (`node.rs` send_opportunistic,
+//! `min-lxmf/src/lib.rs`, the header of `group_wire_size_gate.rs`) and were not
+//! pinned by any assert. Worse: the same header next to it claims that
+//! 'hello mesh' (10 B) gives a wire of 432 B, while the rule `plaintext + 412`
+//! gives 422 — two numbers in one paragraph contradict each other, and from the code
+//! it could not be said which of them is the lie. Here both are checked
+//! by summation layer by layer, without consulting the comments themselves.
 //!
-//! Замер зеркалит реальный send-path группового app-msg
+//! The measurement mirrors the real send path of the group app-msg
 //! (`NodeCommand::SendGroupMessage` → `send_opportunistic`):
 //!   build_mls_app_msg(me, dest, ts, group_id, ciphertext)
 //!     → min_crypto::pair_envelope::seal(recipient_pub, seed, ·) // v3 envelope
 //!     → DataPacket::new(dest, envelope, CONTEXT_NONE).to_bytes()
 //!
-//! MLS в измерение не втягивается намеренно: `ciphertext` подаётся
-//! синтетический известной длины, а накладные MLS уже запинены отдельно
-//! (`ratchet_session::secure_path_overhead_is_measured`: 145..=146 Б над
-//! открытым телом, верхняя граница = `MLS_APP_OVERHEAD_MAX`). Так замер
-//! остаётся non-circular и не зависит от `group_session.rs`.
+//! MLS is deliberately not pulled into the measurement: `ciphertext` is fed in as a
+//! synthetic one of known length, and the MLS overheads are already pinned separately
+//! (`ratchet_session::secure_path_overhead_is_measured`: 145..=146 B over the
+//! open body, the upper bound = `MLS_APP_OVERHEAD_MAX`). This keeps the measurement
+//! non-circular and independent of `group_session.rs`.
 
 /// TASK-170 §4: the budget carrier is the v3 envelope under a pair.
 fn identity_encrypt(recipient: &min_identity::PublicIdentity, plain: &[u8]) -> Vec<u8> {
@@ -31,21 +31,21 @@ use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::group_app::GROUP_APP_HEADER_LEN;
 use min_packet::{mtu, DataPacket, CONTEXT_NONE};
 
-/// Заголовок LXMF: `destination_hash ‖ source_hash ‖ ed25519_signature`.
-/// Собран из публичных констант `min-lxmf` — сам `HEADER_LEN` приватен, а
-/// повторять «112» литералом значило бы потерять связь с шириной адреса.
+/// LXMF header: `destination_hash ‖ source_hash ‖ ed25519_signature`.
+/// Assembled from the public constants of `min-lxmf` — `HEADER_LEN` itself is private, and
+/// repeating '112' as a literal would lose the link to the width of the address.
 const LXMF_HEADER_LEN: usize =
     min_lxmf::DESTINATION_LEN + min_lxmf::DESTINATION_LEN + min_lxmf::SIGNATURE_LEN;
 
-/// openmls 0.8 генерирует `group_id` длиной 16 Б (`GroupId::random`).
-/// Взято именно 16, а не 32 из doc-комментария `min-lxmf`: длина входит в
-/// msgpack-префикс и, соврав здесь, соврём во всём замере.
+/// openmls 0.8 generates a `group_id` of 16 B length (`GroupId::random`).
+/// It is exactly 16, not the 32 from the doc comment of `min-lxmf`: the length goes into the
+/// msgpack prefix, and lying here would lie across the whole measurement.
 const GROUP_ID_LEN: usize = 16;
 
-/// Накладные MLS над открытым телом, верхняя граница; запинены в
+/// MLS overhead over the open body, upper bound; pinned in
 /// `ratchet_session::secure_path_overhead_is_measured`.
 const MLS_APP_OVERHEAD_MAX: usize = 146;
-/// Нижняя граница того же замера.
+/// Lower bound of the same measurement.
 const MLS_APP_OVERHEAD_MIN: usize = 145;
 
 fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
@@ -54,7 +54,7 @@ fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Полный wire групповго app-msg при шифротексте длиной `ct_len`.
+/// Full wire of a group app-msg with a ciphertext of length `ct_len`.
 fn wire_len_for_ciphertext(ct_len: usize) -> usize {
     let sender = PrivateIdentity::generate();
     let recipient = PrivateIdentity::generate();
@@ -69,13 +69,13 @@ fn wire_len_for_ciphertext(ct_len: usize) -> usize {
         .len()
 }
 
-/// Накладные всего пути над ШИФРОТЕКСТОМ (без MLS): wire − ct_len.
-/// Раскладываются без остатка, поэтому меряем на нескольких длинах — если
-/// где-то поедет msgpack-префикс, разница это покажет.
+/// Overheads of the whole path over the CIPHERTEXT (without MLS): wire − ct_len.
+/// They decompose without remainder, so we measure at several lengths — if
+/// somewhere a msgpack prefix shifts, the difference will show it.
 #[test]
 fn group_app_msg_wire_overhead_is_measured() {
-    // bin8 (ct ≤ 255) и bin16 (ct > 255) — msgpack меняет префикс длины,
-    // и именно на этой границе накладные подрастают на байт.
+    // bin8 (ct ≤ 255) and bin16 (ct > 255) — msgpack changes the length prefix,
+    // and it is exactly at this boundary that the overheads grow by a byte.
     let small = wire_len_for_ciphertext(100);
     let boundary_lo = wire_len_for_ciphertext(255);
     let boundary_hi = wire_len_for_ciphertext(256);
@@ -86,7 +86,7 @@ fn group_app_msg_wire_overhead_is_measured() {
     let ovh_hi = boundary_hi - 256;
     let ovh_large = large - 1000;
 
-    // Накладные над шифротекстом постоянны внутри своего msgpack-класса.
+    // The overheads over the ciphertext are constant within their msgpack class.
     assert_eq!(
         ovh_small, ovh_lo,
         "bin8-класс: накладные не зависят от длины"
@@ -101,9 +101,9 @@ fn group_app_msg_wire_overhead_is_measured() {
         "переход bin8→bin16 стоит ровно 1 байт префикса",
     );
 
-    // Раскладка без остатка: header + identity-envelope + LXMF-header +
-    // msgpack-каркас. Первые три — именованные константы, четвёртая
-    // получается вычитанием и потому названа явно.
+    // The breakdown without remainder: header + identity-envelope + LXMF-header +
+    // msgpack framing. The first three are named constants, the fourth
+    // is obtained by subtraction and is therefore named explicitly.
     let named = mtu::HEADER_MINSIZE_SINGLE + mtu::SINGLE_ENVELOPE_OVERHEAD + LXMF_HEADER_LEN;
     let msgpack_frame = ovh_lo - named;
     assert_eq!(
@@ -121,8 +121,8 @@ fn group_app_msg_wire_overhead_is_measured() {
         "накладные раскладываются без остатка",
     );
 
-    // Гвоздь замера: конкретные числа. Если они поедут — поедет и вывод
-    // ниже про потолок текста, поэтому пинятся здесь, а не в комментарии.
+    // The nail of the measurement: concrete numbers. If they shift, the conclusion
+    // below about the text ceiling shifts too, so they are pinned here, not in a comment.
     assert_eq!(
         (ovh_lo, ovh_hi),
         (275, 276),
@@ -131,18 +131,18 @@ fn group_app_msg_wire_overhead_is_measured() {
     assert_eq!(msgpack_frame, 55, "msgpack-каркас fields[0xFD]+group_id");
 }
 
-/// Правило «текст + накладные»: подтверждается ли оно, и на какой длине.
+/// The rule 'text + overhead': is it confirmed, and at what length.
 /// `wire = text + GROUP_APP_HEADER_LEN(9) + MLS(145..=146) + ovh(275..=276)`;
-/// до конверта v3 (TASK-170 §4) — `text + 421`, до заголовка живого
-/// сообщения (TASK-170 §5) — `text + 412`.
+/// up to envelope v3 (TASK-170 §4) — `text + 421`, up to the header of the live
+/// message (TASK-170 §5) — `text + 412`.
 #[test]
 fn plaintext_to_wire_rule_is_measured() {
     let ovh_bin8 = wire_len_for_ciphertext(255) - 255;
     let ovh_bin16 = wire_len_for_ciphertext(256) - 256;
 
-    // Короткий текст: MLS-минимум + bin8.
+    // Short text: MLS minimum + bin8.
     let rule_low = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN + ovh_bin8;
-    // Длинный: MLS-максимум + bin16.
+    // Long: MLS maximum + bin16.
     let rule_high = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX + ovh_bin16;
 
     assert_eq!(
@@ -154,21 +154,21 @@ fn plaintext_to_wire_rule_is_measured() {
         "для длинного текста правило даёт 431, а не 429 — расхождение реально",
     );
 
-    // «hello mesh» (10 Б): 431 Б до конверта v3, 422 Б до заголовка, шапка
-    // `group_wire_size_gate.rs` когда-то утверждала 432.
+    // 'hello mesh' (10 B): 431 B up to envelope v3, 422 B up to the header; the header of
+    // `group_wire_size_gate.rs` once claimed 432.
     let hello_mesh = 10 + rule_low;
     assert_eq!(hello_mesh, 439, "«hello mesh» = 439 Б на проводе");
 }
 
-/// Потолок открытого текста, который ещё уезжает ОДНИМ пакетом, и то,
-/// насколько его хватает. Это и есть цель `GROUP-WIRE-RESOURCE-CUT`.
+/// The ceiling of open text that still travels in ONE packet, and how much room
+/// it has. This is the goal of `GROUP-WIRE-RESOURCE-CUT`.
 #[test]
 fn single_packet_text_budget_is_measured() {
     let ovh_bin8 = wire_len_for_ciphertext(255) - 255;
     let per_msg = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN + ovh_bin8;
 
-    // Бюджет отправителя: пакет обязан пережить релей (HEADER_1 → HEADER_2
-    // добавляет transport_id), поэтому потолок 475, а не 500.
+    // The sender's budget: the packet must survive a relay (HEADER_1 → HEADER_2
+    // adds transport_id), therefore the ceiling is 475, not 500.
     let budget = mtu::ORIGINATOR_WIRE_MAX;
     assert_eq!(budget, 475, "ORIGINATOR_WIRE_MAX");
 
@@ -178,7 +178,7 @@ fn single_packet_text_budget_is_measured() {
         "потолок текста в одном пакете — 46 байт (54 до конверта v3, 63 до заголовка TASK-170)",
     );
 
-    // Проверка не арифметикой, а сборкой: 46 Б текста влезают, 47 — нет.
+    // The check is not by arithmetic but by assembly: 46 B of text fit, 47 do not.
     let fits = wire_len_for_ciphertext(max_text + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN);
     let overflows =
         wire_len_for_ciphertext(max_text + 1 + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN);
@@ -192,9 +192,9 @@ fn single_packet_text_budget_is_measured() {
         max_text + 1,
     );
 
-    // 54 байта — это меньше, чем одна строка чата. Именно поэтому
-    // «превышение видно, но не устранено» = блокер interop'а с RNS-узлами
-    // (LoRa/RNode, жёсткий MTU 500), а не косметика.
+    // 54 bytes — that is less than one chat line. That is exactly why
+    // 'the excess is visible but not removed' = a blocker of interop with RNS nodes
+    // (LoRa/RNode, hard MTU 500), and not a cosmetic issue.
     assert!(
         max_text < 100,
         "потолок текста ниже 100 Б ⇒ обычное сообщение НЕ помещается",

@@ -1,43 +1,43 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `LINK-BUDGET-PRODUCT` — замер ДО кода: во что обходится РАЗМЕТКА Link'а,
-//! если противник шлёт одни объявления и ни единого байта тела.
+//! `LINK-BUDGET-PRODUCT` — measurement BEFORE code: what the Link's MARKUP costs,
+//! if the adversary sends only announcements and not a single byte of body.
 //!
-//! Строка бэклога держит два числа и требует проверить их замером, а не
-//! арифметикой. Второе — «≈574 КБ на Link до единого байта тела, ×256 ≈
-//! 143 МиБ ценой ≈2048 объявлений» — выведено из размеров типов
-//! (`Option<Vec<u8>>` 24 Б + `Option<[u8;4]>` 5 Б на часть), то есть является
-//! **предсказанием**, а не показанием прибора. Здесь оно снимается.
+//! The backlog line holds two numbers and requires checking them by measurement, not by
+//! arithmetic. The second — "≈574 KB per Link before a single body byte, ×256 ≈
+//! 143 MiB at the cost of ≈2048 announcements" — is derived from the sizes of the types
+//! (`Option<Vec<u8>>` 24 B + `Option<[u8;4]>` 5 B per part), i.e. it is a
+//! **prediction**, not an instrument reading. Here it is checked.
 //!
-//! # Пред-регистрация (оба исхода названы ДО прогона)
+//! # Pre-registration (both outcomes named BEFORE the run)
 //!
-//! · разметка **≥ 400 КБ** на Link ⇒ порядок величины в бэклоге верен,
-//!   дешёвая половина нападения — действительно разметка, и лечение обязано
-//!   видеть её **до** выделения буферов;
-//! · разметка **< 100 КБ** ⇒ число бэклога неверно на порядок, приоритет
-//!   между двумя половинами (2 ГиБ тел против разметки) переворачивается, и
-//!   конструкция лечения пересматривается;
-//! · **между 100 и 400 КБ** ⇒ число бэклога правится замером, класс остаётся.
+//! · markup **≥ 400 KB** per Link ⇒ the order of magnitude in the backlog is right,
+//!   the cheap half of the attack really is markup, and the fix must see it **before**
+//!   allocating buffers;
+//! · markup **< 100 KB** ⇒ the backlog number is wrong by an order of magnitude, the priority
+//!   between the two halves (2 GiB of bodies versus markup) flips, and
+//!   the fix's design is reconsidered;
+//! · **between 100 and 400 KB** ⇒ the backlog number is corrected by measurement, the class stays.
 //!
-//! # Что этот прибор меряет и чего НЕ меряет
+//! # What this instrument measures and what it does NOT measure
 //!
-//! Меряет: реально выделенные кучей байты на приёмниках, которые Link держит
-//! живыми, — тот же `ResourceReceiver::accept(&adv, SDU)`, который зовёт
-//! `resource_session.rs:275`, и те же живые приёмники, по которым считается
+//! It measures: the bytes actually allocated on the heap by the receivers that the Link keeps
+//! alive — the same `ResourceReceiver::accept(&adv, SDU)` that `resource_session.rs:275`
+//! calls, and the same live receivers as are counted by
 //! `incoming_declared_bytes()`.
 //!
-//! НЕ меряет: накладные расходы самой карты `incoming` в `ResourceSession`
-//! (десятки байт на запись) и стоимость разбора пакета. Оба на два порядка
-//! ниже измеряемого и в другую сторону вывод не двигают; названы, чтобы ноль
-//! по ним не читался как «их нет».
+//! NOT measured: the overhead of the `incoming` map itself in `ResourceSession`
+//! (tens of bytes per entry) and the cost of parsing a packet. Both are two orders of magnitude
+//! below the measured quantity and do not move the conclusion the other way; they are named so
+//! that a zero for them is not read as "they do not exist".
 
-// Печать в stdout — НАЗНАЧЕНИЕ файла (замерный стенд), а не отладочный след.
+// Printing to stdout is the PURPOSE of the file (measurement bench), not a debug trace.
 #![allow(clippy::print_stdout)]
-// `unsafe` здесь — обязательная форма `GlobalAlloc`, иначе аллокатор не
-// подключить, а без него замер выродился бы в арифметику по `size_of` —
-// ровно то, что этот файл и проверяет. Снято на весь файл, а не на сайт:
-// сайтов четыре и все они одна и та же реализация одного трейта.
-// Утверждение `discovery.rs:100` про «единственный `unsafe` в БОЕВОМ коде
-// workspace'а» этим не задевается — здесь тест.
+// `unsafe` here is the mandatory form of `GlobalAlloc`; without it the allocator cannot be
+// hooked up, and without it the measurement would degenerate into arithmetic over `size_of` —
+// exactly what this file checks. Waived for the whole file, not per site:
+// there are four sites and all of them are the same implementation of one trait.
+// The claim at `discovery.rs:100` about "the only `unsafe` in the workspace's PRODUCTION code"
+// is not touched by this — here it is a test.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -48,11 +48,11 @@ use min_packet::resource::{ResourceAdvertisement, MAPHASH_LEN, RESOURCE_HASH_LEN
 use min_resource::consts::{MAX_TRANSFER_SIZE, SDU};
 use min_resource::receiver::ResourceReceiver;
 
-/// Считающий аллокатор: прибор меряет ВЫДЕЛЕННЫЕ байты, а не размеры типов.
+/// Counting allocator: the instrument measures ALLOCATED bytes, not the sizes of types.
 ///
-/// Разница принципиальна: арифметика по `size_of` не видит ни округления
-/// аллокатора, ни второго вектора, ни того, что `vec![None; n]` выделяет
-/// сразу, а не по мере прихода частей. Ровно эту разницу и проверяем.
+/// The difference is fundamental: arithmetic over `size_of` sees neither the rounding of the
+/// allocator, nor a second vector, nor that `vec![None; n]` allocates all at once rather than
+/// as the parts arrive. This is exactly the difference we check.
 struct Counting;
 
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
@@ -72,14 +72,14 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
-/// Байты, которые сейчас удерживаются (выделено минус освобождено).
+/// Bytes currently held (allocated minus freed).
 fn held() -> usize {
     ALLOCATED.load(Ordering::Relaxed) - FREED.load(Ordering::Relaxed)
 }
 
-/// Объявление на `size` байт. `m` пуст намеренно: это САМЫЙ ДЕШЁВЫЙ для
-/// противника вид объявления, а мы оцениваем цену нападения, а не типичный
-/// трафик.
+/// An announce of `size` bytes. `m` is empty deliberately: this is the CHEAPEST kind of
+/// announce for the adversary, and we are pricing the attack, not typical
+/// traffic.
 fn advertisement(size: usize, tag: u8) -> ResourceAdvertisement {
     ResourceAdvertisement {
         t: size as u64,
@@ -96,8 +96,8 @@ fn advertisement(size: usize, tag: u8) -> ResourceAdvertisement {
     }
 }
 
-/// Одна рука: набить бюджет Link'а объявлениями по `each` байт и снять,
-/// сколько кучи это удержало.
+/// One arm: fill the Link's budget with announces of `each` bytes and measure
+/// how much heap that held.
 struct Arm {
     receivers: usize,
     declared: usize,
@@ -106,8 +106,8 @@ struct Arm {
 }
 
 fn fill_budget(each: usize) -> Arm {
-    // Объявления строятся ДО снимка: их собственная аллокация к разметке
-    // приёмников не относится.
+    // Announces are built BEFORE the snapshot: their own allocation does not belong to the
+    // receivers' markup.
     let mut advs = Vec::new();
     let mut declared = 0usize;
     while declared + each <= MAX_INCOMING_BYTES && advs.len() < MAX_INCOMING_RESOURCES {
@@ -159,8 +159,8 @@ fn report(name: &str, a: &Arm) {
 
 #[test]
 fn markup_alone_costs_this_much_per_link() {
-    // Положительный контроль: прибор жив и видит выделение. Без него ноль
-    // ниже был бы неотличим от «счётчик не подключился».
+    // Positive control: the instrument is alive and sees allocation. Without it a zero
+    // below would be indistinguishable from "the counter is not connected".
     let probe_before = held();
     let probe: Vec<u8> = vec![7u8; 1_000_000];
     let probe_delta = held() - probe_before;
@@ -178,13 +178,13 @@ fn markup_alone_costs_this_much_per_link() {
     println!("MAX_TRANSFER_SIZE      : {MAX_TRANSFER_SIZE}");
     println!("контроль аллокатора    : {probe_delta} Б на запрошенный 1 000 000");
 
-    // Рука A — крупные передачи: приёмников мало, частей много.
+    // Arm A — large transfers: few receivers, many parts.
     let a = fill_budget(MAX_TRANSFER_SIZE);
     report("рука A: объявления по MAX_TRANSFER_SIZE", &a);
 
-    // Рука B — мелкие: приёмников столько, сколько пускает потолок ЧИСЛА.
-    // Различитель: если разметка зависит от числа приёмников, а не от суммы
-    // объявленных байт, руки разойдутся.
+    // Arm B — small: receivers as many as the COUNT cap lets through.
+    // Discriminator: if markup depends on the number of receivers rather than on the sum
+    // of declared bytes, the arms will diverge.
     let b = fill_budget(MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES);
     report("рука B: объявления по бюджет/потолок-числа", &b);
 
@@ -199,10 +199,10 @@ fn markup_alone_costs_this_much_per_link() {
         100.0 * (worst as f64 / (574.0 * 1024.0) - 1.0)
     );
 
-    // Рука C — ПРОИЗВЕДЕНИЕ, снятое прибором, а не умножением. Ровно этого
-    // требует строка бэклога: «проверить замером, а не арифметикой». Разница
-    // не косметическая — умножение молча считает, что 256-й Link стоит
-    // столько же, сколько первый.
+    // Arm C — the PRODUCT, measured by the instrument rather than multiplied. Exactly this is
+    // what the backlog line requires: "check by measurement, not arithmetic". The difference
+    // is not cosmetic — multiplication silently assumes the 256-th Link costs
+    // the same as the first.
     let links = min_node::link_state::MAX_RESPONDER_LINKS;
     let each = MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES;
     let mut advs = Vec::new();
@@ -253,13 +253,13 @@ fn markup_alone_costs_this_much_per_link() {
          произведение снято не на той сцене"
     );
 
-    // `markup_bytes_for` — формула, которой будет пользоваться бюджет. Здесь
-    // она проверяется НЕ против себя (она и выведена из `size_of`), а против
-    // аллокатора. Проверка не круговая ровно поэтому.
+    // `markup_bytes_for` — the formula the budget will use. Here it is checked NOT against itself
+    // (it is derived from `size_of`), but against the allocator. The check is not circular
+    // for exactly that reason.
     //
-    // Опасное направление названо: формула, ЗАНИЖАЮЩАЯ разметку, заставит
-    // бюджет считать нападение дешевле, чем оно есть, и пропустить лишнее.
-    // Завышение безопасно — оно лишь консервативнее.
+    // The dangerous direction is named: a formula that UNDER-states markup would make the
+    // budget count the attack as cheaper than it is and let too much through.
+    // Over-stating is safe — it is merely more conservative.
     println!("\n-- формула против аллокатора --");
     for (name, arm, each) in [
         ("рука A", &a, MAX_TRANSFER_SIZE),
@@ -280,10 +280,10 @@ fn markup_alone_costs_this_much_per_link() {
         );
     }
 
-    // Пред-регистрация, плечо «≥ 400 КБ». Это ЗАМЕР дефекта, а не приёмка
-    // лечения: рука обязана краснеть, когда разметку начнёт видеть глобальный
-    // бюджет. Покраснела — правится ЗАМЕР и вводится приёмочная граница, а не
-    // ослабляется порог.
+    // Pre-registration, arm "≥ 400 KB". This is a MEASUREMENT of the defect, not an acceptance of
+    // the fix: the arm must turn red when the global budget starts seeing the markup.
+    // It turned red — so the MEASUREMENT is corrected and an acceptance bound is introduced,
+    // not the threshold loosened.
     assert!(
         worst >= 400 * 1024,
         "разметка на Link {worst} Б — меньше 400 КиБ, то есть сработало второе \

@@ -82,8 +82,8 @@ async fn arm(app_data: Vec<u8>) -> Arm {
     let incoming = card(&stranger, &stranger_dest, &app_data);
 
     let mut config = Config::default();
-    // Собственная периодическая визитка молчит, чтобы не путаться со счётом
-    // событий по `watched` (тот же приём, что и в
+    // Our own periodic card stays silent so it does not skew the count of
+    // events for `watched` (same trick as in
     // `self_announce_is_not_recorded_or_relayed.rs`).
     config.announce.self_interval_secs = 3600;
 
@@ -119,8 +119,8 @@ async fn arm(app_data: Vec<u8>) -> Arm {
         })
         .await
         .expect("node_loop жив");
-    // Маркер-барьер: события разбираются по одному, поэтому `PeerConnected`
-    // означает, что announce уже дообработан (тот же приём, что и в
+    // Marker barrier: events are handled one at a time, so `PeerConnected`
+    // means the announce has already been processed (same trick as in
     // `self_announce_is_not_recorded_or_relayed.rs`).
     transport_tx
         .send(TransportEvent::PeerConnected(neighbour))

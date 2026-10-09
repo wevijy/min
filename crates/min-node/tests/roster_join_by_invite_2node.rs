@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ONBOARD-3`: вступивший по ссылке получает посты, отправленные ПОСЛЕ
-//! вступления.
+//! `ONBOARD-3`: a node that joined by link receives the posts sent AFTER
+//! its joining.
 //!
-//! Дефект, который замыкает эта сцена: `roster_accept` писал roster только в
-//! базу вступившего, а фан-аут постов владелец строит по `roster_list_members`
-//! СВОЕЙ базы (`build_roster_post_commands`, `crates/min-ffi/src/lib.rs`).
-//! Вступивший по ссылке в этом списке не появлялся никогда ⇒ копия поста ему
-//! не строилась вовсе. Различитель — именно пост ПОСЛЕ вступления, и это
-//! замер, а не рассуждение: с выключенным применением join-request'а (этап 3)
-//! та же сцена дала `fanned=0` и упала таймаутом ожидания поста на этапе 5
-//! (60 с), а не на промежуточной проверке. С включённым — 0.57 с и зелено.
+//! The defect this scene closes: `roster_accept` wrote the roster only into
+//! the joiner's database, while the owner builds the post fan-out from `roster_list_members` of
+//! ITS OWN database (`build_roster_post_commands`, `crates/min-ffi/src/lib.rs`).
+//! A joiner by link never appeared in this list ⇒ no copy of the post was built for them
+//! at all. The discriminator is precisely the post AFTER joining, and this is a
+//! measurement, not reasoning: with application of the join-request disabled (stage 3)
+//! the same scene gave `fanned=0` and failed by timing out waiting for the post at stage 5
+//! (60 s), not at the intermediate check. With it enabled — 0.57 s and green.
 //!
-//! Первая редакция сцены подставляла собой приёмный диспетчер
-//! (`emit_lxmf_or_apply_receipt`, `node.rs`): его правила другая рука волны,
-//! и этап 3 звал `apply_incoming_roster_join` напрямую. Ветка в диспетчере
-//! заведена при приёмке, и теперь переход исполняется целиком: join-request
-//! с БИТОЙ подписью и честный идут одним путём — `NodeCommand::SendRosterJoin`
-//! у вступившего → провод → разбор, проверка, SEC-5 и диспетчер у владельца, —
-//! а различают их только `roster_list_members` его базы и событие
+//! The first draft of the scene substituted the receiving dispatcher itself
+//! (`emit_lxmf_or_apply_receipt`, `node.rs`): its rules belong to another arm of the wave,
+//! and stage 3 called `apply_incoming_roster_join` directly. The branch in the dispatcher
+//! was added at acceptance, and now the transition runs in full: the join-request
+//! with a BROKEN signature and the honest one go down ONE path — `NodeCommand::SendRosterJoin`
+//! at the joiner → wire → parse, check, SEC-5 and the dispatcher at the owner —
+//! and they differ only by `roster_list_members` of its database and the event
 //! `RosterMemberJoined`.
-//! транспорт, адресация фан-аута и приём поста — исполняется по-настоящему.
+//! transport, fan-out addressing and receipt of the post — run for real.
 
 use std::time::Duration;
 
@@ -35,16 +35,16 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::{tmp_db, E2E_STAGE_TIMEOUT};
 
-/// `roster_id` контент-адресуем (`derive_roster_id(owner_identity,
-/// created_at_ms)`), поэтому фиксированный момент создания даёт обоим узлам
-/// один и тот же id без передачи его по проводу.
+/// `roster_id` is content-addressed (`derive_roster_id(owner_identity,
+/// created_at_ms)`), so a fixed creation moment gives both nodes
+/// the same id without transmitting it over the wire.
 const ROSTER_CREATED_AT_MS: i64 = 1_700_000_000_000;
 const ROSTER_NAME: &str = "открытый канал";
 const POST_AFTER_JOIN: &[u8] = "пост после вступления".as_bytes();
 
-/// Личности сцены — из фиксированных семян, а не `generate()`: приватный ключ
-/// владельца нужен ДВАЖДЫ — узлу (уезжает по значению в `NodeContext`) и
-/// проверке подписи в мосте этапа 3, где диспетчер передал бы своё `me`.
+/// The scene's identities come from fixed seeds, not `generate()`: the owner's private key
+/// is needed TWICE — by the node (moved by value into `NodeContext`) and by
+/// signature checking in the stage-3 bridge, where the dispatcher would pass its own `me`.
 fn owner_identity() -> PrivateIdentity {
     PrivateIdentity::from_seeds([0xA1; 32], [0xA2; 32])
 }
@@ -61,9 +61,9 @@ fn fast_announce(relay: bool) -> Config {
     c
 }
 
-/// `label` обязателен: у сцены три ожидания с одним таймаутом, и без метки
-/// падение по discovery не отличить от падения по отсутствию поста — то есть
-/// рука не была бы различителем.
+/// `label` is mandatory: the scene has three waits with one timeout, and without a label
+/// a failure at discovery cannot be told apart from a failure due to a missing post — i.e.
+/// the arm would not be a discriminator.
 async fn wait_for<F, T>(
     label: &str,
     rx: &mut mpsc::Receiver<NodeEvent>,
@@ -89,7 +89,7 @@ where
     .unwrap_or_else(|_| panic!("[{label}] таймаут"))
 }
 
-/// Обычный DM от узла к узлу — забор порядка и справка об исполнении.
+/// A plain DM from node to node — an ordering fence and an execution proof.
 async fn send_dm(
     cmd_tx: &mpsc::Sender<NodeCommand>,
     send_id: &str,
@@ -128,8 +128,8 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     let db_a = tmp_db("owner");
     let db_b = tmp_db("joiner");
 
-    // --- сцена: у владельца roster, у вступившего — его копия (ровно то, что
-    //     пишет `roster_accept`; join-request — вторая половина, ниже) ---
+    // --- scene: the owner has the roster, the joiner has its copy (exactly what
+    //     `roster_accept` writes; the join-request is the second half, below) ---
     let (rid, invite_sig) = {
         let s = Store::open(&db_a, None).unwrap();
         let rid = s
@@ -169,11 +169,11 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
         .unwrap();
     }
 
-    // Контроль — подпись, битая в одном бите; всё остальное в запросе то же.
+    // Control — a signature broken in one bit; everything else in the request is the same.
     let mut forged_sig = invite_sig;
     forged_sig[0] ^= 0x01;
 
-    // --- узлы ---
+    // --- nodes ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let alice_addr = server.local_addr.to_string();
 
@@ -233,11 +233,11 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     )
     .await;
 
-    // --- (2) справка об исполнении и предусловие этапа 3 разом: обычный DM
-    //     Боба доезжает и ПРОВЕРЕН. `verified == true` требует полной
-    //     identity Боба у Алисы (`handlers.rs`: `is_pq_bound`); без неё
-    //     join-request придерживался бы до привязки (`needs_bundle`), и
-    //     порядок этапов ниже перестал бы быть порядком.
+    // --- (2) execution proof and the stage-3 precondition at once: a plain DM
+    //     from Bob arrives and is VERIFIED. `verified == true` requires Bob's full
+    //     identity at Alice's (`handlers.rs`: `is_pq_bound`); without it the
+    //     join-request would be held until binding (`needs_bundle`), and the order of
+    //     stages below would stop being the order.
     send_dm(&cmd_tx_b, "onboard3-ping", alice_dest, b"ping").await;
     wait_for(
         "справка: DM Боба доехал и проверен",
@@ -255,12 +255,12 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     )
     .await;
 
-    // --- (3) контроль ПЕРВЫМ и тем же путём, что честный запрос: узел Боба
-    //     строит и шлёт join-request с битой подписью (`SendRosterJoin` →
-    //     `build_roster_join` → `send_opportunistic`). Забор — второй DM по
-    //     тому же соединению: он доезжает ПОСЛЕ подделки, значит подделка уже
-    //     прошла диспетчер Алисы, и «один член» — ответ проверки подписи, а не
-    //     «ещё не доехало».
+    // --- (3) the control FIRST and by the same path as the honest request: Bob's node
+    //     builds and sends a join-request with a broken signature (`SendRosterJoin` →
+    //     `build_roster_join` → `send_opportunistic`). The fence is a second DM over
+    //     the same connection: it arrives AFTER the forgery, so the forgery has already
+    //     passed Alice's dispatcher, and "one member" is the answer of the signature check,
+    //     not "has not arrived yet".
     let owner_store = Store::open(&db_a, None).unwrap();
     cmd_tx_b
         .send(NodeCommand::SendRosterJoin {
@@ -290,7 +290,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
         "битая подпись прошла диспетчер и не завела члена: в roster'е один владелец",
     );
 
-    // Честный запрос — тот же путь; справка об исполнении — событие владельца.
+    // Honest request — the same path; the execution proof is the owner's event.
     cmd_tx_b
         .send(NodeCommand::SendRosterJoin {
             roster_id_hex: rid_hex.clone(),
@@ -322,8 +322,8 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
         "заведён именно Боб, полной hybrid-identity",
     );
 
-    // --- (4) владелец постит. Список членов — из его же базы, как это делает
-    //     `build_roster_post_commands`: копия строится каждому, кроме себя.
+    // --- (4) the owner posts. The member list — from its own database, as
+    //     `build_roster_post_commands` does: a copy is built for everyone except itself.
     let mut fanned = 0usize;
     for (idx, member) in members.iter().enumerate() {
         if member.member_identity == alice_id {
@@ -352,7 +352,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     }
     assert_eq!(fanned, 1, "фан-аут построил ровно одну копию — вступившему");
 
-    // --- (5) ТРЕБУЕМОЕ: вступивший по ссылке получает пост ---
+    // --- (5) REQUIRED: the joiner by link receives the post ---
     let got = wait_for(
         "пост после вступления доезжает вступившему",
         &mut evb_rx,
@@ -377,9 +377,9 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     let _ = tokio::time::timeout(Duration::from_secs(5), ja).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
 
-    // --- (6) join-request не завёл у владельца пустую строку переписки.
-    //     Счёт, а не «пусто»: DM этапа 2 обязан быть на месте, иначе ноль
-    //     означал бы «ничего не доехало», а не «мета в inbox не попала».
+    // --- (6) the join-request did not create an empty correspondence row at the owner.
+    //     A count, not "empty": the stage-2 DM must be in place, otherwise zero
+    //     would mean "nothing arrived", not "the meta did not land in the inbox".
     let inbox = owner_store.inbox_list(16).unwrap();
     assert_eq!(
         inbox.len(),
@@ -390,8 +390,8 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     contents.sort();
     assert_eq!(contents, vec![b"fence".to_vec(), b"ping".to_vec()]);
 
-    // Копия вступившего у него самого жива — вступление ничего у него не
-    // ломает (мы правили только сторону владельца).
+    // The joiner's own copy stays alive on its side — joining breaks nothing for it
+    // (we edited only the owner's side).
     let joiner_store = Store::open(&db_b, None).unwrap();
     assert!(joiner_store.roster_get(&rid).unwrap().is_some());
     assert_eq!(joiner_store.roster_posts_count(&rid).unwrap(), 1);

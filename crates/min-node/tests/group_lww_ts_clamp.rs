@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ROLE-LWW-TS-ATTACKER-CHOSEN`: токен порядка LWW у `min:member_block` —
-//! это `timestamp` **самого отправителя**, и до правки
-//! верхней границы у него не было ни одной (`finite_or_zero` в `min-lxmf`
-//! снимает только NaN/±Inf).
+//! `ROLE-LWW-TS-ATTACKER-CHOSEN`: the LWW ordering token of `min:member_block` is
+//! the `timestamp` **of the sender itself**, and before the fix
+//! it had no upper bound at all (`finite_or_zero` in `min-lxmf`
+//! removes only NaN/±Inf).
 //!
-//! Последствие: Admin ставит `ts = 1e18`, и никакое честное действие
-//! владельца — у того ts настоящее время — больше не доминирует. Блокировка
-//! адреса становится вечной, а `is_blocked_anywhere` глушит `kp_req` от него
-//! во всех группах.
+//! Consequence: Admin sets `ts = 1e18`, and no honest action of the owner —
+//! whose ts is the real current time — dominates any more. The block on the address
+//! becomes permanent, and `is_blocked_anywhere` silences `kp_req` from it
+//! in all groups.
 //!
-//! Ролевая рука снята: роль — часть MLS-состояния и меняется
-//! commit'ом, LWW-регистра и `min:role_change` у неё больше нет.
+//! The role arm is removed: the role is part of the MLS state and changes via a
+//! commit; the LWW register and `min:role_change` no longer exist for it.
 //!
-//! Сцена идёт через настоящий приёмный путь (`handle_incoming_group_meta`),
-//! а не через реестр напрямую: потолок стоит именно на входе, и реестровый
-//! тест не заметил бы, если провязку однажды снимут.
+//! The scene goes through the real receive path (`handle_incoming_group_meta`),
+//! not through the registry directly: the cap sits precisely at the entrance, and a registry
+//! test would not notice if the wiring were ever removed.
 //!
-//! Рука красная без правки: владелец, действующий на 301-й секунде,
-//! перебивает зажатый `now + MAX_TS_SKEW_SECS`, но не перебивает `1e18`.
+//! The arm is red without the fix: an owner acting at second 301
+//! beats the clamped `now + MAX_TS_SKEW_SECS`, but does not beat `1e18`.
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
@@ -27,15 +27,15 @@ use min_node::roles::Role;
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
 
-/// Виртуальная точка отсчёта сцены (Unix-мс). Часы узла — `virtual_paused`,
-/// поэтому `now_f64` внутри обработчика равен ровно `WALL_EPOCH_MS / 1000`.
+/// The virtual reference point of the scene (Unix ms). The node's clock is `virtual_paused`,
+/// so `now_f64` inside the handler is exactly `WALL_EPOCH_MS / 1000`.
 const WALL_EPOCH_MS: u64 = 1_700_000_000_000;
 const NOW_SECS: f64 = (WALL_EPOCH_MS / 1000) as f64;
-/// Момент честного действия владельца: заведомо ЗА потолком зажатия и
-/// заведомо до `1e18`. Ровно тем и различает две ветки.
+/// The moment of an honest action of the owner: surely AFTER the clamp ceiling and
+/// surely before `1e18`. Exactly this is what distinguishes the two branches.
 const OWNER_ACTS_AT: f64 = NOW_SECS + MAX_TS_SKEW_SECS + 1.0;
-/// Значение, которое ставит атакующий: конечное (проходит `finite_or_zero`)
-/// и недостижимое честными часами.
+/// The value the attacker sets: finite (it passes `finite_or_zero`)
+/// and unreachable by honest clocks.
 const ATTACKER_TS: f64 = 1e18;
 
 struct NullTransport;
@@ -75,8 +75,8 @@ fn seed_path(table: &mut PathTable, target_pub: &PublicIdentity, target_dest: [u
     );
 }
 
-/// Узел Alice: она владелец группы, Bob и Carol — приглашённые ею члены
-/// (их пары лежат в `dest_hash_map`), Bob дополнительно повышен до Admin.
+/// Alice's node: Alice is the group's owner; Bob and Carol are members invited by Alice
+/// (their pairs lie in `dest_hash_map`), Bob is additionally promoted to Admin.
 struct Scene {
     alice: PrivateIdentity,
     bob: PrivateIdentity,
@@ -115,7 +115,7 @@ fn make_scene() -> Scene {
             .expect("Some — приглашение было зарегистрировано");
     }
 
-    // Alice (Owner) повышает Bob'а до Admin — обычным действием продукта.
+    // Alice (Owner) promotes Bob to Admin — an ordinary product action.
     reg.change_role(&gid, bob_dest, Role::Admin, &mut store)
         .expect("owner вправе повысить member'а")
         .expect("роль изменилась");
@@ -136,7 +136,7 @@ fn make_scene() -> Scene {
     }
 }
 
-/// Прогоняет один verified meta-LXMF через настоящий приёмный обработчик.
+/// Runs one verified meta-LXMF through the real receive handler.
 async fn feed(scene: &mut Scene, wire: Vec<u8>, sender_pub: &PublicIdentity) {
     let parsed = min_lxmf::parse(&wire).expect("parse");
     min_lxmf::verify(&parsed, sender_pub, &wire).expect("verify");
@@ -163,7 +163,7 @@ async fn attacker_chosen_member_block_ts_is_clamped() {
     let bob_pub = scene.bob.public();
     let victim = [0x77u8; ADDRESS_LEN];
 
-    // Bob (Admin) блокирует адрес жертвы «навсегда».
+    // Bob (Admin) blocks the victim's address 'forever'.
     let wire = min_lxmf::build_member_block(
         &scene.bob,
         scene.alice_dest,
@@ -183,7 +183,7 @@ async fn attacker_chosen_member_block_ts_is_clamped() {
         "именно эта половина глушит kp_req жертвы во ВСЕХ группах"
     );
 
-    // Владелец снимает блок настоящим временем.
+    // The owner lifts the block with real time.
     let unblocked = scene
         .reg
         .apply_member_block(
@@ -205,9 +205,9 @@ async fn attacker_chosen_member_block_ts_is_clamped() {
     assert!(!scene.reg.is_blocked_anywhere(&victim));
 }
 
-/// Положительный контроль: честный ts (в пределах потолка) зажатие не
-/// трогает — обычная LWW-семантика цела, и «зелёное» выше не объясняется тем,
-/// что приёмный путь перестал принимать что-либо вовсе.
+/// Positive control: an honest ts (within the cap) is not touched by the clamp —
+/// ordinary LWW semantics is intact, and the 'green' above is not explained by the
+/// receive path having stopped accepting anything at all.
 #[tokio::test(start_paused = true)]
 async fn honest_ts_within_skew_still_wins_over_older() {
     let mut scene = make_scene();
@@ -227,7 +227,7 @@ async fn honest_ts_within_skew_still_wins_over_older() {
     feed(&mut scene, wire, &bob_pub).await;
     assert!(scene.reg.is_blocked(&gid, &victim));
 
-    // Более старое действие владельца НЕ перебивает честный свежий ts.
+    // An older action of the owner does NOT beat the honest fresh ts.
     let stale = scene
         .reg
         .apply_member_block(

@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 //! PQ-BODY-1 **P2-A.2**: propagation **delivery** leg switched single-packet →
-//! **Link+Resource** с **delete-on-proof**. Доказывает полный round-trip:
-//! propagation-нода C, имея хранимый opaque-конверт для офлайн-получателя B,
-//! при появлении B онлайн (его Announce) инициирует **direct-Link** к B и
-//! заливает конверт через **Resource**, а хранимую запись удаляет ТОЛЬКО по
-//! Resource-proof получателя (не оптимистично при broadcast).
+//! **Link+Resource** with **delete-on-proof**. It proves the full round trip:
+//! the propagation node C, holding a stored opaque envelope for an offline recipient B,
+//! when B comes online (its Announce), initiates a **direct Link** to B and
+//! uploads the envelope via a **Resource**, and deletes the stored record ONLY on
+//! the recipient's Resource proof (not optimistically on broadcast).
 //!
-//! Топология (2 полных `node_loop` поверх loopback-TCP, зеркало
+//! Topology (2 full `node_loop`s over loopback TCP, mirror of
 //! `two_node_loopback_persist.rs`):
 //!   node-C = TCP-server `node_loop`, `my_propagation_dest = Some(C.prop)`,
-//!            `propagation.enabled`, store pre-seeded конвертом для B.
-//!   node-B = TCP-client `node_loop`, `my_lxmf_dest = B.delivery`. Само-
-//!            анонсится (fast config) → C триггерит delivery; отвечает на
-//!            inbound LR (responder-LP) и принимает Resource, шлёт proof.
+//!            `propagation.enabled`, store pre-seeded with the envelope for B.
+//!   node-B = TCP-client `node_loop`, `my_lxmf_dest = B.delivery`. Self-
+//!            announces (fast config) → C triggers the delivery; answers on
+//!            the inbound LR (responder-LP) and accepts the Resource, sends the proof.
 //!
-//! B конверт открыть НЕ может (opaque `0xC0`; `open_offline_envelope` = P3-D) —
-//! но Resource-proof он шлёт по факту сборки, что и триггерит delete на C.
-//! Assert: после round-trip очередь C для B пуста (delete-on-proof сработал).
+//! B cannot open the envelope (opaque `0xC0`; `open_offline_envelope` = P3-D) —
+//! but it sends the Resource proof upon assembly, which triggers the delete on C.
+//! Assert: after the round trip C's queue for B is empty (delete-on-proof fired).
 
 use std::time::Duration;
 
@@ -40,13 +40,13 @@ fn fast_announce_config() -> Config {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn propagation_delivery_resource_deletes_on_proof() {
-    let bob = PrivateIdentity::generate(); // B — офлайн-получатель (потом онлайн)
-    let alice = PrivateIdentity::generate(); // A — исходный отправитель (конверт)
+    let bob = PrivateIdentity::generate(); // B — the offline recipient (later online)
+    let alice = PrivateIdentity::generate(); // A — the original sender (of the envelope)
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let bob_dest = bob_lxmf.hash;
 
-    // Крупный (multi-part) opaque-конверт A→B — заставляет Resource нарезать
-    // (моделирует размер PQ-конверта ver=3; delivery envelope-agnostic).
+    // A large (multi-part) opaque envelope A→B — forces the Resource to slice it
+    // (models the size of a PQ envelope ver=3; delivery is envelope-agnostic).
     let big = vec![0x5Au8; 3000];
     let lxmf_raw = min_lxmf::build(&alice, bob_dest, 1_700.0, &big);
     let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
@@ -65,7 +65,7 @@ async fn propagation_delivery_resource_deletes_on_proof() {
         envelope.len()
     );
 
-    // --- node-C: propagation-нода (server), pre-seeded конвертом для B ---
+    // --- node-C: propagation node (server), pre-seeded with the envelope for B ---
     let c_db = tmp_db("c");
     {
         let s = Store::open(&c_db, None).unwrap();
@@ -98,7 +98,7 @@ async fn propagation_delivery_resource_deletes_on_proof() {
     };
     let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
 
-    // --- node-B: получатель (client), само-анонсится → C триггерит delivery ---
+    // --- node-B: recipient (client), self-announces → C triggers delivery ---
     let b_db = tmp_db("b");
     let cancel_b = CancellationToken::new();
     let ctx_b = NodeContext {
@@ -119,8 +119,8 @@ async fn propagation_delivery_resource_deletes_on_proof() {
         .expect("bob connect to C");
     let jb = tokio::spawn(async move { node_loop(b_client, ctx_b).await });
 
-    // C инициирует delivery-Link к B при его Announce → LinkEstablished{Initiator}.
-    // C — чистая propagation-нода, единственный её initiator-Link = delivery.
+    // C initiates a delivery-Link to B on its Announce → LinkEstablished{Initiator}.
+    // C is a clean propagation node, its only initiator-Link = delivery.
     let wait_link = async {
         loop {
             match evc_rx.recv().await {
@@ -139,11 +139,11 @@ async fn propagation_delivery_resource_deletes_on_proof() {
         .await
         .expect("C поднял delivery-Link к B (LR/LP round-trip)");
 
-    // Resource ADV→REQ→parts→proof идёт сразу после Link-up (loopback multi-part
-    // < 1s); даём щедрый settle-запас для proof→delete перед снятием C.
-    // `TEST-SLEEP-W2` (замер 2026-08-10): НЕ карго-культ — без него **0 из 3**,
-    // то есть детерминированное падение. Самый дорогой sleep инвентаря (3 с)
-    // оказался и самым нужным.
+    // The Resource ADV→REQ→parts→proof goes right after Link-up (loopback multi-part
+    // < 1 s); we give a generous settle margin for proof→delete before removing C.
+    // `TEST-SLEEP-W2` (measured 2026-08-10): NOT cargo cult — without it **0 of 3**,
+    // that is a deterministic failure. The most expensive sleep of the inventory (3 s)
+    // turned out to be also the most needed one.
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     cancel_c.cancel();
@@ -151,7 +151,7 @@ async fn propagation_delivery_resource_deletes_on_proof() {
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
 
-    // Delete-on-proof: после подтверждённой Resource-доставки очередь C пуста.
+    // Delete-on-proof: after a confirmed Resource delivery C's queue is empty.
     let store_c = Store::open(&c_db, None).unwrap();
     let q = store_c
         .propagation_list_for_dest(&bob_dest)

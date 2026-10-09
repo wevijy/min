@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F12 plan-line 139 gate: «member-relay при offline-owner».
+//! GROUP-FS F12 plan-line 139 gate: "member-relay with an offline owner".
 //!
-//! Scope: после полной установки группы owner уходит offline; non-owner
-//! член отправляет application-сообщение; оставшиеся non-owner члены
-//! получают его. Это доказывает что F5 fan-out не требует owner-involvement
-//! на send-path (каждый member encrypts MLS-msg + кладёт к каждому другому
-//! напрямую).
+//! Scope: after a full group setup the owner goes offline; a non-owner
+//! member sends an application message; the remaining non-owner members
+//! receive it. This proves that F5 fan-out does not require owner involvement
+//! on the send path (each member encrypts the MLS message and delivers it to each other
+//! directly).
 //!
-//! Топология (mirror group_5node_scale но без Eve; 4 узла):
-//!   Bob   = TCP-server, mode=On (relay-hub; остаётся online как transport)
-//!   Alice = TCP-client → Bob (owner; будет offline'нута между set-up и send)
+//! Topology (mirror of group_5node_scale but without Eve; 4 nodes):
+//!   Bob   = TCP server, mode=On (relay hub; stays online as the transport)
+//!   Alice = TCP client → Bob (owner; will be taken offline between set-up and send)
 //!   Carol = TCP-client → Bob
 //!   Dave  = TCP-client → Bob
 //!
-//! После offline'инга Alice (cancel её node_loop) Bob продолжает relay'ить
-//! TCP-packets между остальными — это transport-layer relay, НЕ MLS-уровень.
-//! MLS app-msg от Bob достигает Carol+Dave через стандартный F5 per-member
-//! fan-out (Bob sends к Carol+Dave напрямую без Alice).
+//! After Alice goes offline (cancelling her node_loop) Bob keeps relaying
+//! TCP packets between the others — this is transport-layer relay, NOT the MLS level.
+//! The MLS app message from Bob reaches Carol+Dave via the standard F5 per-member
+//! fan-out (Bob sends to Carol+Dave directly, without Alice).
 
 use std::time::Duration;
 
@@ -84,11 +84,11 @@ async fn member_send_works_when_owner_offline() {
 
     let cancels: Vec<CancellationToken> = (0..4).map(|_| CancellationToken::new()).collect();
 
-    // ===== Bob (hub-relay; остаётся online) =====
+    // ===== Bob (hub relay; stays online) =====
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invite without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -110,8 +110,8 @@ async fn member_send_works_when_owner_offline() {
     let alice_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invite without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -133,8 +133,8 @@ async fn member_send_works_when_owner_offline() {
     let carol_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (evc_tx, evc_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invite without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut evc_rx = common::events_answering_invites(evc_rx, cmd_tx_c.clone());
     let ctx_c = NodeContext {
         clock: Default::default(),
@@ -156,8 +156,8 @@ async fn member_send_works_when_owner_offline() {
     let dave_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (evd_tx, evd_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_d, cmd_rx_d) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invite without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut evd_rx = common::events_answering_invites(evd_rx, cmd_tx_d.clone());
     let ctx_d = NodeContext {
         clock: Default::default(),
@@ -175,7 +175,7 @@ async fn member_send_works_when_owner_offline() {
     let td = MultiTransport::new(vec![Iface::Client(dave_client)]);
     let jd = tokio::spawn(async move { node_loop(td, ctx_d).await });
 
-    // 1. Mutual discovery — Alice знает Bob/Carol/Dave.
+    // 1. Mutual discovery — Alice knows Bob/Carol/Dave.
     for d in [bob_dest, carol_dest, dave_dest] {
         wait_for_tag(
             "alice-discover",
@@ -190,7 +190,7 @@ async fn member_send_works_when_owner_offline() {
         )
         .await;
     }
-    // Также Bob знает Carol+Dave (нужно для bob.SendGroupMessage fan-out).
+    // Also Bob knows Carol+Dave (needed for bob.SendGroupMessage fan-out).
     for d in [carol_dest, dave_dest] {
         wait_for_tag(
             "bob-discover",
@@ -206,7 +206,7 @@ async fn member_send_works_when_owner_offline() {
         .await;
     }
 
-    // 2. Alice creates group{Bob}, потом sequential Adds Carol+Dave → epoch=3.
+    // 2. Alice creates group{Bob}, then sequential Adds of Carol+Dave → epoch=3.
     cmd_tx_a
         .send(NodeCommand::CreateGroup {
             name: "F12 mr offline".into(),
@@ -245,12 +245,12 @@ async fn member_send_works_when_owner_offline() {
         assert_eq!(got_epoch, expected_epoch);
     }
 
-    // 3. Ждём sync на epoch=3.
-    //    Bob (existing-member): Commit-через-Carol-Add(epoch=2) + Commit-через-
-    //    Dave-Add(epoch=3) → ждём CommitApplied epoch=3.
-    //    Carol (joined at epoch=2): Commit от Dave-Add → CommitApplied epoch=3.
-    //    Dave (joined at epoch=3 через Welcome): GroupCreated — нет последующих
-    //    Commit'ов, поэтому ждём именно его Welcome-event.
+    // 3. Wait for sync on epoch=3.
+    //    Bob (existing member): Commit via Carol-Add (epoch=2) + Commit via
+    //    Dave-Add (epoch=3) → wait for CommitApplied epoch=3.
+    //    Carol (joined at epoch=2): Commit from Dave-Add → CommitApplied epoch=3.
+    //    Dave (joined at epoch=3 via Welcome): GroupCreated — there are no subsequent
+    //    Commits, so we wait precisely for its Welcome event.
     for (rx, tag) in [(&mut evb_rx, "bob-e3"), (&mut evc_rx, "carol-e3")] {
         wait_for_tag(tag, rx, E2E_STAGE_TIMEOUT, |ev| match ev {
             NodeEvent::GroupCommitApplied {
@@ -273,25 +273,25 @@ async fn member_send_works_when_owner_offline() {
     )
     .await;
 
-    // 4. ALICE OFFLINE. Гасим её node_loop (cancel) и ждём поток выйдет.
+    // 4. ALICE OFFLINE. Kill her node_loop (cancel) and wait for the task to exit.
     cancels[0].cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), ja).await;
     drop(cmd_tx_a);
-    // Канал eva_rx закроется естественно когда node_loop'у не из чего больше
-    // отправить; нас интересует Bob → Carol+Dave teперь без Alice.
+    // The eva_rx channel closes naturally once node_loop has nothing more
+    // to send; what we care about is Bob → Carol+Dave now without Alice.
 
-    // 5. Bob (non-owner member) отправляет app-msg. Если member-relay
-    //    действительно работает offline-owner — Carol+Dave получат decrypt'ом.
+    // 5. Bob (non-owner member) sends an app message. If member-relay
+    //    really works with an offline owner — Carol+Dave will get it decrypted.
     //
-    // Здесь стоял `sleep(2s)` с объяснением «stale-socket write блокирует,
-    // flaky между 0.85s и 60s, carry [F12-stale-socket-cleanup]». Снят:
-    // замер 2026-08-06 (3 руки × 3-5 прогонов на чистом HEAD) показал, что
-    // передышка не несла ничего — со `sleep` 20.79-20.90 s, без него
-    // 20.87-21.55 s, 5/5 зелёных. Объяснение в комментарии тоже было
-    // неверным: отправитель здесь Bob, а он TCP-**сервер**, чей broadcast
-    // уже был `try_send` + drop, то есть заявленный механизм на этой сцене
-    // не достижим в принципе. Сам `F12-TX-STALL-UNBOUNDED-AWAIT` реален,
-    // но воспроизводится не тут, а в
+    // There was a `sleep(2s)` here with the explanation "stale-socket write blocks,
+    // flaky between 0.85s and 60s, carry [F12-stale-socket-cleanup]". Removed:
+    // measurement 2026-08-06 (3 arms × 3-5 runs on a clean HEAD) showed that the
+    // pause carried nothing — with `sleep` 20.79-20.90 s, without it
+    // 20.87-21.55 s, 5/5 green. The explanation in the comment was also
+    // wrong: the sender here is Bob, and it is the TCP **server**, whose broadcast
+    // was already `try_send` + drop, so the claimed mechanism is not reachable in principle
+    // in this scene. `F12-TX-STALL-UNBOUNDED-AWAIT` itself is real,
+    // but it is not reproduced here, but in
     // `min-transport/tests/tx_stall_half_open.rs`.
     let payload = b"member-sends-while-owner-offline".to_vec();
     cmd_tx_b
@@ -302,10 +302,10 @@ async fn member_send_works_when_owner_offline() {
         })
         .await
         .unwrap();
-    // SendReceipt: Bob.encrypt OK + fan-out к 3 members (Alice/Carol/Dave) — даже
-    // если Alice-сокет уже dropped, Carol+Dave получают packet через
-    // transport.broadcast. SendStatus::Delivered{Packet} = success-сигнал что
-    // хоть один path-update прошёл (F5 stride-аck).
+    // SendReceipt: Bob.encrypt OK + fan-out to 3 members (Alice/Carol/Dave) — even
+    // if Alice's socket is already dropped, Carol+Dave receive the packet via
+    // transport.broadcast. SendStatus::Delivered{Packet} = success signal that
+    // at least one path update went through (F5 stride-ack).
     wait_for_tag(
         "bob-receipt",
         &mut evb_rx,
@@ -321,7 +321,7 @@ async fn member_send_works_when_owner_offline() {
     )
     .await;
 
-    // Carol + Dave должны декриптовать сообщение.
+    // Carol + Dave must decrypt the message.
     for (rx, tag) in [(&mut evc_rx, "carol-recv"), (&mut evd_rx, "dave-recv")] {
         let got = wait_for_tag(tag, rx, E2E_STAGE_TIMEOUT, |ev| match ev {
             NodeEvent::GroupMessageReceived {

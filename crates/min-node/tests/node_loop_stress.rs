@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! DEBT-4 — concurrency stress harness для `node_loop`.
+//! DEBT-4 — concurrency stress harness for `node_loop`.
 //!
-//! Precondition перед Шагом 4.5 Phase 2 (расширение loop'а
-//! `NodeCommand::Propagation*`): зафиксировать, что `node_loop` не виснет и не
-//! паникует при adversarial-таймингах stop'а относительно in-flight работы
-//! (architect risk-5: stop/recv_event/send-in-grace гонки).
+//! Precondition before Step 4.5 Phase 2 (extending the loop with
+//! `NodeCommand::Propagation*`): establish that `node_loop` neither hangs nor
+//! panics under adversarial timings of stop relative to in-flight work
+//! (architect risk-5: stop/recv_event/send-in-grace races).
 //!
-//! Подход (Explore-выверен): детерминированные adversarial-сценарии, НЕ full
-//! proptest — энтропия мок-транспорта низкая, рандомизация payload'а добавляет
-//! шум без сигнала. `MemoryTransport` + `spawn_node()` переиспользуемы; Phase 2
-//! добавит сюда propagation-command-during-resolve кейсы тем же harness'ом.
+//! Approach (Explore-verified): deterministic adversarial scenarios, NOT full
+//! proptest — the entropy of the mock transport is low, and randomising the payload adds
+//! noise without signal. `MemoryTransport` + `spawn_node()` are reusable; Phase 2 will
+//! add propagation-command-during-resolve cases to this harness.
 
 use min_identity::ADDRESS_LEN;
 use std::io;
@@ -26,10 +26,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-/// In-memory мок `Transport`. `recv()` ПАРКУЕТСЯ на канале (не возвращает
-/// `None` на пустоте — иначе `node_loop` сразу вышел бы по `recv None →
-/// return`). `None` приходит только когда тест дропнет парный sender (явный
-/// "close"). Send-операции — no-op со счётчиком (для будущих ассертов).
+/// In-memory mock `Transport`. `recv()` PARKS on the channel (it does not return
+/// `None` on emptiness — otherwise `node_loop` would exit at once via `recv None →
+/// return`). `None` arrives only when the test drops the paired sender (an explicit
+/// "close"). Send operations are no-ops with a counter (for future asserts).
 struct MemoryTransport {
     rx: mpsc::Receiver<TransportEvent>,
     broadcasts: Arc<AtomicUsize>,
@@ -56,7 +56,7 @@ impl Transport for MemoryTransport {
     }
 }
 
-/// Хэндлы запущенного `node_loop` для adversarial-драйва.
+/// Handles of a running `node_loop` for adversarial driving.
 struct Harness {
     cancel: CancellationToken,
     commands_tx: mpsc::Sender<NodeCommand>,
@@ -65,13 +65,13 @@ struct Harness {
     join: JoinHandle<Result<(), std::convert::Infallible>>,
     /// `node_loop` iteration count, see [`MemoryTransport::recv_calls`].
     recv_calls: Arc<AtomicUsize>,
-    /// Держим парный transport-sender живым → `recv()` паркуется, loop
-    /// завершается ТОЛЬКО по `cancel` (а не из-за закрытого транспорта).
+    /// Keep the paired transport sender alive → `recv()` parks, and the loop
+    /// ends ONLY by `cancel` (not because the transport was closed).
     _transport_tx: mpsc::Sender<TransportEvent>,
 }
 
-/// Поднять `node_loop` на in-memory store + сгенерированной identity + быстрым
-/// pathfinder-конфигом (exhaustion ≈1s). Никакого реального IO/сокетов.
+/// Start `node_loop` on an in-memory store + a generated identity + a fast
+/// pathfinder config (exhaustion ≈1 s). No real IO or sockets whatsoever.
 ///
 /// `seconds` is `NodeContext::seconds`: `0` means no deadline arm, so the
 /// loop ends only on `cancel`.
@@ -128,7 +128,7 @@ fn spawn_node(seconds: u64) -> Harness {
 fn send_lxmf_cmd(tag: u8) -> NodeCommand {
     NodeCommand::SendLxmf {
         send_id: format!("stress-{tag}"),
-        recipient_hash: [tag; ADDRESS_LEN], // никем не анонсированный dest → pathfinder MISS
+        recipient_hash: [tag; ADDRESS_LEN], // a dest nobody has announced → pathfinder MISS
         title: Vec::new(),
         content: format!("stress msg {tag}").into_bytes(),
         ttl_secs: None,
@@ -140,7 +140,7 @@ fn send_lxmf_cmd(tag: u8) -> NodeCommand {
     }
 }
 
-/// Loop должен завершиться по `cancel` в пределах таймаута без паники.
+/// The loop must end by `cancel` within the timeout, without a panic.
 async fn assert_clean_shutdown(join: JoinHandle<Result<(), std::convert::Infallible>>) {
     let outcome = tokio::time::timeout(Duration::from_secs(3), join).await;
     match outcome {
@@ -151,40 +151,40 @@ async fn assert_clean_shutdown(join: JoinHandle<Result<(), std::convert::Infalli
     }
 }
 
-/// Stop ПОСРЕДИ активной path-резолюции (pending_path в AwaitingResponse/Grace).
+/// Stop IN THE MIDDLE of an active path resolution (pending_path in AwaitingResponse/Grace).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_mid_path_resolution_terminates_cleanly() {
     let h = spawn_node(0);
     h.commands_tx.send(send_lxmf_cmd(1)).await.unwrap();
-    // Дать pathfinder'у войти в резолюцию (PR отправлен, ждём Announce).
-    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3 — ложная зелень.
-    // Тест называется `stop_mid_path_resolution`; снятие отменяет узел ДО
-    // входа в резолюцию, то есть проверяет уже не то.
+    // Let the pathfinder enter resolution (PR sent, awaiting the Announce).
+    // `TEST-SLEEP-W2` (measured 2026-08-10): without it 3 of 3 — a false green.
+    // The test is called `stop_mid_path_resolution`; removing it cancels the node BEFORE
+    // entry into resolution, so it checks something else now.
     tokio::time::sleep(Duration::from_millis(150)).await;
     h.cancel.cancel();
     assert_clean_shutdown(h.join).await;
 }
 
-/// Гонка: команда и shutdown приходят практически одновременно.
+/// Race: the command and the shutdown arrive practically at the same time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_then_immediate_stop_terminates_cleanly() {
     let h = spawn_node(0);
     h.commands_tx.send(send_lxmf_cmd(2)).await.unwrap();
-    h.cancel.cancel(); // без задержки — race команда vs shutdown
+    h.cancel.cancel(); // no delay — race command vs shutdown
     assert_clean_shutdown(h.join).await;
 }
 
-/// Несколько конкурентных send'ов на ОДИН неизвестный dest (multi-waiter
-/// PendingResolve, Phase 3d) + stop посреди. На уровне node_loop: без паники,
-/// чистое завершение (FFI-уровень NoPath-исхода покрыт ffi_lifecycle Phase 3d).
+/// Several concurrent sends to ONE unknown dest (multi-waiter
+/// PendingResolve, Phase 3d) + stop in the middle. At the node_loop level: no panic,
+/// clean termination (the FFI-level NoPath outcome is covered by ffi_lifecycle Phase 3d).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_sends_same_dest_then_stop_no_panic() {
     let h = spawn_node(0);
     for _ in 0..5 {
         h.commands_tx.send(send_lxmf_cmd(7)).await.unwrap();
     }
-    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3 — тот же класс,
-    // что выше: снятие отменяет узел до того, как пять команд доедут.
+    // `TEST-SLEEP-W2` (measured 2026-08-10): without it 3 of 3 — the same class
+    // as above: removing it cancels the node before the five commands arrive.
     tokio::time::sleep(Duration::from_millis(100)).await;
     h.cancel.cancel();
     assert_clean_shutdown(h.join).await;

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `LINK-COUNT-UNCAPPED`: у числа непрошеных Link-сессий не было потолка.
+//! `LINK-COUNT-UNCAPPED`: the number of unsolicited Link sessions had no cap.
 //!
-//! `LinkRegistry` — голый `HashMap`, а снимал сессию только watchdog, через
-//! `STALE_TIME + STALE_GRACE` = 725 с молчания. Значит установившийся размер
-//! карты был равен `частота LinkRequest × 725 с`: удалённая сторона растила и
-//! реестр, и его спутников в `node_loop` (`resource_links`, `bundle_served`),
-//! просто открывая сессии. Замерено: одна сессия стоит ~1.4 КБ резидентной
-//! памяти при 94 Б `LinkRequest` на проводе.
+//! `LinkRegistry` is a bare `HashMap`, and only the watchdog removed a session, via
+//! `STALE_TIME + STALE_GRACE` = 725 s of silence. So the steady-state size
+//! of the map was `LinkRequest rate × 725 s`: the remote side grew both
+//! the registry and its companions in `node_loop` (`resource_links`, `bundle_served`),
+//! simply by opening sessions. Measured: one session costs ~1.4 KB of resident
+//! memory at 94 B per `LinkRequest` on the wire.
 //!
-//! Ожидание: реестр встаёт РОВНО в потолок и дальше не растёт, а узел остаётся
-//! достижимым — новый LR обслуживается всегда (вытесняем, а не отказываем).
+//! Expected: the registry stops EXACTLY at the cap and does not grow further, and the node stays
+//! reachable — a new LR is always served (we evict, we do not refuse).
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::handlers::handle_incoming_link_request;
@@ -52,8 +52,8 @@ async fn a_flood_of_link_requests_parks_the_registry_at_the_cap_instead_of_growi
     let transport = MockTransport { sent: sent.clone() };
     let mut registry = LinkRegistry::new();
 
-    // Заполняем ровно до потолка настоящим responder-путём (каждый LR — свой
-    // ephemeral ⇒ свой link_id).
+    // Fill exactly up to the cap via the real responder path (each LR gets its own
+    // ephemeral ⇒ its own link_id).
     let mut first_link_id = None;
     for n in 0..MAX_RESPONDER_LINKS {
         let built = build_direct_link_request(dest.hash, responder.public().to_bytes());
@@ -80,7 +80,7 @@ async fn a_flood_of_link_requests_parks_the_registry_at_the_cap_instead_of_growi
     assert_eq!(registry.responder_len(), MAX_RESPONDER_LINKS);
     assert_eq!(registry.len(), MAX_RESPONDER_LINKS);
 
-    // Ещё десять LR: реестр НЕ растёт ни на одну сессию.
+    // Ten more LRs: the registry does NOT grow by a single session.
     let mut evicted_ids = Vec::new();
     for _ in 0..10 {
         let built = build_direct_link_request(dest.hash, responder.public().to_bytes());
@@ -104,16 +104,16 @@ async fn a_flood_of_link_requests_parks_the_registry_at_the_cap_instead_of_growi
         );
     }
 
-    // Первой ушла самая молчащая — та, что поднялась раньше всех.
+    // The quietest one left first — the one that came up earliest.
     assert_eq!(evicted_ids[0], first_link_id.unwrap());
     assert!(
         registry.get(&first_link_id.unwrap()).is_none(),
         "вытесненная сессия снята с реестра"
     );
 
-    // Доступность: на КАЖДЫЙ LR ушёл LinkProof. Отказ в обслуживании сделал бы
-    // флуд способом закрыть узел для остальных на 725 с — ровно то, чего кап
-    // не должен допускать.
+    // Availability: EVERY LR got a LinkProof. Refusing service would make
+    // a flood a way to shut the node out for others for 725 s — exactly what the cap
+    // must not allow.
     assert_eq!(
         sent.lock().unwrap().len(),
         MAX_RESPONDER_LINKS + 10,

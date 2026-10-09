@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST` — снятие `UNCONFIRMED` строки.
+//! `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST` — removal of the `UNCONFIRMED` line.
 //!
-//! Строка утверждала последствие («другой `msg_hash`»), но помечала его
-//! `UNCONFIRMED`: «расхождение хэшей замером не снималось». Различитель она же
-//! и назвала — собрать wire дважды, с двумя файлами и с одним первым, при
-//! ОДНОМ `wire_ts`, и сравнить `truncated_hash`. Здесь он и стоит.
+//! The line asserted the consequence ("a different `msg_hash`"), but marked it
+//! `UNCONFIRMED`: "the hash mismatch was not removed by measurement". It also named
+//! the discriminator — assemble the wire twice, with two files and with only the first, at
+//! ONE `wire_ts`, and compare `truncated_hash`. Here it is.
 //!
-//! Что это доказывает: долговременная очередь хранит ровно один файл
-//! (`outbox.file_name`/`file_bytes` — одна пара колонок), поэтому пересборка
-//! сообщения с ≥2 вложениями даёт ДРУГОЙ wire и другой `msg_hash`, а
-//! `outbox_by_msg_hash` перестаёт находить строку по ACK первой попытки.
-//! Доккомментарий пересборки обещает обратное («байт-идентична первой»).
+//! What this proves: the long-term queue stores exactly one file
+//! (`outbox.file_name`/`file_bytes` — one pair of columns), so rebuilding a
+//! message with ≥2 attachments gives a DIFFERENT wire and a different `msg_hash`, and
+//! `outbox_by_msg_hash` stops finding the row by the ACK of the first attempt.
+//! The rebuild's doc comment promises the opposite ("byte-identical to the first").
 //!
-//! Рука остаётся зелёной и после лечения: лечение — честный отказ на входе
-//! (либо колонка под весь список), а не изменение того, как список ложится в
-//! wire. Здесь проверяется именно свойство wire.
+//! The arm stays green after the fix too: the fix is an honest refusal at entry
+//! (or a column for the whole list), not a change in how the list lands in the
+//! wire. What is checked here is precisely the property of the wire.
 
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::build_with_attachments;
 
-/// Один и тот же момент для всех сборок: `wire_ts` — единственное, что
-/// делает пересборку байт-идентичной, и он обязан быть закреплён, иначе
-/// рука мерила бы часы, а не список вложений.
+/// One and the same moment for all assemblies: `wire_ts` is the only thing that
+/// makes the rebuild byte-identical, and it must be pinned, otherwise the arm
+/// would measure the clock, not the attachment list.
 const WIRE_TS: f64 = 1_700_000_000.5;
 
 fn build(me: &PrivateIdentity, dest: [u8; 24], files: &[(String, Vec<u8>)]) -> Vec<u8> {
@@ -42,8 +42,8 @@ fn dropping_files_beyond_the_first_changes_the_message_hash() {
     let wire_both = build(&me, dest, &both);
     let wire_only_first = build(&me, dest, std::slice::from_ref(&first));
 
-    // Справка об исполнении: обе сборки прошли путь вложений — второй файл
-    // реально попал в wire, а не был отброшен самим билдером.
+    // Execution proof: both assemblies went through the attachment path — the second file
+    // really reached the wire, rather than being dropped by the builder itself.
     assert!(
         wire_both.len() > wire_only_first.len(),
         "сцена: два файла обязаны дать более длинный wire ({} против {})",
@@ -51,9 +51,9 @@ fn dropping_files_beyond_the_first_changes_the_message_hash() {
         wire_only_first.len()
     );
 
-    // Контроль детерминизма: тот же список при том же `wire_ts` даёт
-    // побайтно тот же wire. Без него расхождение ниже можно было бы списать
-    // на недетерминированную подпись.
+    // Determinism control: the same list at the same `wire_ts` gives a
+    // byte-for-byte identical wire. Without it the divergence below could be blamed
+    // on a non-deterministic signature.
     assert_eq!(
         build(&me, dest, &both),
         wire_both,

@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES` — ЗАМЕР ПОСЫЛКИ (лечения здесь нет).
+//! `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES` — a MEASUREMENT OF THE PREMISE (no fix here).
 //!
-//! Вопрос один: достижим ли на боевом пути релея случай, когда
-//! `compute_packet_hash` возвращает `None`? Сегодня этот случай сливается с
-//! настоящим дублем — у Data через `fresh = false`, у визитки буквально через
+//! One question: is the case reachable on the production relay path, where
+//! `compute_packet_hash` returns `None`? Today this case is merged with a
+//! genuine duplicate — for Data via `fresh = false`, for an announce literally via
 //! `AnnounceRelay::Duplicate`.
 //!
-//! Прибор — исчерпывающий корпус по пространству параметров пакета. Пакеты
-//! проходят round-trip через разбор: считается только то, что и вправду могло
-//! прийти с провода.
+//! The instrument is an exhaustive corpus over the packet parameter space. Packets
+//! pass a round-trip through parsing: only what could really have
+//! arrived from the wire is counted.
 //!
-//! **Положительный контроль обязателен.** Отдельным входом показано, что
-//! `compute_packet_hash` вообще умеет возвращать `None`; без него ноль по
-//! корпусу означал бы «прибор сломан», а не «случай не бывает».
+//! **A positive control is mandatory.** A separate entry shows that
+//! `compute_packet_hash` can return `None` at all; without it a zero across the
+//! corpus would mean "the instrument is broken", not "the case cannot happen".
 
 #![allow(clippy::print_stdout)]
 
@@ -22,7 +22,7 @@ use min_packet::{compute_packet_hash, AnnouncePacket, DataPacket};
 
 const OUR_ID: [u8; ADDRESS_LEN] = [0x9A; ADDRESS_LEN];
 
-/// Пара «рассмотрено / вышло None» — счётчик рассмотренного обязателен.
+/// A pair "examined / came out None" — the examined counter is mandatory.
 #[derive(Default, Debug)]
 struct Tally {
     examined: usize,
@@ -32,12 +32,12 @@ struct Tally {
 
 #[test]
 fn compute_packet_hash_can_return_none_at_all() {
-    // ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ прибора: без него нули ниже нечитаемы.
+    // POSITIVE CONTROL of the instrument: without it the zeros below are unreadable.
     assert_eq!(compute_packet_hash(&[]), None, "пустой буфер");
     let stranger = PrivateIdentity::generate();
     let dest = Destination::single_input(&stranger.public(), "lxmf", &["delivery"]).unwrap();
     let full = DataPacket::new(dest.hash, vec![0x5A; 64], 0).to_bytes();
-    // Обрезаем настоящий кадр до длины заведомо короче порога.
+    // Truncate a real frame to a length certainly shorter than the threshold.
     let cut = &full[..10.min(full.len())];
     assert_eq!(
         compute_packet_hash(cut),
@@ -66,7 +66,7 @@ fn data_relay_corpus_never_unhashable() {
                 if incoming_relayed {
                     d.transport_id = Some([0x11; ADDRESS_LEN]);
                 }
-                // Round-trip: считаем только то, что прошло бы разбор с провода.
+                // Round-trip: count only what would pass parsing from the wire.
                 let Ok(incoming) = DataPacket::from_bytes(&d.to_bytes()) else {
                     continue;
                 };
@@ -124,33 +124,34 @@ fn announce_relay_corpus_never_unhashable() {
     assert_eq!(t.none, 0, "на боевом пути релея None ДОСТИЖИМ — причин две");
 }
 
-/// Порог длины внутри `compute_packet_hash` для HEADER_2 — **литералом**:
-/// 2 (flags + hops) + 24 (`transport_id`, его релей ставит всегда) + 16
-/// (минимально возможное адресное поле = `link_id`) + 1 (контекст).
+/// Threshold length inside `compute_packet_hash` for HEADER_2 — **as a literal**:
+/// 2 (flags + hops) + 24 (`transport_id`, which the relay always sets) + 16
+/// (minimum possible address field = `link_id`) + 1 (context).
 ///
-/// Литерал, а не имя константы: привязка по имени ехала бы за значением и от
-/// смены ширины адреса не покраснела бы (тот же довод, что у потолка хопов в
+/// A literal, not a constant name: binding by name would follow the value and
+/// on an address-width change would not turn red (the same argument as for the hop ceiling in
 /// `relay_hop_gates_uniform.rs`).
 const HASH_THRESHOLD_HEADER2: usize = 43;
 
-/// Самый короткий кадр, который релей Data способен выдать вообще, —
-/// литералом. Меньше этого числа боевой путь не порождает, и именно поэтому
-/// у `Unhashable` нет счётчика.
+/// The shortest frame the relay is capable of emitting for Data at all —
+/// as a literal. Less than this number the production path does not produce, and this is
+/// exactly why
+/// `Unhashable` has no counter.
 ///
-/// Число ЗАМЕРЕНО прибором ниже, а не выведено: моя выкладка «2 + 24 + 16 + 41»
-/// дала 83, тест показал 84 — не был учтён байт контекста после адресного
-/// поля. Запас до порога от этого только вырос (84 против 43).
+/// The number was MEASURED by the instrument below, not derived: my derivation "2 + 24 + 16 + 41"
+/// gave 83, the test showed 84 — the context byte after the address
+/// field was not accounted for. The margin to the threshold only grew as a result (84 against 43).
 const SHORTEST_RELAYED_DATA: usize = 84;
 
-/// Страж недостижимости: он и держит решение «счётчика не заводим».
+/// The unreachability guard: it holds the decision "we do not introduce a counter".
 ///
-/// Проверяет ДВЕ вещи, и обе нужны: где именно стоит порог (иначе запас
-/// считался бы от выдуманного числа) и каков самый короткий боевой кадр.
-/// Поменяется ширина адреса, раскладка кадра или порог — покраснеет, и
-/// решение придётся пересматривать, а не унаследовать молча.
+/// It checks TWO things, and both are needed: where exactly the threshold sits (otherwise the
+/// margin would be computed from an invented number) and what the shortest production frame is.
+/// If the address width, the frame layout or the threshold changes — it turns red, and the
+/// decision must be reconsidered, not inherited silently.
 #[test]
 fn unhashable_stays_out_of_reach_of_any_real_frame() {
-    // Порог: HEADER_2 задаётся старшими битами флагов (`(flags >> 6) & 0b11`).
+    // Threshold: HEADER_2 is set by the high bits of the flags (`(flags >> 6) & 0b11`).
     let mut buf = vec![0u8; HASH_THRESHOLD_HEADER2];
     buf[0] = 0x40;
     assert!(
@@ -163,8 +164,8 @@ fn unhashable_stays_out_of_reach_of_any_real_frame() {
         "на байт короче порога хеш обязан не считаться — порог не там, где записан"
     );
 
-    // Самый короткий боевой кадр: перебираем то же пространство, что корпус,
-    // и берём минимум по РЕЛЕЕННЫМ байтам.
+    // The shortest production frame: enumerate the same space as the corpus,
+    // and take the minimum over the RELAYED bytes.
     let stranger = PrivateIdentity::generate();
     let dest = Destination::single_input(&stranger.public(), "lxmf", &["delivery"]).unwrap();
     let mut shortest = usize::MAX;

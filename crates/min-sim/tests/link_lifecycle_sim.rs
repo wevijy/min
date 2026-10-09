@@ -1,31 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SIM-LINK-LIFECYCLE-SCENE` + `PKT-F6b`: жизненный цикл Link'а на проводе.
+//! `SIM-LINK-LIFECYCLE-SCENE` + `PKT-F6b`: the life cycle of a Link on the wire.
 //!
-//! Чего не хватало. Замер `SIM-COVERAGE-MATRIX` (2026-08-02, разбор —
-//! `docs/sim-coverage-matrix.md`) показал, что `keepalive` (0xFA),
-//! `link_close` (0xFC) и `lrrtt` (0xFE) не исполняются НИ ОДНОЙ из 27 сцен.
-//! Причины были РАЗНЫЕ, и это существенно:
+//! What was missing. The `SIM-COVERAGE-MATRIX` measurement (2026-08-02, analysis —
+//! `docs/sim-coverage-matrix.md`) showed that `keepalive` (0xFA),
+//! `link_close` (0xFC) and `lrrtt` (0xFE) were executed by NONE of the 27 scenes.
+//! The causes were DIFFERENT, and that matters:
 //!
-//! - keepalive/teardown — арифметика сцены: `KEEPALIVE` = 360 с, teardown
-//!   = 725 с, а самая длинная сцена с линками была 300 с;
-//! - LRRTT — дефект кода (`PKT-F6b`): единственный вызов
-//!   `build_lrrtt_packet` стоял на ветке PQ-Link'а, у которой нет
-//!   production-входа (`PKT-F4`), поэтому RTT линка был неизвестен ВСЕГДА.
+//! - keepalive/teardown — arithmetic of the scene: `KEEPALIVE` = 360 s, teardown
+//!   = 725 s, while the longest scene with links was 300 s;
+//! - LRRTT — a code defect (`PKT-F6b`): the only call of
+//!   `build_lrrtt_packet` sat on the PQ-Link branch, which has no
+//!   production entry (`PKT-F4`), so the link RTT was ALWAYS unknown.
 //!
-//! Замер этой сцены (seed 1, `--trace packets`), он же ожидаемая раскладка:
+//! Measurement of this scene (seed 1, `--trace packets`), which is also the expected layout:
 //!
-//! | t, мс     | пакет        | что означает                                  |
+//! | t, ms    | packet       | what it means                                 |
 //! |-----------|--------------|-----------------------------------------------|
-//! | 5 005     | `lrrtt`      | establish → RTT ушёл пиру (`PKT-F6b`)         |
-//! | 370 001   | `keepalive`  | probe инициатора (тишина ≥ 360 с)             |
-//! | 370 003   | `keepalive`  | **эхо адресата** — посылка `PKT-F8`           |
-//! | 735 001   | `keepalive`  | probe без ответа (пир ушёл на 400 с)          |
-//! | 1 095 001 | `keepalive`  | третья probe, там же Active → Stale           |
+//! | 5 005     | `lrrtt`      | establish → RTT sent to the peer (`PKT-F6b`)  |
+//! | 370 001   | `keepalive`  | initiator's probe (silence ≥ 360 s)           |
+//! | 370 003   | `keepalive`  | **the addressee's echo** — the `PKT-F8` send  |
+//! | 735 001   | `keepalive`  | probe without a reply (peer left 400 s ago)   |
+//! | 1 095 001 | `keepalive`  | third probe, still Active → Stale there       |
 //! | 1 100 001 | `link_close` | teardown                                      |
 //!
-//! **Ключевое число — 1 100 001.** Без эха отсчёт STALE шёл бы от establish'а
-//! (5 с) и teardown случился бы на ~730 с. Разница в 370 с и есть измеренное
-//! доказательство того, что `note_inbound` освежается keepalive-эхом.
+//! **The key number is 1 100 001.** Without the echo, the STALE countdown would run from establish
+//! (5 s) and teardown would happen at ~730 s. The 370 s difference is the measured
+//! proof that `note_inbound` is refreshed by the keepalive echo.
 
 use std::time::Duration;
 
@@ -34,15 +34,15 @@ use min_sim::{load_scenario_str, run_once, PktCtx, RunOnceArgs, TraceEvent, Trac
 
 const SCENARIO: &str = include_str!("../scenarios/link_lifecycle.toml");
 
-/// Узел-адресат сцены (line 0—1—2, relay = 1).
+/// The addressee node of the scene (line 0—1—2, relay = 1).
 const PEER: u32 = 2;
 
 struct Outcome {
     ratio: f64,
-    /// Передачи по механизмам (`summary.transport.tx_by_ctx`).
+    /// Transmissions by mechanism (`summary.transport.tx_by_ctx`).
     tx: std::collections::BTreeMap<PktCtx, u64>,
-    /// `(t, from)` каждой ПЕРВОЙ передачи пакета данного механизма
-    /// (`hops == 0`, то есть оригинал, а не ретрансляция relay-узла).
+    /// `(t, from)` of each FIRST transmission of a packet of the given mechanism
+    /// (`hops == 0`, i.e. the original, not a relay of a relay node).
     originals: Vec<(u64, PktCtx, u32)>,
     duration_ms: u64,
 }
@@ -92,7 +92,7 @@ fn count(o: &Outcome, ctx: PktCtx) -> u64 {
     o.tx.get(&ctx).copied().unwrap_or(0)
 }
 
-/// Первое появление механизма в эфире как оригинал (не ретрансляция).
+/// First appearance of the mechanism on the air as an original (not a relay).
 fn first_at(o: &Outcome, ctx: PktCtx) -> Option<(u64, u32)> {
     o.originals
         .iter()
@@ -100,15 +100,15 @@ fn first_at(o: &Outcome, ctx: PktCtx) -> Option<(u64, u32)> {
         .map(|(t, _, from)| (*t, *from))
 }
 
-/// Гейт против тихого укорачивания сцены. Проверяет не «1 200 000 ≥ 1 150 000»
-/// (это была бы сверка литерала с литералом), а то, что окно сцены больше
-/// РЕАЛЬНОГО бюджета жизненного цикла из `min-node`. Поднимут `KEEPALIVE` —
-/// упадёт здесь, а не молча превратит сцену обратно в «линк просто жил».
+/// A gate against silent shortening of the scene. It checks not "1 200 000 ≥ 1 150 000"
+/// (that would be a literal-vs-literal comparison), but that the scene window is larger than the
+/// REAL life-cycle budget from `min-node`. If `KEEPALIVE` is raised, it
+/// fails here, rather than silently turning the scene back into "the link just lived".
 #[test]
 fn scene_outlives_the_link_lifecycle_budget() {
     let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
-    // Худший случай: probe в момент ухода пира ⇒ отсчёт STALE начинается с
-    // последнего эха, до которого могло пройти почти целое окно keepalive.
+    // Worst case: the probe at the moment the peer leaves ⇒ the STALE countdown starts from the
+    // last echo, before which nearly a whole keepalive window could have passed.
     let budget: Duration = KEEPALIVE + STALE_TIME + STALE_GRACE;
     assert!(
         u128::from(loaded.scenario.duration_ms) > budget.as_millis(),
@@ -119,11 +119,10 @@ fn scene_outlives_the_link_lifecycle_budget() {
     );
 }
 
-/// `PKT-F6b`. До правки LRRTT слался ровно из одного места — с ветки PQ-Link'а,
-/// у которой нет production-вызова, поэтому на живом (классическом) establish'е
-/// он не уходил никогда, и Resource-ARQ всюду брал константу `ASSUMED_RTT`
-/// вместо `2·RTT`. Контрфакт прямой: снять вызов `note_and_send_link_rtt` из
-/// `node.rs` — тест падает.
+/// `PKT-F6b`. Before the fix, LRRTT was sent from exactly one place — the PQ-Link branch,
+/// which has no production call, so on a live (classical) establish it was never sent,
+/// and Resource ARQ everywhere took the constant `ASSUMED_RTT` instead of `2·RTT`. The direct
+/// counterfactual: remove the call of `note_and_send_link_rtt` from `node.rs` — the test fails.
 #[test]
 fn classic_establish_sends_lrrtt() {
     let o = run_scene();
@@ -145,9 +144,9 @@ fn classic_establish_sends_lrrtt() {
     );
 }
 
-/// Половина сцены про живой Link: probe уходит и **пир на него отвечает**.
-/// Эхо — не деталь: именно оно освежает `last_inbound`, и на этом стоит
-/// формулировка `PKT-F8` («при отвечающем пире Link не стареет вовсе»).
+/// Half of the scene about a live Link: the probe goes out and the **peer answers it**.
+/// The echo is not a detail: it is exactly what refreshes `last_inbound`, and the
+/// wording of `PKT-F8` ("with a responding peer the Link does not age at all") rests on it.
 #[test]
 fn keepalive_probe_is_answered_by_the_peer() {
     let o = run_scene();
@@ -156,7 +155,8 @@ fn keepalive_probe_is_answered_by_the_peer() {
         count(&o, PktCtx::Keepalive) > 0,
         "keepalive не сработал ни разу — сцена снова короче окна KEEPALIVE"
     );
-    // Эхо опознаётся источником: probe шлёт инициатор (0), эхо — адресат (2).
+    // The echo is recognised by its source: the probe is sent by the initiator (0),
+    // the echo by the addressee (2).
     let echoed = o
         .originals
         .iter()
@@ -169,12 +169,13 @@ fn keepalive_probe_is_answered_by_the_peer() {
     );
 }
 
-/// Вторая половина: пир ушёл, probe остались без ответа, Link умер сам.
+/// Second half: the peer left, the probes went unanswered, the Link died by itself.
 ///
-/// Проверяется не только факт teardown'а, но и его МОМЕНТ — он и есть замер
-/// посылки `PKT-F8`. Отсчёт `STALE_TIME` идёт от последнего входящего, то есть
-/// от эха (~370 с), а не от establish'а (~5 с): без эха LINKCLOSE случился бы
-/// примерно на 730 с.
+/// What is checked is not only the fact of the teardown, but its MOMENT — it is the measurement
+/// of the `PKT-F8` send. The `STALE_TIME` countdown runs from the last inbound, i.e.
+/// from the echo (~370 s), not from the establish (~5 s): without the echo the LINKCLOSE
+/// would happen
+/// at about 730 s.
 #[test]
 fn unanswered_keepalive_leads_to_teardown_counted_from_the_echo() {
     let o = run_scene();
@@ -189,8 +190,8 @@ fn unanswered_keepalive_leads_to_teardown_counted_from_the_echo() {
         from, 0,
         "LINKCLOSE ожидался от инициатора (0), пришёл от {from}"
     );
-    // Нижняя граница = «если бы эхо НЕ освежало last_inbound»: establish на
-    // ~5 с + 725 с ≈ 730 с. Всё, что позже, доказывает освежение.
+    // Lower bound = "if the echo did NOT refresh last_inbound": establish at
+    // ~5 s + 725 s ≈ 730 s. Everything later proves the refresh.
     let without_echo_ms = (STALE_TIME + STALE_GRACE).as_millis() as u64 + 30_000;
     assert!(
         t > without_echo_ms,
@@ -200,20 +201,20 @@ fn unanswered_keepalive_leads_to_teardown_counted_from_the_echo() {
     );
 }
 
-/// **Контрфакт к предыдущему тесту, и рычаг в нём ровно один** — момент ухода
-/// пира. Уводим его ДО первой probe: отвечать некому, `last_inbound` остаётся
-/// временем establish'а, и Link умирает на ~730 с вместо ~1100 с.
+/// **Counterfactual to the previous test, with exactly one lever in it** — the moment the peer
+/// leaves. We remove it BEFORE the first probe: nobody answers, `last_inbound` stays the
+/// establish time, and the Link dies at ~730 s instead of ~1100 s.
 ///
-/// Без этой руки утверждение «370 с разницы дало эхо» держалось бы на
-/// арифметике в комментарии. Здесь оно замерено: та же сцена, та же жизнь
-/// Link'а, разница только в том, успел ли пир ответить.
+/// Without this arm the claim "370 s of difference came from the echo" would rest on
+/// arithmetic in a comment. Here it is measured: the same scene, the same life of the
+/// Link, the only difference being whether the peer managed to answer.
 #[test]
 fn without_the_echo_the_link_dies_370s_earlier() {
     let answered = run_scene();
     let unanswered = run_scene_with(|loaded| {
         for ev in &mut loaded.scenario.schedule {
-            // 100 с — заведомо раньше первой probe (~365 с) и позже отправки
-            // сообщения (5 с): Link успевает подняться, эхо — нет.
+            // 100 s — clearly before the first probe (~365 s) and after the sending of the
+            // message (5 s): the Link manages to come up, the echo does not.
             ev.at_ms = 100_000;
         }
     });
@@ -236,7 +237,7 @@ fn without_the_echo_the_link_dies_370s_earlier() {
         "без эха Link прожил не меньше, чем с эхом ({t_unanswered} против \
          {t_answered} мс) — значит teardown отсчитывается не от last_inbound"
     );
-    // Разница обязана быть порядка окна keepalive, а не «на пару тиков».
+    // The difference must be of the order of the keepalive window, not "a couple of ticks".
     let delta = t_answered - t_unanswered;
     assert!(
         delta >= KEEPALIVE.as_millis() as u64 - 30_000,

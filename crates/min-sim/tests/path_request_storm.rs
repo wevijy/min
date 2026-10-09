@@ -1,147 +1,146 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PATH-REQUEST-RELAY-NOT-RATE-LIMITED` — сцена усиления эфира
-//! ретрансляцией `PathRequest`.
+//! `PATH-REQUEST-RELAY-NOT-RATE-LIMITED` — a scene of air amplification
+//! by the relaying of `PathRequest`.
 //!
-//! # Что за дефект
+//! # What the defect is
 //!
-//! Уникальный `(target_hash, tag)` даёт **безусловный** `broadcast_except`
-//! всем соседям (`node.rs`, арм `IncomingPacket::PathRequest` в
-//! `relay_packet`). `tag` — 16 байт, выбирает отправитель, подписи у
-//! `PathRequest` нет ⇒ повторить запрос ничего не стоит, и каждый повтор
-//! покупает по одной ретрансляции у КАЖДОГО узла меша.
+//! A unique `(target_hash, tag)` gives an **unconditional** `broadcast_except`
+//! to all neighbours (`node.rs`, arm `IncomingPacket::PathRequest` in
+//! `relay_packet`). `tag` is 16 bytes, chosen by the sender, and the
+//! `PathRequest` carries no signature ⇒ repeating a request costs nothing, and each repeat
+//! buys one relay from EVERY node of the mesh.
 //!
-//! Половина уже вылечена и это НЕ она: память закрыта капом
-//! (`relay::TAG_CACHE_CAP`). Здесь — эфир.
+//! Half of it is already cured, and it is NOT this half: the memory is capped
+//! (`relay::TAG_CACHE_CAP`). Here — the air.
 //!
-//! # ПРЕД-РЕГИСТРАЦИЯ ЧТЕНИЯ ОБОИХ ИСХОДОВ
+//! # PRE-REGISTRATION OF THE READING OF BOTH OUTCOMES
 //!
-//! Записана ДО первого прогона (правило проекта: договорённость о чтении
-//! обоих исходов задним числом не считается). Рамка — worktree на `9b1a807`.
+//! Written BEFORE the first run (project rule: an agreement on the reading of
+//! both outcomes is not counted retroactively). Frame — worktree at `9b1a807`.
 //!
-//! ## Прибор
+//! ## Instrument
 //!
-//! `SimReport::tx_relayed_by_ctx[PktCtx::PathRequest]` — число ПЕРЕДАЧ
-//! `PathRequest` с `hops > 0`. Считается один раз на передачу, не на
-//! адресата (`net.rs`, `note_tx`), а `hops > 0` бывает только у
-//! `relay::prepare_relayed_path_request` ⇒ счётчик меряет ровно
-//! ретрансляцию, а оригиналы атакующего (`hops = 0`) в него не входят.
+//! `SimReport::tx_relayed_by_ctx[PktCtx::PathRequest]` — the number of TRANSMISSIONS of
+//! `PathRequest` with `hops > 0`. Counted once per transmission, not per
+//! addressee (`net.rs`, `note_tx`), and `hops > 0` happens only for
+//! `relay::prepare_relayed_path_request` ⇒ the counter measures exactly the
+//! relay, and the attacker's originals (`hops = 0`) are not included in it.
 //!
-//! Живой контроль прибора, без которого ноль читается как «не видно»:
-//! `tx_by_ctx[PathRequest] >= originals` (передачи вообще считаются) и
-//! `relayed > 0` на базе (путь ретрансляции ИСПОЛНЯЛСЯ).
+//! A live control of the instrument, without which zero reads as "not visible":
+//! `tx_by_ctx[PathRequest] >= originals` (transmissions are counted at all) and
+//! `relayed > 0` on the baseline (the relay path was EXECUTED).
 //!
-//! ## Сцена
+//! ## Scene
 //!
-//! Линия из [`HONEST_NODES`] честных узлов (`node_loop`,
-//! `TransportMode::On`). Три сырых не-узла подключены к тому же `SimNet` и
-//! управляются тестом напрямую:
+//! A line of [`HONEST_NODES`] honest nodes (`node_loop`,
+//! `TransportMode::On`). Three raw non-nodes are connected to the same `SimNet` and
+//! are driven by the test directly:
 //!
-//! - `A` (атакующий) → честный узел `0`: [`ATTACK_REQUESTS`] уникальных
-//!   `PathRequest`, у каждого свежие `target_hash` и `tag`;
-//! - `L` (легитимный) → тот же честный узел `0`, но ДРУГОЙ сосед:
-//!   [`LEGIT_REQUESTS`] запросов за прогон;
-//! - `O` (наблюдатель) → честный узел `0`: слышит всё, что узел `0`
-//!   ретранслирует, и различает запросы `A` от запросов `L` по тегу.
+//! - `A` (attacker) → honest node `0`: [`ATTACK_REQUESTS`] unique
+//!   `PathRequest`s, each with a fresh `target_hash` and `tag`;
+//! - `L` (legitimate) → the same honest node `0`, but via a DIFFERENT neighbour:
+//!   [`LEGIT_REQUESTS`] requests per run;
+//! - `O` (observer) → honest node `0`: hears everything node `0`
+//!   relays, and tells the requests of `A` from those of `L` by tag.
 //!
-//! ## Чтение исхода — ОБА, до прогона
+//! ## Reading the outcome — BOTH, before the run
 //!
-//! **Исход A, «шторм существует» (механизм достижим на этой сцене):**
-//! база даёт `relayed / originals >= 4.0` по МЕДИАНЕ [`SEEDS`].
-//! Откуда число: в линии из `K` узлов с дедупом по `(target, tag)` каждый
-//! узел ретранслирует каждый уникальный запрос ровно раз ⇒ потолок `K = 8`
-//! на оригинал. Порог 4.0 — половина потолка; ниже половины значит, что
-//! запрос не доходит до большинства ретрансляторов, и тогда прибор меряет не
-//! тот механизм.
+//! **Outcome A, "the storm exists" (the mechanism is reachable on this scene):**
+//! the baseline gives `relayed / originals >= 4.0` by the MEDIAN over [`SEEDS`].
+//! Where the number comes from: on a line of `K` nodes with dedup by `(target, tag)` each
+//! node relays each unique request exactly once ⇒ the ceiling is `K = 8`
+//! per original. The threshold 4.0 is half the ceiling; below half means that the
+//! request does not reach most of the relays, and then the instrument measures not
+//! the intended mechanism.
 //!
-//! **Исход B, «механизм недостижим на этой сцене» (законное отрицание):**
-//! медиана `relayed / originals < 2.0`, ЛИБО `relayed` не растёт при
-//! удвоении числа запросов атакующего (рост < 1.5× на тех же seed'ах). Второе
-//! означало бы, что счёт ограничен не релеем, а чем-то ещё (очередь среды,
-//! TTL дедупа, недоставка до ретрансляторов). Тогда отрицание верно ПРИ
-//! ПОСЫЛКЕ «сцена исполняет путь ретрансляции», и посылка проверяется живым
-//! контролем прибора выше — без него это «не видно», а не «не было».
+//! **Outcome B, "the mechanism is unreachable on this scene" (a legitimate negation):**
+//! the median of `relayed / originals < 2.0`, OR `relayed` does not grow when the
+//! attacker's request count is doubled (growth < 1.5× on the same seeds). The second
+//! would mean that the count is limited not by the relay but by something else (the medium
+//! queue, the dedup TTL, non-delivery to the relays). Then the negation is correct GIVEN
+//! the premise "the scene executes the relay path", and the premise is checked by the live
+//! control of the instrument above — without it this is "not visible", not "did not happen".
 //!
-//! ## Сколько прогонов и почему именно столько
+//! ## How many runs, and why exactly that many
 //!
-//! Пять seed'ов на руку. Исход читается как ВЕЛИЧИНА, а не как доля
-//! прогонов, поэтому мощность считается не по редкому событию, а по разбросу:
-//! **различитель = непересечение диапазонов `[min..max]` базы и лечения по
-//! пяти seed'ам**. Пересечение диапазонов читается как «эффект внутри
-//! разброса сцены, не показан», и это НЕ зелёный результат.
+//! Five seeds per arm. The outcome is read as a MAGNITUDE, not as a share of
+//! runs, so the power is counted not on a rare event but on the spread:
+//! **the discriminator = non-overlap of the ranges `[min..max]` of the baseline and the cure over
+//! the five seeds**. An overlap of ranges is read as "an effect inside the spread of the
+//! scene, not shown", and this is NOT a green result.
 //!
-//! Если бы исход читался долей прогонов, пяти было бы мало и это посчитано
-//! заранее: при истинной доле 0.5 пять прогонов дают 4+ успеха с
-//! вероятностью 0.1875. Именно поэтому чтение долей здесь отвергнуто до
-//! запуска, а не после.
+//! Had the outcome been read as a share of runs, five would be too few, and this was counted
+//! in advance: with a true share of 0.5, five runs give 4+ successes with
+//! probability 0.1875. That is exactly why reading by share was rejected here before
+//! the run, not after it.
 //!
-//! ## Контрольная рука — обязательна, читается ВМЕСТЕ с основным числом
+//! ## The control arm — mandatory, read TOGETHER with the main number
 //!
-//! `O` обязан услышать ретранслированными все [`LEGIT_REQUESTS`] запросов
-//! `L` — и на базе, и под лимитером. Требование: **5 из 5 на обеих руках**.
-//! Ноль (или недобор) легитимных при зелёном основном числе означает
-//! «сломали path-request вообще», а не «ограничили шторм», и читается как
-//! ПРОВАЛ лечения, а не как успех.
+//! `O` must hear as relayed all [`LEGIT_REQUESTS`] requests of
+//! `L` — both on the baseline and under the limiter. Requirement: **5 of 5 on both arms**.
+//! Zero (or a shortfall) of legitimate ones with a green main number means
+//! "path-request is broken altogether", not "the storm was limited", and it is read as
+//! a FAILURE of the cure, not as a success.
 //!
-//! Контроль намеренно снимается у узла, СОСЕДНЕГО и с `A`, и с `L`: именно
-//! там живёт свойство, ради которого лимитер ключуется на соседе — поток
-//! одного соседа не запирает остальных. Что происходит с легитимным запросом
-//! ГЛУБЖЕ по линии — отдельное число `legit_far`, оно снимается и
-//! докладывается, но гейтом не является (разбор — в
+//! The control is deliberately taken at a node that is NEIGHBOURING both `A` and `L`: exactly
+//! there lives the property for whose sake the limiter is keyed on the neighbour — the flow of
+//! one neighbour does not lock out the others. What happens to a legitimate request
+//! DEEPER along the line is a separate number `legit_far`; it is removed and
+//! reported, but is not a gate (analysis — in
 //! `min_node::relay`).
 //!
-//! ## Что засчитывается как провал лечения
+//! ## What counts as a failure of the cure
 //!
-//! - `relayed` после лечения не отличим от базы (диапазоны пересекаются);
-//! - контроль `L` у соседнего узла прошёл меньше 5 из 5;
-//! - `tx_by_ctx[PathRequest] == 0` на базе (прибор мёртв, читать нечего).
+//! - `relayed` after the cure is indistinguishable from the baseline (the ranges overlap);
+//! - the control `L` at the neighbouring node passed fewer than 5 of 5;
+//! - `tx_by_ctx[PathRequest] == 0` on the baseline (the instrument is dead, nothing to read).
 //!
-//! # РЕЗУЛЬТАТ (дописан после прогонов; пред-регистрация выше не правилась)
+//! # RESULT (appended after the runs; the pre-registration above was not edited)
 //!
-//! Рамка всех четырёх рук: тот же worktree, профиль `release`, собственный
-//! `CARGO_TARGET_DIR`, пять seed'ов `[1..5]`.
+//! Frame of all four arms: the same worktree, the `release` profile, its own
+//! `CARGO_TARGET_DIR`, five seeds `[1..5]`.
 //!
-//! | рука | оригиналов | ретрансляций | усиление | `legit_near` | `legit_far` |
+//! | arm | originals | relays | amplification | `legit_near` | `legit_far` |
 //! |---|---|---|---|---|---|
-//! | база, 10 Гц (до кода лечения, `f27317f`) | 405 | 3240 | **8.00** | 5/5 | 5/5 |
-//! | база, 20 Гц — рычаг темпа | 805 | 6440 | 8.00 | 5/5 | 5/5 |
-//! | **контрфакт** 10 Гц (лечение в дереве, порог = `INFINITY`) | 405 | 3240 | **8.00** | 5/5 | 5/5 |
-//! | лечение, 10 Гц | 405 | **56** | **0.14** | 5/5 | 5/5 |
-//! | лечение, 5 Гц (подпорог) | 205 | 1640 | 8.00 | 5/5 | 5/5 |
+//! | baseline, 10 Hz (before the cure code, `f27317f`) | 405 | 3240 | **8.00** | 5/5 | 5/5 |
+//! | baseline, 20 Hz — the rate lever | 805 | 6440 | 8.00 | 5/5 | 5/5 |
+//! | **counterfactual** 10 Hz (threshold = `INFINITY`) | 405 | 3240 | **8.00** | 5/5 | 5/5 |
+//! | cure, 10 Hz | 405 | **56** | **0.14** | 5/5 | 5/5 |
+//! | cure, 5 Hz (sub-threshold) | 205 | 1640 | 8.00 | 5/5 | 5/5 |
 //!
-//! **Сработал исход A**: медиана базы 8.00 при пороге чтения 4.0. Величина
-//! линейна по темпу атакующего — удвоение числа запросов дало 3240 → 6440
-//! (×1.99 при пороге чтения 1.5), то есть релей и был тем, что счёт
-//! ограничивало. Вторая посылка исхода B тем самым опровергнута замером, а не
-//! рассуждением.
+//! **Outcome A fired**: baseline median 8.00 against the reading threshold 4.0. The magnitude
+//! is linear in the attacker's rate — doubling the request count gave 3240 → 6440
+//! (×1.99 against the reading threshold 1.5), i.e. the relay WAS what limited the count.
+//! The second premise of outcome B is thereby refuted by measurement, not by
+//! reasoning.
 //!
-//! **Диапазоны не пересекаются**: база `[8.00..8.00]`, лечение
-//! `[0.14..0.14]`, между ними множитель 58. ⚠️ Но разброс здесь **нулевой по
-//! построению сцены**, а не потому, что измерение точное: линк идеальный,
-//! `medium` выключен, топология не geo, и seed'ы разводят только генерацию
-//! идентичностей и RNG среды — ни то, ни другое решения ретранслировать не
-//! касается. Поэтому «непересечение диапазонов» здесь свидетельствует слабее,
-//! чем на сцене с настоящим разбросом, и говорить о нём как о статистике
-//! нельзя. Что действительно свидетельствует — **контрфакт**: та же строка
-//! сцены, то же дерево, единственный подменённый рычаг (порог детектора), и
-//! число возвращается к базовому байт-в-байт (3240). Гейт при этом краснеет —
-//! то есть потолок 1.00 сторожит не пустоту, и это проверено, а не заявлено.
+//! **The ranges do not overlap**: baseline `[8.00..8.00]`, cure
+//! `[0.14..0.14]`, a factor of 58 between them. ⚠️ But the spread here is **zero by
+//! construction of the scene**, not because the measurement is exact: the link is ideal,
+//! `medium` is off, the topology is not geo, and the seeds differ only in the generation of
+//! identities and the medium's RNG — neither of which touches the decision to relay. So the
+//! "non-overlap of ranges" here testifies more weakly than on a scene with a real spread, and
+//! it cannot be spoken of as statistics. What does testify — the **counterfactual**: the same
+//! scene row, the same tree, a single swapped lever (the detector threshold), and the
+//! number returns to baseline byte for byte (3240). The gate turns red in the process —
+//! i.e. the ceiling 1.00 guards not an empty set, and this was checked, not asserted.
 //!
-//! **Обе контрольные руки зелёные на всех пяти seed'ах**, и `legit_far` тоже:
-//! опасение «поток атакующего съест бюджет соседа глубже по цепочке»
-//! не подтвердилось, и вот почему — узел 0 гасит поток на третьем запросе,
-//! поэтому дальше по линии идут 2 запроса атакующего и 5 легитимных, что даёт
-//! у узла 1 частоту 0.75 Гц. Детектор всплеска у него не включается вовсе.
-//! Именно этим он и отличается от квоты: та бы вычла эти 7 из бюджета.
+//! **Both control arms are green on all five seeds**, and so is `legit_far`:
+//! the concern "the attacker's flow will eat the neighbour's budget deeper along the chain"
+//! was not confirmed, and here is why — node 0 suppresses the flow at the third request,
+//! so further along the line there are 2 attacker requests and 5 legitimate ones, which gives
+//! node 1 a frequency of 0.75 Hz. The burst detector does not switch on there at all.
+//! This is exactly how it differs from a quota: a quota would subtract these 7 from the budget.
 //!
-//! **Что стоит подпороговая рука.** 8.00 на 5 Гц — это не дефект, а
-//! измеренная ГРАНИЦА лечения: поток ниже порога проходит целиком, и цена
-//! этого — до 8 ретрансляций в секунду с каждого соседа на узел. Такова же
-//! цена у эталона. Граница названа числом, а не умолчанием, и у неё есть своя
-//! рука (`sub_threshold_path_requests_are_not_limited`).
+//! **What the sub-threshold arm states.** 8.00 at 5 Hz is not a defect, but the
+//! measured BOUNDARY of the cure: a flow below the threshold passes in full, and the price
+//! of this is up to 8 relays per second from each neighbour per node. The price is the same
+//! for the reference. The boundary is named by a number, not by default, and it has its own
+//! arm (`sub_threshold_path_requests_are_not_limited`).
 
-// Замерный прогон печатает числа человеку, который его читает: правило
-// «в библиотеке только tracing» (workspace-линт `print_stdout`) к прибору
-// не относится. Снято адресно, как в `prop_fanout_cap` и `clock_hazard`.
+// The measurement run prints the numbers for the person reading it: the rule
+// "only tracing in the library" (workspace lint `print_stdout`) does not apply to the instrument
+// here. Lifted locally, as in `prop_fanout_cap` and `clock_hazard`.
 #![allow(clippy::print_stdout)]
 
 use std::sync::{Arc, Mutex};
@@ -159,42 +158,42 @@ use min_transport::tcp_client::IncomingPacket;
 use min_transport::{Transport, TransportEvent};
 use rand::{Rng, SeedableRng};
 
-/// Длина линии честных узлов. Потолок усиления — ровно она: дедуп по
-/// `(target, tag)` даёт по одной ретрансляции с узла.
+/// The length of the line of honest nodes. The amplification ceiling is exactly this: dedup by
+/// `(target, tag)` gives one relay per node.
 const HONEST_NODES: u32 = 8;
-/// Сколько уникальных `PathRequest` шлёт атакующий за прогон.
+/// How many unique `PathRequest` the attacker sends per run.
 const ATTACK_REQUESTS: usize = 400;
-/// Пауза между запросами атакующего (виртуальные мс) — 10 запросов в секунду,
-/// выше порога `min_node::relay::PATH_REQUEST_BURST_FREQ_HZ` = 8.
+/// Pause between the attacker's requests (virtual ms) — 10 requests per second,
+/// above the threshold `min_node::relay::PATH_REQUEST_BURST_FREQ_HZ` = 8.
 const ATTACK_INTERVAL_MS: u64 = 100;
-/// Подпороговая рука: 5 запросов в секунду. Максимум, которого достигает
-/// скользящая частота при этом темпе, — 7.5 Гц (три отсчёта через 200 мс,
-/// `n / span = 3 / 0.4`), то есть запас до порога есть и он не случайный.
+/// Sub-threshold arm: 5 requests per second. The maximum the sliding frequency reaches at this
+/// rate is 7.5 Hz (three samples 200 ms apart, `n / span = 3 / 0.4`), i.e. there is margin
+/// below the threshold, and it is not accidental.
 const SUB_THRESHOLD_INTERVAL_MS: u64 = 200;
-/// Запросов на подпороговой руке. Вдвое меньше: темп вдвое ниже, а окно
-/// прогона держим тем же.
+/// Requests on the sub-threshold arm. Half as many: the rate is half as high, and the
+/// run window is kept the same.
 const SUB_THRESHOLD_REQUESTS: usize = 200;
-/// Сколько запросов шлёт легитимный сосед за тот же прогон.
+/// How many requests the legitimate neighbour sends over the same run.
 const LEGIT_REQUESTS: usize = 5;
-/// Пауза между легитимными запросами — они размазаны по всему окну шторма,
-/// а не сгруппированы в начале: лимитер с фиксированным окном пропустил бы
-/// ранние и задушил поздние, и контроль обязан это видеть.
+/// Pause between legitimate requests — they are spread over the whole storm window,
+/// not grouped at the start: a limiter with a fixed window would pass the
+/// early ones and choke the late ones, and the control must see this.
 const LEGIT_INTERVAL_MS: u64 = 8_000;
-/// Разогрев до начала шторма: узлы успевают увидеть друг друга.
+/// Warm-up before the storm starts: the nodes manage to see one another.
 const WARMUP_MS: u64 = 2_000;
-/// Хвост после последнего запроса — копиям дают долететь и отретранслироваться.
+/// Tail after the last request — the copies are given time to arrive and be relayed.
 const DRAIN_MS: u64 = 5_000;
 
 const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 
-/// Соль RNG сцены: поток `target_hash`/`tag` атакующего не должен делить
-/// фазу с RNG среды `SimNet` (тот же приём, что `MEDIUM_SEED_SALT`).
+/// The RNG salt of the scene: the attacker's `target_hash`/`tag` stream must not share a
+/// phase with the `SimNet` medium's RNG (the same device as `MEDIUM_SEED_SALT`).
 const ATTACK_SEED_SALT: u64 = 0x5041_5448_5245_5100; // "PATHREQ\0"
 
-/// Идеальный проводной канал: сцена меряет РЕШЕНИЕ ретранслировать, а не
-/// физику среды. `medium: None` намеренно — очередь передатчика и коллизии
-/// добавили бы второй механизм, гасящий шторм, и число перестало бы отвечать
-/// на вопрос «ограничен ли релей».
+/// An ideal wired channel: the scene measures the DECISION to relay, not the
+/// physics of the medium. `medium: None` is deliberate — the transmitter queue and collisions
+/// would add a second mechanism damping the storm, and the number would stop answering
+/// the question "is the relay limited?".
 fn wired_link() -> LinkModel {
     LinkModel {
         latency_ms: 5,
@@ -207,24 +206,24 @@ fn wired_link() -> LinkModel {
     }
 }
 
-/// Итог одного прогона сцены.
+/// The outcome of one run of the scene.
 #[derive(Debug, Clone, Copy)]
 pub struct StormRun {
-    /// Оригиналов в эфире (`hops = 0`): запросы `A` плюс запросы `L`.
+    /// Originals on the air (`hops = 0`): the requests of `A` plus the requests of `L`.
     pub originals: u64,
-    /// Ретрансляций `PathRequest` (`hops > 0`) по всему мешу.
+    /// `PathRequest` relays (`hops > 0`) across the whole mesh.
     pub relayed: u64,
-    /// Всего передач `PathRequest` — живой контроль прибора.
+    /// Total `PathRequest` transmissions — the live control of the instrument.
     pub tx_total: u64,
-    /// Сколько из [`LEGIT_REQUESTS`] услышал наблюдатель у СОСЕДНЕГО узла.
+    /// How many of [`LEGIT_REQUESTS`] the observer heard at the NEIGHBOURING node.
     pub legit_near: usize,
-    /// Сколько из [`LEGIT_REQUESTS`] дошло до дальнего конца линии.
-    /// Докладывается, гейтом не является — см. шапку.
+    /// How many of [`LEGIT_REQUESTS`] reached the far end of the line.
+    /// Reported, not a gate — see the header.
     pub legit_far: usize,
 }
 
 impl StormRun {
-    /// Усиление: ретрансляций на один оригинал.
+    /// Amplification: relays per original.
     pub fn amplification(&self) -> f64 {
         self.relayed as f64 / self.originals as f64
     }
@@ -233,14 +232,14 @@ impl StormRun {
 fn relay_config() -> Config {
     let mut c = Config::default();
     c.transport.mode = TransportMode::On;
-    // Собственные визитки в этой сцене только шумят: они не участвуют ни в
-    // одном из читаемых счётчиков (`PktCtx::Announce` ≠ `PktCtx::PathRequest`),
-    // но занимают время прогона. Реже — дешевле, отключить нельзя.
+    // The scene's own announces only add noise: they take no part in any of the
+    // read counters (`PktCtx::Announce` ≠ `PktCtx::PathRequest`), but they occupy the run
+    // time. Less often is cheaper; they cannot be switched off.
     c.announce.self_interval_secs = 3600;
     c
 }
 
-/// Собрать пакет `PathRequest` со свежими `target_hash` и `tag`.
+/// Assemble a `PathRequest` packet with a fresh `target_hash` and `tag`.
 fn fresh_request(rng: &mut impl Rng) -> (Vec<u8>, [u8; TAG_LEN]) {
     let mut target = [0u8; ADDRESS_LEN];
     let mut tag = [0u8; TAG_LEN];
@@ -249,7 +248,7 @@ fn fresh_request(rng: &mut impl Rng) -> (Vec<u8>, [u8; TAG_LEN]) {
     (PathRequest::new(target, tag).to_bytes(), tag)
 }
 
-/// Наблюдатель: копит теги всех `PathRequest`, которые услышал.
+/// Observer: accumulates the tags of all `PathRequest`s it heard.
 type SeenTags = Arc<Mutex<Vec<[u8; TAG_LEN]>>>;
 
 async fn run_scene(seed: u64, attack_requests: usize, interval_ms: u64) -> StormRun {
@@ -275,9 +274,9 @@ async fn run_scene(seed: u64, attack_requests: usize, interval_ms: u64) -> Storm
     })
     .expect("сцена поднимается");
 
-    // Сырые не-узлы поверх той же сети. `add_node` регистрирует inbox и
-    // радио, `connect` заводит ребро и шлёт обеим сторонам `PeerConnected` —
-    // честный узел не отличает их от настоящего соседа.
+    // Raw non-nodes over the same network. `add_node` registers the inbox and
+    // the radio, `connect` creates the edge and sends `PeerConnected` to both sides —
+    // the honest node does not tell them apart from a real neighbour.
     let (a_id, attacker) = run.net.add_node();
     let (l_id, legit) = run.net.add_node();
     let (o_near_id, o_near) = run.net.add_node();
@@ -348,8 +347,8 @@ async fn run_scene(seed: u64, attack_requests: usize, interval_ms: u64) -> Storm
     }
 }
 
-/// Наблюдатель складывает теги услышанных `PathRequest`. Задача вечная,
-/// снимается `abort`'ом — её собственный `recv` не должен держать прогон.
+/// The observer stores the tags of the heard `PathRequest`s. The task is eternal,
+/// stopped by `abort` — its own `recv` must not keep the run alive.
 async fn observe(mut iface: min_sim::SimInterface, seen: SeenTags) {
     while let Some(ev) = iface.recv().await {
         if let TransportEvent::Packet { packet, .. } = ev {
@@ -365,7 +364,7 @@ fn median(mut xs: Vec<f64>) -> f64 {
     xs[xs.len() / 2]
 }
 
-/// Прогон одного seed'а в собственном однопоточном paused-рантайме.
+/// The run of one seed in its own single-threaded paused runtime.
 fn run_point(seed: u64, attack_requests: usize, interval_ms: u64) -> StormRun {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -411,8 +410,8 @@ fn report(label: &str, runs: &[StormRun]) -> Vec<f64> {
     amps
 }
 
-/// Живой контроль прибора: без него ноль читается как «не видно», а не как
-/// «не было».
+/// Live control of the instrument: without it zero reads as "not visible", not as
+/// "did not happen".
 fn assert_instrument_alive(runs: &[StormRun]) {
     for r in runs {
         assert!(
@@ -424,22 +423,21 @@ fn assert_instrument_alive(runs: &[StormRun]) {
     }
 }
 
-/// Потолок усиления под штормом. Замер лечения на этой точке — **0.14** на
-/// всех пяти seed'ах (56 ретрансляций на 405 оригиналов); база до лечения —
-/// **8.00** на всех пяти. Потолок 1.0 стоит между ними и означает буквально
-/// «шторм не размножается»: ретрансляций меньше, чем оригиналов.
+/// The amplification ceiling under the storm. The cure's measurement at this point is **0.14** on
+/// all five seeds (56 relays against 405 originals); the baseline before the cure is
+/// **8.00** on all five. The ceiling 1.0 stands between them and means literally
+/// "the storm does not multiply": fewer relays than originals.
 const AMPLIFICATION_CEILING_UNDER_STORM: f64 = 1.0;
 
-/// Пол усиления на ПОДпороговом темпе. Тот же прибор, что и у потолка выше,
-/// но читает противоположное: детектор всплеска обязан НЕ срабатывать на
-/// трафике ниже своего порога.
+/// The amplification floor at a SUB-threshold rate. The same instrument as for the ceiling above,
+/// but it reads the opposite: the burst detector must NOT fire on
+/// traffic below its threshold.
 ///
-/// Это не сторож значения константы (такой сторож следовал бы за ней и не
-/// краснел бы никогда), а сторож
-/// ФОРМЫ механизма. Квота вида «N за окно» на этой руке покраснеет: она
-/// режет и подпороговый поток тоже, а детектор всплеска — нет. Ровно этим
-/// свойством легитимный трафик и защищён, и оно измеримо отдельно от
-/// основного числа.
+/// This is not a guard of the constant's value (such a guard would follow it and never
+/// turn red), but a guard of the MECHANISM'S
+/// FORM. A quota of the kind "N per window" would turn red on this arm: it cuts the
+/// sub-threshold flow too, while the burst detector does not. Exactly this property is what
+/// protects legitimate traffic, and it is measurable separately from the main number.
 const AMPLIFICATION_FLOOR_SUB_THRESHOLD: f64 = 4.0;
 
 #[test]
@@ -459,8 +457,8 @@ fn path_request_relay_is_rate_limited_under_storm() {
         1000 / ATTACK_INTERVAL_MS
     );
 
-    // Контрольная рука — читается ВМЕСТЕ с числом выше. Без неё зелёный
-    // потолок не отличает «ограничили шторм» от «сломали path-request».
+    // The control arm — read TOGETHER with the number above. Without it a green
+    // ceiling does not tell "the storm was limited" from "path-request was broken".
     for (seed, r) in SEEDS.iter().zip(&runs) {
         assert_eq!(
             r.legit_near, LEGIT_REQUESTS,
@@ -478,13 +476,13 @@ fn path_request_relay_is_rate_limited_under_storm() {
     }
 }
 
-/// Подпороговый темп: детектор не срабатывает, ретрансляция идёт как прежде.
+/// Sub-threshold rate: the detector does not fire, the relay goes on as before.
 ///
-/// Это ГРАНИЦА лечения, названная числом, а не умолчанием: поток ниже
-/// [`min_node::relay::PATH_REQUEST_BURST_FREQ_HZ`] проходит целиком, и цена
-/// этого — до порога ретрансляций в секунду с каждого соседа. Такова же цена
-/// у эталона (`RNS Interface.should_ingress_limit_pr`), и наличие границы
-/// здесь записано замером, а не обещанием, что её нет.
+/// This is the BOUNDARY of the cure, named by a number, not by default: a flow below
+/// [`min_node::relay::PATH_REQUEST_BURST_FREQ_HZ`] passes in full, and the price of
+/// this is up to the threshold of relays per second from each neighbour. The price is the same
+/// for the reference (`RNS Interface.should_ingress_limit_pr`), and the presence of the boundary
+/// here is recorded by measurement, not by a promise that it is absent.
 #[test]
 fn sub_threshold_path_requests_are_not_limited() {
     let runs = campaign(SUB_THRESHOLD_REQUESTS, SUB_THRESHOLD_INTERVAL_MS);

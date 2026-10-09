@@ -2051,8 +2051,8 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
         signature,
         responder_x25519_pub: my_x25519_pub,
         signalling: Some(signalling),
-        responder_mlkem_ct: None,  // S6-A4b: PQ-leg wiring в Link-SM
-        responder_mldsa_sig: None, // S8c-6: ML-DSA-proof только на PQ-Link (pq_link.rs)
+        responder_mlkem_ct: None,  // S6-A4b: PQ-leg wiring in the Link SM
+        responder_mldsa_sig: None, // S8c-6: ML-DSA proof only on a PQ Link (pq_link.rs)
     };
 
     let now = clock.now();
@@ -2955,7 +2955,7 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            true, // FT-net4: background_delivery (store не залочен в тесте)
+            true, // FT-net4: background_delivery (store not locked in the test)
             &no_stamp_gate(),
             &mut NonceTracker::new(),
             Some(&mut pairs),
@@ -3006,7 +3006,7 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            true, // FT-net4: background_delivery (store не залочен в тесте)
+            true, // FT-net4: background_delivery (store not locked in the test)
             &no_stamp_gate(),
             &mut NonceTracker::new(),
             Some(&mut pairs),
@@ -3047,7 +3047,7 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            true, // FT-net4: background_delivery (store не залочен в тесте)
+            true, // FT-net4: background_delivery (store not locked in the test)
             &no_stamp_gate(),
             &mut NonceTracker::new(),
             Some(&mut pairs),
@@ -3096,7 +3096,7 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            true, // FT-net4: background_delivery (store не залочен в тесте)
+            true, // FT-net4: background_delivery (store not locked in the test)
             &no_stamp_gate(),
             &mut NonceTracker::new(),
             Some(&mut pairs),
@@ -3183,7 +3183,7 @@ mod channel_post_tests {
             &raw,
         );
 
-        store.lock(); // фон: DEK обнулён → inbox_insert вернёт Locked
+        store.lock(); // background: DEK zeroed → inbox_insert returns Locked
         let outcome = handle_incoming_data_paired(
             Clock::real(),
             &data,
@@ -3421,7 +3421,7 @@ mod channel_post_tests {
             &[],
         );
 
-        store.lock(); // фон: DEK обнулён → inbox_insert вернёт Locked
+        store.lock(); // background: DEK zeroed → inbox_insert returns Locked
         let outcome = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
             .expect("signed-LXMF разобран");
         assert_eq!(
@@ -3516,7 +3516,7 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            true, // bg ON — но group-meta всё равно не спулится
+            true, // bg ON — but group-meta is still not spooled
             &no_stamp_gate(),
             &mut NonceTracker::new(),
             Some(&mut pairs),
@@ -3577,7 +3577,7 @@ mod channel_post_tests {
             None,
             &table,
             Some(&store),
-            true, // bg ON ⇒ вложение спулится
+            true, // bg ON ⇒ the attachment is spooled
             &no_stamp_gate(),
             &mut NonceTracker::new(),
             Some(&mut pairs),
@@ -4082,7 +4082,7 @@ mod link_context_tests {
         let pkt = encrypt_link_packet(
             link_id,
             &key,
-            &[0xCA, 0x3F, 0x00, 0x00], // msgpack float32 — decode_rtt отвергнет
+            &[0xCA, 0x3F, 0x00, 0x00], // msgpack float32 — decode_rtt rejects it
             min_packet::LRRTT_CONTEXT,
             link_state::LinkRole::Responder,
         );

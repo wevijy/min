@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! LXMF propagation-stamp cross-test — byte-exact против golden из РЕАЛЬНОГО
-//! python-LXMF 0.9.8 (SEC-2). Источник: `tests/interop/lxmf_stamp_vectors.json`
+//! LXMF propagation-stamp cross-test — byte-exact against the golden from a REAL
+//! python-LXMF 0.9.8 (SEC-2). Source: `tests/interop/lxmf_stamp_vectors.json`
 //! (committed; `gen_lxmf_stamp_vectors.py`, algo verbatim LXStamper.py:49-96,
 //! enforcement LXMRouter.py:2121 `max(0,16-3)=13`).
 //!
-//! Проектный wire red-line (урок SEC-2/IFAC): self-consistent Rust-тесты
-//! НЕдостаточны — авторитет = что эмитит реальный python-LXMF. Порядок
-//! ассертов narrow→wide (advisor): umsgpack → transient_id → workblock_sha256
-//! tripwire → accept/reject. Workblock (256KB) регенерится локально, не из JSON.
+//! Project wire red-line (lesson SEC-2/IFAC): self-consistent Rust tests are
+//! NOT sufficient, the authority is what real python-LXMF emits. Order of
+//! asserts narrow→wide (advisor): umsgpack → transient_id → workblock_sha256
+//! tripwire → accept/reject. The workblock (256KB) is regenerated locally, not from JSON.
 
 use min_node::stamp::{stamp_valid, stamp_workblock, umsgpack_packb_uint, validate_pn_stamp};
 use serde_json::Value;
@@ -23,7 +23,7 @@ fn sha256_hex(data: &[u8]) -> String {
 fn lxmf_stamp_golden_byte_exact() {
     let root: Value = serde_json::from_str(VECTORS).expect("parse lxmf_stamp_vectors.json");
 
-    // (1) umsgpack-tripwire — packer обязан совпасть ДО workblock-теста.
+    // (1) umsgpack tripwire — the packer must match BEFORE the workblock test.
     let ump = root["umsgpack_smallint"]
         .as_object()
         .expect("umsgpack_smallint");
@@ -57,7 +57,7 @@ fn lxmf_stamp_golden_byte_exact() {
             "[{label}] transient_id mismatch"
         );
 
-        // (3) workblock_sha256 tripwire — ловит derivation-баг до accept/reject.
+        // (3) workblock_sha256 tripwire — catches a derivation bug before accept/reject.
         let wb = stamp_workblock(&transient_id);
         assert_eq!(
             sha256_hex(&wb),
@@ -65,7 +65,7 @@ fn lxmf_stamp_golden_byte_exact() {
             "[{label}] workblock derivation mismatch (umsgpack/hkdf/rounds)"
         );
 
-        // (4) финальное accept/reject решение byte-exact.
+        // (4) final accept/reject decision, byte-exact.
         assert_eq!(
             stamp_valid(&stamp, target_cost, &wb),
             expected_valid,
@@ -81,7 +81,7 @@ fn lxmf_stamp_golden_byte_exact() {
         "too-short transient_data must be rejected before PoW"
     );
 
-    // sanity: полный happy-path через validate_pn_stamp (split+wb+valid).
+    // sanity: full happy path through validate_pn_stamp (split+wb+valid).
     let v0 = &vectors[0];
     let mut td = hex::decode(v0["lxm_data"].as_str().unwrap()).unwrap();
     td.extend_from_slice(&hex::decode(v0["stamp"].as_str().unwrap()).unwrap());

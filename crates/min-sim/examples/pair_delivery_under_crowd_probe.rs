@@ -1,33 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SIM-PAIR-VS-CROWD-CONTENTION`: три контрфактные руки на ОДНОМ сценарии
-//! (`pair_delivery_under_crowd.toml`) — established-пара (0,1) шлёт LXMF друг
-//! другу весь прогон на общем BLE-эфире, пока толпа (2..13) бутстрапится
+//! `SIM-PAIR-VS-CROWD-CONTENTION`: three counterfactual arms on ONE scene
+//! (`pair_delivery_under_crowd.toml`) — an established pair (0,1) sends LXMF to each
+//! other the whole run over the shared BLE air, while the crowd (2..13) bootstraps via
 //! `meet_over_air`.
 //!
-//! - `contended`  — пара шлёт И толпа знакомится (сама сцена как есть);
-//! - `pair_only`  — `schedule` вычищен, толпа не знакомится: базис для
-//!   вопроса «доставку пары ломает толпа?»;
-//! - `crowd_only` — `workload.kind=none`, пара не шлёт: базис для вопроса
-//!   «болтовня пары роняет доставку хэндшейков толпы?».
+//! - `contended`  — the pair sends AND the crowd gets acquainted (the scene as it is);
+//! - `pair_only`  — `schedule` stripped, the crowd does not get acquainted: the baseline for
+//!   the question "does the crowd break the pair's delivery?";
+//! - `crowd_only` — `workload.kind=none`, the pair does not send: the baseline for the question
+//!   "does the pair's chatter break the crowd's handshake delivery?".
 //!
-//! `pair_only`/`crowd_only` каждая выключают РОВНО один механизм на той же
-//! сцене — тот же приём, что у `capacity_gate.rs`/`ble_crowd.toml` A7.
+//! `pair_only`/`crowd_only` each switch off EXACTLY one mechanism on the same
+//! scene — the same device as `capacity_gate.rs`/`ble_crowd.toml` A7.
 //!
-//! Метрики читаются напрямую из `SummaryJson`, без своего `tracing::Subscriber`:
-//! доставка пары — готовый `e2e.delivery_ratio` харнеса (workload =
-//! `pairs=fixed=[[0,1],[1,0]]`, поэтому e2e считает ТОЛЬКО пару); доставка
-//! хэндшейков толпы — сумма `node_metrics[2..14].pq_bundle_pull_bound` против
-//! ожидаемого числа bind'ов.
+//! Metrics are read directly from `SummaryJson`, without a custom `tracing::Subscriber`:
+//! the pair's delivery is the ready-made `e2e.delivery_ratio` of the harness (workload =
+//! `pairs=fixed=[[0,1],[1,0]]`, so e2e counts ONLY the pair); the crowd's handshake delivery is
+//! the sum of `node_metrics[2..14].pq_bundle_pull_bound` against the expected
+//! number of binds.
 //!
-//! **Один `RequestPqBundle` = два bind'а, не один** — проверено `PQ_DEBUG=1`
-//! per-node breakdown 2026-09-15: успешное знакомство даёт на стороне `who`
-//! `started=1, bound=2` (часть А — бандл, часть Б — статический ML-KEM
-//! пре-ключ, обе тянутся одним `RequestPqBundle` и инкрементируют один и тот
-//! же счётчик), на стороне `peer` — `req_rx=2, served=2`. Отсюда
-//! `CROWD_EXPECTED_BINDS = 2 * CROWD_MEETS`, а не `CROWD_MEETS` — денежная
-//! ошибка здесь была бы «доставка хэндшейков» >100%.
+//! **One `RequestPqBundle` = two binds, not one** — verified with `PQ_DEBUG=1`
+//! per-node breakdown on 2026-09-15: a successful acquaintance gives on the `who` side
+//! `started=1, bound=2` (part A — the bundle, part B — the static ML-KEM
+//! pre-key, both pulled by one `RequestPqBundle` and incrementing one and the
+//! same counter), on the `peer` side — `req_rx=2, served=2`. Hence
+//! `CROWD_EXPECTED_BINDS = 2 * CROWD_MEETS`, not `CROWD_MEETS` — a costly
+//! error here would be "handshake delivery" above 100%.
 //!
-//! Запуск: `cargo run -p min-sim --release --example pair_delivery_under_crowd_probe`
+//! Run: `cargo run -p min-sim --release --example pair_delivery_under_crowd_probe`
 #![allow(clippy::print_stdout)]
 
 use min_sim::campaign::Aggregate;
@@ -35,15 +35,15 @@ use min_sim::{load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLe
 
 const SCENARIO: &str = include_str!("../scenarios/pair_delivery_under_crowd.toml");
 const SEEDS: &[u64] = &[1, 2, 3, 4, 5];
-/// `node_metrics` индексы толпы (пара — 0,1). Должно совпадать с `nodes` минус
-/// пара в TOML — расхождение здесь читало бы чужие узлы как толпу молча.
+/// `node_metrics` indices of the crowd (the pair is 0,1). Must match `nodes` minus the
+/// pair in the TOML — a mismatch here would silently read foreign nodes as the crowd.
 const CROWD_RANGE: std::ops::Range<usize> = 2..14;
-/// Число `[[schedule]] action = "meet_over_air"` записей в TOML — считано
-/// глазами при последней правке сценария, не приборным грепом (единственное
-/// число в этом файле, не самопроверяющееся кодом).
+/// Number of `[[schedule]] action = "meet_over_air"` entries in the TOML — counted
+/// by eye at the last edit of the scenario, not by an instrument grep (the only
+/// number in this file that the code does not self-check).
 const CROWD_MEETS: f64 = 6.0;
-/// Ожидаемое число `pq_bundle_pull_bound` при полном успехе всех знакомств:
-/// 2 на встречу (часть А + часть Б, см. докблок файла). НЕ `CROWD_MEETS`.
+/// Expected number of `pq_bundle_pull_bound` at full success of all acquaintances:
+/// 2 per meeting (part A + part B, see the file's doc block). NOT `CROWD_MEETS`.
 const CROWD_EXPECTED_BINDS: f64 = 2.0 * CROWD_MEETS;
 
 #[derive(Clone, Copy)]

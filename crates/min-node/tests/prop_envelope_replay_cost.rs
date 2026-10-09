@@ -1,20 +1,20 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-ENVELOPE-SINGLE-PACKET-SKIPS-REPLAY-GATE` — прибор к остатку строки.
+//! `PROP-ENVELOPE-SINGLE-PACKET-SKIPS-REPLAY-GATE` — an instrument for the remainder of the line.
 //!
-//! Несущую половину записи («дедуп стоит ПОСЛЕ проверки штампа, поэтому на
-//! каждый повтор считается workblock») дерево уже опровергает само:
-//! `propagation.rs` зовёт `propagation_contains` на `:720`, а
-//! `validate_envelope_stamp` — на `:743`. Порядок обратный тому, что описано.
+//! The carrying half of the entry ("dedup runs AFTER the stamp check, so on
+//! every replay a workblock is counted") is already refuted by the tree itself:
+//! `propagation.rs` calls `propagation_contains` at `:720`, and
+//! `validate_envelope_stamp` at `:743`. The order is the reverse of what is described.
 //!
-//! Остаётся то, что запись назвала «инлайновой CPU/IO-нагрузкой без
-//! ограничителя частоты», но числом не закрыла. Здесь это число: цена ОДНОГО
-//! повтора уже принятого конверта против того же положительного контроля,
-//! которым мерилась цена штампа, — «дешёвый разбор заголовка».
+//! What remains is what the entry called "inline CPU/IO load without
+//! a rate limiter", but did not close with a number. Here is the number: the cost of ONE
+//! replay of an already accepted envelope against the same positive control
+//! by which the stamp cost was measured — "cheap header parsing".
 //!
-//! Справка об исполнении: рука утверждает, что исполнила именно путь повтора,
-//! а не что не упала — первый заход обязан вернуть `Stored`, все последующие
-//! `Duplicate`, и счётчик повторов сверяется с числом заходов.
+//! Proof of execution: the arm asserts that it executed precisely the replay path,
+//! not that it did not crash — the first pass must return `Stored`, all subsequent
+//! `Duplicate`, and the replay counter is checked against the number of passes.
 
 use min_crypto::propagation::{
     parse_envelope_outer, PROPAGATION_ENVELOPE_HEADER_LEN, PROPAGATION_ENVELOPE_PREFIX,
@@ -27,9 +27,9 @@ use min_node::stamp::{envelope_stamp_material, generate_envelope_stamp};
 use min_store::Store;
 use std::time::{Duration, Instant};
 
-/// Дешёвая стоимость: сцену надо построить за миллисекунды, а мерится не она.
+/// Cheap cost: the scene must be built within milliseconds, and it is not what is measured.
 const PAID_COST: u32 = 4;
-/// Повторов на замер.
+/// Replays per measurement.
 const SAMPLES: usize = 200;
 
 fn median(mut xs: Vec<Duration>) -> Duration {
@@ -48,9 +48,9 @@ fn policy() -> IngestPolicy {
     }
 }
 
-/// Оплаченный конверт боевого размера: заголовок + ML-KEM-хвост ≈ 1.7 КБ.
-/// Размер здесь важен, в отличие от замера штампа: повтор платит SHA-256 по
-/// ВСЕМ байтам конверта, и на 90 байтах эта половина была бы занижена.
+/// A paid envelope of battle size: header + ML-KEM tail ≈ 1.7 KB.
+/// The size matters here, unlike in the stamp measurement: a replay pays SHA-256 over
+/// ALL envelope bytes, and at 90 bytes this half would be understated.
 fn paid_envelope() -> Vec<u8> {
     let mut body = vec![0x31; PROPAGATION_ENVELOPE_HEADER_LEN + 1632];
     body[0] = PROPAGATION_ENVELOPE_PREFIX;
@@ -61,11 +61,11 @@ fn paid_envelope() -> Vec<u8> {
     body
 }
 
-/// Повтор уже принятого конверта не доходит ни до штампа, ни до диска.
+/// A replay of an already accepted envelope reaches neither the stamp nor the disk.
 ///
-/// Сторож, а не замер: держит порядок «дедуп раньше оплаты». Сломай его — и
-/// повтор снова начнёт стоить workblock, то есть строка вернётся в том виде,
-/// в каком была подана.
+/// A guard, not a measurement: it holds the order "dedup before payment". Break it — and
+/// a replay will again cost a workblock, that is, the entry returns to the form
+/// in which it was submitted.
 #[test]
 fn a_replay_reaches_neither_the_stamp_nor_the_disk() {
     let store = Store::open_in_memory().expect("in-memory store");
@@ -78,8 +78,8 @@ fn a_replay_reaches_neither_the_stamp_nor_the_disk() {
         "справка об исполнении: сцена построена — конверт лежит в очереди"
     );
 
-    // Повтор под ЗАВЕДОМО непроходимой стоимостью: дойди он до штампа —
-    // вердикт был бы `Rejected(InvalidStamp)`, а не `Duplicate`.
+    // Replay under a DELIBERATELY impassable cost: if it reached the stamp —
+    // the verdict would be `Rejected(InvalidStamp)`, not `Duplicate`.
     let mut unreachable = policy();
     unreachable.stamp_cost = 200;
     let mut replays = 0usize;
@@ -96,13 +96,13 @@ fn a_replay_reaches_neither_the_stamp_nor_the_disk() {
     assert_eq!(replays, 8, "рука исполнила 8 повторов");
 }
 
-/// Цена одного повтора против положительного контроля.
+/// Cost of one replay against a positive control.
 ///
-/// Читаются ОБА исхода, и порог назван ДО прогона: отношение того же порядка,
-/// что у `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY` (×60 000), означало бы
-/// вторую строку той же природы; отношение на порядки меньше означает, что
-/// остаток строки — обычная стоимость обработки пакета, и лечения он не
-/// стоит.
+/// BOTH outcomes are read, and the threshold is named BEFORE the run: a ratio of the same order
+/// as `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY` (×60 000) would mean a
+/// second line of the same nature; a ratio orders of magnitude smaller means that the
+/// remainder of the entry is ordinary packet-processing cost, and it does not
+/// warrant a fix.
 #[test]
 #[ignore = "замер, только --release"]
 fn cost_of_a_replay_vs_parsing_it() {
@@ -138,9 +138,9 @@ fn cost_of_a_replay_vs_parsing_it() {
         r.as_nanos() as f64 / envelope.len() as f64
     );
 
-    // Вторая половина цены повтора живёт не в ingest'е, а у вызывающего:
-    // `Duplicate.accepted()` ⇒ нода подписывает свежий PROOF
-    // (`handlers.rs`). Без этого числа замер был бы занижен.
+    // The second half of the replay cost lives not in ingest, but with the caller:
+    // `Duplicate.accepted()` ⇒ the node signs a fresh PROOF
+    // (`handlers.rs`). Without this number the measurement would be understated.
     let me = min_identity::PrivateIdentity::generate();
     let packet_hash = [0x5Au8; min_identity::TRUNCATED_HASH_LEN];
     let _ = min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, &me);

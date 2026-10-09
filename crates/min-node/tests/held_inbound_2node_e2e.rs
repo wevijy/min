@@ -1,32 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `A5-OPPORTUNISTIC-HOLD-LIMITS`: **придержанное входящее дожидается визитки
-//! отправителя.**
+//! `A5-OPPORTUNISTIC-HOLD-LIMITS`: **a held inbound message waits for the sender's
+//! announce.**
 //!
-//! Приём придерживает сообщение, когда отправителя нечем проверить, — и с
-//! `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG` придерживает в том числе от того, кого
-//! не знает ВОВСЕ. Но подтянуть бандл незнакомца в тот момент не с чего:
-//! `pq_readiness` отдаёт `Unknown`, пока нет ни адреса, ни core-ключа. Попытка
-//! подтяжки стояла ровно одна — на месте приёма, — и для этого случая она
-//! заведомо пустая. Приехавшая позже визитка не запускала ничего, и придержанное
-//! лежало до конца процесса: очередь без двигателя.
+//! Intake holds a message when the sender cannot be verified — and with
+//! `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG` it holds even one from someone it does not know
+//! AT ALL. But there is nothing to fetch a stranger's bundle from at that moment:
+//! `pq_readiness` returns `Unknown` while there is neither an address nor a core key. An attempt
+//! to fetch was exactly one — at the intake site — and for this case it is
+//! certainly empty. An announce that arrived later started nothing, and the held message
+//! lay until the process ended: a queue without an engine.
 //!
-//! Сцена одна, рук две, и различаются они ТОЛЬКО тем, когда поднимается узел
-//! отправителя:
+//! One scene, two arms; they differ ONLY in when the
+//! sender's node comes up:
 //!
-//! | рука | когда Алиса в эфире | что доказывает |
+//! | arm | when Alice is on the air | what it proves |
 //! |---|---|---|
-//! | `sender_arrives_later` | ПОСЛЕ письма | тот самый разрыв: письмо придержано незнакомцем, визитка приезжает позже |
-//! | `sender_already_known` | ДО письма | **контроль**: сцена вообще способна доставить — исход второй руки не «стенд не работает» |
+//! | `sender_arrives_later` | AFTER the letter | the gap: letter held by a stranger |
+//! | `sender_already_known` | BEFORE the letter | **control**: the scene can deliver at all |
 //!
-//! Контрольная рука обязательна: без неё молчание в первой руке одинаково
-//! читалось бы и как «двигателя нет», и как «сцена не складывается».
+//! The second arm's outcome is not "the stand does not work".
 //!
-//! Письмо в эфир кладёт САМ тест — третьим TCP-клиентом, без узла. Так порядок
-//! «письмо раньше визитки» задаётся, а не выпрашивается у планировщика: узел
-//! Алисы в этот момент ещё не существует.
+//! The control arm is mandatory: without it silence in the first arm would read the same
+//! as both "there is no engine" and "the scene does not fit together".
 //!
-//! Honest-boundary: провод — loopback-TCP; радио и BLE — два физических
-//! устройства. Крипто, кодеки, подтяжка бандла и вся проводка узла настоящие.
+//! The letter onto the air is put there by the test ITSELF — as a third TCP client, without
+//! a node. This way the order "letter before announce" is set, not begged from the
+//! scheduler: Alice's node does not yet exist at that moment.
+//!
+//! Honest boundary: the wire is loopback-TCP; radio and BLE are two physical
+//! devices. Crypto, codecs, bundle fetching and the whole node wiring are real.
 
 use std::time::Duration;
 
@@ -41,23 +43,23 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Визитку шлём часто: сцена меряет не период announce, а то, случится ли
-/// хоть что-нибудь после его прихода.
+/// We send the announce often: the scene measures not the announce period, but whether
+/// anything at all happens after it arrives.
 fn fast_announce() -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = 1;
     c
 }
 
-/// Сколько ждём доставки после того, как визитка отправителя уже в эфире.
+/// How long we wait for delivery after the sender's announce is already on the air.
 ///
-/// Внутри окна: приём визитки, тик двигателя (500 мс), Link, запрос бандла и
-/// ~7 КБ Resource'ом по loopback. Контрольная рука проходит эту же цепочку и
-/// укладывается, поэтому таймаут в другой руке — наблюдение, а не нетерпение.
+/// Within the window: intake of the announce, the engine tick (500 ms), the Link, the
+/// bundle request and a ~7 KB Resource over loopback. The control arm goes through this same
+/// chain and fits, so a timeout in the other arm is an observation, not impatience.
 const DELIVERY_WINDOW: Duration = Duration::from_secs(45);
 
-/// Узел Алисы: клиент к Бобу. Своего письма он не шлёт — его работа только
-/// отдать бандл по запросу и показать визитку.
+/// Alice's node: a client to Bob. It sends no letter of its own — its job is only
+/// to hand out the bundle on request and to show the announce.
 async fn spawn_alice(
     bob_addr: &str,
     db: std::path::PathBuf,
@@ -87,15 +89,15 @@ async fn spawn_alice(
 
 #[derive(Debug)]
 struct SceneOutcome {
-    /// Тело письма, дошедшее до UI Боба.
+    /// Body of the letter that reached Bob's UI.
     delivered: Option<Vec<u8>>,
-    /// Подпись отправителя проверена. Без этого «дошло» означало бы пустой
-    /// пузырь: SEC-5 срезает тело у непроверенного.
+    /// Sender signature verified. Without this, "it arrived" would mean an empty
+    /// bubble: SEC-5 strips the body from an unverified one.
     verified: bool,
 }
 
-/// `alice_first = true` — узел Алисы поднят ДО письма (контроль);
-/// `false` — письмо приходит от того, о ком Боб не знает ничего.
+/// `alice_first = true` — Alice's node is brought up BEFORE the letter (control);
+/// `false` — the letter comes from someone Bob knows nothing about.
 async fn run_hold_scene(tag: &str, alice_first: bool) -> SceneOutcome {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
@@ -104,8 +106,8 @@ async fn run_hold_scene(tag: &str, alice_first: bool) -> SceneOutcome {
     let alice_dest = alice_lxmf.hash;
     let bob_dest = bob_lxmf.hash;
 
-    // Письмо строим ЗАРАНЕЕ, пока ключ Алисы ещё у теста: дальше он уедет в её
-    // узел, и подписать что-либо от её имени станет нечем.
+    // We build the letter IN ADVANCE, while Alice's key is still with the test: after this
+    // it goes into her node, and there would be nothing to sign anything on her behalf with.
     let body = b"written before you knew me".to_vec();
     let raw = min_lxmf::build_with_fields(&alice, bob_dest, 1_700_000_000.0, &body, None, None);
     // TASK-170 §8: a single packet opens only under a pair. Bob holds one
@@ -117,7 +119,7 @@ async fn run_hold_scene(tag: &str, alice_first: bool) -> SceneOutcome {
         .pair_secrets_save(&common::scene_inbound_pairs(&bob, &[alice_dest]).to_bytes())
         .expect("bob's pair sidecar");
 
-    // --- Боб: сервер, о Алисе не знает ничего ---
+    // --- Bob: a server, knows nothing about Alice ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let bob_addr = server.local_addr.to_string();
     let cancel_b = CancellationToken::new();
@@ -141,8 +143,8 @@ async fn run_hold_scene(tag: &str, alice_first: bool) -> SceneOutcome {
     let cancel_a = CancellationToken::new();
     let alice_db = tmp_db(&format!("a-{tag}"));
 
-    // Третий клиент — сам тест. Он и кладёт письмо в эфир, поэтому порядок
-    // «письмо раньше визитки» не зависит от планировщика.
+    // The third client is the test itself. It puts the letter on the air, so the order
+    // "letter before announce" does not depend on the scheduler.
     let injector = connect_persistent(&bob_addr, None)
         .await
         .expect("injector connect");
@@ -150,17 +152,17 @@ async fn run_hold_scene(tag: &str, alice_first: bool) -> SceneOutcome {
 
     let ja = if alice_first {
         let j = spawn_alice(&bob_addr, alice_db, alice, alice_lxmf, cancel_a.clone()).await;
-        // Ждём, пока визитка Алисы точно дойдёт до Боба: рука на то и
-        // контрольная, что в ней отправитель ИЗВЕСТЕН к моменту письма.
+        // We wait until Alice's announce surely reaches Bob: the arm is precisely a control
+        // in which the sender is KNOWN at the time of the letter.
         tokio::time::sleep(Duration::from_secs(3)).await;
         injector.broadcast(letter).await;
         j
     } else {
-        // Боб получает письмо от того, о ком не знает ничего.
+        // Bob receives the letter from someone he knows nothing about.
         tokio::time::sleep(Duration::from_secs(1)).await;
         injector.broadcast(letter).await;
-        // Пауза достаточна, чтобы приём успел придержать письмо и (не) найти
-        // повод подтянуть бандл. Только после этого отправитель появляется.
+        // A pause long enough for intake to hold the letter and (not) find
+        // a reason to fetch the bundle. Only after this does the sender appear.
         tokio::time::sleep(Duration::from_secs(3)).await;
         spawn_alice(&bob_addr, alice_db, alice, alice_lxmf, cancel_a.clone()).await
     };
@@ -198,9 +200,9 @@ async fn run_hold_scene(tag: &str, alice_first: bool) -> SceneOutcome {
     }
 }
 
-/// Тот самый разрыв: письмо пришло раньше визитки автора. До двигателя
-/// придержанного оно так и лежало в RAM до конца процесса — визитка,
-/// приехавшая через секунду, не запускала НИЧЕГО.
+/// The very gap: the letter arrived before the author's announce. Before the engine
+/// of the held letter it lay in RAM until the end of the process — the announce
+/// arriving a second later started NOTHING.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_letter_held_from_a_stranger_is_delivered_once_his_card_arrives() {
     let out = run_hold_scene("later", false).await;
@@ -217,10 +219,10 @@ async fn a_letter_held_from_a_stranger_is_delivered_once_his_card_arrives() {
     );
 }
 
-/// **Контрольная рука.** Тот же провод, то же письмо, тот же приём — но
-/// отправитель известен ещё до письма, и подтяжка стартует прямо на приёме.
-/// Без неё молчание первой руки нельзя было бы отличить от «сцена не
-/// складывается вовсе».
+/// **Control arm.** The same wire, the same letter, the same intake — but
+/// the sender is known even before the letter, and the fetch starts right at intake.
+/// Without it the silence of the first arm could not be told apart from "the scene does not
+/// fit together at all".
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn the_same_letter_from_an_already_known_sender_arrives_without_the_driver() {
     let out = run_hold_scene("known", true).await;

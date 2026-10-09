@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6 S4 wire-codec golden: byte-exact round-trip
-//! `min:mls_welcome_relay` поверх **РЕАЛЬНОГО MLS Welcome** через
-//! `Session::add_member`. Synthetic-bytes golden живёт в
-//! `min-lxmf::tests::build_mls_welcome_relay_*`; здесь дополнительная
-//! проверка что real-MLS welcome (~1.5-2 KB) умещается в cap и идёт
-//! round-trip без байт-потерь.
+//! `min:mls_welcome_relay` over a **REAL MLS Welcome**, through
+//! `Session::add_member`. The synthetic-bytes golden lives in
+//! `min-lxmf::tests::build_mls_welcome_relay_*`; here an extra check that the
+//! real-MLS welcome (~1.5-2 KB) fits the cap and makes a
+//! round-trip without byte loss.
 //!
 //! Pattern = F6 S1 commit_lxmf_golden (Rust round-trip; python-LXMF
-//! не знает MLS, поэтому golden не cross-pattern против python-rns,
-//! но кросс-валидация against MLS = достаточно).
+//! does not know MLS, so the golden is not a cross-pattern against python-rns,
+//! but cross-validation against MLS is sufficient).
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
@@ -16,9 +16,9 @@ use min_lxmf::{build_mls_welcome_relay, parse, verify, MAX_WELCOME_BYTES};
 use min_node::group_session::GroupRegistry;
 
 fn make_alice_with_bob_group() -> (PrivateIdentity, Vec<u8>, [u8; ADDRESS_LEN], Vec<u8>) {
-    // Alice создаёт группу с Bob'ом → Welcome для Bob (через
-    // handle_kp_response). Возвращаем welcome_bytes + carol_dest
-    // (потенциальный target) + group_id (для S4 wire-fix post-bug).
+    // Alice creates a group with Bob → Welcome for Bob (via
+    // handle_kp_response). Returns welcome_bytes + carol_dest
+    // (a potential target) + group_id (for the S4 wire-fix post-bug).
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let bob_src: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -71,8 +71,8 @@ fn welcome_relay_real_mls_welcome_roundtrip_byte_exact() {
 
 #[test]
 fn welcome_relay_real_mls_signed_part_covers_relay_field() {
-    // Tamper-detection: меняем bit в welcome_bytes уже на wire'е →
-    // verify должен упасть (signed_part покрывает relay-payload).
+    // Tamper detection: flip a bit in welcome_bytes already on the wire →
+    // verify must fail (signed_part covers the relay payload).
     let (alice, welcome_bytes, carol_target, gid) = make_alice_with_bob_group();
     let bob_relayer = [4u8; ADDRESS_LEN];
     let mut w = build_mls_welcome_relay(
@@ -85,8 +85,8 @@ fn welcome_relay_real_mls_signed_part_covers_relay_field() {
         &[bob_relayer; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
-    // Tamper: найти первый байт welcome'а на wire'е (после `min:mls_welcome_relay`
-    // ключа, через скан) и поменять его. Простой подход — XOR последний байт.
+    // Tamper: find the first byte of the welcome on the wire (after the `min:mls_welcome_relay`
+    // key, by scanning) and change it. A simple approach: XOR the last byte.
     let last_idx = w.len() - 1;
     w[last_idx] ^= 0x01;
     let parsed = parse(&w).expect("parse не падает");
@@ -98,7 +98,7 @@ fn welcome_relay_real_mls_signed_part_covers_relay_field() {
 
 #[test]
 fn welcome_relay_regression_no_key_when_not_used() {
-    // Прежние builders без welcome_relay НЕ имеют 17-й min:-key на wire.
+    // Earlier builders without welcome_relay do NOT have min:-key #17 on the wire.
     let (alice, _w, _t, _g) = make_alice_with_bob_group();
     let bob = [3u8; ADDRESS_LEN];
     let plain = min_lxmf::build(&alice, bob, 1.0, b"hi");

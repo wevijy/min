@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SEC-1 P1: `min:mls_kicked`-handler в `node.rs` (арм `(4d)`
-//! `handle_incoming_group_meta`) обязан проверить, что
-//! `lxmf.source_hash == owner_dest_hash` группы. До SEC-1 P1 любой verified
-//! member мог forge-kick'нуть другого member'а из группы.
+//! SEC-1 P1: the `min:mls_kicked` handler in `node.rs` (arm `(4d)`
+//! `handle_incoming_group_meta`) must check that
+//! `lxmf.source_hash == owner_dest_hash` of the group. Before SEC-1 P1 any verified
+//! member could forge-kick another member out of the group.
 //!
-//! Тест юнит-уровня: дёргаем `GroupRegistry::group_owner_dest_hash` +
-//! параллельно симулируем mls_kicked policy-проверку, которую делает
-//! handler в node.rs (sender==owner ИЛИ drop). Покрытие:
+//! Unit-level test: we call `GroupRegistry::group_owner_dest_hash` +
+//! in parallel we simulate the mls_kicked policy check that the
+//! handler in node.rs performs (sender==owner OR drop). Coverage:
 //! - happy-path: owner-as-sender → check passes;
 //! - forge: non-owner-as-sender → check rejects (group state intact);
 //! - a join without an inviter hint still records the owner named by the
@@ -28,8 +28,8 @@ fn make_store(tag: &str) -> min_store::Store {
     min_store::Store::open(dir.join("registry.db"), None).expect("open store")
 }
 
-/// Зеркало policy-проверки из `node.rs` (F9 S3 + SEC-1 P1) — изолированная
-/// pure-функция. Возвращает `true`, если kicked-hint следует применить,
+/// Mirror of the policy check in `node.rs` (F9 S3 + SEC-1 P1) — an isolated
+/// pure function. Returns `true` if the kicked hint should be applied,
 /// `false` — drop.
 fn mls_kicked_check_passes(
     reg: &GroupRegistry,
@@ -37,17 +37,17 @@ fn mls_kicked_check_passes(
     source_hash: [u8; ADDRESS_LEN],
 ) -> bool {
     if !reg.am_member_of(group_id) {
-        return false; // не наша группа — drop (forge-protection)
+        return false; // not our group — drop (forge-protection)
     }
     match reg.group_owner_dest_hash(group_id) {
         Some(owner) if owner == source_hash => true,
-        Some(_) => false, // не owner — drop (SEC-1 P1)
-        None => false,    // legacy без owner — fail-closed drop
+        Some(_) => false, // not the owner — drop (SEC-1 P1)
+        None => false,    // legacy without an owner — fail-closed drop
     }
 }
 
-/// LXMF dest_hash для `me` — зеркало приватного хелпера в `node.rs` для
-/// производства owner-hash вне registry'а.
+/// LXMF dest_hash for `me` — a mirror of the private helper in `node.rs` for
+/// producing the owner hash outside the registry.
 fn owner_dest_for(me: &min_identity::PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
         .map(|d| d.hash)
@@ -87,13 +87,13 @@ fn forge_path_non_owner_kick_rejected() {
         .create_group(&owner_id, &initial_members, &mut store, 0)
         .expect("create_group");
 
-    // Attacker (любой другой verified member) пытается выслать mls_kicked.
+    // Attacker (any other verified member) tries to send mls_kicked.
     let attacker = [0xAAu8; ADDRESS_LEN];
     assert!(
         !mls_kicked_check_passes(&reg, &gid, attacker),
         "kicked от non-owner'а должен быть отвергнут (SEC-1 P1)"
     );
-    // Group state не тронут — registry всё ещё имеет нашу группу.
+    // Group state is untouched — the registry still has our group.
     assert_eq!(reg.group_count(), 1, "registry intact после forge attempt");
     assert!(reg.am_member_of(&gid), "membership не должно быть тронуто");
 }
@@ -108,7 +108,7 @@ fn welcome_without_inviter_hint_still_records_the_bound_owner() {
     let owner_id = min_identity::PrivateIdentity::generate();
     let bob_id = min_identity::PrivateIdentity::generate();
 
-    // Сначала Alice создаёт группу и приглашает Bob'а.
+    // First Alice creates the group and invites Bob.
     let bob_dh = owner_dest_for(&bob_id);
     let mut alice_store = make_store("legacy-alice");
     let mut alice_reg = GroupRegistry::new();
@@ -118,7 +118,7 @@ fn welcome_without_inviter_hint_still_records_the_bound_owner() {
     let gid = alice_reg
         .create_group(&owner_id, &[bob_dh], &mut alice_store, 0)
         .expect("create_group");
-    // Bob генерит KP в СВОЕЙ registry (private init-key оседает в bob_reg).
+    // Bob generates a KP in ITS OWN registry (the private init key stays in bob_reg).
     let kp = bob_reg
         .handle_kp_request(&bob_id, owner_id.public().hash(), 1_000)
         .expect("kp_request");
@@ -148,15 +148,15 @@ fn welcome_without_inviter_hint_still_records_the_bound_owner() {
         "forge от не-владельца drop'ается"
     );
 
-    // Group state Bob'а не тронут.
+    // Bob's group state is untouched.
     assert!(bob_reg.am_member_of(&gid));
     assert_eq!(bob_reg.group_count(), 1);
 }
 
 #[test]
 fn welcomed_member_records_inviter_as_owner() {
-    // SEC-1 P1: handle_welcome с `Some(inviter)` записывает owner. После
-    // welcome'а Bob знает реального owner'а и kicked-check для него pass'ит.
+    // SEC-1 P1: handle_welcome with `Some(inviter)` records the owner. After
+    // the welcome, Bob knows the real owner and the kicked check passes for it.
     let owner_id = min_identity::PrivateIdentity::generate();
     let bob_id = min_identity::PrivateIdentity::generate();
     let bob_dh = owner_dest_for(&bob_id);
@@ -178,7 +178,7 @@ fn welcomed_member_records_inviter_as_owner() {
         .expect("kp_resp")
         .expect("some");
 
-    // P1 wiring: node.rs передаёт `Some(lxmf.source_hash)`, что = owner_dh.
+    // P1 wiring: node.rs passes `Some(lxmf.source_hash)`, which equals owner_dh.
     bob_reg
         .handle_welcome(
             &bob_id,

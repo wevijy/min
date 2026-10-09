@@ -1,44 +1,44 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-WIRE-NO-SIZE-GATE`: групповой трафик **на реальной длине**.
+//! `GROUP-WIRE-NO-SIZE-GATE`: group traffic **at a real length**.
 //!
-//! Все остальные групповые тесты шлют «hello mesh» — короткий текст, который
-//! в бюджет одного пакета укладывается, поэтому размерный класс не
-//! проверялся ни разу. Здесь длины взяты из замера, а не назначены:
+//! All other group tests send "hello mesh" — a short text that
+//! fits into one packet's budget, so the size class was never
+//! checked. Here the lengths are taken from a measurement, not assigned:
 //!
-//! | что                       | размер                          |
+//! | what                       | size                            |
 //! |---------------------------|---------------------------------|
-//! | app-msg wire              | `plaintext + ≈412` Б            |
-//! | `ORIGINATOR_WIRE_MAX`     | 475 Б ⇒ потолок текста 63 Б     |
-//! | Welcome (2 члена)         | 847 Б, +≈230 Б на члена         |
-//! | Commit (2 члена)          | 743 Б, +≈85 Б на члена          |
+//! | app-msg wire              | `plaintext + ≈412` B            |
+//! | `ORIGINATOR_WIRE_MAX`     | 475 B ⇒ text ceiling 63 B       |
+//! | Welcome (2 members)       | 847 B, +≈230 B per member       |
+//! | Commit (2 members)        | 743 B, +≈85 B per member        |
 //!
-//! `GROUP-WIRE-SIZE-GATE-STALE-432`: шапка называла «wire 432 Б» для
-//! «hello mesh» и противоречила собственной же строке `plaintext + 412`
-//! (10 символов дают 422). Замер: **422**. Ни одно из чисел ничего не
-//! проверяло — комментарий, замораживающий величину, и есть тот механизм,
-//! которым жил `BLE-AUTH-HASH-PQ-MISMATCH`.
+//! `GROUP-WIRE-SIZE-GATE-STALE-432`: the header called "wire 432 B" for
+//! "hello mesh" and contradicted its own `plaintext + 412` line
+//! (10 characters give 422). Measured: **422**. None of the numbers checked
+//! anything — a comment freezing a value is the very mechanism
+//! by which `BLE-AUTH-HASH-PQ-MISMATCH` lived.
 //!
-//! Заодно выяснилось, что «+412» — приближение, а не тождество: outer-шифр
-//! AES-CBC добивает до 16-байтового блока, поэтому накладные плавают внутри
-//! блока. Поэтому пинится не разность, а два наблюдаемых факта —
-//! [`short_group_text_is_422_bytes_on_the_wire`]: точный размер «hello mesh»
-//! и **измеренный** потолок текста, влезающего в бюджет одного пакета.
+//! It also turned out that "+412" is an approximation, not an identity: the outer
+//! AES-CBC pads up to a 16-byte block, so the overhead floats within the
+//! block. Hence what is pinned is not the difference but two observable facts —
+//! [`short_group_text_is_422_bytes_on_the_wire`]: the exact size of "hello mesh"
+//! and the **measured** ceiling of text that fits into one packet's budget.
 //!
-//! Два разных исхода, которые до правки выглядели одинаково («ушло»):
+//! Two different outcomes that looked the same before the fix ("sent"):
 //!
-//! 1. **За MTU-бюджетом.** ⚠️ Требование этой руки ПЕРЕВЕРНУТО
-//!    `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` (2026-09-02). Раньше пакет
-//!    уезжал целым и от нас требовался лишь **видимый warn**: наши транспорты
-//!    переживают (TCP — HDLC-кадр любой длины, BLE — своя фрагментация), а
-//!    терялось только на RNS-интерфейсе с жёстким MTU 500. Теперь такой пакет
-//!    не уезжает целым вовсе — он **режется** на `min:group_meta_frag`, и
-//!    требование стало другим: в эфире ни одного негабаритного кадра, warn
-//!    `GROUP-WIRE-NO-SIZE-GATE` не звучит, а в логе стоит нарезка. Прежний
-//!    warn остаётся на месте как страж пути, по которому нарезка НЕ пошла.
-//! 2. **За cap'ом поля `min:mls_app_msg`.** `encode_payload` молча вырезает
-//!    поле и отдаёт валидный пустой meta-LXMF; получатель его игнорирует, а
-//!    отправитель до правки получал `Delivered`. Требование: **`Failed`**.
+//! 1. **Over the MTU budget.** ⚠️ This arm's requirement is FLIPPED
+//!    `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` (2026-09-02). Previously the packet
+//!    went out whole and we only needed a **visible warn**: our transports
+//!    cope (TCP: an HDLC frame of any length; BLE: its own fragmentation), and
+//!    things were lost only on the RNS interface with a hard MTU of 500. Now such a packet
+//!    does not go out whole at all — it is **cut** into `min:group_meta_frag`, and the
+//!    requirement has changed: no oversized frame on the air, the warn
+//!    `GROUP-WIRE-NO-SIZE-GATE` does not fire, and the log holds the segmentation. The former
+//!    warn stays in place as a guard for the path along which the segmentation did NOT go.
+//! 2. **Over the cap of the `min:mls_app_msg` field.** `encode_payload` silently cuts the
+//!    field and returns a valid empty meta-LXMF; the recipient ignores it, and before the
+//!    fix the sender got `Delivered`. Requirement: **`Failed`**.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -56,7 +56,7 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Общий буфер, куда пишет tracing-subscriber теста.
+/// Shared buffer into which the test's tracing-subscriber writes.
 #[derive(Clone, Default)]
 struct LogSink(Arc<Mutex<Vec<u8>>>);
 
@@ -89,8 +89,8 @@ fn fast_announce_config() -> Config {
     c
 }
 
-/// Реальное длинное сообщение группы — один абзац, какой человек и пишет.
-/// 300 байт ⇒ wire ≈ 712 Б при бюджете 475.
+/// A real long group message — one paragraph, the kind a person actually writes.
+/// 300 B ⇒ wire ≈ 712 B at a budget of 475.
 fn real_length_text() -> Vec<u8> {
     let s = "Ребята, встречаемся завтра в 19:00 у входа в парк со стороны \
              набережной. Возьмите фонари и пауэрбанки: связи там нет, будем \
@@ -111,10 +111,10 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     let logs = LogSink::default();
     let _ = tracing_subscriber::fmt()
         .with_writer(logs.clone())
-        // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: нарезка отчитывается
-        // на `debug`, а положительный различитель шага 3 — именно она.
-        // Отсутствие прежнего warn'а само по себе доказывало бы только то,
-        // что ничего не отправлено.
+        // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: the segmentation reports
+        // at `debug`, and the positive discriminator of step 3 is exactly that.
+        // The absence of the former warn would by itself prove only
+        // that nothing was sent.
         .with_max_level(tracing::Level::DEBUG)
         .with_ansi(false)
         .try_init();
@@ -132,8 +132,8 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     let cancel_b = CancellationToken::new();
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -157,8 +157,8 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     let cancel_a = CancellationToken::new();
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -175,7 +175,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
 
-    // 1. Взаимное обнаружение.
+    // 1. Mutual discovery.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             match eva_rx.recv().await {
@@ -203,7 +203,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     .await
     .expect("bob узнаёт alice");
 
-    // 2. Группа Alice + Bob.
+    // 2. Group of Alice + Bob.
     cmd_tx
         .send(NodeCommand::CreateGroup {
             name: "size gate".to_string(),
@@ -235,7 +235,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     .expect("bob GroupCreated");
     assert_eq!(group_id, bob_group_id, "byte-equal group_id");
 
-    // 3. Сообщение реальной длины: доезжает (TCP переживает превышение)…
+    // 3. A message of real length: it arrives (TCP copes with the excess)…
     let plaintext = real_length_text();
     cmd_tx
         .send(NodeCommand::SendGroupMessage {
@@ -258,14 +258,14 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     .expect("bob GroupMessageReceived");
     assert_eq!(got, plaintext, "bob: byte-equal plaintext");
 
-    // …и уезжает оно теперь НАРЕЗКОЙ, а не одним негабаритным кадром.
+    // …and it now travels as SEGMENTS, not as one oversized frame.
     //
-    // Три показания читаются вместе, и ни одно не заменяет другие:
-    // * байт-в-байт доставка выше — положительный контроль: путь исполнялся;
-    // * строка нарезки — тот же путь исполнил ИМЕННО сегментацию;
-    // * молчание `GROUP-WIRE-NO-SIZE-GATE` — целым пакет не ушёл.
-    // Одно только молчание warn'а было бы верно и у неотправленного
-    // сообщения, поэтому оно здесь третьим, а не единственным.
+    // Three readings are read together, and none replaces the others:
+    // * byte-for-byte delivery above — the positive control: the path was executed;
+    // * the segmentation line — the same path executed exactly the segmentation;
+    // * the silence of `GROUP-WIRE-NO-SIZE-GATE` — the packet did not go out whole.
+    // The silence of the warn alone would be true for an unsent message too,
+    // so it is third here, not the only one.
     let text = logs.text();
     assert!(
         text.contains("групповая мета нарезана"),
@@ -284,8 +284,8 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
         text
     );
 
-    // 4. Сообщение за cap'ом поля: честный Failed вместо Delivered.
-    //    ct = plaintext + 146 Б ⇒ 70 000 гарантированно за MAX_GROUP_MSG_BYTES.
+    // 4. A message over the field cap: an honest Failed instead of Delivered.
+    //    ct = plaintext + 146 B ⇒ 70 000 guaranteed above MAX_GROUP_MSG_BYTES.
     let huge = vec![b'x'; 70_000];
     cmd_tx
         .send(NodeCommand::SendGroupMessage {
@@ -327,13 +327,13 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
 }
 
-/// `GROUP-WIRE-SIZE-GATE-STALE-432`: точный размер короткого группового
-/// сообщения на проводе и измеренный потолок текста.
+/// `GROUP-WIRE-SIZE-GATE-STALE-432`: the exact size of a short group
+/// message on the wire and the measured ceiling of text.
 ///
-/// «Wire» здесь — ровно то, что меряет продакшн-гейт (`ensure_relayable` в
-/// `send_opportunistic`): подписанный LXMF → `min_crypto::pair_envelope::seal` →
-/// `DataPacket::to_bytes()`. Мерить LXMF-байты было бы другой величиной —
-/// на 100 Б меньше, и сравнение с бюджетом стало бы ложно-успокаивающим.
+/// "Wire" here is exactly what the production gate measures (`ensure_relayable` in
+/// `send_opportunistic`): signed LXMF → `min_crypto::pair_envelope::seal` →
+/// `DataPacket::to_bytes()`. Measuring the LXMF bytes would be a different quantity —
+/// 100 B less, and the comparison with the budget would become falsely reassuring.
 #[test]
 fn short_group_text_size_on_the_wire() {
     let alice = PrivateIdentity::generate();
@@ -371,9 +371,9 @@ fn short_group_text_size_on_the_wire() {
          подсказки пары в конверте v3"
     );
 
-    // Потолок ищем перебором, а не делением: outer-шифр добивает до
-    // 16-байтового блока, поэтому «бюджет минус накладные» дало бы число,
-    // которое не соответствует ни одной реальной длине.
+    // The ceiling is found by search, not by division: the outer cipher pads up to a
+    // 16-byte block, so "budget minus overhead" would give a number that matches
+    // no real length.
     let budget = min_packet::mtu::ORIGINATOR_WIRE_MAX;
     let mut largest_fitting = 0usize;
     for n in 0..=200usize {
@@ -390,20 +390,20 @@ fn short_group_text_size_on_the_wire() {
     );
 }
 
-/// Замер 6-членной группы (owner + 5). Прежняя прозаическая отметка здесь —
-/// 1803 / 1143 Б (2026-08-06), до owner binding'а; теперь число пиннится, а
-/// не пересказывается.
+/// Measurement of a 6-member group (owner + 5). The former prose note here —
+/// 1803 / 1143 B (2026-08-06), before the owner binding; now the number is pinned, not
+/// retold.
 ///
-/// C2 (`GROUP-ROLE-CERTS-V2`) положил в GroupContext
-/// `RequiredCapabilities` и пустой реестр, а в capabilities листа — третий
-/// тип. Замер 2026-09-21: **1915 / 1155 Б**, ровно то, что таблица дизайна даёт
-/// для v2 при n = 6 (1915 и 1155). Прирост против базы — +28 Б Welcome
-/// (16 Б постоянно плюс 2 Б на лист) и +4 Б Commit; тот же прирост на n = 3
-/// меряет пин `OWNER_BURST_WIRE_B` в `welcome_owner_binding.rs` (+26 Б на
-/// проводе).
+/// C2 (`GROUP-ROLE-CERTS-V2`) put into GroupContext
+/// `RequiredCapabilities` and an empty registry, and a third type in the leaf capabilities.
+/// type. Measured 2026-09-21: **1915 / 1155 B**, exactly what the design table gives
+/// for v2 at n = 6 (1915 and 1155). Gain over base: +28 B Welcome
+/// (16 B constant plus 2 B per leaf) and +4 B Commit; the same gain at n = 3
+/// is measured by the pin `OWNER_BURST_WIRE_B` in `welcome_owner_binding.rs` (+26 B on the
+/// wire).
 ///
-/// C4 убрал `0xFF4E` из capabilities листа. Замер 2026-09-25: **1903 / 1151
-/// Б** — минус 2 Б на лист: 6 листов в Welcome, 2 в Commit.
+/// C4 removed `0xFF4E` from the leaf capabilities. Measured 2026-09-25: **1903 / 1151
+/// B** — minus 2 B per leaf: 6 leaves in Welcome, 2 in Commit.
 ///
 /// openmls 0.9 no longer lists the X-Wing ciphersuite in a leaf's default
 /// capabilities (it sits behind the draft PQ feature), 2 B per leaf again:
@@ -412,10 +412,10 @@ fn short_group_text_size_on_the_wire() {
 const WELCOME_6_B: usize = 1891;
 const COMMIT_6_B: usize = 1147;
 
-/// Инструмент, а не проверка арифметики: пинит ЗАМЕРЕННЫЙ запас Welcome и
-/// Commit до cap'ов поля. Пока запас есть, `GROUP-WIRE-NO-SIZE-GATE` для
-/// meta-трафика — риск больших групп, а не сегодняшнего дня; когда рост
-/// съест запас, тест упадёт здесь, а не молча в эфире.
+/// A tool, not an arithmetic check: it pins the MEASURED headroom of Welcome and
+/// Commit up to the field caps. While headroom exists, `GROUP-WIRE-NO-SIZE-GATE` for
+/// meta traffic is a risk for large groups, not for today; when growth
+/// eats the headroom, this test fails here rather than silently on the air.
 #[test]
 fn welcome_and_commit_headroom_is_measured() {
     let alice = PrivateIdentity::generate();
@@ -456,7 +456,7 @@ fn welcome_and_commit_headroom_is_measured() {
             .expect("join");
     }
 
-    // 6-членная группа (owner + 5).
+    // 6-member group (owner + 5).
     println!("6-member group: Welcome {welcome_len} B, Commit {commit_len} B");
     assert_eq!(
         (welcome_len, commit_len),
@@ -474,8 +474,8 @@ fn welcome_and_commit_headroom_is_measured() {
         "Commit 6-членной группы {commit_len} Б достиг cap'а {}",
         min_lxmf::MAX_COMMIT_BYTES
     );
-    // Оба уже за MTU-бюджетом одного пакета — вот почему нужен warn, а не
-    // тишина: на RNS-интерфейсе с MTU 500 такая группа не соберётся.
+    // Both are already over the MTU budget of one packet — that is why a warn is needed, not
+    // silence: on the RNS interface with MTU 500 such a group would not assemble.
     assert!(
         welcome_len > min_packet::mtu::ENCRYPTED_MDU,
         "Welcome {welcome_len} Б внезапно влез в ENCRYPTED_MDU {} — пересчитай \

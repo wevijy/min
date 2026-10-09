@@ -1,36 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `LP-FORGED-DROPS-PENDING-HANDSHAKE`: подделанный `LinkProof` НЕ снимает
-//! pending-запись инициатора.
+//! `LP-FORGED-DROPS-PENDING-HANDSHAKE`: a forged `LinkProof` does NOT remove the
+//! pending record of the initiator.
 //!
-//! `min_packet::link::compute_link_id` — чистый SHA-256 по полям
-//! broadcast'нутого `LinkRequest`, поэтому `link_id` вычисляет любой, кто LR
-//! слышал; ключей для этого не нужно. Арм `IncomingPacket::LinkProof` снимал
-//! запись из pending-карты ДО проверки подписи, а ветка «подпись не сошлась»
-//! её не возвращала ⇒ один пакет с мусорной подписью сжигал чужой handshake
-//! и печатал пользователю ошибку от имени пира.
+//! `min_packet::link::compute_link_id` is a plain SHA-256 over the fields of the
+//! broadcast `LinkRequest`, so `link_id` is computed by anyone who HEARD the LR;
+//! no keys are needed for this. The `IncomingPacket::LinkProof` arm removed the
+//! record from the pending map BEFORE the signature check, and the branch 'signature did not match'
+//! did not put it back ⇒ a single packet with a garbage signature burned someone else's handshake
+//! and printed an error to the user on behalf of the peer.
 //!
-//! Рука утверждает, что **исполнила переход**, а не что «не упала», и делает
-//! это двумя независимыми показаниями:
+//! The arm claims that it **executed the transition**, not merely that it 'did not crash', and does
+//! this with two independent readings:
 //!
-//! 1. **Счётчик гейта.** `link_proof_verify_rejected` обязан вырасти ровно на
-//!    1 после подделки. Ноль здесь читался бы как «подделка до гейта не
-//!    дошла», и остальные ассерты стало бы нельзя читать.
-//! 2. **Положительный контроль после подделки.** Следом за подделкой приходит
-//!    НАСТОЯЩИЙ LP, подписанный долгосрочным ключом пира, и узел обязан
-//!    начать на этом Link'е PQ-апгрейд (`link_pq_upgrade_started`; since
+//! 1. **The gate counter.** `link_proof_verify_rejected` must grow by exactly
+//!    1 after the forgery. Zero here would read as 'the forgery did not reach the gate',
+//!    and the other asserts would become impossible to read.
+//! 2. **A positive control after the forgery.** Right after the forgery a GENUINE LP arrives,
+//!    signed by the peer's long-term key, and the node must
+//!    start a PQ upgrade on this Link (`link_pq_upgrade_started`; since
 //!    `LINK-PQ-DELIVERY-LEGS` `LinkEstablished` waits for
-//!    `Upgraded`, which this scripted peer never answers). Это и есть
-//!    доказательство, что запись пережила подделку: до фикса настоящий LP
-//!    попадал в ветку «LP без pending-match» и не делал ничего.
+//!    `Upgraded`, which this scripted peer never answers). This is
+//!    proof that the record survived the forgery: before the fix the genuine LP
+//!    fell into the branch 'LP without a pending match' and did nothing.
 //!
-//! Отрицательная половина (`SecureSessionFailed` не эмитится на подделку)
-//! стоит рядом, но одна она была бы слабой: «событие не пришло» совпадает с
-//! «узел не дожил до арма».
+//! The negative half (`SecureSessionFailed` is not emitted on the forgery)
+//! sits alongside, but on its own it would be weak: 'the event did not arrive' coincides with
+//! 'the node did not live to reach the arm'.
 //!
-//! Harness — зеркало `announce_resume_lr.rs` (`RecordingTransport` +
-//! `node_loop`), барьер на обработку — зеркало `silent_drop_gates_counted.rs`
-//! (`PeerConnected` разбирается тем же armом, что и пакеты, и приходит
-//! строго после них).
+//! Harness — a mirror of `announce_resume_lr.rs` (`RecordingTransport` +
+//! `node_loop`), the processing barrier — a mirror of `silent_drop_gates_counted.rs`
+//! (`PeerConnected` is handled by the same arm as packets, and arrives
+//! strictly after them).
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -76,12 +76,12 @@ fn from_addr() -> TransportAddr {
     TransportAddr::Tcp("127.0.0.1:4242".parse().unwrap())
 }
 
-/// Первый broadcast, который разбирается как `LinkRequest`.
+/// The first broadcast that parses as a `LinkRequest`.
 fn first_lr(all: &[Vec<u8>]) -> Option<LinkRequest> {
     all.iter().find_map(|b| LinkRequest::from_bytes(b).ok())
 }
 
-/// Ждать, пока предикат по накопленным broadcast'ам не станет `Some`.
+/// Wait until the predicate over the accumulated broadcasts becomes `Some`.
 async fn wait_broadcast<T>(
     broadcasts: &Arc<Mutex<Vec<Vec<u8>>>>,
     pick: impl Fn(&[Vec<u8>]) -> Option<T>,
@@ -98,7 +98,7 @@ async fn wait_broadcast<T>(
     .ok()
 }
 
-/// Ждать события, удовлетворяющего предикату, среди уже собранных.
+/// Wait for an event satisfying the predicate among those already collected.
 async fn wait_event(
     events: &Arc<Mutex<Vec<NodeEvent>>>,
     pred: impl Fn(&NodeEvent) -> bool,
@@ -115,8 +115,8 @@ async fn wait_event(
     .ok()
 }
 
-/// Настоящий LP: подписан ДОЛГОСРОЧНЫМ ключом пира над тем же transcript'ом,
-/// что проверяет `complete_initiated_link`. Зеркало responder-крипто
+/// The GENUINE LP: signed with the peer's LONG-TERM key over the same transcript
+/// that `complete_initiated_link` verifies. A mirror of the responder crypto
 /// `handlers::handle_incoming_link_request`.
 fn genuine_lp(lr: &LinkRequest, responder_long_term: &PrivateIdentity) -> LinkProof {
     let link_id = compute_link_id(lr);
@@ -141,8 +141,8 @@ fn genuine_lp(lr: &LinkRequest, responder_long_term: &PrivateIdentity) -> LinkPr
     }
 }
 
-/// Подделка: тот же `link_id` (считается по слышанному LR), мусорная подпись.
-/// Ключей у третьей стороны нет и не нужно.
+/// The forgery: the same `link_id` (computed from the heard LR), a garbage signature.
+/// The third party has no keys and does not need any.
 fn forged_lp(lr: &LinkRequest) -> LinkProof {
     LinkProof {
         link_id: compute_link_id(lr),
@@ -163,8 +163,8 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
     let peer = PrivateIdentity::generate();
     let peer_dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"]).unwrap();
 
-    // Личность пира уже проверена (бандл подтянут) ⇒ secure-send выпускает
-    // handshake-LR, а не LR подтяжки бандла (см. `announce_resume_lr.rs`).
+    // The peer's identity is already verified (bundle fetched) ⇒ secure-send issues a
+    // handshake LR, not a bundle-fetch LR (see `announce_resume_lr.rs`).
     let store = Store::open_in_memory().expect("in-memory store");
     store
         .known_dest_upsert(&min_store::known_dest::KnownDest {
@@ -178,7 +178,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
         .expect("посев bound-записи");
 
     let mut config = Config::default();
-    // Собственная визитка не должна тикать в окне прогона.
+    // Our own card must not tick within the run window.
     config.announce.self_interval_secs = 3600;
     config.pathfinder.request_timeout_secs = 1;
     config.pathfinder.retries = 0;
@@ -210,8 +210,8 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
     };
     let join = tokio::spawn(async move { node_loop(transport, ctx).await });
 
-    // Копим события в стороне: ассерты ниже читают их несколько раз, а
-    // одноразовый `recv` первый же ассерт бы и съел.
+    // Collect events on the side: the asserts below read them several times, and a
+    // one-shot `recv` would be eaten by the first assert.
     let events = Arc::new(Mutex::new(Vec::<NodeEvent>::new()));
     let events_sink = Arc::clone(&events);
     let collector = tokio::spawn(async move {
@@ -220,7 +220,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
         }
     });
 
-    // 1. Визитка пира → запись в path-table (без неё secure-send уйдёт в MISS).
+    // 1. The peer's card → an entry in the path table (without it secure-send would go to MISS).
     transport_tx
         .send(TransportEvent::Packet {
             from: from_addr(),
@@ -231,7 +231,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
         .await
         .expect("node_loop жив");
 
-    // 2. Отправка 1-1 → авто-establish → LR в эфир. LP не отвечаем.
+    // 2. A 1-1 send → auto-establish → LR onto the air. We do not answer the LP.
     commands_tx
         .send(NodeCommand::SendLxmf {
             send_id: "lp-forged-1".into(),
@@ -252,8 +252,8 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
         .await
         .expect("secure-send обязан выпустить LinkRequest");
 
-    // 3. Третья сторона слышала LR ⇒ считает `link_id` сама и шлёт LP с
-    //    мусорной подписью.
+    // 3. A third party heard the LR ⇒ it computes `link_id` itself and sends an LP with
+    //    a garbage signature.
     let before = metrics.snapshot().link_proof_verify_rejected;
     transport_tx
         .send(TransportEvent::Packet {
@@ -262,9 +262,9 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
         })
         .await
         .expect("node_loop жив");
-    // Барьер: `PeerConnected` разбирается тем же armом `select!`, что и
-    // пакеты, и строго после подделки ⇒ его приход значит, что подделка
-    // ДОобработана. Без барьера ноль в дельте читался бы как «не видно».
+    // Barrier: `PeerConnected` is handled by the same `select!` arm as
+    // packets, and strictly after the forgery ⇒ its arrival means the forgery
+    // was ALREADY processed. Without a barrier, zero in the delta would read as 'not visible'.
     transport_tx
         .send(TransportEvent::PeerConnected(from_addr()))
         .await
@@ -281,7 +281,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
          ноль значил бы, что рука до гейта не дотянулась"
     );
 
-    // Ложной ошибки от имени пира быть не должно.
+    // No false error on behalf of the peer must appear.
     let false_failure = events
         .lock()
         .unwrap()
@@ -292,8 +292,8 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
         "подделка не имеет права печатать пользователю отказ от имени пира"
     );
 
-    // 4. Положительный контроль: настоящий LP пира ОБЯЗАН поднять Link —
-    //    значит pending-запись подделку пережила.
+    // 4. Positive control: the peer's GENUINE LP MUST raise the Link —
+    //    which means the pending record survived the forgery.
     transport_tx
         .send(TransportEvent::Packet {
             from: from_addr(),

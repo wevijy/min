@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! S4: TOML-описание сценария → [`Scenario`]. Схема версионируется
-//! (`schema_version = 1`), незнакомые поля — ошибка (`deny_unknown_fields`).
+//! S4: TOML description of a scenario → [`Scenario`]. The schema is versioned
+//! (`schema_version = 1`); unknown fields are an error (`deny_unknown_fields`).
 //!
-//! Пример:
+//! Example:
 //! ```toml
 //! schema_version = 1
 //! name = "line_convergence"
@@ -14,12 +14,12 @@
 //! kind = "line"            # direct|line|ring|full_mesh|star|graph|positions
 //!
 //! [link]
-//! preset = "wifi_adhoc"    # база; поля ниже — точечный override
+//! preset = "wifi_adhoc"    # base; fields below — point override
 //! loss_p = 0.05
 //!
-//! [medium]                 # P1, опционально: общая среда (эфир, CSMA,
-//! preset = "ble"           # коллизии, очередь). Без секции ёмкость канала
-//! queue_depth = 32         # бесконечна и цифры нагрузки недостоверны.
+//! [medium]                 # P1, optional: shared medium (airtime, CSMA,
+//! preset = "ble"           # collisions, queue). Without the section the channel capacity
+//! queue_depth = 32         # is infinite and load figures are unreliable.
 //!
 //! [workload]
 //! kind = "uniform"         # none|uniform
@@ -27,40 +27,40 @@
 //! period_ms = 2000
 //! payload_bytes = 64
 //! pairs = "random"         # random|fixed|all_to_one
-//! rate = "per_network"     # per_network (дефолт) | per_node — с per_node
-//!                          # период относится к КАЖДОМУ участнику, то есть
-//!                          # нагрузка растёт вместе с толпой
+//! rate = "per_network"     # per_network (default) | per_node — with per_node
+//!                          # the period applies to EACH participant, that is,
+//!                          # the load grows together with the crowd
 //!
-//! [radio]                  # только для topology.kind = "positions"
-//! max_range_m = 30.0       # дальность слышимости
-//! layout = "uniform_disc"  # S3-генератор: uniform_disc | grid
-//! radius_m = 60.0          # радиус толпы (для uniform_disc)
-//! # positions = [[0,0],…]  # альтернатива layout: явные координаты
+//! [radio]                  # only for topology.kind = "positions"
+//! max_range_m = 30.0       # audibility range
+//! layout = "uniform_disc"  # S3 generator: uniform_disc | grid
+//! radius_m = 60.0          # radius of the crowd (for uniform_disc)
+//! # positions = [[0,0],…]  # alternative to layout: explicit coordinates
 //!
 //! [node_config]
-//! relay = [1]              # NodeId с TransportMode::On
-//! relay_all = false        # все узлы — relay (mesh: иначе многохоповая
-//!                          # доставка в разрежённой толпе невозможна)
+//! relay = [1]              # NodeId with TransportMode::On
+//! relay_all = false        # all nodes — relay (mesh: otherwise multi-hop
+//!                          # delivery in a sparse crowd is impossible)
 //! self_announce_interval_secs = 1
-//! known_peers = [[0, 2]]   # PKT-F9b: «0 уже знаком с 2» — адресная книга
-//!                          # (hybrid-identity + ML-KEM пре-ключ) засеивается
-//!                          # ДО старта узла
+//! known_peers = [[0, 2]]   # PKT-F9b: "0 already knows 2" — the address book
+//!                          # (hybrid identity + ML-KEM pre-key) is seeded
+//!                          # BEFORE the node starts
 //!
-//! [propagation]            # PKT-F9b, опционально: роль propagation-ноды
-//! enabled = true           # false = контрфакт «ноды в сцене нет»
-//! node = 1                 # NodeId ноды (my_propagation_dest + enabled)
-//! clients = [0]            # кому прописать propagation.node_dest_hex
+//! [propagation]            # PKT-F9b, optional: role of the propagation node
+//! enabled = true           # false = counterfactual "no node in the scene"
+//! node = 1                 # NodeId of the node (my_propagation_dest + enabled)
+//! clients = [0]            # whom to write propagation.node_dest_hex into
 //! ```
 //!
-//! Несколько нод с пирами (`PROP-PEER-SYNC-INSTRUMENT`) — вместо `node` /
-//! `clients` список ролей; одна нода без пиров остаётся сахаром выше:
+//! Several nodes with peers (`PROP-PEER-SYNC-INSTRUMENT`) — instead of `node` /
+//! `clients` a list of roles; one node without peers remains the sugar above:
 //! ```toml
 //! [propagation]
-//! peering = "mutual"       # mutual (дефолт) | one_sided | off — рычаг рук
+//! peering = "mutual"       # mutual (default) | one_sided | off — the arm lever
 //! [[propagation.nodes]]
 //! node = 1
 //! clients = [0]
-//! peers = [2]              # в config.propagation.peers — адрес lxmf.propagation узла 2
+//! peers = [2]              # in config.propagation.peers — the lxmf.propagation address of node 2
 //! [[propagation.nodes]]
 //! node = 2
 //! clients = [3]
@@ -78,14 +78,14 @@ use crate::scenario::{
     Scenario, ScenarioError, ScheduledAction, ScheduledEvent, Topology, Workload,
     DEFAULT_CLOCK_STEP_MS, DEFAULT_DELIVERY_IS_METRIC,
 };
-/// Версия схемы ВХОДНОГО файла сценария (`schema_version` в TOML).
+/// Version of the INPUT scenario file schema (`schema_version` in the TOML).
 ///
-/// Намеренно отдельна от [`crate::trace::SCHEMA_VERSION`] (версия выходных
-/// артефактов): расширение `summary.json` не должно требовать правки каждого
-/// файла в `scenarios/`.
+/// Deliberately separate from [`crate::trace::SCHEMA_VERSION`] (the version of the output
+/// artifacts): extending `summary.json` must not require editing every
+/// file in `scenarios/`.
 pub const SCENARIO_SCHEMA_VERSION: u32 = 1;
 
-/// Ошибки загрузки TOML-сценария.
+/// Errors of loading a TOML scenario.
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioFileError {
     #[error("TOML parse: {0}")]
@@ -102,62 +102,62 @@ pub enum ScenarioFileError {
     Scenario(#[from] ScenarioError),
 }
 
-/// Результат загрузки: сценарий + node-конфиг-подсказки для runner'а.
+/// Result of loading: the scenario + node-config hints for the runner.
 #[derive(Debug, Clone)]
 pub struct LoadedScenario {
     pub name: String,
     pub scenario: Scenario,
-    /// Узлы с `TransportMode::On` (relay).
+    /// Nodes with `TransportMode::On` (relay).
     pub relays: Vec<u32>,
-    /// Интервал self-announce для всех узлов (сек), если задан.
+    /// Interval of self-announce for all nodes (s), if set.
     pub announce_interval_secs: Option<u64>,
-    /// PKT-F1: потолок стуков по молчащему `RESOURCE_PRF`, если задан
-    /// (`0` = механизма в сцене нет).
+    /// PKT-F1: ceiling of knocks on a silent `RESOURCE_PRF`, if set
+    /// (`0` = the mechanism is not in the scene).
     pub resource_proof_knocks: Option<u32>,
     /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `[outbox]
-    /// offline_handoff_after_attempts` узла. Контрфакт-рука «офлайн-плечо для
-    /// уже знакомого пира выключено» = порог заведомо недостижимый в сцене.
+    /// `offline_handoff_after_attempts` of the node. The counterfactual arm "offline shoulder for
+    /// an already known peer switched off" = a threshold unreachable in the scene.
     pub offline_handoff_after_attempts: Option<u32>,
-    /// `DELIVERY-REDRIVE-POLICY`: `[outbox] redrive_on_announce` узла. Три
-    /// руки одной политики, включая контрфакт `off`.
+    /// `DELIVERY-REDRIVE-POLICY`: `[outbox] redrive_on_announce` of the node. Three
+    /// arms of one policy, including the counterfactual `off`.
     pub redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
     /// `PROP-DELIVERY-FANOUT-UNCAPPED`: `[propagation]
-    /// max_concurrent_deliveries` ноды. `0` = контрфактная рука «потолка нет»,
-    /// то есть поведение до строки: N конвертов = N одновременных `LinkRequest`.
+    /// max_concurrent_deliveries` of the node. `0` = the counterfactual arm "no ceiling",
+    /// that is, the behaviour before the line: N envelopes = N simultaneous `LinkRequest`s.
     pub prop_max_concurrent_deliveries: Option<usize>,
-    /// `COLD-START-STALL-UNDER-LOSS`: `[ratchet] handshake_fail_fast` узла.
-    /// `false` = контрфактная рука: handshake досиживает 30-секундный TTL.
+    /// `COLD-START-STALL-UNDER-LOSS`: `[ratchet] handshake_fail_fast` of the node.
+    /// `false` = the counterfactual arm: the handshake sits out the 30-second TTL.
     pub handshake_fail_fast: Option<bool>,
     /// `COLD-START-STALL-UNDER-LOSS`: `[ratchet] handshake_stage_grace_secs`.
-    /// Фиктивная рука замера и запас для медленных каналов.
+    /// A dummy arm of the measurement and a margin for slow channels.
     pub handshake_stage_grace_secs: Option<u64>,
-    /// TASK-170 (е): `[bundle_serve]` of every node, so a scene shrinks the
+    /// TASK-170 (e): `[bundle_serve]` of every node, so a scene shrinks the
     /// window and the budgets instead of growing to their real scale.
     pub bundle_serve: Option<min_node::config::BundleServeConfig>,
-    /// Позиции узлов (для `summary.json`), если сценарий геометрический.
+    /// Positions of the nodes (for `summary.json`), if the scenario is geometric.
     pub positions: Option<Vec<Position>>,
-    /// `SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`: сцена объявила
-    /// секцию `[radio]`. Хранится отдельно от [`LinkModel::is_radio`], потому
-    /// что при `topology.kind = "positions"` `default_link` перезаписывается
-    /// на `radio.link`, а та — `#[serde(default)]`: без `[radio.link]` она
-    /// разрешается в [`LinkModel::ideal`] (`bandwidth_bps = u64::MAX`,
-    /// `mtu_policy = Drop`), и предикат «радио» на ней ложен.
+    /// `SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`: the scene declared a
+    /// `[radio]` section. Stored separately from [`LinkModel::is_radio`], because
+    /// with `topology.kind = "positions"` `default_link` is overwritten
+    /// by `radio.link`, and the latter is `#[serde(default)]`: without `[radio.link]` it
+    /// resolves to [`LinkModel::ideal`] (`bandwidth_bps = u64::MAX`,
+    /// `mtu_policy = Drop`), and the predicate "radio" on it is false.
     pub declares_radio: bool,
 }
 
 impl LoadedScenario {
-    /// `SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`: сцена меряет радио —
-    /// значит её цифры ёмкости без [`crate::MediumModel`] недостоверны.
+    /// `SIM-SCENARIOS-GATE-BLIND-TO-MISSING-RADIO-LINK`: the scene measures radio —
+    /// so its capacity figures without [`crate::MediumModel`] are unreliable.
     ///
-    /// Единственный владелец предиката: им пользуются и гейт набора
-    /// (`tests/scenarios_gate.rs`), и предупреждение раннера
-    /// (`examples/run_scenario.rs`). Две копии разошлись бы, и та, что
-    /// слабее, молча освободила бы сцену от `[medium]`.
+    /// The sole owner of the predicate: it is used both by the set's gate
+    /// (`tests/scenarios_gate.rs`) and by the runner's warning
+    /// (`examples/run_scenario.rs`). Two copies would diverge, and the weaker one would
+    /// silently free the scene from `[medium]`.
     ///
-    /// Половина «объявила `[radio]`» латентна: на 2026-09-01 ни одна из
-    /// лежащих в `scenarios/` сцен через неё не проходит — все геометрические
-    /// сцены дерева задают `[radio.link] preset`. Поэтому её сторожит
-    /// синтетическая сцена в тесте гейта, а не набор.
+    /// The half "declared `[radio]`" is latent: as of 2026-09-01 none of the
+    /// scenes in `scenarios/` passes through it — all the geometric scenes of the tree
+    /// set `[radio.link] preset`. Therefore it is guarded by a
+    /// synthetic scene in the gate test, not by the set.
     pub fn is_radio_scene(&self) -> bool {
         self.declares_radio || self.scenario.default_link.is_radio()
     }
@@ -171,13 +171,13 @@ struct ScenarioFileRepr {
     seed: u64,
     nodes: u32,
     duration_ms: u64,
-    /// `SIM-GATE-LOAD-SENSITIVITY`: шаг метронома виртуальных часов, мс
-    /// (см. [`Scenario::clock_step_ms`]). Не задан — [`DEFAULT_CLOCK_STEP_MS`].
-    /// Контрфакт-рука «прибор до слайса» = `--set clock_step_ms=0`.
+    /// `SIM-GATE-LOAD-SENSITIVITY`: step of the virtual clock metronome, ms
+    /// (see [`Scenario::clock_step_ms`]). Not set — [`DEFAULT_CLOCK_STEP_MS`].
+    /// The counterfactual arm "instrument before the slice" = `--set clock_step_ms=0`.
     #[serde(default)]
     clock_step_ms: Option<u64>,
-    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: `false` у зондов, где ноль
-    /// доставки заложен постановкой (см. [`Scenario::delivery_is_metric`]).
+    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: `false` for probes, where zero
+    /// delivery is built in by the setup (see [`Scenario::delivery_is_metric`]).
     #[serde(default)]
     delivery_is_metric: Option<bool>,
     topology: TopologyRepr,
@@ -199,17 +199,17 @@ struct ScenarioFileRepr {
     propagation: Option<PropagationRepr>,
 }
 
-/// PKT-F9b: секция `[propagation]` — роль LXMF-propagation в сцене.
+/// PKT-F9b: section `[propagation]` — the role of LXMF propagation in the scene.
 ///
-/// `enabled = false` — **контрфакт-рука**: сцена та же, ноды нет (ни
-/// `my_propagation_dest`, ни `node_dest_hex` у клиентов). Отдельный булев флаг,
-/// а не «убрать секцию», ровно чтобы рычаг переключался `--set
-/// propagation.enabled=false` и обе руки читались из одного файла.
+/// `enabled = false` — **the counterfactual arm**: the same scene, no node (neither
+/// `my_propagation_dest`, nor `node_dest_hex` of the clients). A separate boolean flag,
+/// not "remove the section", precisely so that the lever switches via `--set
+/// propagation.enabled=false` and both arms are read from one file.
 ///
-/// `PROP-PEER-SYNC-INSTRUMENT`: нод может быть несколько (`[[propagation.nodes]]`),
-/// а `node` / `clients` остаются сахаром одной ноды без пиров — старые сцены
-/// загружаются в тот же [`PropagationRoles`], что и до правки. Формы
-/// взаимоисключающие.
+/// `PROP-PEER-SYNC-INSTRUMENT`: there may be several nodes (`[[propagation.nodes]]`),
+/// while `node` / `clients` remain the sugar of a single node without peers — old scenes
+/// load into the same [`PropagationRoles`] as before the change. The forms
+/// are mutually exclusive.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PropagationRepr {
@@ -220,12 +220,12 @@ struct PropagationRepr {
     clients: Vec<u32>,
     #[serde(default)]
     nodes: Vec<PropagationNodeRepr>,
-    /// Рычаг рук сцены пиров (см. [`Peering`]). Строка, а не правка списков:
-    /// `--set` умеет только скаляры.
+    /// The arm lever of the peers scene (see [`Peering`]). A string, not an edit of lists:
+    /// `--set` handles only scalars.
     peering: Option<String>,
 }
 
-/// Одна нода в `[[propagation.nodes]]`.
+/// One node in `[[propagation.nodes]]`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PropagationNodeRepr {
@@ -236,15 +236,15 @@ struct PropagationNodeRepr {
     peers: Vec<u32>,
 }
 
-/// `PROP-PEER-SYNC-INSTRUMENT`: какие списки пиров из файла получат узлы.
+/// `PROP-PEER-SYNC-INSTRUMENT`: which peer lists from the file the nodes will get.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Peering {
-    /// Как записано в файле; каждая пара обязана быть взаимной — иначе имя
-    /// руки врало бы о том, что она исполняет.
+    /// As written in the file; each pair must be mutual — otherwise the name
+    /// of the arm would lie about what it executes.
     Mutual,
-    /// Пиры остаются только у ПЕРВОЙ ноды файла: A знает B, B не знает A.
+    /// Peers remain only at the FIRST node of the file: A knows B, B does not know A.
     OneSided,
-    /// Ни у одной ноды пиров нет — контрфакт «слоя 3 в сцене нет».
+    /// No node has peers — the counterfactual "layer 3 is not in the scene".
     Off,
 }
 
@@ -262,11 +262,11 @@ impl Peering {
 }
 
 impl PropagationRepr {
-    /// Роли сцены с применённым рычагом `peering`. `None` — рука
-    /// `enabled = false`: нод в сцене нет вовсе.
+    /// Roles of the scene with the `peering` lever applied. `None` — the arm
+    /// `enabled = false`: no nodes in the scene at all.
     fn resolve(&self) -> Result<Option<PropagationRoles>, ScenarioFileError> {
-        // Рычаг разбирается и на выключенной роли: опечатка в `--set` не
-        // должна становиться тихой рукой.
+        // The lever is parsed also on a disabled role: a typo in `--set` must
+        // not become a silent arm.
         let peering = Peering::parse(self.peering.as_deref())?;
         if !self.enabled {
             return Ok(None);
@@ -307,8 +307,8 @@ impl PropagationRepr {
             Peering::Mutual => {
                 for role in &roles.nodes {
                     for p in &role.peers {
-                        // Пир-не-нода — ошибка валидации сценария, а не формы
-                        // руки; её назовёт `Scenario::validate`.
+                        // A peer that is not a node is a scenario validation error, not a form
+                        // of the arm; `Scenario::validate` will name it.
                         let Some(back) = roles.role_of(*p) else {
                             continue;
                         };
@@ -352,10 +352,10 @@ fn default_true() -> bool {
     true
 }
 
-/// P1: секция `[medium]` — общая среда. Отсутствие секции = модель до P1
-/// (бесконечная ёмкость канала). Оставлено явным опт-ином, чтобы старые
-/// сценарии на проводных пресетах давали прежние числа, а включение среды
-/// было видимым решением автора сценария, а не побочным эффектом.
+/// P1: section `[medium]` — the shared medium. The absence of the section = the model before P1
+/// (infinite channel capacity). Kept as an explicit opt-in, so that old
+/// scenes on wired presets give the previous figures, and enabling the medium
+/// was a visible decision of the scene's author, not a side effect.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MediumRepr {
@@ -441,18 +441,18 @@ struct LinkRepr {
     mtu_policy: Option<String>,
 }
 
-/// `NAN-IN-GEO-KEEPS-THE-EDGE`: ни одно вещественное поле сценария не имеет
-/// права приехать нечислом.
+/// `NAN-IN-GEO-KEEPS-THE-EDGE`: no real-valued field of the scenario has the
+/// right to arrive as a non-number.
 ///
-/// TOML 1.0 знает литералы `nan` и `inf`, `serde` их принимает, а дальше
-/// нечисло идёт молча: `NaN` проваливает ОБЕ ветки сравнения (`d > max` и
-/// `max <= 0.0` в [`crate::geo::derive_link`]) и потому **сохраняет** ребро,
-/// `NaN.clamp(0.0, 1.0)` возвращает `NaN` (замерено, не выведено), и уже
-/// розыгрыш `rand::Rng::gen_bool(NaN)` паникует `InvalidProbability` —
-/// то есть отказ приезжает за тысячу строк от опечатки в сценарии.
+/// TOML 1.0 knows the literals `nan` and `inf`, `serde` accepts them, and then
+/// the non-number goes through silently: `NaN` fails BOTH comparison branches (`d > max` and
+/// `max <= 0.0` in [`crate::geo::derive_link`]) and therefore **keeps** the edge,
+/// `NaN.clamp(0.0, 1.0)` returns `NaN` (measured, not derived), and already the
+/// draw `rand::Rng::gen_bool(NaN)` panics with `InvalidProbability` —
+/// that is, the refusal arrives a thousand lines away from the typo in the scenario.
 ///
-/// Дверь одна на все такие поля намеренно: список полей ниже растёт вместе
-/// со схемой, а второй такой проверки в коде нет.
+/// One gate for all such fields is deliberate: the list of fields below grows along
+/// with the schema, and there is no second such check in the code.
 fn finite(value: f64, field: &str) -> Result<f64, ScenarioFileError> {
     if value.is_finite() {
         return Ok(value);
@@ -538,18 +538,18 @@ impl LinkRepr {
                 }
             };
         }
-        // `LINK-MTU-INERT-ON-FRAGMENT-PRESETS`: под `Fragment` поле `mtu` не
-        // читает НИКТО — обе точки чтения в модели стоят под
-        // `mtu_policy == Drop` (`net.rs`, ветки `PktOutcome::MtuDrop`), а
-        // цена фрагментации берётся из `frag_payload`. Пресеты `ble` и
-        // `wifi_adhoc` — как раз `Fragment`, поэтому `--set link.mtu=…` на
-        // них был тихим no-op: развёртка шла, числа не двигались, и это
-        // читалось как «MTU ни на что не влияет».
+        // `LINK-MTU-INERT-ON-FRAGMENT-PRESETS`: under `Fragment` the field `mtu` is
+        // read by NOBODY — both read points in the model stand under
+        // `mtu_policy == Drop` (`net.rs`, the `PktOutcome::MtuDrop` branches), while the cost of
+        // fragmentation is taken from `frag_payload`. The presets `ble` and
+        // `wifi_adhoc` are exactly `Fragment`, so `--set link.mtu=…` on
+        // them was a silent no-op: the sweep ran, the figures did not move, and this
+        // was read as "MTU affects nothing".
         //
-        // Отсюда отказ, а не молчаливое доведение `frag_payload` до `mtu`:
-        // связь между ними у пресетов РАЗНАЯ (`wifi_adhoc` — равенство,
-        // `ble` — минус заголовок фрагментации), и подставить её за автора
-        // сценария значит выдумать число.
+        // Hence the refusal, rather than silently bringing `frag_payload` to `mtu`:
+        // the relation between them is DIFFERENT for the presets (`wifi_adhoc` — equality,
+        // `ble` — minus the fragmentation header), and substituting it for the scene's
+        // author would mean inventing a number.
         if self.mtu.is_some() && link.mtu_policy == MtuPolicy::Fragment {
             return Err(ScenarioFileError::Invalid(
                 "link.mtu задан при mtu_policy = fragment, где его не читает \
@@ -582,7 +582,7 @@ struct WorkloadRepr {
     pairs: Option<String>,
     fixed: Option<Vec<[u32; 2]>>,
     sink: Option<u32>,
-    /// S2: `per_network` (дефолт, поведение SIM-1) | `per_node`.
+    /// S2: `per_network` (default, SIM-1 behaviour) | `per_node`.
     rate: Option<String>,
 }
 
@@ -594,26 +594,26 @@ struct ScheduleRepr {
     a: Option<u32>,
     b: Option<u32>,
     node: Option<u32>,
-    /// `SIM-MEET-OVER-AIR`: второй участник знакомства (`meet_over_air`).
+    /// `SIM-MEET-OVER-AIR`: the second participant of the acquaintance (`meet_over_air`).
     peer: Option<u32>,
-    /// `SIM-GROUP-SCENE`: кого зовут в группу (`group_create`).
+    /// `SIM-GROUP-SCENE`: whom to invite to the group (`group_create`).
     members: Option<Vec<u32>>,
-    /// `SIM-GROUP-SCENE`: имя группы (`group_create`); имя видно в LXMF-мете,
-    /// поэтому оно часть сцены, а не косметика.
+    /// `SIM-GROUP-SCENE`: the group name (`group_create`); the name is visible in the LXMF meta,
+    /// so it is part of the scene, not cosmetics.
     name: Option<String>,
-    /// `SIM-GROUP-SCENE`: размер тела группового сообщения (`group_send`).
+    /// `SIM-GROUP-SCENE`: size of the group message body (`group_send`).
     payload_bytes: Option<usize>,
-    /// TASK-170 (р): the role `group_role` gives (`Role::to_u8`).
+    /// TASK-170 (p): the role `group_role` gives (`Role::to_u8`).
     role: Option<u8>,
     /// TASK-170: `node_restart` also deletes the pair sidecar.
     forget_pairs: Option<bool>,
-    /// TASK-170 (м): `node_restart` also deletes the own prekey sidecar.
+    /// TASK-170 (m): `node_restart` also deletes the own prekey sidecar.
     forget_prekeys: Option<bool>,
-    /// TASK-170 (м′): `node_restart` copies the own prekey sidecar aside.
+    /// TASK-170 (m′): `node_restart` copies the own prekey sidecar aside.
     backup_prekeys: Option<bool>,
-    /// TASK-170 (м′): `node_restart` puts the copy back.
+    /// TASK-170 (m′): `node_restart` puts the copy back.
     restore_prekeys: Option<bool>,
-    /// TASK-170 (м″): how far `clock_shift` sets the node's wall clock off
+    /// TASK-170 (m″): how far `clock_shift` sets the node's wall clock off
     /// the scene's, ms; negative is behind.
     wall_shift_ms: Option<i64>,
     link: Option<LinkRepr>,
@@ -631,19 +631,19 @@ struct RadioRepr {
     loss_ceil: f64,
     #[serde(default = "default_loss_exp")]
     loss_exp: f64,
-    /// Явный список координат. Взаимоисключим с `layout`.
+    /// Explicit list of coordinates. Mutually exclusive with `layout`.
     positions: Option<Vec<[f64; 2]>>,
-    /// S3: генератор раскладки — `uniform_disc` | `grid`.
+    /// S3: layout generator — `uniform_disc` | `grid`.
     layout: Option<String>,
-    /// Радиус толпы для `uniform_disc`, м.
+    /// Radius of the crowd for `uniform_disc`, m.
     radius_m: Option<f64>,
-    /// Шаг решётки для `grid`, м.
+    /// Lattice step for `grid`, m.
     spacing_m: Option<f64>,
 }
 
 impl RadioRepr {
-    /// Позиции узлов: явный список либо генератор. `seed` — из сценария,
-    /// поэтому многосидовая кампания перебирает и геометрию.
+    /// Node positions: an explicit list or a generator. `seed` — from the scenario,
+    /// so a multi-seed campaign varies the geometry too.
     fn resolve_positions(&self, nodes: u32, seed: u64) -> Result<Vec<Position>, ScenarioFileError> {
         match (&self.positions, &self.layout) {
             (Some(_), Some(_)) => Err(ScenarioFileError::Invalid(
@@ -708,36 +708,36 @@ fn default_loss_exp() -> f64 {
 struct NodeConfigRepr {
     #[serde(default)]
     relay: Vec<u32>,
-    /// S3: все узлы — relay. Для разрежённой толпы иначе не бывает
-    /// многохоповой доставки: перечислять сотню id руками бессмысленно.
+    /// S3: all nodes — relay. For a sparse crowd otherwise there is no
+    /// multi-hop delivery: listing a hundred ids by hand is pointless.
     #[serde(default)]
     relay_all: bool,
     self_announce_interval_secs: Option<u64>,
-    /// PKT-F9b: направленные пары `[who, peer]` — «who уже знаком с peer».
-    /// Засеивается адресная книга (hybrid-identity + ML-KEM пре-ключ), см.
+    /// PKT-F9b: directed pairs `[who, peer]` — "who already knows peer".
+    /// The address book is seeded (hybrid identity + ML-KEM pre-key), see
     /// [`KnownPeer`].
     #[serde(default)]
     known_peers: Vec<[u32; 2]>,
-    /// PKT-F1: `[resource] proof_knocks` узла. `0` — контрфакт-рука
-    /// «механизма починки одноразового proof'а в сцене нет».
+    /// PKT-F1: `[resource] proof_knocks` of the node. `0` — the counterfactual arm
+    /// "the mechanism for repairing a one-shot proof is not in the scene".
     resource_proof_knocks: Option<u32>,
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: после скольких безответных
-    /// повторов сообщение дополнительно уезжает на propagation-ноду.
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: after how many unanswered
+    /// retries the message additionally goes to the propagation node.
     offline_handoff_after_attempts: Option<u32>,
-    /// `DELIVERY-REDRIVE-POLICY`: `all` (широкая рука, дефолт узла) | `retried`
-    /// (ACK-окно неприкосновенно) | `off` (контрфакт: announce очередь не
-    /// трогает).
+    /// `DELIVERY-REDRIVE-POLICY`: `all` (wide arm, node default) | `retried`
+    /// (ACK window untouched) | `off` (counterfactual: the announce does not touch the
+    /// queue).
     redrive_on_announce: Option<min_node::config::RedriveOnAnnounce>,
-    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: сколько конвертов доставки нода ведёт
-    /// одновременно. `0` = контрфакт «потолка нет».
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: how many delivery envelopes the node runs
+    /// simultaneously. `0` = the counterfactual "no ceiling".
     prop_max_concurrent_deliveries: Option<usize>,
-    /// `COLD-START-STALL-UNDER-LOSS`: снимать handshake по исчерпанию
-    /// ретрансмитов стадии (дефолт `true`) либо досиживать TTL (`false` —
-    /// контрфактная рука замера).
+    /// `COLD-START-STALL-UNDER-LOSS`: whether to drop the handshake when the stage's
+    /// retransmits are exhausted (default `true`) or to sit out the TTL (`false` —
+    /// the counterfactual arm of the measurement).
     handshake_fail_fast: Option<bool>,
-    /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии.
+    /// `COLD-START-STALL-UNDER-LOSS`: delay of the teardown after the stage is exhausted.
     handshake_stage_grace_secs: Option<u64>,
-    /// TASK-170 (е): `[node_config.bundle_serve]`, keys as in the node's
+    /// TASK-170 (e): `[node_config.bundle_serve]`, keys as in the node's
     /// `[bundle_serve]`.
     bundle_serve: Option<min_node::config::BundleServeConfig>,
 }
@@ -760,21 +760,21 @@ fn edge(a: u32, b: u32) -> (NodeId, NodeId) {
     (NodeId(a), NodeId(b))
 }
 
-/// Загрузить сценарий из TOML-строки.
+/// Load a scenario from a TOML string.
 pub fn load_scenario_str(toml_str: &str) -> Result<LoadedScenario, ScenarioFileError> {
     let repr: ScenarioFileRepr = toml::from_str(toml_str)?;
     load_from_repr(repr)
 }
 
-/// Загрузить из уже распарсенного `toml::Value` (runner применяет `--set`
-/// поверх Value до десериализации).
+/// Load from an already-parsed `toml::Value` (the runner applies `--set`
+/// over the Value before deserialisation).
 pub fn load_scenario_value(value: toml::Value) -> Result<LoadedScenario, ScenarioFileError> {
     let repr: ScenarioFileRepr = value.try_into().map_err(ScenarioFileError::Toml)?;
     load_from_repr(repr)
 }
 
-/// Применить `--set key.path=value` к TOML-дереву (для sweep'ов). Значение
-/// парсится как TOML-скаляр (int → float → bool → string).
+/// Apply `--set key.path=value` to the TOML tree (for sweeps). The value is
+/// parsed as a TOML scalar (int → float → bool → string).
 pub fn set_toml_path(
     root: &mut toml::Value,
     dotted: &str,
@@ -953,14 +953,14 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                 "node_online" => ScheduledAction::NodeOnline {
                     id: NodeId(need(s.node, "node")?),
                 },
-                // `SIM-MEET-OVER-AIR`: `node` знакомится с `peer` по эфиру.
-                // Поля переиспользованы намеренно — `node` уже значит «узел,
-                // над которым действие», а `peer` заводится ровно под это.
+                // `SIM-MEET-OVER-AIR`: `node` meets `peer` over the air.
+                // The fields are reused deliberately — `node` already means "the node
+                // on which the action is performed", and `peer` is introduced for exactly this.
                 "meet_over_air" => ScheduledAction::MeetOverAir {
                     who: NodeId(need(s.node, "node")?),
                     peer: NodeId(need(s.peer, "peer")?),
                 },
-                // `SIM-GROUP-SCENE`: `node` создаёт группу и зовёт `members`.
+                // `SIM-GROUP-SCENE`: `node` creates the group and invites `members`.
                 "group_create" => ScheduledAction::GroupCreate {
                     owner: NodeId(need(s.node, "node")?),
                     members: s
@@ -976,12 +976,12 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                         .collect(),
                     name: s.name.clone().unwrap_or_else(|| "sim-group".to_string()),
                 },
-                // `SIM-GROUP-SCENE`: `node` шлёт в свою группу.
+                // `SIM-GROUP-SCENE`: `node` sends to its own group.
                 "group_send" => ScheduledAction::GroupSend {
                     who: NodeId(need(s.node, "node")?),
                     payload_bytes: s.payload_bytes.unwrap_or(64),
                 },
-                // TASK-170 (р): `node` gives `peer` the role `role`.
+                // TASK-170 (p): `node` gives `peer` the role `role`.
                 "group_role" => ScheduledAction::GroupRole {
                     who: NodeId(need(s.node, "node")?),
                     target: NodeId(need(s.peer, "peer")?),
@@ -989,7 +989,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                         ScenarioFileError::Invalid(format!("schedule.{}: требует role", s.action))
                     })?,
                 },
-                // `SIM-OPPORTUNISTIC-SCENE`: `node` шлёт 1-1 узлу `peer`.
+                // `SIM-OPPORTUNISTIC-SCENE`: `node` sends 1-1 to node `peer`.
                 "send" => ScheduledAction::Send {
                     who: NodeId(need(s.node, "node")?),
                     to: NodeId(need(s.peer, "peer")?),
@@ -1172,7 +1172,7 @@ positions = [[0.0, 0.0], [60.0, 0.0], [120.0, 0.0]]
 preset = "wifi_adhoc"
 "#;
         let loaded = load_scenario_str(toml_str).unwrap();
-        // AC (120м) вне радиуса 100 — только цепочка 0-1, 1-2.
+        // AC (120 m) outside radius 100 — only the chain 0-1, 1-2.
         let Topology::Graph { edges } = &loaded.scenario.topology else {
             panic!("positions → Graph");
         };
@@ -1181,9 +1181,9 @@ preset = "wifi_adhoc"
         assert_eq!(loaded.positions.as_ref().unwrap().len(), 3);
     }
 
-    /// S2: без `rate` — прежняя трактовка (период на сеть), с `per_node` —
-    /// период на участника. Дефолт обязан остаться прежним: иначе все
-    /// сценарии репо молча поменяли бы нагрузку.
+    /// S2: without `rate` — the former treatment (period per network), with `per_node` —
+    /// period per participant. The default must stay the same: otherwise all
+    /// scenes of the repo would silently change the load.
     #[test]
     fn workload_rate_defaults_to_per_network() {
         let loaded = load_scenario_str(LINE3).unwrap();
@@ -1237,7 +1237,7 @@ max_range_m = 30.0
 preset = "ble"
 "#;
 
-    /// S3: раскладка генерируется из плотности, а не выкладывается руками.
+    /// S3: the layout is generated from a density, not laid out by hand.
     #[test]
     fn layout_generator_builds_positions() {
         let toml_str = GEO_BASE.replace(
@@ -1246,8 +1246,8 @@ preset = "ble"
         );
         let loaded = load_scenario_str(&toml_str).unwrap();
         assert_eq!(loaded.positions.as_ref().unwrap().len(), 30);
-        // Радиус вдвое больше дальности ⇒ толпа разрежена: часть пар вне
-        // слышимости, полного графа нет.
+        // A radius twice the range ⇒ the crowd is sparse: some pairs are out of
+        // audibility, there is no full graph.
         let Topology::Graph { edges } = &loaded.scenario.topology else {
             panic!("positions → Graph");
         };
@@ -1265,7 +1265,7 @@ preset = "ble"
             load_scenario_str(&both),
             Err(ScenarioFileError::Invalid(_))
         ));
-        // Ни того, ни другого — тоже ошибка, а не пустая сцена.
+        // Neither of the two — also an error, not an empty scene.
         assert!(matches!(
             load_scenario_str(GEO_BASE),
             Err(ScenarioFileError::Invalid(_))
@@ -1292,28 +1292,28 @@ preset = "ble"
         ));
     }
 
-    /// `NAN-IN-GEO-KEEPS-THE-EDGE`: `nan`/`inf` в сценарии отвергаются
-    /// ДВЕРЬЮ, а не всплывают паникой розыгрыша.
+    /// `NAN-IN-GEO-KEEPS-THE-EDGE`: `nan`/`inf` in the scenario are rejected by a
+    /// DOOR, not surfaced as a panic of the draw.
     ///
-    /// Почему это вообще проблема, а не «так никто не напишет»: TOML 1.0
-    /// знает литерал `nan`, `serde` его принимает, `NaN` проваливает **обе**
-    /// ветки отсечки по дальности (`d > max_range_m` и `max_range_m <= 0.0`)
-    /// и потому СОХРАНЯЕТ ребро, а `NaN.clamp(0.0, 1.0)` возвращает `NaN`
-    /// (замер 2026-09-01, `rand` 0.8: `gen_bool(NaN)` паникует
-    /// `InvalidProbability`). До правки сценарий грузился без единого слова,
-    /// и отказ приезжал за тысячу строк от опечатки.
+    /// Why this is a problem at all, and not "nobody would write it like that": TOML 1.0
+    /// knows the literal `nan`, `serde` accepts it, `NaN` fails **both**
+    /// branches of the range cut-off (`d > max_range_m` and `max_range_m <= 0.0`)
+    /// and therefore KEEPS the edge, and `NaN.clamp(0.0, 1.0)` returns `NaN`
+    /// (measured 2026-09-01, `rand` 0.8: `gen_bool(NaN)` panics
+    /// `InvalidProbability`). Before the fix the scene loaded without a word,
+    /// and the refusal arrived a thousand lines away from the typo.
     ///
-    /// Рука перечисляет обе двери — радио-профиль и параметры канала, —
-    /// потому что нечисло входит в модель через них по-разному: первое
-    /// портит геометрию, второе идёт прямо в розыгрыш.
+    /// The arm enumerates both doors — the radio profile and the channel parameters —
+    /// because the non-number enters the model through them differently: the first
+    /// spoils the geometry, the second goes straight into the draw.
     #[test]
     fn non_finite_numbers_are_rejected_at_the_door() {
         let with_layout = GEO_BASE.replace(
             "max_range_m = 30.0",
             "max_range_m = 30.0\nlayout = \"uniform_disc\"\nradius_m = 60.0",
         );
-        // Справка об исполнении: базовая сцена без нечисел грузится — иначе
-        // все отказы ниже доказывали бы только то, что сцена сломана.
+        // Execution proof: the base scene without non-numbers loads — otherwise
+        // all refusals below would prove only that the scene is broken.
         assert!(load_scenario_str(&with_layout).is_ok(), "база не грузится");
 
         let poisons = [
@@ -1341,8 +1341,8 @@ preset = "ble"
         }
         assert_eq!(refused, poisons.len(), "рассмотрено меньше, чем подано");
 
-        // Явные позиции — отдельная дверь: там нечисло портит дистанцию, а не
-        // профиль.
+        // Explicit positions — a separate door: there the non-number spoils the distance, not the
+        // profile.
         let explicit = GEO_BASE
             .replace(
                 "max_range_m = 30.0",
@@ -1355,12 +1355,12 @@ preset = "ble"
         ));
     }
 
-    /// `LINK-MTU-INERT-ON-FRAGMENT-PRESETS`: `link.mtu` под `Fragment`
-    /// отвергается, потому что там его не читает ни одна точка модели.
+    /// `LINK-MTU-INERT-ON-FRAGMENT-PRESETS`: `link.mtu` under `Fragment`
+    /// is refused, because no point of the model reads it there.
     ///
-    /// Обе половины обязательны: без второй (тот же `mtu` под `drop`
-    /// проходит) отказ был бы совместим с «`mtu` вообще больше нельзя
-    /// задавать», а это другой запрет.
+    /// Both halves are mandatory: without the second (the same `mtu` under `drop`
+    /// passes) the refusal would be compatible with "`mtu` may no longer be set at all",
+    /// and that is a different prohibition.
     #[test]
     fn mtu_on_a_fragment_preset_is_refused_as_a_dead_knob() {
         let fragment = LINE3.replace("preset = \"tcp_lan\"", "preset = \"ble\"\nmtu = 100");
@@ -1382,8 +1382,8 @@ preset = "ble"
         assert_eq!(loaded.scenario.default_link.mtu_policy, MtuPolicy::Drop);
     }
 
-    /// Геометрия зависит от seed'а — иначе многосидовая кампания по
-    /// плотности перебирала бы одну и ту же сцену.
+    /// The geometry depends on the seed — otherwise a multi-seed campaign over
+    /// density would sweep one and the same scene.
     #[test]
     fn layout_scene_follows_scenario_seed() {
         let with_layout = GEO_BASE.replace(
@@ -1424,9 +1424,9 @@ clients = [0]
 known_peers = [[0, 2], [2, 0]]
 "#;
 
-    /// PKT-F9b: роли и знакомства доезжают из TOML в сценарий. Без этого
-    /// сцена propagation описывалась бы только Rust-литералом, то есть жила бы
-    /// в тесте, а не в наборе сценариев.
+    /// PKT-F9b: roles and acquaintances travel from TOML into the scenario. Without this
+    /// the propagation scene would be described only by a Rust literal, that is, would live
+    /// in the test, not in the scenario set.
     #[test]
     fn propagation_section_parses_roles_and_known_peers() {
         let loaded = load_scenario_str(PROP3).unwrap();
@@ -1447,8 +1447,8 @@ known_peers = [[0, 2], [2, 0]]
         );
     }
 
-    /// Контрфакт-рука переключается скаляром: `--set propagation.enabled=false`
-    /// обязан снимать роль целиком, оставляя остальную сцену нетронутой.
+    /// The counterfactual arm is switched by a scalar: `--set propagation.enabled=false`
+    /// must remove the role entirely, leaving the rest of the scene untouched.
     #[test]
     fn propagation_disabled_removes_the_role_but_keeps_the_scene() {
         let mut value: toml::Value = toml::from_str(PROP3).unwrap();
@@ -1483,7 +1483,7 @@ known_peers = [[0, 2], [2, 0]]
         ));
     }
 
-    /// TASK-170 (е): `[node_config.bundle_serve]` reaches every node's
+    /// TASK-170 (e): `[node_config.bundle_serve]` reaches every node's
     /// config, keys left out keep their defaults, and an unknown key is an
     /// error rather than a limit silently left at its default.
     #[test]
@@ -1507,7 +1507,7 @@ known_peers = [[0, 2], [2, 0]]
         assert!(load_scenario_str(&unknown).is_err());
     }
 
-    /// TASK-170 (м″): `clock_shift` parses with a signed shift, and a missing
+    /// TASK-170 (m″): `clock_shift` parses with a signed shift, and a missing
     /// shift is an error rather than a clock put right.
     #[test]
     fn clock_shift_parses_a_signed_shift_and_requires_it() {
@@ -1641,7 +1641,7 @@ known_peers = [[0, 2], [2, 0]]
         ));
     }
 
-    /// TASK-170 (р): `group_role` names the admin, the target and the role,
+    /// TASK-170 (p): `group_role` names the admin, the target and the role,
     /// and a missing target or role is a parse error rather than a default.
     #[test]
     fn group_role_parses_and_requires_its_target_and_role() {
@@ -1683,11 +1683,11 @@ known_peers = [[0, 2], [2, 0]]
         assert!(load_scenario_str(&self_role).is_err());
     }
 
-    /// `SIM-MEET-OVER-AIR`: новое действие расписания разбирается, а его
-    /// обязательное поле спрашивается. `peer` необязателен на уровне схемы
-    /// (у остальных действий его нет), поэтому забыть его должно быть ошибкой
-    /// РАЗБОРА — иначе получился бы молчаливый дефолт «узел 0», и знакомство
-    /// ушло бы не с тем пиром.
+    /// `SIM-MEET-OVER-AIR`: a new schedule action is parsed, and its
+    /// mandatory field is demanded. `peer` is optional at the schema level
+    /// (other actions do not have it), so forgetting it must be an error of
+    /// PARSING — otherwise a silent default "node 0" would result, and the acquaintance
+    /// would go to the wrong peer.
     #[test]
     fn meet_over_air_parses_and_requires_its_peer() {
         let ok = LINE3.replace(
@@ -1725,7 +1725,7 @@ known_peers = [[0, 2], [2, 0]]
         ));
     }
 
-    /// `PROP-PEER-SYNC-INSTRUMENT`: две ноды-пира, у каждой свой клиент.
+    /// `PROP-PEER-SYNC-INSTRUMENT`: two peer nodes, each with its own client.
     const PEERS4: &str = r#"
 schema_version = 1
 name = "peers4"
@@ -1763,7 +1763,7 @@ peers = [1]
         load_scenario_value(value).map(|l| l.scenario.propagation)
     }
 
-    /// Секция с двумя нодами разбирается, и дефолт рычага — списки как в файле.
+    /// A section with two nodes parses, and the lever's default is the lists as in the file.
     #[test]
     fn two_propagation_nodes_parse_with_their_peers() {
         let roles = roles_with(None).unwrap().expect("секция задана");
@@ -1772,9 +1772,9 @@ peers = [1]
         assert_eq!(roles.role_of(NodeId(0)), None, "клиент — не нода");
     }
 
-    /// Три руки одного файла: рычаг меняет ТОЛЬКО списки пиров. Проверяется
-    /// каждая рука целиком, а не одна ячейка: `one_sided`, случайно чистящий
-    /// и первую ноду, совпал бы с `off`.
+    /// Three arms of one file: the lever changes ONLY the peer lists. Each arm is checked
+    /// whole, not one cell: `one_sided`, which also randomly cleared the first node,
+    /// would coincide with `off`.
     #[test]
     fn peering_lever_sets_the_peers_of_each_node() {
         let arms = [
@@ -1786,8 +1786,8 @@ peers = [1]
             let roles = roles_with(Some(arm)).unwrap().expect("секция задана");
             assert_eq!(roles.nodes, want, "рука peering = {arm}");
         }
-        // Опечатка в рычаге — ошибка, а не тихая рука по умолчанию; ловится
-        // и на выключенной роли.
+        // A typo in the lever is an error, not a silent default arm; it is caught
+        // also on a disabled role.
         assert!(matches!(
             roles_with(Some("both")),
             Err(ScenarioFileError::UnknownKind(_))
@@ -1801,8 +1801,8 @@ peers = [1]
         ));
     }
 
-    /// Старые сцены с одной нодой грузятся в прежнюю форму, и та же сцена,
-    /// переписанная новой формой, даёт равный `Scenario::propagation`.
+    /// Old scenes with one node load into the former form, and the same scene
+    /// rewritten in the new form gives an equal `Scenario::propagation`.
     #[test]
     fn single_node_scenes_load_into_the_same_roles() {
         let single = PropagationRoles::single(NodeId(1), vec![NodeId(0)]);
@@ -1832,9 +1832,9 @@ peers = [1]
         assert_eq!(loaded.scenario.propagation, Some(single));
     }
 
-    /// Ошибки формы и валидации ролей. Каждая подстановка сначала проверяется
-    /// на то, что она сработала: иначе «ошибка» могла бы прийти от исходного
-    /// файла, а не от подставленного дефекта.
+    /// Errors of the form and of role validation. Each substitution is first checked
+    /// to have worked: otherwise the "error" could come from the original
+    /// file, not from the substituted defect.
     #[test]
     fn propagation_peer_roles_are_validated() {
         let bad = |from: &str, to: &str| {
@@ -1842,8 +1842,8 @@ peers = [1]
             assert_ne!(text, PEERS4, "подстановка {to:?} не сработала");
             load_scenario_str(&text)
         };
-        // Пир-клиент: узел 3 — клиент B, не нода. Обратная ссылка B→A снята,
-        // иначе раньше сработала бы проверка взаимности `mutual`.
+        // Peer-client: node 3 is B's client, not a node. The back-reference B→A is removed,
+        // otherwise the `mutual` reciprocity check would have fired first.
         let peer_is_client = PEERS4.replacen("peers = [2]", "peers = [3]", 1).replacen(
             "peers = [1]",
             "peers = []",
@@ -1876,17 +1876,17 @@ peers = [1]
                 ScenarioError::PropagationDuplicateNode { .. }
             ))
         ));
-        // «mutual» при одностороннем списке — ложное имя руки.
+        // "mutual" with a one-sided list — a false name of the arm.
         assert!(matches!(
             bad("clients = [3]\npeers = [1]", "clients = [3]"),
             Err(ScenarioFileError::Invalid(msg)) if msg.contains("one_sided")
         ));
-        // Обе формы разом — неоднозначно.
+        // Both forms at once — ambiguous.
         assert!(matches!(
             bad("[propagation]\n", "[propagation]\nnode = 1\n"),
             Err(ScenarioFileError::Invalid(_))
         ));
-        // one_sided без пиров у первой ноды совпал бы с off.
+        // one_sided without peers at the first node would coincide with off.
         let mut value: toml::Value =
             toml::from_str(&PEERS4.replacen("peers = [2]", "peers = []", 1).replacen(
                 "peers = [1]",

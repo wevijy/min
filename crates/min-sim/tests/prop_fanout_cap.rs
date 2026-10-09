@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-DELIVERY-FANOUT-UNCAPPED`: сколько Link'ов доставки propagation-нода
-//! держит В ПОЛЁТЕ ОДНОВРЕМЕННО, когда адресат возвращается к очереди из N
-//! конвертов.
+//! `PROP-DELIVERY-FANOUT-UNCAPPED`: how many Links the propagation node
+//! holds IN FLIGHT AT THE SAME TIME, when the recipient returns to a queue of N
+//! envelopes.
 //!
-//! Сцена — `prop_fanout_concurrency.toml` (заведена `PKT-F9b`-роликами и
-//! `5d7de04`): A(0) отправитель, C(1) propagation-нода, B(2) адресат, линия
-//! 0-1-2, C **не** relay ⇒ транспортного пути A<->B нет ни в один момент, и
-//! единственный мост между ними — propagation-плечо. N отправок уходят В ОДИН
-//! МОМЕНТ (t=5 с), пока B офлайн; B возвращается на 90-й секунде, и C выдаёт
-//! всю очередь разом.
+//! The scene is `prop_fanout_concurrency.toml` (added by the `PKT-F9b` rollers and
+//! `5d7de04`): A(0) sender, C(1) propagation node, B(2) recipient, the line
+//! 0-1-2, C is **not** a relay ⇒ there is no transport path A<->B at any moment, and
+//! the only bridge between them is the propagation leg. N sends go out AT ONE
+//! MOMENT (t=5 s) while B is offline; B returns at second 90, and C hands out
+//! the whole queue at once.
 //!
-//! Прибор — `node_metrics[1].prop_delivery_links_inflight_max`: пик числа
-//! доставок, чей Link ещё не апгрейднут (`ClientLeg::Deliver`; до
-//! `LINK-PQ-DELIVERY-LEGS` — карта `pending_delivery_links`, Link отправлен,
-//! `LinkProof` ещё не пришёл), снимаемый ВНУТРИ цикла раздачи. Сумма на вопрос строки не отвечает: она не
-//! отличает N последовательных Link'ов от N одновременных.
+//! The instrument is `node_metrics[1].prop_delivery_links_inflight_max`: the peak number of
+//! deliveries whose Link has not yet been upgraded (`ClientLeg::Deliver`; before
+//! `LINK-PQ-DELIVERY-LEGS` — the `pending_delivery_links` map, Link sent,
+//! `LinkProof` not yet received), read INSIDE the dispatch loop. The sum does not answer the
+//! question of the line: it does not distinguish N sequential Links from N simultaneous ones.
 //!
-//! Число отправок правится в загруженной сцене, а не в TOML: `--sweep` умеет
-//! скаляр, а здесь развёртка идёт по ДЛИНЕ массива расписания.
+//! The number of sends is edited in the loaded scene, not in the TOML: `--sweep` can
+//! sweep a scalar, while here the sweep runs over the LENGTH of the schedule array.
 
-// Замерные руки печатают таблицу — она и есть их выход. Тот же приём, что в
+// // Measurement arms print a table: that table is their output. The same trick as in
 // `clock_hazard.rs`.
 #![allow(clippy::print_stdout)]
 
@@ -30,7 +30,7 @@ use min_sim::{
 
 const SCENARIO: &str = include_str!("../scenarios/prop_fanout_concurrency.toml");
 
-/// Момент одномоментной пачки отправок — тот же, что в TOML.
+/// The moment of the one-shot batch of sends, the same as in the TOML.
 const SEND_AT_MS: u64 = 5_000;
 const PAYLOAD_BYTES: usize = 128;
 /// A send after the recipient's first announce once it is back (240 s, the
@@ -43,46 +43,46 @@ const LATE_SEND_AT_MS: u64 = 245_000;
 #[derive(Debug)]
 #[allow(dead_code)]
 struct Measured {
-    /// Пик одновременных `LinkRequest`'ов доставки на ноде C(1) — фаза 1,
-    /// ровно та величина, о которой говорит строка бэклога.
+    /// Peak of simultaneous delivery `LinkRequest`s on node C(1), phase 1:
+    /// exactly the quantity the backlog line is about.
     links_max: u64,
-    /// Пик конвертов, которые C(1) ведёт одновременно, — обе фазы. Именно её
-    /// держит потолок.
+    /// Peak of envelopes that C(1) carries at once, both phases. This is the one that
+    /// is held by the cap.
     inflight_max: u64,
-    /// Самый глубокий остаток, придержанный потолком за один проход.
+    /// The deepest remainder held back by the cap in a single pass.
     deferred: u64,
     /// TASK-189: most envelopes one pass found queued and not in flight.
     eligible: u64,
-    /// Сколько LXMF реально доехало до B(2).
+    /// How many LXMF actually reached B(2).
     delivered: u64,
-    /// Справка об исполнении рычага каденции: сколько announce'ов услышала
-    /// нода C(1). Без неё «deferred одинаков на всех каденциях» неотличимо от
-    /// «рычаг не подключён».
+    /// Execution proof of the cadence lever: how many announces node
+    /// C(1) heard. Without it, "deferred is the same on all cadences" is indistinguishable from
+    /// "the lever is not connected".
     announce_rx: u64,
-    /// Сколько Resource'ов нода C(1) начала — цена слива.
+    /// How many Resources node C(1) started: the cost of the drain.
     resource_tx_started: u64,
-    /// `PROP-FANOUT-CAP-FLAKE`: сколько конвертов C(1) сохранила. Падение
-    /// `links_max` не воспроизвелось за ~315 прогонов, поэтому эти поля едут в
-    /// текст утверждения — следующий красный прогон сам скажет, дошли ли все
-    /// конверты до C и сколько апгрейдов стоила заливка с A(0).
+    /// `PROP-FANOUT-CAP-FLAKE`: how many envelopes C(1) stored. A fall of
+    /// `links_max` did not reproduce in ~315 runs, so these fields go into
+    /// the assertion text: the next red run will say itself whether all
+    /// the envelopes reached C and how many upgrades the flood from A(0) cost.
     stored: u64,
-    /// PQ-апгрейды Link'ов, начатые узлом A(0) (заливка на C с повторами).
+    /// PQ upgrades of Links started by node A(0) (the flood to C with repeats).
     a_upgrades_started: u64,
-    /// Из них завершившиеся успешно.
+    /// Of them, those that completed successfully.
     a_upgrades_ok: u64,
 }
 
-/// Прогнать сцену ровно с `n` одномоментными отправками A->B.
+/// Run the scene with exactly `n` simultaneous sends A->B.
 ///
-/// `cap` — `propagation.max_concurrent_deliveries` ноды; `0` = контрфактная
-/// рука «потолка нет» (поведение до строки).
+/// `cap` is the node's `propagation.max_concurrent_deliveries`; `0` = the counterfactual
+/// arm "no cap" (behaviour before the line).
 fn run_with_sends(n: usize, seed: u64, duration_ms: u64, cap: usize) -> Measured {
     run_full(n, seed, duration_ms, cap, None)
 }
 
-/// То же, плюс интервал self-announce: остаток очереди добирает СЛЕДУЮЩИЙ
-/// announce получателя, значит темп слива зависит от его каденции — и это
-/// зависимость надо не предположить, а померить.
+/// The same, plus the self-announce interval: the queue remainder is picked up by the NEXT
+/// announce of the recipient, so the drain pace depends on its cadence, and this is
+/// a dependency to measure, not to assume.
 fn run_full(
     n: usize,
     seed: u64,
@@ -93,7 +93,7 @@ fn run_full(
     run_sends_at(&vec![SEND_AT_MS; n], seed, duration_ms, cap, announce_secs)
 }
 
-/// То же, но каждая отправка A->B — в свой момент `sends_at_ms`.
+/// The same, but each A->B send at its own moment `sends_at_ms`.
 fn run_sends_at(
     sends_at_ms: &[u64],
     seed: u64,
@@ -151,8 +151,8 @@ fn run_sends_at(
     }
 }
 
-/// Развёртка по N в ДВУХ руках: `cap=0` (контрфакт «потолка нет») и `cap=4`
-/// (дефолт узла). Игнорируется по умолчанию — это замер, а не гейт.
+/// Sweep over N in TWO arms: `cap=0` (counterfactual "no cap") and `cap=4`
+/// (the node default). Ignored by default: this is a measurement, not a gate.
 #[test]
 #[ignore = "замер: cargo test -p min-sim --test prop_fanout_cap -- --ignored --nocapture"]
 fn measure_fanout_sweep() {
@@ -170,12 +170,12 @@ fn measure_fanout_sweep() {
     }
 }
 
-/// Чувствительность потолка к каденции announce'а получателя.
+/// Sensitivity of the cap to the recipient's announce cadence.
 ///
-/// Остаток очереди добирает следующий announce — значит редкий announce
-/// растягивает слив. Вопрос замера: превращается ли растяжение в ПОТЕРЮ на
-/// окне сцены. Обе руки (`cap=0` / `cap=4`) на одной и той же каденции, иначе
-/// сравнивались бы две разные сцены.
+/// The queue remainder is picked up by the next announce, so a rare announce
+/// stretches the drain. The question of the measurement: does the stretch turn into a LOSS in
+/// the scene window? Both arms (`cap=0` / `cap=4`) on the same cadence, otherwise
+/// two different scenes would be compared.
 #[test]
 #[ignore = "замер: cargo test -p min-sim --test prop_fanout_cap -- --ignored --nocapture"]
 fn measure_cap_vs_announce_cadence() {
@@ -193,13 +193,13 @@ fn measure_cap_vs_announce_cadence() {
     }
 }
 
-/// `PROP-DELIVERY-FANOUT-UNCAPPED` — рука ДО лечения, она же страж сцены.
+/// `PROP-DELIVERY-FANOUT-UNCAPPED`: the arm BEFORE the treatment, and also the scene guard.
 ///
-/// Стоит первой не для симметрии: без неё «capped даёт 4» зеленело бы и от
-/// сцены, на которой не поехало вообще ничего. Здесь потолок снят
-/// (`cap = 0`), и та же сцена обязана показать ровно тот развал, о котором
-/// строка: каждый конверт, который проход застал, — свой `LinkRequest`, все
-/// разом.
+/// It goes first not for symmetry: without it "capped gives 4" would also pass on a
+/// scene where nothing was delivered at all. Here the cap is lifted
+/// (`cap = 0`), and the same scene must show exactly the collapse the line is about:
+/// every envelope the pass caught gets its own `LinkRequest`, all
+/// at once.
 ///
 /// `PROP-FANOUT-CAP-FLAKE` (TASK-189): the fan is checked against what the
 /// pass found, not against the number of sends. The 50 uploads from A ride
@@ -247,14 +247,15 @@ fn a_late_upload_rides_the_next_pass() {
     assert_eq!(r.delivered, N as u64, "{r:?}");
 }
 
-/// Приёмка потолка — ПАРА чисел, и вторая половина здесь главная.
+/// Acceptance of the cap: a PAIR of numbers, and the second half is the main one here.
 ///
-/// Каденция announce взята **продовая** (240 с,
-/// `DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`), а не сценовая (2 с), потому что
-/// именно на ней потолок один раз уже оказался регрессом: пока остаток очереди
-/// ждал СЛЕДУЮЩЕГО announce адресата, доставка падала до **12 из 50** против
-/// 50 из 50 без потолка. Добор остатка тиком `path_retry_tick` это снял.
-/// Снимите добор — и красным станет `delivered`, а не `inflight_max`.
+/// The announce cadence is taken **production** (240 s,
+/// `DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`), not the scene's (2 s), because
+/// it was on exactly this cadence that the cap once already turned into a regression: while the
+/// queue remainder
+/// waited for the recipient's NEXT announce, delivery fell to **12 of 50** against
+/// 50 of 50 without the cap. Topping up the remainder with the `path_retry_tick` removed this.
+/// Remove the top-up and it is `delivered`, not `inflight_max`, that turns red.
 #[test]
 fn cap_holds_fanout_without_losing_delivery() {
     const N: usize = 50;
@@ -265,8 +266,8 @@ fn cap_holds_fanout_without_losing_delivery() {
         "потолок не удержал: вели {} конвертов при cap={CAP}",
         r.inflight_max
     );
-    // Справка об исполнении: без неё «<= 4» зеленеет и тогда, когда потолок
-    // не срабатывал ни разу, — то есть тест сторожил бы пустоту.
+    // Execution proof: without it "<= 4" would also be green when the cap
+    // never fired, i.e. the test would guard an empty set.
     assert!(
         r.deferred > 0,
         "потолок ни разу не сработал ⇒ первое утверждение ни о чём"

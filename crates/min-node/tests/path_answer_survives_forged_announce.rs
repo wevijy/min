@@ -1,36 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PATH-ANSWER-CANCELLED-BY-UNVERIFIED-ANNOUNCE` — приёмка: отложенный ответ
-//! на чужой `PathRequest` снимает только визитка, прошедшая `verify()`.
+//! `PATH-ANSWER-CANCELLED-BY-UNVERIFIED-ANNOUNCE` — acceptance: a deferred answer
+//! to a foreign `PathRequest` is cancelled only by an announce that passed `verify()`.
 //!
-//! ## Что было
+//! ## What was
 //!
-//! `pending_path_answers.remove(&announce.destination_hash)` стоял **до**
-//! `handle_incoming_announce`, внутри которого и живёт `announce.verify()`.
-//! Комментарий на месте оправдывал это тем, что «даже если визитка окажется
-//! битой, факт „в эфире уже летает ответ на этот адрес“ верен». Для подделки
-//! посылка ложна: такую визитку не примет как ответ ни один другой узел, а наш
-//! настоящий ответ уже снят. Атакующий слышит тот же broadcast'нутый
-//! `PathRequest`, который завёл запись, и внутри `PATH_REQUEST_GRACE` = 400 мс
-//! отвечает мусором.
+//! `pending_path_answers.remove(&announce.destination_hash)` stood **before**
+//! `handle_incoming_announce`, inside which `announce.verify()` lives.
+//! The comment at the spot justified this by saying that "even if the announce turns out to be
+//! broken, the fact that "an answer to this address is already flying on the air"
+//! holds". For a forgery
+//! the premise is false: no other node will accept such an announce as an answer, while our
+//! genuine answer is already removed. The attacker hears the same broadcast
+//! `PathRequest` that created the entry, and within `PATH_REQUEST_GRACE` = 400 ms
+//! answers with garbage.
 //!
-//! ## Различитель
+//! ## Discriminator
 //!
-//! Считаются не все `broadcast`-вызовы, а **кадры, которые и есть ответ**:
-//! payload разбирается `AnnouncePacket::from_bytes`, и засчитывается тот, у
-//! кого `destination_hash == адрес жертвы` **и** `is_path_response == true`
-//! (флаг ставит ровно `path_answer_from_table`). Ретрансляция чужой визитки
-//! этим счётчиком не считается по построению — у неё флага нет.
+//! Not all `broadcast` calls are counted, but **frames that ARE the answer**:
+//! the payload is parsed with `AnnouncePacket::from_bytes`, and it counts the one whose
+//! `destination_hash == victim address` **and** `is_path_response == true`
+//! (exactly the flag set by `path_answer_from_table`). A relay of a foreign announce
+//! is not counted by this counter by construction — it has no flag.
 //!
-//! Три руки, один рычаг — что прилетает внутри grace:
+//! Three arms, one lever — what arrives inside the grace:
 //!
-//! | рука | внутри grace | ответов ждём |
+//! | arm | inside grace | answers expected |
 //! |---|---|---|
-//! | `quiet` | ничего | 1 — иначе рука не дошла до арма вовсе |
-//! | `forged` | визитка жертвы с испорченной подписью | 1 — подделка не имеет права снимать ответ |
-//! | `genuine` | настоящая свежая визитка жертвы | 0 — снятие по валидной визитке обязано работать |
+//! | `quiet` | nothing | 1 — otherwise the arm never reaches the branch at all |
+//! | `forged` | the victim's announce with a corrupted signature | 1 — a forgery has no
+//!   right to cancel the answer |
+//! | `genuine` | a fresh genuine announce of the victim | 0 — cancellation by a valid
+//!   announce must work |
 //!
-//! Рука `genuine` здесь несущая, а не «для полноты»: без неё лечение
-//! «никогда не снимать» прошло бы обе первые руки.
+//! The `genuine` arm here is load-bearing, not "for completeness": without it the fix
+//! "never cancel" would pass the first two arms.
 
 #![allow(clippy::print_stdout)]
 
@@ -48,7 +51,7 @@ use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// Что прилетает жертве в окно grace.
+/// What arrives at the victim in the grace window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum InGrace {
     Nothing,
@@ -56,7 +59,7 @@ enum InGrace {
     GenuineCard,
 }
 
-// ------------------------------------------------------------ мок-транспорт
+// ------------------------------------------------------------ mock transport
 
 struct RecordingTransport {
     rx: mpsc::Receiver<TransportEvent>,
@@ -80,13 +83,13 @@ impl Transport for RecordingTransport {
     }
 }
 
-// -------------------------------------------------------------------- сцена
+// -------------------------------------------------------------------- scene
 
-/// Свежая подписанная визитка жертвы, пришедшая к нам с одного хопа.
-/// `random_hash` = 5 случайных байт || 5 байт UNIX-секунд (формат RNS), и
-/// случайная половина у каждого вызова своя — иначе правило приёма
-/// (`Record::accepts`) отвергло бы вторую визитку как повтор, и рука `genuine`
-/// мерила бы дедуп вместо снятия.
+/// A fresh signed announce of the victim, arriving at us from one hop.
+/// `random_hash` = 5 random bytes || 5 bytes of UNIX seconds (RNS format), and
+/// the random half is different in each call — otherwise the acceptance rule
+/// (`Record::accepts`) would reject the second announce as a duplicate, and the `genuine` arm
+/// would measure dedup instead of cancellation.
 fn victim_card(victim: &PrivateIdentity, dest: &Destination, nonce: u8) -> AnnouncePacket {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -97,15 +100,15 @@ fn victim_card(victim: &PrivateIdentity, dest: &Destination, nonce: u8) -> Annou
     random_hash[1] = nonce.wrapping_mul(31);
     random_hash[5..10].copy_from_slice(&secs.to_be_bytes()[3..8]);
     let mut card = AnnouncePacket::build(victim, dest, random_hash, b"");
-    // Пришла к нам от соседа: свой адрес узел не ретранслирует и путь к себе
-    // из чужой визитки не строит.
+    // It came to us from a neighbour: the node does not relay its own address and does not
+    // build a path to itself from a foreign announce.
     card.hops = 1;
     card
 }
 
-/// Маркер-барьер: `node_loop` разбирает события строго по одному, поэтому
-/// приход `PeerConnected` означает, что всё посланное до него разобрано. Без
-/// барьера любой ноль читался бы как «не успели посмотреть».
+/// Marker barrier: `node_loop` handles events strictly one at a time, so
+/// the arrival of `PeerConnected` means that everything sent before it has been handled. Without a
+/// barrier any zero would read as "did not get to look yet".
 async fn barrier(
     tx: &mpsc::Sender<TransportEvent>,
     rx: &mut mpsc::Receiver<NodeEvent>,
@@ -126,8 +129,8 @@ async fn barrier(
     assert!(matches!(hit, Ok(true)), "маркер-барьер не дошёл: {hit:?}");
 }
 
-/// Прогнать узел и вернуть, сколько ответов на `PathRequest` о жертве он
-/// выпустил в эфир.
+/// Run the node and return how many answers to `PathRequest` about the victim it
+/// put on the air.
 async fn answers_for_victim(in_grace: InGrace) -> usize {
     let me = PrivateIdentity::generate();
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
@@ -136,8 +139,9 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
     let victim_hash = victim_dest.hash;
 
     let mut config = Config::default();
-    // Собственная визитка молчит: она не `is_path_response` и в счётчик не
-    // попадает, но лишний эфир только мешает читать лог сцены.
+    // Its own announce stays silent: it is not an `is_path_response` and does not get into
+    // the counter,
+    // but the extra airtime only hinders reading the scene's log.
     config.announce.self_interval_secs = 3600;
 
     let cancel = CancellationToken::new();
@@ -178,8 +182,9 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
         scope_id: 1,
     };
 
-    // 1. Узел узнаёт путь к жертве — иначе отвечать ему нечем и все три руки
-    //    дали бы ноль по одной и той же причине.
+    // 1. The node learns the path to the victim — otherwise it has nothing to answer with,
+    //    and all three arms
+    //    would give zero for the same reason.
     transport_tx
         .send(TransportEvent::Packet {
             from: neighbour,
@@ -193,7 +198,7 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
         .expect("node_loop жив");
     barrier(&transport_tx, &mut events_rx, neighbour).await;
 
-    // 2. Чужой `PathRequest` о жертве — заводит отложенный ответ на grace.
+    // 2. A foreign `PathRequest` about the victim — creates a deferred answer for the grace.
     transport_tx
         .send(TransportEvent::Packet {
             from: neighbour,
@@ -205,7 +210,7 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
         .await
         .expect("node_loop жив");
 
-    // 3. Единственный рычаг сцены.
+    // 3. The only lever of the scene.
     match in_grace {
         InGrace::Nothing => {}
         InGrace::ForgedCard => {
@@ -235,7 +240,7 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
     }
     barrier(&transport_tx, &mut events_rx, neighbour).await;
 
-    // 4. Пережить grace (400 мс) и тик добора (500 мс), с запасом.
+    // 4. Outlive the grace (400 ms) and the pickup tick (500 ms), with a margin.
     tokio::time::sleep(Duration::from_millis(2_000)).await;
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(10), join).await;

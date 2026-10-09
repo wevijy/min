@@ -1,35 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` — приёмка наблюдаемости четырёх
-//! молчавших гейтов.
+//! `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` — acceptance of the observability of four
+//! silent gates.
 //!
-//! Четыре гейта гасили чужой кадр без счётчика, два из них — без единой
-//! строки лога, поэтому «кадр погас на гейте X» было неотличимо от «кадра не
-//! было». Здесь у каждого гейта своя рука, и каждая рука УТВЕРЖДАЕТ, что
-//! прошла свой гейт: счётчик до/после, дельта названа числом. Зелень без
-//! движения счётчика приёмкой не считается — ровно поэтому все ассерты
-//! стоят на дельтах, а не на «не упало».
+//! Four gates dropped a foreign frame without a counter, two of them without a single
+//! log line, so "the frame died at gate X" was indistinguishable from "there was no frame
+//! at all". Here each gate has its own arm, and each arm ASSERTS that it
+//! went through its gate: the counter before/after, the delta named as a number. Green without
+//! movement of the counter does not count as acceptance — that is precisely why all asserts
+//! rest on deltas, not on "did not crash".
 //!
-//! Гейты и вход, которым до них дотягиваются:
+//! Gates and the entry that reaches them:
 //!
-//! | гейт | вход |
+//! | gate | entry |
 //! |---|---|
-//! | `handlers.rs` адресный | `Data` к ЧУЖОМУ destination'у |
-//! | `handlers.rs` нет live link | `Data` к неизвестному `link_id` |
-//! | `pq_link.rs` guard отверг | тот же pre-Link фрагмент дважды (dedup) |
-//! | `relay.rs` `hops >= MAX_HOPS` | `Data` с исчерпанным счётчиком хопов |
+//! | `handlers.rs` address gate | `Data` to a FOREIGN destination |
+//! | `handlers.rs` no live link | `Data` to an unknown `link_id` |
+//! | `pq_link.rs` guard rejected | the same pre-Link fragment twice (dedup) |
+//! | `relay.rs` `hops >= MAX_HOPS` | `Data` with an exhausted hop counter |
 //!
-//! **Отрицательный контроль — рука `nothing_fed`:** узел поднимается и
-//! глушится, не получив ни одного пакета. Все четыре счётчика обязаны
-//! остаться нулями. Без неё ненулевая дельта в остальных руках могла бы
-//! означать фоновый шум узла, а не пройденный гейт.
+//! **Negative control — the `nothing_fed` arm:** the node comes up and is
+//! silenced without receiving a single packet. All four counters must
+//! stay at zero. Without it a nonzero delta in the other arms could
+//! mean the node's background noise, not a gate passed.
 //!
-//! **Хопы вбиты литералом (`128`), а не через `relay::MAX_HOPS`** — намеренно.
-//! Привязка по имени константы следовала бы за её значением и от смены порога
-//! не покраснела бы; литерал — трипвайр: поднимут `MAX_HOPS`, и рука
-//! перестанет доставать до гейта, что и видно по нулевой дельте.
+//! **Hops are hardcoded as a literal (`128`), not via `relay::MAX_HOPS`** — deliberately.
+//! Binding by a constant's name would follow its value and would not turn red on a change
+//! of threshold; the literal is a tripwire: if `MAX_HOPS` is raised, the arm
+//! stops reaching the gate, which shows as a zero delta.
 
-// Стенд печатает снятые числа: они и есть содержание приёмки, читать их
-// глазами надо в логе. Библиотечный запрет на печать сюда не относится.
+// The stand prints the captured numbers: they are the content of the acceptance, to be read
+// by eye in the log. The library ban on printing does not apply here.
 #![allow(clippy::print_stdout)]
 
 use std::io;
@@ -47,9 +47,9 @@ use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// Все четыре счётчика одним кортежем — чтобы каждая рука печатала не только
-/// свой гейт, но и остальные три: так видно, что вход дотянулся именно туда,
-/// куда рука утверждает.
+/// All four counters in one tuple — so that each arm prints not only
+/// its own gate but the other three too: this shows the entry reached exactly
+/// where the arm claims.
 #[derive(Debug, PartialEq, Eq)]
 struct Gates {
     not_our_dest: u64,
@@ -87,7 +87,7 @@ impl Gates {
     }
 }
 
-// ------------------------------------------------------------ мок-транспорт
+// ------------------------------------------------------------ mock transport
 
 #[derive(Default, Debug)]
 struct Calls {
@@ -119,14 +119,14 @@ impl Transport for CountingTransport {
     }
 }
 
-// ------------------------------------------------------------------- сцена
+// ------------------------------------------------------------------- scene
 
-/// Прогнать `packets` через настоящий `node_loop` и вернуть дельту счётчиков.
+/// Run `packets` through a real `node_loop` and return the counter delta.
 ///
-/// **Падает**, если маркер-барьер не дошёл: `node_loop` разбирает события
-/// строго по одному, поэтому приход `PeerConnected` после последнего пакета
-/// означает, что все пакеты дообработаны. Без барьера ноль в дельте означал
-/// бы «прибор не исполнился», и читать его было бы нельзя.
+/// **Panics** if the marker barrier did not arrive: `node_loop` processes events
+/// strictly one at a time, so the arrival of `PeerConnected` after the last packet
+/// means that all packets were processed. Without the barrier a zero in the delta would
+/// mean "the instrument did not execute", and it could not be read.
 async fn gate_delta(mode: TransportMode, packets: Vec<IncomingPacket>) -> Gates {
     let me = PrivateIdentity::generate();
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
@@ -134,8 +134,8 @@ async fn gate_delta(mode: TransportMode, packets: Vec<IncomingPacket>) -> Gates 
 
     let mut config = Config::default();
     config.transport.mode = mode;
-    // Собственная визитка не должна тикать в окне прогона: она ничего из
-    // наших счётчиков не двигает, но занимает очередь узла.
+    // Our own announce must not tick during the run window: it moves none of
+    // our counters, but it occupies the node's queue.
     config.announce.self_interval_secs = 3600;
 
     let metrics = Arc::new(Metrics::default());
@@ -209,7 +209,7 @@ async fn gate_delta(mode: TransportMode, packets: Vec<IncomingPacket>) -> Gates 
     Gates::delta(&Gates::of(&metrics.snapshot()), &before)
 }
 
-/// Data к чужому destination'у: адресный гейт приёмника.
+/// Data to a foreign destination: the receiver's address gate.
 fn data_to_stranger(hops: u8) -> IncomingPacket {
     let stranger = PrivateIdentity::generate();
     let dest = Destination::single_input(&stranger.public(), "lxmf", &["delivery"]).unwrap();
@@ -218,20 +218,21 @@ fn data_to_stranger(hops: u8) -> IncomingPacket {
     IncomingPacket::Data(pkt)
 }
 
-/// Data к `link_id`, которого у нас нет. `context = 0` намеренно: ни ratchet-,
-/// ни resource-контекст, иначе пакет ушёл бы другой веткой диспетчера и до
-/// гейта «нет live link» не добрался бы.
+/// Data to a `link_id` we do not have. `context = 0` deliberately: neither a ratchet nor
+/// a resource context, otherwise the packet would go down another branch of the dispatcher
+/// and would not reach the "no live link" gate.
 fn data_to_unknown_link() -> IncomingPacket {
     IncomingPacket::Data(DataPacket::new_for_link([0x7C; 16], vec![0x5A; 160], 0))
 }
 
-/// Один самодостаточный pre-Link фрагмент: `[hs_id:16][seq:2 BE][total:2 BE]`
-/// + payload. Байты — целочисленными литералами, не строкой.
+/// One self-contained pre-Link fragment: `[hs_id:16][seq:2 BE][total:2 BE]`
+/// + payload. Bytes as integer literals, not a string.
 ///
-/// `total = 1` ⇒ первый приём собирается целиком и кладёт `hs_id` в
-/// dedup-окно guard'а; payload заведомо не LR и не LP, поэтому дальше
-/// handshake не едет. **Второй такой же фрагмент guard отвергает** —
-/// это и есть вход в гейт.
+/// `total = 1` ⇒ the first intake assembles in full and puts `hs_id` into the
+/// guard's dedup window; the payload is certainly not an LR or an LP, so it does not
+/// proceed further through the handshake. **The second identical fragment is rejected by
+/// the guard** —
+/// this is the entry into the gate.
 fn preauth_fragment() -> IncomingPacket {
     let mut frag = Vec::with_capacity(52);
     frag.extend_from_slice(&[0xA7; 16]);
@@ -241,9 +242,9 @@ fn preauth_fragment() -> IncomingPacket {
     IncomingPacket::PreauthFragment(frag)
 }
 
-// -------------------------------------------------------------------- руки
+// -------------------------------------------------------------------- arms
 
-/// Отрицательный контроль: узел ничего не получил ⇒ все счётчики нули.
+/// Negative control: the node received nothing ⇒ all counters are zero.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_fed_moves_no_gate() {
     let d = gate_delta(TransportMode::Off, Vec::new()).await;
@@ -255,7 +256,7 @@ async fn nothing_fed_moves_no_gate() {
     );
 }
 
-/// Гейт `handlers.rs`: пакет адресован не нашему destination'у.
+/// Gate of `handlers.rs`: the packet is addressed to a destination that is not ours.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn address_gate_is_counted() {
     let d = gate_delta(TransportMode::Off, vec![data_to_stranger(0)]).await;
@@ -268,7 +269,7 @@ async fn address_gate_is_counted() {
     );
 }
 
-/// Гейт `handlers.rs`: Link-data без живой сессии.
+/// Gate of `handlers.rs`: Link data without a live session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_live_link_gate_is_counted() {
     let d = gate_delta(TransportMode::Off, vec![data_to_unknown_link()]).await;
@@ -281,11 +282,11 @@ async fn no_live_link_gate_is_counted() {
     );
 }
 
-/// Гейт `pq_link.rs`: DoS-guard отверг фрагмент.
+/// Gate of `pq_link.rs`: the DoS guard rejected a fragment.
 ///
-/// Два одинаковых фрагмента, а не пять разных: cap на источник — число, и
-/// рука, построенная на нём, следовала бы за значением константы. Dedup от
-/// чисел не зависит вовсе.
+/// Two identical fragments, not five different ones: the per-source cap is a number, and
+/// an arm built on it would follow the constant's value. Dedup does not depend on
+/// numbers at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preauth_guard_rejection_is_counted() {
     let d = gate_delta(
@@ -306,12 +307,12 @@ async fn preauth_guard_rejection_is_counted() {
     );
 }
 
-/// Гейт `relay.rs`: `hops >= MAX_HOPS`, релей не состоялся.
+/// Gate of `relay.rs`: `hops >= MAX_HOPS`, the relay did not happen.
 ///
-/// Тот же пакет проходит и адресный гейт приёмника — он и вправду не нам, —
-/// поэтому дельта названа парой, а не одним числом: счёт сходится без
-/// остатка. Рука требует `transport.mode = On`: при `Off` релей не зовётся
-/// вовсе, и это соседний контроль ниже.
+/// The same packet also passes the receiver's address gate — it is indeed not ours —
+/// so the delta is named as a pair, not as a single number: the count adds up without a
+/// remainder. The arm requires `transport.mode = On`: with `Off` the relay is not called
+/// at all, and that is the neighbouring control below.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn relay_hop_limit_is_counted() {
     let d = gate_delta(TransportMode::On, vec![data_to_stranger(128)]).await;
@@ -323,9 +324,9 @@ async fn relay_hop_limit_is_counted() {
     );
     assert_eq!((d.no_live_link, d.preauth_guard), (0, 0));
 
-    // Контрфакт: тот же пакет при выключенном релее. Гейт релея не
-    // исполняется вовсе, адресный — исполняется по-прежнему. Он и различает
-    // «счётчик считает hop-гейт» от «счётчик считает всякий Data-пакет».
+    // Counterfactual: the same packet with the relay turned off. The relay gate is not
+    // executed at all, the address gate is still executed. This is what distinguishes
+    // "the counter counts the hop gate" from "the counter counts every Data packet".
     let off = gate_delta(TransportMode::Off, vec![data_to_stranger(128)]).await;
     println!("relay_hop_limit (mode=Off, контрфакт): {off:?}");
     assert_eq!(

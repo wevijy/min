@@ -1,66 +1,66 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR` — прибор к `UNCONFIRMED`,
-//! ПЕРЕВЁРНУТЫЙ после лечения (волна 4, рука N, RESTORE-MARKER-UNLINKABLE).
+//! `RESTORE-MARKER-BROADCASTS-MLS-EPOCH-IN-CLEAR` — instrument for `UNCONFIRMED`,
+//! FLIPPED after the fix (wave 4, arm N, RESTORE-MARKER-UNLINKABLE).
 //!
-//! Рука C подала этот файл с ярлыком «провод не снимался»: тест на
-//! `LinkRequest::to_bytes`, ищущий байты маркера в кадре как есть, без
-//! знания раскладки (пассивный наблюдатель). Функция `find` и общая форма
-//! прибора сохранены НЕТРОНУТЫМИ — меняются только утверждения, которые он
-//! проверяет, потому что лечение поменяло формат провода
-//! (`min-packet/src/link.rs`: `RestoreMarker` теперь `{epoch, salt,
+//! Arm C submitted this file labelled "wire not captured": a test on
+//! `LinkRequest::to_bytes`, searching the frame for the marker bytes as is, without
+//! knowledge of the layout (a passive observer). The `find` function and the general form
+//! of the instrument are kept UNTOUCHED — only the assertions it
+//! checks change, because the fix changed the wire format
+//! (`min-packet/src/link.rs`: `RestoreMarker` now `{epoch, salt,
 //! blinded}`, `RESTORE_MARKER_LEN` 24 → 40).
 //!
-//! **До правки этого файла** (цитата реального падения, ветка ещё не
-//! закоммичена; дерево этой правки — рука N, `RESTORE-MARKER-UNLINKABLE`;
-//! лог `test_zone.log:1373-1400`):
+//! **Before editing this file** (a quote from a real failure, branch not yet
+//! committed; this fix's tree — arm N, `RESTORE-MARKER-UNLINKABLE`;
+//! log `test_zone.log:1373-1400`):
 //! ```text
 //! test the_marker_is_readable_in_the_frame_without_any_key ... FAILED
 //! test two_reconnects_of_the_same_pair_carry_the_same_twentyfour_bytes ... FAILED
 //! thread 'the_marker_is_readable_in_the_frame_without_any_key' panicked at
 //!   .../restore_marker_on_the_wire.rs:69:35:
-//!   ПОСЫЛКА ОПРОВЕРГНУТА: 24 байта маркера в кадре не найдены — значит
-//!   что-то их прикрывает
+//!   PREMISE REFUTED: the 24 marker bytes are not found in the frame — so
+//!   something covers them
 //! thread 'two_reconnects_of_the_same_pair_carry_the_same_twentyfour_bytes'
-//!   panicked at .../restore_marker_on_the_wire.rs:126:34: маркер в первом кадре
+//!   panicked at .../restore_marker_on_the_wire.rs:126:34: marker in the first frame
 //! test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
 //! ```
-//! Это не регрессия лечения: старые тесты искали 24-байтный
-//! `epoch‖fingerprint` как непрерывную последовательность — после лечения
-//! такой последовательности в кадре нет по построению (между `epoch` и
-//! `blinded` теперь лежит 16 байт `salt`, а `blinded ≠ fingerprint`).
+//! Not a regression of the fix: the old tests searched for the 24-byte
+//! `epoch‖fingerprint` as one contiguous sequence — after the fix no such sequence
+//! is in the frame by construction (16 bytes of `salt` now lie between `epoch` and
+//! `blinded`, and `blinded ≠ fingerprint`).
 //!
-//! **Независимая пара до/после для самого коррелятора** (другой прибор,
-//! та же посылка): `link_restore_marker_unlinkable.rs::
-//! restore_marker_wire_bytes_differ_across_reconnects` — до лечения
-//! `MARKER_RECONNECTS=8 MARKER_COLLISIONS_WITH_FIRST=7` (7 из 7 повторных
-//! реконнектов совпадали с первым байт-в-байт по полю маркера, exit 101),
-//! после — 0 из 7.
+//! **Independent before/after pair for the correlator itself** (another instrument,
+//! same premise): `link_restore_marker_unlinkable.rs::
+//! restore_marker_wire_bytes_differ_across_reconnects` — before the fix
+//! `MARKER_RECONNECTS=8 MARKER_COLLISIONS_WITH_FIRST=7` (7 of 7 repeat reconnects matched the
+//! first byte-for-byte in the marker field, exit 101),
+//! after — 0 of 7.
 //!
-//! Оба исхода прочитаны ДО перезаписи:
-//! · 16 байт `fingerprint` в кадре не находятся ⇒ лечение снимает
-//!   коррелятор (зелёно);
-//! · находятся ⇒ лечение не сработало, несмотря на зелёный `cargo check`
-//!   (посылка ОПРОВЕРГНУТА, конкретно для этого прибора).
+//! Both outcomes were read BEFORE the rewrite:
+//! · the 16 `fingerprint` bytes are not found in the frame ⇒ the fix removes the correlator
+//!   (green);
+//! · they are found ⇒ the fix did not work, despite a green `cargo check`
+//!   (premise REFUTED, specifically for this instrument).
 //!
-//! Рука ничего не чинит в коде: лечение уже применено в `min-packet/src/
-//! link.rs` и `min-node/src/link_initiator.rs`. Здесь переворачивается
-//! утверждение прибора на новый формат провода.
+//! The arm fixes nothing in code: the fix is already applied in `min-packet/src/
+//! link.rs` and `min-node/src/link_initiator.rs`. Here the instrument's assertion is flipped
+//! to the new wire format.
 
 use min_identity::PrivateIdentity;
 use min_node::link_initiator::build_restore_link_request;
 use min_packet::link::{RestoreMarker, RESTORE_MARKER_LEN};
 use min_ratchet::{Identity, Session, StateFingerprint};
 
-/// Найти подпоследовательность. Прибор пассивного наблюдателя: он НЕ знает
-/// раскладки кадра и ищет байты как есть.
+/// Find a subsequence. A passive observer's instrument: it does NOT know
+/// the frame layout and searches for the bytes as they are.
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Сколько раз игла встречается в кадре. Нужна не для ассертов, а как
-/// **справка об исполнении локатора**: 8 байт малого epoch'а — это семь нулей
-/// и байт, и такая последовательность попадается в кадре не единожды.
+/// How many times the needle occurs in the frame. Needed not for the asserts but as a
+/// **sanity check of the locator**: the 8 bytes of a small epoch are seven zeros
+/// and a byte, and such a sequence occurs in the frame more than once.
 fn occurrences(haystack: &[u8], needle: &[u8]) -> usize {
     haystack
         .windows(needle.len())
@@ -68,10 +68,10 @@ fn occurrences(haystack: &[u8], needle: &[u8]) -> usize {
         .count()
 }
 
-/// Уложенные 40 байт маркера ровно так, как их кладёт `RestoreMarker::pack`
-/// (`pack` приватна, поэтому раскладка повторена здесь — и это осознанно:
-/// тест обязан знать раскладку провода независимо от реализации, иначе он
-/// проверял бы реализацию самой собой).
+/// The 40 marker bytes laid out exactly as `RestoreMarker::pack` lays them
+/// (`pack` is private, so the layout is repeated here — deliberately:
+/// the test must know the wire layout independently of the implementation, otherwise it
+/// would verify the implementation against itself).
 fn packed_marker(m: &RestoreMarker) -> Vec<u8> {
     let mut v = m.epoch.to_be_bytes().to_vec();
     v.extend_from_slice(&m.salt);
@@ -80,16 +80,16 @@ fn packed_marker(m: &RestoreMarker) -> Vec<u8> {
     v
 }
 
-/// Найти маркер в кадре **по всем 40 байтам**, а не по одному открытому полю.
+/// Find the marker in the frame by **all 40 bytes**, not by a single open field.
 ///
-/// ⚠️ Локатор по 8 байтам epoch'а (первая редакция переворота) различителем
-/// НЕ является: `find` отдаёт первое вхождение, а `00 00 00 00 00 00 00 01`
-/// встречается в кадре и вне маркера. При промахе локатора оба ассерта
-/// перевёрнутых тестов становятся тавтологиями — `epoch_read == fp.epoch`
-/// истинен по построению иглы, а «маркеры различаются» истинно всегда,
-/// потому что на случайном смещении лежат эфемерные ключи. Здесь игла
-/// содержит `salt` (16 случайных байт), то есть попадание доказано
-/// содержимым, а не надеждой.
+/// ⚠️ A locator on the 8 epoch bytes (the first draft of the flip) is NOT a discriminator:
+/// `find` returns the first occurrence, and `00 00 00 00 00 00 00 01` also
+/// occurs in the frame outside the marker. On a locator miss both assertions of the
+/// flipped tests become tautologies: `epoch_read == fp.epoch` holds by construction
+/// of the needle, and "markers differ" is always true,
+/// since random offsets hold ephemeral keys. Here the needle
+/// contains `salt` (16 random bytes), so a hit is proven
+/// by its contents, not by hope.
 fn locate_marker(wire: &[u8], m: &RestoreMarker) -> usize {
     let needle = packed_marker(m);
     find(wire, &needle).expect(
@@ -98,8 +98,8 @@ fn locate_marker(wire: &[u8], m: &RestoreMarker) -> usize {
     )
 }
 
-/// Настоящий MLS-state, а не выдуманный отпечаток: реконнект читает ровно
-/// такой снимок (`node.rs:8686` — `Session::from_snapshot(&row.blob)
+/// Real MLS state, not an invented fingerprint: the reconnect reads exactly
+/// such a snapshot (`node.rs:8686` — `Session::from_snapshot(&row.blob)
 /// .state_fingerprint()`).
 fn real_fingerprint_twice() -> (StateFingerprint, StateFingerprint, Vec<u8>) {
     let alice = PrivateIdentity::generate();
@@ -110,7 +110,7 @@ fn real_fingerprint_twice() -> (StateFingerprint, StateFingerprint, Vec<u8>) {
     let mut session = Session::create_group(alice_id).expect("create_group");
     session.add_member(&bob_kp).expect("add_member");
     let blob = session.snapshot().expect("snapshot");
-    // Два реконнекта подряд читают ОДИН И ТОТ ЖЕ снимок из store.
+    // Two reconnects in a row read ONE AND THE SAME snapshot from the store.
     let a = Session::from_snapshot(&blob)
         .expect("restore 1")
         .state_fingerprint();
@@ -120,17 +120,17 @@ fn real_fingerprint_twice() -> (StateFingerprint, StateFingerprint, Vec<u8>) {
     (a, b, blob)
 }
 
-/// Пункт 4 схемы лечения: `epoch` остаётся в открытом виде НАМЕРЕННО (это
-/// ведущая колонка индекса `mls_state` — принятая утечка «счётчика
-/// активности»). Половина посылки, которая и правда была багом —
-/// `fingerprint` читался как есть, без ключа, — перевёрнута: сырых 16 байт
-/// отпечатка в кадре больше нет, вместо них `blinded =
+/// Point 4 of the fix scheme: `epoch` stays in the open ON PURPOSE (this is the
+/// leading column of the `mls_state` index — the accepted leak of an "activity counter").
+/// The half of the premise that was really a bug —
+/// `fingerprint` was read as-is, without a key — is flipped: the raw 16 bytes
+/// of the fingerprint are no longer in the frame; in their place `blinded =
 /// SHA-256(fingerprint‖salt)[:16]`.
 ///
-/// Обе половины утверждаются РАЗДЕЛЬНО намеренно: единый ассерт вида
-/// «маркер целиком не находится» стал бы зелёным и от одной только смены
-/// длины (24→40), без всякого блиндирования — это не доказывало бы, что
-/// отпечаток прикрыт, только что что-то изменилось в размере.
+/// Both halves are asserted SEPARATELY on purpose: a single assert of the form
+/// "the whole marker is not found" would turn green from the length change alone
+/// (24→40), with no blinding at all — that would not prove the fingerprint is covered,
+/// only that something changed in size.
 #[test]
 fn epoch_stays_in_clear_but_fingerprint_no_longer_does() {
     let (fp, _, _) = real_fingerprint_twice();
@@ -173,14 +173,14 @@ fn epoch_stays_in_clear_but_fingerprint_no_longer_does() {
     );
 }
 
-/// Коррелятор снят: та же пара, тот же MLS-снимок, два реконнекта подряд —
-/// все `RESTORE_MARKER_LEN` (40) байт маркера теперь РАЗНЫЕ, потому что
-/// `salt` свежий на каждый вызов и `blinded` от него зависит.
+/// Correlator removed: the same pair, the same MLS snapshot, two reconnects in a row —
+/// all `RESTORE_MARKER_LEN` (40) marker bytes are now DIFFERENT, because
+/// `salt` is fresh on every call and `blinded` depends on it.
 ///
-/// Контроль эфемерности (`differing > 32`, как и в неперевёрнутой версии)
-/// сохранён: он отвечает за то, что рука мерит именно маркер на фоне
-/// сменившихся эфемерных ключей, а не сравнивает два случайно одинаковых
-/// кадра.
+/// The ephemerality control (`differing > 32`, as in the unflipped version) is
+/// kept: it ensures the arm measures the marker on a background of changed
+/// ephemeral keys, not two frames that accidentally match.
+/// (the two frames are compared as a whole).
 #[test]
 fn two_reconnects_of_the_same_pair_no_longer_share_marker_bytes() {
     let (fp_a, fp_b, _blob) = real_fingerprint_twice();
@@ -207,19 +207,19 @@ fn two_reconnects_of_the_same_pair_no_longer_share_marker_bytes() {
     let w1 = lr1.to_bytes();
     let w2 = lr2.to_bytes();
 
-    // Локатор — по всем 40 байтам маркера, взятым из самой структуры
-    // построенного LR. По одному открытому `epoch` искать нельзя: промах
-    // локатора уводит чтение на эфемерные ключи, которые различаются
-    // ВСЕГДА, и тест позеленел бы на невылеченном коде.
+    // Locator — over all 40 marker bytes, taken from the structure of the
+    // built LR itself. Searching by the open `epoch` alone is impossible: a locator miss
+    // sends the read to ephemeral keys, which ALWAYS differ, and the test would turn green on
+    // unfixed code.
     let at1 = locate_marker(&w1, &m1);
     let at2 = locate_marker(&w2, &m2);
 
     let marker1 = &w1[at1..at1 + RESTORE_MARKER_LEN];
     let marker2 = &w2[at2..at2 + RESTORE_MARKER_LEN];
 
-    // Считаем расхождение ИМЕННО вне маркера: иначе число включает сам
-    // маркер и превышает знаменатель, как это и печаталось до правки
-    // («95 из 94»).
+    // Count the difference strictly OUTSIDE the marker: otherwise the number includes the
+    // marker itself and exceeds the denominator, as was printed before the rewrite
+    // ("95 of 94").
     let outside = |i: usize| !(at1..at1 + RESTORE_MARKER_LEN).contains(&i);
     let differing = w1
         .iter()
@@ -249,35 +249,35 @@ fn two_reconnects_of_the_same_pair_no_longer_share_marker_bytes() {
     );
 }
 
-/// **Прибор к утверждению «локатор по 8 байтам epoch'а ненадёжен».**
+/// **Instrument for the claim "a locator by the 8 bytes of epoch is unreliable".**
 ///
-/// Утверждение о поведении кода, добытое рассуждением, обязано назвать
-/// прибор — вот он. Строим N кадров и считаем, у скольких игла `epoch`
-/// встречается не единожды. Оба исхода прочитаны заранее:
-/// · доля > 0 ⇒ наивный локатор промахивается на живых данных, и переход на
-///   поиск по всем 40 байтам обязателен;
-/// · доля = 0 ⇒ на epoch = 1 и текущей длине кадра столкновений не
-///   случается, то есть опасность пока теоретическая. Локатор по маркеру
-///   всё равно остаётся — он не полагается на удачу, — но заявлять
-///   «наивный не работает» после такого замера нельзя.
+/// A claim about code behaviour derived by reasoning must name
+/// the instrument — here it is. We build N frames and count how many of them have the `epoch`
+/// needle occurring more than once. Both outcomes are read in advance:
+/// · a fraction > 0 ⇒ the naive locator misses on live data, and switching to
+///   search by all 40 bytes is mandatory;
+/// · a fraction = 0 ⇒ at epoch = 1 and the current frame length no collisions
+///   occur, i.e. the danger is so far theoretical. The locator on the marker
+///   stays anyway — it does not rely on luck — but claiming
+///   "the naive one does not work" after such a measurement is not allowed.
 ///
-/// Границу называю сразу: замер сделан на ОДНОМ значении epoch (то, что
-/// даёт свежесозданная MLS-группа). У большого epoch'а старших нулей
-/// меньше, и вероятность столкновения только падает; опасен как раз малый
-/// epoch, и он здесь и меряется.
+/// The limit I name at once: the measurement was made on ONE epoch value (what a
+/// freshly created MLS group yields). A large epoch has fewer leading zeros, and the
+/// probability of collision only drops; the small epoch is exactly the dangerous one, and
+/// that is what is measured here.
 ///
-/// **Результат замера (2026-09-01): 0 из 512 кадров, максимум вхождений 1.**
-/// То есть исходное предсказание «наивный локатор промахивается» на этой
-/// сцене НЕ подтвердилось: при epoch = 1 и кадре 134 Б столкновений не
-/// случается. Предсказание было рассуждением, замер его снял — и записано
-/// это здесь, а не выкинуто, потому что иначе следующая рука повторит
-/// рассуждение с тем же результатом.
+/// **Measurement result (2026-09-01): 0 of 512 frames, maximum occurrences 1.**
+/// So the original prediction "the naive locator misses" was NOT confirmed on this
+/// scene: at epoch = 1 and a 134 B frame no collisions occur. The prediction was reasoning;
+/// the measurement retired it — and it is recorded here, not discarded, because otherwise the
+/// next arm would repeat the
+/// reasoning with the same outcome.
 ///
-/// Локатор по всем 40 байтам всё равно остаётся, и причина у него теперь
-/// другая, не вероятностная: он **доказывает попадание содержимым** (в игле
-/// лежат 16 случайных байт `salt` из самой структуры), тогда как локатор по
-/// игле-epoch'у делает ассерт `epoch_read == fp.epoch` тавтологией — он
-/// читает ровно те байты, по которым искал, на любом найденном смещении.
+/// The locator on all 40 bytes remains anyway, and its reason is now
+/// different, not probabilistic: it **proves the hit by content** (the needle holds the
+/// 16 random `salt` bytes of the structure itself), whereas the locator on the epoch needle
+/// makes the assertion `epoch_read == fp.epoch` a tautology — it reads exactly the bytes
+/// it searched by, at any found offset.
 #[test]
 fn epoch_needle_uniqueness_is_not_guaranteed() {
     let (fp, _, _) = real_fingerprint_twice();
@@ -314,13 +314,13 @@ fn epoch_needle_uniqueness_is_not_guaranteed() {
     );
 }
 
-/// Контроль, без которого предыдущие руки не значили бы ничего: обычный LR
-/// той же пары такого повторяющегося куска не несёт. Не тронут: перепрогнан
-/// отдельно (`--nocapture`) и подтверждён числом — `longest_shared = 27`
-/// байт для LR=94 B, с запасом ниже `RESTORE_MARKER_LEN` (40) и выше
-/// нижнего порога (17); порог `< 40` не привязан к новой длине маркера
-/// случайно — совпадение с `RESTORE_MARKER_LEN` в исходном коде руки C было
-/// коинциденцией, а не завязкой.
+/// A control without which the earlier arms would mean nothing: an ordinary LR
+/// of the same pair carries no such repeating piece. Untouched: re-run separately
+/// (`--nocapture`) and confirmed by the number — `longest_shared = 27`
+/// bytes for LR=94 B, with margin below `RESTORE_MARKER_LEN` (40) and above the
+/// lower threshold (17); the `< 40` threshold is not tied to the new marker length by
+/// chance — the match with `RESTORE_MARKER_LEN` in arm C's original code was a
+/// coincidence, not a dependency.
 #[test]
 fn a_vanilla_link_request_carries_no_such_repeating_run() {
     use min_node::link_initiator::build_direct_link_request;
@@ -332,9 +332,9 @@ fn a_vanilla_link_request_carries_no_such_repeating_run() {
         .lr
         .to_bytes();
 
-    // Самый длинный общий кусок, который повторился бы у двух vanilla-LR.
-    // Заголовок и адрес назначения общие по построению — их и ищем как
-    // положительный контроль работоспособности прибора.
+    // The longest shared chunk that would repeat between two vanilla LRs.
+    // The header and destination address are shared by construction — we look for them
+    // as a positive control of the instrument's working order.
     let mut longest_shared = 0usize;
     let mut run = 0usize;
     for (a, b) in w1.iter().zip(w2.iter()) {

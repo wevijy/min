@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F12 wire-codec golden: byte-exact round-trip
-//! `min:mls_welcome` поверх **РЕАЛЬНОГО MLS Welcome** через
+//! `min:mls_welcome` over **a REAL MLS Welcome** through
 //! `Session::add_member()`. Mirror commit_lxmf_golden / welcome_relay_golden
-//! pattern, но для прямого Welcome-to-newcomer wire-key (14-й min-key).
+//! pattern, but for the direct Welcome-to-newcomer wire-key (min-key no. 14).
 //!
-//! Plan-canon F12 line 140: "Golden-test для wire-форматов LXMF
-//! (`min:mls_welcome` / `min:mls_commit` / `min:mls_app_msg`)". Этот файл
-//! закрывает Welcome-часть; commit и app_msg уже в их golden-файлах.
+//! Plan-canon F12 line 140: "Golden test for the LXMF wire formats
+//! (`min:mls_welcome` / `min:mls_commit` / `min:mls_app_msg`)". This file
+//! covers the Welcome part; commit and app_msg are already in their golden files.
 
 use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
@@ -20,8 +20,8 @@ fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
 }
 
 fn make_welcome_for_bob() -> (PrivateIdentity, [u8; ADDRESS_LEN], Vec<u8>) {
-    // Alice создаёт группу{Bob}; после handle_kp_response получаем реальный
-    // Welcome-bytes для Bob под ciphersuite
+    // Alice creates the group {Bob}; after handle_kp_response we get the real
+    // Welcome bytes for Bob under the ciphersuite
     // MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
@@ -49,9 +49,9 @@ fn make_welcome_for_bob() -> (PrivateIdentity, [u8; ADDRESS_LEN], Vec<u8>) {
 fn welcome_roundtrip_with_real_welcome_bytes() {
     let (alice, bob_dest, welcome_bytes) = make_welcome_for_bob();
 
-    // Cap-check: реальный Welcome ~1.5-2.5KB должен поместиться в
-    // MAX_WELCOME_BYTES (8KB). Защита от регрессии при upgrade OpenMLS /
-    // extensions раздувающих Welcome framing.
+    // Cap check: a real Welcome of ~1.5-2.5KB must fit into
+    // MAX_WELCOME_BYTES (8KB). Guards against a regression on an OpenMLS upgrade /
+    // extensions that inflate the Welcome framing.
     assert!(
         !welcome_bytes.is_empty() && (welcome_bytes.len() as u64) <= MAX_WELCOME_BYTES,
         "real MLS Welcome ({} байт) должно поместиться в cap ({})",
@@ -59,12 +59,12 @@ fn welcome_roundtrip_with_real_welcome_bytes() {
         MAX_WELCOME_BYTES,
     );
 
-    // Wire round-trip (Alice → Bob): codec не повреждает welcome_bytes.
+    // Wire round-trip (Alice → Bob): the codec does not corrupt welcome_bytes.
     let wire = build_mls_welcome(&alice, bob_dest, 42.0, &welcome_bytes).expect("fits the cap");
     let parsed = parse(&wire).expect("parse welcome");
     verify(&parsed, &alice.public(), &wire).expect("alice sig verifies");
 
-    // Plaintext-поля пустые (welcome едет в fields[0xFD], не в content).
+    // The plaintext fields are empty (the welcome travels in fields[0xFD], not in content).
     assert!(parsed.title.is_empty(), "title пусто");
     assert!(parsed.content.is_empty(), "content пусто");
     assert!(!parsed.kp_request);
@@ -79,14 +79,14 @@ fn welcome_roundtrip_with_real_welcome_bytes() {
 
 #[test]
 fn welcome_signed_part_covers_field() {
-    // Tamper-detection: меняем bit в welcome_bytes уже на wire'е →
-    // verify должен упасть (signed_part покрывает min:mls_welcome payload).
+    // Tamper detection: we flip a bit in welcome_bytes already on the wire →
+    // verify must fail (signed_part covers the min:mls_welcome payload).
     let (alice, bob_dest, welcome_bytes) = make_welcome_for_bob();
     let mut wire = build_mls_welcome(&alice, bob_dest, 42.0, &welcome_bytes).expect("fits the cap");
-    // XOR последний байт wire — он гарантированно внутри welcome-bytes
-    // (последний min-key в meta-map, payload в конце буфера до signature).
-    // signature идёт перед payload (HEADER → signature → payload), так что
-    // последний байт = последний байт payload = заведомо внутри min:mls_welcome.
+    // XOR the last wire byte — it is guaranteed to be inside the welcome bytes
+    // (the last min-key in the meta map, payload at the end of the buffer before the signature).
+    // the signature comes before the payload (HEADER → signature → payload), so
+    // the last byte = the last byte of the payload = certainly inside min:mls_welcome.
     let last_idx = wire.len() - 1;
     wire[last_idx] ^= 0x01;
     let parsed = parse(&wire).expect("parse не падает (forward-compat)");
@@ -96,8 +96,8 @@ fn welcome_signed_part_covers_field() {
     );
 }
 
-/// Зеркало `commit_oversized_is_refused_with_its_numbers`
-/// (`GROUP-SIZE-CEILING-IS-SILENT`): тот же переворот требования.
+/// Mirror of `commit_oversized_is_refused_with_its_numbers`
+/// (`GROUP-SIZE-CEILING-IS-SILENT`): the same inversion of the requirement.
 #[test]
 fn welcome_oversized_is_refused_with_its_numbers() {
     let me = PrivateIdentity::generate();
@@ -115,8 +115,8 @@ fn welcome_oversized_is_refused_with_its_numbers() {
 
 #[test]
 fn builds_without_welcome_remain_byte_identical() {
-    // Regression: builders без mls_welcome остаются byte-identical — wire
-    // НЕ должен содержать ключ если поле не запрошено (forward-compat).
+    // Regression: builders without mls_welcome stay byte-identical — the wire
+    // must NOT contain the key if the field was not requested (forward-compat).
     let alice = PrivateIdentity::generate();
     let bob_dest = lxmf_dest(&PrivateIdentity::generate());
     let wire = build(&alice, bob_dest, 1.0, b"hello");

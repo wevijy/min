@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Шаг 4.5 Phase 3 Slice 2 + **PQ-BODY-1 P1b fail-closed граница**.
+//! Step 4.5 Phase 3 Slice 2 + **PQ-BODY-1 P1b fail-closed boundary**.
 //!
-//! ДО P1b: client-side NoPath для 1-1 → propagation fallback (X25519-envelope
-//! к propagation-ноде для store-forward). ПОСЛЕ флипа дефолта тело 1-1 больше
-//! НЕ уходит opportunistic/propagation'ом (X25519 = harvest-now, red-line
-//! PQ-BODY-1): 1-1 роутится через secure-MLS, а offline-получатель (нет path)
-//! ⇒ secure-Link не встаёт ⇒ **fail-closed** (сообщение висит в очереди на
-//! establish, НЕ пишется propagation-envelope). Propagation-store-forward для
-//! secure 1-1 = carry (нужен PQ-SINGLE-envelope, P3). Здесь гейтим, что даже
-//! при СКОНФИГУРИРОВАННОЙ propagation-ноде тело 1-1 НЕ утекает X25519-envelope'ом.
+//! BEFORE P1b: client-side NoPath for 1-1 → propagation fallback (X25519 envelope
+//! to the propagation node for store-and-forward). AFTER the default flip a 1-1 body no longer
+//! leaves via opportunistic/propagation (X25519 = harvest-now, red-line
+//! PQ-BODY-1): 1-1 is routed via secure MLS, and an offline recipient (no path)
+//! ⇒ the secure Link does not come up ⇒ **fail-closed** (the message waits in the queue for
+//! establishment, and NO propagation envelope is written). Propagation store-and-forward for
+//! secure 1-1 = carry (needs a PQ-SINGLE envelope, P3). Here we gate that, even with a
+//! CONFIGURED propagation node, the 1-1 body does NOT leak in an X25519 envelope.
 
 use std::time::Duration;
 
@@ -64,19 +64,19 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
     config.pathfinder.retries = 0;
     config.propagation.node_dest_hex = Some(hex::encode(node_prop.hash));
 
-    // C-S2 SEC-3: bob_pub известен sender'у через persistent `known_dest`
-    // (закэшированный announce из прошлой сессии), НО без active path
-    // (path_table пуст, GC после offline). Sender lookup в node.rs пробует
-    // path_table → миссит → fallback'ит на store.known_dest.
+    // C-S2 SEC-3: bob_pub is known to the sender via the persistent `known_dest`
+    // (a cached announce from a previous session), BUT without an active path
+    // (path_table empty, GC'd after offline). The sender lookup in node.rs tries
+    // path_table → misses → falls back to store.known_dest.
     let store = Store::open(&db, None).unwrap();
-    // last_seen_ms старше DEFAULT_PATH_TTL (7 дней) — warm_up_path_table
-    // НЕ загрузит этот entry в active path_table (stale), но `recipient_pub`-
-    // lookup в node.rs read'нет напрямую из persistent known_dest.
+    // last_seen_ms older than DEFAULT_PATH_TTL (7 days) — warm_up_path_table
+    // will NOT load this entry into the active path_table (stale), but the `recipient_pub`-
+    // lookup in node.rs reads it directly from the persistent known_dest.
     store
         .known_dest_upsert(&min_store::known_dest::KnownDest {
             dest_hash: bob_lxmf.hash,
-            // S8c: known_dest.identity_pub персистится как hybrid (2016B);
-            // recipient_pub-lookup читает его через from_hybrid_bytes.
+            // S8c: known_dest.identity_pub is persisted as hybrid (2016 B);
+            // the recipient_pub lookup reads it via from_hybrid_bytes.
             identity_pub: bob.public_hybrid_bytes(),
             next_hop: None,
             hops: 0,
@@ -93,7 +93,7 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
         identity_name: "client".to_string(),
         me: client,
         my_lxmf_dest: client_lxmf,
-        my_propagation_dest: None, // клиент НЕ нода
+        my_propagation_dest: None, // the client is NOT a node
         store,
         seconds: 0,
         config,
@@ -103,8 +103,8 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
     };
     let join = tokio::spawn(async move { node_loop(MemTransport { rx: tr_rx }, ctx).await });
 
-    // Нода анонсит свой lxmf.propagation-dest → клиентский path_table узнаёт
-    // её pubkey (предусловие fallback'а).
+    // The node announces its own lxmf.propagation dest → the client's path_table learns
+    // its pubkey (the fallback precondition).
     let node_ann = build_self_announce(&node, b"node", &node_prop, min_node::Clock::real());
     tr_tx
         .send(TransportEvent::Packet {
@@ -113,12 +113,12 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
         })
         .await
         .unwrap();
-    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3, но снятие
-    // считает ассерт раньше обработки announce — зелень на скорости машины.
+    // `TEST-SLEEP-W2` (measured 2026-08-10): without it 3 of 3, but the removal
+    // counts the assert before the announce is processed — green at machine speed.
     tokio::time::sleep(Duration::from_millis(150)).await;
 
-    // Отправляем bob'у — он НИКОГДА не анонсился в этой сессии (только
-    // persistent known_dest хранит его pubkey) → pathfinder MISS → exhaust.
+    // Send to bob — it NEVER announced in this session (only the
+    // persistent known_dest holds its pubkey) → pathfinder MISS → exhaust.
     let send_id = "client-1".to_string();
     cmd_tx
         .send(NodeCommand::SendLxmf {
@@ -136,9 +136,9 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
         .await
         .unwrap();
 
-    // P1b fail-closed: НЕ должно быть propagation-Sending. Ожидаем Queued
-    // (сообщение принято secure-роутингом в очередь на establish); НЕ Sending,
-    // НЕ Delivered — иначе тело 1-1 утекло бы opportunistic/propagation'ом.
+    // P1b fail-closed: there must be NO propagation Sending. We expect Queued
+    // (the message was accepted by secure routing into the establish queue); NOT Sending,
+    // NOT Delivered — otherwise the 1-1 body would leak via opportunistic/propagation.
     let mut saw_queued = false;
     for _ in 0..6 {
         let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(1), ev_rx.recv()).await else {
@@ -170,10 +170,10 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
 
-    // FAIL-CLOSED ГАРАНТИЯ: несмотря на СКОНФИГУРИРОВАННУЮ propagation-ноду,
-    // outbox-строка НЕ содержит X25519 propagation-envelope — payload ПУСТ
-    // (P1b persist: тело secure держится in-memory до establish, на wire
-    // ничего не ушло). Раньше здесь был DataPacket{dest=node_prop}.
+    // FAIL-CLOSED GUARANTEE: despite the CONFIGURED propagation node, the
+    // outbox row does NOT contain an X25519 propagation envelope — the payload is EMPTY
+    // (P1b persist: the secure body is held in memory until establish; nothing
+    // went out on the wire). Previously this was DataPacket{dest=node_prop}.
     let s2 = Store::open(&db, None).unwrap();
     let rows = s2.outbox_list(100).unwrap();
     let row = rows
@@ -195,10 +195,10 @@ async fn nopath_1to1_fail_closed_no_propagation_leak() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nopath_1to1_no_node_fail_closed_no_leak() {
-    // P1b: нет node_dest_hex, нет path → тело 1-1 fail-closed'ится (Queued в
-    // очередь на secure-establish, НЕ propagation, НЕ opportunistic). Раньше
-    // здесь был Failed{NoPath}; теперь fail-closed = Queued + пустой outbox
-    // (регрессия-страховка: тело 1-1 НЕ утекает на wire без секьюрной сессии).
+    // P1b: no node_dest_hex, no path → the 1-1 body is fail-closed (Queued in the queue for
+    // secure establish, NOT propagation, NOT opportunistic). Previously
+    // this was Failed{NoPath}; now fail-closed = Queued + empty outbox
+    // (regression insurance: the 1-1 body does NOT leak onto the wire without a secure session).
     let dir = std::env::temp_dir().join(format!(
         "min-prop-client-nofb-{}-{}",
         std::process::id(),
@@ -217,7 +217,7 @@ async fn nopath_1to1_no_node_fail_closed_no_leak() {
     config.pathfinder.retry_grace_secs = 0;
     config.pathfinder.retry_jitter_ms = 0;
     config.pathfinder.retries = 0;
-    // node_dest_hex НЕ задан.
+    // node_dest_hex is NOT set.
 
     let store = Store::open(&db, None).unwrap();
     let cancel = CancellationToken::new();
@@ -256,9 +256,9 @@ async fn nopath_1to1_no_node_fail_closed_no_leak() {
         .await
         .unwrap();
 
-    // P1b fail-closed: тело 1-1 принято в очередь (Queued), НЕ утекло на wire
-    // (никакого Sending/Delivered — нет secure-сессии, нет opportunistic-
-    // fallback). Eventual Failed (establish-timeout) — отдельный TTL-механизм.
+    // P1b fail-closed: the 1-1 body was accepted into the queue (Queued), did NOT leak to the wire
+    // (no Sending/Delivered — there is no secure session, no opportunistic
+    // fallback). Eventual Failed (establish timeout) is a separate TTL mechanism.
     let mut saw_queued = false;
     for _ in 0..6 {
         let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(1), ev_rx.recv()).await else {
@@ -289,8 +289,8 @@ async fn nopath_1to1_no_node_fail_closed_no_leak() {
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
 
-    // Outbox-строка пуста (тело secure держится in-memory до establish; на wire
-    // ничего не ушло) — fail-closed для тела 1-1 без секьюрной сессии.
+    // Outbox row is empty (the secure body is held in memory until establish; nothing went
+    // onto the wire) — fail-closed for the 1-1 body without a secure session.
     let s2 = Store::open(&db, None).unwrap();
     let row = s2
         .outbox_list(100)

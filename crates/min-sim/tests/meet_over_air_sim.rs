@@ -1,56 +1,57 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SIM-MEET-OVER-AIR`: **знакомство по эфиру, потом адресат ушёл в офлайн** —
-//! и её контрфакты.
+//! `SIM-MEET-OVER-AIR`: **acquaintance over the air, then the addressee went offline** —
+//! and its counterfactuals.
 //!
-//! Чего не хватало. `propagation_offline` (`PKT-F9b`) меряет офлайн-плечо, но
-//! знакомство там ПРЕДУСТАНОВЛЕНО через `known_peers`, поэтому подтяжек в ней
-//! нет вовсе (`pq_pull_bound = 0`). Значит деление PQ-бандла на части А/Б
-//! (`SIM-FIND-13-S4`) офлайн-плечом не исполнялось ни разу, и утверждение
-//! «деление офлайн-путь не сломало» держалось на одном 2-узловом тесте.
+//! What was missing. `propagation_offline` (`PKT-F9b`) measures the offline leg, but
+//! there the acquaintance is PRE-ESTABLISHED through `known_peers`, so there are no pulls in it
+//! at all (`pq_pull_bound = 0`). So the split of the PQ bundle into parts A/B
+//! (`SIM-FIND-13-S4`) was never executed on the offline leg, and the claim
+//! "the split did not break offline delivery" rested on a single 2-node test.
 //!
-//! Здесь пре-ключ приезжает **частью Б по воздуху**, а конверт заваривается
-//! именно им: `known_peers` в сцене пуст, другого источника пре-ключа после
-//! `ANNOUNCE-A5` не существует (в визитке он не ездит).
+//! Here the pre-key arrives **as part B over the air**, and the envelope is brewed
+//! precisely with it: `known_peers` is empty in the scene, and after
+//! `ANNOUNCE-A5` no other source of the pre-key exists (it no longer travels in the card).
 //!
-//! Механика, без которой сцена не собралась бы. Офлайн-конверт заваривается
-//! ровно в одном месте — при истечении `SECURE_SEND_ESTABLISH_TTL` у записи
-//! `pending_secure_send`, и только если адресат **не** `is_established`. Значит
-//! знакомство обязано пройти БЕЗ поднятия MLS-сессии, иначе сообщение уйдёт
-//! в живую сессию и офлайн-плечо не понадобится. Это и делает
-//! `NodeCommand::RequestPqBundle`: `resume_send_after_bundle` поднимает сессию
-//! только под ждущую отправку, а её в момент знакомства нет.
+//! The mechanics without which the scene would not come together. The offline envelope is brewed
+//! in exactly one place — when `SECURE_SEND_ESTABLISH_TTL` expires for a record of
+//! `pending_secure_send`, and only if the addressee is **not** `is_established`. So
+//! the acquaintance MUST pass WITHOUT raising an MLS session, otherwise the message would go
+//! into a live session and the offline leg would not be needed. This is what
+//! `NodeCommand::RequestPqBundle` does: `resume_send_after_bundle` raises the session
+//! only for a waiting send, and there is none at the moment of acquaintance.
 //!
-//! Замер (5 seed'ов, `run_scenario --set seed=N`, 2026-08-01):
+//! Measurement (5 seeds, `run_scenario --set seed=N`, 2026-08-01):
 //!
-//! | рука                              | доставка | p50    | `pq_pull_bound` A/B |
+//! | arm                              | delivery | p50    | `pq_pull_bound` A/B |
 //! |-----------------------------------|----------|--------|---------------------|
-//! | основная                          | **1.000**| 60.0 с | 2 / 2               |
+//! | main                             | **1.000**| 60.0 s | 2 / 2               |
 //! | `propagation = None`              | **0.000**| —      | 2 / 2               |
-//! | без `meet_over_air`               | **0.000**| —      | 0 / 0               |
+//! | without `meet_over_air`          | **0.000**| —      | 0 / 0               |
 //!
-//! Контрфакты падают **по разным причинам**, и это делает их отдельными руками:
-//! в первом знакомство состоялось и пре-ключ есть, но переждать конверту негде;
-//! во втором нода на месте, а пре-ключа нет — у отправителя `pull_started = 3`
-//! при `pull_timeout_handshake = 3`, то есть ленивая подтяжка по отправке
-//! ЧЕСТНО пыталась и не смогла: пир уже ушёл. Именно это и утверждает
-//! продуктовая формулировка — знакомиться надо, пока собеседник в сети.
+//! The counterfactuals fail **for different reasons**, and that is what makes them separate arms:
+//! in the first the acquaintance took place and the pre-key is there, but there is nowhere
+//! for the envelope to wait; in the second the node is in place, but there is no pre-key —
+//! the sender has
+//! `pull_started = 3` with `pull_timeout_handshake = 3`, i.e. the lazy pull on send
+//! HONESTLY tried and failed: the peer had already left. This is exactly what the
+//! product formulation claims — one must become acquainted while the counterpart is online.
 
 use min_sim::{load_scenario_str, run_once, LoadedScenario, RunOnceArgs, TraceLevel};
 
 const SCENARIO: &str = include_str!("../scenarios/meet_then_offline.toml");
 
-/// Итог прогона в терминах этой сцены: доставка + привязки бандла у сторон.
+/// Outcome of the run in terms of this scene: delivery + the bundle bindings of the sides.
 struct Outcome {
     sent: u64,
     delivered: u64,
     ratio: f64,
-    /// `pq_bundle_pull_bound` узла-отправителя (0) и адресата (2).
+    /// `pq_bundle_pull_bound` of the sending node (0) and of the addressee (2).
     bound_a: u64,
     bound_b: u64,
 }
 
-/// Прогнать сцену с точечной правкой уже загруженного сценария (контрфакты
-/// трогают массивы — `--set` умеет только скаляры).
+/// Run the scene with a point edit of an already loaded scenario (the counterfactuals
+/// touch arrays — `--set` only handles scalars).
 fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> Outcome {
     let mut loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
     mutate(&mut loaded);
@@ -76,9 +77,9 @@ fn run_scene(mutate: impl FnOnce(&mut LoadedScenario)) -> Outcome {
     }
 }
 
-/// Основная рука: стороны познакомились по эфиру, разошлись навсегда, адресата
-/// в момент отправки нет — и сообщение всё равно доходит, потому что переждало
-/// на ноде в конверте, запечатанном подтянутым по воздуху пре-ключом.
+/// Main arm: the sides got acquainted over the air, parted for good, and the addressee
+/// is absent at the moment of sending — and the message arrives anyway, because it waited
+/// on the node in an envelope sealed with the pre-key pulled over the air.
 #[test]
 fn air_met_peer_gone_offline_is_still_served_by_propagation_node() {
     let o = run_scene(|_| {});
@@ -91,9 +92,9 @@ fn air_met_peer_gone_offline_is_still_served_by_propagation_node() {
          P2-A.2 доставка по announce адресата → P3-D открытие конверта",
         o.delivered, o.sent
     );
-    // Две привязки на сторону = часть А (адрес проверен) + часть Б (пре-ключ).
-    // Одна означала бы, что часть Б не доехала, и тогда доставка выше прошла бы
-    // по какому-то другому пути — сцена мерила бы не то, что заявлено.
+    // Two bindings per side = part A (address verified) + part B (pre-key).
+    // One would mean part B did not arrive, and then the delivery above went
+    // by some other path — the scene would measure not what it claims.
     assert_eq!(
         (o.bound_a, o.bound_b),
         (2, 2),
@@ -103,9 +104,9 @@ fn air_met_peer_gone_offline_is_still_served_by_propagation_node() {
     );
 }
 
-/// Пре-ключ в сцене может взяться ТОЛЬКО из эфира. Гейт против тихой «починки»
-/// сцены засевом адресной книги: с `known_peers` она проходила бы и без
-/// знакомства, то есть перестала бы отличаться от `propagation_offline`.
+/// The pre-key in the scene can come ONLY from the air. A gate against a silent "repair"
+/// of the scene by seeding the address book: with `known_peers` it would pass even
+/// without the acquaintance, i.e. it would stop differing from `propagation_offline`.
 #[test]
 fn scene_seeds_no_acquaintance_at_all() {
     let loaded = load_scenario_str(SCENARIO).expect("сценарий парсится");
@@ -116,8 +117,8 @@ fn scene_seeds_no_acquaintance_at_all() {
     );
 }
 
-/// Контрфакт 1: знакомство то же, пре-ключ на месте — нет только ноды.
-/// Изолирует офлайн-плечо: конверт собрать есть из чего, а переждать негде.
+/// Counterfactual 1: the same acquaintance, the pre-key in place — only the node is absent.
+/// It isolates the offline leg: there is something to build the envelope from, but nowhere to wait.
 #[test]
 fn same_scene_without_propagation_node_delivers_nothing() {
     let o = run_scene(|loaded| loaded.scenario.propagation = None);
@@ -128,8 +129,8 @@ fn same_scene_without_propagation_node_delivers_nothing() {
          другой путь (прямое ребро воскресло? средний узел стал relay?)",
         o.delivered, o.sent
     );
-    // Знакомство при этом ДОЛЖНО состояться — иначе рука отличалась бы от
-    // сцены двумя вещами сразу, и вывод «дело в ноде» был бы не обоснован.
+    // The acquaintance MUST take place here — otherwise the arm would differ from
+    // the main scene by two things at once, and the conclusion "it is the node" would be unfounded.
     assert_eq!(
         (o.bound_a, o.bound_b),
         (2, 2),
@@ -140,13 +141,13 @@ fn same_scene_without_propagation_node_delivers_nothing() {
     );
 }
 
-/// Контрфакт 2, главный для этой сцены: нода на месте, а знакомства по эфиру
-/// не было. Пре-ключа нет ⇒ конверт не собрать (fail-closed PQ).
+/// Counterfactual 2, the main one for this scene: the node is in place, but there was no
+/// acquaintance over the air. No pre-key ⇒ the envelope cannot be built (fail-closed PQ).
 ///
-/// Отдельная ценность руки: ленивая подтяжка по отправке при этом ЧЕСТНО
-/// пытается и не может — пир уже ушёл. То есть сцена показывает не «мы забыли
-/// подтянуть», а «подтягивать поздно», и это ровно продуктовое утверждение:
-/// знакомиться надо, пока собеседник в сети.
+/// The arm's own value: the lazy pull on send HONESTLY tries and cannot — the peer has
+/// already left.
+/// So the scene shows not "we forgot to pull", but "pulling is too late", and this is exactly
+/// the product claim: one must become acquainted while the counterpart is online.
 #[test]
 fn without_meeting_over_air_the_envelope_cannot_be_sealed() {
     let o = run_scene(|loaded| {

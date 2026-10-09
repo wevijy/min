@@ -1,254 +1,254 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-FIND-10: **гейт широковещательного шторма** — сколько кадров в эфире
-//! стоит одно сообщение приложения.
+//! SIM-FIND-10: **broadcast storm gate** — how many frames on the air
+//! one application message costs.
 //!
-//! Зачем именно эта метрика: шторм — это не «медленно», а амплификация. Пока
-//! relay `LinkProof`/`Data` шёл без подавления дублей, копия жила до
-//! `MAX_HOPS = 128` ретрансляций, и 300 сообщений приложения порождали
-//! ~300 тыс. кадров при нулевой доставке. Доставка как порог такое не ловит:
-//! она уже была нулевой по второй, независимой причине (`SIM-FIND-11`,
-//! раздутая визитка). Отношение «кадров на сообщение» ловит именно механизм.
+//! Why this metric: a storm is not "slow", it is amplification. While
+//! relay `LinkProof`/`Data` ran without duplicate suppression, a copy lived until
+//! `MAX_HOPS = 128` retransmissions, and 300 application messages produced
+//! ~300 thousand frames with zero delivery. Delivery as a threshold does not catch this:
+//! it was already zero for a second, independent reason (`SIM-FIND-11`,
+//! the inflated node card). The "frames per message" ratio catches exactly the mechanism.
 //!
-//! Замер на `ble_sparse.toml`, N=30, `radio.radius_m = 60`, seed 1:
+//! Measured on `ble_sparse.toml`, N=30, `radio.radius_m = 60`, seed 1:
 //!
-//! | состояние                        | кадров tx | на сообщение | очередь-дропы | занятость |
+//! | state                            | frames tx | per message | queue drops | airtime |
 //! |----------------------------------|-----------|--------------|---------------|-----------|
-//! | до фикса (флуд без dedup)        |   298 462 |     **995**  |       192 822 |     55.6% |
-//! | после (dedup + обратные пути)    |     6 270 |      **21**  |         **0** |      3.7% |
+//! | before fix (flood, no dedup)    |   298 462 |     **995**  |       192 822 |     55.6% |
+//! | after (dedup + reverse paths)    |     6 270 |      **21**  |         **0** |      3.7% |
 //!
-//! По 5 seed'ам той же точки «после» даёт 21..39 кадров на сообщение
-//! (2026-07-27), то есть порог 100 лежал в 2.6 раза выше ХУДШЕГО
-//! наблюдаемого seed'а и в 10 раз ниже шторма. Порог, не проверенный на
-//! сломанном коде, охраняет пустоту, поэтому обе колонки — измеренные:
-//! с отключённым dedup гейт показывает 518 кадров на сообщение, с
-//! возвращённым флудом `LinkProof` — 964.
+//! Over 5 seeds of the same point, "after" gives 21..39 frames per message
+//! (2026-07-27), so the threshold 100 sat 2.6 times above the WORST
+//! observed seed and 10 times below the storm. A threshold not checked on
+//! broken code guards emptiness, so both columns are measured:
+//! with dedup disabled the gate shows 518 frames per message, and with
+//! the `LinkProof` flood restored — 964.
 //!
-//! Сценарий берётся тем же файлом, что и ручные прогоны (`include_str!`), и
-//! на той же точке плотности, на которой сняты числа выше.
+//! The scenario is taken from the same file as the manual runs (`include_str!`), and
+//! at the same density point where the figures above were measured.
 //!
-//! # Пере-базирование ANNOUNCE-A5 (2026-07-29)
+//! # Re-basing for ANNOUNCE-A5 (2026-07-29)
 //!
-//! После слима в числителе появилось СЛАГАЕМОЕ, которого гейт не мерил и не
-//! должен мерить: цена первого контакта. Ключи больше не приезжают в визитке,
-//! поэтому первое сообщение новому собеседнику тянет PQ-бандл — 6.9 КБ
-//! юникастом, который в многохоповой сцене расходится широковещательно (у
-//! `Data` нет направленной пересылки, carry SIM-FIND-10) и на потерях
-//! перезапускается целиком (`SIM-FIND-13`). На исходном `pairs = "random"`
-//! почти каждое сообщение — новый собеседник, и гейт показал 201 кадр на
-//! сообщение, то есть мерил бы уже не амплификацию релея.
+//! After the slim, a TERM appeared in the numerator that the gate did not measure and
+//! must not measure: the cost of first contact. Keys no longer arrive in the card,
+//! so the first message to a new correspondent pulls a PQ bundle — 6.9 KB
+//! unicast, which in a multi-hop scene spreads as a broadcast (`Data` has no
+//! directed forwarding, carry SIM-FIND-10) and on losses
+//! restarts entirely (`SIM-FIND-13`). On the original `pairs = "random"`
+//! nearly every message goes to a new correspondent, and the gate showed 201 frames per
+//! message, i.e. it would then measure no longer the amplification of the relay.
 //!
-//! Поэтому точка сменилась на `pairs = all_to_one` (29 первых контактов на
-//! прогон вместо ~300): слагаемое становится ограниченным и известным, а
-//! механизм, ради которого гейт написан, остаётся виден. Замер 5 seed'ов:
-//! **92..217 кадров на сообщение** (медиана ~190), очередь-дропы 230..1087.
+//! Therefore the point was changed to `pairs = all_to_one` (29 first contacts per
+//! run instead of ~300): the term becomes bounded and known, and the
+//! mechanism for which the gate was written remains visible. Measured over 5 seeds:
+//! **92..217 frames per message** (median ~190), queue drops 230..1087.
 //!
-//! Отсюда потолок 400 — вдвое выше худшего seed'а и в 2.5 раза ниже шторма
-//! (995). Оставить прежнюю сотню значило бы получать красный гейт на каждом
-//! прогоне и перестать его читать; поднять молча — потерять сторожа.
+//! Hence the ceiling 400 — twice the worst seed and 2.5 times below the storm
+//! (995). Keeping the old hundred would mean a red gate on every
+//! run and ceasing to read it; raising it silently would lose the guard.
 //!
-//! # A7: сколько из потолка — первый контакт (контрфакт, 2026-07-29)
+//! # A7: how much of the ceiling is first contact (counterfactual, 2026-07-29)
 //!
-//! «Порог временный» проверено, а не заявлено. Та же точка, те же 5 seed'ов,
-//! на `df16e0b` (A4 закрыт, слима ещё нет — механизм подтяжки бандла там уже
-//! есть, отсутствует только слим):
+//! "The threshold is temporary" was checked, not asserted. The same point, the same 5 seeds,
+//! on `df16e0b` (A4 closed, no slim yet — the bundle-pull mechanism is already there,
+//! only the slim is absent):
 //!
-//! | рука | кадров на сообщение | очередь-дропы | доставка |
+//! | arm | frames per message | queue drops | delivery |
 //! |---|---|---|---|
-//! | до слима (`df16e0b`) | **11..25** (медиана 16) | 0 | 0.000 |
-//! | после A5+A6 | **36..219** (медиана 148) | 0..689 | 0.047 |
+//! | before the slim (`df16e0b`) | **11..25** (median 16) | 0 | 0.000 |
+//! | after A5+A6 | **36..219** (median 148) | 0..689 | 0.047 |
 //!
-//! То есть ВЕСЬ поднятый запас — первый контакт: сама амплификация релея не
-//! изменилась (медиана до слима 16 против замеренной нормы 21..39 на
-//! `random`), а доставка на этой точке при этом впервые стала ненулевой.
-//! **Уточнение цели возврата:** порог должен вернуться не «к сотне», а к
-//! **~40** — вдвое выше замеренной нормы до слима. Пока `SIM-FIND-13` открыт,
-//! держим 400.
+//! So the WHOLE raised margin is first contact: the relay amplification itself did not
+//! change (median before the slim 16 against the measured norm 21..39 on
+//! `random`), while delivery at this point became non-zero for the first time.
+//! **Clarifying the return target:** the threshold must return not "to a hundred" but to
+//! **~40** — twice the measured norm before the slim. While `SIM-FIND-13` is open,
+//! we keep 400.
 //!
-//! **Чего гейт намеренно НЕ сторожит.** На вдвое более плотной точке той же
-//! сцены (`radio.radius_m = 30`, степень 15.9) получаются цифры шторма (995),
-//! добытые другим путём: **945..1002 кадра на сообщение** и 178–214 тыс.
-//! очередь-дропов на случайных парах, **693..938** и 66–146 тыс. на
-//! повторных — то есть 29 знакомств вместо 300 картину не меняют. Разбор по
-//! классам эфира (`--trace packets`, r=30, повторные пары): `Data` 54.6% ·
+//! **What the gate DELIBERATELY does NOT guard.** On a twice-denser point of the same
+//! scene (`radio.radius_m = 30`, degree 15.9) the storm figures come out (995),
+//! obtained by another route: **945..1002 frames per message** and 178–214 thousand
+//! queue drops on random pairs, **693..938** and 66–146 thousand on
+//! repeated ones — i.e. 29 acquaintances instead of 300 do not change the picture. Breakdown by
+//! air class (`--trace packets`, r=30, repeated pairs): `Data` 54.6% ·
 //! **`LinkRequest` 42.1%** · `LinkProof` 2.1% · `Announce` 1.2%.
 //!
-//! # Атрибуция этих 42% была НЕВЕРНА — исправлено SIM-FIND-13-S1 (2026-07-29)
+//! # The attribution of these 42% was WRONG — fixed by SIM-FIND-13-S1 (2026-07-29)
 //!
-//! Здесь стояло: «Это не отсутствующий дедуп, а установление, которое не
-//! сходится». Разбор трейса той же точки показал обратное — **это был ровно
-//! отсутствующий дедуп**, просто не того вида, который искали: 394 оригинала
-//! `LinkRequest` порождали **530 163** ретрансляции (×1346), и копии стояли
-//! РОВНЫМ плато по всем 128 уровням хопов — подпись петлевой амплификации,
-//! а не повторных попыток (у повторов гистограмма затухает).
+//! It said here: "this is not a missing dedup, but an establishment that does not
+//! converge". A trace of the same point showed the reverse — **it was exactly a missing dedup**,
+//! only not of the kind that was sought: 394 originals of `LinkRequest` produced
+//! **530 163** relays (×1346), and the copies stood at a FLAT plateau across all 128 hop
+//! levels — the signature of loop amplification, not of repeated attempts (repeats have a
+//! decaying histogram).
 //!
-//! Почему арм не пересмотрели раньше: у него дедуп БЫЛ (`TagCache`, окно
-//! 500 мс, SIM-FIND-4), и «дедуп есть» прочиталось как «этот класс закрыт»,
-//! когда SIM-FIND-10 переводил на критерий по хопам `Data`, а A6 — announce.
-//! Между тем doc `DATA_RELAY_MEMORY_TTL` прямым текстом называл окно LR
-//! примером того, что не работает. **Урок: наличие дедупа не есть отсутствие
-//! шторма — различает их плоское плато по хопам, и оно было видно в трейсе.**
+//! Why the arm was not reconsidered earlier: it HAD dedup (`TagCache`, 500 ms window,
+//! SIM-FIND-4), and "dedup exists" was read as "this class is closed" when SIM-FIND-10
+//! moved to the hop criterion for `Data`, and A6 for announce.
+//! Meanwhile the doc of `DATA_RELAY_MEMORY_TTL` said in plain words that the LR window
+//! is an example of what does not work. **Lesson: the presence of dedup is not the absence
+//! of a storm — a flat plateau by hops tells them apart, and it was visible in the trace.**
 //!
-//! Замер после перевода LR на критерий по хопам (та же точка, 5 seed'ов):
-//! доля `LinkRequest` в эфире **72.4% → 2.3%** (seed 1), кадров на сообщение
-//! 693..938 → **412..491**, очередь-дропы 66–146 тыс. → **3.9–15.8 тыс.**,
-//! доставка 0.000 → **0.020** — впервые ненулевая на этой точке.
-//! На точке САМОГО гейта (r=60, степень ≈5) правка не изменила ничего:
-//! 39..201 против прежних 36..219 — петлевой амплификации нужны циклы,
-//! которых при степени 5 почти нет. Поэтому потолок остаётся 400: остаток —
-//! по-прежнему первый контакт (`Data` = 96% эфира плотной точки, усиление
-//! ≈ числу узлов, то есть штатный флуд юникаста), и снимает его направленная
-//! пересылка, а не сторож релея.
+//! Re-measured after moving LR to the hop criterion (same point, 5 seeds):
+//! `LinkRequest` share on the air **72.4% → 2.3%** (seed 1), frames per message
+//! 693..938 → **412..491**, queue drops 66–146 thousand → **3.9–15.8 thousand**,
+//! delivery 0.000 → **0.020** — non-zero at this point for the first time.
+//! At the gate's OWN point (r=60, degree ≈5) the fix changed nothing:
+//! 39..201 against the former 36..219 — loop amplification needs cycles,
+//! which at degree 5 are nearly absent. Hence the ceiling stays 400: the remainder
+//! is still first contact (`Data` = 96% of the air at the dense point, amplification
+//! ≈ number of nodes, i.e. the normal unicast flood), and directed forwarding removes it,
+//! not the relay guard.
 //!
-//! # S4 закрыт: пороги 60/0 подтверждены, но запас над худшим seed'ом съеден
+//! # S4 closed: thresholds 60/0 confirmed, but the margin over the worst seed is spent
 //!
-//! Обещание «пороги вернутся при закрытии `SIM-FIND-13`» выполнено ещё на S2
-//! (400 → 60 кадров, 5000 → 0 дропов). Перемерено при закрытии S4 на трёх
-//! руках, точка гейта (`r=60`, `all_to_one`, 5 seed'ов, release, свой
-//! target-каталог на каждую руку):
+//! The promise "thresholds return when `SIM-FIND-13` closes" was kept already at S2
+//! (400 → 60 frames, 5000 → 0 drops). Re-measured at the close of S4 on three
+//! arms at the gate's point (`r=60`, `all_to_one`, 5 seeds, release, own
+//! target directory per arm):
 //!
-//! | рука | кадров на сообщение | очередь-дропы | доставка |
+//! | arm | frames per message | queue drops | delivery |
 //! |---|---|---|---|
-//! | до S4 (`90761b5`) | 33 [19..37] | 0 [0..4] | 0.053 |
+//! | before S4 (`90761b5`) | 33 [19..37] | 0 [0..4] | 0.053 |
 //! | S4 (`4c66309`)    | 28 [19..39] | 0 [0..0] | 0.040 |
 //! | HEAD              | **40 [23..49]** | **0 [0..0]** | 0.067 |
 //!
-//! Оба порога держатся. Заодно вскрылся дефект самого гейта: он читал ОДИН
-//! seed, и это был seed 1 — минимум популяции (23 при разбросе 23..49).
-//! Исправлено вместе с замером: гейт читает три seed'а, кадры сравниваются по
-//! медиане (**40**), дропы — по худшему seed'у (**0**). См. [`SEEDS`].
+//! Both thresholds hold. A defect of the gate itself also surfaced: it read ONE
+//! seed, and that was seed 1 — the minimum of the population (23 out of the spread 23..49).
+//! Fixed together with the measurement: the gate reads three seeds, frames are compared by
+//! median (**40**), drops by the worst seed (**0**). See [`SEEDS`].
 //!
-//! **Чего числа НЕ говорят.** S4 на эту точку не влияет: 33 → 28 внутри
-//! разброса, и так и должно быть — разделение бандла меняет порядок передач, а
-//! не их количество (сумма частей 1964 + 4963 Б против монолита 6915 Б). Этот
-//! гейт S4 не сторожит и сторожить не может; его сторож — p50 в
+//! **What the numbers do NOT say.** S4 does not affect this point: 33 → 28 is within
+//! the spread, and that is as it should be — splitting the bundle changes the order of
+//! transmissions, not their count (sum of parts 1964 + 4963 B against a monolith of 6915 B). This
+//! gate does not guard S4 and cannot; its guard is p50 in
 //! `capacity_gate`.
 //!
-//! **Что числа говорят, и это стоит держать в виду.** Между S4 и HEAD худший
-//! seed уехал 39 → 49, то есть запас потолка над худшим наблюдаемым упал с
-//! обещанных «вдвое» (S2: 32 против 60) до **1.2 раза**. Причина не в S4 и
-//! лежит вне этого гейта: на той же точке доля `LinkRequest` в эфире выросла
-//! 27.3% → 29.7%, а `node.pq_pull_started` 114 → 175. Поднимать потолок под
-//! это НЕЛЬЗЯ (правило: сигнал означает «сломали»); правильная реакция при
-//! покраснении — смотреть, кто добавил попыток установления.
+//! **What the numbers DO say, and this should be kept in mind.** Between S4 and HEAD the worst
+//! seed moved 39 → 49, i.e. the margin of the ceiling over the worst observed seed fell from
+//! the promised "twice" (S2: 32 against 60) to **1.2 times**. The cause is not S4 and
+//! lies outside this gate: at the same point the `LinkRequest` share on the air rose
+//! 27.3% → 29.7%, and `node.pq_pull_started` 114 → 175. Raising the ceiling to fit this
+//! is NOT allowed (rule: a signal means "something broke"); the right reaction on a red
+//! gate is to look at who added establishment attempts.
 
 use min_sim::campaign::metrics_of;
 use min_sim::{load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLevel};
 
 const SCENARIO: &str = include_str!("../scenarios/ble_sparse.toml");
 
-/// Точка плотности, на которой сняты обе колонки таблицы выше: средняя
-/// степень узла ≈ 5, то есть уже есть циклы, но эфир ещё не забит.
+/// Sampling point at which both columns of the table above were measured: mean node
+/// degree ≈ 5, i.e. cycles already exist, but the air is not yet saturated.
 const RADIUS_M: &str = "60";
 
-/// Seed'ы гейта — те же три, что у `capacity_gate`.
+/// The gate's seeds — the same three as `capacity_gate`.
 ///
-/// **Было — один seed, и это оказалось дефектом самого гейта.** Замер S4
-/// (таблица выше) дал на этой точке 23..49 кадров на сообщение, а seed 1,
-/// который гейт читал единолично, — ровно 23, то есть МИНИМУМ популяции.
-/// Регресс, поднимающий популяцию к 55, оставил бы seed 1 около 30, и гейт
-/// молчал бы при почти удвоенной амплификации. То же и с дропами: рука до S4
-/// даёт `0 [0..4]`, то есть «красный или зелёный» решал выбор seed'а.
+/// **It was one seed before, and that proved to be a defect of the gate itself.** The S4
+/// measurement (table above) gave 23..49 frames per message at this point, and seed 1,
+/// which the gate read alone, gave exactly 23, i.e. the MINIMUM of the population.
+/// A regression raising the population towards 55 would have left seed 1 near 30, and the gate
+/// would stay silent under an almost doubled amplification. Same with drops: the arm before S4
+/// gives `0 [0..4]`, i.e. "red or green" was decided by the choice of seed.
 ///
-/// ⚠️ **Три — лучше одного, но это НЕ случайная выборка популяции**
-/// (замерено 2026-08-23 кампанией на 200 seed'ах, та же сцена). Первые
-/// seed'ы систематически разреженнее: `topology.mean_degree` у seeds 1-19 =
-/// 5.295 (sd 0.486) против популяционных ~5.73 (sd 0.74-1.01), причём
-/// `max(seeds 1-19) = 6.13` ниже `p75` популяции (6.27) — ни один из первых
-/// девятнадцати не даёт плотной топологии. А плотность монотонно тянет дропы
-/// очереди передатчика: 2.9% прогонов с дропами при `mean_degree < 5.0`
-/// против 43.8% при 6.5-7.0, медиана величины 3 против 17.
+/// ⚠️ **Three is better than one, but this is NOT a random sample of the population**
+/// (measured 2026-08-23 by a campaign over 200 seeds, same scene). The first
+/// seeds are systematically sparser: `topology.mean_degree` for seeds 1-19 =
+/// 5.295 (sd 0.486) against the population's ~5.73 (sd 0.74-1.01), and
+/// `max(seeds 1-19) = 6.13` is below the population's `p75` (6.27) — none of the first
+/// nineteen gives a dense topology. And density monotonically drives the transmitter queue
+/// drops: 2.9% of runs with drops at `mean_degree < 5.0` against 43.8% at 6.5-7.0, median
+/// magnitude 3 against 17.
 ///
-/// Практический вывод: **этот гейт стоит на благоприятной стороне
-/// популяции**. Ноль дропов здесь — утверждение о разреженной сцене, а не обо
-/// всех. Расширять `SEEDS` в сторону популяции можно только вместе с новым
-/// замером пола: нынешний ноль на плотных seed'ах не держится по физике сцены
-/// (больше одновременных передач ⇒ переполнение), и это свойство продукта, а
-/// не дефект прибора.
+/// Practical conclusion: **this gate sits on the favourable side of the population**.
+/// Zero drops here is a claim about a sparse scene, not about all of them. Widening `SEEDS`
+/// towards the population is allowed only together with a new measurement of the floor: the
+/// current zero on dense seeds does not hold by the physics of the scene (more simultaneous
+/// transmissions ⇒ overflow), and that is a property of the product, not a defect of the
+/// instrument.
 const SEEDS: [u64; 3] = [1, 2, 3];
 
-/// Потолок амплификации. Не цель, а пол-наоборот: сигнал должен означать
-/// «вернулся шторм», а не «повезло с seed'ом».
+/// Amplification ceiling. Not a target but an anti-floor: the signal must mean
+/// "the storm came back", not "got lucky with a seed".
 ///
-/// **История и возврат.** A5 поднял 100 → 400, потому что после слима в
-/// числитель вошла цена первого контакта. A7 контрфактом показал, что весь
-/// запас сверх ~40 — это она, и обещал вернуть порог при закрытии
-/// `SIM-FIND-13`. S2 (направленная пересылка по пути Link'а) её и снял: замер
-/// на этой точке **17..32 кадра на сообщение** (медиана 26, 5 seed'ов) — это
-/// уровень нормы ДО слима (11..25).
+/// **History and return.** A5 raised 100 → 400, because after the slim the cost of first
+/// contact entered the numerator. A7 showed by counterfactual that the whole margin above
+/// ~40 is that cost, and promised to restore the threshold when `SIM-FIND-13` closed.
+/// S2 (directed forwarding along the Link path) removed it: a measurement at this point
+/// gave **17..32 frames per message** (median 26, 5 seeds) — this is the norm BEFORE the slim
+/// level (11..25).
 ///
-/// Поставлено **60**, а не обещанные 40: правило проекта — вдвое выше худшего
-/// наблюдаемого seed'а, а худший здесь 32, и потолок 40 оставлял бы 25% запаса,
-/// который съедает разброс по seed'ам. От шторма (995) это по-прежнему в 16 раз.
+/// Set to **60**, not the promised 40: the project rule is twice the worst observed seed, and
+/// the worst here is 32, so a ceiling of 40 would leave 25% margin, eaten by the spread over
+/// seeds. Against the storm (995) it is still 16 times lower.
 const FRAMES_PER_MESSAGE_CEILING: f64 = 60.0;
-/// Потолок отброшенных очередью кадров — **откалиброван замером 2026-08-23,
-/// прежний ноль был утверждением, которое механизм не выполняет**.
+/// Ceiling on frames dropped by the queue — **calibrated by the 2026-08-23 measurement;
+/// the former zero was an assertion the mechanism does not satisfy**.
 ///
-/// # История и почему ноль пришлось снять
+/// # History and why the zero had to be dropped
 ///
-/// Ноль стоял здесь до A5; A5 поднял его до 5000 (первый контакт перегружал
-/// передатчик широковещательной рассылкой 6.9-килобайтного бандла); S2 убрал
-/// эту причину, и ноль вернули — замер тогда дал 0 на всех пяти seed'ах.
+/// The zero stood here until A5; A5 raised it to 5000 (first contact overloaded the transmitter
+/// with a broadcast of the 6.9 KB bundle); S2 removed that cause, and the zero was restored —
+/// the measurement then gave 0 on all five seeds.
 ///
-/// **Замер 2026-08-23 на чистом `52effae`, 25 прогонов в изолированном
-/// worktree: 3 красных из 25, величины 1, 2 и 6 кадров.** Плюс независимое
-/// наблюдение соседней сессии — 14 кадров на дереве со своим слайсом, и
-/// 2 падения из 10 на том же `52effae`. То есть «очередь не захлёбывается» —
-/// не свойство механизма, а везение seed'у: гейт краснел примерно в 12%
-/// прогонов, ничего при этом не сообщая о регрессе.
+/// **Measurement of 2026-08-23 on a clean `52effae`, 25 runs in an isolated
+/// worktree: 3 red out of 25, magnitudes 1, 2 and 6 frames.** Plus an independent
+/// observation of a neighbouring session — 14 frames on a tree with its own slice, and
+/// 2 failures out of 10 on the same `52effae`. So "the queue does not choke" is
+/// not a property of the mechanism but luck of the seed: the gate turned red in about 12%
+/// of runs, reporting nothing about a regression.
 ///
-/// ⚠️ **Прежний различитель был откалиброван по ДВУМ наблюдениям и не
-/// держится.** Он гласил: «единицы кадров ⇒ почти наверняка это; десятки и
-/// выше ⇒ ищите, кто перегрузил очередь». Шесть и четырнадцать — уже «десятки»,
-/// и по этому правилу соседняя сессия пошла бы искать несуществующего
-/// виновника. Настоящий разрыв не между единицами и десятками, а между
-/// **десятками и 192 822** — четыре порядка.
+/// ⚠️ **The former discriminator was calibrated on TWO observations and does not
+/// hold.** It said: "units of frames ⇒ almost certainly this; tens and above ⇒ look for who
+/// overloaded the queue". Six and fourteen are already "tens", and by this rule a neighbouring
+/// session would have gone looking for a non-existent culprit. The real gap is not between
+/// units and tens, but between
+/// **tens and 192 822** — four orders of magnitude.
 ///
-/// # Почему ослабление потолка не ослепляет гейт
+/// # Why loosening the ceiling does not blind the gate
 ///
-/// Потому что у шторма **есть второй детектор, и он чувствительнее**:
-/// [`FRAMES_PER_MESSAGE_CEILING`] = 60 против 995 у шторма. Возврат
-/// широковещательной рассылки поднимет кадры-на-сообщение задолго до того, как
-/// очередь начнёт захлёбываться. Именно это снимает возражение, записанное
-/// здесь прежде («потолок ≤ 2 проспит возврат шторма на малых числах»): на
-/// малых числах шторм ловит не этот потолок.
+/// Because the storm **has a second detector, and it is more sensitive**:
+/// [`FRAMES_PER_MESSAGE_CEILING`] = 60 against 995 for the storm. A return of the
+/// broadcast flood raises frames-per-message long before the queue starts
+/// to choke. That removes the objection recorded here earlier (a ceiling ≤ 2 would
+/// sleep through a storm's return on small numbers): on
+/// small numbers the storm is caught by the other detector, not by this ceiling.
 ///
-/// # Откуда 1000
+/// # Where 1000 comes from
 ///
-/// Семьдесят измеренных максимумов (14) и сто девяносто раз меньше шторма
-/// (192 822). Это не «с запасом на всякий случай», а полоса между двумя
-/// замеренными величинами, выбранная так, чтобы шум не проходил, а любой
-/// возврат механизма — проходил.
+/// Seventy measured maxima (14) and ninety times less than the storm
+/// (192 822). This is not "with a margin just in case", but a band between two
+/// measured values, chosen so that noise does not pass while any return of the
+/// mechanism does pass.
 ///
-/// **Что заставит вернуться к этому числу:** красный гейт с величиной в сотнях.
-/// Она вне измеренного шума и ниже шторма — значит появился третий механизм,
-/// и разбирать надо его, а не потолок.
+/// **What would send us back to this number:** a red gate with a magnitude in the hundreds.
+/// It is outside the measured noise and below the storm — so a third mechanism has appeared,
+/// and it is that which must be analysed, not the ceiling.
 const QUEUE_DROPS_CEILING: f64 = 1000.0;
 
-/// Потолок доли announce в эфире — заведён 2026-08-23 вместе с замером.
+/// Ceiling on the announce share on the air — set 2026-08-23 together with the measurement.
 ///
-/// **Зачем.** Строка бэклога `SIM-ANNOUNCE-SHARE-SPARSE-UP` утверждала рост
-/// доли announce 7.10% → 8.87% на этой самой точке — и была снята **одним**
-/// seed'ом. Замер на двенадцати (та же сцена, те же четыре `--set`) даёт
-/// разброс **4.90..10.19%** при медиане 6.2%: заявленная дельта 1.77 п.п.
-/// целиком помещается внутрь собственного разброса точки, то есть находкой не
-/// является. Доля растёт с плотностью (10.19% при `mean_degree = 6.13`,
-/// 4.90% при 4.13) — это физика сцены, а не регресс.
+/// **Why.** The backlog line `SIM-ANNOUNCE-SHARE-SPARSE-UP` claimed a rise of the announce
+/// share 7.10% → 8.87% at this very point — and was retracted on **one**
+/// seed. A measurement over twelve seeds (same scene, same four `--set`) gives a
+/// spread of **4.90..10.19%** with a median of 6.2%: the claimed delta of 1.77 pp
+/// lies entirely inside the point's own spread, so it is not a finding and
+/// does not qualify as one. The share grows with density (10.19% at `mean_degree = 6.13`,
+/// 4.90% at 4.13) — this is the physics of the scene, not a regression.
 ///
-/// **Что сторожит.** Не эту дельту, а то, ради чего строка заводилась:
-/// возврат широковещательного announce-шторма. Потолок 1.5% стоял только на
-/// `ble_crowd`, здесь не стояло ничего вовсе — ноль в отчёте читался как
-/// «всё хорошо», хотя различителя не было.
+/// **What it guards.** Not this delta, but what the line was opened for:
+/// a return of a broadcast announce storm. The 1.5% ceiling stood only on
+/// `ble_crowd`; here nothing stood at all — a zero in the report read as
+/// "all good", although there was no discriminator.
 ///
-/// **Число.** Правило проекта — вдвое выше худшего наблюдаемого: 10.19 × 2
-/// ≈ 20. Над худшим из трёх seed'ов гейта (8.73%) запас 2.3×.
+/// **Number.** Project rule — twice the worst observed: 10.19 × 2
+/// ≈ 20. Over the worst of the gate's three seeds (8.73%) the margin is 2.3×.
 const ANNOUNCE_SHARE_CEILING_PCT: f64 = 20.0;
 
 fn run_point(seed: u64) -> std::collections::BTreeMap<String, f64> {
     let mut value: toml::Value = toml::from_str(SCENARIO).expect("сценарий парсится");
     set_toml_path(&mut value, "radio.radius_m", RADIUS_M).expect("--set radius");
     set_toml_path(&mut value, "seed", &seed.to_string()).expect("--set seed");
-    // A5: повторяющиеся пары — см. шапку. Цена первого контакта тогда
-    // ограничена числом узлов, а не числом сообщений.
+    // A5: repeated pairs — see the header. The cost of first contact is then
+    // bounded by the number of nodes, not by the number of messages.
     set_toml_path(&mut value, "workload.pairs", "all_to_one").expect("--set pairs");
     set_toml_path(&mut value, "workload.sink", "0").expect("--set sink");
     let loaded = load_scenario_value(value).expect("сценарий валиден");
@@ -304,13 +304,13 @@ fn relay_does_not_amplify_into_broadcast_storm() {
          crates/min-sim/scenarios/ble_sparse.toml --set radio.radius_m={RADIUS_M}"
     );
 
-    // Переполнение очереди передатчика при такой плотности означает, что
-    // предложенная нагрузка снова выше ёмкости — первый симптом шторма,
-    // видимый раньше, чем отношение кадров упрётся в потолок.
+    // Queue overflow of the transmitter at this density means that the offered load is again
+    // above capacity — the first symptom of a storm, visible before the frame ratio
+    // reaches the ceiling.
     //
-    // Здесь берётся ХУДШИЙ seed, а не медиана: ноль дропов — утверждение о
-    // механизме («очередь не захлёбывается»), а не о типичном прогоне, и один
-    // захлебнувшийся seed уже опровергает его.
+    // Here the WORST seed is taken, not the median: zero drops is a claim about the mechanism
+    // ("the queue does not choke"), not about a typical run, and one seed that chokes
+    // already refutes it.
     let worst_drops = runs
         .iter()
         .map(|m| m["medium.queue_drops"])
@@ -322,9 +322,9 @@ fn relay_does_not_amplify_into_broadcast_storm() {
          давал 192822)"
     );
 
-    // Доля announce — тоже по худшему seed'у: это утверждение «визитки не
-    // вернулись в эфир массой», а не «в среднем терпимо». Разброс точки
-    // 4.90..10.19% на двенадцати seed'ах — см. [`ANNOUNCE_SHARE_CEILING_PCT`].
+    // Announce share — also by the worst seed: this is the claim "the business cards did not
+    // return to the air en masse", not "on average tolerable". The spread of the point
+    // 4.90..10.19% over twelve seeds — see [`ANNOUNCE_SHARE_CEILING_PCT`].
     let worst_announce = runs
         .iter()
         .map(|m| m["medium.announce_share_pct"])

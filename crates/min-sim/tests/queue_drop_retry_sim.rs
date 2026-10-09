@@ -19,7 +19,7 @@
 //! queue can decide whether the Welcome left.
 //!
 //! **Instrument.** The node reports each segmented send in a `debug!` line
-//! («групповая мета нарезана») with a `retries` field; a counting subscriber
+//! (the log-message literal checked at line 87) with a `retries` field; a counting subscriber
 //! sums it. Two preconditions make a zero readable: at least one segmented
 //! send happened, and the queue cut at least one frame.
 

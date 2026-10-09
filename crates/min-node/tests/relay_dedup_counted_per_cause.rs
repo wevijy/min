@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES` — приёмка разведения причин.
+//! `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES` — acceptance of the separation of causes.
 //!
-//! Ветка «не ретранслируем» на пути релея отвечала сразу на два вопроса:
-//! кадр — **повтор в окне дедупа** или у кадра **не посчитался хеш**. У Data
-//! это делалось через `fresh = false`, у визитки — буквально возвратом
-//! `AnnounceRelay::Duplicate` в обоих случаях. Слитое значение не отвечает ни
-//! на «сколько петель гасим», ни на «сколько кадров битые» (довод `PKT-F20`).
+//! The "not relayed" branch on the relay path answered two questions at once:
+//! was the frame a **repeat inside the dedup window**, or did its **hash fail to compute**?
+//! For Data this was done via `fresh = false`; for an announce, literally by returning
+//! `AnnounceRelay::Duplicate` in both cases. The merged value answers neither
+//! "how many loops we are damping" nor "how many frames are broken" (the `PKT-F20` argument).
 //!
-//! **Причин оказалось не две, а одна с половиной.** Корпус
-//! (`relay_dedup_causes_are_separable.rs`) показал: на боевом пути
-//! `compute_packet_hash` не возвращает `None` ни разу — порог длины внутри неё
-//! ниже обязательного AEAD-хвоста. Поэтому:
+//! **The causes turned out to be not two but one and a half.** The corpus
+//! (`relay_dedup_causes_are_separable.rs`) showed: on the production path
+//! `compute_packet_hash` never returns `None` — the length threshold inside it
+//! is below the mandatory AEAD tail. Therefore:
 //!
-//! * у **повтора** заводится счётчик, и его двигают руки ниже;
-//! * у **непосчитанного хеша** счётчика НЕТ намеренно: счётчик, который никогда
-//!   не сдвинется, неотличим от отсутствующего. Ветка разведена структурно
-//!   (`AnnounceRelay::Unhashable`, `let ... else` у Data) и заперта стражем с
-//!   литеральным трипвайром в соседнем файле.
+//! * a **repeat** gets a counter, and the arms below move it;
+//! * an **uncomputed hash** deliberately has NO counter: a counter that never
+//!   moves is indistinguishable from an absent one. The branch is separated structurally
+//!   (`AnnounceRelay::Unhashable`, `let ... else` for Data) and locked by a guard with a
+//!   literal tripwire in a neighbouring file.
 //!
-//! Типов у повтора четыре, а не шесть: у `Proof` и `LinkProof` дедупа нет —
-//! они идут unicast'ом по обратному пути.
+//! There are four types of repeat, not six: `Proof` and `LinkProof` have no dedup —
+//! they go unicast back along the return path.
 //!
-//! **Зелёная рука, не исполнившая переход, приёмкой не считается**: каждая рука
-//! утверждает, что её счётчик сдвинулся ровно на единицу И что три соседних не
-//! сдвинулись. Отрицательных контроля два — пустой вход и **одиночная копия**:
-//! второй важнее, он отличает «считаем повтор» от «считаем пакет».
+//! **A green arm that did not execute its transition does not count as acceptance**: each arm
+//! asserts that its counter moved by exactly one AND that the three neighbouring ones did not
+//! move. There are two negative controls — an empty input and a **single copy**:
+//! the second matters more, it distinguishes "we count a repeat" from "we count a packet".
 
 #![allow(clippy::print_stdout)]
 
@@ -44,7 +44,7 @@ use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// Четыре счётчика повтора в порядке объявления.
+/// Four repeat counters, in declaration order.
 type Dups = [u64; 4];
 
 const NAMES: [&str; 4] = ["announce", "data", "path_request", "link_request"];
@@ -73,14 +73,14 @@ fn show(d: &Dups) -> String {
         .join(" ")
 }
 
-// ------------------------------------------------------- перехват строк лога
+// ------------------------------------------------------- log-line capture
 
-/// Маркер целевой строки. Писатель складывает ТОЛЬКО её: `node_loop` на
-/// `trace` многословен, а искать нужно одно событие.
+/// Marker of the target line. The writer stores ONLY it: `node_loop` on
+/// `trace` is verbose, and only one event needs to be found.
 const DUP_LINE: &str = "повтор в окне дедупа";
 
-/// Писатель-накопитель: `tracing` зовёт его на каждое событие, мы оставляем
-/// строки с маркером. Общий на весь бинарь — подписчик ставится один раз.
+/// Accumulating writer: `tracing` calls it for every event, we keep
+/// lines carrying the marker. Shared across the whole binary — the subscriber is installed once.
 #[derive(Clone, Default)]
 struct DupLines(Arc<Mutex<Vec<String>>>);
 
@@ -106,7 +106,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for DupLines {
 
 static CAPTURE: OnceLock<DupLines> = OnceLock::new();
 
-/// Поставить подписчика один раз на бинарь и вернуть накопитель.
+/// Install the subscriber once per binary and return the accumulator.
 fn capture() -> DupLines {
     CAPTURE
         .get_or_init(|| {
@@ -122,7 +122,7 @@ fn capture() -> DupLines {
         .clone()
 }
 
-// ------------------------------------------------------------ мок-транспорт
+// ------------------------------------------------------------ mock transport
 
 #[derive(Default, Debug)]
 struct Calls {
@@ -154,14 +154,14 @@ impl Transport for CountingTransport {
     }
 }
 
-// -------------------------------------------------------------------- сцена
+// -------------------------------------------------------------------- scene
 
-/// Прогнать `packets` через настоящий `node_loop` и вернуть дельту четырёх
-/// счётчиков.
+/// Run `packets` through a real `node_loop` and return the delta of the four
+/// counters.
 ///
-/// **Падает**, если маркер-барьер не дошёл: `node_loop` разбирает события
-/// строго по одному, поэтому приход `PeerConnected` после последнего пакета
-/// означает, что все пакеты дообработаны. Без барьера нули читать нельзя.
+/// **Panics** if the marker barrier was not reached: `node_loop` processes events
+/// strictly one at a time, so the arrival of `PeerConnected` after the last packet
+/// means all packets have been processed. Without the barrier, zeros must not be read.
 async fn dedup_delta(packets: Vec<IncomingPacket>) -> Dups {
     let _ = capture();
     let me = PrivateIdentity::generate();
@@ -262,11 +262,11 @@ async fn assert_only_dup(idx: usize, packets: Vec<IncomingPacket>) {
     );
 }
 
-// ------------------------------------------------------------- строители
+// ------------------------------------------------------------- builders
 
-/// Копия кадра — это ТОТ ЖЕ кадр, пришедший второй раз. Ключ дедупа
-/// relay-инвариантен, поэтому копия по петле неотличима от буквального
-/// повтора байтов, и сцена честная.
+/// A copy of the frame is THE SAME frame arriving a second time. The dedup key is
+/// relay-invariant, so a copy through the loop is indistinguishable from a literal
+/// repeat of the bytes, and the scene is honest.
 fn announce_of(id: &PrivateIdentity, dest: &Destination) -> AnnouncePacket {
     let mut a = AnnouncePacket::build(id, dest, [3u8; 10], b"dedup-causes");
     a.hops = 1;
@@ -300,9 +300,9 @@ fn link_request_of(dest_hash: [u8; min_identity::ADDRESS_LEN]) -> LinkRequest {
     }
 }
 
-// --------------------------------------------------------------------- руки
+// --------------------------------------------------------------------- arms
 
-/// Отрицательный контроль 1: без входа не движется ни один из четырёх.
+/// Negative control 1: with no input none of the four moves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_fed_moves_no_dedup_counter() {
     let d = dedup_delta(Vec::new()).await;
@@ -310,10 +310,10 @@ async fn nothing_fed_moves_no_dedup_counter() {
     assert_eq!(d, [0; 4], "узел без входа сдвинул счётчик — считает фон");
 }
 
-/// Отрицательный контроль 2, главный: по ОДНОЙ копии каждого типа. Все четыре
-/// проходят релей насквозь, повтора нет ни у кого — счётчики обязаны стоять.
-/// Без этой руки зелёные руки ниже одинаково зеленели бы, если бы счётчик
-/// считал «пакет прошёл через ветку», а не «пакет был повтором».
+/// Negative control 2, the main one: ONE copy of each type. All four
+/// pass through the relay, nobody has a repeat — the counters must stand still.
+/// Without this arm, the green arms below would equally turn green if the counter
+/// counted "the packet passed through the branch" rather than "the packet was a repeat".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn single_copy_moves_no_dedup_counter() {
     let id = PrivateIdentity::generate();
@@ -390,25 +390,25 @@ async fn link_request_duplicate_is_counted() {
     .await;
 }
 
-/// Полезная нагрузка `trace!` у `PathRequest` — та самая, что была до
-/// унификации: `target` и `tag`. Из погашенного кадра эти байты больше
-/// ниоткуда не достать, а повторы `PathRequest` — сценарий шторма, где
-/// «один адрес много раз» и «много адресов» суть разные диагнозы.
+/// The `trace!` payload of `PathRequest` — the same one as before
+/// unification: `target` and `tag`. From a damped frame these bytes cannot be
+/// recovered from anywhere else, and repeats of `PathRequest` are a storm scenario, where
+/// "one address many times" and "many addresses" are different diagnoses.
 ///
-/// Сцена намеренно ДВОЙНАЯ — повтор `PathRequest` и повтор `Data` в одном
-/// прогоне: без второго типа в перехвате не с чем было бы сравнивать, и рука
-/// зеленела бы одинаково от «поля вернулись куда надо» и от «поля лепятся
-/// всем подряд».
+/// The scene is deliberately DOUBLE — a repeat of `PathRequest` and a repeat of `Data` in one
+/// run: without a second type in the capture there would be nothing to compare against, and the arm
+/// would turn green equally from "fields came back where they should" and from "fields are
+/// stuck on everyone".
 ///
-/// Рука утверждает, что **прошла переход**: дельта счётчиков названа, строки
-/// в перехвате есть, и обе проверки читаются только вместе.
+/// The arm asserts that it **executed the transition**: the counter delta is named, the lines
+/// are in the capture, and both checks are read only together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn path_request_duplicate_trace_carries_target_and_tag() {
     let sink = capture();
-    // Ключ СВОЙ, а не общий `path_request_of()`: перехват один на бинарь, и
-    // соседняя рука с тем же tag'ом дала бы вторую строку с теми же hex'ами
-    // (замерено: 2 совпадения вместо 1). Уникальный ключ делает счёт строк
-    // независимым от того, что творится в соседних тестах.
+    // The key is ITS OWN, not the shared `path_request_of()`: the capture is one per binary, and
+    // a neighbouring arm with the same tag would give a second line with the same hex
+    // (measured: 2 matches instead of 1). A unique key makes the line count
+    // independent of what happens in neighbouring tests.
     let pr = PathRequest {
         target_hash: [0x71; min_identity::ADDRESS_LEN],
         tag: [0x72; 16],

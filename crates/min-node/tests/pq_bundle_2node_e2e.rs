@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! ANNOUNCE-A3b capstone: **два полных `node_loop`'а подтягивают PQ-бандл по
-//! Link'у и привязывают его к адресу.**
+//! ANNOUNCE-A3b capstone: **two full `node_loop`s pull the PQ bundle over a
+//! Link and bind it to the address.**
 //!
-//! A3a доказал кодек юнит-тестами; здесь проверяется то, что юнит-тест
-//! проверить не может — что механизм работает поверх живого узла: команда →
-//! `LinkRequest` → `LinkProof` → запрос 26 Б отдельным Link-контекстом →
-//! ответ 6915 Б Resource'ом (чанки + ARQ) → проверка против адреса (S8c) →
-//! запись в `known_destinations`.
+//! A3a proved the codec with unit tests; here what a unit test cannot check is verified —
+//! that the mechanism works over a live node: command →
+//! `LinkRequest` → `LinkProof` → a 26 B request in a separate Link context →
+//! a 6915 B reply as a Resource (chunks + ARQ) → a check against the address (S8c) →
+//! a record in `known_destinations`.
 //!
-//! **Оба узла молчат в эфир** (`announce.rate_cap_percent = 0`) — это не
-//! удобство теста, а модель мира после слима (A5): PQ-ключи из визитки узнать
-//! нельзя, единственный источник — бандл по запросу. Без этого Алиса выучила бы
-//! ML-DSA-ключ Боба из его же announce, и тест доказывал бы не тот путь.
+//! **Both nodes stay silent on the air** (`announce.rate_cap_percent = 0`) — this is not
+//! a convenience of the test but the world model after the slim-down (A5): PQ keys
+//! cannot be learned from the card; the only source is the bundle on request.
+//! Without this, Alice would learn Bob's ML-DSA key from Bob's own announce, and the test
+//! would prove not the right path.
 //!
-//! Honest-boundary: «провод» = mock-BLE пара (mpsc + фрагментация), радио — 2
-//! физических устройства. Крипто, кодеки и вся проводка узла здесь настоящие.
+//! Honest boundary: 'the wire' = a mock-BLE pair (mpsc + fragmentation), the radio — 2
+//! physical devices. Crypto, codecs and the whole wiring of the node here are real.
 
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Узел, который не шлёт announce: cap = 0% полосы ⇒ `can_send` всегда false.
+/// A node that sends no announce: cap = 0% of the band ⇒ `can_send` is always false.
 fn silent_config() -> Config {
     let mut c = Config::default();
     c.announce.rate_cap_percent = 0.0;
@@ -48,13 +49,13 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
     let bob_mldsa_pub = bob.mldsa_public_bytes();
     let (_bob_dk, bob_seed_ek) =
         min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
-    // Core-only взгляд на Боба: то, что даёт слим-визитка (X25519‖Ed25519).
+    // Core-only view of Bob: what the slim card gives (X25519‖Ed25519).
     let bob_core = PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap();
     assert!(!bob_core.is_pq_bound());
 
     let pair = mock_ble_pair();
 
-    // --- node-B (отвечающий) ---
+    // --- node-B (responding) ---
     let b_db = tmp_db("b");
     let store_b = Store::open(&b_db, None).unwrap();
     let cancel_b = CancellationToken::new();
@@ -75,7 +76,7 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
     let transport_b = MultiTransport::new(vec![Iface::Ble(pair.b)]);
     let join_b = tokio::spawn(async move { node_loop(transport_b, ctx_b).await });
 
-    // --- node-A (запрашивающий): знает Боба ТОЛЬКО core-only ---
+    // --- node-A (requesting): knows Bob ONLY core-only ---
     let a_db = tmp_db("a");
     let store_a = Store::open(&a_db, None).unwrap();
     store_a
@@ -142,10 +143,10 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
     .expect("Алиса должна привязать PQ-бандл Боба");
     assert_eq!(bound, bob_dest_hash);
 
-    // S4: знакомство двухступенчатое. `PqBundleBound` = часть А (адрес стал
-    // проверяемым, сессию поднимать можно), а офлайновый пре-ключ приезжает
-    // частью Б следом — её и ждём, иначе проверка ниже гонялась бы с фоновой
-    // подтяжкой и падала бы «иногда».
+    // S4: the acquaintance is two-step. `PqBundleBound` = part A (the address became
+    // verifiable, the session may be raised), while the offline prekey arrives in
+    // part B right after — we wait for it, or the check below would race with
+    // the background fetch and fail 'sometimes'.
     let prekey_bound = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match eva_rx.recv().await {
@@ -170,9 +171,9 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
     let _ = tokio::time::timeout(Duration::from_secs(10), join_a).await;
     let _ = tokio::time::timeout(Duration::from_secs(10), join_b).await;
 
-    // Итог на диске: пир перестал быть core-only, и ключи — ИМЕННО Боба.
-    // Событие само по себе этого не доказывает: оно говорит «проверка прошла»,
-    // а переживёт ли результат рестарт — вопрос к записи.
+    // The result on disk: the peer stopped being core-only, and the keys are EXACTLY Bob's.
+    // The event by itself does not prove this: it says 'the check passed', but
+    // whether the result survives a restart is a question for the record.
     // PREKEY-ROTATION S2: the key Alice must hold is Bob's CURRENT slot as his
     // node persisted it — not a key derived from his identity seed.
     let bob_spk = min_ratchet::prekey_rotation::OfflinePrekeyStore::from_bytes(
@@ -206,7 +207,7 @@ async fn pq_bundle_pull_2node_binds_peer_against_address() {
         Some(&bob_mldsa_pub),
         "сохранён ML-DSA-ключ Боба"
     );
-    // Замыкание уравнения адреса: сохранённая identity пересчитывается в тот
-    // самый адрес, бандл которого мы просили.
+    // The closing of the address equation: the stored identity is recomputed into exactly the
+    // address whose bundle we asked for.
     assert_eq!(stored.hash(), bob_identity_hash);
 }

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-1 S1 — детерминированный 2-node loopback через `SimNet`.
+//! SIM-1 S1 — deterministic 2-node loopback through `SimNet`.
 //!
-//! Повторяет сценарий "Стенда-А"/`path_request_answer_2node.rs` (A и B
-//! announce'ятся друг другу, A шлёт LXMF, B получает byte-equal payload), но
-//! поверх `min_sim::SimInterface` + виртуального времени вместо реального
-//! TCP-сокета и wall-clock ожиданий.
+//! Repeats the "Stand-A" scenario of `path_request_answer_2node.rs` (A and B
+//! announce to each other, A sends LXMF, B receives a byte-equal payload), but
+//! on top of `min_sim::SimInterface` + virtual time instead of a real
+//! TCP socket and wall-clock waits.
 //!
-//! `#[tokio::test(start_paused = true)]` **без** `flavor = "multi_thread"` —
-//! детерминизм `SimNet` (seeded RNG + порядок доставки) опирается на
-//! single-threaded планирование (см. `min_sim` crate-level docs).
+//! `#[tokio::test(start_paused = true)]` **without** `flavor = "multi_thread"` —
+//! the determinism of `SimNet` (seeded RNG + delivery order) relies on
+//! single-threaded scheduling (see the crate-level docs of `min_sim`).
 
 use min_identity::ADDRESS_LEN;
 use std::time::Duration;
@@ -27,8 +27,8 @@ fn fast_announce_config() -> Config {
     c
 }
 
-/// Пара узлов A(alice, initiator)/B(bob, responder) поверх одного `SimNet`,
-/// готовая к сценарию announce→announce→SendLxmf→LxmfReceived.
+/// A pair of nodes A(alice, initiator)/B(bob, responder) over one `SimNet`,
+/// ready for the scenario announce→announce→SendLxmf→LxmfReceived.
 struct Pair {
     net: SimNet,
     join_a: tokio::task::JoinHandle<Result<(), std::convert::Infallible>>,
@@ -172,9 +172,9 @@ fn send_lxmf_cmd(
     }
 }
 
-/// loss_p=0.0: announce HIT в обе стороны, один `SendLxmf` доходит
-/// byte-equal и verified. Аналог `path_request_answer_2node.rs`, но через
-/// `SimNet` + виртуальное время вместо реального TCP.
+/// loss_p=0.0: announce HITs in both directions, one `SendLxmf` arrives
+/// byte-equal and verified. An analogue of `path_request_answer_2node.rs`, but via
+/// `SimNet` + virtual time instead of real TCP.
 #[tokio::test(start_paused = true)]
 async fn loopback_delivers_lxmf_with_ideal_link() {
     let link = LinkModel {
@@ -228,17 +228,17 @@ async fn loopback_delivers_lxmf_with_ideal_link() {
     shutdown(pair).await;
 }
 
-// `TEST-SLEEP-W2` / `F12-CAPSTONE`: здесь стоял
-// `loopback_delivers_lxmf_despite_lossy_link_with_resend` — вечный `#[ignore]`
-// с тех пор, как P1b (`6f416c4`) убрал оппортунистический путь 1-1.
+// `TEST-SLEEP-W2` / `F12-CAPSTONE`: here stood
+// `loopback_delivers_lxmf_despite_lossy_link_with_resend` — an eternal `#[ignore]`
+// since P1b (`6f416c4`) removed the opportunistic 1-1 path.
 //
-// Удалён, а не «переписан когда-нибудь»: тест проверял, что наивный повтор
-// на УРОВНЕ ТЕСТА («юзер жмёт отправить ещё раз») доносит plain-LXMF через
-// lossy-канал. Премисса умерла вместе с оппортунистикой — 1-1 по дефолту
-// fail-closed в secure-MLS, и повторять на уровне теста нечего. Вечный
-// `#[ignore]` — это отключённый ради удобства guardrail: он не ловит
-// регрессий, но выглядит в списке как покрытие.
+// Deleted, not "rewritten someday": the test checked that a naive retry
+// at the TEST level ("the user presses send once more") carries plain LXMF over a
+// lossy channel. The premise died together with opportunism — 1-1 is fail-closed by default
+// in secure MLS, and there is nothing to retry at the test level. An eternal
+// `#[ignore]` is a guardrail switched off for convenience: it catches no
+// regressions, but looks in the list like coverage.
 //
-// Потери на этой сцене по-прежнему покрыты: `LossModel::Uniform` живёт в
-// остальных тестах файла, а протокольный ARQ мерится там, где он и есть, —
-// `long_body_sim.rs` (Resource-повторы) и `line_lossy_*` сцены.
+// Losses on this scene are still covered: `LossModel::Uniform` lives in the
+// other tests of the file, and protocol ARQ is measured where it actually is —
+// `long_body_sim.rs` (Resource retries) and the `line_lossy_*` scenes.

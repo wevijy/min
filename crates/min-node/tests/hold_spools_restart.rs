@@ -1,50 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: **придержанное переживает рестарт
-//! узла — обе очереди.**
+//! `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: **held items survive a node restart,**
+//! **both queues.**
 //!
-//! Очередей у узла две, и обе жили только в ОЗУ. Сцены тоже две, и у каждой
-//! своя контрольная рука:
+//! The node has two queues, and both lived only in RAM. There are two scenes too, each with
+//! its own control arm:
 //!
-//! | сцена | что придержано | инструмент |
+//! | scene | what is held | instrument |
 //! |---|---|---|
-//! | `*_outgoing` | `blocked_sends` — исходящее к непривязанному пиру | счётчик `opportunistic_released` |
-//! | `*_inbound` | `HeldInbound` — входящее от непроверяемого отправителя | доставка тела наверх с `verified` |
+//! | `*_outgoing` | `blocked_sends` — outgoing to an unbound peer | `opportunistic_released` |
+//! | `*_inbound` | `HeldInbound` — inbound from an unknown sender | body delivery, `verified` |
 //!
-//! Инструменты разные не по прихоти: у выпуска исходящих счётчика не было
-//! вовсе (его завела эта же правка), а у входящих наблюдаемый исход —
-//! собственно доставка, и подменять её счётчиком значило бы мерить не то, что
-//! обещано пользователю.
+//! The instruments differ on purpose: outgoing release had no counter at all
+//! (this same fix added it), while for inbound the observable outcome is the delivery itself,
+//! and replacing it with a counter would measure something other than the promise
+//! made to the user.
 //!
-//! Очередь `blocked_sends` — отправки к пиру, которого ещё нечем зашифровать:
-//! после слим-визитки у нас его core-ключи, но не PQ-бандл, а
-//! `min_crypto::pair_envelope::seal` солит HKDF настоящим хешем адресата, поэтому
-//! отправленное сейчас он физически не откроет. Очередь разбирается на
+//! The `blocked_sends` queue: sends to a peer we cannot yet encrypt for:
+//! after the slim card we hold its core keys but not the PQ bundle, and
+//! `min_crypto::pair_envelope::seal` salts HKDF with the recipient's real hash, so
+//! what is sent now he physically cannot open. The queue is drained on
 //! `PqBundleBound`.
 //!
-//! До этой сцены очередь жила ТОЛЬКО в ОЗУ (`node.rs`, локаль цикла), и у
-//! рестарта не было ни одного различителя: он не проходит ни через один из
-//! четырёх `opportunistic_dropped_*`-счётчиков, то есть уносит очередь молча.
-//! Пользователю при этом уже показан `Queued` — «ни одна копия не ушла, но и
-//! не потеряна».
+//! Before this scene the queue lived ONLY in RAM (`node.rs`, the loop's locals), and
+//! the restart had no discriminator at all: it passes through none of the four
+//! `opportunistic_dropped_*` counters, so it silently takes the queue away.
+//! The user has already been shown `Queued`: no copy has left, but none is lost.
+//! (that is the promise the status makes).
 //!
-//! Сцена одна, рук две, и различаются они ТОЛЬКО тем, переживает ли узел Боба
-//! рестарт между удержанием и привязкой:
+//! There is one scene and two arms, and they differ ONLY in whether Bob's node
+//! restarts between holding and binding:
 //!
-//! | рука | Боб рестартует | что доказывает |
+//! | arm | Bob restarts | what it proves |
 //! |---|---|---|
-//! | `survives_restart` | ДА | собственно долговечность |
-//! | `no_restart` | НЕТ | **контроль**: сцена вообще способна выпустить очередь |
+//! | `survives_restart` | YES | durability itself |
+//! | `no_restart` | NO | **control**: the scene can release the queue at all |
 //!
-//! Контрольная рука обязательна: без неё ноль в первой руке одинаково читался
-//! бы и как «рестарт потерял очередь», и как «Алиса не подняла бандл, выпускать
-//! было нечего».
+//! The control arm is mandatory: without it, zero in the first arm would read the same as
+//! both 'the restart lost the queue' and 'Alice never pulled the bundle, so nothing
+//! could be released'.
 //!
-//! Приёмка — счётчик `opportunistic_released`, а не «прогоны совпали». Он
-//! заведён этой же правкой ровно потому, что у выпуска инструмента не было, а у
-//! потери было четыре.
+//! The acceptance check is the `opportunistic_released` counter, not 'the runs agreed'.
+//! This same fix added it, because release had no instrument while loss had four
+//! (the `opportunistic_dropped_*` counters).
 //!
-//! Honest-boundary: провод — loopback-TCP; радио и BLE — два физических
-//! устройства. Крипто, подтяжка бандла и вся проводка узла настоящие.
+//! Honest boundary: the wire is loopback TCP; radio and BLE are two physical
+//! devices. Crypto, bundle pulling and all node wiring are real.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,12 +63,12 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Личность роли, восстановимая столько раз, сколько нужно.
+/// An identity for a role, recoverable as many times as needed.
 ///
-/// `PrivateIdentity` намеренно не `Clone` — это секретный ключ. А рестарт по
-/// смыслу сцены обязан поднять узел С ТЕМ ЖЕ ключом, иначе это не перезапуск, а
-/// другой человек. Сиды выводим из тега сцены, чтобы две руки в одном процессе
-/// не оказались одним и тем же Бобом.
+/// `PrivateIdentity` is deliberately not `Clone` because it is a secret key. A restart
+/// must, by the scene's meaning, bring the node back WITH THE SAME key, otherwise it is
+/// not a restart but a different person. Seeds are derived from the scene tag, so two arms
+/// in one process do not end up as the same Bob.
 fn ident(tag: &str, role: u8) -> PrivateIdentity {
     let mut sign = [0u8; 32];
     let mut enc = [0u8; 32];
@@ -81,25 +81,25 @@ fn ident(tag: &str, role: u8) -> PrivateIdentity {
     PrivateIdentity::from_seeds(sign, enc)
 }
 
-/// Визитку шлём часто: сцена меряет не период announce, а то, случится ли
-/// выпуск после того, как бандл стал доступен.
+/// We announce the card often: the scene measures not the announce period but whether
+/// a release happens after the bundle becomes available.
 fn fast_announce() -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = 1;
     c
 }
 
-/// Сколько ждём выпуска после того, как узел Алисы уже в эфире.
+/// How long we wait for release after Alice's node is already on the air.
 ///
-/// Внутри окна: визитка, тик `drive_blocked_sends`, Link, запрос бандла и
-/// ~7 КБ Resource'ом по loopback. Контрольная рука проходит ту же цепочку и
-/// укладывается, поэтому таймаут в другой руке — наблюдение, а не нетерпение.
+/// Inside the window: the card, the `drive_blocked_sends` tick, Link, the bundle request and
+/// a ~7 KB Resource over loopback. The control arm goes through the same chain and
+/// finishes in time, so a timeout in the other arm is an observation, not impatience.
 const RELEASE_WINDOW: Duration = Duration::from_secs(45);
 
-/// Сколько даём Бобу на то, чтобы придержать `kp_req`.
+/// How long Bob gets to hold `kp_req`.
 ///
-/// Удержание синхронно внутри обработки `CreateGroup`; окно нужно только на
-/// доставку команды в цикл.
+/// Holding happens synchronously inside handling `CreateGroup`; the window is only needed for
+/// delivering the command to the loop.
 const HOLD_WINDOW: Duration = Duration::from_secs(5);
 
 struct Bob {
@@ -107,16 +107,16 @@ struct Bob {
     cancel: CancellationToken,
     commands: mpsc::Sender<NodeCommand>,
     metrics: Arc<Metrics>,
-    /// Приёмник обязан жить, даже когда сцена его не читает: `EventSink` шлёт
-    /// в него `try_send`, и закрытый канал превратил бы прогон в поток warn'ов.
-    /// Входящая сцена читает его — там доставка и есть инструмент.
+    /// The receiver must stay alive even when the scene does not read it: `EventSink` sends
+    /// to it with `try_send`, and a closed channel would turn the run into a flood of warnings.
+    /// The inbound scene reads it — there delivery is the instrument.
     events: mpsc::Receiver<NodeEvent>,
 }
 
-/// Поднять узел Боба на УЖЕ СУЩЕСТВУЮЩЕМ пути к БД.
+/// Bring up Bob's node on an ALREADY EXISTING database path.
 ///
-/// Путь передаётся, а не создаётся внутри: вся сцена держится на том, что до и
-/// после рестарта это один и тот же Store.
+/// The path is passed in, not created inside: the whole scene relies on the fact that before
+/// and after the restart it is the same Store.
 async fn spawn_bob(
     server: min_transport::ServerHandle,
     db: std::path::PathBuf,
@@ -126,8 +126,8 @@ async fn spawn_bob(
     let cancel = CancellationToken::new();
     let (ev_tx, ev_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
-    // Свежие метрики на КАЖДЫЙ подъём: счётчик обязан отвечать «что случилось
-    // ПОСЛЕ рестарта», а не суммировать обе жизни узла.
+    // Fresh metrics on EVERY start: the counter must answer 'what happened
+    // AFTER the restart', not sum both lives of the node.
     let metrics = Arc::new(Metrics::default());
     let ctx = NodeContext {
         clock: Default::default(),
@@ -153,8 +153,8 @@ async fn spawn_bob(
     }
 }
 
-/// Узел Алисы: клиент к Бобу. Своих команд не получает — её работа только
-/// показать визитку и отдать бандл по запросу.
+/// Alice's node: a client to Bob. It receives no commands of its own; its job is only
+/// to show the card and hand over the bundle on request.
 async fn spawn_alice(
     bob_addr: &str,
     db: std::path::PathBuf,
@@ -182,10 +182,10 @@ async fn spawn_alice(
     tokio::spawn(async move { node_loop(ta, ctx).await })
 }
 
-/// `restart = true` — Боб перезапускается между удержанием и приходом Алисы.
+/// `restart = true` — Bob restarts between holding and Alice's arrival.
 ///
-/// Возвращает `opportunistic_released` того узла Боба, который ДОЖИЛ до
-/// привязки: в руке с рестартом это второй подъём.
+/// Returns the `opportunistic_released` of the Bob node that SURVIVED to
+/// binding: in the restart arm this is the second start.
 async fn run_scene(tag: &str, restart: bool) -> u64 {
     let alice_lxmf =
         Destination::single_input(&ident(tag, 1).public(), "lxmf", &["delivery"]).unwrap();
@@ -197,20 +197,20 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
     let alice_db = tmp_db(&format!("alice-{tag}"));
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
-    // Адрес переменный: после рестарта Боб слушает ДРУГОЙ порт. Так и надо —
-    // слушающий сокет старого процесса освобождается не синхронно с отменой
-    // токена, и повторный bind в тот же порт падал бы `AddrInUse`. Порт для
-    // сцены безразличен: она про то, пережила ли рестарт очередь в Store, а
-    // Алиса и в жизни находит узел заново.
+    // The address varies: after the restart Bob listens on a DIFFERENT port. This is intended —
+    // the listening socket of the old process is not freed synchronously with cancelling
+    // the token, and re-binding the same port would fail with `AddrInUse`. The port is
+    // irrelevant to the scene: it is about whether the restart kept the queue in Store, and
+    // Alice, in real life, finds the node again.
     let mut bob_addr = server.local_addr.to_string();
     let mut bob_node = spawn_bob(server, bob_db.clone(), ident(tag, 2), bob_lxmf.clone()).await;
 
-    // --- Алиса показывается и уходит ---
+    // --- Alice shows up and leaves ---
     //
-    // Так у Боба появляется путь к ней и её core-ключи, но НЕ бандл: слим-
-    // визитка его не несёт (`ANNOUNCE-A5`), а подтянуть его сейчас не у кого —
-    // узел Алисы уже погашен. Это и есть штатное «пир известен, шифровать
-    // нечем».
+    // This gives Bob a path to her and her core keys, but NOT the bundle: the slim
+    // card does not carry it (`ANNOUNCE-A5`), and there is nobody to fetch it from now —
+    // Alice's node is already shut down. This is the normal 'peer known, nothing to encrypt
+    // with' state.
     let cancel_a1 = CancellationToken::new();
     let ja1 = spawn_alice(
         &bob_addr,
@@ -224,10 +224,10 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
     cancel_a1.cancel();
     let _ = ja1.await;
 
-    // --- Боб заводит группу и зовёт Алису ---
+    // --- Bob creates a group and invites Alice ---
     //
-    // `CreateGroup` шлёт `kp_req` оппортунистически каждому initial member'у.
-    // Алиса не `is_pq_bound()` ⇒ отправка придерживается.
+    // `CreateGroup` sends `kp_req` opportunistically to each initial member.
+    // Alice is not `is_pq_bound()`, so the send is held.
     bob_node
         .commands
         .send(NodeCommand::CreateGroup {
@@ -238,18 +238,18 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
         .expect("CreateGroup доставлена");
     tokio::time::sleep(HOLD_WINDOW).await;
 
-    // --- Рука с рестартом: гасим Боба и поднимаем на ТОМ ЖЕ Store ---
+    // --- Restart arm: kill Bob and bring him up on the SAME Store ---
     if restart {
         bob_node.cancel.cancel();
         let _ = bob_node.join.await;
-        // Порт освобождается вместе со старым сервером; новый слушает тот же
-        // адрес, иначе клиент Алисы во второй раз никуда не подключится.
+        // The port is released together with the old server; the new one listens on the same
+        // address, otherwise Alice's client would never connect a second time.
         let server2 = serve("127.0.0.1:0", None).await.expect("re-bind bob");
         bob_addr = server2.local_addr.to_string();
         bob_node = spawn_bob(server2, bob_db.clone(), ident(tag, 2), bob_lxmf.clone()).await;
     }
 
-    // --- Алиса возвращается: теперь бандл есть у кого спросить ---
+    // --- Alice returns: now the bundle is available to ask someone ---
     let cancel_a2 = CancellationToken::new();
     let ja2 = spawn_alice(
         &bob_addr,
@@ -260,7 +260,7 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
     )
     .await;
 
-    // Ждём выпуска, но не дольше окна: ноль здесь — наблюдение.
+    // Wait for release, but not longer than the window: zero here is an observation.
     let deadline = tokio::time::Instant::now() + RELEASE_WINDOW;
     let mut released = 0u64;
     while tokio::time::Instant::now() < deadline {
@@ -278,8 +278,8 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
     released
 }
 
-/// Контроль: без рестарта очередь выпускается. Без этой руки ноль в основной
-/// руке нельзя отличить от «сцена не складывается».
+/// Control: without a restart the queue is released. Without this arm, zero in the main
+/// arm cannot be told apart from 'the scene does not work'.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn released_without_restart_outgoing() {
     let released = run_scene("no-restart", false).await;
@@ -290,8 +290,8 @@ async fn released_without_restart_outgoing() {
     );
 }
 
-/// Основная рука: та же сцена, но узел Боба между удержанием и привязкой
-/// перезапущен.
+/// Main arm: the same scene, but Bob's node is restarted
+/// between holding and binding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn survives_restart_outgoing() {
     let released = run_scene("restart", true).await;
@@ -302,22 +302,22 @@ async fn survives_restart_outgoing() {
     );
 }
 
-/// Исход входящей сцены. Проверенность отдельно от доставки: SEC-5 срезает
-/// тело у непроверенного отправителя, и «дошло» без `verified` означало бы
-/// пустой пузырь, а не разобранное после привязки письмо.
+/// Outcome of the inbound scene. Verification is separate from delivery: SEC-5 strips
+/// the body from an unverified sender, and 'delivered' without `verified` would mean
+/// an empty bubble rather than a letter decoded after binding.
 #[derive(Debug)]
 struct Inbound {
     delivered: Option<Vec<u8>>,
     verified: bool,
 }
 
-/// Письмо приходит от того, о ком Боб не знает НИЧЕГО, и потому придерживается
-/// (`A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`). `restart = true` — между удержанием и
-/// появлением отправителя узел Боба перезапущен.
+/// The letter comes from someone Bob knows NOTHING about, so it is held
+/// (`A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`). `restart = true` — between holding and
+/// the sender's appearance Bob's node is restarted.
 ///
-/// Письмо кладёт в эфир САМ тест, третьим TCP-клиентом: порядок «письмо раньше
-/// визитки» так задаётся, а не выпрашивается у планировщика — узла Алисы в этот
-/// момент ещё нет.
+/// The test itself puts the letter on the air, as a third TCP client: the order
+/// 'letter before card' is set this way, not requested from the scheduler — Alice's node
+/// does not exist yet at this moment.
 async fn run_inbound_scene(tag: &str, restart: bool) -> Inbound {
     let alice = ident(tag, 1);
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
@@ -345,15 +345,15 @@ async fn run_inbound_scene(tag: &str, restart: bool) -> Inbound {
     let mut bob_addr = server.local_addr.to_string();
     let mut bob_node = spawn_bob(server, bob_db.clone(), ident(tag, 2), bob_lxmf.clone()).await;
 
-    // --- письмо от незнакомца ---
+    // --- letter from a stranger ---
     let injector = connect_persistent(&bob_addr, None)
         .await
         .expect("injector connect");
     let injector = MultiTransport::new(vec![Iface::Client(injector)]);
     tokio::time::sleep(Duration::from_secs(1)).await;
     injector.broadcast(letter).await;
-    // Пауза достаточна, чтобы приём успел придержать письмо и записать его в
-    // зеркало. Только после этого — рестарт.
+    // The pause is enough for the receive path to hold the letter and write it to the mirror.
+    // Only after that — the restart.
     tokio::time::sleep(HOLD_WINDOW).await;
 
     if restart {
@@ -364,7 +364,7 @@ async fn run_inbound_scene(tag: &str, restart: bool) -> Inbound {
         bob_node = spawn_bob(server2, bob_db.clone(), ident(tag, 2), bob_lxmf.clone()).await;
     }
 
-    // --- отправитель появляется: теперь его есть чем проверить ---
+    // --- the sender appears: now there is something to verify him with ---
     let cancel_a = CancellationToken::new();
     let ja = spawn_alice(
         &bob_addr,
@@ -408,10 +408,10 @@ async fn run_inbound_scene(tag: &str, restart: bool) -> Inbound {
     }
 }
 
-/// Контроль входящей сцены: без рестарта придержанное разбирается, как только
-/// приезжает визитка отправителя. Без этой руки молчание основной руки
-/// одинаково читалось бы как «рестарт потерял письмо» и как «двигатель
-/// придержанных вообще не работает».
+/// Control for the inbound scene: without a restart the held item is decoded as soon as the
+/// sender's card arrives. Without this arm, silence in the main arm would read as
+/// 'the restart lost the letter' and as 'the held-item engine does not work at all'.
+/// (same silence, two readings).
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn delivered_without_restart_inbound() {
     let out = run_inbound_scene("no-restart", false).await;
@@ -423,8 +423,8 @@ async fn delivered_without_restart_inbound() {
     assert!(out.verified);
 }
 
-/// Основная рука: то же письмо, но узел Боба между удержанием и приходом
-/// визитки перезапущен.
+/// Main arm: the same letter, but Bob's node is restarted between holding and the sender's
+/// card arriving.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn survives_restart_inbound() {
     let out = run_inbound_scene("restart", true).await;
@@ -441,24 +441,24 @@ async fn survives_restart_inbound() {
     );
 }
 
-/// Третья рука исходящей очереди: **зеркало, не влезшее в потолок, усекается,
-/// а не сносится целиком.**
+/// Third arm of the outgoing queue: **the mirror, when it does not fit under the ceiling, is
+/// trimmed rather than wiped whole.**
 ///
-/// Ветка потолка НА ПОДЪЁМЕ — единственное, что слайс добавил и чего не видит
-/// ни одна из четырёх рук выше: все они подают меньше потолка. А исход у неё
-/// нетривиальный. Наивное «не влезло ⇒ снять очередь пира» стирает и то, что
-/// в ОЗУ всё-таки легло: обратно в зеркало оно не пишется, и долговечность
-/// теряется ровно у тех очередей, ради которых зеркало заведено. Наивное
-/// «снять и дописать уцелевших» ломает другое — `blocked_send_push` ставит
-/// отметку `now_ms`, то есть дарит усечённой очереди полный срок годности
-/// заново.
+/// The ceiling branch on start-up is the only thing the slice added that none of the four
+/// arms above sees: all of them feed less than the ceiling. Its outcome is non-trivial.
+/// The naive 'does not fit, so drop the peer's queue' erases even what DID fit into RAM:
+/// it is not written back to the mirror, and durability is lost exactly for the queues
+/// the mirror exists for. The naive 'drop and re-append the survivors' breaks differently:
+/// `blocked_send_push` stamps `now_ms`, which hands the trimmed queue a full new expiry
+/// window again.
+/// Hence the marks are checked as well.
 ///
-/// Поэтому проверяются ОБА свойства сразу: сколько строк осталось и с какой
-/// отметкой. Число строк без отметки не отличило бы усечение от перезаписи.
+/// So both properties are checked at once: how many rows are left, and with what
+/// mark. A row count without marks could not tell trimming from overwriting.
 ///
-/// Переполненный спул кладём руками, пока узел погашен: сцена, которая
-/// накопила бы девять придержанных отправок штатным путём, стоила бы девяти
-/// не отвеченных подтяжек бандла и мерила бы совсем другое.
+/// The overfull spool is put in by hand while the node is down: a scene that accumulated
+/// nine held sends the regular way would cost nine unanswered bundle pulls and measure
+/// something else entirely.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     let tag = "trim";
@@ -474,11 +474,11 @@ async fn restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     let bob_addr = server.local_addr.to_string();
     let bob_node = spawn_bob(server, bob_db.clone(), ident(tag, 2), bob_lxmf.clone()).await;
 
-    // Алиса показывается и уходит: у Боба есть её адрес и core-ключи, но не
-    // бандл. Это важно для самой проверки, а не только для удержания — на
-    // подъёме двигатель увидит `NeedsBundle` и очередь СОХРАНИТ. Будь Алиса
-    // незнакомой, он выбросил бы её по `Unknown` раньше, чем сцена успела бы
-    // посмотреть на зеркало, и рука мерила бы уборку, а не усечение.
+    // Alice shows up and leaves: Bob has her address and core keys, but not
+    // the bundle. This matters for the check itself, not just for holding — at
+    // start-up the engine will see `NeedsBundle` and KEEP the queue. Were Alice
+    // a stranger, he would drop her as `Unknown` before the scene could look at
+    // the mirror, and the arm would measure cleanup rather than trimming.
     let cancel_a = CancellationToken::new();
     let ja = spawn_alice(
         &bob_addr,
@@ -495,14 +495,14 @@ async fn restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     bob_node.cancel.cancel();
     let _ = bob_node.join.await;
 
-    // Спул сверх потолка, отметки заведомо старые и РАЗНЫЕ: одинаковые не
-    // отличили бы «сохранили первую» от «сохранили какую-то».
+    // Overfull spool, marks deliberately old and DIFFERENT: identical ones would not
+    // distinguish 'kept the first' from 'kept some'.
     const EXTRA: usize = 5;
     let overfull = MAX_BLOCKED_SENDS_PER_PEER + EXTRA;
-    // Отметки — по НАСТОЯЩИМ стенным часам, минута назад. Взятые от эпохи, они
-    // дают возраст в полвека: подъём честно переносит его, `BLOCKED_SEND_TTL`
-    // срабатывает первым же тиком, и рука меряет срок годности вместо
-    // усечения. Проверено прогоном — так и было.
+    // Marks come from REAL wall-clock time, one minute ago. Taken from the epoch, they
+    // give an age of half a century: start-up honestly carries it over, `BLOCKED_SEND_TTL`
+    // fires on the first tick, and the arm measures expiry instead of trimming.
+    // Verified by a run — that is what happened.
     let base_ms = min_store::now_ms() - 60_000;
     {
         let s = Store::open(bob_db.clone(), None).unwrap();
@@ -516,8 +516,8 @@ async fn restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
 
     let server2 = serve("127.0.0.1:0", None).await.expect("re-bind bob");
     let bob2 = spawn_bob(server2, bob_db.clone(), ident(tag, 2), bob_lxmf).await;
-    // Подъём синхронен внутри `node_loop`; окно нужно только на то, чтобы цикл
-    // до него дошёл.
+    // Start-up is synchronous inside `node_loop`; the window is only needed for the loop
+    // to reach it.
     tokio::time::sleep(Duration::from_secs(2)).await;
     let snap = bob2.metrics.snapshot();
     let refused = snap.opportunistic_restore_refused;
@@ -560,32 +560,32 @@ async fn restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     );
 }
 
-/// Шестая рука, и близнец пятой на ВХОДЯЩЕЙ очереди: **зеркало входящих,
-/// не влезшее в потолок, усекается, а не сносится целиком.**
+/// Sixth arm, a twin of the fifth on the INBOUND queue: **the inbound mirror, when it does
+/// not fit under the ceiling, is trimmed rather than wiped whole.**
 ///
-/// Существует она потому, что близнеца оказалось недостаточно, и это главное,
-/// что стоит про неё знать. Подложенный ИСХОДНЫЙ дефект — `trim_sender` →
-/// `clear_sender`, то есть ровно «снести всё вместо усечения», — не покрасил
-/// НИ ОДНОГО из двадцати трёх прогонов: ни пяти рук этого файла, ни
-/// одиннадцати юнитов `held_inbound`, ни семи юнитов `hold_spool`. Тот же
-/// подлог на исходящей роняет пятую руку.
+/// It exists because the twin turned out to be insufficient, and that is the main thing
+/// to know about it. The planted SOURCE defect — `trim_sender` → `clear_sender`, that is
+/// exactly 'wipe everything instead of trimming' — turned NONE of the 23 runs red:
+/// not the five arms of this file, not the eleven `held_inbound` unit tests, nor the seven
+/// `hold_spool` unit tests.
+/// The same plant on the outbound side turns the fifth arm red.
 ///
-/// Причина пробела — не редкость ветки, а форма покрытия. У входящей очереди
-/// обе половины сторожатся ПОРОЗНЬ: юниты `held_inbound` держат ОЗУ-половину
-/// (`restore` возвращает префикс), юниты `hold_spool` держат SQL-половину
-/// (`trim_sender` оставляет первые N). Шов, где одна вызывает другую
-/// (`node.rs`, ветка `got < want` входящего подъёма), не держал никто, а две
-/// половины по отдельности читаются как покрытое целое.
+/// The cause of the gap is not rarity of the branch but the shape of coverage. On the inbound
+/// queue both halves are guarded SEPARATELY: `held_inbound` unit tests guard the RAM half
+/// (`restore` returns a prefix), `hold_spool` unit tests guard the SQL half (`trim_sender`
+/// keeps the first N). The seam where one calls the other (`node.rs`, the `got < want` branch
+/// of inbound start-up) was guarded by nobody; two halves read separately look like
+/// a covered whole.
 ///
-/// Симптом того же, видимый механически: `held_inbound_restore_refused`
-/// заведён, проведён в снапшот — и не назван ни одним `assert`. Счётчик,
-/// который никто не читает, инструментом не является.
+/// Its symptom, mechanically visible: `held_inbound_restore_refused` is defined, wired
+/// into the snapshot — and named by no `assert`. A counter that nobody reads is not an
+/// instrument.
 ///
-/// Отправитель здесь синтетический и заведомо НЕЗНАКОМЫЙ, в отличие от Алисы
-/// в пятой руке. Так и нужно: у входящей очереди «о пире не известно ничего»
-/// (`PqReadiness::Unknown`) — это состояние ПОКОЯ, двигатель в нём не тянет
-/// бандл и очередь не трогает. Знакомый отправитель, наоборот, немедленно
-/// увёл бы её в разбор, и рука померила бы выпуск вместо усечения.
+/// The sender here is synthetic and deliberately UNKNOWN, unlike Alice in the fifth arm.
+/// That is intended: for the inbound queue 'nothing known about the peer'
+/// (`PqReadiness::Unknown`) is a RESTING state: the engine pulls no bundle and leaves
+/// the queue alone. A known sender would at once move it into processing, and the arm would
+/// measure release instead of trimming.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn inbound_restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     let tag = "trim-in";
@@ -596,15 +596,14 @@ async fn inbound_restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
         .hash;
     let bob_db = tmp_db(&format!("bob-{tag}"));
 
-    // Спул сверх потолка кладём при погашенном узле — как в пятой руке, и по
-    // той же причине: сцена, накопившая бы тринадцать придержанных штатным
-    // путём, потребовала бы тринадцати неразобранных писем от незнакомца и
-    // мерила бы приёмные потолки, а не подъёмные.
+    // The overfull spool is put in with the node down — as in the fifth arm, and for the same
+    // reason: a scene accumulating thirteen held items the regular way would need thirteen
+    // unprocessed letters from a stranger, and would measure intake ceilings, not start-up ones.
     //
-    // Отметки старые, но по НАСТОЯЩИМ стенным часам и РАЗНЫЕ: от эпохи они
-    // дают возраст в полвека, `HELD_INBOUND_TTL` срабатывает первым тиком, и
-    // рука меряет срок годности; одинаковые не отличили бы «уцелела первая»
-    // от «уцелела какая-то».
+    // Marks are old but from REAL wall-clock time and DIFFERENT: from the epoch they give
+    // an age of half a century, `HELD_INBOUND_TTL` fires on the first tick, and the arm
+    // measures expiry; identical marks would not tell 'the first survived' from
+    // 'some survived'.
     const EXTRA: usize = 5;
     let overfull = MAX_HELD_PER_SENDER + EXTRA;
     let base_ms = min_store::now_ms() - 60_000;
@@ -619,8 +618,8 @@ async fn inbound_restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let bob = spawn_bob(server, bob_db.clone(), ident(tag, 2), bob_lxmf).await;
-    // Подъём синхронен внутри `node_loop`; окно нужно только на то, чтобы
-    // цикл до него дошёл.
+    // Start-up is synchronous inside `node_loop`; the window is only needed so the loop
+    // can reach it.
     tokio::time::sleep(Duration::from_secs(2)).await;
     let snap = bob.metrics.snapshot();
     let refused = snap.held_inbound_restore_refused;

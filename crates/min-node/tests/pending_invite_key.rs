@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PENDING-INVITE-KEYED-BY-PEER-ONLY`: два приглашения одному адресу в разные
-//! группы обязаны сосуществовать.
+//! `PENDING-INVITE-KEYED-BY-PEER-ONLY`: two invitations to one address in different
+//! groups must coexist.
 //!
-//! Механизм строки. `pending_invites` ключёван одним лишь `source_hash`, а
-//! вставка — обычный `insert`. Второе приглашение того же человека в другую
-//! группу в пределах часового TTL молча затирает первое: первое умирает без
-//! события, а вернувшийся `kp_resp` (он не несёт `group_id` в wire) достаётся
-//! **последней** группе, а не той, чей `kp_req` на самом деле обслужен.
+//! The mechanism of the line. `pending_invites` is keyed by the `source_hash` alone, and
+//! the insert is a plain `insert`. A second invitation of the same person to another
+//! group within the hour TTL silently overwrites the first: the first dies without an
+//! event, and the returning `kp_resp` (it carries no `group_id` on the wire) goes to the
+//! **last** group, not to the one whose `kp_req` was actually served.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::GroupRegistry;
@@ -30,7 +30,7 @@ fn a_second_invite_to_another_group_does_not_kill_the_first() {
     let mut alice_reg = GroupRegistry::new();
     let mut bob_reg = GroupRegistry::new();
 
-    // Две группы, один и тот же приглашённый, обе — в пределах TTL.
+    // Two groups, the same invitee, both within the TTL.
     let gid_first = alice_reg
         .create_group(&alice, &[bob_dest], &mut alice_store, T0)
         .expect("group 1");
@@ -45,8 +45,8 @@ fn a_second_invite_to_another_group_does_not_kill_the_first() {
         "второе приглашение затёрло первое ещё до всякого ответа",
     );
 
-    // Оба приглашения должны звать `kp_req` — иначе затёртое просто не
-    // существует, и счётчик выше был бы единственным свидетелем.
+    // Both invitations must trigger `kp_req` — otherwise the overwritten one simply
+    // does not exist, and the counter above would be the only witness.
     let mut due = alice_reg.pending_invites_due(T0 + 2_000, /* interval_ms = */ 0);
     due.sort();
     let mut want = vec![
@@ -56,7 +56,7 @@ fn a_second_invite_to_another_group_does_not_kill_the_first() {
     want.sort();
     assert_eq!(due, want, "ретрай kp_req знает не про обе группы");
 
-    // Боб отвечает один раз (KeyPackage у него один — memo по источнику).
+    // Bob answers once (it has one KeyPackage — memo by source).
     let bob_kp = bob_reg
         .handle_kp_request(&bob, alice_dest, T0 + 3_000)
         .expect("bob kp_req");

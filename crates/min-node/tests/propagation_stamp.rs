@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PKT-F10b`: оплата входа в propagation-очередь, проверенная на РЕАЛЬНОМ
-//! пути приёма — `handle_incoming_link_data` по Link'у с `target_kind =
+//! `PKT-F10b`: payment for entry into the propagation queue, checked on the REAL
+//! receive path — `handle_incoming_link_data` over a Link with `target_kind =
 //! Propagation`.
 //!
-//! Юниты в `min_node::propagation::ingest_policy_tests` проверяют саму
-//! политику; здесь проверяется её проводка, а именно то, чего юнит увидеть не
-//! может: решение «этот загружающий впущен» берётся из реестра сессий, куда
-//! ключ попадает только через `LINKIDENTIFY`. Разъедься эти две половины —
-//! нода либо требовала бы работу с впущенного, либо (хуже) пускала бы даром
-//! любого, кто просто назвался.
+//! The unit tests in `min_node::propagation::ingest_policy_tests` check the policy
+//! itself; here its wiring is checked, namely what a unit cannot see:
+//! the decision "this uploader is admitted" is taken from the session registry, into which
+//! the key gets only via `LINKIDENTIFY`. If these two halves came apart, the
+//! node would either demand work from an admitted peer or (worse) let in for free
+//! anyone who merely claimed a name.
 
 use std::time::Instant;
 
@@ -24,12 +24,12 @@ use zeroize::Zeroizing;
 
 const LINK_ID: [u8; 16] = [0x5A; 16];
 const KEY: [u8; 64] = [0x3C; 64];
-/// Стоимость для тестов: перебор обязан укладываться в миллисекунды.
-/// Продуктовая (13) мерится отдельно — здесь проверяется механизм.
+/// Cost for the tests: the search must fit into milliseconds.
+/// The production cost (13) is measured separately — here the mechanism is checked.
 const COST: u32 = 4;
 
-/// Сессия propagation-Link'а. `verified_identity` = то, что доказал
-/// `LINKIDENTIFY`; `None` — загружающий анонимен.
+/// A propagation-Link session. `verified_identity` = what `LINKIDENTIFY`
+/// proved; `None` — the uploader is anonymous.
 fn session(verified_identity: Option<[u8; 64]>) -> LinkSession {
     let now = Instant::now();
     LinkSession {
@@ -64,8 +64,8 @@ fn recipient() -> (PrivateIdentity, [u8; ADDRESS_LEN]) {
     (bob, dest)
 }
 
-/// Статические пре-ключи получателя — ровно то, что отправитель узнаёт из
-/// PQ-бандла: долговременный X25519 + детерминированный ML-KEM ek.
+/// The recipient's static pre-keys — exactly what the sender learns from
+/// the PQ bundle: a long-term X25519 + a deterministic ML-KEM ek.
 fn prekeys_of(bob: &PrivateIdentity) -> ([u8; 32], [u8; 1568]) {
     let (_dk, ek) = min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
     (bob.public().encryption_pub_bytes(), ek)
@@ -98,7 +98,7 @@ fn enforcing_gate(allow: Vec<String>) -> PropagationGate {
     })
 }
 
-/// Прогнать конверт по Link-пути и вернуть длину очереди получателя.
+/// Run an envelope over the Link path and return the recipient's queue length.
 fn ingest_over_link(
     envelope: &[u8],
     verified_identity: Option<[u8; 64]>,
@@ -122,8 +122,8 @@ fn ingest_over_link(
     store.propagation_list_for_dest(dest).unwrap().len()
 }
 
-/// Незнакомец без штампа — в очередь не попадает. Это и есть весь `PKT-F10b`:
-/// до него нода принимала всё, что дошло по Link'у.
+/// A stranger without a stamp — does not enter the queue. This is the whole of `PKT-F10b`:
+/// before it the node accepted everything that arrived over a Link.
 #[test]
 fn anonymous_unstamped_upload_is_refused_over_link() {
     let (bob, dest) = recipient();
@@ -135,8 +135,8 @@ fn anonymous_unstamped_upload_is_refused_over_link() {
     );
 }
 
-/// Тот же путь, тот же аноним, но с оплатой — принимается. Пара с тестом выше
-/// разделяет «механизм отвергает неоплаченное» и «механизм отвергает всё».
+/// The same path, the same anonymous uploader, but with payment — accepted. The pair with the test
+/// above separates "the mechanism rejects the unpaid" from "the mechanism rejects everything".
 #[test]
 fn anonymous_stamped_upload_is_accepted_over_link() {
     let (bob, dest) = recipient();
@@ -148,8 +148,8 @@ fn anonymous_stamped_upload_is_accepted_over_link() {
     );
 }
 
-/// Впущенный оператором ключ грузит без работы — но только потому, что его
-/// доказал `LINKIDENTIFY` и он стоит в списке.
+/// An operator-admitted key uploads without work — but only because it was
+/// proved by `LINKIDENTIFY` and sits in the list.
 #[test]
 fn allow_listed_identified_uploader_skips_the_work() {
     let (bob, dest) = recipient();
@@ -168,7 +168,7 @@ fn allow_listed_identified_uploader_skips_the_work() {
         "ключ доказан и впущен ⇒ работа не требуется"
     );
 
-    // Тот же ключ, но список пуст — имя само по себе пропуском не является.
+    // The same key, but the list is empty — the name alone is not a pass.
     assert_eq!(
         ingest_over_link(
             &envelope,

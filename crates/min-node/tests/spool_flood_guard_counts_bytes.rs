@@ -1,39 +1,39 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `SPOOL-FLOOD-GUARD-COUNTS-ROWS-NOT-BYTES` — прибор к `UNCONFIRMED` записи
-//! и красно-зелёная пара к её лечению.
+//! `SPOOL-FLOOD-GUARD-COUNTS-ROWS-NOT-BYTES` — instrument for the `UNCONFIRMED` record
+//! and the red-green pair for its fix.
 //!
-//! Запись подана с ярлыком: «что тело в 1 МиБ доезжает до
-//! `spool_locked_inbound`, а не отсекается раньше по Resource-пути». И там же
-//! назван различитель: рука, гоняющая `ingest_link_lxmf` с крупным вложением
-//! на locked-Store, замер `spool_count` и объёма.
+//! The record was filed with the label: "that a 1 MiB body reaches
+//! `spool_locked_inbound`, not cut off earlier on the Resource path". And there
+//! the discriminator is named: an arm that drives `ingest_link_lxmf` with a large attachment
+//! on the locked Store, measuring `spool_count` and the volume.
 //!
-//! Оба исхода прочитаны ДО прогона:
-//! · тело доезжает ⇒ страж считает строки, а на диск ложатся мегабайты —
-//!   посылка записи верна, и потолок стража надо мерить в байтах;
-//! · тело отсекается раньше ⇒ посылка ОПРОВЕРГНУТА, и надо назвать, ЧТО
-//!   именно её опровергло, а не чинить несуществующее.
+//! Both outcomes were read BEFORE the run:
+//! · the body reaches ⇒ the guard counts rows, while megabytes land on disk —
+//!   the record's premise is right, and the guard's ceiling must be measured in bytes;
+//! · the body is cut off earlier ⇒ the premise is REFUTED, and one must name WHAT
+//!   exactly refuted it, rather than fix something non-existent.
 //!
-//! Прогон дал ТРЕТИЙ, промежуточный ответ, и обе половины важны:
-//! **число записи неверно, механизм записи верен.** 1 МиБ до спула не
-//! доезжает — `min_lxmf` режет любое bin/str-поле на `MAX_BIN_OR_STR_BYTES`
-//! = 512 КиБ, — но 512 КиБ доезжает ЦЕЛИКОМ, и потолок стража был 250 МиБ, а
-//! не «~единицы МБ» из его собственного комментария.
+//! The run gave a THIRD, intermediate answer, and both halves matter:
+//! **the record's number is wrong, the record's mechanism is right.** 1 MiB does not
+//! reach the spool — `min_lxmf` cuts any bin/str field at `MAX_BIN_OR_STR_BYTES`
+//! = 512 KiB — but 512 KiB reaches it WHOLE, and the guard's ceiling was 250 MiB, not
+//! "~a few MB" as its own comment said.
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::handlers::ingest_link_lxmf;
 use min_node::Clock;
 use min_path::PathTable;
 
-/// Не `MAX_EFFICIENT_SIZE` (1 МиБ), как говорит запись, а ИЗМЕРЕННЫЙ потолок
-/// вложения, доезжающего до спула: `min_lxmf` `MAX_BIN_OR_STR_BYTES`
-/// (`min-lxmf/src/consts.rs:403`, применяется в `decode.rs:155`).
+/// Not `MAX_EFFICIENT_SIZE` (1 MiB), as the record says, but the MEASURED ceiling of an
+/// attachment that reaches the spool: `min_lxmf` `MAX_BIN_OR_STR_BYTES`
+/// (`min-lxmf/src/consts.rs:403`, applied in `decode.rs:155`).
 ///
-/// Литерал намеренный — константа `pub(crate)`, а трипвайр обязан краснеть от
-/// смены значения, а не следовать за ним. Порог снят рукой
-/// `where_the_attachment_ceiling_actually_is` ниже.
+/// The literal is deliberate — the constant is `pub(crate)`, and the tripwire must turn red on a
+/// change of value rather than follow it. The threshold is measured by the arm
+/// `where_the_attachment_ceiling_actually_is` below.
 const ATTACHMENT: usize = 524_288;
-/// Копии приватных констант `handlers.rs`. Тоже литералы, по той же причине.
+/// Copies of the private constants of `handlers.rs`. Literals too, for the same reason.
 const MAX_SPOOL_ROWS_MIRROR: i64 = 500;
 const MAX_SPOOL_BYTES_MIRROR: usize = 32 * 1024 * 1024;
 
@@ -82,8 +82,8 @@ fn scene() -> Scene {
 }
 
 impl Scene {
-    /// Подать `n` сообщений с вложением в `attach` байт. Возвращает, сколько
-    /// разобралось (справка об исполнении — не сколько легло в спул).
+    /// Submit `n` messages with an attachment of `attach` bytes. Returns how many
+    /// were parsed (an execution proof — not how many landed in the spool).
     fn flood(&self, n: usize, attach: usize) -> usize {
         let mut parsed = 0usize;
         for i in 0..n {
@@ -127,10 +127,10 @@ impl Scene {
     }
 }
 
-/// Факт, которого в записи не было точным: вложение доезжает до спула ЦЕЛИКОМ,
-/// и одна строка спула весит полмегабайта.
+/// A fact that the record did not have exactly: the attachment reaches the spool WHOLE,
+/// and one spool row weighs half a megabyte.
 ///
-/// Это и есть снятие ярлыка `UNCONFIRMED` — с поправкой на размер.
+/// This is the removal of the `UNCONFIRMED` label — with the size correction.
 #[test]
 fn an_attachment_reaches_the_spool_whole() {
     let s = scene();
@@ -161,10 +161,10 @@ fn an_attachment_reaches_the_spool_whole() {
     );
 }
 
-/// Зелёная рука: поток крупных вложений упирается в БАЙТЫ, а не в строки.
+/// Green arm: a flood of large attachments hits the BYTES, not the rows.
 ///
-/// ДО правки страж считал только строки: его собственный вывод на этой сцене
-/// был «12 из 500», то есть 80 сообщений легли бы все восемьдесят — 41 МиБ.
+/// BEFORE the fix the guard counted only rows: its own output on this scene
+/// was "12 of 500", i.e. all 80 messages would have landed — 41 MiB.
 #[test]
 fn a_flood_of_attachments_is_bounded_in_bytes() {
     let s = scene();
@@ -199,8 +199,8 @@ fn a_flood_of_attachments_is_bounded_in_bytes() {
     );
 }
 
-/// Контроль, без которого зелёная рука выше читалась бы как «страж стал
-/// отказывать всем»: мелкие сообщения получают ПРЕЖНИЙ бюджет строк целиком.
+/// A control without which the green arm above would read as "the guard started
+/// refusing everyone": small messages get the PREVIOUS row budget in full.
 #[test]
 fn small_messages_still_get_the_whole_row_budget() {
     let s = scene();
@@ -218,7 +218,7 @@ fn small_messages_still_get_the_whole_row_budget() {
         "поведение мелких сообщений правка менять не должна"
     );
 
-    // И 501-е по-прежнему отвергается — старая ось на месте.
+    // And item 501 is still rejected — the old axis is in place.
     assert_eq!(s.flood(1, 0), 1);
     assert_eq!(
         s.store.spool_count().expect("spool_count"),
@@ -227,14 +227,14 @@ fn small_messages_still_get_the_whole_row_budget() {
     );
 }
 
-/// Где потолок вложения на самом деле — и почему число записи («1 МиБ») было
-/// неверным.
+/// Where the attachment ceiling actually is — and why the record's number ("1 MiB") was
+/// wrong.
 ///
-/// Побочная находка, из-за которой рука и осталась в дереве: на 524_289 байтах
-/// сообщение разбирается УСПЕШНО, а вложение исчезает молча — ни ошибки, ни
-/// признака у получателя. Это не предмет данной строки и живёт не в
-/// `min-node`, но число отсюда, и без него потолок стража считался бы вдвое
-/// большим, чем он есть.
+/// A side finding that is why the arm stayed in the tree: at 524_289 bytes the
+/// message is parsed SUCCESSFULLY, and the attachment vanishes silently — no error, no
+/// sign for the recipient. It is not the subject of this line and does not live in
+/// `min-node`, but the number comes from here, and without it the guard's ceiling would look
+/// twice as large as it is.
 #[test]
 fn where_the_attachment_ceiling_actually_is() {
     let me = PrivateIdentity::generate();

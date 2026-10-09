@@ -1,35 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`: клиент подтягивает свою почту с
-//! propagation-ноды САМ, без единой явной команды `SyncPropagation`.
+//! `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`: the client pulls its own mail from the
+//! propagation node ITSELF, without a single explicit `SyncPropagation` command.
 //!
-//! До этой правки `sync_propagation`/`NodeCommand::SyncPropagation` был живым,
-//! но НЕМЫМ механизмом: его не звал ни Kotlin (0 хитов), ни таймер — почта,
-//! осевшая на ноде, была недостижима, пока пользователь не нажмёт кнопку,
-//! которой в UI и не было. Триггер решено сделать событийным —
-//! `NodeEvent::AnnounceReceived` от СВОЕЙ сконфигурированной propagation-ноды
-//! (`config.propagation.node_dest()`), а не `LinkEstablished`: последний сам
-//! умеет только то, что и подняло бы синк (`begin_propagation_sync` сам
-//! инициирует Link, гейтясь на `path_table`, которую заполняет именно
-//! Announce) — ждать `LinkEstablished` для вызова функции, которая сама его
-//! поднимает, было бы циклично. Разбор цикличности и решение — 2026-09-08.
+//! Before this fix `sync_propagation`/`NodeCommand::SyncPropagation` was a live but
+//! SILENT mechanism: neither Kotlin (0 hits) nor a timer called it — mail
+//! sitting on the node was unreachable until the user pressed a button that
+//! did not even exist in the UI. The decision was to make the trigger event-driven —
+//! `NodeEvent::AnnounceReceived` from ITS OWN configured propagation node
+//! (`config.propagation.node_dest()`), not `LinkEstablished`: the latter can
+//! only do what would itself start the sync (`begin_propagation_sync` initiates
+//! the Link itself, gated on `path_table`, which is filled precisely by the
+//! Announce) — waiting for `LinkEstablished` to call a function that itself raises it
+//! would be circular. The analysis of the circularity and the decision — 2026-09-08.
 //!
-//! Сцена и харнес — зеркало `propagation_pull_e2e.rs` (тот же приём
-//! «контрфакт встроен в сцену»): B **никогда не анонсится**
-//! (`announce.rate_cap_percent = 0`), поэтому пуш (`deliver_propagation_queue`
-//! на `AnnounceReceived` получателя на стороне C) структурно неисполним — что
-//! доехало, доехало клиентским синком и ничем иным. Разница с тем файлом ровно
-//! одна: там синк поднимает явная `cmd_tx.send(NodeCommand::SyncPropagation)`,
-//! здесь такой команды нет вовсе — B даже не заводит канал команд
-//! (`commands: None`), а синк обязан подняться сам на первом же `AnnounceReceived`
-//! визитки C.
+//! The scene and harness mirror `propagation_pull_e2e.rs` (the same device
+//! 'the counterfactual is built into the scene'): B **is never announced**
+//! (`announce.rate_cap_percent = 0`), so the push (`deliver_propagation_queue`
+//! on the recipient's `AnnounceReceived` on C's side) is structurally impossible — what
+//! arrived was delivered by the client's sync and by nothing else. The only difference from
+//! that file: there the sync is raised by an explicit `cmd_tx.send(NodeCommand::SyncPropagation)`,
+//! here there is no such command at all — B does not even create a command channel
+//! (`commands: None`), and the sync must come up by itself on the very first `AnnounceReceived`
+//! of C's card.
 //!
-//! Второй тест — контрфакт напрямую по механизму, который здесь и правится:
-//! та же сцена, но `propagation.node_dest_hex` у B не задан. B точно так же
-//! слышит визитку C (визитка не зависит от конфига получателя), но матч
-//! `config.propagation.node_dest() == Some(destination_hash)` не проходит ⇒
-//! синк не должен подняться НИКОГДА, несмотря на то что триггерующее событие
-//! произошло. Различитель — не «B не увидел визитку C» (это была бы другая,
-//! неинтересная находка), а «увидел и не среагировал».
+//! The second test — the counterfactual directly on the mechanism fixed here:
+//! the same scene, but `propagation.node_dest_hex` is not set on B. B hears C's card
+//! in exactly the same way (the card does not depend on the recipient's config), but the match
+//! `config.propagation.node_dest() == Some(destination_hash)` fails ⇒ the sync must NEVER
+//! come up, although the triggering event did happen. The discriminator is not 'B did not see
+//! C's card' (that would be another, uninteresting finding),
+//! but 'saw it and did not react'.
 
 use std::time::Duration;
 
@@ -46,16 +46,16 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// `transient_id` живого ingest'а — см. `propagation_pull_e2e.rs::envelope_tid`.
+/// `transient_id` of the live ingest — see `propagation_pull_e2e.rs::envelope_tid`.
 fn envelope_tid(envelope: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     Sha256::digest(envelope)[..16].to_vec()
 }
 
-/// Общая сцена: node-C (propagation-нода, store пред-засеян ДВУМЯ конвертами
-/// для B + визиткой B), node-B (получатель, announce'ы выключены). Возвращает
-/// оба event-приёмника и джойны задач — сборка/разборка идентична обеим
-/// веткам, различается только `node_dest_hex` у B и присутствие явной команды.
+/// Shared scene: node-C (propagation node, store pre-seeded with TWO envelopes
+/// for B + B's card), node-B (recipient, announces disabled). Returns
+/// both event receivers and the task join handles — the assembly/disassembly is identical for both
+/// arms; only `node_dest_hex` on B and the presence of an explicit command differ.
 struct Scene {
     evc_rx: mpsc::Receiver<NodeEvent>,
     evb_rx: mpsc::Receiver<NodeEvent>,
@@ -185,15 +185,15 @@ async fn spawn_scene(
         }
     }
     let mut b_config = Config::default();
-    // Контрфакт встроен в сцену (как в propagation_pull_e2e.rs): B молчит в
-    // эфир ⇒ пуш (deliver_propagation_queue на announce получателя) на
-    // стороне C структурно неисполним. Что доехало — доехало синком.
+    // The counterfactual is built into the scene (as in propagation_pull_e2e.rs): B stays silent on
+    // the air ⇒ the push (deliver_propagation_queue on the recipient's announce) on
+    // C's side is structurally impossible. What arrived, arrived via the sync.
     b_config.announce.rate_cap_percent = 0.0;
     if b_configures_node_dest {
         b_config.propagation.node_dest_hex = Some(hex::encode(c_prop.hash));
     }
-    // b_configures_node_dest = false: node_dest_hex остаётся None
-    // (Config::default()) — это и есть контрфакт этого файла.
+    // b_configures_node_dest = false: node_dest_hex stays None
+    // (Config::default()) — this is the counterfactual of this file.
 
     let cancel_b = CancellationToken::new();
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
@@ -208,9 +208,9 @@ async fn spawn_scene(
         config: b_config,
         events_tx: Some(min_node::EventSink::test(evb_tx)),
         shutdown: Some(cancel_b.clone()),
-        // Ключевая разница с propagation_pull_e2e.rs: НЕТ канала команд.
-        // Синк, если он вообще случится, обязан подняться без единого
-        // NodeCommand — иначе это не автотриггер, а тот же ручной путь.
+        // The key difference from propagation_pull_e2e.rs: there is NO command channel.
+        // The sync, if it happens at all, must come up without a single
+        // NodeCommand — otherwise it is not an auto-trigger but the same manual path.
         commands: None,
     };
     tokio::time::sleep(b_start_delay).await;
@@ -234,8 +234,8 @@ async fn spawn_scene(
     }
 }
 
-/// Основная рука: B ни разу не зовёт `SyncPropagation` — синк обязан
-/// подняться сам, немедленно после того, как B впервые услышал визитку C.
+/// Main arm: B never calls `SyncPropagation` — the sync must
+/// come up by itself, immediately after B first hears C's card.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
     let mut scene = spawn_scene("auto", true, false, 1, Duration::ZERO).await;
@@ -253,8 +253,8 @@ async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
         .await
         .expect("B услышал визитку C");
 
-    // Никакой NodeCommand не отправляется. Ждём тело — по пути собираем фазы
-    // синка, как в propagation_pull_e2e.rs.
+    // No NodeCommand is sent. We wait for the body — along the way we collect the phases
+    // of the sync, as in propagation_pull_e2e.rs.
     let mut offered: Option<(u32, u32)> = None;
     let mut received: Vec<Vec<u8>> = Vec::new();
     let wait_recv = async {
@@ -305,11 +305,11 @@ async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
     scene.cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), scene.jb).await;
 
-    // Контрфакт по событиям C (как в propagation_pull_e2e.rs): единственный
-    // initiator-Link чистой propagation-ноды — это пуш. B никогда не
-    // анонсился ⇒ пуш структурно неисполним, и здесь это проверяется
-    // напрямую, а не только выводится из сцены. Всё, что доехало, доехало
-    // клиентским синком (моим новым автотриггером), и ничем иным.
+    // Counterfactual by C's events (as in propagation_pull_e2e.rs): the only
+    // initiator-Link of a clean propagation node is the push. B was never
+    // announced ⇒ the push is structurally impossible, and here this is checked
+    // directly, not only inferred from the scene. Everything that arrived arrived via the
+    // client's sync (my new auto-trigger), and by nothing else.
     let mut c_initiator_links = 0usize;
     while let Ok(ev) = scene.evc_rx.try_recv() {
         if let NodeEvent::LinkEstablished {
@@ -339,16 +339,16 @@ async fn client_pulls_its_mail_automatically_on_hearing_the_nodes_announce() {
     std::fs::remove_dir_all(scene.b_db.parent().unwrap()).ok();
 }
 
-/// Контрфакт по механизму: та же сцена, но у B не задан
-/// `propagation.node_dest_hex`. B слышит ТУ ЖЕ визитку C (проверено явно —
-/// иначе контрфакт был бы про недостижимость, а не про непроверенный конфиг),
-/// но матч в новом коде не проходит ⇒ синк не должен подняться никогда.
+/// Counterfactual by mechanism: the same scene, but B has not set
+/// `propagation.node_dest_hex`. B hears THE SAME card of C (checked explicitly —
+/// otherwise the counterfactual would be about unreachability, not an unchecked config),
+/// but the match fails in the new code ⇒ the sync must never come up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_without_matching_node_dest_never_auto_pulls() {
     let mut scene = spawn_scene("neg", false, false, 1, Duration::ZERO).await;
 
-    // Подтверждаем, что B ДЕЙСТВИТЕЛЬНО слышит визитку C — иначе «не
-    // сработало» ничего не доказывает (могло не сработать по другой причине).
+    // We confirm that B REALLY hears C's card — otherwise 'did not
+    // fire' proves nothing (it could have failed to fire for another reason).
     let heard_announce = async {
         loop {
             match scene.evb_rx.recv().await {
@@ -362,10 +362,10 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
         .await
         .expect("B услышал визитку C — контрфакт не про недостижимость");
 
-    // Settle-окно: реального сигнала «синк не начнётся никогда» не
-    // существует (отрицательный факт), поэтому смотрим несколько
-    // announce-интервалов C (self_interval_secs=1) и убеждаемся, что среди
-    // событий B нет ни PropagationSyncState (любого варианта), ни
+    // Settle window: a real signal of 'the sync will never start' does not
+    // exist (a negative fact), so we watch several
+    // announce intervals of C (self_interval_secs=1) and make sure that among the
+    // events of B there is no PropagationSyncState (of any variant), nor
     // LxmfReceived.
     let observe = async {
         loop {
@@ -381,9 +381,9 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
             }
         }
     };
-    // Таймаут здесь — ожидаемый исход (нет события, которое ждать), а не
-    // сбой инструмента: 6 секунд = 6 announce-тиков C, достаточно, чтобы
-    // ошибочный матч успел выстрелить хотя бы раз, если бы он был.
+    // The timeout here is the expected outcome (there is no event to wait for), not a
+    // tool failure: 6 seconds = 6 announce ticks of C, enough for a
+    // wrong match to fire at least once, if it existed.
     let _ = tokio::time::timeout(Duration::from_secs(6), observe).await;
 
     scene.cancel_c.cancel();
@@ -391,9 +391,9 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
     scene.cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), scene.jb).await;
 
-    // C тоже не должна была ничего инициировать (нечего пушить — B молчит, и
-    // забирать было некому). Держит evc_rx использованным той же проверкой,
-    // что и в основной руке.
+    // C must not have initiated anything either (nothing to push — B is silent, and
+    // there was no one to collect). Keeps evc_rx used by the same check
+    // as in the main arm.
     let mut c_initiator_links = 0usize;
     while let Ok(ev) = scene.evc_rx.try_recv() {
         if let NodeEvent::LinkEstablished {
@@ -406,7 +406,7 @@ async fn client_without_matching_node_dest_never_auto_pulls() {
     }
     assert_eq!(c_initiator_links, 0, "нода не поднимала Link ни разу");
 
-    // Структурная проверка того же факта: очередь C НЕ тронута.
+    // Structural check of the same fact: C's queue is NOT touched.
     let store_c = Store::open(&scene.c_db, None).unwrap();
     let q = store_c
         .propagation_list_for_dest(&scene.bob_dest)

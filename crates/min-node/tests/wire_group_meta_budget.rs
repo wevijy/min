@@ -1,19 +1,19 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-WIRE-RESOURCE-CUT` — вторая половина базы: Welcome и Commit.
+//! `GROUP-WIRE-RESOURCE-CUT` — the second half of the base: Welcome and Commit.
 //!
-//! `welcome_and_commit_headroom_is_measured` меряет размер MLS-АРТЕФАКТА
-//! (`welcome_bytes` / `commit_bytes`) и сверяет его с cap'ом поля 8 КиБ.
-//! На проводе едет не артефакт, а пакет вокруг него, и именно пакет
-//! сравнивается с MTU. Здесь меряется этот второй размер.
+//! `welcome_and_commit_headroom_is_measured` measures the size of the MLS ARTIFACT
+//! (`welcome_bytes` / `commit_bytes`) and checks it against the 8 KiB cap of the field.
+//! What goes on the wire is not the artifact but the packet around it, and it is the packet
+//! that is compared with the MTU. This second size is what gets measured here.
 //!
-//! Замер намеренно НЕ трогает `GroupRegistry`: артефакт подаётся
-//! синтетический известной длины, меряются накладные пути. Так тест не
-//! зависит от MLS-слоя и остаётся non-circular — а реальные длины
-//! артефактов берутся из соседнего замера как ВХОД.
+//! The measurement deliberately does NOT touch `GroupRegistry`: the artifact is fed in as a
+//! synthetic one of known length, and the overhead paths are measured. This way the test does not
+//! depend on the MLS layer and stays non-circular — and the real lengths
+//! of the artifacts are taken from the neighbouring measurement as an INPUT.
 //!
-//! Вывод, ради которого замер делается: сколько частей Resource'а
-//! потребует каждый класс трафика. Это и есть вход в решение «где резать».
+//! The conclusion for which the measurement is made: how many Resource parts
+//! each traffic class will need. This is the input to the decision 'where to cut'.
 
 /// TASK-170 §4: the budget carrier is the v3 envelope under a pair.
 fn identity_encrypt(recipient: &min_identity::PublicIdentity, plain: &[u8]) -> Vec<u8> {
@@ -22,8 +22,8 @@ fn identity_encrypt(recipient: &min_identity::PublicIdentity, plain: &[u8]) -> V
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_packet::{mtu, DataPacket, CONTEXT_NONE};
 
-/// Длины MLS-артефактов из `welcome_and_commit_headroom_is_measured`
-/// (замер 2026-08-06). Входные данные, не утверждение этого теста.
+/// Lengths of the MLS artifacts from `welcome_and_commit_headroom_is_measured`
+/// (measurement of 2026-08-06). Input data, not an assertion of this test.
 const WELCOME_ARTIFACT_2_MEMBERS: usize = 847;
 const WELCOME_ARTIFACT_6_MEMBERS: usize = 1803;
 const COMMIT_ARTIFACT_2_MEMBERS: usize = 743;
@@ -35,7 +35,7 @@ fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Полный wire для Welcome с артефактом длиной `artifact_len`.
+/// Full wire for a Welcome with an artifact of length `artifact_len`.
 /// GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: no owner anchor rides the LXMF any
 /// more (the owner is bound inside the Welcome), so the Welcome is wrapped
 /// exactly as production sends it.
@@ -53,7 +53,7 @@ fn welcome_wire_len(artifact_len: usize) -> usize {
         .len()
 }
 
-/// Полный wire для Commit с артефактом длиной `artifact_len`.
+/// Full wire for a Commit with an artifact of length `artifact_len`.
 fn commit_wire_len(artifact_len: usize) -> usize {
     let sender = PrivateIdentity::generate();
     let recipient = PrivateIdentity::generate();
@@ -68,16 +68,16 @@ fn commit_wire_len(artifact_len: usize) -> usize {
         .len()
 }
 
-/// Сколько частей Resource'а нужно на груз `payload` при SDU `sdu`.
+/// How many Resource parts are needed for the payload `payload` at SDU `sdu`.
 fn parts_needed(payload: usize, sdu: usize) -> usize {
     payload.div_ceil(sdu)
 }
 
-/// Накладные Welcome/Commit над артефактом — постоянны и раскладываются.
+/// The Welcome/Commit overhead over the artifact is constant and decomposes.
 #[test]
 fn group_meta_wire_overhead_is_measured() {
-    // Оба артефакта заведомо > 255 Б ⇒ msgpack bin16 на всех реальных
-    // длинах; меряем в этом классе и проверяем постоянство.
+    // Both artifacts are surely > 255 B ⇒ msgpack bin16 at all real
+    // lengths; we measure in this class and check the constancy.
     let w_lo = welcome_wire_len(800) - 800;
     let w_hi = welcome_wire_len(2000) - 2000;
     let c_lo = commit_wire_len(700) - 700;
@@ -105,9 +105,9 @@ fn group_meta_wire_overhead_is_measured() {
     );
 }
 
-/// Приговор: оба класса за бюджетом ВСЕГДА, начиная с 2-членной группы.
-/// Это не риск больших групп — это отказ группового трафика на любом
-/// RNS-интерфейсе с жёстким MTU 500.
+/// Verdict: both classes are ALWAYS over budget, starting from a 2-member group.
+/// This is not a risk of large groups — it is the failure of group traffic on any
+/// RNS interface with a hard MTU of 500.
 #[test]
 fn welcome_and_commit_never_fit_one_packet() {
     let budget = mtu::ORIGINATOR_WIRE_MAX;
@@ -133,23 +133,23 @@ fn welcome_and_commit_never_fit_one_packet() {
         );
     }
 
-    // Самый маленький групповой meta-пакет уже вдвое больше бюджета.
+    // Even the smallest group meta packet is already twice the budget.
     assert!(
         c2 > budget * 2,
         "даже минимальный Commit ({c2} Б) вдвое за бюджетом {budget}",
     );
 }
 
-/// Во что обойдётся нарезка: число частей Resource'а на класс.
-/// Отвечает на «где резать» числом, а не мнением.
+/// What the cutting costs: the number of Resource parts per class.
+/// Answers 'where to cut' with a number, not an opinion.
 #[test]
 fn resource_parts_per_class_are_measured() {
     let sdu = min_resource::consts::SDU;
-    // `PKT-F12b`: якорь нарезки — НАШ бюджет Link'а, а не RNS-овский 431.
-    // Свойство пинит `min-resource`; здесь число нужно лишь как вход.
+    // `PKT-F12b`: the anchor of the cut is OUR Link budget, not RNS's 431.
+    // The property is pinned by `min-resource`; here the number is needed only as an input.
     assert_eq!(sdu, min_packet::mtu::LINK_MDU, "SDU Resource'а");
 
-    // Текст на 1 КБ — обычное сообщение, ради которого всё и затевается.
+    // A 1 KB text — an ordinary message, for which everything is built.
     let app_1k = 1024 + 412;
     let w6 = welcome_wire_len(WELCOME_ARTIFACT_6_MEMBERS);
     let c6 = commit_wire_len(COMMIT_ARTIFACT_6_MEMBERS);
@@ -164,10 +164,10 @@ fn resource_parts_per_class_are_measured() {
         "частей Resource'а: app-msg 1 КБ / Welcome@6 / Commit@6",
     );
 
-    // Порядок величин: нарезка нужна на единицы частей, а не на сотни.
-    // Значит узкое место — не пропускная способность Resource'а, а то,
-    // что групповому трафику НЕЧЕМ его запустить: Resource в min-node
-    // живёт только поверх Link'а, а групповой путь Link'ов не поднимает.
+    // The order of magnitude: the cut is needed for units of parts, not hundreds.
+    // So the bottleneck is not the Resource's throughput, but the fact that
+    // group traffic has NOTHING to launch it with: a Resource in min-node
+    // lives only on top of a Link, and the group path does not bring up Links.
     assert!(
         parts_needed(w6, sdu) < 10,
         "нарезка укладывается в единицы частей",
@@ -175,13 +175,13 @@ fn resource_parts_per_class_are_measured() {
 }
 
 // ---------------------------------------------------------------------------
-// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: send-половина — нарезка.
+// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: the send half — the cut.
 // ---------------------------------------------------------------------------
 
-/// Полный wire ОДНОГО фрагмента нарезки с чанком `chunk_len`.
-/// `index`/`total` — вход, а не константа: в msgpack'е значение стоит байт
-/// до 127, два до 255 и три от 256, и длинная нарезка иначе вылезла бы за
-/// бюджет только на своих последних фрагментах.
+/// Full wire of ONE fragment of the cut with a chunk of `chunk_len`.
+/// `index`/`total` are inputs, not constants: in msgpack the value takes 1 byte
+/// up to 127, 2 up to 255 and 3 from 256, and a long cut would otherwise overflow
+/// the budget only on its last fragments.
 fn frag_wire_len(chunk_len: usize, index: u16, total: u16) -> usize {
     let sender = PrivateIdentity::generate();
     let recipient = PrivateIdentity::generate();
@@ -204,12 +204,12 @@ fn frag_wire_len(chunk_len: usize, index: u16, total: u16) -> usize {
         .len()
 }
 
-/// Накладные фрагмента над чанком постоянны внутри msgpack-класса и
-/// различаются между классами. Замер, а не арифметика: именно этим числом
-/// выведен `GROUP_META_FRAG_CHUNK_BYTES`.
+/// The fragment overhead over the chunk is constant within a msgpack class and
+/// differs between classes. A measurement, not arithmetic: this number is exactly what
+/// `GROUP_META_FRAG_CHUNK_BYTES` was derived from.
 #[test]
 fn group_meta_frag_overhead_is_measured() {
-    // bin8-класс чанка (< 256 Б) — тот, в котором нарезка и работает.
+    // The bin8 class of the chunk (< 256 B) — the one in which the cut works.
     let lo_small = frag_wire_len(1, 0, 1) - 1;
     let lo_big = frag_wire_len(200, 0, 1) - 200;
     assert_eq!(
@@ -217,8 +217,8 @@ fn group_meta_frag_overhead_is_measured() {
         "накладные фрагмента не зависят от длины чанка внутри класса"
     );
 
-    // Тот же чанк, но `index`/`total` за 127 и за 255: по байту на каждое
-    // поле за каждый переход класса.
+    // The same chunk, but `index`/`total` at 127 and at 255: one byte for each
+    // field at each class transition.
     let mid = frag_wire_len(200, 254, 255) - 200;
     let hi = frag_wire_len(200, 1022, 1023) - 200;
     assert_eq!(
@@ -226,7 +226,7 @@ fn group_meta_frag_overhead_is_measured() {
         (273, 275, 277),
         "накладные фрагмента на проводе: малые / u8-большие / u16 index+total",
     );
-    // Из них 108 Б — заголовок пакета и конверт v3, остальное LXMF-обвязка.
+    // Of these, 108 B are the packet header and the v3 envelope, the rest LXMF wrapping.
     assert_eq!(
         hi - mtu::HEADER_MINSIZE_SINGLE - mtu::SINGLE_ENVELOPE_OVERHEAD,
         169,
@@ -234,13 +234,13 @@ fn group_meta_frag_overhead_is_measured() {
     );
 }
 
-/// Приговор send-половины: фрагмент с чанком
-/// [`min_node::GROUP_META_FRAG_CHUNK_BYTES`] влезает в бюджет originator'а
-/// ровно на байте, а на байт длиннее — уже нет.
+/// The verdict of the send half: a fragment with a chunk
+/// [`min_node::GROUP_META_FRAG_CHUNK_BYTES`] fits the originator's budget
+/// exactly at the byte, and one byte longer — no longer.
 ///
-/// Рука сторожит **число, а не имя**: увеличение константы ломает первую
-/// половину, уменьшение — вторую. Литерал рядом стоит затем, чтобы тихая
-/// смена значения была видна в диффе.
+/// The arm guards **the number, not the name**: increasing the constant breaks the first
+/// half, decreasing it breaks the second. The literal next to it is there so that a silent
+/// change of value is visible in the diff.
 #[test]
 fn group_meta_frag_chunk_is_the_exact_boundary() {
     let chunk = min_node::GROUP_META_FRAG_CHUNK_BYTES;
@@ -249,7 +249,7 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
         "чанк нарезки (замер 2026-10-01, u16-индекс, конверт v3)"
     );
 
-    // Худший случай индексации — им и меряем: он же и самый длинный.
+    // The worst case for indexing — we measure with it, and it is also the longest.
     let last = min_lxmf::MAX_GROUP_META_FRAG_PARTS;
     let at = frag_wire_len(chunk, last - 2, last - 1);
     let over = frag_wire_len(chunk + 1, last - 2, last - 1);
@@ -265,8 +265,8 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
         mtu::ORIGINATOR_WIRE_MAX,
     );
 
-    // Цена нарезки в частях для замеренных классов. Режется ВЕСЬ signed-wire
-    // LXMF'а, то есть пакет без заголовка и конверта.
+    // The price of the cut in parts for the measured classes. The WHOLE signed wire
+    // of LXMF is cut, i.e. the packet without the header and the envelope.
     let w6 = welcome_wire_len(WELCOME_ARTIFACT_6_MEMBERS)
         - mtu::HEADER_MINSIZE_SINGLE
         - mtu::SINGLE_ENVELOPE_OVERHEAD;
@@ -278,25 +278,25 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
         (10, 7),
         "частей нарезки: Welcome@6 / Commit@6",
     );
-    // Замеренные классы от потолка частей на два порядка.
+    // The measured classes are two orders of magnitude below the parts ceiling.
     assert!(
         parts_needed(w6, chunk) < min_node::MAX_GROUP_META_FRAG_PARTS,
         "нарезка обязана укладываться в потолок частей",
     );
 }
 
-/// `GROUP-SIZE-CEILING-IS-SILENT`: залп добавления, собранный НА ОБОИХ
-/// потолках носимой формы, обязан резаться сегментированным носителем.
+/// `GROUP-SIZE-CEILING-IS-SILENT`: a burst of additions, assembled AT BOTH
+/// ceilings of the wearable form, must be cut by a segmented carrier.
 ///
-/// `const _: () = assert!` в `node.rs` сверяет сумму самих cap'ов с ёмкостью
-/// нарезки и накладных LXMF не видит вовсе. Здесь собирается настоящий пакет
-/// — Welcome ровно [`min_lxmf::MAX_WELCOME_CARRIED_BYTES`], Commit ровно
-/// [`min_lxmf::MAX_COMMIT_CARRIED_BYTES`], — и считаются его части.
+/// `const _: () = assert!` in `node.rs` checks the sum of the caps against the cut
+/// capacity and does not see the LXMF overhead at all. Here a real packet is assembled
+/// — Welcome exactly [`min_lxmf::MAX_WELCOME_CARRIED_BYTES`], Commit exactly
+/// [`min_lxmf::MAX_COMMIT_CARRIED_BYTES`] — and its parts are counted.
 ///
-/// Почему именно залп, а не Welcome отдельно: `GROUP-BURST-SORTS-RECIPIENTS`
-/// везёт Welcome и Commit ОДНИМ сообщением всем адресатам, и это самый
-/// длинный wire, который сборщику разрешено выпустить. Влезает он — влезает
-/// и всё остальное.
+/// Why a burst and not the Welcome alone: `GROUP-BURST-SORTS-RECIPIENTS`
+/// carries the Welcome and the Commit in ONE message to all addressees, and this is the
+/// longest wire the assembler is allowed to emit. If it fits, everything else fits
+/// too.
 #[test]
 fn carried_caps_fit_the_segmented_carrier() {
     let sender = PrivateIdentity::generate();
@@ -319,7 +319,7 @@ fn carried_caps_fit_the_segmented_carrier() {
     )
     .expect("сборщик обязан выпускать залп РОВНО на своих потолках");
 
-    // Накладные залпа над двумя артефактами — замер, а не арифметика.
+    // The burst overhead over the two artifacts — a measurement, not arithmetic.
     let overhead = signed.len() - welcome.len() - commit.len();
     println!(
         "burst at caps: signed={} B, overhead={} B, parts={}",
@@ -327,11 +327,11 @@ fn carried_caps_fit_the_segmented_carrier() {
         overhead,
         parts_needed(signed.len(), min_node::GROUP_META_FRAG_CHUNK_BYTES) + 1,
     );
-    // 220, а не 218: Welcome на потолке длиннее 65 535 Б и стоит в bin32.
-    // TASK-234: +74 Б списка пересыльщиков (3 × 24 Б одним bin).
+    // 220, not 218: a Welcome at the ceiling is longer than 65 535 B and sits in bin32.
+    // TASK-234: +74 B of the forwarder list (3 × 24 B in one bin).
     assert_eq!(overhead, 294, "накладные залпа над Welcome+Commit (замер)");
 
-    // Одна часть уходит под паритет — её и добавляем к данным.
+    // One part goes to parity — and that is what we add to the data.
     let parts = parts_needed(signed.len(), min_node::GROUP_META_FRAG_CHUNK_BYTES) + 1;
     assert!(
         parts <= min_node::MAX_GROUP_META_FRAG_PARTS,
@@ -339,8 +339,8 @@ fn carried_caps_fit_the_segmented_carrier() {
          выпускает то, что носитель не увезёт",
         min_node::MAX_GROUP_META_FRAG_PARTS,
     );
-    // Запас назван числом: молчаливое «влезло впритык» и «влезло с запасом»
-    // до этой строки выглядели одинаково.
+    // The margin is named by a number: a silent 'fits just barely' and 'fits with margin'
+    // looked the same before this line.
     assert_eq!(
         (parts, min_node::MAX_GROUP_META_FRAG_PARTS - parts),
         (913, 111),

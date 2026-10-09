@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F9 S2 gate: **rejoin через 2 ПОЛНЫХ `node_loop` поверх
-//! loopback-TCP**, с end-to-end доказательством group_id preservation +
-//! sticky `previous_membership=true` после leave→rejoin цикла.
+//! GROUP-FS F9 S2 gate: **rejoin over 2 FULL `node_loop` on top of
+//! loopback-TCP**, with end-to-end proof of group_id preservation +
+//! sticky `previous_membership=true` after the leave→rejoin cycle.
 //!
-//! Сценарий:
+//! Scenario:
 //! 1. Mutual discovery Alice↔Bob.
-//! 2. F4: Alice creates {Bob} → epoch=1, обе стороны в группе.
+//! 2. F4: Alice creates {Bob} → epoch=1, both sides are in the group.
 //! 3. F8 S2: Bob `LeaveGroup` → Bob tombstone (prev=true), Alice
-//!    получает `GroupMemberLeft` UI hint.
-//! 4. F8 S1 (имитация UI auto-remove из F9-honest-boundary): Alice
-//!    `RemoveGroupMember{bob_dest}` → MLS Commit, освобождает leaf-slot
-//!    Bob'а (иначе openmls отвергнет duplicate signature-key на re-add).
+//!    receives a `GroupMemberLeft` UI hint.
+//! 4. F8 S1 (simulation of the UI auto-remove from F9-honest-boundary): Alice
+//!    `RemoveGroupMember{bob_dest}` → MLS Commit, frees Bob's leaf slot
+//!    (otherwise openmls rejects a duplicate signature key on re-add).
 //! 5. F8/F4: Alice `AddGroupMember{bob_dest}` → kp_req/kp_resp/Welcome →
-//!    Bob получает GroupCreated повторно того же `group_id`.
-//! 6. Asserts (после graceful shutdown, reopen Bob's store):
+//!    Bob receives GroupCreated again for the same `group_id`.
+//! 6. Asserts (after graceful shutdown, reopen Bob's store):
 //!    - `row.group_id == original alice_gid` (group_id preserved).
 //!    - `row.previous_membership == true` (sticky F9-S1).
-//!    - `row.blob.is_empty() == false` (rejoin перетёр tombstone).
+//!    - `row.blob.is_empty() == false` (rejoin overwrote the tombstone).
 //!
 //! Carry `[F9-auto-remove-on-mls-left]`: real production auto-remove
-//! по incoming `min:mls_left` ещё не сделан — этот тест имитирует это
-//! явным `NodeCommand::RemoveGroupMember`. Когда auto-remove появится
-//! на node_loop-уровне, тест будет работать без явной Alice-команды.
+//! by incoming `min:mls_left` is not yet done — this test imitates it
+//! with an explicit `NodeCommand::RemoveGroupMember`. When auto-remove appears
+//! at the node_loop level, the test will work without the explicit Alice command.
 
 use std::time::Duration;
 
@@ -86,8 +86,8 @@ async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
     // --- Bob (server) ---
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invite without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -111,8 +111,8 @@ async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
         .expect("alice connect");
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invite without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -199,8 +199,8 @@ async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
     })
     .await;
 
-    // 4. Имитация UI auto-remove (F9-honest-boundary): Alice сразу
-    //    RemoveGroupMember Bob, чтобы освободить leaf-slot для re-add.
+    // 4. Simulating the UI auto-remove (F9-honest-boundary): Alice immediately
+    //    RemoveGroupMember Bob, to free the leaf slot for re-add.
     cmd_tx_a
         .send(NodeCommand::RemoveGroupMember {
             group_id: alice_gid.clone(),
@@ -222,8 +222,8 @@ async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
         })
         .await
         .unwrap();
-    // Bob GroupCreated (rejoin) — повторный event того же gid.
-    // F11-S1: previous_membership=true (sticky из F9 tombstone).
+    // Bob GroupCreated (rejoin) — a repeated event for the same gid.
+    // F11-S1: previous_membership=true (sticky from the F9 tombstone).
     let bob_rejoin_prev = wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated {
             group_id,
@@ -238,22 +238,22 @@ async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
         "F11-S1: Bob rejoin Welcome ⇒ previous_membership=true (sticky F9)",
     );
 
-    // Shutdown — освобождаем Store connections, чтобы reopen без contention.
+    // Shutdown — release Store connections so reopen runs without contention.
     cancel_a.cancel();
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), ja).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
 
-    // 6. F9-invariants: reopen Bob's store и проверить sticky-флаг.
+    // 6. F9 invariants: reopen Bob's store and check the sticky flag.
     let bob_store = Store::open(bob_db, None).expect("reopen bob store");
     let bob_row = bob_store
         .mls_group_load(&alice_gid)
         .expect("load")
         .expect("Bob's row остался после rejoin");
 
-    // group_id preservation (тривиально по конструкции — Welcome с тем же
-    // gid; но explicit assert документирует invariant).
-    // Сравнение через load-key уже доказывает; добавим явный length-check.
+    // group_id preservation (trivially by construction — the Welcome with the same
+    // gid; but the explicit assert documents the invariant).
+    // The comparison via load-key already proves it; we add an explicit length check.
     assert!(
         !bob_row.blob.is_empty(),
         "blob непустой — rejoin перетёр tombstone"

@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SIM-PATHTABLE-REAL-CLOCK`: отметка `last_seen` в path-таблице обязана
-//! лежать на той же шкале, что и `PathTable::gc`.
+//! `SIM-PATHTABLE-REAL-CLOCK`: the `last_seen` mark in the path table must
+//! sit on the same scale as `PathTable::gc`.
 //!
-//! **Что было.** `handle_incoming_announce` звал `PathTable::record`, а тот
-//! внутри берёт `std::time::Instant::now()` — системные часы. Сборщик
-//! мусора той же таблицы (`node.rs`, ветка `path_gc_tick`) сравнивает
-//! отметку с `clock.now()`. Под [`Clock::real`] это одно и то же, а под
-//! [`Clock::virtual_paused`] — две разные оси: виртуальная уходит вперёд на
-//! всю длительность сцены за доли реальной секунды. Инвариант, записанный в
-//! докблоке самого `Clock` («под Virtual ВСЕ mono-значения узла обязаны
-//! происходить из `clock.now()`»), нарушался ровно здесь.
+//! **What was there.** `handle_incoming_announce` called `PathTable::record`, which
+//! internally takes `std::time::Instant::now()` — the system clock. The garbage collector of
+//! the same table (`node.rs`, branch `path_gc_tick`) compares the mark with
+//! `clock.now()`. Under [`Clock::real`] these are the same thing, but under
+//! [`Clock::virtual_paused`] they are two different axes: the virtual clock runs ahead by
+//! the whole duration of the scene in a fraction of a real second. The invariant written in
+//! the doc block of `Clock` itself ("under Virtual ALL node mono values must
+//! come from `clock.now()`") was violated exactly here.
 //!
-//! **Почему это ловится не сценой, а этой рукой.** Расхождение шкал в сцене
-//! почти не видно: `DEFAULT_PATH_TTL` — неделя, и на её фоне даже полностью
-//! неверный возраст записи не приводит к вытеснению. Наблюдаемым оно
-//! становится либо на длинной сцене с укороченным TTL, либо при
-//! `MAX_KNOWN_DESTINATIONS`-вытеснении (там порядок LRU задаётся именно
-//! `last_seen`). Поэтому сторож стоит на шкале, а не на последствии: он
-//! спрашивает у отметки, из каких часов она взята.
+//! **Why this is caught by this arm and not by the scene.** The scale mismatch in the scene
+//! is almost invisible: `DEFAULT_PATH_TTL` is a week, and against that background even a
+//! completely wrong entry age does not lead to eviction. It becomes observable either on a
+//! long scene with a shortened TTL, or on `MAX_KNOWN_DESTINATIONS` eviction (there the LRU
+//! order is set precisely by `last_seen`). So the guard stands on the scale, not on its
+//! consequence: it asks the mark
+//! which clock it was taken from.
 //!
-//! Обе половины руки обязательны. Первая («отметка близка к `clock.now()`»)
-//! зеленела бы и на часах, которые вообще не идут; вторая утверждает, что
-//! виртуальное время в прогоне реально сдвинулось на час, то есть что
-//! различитель у первой половины был.
+//! Both halves of the arm are required. The first ("the mark is close to `clock.now()`")
+//! would stay green even on a clock that does not run at all; the second asserts that
+//! virtual time in the run really advanced by an hour, i.e. that the
+//! discriminator of the first half was present.
 
 use std::time::Duration;
 
@@ -31,14 +31,14 @@ use min_node::handlers::handle_incoming_announce;
 use min_node::Clock;
 use min_path::PathTable;
 
-/// Насколько уводим виртуальные часы до записи. Час заведомо больше любой
-/// правдоподобной задержки прогона, поэтому расхождение шкал ни с чем не
-/// спутать.
+/// How far we move the virtual clock before the write. An hour is surely longer than any
+/// plausible run latency, so the scale mismatch cannot be
+/// confused with anything.
 const VIRTUAL_SKEW: Duration = Duration::from_secs(3600);
 
-/// Допуск на «та же шкала». Виртуальные часы под `start_paused` двигаются
-/// целыми миллисекундами, а обработчик announce между `clock.now()` и
-/// проверкой ничего не ждёт.
+/// Tolerance for "the same scale". The virtual clock under `start_paused` moves in
+/// whole milliseconds, and the announce handler waits for nothing between `clock.now()` and
+/// the check.
 const SAME_SCALE_TOLERANCE: Duration = Duration::from_millis(50);
 
 #[tokio::test(start_paused = true)]
@@ -46,8 +46,8 @@ async fn announce_record_lands_on_the_node_clock_not_the_wall_clock() {
     let clock = Clock::virtual_paused(1_700_000_000_000);
     let started_at = clock.now();
 
-    // Уводим ВИРТУАЛЬНОЕ время вперёд, не тратя реального: ровно та ситуация,
-    // в которой живёт любая сцена симулятора.
+    // Move the VIRTUAL time forward without spending real time: exactly the situation
+    // in which any simulator scene lives.
     tokio::time::sleep(VIRTUAL_SKEW).await;
     let now = clock.now();
     assert!(
@@ -70,8 +70,8 @@ async fn announce_record_lands_on_the_node_clock_not_the_wall_clock() {
     let entry = table
         .get(&dest.hash)
         .expect("путь записан — иначе мерить нечего");
-    // Справка об исполнении: отметка сравнима с часами узла. С сырым
-    // `Instant::now()` разрыв здесь равен VIRTUAL_SKEW.
+    // Execution proof: the mark is comparable with the node's clock. With the raw
+    // `Instant::now()` the gap here would equal VIRTUAL_SKEW.
     let age = clock.now().saturating_duration_since(entry.last_seen);
     assert!(
         age <= SAME_SCALE_TOLERANCE,

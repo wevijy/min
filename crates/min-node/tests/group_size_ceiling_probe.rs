@@ -16,9 +16,9 @@ use min_identity::PrivateIdentity;
 use min_node::group_session::GroupRegistry;
 use min_ratchet::role_registry::{Entry, Registry, MAX_HEIR_CHAIN_DEPTH};
 
-/// Сколько добавлений проходит прогон. Больше обоих потолков носимой формы:
-/// рука обязана ПЕРЕЙТИ каждый из них, иначе «потолок не достигнут» и
-/// «потолка нет» выглядят одинаково.
+/// How many additions the run goes through. More than both caps of the wearable form:
+/// the arm MUST pass each of them, otherwise "cap not reached" and
+/// "no cap" look identical.
 const MEMBERS_WALKED: usize = 700;
 
 /// One walk of the scene: `welcome[i]` / `commit[i]` are the artifacts the
@@ -78,7 +78,7 @@ fn walk_group(members: usize, heir_chain: bool) -> Walk {
     if heir_chain {
         let session = owner_reg.session_mut(&gid).expect("group");
         let roles = session.group_roles().expect("owned group");
-        // Справка об исполнении: цепочку несли все добавления, и F её читает.
+        // Proof of execution: all additions carried the chain, and F reads it.
         assert_eq!(
             roles.chain().len(),
             MAX_HEIR_CHAIN_DEPTH,
@@ -153,11 +153,11 @@ fn probe_welcome_cap_group_size() {
     for (i, (w, c)) in walk.welcome.iter().zip(walk.commit.iter()).enumerate() {
         println!("n={:>3} welcome={:>6} commit={:>6}", i + 2, w, c);
     }
-    // Справка об исполнении: сколько добавлений рука реально провела.
+    // Proof of execution: how many additions the arm actually performed.
     println!("adds walked: {}", walk.welcome.len());
     assert_eq!(walk.welcome.len(), MEMBERS_WALKED);
 
-    // Прежний потолок — тот, что задавало поле одиночного пакета.
+    // The previous cap — the one set by the single-packet field.
     let (n_single, at_single, over_single) =
         ceiling_for(&walk.welcome, min_lxmf::MAX_WELCOME_BYTES);
     println!(
@@ -166,9 +166,9 @@ fn probe_welcome_cap_group_size() {
         min_lxmf::MAX_WELCOME_BYTES,
     );
 
-    // Сегодняшний — тот, что задаёт носимая форма. Считаются ОБА поля:
-    // Welcome и Commit едут одним залпом, и группу останавливает тот, чей
-    // потолок ближе.
+    // Today's — the one set by the wearable form. BOTH fields are counted:
+    // Welcome and Commit travel in one volley, and the group is stopped by whichever
+    // cap is closer.
     let (n_w, at_w, over_w) = ceiling_for(&walk.welcome, min_lxmf::MAX_WELCOME_CARRIED_BYTES);
     let (n_c, at_c, over_c) = ceiling_for(&walk.commit, min_lxmf::MAX_COMMIT_CARRIED_BYTES);
     println!(
@@ -181,7 +181,7 @@ fn probe_welcome_cap_group_size() {
     );
     println!("CEILING carried group size = {}", n_w.min(n_c));
 
-    // Пины: числа названы замером и краснеют, когда уезжают.
+    // Pins: the numbers are named by measurement and turn red when they drift.
     assert_eq!(
         (n_single, at_single, over_single),
         (35, 8168, 8377),
@@ -197,9 +197,9 @@ fn probe_welcome_cap_group_size() {
         (588, 49_126, 49_208),
         "потолок носимого Commit'а",
     );
-    // Приговор задачи одним числом: сколько участников держит группа сегодня.
-    // `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX` (2026-09-25): стену держит
-    // Commit, а не Welcome и не индекс фрагмента.
+    // The task verdict in one number: how many members the group holds today.
+    // `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX` (2026-09-25): the wall is held by
+    // Commit, not Welcome and not the fragment index.
     assert_eq!(n_w.min(n_c), 588, "потолок группы по носимой форме");
     assert!(
         n_w.min(n_c) > n_single * 4,
@@ -243,7 +243,7 @@ fn probe_welcome_cap_group_size_with_a_heir_chain() {
     );
     println!("CEILING chained group size = {}", n_w.min(n_c));
 
-    // Пины: числа названы замером и краснеют, когда уезжают.
+    // Pins: the numbers are named by measurement and turn red when they drift.
     assert_eq!(
         (cost.iter().min().copied(), cost.iter().max().copied()),
         (Some(1289), Some(1291)),
@@ -254,8 +254,8 @@ fn probe_welcome_cap_group_size_with_a_heir_chain() {
         (615, 130_957, 131_166),
         "потолок Welcome'а с цепочкой"
     );
-    // С поднятыми cap'ами группу держит Commit, и цепочка, которую везёт
-    // только Welcome, потолок группы больше не двигает.
+    // With raised caps the group is held by Commit, and the chain that only Welcome
+    // carries no longer moves the group cap.
     assert_eq!(n_w.min(n_c), 588, "потолок группы с цепочкой");
     assert_eq!(n_plain - n_w, 6, "цепочка стоит шести участников");
 }

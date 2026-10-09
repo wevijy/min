@@ -1,48 +1,48 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-FABRICATED-IN-OWNERS-NAME`, вторая половина (S-a) — рука Q7.
+//! `GROUP-FABRICATED-IN-OWNERS-NAME`, second half (S-a) — arm Q7.
 //!
-//! ## Что ломается без лечения
+//! ## What breaks without the fix
 //!
-//! Слим-визитка ML-DSA-ключа не несёт, поэтому адрес из неё не пересчитать, и
-//! кто угодно вправе назвать в визитке ЛЮБОЙ адрес и честно подписать её своим
-//! ключом (`min-packet/src/announce.rs`, `verify(None)`). Первая такая визитка
-//! занимает слот, а дальше `pinned_core_key` (`min-node/src/handlers.rs`)
-//! отвергает настоящую визитку владельца адреса — правильно, если слот занят
-//! честно, но слот занял первый, а не настоящий.
+//! A slim contact card carries no ML-DSA key, so the address cannot be recomputed from it, and
+//! anyone may name ANY address in a card and honestly sign it with their own
+//! key (`min-packet/src/announce.rs`, `verify(None)`). The first such card
+//! takes the slot, and then `pinned_core_key` (`min-node/src/handlers.rs`)
+//! rejects the owner's genuine card — correct if the slot was taken honestly, but the slot
+//! was taken by the first card, not by the genuine one.
 //!
-//! Сверка ключа при сканировании QR без лечения превратила бы пин из дырки в
-//! заклинившую дверь: ключ слота никогда не сойдётся с ключом из QR, токен не
-//! уйдёт никогда.
+//! Checking the key when scanning a QR without the fix would turn the pin from a hole into a
+//! jammed door: the slot's key would never match the QR key, and the token would
+//! never leave.
 //!
-//! ## Приборы и пред-регистрация обоих исходов
+//! ## Instruments and pre-registration of both outcomes
 //!
-//! Счётчиков три, и ни один из них не «упало / не упало»:
+//! There are three counters, and none of them is "fell / did not fall":
 //!
-//! 1. **Принятые визитки на адрес Alice** — `NodeEvent::AnnounceReceived`
-//!    эмитится ровно тогда, когда `handle_incoming_announce` вернул `Some`,
-//!    то есть визитка принята. `identity_hash` у слим-визитки `None` по
-//!    построению, поэтому «кто занял слот» читается не им, а прибором 2.
-//!    - подделка на пустой слот — **1** (иначе сцена не собралась);
-//!    - честная визитка при занятом слоте — **0** (это и есть S-a);
-//!    - честная визитка после сканирования — **1** при лечении и **0** без
-//!      него.
-//! 2. **Строка `known_destinations` для адреса Alice** после остановки узла:
-//!    `None` сразу после сканирования (слот снят), а после честной визитки —
-//!    `Some` с core-ключами **Alice**, не Mallory. Байты сверяются, а не
-//!    наличие.
-//! 3. **Число отправок, вставших в очередь придержанных**
-//!    (`blocked_send_load_all`). Это счётчик «дошло ли до отправки токена»:
-//!    при расхождении ключей узел возвращается ДО `send_opportunistic`, и
-//!    очередь пуста; при совпадении отправка происходит и придерживается,
-//!    потому что адресат известен только по слим-визитке и не PQ-связан
-//!    (`node.rs`, ветка `!recipient_pub.is_pq_bound()`). Кадра в эфире в этой
-//!    сцене не бывает НИ В ОДНОМ исходе — поэтому считается очередь, а не
-//!    эфир, и это сказано здесь, а не подразумевается.
+//! 1. **Accepted cards for Alice's address** — `NodeEvent::AnnounceReceived`
+//!    is emitted exactly when `handle_incoming_announce` returned `Some`,
+//!    i.e. the card was accepted. The `identity_hash` of a slim card is `None` by
+//!    construction, so "who took the slot" is read not from it but from instrument 2.
+//!    - a forgery into the empty slot — **1** (otherwise the scene did not assemble);
+//!    - a genuine card with the slot taken — **0** (this is S-a);
+//!    - a genuine card after the scan — **1** with the fix and **0** without
+//!      it.
+//! 2. **The `known_destinations` row for Alice's address** after the node stops:
+//!    `None` right after the scan (slot cleared), and after a genuine card —
+//!    `Some` with **Alice's** core keys, not Mallory's. The bytes are compared, not the
+//!    presence.
+//! 3. **The number of sends queued in the held queue**
+//!    (`blocked_send_load_all`). This counter answers "did the token get to be sent":
+//!    on a key mismatch the node returns BEFORE `send_opportunistic`, and
+//!    the queue is empty; on a match the send happens and is held,
+//!    because the recipient is known only from a slim card and is not PQ-bound
+//!    (`node.rs`, branch `!recipient_pub.is_pq_bound()`). In this scene there is NO frame on the
+//!    air in ANY outcome — which is why the queue is counted, not the air, and this is stated
+//!    here, not implied.
 //!
-//! Контрфакт (снятие слота выключено — две строки в `AcceptInviteByQr`):
-//! прибор 1 даёт **0** на честной визитке и после сканирования тоже, прибор 2
-//! — core-ключи Mallory, прибор 3 — **0** отправок на обеих попытках. Пин при
-//! этом заклинил.
+//! Counterfactual (clearing the slot disabled — two lines in `AcceptInviteByQr`):
+//! instrument 1 gives **0** on the genuine card and after the scan too, instrument 2
+//! — Mallory's core keys, instrument 3 — **0** sends on both attempts. The pin
+//! jammed in this case.
 //!
 //! ## Two channels, two barriers
 //!
@@ -83,7 +83,7 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-// ------------------------------------------------------------ мок-транспорт
+// ------------------------------------------------------------ mock transport
 
 struct RecordingTransport {
     rx: mpsc::Receiver<TransportEvent>,
@@ -108,11 +108,11 @@ impl Transport for RecordingTransport {
     }
 }
 
-// -------------------------------------------------------------------- сцена
+// -------------------------------------------------------------------- scene
 
-/// Визитка, пришедшая с одного хопа. `random_hash` = 5 случайных || 5 байт
-/// UNIX-секунд; случайная половина своя у каждого вызова, иначе правило приёма
-/// отвергло бы вторую визитку как повтор и «0 принятых» читалось бы как дедуп.
+/// A card that arrived from one hop. `random_hash` = 5 random bytes || 5 bytes of
+/// UNIX seconds; the random half is different on every call, otherwise the acceptance rule
+/// would reject the second card as a repeat and "0 accepted" would read as dedup.
 fn card(signer: &PrivateIdentity, dest: &Destination, nonce: u8) -> AnnouncePacket {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -127,13 +127,13 @@ fn card(signer: &PrivateIdentity, dest: &Destination, nonce: u8) -> AnnouncePack
     c
 }
 
-/// Маркер-барьер: `node_loop` разбирает события строго по одному, поэтому
-/// приход `PeerConnected` означает, что всё посланное до него разобрано. Без
-/// барьера любой ноль читался бы как «не успели посмотреть».
-/// Возвращает **всё**, что пришло до маркера. Считать по остатку канала
-/// нельзя: барьер сам читает события, и `AnnounceReceived`, съеденный им,
-/// дал бы ноль по построению — ровно тот ложный ноль, против которого барьер
-/// и заведён.
+/// Marker barrier: `node_loop` processes events strictly one at a time, so the arrival of
+/// `PeerConnected` means everything sent before it has been processed. Without the
+/// barrier any zero would read as "did not get to look".
+/// Returns **everything** that arrived before the marker. Counting what is left in the
+/// channel is NOT allowed: the barrier itself reads events, and an `AnnounceReceived` it eats
+/// would give zero by construction — exactly the false zero the barrier is there to rule out.
+/// — the barrier's whole point.
 async fn barrier(
     tx: &mpsc::Sender<TransportEvent>,
     rx: &mut mpsc::Receiver<NodeEvent>,
@@ -195,8 +195,8 @@ async fn command_barrier(cmd_tx: &mpsc::Sender<NodeCommand>, rx: &mut mpsc::Rece
     }
 }
 
-/// Сколько принятых визиток на этот адрес в том, что барьер собрал.
-/// Читается ПОСЛЕ барьера, поэтому ноль значит «не было», а не «не успели».
+/// How many accepted cards for this address are in what the barrier collected.
+/// Read AFTER the barrier, so zero means "there were none", not "did not get to look".
 fn accepted(seen: &[NodeEvent], dest: [u8; min_identity::ADDRESS_LEN]) -> usize {
     seen.iter()
         .filter(|ev| {
@@ -208,15 +208,15 @@ fn accepted(seen: &[NodeEvent], dest: [u8; min_identity::ADDRESS_LEN]) -> usize 
         .count()
 }
 
-/// Чем кончился прогон сцены.
+/// How the scene run ended.
 struct Readings {
-    /// Прибор 1, по шагам сцены.
+    /// Instrument 1, step by step through the scene.
     forged_accepted: usize,
     genuine_accepted_while_slot_taken: usize,
     genuine_accepted_after_scan: usize,
-    /// Прибор 2: `identity_pub` строки `known_destinations` для адреса Alice.
+    /// Instrument 2: `identity_pub` of the `known_destinations` row for Alice's address.
     slot_after: Option<Vec<u8>>,
-    /// Прибор 3: сколько отправок встало в очередь придержанных.
+    /// Instrument 3: how many sends were queued in the held queue.
     queued_sends: usize,
     /// Proof of execution: how many `AcceptInviteByQr` commands were certified
     /// handled by [`command_barrier`] before the readings were taken. This is
@@ -227,16 +227,16 @@ struct Readings {
     /// Anything above zero is a command whose effects the readings below may
     /// simply have missed.
     cmd_left_at_cancel: usize,
-    /// Снимок prejoin записан ⇒ `expect_welcome_owner` отработал: в этой сцене
-    /// `persist_prejoin` зовёт только он.
+    /// The prejoin snapshot is written ⇒ `expect_welcome_owner` ran: in this scene
+    /// only it calls `persist_prejoin`.
     prejoin_written: bool,
-    /// Чем сверять прибор 2: core-байты обеих личностей сцены.
+    /// How to check instrument 2: the core bytes of both scene identities.
     alice_core: Vec<u8>,
     mallory_core: Vec<u8>,
 }
 
-/// Прогнать сцену. `second_card` — приходит ли честная визитка Alice ПОСЛЕ
-/// сканирования (рука «вылечено») или нет (рука «что видно сразу после скана»).
+/// Run the scene. `second_card` — whether Alice's genuine card arrives AFTER the
+/// scan (the "fixed" arm) or not (the arm "what is visible right after the scan").
 async fn run_scene(second_card: bool) -> Readings {
     let dave = PrivateIdentity::generate();
     let dave_sign_pub = dave.public().sign_pub_bytes();
@@ -247,9 +247,9 @@ async fn run_scene(second_card: bool) -> Readings {
     let alice_hash = alice_dest.hash;
     let alice_key = alice.public().sign_pub_bytes();
 
-    // Mallory: своя личность, но визитка называет адрес Alice. Так её
-    // собирает штатный конструктор — подпись накрывает заявленный адрес, а
-    // `verify(None)` адрес не проверяет вовсе.
+    // Mallory: their own identity, but the card names Alice's address. That is how the
+    // standard constructor builds it — the signature covers the claimed address, and
+    // `verify(None)` does not check the address at all.
     let mallory = PrivateIdentity::generate();
     let mut spoof = Destination::single_input(&mallory.public(), "lxmf", &["delivery"]).unwrap();
     spoof.hash = alice_hash;
@@ -311,17 +311,17 @@ async fn run_scene(second_card: bool) -> Readings {
         }
     };
 
-    // 1. Подделка занимает пустой слот.
+    // 1. A forgery takes the empty slot.
     feed(card(&mallory, &spoof, 1)).await;
     let seen = barrier(&transport_tx, &mut events_rx, neighbour).await;
     let forged_accepted = accepted(&seen, alice_hash);
 
-    // 2. Настоящая визитка Alice — при занятом слоте отвергается. S-a.
+    // 2. Alice's genuine card — rejected while the slot is taken. S-a.
     feed(card(&alice, &alice_dest, 2)).await;
     let seen = barrier(&transport_tx, &mut events_rx, neighbour).await;
     let genuine_accepted_while_slot_taken = accepted(&seen, alice_hash);
 
-    // 3. Dave сканирует QR Alice: ключ из QR не сходится с ключом слота.
+    // 3. Dave scans Alice's QR: the key from the QR does not match the slot's key.
     let gid = b"scanned-group-id".to_vec();
     let mut commands_certified = 0usize;
     cmd_tx
@@ -336,15 +336,15 @@ async fn run_scene(second_card: bool) -> Readings {
     command_barrier(&cmd_tx, &mut events_rx).await;
     commands_certified += 1;
 
-    // 4. Честная визитка приходит снова — слот свободен, она обязана лечь.
+    // 4. The genuine card arrives again — the slot is free, it must land.
     let mut genuine_accepted_after_scan = 0;
     if second_card {
         feed(card(&alice, &alice_dest, 3)).await;
         let seen = barrier(&transport_tx, &mut events_rx, neighbour).await;
         genuine_accepted_after_scan = accepted(&seen, alice_hash);
 
-        // 5. Повтор сканирования: теперь ключи сходятся и токен уходит в
-        //    отправку (и придерживается — адресат не PQ-связан).
+        // 5. Scan repeated: now the keys match and the token goes out to
+        //    send (and is held — the recipient is not PQ-bound).
         cmd_tx
             .send(NodeCommand::AcceptInviteByQr {
                 inviter_dest_hash: alice_hash,
@@ -396,8 +396,8 @@ async fn run_scene(second_card: bool) -> Readings {
     }
 }
 
-/// Рука Q7, первая половина: сцена S-a собирается, и сканирование QR снимает
-/// подложный слот вместо того, чтобы молча упереться в него.
+/// Q7 arm, first half: the S-a scene assembles, and the QR scan clears the forged slot
+/// instead of silently getting stuck on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_scan_whose_key_disagrees_with_the_slot_withholds_the_token_and_drops_the_slot() {
     let r = run_scene(false).await;
@@ -443,9 +443,9 @@ async fn a_scan_whose_key_disagrees_with_the_slot_withholds_the_token_and_drops_
     );
 }
 
-/// Рука Q7, вторая половина: после снятия слота честная визитка Alice ложится,
-/// и повтор сканирования доводит токен до отправки. Без неё лечение «никогда
-/// не отправлять» прошло бы первую половину.
+/// Q7 arm, second half: after clearing the slot, Alice's genuine card lands,
+/// and a repeated scan carries the token through to a send. Without it, the fix "never
+/// send" would pass the first half.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_honest_card_takes_the_freed_slot_and_the_retry_sends_the_token() {
     let r = run_scene(true).await;

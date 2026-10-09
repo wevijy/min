@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-1 S2 — multi-node топологии поверх harness'а: relay-доставка через
-//! цепочку, звезда all-to-one, разрыв/восстановление ребра.
+//! SIM-1 S2 — multi-node topologies over the harness: relay delivery through
+//! a chain, the all-to-one star, edge break/restore.
 //!
-//! `#[tokio::test(start_paused = true)]` без multi_thread — см. crate-docs
-//! min-sim. До S1b (Clock-инъекция в node.rs) часть внутренних дедлайнов
-//! min-node живёт на реальных часах ⇒ при параллельном прогоне возможен
-//! flake (изолированно тесты стабильны) — известная граница, снимается S1b.
+//! `#[tokio::test(start_paused = true)]` without multi_thread — see the crate docs of
+//! min-sim. Before S1b (Clock injection in node.rs) some internal deadlines of
+//! min-node live on real clocks ⇒ a parallel run can flake
+//! (in isolation the tests are stable) — a known limit, lifted by S1b.
 
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use min_sim::{
     SpawnArgs, Topology, TraceEvent, TraceRecord, Workload,
 };
 
-/// Быстрый announce (1s) — та же ускоренная конвергенция, что в
+/// Fast announce (1 s) — the same accelerated convergence as in
 /// `loopback_sim.rs` / `group_5node_scale.rs`.
 fn fast_announce() -> Config {
     let mut c = Config::default();
@@ -24,7 +24,7 @@ fn fast_announce() -> Config {
     c
 }
 
-/// Быстрый announce + relay (`TransportMode::On`) — для транзитных узлов.
+/// Fast announce + relay (`TransportMode::On`) — for transit nodes.
 fn fast_announce_relay() -> Config {
     let mut c = fast_announce();
     c.transport.mode = TransportMode::On;
@@ -43,9 +43,9 @@ fn wired_link() -> LinkModel {
     }
 }
 
-/// Line-3, B = relay: announce узла C доходит до A транзитом через B
-/// (2 хопа). Чистый транспорт+relay уровень — не зависит от семантики
-/// 1-1 тела (PQ-BODY). Это пререквизит любой 2-hop доставки.
+/// Line-3, B = relay: the announce of node C reaches A in transit through B
+/// (2 hops). A pure transport+relay level — it does not depend on the semantics of the
+/// 1-1 body (PQ-BODY). This is a prerequisite of any 2-hop delivery.
 #[tokio::test(start_paused = true)]
 async fn announce_relays_across_line3() {
     let scenario = Scenario {
@@ -98,8 +98,8 @@ async fn announce_relays_across_line3() {
     run.shutdown().await;
 }
 
-/// Line-3 `A—B—C`, B = relay: workload шлёт A→C, доставка возможна только
-/// транзитом через B (прямого ребра нет). Идеальные линки ⇒ ratio == 1.0.
+/// Line-3 `A—B—C`, B = relay: the workload sends A→C, delivery is possible only
+/// in transit through B (there is no direct edge). Ideal links ⇒ ratio == 1.0.
 #[tokio::test(start_paused = true)]
 async fn line3_relay_delivers_end_to_end() {
     let scenario = Scenario {
@@ -158,20 +158,21 @@ async fn line3_relay_delivers_end_to_end() {
     );
 }
 
-/// PKT-F15, line-3 `A—B—C`: путь к МОЛЧАЩЕМУ адресату отдаёт транзитный узел
-/// из своей таблицы.
+/// PKT-F15, line-3 `A—B—C`: the path to a SILENT addressee is handed out by the transit node
+/// from its own table.
 ///
-/// **Почему сцена именно такая.** До F15 на чужой path-request узел отвечал
-/// «not own — relay-only», то есть путь мог отдать только сам адресат. Пока
-/// адресат в эфире, разницы не видно — он и отвечает (в замерах на живых
-/// сценах наш отложенный ответ каждый раз отменялся его собственной визиткой:
-/// 24 плана, 0 отправок на `ble_sparse` r=30). Разница появляется ровно тогда,
-/// когда адресат молчит.
+/// **Why the scene is exactly this.** Before F15 a node answered a foreign path-request with
+/// "not own — relay-only", so only the addressee itself could hand out the path. While
+/// the addressee is on the air, there is no difference — it answers (in measurements on live
+/// scenes our deferred answer was cancelled each time by its own card:
+/// 24 plans, 0 sends on `ble_sparse` r=30). The difference appears exactly when
+/// the addressee is silent.
 ///
-/// **Контрфакт встроен в конструкцию, а не в прогон:** C отключён от сети, а
-/// A только что забыл о нём всё (`ForgetContact` чистит и path-table, и
-/// `known_destinations`). Значит визитка C, пришедшая к A после этого, может
-/// иметь ровно один источник — таблица B. Другого пути в коде нет.
+/// **The counterfactual is built into the construction, not into the run:** C is cut off
+/// from the network, and
+/// A has just forgotten all about it (`ForgetContact` clears both the path table and
+/// `known_destinations`). So the card of C that reaches A after this can have
+/// exactly one source — the table of B. There is no other path in the code.
 #[tokio::test(start_paused = true)]
 async fn path_request_answered_from_relay_table_when_destination_is_silent() {
     use min_sim::{ScheduledAction, ScheduledEvent};
@@ -193,11 +194,11 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
         duration_ms: 60_000,
         workload: Workload::None,
     };
-    // C объявляется РЕЖЕ соседей. Причина не косметическая: SEC-10 держит
-    // per-source кап 10 визиток одного автора в минуту, и при секундном
-    // интервале C сам исчерпывает его за фазу 1 — тогда ответ B честно
-    // гасится лимитером у A, и сцена проверяет не то, что задумано. В
-    // продукте интервал 240 с, и этот кап недостижим.
+    // C is announced LESS often than its neighbours. The reason is not cosmetic: SEC-10 keeps a
+    // per-source cap of 10 cards of one author per minute, and at a one-second
+    // interval C itself exhausts it in phase 1 — then B's answer is honestly
+    // suppressed by the limiter at A, and the scene checks not what was intended. In
+    // the product the interval is 240 s, and this cap is unreachable.
     let config_fn = |id: NodeId| match id {
         NodeId(1) => fast_announce_relay(),
         NodeId(2) => {
@@ -215,8 +216,8 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
 
     let c_dest = run.nodes[2].dest_hash;
 
-    // Фаза 1: сеть сошлась — визитка C дошла до A транзитом через B, значит и
-    // B её сохранил.
+    // Phase 1: the network converged — the card of C reached A in transit through B, so
+    // B has stored it too.
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let (node, _, ev) = run.next_event().await.expect("события живы");
@@ -235,7 +236,7 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
     .await
     .expect("фаза 1: визитка C должна дойти до A через B");
 
-    // Фаза 2: C уходит из сети (расписание, 10 s), а A забывает о нём всё.
+    // Phase 2: C leaves the network (schedule, 10 s), and A forgets all about it.
     tokio::time::sleep(Duration::from_millis(11_000)).await;
     run.nodes[0]
         .cmd_tx
@@ -244,13 +245,13 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
         .expect("ForgetContact принят");
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // ОСУШАЕМ очередь событий. За фазу 2 в ней накопились визитки C, пришедшие
-    // ПОКА он был в сети. Без этого фаза 3 «находит» ответ, которого не было:
-    // проверено контрфактом — тест проходил и на коде БЕЗ F15, потому что
-    // читал старое событие.
+    // DRAIN the event queue. During phase 2 it accumulated the cards of C that arrived
+    // WHILE he was online. Without this, phase 3 would "find" an answer that did not exist:
+    // checked by a counterfactual — the test passed also on code WITHOUT F15, because it
+    // read an old event.
     while (tokio::time::timeout(Duration::from_millis(1), run.next_event()).await).is_ok() {}
 
-    // Фаза 3: A шлёт в C ⇒ path MISS ⇒ PathRequest. Ответить может только B.
+    // Phase 3: A sends to C ⇒ path MISS ⇒ PathRequest. Only B can answer.
     run.nodes[0]
         .cmd_tx
         .send(min_sim::plain_send_lxmf("f15", c_dest, b"ping".to_vec()))
@@ -278,8 +279,8 @@ async fn path_request_answered_from_relay_table_when_destination_is_silent() {
     run.shutdown().await;
 }
 
-/// Star-4 (hub=0, relay): hub + листья 2/3 шлют sink'у-листу 1 — путь
-/// 2→1 и 3→1 идёт транзитом через hub. Идеальные линки ⇒ ratio == 1.0.
+/// Star-4 (hub=0, relay): hub + leaves 2/3 send to sink-leaf 1 — the path
+/// 2→1 and 3→1 goes in transit through the hub. Ideal links ⇒ ratio == 1.0.
 #[tokio::test(start_paused = true)]
 async fn star4_all_to_one_via_hub() {
     let scenario = Scenario {
@@ -328,13 +329,13 @@ async fn star4_all_to_one_via_hub() {
     );
 }
 
-/// `SimNet::disconnect`: после разрыва единственного ребра поток announce
-/// прекращается, после повторного `connect` — возобновляется.
+/// `SimNet::disconnect`: after the break of the only edge the announce flow
+/// stops; after a repeated `connect` it resumes.
 ///
-/// Тест сознательно живёт на announce-уровне (транспортный примитив), а не
-/// на 1-1 LXMF-доставке: семантика 1-1 тела прямо сейчас переводится на
-/// secure-default (PQ-BODY-1 P1, fail-closed) — app-слой здесь проверяют
-/// workload-тесты выше.
+/// The test deliberately lives at the announce level (transport primitive), not at
+/// the 1-1 LXMF delivery: the semantics of the 1-1 body are being moved right now to the
+/// secure default (PQ-BODY-1 P1, fail-closed) — the app layer is checked here by the
+/// workload tests above.
 #[tokio::test(start_paused = true)]
 async fn disconnect_stops_delivery_reconnect_resumes() {
     let scenario = Scenario {
@@ -359,7 +360,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
     })
     .expect("spawn direct-2");
 
-    // Дождаться взаимной announce-конвергенции (обе стороны видят пира).
+    // Wait for mutual announce convergence (both sides see the peer).
     let b_dest = run.nodes[1].dest_hash;
     let a_dest = run.nodes[0].dest_hash;
     let mut a_sees_b = false;
@@ -383,8 +384,8 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
     .await
     .expect("announce-конвергенция direct-2");
 
-    // Разрыв: пакеты «в полёте» долетают (по контракту disconnect) —
-    // даём им 2s осесть и сбрасываем очередь событий.
+    // Break: packets "in flight" still arrive (by the disconnect contract) —
+    // give them 2 s to settle and drain the event queue.
     run.net.disconnect(NodeId(0), NodeId(1));
     tokio::time::sleep(Duration::from_secs(2)).await;
     while tokio::time::timeout(Duration::from_millis(1), run.next_event())
@@ -392,7 +393,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
         .is_ok()
     {}
 
-    // Announce тикает каждую 1s — отсутствие приёма за 10s = канал мёртв.
+    // Announce ticks every 1 s — no reception for 10 s = the channel is dead.
     let got = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let (node, _, ev) = run.next_event().await.expect("events живы");
@@ -414,7 +415,7 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
         "после disconnect announce от B не должен доходить до A"
     );
 
-    // Восстановление ребра: поток announce возобновляется.
+    // Edge restore: the announce flow resumes.
     run.net.connect(NodeId(0), NodeId(1), wired_link());
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -437,14 +438,14 @@ async fn disconnect_stops_delivery_reconnect_resumes() {
     run.shutdown().await;
 }
 
-/// Schedule-исполнитель (S3): NodeOffline рвёт рёбра узла по расписанию,
-/// NodeOnline восстанавливает — критерий на announce-потоке (транспортный
-/// уровень, независим от PQ-BODY-семантики 1-1).
+/// Schedule executor (S3): NodeOffline cuts the edges of a node per schedule,
+/// NodeOnline restores them — the criterion is on the announce flow (transport
+/// level, independent of the PQ-BODY semantics of 1-1).
 ///
-/// Тайминги сжаты (offline@6s/online@18s): SEC-10 announce-rate-limiter
-/// живёт на std-часах (wall) — под paused-временем длинная фаза-1 выжигает
-/// wall-бюджет источника и глушит фазу-3 (S1b-класс; после Clock-инъекции
-/// можно вернуть длинные окна).
+/// Timings are compressed (offline@6s / online@18s): the SEC-10 announce rate limiter
+/// lives on std clocks (wall) — under paused time a long phase 1 burns the
+/// wall budget of the source and silences phase 3 (S1b class; after Clock injection
+/// the long windows can be restored).
 #[tokio::test(start_paused = true)]
 async fn schedule_offline_online_cycles_announce_flow() {
     use min_sim::{ScheduledAction, ScheduledEvent};
@@ -481,7 +482,7 @@ async fn schedule_offline_online_cycles_announce_flow() {
 
     let b_dest = run.nodes[1].dest_hash;
 
-    // Фаза 1 (до 20s): announce B доходит до A.
+    // Phase 1 (up to 20 s): the announce of B reaches A.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let (node, _, ev) = run.next_event().await.expect("events живы");
@@ -500,8 +501,8 @@ async fn schedule_offline_online_cycles_announce_flow() {
     .await
     .expect("фаза 1: announce B→A до offline");
 
-    // Фаза 2 (offline с 6s по 18s): ждём до 8s виртуального времени
-    // (offline уже сработал), сбрасываем очередь и 6s не видим announce.
+    // Phase 2 (offline from 6 s to 18 s): wait until 8 s of virtual time
+    // (offline has already fired), drain the queue, and see no announce for 6 s.
     tokio::time::sleep(Duration::from_secs(8)).await;
     while tokio::time::timeout(Duration::from_millis(1), run.next_event())
         .await
@@ -528,7 +529,7 @@ async fn schedule_offline_online_cycles_announce_flow() {
         "фаза 2: в offline-окне announce B не должен доходить"
     );
 
-    // Фаза 3 (после 40s NodeOnline): поток возобновляется.
+    // Phase 3 (after 40 s NodeOnline): the flow resumes.
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let (node, _, ev) = run.next_event().await.expect("events живы");
@@ -550,39 +551,38 @@ async fn schedule_offline_online_cycles_announce_flow() {
     run.shutdown().await;
 }
 
-/// Длительность окна отправок determinism-сцены, мс.
+/// Length of the send window of the determinism scene, ms.
 const DET_DURATION_MS: u64 = 20_000;
-/// Период отправок determinism-сцены, мс.
+/// Send period of the determinism scene, ms.
 const DET_PERIOD_MS: u64 = 1_000;
-/// Разброс `transport.bytes_on_wire` между двумя loss-free прогонами, который
-/// прибор признаёт нормой. Замер 2026-08-31 (девять прогонов, seed 7) даёт
-/// 0.99%; порог взят с пятикратным запасом — он сторожит ПОТЕРЮ СРАВНИМОСТИ
-/// прогонов, а не дрожание. Равенством его заменить нельзя: полный
-/// byte-детерминизм закрыт `SIM-DET-RNG` (OsRng в крипто-пути — red-line, и
-/// порядок итерации `HashMap` в min-node).
+/// Spread of `transport.bytes_on_wire` between two loss-free runs that the instrument
+/// accepts as normal. Measured 2026-08-31 (nine runs, seed 7) gives
+/// 0.99%; the threshold is taken with a fivefold margin — it guards against LOSS OF
+/// COMPARABILITY of the runs, not against jitter. It cannot be replaced by equality: full
+/// byte-determinism is closed by `SIM-DET-RNG` (OsRng in the crypto path — red-line, and
+/// the iteration order of `HashMap` in min-node).
 const BYTES_ON_WIRE_SPREAD_CEIL: f64 = 0.05;
 
-/// Факты одного прогона determinism-сцены — разложенные по тому, что прибор
-/// закрепляет, и что не закрепляет.
+/// Facts of one run of the determinism scene — laid out by what the instrument
+/// pins, and what it does not pin.
 struct DetFacts {
-    /// e2e-`sent`. **Арифметика расписания**, см. шаг 1 теста.
+    /// e2e `sent`. **Schedule arithmetic**, see step 1 of the test.
     sent: u64,
     delivered: u64,
-    /// План отправок: `(отправитель, адресат)` в порядке команд. Единственная
-    /// величина сцены, которую выбирает workload-RNG, — на ней и проверяется
-    /// детерминизм.
+    /// Send plan: `(sender, addressee)` in command order. The only quantity of the scene
+    /// chosen by the workload RNG — it is what determinism is checked on.
     plan: Vec<(u32, u32)>,
-    /// Транспортный слой: НЕ закреплён, сторожится полосой.
+    /// Transport layer: NOT pinned, guarded by a band.
     bytes_on_wire: u64,
 }
 
-/// Один прогон mesh-4 с заданным seed'ом и потерями; план отправок снимается
-/// с трейса, а не выводится — иначе рука утверждала бы про путь, который не
-/// исполняла.
+/// One run of mesh-4 with a given seed and losses; the send plan is taken
+/// from the trace, not inferred — otherwise the arm would assert about a path it did not
+/// execute.
 async fn determinism_run(seed: u64, loss_p: f64) -> DetFacts {
-    // S1b-телеметрия: sum(node_metrics.rx) обязан сходиться с e2e delivered
-    // (rx инкрементится на LxmfReceived — все workload-LXMF маркированы,
-    // дублей на wired-линке нет).
+    // S1b telemetry: sum(node_metrics.rx) must converge with e2e delivered
+    // (rx is incremented on LxmfReceived — all workload LXMF are marked,
+    // there are no duplicates on a wired link).
     let scenario = Scenario {
         seed,
         nodes: 4,
@@ -638,46 +638,46 @@ async fn determinism_run(seed: u64, loss_p: f64) -> DetFacts {
     }
 }
 
-/// Детерминизм прибора: что закреплено — и, отдельно, что НЕ закреплено.
+/// Determinism of the instrument: what is pinned — and, separately, what is NOT pinned.
 ///
-/// **`SIM-SENT-IS-ARITHMETIC-NOT-EVIDENCE`.** Прежняя редакция закрепляла
-/// «один seed ⇒ идентичный `sent` под loss». Это тождество, а не
-/// свидетельство: `sent` инкрементируется ровно раз за итерацию цикла с
-/// фиксированным `period_ms` (`harness.rs`, `run_uniform`), то есть
-/// `sent = duration_ms / period_ms` при ЛЮБОМ RNG — RNG выбирает, КТО шлёт,
-/// а не СКОЛЬКО. Контрфакт «заменить `seed_from_u64` на `from_entropy`»
-/// оставил бы тот assert зелёным, то есть рука не исполняла заявленный путь.
-/// Здесь арифметика названа арифметикой (шаг 1), детерминизм проверяется на
-/// величине, которую RNG действительно выбирает — на ПЛАНЕ отправок (шаг 2),
-/// а шаг 3 — положительный контроль: другой seed обязан дать другой план,
-/// иначе шаг 2 сторожит пустоту.
+/// **`SIM-SENT-IS-ARITHMETIC-NOT-EVIDENCE`.** The former edition pinned
+/// "one seed ⇒ identical `sent` under loss". That is an identity, not
+/// evidence: `sent` is incremented exactly once per iteration of the loop with a
+/// fixed `period_ms` (`harness.rs`, `run_uniform`), i.e.
+/// `sent = duration_ms / period_ms` under ANY RNG — the RNG chooses WHO sends,
+/// not HOW MANY. The counterfactual "replace `seed_from_u64` with `from_entropy`"
+/// would have left that assert green, i.e. the arm did not execute the claimed path.
+/// Here the arithmetic is named arithmetic (step 1), and determinism is checked on
+/// the quantity the RNG really chooses — on the SEND PLAN (step 2),
+/// and step 3 is a positive control: another seed must give another plan,
+/// otherwise step 2 guards an empty set.
 ///
-/// **`SIM-LOSS-FREE-RUNS-ARE-NOT-IDENTICAL`.** Прежняя редакция утверждала
-/// «loss-free ⇒ прогоны идентичны целиком», сравнивая при этом пару
-/// `(sent, delivered)`, обе половины которой на loss-free сцене приколочены.
-/// Замер 2026-08-31: девять прогонов (`tcp_lan`, `loss_p = 0.0`, full_mesh 4,
-/// seed 7) дают одинаковые `sent`/`delivered`/`lost`/`p50`/`p95`, но
-/// `transport.bytes_on_wire` — ДВА разных значения (509429 ×7, 514490 ×2,
-/// разброс 0.99%), а `transport.delivered` — 1613/1616. Поэтому шаг 4
-/// закрепляет ровно то, что держится, а байты сторожит полосой
+/// **`SIM-LOSS-FREE-RUNS-ARE-NOT-IDENTICAL`.** The former edition claimed
+/// "loss-free ⇒ runs identical as a whole", while comparing the pair
+/// `(sent, delivered)`, both halves of which are pinned on a loss-free scene.
+/// Measured 2026-08-31: nine runs (`tcp_lan`, `loss_p = 0.0`, full_mesh 4,
+/// seed 7) give identical `sent`/`delivered`/`lost`/`p50`/`p95`, but
+/// `transport.bytes_on_wire` — TWO different values (509429 ×7, 514490 ×2,
+/// spread 0.99%), and `transport.delivered` — 1613/1616. Therefore step 4
+/// pins exactly what holds, and guards the bytes with a band.
 /// [`BYTES_ON_WIRE_SPREAD_CEIL`].
 ///
-/// **SIM-FIND-2 (2026-07-13):** `delivered` ПОД LOSS двумя прогонами НЕ
-/// совпадает (наблюдалось 16 vs 9 при p=0.1) и это НЕ часы: остаточная
-/// недетерминированность = OsRng узла (link_id/эфемерные ключи/ML-KEM —
-/// crypto-RNG менять нельзя, red-line) + порядок итерации HashMap ⇒ порядок
-/// пакетов между прогонами различен ⇒ seeded loss-поток бьёт по разным
-/// пакетам. Полный byte-детерминизм под loss = отдельный carry (`SIM-DET-RNG`
-/// в рамках `SIM-1`, обе записи внутренние), НЕ гарантия S1b.
+/// **SIM-FIND-2 (2026-07-13):** `delivered` UNDER LOSS does NOT match across two runs
+/// (16 vs 9 observed at p=0.1), and this is NOT the clock: the residual
+/// non-determinism = the node's OsRng (link_id/ephemeral keys/ML-KEM —
+/// crypto-RNG must not be changed, red-line) + the iteration order of HashMap ⇒
+/// the order of packets differs between runs ⇒ the seeded loss stream hits
+/// different packets. Full byte-determinism under loss = a separate carry (`SIM-DET-RNG`
+/// within `SIM-1`, both entries internal), NOT a guarantee of S1b.
 #[tokio::test(start_paused = true)]
 async fn same_seed_same_send_plan() {
     const SEED: u64 = 42;
-    /// Второй seed для положительного контроля — любой другой.
+    /// A second seed for the positive control — any other.
     const OTHER_SEED: u64 = 43;
     let expected_sent = DET_DURATION_MS / DET_PERIOD_MS;
 
-    // Шаг 1: `sent` — арифметика расписания. Названа явно, чтобы её равенство
-    // между прогонами больше не читалось как свидетельство о RNG.
+    // Step 1: `sent` is schedule arithmetic. It is named explicitly so that its equality
+    // between runs is no longer read as evidence about the RNG.
     let lossy_a = determinism_run(SEED, 0.1).await;
     assert_eq!(
         lossy_a.sent, expected_sent,
@@ -686,9 +686,9 @@ async fn same_seed_same_send_plan() {
          шаг 2 надо перечитывать"
     );
 
-    // Шаг 2: под loss детерминирован ПЛАН отправок. Справка об исполнении —
-    // непустой план ровно на `sent` записей: пустой трейс дал бы зелёное
-    // сравнение двух пустых векторов.
+    // Step 2: under loss the send PLAN is deterministic. Execution evidence —
+    // a non-empty plan of exactly `sent` entries: an empty trace would give a green
+    // comparison of two empty vectors.
     let lossy_b = determinism_run(SEED, 0.1).await;
     assert_eq!(
         lossy_a.plan.len() as u64,
@@ -702,8 +702,8 @@ async fn same_seed_same_send_plan() {
          сцены через WORKLOAD_SEED_SALT)"
     );
 
-    // Шаг 3: положительный контроль. Без него шаг 2 зеленел бы и на
-    // несидированном RNG, если бы план оказался вырожденным.
+    // Step 3: positive control. Without it, step 2 would also turn green on an
+    // unseeded RNG, if the plan happened to be degenerate.
     let lossy_other = determinism_run(OTHER_SEED, 0.1).await;
     assert_ne!(
         lossy_a.plan, lossy_other.plan,
@@ -711,8 +711,8 @@ async fn same_seed_same_send_plan() {
          не участвует в выборе пар и шаг 2 сторожит пустоту"
     );
 
-    // Шаг 4: loss-free. Закреплено — `sent`, доставка и план; НЕ закреплены
-    // байты на проводе и число транспортных передач.
+    // Step 4: loss-free. Pinned — `sent`, delivery and the plan; NOT pinned
+    // the bytes on the wire and the number of transport transmissions.
     let clean_a = determinism_run(SEED, 0.0).await;
     let clean_b = determinism_run(SEED, 0.0).await;
     assert_eq!(

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F6 S5a: direct-call integ test для S4 receiver welcome_relay
-//! arm. Mock transport ловит broadcasts; Bob (как existing group member)
-//! получает welcome_relay → форвардит `min:mls_welcome` к target.
+//! GROUP-FS F6 S5a: direct-call integ test for the S4 receiver welcome_relay
+//! arm. Mock transport catches broadcasts; Bob (as an existing group member)
+//! receives welcome_relay → forwards `min:mls_welcome` to the target.
 //!
-//! Закрывает honest-debt от S4 (e2e через ноду требовал AddGroupMember
-//! который не работает без Alice знающей Carol'ин path; здесь
-//! direct-call минимум сценария).
+//! Closes the honest debt from S4 (the e2e through the node required AddGroupMember,
+//! which does not work without Alice knowing Carol's path; here it is the
+//! direct-call minimum of the scenario).
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 
 mod common;
 
-/// MockTransport — фиксирует все broadcast'ы для assertions.
+/// MockTransport — records all broadcasts for assertions.
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
 }
@@ -64,8 +64,8 @@ fn seed_path(table: &mut PathTable, target_pub: &PublicIdentity, target_dest: [u
     table.seed(target_dest, entry);
 }
 
-/// Полный fixture: Alice owner, Bob member (epoch=2 после Alice add Carol),
-/// Carol's welcome_bytes готовы. Возвращает всё что нужно тестам.
+/// Full fixture: Alice owner, Bob member (epoch=2 after Alice adds Carol),
+/// Carol's welcome_bytes ready. Returns everything the tests need.
 struct Fixture {
     alice: PrivateIdentity,
     bob: PrivateIdentity,
@@ -77,8 +77,8 @@ struct Fixture {
     commit_bytes_for_bob: Vec<u8>,
     bob_reg: GroupRegistry,
     bob_store: min_store::Store,
-    /// Carol ДО вступления: её pre-join identity уже потрачена на KeyPackage,
-    /// поэтому реестр нужен тот же самый, а не свежий.
+    /// Carol BEFORE joining: her pre-join identity is already spent on the KeyPackage,
+    /// so the registry must be the same one, not a fresh one.
     carol_reg: GroupRegistry,
     carol_store: min_store::Store,
     gid: Vec<u8>,
@@ -88,8 +88,8 @@ fn make_fixture() -> Fixture {
     make_fixture_inner(/* bob_applies_commit = */ true)
 }
 
-/// То же, но Bob ещё НЕ применял commit добавления Carol'ы: сцена для
-/// проверки, что оба действия делаются с ОДНОГО пакета залпа.
+/// The same, but Bob has NOT yet applied Carol's add commit: the scene for
+/// checking that both actions are done from ONE burst packet.
 fn make_fixture_before_bob_commit() -> Fixture {
     make_fixture_inner(false)
 }
@@ -126,16 +126,16 @@ fn make_fixture_inner(bob_applies_commit: bool) -> Fixture {
         .handle_kp_response(bob_src, &bob_kp, &mut alice_store)
         .unwrap()
         .unwrap();
-    // Owner пинится LXMF-dest'ом, а не identity-хешем: продакшн пишет в
-    // `owner_dest_hash` ровно `lxmf_dest_hash_of(owner_pubkey)`
-    // (`accept_welcome`), и по нему же авторизуется входящий Commit
-    // (`source_hash` LXMF = delivery-dest). Пин identity-хешем делал сцену
-    // самосогласованной, но не похожей на провод.
+    // The owner is pinned by LXMF dest, not by identity hash: production writes into
+    // `owner_dest_hash` exactly `lxmf_dest_hash_of(owner_pubkey)`
+    // (`accept_welcome`), and the incoming Commit is authorized by it too
+    // (`source_hash` of LXMF = delivery dest). Pinning by identity hash made the scene
+    // self-consistent but not wire-like.
     bob_reg
         .handle_welcome(&bob, &out_b.welcome_bytes, Some(alice_dest), &mut bob_store)
         .unwrap();
 
-    // Alice adds Carol → производит welcome_bytes_for_carol + commit для Bob.
+    // Alice adds Carol → produces welcome_bytes_for_carol + commit for Bob.
     alice_reg
         .register_pending_invite(&alice, &gid, carol_src, 2_000)
         .unwrap();
@@ -158,8 +158,8 @@ fn make_fixture_inner(bob_applies_commit: bool) -> Fixture {
         .handle_kp_response(carol_src, &carol_kp, &mut alice_store)
         .unwrap()
         .unwrap();
-    // Bob применяет commit → теперь Bob на epoch=2 (current member).
-    // HUNT-C2: actor = owner (alice) ⇒ owner-pin авторизует Add.
+    // Bob applies the commit → Bob is now at epoch=2 (current member).
+    // HUNT-C2: actor = owner (alice) ⇒ owner-pin authorizes Add.
     let alice_owner = alice_dest;
     if bob_applies_commit {
         bob_reg
@@ -225,7 +225,7 @@ fn make_lxmf_outcome_with_relay(
 #[tokio::test]
 async fn bob_member_forwards_welcome_relay_to_carol() {
     let mut fx = make_fixture();
-    // PathTable Bob'а: Carol + Alice direct-peers.
+    // Bob's PathTable: Carol + Alice direct peers.
     let mut bob_path = PathTable::new();
     seed_path(&mut bob_path, &fx.carol.public(), fx.carol_dest);
     seed_path(&mut bob_path, &fx.alice.public(), fx.alice_dest);
@@ -258,10 +258,10 @@ async fn bob_member_forwards_welcome_relay_to_carol() {
     assert!(handled, "relay arm вернул handled=true");
 
     let pkts = broadcasts.lock().unwrap();
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: Welcome не влезает в
-    // `ORIGINATOR_WIRE_MAX` и уезжает нарезкой, поэтому «ровно один» теперь
-    // про СООБЩЕНИЕ, а не про кадр. Незавершённая нарезка склейкой не
-    // отдаётся — недосланная часть краснеет здесь же.
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: the Welcome does not fit into
+    // `ORIGINATOR_WIRE_MAX` and goes out segmented, so "exactly one" now
+    // refers to the MESSAGE, not the frame. An incomplete segmentation is not
+    // delivered by gluing — an undelivered part turns red right here.
     assert_eq!(
         common::group_meta_messages(&pkts, &fx.carol, &fx.bob.public()).len(),
         1,
@@ -380,16 +380,16 @@ async fn forwarded_welcome_is_the_owners_bytes_unchanged() {
 
 #[tokio::test]
 async fn nonmember_silently_drops_relay() {
-    // Forge-protection: Eve (НЕ member группы) получает welcome_relay для
-    // группы Alice+Bob. Eve's am_member_of = false → silent drop, ноль
-    // forward'ов.
-    let fx = make_fixture(); // используем welcome_bytes Alice'ы для группы где Eve нет
+    // Forge protection: Eve (NOT a member of the group) receives welcome_relay for
+    // the group Alice+Bob. Eve's am_member_of = false → silent drop, zero
+    // forwards.
+    let fx = make_fixture(); // use Alice's welcome_bytes for a group Eve is not in
     let eve = PrivateIdentity::generate();
     let eve_dest = Destination::single_input(&eve.public(), "lxmf", &["delivery"])
         .unwrap()
         .hash;
     let mut eve_store = min_store::Store::open_in_memory().unwrap();
-    let mut eve_reg = GroupRegistry::new(); // ПУСТОЙ — Eve не member ничего
+    let mut eve_reg = GroupRegistry::new(); // EMPTY — Eve is a member of nothing
     let mut eve_path = PathTable::new();
     seed_path(&mut eve_path, &fx.carol.public(), fx.carol_dest);
     seed_path(&mut eve_path, &fx.alice.public(), fx.alice_dest);
@@ -427,8 +427,8 @@ async fn nonmember_silently_drops_relay() {
 
 #[tokio::test]
 async fn unverified_relay_stripped_by_sec5() {
-    // SEC-5 strip: unverified LxmfMessage → welcome_relay=None в from_parsed
-    // ⇒ relay arm не срабатывает, ноль forward'ов.
+    // SEC-5 strip: unverified LxmfMessage → welcome_relay=None in from_parsed
+    // ⇒ relay arm does not fire, zero forwards.
     let mut fx = make_fixture();
     let mut bob_path = PathTable::new();
     seed_path(&mut bob_path, &fx.carol.public(), fx.carol_dest);
@@ -458,25 +458,25 @@ async fn unverified_relay_stripped_by_sec5() {
         &mut Default::default(),
     )
     .await;
-    // is_meta=true (title/content пустые), но ни одна arm не matched
-    // (поскольку welcome_relay=None, kp_request=false, и т.п.) → false.
+    // is_meta=true (title/content empty), but no arm matched
+    // (since welcome_relay=None, kp_request=false, etc.) → false.
     assert!(!handled, "SEC-5 strip → no arm matched → false");
     assert!(broadcasts.lock().unwrap().is_empty(), "no forward");
 }
 
 #[tokio::test]
 async fn unknown_group_id_in_wire_silently_dropped() {
-    // Forge-protection: relay содержит group_id в wire. Если group_id
-    // незнаком (мы НЕ член этой группы) — silent drop, ноль forward'ов.
-    // Атакер не может форс'ить нас relay'ить через любой (target,welcome):
-    // он должен попасть group_id'ом в нашу группу.
+    // Forge protection: the relay contains group_id on the wire. If group_id
+    // is unknown (we are NOT a member of this group) — silent drop, zero forwards.
+    // An attacker cannot force us to relay any (target, welcome):
+    // the attacker must hit our group with its group_id.
     let mut fx = make_fixture();
     let mut bob_path = PathTable::new();
     seed_path(&mut bob_path, &fx.carol.public(), fx.carol_dest);
     let (transport, broadcasts) = MockTransport::new();
     let (events_tx, _events_rx) = mpsc::channel(16);
 
-    let unknown_gid = vec![0xDEu8; 32]; // не наша группа
+    let unknown_gid = vec![0xDEu8; 32]; // not our group
     let outcome = make_lxmf_outcome_with_relay(
         &fx.alice,
         fx.bob_dest,
@@ -505,7 +505,7 @@ async fn unknown_group_id_in_wire_silently_dropped() {
     );
 }
 
-/// Пакет ЗАЛПА add-member: тот же `min:mls_welcome_relay`, но в одном LXMF с
+/// The burst packet of an add-member: the same `min:mls_welcome_relay`, but in one LXMF with
 /// `min:mls_commit`. No owner field rides along (owner binding).
 fn make_add_burst_outcome(
     owner: &PrivateIdentity,
@@ -531,12 +531,12 @@ fn make_add_burst_outcome(
     LxmfOutcome::from_parsed(parsed, true)
 }
 
-/// `GROUP-BURST-SORTS-RECIPIENTS`, сторона старого члена: ОДИН пакет обязан
-/// сделать оба дела — применить Commit и форварднуть Welcome новичку.
+/// `GROUP-BURST-SORTS-RECIPIENTS`, old-member side: ONE packet must
+/// do both jobs — apply the Commit and forward the Welcome to the newcomer.
 ///
-/// Проверяется именно это, потому что арм commit'а стоит в диспетчере ПЕРЕД
-/// армом relay'я: проглоти он пакет целиком, новичок не получил бы ничего, а
-/// на замере длин дефект выглядел бы закрытым.
+/// This is checked exactly because the commit arm sits in the dispatcher BEFORE the
+/// relay arm: if it swallowed the packet whole, the newcomer would get nothing, and
+/// on the length measurement the defect would look closed.
 #[tokio::test]
 async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
     let mut fx = make_fixture_before_bob_commit();
@@ -583,7 +583,7 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
     );
 
     let pkts = broadcasts.lock().unwrap();
-    // Счёт по СООБЩЕНИЯМ — см. разбор у первой руки этого файла.
+    // The count by MESSAGES — see the analysis at this file's first arm.
     assert_eq!(
         common::group_meta_messages(&pkts, &fx.carol, &fx.bob.public()).len(),
         1,
@@ -611,13 +611,13 @@ async fn one_burst_packet_makes_bob_apply_commit_and_forward() {
     );
 }
 
-/// `GROUP-BURST-SORTS-RECIPIENTS`, сторона новичка: он вступает ПРЯМО из
-/// пакета залпа, без релеера в сцене.
+/// `GROUP-BURST-SORTS-RECIPIENTS`, newcomer side: they join DIRECTLY from
+/// the burst packet, without a relay in the scene.
 ///
-/// Раньше ему уезжал отдельный `min:mls_welcome` — по нему релей и отличал
-/// новичка от старожила. Теперь пакет тот же самый, а роль новичок читает
-/// сам: `target_dest_hash` = он. Форвардить себе нечего, поэтому в эфир не
-/// уходит ничего.
+/// Previously a separate `min:mls_welcome` went to them — the relay distinguished the
+/// newcomer from the veteran by it. Now the packet is the same, and the newcomer reads the role
+/// off it: `target_dest_hash` = themselves. Nothing to forward to oneself, so nothing
+/// goes onto the air.
 #[tokio::test]
 async fn carol_joins_straight_from_the_burst_packet() {
     let mut fx = make_fixture_before_bob_commit();
@@ -676,21 +676,21 @@ async fn carol_joins_straight_from_the_burst_packet() {
     );
 }
 
-/// `GROUP-SIZE-CEILING-IS-SILENT` шаг 2, ПРИЁМНАЯ сторона: залп, приехавший
-/// нарезкой и несущий Welcome за потолком одиночного пакета, обязан быть
-/// собран, разобран и форварднут новичку байт-в-байт.
+/// `GROUP-SIZE-CEILING-IS-SILENT` step 2, RECEIVING side: a burst that arrived
+/// as segments and carrying a Welcome above the single-packet ceiling must be
+/// assembled, parsed and forwarded to the newcomer byte-for-byte.
 ///
-/// Что именно сторожит рука: `handle_incoming_group_meta` разбирает СКЛЕЙКУ
-/// фрагментов. Разбери он её потолками одиночного пакета — `welcome_relay`
-/// вырезался бы, Bob не форварднул бы ничего, и снаружи это выглядело бы
-/// ровно как «Welcome не доехал». Различитель — не «что-то ушло», а те же
-/// 12 000 байт, собранные обратно на стороне Carol.
+/// What exactly this arm guards: `handle_incoming_group_meta` parses the GLUED
+/// fragments. If it parsed them against the single-packet ceilings, `welcome_relay`
+/// would be cut and Bob would forward nothing, and from outside it would look
+/// exactly like "the Welcome did not arrive". The discriminator is not "something went out",
+/// but the same 12 000 bytes reassembled on Carol's side.
 ///
-/// Welcome здесь синтетический, и это не срез угла: relay-арм его не
-/// разбирает вовсе — `group_id` берётся из тройки wire'а, а не пикается из
-/// Welcome'а (тот шифрует `group_info`). Синтетика даёт точную длину, а
-/// настоящий MLS-артефакт такой длины потребовал бы группы на 40 человек,
-/// ничего к утверждению не добавив.
+/// The Welcome here is synthetic, and this is not a corner cut: the relay arm does not
+/// parse it at all — `group_id` is taken from the wire triple, not picked from the
+/// Welcome (which encrypts `group_info`). The synthetic one gives an exact length, while a
+/// real MLS artifact of that length would need a group of 40 people and add nothing
+/// to the assertion.
 #[tokio::test]
 async fn a_carried_welcome_survives_the_fragment_carrier() {
     let mut fx = make_fixture_before_bob_commit();
@@ -698,8 +698,8 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
     seed_path(&mut bob_path, &fx.carol.public(), fx.carol_dest);
     seed_path(&mut bob_path, &fx.alice.public(), fx.alice_dest);
 
-    // Несжимаемая начинка: повторяющийся байт схлопнулся бы в носителе, и
-    // рука прошла бы однокадровую ветку вместо многокадровой.
+    // Incompressible filler: a repeating byte would collapse in the carrier, and
+    // the arm would pass the single-frame branch instead of the multi-frame one.
     let big_welcome: Vec<u8> = (0..12_000u32)
         .map(|i| {
             let mut x = i.wrapping_mul(2_654_435_761);
@@ -725,9 +725,9 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
         &[fx.bob_dest; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("залп обязан собираться под носимым потолком");
-    // Контроль прибора: строгий разбор этого же залпа поля НЕ видит — значит
-    // зелень ниже говорит именно о разборе склейки, а не о том, что Welcome
-    // и так пролез бы.
+    // Instrument control: a strict parse of this same burst does NOT see the field — so
+    // the green below says precisely something about the glued parse, not that the Welcome
+    // would have squeezed through anyway.
     assert!(
         min_lxmf::parse(&burst)
             .expect("parse")
@@ -740,10 +740,10 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
     let (events_tx, _events_rx) = mpsc::channel(256);
     let chunk_len = min_node::GROUP_META_FRAG_CHUNK_BYTES;
     let data: Vec<&[u8]> = burst.chunks(chunk_len).collect();
-    // Паритет — как у `send_group_meta_segmented`: XOR частей, добитых
-    // нулями до полной ширины. Правило «последняя часть из трёх и более —
-    // паритет» принадлежит продукту (`group_session::data_parts`), и
-    // отправить нарезку без него значило бы отдать приёмнику обрезанный wire.
+    // Parity — as in `send_group_meta_segmented`: XOR of the parts, padded
+    // with zeros to full width. The rule "the last part of three or more is
+    // parity" belongs to the product (`group_session::data_parts`), and
+    // sending the segmentation without it would hand the receiver a truncated wire.
     let parity = {
         let mut acc = vec![0u8; chunk_len];
         for chunk in &data {
@@ -796,13 +796,13 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
         );
     }
 
-    // Собрать обратно то, что Bob отправил Carol. Сборщик — общий с
-    // остальными интеграционными руками: у нарезки одно правило на всех.
+    // Assemble back what Bob sent to Carol. The assembler is shared with the
+    // other integration arms: segmentation has one rule for all of them.
     let frames = broadcasts.lock().unwrap().clone();
     let messages = common::group_meta_messages(&frames, &fx.carol, &fx.bob.public());
-    // Справка об исполнении: сколько кадров ушло и сколько сообщений из них
-    // собралось. Ноль здесь означал бы «форвард не исполнился», а не «Welcome
-    // не тот».
+    // Execution proof: how many frames went out and how many messages were
+    // assembled from them. Zero here would mean "the forward did not run", not "the Welcome
+    // is not the right one".
     assert!(
         frames.len() > 40,
         "форвард не исполнился: кадров всего {}",

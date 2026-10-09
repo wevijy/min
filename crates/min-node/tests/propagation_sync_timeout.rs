@@ -1,33 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-NODE-KEY-TOFU` (`LINK-PQ-ALL-LEGS`): **клиент не забирает почту у
-//! узла, чей адрес не выводится из его ML-DSA-ключа** — и говорит об этом
-//! вслух, а не висит.
+//! `PROP-NODE-KEY-TOFU` (`LINK-PQ-ALL-LEGS`): **the client does not fetch mail from a
+//! node whose address is not derivable from its ML-DSA key** — and says so
+//! aloud, instead of hanging.
 //!
-//! # Что сцена делает и почему именно так
+//! # What the scene does and why exactly this way
 //!
-//! В отрицательной руке клиент B настроен на **delivery**-адрес узла C, а не
-//! на его propagation-адрес. Это не выдумка ради теста, а штатная ошибка
-//! конфигурации (`propagation.node_dest_hex` вбивается hex'ом руками) — и
-//! одновременно та форма, в которой подменённый адрес хранилища выглядит для
-//! клиента: адрес есть, ключи за ним есть, а вот **вывести
-//! `lxmf.propagation` этого узла из его доказанного ML-DSA-ключа и получить
-//! настроенный адрес нельзя**.
+//! In the negative arm client B is configured with the **delivery** address of node C, not
+//! with its propagation address. This is not an invention for the test but an ordinary
+//! configuration mistake (`propagation.node_dest_hex` is typed in by hand as hex) — and at
+//! the same time the form in which a substituted storage address looks to the
+//! client: the address exists, keys exist behind it, but **deriving
+//! `lxmf.propagation` of this node from its proven ML-DSA key and getting the
+//! configured address is impossible**.
 //!
-//! До `LINK-PQ-ALL-LEGS` клиент поднимал сюда классический Link, называл себя
-//! `LINKIDENTIFY`, слал `/get` — и получал молчание: тройной гейт узла не
-//! проходил по `is_prop_link`, а REQUEST молча отбрасывался
-//! (`PKT-F10d-G1-SYNC-NO-TIMEOUT`). Исход был, но приходил он через окно
-//! ожидания ответа, уже потратив эфир и назвав узлу наш адрес.
+//! Before `LINK-PQ-ALL-LEGS`, the client raised a classic Link here, identified itself via
+//! `LINKIDENTIFY`, sent `/get` — and got silence: the node's triple gate did not
+//! pass on `is_prop_link`, and the REQUEST was silently dropped
+//! (`PKT-F10d-G1-SYNC-NO-TIMEOUT`). There was an outcome, but it came through the reply
+//! wait window, having already spent the air and named our address to the node.
 //!
-//! Теперь плечо `/get` fail-closed и постквантовое, и сверка адреса с ключом
-//! идёт **до** первого пакета: у клиента уже есть привязанная личность узла,
-//! адрес из неё не сходится с настроенным, и синк кончается названной
-//! причиной, не отправив ничего.
+//! Now the `/get` leg is fail-closed and post-quantum, and the address check against the key
+//! happens **before** the first packet: the client already has the node's bound identity,
+//! its address does not match the configured one, and the sync ends with a named
+//! reason, having sent nothing.
 //!
-//! Контрольная рука — та же сцена с правильным адресом: синк обязан дойти до
-//! `Requested`, то есть `/get` уезжает по апгрейднутому Link'у. Без неё
-//! «никогда не синкать» прошло бы отрицательную руку, и плечо молча
-//! закрылось бы целиком.
+//! The control arm — the same scene with the correct address: the sync must reach
+//! `Requested`, i.e. `/get` goes out over the upgraded Link. Without it
+//! 'never sync' would pass the negative arm, and the leg would silently
+//! close entirely.
 
 use std::time::Duration;
 
@@ -43,28 +43,28 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Чем кончился синк: `reason = None` значит, что первым его состоянием стал
-/// `Requested`, то есть `/get` уехал.
+/// How the sync ended: `reason = None` means that its first state was
+/// `Requested`, i.e. `/get` went out.
 struct Outcome {
     requested: bool,
     reason: Option<String>,
-    /// Справка об исполнении: сработал ли переключатель ключа
-    /// (`LinkPqUpgraded`) до исхода. Без неё «`/get` уехал» было бы утверждением
-    /// о маршруте, который никто не наблюдал.
+    /// Execution evidence: whether the key switch (`LinkPqUpgraded`) fired
+    /// before the outcome. Without it, '`/get` went out' would be an assertion
+    /// about a route that nobody observed.
     upgraded: bool,
 }
 
-/// Поднять пару «клиент B — узел-хранилище C» и попросить почту.
+/// Bring up a pair 'client B — storage node C' and ask for the mail.
 ///
-/// `point_at_delivery` выбирает, какой адрес C записан клиенту в
-/// `propagation.node_dest_hex`: его delivery-адрес (не выводится из ML-DSA как
-/// адрес хранилища) или его настоящий propagation-адрес.
+/// `point_at_delivery` chooses which address of C is written to the client in
+/// `propagation.node_dest_hex`: its delivery address (not derivable from ML-DSA as
+/// the storage address) or its real propagation address.
 async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
-    // node-C: настоящая нода-хранилище. Именно настоящая: без
-    // `my_propagation_dest` отвечающей половины апгрейда у неё нет, и отказ
-    // приходил бы по неподтверждённому объявлению (замер 2026-09-21:
-    // `AnnounceUnacked`) — то есть по тому, что узел молчит, а не по тому,
-    // что адрес не сходится с ключом.
+    // node-C: the real storage node. Specifically the real one: without
+    // `my_propagation_dest` its responding half of the upgrade is absent, and the refusal would
+    // come through an unconfirmed announcement (measurement 2026-09-21:
+    // `AnnounceUnacked`) — i.e. through the node being silent, not through
+    // the address not matching the key.
     let node = PrivateIdentity::generate();
     let node_pub = node.public();
     let c_lxmf = Destination::single_input(&node_pub, "lxmf", &["delivery"]).unwrap();
@@ -105,9 +105,9 @@ async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
     let mut b_config = Config::default();
     b_config.propagation.node_dest_hex = Some(hex::encode(asked_for));
 
-    // У B есть ПРИВЯЗАННАЯ к ML-DSA личность C — та, из которой выводится
-    // адрес хранилища. Она и есть прибор: с ней вопрос «этот ли адрес у этого
-    // ключа» решается до LR, и отрицательная рука стоит ноль пакетов.
+    // B has a BOUND ML-DSA identity of C — the one from which the storage address is derived.
+    // It IS the instrument: with it the question 'is this the address of this key' is
+    // settled before the LR, and the negative arm spends zero packets.
     {
         let b_store = Store::open(&b_db, None).unwrap();
         b_store
@@ -143,8 +143,8 @@ async fn ask_for_mail(point_at_delivery: bool) -> Outcome {
         .expect("bob connect to C");
     let jb = tokio::spawn(async move { node_loop(b_client, ctx_b).await });
 
-    // Без визитки синк ответил бы «путь неизвестен» — это другой исход, и он
-    // мимо проверяемого класса.
+    // Without a card the sync would answer 'path unknown' — that is another outcome, and it
+    // falls outside the class being checked.
     let wait_announce = async {
         loop {
             match evb_rx.recv().await {
@@ -226,9 +226,9 @@ async fn a_node_whose_address_is_not_its_mldsa_key_gets_no_request() {
     );
 }
 
-/// Контрольная: тот же узел, та же привязанная личность, снят ровно один
-/// рычаг — адрес настроен правильный. `/get` обязан уехать, и уехать он может
-/// только по апгрейднутому Link'у: классического плеча у синка больше нет.
+/// The control: the same node, the same bound identity, exactly one lever removed —
+/// the address is configured correctly. `/get` must go out, and it can go out
+/// only over the upgraded Link: the classic leg of the sync no longer exists.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_same_node_at_its_own_address_gets_the_request() {
     let outcome = ask_for_mail(false).await;

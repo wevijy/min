@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `Scenario` — RORO-дескриптор одного прогона симулятора.
+//! `Scenario` — RORO descriptor of one simulator run.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,27 +7,27 @@ use crate::interface::SimInterface;
 use crate::link::LinkModel;
 use crate::net::{edge_key, NodeId, SimNet};
 
-/// Топология сети (S2): генератор списка неориентированных рёбер.
+/// Network topology (S2): generator of the list of undirected edges.
 #[derive(Debug, Clone)]
 pub enum Topology {
-    /// Два узла, один канал (S1-legacy; эквивалент `Line` при `nodes == 2`).
+    /// Two nodes, one channel (S1-legacy; equivalent to `Line` at `nodes == 2`).
     Direct,
-    /// Цепочка `0—1—…—(n-1)`. Средние узлы — кандидаты в relay
-    /// (`TransportMode::On` через config).
+    /// Chain `0—1—…—(n-1)`. Middle nodes are candidates for relay
+    /// (`TransportMode::On` via config).
     Line,
-    /// Кольцо: `Line` + замыкающее ребро `(n-1)—0`. Требует `nodes >= 3`.
+    /// Ring: `Line` + closing edge `(n-1)—0`. Requires `nodes >= 3`.
     Ring,
-    /// Полный граф: каждый с каждым.
+    /// Full graph: everyone with everyone.
     FullMesh,
-    /// Звезда: все листья соединены только с `hub`.
+    /// Star: all leaves are connected only to `hub`.
     Star { hub: NodeId },
-    /// Произвольный граф из списка рёбер (валидируется: диапазон,
-    /// self-loop, дубликаты с учётом неориентированности).
+    /// Arbitrary graph from the list of edges (validated: range,
+    /// self-loop, duplicates taking undirectedness into account).
     Graph { edges: Vec<(NodeId, NodeId)> },
 }
 
 impl Topology {
-    /// Список рёбер топологии для `nodes` узлов.
+    /// List of topology edges for `nodes` nodes.
     pub fn edges(&self, nodes: u32) -> Result<Vec<(NodeId, NodeId)>, ScenarioError> {
         let ids = |i: u32| NodeId(i);
         match self {
@@ -110,8 +110,8 @@ impl Topology {
     }
 }
 
-/// Переопределение [`LinkModel`] для конкретного ребра топологии
-/// (остальные рёбра получают `Scenario::default_link`).
+/// Override of [`LinkModel`] for a specific topology edge
+/// (other edges get `Scenario::default_link`).
 #[derive(Debug, Clone, Copy)]
 pub struct LinkOverride {
     pub a: NodeId,
@@ -119,40 +119,40 @@ pub struct LinkOverride {
     pub link: LinkModel,
 }
 
-/// Выбор пар (отправитель, получатель) для [`Workload::Uniform`].
+/// Choice of pairs (sender, recipient) for [`Workload::Uniform`].
 #[derive(Debug, Clone)]
 pub enum PairSelection {
-    /// Каждая отправка: случайный отправитель + случайный получатель
-    /// (`!=` отправителю); RNG — от `Scenario::seed` (детерминированно).
+    /// Each send: random sender + random recipient
+    /// (`!=` the sender); RNG seeded from `Scenario::seed` (deterministic).
     RandomPairs,
-    /// Фиксированный список пар: отправки идут по нему по кругу.
+    /// Fixed list of pairs: sends go through it in a cycle.
     Fixed(Vec<(NodeId, NodeId)>),
-    /// Все шлют одному `sink`; отправители перебираются по кругу.
+    /// Everyone sends to one `sink`; senders are iterated in a cycle.
     AllToOne { sink: NodeId },
 }
 
-/// SIM-2 P2 S2: к чему отнесён `period_ms` — ко всей сети или к узлу.
+/// SIM-2 P2 S2: what `period_ms` applies to: the whole network or the node.
 ///
-/// До S2 выбора не было: поток сообщений был фиксирован на сеть, сколько бы
-/// в ней ни было участников. Для вопросов ёмкости это искажает сразу два
-/// числа — нагрузка при большом N занижена в N раз, а доля announce в эфире
-/// растёт «сама собой», потому что растёт только служебный трафик.
+/// Before S2 there was no choice: the message flow was fixed to the network, however many
+/// participants there were. For capacity questions this distorts two numbers at once:
+/// the load at large N is understated N times, and the share of announces on the air
+/// grows "by itself", because only service traffic grows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RateScaling {
-    /// `period_ms` — интервал между отправками во всей сети (поведение
-    /// SIM-1; дефолт ради сопоставимости со старыми прогонами).
+    /// `period_ms` — interval between sends across the whole network (behaviour
+    /// SIM-1; default for comparability with old runs).
     #[default]
     PerNetwork,
-    /// `period_ms` — интервал отправок КАЖДОГО участника: сетевой интервал
-    /// равен `period_ms / nodes`. Нагрузка масштабируется с людьми, как в
-    /// жизни.
+    /// `period_ms` — interval of sends of EACH participant: the network interval
+    /// equals `period_ms / nodes`. Load scales with people, as in
+    /// life.
     PerNode,
 }
 
 impl RateScaling {
-    /// Сетевой интервал между отправками при данном числе узлов.
-    /// Не опускается ниже 1 мс: нулевой период — бесконечный цикл отправок
-    /// в виртуальном времени, которое при этом не движется.
+    /// Network interval between sends for the given number of nodes.
+    /// Does not go below 1 ms: a zero period is an infinite loop of sends
+    /// in virtual time, which at the same time does not move.
     pub fn network_period_ms(&self, period_ms: u64, nodes: u32) -> u64 {
         match self {
             RateScaling::PerNetwork => period_ms.max(1),
@@ -161,92 +161,93 @@ impl RateScaling {
     }
 }
 
-/// Нагрузка сценария. `Uniform` исполняется харнесом
-/// ([`crate::harness::SimRun::run`]): каждые `period_ms` — одна отправка
-/// `NodeCommand::SendLxmf` с payload'ом из `send_id`-маркера + zero-padding
-/// до `payload_bytes` (маркер — для e2e-матчинга доставки).
+/// Scenario workload. `Uniform` is executed by the harness
+/// ([`crate::harness::SimRun::run`]): every `period_ms` one send
+/// `NodeCommand::SendLxmf` with a payload of the `send_id` marker + zero-padding
+/// up to `payload_bytes` (the marker is for e2e delivery matching).
 #[derive(Debug, Clone, Default)]
 pub enum Workload {
     #[default]
     None,
     Uniform {
-        /// Пауза перед первой отправкой (виртуальные мс) — окно на
-        /// announce-конвергенцию топологии.
+        /// Pause before the first send (virtual ms): a window for
+        /// announce convergence of the topology.
         warmup_ms: u64,
-        /// Период между отправками, мс (> 0). Трактовка — [`RateScaling`].
+        /// Period between sends, ms (> 0). Interpretation: [`RateScaling`].
         period_ms: u64,
-        /// Полный размер payload'а (маркер + padding); маркер длиннее —
-        /// payload равен маркеру.
+        /// Full payload size (marker + padding); the marker is longer than
+        /// the payload, so the payload equals the marker.
         payload_bytes: usize,
         pairs: PairSelection,
-        /// К чему отнесён `period_ms` (S2).
+        /// What `period_ms` applies to (S2).
         rate: RateScaling,
     },
 }
 
-/// Событие расписания (S3): исполняется харнесом в виртуальное время
-/// `at_ms` от старта прогона. Ключ к сценариям offline/store-and-forward.
+/// Schedule event (S3): executed by the harness at virtual time
+/// `at_ms` from the start of the run. The key to offline/store-and-forward scenarios.
 #[derive(Debug, Clone)]
 pub struct ScheduledEvent {
     pub at_ms: u64,
     pub action: ScheduledAction,
 }
 
-/// Действие в момент [`ScheduledEvent::at_ms`].
+/// Action at the moment of [`ScheduledEvent::at_ms`].
 ///
-/// Прежде звалось `NetAction` и было только про сеть. `MeetOverAir` вывел
-/// расписание за эти рамки — это команда УЗЛУ, а не правка топологии; имя
-/// переименовано, чтобы не врало, а компилятор перечислил сайты.
-/// Список один и сортируется целиком: порядок «подняли ребро → познакомились
-/// → развели» существует только внутри одной шкалы, и разносить его по двум
-/// расписаниям значило бы гадать о чередовании.
+/// Formerly called `NetAction` and was about the network only. `MeetOverAir` took
+/// the schedule beyond that frame: it is a command to a NODE, not an edit of the topology;
+/// renamed so as not to mislead, and the compiler listed the sites.
+/// The list is one and is sorted as a whole: the order "raised edge → met →"
+/// separated" exists only within one timeline, and splitting it across two
+/// schedules would mean guessing at the interleaving.
 #[derive(Debug, Clone)]
 pub enum ScheduledAction {
-    /// Поднять ребро с данным линком (может отсутствовать в топологии).
+    /// Raise an edge with the given link (may be absent from the topology).
     LinkUp {
         a: NodeId,
         b: NodeId,
         link: LinkModel,
     },
-    /// Разорвать ребро.
+    /// Cut the edge.
     LinkDown { a: NodeId, b: NodeId },
-    /// Узел уходит в офлайн: рвутся ВСЕ его рёбра из топологии.
+    /// Node goes offline: ALL its edges are cut from the topology.
     NodeOffline { id: NodeId },
-    /// Узел возвращается: топологические рёбра восстанавливаются (кроме
-    /// рёбер к узлам, которые сами в офлайне).
+    /// Node returns: topological edges are restored (except
+    /// edges to nodes that are themselves offline).
     NodeOnline { id: NodeId },
-    /// `SIM-MEET-OVER-AIR`: узел `who` знакомится с `peer` **по эфиру** —
-    /// `NodeCommand::RequestPqBundle`, то есть подтяжка PQ-бандла Link'ом у
-    /// присутствующего пира (часть А, следом часть Б с пре-ключом).
+    /// `SIM-MEET-OVER-AIR`: node `who` gets acquainted with `peer` **over the air**:
+    /// `NodeCommand::RequestPqBundle`, i.e. the PQ bundle is pulled over a Link from a
+    /// present peer (part A, then part B with the prekey).
     ///
-    /// Это единственный способ дать узлу пре-ключ пира БЕЗ засева
-    /// `known_peers` и БЕЗ поднятия MLS-сессии: `resume_send_after_bundle`
-    /// поднимает сессию только под ждущую отправку, а её здесь нет. Разница
-    /// принципиальна для офлайн-плеча — конверт заваривается лишь тогда, когда
-    /// адресат `!is_established` в момент истечения `SECURE_SEND_ESTABLISH_TTL`.
+    /// This is the only way to give a node a peer's prekey WITHOUT seeding
+    /// `known_peers` and WITHOUT raising an MLS session: `resume_send_after_bundle`
+    /// raises the session only for a waiting send, and there is none here. The difference
+    /// matters for the offline leg: the envelope is brewed only when
+    /// the recipient is `!is_established` at the moment `SECURE_SEND_ESTABLISH_TTL` expires.
     MeetOverAir { who: NodeId, peer: NodeId },
-    /// `SIM-GROUP-SCENE`: узел `owner` создаёт MLS-группу и зовёт `members`.
+    /// `SIM-GROUP-SCENE`: node `owner` creates an MLS group and calls `members`.
     ///
-    /// Одна команда `NodeCommand::CreateGroup` запускает всю цепочку
-    /// знакомства группы: `min:kp_req` каждому приглашённому → его
-    /// `min:kp_resp` → `add_member` → Welcome новому и Commit остальным.
-    /// До этого в симуляторе не исполнялся ни один из этих механизмов —
-    /// не потому, что сцену забыли, а потому что расписание не умело
-    /// говорить узлу «создай группу».
+    /// One `NodeCommand::CreateGroup` command starts the whole chain of
+    /// group introductions: `min:kp_req` to each invitee, then their
+    /// `min:kp_resp` → `add_member` → Welcome to the new member and Commit to the rest.
+    /// Before this, none of these mechanisms ran in the simulator,
+    /// not because the scene was forgotten, but because the schedule could not
+    /// tell a node "create a group".
     GroupCreate {
         owner: NodeId,
         members: Vec<NodeId>,
         name: String,
     },
-    /// `SIM-GROUP-SCENE`: `who` шлёт сообщение в свою группу.
+    /// `SIM-GROUP-SCENE`: `who` sends a message to its group.
     ///
-    /// Группа берётся из события `GroupCreated`, которое харнес запоминает
-    /// на лету: идентификатор рождается внутри узла, и снаружи его иначе не
-    /// узнать. Если к моменту действия группы ещё нет (приглашение не
-    /// сошлось), действие **пропускается молча** — это состояние сцены, а не
-    /// ошибка расписания, и видно оно по нулю в счётчиках, а не по панике.
+    /// The group is taken from the `GroupCreated` event, which the harness records
+    /// on the fly: the identifier is born inside the node, and from outside it is
+    /// not otherwise knowable. If the group does not yet exist at the moment of the action (the
+    /// invite
+    /// has not converged), the action is **skipped silently**: this is a state of the scene,
+    /// not a schedule error, and it shows as zero in the counters, not as a panic.
     GroupSend { who: NodeId, payload_bytes: usize },
-    /// TASK-170 (р): `who`, an admin of its group, gives `target` the role
+    /// TASK-170 (p): `who`, an admin of its group, gives `target` the role
     /// `role` (`Role::to_u8`). The node commits and fans the Commit out to
     /// the remaining members, so this is how a schedule moves the epoch.
     /// Skipped silently when `who` holds no group yet, as `GroupSend` is.
@@ -255,17 +256,17 @@ pub enum ScheduledAction {
         target: NodeId,
         role: u8,
     },
-    /// `SIM-OPPORTUNISTIC-SCENE`: `who` шлёт 1-1 сообщение узлу `to` в
-    /// назначенный момент.
+    /// `SIM-OPPORTUNISTIC-SCENE`: `who` sends a 1-1 message to node `to` at
+    /// the appointed moment.
     ///
-    /// Отличие от [`Workload`] принципиально и ради него действие и заводится:
-    /// workload шлёт периодически и начинает, когда путь уже сошёлся, поэтому
-    /// продакшн всегда успевает поднять Link и едет secure-путём. Одиночная
-    /// отправка В МОМЕНТ, когда пути ещё нет, попадает в `PathWaiter`, и
-    /// доставку потом доделывает `resume_pending_send` — а он собирает
-    /// **opportunistic** пакет (под парой, `pair_send::seal_for_peer`; адресован
-    /// destination'у, не `link_id`). Другого способа исполнить этот путь
-    /// сценой нет: во всех 27 прежних сценах он давал ноль.
+    /// The difference from [`Workload`] is essential, and the action exists for its sake:
+    /// the workload sends periodically and starts once the path has already converged, so
+    /// production always manages to raise a Link and travels the secure path.
+    /// A single send AT A MOMENT when the path does not yet exist lands in `PathWaiter`,
+    /// and the delivery is later completed by `resume_pending_send`, which assembles
+    /// an **opportunistic** packet (under the pair, `pair_send::seal_for_peer`; addressed
+    /// to the destination, not `link_id`). There is no other way to run this path
+    /// in a scene: in all 27 earlier scenes it gave zero.
     Send {
         who: NodeId,
         to: NodeId,
@@ -283,7 +284,7 @@ pub enum ScheduledAction {
     /// `forget_pairs`: the pair sidecar is deleted before the start — the
     /// store lost its pairs. `forget_prekeys`: the own prekey sidecar is
     /// deleted too — the node lost its slots and issues a fresh epoch.
-    /// TASK-170 (м′): `backup_prekeys` copies the own prekey sidecar aside
+    /// TASK-170 (m′): `backup_prekeys` copies the own prekey sidecar aside
     /// once the loop stopped, before anything is deleted; `restore_prekeys`
     /// puts that copy back — the node restored from a backup of its slots.
     NodeRestart {
@@ -293,47 +294,47 @@ pub enum ScheduledAction {
         backup_prekeys: bool,
         restore_prekeys: bool,
     },
-    /// TASK-170 (м″): the node's wall clock reads `wall_shift_ms` off the
+    /// TASK-170 (m″): the node's wall clock reads `wall_shift_ms` off the
     /// scene's from now on (negative — behind), as a phone's clock set wrong
     /// or put right; its monotonic time is untouched. A shift at 0 is the
     /// clock the node starts with.
     ClockShift { id: NodeId, wall_shift_ms: i64 },
 }
 
-/// PKT-F9b: роли LXMF-propagation в сцене.
+/// PKT-F9b: LXMF propagation roles in the scene.
 ///
-/// До неё симулятор propagation-ноды не знал вовсе: харнес ставил всем узлам
-/// `my_propagation_dest = None`, а `propagation.node_dest_hex` не задавал
-/// никто — то есть офлайн-плечо (заливка на ноду, доставка с ноды,
-/// delete-on-proof) не было представлено в сцене ни разу.
+/// Before it, the simulator knew nothing of a propagation node: the harness set
+/// `my_propagation_dest = None` on every node, and nobody set
+/// `propagation.node_dest_hex`, so the offline leg (upload to the node, delivery from the node,
+/// delete-on-proof) was not represented in the scene even once.
 ///
-/// `PROP-PEER-SYNC-INSTRUMENT`: нод может быть несколько, у каждой свои клиенты
-/// и пиры. Прежняя форма (одна нода, без пиров) — частный случай
-/// [`PropagationRoles::single`], и старые сцены загружаются в него.
+/// `PROP-PEER-SYNC-INSTRUMENT`: there may be several nodes, each with its own clients
+/// and peers. The former shape (one node, no peers) is a special case of
+/// [`PropagationRoles::single`], and old scenes load into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropagationRoles {
-    /// Ноды-хранилища сцены в порядке файла. Порядок значим: рука
-    /// `peering = "one_sided"` оставляет пиров только ПЕРВОЙ.
+    /// The scene's storage nodes in file order. The order matters: the arm
+    /// `peering = "one_sided"` leaves peers only for the FIRST one.
     pub nodes: Vec<PropagationNodeRole>,
 }
 
-/// Одна propagation-нода сцены.
+/// One propagation node of the scene.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropagationNodeRole {
-    /// Узел получает `my_propagation_dest = lxmf.propagation` и
+    /// The node receives `my_propagation_dest = lxmf.propagation` and
     /// `config.propagation.enabled`.
     pub node: NodeId,
-    /// Узлы-клиенты: им в конфиг прописывается `propagation.node_dest_hex`
-    /// ноды (адрес известен только харнесу — identity генерируются на месте).
+    /// Client nodes: their config gets `propagation.node_dest_hex`
+    /// of the node (the address is known only to the harness: identities are generated in place).
     pub clients: Vec<NodeId>,
-    /// Соседние ноды, с которыми нода синхронизирует очередь: харнес пишет их
-    /// адреса `lxmf.propagation` в `config.propagation.peers`. Рычаг `peering`
-    /// уже применён загрузчиком — здесь лежит то, что получит узел.
+    /// Neighbouring nodes with which the node syncs its queue: the harness writes
+    /// their `lxmf.propagation` addresses into `config.propagation.peers`. The `peering` lever
+    /// is already applied by the loader: what lies here is what the node will receive.
     pub peers: Vec<NodeId>,
 }
 
 impl PropagationRoles {
-    /// Одна нода без пиров — вся форма сцены до `PROP-PEER-SYNC-INSTRUMENT`.
+    /// One node without peers: the whole scene shape before `PROP-PEER-SYNC-INSTRUMENT`.
     pub fn single(node: NodeId, clients: Vec<NodeId>) -> Self {
         Self {
             nodes: vec![PropagationNodeRole {
@@ -344,12 +345,12 @@ impl PropagationRoles {
         }
     }
 
-    /// Роль узла `id`, если он нода-хранилище.
+    /// Role of node `id`, if it is a storage node.
     pub fn role_of(&self, id: NodeId) -> Option<&PropagationNodeRole> {
         self.nodes.iter().find(|r| r.node == id)
     }
 
-    /// Нода, клиентом которой назначен `client`.
+    /// The node whose client `client` is assigned.
     pub fn node_serving(&self, client: NodeId) -> Option<NodeId> {
         self.nodes
             .iter()
@@ -358,22 +359,22 @@ impl PropagationRoles {
     }
 }
 
-/// PKT-F9b: направленное знакомство «узел `who` знает узел `peer`» — запись
-/// адресной книги, засеиваемая в store ДО старта узла.
+/// PKT-F9b: a directed acquaintance "node `who` knows node `peer`": an address-book
+/// entry seeded into the store BEFORE the node starts.
 ///
-/// Моделирует состояние после **прежнего контакта**: hybrid-identity пира
-/// (проверяемая, S8c) + его статический ML-KEM пре-ключ, как после подтяжки
-/// PQ-бандла (`ANNOUNCE-A5`: в announce пре-ключа больше нет, единственный
-/// источник — бандл, а он требует, чтобы пир был онлайн). Без этого офлайн-
-/// плечо недостижимо по построению: `try_pq_offline_propagation` требует
-/// пре-ключ адресата, а получить его у отсутствующего адресата неоткуда.
+/// Models the state after a **prior contact**: the peer's hybrid identity
+/// (verifiable, S8c) + its static ML-KEM prekey, as after a pull of the
+/// PQ bundle (`ANNOUNCE-A5`: the prekey is no longer in the announce, the only
+/// source is the bundle, and it requires the peer to be online). Without this the offline-
+/// leg is unreachable by construction: `try_pq_offline_propagation` requires
+/// the recipient's prekey, and it cannot be obtained from an absent recipient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownPeer {
     pub who: NodeId,
     pub peer: NodeId,
 }
 
-/// Ошибки валидации [`Scenario`].
+/// Validation errors of [`Scenario`].
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioError {
     #[error("Topology::Direct требует ровно 2 узла, задано {nodes}")]
@@ -420,93 +421,93 @@ pub enum ScenarioError {
     KnownPeerSelf { node: NodeId },
 }
 
-/// `SIM-GATE-LOAD-SENSITIVITY`: метроном по умолчанию **выключен** — замер
-/// 2026-08-06 не нашёл, что ему чинить (см. [`Scenario::clock_step_ms`]).
-/// Ноль здесь означает «прибор ведёт себя ровно как до слайса», то есть числа
-/// остаются сопоставимыми со всей прежней историей замеров.
+/// `SIM-GATE-LOAD-SENSITIVITY`: the metronome is **off** by default: the measurement
+/// of 2026-08-06 found nothing to fix in it (see [`Scenario::clock_step_ms`]).
+/// Zero here means "the instrument behaves exactly as before the slice", i.e.
+/// the numbers stay comparable with the whole prior history of measurements.
 pub const DEFAULT_CLOCK_STEP_MS: u64 = 0;
 
-/// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: по умолчанию доставка — метрика.
-/// Ложь ставят только зонды, где ноль доставки заложен постановкой.
+/// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: by default delivery is a metric.
+/// False is set only by probes where zero delivery is built into the setup.
 pub const DEFAULT_DELIVERY_IS_METRIC: bool = true;
 
-/// Дескриптор одного прогона симулятора.
+/// Descriptor of one simulator run.
 #[derive(Debug, Clone)]
 pub struct Scenario {
-    /// Seed для `SimNet`-RNG (потери/дубли/reorder) и, с солью, для
-    /// workload-RNG — фиксирует воспроизводимость прогона.
+    /// Seed for the `SimNet` RNG (loss/duplicates/reorder) and, with a salt, for the
+    /// workload RNG: fixes the reproducibility of the run.
     pub seed: u64,
-    /// Число узлов (`NodeId` = `0..nodes`).
+    /// Number of nodes (`NodeId` = `0..nodes`).
     pub nodes: u32,
     pub topology: Topology,
-    /// Модель канала для всех рёбер, не перекрытых `link_overrides`.
+    /// Channel model for all edges not covered by `link_overrides`.
     pub default_link: LinkModel,
     pub link_overrides: Vec<LinkOverride>,
-    /// Длительность прогона (виртуальные мс). Enforce'ится харнесом
-    /// ([`crate::harness::SimRun::run`]); для [`Workload::Uniform`] — окно
-    /// отправок ПОСЛЕ `warmup_ms` (warmup в бюджет не входит). Для ручных
-    /// сценариев поверх `Scenario::build` — только ориентир для timeout'ов.
+    /// Duration of the run (virtual ms). Enforced
+    /// by the harness ([`crate::harness::SimRun::run`]); for [`Workload::Uniform`] the window of
+    /// sends AFTER `warmup_ms` (warmup is not in the budget). For manual
+    /// scenarios on top of `Scenario::build` it is only a guide for timeouts.
     pub duration_ms: u64,
     pub workload: Workload,
-    /// Расписание событий сети (offline/online, разрывы) — исполняется
-    /// харнесом в виртуальном времени.
+    /// Schedule of network events (offline/online, breaks) — executed
+    /// by the harness in virtual time.
     pub schedule: Vec<ScheduledEvent>,
-    /// P1: общая среда. `None` — модель до P1: у каждой пары своя полоса,
-    /// эфир бесконечен, деградации под нагрузкой не бывает. Вопросы ёмкости
-    /// («сколько рядом выдержит», «как падает скорость от плотности»)
-    /// осмысленны только при `Some`.
+    /// P1: shared medium. `None`: the model before P1: each pair has its own bandwidth,
+    /// the air is infinite, there is no degradation under load. Capacity questions
+    /// ("how many neighbours it can bear", "how speed falls with density")
+    /// make sense only with `Some`.
     pub medium: Option<crate::medium::MediumModel>,
-    /// PKT-F9b: роли propagation. `None` — сцена без propagation-ноды
-    /// (поведение до PKT-F9b и контрфакт-рука любой propagation-сцены).
+    /// PKT-F9b: propagation roles. `None`: a scene without a propagation node
+    /// (the behaviour before PKT-F9b and the counterfactual arm of any propagation scene).
     pub propagation: Option<PropagationRoles>,
-    /// PKT-F9b: предварительные знакомства (см. [`KnownPeer`]).
+    /// PKT-F9b: prior acquaintances (see [`KnownPeer`]).
     pub known_peers: Vec<KnownPeer>,
-    /// `SIM-GATE-LOAD-SENSITIVITY`: шаг, которым ограничивается
-    /// **авто-перемотка** paused-часов, мс. `0` (дефолт) — не ограничивать.
+    /// `SIM-GATE-LOAD-SENSITIVITY`: the step by which the **auto-advance** of the paused
+    /// clocks is limited, ms. `0` (default): do not limit.
     ///
-    /// **Это рычаг измеренного ОТРИЦАТЕЛЬНОГО результата, а не действующий
-    /// механизм.** Подозрение было: под `start_paused` часы двигает сам
-    /// рантайм, когда сочтёт себя простаивающим, и прыгает СРАЗУ на ближайший
-    /// дедлайн; решение «простаиваю» читает счётчик живых `spawn_blocking`
-    /// (`Clock::can_auto_advance`), а тот гонится с планировщиком ОС — значит
-    /// проигрыш гонки стоит целого прыжка. Метроном (задача, спящая по
-    /// `clock_step_ms`) держит ближайший дедлайн не дальше шага и цену гонки
-    /// ограничивает шагом; сетку таймеров он при этом не трогает, у tokio она
-    /// и так миллисекундная (`TimeSource::deadline_to_tick` округляет вверх
-    /// до мс).
+    /// **This is a lever for a measured NEGATIVE result, not a working
+    /// mechanism.** The suspicion was: under `start_paused` the runtime moves the clock itself
+    /// when it considers itself idle, and jumps IMMEDIATELY to the nearest
+    /// deadline; the decision "idle" reads the counter of live `spawn_blocking`
+    /// (`Clock::can_auto_advance`), and that races the OS scheduler, so
+    /// losing the race costs a whole jump. The metronome (a task sleeping by
+    /// `clock_step_ms`) keeps the nearest deadline no further than the step and caps the cost
+    /// of the race by the step; it does not touch the timer grid, which in tokio is
+    /// already millisecond-granular (`TimeSource::deadline_to_tick` rounds up
+    /// to ms).
     ///
-    /// Замер 2026-08-06, `ble_crowd` N=5, seed'ы 1..3, 2×2 (метроном ×
-    /// нагрузка), 72 прогона одним бинарём: **разница неразличима** — прогонов
-    /// с `p95` ниже 30-секундной стены 2/18 против 2/18 в тишине и 1/18 против
-    /// 1/18 под нагрузкой, максимальное отклонение `p95` 14.5 с в обеих руках.
-    /// Прямая проба (`tests/clock_hazard.rs`) объясняет почему: перемотки через
-    /// незавершённую блокирующую работу нет вовсе, 0 нс на ~24 000 стыков.
+    /// Measurement of 2026-08-06, `ble_crowd` N=5, seeds 1..3, 2×2 (metronome ×
+    /// load), 72 runs with one binary: **the difference is indistinguishable**: runs
+    /// with `p95` below the 30-second wall: 2/18 vs 2/18 in silence and 1/18 vs
+    /// 1/18 under load; maximum `p95` deviation 14.5 s in both arms.
+    /// The direct probe (`tests/clock_hazard.rs`) explains why: there is no jump across
+    /// unfinished blocking work at all: 0 ns over ~24 000 joints.
     ///
-    /// Оставлен рычагом, чтобы вопрос перепроверялся одной командой
-    /// (`--set clock_step_ms=1`), а не переписыванием прибора. Цена включения —
-    /// +5% реального времени прогона и несопоставимость с прежними замерами.
+    /// Kept as a lever so that the question can be re-checked with one command
+    /// (`--set clock_step_ms=1`), not by rewriting the instrument. The cost of enabling it:
+    /// +5% of the run's real time and incomparability with the prior measurements.
     pub clock_step_ms: u64,
-    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: считать ли доставку осмысленной
-    /// метрикой этой сцены. `false` — сцена измеряет что-то другое, и её
-    /// `delivery_ratio` читать нельзя.
+    /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: whether delivery counts as a meaningful
+    /// metric of this scene. `false`: the scene measures something else, and its
+    /// `delivery_ratio` must not be read.
     ///
-    /// **Зачем флаг, а не «просто знать».** `scale_probe_ring` даёт доставку
-    /// **0.000 по постановке**: 400 узлов в кольце, ~100 хопов при бюджете
-    /// 120 с — сообщение физически не успевает, и не должно. Сцена меряет
-    /// CPU и память под флудом, а не надёжность. Но в сводке кампании её
-    /// ноль стоит в той же колонке, что и настоящая доставка остальных сцен,
-    /// и читается как провал сети. Это тот же класс, что «ноль без
-    /// различителя»: значение есть, а means-у него нет, и по нему делают
-    /// вывод.
+    /// **Why a flag, not "just knowing".** `scale_probe_ring` gives delivery
+    /// **0.000 by construction**: 400 nodes in a ring, ~100 hops with a budget of
+    /// 120 s: the message physically does not make it, and should not. The scene measures
+    /// CPU and memory under flood, not reliability. But in the campaign summary its
+    /// zero sits in the same column as the real delivery of the other scenes,
+    /// and reads as a network failure. This is the same class as "zero without
+    /// a discriminator": the value is there, but it has no meaning, and people draw
+    /// conclusions from it.
     ///
-    /// Флаг ставится в сценарии (`delivery_is_metric = false`), а не
-    /// выводится из имени: имя завтра поменяют, а постановка останется.
+    /// The flag is set in the scenario (`delivery_is_metric = false`), not
+    /// derived from the name: the name will be changed tomorrow, while the setup will stay.
     pub delivery_is_metric: bool,
 }
 
 impl Default for Scenario {
-    /// Direct-2 с идеальным линком, 30s, без нагрузки — база для
-    /// `Scenario { ..., ..Default::default() }` в тестах/сценариях.
+    /// Direct-2 with an ideal link, 30 s, no load: the base for
+    /// `Scenario { ..., ..Default::default() }` in tests/scenarios.
     fn default() -> Self {
         Self {
             seed: 0,
@@ -558,8 +559,8 @@ impl Scenario {
         shifts
     }
 
-    /// Рёбра топологии с применёнными `link_overrides` (для харнеса и
-    /// summary-метаданных runner'а).
+    /// Topology edges with the `link_overrides` applied (for the harness and
+    /// the runner's summary metadata).
     pub fn resolved_edges(&self) -> Result<Vec<(NodeId, NodeId, LinkModel)>, ScenarioError> {
         let edges = self.topology.edges(self.nodes)?;
         let mut models: HashMap<(NodeId, NodeId), LinkModel> = edges
@@ -583,7 +584,7 @@ impl Scenario {
             .collect())
     }
 
-    /// Полная валидация без построения сети (топология + overrides +
+    /// Full validation without building the network (topology + overrides +
     /// schedule + workload).
     pub fn validate(&self) -> Result<(), ScenarioError> {
         self.resolved_edges()?;
@@ -611,10 +612,10 @@ impl Scenario {
                 | ScheduledAction::NodeUnlock { id }
                 | ScheduledAction::NodeRestart { id, .. }
                 | ScheduledAction::ClockShift { id, .. } => check(*id)?,
-                // Знакомство с самим собой — та же ошибка формы, что петля
-                // ребра: узел уже знает себя, а подтяжка ушла бы по своему же
-                // адресу. Ловим здесь, а не в узле: сцена не должна доходить
-                // до прогона, чтобы это выяснилось.
+                // Acquaintance with oneself: the same shape error as the edge loop:
+                // the node already knows itself, and the pull would go to its own
+                // address. We catch it here, not in the node: the scene must not reach
+                // the run just to find this out.
                 ScheduledAction::MeetOverAir { who, peer } => {
                     check(*who)?;
                     check(*peer)?;
@@ -622,8 +623,8 @@ impl Scenario {
                         return Err(ScenarioError::SelfLoop { node: *who });
                     }
                 }
-                // Владелец в списке приглашённых — та же ошибка формы: узел
-                // приглашал бы сам себя, и `kp_req` ушёл бы по своему адресу.
+                // The owner in the invitee list is the same shape error: the node
+                // would invite itself, and `kp_req` would go to its own address.
                 ScheduledAction::GroupCreate { owner, members, .. } => {
                     check(*owner)?;
                     for m in members {
@@ -673,14 +674,15 @@ impl Scenario {
                 seen_nodes.push(role.node);
                 for c in &role.clients {
                     check(*c)?;
-                    // Узел не может заливать сам себе: `drive_pending_path` и
-                    // secure-flush такой node_dest отфильтровывают (анти-цикл),
-                    // то есть сцена молча измеряла бы не то, что описана.
+                    // A node cannot upload to itself: `drive_pending_path` and
+                    // the secure flush filter such a node_dest out (anti-loop),
+                    // so the scene would silently measure something other than what is
+                    // described.
                     if *c == role.node {
                         return Err(ScenarioError::PropagationNodeIsItsOwnClient { node: *c });
                     }
-                    // У узла одна `node_dest_hex`: второй ноде клиент молча
-                    // достался бы или не достался — в зависимости от порядка.
+                    // A node has one `node_dest_hex`: a second node would silently get
+                    // the client or not, depending on the order.
                     if seen_clients.contains(c) {
                         return Err(ScenarioError::PropagationClientOfTwoNodes { client: *c });
                     }
@@ -693,9 +695,9 @@ impl Scenario {
                     if *p == role.node {
                         return Err(ScenarioError::PropagationNodeIsItsOwnPeer { node: role.node });
                     }
-                    // Адрес пира — `lxmf.propagation`, а он есть только у ноды:
-                    // пир-не-нода дал бы пустую строку конфига и руку, которая
-                    // ничего не исполняет.
+                    // The peer address is `lxmf.propagation`, and it exists only on a node:
+                    // a non-node peer would yield an empty config string and an arm that
+                    // executes nothing.
                     if roles.role_of(*p).is_none() {
                         return Err(ScenarioError::PropagationPeerIsNotANode {
                             node: role.node,
@@ -773,8 +775,8 @@ impl Scenario {
         }
     }
 
-    /// Построить [`SimNet`] + подключённые [`SimInterface`] по описанию.
-    /// Интерфейсы возвращаются в порядке `NodeId` (`0..nodes`).
+    /// Build [`SimNet`] + connected [`SimInterface`]s from the description.
+    /// Interfaces are returned in `NodeId` order (`0..nodes`).
     pub fn build(&self) -> Result<(SimNet, Vec<SimInterface>), ScenarioError> {
         self.validate()?;
         let edges = self.resolved_edges()?;
@@ -839,7 +841,7 @@ mod tests {
             .edges(2),
             Err(ScenarioError::SelfLoop { .. })
         ));
-        // Дубликат с учётом неориентированности: (0,1) == (1,0).
+        // Duplicate taking undirectedness into account: (0,1) == (1,0).
         assert!(matches!(
             Topology::Graph {
                 edges: vec![(n(0), n(1)), (n(1), n(0))]
@@ -890,7 +892,7 @@ mod tests {
     #[test]
     fn override_must_reference_existing_edge() {
         let mut s = base_scenario();
-        // (0,2) отсутствует в Line-3.
+        // (0,2) is absent in Line-3.
         s.link_overrides.push(LinkOverride {
             a: n(0),
             b: n(2),
@@ -948,8 +950,8 @@ mod tests {
         ));
     }
 
-    /// S2: нагрузка на узел обязана расти с числом участников — иначе
-    /// большие N меряют сеть, в которой люди молчат.
+    /// S2: the load per node must grow with the number of participants, otherwise
+    /// large N measure a network in which people stay silent.
     #[test]
     fn per_node_rate_scales_network_period_with_nodes() {
         let per_net = RateScaling::PerNetwork;
@@ -958,7 +960,7 @@ mod tests {
         assert_eq!(per_node.network_period_ms(1_000, 1), 1_000);
         assert_eq!(per_node.network_period_ms(1_000, 10), 100);
         assert_eq!(per_node.network_period_ms(1_000, 80), 12);
-        // Пол в 1 мс: иначе цикл отправок не даёт виртуальному времени идти.
+        // A floor of 1 ms: otherwise the send loop does not let virtual time advance.
         assert_eq!(per_node.network_period_ms(10, 4_000), 1);
         assert_eq!(per_net.network_period_ms(0, 4), 1);
     }

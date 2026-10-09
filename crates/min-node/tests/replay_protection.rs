@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! C-S3d (SEC-8): hook replay-rejection в `handle_incoming_link_data`.
+//! C-S3d (SEC-8): hook replay rejection into `handle_incoming_link_data`.
 //!
-//! Captured-replay = byte-identical DataPacket посылается дважды. Первый
-//! проход разрешён, второй блокируется ДО decrypt (по HMAC-tag nonce).
+//! A captured replay = a byte-identical DataPacket sent twice. The first
+//! pass is allowed, the second is blocked BEFORE decrypt (by the HMAC-tag nonce).
 //!
-//! Под C-S2 SEC-3 (`498af31`) Link-propagation arm принимает только конверт,
-//! а после `PKT-F18` — единственный живой: PQ `0xC0||ver=3||…`. Всё прочее
-//! под этим префиксом (legacy plain-batch, сожжённый `ver=2`) drop'ается.
+//! Under C-S2 SEC-3 (`498af31`) the Link-propagation arm accepts only an envelope,
+//! and since `PKT-F18` the only live one is PQ `0xC0||ver=3||…`. Everything else
+//! under this prefix (legacy plain-batch, burned `ver=2`) is dropped.
 
 use min_identity::ADDRESS_LEN;
 use std::time::Instant;
@@ -22,9 +22,9 @@ use min_packet::{DataPacket, CONTEXT_NONE};
 use min_store::Store;
 use zeroize::Zeroizing;
 
-/// Нода БЕЗ анти-спама (`enforce_stamps = false`) — валидная прод-конфигурация,
-/// а не тестовая лазейка: эти тесты про диспетчеризацию и replay, не про оплату
-/// входа. Сам `PKT-F10b` проверяется в `propagation_stamp.rs`.
+/// A node WITHOUT anti-spam (`enforce_stamps = false`) — a valid production configuration,
+/// not a test loophole: these tests are about dispatching and replay, not about payment for
+/// entry. `PKT-F10b` itself is checked in `propagation_stamp.rs`.
 fn no_stamp_gate() -> PropagationGate {
     PropagationGate::from_config(&PropagationConfig {
         enforce_stamps: false,
@@ -57,8 +57,8 @@ fn session() -> LinkSession {
 
 fn link_datapacket(plain: &[u8]) -> DataPacket {
     // WIRE-CRYPTO-2 S4: session role=Responder ⇒ peer (sender) dir = rx_dir =
-    // LINK_DIR_INITIATOR. seal_link заменяет Token+WireToken-обёртку; replay-id
-    // теперь = 24B AEAD-nonce (см. boot-replay тест ниже).
+    // LINK_DIR_INITIATOR. seal_link replaces the Token+WireToken wrapper; the replay-id
+    // is now the 24 B AEAD nonce (see the boot-replay test below).
     let encrypted = min_crypto::seal_link(&KEY, &LINK_ID, LinkRole::Responder.rx_dir(), 0, plain);
     DataPacket::new_for_link(LINK_ID, encrypted, CONTEXT_NONE)
 }
@@ -103,7 +103,7 @@ fn replay_of_same_packet_is_dropped_before_decrypt() {
     let q1 = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert_eq!(q1.len(), 1, "первый проход — envelope ingested opaque");
 
-    // Повтор: байт-идентичный DataPacket → тот же HMAC-tag → replay-drop ДО decrypt.
+    // Repeat: a byte-identical DataPacket → the same HMAC-tag → replay-drop BEFORE decrypt.
     handle_incoming_link_data(
         min_node::Clock::real(),
         &pkt,
@@ -119,10 +119,10 @@ fn replay_of_same_packet_is_dropped_before_decrypt() {
 
 #[test]
 fn legitimate_retransmit_with_fresh_iv_passes_both() {
-    // Sender re-build'ит envelope (рандомный eph-X25519 + IV) → разный
-    // envelope-byte → разный nonce_id + разный SHA-256(envelope) → оба
-    // проходят tracker И обе строки в propagation_queue (нода не имеет
-    // LXMF-уровневого transient_id — under SEC-3 by design).
+    // The sender rebuilds the envelope (random eph-X25519 + IV) → different
+    // envelope bytes → different nonce_id + different SHA-256(envelope) → both
+    // pass the tracker AND both rows land in propagation_queue (the node has no
+    // LXMF-level transient_id — under SEC-3 by design).
     let store = Store::open_in_memory().unwrap();
     let bob = PrivateIdentity::generate();
     let (envelope1, bob_dest) = envelope_for(&bob);
@@ -171,8 +171,8 @@ fn boot_replay_from_nonce_journal_blocks_captured_packet() {
     let (envelope, bob_dest) = envelope_for(&bob);
     let pkt = link_datapacket(&envelope);
 
-    // "Первый запуск": видим, записываем nonce в journal. S4: replay-id =
-    // 24B AEAD-nonce padded до 32B (mirror handle_incoming_link_data).
+    // "First run": we see it, we record the nonce in the journal. S4: replay-id =
+    // 24 B AEAD nonce padded to 32 B (mirror of handle_incoming_link_data).
     let nonce24 = link_nonce_of(&pkt.encrypted_token).expect("AEAD nonce");
     let mut nonce_id = [0u8; 32];
     nonce_id[..24].copy_from_slice(&nonce24);
@@ -180,7 +180,7 @@ fn boot_replay_from_nonce_journal_blocks_captured_packet() {
         .nonce_journal_append_batch(&[(nonce_id, 1000)])
         .unwrap();
 
-    // "Второй запуск": load_recent + populate → captured-replay блокается.
+    // "Second run": load_recent + populate → the captured replay is blocked.
     let recent = store
         .nonce_journal_load_recent(2000, 60 * 60 * 1000)
         .unwrap();
