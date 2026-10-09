@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! RNS `Buffer` — bz2 chunk-примитивы (RNS-Шаг S4a).
+//! RNS `Buffer` — bz2 chunk primitives (RNS step S4a).
 //!
 //! Reference: `python-rns/RNS/Buffer.py`:
-//! - `RawChannelWriter.write` (:243): `bz2.compress(__b[:n])` — libbz2 с
-//!   `compresslevel=9` (дефолт `bz2.compress`, проверено `inspect.
-//!   signature`). Чанк-алгоритм (`COMPRESSION_TRIES`-петля, `MAX_CHUNK_
-//!   LEN`-клемп) = S4b (carry).
+//! - `RawChannelWriter.write` (:243): `bz2.compress(__b[:n])` — libbz2 with
+//!   `compresslevel=9` (default `bz2.compress`, verified by `inspect.
+//!   signature`). The chunk algorithm (`COMPRESSION_TRIES` loop, `MAX_CHUNK_
+//!   LEN` clamp) = S4b (carry).
 //! - `StreamDataMessage.unpack` (:94-97): `BZ2Decompressor().decompress(
-//!   data, max_length=RawChannelWriter.MAX_CHUNK_LEN)`; затем
+//!   data, max_length=RawChannelWriter.MAX_CHUNK_LEN)`; then
 //!   `if not decompressor.eof: raise IOError("Decompressed buffer chunk
 //!   exceeds maximum legitimate size")` — decompression-bomb guard.
 //!
-//! **S4a-скоуп: ТОЛЬКО `compress_chunk`/`decompress_chunk` + bomb-guard.**
-//! Reassembly reader'а (`RawChannelReader`) и chunk-алгоритм writer'а =
-//! S4b/S4c. **Wire-фича** (bz2-байты едут поверх Channel) → byte-exact
-//! golden vs РЕАЛЬНОГО python-rns: `tests/interop/buffer_vectors.json`
-//! (проектный wire red-line).
+//! **S4a scope: ONLY `compress_chunk`/`decompress_chunk` + bomb guard.**
+//! The reader's reassembly (`RawChannelReader`) and the writer's chunk algorithm =
+//! S4b/S4c. **Wire feature** (bz2 bytes travel over the Channel) → byte-exact
+//! golden against the REAL python-rns: `tests/interop/buffer_vectors.json`
+//! (the project's wire red line).
 //!
 //! **Backend (verified `cargo tree`):** `bzip2`=0.6 → `libbz2-rs-sys`
-//! — **pure-Rust порт libbz2, НЕ C `bzip2-sys`**. Порт таргетит
-//! bit-parity с C libbz2; байт-идентичность с python-rns `bz2.
-//! compress` level-9 доказана ЭМПИРИЧЕСКИ golden-red-line (6/6 incl.
-//! empty-stream). Гарантия = «порт + golden-gate» (не «буквально та
-//! же C»); риск низкий, hardening-рычаг (version-pin + расширение
-//! golden-корпуса) — задача `RNS-C2-S4a-BZ2-PIN`. User-
-//! решение 2026-05-17: оставить pure-Rust (ноль C/NDK для Android).
+//! — **pure-Rust port of libbz2, NOT the C `bzip2-sys`**. The port targets
+//! bit-parity with C libbz2; byte-identity with python-rns `bz2.
+//! compress` level 9 is proven EMPIRICALLY by the golden red line (6/6 incl.
+//! empty stream). The guarantee = "port + golden gate" (not "literally the same
+//! C"); risk is low, the hardening lever (version pin + extending the
+//! golden corpus) is the task `RNS-C2-S4a-BZ2-PIN`. Our
+//! decision 2026-05-17: keep pure Rust (zero C/NDK for Android).
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -32,37 +32,37 @@ use std::io::{Read, Write};
 use min_packet::channel::StreamDataMessage;
 use thiserror::Error;
 
-/// `RawChannelWriter.MAX_CHUNK_LEN = 1024*16` (`Buffer.py:216`). Лимит
-/// разжатого чанка (decompression-bomb guard).
+/// `RawChannelWriter.MAX_CHUNK_LEN = 1024*16` (`Buffer.py:216`). The limit
+/// of a decompressed chunk (decompression-bomb guard).
 pub const MAX_CHUNK_LEN: usize = 1024 * 16;
 
 /// `RawChannelWriter.COMPRESSION_TRIES = 4` (`Buffer.py:217`).
 pub const COMPRESSION_TRIES: u32 = 4;
 
-/// Потолок нечитанных байт в [`RawChannelReader`]
-/// (`BUF-READER-BUFFER-UNBOUNDED`; у upstream'а нет).
+/// Ceiling on unread bytes in [`RawChannelReader`]
+/// (`BUF-READER-BUFFER-UNBOUNDED`; upstream has none).
 ///
-/// Пер-сообщенческий страж бомбы ([`MAX_CHUNK_LEN`]) ограничивает ОДИН
-/// чанк и ничего не говорит про их СУММУ: `_handle_message`
-/// (`Buffer.py:150-164`) в цикле делает `_buffer.extend(...)`, а
-/// back-pressure у python приходит из блокирующего `BufferedReader` на
-/// другом конце — механизма, которого у sans-io ядра нет по построению.
-/// Пир, который просто не читает, набивал этим память узла без предела.
+/// The per-message bomb guard ([`MAX_CHUNK_LEN`]) limits ONE
+/// chunk and says nothing about their SUM: `_handle_message`
+/// (`Buffer.py:150-164`) does `_buffer.extend(...)` in a loop, and
+/// python's back-pressure comes from a blocking `BufferedReader` on the
+/// other end — a mechanism the sans-io core does not have by construction.
+/// A peer that simply never reads used to fill the node's memory this way, without limit.
 ///
-/// 64 чанка потолка: writer нарезает поток по [`MAX_CHUNK_LEN`], так что
-/// это ровно 64 сообщения, которые читатель не забрал.
+/// 64 chunks of the ceiling: the writer slices the stream by [`MAX_CHUNK_LEN`], so
+/// this is exactly 64 messages the reader did not collect.
 pub const MAX_BUFFER_LEN: usize = MAX_CHUNK_LEN * 64;
 
 /// `StreamDataMessage.MAX_DATA_LEN` (`Buffer.py:57`) = `Link.MDU - OVERHEAD`.
-/// **Запинено из РЕАЛЬНОГО python-rns runtime** (`Link.MDU=431`,
-/// `OVERHEAD=2+6=8`, дефолтный `Reticulum.MTU=500` — совпадает с
-/// `min_packet::RNS_MTU`). КЛЮЧЕВОЕ: `RawChannelWriter.write`
-/// (`Buffer.py:245,255`) гейтит сжатие/обрезку по ЭТОЙ фикс.
-/// class-константе, НЕ по per-link `channel.mdu` (python НЕ
-/// пересчитывает `MAX_DATA_LEN` под линк) → chunking-решение
-/// детерминировано двумя константами (этой + [`MAX_CHUNK_LEN`]) ⇒
-/// byte-exact достижим. Не-выводимо из кода Min — anchor S4b
-/// (advisor #1: запинить до транскрипции).
+/// **Pinned from the REAL python-rns runtime** (`Link.MDU=431`,
+/// `OVERHEAD=2+6=8`, default `Reticulum.MTU=500` — matches
+/// `min_packet::RNS_MTU`). KEY: `RawChannelWriter.write`
+/// (`Buffer.py:245,255`) gates compression/truncation by THIS fixed
+/// class constant, NOT by the per-link `channel.mdu` (python does NOT
+/// recompute `MAX_DATA_LEN` per link) → the chunking decision
+/// is determined by two constants (this one + [`MAX_CHUNK_LEN`]) ⇒
+/// byte-exact is reachable. Not derivable from Min's code — anchor S4b
+/// (advisor #1: pin before transcription).
 pub const MAX_DATA_LEN: usize = 423;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -71,18 +71,18 @@ pub enum BufferError {
     Compress(String),
     #[error("bz2 decompress failed: {0}")]
     Decompress(String),
-    /// Зеркало `Buffer.py:97` `raise IOError("Decompressed buffer chunk
+    /// Mirror of `Buffer.py:97` `raise IOError("Decompressed buffer chunk
     /// exceeds maximum legitimate size")`.
     #[error("decompressed buffer chunk exceeds maximum legitimate size")]
     ChunkTooLarge,
-    /// `BUF-ACCEPTS-DATA-AFTER-EOF`: сообщение с данными пришло ПОСЛЕ
-    /// EOF-сентинела этого потока. У upstream'а такого отказа нет —
-    /// `_handle_message` дописывает в буфер и после `_eof`, то есть один
-    /// stream_id склеивает два потока (stream confusion).
+    /// `BUF-ACCEPTS-DATA-AFTER-EOF`: a message with data arrived AFTER
+    /// the EOF sentinel of this stream. Upstream has no such rejection —
+    /// `_handle_message` appends to the buffer even after `_eof`, so one
+    /// stream_id merges two streams (stream confusion).
     #[error("stream data received after EOF")]
     DataAfterEof,
-    /// `BUF-READER-BUFFER-UNBOUNDED`: непрочитанное превысило
-    /// [`MAX_BUFFER_LEN`]. Читатель не забирает байты, а писатель шлёт.
+    /// `BUF-READER-BUFFER-UNBOUNDED`: unread data exceeded
+    /// [`MAX_BUFFER_LEN`]. The reader does not take the bytes, and the writer sends.
     #[error("reader buffer overflow: {have} + {incoming} > {limit}")]
     BufferOverflow {
         have: usize,
@@ -91,10 +91,10 @@ pub enum BufferError {
     },
 }
 
-/// bz2-сжать чанк. Эквивалент `bz2.compress(data)` из `Buffer.py:243`
-/// (`compresslevel=9`). Backend `libbz2-rs-sys` (pure-Rust порт);
-/// байт-идентичность с python-rns C libbz2 level-9 — golden-locked
-/// (проектный red-line, эмпирически 6/6).
+/// bz2-compress a chunk. Equivalent of `bz2.compress(data)` from `Buffer.py:243`
+/// (`compresslevel=9`). Backend `libbz2-rs-sys` (pure-Rust port);
+/// byte-identity with python-rns C libbz2 level 9 — golden-locked
+/// (project red line, empirically 6/6).
 pub fn compress_chunk(data: &[u8]) -> Result<Vec<u8>, BufferError> {
     let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(9));
     enc.write_all(data)
@@ -103,29 +103,29 @@ pub fn compress_chunk(data: &[u8]) -> Result<Vec<u8>, BufferError> {
         .map_err(|e| BufferError::Compress(e.to_string()))
 }
 
-/// bz2-распаковать чанк с decompression-bomb guard'ом. Зеркало
-/// `StreamDataMessage.unpack` (`Buffer.py:94-97`): отдать ≤
-/// [`MAX_CHUNK_LEN`] байт; если поток продолжается за лимитом —
+/// bz2-decompress a chunk with the decompression-bomb guard. Mirror of
+/// `StreamDataMessage.unpack` (`Buffer.py:94-97`): return ≤
+/// [`MAX_CHUNK_LEN`] bytes; if the stream continues past the limit —
 /// [`BufferError::ChunkTooLarge`] (python `if not decompressor.eof`).
 ///
-/// Честная граница: python проверяет ровно `decompressor.eof`; мы
-/// отвергаем строго `> MAX_CHUNK_LEN` (легитимный writer всегда жмёт
-/// ≤ `MAX_CHUNK_LEN` входа → разжатый чанк ≤ лимита; security-намерение
-/// bomb-guard сохранено дословно).
+/// Honest boundary: python checks exactly `decompressor.eof`; we
+/// reject strictly `> MAX_CHUNK_LEN` (a legitimate writer always compresses
+/// ≤ `MAX_CHUNK_LEN` input → the decompressed chunk ≤ the limit; the security intent of the
+/// bomb guard is kept verbatim).
 pub fn decompress_chunk(data: &[u8]) -> Result<Vec<u8>, BufferError> {
     let mut dec = bzip2::read::BzDecoder::new(data);
     let mut out = vec![0u8; MAX_CHUNK_LEN];
     let mut filled = 0;
     while filled < MAX_CHUNK_LEN {
         match dec.read(&mut out[filled..]) {
-            Ok(0) => break, // stream EOF в пределах лимита — легитимно
+            Ok(0) => break, // stream EOF within the limit — legitimate
             Ok(n) => filled += n,
             Err(e) => return Err(BufferError::Decompress(e.to_string())),
         }
     }
     out.truncate(filled);
-    // python: `decompressor.eof` обязан быть True. Если поток ещё отдаёт
-    // байты сверх лимита → bomb-guard (`Buffer.py:97`).
+    // python: `decompressor.eof` must be True. If the stream still yields
+    // bytes beyond the limit → bomb guard (`Buffer.py:97`).
     let mut probe = [0u8; 1];
     match dec.read(&mut probe) {
         Ok(0) => Ok(out),
@@ -134,19 +134,19 @@ pub fn decompress_chunk(data: &[u8]) -> Result<Vec<u8>, BufferError> {
     }
 }
 
-/// `RawChannelWriter` — нарезка байт-потока в `StreamDataMessage`'ы
-/// (RNS-Шаг S4b). Sans-io: один [`write_chunk`](Self::write_chunk) =
-/// один `RawChannelWriter.write()` (`Buffer.py:231-266`) = ОДНО
-/// сообщение + сколько ВХОДНЫХ байт обработано (caller сдвигает вход
-/// и шлёт msg через `Channel::send`). `ChannelException(LINK_NOT_
-/// READY)` в python (`:263-266`, вернуть 0/повтор) = решение драйвера
-/// (`Channel::send`→`NotReady`) — здесь не моделируется.
+/// `RawChannelWriter` — slicing of a byte stream into `StreamDataMessage`s
+/// (RNS step S4b). Sans-io: one [`write_chunk`](Self::write_chunk) =
+/// one `RawChannelWriter.write()` (`Buffer.py:231-266`) = ONE
+/// message + how many INPUT bytes were processed (the caller advances the input
+/// and sends the msg via `Channel::send`). `ChannelException(LINK_NOT_
+/// READY)` in python (`:263-266`, return 0/retry) = the driver's decision
+/// (`Channel::send`→`NotReady`) — not modelled here.
 ///
-/// EOF в RNS — ВСЕГДА отдельное пустое сообщение (`close()` `:268-279`
-/// ставит `_eof=True` и зовёт `write(b"")`); во время data-записей
-/// `_eof=False`. → data-чанки всегда `eof=false`, [`finish`](Self::finish)
-/// эмитит пустой `eof=true`. `close()`-sleep по RTT = I/O
-/// драйвера (sans-io), чистая wire-часть = этот эмит.
+/// EOF in RNS is ALWAYS a separate empty message (`close()` `:268-279`
+/// sets `_eof=True` and calls `write(b"")`); during data writes
+/// `_eof=False`. → data chunks are always `eof=false`, [`finish`](Self::finish)
+/// emits an empty `eof=true`. The `close()` sleep for the RTT = I/O
+/// of the driver (sans-io); the pure wire part = this emit.
 #[derive(Debug, Clone)]
 pub struct RawChannelWriter {
     stream_id: u16,
@@ -157,13 +157,13 @@ impl RawChannelWriter {
         Self { stream_id }
     }
 
-    /// Один шаг записи. Дословный транскрипт `RawChannelWriter.write`
-    /// (`Buffer.py:231-261`): клемп до [`MAX_CHUNK_LEN`], петля
-    /// `COMPRESSION_TRIES` (comp_try ∈ {1,2,3}; сегмент = `chunk_len/
-    /// comp_try`, floor как python `int()`), приём сжатия iff
-    /// `len(compressed) < MAX_DATA_LEN && < segment_len`. Возврат:
-    /// `(сообщение, processed)` — `processed` = СКОЛЬКО ВХОДНЫХ байт
-    /// поглощено (на успехе сжатия = `segment_len`, НЕ `len(compressed)`).
+    /// One write step. Verbatim transcription of `RawChannelWriter.write`
+    /// (`Buffer.py:231-261`): clamp to [`MAX_CHUNK_LEN`], the
+    /// `COMPRESSION_TRIES` loop (comp_try ∈ {1,2,3}; segment = `chunk_len/
+    /// `comp_try`, floor like python `int()`), accept the compression iff
+    /// `len(compressed) < MAX_DATA_LEN && < segment_len`. Return:
+    /// `(message, processed)` — `processed` = HOW MANY INPUT bytes
+    /// were consumed (on successful compression = `segment_len`, NOT `len(compressed)`).
     pub fn write_chunk(&self, input: &[u8]) -> Result<(StreamDataMessage, usize), BufferError> {
         let mut chunk_len = input.len();
         let clamped: &[u8] = if chunk_len > MAX_CHUNK_LEN {
@@ -208,9 +208,9 @@ impl RawChannelWriter {
         ))
     }
 
-    /// EOF-сентинел: пустое сообщение `eof=true, compressed=false`
+    /// EOF sentinel: empty message `eof=true, compressed=false`
     /// (`close()`→`_eof=True; write(b"")` → `Buffer.py:278-279`;
-    /// `chunk_len=0` ⇒ петля пропущена, raw-ветка с пустым срезом).
+    /// `chunk_len=0` ⇒ loop skipped, raw branch with an empty slice).
     pub fn finish(&self) -> StreamDataMessage {
         StreamDataMessage {
             stream_id: self.stream_id,
@@ -221,23 +221,23 @@ impl RawChannelWriter {
     }
 }
 
-/// `RawChannelReader` — пере-сборка байт-потока из `StreamDataMessage`'ей
-/// (RNS-Шаг S4c). Sans-io: caller (драйвер) роутит декодированные S1-codec
-/// `StreamDataMessage` в [`on_message`](Self::on_message), затем тянет
-/// [`read`](Self::read). **НЕ wire-фича** (наружу байты не эмитятся;
-/// codec-байты залочены S1, bz2 — S4a, writer — S4b) → верификация =
-/// транскрибированные инварианты `Buffer.py:150-170` (поведенческий
-/// interop-паритет, честная граница как S2a/S2b).
+/// `RawChannelReader` — reassembly of a byte stream from `StreamDataMessage`s
+/// (RNS step S4c). Sans-io: the caller (driver) routes decoded S1-codec
+/// `StreamDataMessage` into [`on_message`](Self::on_message), then pulls
+/// [`read`](Self::read). **NOT a wire feature** (no bytes are emitted outward;
+/// codec bytes are locked by S1, bz2 — S4a, writer — S4b) → verification =
+/// transcribed invariants of `Buffer.py:150-170` (behavioural
+/// interop parity, honest boundary as S2a/S2b).
 ///
-/// **Min-слойка (не девиация):** python `StreamDataMessage.unpack`
-/// (`:94-97`) декомпрессит ИНЛАЙН при декоде, поэтому `_handle_message`
-/// видит уже plaintext. В Min S1-codec намеренно НЕ жмёт → reader
-/// декомпрессит сам при `compressed` ([`decompress_chunk`]) перед
-/// extend. Наблюдаемо идентично (буфер копит распакованные байты).
-/// python listener-нити → RORO (`on_message`→`Option<доступно>`),
-/// как `Channel::receive`→`Vec` в S2a. Регистрация system-msgtype в
+/// **Min layer (not a deviation):** python's `StreamDataMessage.unpack`
+/// (`:94-97`) decompresses INLINE on decode, so `_handle_message`
+/// sees plaintext already. In Min the S1 codec deliberately does NOT compress → the reader
+/// decompresses itself when `compressed` ([`decompress_chunk`]) before
+/// extend. Observably identical (the buffer accumulates decompressed bytes).
+/// python listener threads → RORO (`on_message`→`Option<available>`),
+/// like `Channel::receive`→`Vec` in S2a. Registration of the system msgtype in
 /// Channel-registry (`_register_message_type`, MSGTYPE≥0xF000) =
-/// концерн драйвера/S2 (S4c этого не делает).
+/// the driver's concern / S2 (S4c does not do this).
 #[derive(Debug)]
 pub struct RawChannelReader {
     stream_id: u16,
@@ -254,16 +254,16 @@ impl RawChannelReader {
         }
     }
 
-    /// Зеркало `_handle_message` (`Buffer.py:150-164`). Если сообщение
-    /// НАШЕ (`stream_id` совпал): декомпрессить при `compressed`,
-    /// `_buffer.extend(data)`, `eof |= message.eof`, вернуть
-    /// `Ok(Some(доступно_байт))`. Чужой stream → `Ok(None)` (python
-    /// `return False`; caller роутит дальше/игнор). Битый bz2 →
-    /// `Err` (python `unpack` кинул бы — мы не молча принимаем).
+    /// Mirror of `_handle_message` (`Buffer.py:150-164`). If the message is
+    /// OURS (`stream_id` matched): decompress when `compressed`,
+    /// `_buffer.extend(data)`, `eof |= message.eof`, return
+    /// `Ok(Some(available_bytes))`. A foreign stream → `Ok(None)` (python
+    /// `return False`; the caller routes further/ignores). Broken bz2 →
+    /// `Err` (python's `unpack` would have raised — we do not silently accept).
     ///
-    /// Два отказа, которых у upstream'а НЕТ:
-    /// [`DataAfterEof`](BufferError::DataAfterEof) и
-    /// [`BufferOverflow`](BufferError::BufferOverflow) — см. их доки.
+    /// Two rejections that upstream does NOT have:
+    /// [`DataAfterEof`](BufferError::DataAfterEof) and
+    /// [`BufferOverflow`](BufferError::BufferOverflow) — see their docs.
     pub fn on_message(
         &mut self,
         message: &StreamDataMessage,
@@ -271,10 +271,10 @@ impl RawChannelReader {
         if message.stream_id != self.stream_id {
             return Ok(None);
         }
-        // `BUF-ACCEPTS-DATA-AFTER-EOF`: до EOF-сентинела поток кончился.
-        // Проверка ДО декомпрессии — иначе отвергнутое сообщение всё равно
-        // оплачивалось бы разжатием (и bomb-guard'ом) за наш счёт.
-        // Повторный пустой сентинел безвреден и остаётся идемпотентным.
+        // `BUF-ACCEPTS-DATA-AFTER-EOF`: the stream ended before the EOF sentinel.
+        // The check runs BEFORE decompression — otherwise a rejected message would still
+        // be paid for by decompression (and the bomb guard) at our expense.
+        // A repeated empty sentinel is harmless and stays idempotent.
         if self.eof && !message.data.is_empty() {
             return Err(BufferError::DataAfterEof);
         }
@@ -283,9 +283,9 @@ impl RawChannelReader {
         } else {
             message.data.clone()
         };
-        // `BUF-READER-BUFFER-UNBOUNDED`: сумма чанков ограничена так же,
-        // как каждый по отдельности. Буфер НЕ мутируем до проверки —
-        // иначе отказ оставлял бы половину сообщения в потоке.
+        // `BUF-READER-BUFFER-UNBOUNDED`: the sum of chunks is bounded the same way
+        // as each one individually. The buffer is NOT mutated before the check —
+        // otherwise a rejection would leave half a message in the stream.
         if self.buffer.len() + chunk.len() > MAX_BUFFER_LEN {
             return Err(BufferError::BufferOverflow {
                 have: self.buffer.len(),
@@ -300,10 +300,10 @@ impl RawChannelReader {
         Ok(Some(self.buffer.len()))
     }
 
-    /// Зеркало `_read` (`Buffer.py:166-170`): отдать до `size` байт FIFO.
-    /// `None` = буфер пуст И не EOF (python заблокировался бы);
-    /// `Some(непустой)` = данные; `Some(пустой)` = EOF достигнут и всё
-    /// дренировано (python `return b"" if ... or self._eof`).
+    /// Mirror of `_read` (`Buffer.py:166-170`): return up to `size` bytes FIFO.
+    /// `None` = buffer empty AND not EOF (python would block);
+    /// `Some(non-empty)` = data; `Some(empty)` = EOF reached and everything
+    /// drained (python `return b"" if ... or self._eof`).
     pub fn read(&mut self, size: usize) -> Option<Vec<u8>> {
         let take = size.min(self.buffer.len());
         let result: Vec<u8> = self.buffer.drain(..take).collect();
@@ -314,22 +314,22 @@ impl RawChannelReader {
         }
     }
 
-    /// python `self._eof` — EOF-сентинел получен.
+    /// python `self._eof` — the EOF sentinel has been received.
     pub fn is_eof(&self) -> bool {
         self.eof
     }
 
-    /// Сколько байт сейчас доступно без блокировки.
+    /// How many bytes are available now without blocking.
     pub fn available(&self) -> usize {
         self.buffer.len()
     }
 }
 
-/// `RNS.Buffer` static factory (`Buffer.py:297-371`) — парити-
-/// конструкторы. python оборачивает в stdlib `BufferedReader/Writer`
-/// (io-буферизация) + регистрирует channel-handler; в sans-io Min
-/// буферизация уже внутри [`RawChannelReader`], handler-роутинг =
-/// драйвер → факторка тонкая (без спекулятивного io-слоя, YAGNI).
+/// `RNS.Buffer` static factory (`Buffer.py:297-371`) — parity
+/// constructors. python wraps in stdlib `BufferedReader/Writer`
+/// (I/O buffering) + registers the channel handler; in sans-io Min
+/// the buffering is already inside [`RawChannelReader`], and the handler routing =
+/// the driver → the factory is thin (no speculative I/O layer, YAGNI).
 pub struct Buffer;
 
 impl Buffer {
@@ -367,7 +367,7 @@ mod tests {
             b"a".to_vec(),
             b"hello reticulum ".repeat(8),
             (0u8..=255).cycle().take(4096).collect::<Vec<_>>(),
-            vec![0u8; 8192], // высоко сжимаемый
+            vec![0u8; 8192], // highly compressible
         ] {
             let c = compress_chunk(&plain).expect("compress");
             let back = decompress_chunk(&c).expect("decompress");
@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn empty_input_roundtrips() {
-        // python `bz2.compress(b"")` — валидный пустой bz2-поток.
+        // python `bz2.compress(b"")` — a valid empty bz2 stream.
         let c = compress_chunk(&[]).expect("compress empty");
         assert!(
             !c.is_empty(),
@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn decompression_bomb_rejected() {
-        // Чанк, разжимающийся в > MAX_CHUNK_LEN (нули жмутся экстремально).
+        // A chunk that decompresses to > MAX_CHUNK_LEN (zeros compress extremely).
         let bomb_plain = vec![0u8; MAX_CHUNK_LEN * 4];
         let bomb = compress_chunk(&bomb_plain).expect("compress bomb");
         assert!(
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn exactly_max_chunk_len_accepted() {
-        // Граница: разжатый ровно MAX_CHUNK_LEN — легитимен (не bomb).
+        // Boundary: decompressed exactly MAX_CHUNK_LEN — legitimate (not a bomb).
         let plain = vec![7u8; MAX_CHUNK_LEN];
         let c = compress_chunk(&plain).expect("compress");
         assert_eq!(decompress_chunk(&c).expect("decompress"), plain);
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn s4b_short_input_raw_no_compress() {
-        // chunk_len ≤ 32 ⇒ петля пропущена ⇒ raw, eof=false.
+        // chunk_len ≤ 32 ⇒ loop skipped ⇒ raw, eof=false.
         let w = RawChannelWriter::new(7);
         let (msg, processed) = w.write_chunk(b"hello").unwrap();
         assert_eq!(msg.stream_id, 7);
@@ -434,8 +434,8 @@ mod tests {
 
     #[test]
     fn s4b_incompressible_over_max_data_len_is_truncated_raw() {
-        // Несжимаемый (псевдо-случайный) > MAX_DATA_LEN ⇒ raw,
-        // обрезан до MAX_DATA_LEN, processed = MAX_DATA_LEN.
+        // Incompressible (pseudo-random) > MAX_DATA_LEN ⇒ raw,
+        // truncated to MAX_DATA_LEN, processed = MAX_DATA_LEN.
         let blob: Vec<u8> = (0..2000u32)
             .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
             .collect();
@@ -449,22 +449,22 @@ mod tests {
 
     #[test]
     fn s4b_highly_compressible_takes_compress_path() {
-        // Большой высоко-сжимаемый ⇒ comp_success, processed=segment_len,
-        // данные разжимаются обратно в поглощённый префикс.
+        // Large, highly compressible ⇒ comp_success, processed=segment_len,
+        // the data decompresses back into the consumed prefix.
         let plain = vec![0xABu8; 4096];
         let w = RawChannelWriter::new(42);
         let (msg, processed) = w.write_chunk(&plain).unwrap();
         assert!(msg.compressed, "однородный 4 КиБ обязан сжаться");
         assert!(!msg.eof);
         assert!(msg.data.len() < MAX_DATA_LEN && msg.data.len() < processed);
-        // comp_try=1 ⇒ segment = весь вход (4096 ≤ MAX_CHUNK_LEN).
+        // comp_try=1 ⇒ segment = the whole input (4096 ≤ MAX_CHUNK_LEN).
         assert_eq!(processed, 4096);
         assert_eq!(decompress_chunk(&msg.data).unwrap(), plain);
     }
 
     #[test]
     fn s4b_over_max_chunk_len_clamped() {
-        // Вход > MAX_CHUNK_LEN ⇒ рассматривается только первый MAX_CHUNK_LEN
+        // Input > MAX_CHUNK_LEN ⇒ only the first MAX_CHUNK_LEN is considered
         // (processed ≤ MAX_CHUNK_LEN).
         let plain = vec![0u8; MAX_CHUNK_LEN + 5000];
         let w = RawChannelWriter::new(3);
@@ -486,8 +486,8 @@ mod tests {
 
     #[test]
     fn s4b_stream_loop_reconstructs_original() {
-        // Драйв write_chunk в петле (как BufferedWriter) + per-message
-        // де-компрессия ⇒ исходный поток восстановлен байт-в-байт.
+        // Drive write_chunk in a loop (like BufferedWriter) + per-message
+        // decompression ⇒ the original stream is restored byte for byte.
         let original: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
         let w = RawChannelWriter::new(5);
         let mut cursor = 0usize;
@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn s4c_compressed_message_is_decompressed_into_buffer() {
-        // Min-слойка: reader сам декомпрессит при compressed.
+        // Min layer: the reader decompresses itself when compressed.
         let plain = vec![0xCDu8; 4096];
         let m = StreamDataMessage {
             stream_id: 1,
@@ -554,7 +554,7 @@ mod tests {
 
     #[test]
     fn s4c_read_blocks_then_eof_drains_empty() {
-        // python `_read`: пусто И не eof → None; eof → b"" (не None).
+        // python `_read`: empty AND not eof → None; eof → b"" (not None).
         let mut r = RawChannelReader::new(2);
         assert_eq!(r.read(16), None, "нет данных, не eof → would-block (None)");
         let eof = StreamDataMessage {
@@ -605,9 +605,9 @@ mod tests {
 
     #[test]
     fn s4c_writer_reader_full_roundtrip() {
-        // Сквозной поведенческий контракт Buffer: writer (S4b) →
-        // per-message → reader (S4c, decompress внутри) → исходник
-        // байт-в-байт. Это и есть user-facing инвариант file-transfer.
+        // End-to-end behavioural contract of Buffer: writer (S4b) →
+        // per-message → reader (S4c, decompress inside) → source
+        // byte for byte. This is the user-facing invariant of file transfer.
         let original: Vec<u8> = (0..60_000u32)
             .map(|i| ((i * 7 + i / 13) % 256) as u8)
             .collect();
@@ -626,9 +626,9 @@ mod tests {
 
     // ────────────── BUF-ACCEPTS-DATA-AFTER-EOF ──────────────────────
 
-    /// EOF-сентинел закрывает поток. До правки `_handle_message` дописывал
-    /// в тот же буфер и после него, то есть один `stream_id` склеивал два
-    /// потока, а читатель не мог отличить хвост первого от начала второго.
+    /// The EOF sentinel closes the stream. Before the fix, `_handle_message` appended
+    /// to the same buffer after it, so one `stream_id` merged two
+    /// streams, and the reader could not tell the tail of the first from the start of the second.
     #[test]
     fn s4c_data_after_eof_is_rejected() {
         let mut r = RawChannelReader::new(3);
@@ -642,13 +642,13 @@ mod tests {
         assert_eq!(r.on_message(&data(true, b"")).unwrap(), Some(5));
         assert!(r.is_eof(), "справка: сентинел действительно принят");
 
-        // Хвост после EOF — отказ, и буфер от него НЕ вырос.
+        // A tail after EOF — a rejection, and the buffer did NOT grow from it.
         assert_eq!(
             r.on_message(&data(false, b"second")),
             Err(BufferError::DataAfterEof)
         );
         assert_eq!(r.available(), 5, "отвергнутое не должно попасть в буфер");
-        // Сжатый хвост отвергается там же — до разжатия.
+        // A compressed tail is rejected there too — before decompression.
         let packed = compress_chunk(b"second").unwrap();
         assert_eq!(
             r.on_message(&StreamDataMessage {
@@ -659,18 +659,18 @@ mod tests {
             }),
             Err(BufferError::DataAfterEof)
         );
-        // Повторный ПУСТОЙ сентинел безвреден: сеть дублирует кадры.
+        // A repeated EMPTY sentinel is harmless: the network duplicates frames.
         assert_eq!(r.on_message(&data(true, b"")).unwrap(), Some(5));
         assert_eq!(r.read(usize::MAX), Some(b"first".to_vec()));
     }
 
     // ────────────── BUF-READER-BUFFER-UNBOUNDED ─────────────────────
 
-    /// ЗАМЕР: сколько нечитанного пир может положить в память узла. Сцена
-    /// одна — «читатель не читает»; различие рук только в потолке.
+    /// MEASUREMENT: how much unread data a peer can put into the node's memory. The scene
+    /// is one — "the reader does not read"; the difference between the arms is only the ceiling.
     #[test]
     fn s4c_reader_buffer_is_capped_between_messages() {
-        /// Сообщений в потоке — вчетверо больше, чем влезает в потолок.
+        /// Messages in the stream — four times more than fit into the ceiling.
         const FLOOD: usize = (MAX_BUFFER_LEN / MAX_CHUNK_LEN) * 4;
 
         let mut r = RawChannelReader::new(1);
@@ -690,7 +690,7 @@ mod tests {
             }
         }
         assert_eq!(accepted + refused, FLOOD, "справка: скормлено {FLOOD}");
-        // Контрфакт — тот же поток без потолка: upstream принял бы ВСЁ.
+        // Counterfactual — the same stream without the ceiling: upstream would have accepted ALL.
         assert_eq!(
             FLOOD * MAX_CHUNK_LEN,
             MAX_BUFFER_LEN * 4,
@@ -699,8 +699,8 @@ mod tests {
         assert_eq!(accepted, MAX_BUFFER_LEN / MAX_CHUNK_LEN);
         assert_eq!(r.available(), MAX_BUFFER_LEN, "ПОСЛЕ: ровно потолок");
 
-        // Потолок — back-pressure, а не смерть потока: читатель забрал
-        // байты, и место снова есть.
+        // The ceiling is back-pressure, not the death of the stream: the reader took
+        // the bytes, and there is room again.
         assert_eq!(r.read(MAX_CHUNK_LEN).map(|v| v.len()), Some(MAX_CHUNK_LEN));
         assert_eq!(r.on_message(&msg).unwrap(), Some(MAX_BUFFER_LEN));
     }
@@ -710,7 +710,7 @@ mod tests {
         let _rd = Buffer::create_reader(3);
         let _wr = Buffer::create_writer(8);
         let (rd, _wr2) = Buffer::create_bidirectional(1, 2);
-        // reader@1 игнорит сообщение для stream 2 (writer-сторона).
+        // reader@1 ignores the message for stream 2 (the writer side).
         let mut rd = rd;
         let m = StreamDataMessage {
             stream_id: 2,

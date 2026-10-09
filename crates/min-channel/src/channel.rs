@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Channel receive-машина (slice S2a). Транскрипт `python-rns/RNS/
-//! Channel.py` — номера строк в комментариях = реальный upstream-источник.
+//! Channel receive machine (slice S2a). Transcript of `python-rns/RNS/
+//! Channel.py` — the line numbers in comments are the real upstream source.
 //!
-//! Sans-io: `receive(raw)` — чистая функция состояния (no I/O, no async),
-//! возвращает доставленные in-order сообщения (RORO). Python зовёт
-//! callbacks из `_run_callbacks`; sans-io отдаёт `Vec` наверх — драйвер
-//! диспатчит. Wire-семантика (порядок/дедуп/drop) тождественна; нити и
-//! callback-инверсия убраны как Python-артефакт.
+//! Sans-io: `receive(raw)` — a pure state function (no I/O, no async),
+//! returns the delivered in-order messages (RORO). Python calls
+//! callbacks from `_run_callbacks`; sans-io returns a `Vec` upward — the driver
+//! dispatches. Wire semantics (order/dedup/drop) are identical; threads and the
+//! callback inversion are dropped as a Python artifact.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -20,78 +20,78 @@ use crate::outlet::{ChannelOutlet, MessageState, PacketId};
 pub const SEQ_MAX: u16 = 0xFFFF;
 /// `Channel.SEQ_MODULUS` (:279) = `SEQ_MAX + 1`. u32: 0x10000 > u16::MAX.
 pub const SEQ_MODULUS: u32 = 0x1_0000;
-/// `Channel.WINDOW_MAX_FAST` (:259) — потолок окна на быстром Link.
+/// `Channel.WINDOW_MAX_FAST` (:259) — window ceiling on a fast Link.
 pub const WINDOW_MAX_FAST: u16 = 48;
-/// `Channel.WINDOW_MAX` (:261) = `WINDOW_MAX_FAST` — глобальный максимум
-/// окна; в receive используется для guard-сегмента window-overflow (:428).
+/// `Channel.WINDOW_MAX` (:261) = `WINDOW_MAX_FAST` — the global window maximum;
+/// receive uses it for the guard segment of window overflow (:428).
 pub const WINDOW_MAX: u16 = WINDOW_MAX_FAST;
-/// `Channel.WINDOW` (:242) — стартовое окно (не-slow Link).
+/// `Channel.WINDOW` (:242) — starting window (not-slow Link).
 pub const WINDOW: u16 = 2;
 /// `Channel.WINDOW_MIN` (:245).
 pub const WINDOW_MIN: u16 = 2;
-/// `Channel.WINDOW_MAX_SLOW` (:251) — потолок окна на slow-Link,
-/// он же СТАРТОВЫЙ потолок для любого Link'а (:305).
+/// `Channel.WINDOW_MAX_SLOW` (:251) — window ceiling on a slow Link,
+/// also the STARTING ceiling for any Link (:305).
 pub const WINDOW_MAX_SLOW: u16 = 5;
-/// `Channel.WINDOW_MAX_MEDIUM` (:255) — потолок окна на среднем Link.
+/// `Channel.WINDOW_MAX_MEDIUM` (:255) — window ceiling on a medium Link.
 pub const WINDOW_MAX_MEDIUM: u16 = 12;
-/// `Channel.WINDOW_MIN_LIMIT_MEDIUM` (:247) — пол окна после подъёма
-/// потолка до [`WINDOW_MAX_MEDIUM`].
+/// `Channel.WINDOW_MIN_LIMIT_MEDIUM` (:247) — window floor after raising the
+/// ceiling to [`WINDOW_MAX_MEDIUM`].
 pub const WINDOW_MIN_LIMIT_MEDIUM: u16 = 5;
-/// `Channel.WINDOW_MIN_LIMIT_FAST` (:248) — пол окна после подъёма
-/// потолка до [`WINDOW_MAX_FAST`].
+/// `Channel.WINDOW_MIN_LIMIT_FAST` (:248) — window floor after raising the
+/// ceiling to [`WINDOW_MAX_FAST`].
 pub const WINDOW_MIN_LIMIT_FAST: u16 = 16;
-/// `Channel.FAST_RATE_THRESHOLD` (:265) — столько подряд доставок на
-/// быстром (соотв. среднем) RTT нужно, чтобы поднять потолок окна.
+/// `Channel.FAST_RATE_THRESHOLD` (:265) — this many consecutive deliveries on a
+/// fast (resp. medium) RTT are needed to raise the window ceiling.
 pub const FAST_RATE_THRESHOLD: u32 = 10;
 /// `Channel.WINDOW_FLEXIBILITY` (:276).
 pub const WINDOW_FLEXIBILITY: u16 = 4;
-/// `Channel.RTT_FAST` (:269) сек — ниже → копим `fast_rate_rounds`.
+/// `Channel.RTT_FAST` (:269) s — below → accumulate `fast_rate_rounds`.
 pub const RTT_FAST: f64 = 0.18;
-/// `Channel.RTT_MEDIUM` (:270) сек.
+/// `Channel.RTT_MEDIUM` (:270) s.
 pub const RTT_MEDIUM: f64 = 0.75;
-/// `Channel.RTT_SLOW` (:271) сек — выше → стартовое окно схлопывается в 1.
+/// `Channel.RTT_SLOW` (:271) s — above → the starting window collapses to 1.
 pub const RTT_SLOW: f64 = 1.45;
-/// `Channel._max_tries` (:294) — после стольких попыток срабатывает
-/// retry-exhausted политика.
+/// `Channel._max_tries` (:294) — after this many attempts the
+/// retry-exhausted policy fires.
 pub const MAX_TRIES: u32 = 5;
-/// Потолок RTT, сек (`CHAN-RTT-UNBOUNDED-TIMEOUT`; у upstream'а нет).
-/// RTT приезжает от Link'а, то есть снаружи, и в `f64` пролезают `inf`,
-/// `NaN`, отрицательное и `1e300`. Без зажима `1e300`/`1e19` доводят
-/// [`Channel::packet_timeout`] до паники `Duration::from_secs_f64`, а
-/// `NaN` тихо ломает RTT-тиринг: `NaN > RTT_FAST` = `false`, то есть
-/// «не измеренный» линк читается как БЫСТРЫЙ и поднимает потолок окна.
-/// Значение — верхняя граница правдоподобного mesh-RTT (>> [`RTT_SLOW`]).
+/// RTT ceiling, s (`CHAN-RTT-UNBOUNDED-TIMEOUT`; upstream has none).
+/// The RTT comes from the Link, that is from outside, and `inf`,
+/// `NaN`, negative and `1e300` get through an `f64`. Without clamping, `1e300`/`1e19` drive
+/// [`Channel::packet_timeout`] into a panic in `Duration::from_secs_f64`, and
+/// `NaN` silently breaks the RTT tiering: `NaN > RTT_FAST` = `false`, so
+/// an "unmeasured" link reads as FAST and raises the window ceiling.
+/// The value is the upper bound of a plausible mesh RTT (>> [`RTT_SLOW`]).
 pub const RTT_MAX: f64 = 30.0;
-/// Потолок одного retry-окна (`CHAN-RTT-UNBOUNDED-TIMEOUT`). Даже с
-/// зажатым [`RTT_MAX`] формула `_get_packet_timeout_time` растёт как
-/// `1.5^(tries-1) * rtt*2.5 * (len(tx_ring)+1.5)` и на полном окне
-/// ([`WINDOW_MAX`]) даёт часы — то есть envelope, который никогда не
-/// пере-отправится за жизнь сессии.
+/// Ceiling of one retry window (`CHAN-RTT-UNBOUNDED-TIMEOUT`). Even with
+/// [`RTT_MAX`] clamped, the formula `_get_packet_timeout_time` grows as
+/// `1.5^(tries-1) * rtt*2.5 * (len(tx_ring)+1.5)` and on a full window
+/// ([`WINDOW_MAX`]) gives hours — that is, an envelope that is never
+/// re-sent within the session's lifetime.
 pub const PACKET_TIMEOUT_MAX: Duration = Duration::from_secs(120);
-/// `Channel.mdu` (:622): `outlet.mdu - 6` (msgtype+seq+len заголовок
-/// Envelope), но не больше `0xFFFF`.
+/// `Channel.mdu` (:622): `outlet.mdu - 6` (msgtype+seq+len header of the
+/// Envelope), but no more than `0xFFFF`.
 const ENVELOPE_OVERHEAD: usize = 6;
 
 #[derive(Debug, Error)]
 pub enum ChannelError {
-    /// Envelope-codec (S1, `min-packet`) не распарсил кадр.
+    /// The Envelope codec (S1, `min-packet`) did not parse the frame.
     #[error("envelope decode: {0}")]
     EnvelopeDecode(#[from] min_packet::channel::ChannelCodecError),
-    /// `msgtype` не зарегистрирован. `Channel.py` ME_NOT_REGISTERED
-    /// (:184): весь `_receive` прерывается, пакет дропается (его
-    /// sequence НИКОГДА не доставится — может застопорить contiguous-
-    /// поток; это характеристика upstream RNS, воспроизведена точно).
+    /// `msgtype` is not registered. `Channel.py` ME_NOT_REGISTERED
+    /// (:184): the whole `_receive` is aborted, the packet is dropped (its
+    /// sequence will NEVER be delivered — it can stall the contiguous
+    /// stream; a property of upstream RNS, reproduced exactly).
     #[error("msgtype {0:#06x} not registered")]
     NotRegistered(u16),
-    /// Регистрация НЕ-системного типа с `MSGTYPE >= 0xF000`
+    /// Registering a NON-system type with `MSGTYPE >= 0xF000`
     /// (`Channel._register_message_type` :335-337).
     #[error("msgtype {0:#06x} is system-reserved (>= 0xF000)")]
     SystemReserved(u16),
-    /// `send()` при не-готовом окне. `Channel.py` ME_LINK_NOT_READY
-    /// (:591): окно заполнено outstanding-пакетами либо outlet не usable.
+    /// `send()` on a not-ready window. `Channel.py` ME_LINK_NOT_READY
+    /// (:591): the window is full of outstanding packets, or the outlet is not usable.
     #[error("channel not ready to send (window full or outlet unusable)")]
     NotReady,
-    /// Упакованное сообщение больше `Channel.mdu`. `Channel.py`
+    /// A packed message larger than `Channel.mdu`. `Channel.py`
     /// ME_TOO_BIG (:602).
     #[error("packed message {size} > channel mdu {mdu}")]
     TooBig { size: usize, mdu: usize },
@@ -99,10 +99,10 @@ pub enum ChannelError {
 
 type DecodeFn = fn(&[u8]) -> Result<Box<dyn ChannelMessage>, ChannelError>;
 
-/// Единственная точка чтения RTT из outlet'а (`CHAN-RTT-UNBOUNDED-TIMEOUT`):
-/// `NaN` → `0.0` (то же «RTT ещё не измерен», что у `:504`), остальное
-/// зажато в `[0.0, RTT_MAX]`. Всё, что считает по RTT — стартовое окно,
-/// retry-таймаут, тиринг потолка — обязано ходить сюда.
+/// The only point where RTT is read from the outlet (`CHAN-RTT-UNBOUNDED-TIMEOUT`):
+/// `NaN` → `0.0` (the same "RTT not measured yet" as at `:504`), the rest
+/// clamped to `[0.0, RTT_MAX]`. Everything that computes from the RTT — the starting window,
+/// the retry timeout, the ceiling tiering — must go through here.
 fn sanitize_rtt(raw: f64) -> f64 {
     if raw.is_nan() {
         return 0.0;
@@ -115,98 +115,98 @@ struct RxEntry {
     message: Box<dyn ChannelMessage>,
 }
 
-/// Запись tx_ring: отправленный, ещё не подтверждённый Envelope.
+/// tx_ring entry: a sent Envelope that is not yet acknowledged.
 struct TxEnvelope {
     packet_id: PacketId,
     tries: u32,
-    /// Дедлайн повтора (sans-io: вычислен от `now`, проверяется в `tick`,
-    /// НЕ sleep). `Channel.py` это `packet.receipt.timeout`.
+    /// Retry deadline (sans-io: computed from `now`, checked in `tick`,
+    /// NOT a sleep). `Channel.py` calls this `packet.receipt.timeout`.
     deadline: Instant,
 }
 
-/// Событие, которое `send`/`tick` отдают драйверу (sans-io: вместо
-/// python callback-нитей `_run_callbacks`/`receipt`-колбэков). Драйвер
-/// (S3 `node_loop`) реагирует: UI-статус, teardown Link и т.п.
+/// Event that `send`/`tick` hand to the driver (sans-io: instead of
+/// python callback threads `_run_callbacks`/`receipt` callbacks). The driver
+/// (S3 `node_loop`) reacts: UI status, Link teardown, etc.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelEvent {
-    /// Envelope повторно отправлен (`outlet.resend`), окно сжато.
+    /// Envelope re-sent (`outlet.resend`), window compressed.
     Retried(PacketId),
-    /// retry-бюджет исчерпан, политика = `FailMessageKeepLink`: это
-    /// сообщение признано недоставленным, Link жив.
+    /// retry budget exhausted, policy = `FailMessageKeepLink`: this
+    /// message is recognised as undelivered, the Link stays alive.
     DeliveryFailed(PacketId),
-    /// retry-бюджет исчерпан, политика = `TeardownLink` (python-паритет):
-    /// весь Link рвётся (`outlet.timed_out`), tx_ring очищен.
+    /// retry budget exhausted, policy = `TeardownLink` (python parity):
+    /// the whole Link is torn down (`outlet.timed_out`), tx_ring cleared.
     LinkTimedOut,
 }
 
-/// Политика при исчерпании retry-бюджета (`tries >= MAX_TRIES`) для
-/// одного envelope. Reference `Channel.py:551-555`: upstream
-/// БЕЗУСЛОВНО рвёт весь Link (`_shutdown` + `outlet.timed_out` →
+/// Policy on exhausting the retry budget (`tries >= MAX_TRIES`) for
+/// one envelope. Reference `Channel.py:551-555`: upstream
+/// UNCONDITIONALLY tears down the whole Link (`_shutdown` + `outlet.timed_out` →
 /// `link.teardown`).
 ///
-/// **Развилка с реальным влиянием на UX мессенджера** (выбор — за
-/// пользователем, не молча):
+/// **A fork with a real UX impact on the messenger** (the choice is up to
+/// the user, not silent):
 /// - [`TeardownLink`](RetryExhaustedAction::TeardownLink) = python-
-///   паритет. Одно недоставленное сообщение убивает ВЕСЬ Link → все
-///   in-flight сообщения падают, нужен новый handshake. Просто,
-///   RNS-совместимо, но «одно плохое сообщение рвёт сессию».
+///   parity. One undelivered message kills the WHOLE Link → all
+///   in-flight messages fail, a new handshake is needed. Simple,
+///   RNS-compatible, but "one bad message breaks the session".
 /// - [`FailMessageKeepLink`](RetryExhaustedAction::FailMessageKeepLink):
-///   `DeliveryFailed(id)`, дропнуть только этот envelope, Link жив,
-///   остальные сообщения продолжают. Лучше UX (Telegram-референс:
-///   красный «!» у сообщения, чат жив), но осознанная девиация от
-///   RNS-семантики (`docs/how-min-works.md` §8 «Deliberate deviations from Reticulum»).
+///   `DeliveryFailed(id)`, drop only this envelope, the Link stays alive,
+///   the other messages go on. Better UX (Telegram reference:
+///   a red "!" on the message, the chat stays alive), but a deliberate deviation from
+///   RNS semantics (`docs/how-min-works.md` §8 "Deliberate deviations from Reticulum").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryExhaustedAction {
     TeardownLink,
     FailMessageKeepLink,
 }
 
-/// RNS `Channel` поверх [`ChannelOutlet`]. S2a receive + S2b send/window/
-/// retry + S2c adaptive RTT-тиры окна (sans-io: `tick(now)` вместо
-/// watchdog-нити).
+/// RNS `Channel` on top of [`ChannelOutlet`]. S2a receive + S2b send/window/
+/// retry + S2c adaptive RTT window tiers (sans-io: `tick(now)` instead of the
+/// watchdog thread).
 pub struct Channel<O: ChannelOutlet> {
     outlet: O,
-    /// `_rx_ring` (:289) — отсортирован по sequence правилом
+    /// `_rx_ring` (:289) — sorted by sequence, by the rule
     /// `_emplace_envelope` (:388-409, wrap-aware).
     rx_ring: VecDeque<RxEntry>,
     /// `_next_rx_sequence` (:292).
     next_rx_sequence: u16,
-    /// `_message_factories` (:293): msgtype → конструктор.
+    /// `_message_factories` (:293): msgtype → constructor.
     factories: HashMap<u16, DecodeFn>,
-    /// `_tx_ring` (:288) — отправленные, не подтверждённые. tx-sequence
-    /// монотонна (++mod) → `_emplace_envelope` всегда append'ит
-    /// (`push_back`; ordered-insert вырождается).
+    /// `_tx_ring` (:288) — sent, unacknowledged. The tx sequence is
+    /// monotonic (++mod) → `_emplace_envelope` always appends
+    /// (`push_back`; the ordered insert degenerates).
     tx_ring: VecDeque<TxEnvelope>,
     /// `_next_sequence` (:291).
     next_sequence: u16,
     /// `window`/`window_min`/`window_max`/`window_flexibility`
-    /// (:298-307). `window_max` растёт до medium/fast по RTT-тирам
-    /// ([`Channel::note_delivery`]) и сжимается в retry (:568-571).
+    /// (:298-307). `window_max` grows to medium/fast by the RTT tiers
+    /// ([`Channel::note_delivery`]) and shrinks on retry (:568-571).
     window: u16,
     window_min: u16,
     window_max: u16,
     window_flexibility: u16,
-    /// Политика retry-exhausted (см. [`RetryExhaustedAction`]) — выбор
-    /// пользователя (UX-развилка), не молчаливый дефолт.
+    /// Retry-exhausted policy (see [`RetryExhaustedAction`]) — a choice of
+    /// the user (a UX fork), not a silent default.
     retry_policy: RetryExhaustedAction,
-    /// `fast_rate_rounds` (:295) — подряд идущие доставки на RTT ≤
-    /// [`RTT_FAST`]. Достигнув [`FAST_RATE_THRESHOLD`], поднимают потолок
-    /// окна до [`WINDOW_MAX_FAST`].
+    /// `fast_rate_rounds` (:295) — consecutive deliveries at an RTT ≤
+    /// [`RTT_FAST`]. On reaching [`FAST_RATE_THRESHOLD`] they raise the
+    /// window ceiling to [`WINDOW_MAX_FAST`].
     fast_rate_rounds: u32,
-    /// `medium_rate_rounds` (:296) — то же для RTT в
+    /// `medium_rate_rounds` (:296) — the same for an RTT in
     /// (`RTT_FAST`, [`RTT_MEDIUM`]] → [`WINDOW_MAX_MEDIUM`].
     medium_rate_rounds: u32,
 }
 
 impl<O: ChannelOutlet> Channel<O> {
-    /// `Channel.__init__` (:281, :298-307). Окно зависит от RTT outlet'а:
-    /// slow-Link (`rtt > RTT_SLOW`) → всё в 1; иначе стартовые
+    /// `Channel.__init__` (:281, :298-307). The window depends on the outlet's RTT:
+    /// slow Link (`rtt > RTT_SLOW`) → everything at 1; otherwise the starting
     /// WINDOW/WINDOW_MIN/WINDOW_MAX_SLOW/WINDOW_FLEXIBILITY.
-    /// retry-policy по умолчанию = `FailMessageKeepLink` (решение
-    /// пользователя 2026-05-17: messenger-UX, goal-референс Telegram —
-    /// **осознанная девиация от RNS** `TeardownLink`, который рвёт весь Link
-    /// из-за одного недоставленного сообщения; обоснование — `docs/how-min-works.md`
-    /// §8 «Deliberate deviations from Reticulum»); python-паритет доступен через
+    /// retry policy by default = `FailMessageKeepLink` (the decision
+    /// 2026-05-17: messenger UX, the Telegram reference goal —
+    /// **a deliberate deviation from RNS** `TeardownLink`, which tears down the whole Link
+    /// because of one undelivered message; rationale — `docs/how-min-works.md`
+    /// §8 "Deliberate deviations from Reticulum"); python parity is available through
     /// [`with_retry_policy`](Channel::with_retry_policy).
     pub fn new(outlet: O) -> Self {
         let slow = sanitize_rtt(outlet.rtt()) > RTT_SLOW;
@@ -232,16 +232,16 @@ impl<O: ChannelOutlet> Channel<O> {
         }
     }
 
-    /// Выбрать [`RetryExhaustedAction`] (UX-развилка — решение
-    /// пользователя). Builder-стиль.
+    /// Select a [`RetryExhaustedAction`] (the UX fork — the decision).
+    /// Builder style.
     pub fn with_retry_policy(mut self, policy: RetryExhaustedAction) -> Self {
         self.retry_policy = policy;
         self
     }
 
-    /// `self._outlet` (Buffer S4: `channel._outlet.link.rtt`). Также
-    /// снимает «поле не используется» в S2a-only сборке честно (а не
-    /// `#[allow(dead_code)]`): это документированный seam, не мусор.
+    /// `self._outlet` (Buffer S4: `channel._outlet.link.rtt`). Also
+    /// honestly removes "field unused" in an S2a-only build (rather than
+    /// `#[allow(dead_code)]`): this is a documented seam, not junk.
     pub fn outlet(&self) -> &O {
         &self.outlet
     }
@@ -250,13 +250,13 @@ impl<O: ChannelOutlet> Channel<O> {
         &mut self.outlet
     }
 
-    /// `register_message_type` (:317) — пользовательский тип.
+    /// `register_message_type` (:317) — a user type.
     pub fn register_message_type<T: RegisterableMessage>(&mut self) -> Result<(), ChannelError> {
         self.register_internal::<T>(false)
     }
 
     /// `_register_message_type(.., is_system_type=True)` (:327) —
-    /// системный тип (разрешён `MSGTYPE >= 0xF000`, напр.
+    /// system type (allowed `MSGTYPE >= 0xF000`, e.g.
     /// `StreamDataMessage` 0xFF00, Buffer S4).
     pub fn register_system_message_type<T: RegisterableMessage>(
         &mut self,
@@ -268,40 +268,40 @@ impl<O: ChannelOutlet> Channel<O> {
         &mut self,
         is_system: bool,
     ) -> Result<(), ChannelError> {
-        // :335-337 — единственная runtime-проверка; subclass и
-        // no-arg-конструируемость в Rust гарантирует система типов.
+        // :335-337 — the only runtime check; subclassing and
+        // no-arg constructibility are guaranteed by the type system in Rust.
         if T::MSGTYPE >= 0xF000 && !is_system {
             return Err(ChannelError::SystemReserved(T::MSGTYPE));
         }
-        // :344 — перерегистрация тихо перезаписывает (как python dict).
+        // :344 — re-registration silently overwrites (like a python dict).
         self.factories.insert(T::MSGTYPE, |raw| {
             T::decode(raw).map(|m| Box::new(m) as Box<dyn ChannelMessage>)
         });
         Ok(())
     }
 
-    /// `_receive(raw)` (:421-465). Возвращает доставленные in-order
-    /// сообщения (0..N). `Err` = пакет дропнут (severity-mapping:
+    /// `_receive(raw)` (:421-465). Returns the delivered in-order
+    /// messages (0..N). `Err` = packet dropped (severity mapping:
     /// `NotRegistered` — python LOG_ERROR; stale/dup —
-    /// LOG_EXTREME → здесь `Ok(vec![])`, не ошибка протокола).
+    /// LOG_EXTREME → here `Ok(vec![])`, not a protocol error).
     pub fn receive(&mut self, raw: &[u8]) -> Result<Vec<Box<dyn ChannelMessage>>, ChannelError> {
-        // Envelope.unpack (:180-186): decode + поиск конструктора.
+        // Envelope.unpack (:180-186): decode + constructor lookup.
         let env = min_packet::channel::Envelope::from_bytes(raw)?;
         let sequence = env.sequence;
 
-        // ДВУСТОРОННИЙ оконный страж. Upstream (:427-435) отбрасывает
-        // только «отставшие» sequence, а идущие ВПЕРЁД не ограничивает
-        // ничем: дедуп по `u16` даёт потолок 65 536 записей в `rx_ring`
-        // против объявленного [`WINDOW_MAX`], каждая с payload'ом
-        // произвольного размера (`CHAN-RX-RING-UNBOUNDED-FORWARD`).
-        // Оправдание в комментарии upstream'а («кольца крошечные, window
-        // <= 48») относится к ПЕРЕДАЮЩЕМУ окну — страж сторожил не ту пару.
+        // A TWO-SIDED window guard. Upstream (:427-435) discards
+        // only "lagging" sequences and does not bound the ones going FORWARD
+        // at all: dedup by `u16` gives a ceiling of 65,536 entries in `rx_ring`,
+        // against the declared [`WINDOW_MAX`], each with a payload
+        // of arbitrary size (`CHAN-RX-RING-UNBOUNDED-FORWARD`).
+        // The justification in the upstream comment ("the rings are tiny, window
+        // <= 48") refers to the SENDING window — the guard was watching the wrong pair.
         //
-        // Модульная дистанция вперёд эквивалентна upstream-условию на
-        // «отставшей» половине (включая легитимный wrap внутри окна:
-        // `next_rx=0xFFF0`, `seq=0x0002` даёт дистанцию 18) и вдобавок
-        // отсекает забежавшие; равенство проверено перебором всех 65 536
-        // sequence в `upstream_guard_is_a_subset_of_the_window_guard`.
+        // The modular forward distance is equivalent to the upstream condition on
+        // the "lagging" half (including the legitimate wrap inside the window:
+        // `next_rx=0xFFF0`, `seq=0x0002` gives a distance of 18) and additionally
+        // cuts off the runaway ones; the equality is checked by enumerating all 65,536
+        // sequences in `upstream_guard_is_a_subset_of_the_window_guard`.
         //
         // AUDIT-4: the guard runs before the payload is decoded (upstream
         // decodes first, :421-427), so a frame the window drops anyway costs
@@ -315,14 +315,14 @@ impl<O: ChannelOutlet> Channel<O> {
             .ok_or(ChannelError::NotRegistered(env.msgtype))?;
         let message = decode(&env.data)?;
 
-        // _emplace_envelope в rx_ring (:388-409): ordered insert + dedup.
+        // _emplace_envelope into rx_ring (:388-409): ordered insert + dedup.
         if !self.emplace(sequence, message) {
-            return Ok(vec![]); // is_new == False → дубликат, дроп (:439).
+            return Ok(vec![]); // is_new == False → duplicate, drop (:439).
         }
 
-        // Contiguous in-order extraction (:443-462). Эквивалент single-
-        // pass+nested-rescan: «слить максимальный непрерывный модульный
-        // префикс от next_rx_sequence». Кольца крошечные (window <= 48).
+        // Contiguous in-order extraction (:443-462). Equivalent to a single
+        // pass + nested rescan: "merge the maximal contiguous modular
+        // prefix from next_rx_sequence". The rings are tiny (window <= 48).
         let mut delivered: Vec<Box<dyn ChannelMessage>> = Vec::new();
         while let Some(idx) = self
             .rx_ring
@@ -338,27 +338,27 @@ impl<O: ChannelOutlet> Channel<O> {
         Ok(delivered)
     }
 
-    /// Дистанция от `next_rx` до `sequence` ВПЕРЁД по модулю
-    /// [`SEQ_MODULUS`] (`CHAN-RX-RING-UNBOUNDED-FORWARD`). `0` = ровно
-    /// ожидаемый, `WINDOW_MAX-1` = последний легитимный в окне.
+    /// Distance from `next_rx` to `sequence` FORWARD modulo
+    /// [`SEQ_MODULUS`] (`CHAN-RX-RING-UNBOUNDED-FORWARD`). `0` = exactly
+    /// the expected one, `WINDOW_MAX-1` = the last legitimate one in the window.
     fn forward_distance(next_rx: u16, sequence: u16) -> u16 {
         sequence.wrapping_sub(next_rx)
     }
 
-    /// `_emplace_envelope` (:388-409) для rx_ring. `true` = добавлено,
-    /// `false` = дубликат sequence. Поддерживает wrap-aware порядок.
+    /// `_emplace_envelope` (:388-409) for rx_ring. `true` = added,
+    /// `false` = duplicate sequence. Supports wrap-aware ordering.
     fn emplace(&mut self, sequence: u16, message: Box<dyn ChannelMessage>) -> bool {
         let nrs = self.next_rx_sequence as i32;
         let seq = sequence as i32;
-        // SEQ_MAX//2 = 32767 (целочисленное деление, как python `//`).
+        // SEQ_MAX//2 = 32767 (integer division, like python `//`).
         let half = (SEQ_MAX as i32) / 2;
         for (i, existing) in self.rx_ring.iter().enumerate() {
             if sequence == existing.sequence {
-                return false; // :394-396 дубликат.
+                return false; // :394-396 duplicate.
             }
-            // :398 — insert-before: seq < existing И НЕ (nrs - seq > half).
-            // `(nrs-seq) <= half` тождественно python `not (... > ...)`
-            // (clippy-clean форма; семантика wrap-aware та же).
+            // :398 — insert-before: seq < existing AND NOT (nrs - seq > half).
+            // `(nrs-seq) <= half` is identical to python `not (... > ...)`
+            // (the clippy-clean form; the wrap-aware semantics are the same).
             if sequence < existing.sequence && (nrs - seq) <= half {
                 self.rx_ring.insert(i, RxEntry { sequence, message });
                 return true;
@@ -368,38 +368,38 @@ impl<O: ChannelOutlet> Channel<O> {
         true
     }
 
-    /// `Channel.mdu` (:612-625): сколько байт доступно сообщению в одном
+    /// `Channel.mdu` (:612-625): how many bytes are available to a message in one
     /// send (`outlet.mdu - ENVELOPE_OVERHEAD`, cap `0xFFFF`).
     pub fn mdu(&self) -> usize {
         let mdu = self.outlet.mdu().saturating_sub(ENVELOPE_OVERHEAD);
         mdu.min(0xFFFF)
     }
 
-    /// `is_ready_to_send` (:467-486): outlet usable И outstanding
-    /// (= размер tx_ring; доставленные оттуда удалены `on_delivered`)
-    /// меньше окна.
+    /// `is_ready_to_send` (:467-486): outlet usable AND outstanding
+    /// (= the size of tx_ring; delivered ones are removed from there by `on_delivered`)
+    /// is below the window.
     pub fn is_ready_to_send(&self) -> bool {
         self.outlet.is_usable() && (self.tx_ring.len() as u16) < self.window
     }
 
     /// `_get_packet_timeout_time(tries)` (:545-547):
-    /// `1.5^(tries-1) * max(rtt*2.5, 0.025) * (len(tx_ring)+1.5)` сек.
+    /// `1.5^(tries-1) * max(rtt*2.5, 0.025) * (len(tx_ring)+1.5)` s.
     fn packet_timeout(&self, tries: u32) -> Duration {
         let base = (sanitize_rtt(self.outlet.rtt()) * 2.5).max(0.025);
         let secs = 1.5_f64.powi(tries as i32 - 1) * base * (self.tx_ring.len() as f64 + 1.5);
-        // `CHAN-RTT-UNBOUNDED-TIMEOUT`: `from_secs_f64` ПАНИКУЕТ на
-        // не-конечном/отрицательном, а на просто-большом даёт окно длиннее
-        // сессии. `try_` снимает панику независимо от того, уцелел ли
-        // [`sanitize_rtt`] выше по течению, `min` — вторую половину.
+        // `CHAN-RTT-UNBOUNDED-TIMEOUT`: `from_secs_f64` PANICS on a non-finite or
+        // negative value, and on a merely huge one gives a window longer than the
+        // session. `try_` removes the panic whether or not [`sanitize_rtt`] survived
+        // upstream; `min` covers the second half.
         Duration::try_from_secs_f64(secs)
             .unwrap_or(PACKET_TIMEOUT_MAX)
             .min(PACKET_TIMEOUT_MAX)
     }
 
-    /// `send(message)` (:581-610). **Осознанная девиация (не wire):**
-    /// python emplace'ит в tx_ring ДО size-check (:595→:601-602) →
-    /// при ME_TOO_BIG остаётся orphan-envelope. Мы проверяем размер
-    /// ДО мутации состояния — байты на проводе те же, без orphan.
+    /// `send(message)` (:581-610). **A deliberate deviation (not wire):**
+    /// python emplaces into tx_ring BEFORE the size check (:595→:601-602) →
+    /// on ME_TOO_BIG an orphan envelope stays behind. We check the size
+    /// BEFORE mutating the state — the bytes on the wire are the same, with no orphan.
     pub fn send(
         &mut self,
         message: &dyn ChannelMessage,
@@ -412,7 +412,7 @@ impl<O: ChannelOutlet> Channel<O> {
         let size = ENVELOPE_OVERHEAD + data.len();
         let outlet_mdu = self.outlet.mdu();
         if size > outlet_mdu {
-            // :601-602 ME_TOO_BIG (проверка против outlet.mdu, не
+            // :601-602 ME_TOO_BIG (checked against outlet.mdu, not
             // Channel.mdu — faithful).
             return Err(ChannelError::TooBig {
                 size,
@@ -428,11 +428,11 @@ impl<O: ChannelOutlet> Channel<O> {
         }
         .to_bytes();
         let packet_id = self.outlet.send(&raw);
-        // tx-sequence монотонна → append (:407, ordered-insert вырожд.).
+        // tx sequence is monotonic → append (:407, the ordered insert degenerates).
         self.tx_ring.push_back(TxEnvelope {
             packet_id,
-            tries: 1,      // :605 tries += 1 (с 0).
-            deadline: now, // перезапишем ниже (timeout от len с этим env).
+            tries: 1,      // :605 tries += 1 (from 0).
+            deadline: now, // overwritten below (timeout from len with this env).
         });
         let timeout = self.packet_timeout(1);
         self.tx_ring.back_mut().expect("just pushed").deadline = now + timeout;
@@ -440,39 +440,39 @@ impl<O: ChannelOutlet> Channel<O> {
     }
 
     /// `_packet_delivered`/`_packet_tx_op(op=true)` (:535-536, :488-528):
-    /// убрать envelope из tx_ring, окно растёт (`window < window_max`),
-    /// потолок окна подтягивается под скорость линка.
+    /// remove the envelope from tx_ring, the window grows (`window < window_max`),
+    /// the window ceiling is raised to match the link's speed.
     pub fn on_delivered(&mut self, packet_id: PacketId) {
         if let Some(idx) = self.tx_ring.iter().position(|e| e.packet_id == packet_id) {
             self.tx_ring.remove(idx);
             self.note_delivery();
         }
-        // не найдено → spurious (:533), игнор.
+        // not found → spurious (:533), ignore.
     }
 
-    /// Хвост `_packet_tx_op` после снятия envelope из ring'а (:498-527):
-    /// шаг окна вверх плюс RTT-тиринг ПОТОЛКА окна.
+    /// The tail of `_packet_tx_op` after the envelope is removed from the ring (:498-527):
+    /// a window step up plus the RTT tiering of the window CEILING.
     ///
-    /// `RNS-C2-S2c`/`PKT-F3`. До этого потолок выбирался ОДИН раз в
-    /// [`Channel::new`] (slow-ветка `1`, иначе [`WINDOW_MAX_SLOW`] = 5) и
-    /// дальше умел только опускаться в retry (:568-569) — то есть 5
-    /// in-flight против 48 у RNS, и подняться было нечему. `RTT_FAST`/
-    /// `fast_rate_rounds` при этом лежали неиспользованными.
+    /// `RNS-C2-S2c`/`PKT-F3`. Before this the ceiling was chosen ONCE in
+    /// [`Channel::new`] (slow branch `1`, otherwise [`WINDOW_MAX_SLOW`] = 5), and
+    /// after that it could only go down on retry (:568-569) — that is 5
+    /// in-flight against RNS's 48, and nothing to raise it with. `RTT_FAST`/
+    /// `fast_rate_rounds` lay unused in the meantime.
     ///
-    /// Тиринг взят у RNS дословно, включая две его несимметричности:
-    /// (1) `medium_rate_rounds` НЕ сбрасывается в быстрой ветке — только в
-    /// заведомо медленной (`rtt > RTT_MEDIUM`); (2) сравнение `== THRESHOLD`,
-    /// а не `>=`, поэтому подъём срабатывает ровно один раз на тир.
-    /// Одновременно с потолком поднимается и ПОЛ окна
-    /// (`WINDOW_MIN_LIMIT_*`) — иначе retry-сжатие (:563-564) тут же
-    /// съезжало бы обратно к 2 и тир не держался.
+    /// The tiering is taken from RNS verbatim, including its two asymmetries:
+    /// (1) `medium_rate_rounds` is NOT reset in the fast branch — only in the
+    /// clearly slow one (`rtt > RTT_MEDIUM`); (2) the comparison is `== THRESHOLD`,
+    /// not `>=`, so the raise fires exactly once per tier.
+    /// The window FLOOR (`WINDOW_MIN_LIMIT_*`) is raised together with the ceiling —
+    /// otherwise the retry shrink (:563-564) would slide straight back to 2 and the tier
+    /// would not hold.
     fn note_delivery(&mut self) {
         if self.window < self.window_max {
             self.window += 1; // :498-499.
         }
         let rtt = sanitize_rtt(self.outlet.rtt());
         if rtt == 0.0 {
-            return; // :504 — RTT ещё не измерен, тир не трогаем.
+            return; // :504 — RTT not measured yet, the tier is not touched.
         }
         if rtt > RTT_FAST {
             self.fast_rate_rounds = 0; // :506.
@@ -495,11 +495,11 @@ impl<O: ChannelOutlet> Channel<O> {
         }
     }
 
-    /// Sans-io watchdog: проверить дедлайны (вместо python receipt-
-    /// callback-нити, :549-579). Возвращает события драйверу.
+    /// Sans-io watchdog: check the deadlines (instead of the python receipt
+    /// callback thread, :549-579). Returns the events for the driver.
     pub fn tick(&mut self, now: Instant) -> Vec<ChannelEvent> {
         let mut events = Vec::new();
-        // Снимок просроченных id (immutable read до мутаций).
+        // Snapshot of the expired ids (an immutable read before the mutations).
         let expired: Vec<PacketId> = self
             .tx_ring
             .iter()
@@ -509,9 +509,9 @@ impl<O: ChannelOutlet> Channel<O> {
 
         for pid in expired {
             let Some(idx) = self.tx_ring.iter().position(|e| e.packet_id == pid) else {
-                continue; // уже убран (teardown/доставка) в этом тике.
+                continue; // already removed (teardown/delivery) in this tick.
             };
-            // :578 guard — outlet говорит «доставлен» → как доставка.
+            // :578 guard — the outlet says "delivered" → treat as a delivery.
             if self.outlet.packet_state(pid) == MessageState::Delivered {
                 self.tx_ring.remove(idx);
                 self.note_delivery();
@@ -519,19 +519,19 @@ impl<O: ChannelOutlet> Channel<O> {
             }
             let tries = self.tx_ring[idx].tries;
             if tries >= MAX_TRIES {
-                // :551-555 retry-бюджет исчерпан → политика-развилка.
+                // :551-555 retry budget exhausted → the policy fork.
                 match self.retry_policy {
                     RetryExhaustedAction::TeardownLink => {
                         // `_shutdown` (:553) → `_clear_rings` (:379-386)
-                        // чистит ОБА кольца. `CHAN-TEARDOWN-KEEPS-RX-RING`:
-                        // приёмное оставалось жить, унося в следующую
-                        // сессию и накопленные payload'ы, и дыру, на
-                        // которой стоял `next_rx_sequence`.
+                        // clears BOTH rings. `CHAN-TEARDOWN-KEEPS-RX-RING`:
+                        // the receive ring used to survive, carrying into the next
+                        // session both the accumulated payloads and the hole at
+                        // which `next_rx_sequence` stood.
                         self.tx_ring.clear();
                         self.rx_ring.clear();
                         self.outlet.timed_out(); // → link.teardown (:554).
                         events.push(ChannelEvent::LinkTimedOut);
-                        break; // Link мёртв — дальше не обрабатываем.
+                        break; // the Link is dead — do not process further.
                     }
                     RetryExhaustedAction::FailMessageKeepLink => {
                         self.tx_ring.remove(idx);
@@ -540,7 +540,7 @@ impl<O: ChannelOutlet> Channel<O> {
                     }
                 }
             }
-            // :557-576 retry: ++tries, resend, новый дедлайн, окно ↓.
+            // :557-576 retry: ++tries, resend, new deadline, window ↓.
             self.tx_ring[idx].tries += 1;
             self.outlet.resend(pid);
             let new_tries = self.tx_ring[idx].tries;
@@ -558,7 +558,7 @@ impl<O: ChannelOutlet> Channel<O> {
     }
 }
 
-/// Test-only интроспекция (как S2a-сеттер: тест-каркас, не prod-API).
+/// Test-only introspection (like the S2a setter: test scaffolding, not prod API).
 #[cfg(test)]
 impl<O: ChannelOutlet> Channel<O> {
     fn window(&self) -> u16 {
@@ -582,7 +582,7 @@ mod tests {
     use crate::outlet::{MessageState, PacketId};
     use core::any::Any;
 
-    /// Минимальный outlet — receive его не зовёт, нужен для `new`.
+    /// A minimal outlet — receive does not call it; it is needed for `new`.
     struct MockOutlet;
     impl ChannelOutlet for MockOutlet {
         fn send(&mut self, _raw: &[u8]) -> PacketId {
@@ -628,7 +628,7 @@ mod tests {
         }
     }
 
-    /// Системный тип (MSGTYPE >= 0xF000) — для теста гейта.
+    /// A system type (MSGTYPE >= 0xF000) — for the gate test.
     #[derive(Debug)]
     struct SysMsg;
     impl ChannelMessage for SysMsg {
@@ -734,9 +734,9 @@ mod tests {
     #[test]
     fn out_of_order_buffers_then_flushes_contiguous() {
         let mut c = ch();
-        // seq 1 раньше seq 0 — буферизуется, ничего не доставлено.
+        // seq 1 before seq 0 — buffered, nothing delivered.
         assert!(payloads(c.receive(&frame(1, b"b")).unwrap()).is_empty());
-        // приходит 0 — доставляется [0,1] одним contiguous-сливом.
+        // seq 0 arrives — [0,1] is delivered in one contiguous merge.
         assert_eq!(
             payloads(c.receive(&frame(0, b"a")).unwrap()),
             vec![b"a".to_vec(), b"b".to_vec()]
@@ -752,7 +752,7 @@ mod tests {
         );
         assert!(payloads(c.receive(&frame(2, b"2")).unwrap()).is_empty());
         assert!(payloads(c.receive(&frame(3, b"3")).unwrap()).is_empty());
-        // дыра seq=1 закрыта → слив [1,2,3].
+        // the seq=1 hole is closed → merge [1,2,3].
         assert_eq!(
             payloads(c.receive(&frame(1, b"1")).unwrap()),
             vec![b"1".to_vec(), b"2".to_vec(), b"3".to_vec()]
@@ -766,9 +766,9 @@ mod tests {
             payloads(c.receive(&frame(0, b"x")).unwrap()),
             vec![b"x".to_vec()]
         );
-        // повтор seq=0 → is_new False → drop (пусто, не ошибка).
+        // a repeat of seq=0 → is_new False → drop (empty, not an error).
         assert!(c.receive(&frame(0, b"x-dup")).unwrap().is_empty());
-        // буферизованный дубликат тоже: 2 пришёл, повтор 2 — drop.
+        // a buffered duplicate too: 2 arrived, the repeat of 2 → drop.
         assert!(c.receive(&frame(2, b"2")).unwrap().is_empty());
         assert!(c.receive(&frame(2, b"2-dup")).unwrap().is_empty());
     }
@@ -776,13 +776,13 @@ mod tests {
     #[test]
     fn stale_sequence_no_wrap_dropped() {
         let mut c = ch();
-        // Продвигаем next_rx_sequence до 5.
+        // Advance next_rx_sequence to 5.
         for s in 0..5 {
             c.receive(&frame(s, b"x")).unwrap();
         }
         // seq=2 < 5; window_overflow=(5+48)%65536=53 >= 5 → else → drop.
         assert!(c.receive(&frame(2, b"stale")).unwrap().is_empty());
-        // следующий ожидаемый (5) всё ещё доставляется нормально.
+        // the next expected one (5) is still delivered normally.
         assert_eq!(
             payloads(c.receive(&frame(5, b"ok")).unwrap()),
             vec![b"ok".to_vec()]
@@ -792,7 +792,7 @@ mod tests {
     #[test]
     fn emplace_orders_arbitrary_arrival() {
         let mut c = ch();
-        // приход 3,1,2,0 — финальная доставка строго [0,1,2,3].
+        // arrivals 3,1,2,0 — the final delivery is strictly [0,1,2,3].
         assert!(c.receive(&frame(3, b"3")).unwrap().is_empty());
         assert!(c.receive(&frame(1, b"1")).unwrap().is_empty());
         assert!(c.receive(&frame(2, b"2")).unwrap().is_empty());
@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn unregistered_msgtype_is_error_and_dropped() {
-        let mut c = Channel::new(MockOutlet); // без register
+        let mut c = Channel::new(MockOutlet); // without register
         let err = c.receive(&frame(0, b"x")).unwrap_err();
         assert!(matches!(err, ChannelError::NotRegistered(0x0042)));
     }
@@ -812,31 +812,31 @@ mod tests {
     #[test]
     fn system_reserved_msgtype_gate() {
         let mut c = Channel::new(MockOutlet);
-        // не-системная регистрация >= 0xF000 → SystemReserved.
+        // non-system registration >= 0xF000 → SystemReserved.
         assert!(matches!(
             c.register_message_type::<SysMsg>().unwrap_err(),
             ChannelError::SystemReserved(0xFF00)
         ));
-        // системная регистрация того же типа — ок.
+        // a system registration of the same type — ok.
         assert!(c.register_system_message_type::<SysMsg>().is_ok());
     }
 
     #[test]
     fn wrap_around_contiguous_across_zero() {
         let mut c = ch();
-        // Доводим next_rx_sequence до 0xFFFF, доставляя 0..=0xFFFE будет
-        // 65535 итераций — дорого, но детерминированно и проверяет
-        // именно wrap (SEQ_MODULUS). Делаем компактно через loop.
+        // Bring next_rx_sequence up to 0xFFFF; delivering 0..=0xFFFE would take
+        // 65535 iterations — expensive, but deterministic, and it checks
+        // exactly the wrap (SEQ_MODULUS). Done compactly via a loop.
         for s in 0..=0xFFFEu16 {
             c.receive(&frame(s, b"x")).unwrap();
         }
-        // next_rx_sequence сейчас 0xFFFF. Принять 0xFFFF → доставка,
-        // next wrap-ает в 0.
+        // next_rx_sequence is now 0xFFFF. Accepting 0xFFFF → delivery,
+        // next wraps to 0.
         assert_eq!(
             payloads(c.receive(&frame(0xFFFF, b"max")).unwrap()),
             vec![b"max".to_vec()]
         );
-        // seq=0 теперь «следующий» (wrap), не stale → доставляется.
+        // seq=0 is now the "next" one (wrap), not stale → delivered.
         assert_eq!(
             payloads(c.receive(&frame(0, b"wrap0")).unwrap()),
             vec![b"wrap0".to_vec()]
@@ -851,8 +851,8 @@ mod tests {
 
     use std::time::{Duration, Instant};
 
-    /// Outlet с уникальными PacketId, записью resend/timed_out/raw и
-    /// форсируемым packet_state (для :578-guard теста).
+    /// An outlet with unique PacketIds, recording resend/timed_out/raw, and
+    /// a forceable packet_state (for the :578-guard test).
     struct SeqOutlet {
         next: u64,
         rtt: f64,
@@ -913,7 +913,7 @@ mod tests {
         }
     }
 
-    /// Принудительно «просрочить» всё: now далеко в будущем.
+    /// Deliberately "expire" everything: now is far in the future.
     fn far(t0: Instant, n: u64) -> Instant {
         t0 + Duration::from_secs(1_000_000 * (n + 1))
     }
@@ -925,7 +925,7 @@ mod tests {
         let a = c.send(&msg(b"a"), t0).unwrap();
         let b = c.send(&msg(b"b"), t0).unwrap();
         assert_ne!(a, b);
-        // sequence закодирован в Envelope: raw[2..4] BE.
+        // the sequence is encoded in the Envelope: raw[2..4] BE.
         let s0 = u16::from_be_bytes([c.outlet().sent_raw[0][2], c.outlet().sent_raw[0][3]]);
         let s1 = u16::from_be_bytes([c.outlet().sent_raw[1][2], c.outlet().sent_raw[1][3]]);
         assert_eq!((s0, s1), (0, 1));
@@ -950,10 +950,10 @@ mod tests {
         let a = c.send(&msg(b"1"), t0).unwrap();
         c.send(&msg(b"2"), t0).unwrap(); // ring full (window=2).
         assert!(c.send(&msg(b"3"), t0).is_err());
-        c.on_delivered(a); // -1 из ring, window 2→3.
+        c.on_delivered(a); // −1 from the ring, window 2→3.
         assert_eq!(c.window(), 3);
         assert_eq!(c.tx_len(), 1);
-        c.send(&msg(b"3"), t0).unwrap(); // снова есть место.
+        c.send(&msg(b"3"), t0).unwrap(); // there is room again.
     }
 
     #[test]
@@ -964,8 +964,8 @@ mod tests {
         let t0 = Instant::now();
         let err = c.send(&msg(&[0u8; 100]), t0).unwrap_err();
         assert!(matches!(err, ChannelError::TooBig { size: 106, mdu: 20 }));
-        // Осознанная девиация: НЕ сожжён sequence и нет orphan —
-        // следующий валидный send имеет sequence 0.
+        // A deliberate deviation: the sequence is NOT burned and there is no orphan —
+        // the next valid send has sequence 0.
         c.send(&msg(b"ok"), t0).unwrap();
         let s = u16::from_be_bytes([c.outlet().sent_raw[0][2], c.outlet().sent_raw[0][3]]);
         assert_eq!(s, 0);
@@ -975,7 +975,7 @@ mod tests {
     #[test]
     fn s2b_slow_link_window_is_one() {
         let mut o = SeqOutlet::new();
-        o.rtt = 2.0; // > RTT_SLOW (1.45) → окно схлопывается в 1.
+        o.rtt = 2.0; // > RTT_SLOW (1.45) → the window collapses to 1.
         let mut c = Channel::new(o);
         let t0 = Instant::now();
         c.send(&msg(b"1"), t0).unwrap();
@@ -991,7 +991,7 @@ mod tests {
         let mut c = Channel::new(SeqOutlet::new());
         let t0 = Instant::now();
         c.send(&msg(b"x"), t0).unwrap();
-        assert!(c.tick(t0).is_empty()); // дедлайн в будущем.
+        assert!(c.tick(t0).is_empty()); // the deadline is in the future.
         assert!(c.outlet().resent.is_empty());
     }
 
@@ -1003,36 +1003,36 @@ mod tests {
         let b = c.send(&msg(b"b"), t0).unwrap();
         c.on_delivered(a); // window 2→3, ring=[b].
         assert_eq!(c.window(), 3);
-        let ev = c.tick(far(t0, 0)); // b просрочен → retry.
+        let ev = c.tick(far(t0, 0)); // b has expired → retry.
         assert_eq!(ev, vec![ChannelEvent::Retried(b)]);
         assert_eq!(c.outlet().resent, vec![b]);
         assert_eq!(c.window(), 2); // 3>window_min(2) → ↓.
-        assert_eq!(c.window_max(), 5); // 5 > 2+4 не выполнено → без ↓.
-        assert_eq!(c.tx_len(), 1); // b остался (retried, не удалён).
+        assert_eq!(c.window_max(), 5); // 5 > 2+4 does not hold → no ↓.
+        assert_eq!(c.tx_len(), 1); // b remained (retried, not removed).
     }
 
     #[test]
     fn s2b_tick_treats_outlet_delivered_as_delivery() {
-        // :578 guard — outlet рапортует Delivered к тику дедлайна.
+        // :578 guard — the outlet reports Delivered by the deadline tick.
         let mut c = Channel::new(SeqOutlet::new());
         let t0 = Instant::now();
         let a = c.send(&msg(b"a"), t0).unwrap();
         c.outlet_mut().forced = Some((a, MessageState::Delivered));
         let ev = c.tick(far(t0, 0));
-        assert!(ev.is_empty()); // как доставка — без события (python silent).
+        assert!(ev.is_empty()); // like a delivery — no event (python silent).
         assert_eq!(c.tx_len(), 0);
-        assert_eq!(c.window(), 3); // выросло как on_delivered.
-        assert!(c.outlet().resent.is_empty()); // НЕ переотправлен.
+        assert_eq!(c.window(), 3); // grew like on_delivered.
+        assert!(c.outlet().resent.is_empty()); // NOT re-sent.
     }
 
-    /// Прогнать envelope до исчерпания retry-бюджета (tries → MAX_TRIES).
+    /// Run an envelope until the retry budget is exhausted (tries → MAX_TRIES).
     fn drive_to_exhaustion(c: &mut Channel<SeqOutlet>, t0: Instant) -> Vec<ChannelEvent> {
-        // send: tries=1. Нужно MAX_TRIES-1 retry'ев, затем тик-исчерпание.
+        // send: tries=1. We need MAX_TRIES-1 retries, then the exhaustion tick.
         for i in 0..(MAX_TRIES - 1) {
             let ev = c.tick(far(t0, i as u64));
             assert!(matches!(ev.as_slice(), [ChannelEvent::Retried(_)]));
         }
-        c.tick(far(t0, MAX_TRIES as u64)) // tries >= MAX_TRIES → политика.
+        c.tick(far(t0, MAX_TRIES as u64)) // tries >= MAX_TRIES → the policy.
     }
 
     #[test]
@@ -1043,7 +1043,7 @@ mod tests {
         c.send(&msg(b"a"), t0).unwrap();
         let ev = drive_to_exhaustion(&mut c, t0);
         assert_eq!(ev, vec![ChannelEvent::LinkTimedOut]);
-        assert_eq!(c.tx_len(), 0); // _shutdown очистил ring.
+        assert_eq!(c.tx_len(), 0); // _shutdown cleared the ring.
         assert!(c.outlet().timed_out); // → link.teardown.
     }
 
@@ -1055,16 +1055,16 @@ mod tests {
         let a = c.send(&msg(b"a"), t0).unwrap();
         let ev = drive_to_exhaustion(&mut c, t0);
         assert_eq!(ev, vec![ChannelEvent::DeliveryFailed(a)]);
-        assert_eq!(c.tx_len(), 0); // только этот envelope убран.
-        assert!(!c.outlet().timed_out); // Link ЖИВ.
-        assert!(c.is_ready_to_send()); // можно слать дальше.
+        assert_eq!(c.tx_len(), 0); // only this envelope removed.
+        assert!(!c.outlet().timed_out); // the Link is ALIVE.
+        assert!(c.is_ready_to_send()); // can keep sending.
     }
 
-    // ───────────────────── S2c: adaptive RTT-тиры окна ────────────────
+    // ───────────────────── S2c: adaptive RTT tiers of the window ────────────────
 
-    /// Прогнать `n` доставок подряд и вернуть `(window, window_max,
-    /// window_min)`. Одна доставка = один send + один `on_delivered`, то
-    /// есть ровно один `_packet_tx_op(op=true)` у RNS.
+    /// Run `n` deliveries in a row and return `(window, window_max,
+    /// window_min)`. One delivery = one send + one `on_delivered`, which
+    /// is exactly one `_packet_tx_op(op=true)` in RNS.
     fn drive_deliveries(rtt: f64, n: u32) -> (u16, u16, u16) {
         let mut o = SeqOutlet::new();
         o.rtt = rtt;
@@ -1077,13 +1077,13 @@ mod tests {
         (c.window(), c.window_max(), c.window_min)
     }
 
-    /// `PKT-F3`: на быстром линке потолок обязан подняться до
-    /// [`WINDOW_MAX_FAST`] — до этого он навсегда застревал на
-    /// [`WINDOW_MAX_SLOW`] (5 in-flight против 48 у RNS).
+    /// `PKT-F3`: on a fast link the ceiling must rise to
+    /// [`WINDOW_MAX_FAST`] — until then it was stuck forever at
+    /// [`WINDOW_MAX_SLOW`] (5 in-flight against RNS's 48).
     ///
-    /// Пин на МОМЕНТ подъёма, а не только на факт: RNS сравнивает
-    /// `== FAST_RATE_THRESHOLD`, поэтому тир включается ровно на 10-й
-    /// доставке. `>=` дало бы тот же финал и спрятало бы расхождение.
+    /// Pin at the MOMENT of the raise, not only the fact: RNS compares
+    /// `== FAST_RATE_THRESHOLD`, so the tier turns on exactly at the 10th
+    /// delivery. `>=` would give the same end and hide the discrepancy.
     #[test]
     fn s2c_fast_rtt_raises_the_ceiling_at_the_threshold() {
         let before = FAST_RATE_THRESHOLD - 1;
@@ -1099,7 +1099,7 @@ mod tests {
         assert_eq!(min_at, WINDOW_MIN_LIMIT_FAST, "пол окна поднимается с ним");
     }
 
-    /// `PKT-F3`: средний RTT даёт средний тир, а не быстрый.
+    /// `PKT-F3`: a medium RTT gives the medium tier, not the fast one.
     #[test]
     fn s2c_medium_rtt_raises_only_to_medium() {
         let rtt = (RTT_FAST + RTT_MEDIUM) / 2.0;
@@ -1108,12 +1108,12 @@ mod tests {
         assert_eq!(min, WINDOW_MIN_LIMIT_MEDIUM);
     }
 
-    /// `PKT-F3`, вторая половина: предохранитель не снят. Медленный (но не
-    /// slow-Link) RTT не поднимает потолок НИКОГДА, сколько доставок ни
-    /// прогони — иначе «подъём окна» превратился бы в безусловный подъём.
+    /// `PKT-F3`, the second half: the safety catch is not released. A slow (but not
+    /// slow-Link) RTT NEVER raises the ceiling, however many deliveries you
+    /// run — otherwise "raising the window" would become an unconditional raise.
     #[test]
     fn s2c_slow_rtt_never_raises_the_ceiling() {
-        let rtt = (RTT_MEDIUM + RTT_SLOW) / 2.0; // > RTT_MEDIUM, но < RTT_SLOW
+        let rtt = (RTT_MEDIUM + RTT_SLOW) / 2.0; // > RTT_MEDIUM, but < RTT_SLOW
         let (_, max, min) = drive_deliveries(rtt, FAST_RATE_THRESHOLD * 5);
         assert_eq!(
             max, WINDOW_MAX_SLOW,
@@ -1122,27 +1122,27 @@ mod tests {
         assert_eq!(min, WINDOW_MIN);
     }
 
-    /// `PKT-F3`: тир держится только пока линк быстр. Одна доставка на
-    /// медленном RTT обнуляет `fast_rate_rounds`, и порог приходится
-    /// набирать заново.
+    /// `PKT-F3`: the tier holds only while the link is fast. One delivery at a
+    /// slow RTT zeroes `fast_rate_rounds`, and the threshold has to be
+    /// built up again.
     #[test]
     fn s2c_a_slow_delivery_resets_the_fast_streak() {
         let mut o = SeqOutlet::new();
         o.rtt = 0.05;
         let mut c = Channel::new(o);
         let t0 = Instant::now();
-        // Почти набрали порог...
+        // Almost reached the threshold...
         for _ in 0..(FAST_RATE_THRESHOLD - 1) {
             let id = c.send(&msg(b"x"), t0).unwrap();
             c.on_delivered(id);
         }
-        // ...одна медленная доставка сбрасывает серию.
+        // ...one slow delivery resets the series.
         c.outlet_mut().rtt = 1.0;
         let id = c.send(&msg(b"x"), t0).unwrap();
         c.on_delivered(id);
         assert_eq!(c.window_max(), WINDOW_MAX_SLOW, "серия обязана сброситься");
 
-        // Обратно на быстрый: порог набирается с нуля, не «доклёвывается».
+        // Back to fast: the threshold builds from zero, not "topped up".
         c.outlet_mut().rtt = 0.05;
         for _ in 0..(FAST_RATE_THRESHOLD - 1) {
             let id = c.send(&msg(b"x"), t0).unwrap();
@@ -1154,19 +1154,19 @@ mod tests {
         assert_eq!(c.window_max(), WINDOW_MAX_FAST);
     }
 
-    /// `PKT-F3` ЗАМЕР (не «тесты зелёные»): сколько сообщений держится в
-    /// полёте одновременно и за сколько раундов сливается очередь.
+    /// `PKT-F3` MEASUREMENT (not "tests are green"): how many messages stay
+    /// in flight at once and in how many rounds the queue drains.
     ///
-    /// Сцена одна на обе руки: 64 сообщения, быстрый линк (RTT 0.05),
-    /// раунд = «набить окно до отказа, затем подтвердить всё набитое».
-    /// Различие рук — ТОЛЬКО потолок окна, поэтому число раундов меряет
-    /// ровно его.
+    /// One scene for both arms: 64 messages, a fast link (RTT 0.05),
+    /// a round = "fill the window to refusal, then acknowledge everything filled".
+    /// The arms differ ONLY in the window ceiling, so the round count measures
+    /// exactly that.
     #[test]
     fn s2c_measure_rounds_and_peak_inflight_on_a_fast_link() {
-        /// Слить `total` сообщений раундами; вернуть `(раундов, пик in-flight)`.
+        /// Drain `total` messages in rounds; return `(rounds, peak in-flight)`.
         fn drain(total: usize, ceiling_frozen: bool) -> (usize, usize) {
             let mut o = SeqOutlet::new();
-            o.rtt = 0.05; // < RTT_FAST ⇒ быстрая ветка тиринга
+            o.rtt = 0.05; // < RTT_FAST ⇒ the fast branch of the tiering
             let mut c = Channel::new(o);
             let t0 = Instant::now();
             let (mut left, mut rounds, mut peak) = (total, 0usize, 0usize);
@@ -1187,8 +1187,8 @@ mod tests {
                 for id in inflight {
                     c.on_delivered(id);
                     if ceiling_frozen {
-                        // Контрфакт-рука: потолок заморожен на стартовом,
-                        // как было ДО правки (тиринг не применялся).
+                        // Counterfactual arm: the ceiling is frozen at the starting value,
+                        // as it was BEFORE the fix (no tiering applied).
                         c.window_max = c.window_max.min(WINDOW_MAX_SLOW);
                         c.window = c.window.min(WINDOW_MAX_SLOW);
                     }
@@ -1200,7 +1200,7 @@ mod tests {
         let (rounds_before, peak_before) = drain(64, true);
         let (rounds_after, peak_after) = drain(64, false);
 
-        // Числа фиксируем явно — отчёт цитирует их, а не «стало лучше».
+        // We fix the numbers explicitly — the report quotes them, not "got better".
         assert_eq!(
             (rounds_before, peak_before),
             (14, 5),
@@ -1219,9 +1219,9 @@ mod tests {
 
     #[test]
     fn s2b_default_policy_is_fail_message_keep_link() {
-        // Решение пользователя 2026-05-17: дефолт new() = keep-link
-        // (девиация от RNS TeardownLink). Лочим, чтобы не «съехало».
-        let mut c = Channel::new(SeqOutlet::new()); // БЕЗ with_retry_policy.
+        // The decision 2026-05-17: the default new() = keep-link
+        // (a deviation from RNS TeardownLink). Locked so it does not "drift".
+        let mut c = Channel::new(SeqOutlet::new()); // WITHOUT with_retry_policy.
         let t0 = Instant::now();
         let a = c.send(&msg(b"a"), t0).unwrap();
         let ev = drive_to_exhaustion(&mut c, t0);
@@ -1231,9 +1231,9 @@ mod tests {
 
     // ────────────── CHAN-RX-RING-UNBOUNDED-FORWARD ──────────────────
 
-    /// Страж, который стоял в `receive` ДО правки — дословно upstream
-    /// (`Channel.py:427-435`). `true` = пакет допущен в `rx_ring`.
-    /// Живёт в тесте, чтобы контрфакт был не рассуждением, а прогоном.
+    /// The guard that stood in `receive` BEFORE the fix — verbatim upstream
+    /// (`Channel.py:427-435`). `true` = the packet is admitted into `rx_ring`.
+    /// It lives in the test so that the counterfactual is a run, not a reasoning.
     fn upstream_admits(next_rx: u16, sequence: u16) -> bool {
         if sequence < next_rx {
             let window_overflow = ((next_rx as u32 + WINDOW_MAX as u32) % SEQ_MODULUS) as u16;
@@ -1248,15 +1248,15 @@ mod tests {
         true
     }
 
-    /// Новый страж — тот же предикат, что стоит в `receive`.
+    /// The new guard — the same predicate as in `receive`.
     fn window_admits(next_rx: u16, sequence: u16) -> bool {
         Channel::<MockOutlet>::forward_distance(next_rx, sequence) < WINDOW_MAX
     }
 
-    /// Замена транскрипта не должна ПУСТИТЬ ничего, что upstream дропал:
-    /// иначе «зажали окно» превратилось бы в «ослабили дедуп». Перебор
-    /// полный — все 65 536 sequence на каждой из проверяемых позиций
-    /// `next_rx_sequence`, включая обе стороны wrap'а.
+    /// Replacing the transcription must not let through anything upstream dropped:
+    /// otherwise "clamped the window" would turn into "weakened the dedup". The enumeration
+    /// is complete — all 65,536 sequences at each of the checked positions of
+    /// `next_rx_sequence`, including both sides of the wrap.
     #[test]
     fn upstream_guard_is_a_subset_of_the_window_guard() {
         let anchors: [u16; 7] = [0, 1, 47, 48, 1000, 0xFFFF - 47, 0xFFFF];
@@ -1275,22 +1275,22 @@ mod tests {
                 window_admitted += u32::from(window);
             }
         }
-        // Справка об исполнении: перебор реально прошёл, а не «не упал».
+        // Evidence of execution: the enumeration really ran, rather than "did not fail".
         assert_eq!(
             checked,
             anchors.len() as u32 * 65_536,
             "проверено пар: {checked}"
         );
-        // Новый страж пускает РОВНО окно на каждой позиции — не выведено из
-        // прогона, а посчитано из константы (иначе пин был бы круговым).
+        // The new guard lets through EXACTLY the window at each position — not derived from
+        // the run, but computed from the constant (otherwise the pin would be circular).
         assert_eq!(
             window_admitted,
             anchors.len() as u32 * WINDOW_MAX as u32,
             "допущено новым стражем: {window_admitted}"
         );
-        // ЗАМЕР upstream'а на той же сцене. Число не круглое, потому что
-        // позиции у самого потолка `u16` попадают в wrap-ветку `:429-433` и
-        // теряют часть «отставших»: 65536+65535+65489+65488+64536+49+49.
+        // MEASUREMENT of upstream on the same scene. The number is not round, because
+        // positions right at the `u16` ceiling fall into the wrap branch `:429-433` and
+        // lose some of the "lagging" ones: 65536+65535+65489+65488+64536+49+49.
         assert_eq!(
             upstream_admitted, 326_682,
             "допущено upstream-стражем: {upstream_admitted}"
@@ -1301,21 +1301,21 @@ mod tests {
         );
     }
 
-    /// `CHAN-RX-RING-UNBOUNDED-FORWARD` ЗАМЕР: сколько записей ляжет в
-    /// `rx_ring`, если пир (или атакующий) шлёт sequence'ы вперёд, ни
-    /// разу не закрывая дыру. Обе руки на одной сцене; различие — только
-    /// страж.
+    /// `CHAN-RX-RING-UNBOUNDED-FORWARD` MEASUREMENT: how many entries land in
+    /// `rx_ring` if a peer (or an attacker) sends sequences forward, without
+    /// ever closing the hole. Both arms on one scene; the difference is only the
+    /// guard.
     #[test]
     fn s2a_forward_flood_is_bounded_by_the_window() {
-        /// Кадров в потоке. Больше [`WINDOW_MAX`] на два порядка, но
-        /// сильно меньше 65 536 — тест не должен идти минуту.
+        /// Frames in the stream. Two orders of magnitude more than [`WINDOW_MAX`], but
+        /// well below 65,536 — the test must not take a minute.
         const FLOOD: u32 = 4096;
-        /// Payload одного кадра — «произвольного размера» из записи.
+        /// Payload of one frame — "arbitrary size" from the entry.
         const PAYLOAD: usize = 1024;
 
         let mut c = ch();
         let body = vec![0xA5u8; PAYLOAD];
-        // Дыра: sequence 0 НЕ приходит никогда, поток идёт с 1.
+        // The hole: sequence 0 NEVER arrives; the stream runs from 1.
         let mut fed = 0u32;
         for sequence in 1..=FLOOD {
             assert!(
@@ -1328,7 +1328,7 @@ mod tests {
         }
         assert_eq!(fed, FLOOD, "справка об исполнении: скормлено кадров {fed}");
 
-        // Контрфакт — тот же поток через upstream-страж.
+        // Counterfactual — the same stream through the upstream guard.
         let upstream_admitted = (1..=FLOOD)
             .filter(|s| upstream_admits(0, *s as u16))
             .count();
@@ -1349,9 +1349,9 @@ mod tests {
         );
     }
 
-    /// Граница окна пинуется обоими плечами: `WINDOW_MAX-1` ещё внутри,
-    /// `WINDOW_MAX` уже снаружи. Односторонний пин не отличил бы
-    /// «зажали» от «зажали слишком сильно».
+    /// The window boundary is pinned from both sides: `WINDOW_MAX-1` is still inside,
+    /// `WINDOW_MAX` is already outside. A one-sided pin would not distinguish
+    /// "clamped" from "clamped too hard".
     #[test]
     fn s2a_window_edge_is_pinned_on_both_sides() {
         let mut c = ch();
@@ -1362,8 +1362,8 @@ mod tests {
         assert_eq!(c.rx_len(), 1, "первый за окном обязан быть дропнут");
     }
 
-    /// Легитимный wrap внутри окна замена стража не сломала: `next_rx`
-    /// у самого потолка, sequence уже за нулём — это ОЖИДАЕМЫЙ пакет.
+    /// The legitimate wrap inside the window was not broken by the guard replacement: `next_rx`
+    /// is at the very ceiling, the sequence is already past zero — this is an EXPECTED packet.
     #[test]
     fn s2a_wrap_inside_the_window_survives_the_guard() {
         assert!(window_admits(0xFFF0, 0x0002), "дистанция 18 < WINDOW_MAX");
@@ -1372,17 +1372,17 @@ mod tests {
 
     // ────────────── CHAN-TEARDOWN-KEEPS-RX-RING ─────────────────────
 
-    /// `_clear_rings` (:379-386) чистит ОБА кольца. До правки teardown
-    /// уносил только tx, а приёмное кольцо переживало смерть Link'а:
-    /// накопленные payload'ы оставались в памяти, а `next_rx_sequence`
-    /// стоял на дыре прошлой сессии.
+    /// `_clear_rings` (:379-386) clears BOTH rings. Before the fix, teardown
+    /// carried away only tx, and the receive ring survived the Link's death:
+    /// the accumulated payloads stayed in memory, and `next_rx_sequence`
+    /// stood on the hole of the previous session.
     #[test]
     fn s2b_teardown_clears_the_rx_ring_too() {
         let mut c =
             Channel::new(SeqOutlet::new()).with_retry_policy(RetryExhaustedAction::TeardownLink);
         c.register_message_type::<TestMsg>().unwrap();
         let t0 = Instant::now();
-        // Приёмная половина накопила дыру: 1..3 пришли, 0 — нет.
+        // The receive half accumulated a hole: 1..3 arrived, 0 did not.
         for sequence in 1..=3u16 {
             assert!(c
                 .receive(&frame(sequence, &[0xEEu8; 512]))
@@ -1390,7 +1390,7 @@ mod tests {
                 .is_empty());
         }
         assert_eq!(c.rx_len(), 3, "справка: кольцо действительно набрано");
-        // Передающая половина доходит до teardown.
+        // The transmit half reaches teardown.
         c.send(&msg(b"a"), t0).unwrap();
         let ev = drive_to_exhaustion(&mut c, t0);
         assert_eq!(ev, vec![ChannelEvent::LinkTimedOut]);
@@ -1400,9 +1400,9 @@ mod tests {
 
     // ────────────── CHAN-RTT-UNBOUNDED-TIMEOUT ──────────────────────
 
-    /// RTT приезжает от пира. Прогоняем `send`+`tick` на каждом
-    /// враждебном значении: до правки `1e300`/`1e19` роняли
-    /// `Duration::from_secs_f64` паникой прямо в `send`.
+    /// The RTT comes from the peer. We run `send`+`tick` on every
+    /// hostile value: before the fix `1e300`/`1e19` brought down
+    /// `Duration::from_secs_f64` with a panic right in `send`.
     #[test]
     fn s2b_hostile_rtt_neither_panics_nor_unbounds_the_timeout() {
         let hostile: [f64; 7] = [
@@ -1421,7 +1421,7 @@ mod tests {
             let mut c = Channel::new(o);
             let t0 = Instant::now();
             let id = c.send(&msg(b"x"), t0).expect("send обязан пройти");
-            // Справка об исполнении: путь дедлайна ИСПОЛНЕН, а не «не упал».
+            // Evidence of execution: the deadline path was EXECUTED, not "did not crash".
             assert!(
                 c.tick(t0).is_empty(),
                 "rtt={rtt}: дедлайн обязан быть в будущем"
@@ -1437,9 +1437,9 @@ mod tests {
         assert_eq!(driven, hostile.len(), "прогнано значений: {driven}");
     }
 
-    /// Вторая половина того же дефекта, которую «не паникует» не ловит:
-    /// `NaN > RTT_FAST` = `false`, поэтому не-измеренный RTT попадал в
-    /// БЫСТРУЮ ветку тиринга и поднимал потолок окна до 48.
+    /// The second half of the same defect, which "does not panic" does not catch:
+    /// `NaN > RTT_FAST` = `false`, so an unmeasured RTT fell into the
+    /// FAST tiering branch and raised the window ceiling to 48.
     #[test]
     fn s2c_nan_rtt_does_not_read_as_a_fast_link() {
         let (_, max_nan, _) = drive_deliveries(f64::NAN, FAST_RATE_THRESHOLD * 2);
@@ -1447,41 +1447,41 @@ mod tests {
             max_nan, WINDOW_MAX_SLOW,
             "NaN — это «RTT не измерен», а не «линк быстрый»"
         );
-        // Контроль сцены: на честном быстром RTT та же рука потолок поднимает.
+        // Scene control: on an honest fast RTT the same arm does raise the ceiling.
         let (_, max_fast, _) = drive_deliveries(0.05, FAST_RATE_THRESHOLD);
         assert_eq!(max_fast, WINDOW_MAX_FAST, "различитель жив");
     }
 
     // ────────────── CHAN-FAILMESSAGE-STALLS-PEER-RX ─────────────────
 
-    /// ЗАМЕР ПРИНИМАЮЩЕЙ половины девиации `FailMessageKeepLink`.
+    /// MEASUREMENT of the RECEIVING half of the `FailMessageKeepLink` deviation.
     ///
-    /// Отправляющая половина была замерена
-    /// (`s2b_fail_message_policy_on_exhaustion`: tx_ring пуст, Link жив),
-    /// принимающая — нет: отказавший отправитель ни разу не был сведён с
-    /// живым [`Channel::receive`]. Номер последовательности уже израсходован
-    /// ([`Channel::send`] инкрементит `next_sequence` до отправки), а на
-    /// проводе сигнала «пропусти номер» нет ⇒ приёмник пира встаёт на дыре.
+    /// The sending half was measured
+    /// (`s2b_fail_message_policy_on_exhaustion`: tx_ring empty, Link alive),
+    /// the receiving half was not: the sender that refused never once met a
+    /// live [`Channel::receive`]. The sequence number is already spent
+    /// ([`Channel::send`] increments `next_sequence` before sending), and on the
+    /// wire there is no "skip the number" signal ⇒ the peer's receiver stalls at the hole.
     ///
-    /// Четыре плеча на одной сцене, каждое со своим различителем:
-    /// 1. отказ ⇒ **0** доставок наверх при 60 дошедших кадрах;
-    /// 2. кольцо упирается в окно ([`WINDOW_MAX`] − 1 = 47) — то есть это не
-    ///    «сообщения подождут», а потеря всего, что за окном;
-    /// 3. закрой дыру — кольцо сливается разом: 48 из 61, тринадцать
-    ///    потеряны насовсем. Так видно цену, а не факт;
-    /// 4. контроль сцены: тот же поток с дошедшим кадром 0 отдаёт все 61 ⇒
-    ///    причина именно дыра, а не сломанный стенд.
+    /// Four arms on one scene, each with its own discriminator:
+    /// 1. refusal ⇒ **0** deliveries upward with 60 frames arrived;
+    /// 2. the ring runs into the window ([`WINDOW_MAX`] − 1 = 47) — that is, this is not
+    ///    "messages will wait", but the loss of everything beyond the window;
+    /// 3. close the hole — the ring merges at once: 48 of 61, thirteen
+    ///    lost for good. This shows the price, not just the fact;
+    /// 4. scene control: the same stream with frame 0 arrived delivers all 61 ⇒
+    ///    the cause is precisely the hole, not a broken bench.
     #[test]
     fn s2b_failed_message_stalls_the_peer_receiver() {
-        /// Кадров ПОСЛЕ отказавшего. Больше [`WINDOW_MAX`], чтобы в тот же
-        /// прогон попал и потолок кольца.
+        /// Frames AFTER the refused one. More than [`WINDOW_MAX`], so that the same
+        /// run also hits the ring's ceiling.
         const AFTER: u16 = 60;
 
-        // Дефолт политики — FailMessageKeepLink (см. `Channel::new`).
+        // The policy default — FailMessageKeepLink (see `Channel::new`).
         let mut tx = Channel::new(SeqOutlet::new());
         let t0 = Instant::now();
 
-        // (1) Первое сообщение отказывает: Link жив, номер 0 сожжён.
+        // (1) The first message is refused: the Link is alive, sequence 0 is burned.
         let lost = tx.send(&msg(b"lost"), t0).unwrap();
         assert_eq!(
             drive_to_exhaustion(&mut tx, t0),
@@ -1490,9 +1490,9 @@ mod tests {
         );
         assert_eq!(tx.tx_len(), 0, "отправитель свободен — это и есть девиация");
 
-        // (2) Дальше отправитель шлёт как ни в чём не бывало, и всё доходит.
-        //     Кадр с sequence 0 пиру не отдаём: он не доставлен, а
-        //     переотправить его больше некому — envelope снят с tx_ring.
+        // (2) After that the sender carries on as if nothing happened, and everything arrives.
+        //     The frame with sequence 0 is not handed to the peer: it was not delivered, and
+        //     there is no one left to re-send it — the envelope was removed from tx_ring.
         let mut rx = ch();
         let mut fed = 0u16;
         let mut delivered = 0usize;
@@ -1504,7 +1504,7 @@ mod tests {
                 .last()
                 .expect("кадр сериализован")
                 .clone();
-            tx.on_delivered(id); // пир подтвердил — окно освободилось
+            tx.on_delivered(id); // the peer confirmed — the window was freed
             delivered += rx.receive(&raw).unwrap().len();
             fed += 1;
         }
@@ -1516,8 +1516,8 @@ mod tests {
             "кольцо упёрлось в окно: всё, что за ним, потеряно"
         );
 
-        // (3) Цена дыры в кадрах: закрыть её нечем, но если бы кадр 0
-        //     пришёл — наверх ушло бы 48 из 61 скормленных.
+        // (3) The price of the hole in frames: nothing closes it, but if frame 0
+        //     had arrived, 48 of the 61 fed in would have gone upward.
         let drained = rx.receive(&frame(0, b"lost")).unwrap().len();
         assert_eq!(
             drained, WINDOW_MAX as usize,
@@ -1529,7 +1529,7 @@ mod tests {
             "потеряно насовсем, кадров"
         );
 
-        // (4) Контроль сцены: тот же поток без дыры проходит целиком.
+        // (4) Scene control: the same stream without the hole goes through in full.
         let mut ok = ch();
         let mut ok_delivered = ok.receive(&frame(0, b"lost")).unwrap().len();
         for sequence in 1..=AFTER {
