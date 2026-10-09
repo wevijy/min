@@ -34,7 +34,7 @@ class FeedOrderTest {
     @Test
     fun before_arm_puts_the_oldest_chat_last() {
         val pos = positionOf(beforeArm(scene()), "Мама")
-        println("[единица 11] рука=до pos(Мама)=$pos из ${scene().size}")
+        println("[unit 11] arm=before pos(Мама)=$pos of ${scene().size}")
         assertEquals(4, pos)
     }
 
@@ -42,7 +42,7 @@ class FeedOrderTest {
     fun pinned_chat_floats_to_the_top() {
         val ordered = scene(setOf(FeedItem.directKey("ee55"))).orderedForFeed()
         val pos = positionOf(ordered, "Мама")
-        println("[единица 11] рука=после,закреплена pos(Мама)=$pos из ${ordered.size}")
+        println("[unit 11] arm=after,pinned pos(Мама)=$pos of ${ordered.size}")
         assertEquals(0, pos)
     }
 
@@ -51,7 +51,7 @@ class FeedOrderTest {
         // Control: the mechanism does not touch whoever does not use it.
         val items = scene()
         val ordered = items.orderedForFeed()
-        println("[единица 11] рука=после,ничего-не-закреплено pos(Мама)=${positionOf(ordered, "Мама")}")
+        println("[unit 11] arm=after,nothing-pinned pos(Мама)=${positionOf(ordered, "Мама")}")
         assertEquals(beforeArm(items), ordered)
     }
 

@@ -49,10 +49,10 @@ class BackupCapTest {
         for (heap in heaps) {
             considered++
             val cap = backupCapBytes(heap)
-            assertTrue("потолок $cap ≥ 256 МиБ при куче $heap", cap < 256 * mib)
-            assertTrue("потолок $cap не оставляет запаса от кучи $heap", cap * 4 <= heap || cap == 4 * mib)
+            assertTrue("cap $cap ≥ 256 MiB with heap $heap", cap < 256 * mib)
+            assertTrue("cap $cap leaves no headroom over heap $heap", cap * 4 <= heap || cap == 4 * mib)
         }
-        assertEquals("рассмотрено куч", heaps.size, considered)
+        assertEquals("heaps examined", heaps.size, considered)
     }
 
     @Test
@@ -62,7 +62,7 @@ class BackupCapTest {
         for (mb in listOf(8L, 16, 32, 64, 128, 256, 512, 1024, 2048)) {
             considered++
             val cap = backupCapBytes(mb * mib)
-            assertTrue("потолок упал при росте кучи: $prev → $cap", cap >= prev)
+            assertTrue("cap dropped as the heap grew: $prev → $cap", cap >= prev)
             prev = cap
         }
         assertEquals(9, considered)
@@ -74,9 +74,9 @@ class BackupCapTest {
         val atCap = ByteArray(cap.toInt()) { 7 }
         val overCap = ByteArray(cap.toInt() + 1) { 7 }
         val read = readCapped(ByteArrayInputStream(atCap), cap)
-        assertNotNull("файл ровно по потолку обязан читаться", read)
+        assertNotNull("a file exactly at the cap must be readable", read)
         assertEquals(cap.toInt(), read!!.size)
-        assertNull("файл на байт больше потолка обязан отвергаться", readCapped(ByteArrayInputStream(overCap), cap))
+        assertNull("a file one byte over the cap must be rejected", readCapped(ByteArrayInputStream(overCap), cap))
     }
 
     @Test

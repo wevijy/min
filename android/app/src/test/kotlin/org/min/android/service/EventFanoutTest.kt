@@ -38,8 +38,8 @@ class EventFanoutTest {
         yield()
         job.cancel()
 
-        assertEquals("эмитов исполнено", 3, emitted)
-        assertEquals("доставлено подписчику, появившемуся после", emptyList<Int>(), seen)
+        assertEquals("emits performed", 3, emitted)
+        assertEquals("delivered to a subscriber that appeared later", emptyList<Int>(), seen)
     }
 
     /**
@@ -51,15 +51,15 @@ class EventFanoutTest {
     fun parkedEventsReachTheSubscriberThatArrivesLater() = runTest {
         val fanout = EventFanout<Int>(backlogCapacity = 256)
         repeat(3) { fanout.emit(it) }
-        assertEquals("припарковано до подписки", 3, fanout.parkedCount())
+        assertEquals("parked before subscription", 3, fanout.parkedCount())
 
         val seen = mutableListOf<Int>()
         val job = launch { fanout.flow.toList(seen) }
         yield()
 
-        assertEquals("доставлено подписчику", listOf(0, 1, 2), seen)
-        assertEquals("парковка слита", 0, fanout.parkedCount())
-        assertEquals("выброшено переполнением", 0, fanout.dropped)
+        assertEquals("delivered to the subscriber", listOf(0, 1, 2), seen)
+        assertEquals("parking drained", 0, fanout.parkedCount())
+        assertEquals("dropped by overflow", 0, fanout.dropped)
         job.cancel()
     }
 
@@ -75,8 +75,8 @@ class EventFanoutTest {
         fanout.emit(8)
         yield()
 
-        assertEquals("доставлено живому подписчику", listOf(7, 8), seen)
-        assertEquals("парковка не копится", 0, fanout.parkedCount())
+        assertEquals("delivered to the live subscriber", listOf(7, 8), seen)
+        assertEquals("parking does not accumulate", 0, fanout.parkedCount())
         job.cancel()
     }
 
@@ -89,14 +89,14 @@ class EventFanoutTest {
         val fanout = EventFanout<Int>(backlogCapacity = 2)
         repeat(5) { fanout.emit(it) }
 
-        assertEquals("глубина парковки", 2, fanout.parkedCount())
-        assertEquals("выброшено переполнением", 3, fanout.dropped)
+        assertEquals("parking depth", 2, fanout.parkedCount())
+        assertEquals("dropped by overflow", 3, fanout.dropped)
 
         val seen = mutableListOf<Int>()
         val job = launch { fanout.flow.toList(seen) }
         yield()
 
-        assertEquals("уцелели самые свежие", listOf(3, 4), seen)
+        assertEquals("the freshest ones survived", listOf(3, 4), seen)
         job.cancel()
     }
 

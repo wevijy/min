@@ -41,9 +41,9 @@ class BlePreparedWriteResponseTest {
     /** Body of a function/branch: from the first `{` after [at] to the matching `}`. */
     private fun bodyAt(at: Int): IntRange {
         val open = mask.indexOf('{', at)
-        assertTrue("не найдено тело блока на смещении $at", open >= 0)
+        assertTrue("block body not found at offset $at", open >= 0)
         val close = MainSourceTree.matching(mask, open)
-        assertTrue("тело блока не закрыто (смещение $open)", close > open)
+        assertTrue("block body is not closed (offset $open)", close > open)
         return open..close
     }
 
@@ -67,12 +67,12 @@ class BlePreparedWriteResponseTest {
         // be exactly as many as there are callbacks that receive it. Read a mismatch
         // as "the pattern does not know the shape" or "a callback without a gate appeared".
         assertEquals(
-            "колбэки с параметром preparedWrite",
+            "callbacks with a preparedWrite parameter",
             listOf("onCharacteristicWriteRequest", "onDescriptorWriteRequest"),
             sites.map { it.first }.sorted(),
         )
         assertEquals(
-            "обращений к preparedWriteDisposition против числа колбэков",
+            "preparedWriteDisposition references vs. callback count",
             sites.size,
             MainSourceTree.countOf(mask, guard),
         )
@@ -98,8 +98,8 @@ class BlePreparedWriteResponseTest {
                 else -> Unit
             }
         }
-        assertEquals("рассмотрено колбэков", 2, checked)
-        assertEquals("prepared write остался без ответа: $offenders", emptyList<String>(), offenders)
+        assertEquals("callbacks examined", 2, checked)
+        assertEquals("prepared write left without a response: $offenders", emptyList<String>(), offenders)
     }
 
     /**
@@ -110,12 +110,12 @@ class BlePreparedWriteResponseTest {
     @Test
     fun on_execute_write_answers_unconditionally() {
         val at = mask.indexOf("override fun onExecuteWrite")
-        assertTrue("нет onExecuteWrite — прибор смотрит не туда (колбэк переехал?)", at >= 0)
+        assertTrue("no onExecuteWrite: the probe looks in the wrong place (callback moved?)", at >= 0)
 
         val body = bodyAt(at).let { mask.substring(it.first, it.last + 1) }
-        assertEquals("ответов на EXECUTE в теле", 1, MainSourceTree.countOf(body, "sendResponse"))
+        assertEquals("EXECUTE responses in the body", 1, MainSourceTree.countOf(body, "sendResponse"))
         assertEquals(
-            "ответ на EXECUTE обязан быть безусловным, а условий в теле",
+            "EXECUTE response must be unconditional, so the body has zero conditions",
             0,
             MainSourceTree.countOf(body, "if ("),
         )

@@ -109,10 +109,10 @@ class BlockingKdfPolicyTest {
         // "the template does not know the shape", and then "no violations" is worth nothing.
         val found = sites()
         val blocks = MainSourceTree.files().sumOf { offMainBlocks(MainSourceTree.masked(it.readText())).size }
-        assertTrue("не найдено ни одного тяжёлого вызова — шаблон устарел", found.isNotEmpty())
-        assertTrue("не разобрано ни одного withContext-блока — шаблон устарел", blocks > 0)
+        assertTrue("no heavy call found: the pattern is outdated", found.isNotEmpty())
+        assertTrue("no withContext block parsed: the pattern is outdated", blocks > 0)
         assertEquals(
-            "каждое имя из списка обязано где-то вызываться, иначе список протух",
+            "every name in the list must be called somewhere, otherwise the list is stale",
             heavyCalls.toSet(),
             found.map { it.call }.toSet(),
         )
@@ -123,8 +123,8 @@ class BlockingKdfPolicyTest {
         val found = sites()
         val offenders = found.filterNot { it.offMain }.map { "${it.where} (${it.call})" }
         assertEquals(
-            "тяжёлый FFI вне withContext(Dispatchers.IO/Default) — это UI-поток " +
-                "(рассмотрено вызовов: ${found.size}): $offenders",
+            "heavy FFI outside withContext(Dispatchers.IO/Default) runs on the UI thread " +
+                "(calls examined: ${found.size}): $offenders",
             emptyList<String>(),
             offenders,
         )
@@ -145,13 +145,13 @@ class BlockingKdfPolicyTest {
             val mask = MainSourceTree.masked(file.readText())
             val blocks = offMainBlocks(mask)
             val calls = Regex("""\b$call\s*\(""").findAll(mask).map { it.range.first }.toList()
-            assertEquals("$relative: вызовов $call", 1, calls.size)
+            assertEquals("$relative: calls of $call", 1, calls.size)
             checked++
             assertTrue(
-                "$relative: $call идёт на UI-потоке — Argon2id m=19456 KiB блокирует кадр",
+                "$relative: $call runs on the UI thread — Argon2id m=19456 KiB blocks the frame",
                 blocks.any { calls[0] in it },
             )
         }
-        assertEquals("рассмотрено сторон", 2, checked)
+        assertEquals("sides examined", 2, checked)
     }
 }

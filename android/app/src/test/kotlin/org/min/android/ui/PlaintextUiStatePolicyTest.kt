@@ -91,21 +91,21 @@ class PlaintextUiStatePolicyTest {
         // a form `val x = rememberSaveable { … }` without `by` appeared), not as
         // "there is less saveable state".
         assertEquals(
-            "разобрано объявлений против упоминаний вне импортов — шаблон не знает формы",
+            "declarations parsed vs. mentions outside imports: the pattern does not know this shape",
             nonImportOccurrences,
             found.size,
         )
-        assertTrue("saveable-состояния не видно вовсе — прибор смотрит не туда", found.isNotEmpty())
+        assertTrue("saveable state is not visible at all: the probe looks in the wrong place", found.isNotEmpty())
 
         val unlisted = (found - allowed.keys).sorted()
         assertEquals(
-            "новое saveable-состояние (рассмотрено: ${found.size}). Это содержимое или " +
-                "флаг? Содержимое — в `remember`; флаг — впиши сюда с причиной: $unlisted",
+            "new saveable state (examined: ${found.size}). Is it content or " +
+                "a flag? Content goes in `remember`; for a flag, add it here with a reason: $unlisted",
             emptyList<String>(),
             unlisted,
         )
         val stale = (allowed.keys - found).sorted()
-        assertEquals("список разрешённых разошёлся с деревом: $stale", emptyList<String>(), stale)
+        assertEquals("allowlist has diverged from the tree: $stale", emptyList<String>(), stale)
     }
 
     @Test
@@ -121,9 +121,9 @@ class PlaintextUiStatePolicyTest {
             val plain = Regex("""\bvar\s+$name\s+by\s+remember\s*[({]""").containsMatchIn(mask)
             if (!plain) offenders += "$relative::$name"
         }
-        assertEquals("рассмотрено сайтов", mustStayOffTheBundle.size, checked)
+        assertEquals("sites examined", mustStayOffTheBundle.size, checked)
         assertEquals(
-            "пользовательский текст обязан жить в `remember`, а не уезжать в Bundle: $offenders",
+            "user text must live in `remember`, not go to the Bundle: $offenders",
             emptyList<String>(),
             offenders,
         )

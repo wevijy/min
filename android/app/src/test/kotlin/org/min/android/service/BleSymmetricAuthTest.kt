@@ -57,7 +57,7 @@ class BleSymmetricAuthTest {
             ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x77 },
         )
         check(outcome is BleChallengeStateMachine.ChallengeOutcome.Respond) {
-            "предусловие сцены: challenge принят, получено $outcome"
+            "scene precondition: challenge accepted, got $outcome"
         }
         val proofSig = ByteArray(BleChallengeStateMachine.SIG_LEN) { 0x00 }
         val proof = proofSig + proofEd + proofX
@@ -102,7 +102,7 @@ class BleSymmetricAuthTest {
             ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x01 },
         )
         assertTrue(outcome is BleChallengeStateMachine.ChallengeOutcome.Respond)
-        assertFalse("после ТОЛЬКО первого раунда — не Authed", auth.peripheralIsAuthed(addr))
+        assertFalse("after ONLY the first round: not Authed", auth.peripheralIsAuthed(addr))
         assertEquals(
             BleChallengeStateMachine.PeripheralIngestDecision.Drop,
             auth.peripheralOnDataChunk(addr),
