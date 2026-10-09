@@ -8,8 +8,8 @@ publish = false
 authors.workspace = true
 
 [lib]
-# cdylib — для генерации .so/.dylib под Android / desktop
-# rlib   — чтобы можно было импортировать crate из Rust integration-тестов
+# cdylib — to generate .so/.dylib for Android / desktop
+# rlib   — so the crate can be imported from Rust integration tests
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
@@ -21,7 +21,7 @@ min-transport = { path = "../min-transport" }
 min-store = { path = "../min-store" }
 
 uniffi = { workspace = true, features = ["tokio"] }
-# explicit features (hygiene) — не полагаемся на workspace-default
+# explicit features (hygiene) — we do not rely on the workspace default
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 tokio-util = { workspace = true }
 thiserror = { workspace = true }
@@ -46,9 +46,9 @@ min-identity = { path = "../min-identity" }
 min-store = { path = "../min-store" }
 
 [features]
-# Включает `uniffi::uniffi_bindgen_main()` (тянет askama / uniffi_bindgen /
-# cargo_metadata в depgraph). Только для генерации Kotlin-bindings, не для
-# рантайма `.so`. Сборка cdylib без этого флага — минимальный depgraph.
+# Enables `uniffi::uniffi_bindgen_main()` (pulls askama / uniffi_bindgen /
+# cargo_metadata into the depgraph). Only for generating the Kotlin bindings, not for
+# the `.so` runtime. A cdylib build without this flag has the minimal depgraph.
 bindgen-cli = ["uniffi/cli"]
 
 [[bin]]

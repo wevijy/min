@@ -1,20 +1,20 @@
-# cargo-deny: машинная версия трёх правил, которые до сих пор держались
-# памятью автора и ручной сверкой.
+# cargo-deny: the machine version of three rules that until now were held
+# by the author's memory and manual cross-checking.
 #
-#   1. zero-Beechat — политика позиционирования, а не лицензии (см. ROADMAP.md
-#      и docs/threat-model-and-defense-layers.md). До этого файла её соблюдение
-#      ничем не проверялось: транзитивная зависимость затащила бы запрещённый
-#      крейт молча.
-#   2. Лицензионный инвентарь NOTICE — собран руками по 345 пакетам. Ручная
-#      сверка устаревает на первом же `cargo update`.
-#   3. RustSec-адвизори — до этого файла не проверялись вообще.
+#   1. zero-Beechat — a positioning policy, not a licensing one (see ROADMAP.md
+#      and docs/threat-model-and-defense-layers.md). Before this file compliance
+#      was not checked by anything: a transitive dependency would have pulled in a banned
+#      crate silently.
+#   2. The NOTICE licence inventory — assembled by hand over 345 packages. A manual
+#      cross-check goes stale on the very first `cargo update`.
+#   3. RustSec advisories — not checked at all before this file.
 #
-# Запуск:  cargo deny check
-# Только один класс:  cargo deny check bans | licenses | advisories | sources
+# Run:  cargo deny check
+# One class only:  cargo deny check bans | licenses | advisories | sources
 
 [graph]
-# Android-цели тоже входят в граф: у ring/openssl-sys набор зависимостей
-# отличается по платформам, и проверка только под хост их не увидит.
+# Android targets are part of the graph too: for ring/openssl-sys the dependency set
+# differs per platform, and a host-only check would not see them.
 targets = [
   "x86_64-unknown-linux-gnu",
   "aarch64-linux-android",
@@ -23,56 +23,56 @@ targets = [
 all-features = true
 
 [advisories]
-# Уязвимости и неподдерживаемые крейты роняют проверку. Исключения живут
-# здесь списком с RUSTSEC-идентификатором и причиной — не молча.
+# Vulnerabilities and unmaintained crates fail the check. Exceptions live
+# here as a list with the RUSTSEC id and a reason — not silently.
 ignore = [
-  # libcrux-sha3 0.0.8, «Potential Panic in AVX2 SHAKE-256». Тянется
-  # транзитивно: hpke-rs → openmls_rust_crypto → min-ratchet, и в графе он
-  # реально есть (rlib собирается) — в отличие от GHSA-hc3c-63hc-2r9f по
-  # libcrux-chacha20poly1305, которого в графе нет вовсе.
+  # libcrux-sha3 0.0.8, "Potential Panic in AVX2 SHAKE-256". Pulled in
+  # transitively: hpke-rs → openmls_rust_crypto → min-ratchet, and it is
+  # really in the graph (the rlib is built) — unlike GHSA-hc3c-63hc-2r9f for
+  # libcrux-chacha20poly1305, which is not in the graph at all.
   #
-  # Недостижимость установлена замером, а не доверием к тексту адвизори.
-  # Уязвим `libcrux_sha3::avx2::x4::shake256` при длине выходного буфера
-  # > 32 и не кратной 8. Единственный потребитель в дереве —
-  # hpke-rs-0.6.1/src/kem.rs:154,158, и он зовёт `libcrux_sha3::shake256`
-  # (портируемый вход, не avx2) с константными длинами 32 и 64: первая не
-  # больше 32, вторая кратна 8. Две независимые причины, по которым ветка
-  # недостижима.
+  # Unreachability is established by measurement, not by trusting the advisory text.
+  # Vulnerable is `libcrux_sha3::avx2::x4::shake256` with an output buffer length
+  # > 32 and not a multiple of 8. The only consumer in the tree is
+  # hpke-rs-0.6.1/src/kem.rs:154,158, and it calls `libcrux_sha3::shake256`
+  # (the portable entry, not avx2) with constant lengths 32 and 64: the first is not
+  # above 32, the second is a multiple of 8. Two independent reasons why the branch
+  # is unreachable.
   #
-  # Апдейтом не чинится: 0.0.x, поэтому 0.0.10 semver-несовместим с 0.0.8, а
-  # `libcrux-sha3 = "0.0.8"` прибит в манифесте hpke-rs. `cargo update -p
-  # libcrux-sha3` даёт «Locking 0 packages». Снимать эту строку — когда
-  # hpke-rs поднимет свою границу.
+  # An update does not fix it: 0.0.x, so 0.0.10 is semver-incompatible with 0.0.8, and
+  # `libcrux-sha3 = "0.0.8"` is pinned in the hpke-rs manifest. `cargo update -p
+  # libcrux-sha3` gives "Locking 0 packages". Remove this line when
+  # hpke-rs raises its bound.
   "RUSTSEC-2026-0208",
 
-  # RUSTSEC-2026-0207, libcrux-sha3 0.0.8: инкрементальный портируемый SHAKE
-  # выдаёт неверный результат при нескольких вызовах squeeze. Инкрементальный
-  # API в крейте есть (`shake256_squeeze_first_block` /
-  # `shake256_squeeze_next_block`), но единственный потребитель в дереве зовёт
-  # одноразовый `shake256::<N>` ровно один раз. Второго squeeze не бывает.
+  # RUSTSEC-2026-0207, libcrux-sha3 0.0.8: the incremental portable SHAKE
+  # gives a wrong result over several squeeze calls. The incremental
+  # API exists in the crate (`shake256_squeeze_first_block` /
+  # `shake256_squeeze_next_block`), but the only consumer in the tree calls
+  # the one-shot `shake256::<N>` exactly once. There is never a second squeeze.
   "RUSTSEC-2026-0207",
 
-  # RUSTSEC-2026-0212, libcrux-secrets 0.0.5: constant-time swap/select на
-  # aarch64 сравнивает 8-битный селектор инструкцией `cmp`, работающей на
-  # 32-битном регистре, и старшие 24 бита не определены. Это наша основная
-  # платформа (Android arm64), поэтому проверено, а не отмахнулись:
-  # `grep -rn "ct_select|ct_swap|cmov" libcrux-sha3-0.0.8/src` — пусто.
-  # libcrux-secrets приезжает через libcrux-traits как типы, а не как
-  # constant-time примитивы; уязвимые операции по нашему единственному пути в
-  # крейт не исполняются.
+  # RUSTSEC-2026-0212, libcrux-secrets 0.0.5: constant-time swap/select on
+  # aarch64 compares the 8-bit selector with a `cmp` instruction that works on
+  # a 32-bit register, and the upper 24 bits are undefined. This is our main
+  # platform (Android arm64), so it was checked rather than waved off:
+  # `grep -rn "ct_select|ct_swap|cmov" libcrux-sha3-0.0.8/src` — empty.
+  # libcrux-secrets arrives via libcrux-traits as types, not as
+  # constant-time primitives; the vulnerable operations are not executed on our only path
+  # into the crate.
   "RUSTSEC-2026-0212",
 ]
 
-# Ещё два адвизори этот конфиг нашёл в первый прогон и они НЕ попали сюда
-# намеренно — их починили, а не оправдали: RUSTSEC-2026-0190 (anyhow, unsound
-# `Error::downcast_mut`) и RUSTSEC-2026-0204 (crossbeam-epoch, разыменование
-# невалидного указателя в `fmt::Pointer`) сняты бампом lock-файла
-# 2026-08-22. Правило для следующего раза: в `ignore` идёт только то, что
-# апдейтом не чинится.
+# Two more advisories this config found on its first run did NOT get here
+# deliberately — they were fixed, not excused: RUSTSEC-2026-0190 (anyhow, unsound
+# `Error::downcast_mut`) and RUSTSEC-2026-0204 (crossbeam-epoch, dereference of
+# an invalid pointer in `fmt::Pointer`) were removed by a lock-file bump on
+# 2026-08-22. The rule for next time: `ignore` takes only what
+# an update cannot fix.
 
 [licenses]
-# Список сходится замером (`cargo deny check licenses`), а не угадыванием:
-# всё, что не перечислено, роняет проверку и требует явного решения.
+# The list converges by measurement (`cargo deny check licenses`), not by guessing:
+# anything not listed fails the check and requires an explicit decision.
 allow = [
   "Apache-2.0",
   "MIT",
@@ -84,30 +84,30 @@ allow = [
   "Unicode-3.0",
   "MPL-2.0",
   "Unlicense",
-  # libbz2-rs-sys — bz2-сжатие в min-channel (RNS Buffer). Лицензия
-  # BSD-подобная пермиссивная, но собственная у проекта bzip2, поэтому SPDX
-  # не сводит её ни к чему знакомому. Найдена этим конфигом: в NOTICE её нет,
-  # то есть ручной инвентарь по 345 пакетам её пропустил.
+  # libbz2-rs-sys — bz2 compression in min-channel (RNS Buffer). The licence is
+  # a BSD-like permissive one, but the bzip2 project's own, so SPDX
+  # maps it to nothing familiar. Found by this config: it is not in NOTICE,
+  # i.e. the manual inventory over 345 packages missed it.
   "bzip2-1.0.6",
 ]
 confidence-threshold = 0.9
 
 [bans]
-# Две версии одного крейта — это раздутый APK и два разных набора багов.
-# warn, а не deny: в дереве они есть, и разбор — отдельная задача.
+# Two versions of one crate mean a bloated APK and two different sets of bugs.
+# warn, not deny: the tree has them, and sorting them out is a separate task.
 multiple-versions = "warn"
-# Крейт, взятый по "*", завтра приедет другой версии молча. Свои path-крейты
-# из этого выведены: у них версии нет по устройству workspace'а, и запрет
-# ловил бы 20 внутренних рёбер вместо внешней зависимости.
+# A crate taken by "*" will arrive in another version tomorrow, silently. Our own path crates
+# are exempt: they have no version by the workspace's design, and the ban
+# would catch 20 internal edges instead of an external dependency.
 wildcards = "deny"
 allow-wildcard-paths = true
 
 # ── zero-Beechat ──────────────────────────────────────────────────────────
-# Крейты BeechatNetworkSystemsLtd. Причина — позиционирование, не лицензия:
-# они пермиссивные и юридически использовать их можно. Продукция вендора
-# частично нацелена на военное применение (тактическое mesh-радио Kaonic),
-# Min — гражданский мессенджер. Reticulum как протокол (Public Domain)
-# переизобретается локально, python-rns читается как спецификация.
+# BeechatNetworkSystemsLtd crates. The reason is positioning, not licensing:
+# they are permissive and could legally be used. The vendor's products
+# are partly aimed at military use (the Kaonic tactical mesh radio),
+# Min is a civilian messenger. Reticulum as a protocol (Public Domain)
+# is reimplemented locally; python-rns is read as a specification.
 deny = [
   { crate = "reticulum", reason = "zero-Beechat: реализуем протокол сами" },
   { crate = "reticulum-rs", reason = "zero-Beechat" },
@@ -118,7 +118,7 @@ deny = [
 ]
 
 [sources]
-# Крейт из git-ветки или частного реестра не проходит ни аудит, ни NOTICE.
+# A crate from a git branch or a private registry passes neither audit nor NOTICE.
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

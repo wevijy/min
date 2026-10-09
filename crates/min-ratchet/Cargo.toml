@@ -14,11 +14,11 @@ authors.workspace = true
 test-utils = []
 
 [dependencies]
-# A-S4a: identity-binding — Ed25519 signer для MLS BasicCredential берётся из
-# существующего min-identity (тот же ключ, что использует LXMF/sign).
+# A-S4a: identity binding — the Ed25519 signer for the MLS BasicCredential comes from
+# the existing min-identity (the same key that LXMF/sign uses).
 min-identity = { path = "../min-identity" }
 # PQ-BODY-1 P3-B.4: AEAD (XChaCha20-Poly1305) + propagation-envelope wire-
-# константы для офлайн PQ-конверта ver=3. Ацикличен: min-crypto→min-identity.
+# constants for the offline PQ envelope ver=3. Acyclic: min-crypto→min-identity.
 min-crypto = { path = "../min-crypto" }
 openmls = { workspace = true, features = ["openmls_rust_crypto"] }
 openmls_rust_crypto = { workspace = true }
