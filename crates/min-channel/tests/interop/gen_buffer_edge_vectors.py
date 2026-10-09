@@ -2,20 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Buffer bz2 EDGE golden-vector generator — RNS-C2-S4a hardening.
 
-Дополняет `tests/interop/buffer_vectors.json`, который покрывает только
-«удобную» середину: 6 векторов, все СТРОГО меньше `MAX_CHUNK_LEN` и все,
-кроме вырожденных, хорошо сжимаемые. Ни границы, ни плохо-сжимаемых
-данных там нет, а именно там ломаются bz2-порты и bomb-guard'ы.
+Extends `tests/interop/buffer_vectors.json`, which covers only the
+"convenient" middle: 6 vectors, all STRICTLY below `MAX_CHUNK_LEN` and all,
+except the degenerate ones, well compressible. It has neither boundaries nor
+poorly compressible data, and that is exactly where bz2 ports and bomb guards break.
 
-Авторитет — РЕАЛЬНЫЙ python-rns runtime, тот же вызов, что в
-`RNS/Buffer.py:243` (`bz2.compress(data)`, compresslevel=9 по умолчанию).
-Генерировать НАШИМ кодом нельзя: проверка стала бы циркулярной и не
-доказывала бы ничего.
+The authority is the REAL python-rns runtime, the same call as in
+`RNS/Buffer.py:243` (`bz2.compress(data)`, compresslevel=9 by default).
+Generating with OUR code is not allowed: the check would become circular and
+would prove nothing.
 
-Плейнтексты детерминированы (LCG с фиксированным seed), но в JSON едут
-ПОЛНЫМ hex'ом — Rust ничего не переизобретает и ничего не досочиняет.
+Plaintexts are deterministic (an LCG with a fixed seed), but the JSON carries
+them as FULL hex — Rust neither reinvents nor makes up anything.
 
-Запуск:
+Run:
   ~/.local/share/uv/tools/rns/bin/python \
       crates/min-channel/tests/interop/gen_buffer_edge_vectors.py \
       > crates/min-channel/tests/interop/buffer_edge_vectors.json
@@ -27,15 +27,15 @@ import sys
 import RNS
 from RNS.Buffer import RawChannelWriter
 
-# Границы берём ИЗ RNS, а не переписываем числом: если upstream их
-# сдвинет, корпус переедет вместе с ним, а не начнёт молча врать.
+# Boundaries come FROM RNS rather than being rewritten as numbers: if upstream
+# moves them, the corpus moves with it instead of silently starting to lie.
 MAX_CHUNK_LEN = RawChannelWriter.MAX_CHUNK_LEN  # 1024*16
 MAX_DATA_LEN = 423  # StreamDataMessage.MAX_DATA_LEN (Link.MDU 431 - 8)
 
 
 def lcg(length: int, seed: int) -> bytes:
-    """Плохо-сжимаемый детерминированный поток (тот же LCG, что в
-    Rust-тестах min-resource: Numerical Recipes)."""
+    """Poorly compressible deterministic stream (the same LCG as in the
+    min-resource Rust tests: Numerical Recipes)."""
     out = bytearray(length)
     s = seed & 0xFFFFFFFF
     for i in range(length):
@@ -50,9 +50,9 @@ def vec(desc: str, plain: bytes) -> dict:
         "desc": desc,
         "plain_len": len(plain),
         "bz2_len": len(compressed),
-        # Разжатие СВОЕГО же выхода за MAX_CHUNK_LEN обязано быть отвергнуто
-        # bomb-guard'ом (`Buffer.py:94-97`) — это не «битый» вектор, это
-        # легитимный bz2, который просто слишком велик для чанка.
+        # Decompressing OUR OWN output beyond MAX_CHUNK_LEN must be rejected
+        # by the bomb guard (`Buffer.py:94-97`) — this is not a "broken" vector, it is
+        # legitimate bz2 that is simply too large for a chunk.
         "decompresses_within_chunk_limit": len(plain) <= MAX_CHUNK_LEN,
         "plain_hex": plain.hex(),
         "bz2_hex": compressed.hex(),
@@ -74,7 +74,7 @@ if __name__ == "__main__":
         "max_chunk_len": MAX_CHUNK_LEN,
         "max_data_len": MAX_DATA_LEN,
         "vectors": [
-            # ── Граница bomb-guard'а ──────────────────────────────────
+            # ── Bomb-guard boundary ──────────────────────────────────────
             vec("incompressible exactly at MAX_CHUNK_LEN",
                 lcg(MAX_CHUNK_LEN, 0x9E3779B9)),
             vec("incompressible one byte past MAX_CHUNK_LEN",
@@ -83,14 +83,14 @@ if __name__ == "__main__":
                 bytes([0x5A]) * MAX_CHUNK_LEN),
             vec("compressible one byte past MAX_CHUNK_LEN",
                 bytes([0x5A]) * (MAX_CHUNK_LEN + 1)),
-            # ── Плохо-сжимаемые тела вокруг MAX_DATA_LEN ──────────────
+            # ── Poorly compressible bodies around MAX_DATA_LEN ───────────
             vec("incompressible exactly at MAX_DATA_LEN",
                 lcg(MAX_DATA_LEN, 0xC0FFEE)),
             vec("incompressible one byte past MAX_DATA_LEN",
                 lcg(MAX_DATA_LEN + 1, 0xC0FFEE)),
-            # ── Вырожденные тела ──────────────────────────────────────
-            # Пустой вход в старом корпусе уже есть; здесь — соседи,
-            # на которых у bz2 меняется структура блока.
+            # ── Degenerate bodies ────────────────────────────────────────
+            # The empty input is already in the old corpus; here are its neighbours,
+            # on which the bz2 block structure changes.
             vec("single zero byte", bytes([0x00])),
             vec("thirty-two bytes, the write() compression gate",
                 lcg(32, 0x1234ABCD)),
