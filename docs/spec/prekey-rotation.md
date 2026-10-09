@@ -500,7 +500,7 @@ count does not require a format change.
 | T, G, OPK count, seed length, epochs, format version | `min_ratchet::prekey_rotation::{PREKEY_ROTATION_PERIOD_SECS, PREKEY_GRACE_SECS, PREKEY_OPK_COUNT, PREKEY_SLOT_SEED_LEN, PREKEY_EPOCH_LEGACY, PREKEY_EPOCH_FIRST, PREKEY_STORE_FORMAT_VER}` |
 | ML-KEM key from seed | `min_ratchet::pqxdh::derive_static_mlkem_from_seed` |
 | Part B version 3 and its fields | `min_ratchet::pq_bundle::{PqBundlePartB, SignedPrekey, PQ_BUNDLE_PART_B_VER, PQ_BUNDLE_PART_B_WIRE_LEN, VALID_UNTIL_LEN, SPK_X25519_LEN}` |
-| Sidecar file, sealing, atomic and exclusive save | `min_store::own_prekeys` (`OWN_PREKEYS_SUFFIX`, `OWN_PREKEYS_DOMAIN`, `own_prekeys_load`, `own_prekeys_save`, `own_prekeys_save_new`) |
+| Sidecar file, sealing, atomic and exclusive save | `min_store::own_prekeys` (`OWN_PREKEYS_SUFFIX`, `own_prekeys_load`, `own_prekeys_save`, `own_prekeys_save_new`); sealing domain `OWN_PREKEYS_DOMAIN` in `min_store::cells` |
 | First issue, boot, persisted rotation, serving part B | `min_node::pq_bundle_session::{load_own_prekeys, boot_own_prekeys, rotate_own_prekeys, serve_own_part_b}` |
 | Intro card and its cutoff | `min_node::pq_bundle_session` (`INTRO_CARD_VER`, `IntroCardError::Expired`) |
 | Hourly tick | `min_node::node` (`PREKEY_ROTATION_TICK_SECS`), `min_node::node::ticks::on_prekey_rotation` |
