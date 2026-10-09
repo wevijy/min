@@ -76,7 +76,7 @@ fn without_a_flood_the_victims_own_announce_is_admitted() {
     };
     assert!(
         limiter.allow(honest_neighbour, victim(), now),
-        "контроль: на пустом лимитере визитка жертвы обязана пройти"
+        "control: on an empty limiter the victim's card must pass"
     );
 }
 
@@ -106,9 +106,9 @@ fn a_flood_from_rotating_sources_does_not_burn_the_victims_originator_budget() {
     );
     assert_eq!(
         admitted, FORGERIES,
-        "все подделки обязаны пройти ДОПУСК: их режет verify, а не чужой \
-         бюджет. Принято {PER_ORIGINATOR_ANNOUNCE_CAPACITY} ⇒ ось автора \
-         снова заряжается заявленным адресом, и запись открыта заново"
+        "all forgeries must pass ADMISSION: verify rejects them, not someone else's \
+         budget. Accepted {PER_ORIGINATOR_ANNOUNCE_CAPACITY} => the originator axis \
+         is charged again by the claimed address, and the entry is open again"
     );
 
     // Effect: the genuine victim announce, arriving from an honest neighbor.
@@ -129,8 +129,8 @@ fn a_flood_from_rotating_sources_does_not_burn_the_victims_originator_budget() {
     );
     assert!(
         genuine,
-        "визитка жертвы ДРОПНУТА — значит её бюджет снова тратят подделки, \
-         и {} с молчания вернулись",
+        "the victim's card was DROPPED: its budget is spent again by forgeries, \
+         and {} came back from silence",
         PER_SOURCE_ANNOUNCE_WINDOW.as_secs()
     );
 }
@@ -182,10 +182,10 @@ fn rotating_the_source_never_hits_the_per_neighbour_cap() {
     );
     assert_eq!(
         admitted_fixed, 128,
-        "контроль: при фиксированном источнике per-neighbor cap живой"
+        "control: with a fixed source the per-neighbor cap is alive"
     );
     assert_eq!(
         admitted_rotating, 300,
-        "и это цена обхода: смена источника снимает внешнюю ось целиком"
+        "and this is the price of the bypass: changing the source removes the external axis entirely"
     );
 }

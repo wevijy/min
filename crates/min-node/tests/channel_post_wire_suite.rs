@@ -68,13 +68,13 @@ fn assert_channel_wire_on_new_suite(
     // (a) golden wire format: suite-tag = XChaCha (NOT legacy AES-CBC).
     assert!(
         envelope.len() >= MIN_CHANNEL_ENVELOPE_LEN,
-        "{label}: envelope {} < минимум {MIN_CHANNEL_ENVELOPE_LEN}",
+        "{label}: envelope {} < minimum {MIN_CHANNEL_ENVELOPE_LEN}",
         envelope.len(),
     );
     assert_eq!(
         envelope[SUITE_TAG_OFFSET], SUITE_TAG_XCHACHA_PQ_HYBRID,
-        "{label}: канальный wire ОБЯЗАН нести suite-tag 0x02 (XChaCha20-Poly1305), \
-         наследуя ту же suite, что групповой путь — а не остаточный AES-256-CBC",
+        "{label}: the channel wire MUST carry suite-tag 0x02 (XChaCha20-Poly1305), \
+         inheriting the same suite as the group path — not the residual AES-256-CBC",
     );
 
     // (b) full DataPacket wire round-trip (send → receive).
@@ -84,17 +84,17 @@ fn assert_channel_wire_on_new_suite(
 
     // (c) receive-path open: byte-exact recovery of signed_lxmf.
     let plain = open_under_pair(recipient, &parsed_pkt.encrypted_token)
-        .unwrap_or_else(|e| panic!("{label}: decrypt после wire round-trip упал: {e}"));
+        .unwrap_or_else(|e| panic!("{label}: decrypt after the wire round-trip failed: {e}"));
     assert_eq!(
         plain, signed_lxmf,
-        "{label}: signed_lxmf byte-exact после send→wire→receive",
+        "{label}: signed_lxmf byte-exact after send→wire→receive",
     );
 
     // (d) the recovered post is still validly signed by the sender
     //     (C-S2 receive side requires source == roster.owner; the signature is the base).
     let reparsed = parse(&plain).unwrap_or_else(|e| panic!("{label}: re-parse: {e:?}"));
     verify(&reparsed, &sender.public(), &plain)
-        .unwrap_or_else(|e| panic!("{label}: подпись отправителя не верифицируется: {e:?}"));
+        .unwrap_or_else(|e| panic!("{label}: the sender's signature does not verify: {e:?}"));
 
     plain
 }
@@ -115,9 +115,12 @@ fn channel_post_wire_on_xchacha_suite() {
     assert_eq!(
         parsed.channel_id.as_deref(),
         Some(ROSTER_ID_HEX),
-        "roster_id_hex (min:channel) byte-exact через wire",
+        "roster_id_hex (min:channel) byte-exact through the wire",
     );
-    assert_eq!(parsed.content, content, "content byte-exact через wire");
+    assert_eq!(
+        parsed.content, content,
+        "content byte-exact through the wire"
+    );
 }
 
 #[test]
@@ -147,16 +150,16 @@ fn channel_post_relayed_wire_on_xchacha_suite() {
     assert_eq!(
         parsed.channel_id.as_deref(),
         Some(ROSTER_ID_HEX),
-        "roster_id_hex (min:channel) byte-exact через wire (relayed)",
+        "roster_id_hex (min:channel) byte-exact through the wire (relayed)",
     );
     assert_eq!(
         parsed.relayed_from.as_deref(),
         Some(author_hex.as_str()),
-        "rel_from-атрибуция byte-exact через wire",
+        "rel_from attribution byte-exact through the wire",
     );
     assert_eq!(
         parsed.content, content,
-        "content byte-exact через wire (relayed)"
+        "content byte-exact through the wire (relayed)"
     );
 }
 
@@ -175,7 +178,7 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
     // Sanity: a clean envelope decrypts.
     assert!(
         open_under_pair(&member, &envelope).is_ok(),
-        "чистый канальный envelope должен расшифровываться",
+        "a clean channel envelope must decrypt",
     );
 
     // (1) downgrade to legacy AES-CBC suite-tag 0x01 → fail-closed.
@@ -183,7 +186,7 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
     legacy[SUITE_TAG_OFFSET] = SUITE_TAG_CLASSIC_RNS_CBC;
     assert!(
         open_under_pair(&member, &legacy).is_err(),
-        "legacy suite-tag 0x01 ОБЯЗАН быть отвергнут fail-closed (anti-downgrade)",
+        "legacy suite-tag 0x01 MUST be rejected fail-closed (anti-downgrade)",
     );
 
     // (2) unknown suite-tag → fail-closed.
@@ -191,7 +194,7 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
     unknown[SUITE_TAG_OFFSET] = 0x7F;
     assert!(
         open_under_pair(&member, &unknown).is_err(),
-        "unknown suite-tag ОБЯЗАН быть отвергнут fail-closed",
+        "an unknown suite-tag MUST be rejected fail-closed",
     );
 
     // (3) tamper with the last byte (Poly1305 tag) → AEAD reject.
@@ -200,13 +203,13 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
     tampered[last] ^= 0x01;
     assert!(
         open_under_pair(&member, &tampered).is_err(),
-        "tampered канальный ciphertext ОБЯЗАН быть отвергнут (Poly1305)",
+        "tampered channel ciphertext MUST be rejected (Poly1305)",
     );
 
     // (4) a foreign recipient does not decrypt (binding to the key).
     let mallory = PrivateIdentity::generate();
     assert!(
         open_under_pair(&mallory, &envelope).is_err(),
-        "чужой identity не должен расшифровать канальный envelope",
+        "a foreign identity must not decrypt the channel envelope",
     );
 }

@@ -46,8 +46,8 @@ fn commit_roundtrip_with_real_commit_bytes() {
     // a future OpenMLS / extensions version inflates the Commit framing.
     assert!(
         (commit_bytes.len() as u64) <= MAX_COMMIT_BYTES,
-        "реальный Commit ({} байт) > cap ({}) — пересмотреть cap или \
-         перевести Commit fan-out на Resource-over-Link",
+        "real Commit ({} B) > cap ({}) — reconsider the cap or \
+         move Commit fan-out to Resource-over-Link",
         commit_bytes.len(),
         MAX_COMMIT_BYTES,
     );
@@ -59,8 +59,8 @@ fn commit_roundtrip_with_real_commit_bytes() {
     verify(&parsed, &alice_min.public(), &wire).expect("alice sig");
 
     // Plaintext fields are empty (the commit travels in fields[0xFD], not in content).
-    assert!(parsed.title.is_empty(), "title пусто");
-    assert!(parsed.content.is_empty(), "content пусто");
+    assert!(parsed.title.is_empty(), "title is empty");
+    assert!(parsed.content.is_empty(), "content is empty");
     assert!(!parsed.kp_request);
     assert!(parsed.kp_response.is_none());
     assert!(parsed.mls_welcome.is_none());
@@ -109,6 +109,6 @@ fn builds_without_commit_remain_byte_identical() {
     let wire = build(&alice, bob_dest, 1.0, b"hello");
     assert!(
         !wire.windows(14).any(|s| s == b"min:mls_commit"),
-        "regular build() не должен включать min:mls_commit"
+        "regular build() must not include min:mls_commit"
     );
 }

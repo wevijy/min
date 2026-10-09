@@ -120,25 +120,25 @@ async fn lxmf_over_ble_2node_mock_pair() {
                     destination_hash, ..
                 }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("node-A events закрылся до bob-announce"),
+                None => panic!("node-A events closed before bob-announce"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(20), saw_bob)
         .await
-        .expect("node-A должен получить announce node-B по BLE (path HIT)");
+        .expect("node-A must receive node-B's announce over BLE (path HIT)");
 
     // 2. node-B learns alice (A→B announce over BLE = verify).
     let saw_alice = async {
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
-            Some(BMsg::Lxmf { .. }) => panic!("LXMF до команды?!"),
-            None => panic!("node-B коллектор закрылся до alice-announce"),
+            Some(BMsg::Lxmf { .. }) => panic!("LXMF before the command?!"),
+            None => panic!("node-B collector closed before alice-announce"),
         }
     };
     tokio::time::timeout(Duration::from_secs(20), saw_alice)
         .await
-        .expect("node-B должен получить announce node-A по BLE (verify)");
+        .expect("node-B must receive node-A's announce over BLE (verify)");
 
     // 3. node-A sends a small LXMF (opportunistic direct over BLE).
     let payload = b"hello over bluetooth".to_vec();
@@ -165,17 +165,17 @@ async fn lxmf_over_ble_2node_mock_pair() {
             match b_rx.recv().await {
                 Some(BMsg::Lxmf { content, verified }) => break (content, verified),
                 Some(BMsg::AliceAnnounced) => continue,
-                None => panic!("node-B коллектор закрыт"),
+                None => panic!("node-B collector is closed"),
             }
         }
     })
     .await
-    .expect("node-B не доставил LXMF по BLE за 30s");
+    .expect("node-B did not deliver LXMF over BLE within 30s");
 
-    assert_eq!(content, payload, "LXMF-контент байт-в-байт через BLE");
+    assert_eq!(content, payload, "LXMF content byte-for-byte over BLE");
     assert!(
         verified,
-        "подпись отправителя verified (alice в path_table)"
+        "the sender's signature verified (alice in path_table)"
     );
 
     cancel_a.cancel();

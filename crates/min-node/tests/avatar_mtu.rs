@@ -20,8 +20,8 @@ fn avatar_at_the_cap_fits_a_single_packet() {
     let wire = min_lxmf::build_avatar(&alice, DEST, 1.0, &avatar);
     assert!(
         wire.len() <= ENCRYPTED_MDU,
-        "аватар на потолке даёт {} Б открытого текста при бюджете {} Б — \
-         значит либо потолок велик, либо MTU/шапка изменились",
+        "an avatar at the ceiling gives {} B of plaintext with a budget of {} B — \
+         either the ceiling is large or the MTU/header has changed",
         wire.len(),
         ENCRYPTED_MDU
     );
@@ -39,7 +39,7 @@ fn twice_the_cap_would_not_fit() {
     let hypothetical = wire.len() + too_big.len();
     assert!(
         hypothetical > ENCRYPTED_MDU,
-        "рука-различитель обязана НЕ влезать: {} Б против бюджета {} Б",
+        "the discriminator arm must NOT fit: {} B against a budget of {} B",
         hypothetical,
         ENCRYPTED_MDU
     );

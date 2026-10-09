@@ -70,7 +70,7 @@ fn seeded_store(
                 last_seen_ms: min_store::now_ms(),
                 prekey: None,
             })
-            .expect("посев bound-записи");
+            .expect("seeding the bound record");
     }
     store
 }
@@ -187,7 +187,11 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
     // one LR" counts before secure-send manages to emit it.
     tokio::time::sleep(Duration::from_millis(200)).await;
     let lrs_before = lr_broadcasts(&broadcasts.lock().unwrap());
-    assert_eq!(lrs_before.len(), 1, "secure-send должен дать ровно один LR");
+    assert_eq!(
+        lrs_before.len(),
+        1,
+        "secure-send must produce exactly one LR"
+    );
 
     // 3. Pause > LR_ANNOUNCE_RESEND_MIN_GAP (600ms), then a repeated announce
     //    of the peer ("came back online") → immediate resend of the same LR.
@@ -208,12 +212,12 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
     assert_eq!(
         lrs_after.len(),
         2,
-        "announce peer'а должен ре-слать in-flight LR задолго до TTL ожидания \
-         (10 с у handshake'а, 30 с у подтяжки бандла)"
+        "the peer's announce must re-send an in-flight LR long before the wait TTL \
+         (10 s for the handshake, 30 s for the bundle pull)"
     );
     assert_eq!(
         lrs_after[0], lrs_after[1],
-        "ре-send обязан быть байт-идентичным (тот же link_id — responder идемпотентен)"
+        "the re-send must be byte-identical (same link_id: the responder is idempotent)"
     );
 
     cancel.cancel();

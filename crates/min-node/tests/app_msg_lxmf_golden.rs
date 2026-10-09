@@ -46,8 +46,8 @@ fn app_msg_roundtrip_with_real_ciphertext() {
     // earlier than the sender path hits drop-as-too-big.
     assert!(
         (ciphertext.len() as u64) <= MAX_GROUP_MSG_BYTES,
-        "реальный ciphertext ({} байт) > cap ({}) — пересмотреть cap или \
-         перевести app_msg на Resource-over-Link",
+        "real ciphertext ({} B) > cap ({}) — reconsider the cap or \
+         move app_msg to Resource-over-Link",
         ciphertext.len(),
         MAX_GROUP_MSG_BYTES,
     );
@@ -58,8 +58,8 @@ fn app_msg_roundtrip_with_real_ciphertext() {
     verify(&parsed, &alice_min.public(), &wire).expect("alice sig");
 
     // Plaintext fields are empty (the plaintext travels inside the ciphertext).
-    assert!(parsed.title.is_empty(), "title пусто");
-    assert!(parsed.content.is_empty(), "content пусто");
+    assert!(parsed.title.is_empty(), "title is empty");
+    assert!(parsed.content.is_empty(), "content is empty");
     assert!(!parsed.kp_request);
     assert!(parsed.kp_response.is_none());
     assert!(parsed.mls_welcome.is_none());

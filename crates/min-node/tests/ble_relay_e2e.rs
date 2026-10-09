@@ -123,13 +123,13 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
                     destination_hash, ..
                 }) if destination_hash == c_dest => break,
                 Some(_) => continue,
-                None => panic!("A events закрылся до C-announce (relay не дошёл)"),
+                None => panic!("A events closed before C-announce (relay did not arrive)"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(30), saw_c)
         .await
-        .expect("A должен узнать C через BLE-relay от B (Wi-Fi→BLE)");
+        .expect("A must learn C via BLE relay from B (Wi-Fi→BLE)");
 
     // 2. C learns A (verify) — the A announce is relayed through B over TCP
     //    (proves the BLE→Wi-Fi relay direction).
@@ -140,13 +140,13 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
                     destination_hash, ..
                 }) if destination_hash == a_dest => break,
                 Some(_) => continue,
-                None => panic!("C events закрылся до A-announce (relay не дошёл)"),
+                None => panic!("C events closed before A-announce (relay did not arrive)"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(30), saw_a)
         .await
-        .expect("C должен узнать A через TCP-relay от B (BLE→Wi-Fi)");
+        .expect("C must learn A via TCP relay from B (BLE→Wi-Fi)");
 
     // 3. A sends a plain 1-1 SendLxmf to C. After P1b this is intercepted by
     //    secure routing: A brings up a secure Link to C. After SIM-FIND-1
@@ -187,15 +187,12 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
         }
     })
     .await
-    .expect("C должен получить тело 1-1 secure-Link'ом через релей B за 30s");
-    let (content, verified) = received.expect("C events закрылся до доставки тела");
-    assert_eq!(
-        content, payload,
-        "доставленное тело совпадает с отправленным"
-    );
+    .expect("C must receive the 1-1 body over a secure Link via relay B within 30s");
+    let (content, verified) = received.expect("C events closed before the body was delivered");
+    assert_eq!(content, payload, "the delivered body matches the sent one");
     assert!(
         verified,
-        "тело 1-1 через релей ДОЛЖНО быть secure-verified (fail-closed: не opportunistic)"
+        "the 1-1 body via relay MUST be secure-verified (fail-closed: not opportunistic)"
     );
 
     cancel_a.cancel();

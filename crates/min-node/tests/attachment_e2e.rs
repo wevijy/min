@@ -157,27 +157,27 @@ async fn large_1to1_attachment_rides_secure_resource() {
                     destination_hash, ..
                 }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("node-A events закрылся до bob-announce"),
+                None => panic!("node-A events closed before bob-announce"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(15), saw_bob)
         .await
-        .expect("node-A должен получить announce node-B (path HIT)");
+        .expect("node-A must receive node-B's announce (path HIT)");
 
     // 2. Wait until node-B learns alice (source-verify precondition).
     let saw_alice = async {
         // No loops: the first message must be an announce.
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
-            Some(BMsg::Lxmf { .. }) => panic!("LXMF до отправки команды?!"),
-            Some(BMsg::SecureEstablished) => panic!("secure-сессия до команды?!"),
-            None => panic!("node-B коллектор закрылся до alice-announce"),
+            Some(BMsg::Lxmf { .. }) => panic!("LXMF before the command?!"),
+            Some(BMsg::SecureEstablished) => panic!("secure session before the command?!"),
+            None => panic!("node-B collector closed before alice-announce"),
         }
     };
     tokio::time::timeout(Duration::from_secs(15), saw_alice)
         .await
-        .expect("node-B должен получить announce node-A (verify)");
+        .expect("node-B must receive node-A's announce (verify)");
 
     // 3. node-A sends a ~200 KB image as a plain 1-1 SendLxmf (channel None).
     //    After the P1b flip this is intercepted by secure routing.
@@ -210,27 +210,27 @@ async fn large_1to1_attachment_rides_secure_resource() {
                 Some(BMsg::SecureEstablished) => secure_seen = true,
                 Some(BMsg::Lxmf { image, rhash }) => break (image, rhash, secure_seen),
                 Some(BMsg::AliceAnnounced) => continue,
-                None => panic!("node-B коллектор закрылся до доставки"),
+                None => panic!("node-B collector closed before delivery"),
             }
         }
     };
     let (got_image, got_rhash, secure_seen) = tokio::time::timeout(Duration::from_secs(30), got)
         .await
-        .expect("node-B должен получить крупное вложение через Resource поверх secure-Link'а");
+        .expect("node-B must receive a large attachment via Resource over the secure Link");
     assert!(
         secure_seen,
-        "PQ-BODY-1 red-line: тело пришло БЕЗ поднятой MLS-сессии — \
-         это тихий opportunistic-fallback"
+        "PQ-BODY-1 red-line: the body arrived WITHOUT an established MLS session — \
+         this is a silent opportunistic fallback"
     );
-    let (kind, bytes) = got_image.expect("вложение должно быть в LxmfReceived.image");
+    let (kind, bytes) = got_image.expect("the attachment must be in LxmfReceived.image");
     assert_eq!(kind, "png");
     assert_eq!(
         bytes, img,
-        "PKT-F12-mtu-policy: крупное вложение byte-equal через MLS+Resource"
+        "PKT-F12-mtu-policy: large attachment byte-equal via MLS+Resource"
     );
     assert!(
         got_rhash.is_some(),
-        "PKT-F12-mtu-policy: вложение обязано ехать Resource'ом"
+        "PKT-F12-mtu-policy: the attachment must travel as a Resource"
     );
 
     // 5. The sender must not see a refusal — the former carry-`Failed` is removed.
@@ -242,16 +242,16 @@ async fn large_1to1_attachment_rides_secure_resource() {
                     ref status,
                 }) if s == &send_id => break status.clone(),
                 Some(_) => continue,
-                None => panic!("node-A events закрылся до SendReceipt"),
+                None => panic!("node-A events closed before SendReceipt"),
             }
         }
     };
     let status = tokio::time::timeout(Duration::from_secs(15), receipt)
         .await
-        .expect("node-A должен увидеть SendReceipt");
+        .expect("node-A must see SendReceipt");
     assert!(
         !matches!(status, SendStatus::Failed { .. }),
-        "PKT-F12-mtu-policy: крупное вложение больше не Failed, got {status:?}"
+        "PKT-F12-mtu-policy: the large attachment is no longer Failed, got {status:?}"
     );
 
     // 6. The boundary did not vanish, it moved: a body larger than `MAX_EFFICIENT_SIZE`
@@ -286,19 +286,19 @@ async fn large_1to1_attachment_rides_secure_resource() {
                     send_id: ref s,
                     status: SendStatus::Delivered { .. },
                 }) if s == &huge_id => {
-                    panic!("тело сверх MAX_EFFICIENT_SIZE не может быть Delivered")
+                    panic!("a body above MAX_EFFICIENT_SIZE cannot be Delivered")
                 }
                 Some(_) => continue,
-                None => panic!("node-A events закрылся до Failed (huge)"),
+                None => panic!("node-A events closed before Failed (huge)"),
             }
         }
     };
     let reason = tokio::time::timeout(Duration::from_secs(20), huge_reason)
         .await
-        .expect("node-A должен увидеть честный Failed для тела сверх Resource-потолка");
+        .expect("node-A must see an honest Failed for a body above the Resource ceiling");
     assert!(
         reason.contains("MAX_EFFICIENT_SIZE"),
-        "ожидался отказ по потолку Resource'а, got: {reason}"
+        "expected a refusal at the Resource ceiling, got: {reason}"
     );
 
     cancel_a.cancel();

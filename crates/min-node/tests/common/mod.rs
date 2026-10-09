@@ -63,8 +63,8 @@ pub fn tmp_db(tag: &str) -> PathBuf {
     ));
     assert!(
         !dir.exists(),
-        "каталог теста уже существует: {} — путь не уникален, \
-         две руки сцены разделили бы одну БД",
+        "the test directory already exists: {} — the path is not unique, \
+         two scene arms would share one DB",
         dir.display()
     );
     std::fs::create_dir_all(&dir).unwrap();
@@ -406,7 +406,7 @@ pub fn group_meta_messages(
         // deliberately, otherwise a loss in the test would stop turning red.
         let n_data = min_node::group_session::data_parts(slot.0);
         if (0..n_data).all(|i| slot.1.contains_key(&(i as u16))) {
-            let (_, chunks) = bufs.remove(&key).expect("только что вставлен");
+            let (_, chunks) = bufs.remove(&key).expect("just inserted");
             out.push(
                 chunks
                     .into_iter()

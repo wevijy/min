@@ -96,13 +96,13 @@ fn a_channel_packet_on_a_live_link_reaches_the_catch_all() {
     );
     assert!(
         !out.no_live_link,
-        "справка об исполнении: Link живой — иначе рука мерила бы отсутствие \
-         сессии, а не отсутствие арма"
+        "proof of execution: the Link is alive — otherwise the arm would measure the absence \
+         of a session, not the absence of an arm"
     );
     assert_eq!(
         out.unknown_context,
         Some(CHANNEL_CONTEXT),
-        "утверждение записи: пакет проваливается в catch-all"
+        "assertion of the record: the packet falls through to the catch-all"
     );
 }
 
@@ -133,6 +133,6 @@ fn a_known_context_does_not_reach_the_catch_all() {
     );
     assert_eq!(
         out.unknown_context, None,
-        "известный context обязан разбираться своим армом"
+        "a known context must be handled by its own arm"
     );
 }

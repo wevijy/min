@@ -74,7 +74,7 @@ async fn counters_for(capacity_bps: u64) -> (u64, u64) {
 
     cancel.cancel();
     let joined = tokio::time::timeout(E2E_SHUTDOWN_WAIT, join).await;
-    assert!(joined.is_ok(), "узловая петля не вышла после cancel()");
+    assert!(joined.is_ok(), "the node loop did not exit after cancel()");
 
     let snap = metrics.snapshot();
     discard_scene_dirs(&[db]);
@@ -88,12 +88,12 @@ async fn own_announce_blocked_by_the_bandwidth_cap_is_counted() {
     let (tx_capped, rx_rate_limited) = counters_for(1).await;
     assert!(
         tx_capped > 0,
-        "кап сработал, но в метриках его нет — ровно тот ноль, что читается как «не было»"
+        "the cap fired, but its metric is missing: exactly the zero that reads as 'did not happen'"
     );
     assert_eq!(
         rx_rate_limited, 0,
-        "входящих визиток в сцене нет вовсе; ненулевой счётчик означал бы, \
-         что два разных механизма снова слиты в один"
+        "there are no incoming cards in the scene at all; a non-zero counter would mean \
+         that two different mechanisms have been merged into one again"
     );
 }
 
@@ -104,7 +104,7 @@ async fn the_same_node_counts_nothing_when_the_band_is_wide() {
     let (tx_capped, rx_rate_limited) = counters_for(Config::default().announce.capacity_bps).await;
     assert_eq!(
         tx_capped, 0,
-        "при широкой полосе капу срабатывать не на чем"
+        "with a wide band the cap has nothing to trigger on"
     );
-    assert_eq!(rx_rate_limited, 0, "и входящих визиток по-прежнему нет");
+    assert_eq!(rx_rate_limited, 0, "and there are still no incoming cards");
 }
