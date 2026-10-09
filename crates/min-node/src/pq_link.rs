@@ -1,39 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
-//! PQ-Link handshake compute (S6-A4b) — чистые функции, зеркало
+//! PQ-Link handshake compute (S6-A4b): pure functions, a mirror of
 //! classical [`crate::link_initiator`] / [`crate::handlers::
-//! handle_incoming_link_request`], но session-key = hybrid X25519+ML-KEM-1024.
+//! handle_incoming_link_request`], but the session key is hybrid X25519+ML-KEM-1024.
 //!
-//! Чистый маппинг на pqxdh (advisor-checkpoint S6-A): LR-поля
+//! Pure mapping onto pqxdh (advisor checkpoint S6-A): LR fields
 //! `(initiator_x25519_pub, initiator_mlkem_ek)` = `pqxdh::InitiatorBundle`;
-//! LP-поля `(responder_x25519_pub, responder_mlkem_ct)` =
-//! `pqxdh::ResponderResponse`. X25519 НЕ дублируется — он внутри pqxdh
-//! (`X25519_ss` гибрида = DH этих самых эфемералов).
+//! LP fields `(responder_x25519_pub, responder_mlkem_ct)` =
+//! `pqxdh::ResponderResponse`. X25519 is NOT duplicated here; it lives inside pqxdh
+//! (the hybrid's `X25519_ss` is the DH of these same ephemerals).
 //!
-//! Session-key (advisor R3/R4): `pqxdh` выдаёт 32B hybrid под
+//! Session key (advisor R3/R4): `pqxdh` yields a 32B hybrid secret under
 //! transcript-context `link_handshake_context(link_id, suite_tag, lr_wire)`
-//! (крипто-привязка KEM-обмена к ЭТОМУ Link); 32B расширяется HKDF'ом в 64B
-//! base под существующий [`crate::link_state::LinkSession::derived_key`]. CT аутентифицируется
-//! Ed25519-подписью LP над `signed_data_for_proof_pq` (целостность PQ-половины
-//! — link_id её НЕ покрывает).
+//! (cryptographic binding of the KEM exchange to THIS Link); HKDF expands the 32B to 64B
+//! base for the existing [`crate::link_state::LinkSession::derived_key`]. The CT is authenticated
+//! by the Ed25519 signature of LP over `signed_data_for_proof_pq` (integrity of the PQ half
+//! (link_id does NOT cover it).
 //!
-//! Async-проводка (фрагментация A1 + guard A2 + cookie round-trip + dispatch
-//! + suite-tag cutover) = A4c; здесь — только crypto-compute.
+//! Async wiring (fragmentation A1 + guard A2 + cookie round-trip + dispatch
+//! + suite-tag cutover) is A4c; here there is only the crypto compute.
 //!
-//! # ⚠️ Этот модуль НЕ на автопути (`PKT-F4`, решение 2026-07-31)
+//! # ⚠️ This module is NOT on the automatic path (`PKT-F4`, decision 2026-07-31)
 //!
-//! Единственный отправитель [`crate::events::NodeCommand::InitiatePqLink`] —
-//! тест; автоматический путь (secure-establish, подтяжка бандла) строит
-//! классический [`crate::link_initiator::build_direct_link_request`]. Значит
-//! **живой handshake сегодня аутентифицируется классикой** (Ed25519-подпись
-//! LP + Ed25519 в MLS identity-binding), а ML-DSA-65 проверяется только на
-//! СТАТИКЕ — визитка и PQ-бандл. Код здесь реализован, покрыт тестами и
-//! сохранён намеренно; см. `docs/memo-pq-link-unwired.md` (цена проводки:
-//! handshake ×33 по байтам, изменение wire-формата pre-auth фрагментов).
+//! The only sender of [`crate::events::NodeCommand::InitiatePqLink`] is
+//! a test; the automatic path (secure-establish, bundle fetch) builds
+//! the classical [`crate::link_initiator::build_direct_link_request`]. So
+//! **the live handshake today is authenticated classically** (Ed25519 signature
+//! of LP + Ed25519 in the MLS identity binding), and ML-DSA-65 is checked only on
+//! STATIC data: the card and the PQ bundle. The code here is implemented, covered by tests, and
+//! kept on purpose; see `docs/memo-pq-link-unwired.md` (wiring cost:
+//! handshake ×33 in bytes, a change to the wire format of pre-auth fragments).
 //!
-//! Оговорка, без которой формулировка снова станет ложью: opt-in PQ-Link —
-//! **не режим безопасности**. Пока классический путь включён, активный
-//! противник просто ведёт обмен по нему; ценность появляется только когда
-//! PQ-Link станет обязательным и fail-closed.
+//! A caveat without which the wording becomes false again: opt-in PQ-Link is
+//! **not a security mode**. While the classical path is enabled, an active
+//! adversary simply runs the exchange over it; the value appears only when
+//! PQ-Link becomes mandatory and fail-closed.
 
 use min_crypto::suite::SUITE_TAG_XCHACHA_PQ_HYBRID;
 use min_identity::ADDRESS_LEN;
@@ -50,44 +50,45 @@ use min_ratchet::pqxdh::{
 use rand::Rng;
 use zeroize::Zeroizing;
 
-/// Pending-инициированный PQ-Link: ждём PQ-`LRPROOF` (`link_id`-match).
+/// Pending initiated PQ-Link: waiting for the PQ-`LRPROOF` (`link_id` match).
 pub struct PqPendingLink {
-    /// `compute_link_id(lr)` — ожидаемый id.
+    /// `compute_link_id(lr)`: the expected id.
     pub expected_link_id: [u8; 16],
-    /// pqxdh-эфемерал инициатора (X25519-priv + ML-KEM-dk); `finish`
-    /// потребляет его по значению.
+    /// the initiator's pqxdh ephemeral (X25519 private key + ML-KEM dk); `finish`
+    /// consumes it by value.
     pub ephemeral: InitiatorEphemeral,
-    /// Long-term 64B pub пира (x25519‖ed25519) для verify Ed25519 LP-подписи.
+    /// The peer's long-term 64B public key (x25519‖ed25519), used to verify
+    /// the Ed25519 LP signature.
     pub responder_long_term_pub: [u8; 64],
-    /// S8c-6: bound ML-DSA-65 pub пира (1952B) — вшит в его dest_hash через
-    /// S8c-биндинг; берётся инициатором из ЛОКАЛЬНЫХ данных, не из LP.
-    /// `Some(_)` ⇒ `finish_pq_link` ОБЯЗАН проверить ML-DSA подпись LP против
-    /// этого ключа (fail-closed: нет валидной PQ-подписи ⇒ нет сессии); `None`
-    /// ⇒ classical-only verify (pre-bind/тест-режим, downgrade невозможен —
-    /// решение локальное на доверенных данных, не атакуемо с wire).
+    /// S8c-6: the peer's bound ML-DSA-65 public key (1952B), embedded in its dest_hash via
+    /// the S8c binding; the initiator takes it from LOCAL data, not from LP.
+    /// `Some(_)` ⇒ `finish_pq_link` MUST verify the ML-DSA signature of LP against
+    /// this key (fail-closed: no valid PQ signature means no session); `None`
+    /// ⇒ classical-only verify (pre-bind/test mode; a downgrade is impossible,
+    /// since the decision is local, on trusted data, and cannot be attacked from the wire).
     ///
-    /// **Резолва из path-table сегодня НЕТ** (`PKT-F4`): единственный, кто
-    /// заполняет это поле, — тест, поэтому в реальных прогонах оно всегда
-    /// `None`, а ветка ML-DSA-verify в `finish_pq_link` не исполняется. Прежний
-    /// текст «резолвится инициатором из path-table/announce» описывал
-    /// намерение, а не код.
+    /// **There is NO resolution from the path table today** (`PKT-F4`): the only party that
+    /// fills this field is a test, so in real runs it is always
+    /// `None`, and the ML-DSA verify branch in `finish_pq_link` never executes. The earlier
+    /// wording "resolved by the initiator from the path table/announce" described
+    /// intent, not code.
     pub responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
-    /// Кому инициируем.
+    /// Whom we initiate to.
     pub dest_hash: [u8; ADDRESS_LEN],
-    /// Байт-точный wire-образ нашего LR — для transcript-context на finish
-    /// (обе стороны хэшируют идентичный LR-wire).
+    /// Byte-exact wire image of our LR, for the transcript context on finish
+    /// (both sides hash the identical LR wire).
     pub lr_wire: Vec<u8>,
 }
 
-/// Результат [`build_pq_link_request`].
+/// Result of [`build_pq_link_request`].
 pub struct BuiltPqLinkRequest {
     pub lr: LinkRequest,
     pub pending: PqPendingLink,
 }
 
-/// Расширить 32B hybrid-секрет pqxdh в 64B Link session-base (HKDF-SHA256).
-/// 64B нужны под существующий `LinkSession::derived_key: [u8; 64]`; из base
-/// S4-слой выводит 32B XChaCha-ключ.
+/// Expand the 32B hybrid pqxdh secret into a 64B Link session base (HKDF-SHA256).
+/// 64B is needed for the existing `LinkSession::derived_key: [u8; 64]`; from the base
+/// the S4 layer derives the 32B XChaCha key.
 fn pq_session_base(hybrid: &[u8; 32]) -> Zeroizing<[u8; 64]> {
     let v = Zeroizing::new(min_crypto::hkdf_kdf::derive(
         hybrid,
@@ -100,16 +101,16 @@ fn pq_session_base(hybrid: &[u8; 32]) -> Zeroizing<[u8; 64]> {
     base
 }
 
-/// Инициатор шаги 1-2: pqxdh-эфемерал + PQ-`LinkRequest` к `dest_hash`.
+/// Initiator, steps 1-2: pqxdh ephemeral + PQ-`LinkRequest` to `dest_hash`.
 /// `initiator_x25519_pub` = pqxdh-bundle X25519; `initiator_ed25519_pub` =
-/// независимый эфемерал (только для link_id-binding — инициатор не подписывает).
+/// an independent ephemeral (only for link_id binding; the initiator does not sign with it).
 pub fn build_pq_link_request(
     dest_hash: [u8; ADDRESS_LEN],
     responder_long_term_pub: [u8; 64],
     responder_mldsa_pub: Option<Box<[u8; ML_DSA_65_PUB_LEN]>>,
 ) -> BuiltPqLinkRequest {
     let (ephemeral, bundle) = initiator_start();
-    // Эфемерный Ed25519 для поля initiator_ed25519_pub (link_id-binding).
+    // Ephemeral Ed25519 for the initiator_ed25519_pub field (link_id binding).
     let ed_eph = PrivateIdentity::generate();
     let initiator_ed25519_pub = ed_eph.public().sign_pub_bytes();
 
@@ -137,13 +138,13 @@ pub fn build_pq_link_request(
     }
 }
 
-/// S6-A4c restore-leg (P2-1/R6): вариант [`build_pq_link_request`] с
-/// persisted-state `restore_marker` — несёт И свежий ML-KEM EK, И marker
-/// для MLS-resume без BUNDLE. Restore PQ-Link = свежий X25519+ML-KEM
-/// handshake (P0-A инвариант: никогда не reattach старый key) + marker как
-/// post-LP-семантика (не trust-anchor; не contributes в link_id, mirror
-/// classical). Responder реассемблит как обычный PQ-LR; marker резолвится
-/// тем же `resolve_restore_marker`-путём после установления сессии.
+/// S6-A4c restore leg (P2-1/R6): a variant of [`build_pq_link_request`] with
+/// a persisted-state `restore_marker`: it carries BOTH a fresh ML-KEM EK AND the marker
+/// for MLS resume without a BUNDLE. A restore PQ-Link is a fresh X25519+ML-KEM
+/// handshake (P0-A invariant: never reattach the old key) + the marker as
+/// post-LP semantics (not a trust anchor; does not contribute to link_id, mirror
+/// classical). The responder reassembles it as a regular PQ-LR; the marker is resolved
+/// by the same `resolve_restore_marker` path after the session is established.
 pub fn build_pq_restore_link_request(
     dest_hash: [u8; ADDRESS_LEN],
     responder_long_term_pub: [u8; 64],
@@ -154,8 +155,8 @@ pub fn build_pq_restore_link_request(
     let ed_eph = PrivateIdentity::generate();
     let initiator_ed25519_pub = ed_eph.public().sign_pub_bytes();
 
-    // RESTORE-MARKER-UNLINKABLE (волна 4 рука N): свежий salt на каждый
-    // вызов — mirror classical `link_initiator::build_restore_link_request`.
+    // RESTORE-MARKER-UNLINKABLE (wave 4 arm N): a fresh salt on every
+    // call, mirroring classical `link_initiator::build_restore_link_request`.
     let mut salt = [0u8; 16];
     rand::rng().fill_bytes(&mut salt);
     let blinded = blind_restore_fingerprint(&fingerprint.fingerprint, &salt);
@@ -188,14 +189,14 @@ pub fn build_pq_restore_link_request(
     }
 }
 
-/// Responder: по PQ-LR построить PQ-LP (CT + подпись над CT) и вывести 64B
-/// Link session-base. `None` — LR без ML-KEM EK (PQ-incapable, fail-closed)
-/// либо KEM-decode упал. Адресацию/registry проверяет caller (A4c).
+/// Responder: from the PQ-LR, build the PQ-LP (CT + signature over the CT) and derive the 64B
+/// Link session base. `None` means the LR has no ML-KEM EK (PQ-incapable, fail-closed)
+/// or the KEM decode failed. The caller checks addressing/registry (A4c).
 pub fn respond_pq_link(
     lr: &LinkRequest,
     me: &PrivateIdentity,
 ) -> Option<(LinkProof, Zeroizing<[u8; 64]>)> {
-    let ek = lr.initiator_mlkem_ek.as_ref()?; // fail-closed: нет PQ ⇒ нет Link
+    let ek = lr.initiator_mlkem_ek.as_ref()?; // fail-closed: no PQ means no Link
     let link_id = compute_link_id(lr);
     let bundle = InitiatorBundle {
         x25519_pub: lr.initiator_x25519_pub,
@@ -215,9 +216,9 @@ pub fn respond_pq_link(
         &response.mlkem_ct,
     );
     let signature = me.sign(&signed);
-    // S8c-6: ML-DSA-65 подпись над тем же transcript'ом. Адрес responder'а
-    // вшит в его ML-DSA pub (S8c) ⇒ инициатор verify'ит это против привязанного
-    // ключа. Ed25519 один = PQ-театр: квантовый forge подменил бы Link.
+    // S8c-6: ML-DSA-65 signature over the same transcript. The responder's address
+    // is embedded in its ML-DSA pub (S8c) ⇒ the initiator verifies it against the bound
+    // key. Ed25519 alone would be PQ theatre: a quantum forgery would replace the Link.
     let mldsa_signature = me.mldsa_sign(&signed);
     let lp = LinkProof {
         link_id,
@@ -231,15 +232,15 @@ pub fn respond_pq_link(
     Some((lp, base))
 }
 
-/// Инициатор шаги 4-5: verify PQ-LP-подписи (над CT) + `initiator_finish` →
-/// 64B Link session-base. `None` — чужой link_id / нет CT / нет signalling /
-/// подпись невалидна / KEM-decap упал. Потребляет `pending` (move pqxdh-эфемерала).
+/// Initiator, steps 4-5: verify the PQ-LP signature (over the CT) + `initiator_finish` →
+/// 64B Link session base. `None` means a foreign link_id / no CT / no signalling /
+/// invalid signature / KEM decap failed. Consumes `pending` (moves the pqxdh ephemeral).
 pub fn finish_pq_link(pending: PqPendingLink, lp: &LinkProof) -> Option<Zeroizing<[u8; 64]>> {
     if lp.link_id != pending.expected_link_id {
         return None;
     }
     let signalling = lp.signalling?;
-    let ct = lp.responder_mlkem_ct.as_ref()?; // fail-closed: PQ-LP обязан нести CT
+    let ct = lp.responder_mlkem_ct.as_ref()?; // fail-closed: PQ-LP must carry the CT
     let responder_pub = PublicIdentity::from_bytes(&pending.responder_long_term_pub).ok()?;
     let signed = signed_data_for_proof_pq(
         &pending.expected_link_id,
@@ -251,15 +252,15 @@ pub fn finish_pq_link(pending: PqPendingLink, lp: &LinkProof) -> Option<Zeroizin
     if !responder_pub.verify(&signed, &lp.signature) {
         return None;
     }
-    // S8c-6 / `PQLINK-MLDSA-CHECK-CONDITIONAL`: ML-DSA-подпись LP обязательна
-    // так же, как `signalling` и CT выше, — проверка стоит на `?`, а не под
-    // `if let`. Условной она была ровно в ту сторону, которая понижает класс:
-    // не знаем ML-DSA-ключ пира ⇒ Link открывается на ОДНОМ Ed25519, тогда как
-    // гибрид по определению требует обеих половин, а PQ-гибрид в этом проекте
-    // — база, не опция. Verify идёт против ПРИВЯЗАННОГО ключа (path-table /
-    // announce, вшит в dest_hash через S8c), НЕ против ключа в самом LP ⇒
-    // квантовый forge Ed25519 без ML-DSA-секрета привязанного адреса не
-    // проходит (anti-PQ-театр).
+    // S8c-6 / `PQLINK-MLDSA-CHECK-CONDITIONAL`: the ML-DSA signature of LP is mandatory
+    // just like `signalling` and the CT above; the check sits on `?`, not under
+    // `if let`. It was conditional in exactly the direction that lowers the class:
+    // if we do not know the peer's ML-DSA key ⇒ the Link opens on ONE Ed25519, whereas
+    // a hybrid by definition requires both halves, and in this project the PQ hybrid
+    // is the baseline, not an option. Verification runs against the BOUND key (path table /
+    // announce, embedded in dest_hash via S8c), NOT against the key in LP itself ⇒
+    // a quantum forgery of Ed25519 without the ML-DSA secret of the bound address does not
+    // pass (anti-PQ theatre).
     let mldsa_pub = pending.responder_mldsa_pub.as_ref()?;
     let mldsa_sig = lp.responder_mldsa_sig.as_ref()?;
     if !mldsa_verify(mldsa_pub, &signed, mldsa_sig) {
@@ -279,9 +280,9 @@ pub fn finish_pq_link(pending: PqPendingLink, lp: &LinkProof) -> Option<Zeroizin
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// S6-A4c: async node-loop glue. Чистые (sync) helper'ы — node.rs делает
-// только I/O (transport.broadcast/send_to). Состояние pre-Link handshake'а
-// (guard + cookie-secret + pending-таблицы) держится в [`PqLinkState`].
+// S6-A4c: async node-loop glue. The pure (sync) helpers; node.rs does
+// only I/O (transport.broadcast/send_to). The pre-Link handshake state
+// (guard + cookie secret + pending tables) is kept in [`PqLinkState`].
 // ─────────────────────────────────────────────────────────────────────────
 
 use std::time::Instant;
@@ -292,61 +293,65 @@ use min_transport::preauth_guard::{GuardOutcome, PreauthGuard};
 use min_transport::transport::TransportAddr;
 use min_transport::PREAUTH_FRAG_MARKER;
 
-/// MTU фрагментации pre-Link handshake'а на wire. Берём RNS-MTU (наихудший
-/// для TCP/UDP велик, но дробить корректно — BLE-транспорт ниже сам режёт на
-/// GATT-чанки, double-fragment безопасен: внешний слой = generic-codec,
-/// внутренний = BLE-codec).
+/// The fragmentation MTU of the pre-Link handshake on the wire. We take the RNS-MTU (the worst
+/// for TCP/UDP is large, but splitting is correct: the BLE transport below cuts into
+/// GATT chunks itself, so double fragmentation is safe: the outer layer is the generic codec,
+/// the inner one is the BLE codec).
 const PREAUTH_FRAG_MTU: usize = LINK_RNS_MTU as usize;
 
-/// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: окно, в котором
-/// считается бюджет pre-auth PQ-ответов.
+/// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: the window in which
+/// the pre-auth PQ response budget is counted.
 const PQ_RESPOND_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Сколько [`respond_pq_link`] разрешено отдать за [`PQ_RESPOND_WINDOW`].
+/// How many [`respond_pq_link`] calls may be answered within [`PQ_RESPOND_WINDOW`].
 ///
-/// Бюджет **глобальный, а не per-source**, и это решение, а не упрощение: на
-/// UDP-ноге адрес источника выбирает атакующий
-/// (`AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`), поэтому per-source ведро он снимает
-/// ротацией адреса, ничего не платя. Глобальное ведро ротацией не снимается.
+/// The budget is **global, not per-source**, and this is a decision, not a simplification: on
+/// the UDP leg the attacker chooses the source address
+/// (`AUTOIFACE-DATA-ACCEPTS-ANY-SOURCE`), so a per-source bucket is evaded by
+/// rotating the address at no cost. A global bucket cannot be evaded by rotation.
 ///
-/// Откуда 8. Цена одной ML-DSA-65-подписи внутри `respond_pq_link` замерена
-/// (6000 образцов, release): p50 900 мкс, p95 2.24-2.36 мс. Восемь ответов в
-/// секунду ⇒ ≤7.2 мс/с (0.7% ядра) медианно и ≤19 мс/с (1.9%) по p95 —
-/// и это НИЖНЯЯ граница цены пакета: сверху ML-KEM-1024-инкапсуляция, X25519,
-/// HKDF и нарезка 11 фрагментов, то есть реальная доля ядра больше, а порядок
-/// тот же. Отражение при этом ограничено 8 × 5226 Б ≈ 42 КБ/с — усиление
-/// ×2.99 остаётся, но отражателем такой поток быть перестаёт.
+/// Where 8 comes from. The cost of one ML-DSA-65 signature inside `respond_pq_link` was measured
+/// (6000 samples, release): p50 900 µs, p95 2.24-2.36 ms. Eight responses in
+/// a second ⇒ ≤7.2 ms/s (0.7% of a core) at the median and ≤19 ms/s (1.9%) at p95 —
+/// and this is the LOWER bound of the packet cost: on top come the ML-KEM-1024
+/// encapsulation, X25519,
+/// HKDF and slicing into 11 fragments, so the real share of a core is larger,
+/// but the order of magnitude
+/// stays the same. Reflection is bounded at 8 × 5226 B ≈ 42 KB/s — the ×2.99 amplification
+/// remains, but such a flow stops being a reflector.
 ///
-/// Почему это НЕ закрывает вопрос целиком: структурная половина («кто вообще
-/// платит PQ-подписью до аутентификации») снимается только объявленным
-/// cookie-round-trip'ом — секрет для него уже лежит в поле
-/// `PqLinkState::cookie_secret`, а echo меняет wire-формат pre-auth
-/// фрагментов и требует инициаторской половины. Это дизайн, не правка;
-/// бюджет — потолок ставки, который можно поставить сегодня.
+/// Why this does NOT close the question entirely: the structural half
+/// ("who pays a PQ signature at all
+/// before authentication") is removed only by the declared
+/// cookie round-trip — its secret already sits in the field
+/// `PqLinkState::cookie_secret`, and the echo changes the wire format of pre-auth
+/// fragments and requires the initiator half. This is a design matter, not a patch;
+/// the budget is a cap on the stakes that can be set today.
 const PQ_RESPOND_BUDGET_PER_WINDOW: u32 = 8;
 
-/// `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: сколько живёт наша неотвеченная
-/// инициация PQ-Link'а.
+/// `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: how long our unanswered
+/// PQ-Link initiation lives.
 ///
-/// Асимметрия, из которой взялась строка: ответная половина этого же файла
-/// защищена [`PreauthGuard`] (per-source cap, TTL, dedup), а инициирующая не
-/// имела ни одного из трёх — запись из `initiated` снималась ровно в одном
-/// месте, приходом LP с совпавшим `link_id`. Пир молчит, LP потерян, пир не
-/// поднят ⇒ запись бессмертна, а вместе с ней приватный X25519 и ML-KEM dk:
-/// `Drop` у [`InitiatorEphemeral`] корректный, но не наступает.
+/// The asymmetry that produced this line: the responder half of this same file
+/// is protected by [`PreauthGuard`] (per-source cap, TTL, dedup), while the initiating half had
+/// none of the three: an entry in `initiated` was removed in exactly one
+/// place, when an LP with a matching `link_id` arrived. The peer stays silent,
+/// the LP is lost, the peer is not
+/// brought up ⇒ the entry is immortal, and with it the private X25519 and ML-KEM dk:
+/// the `Drop` of [`InitiatorEphemeral`] is correct, but it never runs.
 ///
-/// 30 с — то же окно, что у ratchet-handshake'а (`RATCHET_PENDING_TTL`):
-/// LP приходит внутри одного RTT, а не через минуту.
+/// 30 s, the same window as the ratchet handshake (`RATCHET_PENDING_TTL`):
+/// the LP arrives within one RTT, not after a minute.
 const PQ_INITIATED_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Потолок одновременно висящих инициаций. Замерено: одна незакрытая попытка
-/// стоит 6517 Б (RSS 4296 → 10660 КБ на 1000 инициаций), то есть 64 записи =
-/// ~417 КБ — цена, которую можно назвать вслух. Порядок легитимного сценария
-/// — единицы: столько Link'ов узел одновременно и поднимает.
+/// The cap on simultaneously pending initiations. Measured: one unfinished attempt
+/// costs 6517 B (RSS 4296 → 10660 KB for 1000 initiations), so 64 entries =
+/// ~417 KB, a cost that can be stated openly. The order of a legitimate scenario
+/// is single digits: that is how many Links a node brings up at the same time.
 const MAX_INITIATED_LINKS: usize = 64;
 
-/// Префиксовать generic-фрагмент marker-байтом [`PREAUTH_FRAG_MARKER`] для
-/// отправки в транспорт (распознаётся `try_parse_packet`).
+/// Prefix a generic fragment with the marker byte [`PREAUTH_FRAG_MARKER`] for
+/// sending to the transport (recognized by `try_parse_packet`).
 fn frame_fragment(frag: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + frag.len());
     out.push(PREAUTH_FRAG_MARKER);
@@ -354,80 +359,81 @@ fn frame_fragment(frag: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Результат инициации PQ-Link: framed-фрагменты LR (caller broadcast'ит) +
-/// `expected_link_id` (caller трекает pending-сессию по нему).
+/// Result of initiating a PQ-Link: the framed LR fragments (the caller broadcasts them) +
+/// `expected_link_id` (the caller tracks the pending session by it).
 pub struct PqInitiation {
-    /// Готовые к отправке framed-фрагменты PQ-`LinkRequest` (marker уже есть).
+    /// Ready-to-send framed fragments of the PQ-`LinkRequest` (the marker is already there).
     pub framed_fragments: Vec<Vec<u8>>,
-    /// `compute_link_id(lr)` — ожидаемый id для LP-match.
+    /// `compute_link_id(lr)`: the expected id for the LP match.
     pub expected_link_id: [u8; 16],
 }
 
-/// Что node.rs должен сделать после reassembly целого pre-Link-пакета.
+/// What node.rs must do after reassembling a whole pre-Link packet.
 pub enum PqDispatch {
-    /// Reassembled LR обработан как responder: установить эту сессию
-    /// (`link_id`, 64B base) и отправить framed-фрагменты LP обратно.
+    /// The reassembled LR was handled as the responder: establish this session
+    /// (`link_id`, 64B base) and send the framed LP fragments back.
     RespondAndEstablish {
         link_id: [u8; 16],
         base: Zeroizing<[u8; 64]>,
         framed_lp_fragments: Vec<Vec<u8>>,
-        /// `lr.destination_hash` — к какому нашему destination адресован LR.
-        /// Caller сверяет с propagation-hash, чтобы пометить сессию
-        /// `Propagation` vs `Delivery` (A4c-followup: link-data демукс).
+        /// `lr.destination_hash`: which of our destinations the LR is addressed to.
+        /// The caller checks it against the propagation hash to mark the session
+        /// `Propagation` vs `Delivery` (A4c follow-up: link-data demux).
         matched_dest: [u8; ADDRESS_LEN],
     },
-    /// Reassembled LP завершил инициированный handshake: установить сессию
-    /// (`link_id`, 64B base) на стороне инициатора.
+    /// The reassembled LP completed the initiated handshake: establish the session
+    /// (`link_id`, 64B base) on the initiator's side.
     FinishAndEstablish {
         link_id: [u8; 16],
         dest_hash: [u8; ADDRESS_LEN],
         base: Zeroizing<[u8; 64]>,
-        /// RNS-C2-S3b: измеренный handshake-RTT (сек) = `now − LR_sent`, если
-        /// `initiate` записал отметку времени. Caller шлёт его LRRTT-пакетом.
+        /// RNS-C2-S3b: measured handshake RTT (s) = `now − LR_sent`, if
+        /// `initiate` recorded a timestamp. The caller sends it in an LRRTT packet.
         rtt: Option<f64>,
     },
-    /// Фрагмент принят, ждём ещё / пакет нерелевантен (no-op для caller'а).
+    /// Fragment accepted, waiting for more / packet irrelevant (a no-op for the caller).
     Pending,
-    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: LR адресован нам
-    /// и собран целиком, но бюджет pre-auth PQ-ответов в окне исчерпан —
-    /// [`respond_pq_link`] НЕ звался. Отдельный вариант, а не
-    /// [`Self::GuardRejected`]: у отказов разные причины, и счётчик,
-    /// отвечающий на два вопроса, не отвечает ни на один.
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: the LR is addressed to us
+    /// and fully reassembled, but the pre-auth PQ response budget in the window is exhausted —
+    /// [`respond_pq_link`] was NOT called. A separate variant, not
+    /// [`Self::GuardRejected`]: the refusals have different causes, and a counter
+    /// that answers two questions answers neither.
     RespondBudgetExhausted,
     /// `LINK-PQ-UPGRADE` §10 (Q2): an LR addressed to us is reassembled, and
     /// the responder side of the pre-auth handshake is disabled — no PQ work,
     /// no LinkProof. Links are protected by the in-Link upgrade instead.
     ResponderDisabled,
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: фрагмент ОТВЕРГНУТ DoS-guard'ом
-    /// (per-source cap / TTL / dedup). Для caller'а — такой же no-op, как
-    /// [`Self::Pending`]: поведение дропа не меняется, отделён только исход,
-    /// чтобы его можно было посчитать. Зеркало `AnnounceRelay::HopLimit`,
-    /// где отказ релея давно назван отдельным вариантом.
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: the fragment was REJECTED by the DoS guard
+    /// (per-source cap / TTL / dedup). For the caller it is the same no-op as
+    /// [`Self::Pending`]: the drop behaviour does not change; only the outcome is separated,
+    /// so that it can be counted. A mirror of `AnnounceRelay::HopLimit`,
+    /// where a relay refusal has long been named as a separate variant.
     GuardRejected,
 }
 
-/// Состояние pre-Link PQ-handshake'а одного узла. Держит DoS-guard
-/// (per-source cap + TTL + dedup — R2 primary-defense на mesh), ротируемый
-/// cookie-secret (anti-amplification, A4c-followup для полного echo) и
-/// pending-таблицу инициированных handshake'ов (по `expected_link_id`).
+/// The pre-Link PQ handshake state of one node. Holds the DoS guard
+/// (per-source cap + TTL + dedup, the R2 primary defense on the mesh), a rotating
+/// cookie secret (anti-amplification, A4c follow-up for the full echo) and
+/// the pending table of initiated handshakes (keyed by `expected_link_id`).
 pub struct PqLinkState {
     guard: PreauthGuard,
     fragmenter: PreauthFragmenter,
-    /// Инициированные нами PQ-Link'и: link_id → (hs_id, pending). hs_id
-    /// нужен, чтобы не реассемблить собственные LP-фрагменты обратно.
-    /// Ключ — `expected_link_id` (не адрес).
+    /// The PQ-Links we initiated: link_id → (hs_id, pending). hs_id
+    /// is needed so that our own LP fragments are not reassembled back into us.
+    /// Key: `expected_link_id` (not the address).
     initiated: std::collections::HashMap<[u8; LINK_ID_LEN], PqPendingLink>,
-    /// RNS-C2-S3b: момент отправки LR по link_id — для измерения handshake-RTT
-    /// на finish (`now − sent`). Снимается вместе с pending.
-    /// Ключ — `link_id` (не адрес).
+    /// RNS-C2-S3b: the moment the LR was sent for link_id, used to measure the handshake RTT
+    /// on finish (`now − sent`). Removed together with pending.
+    /// Key: `link_id` (not the address).
     sent_at: std::collections::HashMap<[u8; LINK_ID_LEN], Instant>,
-    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: начало текущего
-    /// окна и число уже отданных в нём pre-auth PQ-ответов. `None` — ответов
-    /// ещё не было. См. [`PQ_RESPOND_BUDGET_PER_WINDOW`].
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: the start of the current
+    /// window and the number of pre-auth PQ responses already given in it.
+    /// `None` means no responses
+    /// have been given yet. See [`PQ_RESPOND_BUDGET_PER_WINDOW`].
     respond_window: Option<(Instant, u32)>,
-    /// S6-A4c R2: ротируемый 32B cookie-secret (anti-amplification).
-    /// Полный round-trip echo = A4c-followup; на mesh primary = guard
-    /// per-source cap + TTL (см. doc cookie.rs).
+    /// S6-A4c R2: a rotating 32B cookie secret (anti-amplification).
+    /// The full round-trip echo is an A4c follow-up; on the mesh the primary defense is the guard
+    /// per-source cap + TTL (see the doc of cookie.rs).
     #[allow(dead_code)]
     cookie_secret: [u8; min_crypto::cookie::COOKIE_SECRET_LEN],
     /// `LINK-PQ-UPGRADE` §10 (Q2): whether this node answers a pre-auth PQ
@@ -437,7 +443,7 @@ pub struct PqLinkState {
 }
 
 impl PqLinkState {
-    /// Новое состояние с заданным cookie-secret (узел ротирует его извне).
+    /// New state with the given cookie secret (the node rotates it from outside).
     pub fn new(cookie_secret: [u8; min_crypto::cookie::COOKIE_SECRET_LEN]) -> Self {
         Self {
             guard: PreauthGuard::new(),
@@ -450,9 +456,9 @@ impl PqLinkState {
         }
     }
 
-    /// Инициатор: построить PQ-`LinkRequest` к `dest_hash`, нарезать на
-    /// framed-фрагменты (hs_id = `hs_id`), запомнить pending по link_id.
-    /// Caller broadcast'ит `framed_fragments`.
+    /// Initiator: build a PQ-`LinkRequest` to `dest_hash`, slice it into
+    /// framed fragments (hs_id = `hs_id`), and remember the pending entry by link_id.
+    /// The caller broadcasts `framed_fragments`.
     pub fn initiate(
         &mut self,
         dest_hash: [u8; ADDRESS_LEN],
@@ -470,11 +476,11 @@ impl PqLinkState {
             .iter()
             .map(|f| frame_fragment(f))
             .collect();
-        // `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: чистим ДО вставки — рост
-        // гонит именно этот вызов, и другого входа в таблицу нет.
+        // `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: we clean BEFORE insertion, so growth
+        // drives exactly this call, and there is no other way into the table.
         self.sweep_initiated(now);
         self.initiated.insert(expected_link_id, built.pending);
-        // RNS-C2-S3b: запомнить момент отправки LR для измерения RTT на finish.
+        // RNS-C2-S3b: remember the moment the LR was sent, to measure the RTT on finish.
         self.sent_at.insert(expected_link_id, now);
         PqInitiation {
             framed_fragments,
@@ -482,16 +488,16 @@ impl PqLinkState {
         }
     }
 
-    /// `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: снять протухшие инициации, а
-    /// если и после этого таблица упирается в [`MAX_INITIATED_LINKS`] —
-    /// самые старые. Снятие записи роняет [`PqPendingLink`], а вместе с ним
-    /// срабатывает `Drop` `InitiatorEphemeral` (зануление X25519-priv и
-    /// ML-KEM dk) — ровно то, чего без снятия не происходило никогда.
+    /// `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: drop expired initiations, and
+    /// if the table still exceeds [`MAX_INITIATED_LINKS`] after that,
+    /// drop the oldest ones. Removing an entry drops [`PqPendingLink`], and with it
+    /// the `Drop` of `InitiatorEphemeral` runs (zeroing the X25519 private key and
+    /// the ML-KEM dk), which never happened without removal.
     ///
-    /// Зовётся из [`Self::initiate`], то есть таблица бывает больше капа
-    /// ровно между двумя инициациями и никогда — после. Отдельного тика для
-    /// одинокой протухшей записи нет намеренно: её цена — одна запись, а
-    /// приборов, которые пришлось бы завести под тик, три.
+    /// It is called from [`Self::initiate`], so the table can exceed the cap
+    /// only between two initiations, never after. There is no separate tick for
+    /// a lone expired entry, on purpose: its cost is one entry, and
+    /// three instruments would have to be added for such a tick.
     fn sweep_initiated(&mut self, now: Instant) {
         let expired: Vec<[u8; LINK_ID_LEN]> = self
             .sent_at
@@ -504,9 +510,9 @@ impl PqLinkState {
             self.sent_at.remove(&id);
         }
         while self.initiated.len() >= MAX_INITIATED_LINKS {
-            // Самая старая по `sent_at`; запись без отметки времени
-            // невозможна (оба вставляются вместе), но если бы была — она и
-            // есть первый кандидат.
+            // The oldest by `sent_at`; an entry without a timestamp
+            // is impossible (both are inserted together), but if one existed, it would
+            // be the first candidate.
             let Some(oldest) = self
                 .initiated
                 .keys()
@@ -520,15 +526,15 @@ impl PqLinkState {
         }
     }
 
-    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: списать один
-    /// pre-auth PQ-ответ из бюджета окна. `false` ⇒ бюджет исчерпан, звать
-    /// [`respond_pq_link`] нельзя.
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: charge one
+    /// pre-auth PQ response against the window budget. `false` ⇒ the budget is exhausted,
+    /// so [`respond_pq_link`] must not be called.
     fn charge_respond_budget(&mut self, now: Instant) -> bool {
         let (started, used) = match self.respond_window {
             Some((started, used)) if now.saturating_duration_since(started) < PQ_RESPOND_WINDOW => {
                 (started, used)
             }
-            // Окно не начиналось либо истекло — начинаем новое ОТ `now`.
+            // The window has not started or has expired; start a new one FROM `now`.
             _ => (now, 0),
         };
         if used >= PQ_RESPOND_BUDGET_PER_WINDOW {
@@ -539,14 +545,14 @@ impl PqLinkState {
         true
     }
 
-    /// Приём одного pre-Link-фрагмента от `from`. `frag` = сырой
-    /// `[hs_id|seq|total|payload]` (marker уже снят парсером). Реассемблит
-    /// через guard; на Complete парсит LR/LP и возвращает [`PqDispatch`].
+    /// Receive one pre-Link fragment from `from`. `frag` is the raw
+    /// `[hs_id|seq|total|payload]` (the parser has already stripped the marker). Reassembles
+    /// through the guard; on Complete it parses the LR/LP and returns a [`PqDispatch`].
     ///
-    /// `me` — наша long-term identity (для подписи LP responder'ом /
-    /// адресной проверки). `is_for_me` — предикат «LR адресован нам?»
-    /// (caller сверяет `lr.destination_hash` со своими destination'ами —
-    /// делегируем, т.к. node знает delivery/propagation hash'и).
+    /// `me` is our long-term identity (for signing LP as responder /
+    /// the address check). `is_for_me` is the predicate: is the LR addressed to us?
+    /// (the caller compares `lr.destination_hash` with its own destinations;
+    /// it is delegated because the node knows the delivery/propagation hashes).
     pub fn on_fragment<F: Fn(&LinkRequest) -> bool>(
         &mut self,
         frag: &[u8],
@@ -567,9 +573,9 @@ impl PqLinkState {
             }
         };
 
-        // Reassembled пакет — это LR (responder-сторона) либо LP (initiator).
-        // Различаем по flags-байту через типизированные парсеры: LR =
-        // LinkRequest+Single, LP = Proof+Link (оба from_bytes валидируют flags).
+        // The reassembled packet is either an LR (responder side) or an LP (initiator).
+        // Distinguished by the flags byte via typed parsers: LR =
+        // LinkRequest+Single, LP = Proof+Link (both from_bytes validate the flags).
         if let Ok(lr) = LinkRequest::from_bytes(&bytes) {
             if lr.initiator_mlkem_ek.is_none() {
                 tracing::debug!(?from, "PQ pre-Link LR без ML-KEM EK — fail-closed");
@@ -583,11 +589,11 @@ impl PqLinkState {
                 tracing::debug!(?from, "PQ LR: the pre-auth responder is disabled");
                 return PqDispatch::ResponderDisabled;
             }
-            // `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: ниже
-            // идут ML-KEM-1024-инкапсуляция, X25519, HKDF, Ed25519- и
-            // ML-DSA-65-подпись — и всё это ДО всякой аутентификации, за
-            // источник, который на UDP-ноге выбирает сам атакующий. Гейт
-            // стоит между `is_for_me` и этой работой.
+            // `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: below
+            // come the ML-KEM-1024 encapsulation, X25519, HKDF, the Ed25519 and
+            // ML-DSA-65 signatures: all of it BEFORE any authentication, for
+            // a source that the attacker chooses itself on the UDP leg. The gate
+            // sits between `is_for_me` and this work.
             if !self.charge_respond_budget(now) {
                 tracing::debug!(?from, "PQ LR: бюджет pre-auth ответов в окне исчерпан");
                 return PqDispatch::RespondBudgetExhausted;
@@ -597,7 +603,7 @@ impl PqLinkState {
                 return PqDispatch::Pending;
             };
             let link_id = compute_lr_id(&lr);
-            // Echo тот же hs_id на LP-фрагментах ⇒ инициатор коррелирует.
+            // The echo carries the same hs_id on LP fragments ⇒ the initiator correlates.
             let framed_lp_fragments = self
                 .fragmenter
                 .fragment(hs_id, &lp.to_bytes())
@@ -619,7 +625,7 @@ impl PqLinkState {
             };
             let dest_hash = pending.dest_hash;
             let link_id = pending.expected_link_id;
-            // RNS-C2-S3b: handshake-RTT = now − момент отправки LR.
+            // RNS-C2-S3b: handshake RTT = now − the moment the LR was sent.
             let rtt = self
                 .sent_at
                 .remove(&link_id)
@@ -645,8 +651,8 @@ impl PqLinkState {
 mod tests {
     use super::*;
 
-    /// Полный PQ-handshake: build → respond → finish ⇒ обе стороны выводят
-    /// идентичный 64B session-base.
+    /// Full PQ handshake: build → respond → finish ⇒ both sides derive
+    /// the identical 64B session base.
     #[test]
     fn pq_handshake_roundtrip_matching_base() {
         let responder = PrivateIdentity::generate();
@@ -666,7 +672,7 @@ mod tests {
         );
     }
 
-    /// Подпись над CT: tamper в CT ⇒ initiator verify падает ⇒ None.
+    /// Signature over the CT: a tampered CT ⇒ the initiator's verify fails ⇒ None.
     #[test]
     fn tampered_ct_fails_signature() {
         let responder = PrivateIdentity::generate();
@@ -677,19 +683,19 @@ mod tests {
             Some(Box::new(responder.mldsa_public_bytes())),
         );
         let (mut lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
-        // портим CT — подпись над signed_data_for_proof_pq не сойдётся
+        // corrupt the CT: the signature over signed_data_for_proof_pq will not match
         if let Some(ct) = lp.responder_mlkem_ct.as_mut() {
             ct[0] ^= 0xFF;
         }
         assert!(finish_pq_link(built.pending, &lp).is_none());
     }
 
-    /// Чужой responder long-term key ⇒ verify падает ⇒ None.
+    /// A foreign responder long-term key ⇒ verify fails ⇒ None.
     #[test]
     fn wrong_responder_identity_rejected() {
         let responder = PrivateIdentity::generate();
         let attacker = PrivateIdentity::generate();
-        // pending ждёт ATTACKER'а, а LP подписан RESPONDER'ом
+        // pending waits for the ATTACKER, but the LP is signed by the RESPONDER
         let built = build_pq_link_request(
             [0x42; ADDRESS_LEN],
             attacker.public().to_bytes(),
@@ -699,21 +705,21 @@ mod tests {
         assert!(finish_pq_link(built.pending, &lp).is_none());
     }
 
-    /// `PQLINK-MLDSA-CHECK-CONDITIONAL`: LP без ML-DSA-половины Link не
-    /// открывает — даже когда ML-DSA-ключ пира нам неизвестен и сверять
-    /// подпись не с чем.
+    /// `PQLINK-MLDSA-CHECK-CONDITIONAL`: an LP without the ML-DSA half does not
+    /// open the Link, even when the peer's ML-DSA key is unknown to us and there is
+    /// nothing to check the signature against.
     ///
-    /// Красная рука на дереве ДО правки: `finish_pq_link` возвращал
-    /// `Some(base)` — Ed25519-подпись сходилась, а ML-DSA-проверка под
-    /// `if let Some(..)` просто не исполнялась. То есть незнание ключа пира
-    /// молча понижало класс подписи до одного классического Ed25519, тогда
-    /// как соседние поля того же кадра (`signalling`, ML-KEM CT) стоят на
-    /// `?` и fail-closed.
+    /// Red arm on the tree BEFORE the fix: `finish_pq_link` returned
+    /// `Some(base)`: the Ed25519 signature matched, and the ML-DSA check under
+    /// `if let Some(..)` simply never ran. That is, not knowing the peer's key
+    /// silently lowered the signature class to a single classical Ed25519, whereas
+    /// the neighbouring fields of the same frame (`signalling`, ML-KEM CT) sit on
+    /// `?` and are fail-closed.
     #[test]
     fn lp_without_a_bound_mldsa_key_is_rejected() {
         let responder = PrivateIdentity::generate();
-        // Инициатор ML-DSA-ключа пира не знает; сам LP при этом честный —
-        // responder подписал обе половины.
+        // The initiator does not know the peer's ML-DSA key; the LP itself is honest —
+        // the responder signed both halves.
         let built = build_pq_link_request([0x42; ADDRESS_LEN], responder.public().to_bytes(), None);
         let (lp, _) = respond_pq_link(&built.lr, &responder).expect("respond");
         assert!(
@@ -726,14 +732,14 @@ mod tests {
         );
     }
 
-    /// `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: инициации, на которые никто не
-    /// ответил, не копятся.
+    /// `PQ-INITIATED-TABLE-HAS-NO-TTL-OR-CAP`: initiations that nobody answered
+    /// do not pile up.
     ///
-    /// Числа: до правки таблица держала **200 из 200** записей (в замере
-    /// строки — 1000 из 1000, RSS 4296 → 10660 КБ, 6517 Б на запись), после —
-    /// ровно [`MAX_INITIATED_LINKS`]. Каждая снятая запись роняет
-    /// `InitiatorEphemeral`, то есть зануляет приватный X25519 и ML-KEM dk;
-    /// без снятия `Drop` не наступал никогда.
+    /// Numbers: before the fix the table held **200 of 200** entries (in the measurement
+    /// the figure was 1000 of 1000, RSS 4296 → 10660 KB, 6517 B per entry); after the fix it is
+    /// exactly [`MAX_INITIATED_LINKS`]. Each removed entry drops
+    /// `InitiatorEphemeral`, that is, it zeroes the private X25519 and ML-KEM dk;
+    /// without removal, `Drop` never ran.
     #[test]
     fn unanswered_initiations_are_capped() {
         let now = Instant::now();
@@ -759,8 +765,8 @@ mod tests {
         );
     }
 
-    /// Та же строка, вторая половина: протухшая инициация снимается по TTL,
-    /// а не только под давлением капа.
+    /// The same line, second half: an expired initiation is removed by TTL,
+    /// not only under cap pressure.
     #[test]
     fn stale_initiations_expire_by_ttl() {
         let now = Instant::now();
@@ -791,7 +797,7 @@ mod tests {
         );
     }
 
-    /// Non-PQ LR (без ML-KEM EK) ⇒ respond fail-closed (None).
+    /// Non-PQ LR (no ML-KEM EK) ⇒ respond fail-closed (None).
     #[test]
     fn non_pq_lr_rejected_fail_closed() {
         let responder = PrivateIdentity::generate();
@@ -801,7 +807,7 @@ mod tests {
         assert!(respond_pq_link(&built.lr, &responder).is_none());
     }
 
-    /// Splice: LP от handshake-A нельзя применить к pending-B (link_id-mismatch).
+    /// Splice: an LP from handshake-A cannot be applied to pending-B (link_id mismatch).
     #[test]
     fn lp_link_id_mismatch_rejected() {
         let responder = PrivateIdentity::generate();
@@ -817,7 +823,7 @@ mod tests {
             Some(Box::new(responder.mldsa_public_bytes())),
         );
         let (lp_a, _) = respond_pq_link(&built_a.lr, &responder).expect("respond A");
-        // pending B + LP A ⇒ link_id не совпадёт
+        // pending B + LP A ⇒ the link_id will not match
         assert!(finish_pq_link(built_b.pending, &lp_a).is_none());
     }
 
@@ -854,9 +860,9 @@ mod tests {
             .all(|o| !matches!(o, PqDispatch::RespondAndEstablish { .. })));
     }
 
-    /// A4c glue: PqLinkState прогоняет полный handshake через framed-фрагменты
-    /// (initiate → responder.on_fragment → initiator.on_fragment) ⇒ обе
-    /// стороны выводят идентичный 64B session-base, link_id совпадает.
+    /// A4c glue: PqLinkState runs the full handshake through the framed fragments
+    /// (initiate → responder.on_fragment → initiator.on_fragment) ⇒ both
+    /// sides derive the identical 64B session base, and the link_id matches.
     #[test]
     fn pq_link_state_full_glue_roundtrip() {
         let now = Instant::now();
@@ -870,7 +876,7 @@ mod tests {
         let mut resp_state = PqLinkState::new([0xC1; 32]);
         resp_state.responder_enabled = true;
 
-        // Initiator строит PQ-LR + framed-фрагменты.
+        // The initiator builds the PQ-LR + framed fragments.
         let hs_id: HandshakeId = [0x77; 16];
         let init = init_state.initiate(
             dest,
@@ -880,13 +886,13 @@ mod tests {
             now,
         );
         assert!(init.framed_fragments.len() >= 4, "PQ-LR > MTU ⇒ ≥4 фрага");
-        // marker присутствует на каждом фрагменте.
+        // the marker is present on every fragment.
         assert!(init
             .framed_fragments
             .iter()
             .all(|f| f[0] == PREAUTH_FRAG_MARKER));
 
-        // Responder реассемблит LR (marker снимаем, как парсер транспорта).
+        // The responder reassembles the LR (the marker is stripped, as the transport parser does).
         let mut resp_out = None;
         for framed in &init.framed_fragments {
             let frag = &framed[1..];
@@ -910,9 +916,9 @@ mod tests {
         }
         let (resp_link_id, resp_base, lp_frags) = resp_out.expect("responder собрал LR + ответил");
 
-        // Initiator реассемблит LP → finish.
+        // The initiator reassembles the LP → finish.
         let mut init_out = None;
-        let init_me = PrivateIdentity::generate(); // initiator long-term не нужен для LP-verify
+        let init_me = PrivateIdentity::generate(); // LP verify needs no initiator long-term key
         for framed in &lp_frags {
             let frag = &framed[1..];
             match init_state.on_fragment(frag, resp_addr, now, &init_me, |_| true) {
@@ -940,21 +946,21 @@ mod tests {
         assert_eq!(&init_base[..], &resp_base[..], "session-base идентичен");
     }
 
-    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: за окно
-    /// responder платит PQ-работой не больше [`PQ_RESPOND_BUDGET_PER_WINDOW`]
-    /// раз, сколько бы целых pre-auth LR ни пришло.
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: within the window, the
+    /// responder pays the PQ work no more than [`PQ_RESPOND_BUDGET_PER_WINDOW`]
+    /// times, however many whole pre-auth LRs arrive.
     ///
-    /// Сцена подобрана так, чтобы **существующие** гейты флуд не резали и
-    /// приборный ноль нельзя было спутать с их работой: у каждого LR свой
-    /// `hs_id` (dedup `PreauthGuard` не при чём), LR скармливается целиком до
-    /// следующего (per-source cap на 4 ОДНОВРЕМЕННЫХ буфера не при чём), все
-    /// LR адресованы нам (`is_for_me` не при чём). Единственное, что их
-    /// различает, — бюджет.
+    /// The scene is chosen so that the **existing** gates do not cut the flood, and
+    /// the instrument zero cannot be confused with their work: each LR has its own
+    /// `hs_id` (the `PreauthGuard` dedup is irrelevant), each LR is fed whole before the
+    /// next one (the per-source cap of 4 SIMULTANEOUS buffers is irrelevant), and all
+    /// LRs are addressed to us (`is_for_me` is irrelevant). The only thing that
+    /// distinguishes them is the budget.
     ///
-    /// Оба исхода прочитаны до прогона и оба посчитаны: 8 ответов и 3 отказа
-    /// из 11 поданных LR. Счёт «сколько дошло до гейта» — отдельный ассерт:
-    /// без него ноль ответов читался бы как «LR не собрались», а не как
-    /// «бюджет сработал».
+    /// Both outcomes were read before the run and both were counted: 8 responses and 3 refusals
+    /// out of 11 submitted LRs. The count of "how many reached the gate" is a separate assert:
+    /// without it, zero responses would read as "the LRs did not reassemble" rather than
+    /// "the budget fired".
     #[test]
     fn respond_budget_caps_preauth_pq_work_per_window() {
         const EXTRA: u32 = 3;
@@ -967,9 +973,9 @@ mod tests {
         let mut resp_state = PqLinkState::new([0xC1; 32]);
         resp_state.responder_enabled = true;
 
-        /// Скормить responder'у один ЦЕЛЫЙ pre-auth LR и вернуть его исход.
-        /// `Pending` терминальным не считается: он значит «фрагменты ещё не
-        /// кончились», и рука обязана довести LR до конца.
+        /// Feed the responder ONE whole pre-auth LR and return its outcome.
+        /// `Pending` is not treated as terminal: it means "the fragments have not
+        /// run out yet", and the arm must drive the LR to the end.
         fn feed_one_lr(
             resp_state: &mut PqLinkState,
             responder: &PrivateIdentity,
@@ -1031,7 +1037,7 @@ mod tests {
         );
         assert_eq!(refused, EXTRA, "остальные LR остались без PQ-ответа");
 
-        // Окно катится: за его границей бюджет снова полон.
+        // The window rolls: beyond its edge the budget is full again.
         let after = t0 + PQ_RESPOND_WINDOW + std::time::Duration::from_millis(1);
         let outcome = feed_one_lr(
             &mut resp_state,
@@ -1049,8 +1055,8 @@ mod tests {
         );
     }
 
-    /// Restore-LR PQ (R6): несёт И ML-KEM EK И restore_marker; handshake
-    /// крипто-симметричен (marker = post-LP semantic, не trust-anchor).
+    /// Restore-LR PQ (R6): carries BOTH the ML-KEM EK AND restore_marker; the handshake
+    /// is crypto-symmetric (marker = post-LP semantic, not a trust anchor).
     #[test]
     fn pq_restore_lr_carries_ek_and_marker() {
         let responder = PrivateIdentity::generate();
@@ -1078,21 +1084,21 @@ mod tests {
             blind_restore_fingerprint(&[0x99u8; 16], &marker.salt),
             "blinded = SHA-256(fingerprint‖salt)[:16] над правильным fingerprint'ом и salt'ом с wire"
         );
-        // Полный handshake над restore-LR ⇒ симметричный base.
+        // A full handshake over the restore LR ⇒ a symmetric base.
         let (lp, resp_base) = respond_pq_link(&built.lr, &responder).expect("respond");
         let init_base = finish_pq_link(built.pending, &lp).expect("finish");
         assert_eq!(&init_base[..], &resp_base[..]);
     }
 
-    /// S8c-6 ядро (anti-PQ-театр): Ed25519-подпись валидна, но ML-DSA pong
-    /// привязан к ДРУГОМУ ключу (как при квантовом forge Ed25519 + подмене
-    /// ML-DSA) ⇒ finish отвергает (verify против bound-ключа из path-table).
+    /// S8c-6 core (anti-PQ theatre): the Ed25519 signature is valid, but the ML-DSA pong
+    /// is bound to a DIFFERENT key (as with a quantum forgery of Ed25519 + substitution of
+    /// ML-DSA) ⇒ finish rejects it (verify against the bound key from the path table).
     #[test]
     fn bound_mldsa_mismatch_rejected_even_with_valid_ed25519() {
         let responder = PrivateIdentity::generate();
         let attacker = PrivateIdentity::generate();
-        // pending: core (Ed25519/x25519) responder'а ⇒ Ed25519 verify пройдёт;
-        // но bound ML-DSA pub = attacker'а ⇒ ML-DSA verify провалится.
+        // pending: the responder's core (Ed25519/x25519) ⇒ the Ed25519 verify passes;
+        // but the bound ML-DSA pub belongs to the attacker ⇒ the ML-DSA verify fails.
         let built = build_pq_link_request(
             [0x42; ADDRESS_LEN],
             responder.public().to_bytes(),
@@ -1105,7 +1111,7 @@ mod tests {
         );
     }
 
-    /// S8c-6: tamper в ML-DSA подписи LP ⇒ finish отвергает (Ed25519 цел).
+    /// S8c-6: tamper with the ML-DSA signature of LP ⇒ finish rejects it (Ed25519 intact).
     #[test]
     fn tampered_mldsa_sig_rejected() {
         let responder = PrivateIdentity::generate();
@@ -1121,8 +1127,8 @@ mod tests {
         assert!(finish_pq_link(built.pending, &lp).is_none());
     }
 
-    /// S8c-6 fail-closed: bound ML-DSA pub известен, но LP без ML-DSA подписи
-    /// (downgrade-попытка) ⇒ finish отвергает.
+    /// S8c-6 fail-closed: the bound ML-DSA pub is known, but the LP has no ML-DSA signature
+    /// (a downgrade attempt) ⇒ finish rejects it.
     #[test]
     fn missing_mldsa_sig_rejected_when_bound() {
         let responder = PrivateIdentity::generate();

@@ -1,123 +1,125 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Propagation node ingestion (Шаг 4.5 Phase 2a).
+//! Propagation node ingestion (Step 4.5 Phase 2a).
 //!
-//! Pure-логика приёма пачки LXMF от клиента в propagation-очередь. Wiring в
-//! `node_loop` (Link-data путь под node-mode) + `NodeCommand::Propagation*` —
-//! Phase 2b. Reusable harness `node_loop_stress.rs` (DEBT-4) покроет
-//! propagation-cmd-during-resolve в Phase 2b.
+//! Pure logic of accepting a batch of LXMF from a client into the propagation queue. Wiring in
+//! `node_loop` (the Link-data path under node-mode) + `NodeCommand::Propagation*` —
+//! Phase 2b. The reusable harness `node_loop_stress.rs` (DEBT-4) will cover
+//! propagation-cmd-during-resolve in Phase 2b.
 //!
-//! **Анти-спам (`PKT-F10b`) стоит здесь и работает по байтам конверта.**
-//! Живой прод-вход ровно один: [`ingest_propagation_envelope`], и конверт для
-//! ноды непрозрачен. LXMF-штамп (`validate_pn_stamp`) считается над plaintext'ом,
-//! которого у ноды нет по построению (SEC-3), — поэтому проверяется НЕ он, а
-//! envelope-штамп: PoW над `SHA-256(конверт без хвостовых 32 байт)`. Нода
-//! считает его, ничего не расшифровывая; privacy-инвариант цел.
+//! **Anti-spam (`PKT-F10b`) sits here and works on the bytes of the envelope.**
+//! The live production entry is exactly one: [`ingest_propagation_envelope`], and the envelope for
+//! the node is opaque. The LXMF stamp (`validate_pn_stamp`) is computed over the plaintext
+//! which the node does not have by construction (SEC-3), so it is NOT checked; instead the
+//! envelope stamp: PoW over `SHA-256(envelope without the trailing 32 bytes)`. The node
+//! computes it without decrypting anything; the privacy invariant holds.
 //!
-//! Что защищает и что нет, честно: штамп бережёт **хранилище ноды**, а не
-//! эфир — флуд занимает радио до всякой проверки. Эфир не защищает ничто из
-//! здешнего; хранилище защищают ДВА рычага, и оба нужны:
-//! потолки очереди (вытеснение, [`min_store::Store::propagation_evict_to_fit`])
-//! и стоимость входа для незнакомца.
+//! What it protects and what it does not, honestly: the stamp guards the **node's storage**, not
+//! the air — a flood occupies the radio before any check. Nothing here protects the air;
+//! storage is protected by TWO levers, and both are needed:
+//! queue caps (eviction, [`min_store::Store::propagation_evict_to_fit`])
+//! and the entry cost for a stranger.
 //!
-//! Дедуп по первым 16 байтам `SHA-256(envelope)`.
+//! Dedup by the first 16 bytes of `SHA-256(envelope)`.
 
-// Используется только в тестах этого файла (несколько test-модулей).
+// Used only in this file's tests (several test modules).
 #[cfg(test)]
 use min_identity::ADDRESS_LEN;
 use min_store::Store;
 
 /// `PKT-F10b-UPLOAD-REJECT-SILENT` + `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`:
-/// context Link-пакета, которым нода **называет клиенту исход заливки**.
+/// context of the Link packet with which the node **tells the client the outcome of the upload**.
 ///
-/// Изначально канал был односторонним — только отказ, — и успех сигнализировался
-/// молчанием. Пока клиент книжил `Delivered` по транспортному Resource-proof'у,
-/// это было незаметно; как только книжка перестаёт врать, молчание становится
-/// неотличимо от `IngestOutcome::NodeFault`, и заливку нечем завершить: строка
-/// висела бы `in_flight` до TTL, а потом читалась бы «не доставлено» на
-/// успешном пути. Поэтому канал симметричен: у исхода есть оба знака.
+/// Originally the channel was one-way — only refusal — and success was signalled by
+/// silence. While the client booked `Delivered` on the transport Resource-proof,
+/// this went unnoticed; as soon as the ledger stops lying, silence becomes
+/// indistinguishable from `IngestOutcome::NodeFault`, and the upload cannot be closed:
+/// the row would
+/// hang `in_flight` until TTL, and then be read as "not delivered" on
+/// the success path. Hence the channel is symmetric: the outcome has both signs.
 ///
-/// **Почему отдельный пакет, а не RESPONSE.** У заливки нет REQUEST'а: конверт
-/// приезжает сырым link-data либо Resource'ом, `request_id` взять неоткуда, и
-/// механизм `/get` ([`crate::propagation_sync::SyncResponse`]) здесь
-/// неприменим целиком — не «не хватает варианта в енуме», а нет канала.
-/// LXMF решает это ровно так же — **отдельным пакетом поверх того же Link'а**:
+/// **Why a separate packet, not a RESPONSE.** The upload has no REQUEST: the envelope
+/// arrives as raw link-data or as a Resource, so `request_id` has nowhere to come from, and the
+/// `/get` mechanism ([`crate::propagation_sync::SyncResponse`]) is
+/// inapplicable as a whole — not "a variant is missing from the enum", but there is no channel.
+/// LXMF solves this exactly the same way — **with a separate packet over the same Link**:
 /// `reject_data = msgpack.packb([LXMPeer.ERROR_INVALID_STAMP]);
-/// RNS.Packet(packet.link, reject_data).send()` (`LXMRouter.py:2136-2138`), а
-/// клиент разбирает его отдельным callback'ом
+/// RNS.Packet(packet.link, reject_data).send()` (`LXMRouter.py:2136-2138`), and the
+/// client parses it with a separate callback
 /// `propagation_transfer_signalling_packet` (`LXMRouter.py:2498-2511`).
-/// Единственное расхождение с референсом — тело: у нас два байта вместо
-/// msgpack-списка, потому что msgpack на wire мы не носим нигде, кроме
+/// The only divergence from the reference is the body: we have two bytes instead of an
+/// msgpack list, because we carry msgpack on the wire nowhere except
 /// REQUEST/RESPONSE.
 ///
-/// Байт `0x12` — следующий свободный Min-extension рядом с
-/// `min_packet::CONTEXT_RATCHET` (`0x10`) и `CONTEXT_PQ_BUNDLE_REQ` (`0x11`):
-/// вне Resource `0x01–0x07`, REQUEST/RESPONSE `0x09/0x0A`, Channel `0x0E`,
-/// RNS `0xFA–0xFE`. Демукс идёт по КОНТЕКСТУ, а не по первому байту тела —
-/// иначе повторился бы `BUG-ENVELOPE-PREFIX-COLLISION`.
+/// The byte `0x12` — the next free Min extension next to
+/// `min_packet::CONTEXT_RATCHET` (`0x10`) and `CONTEXT_PQ_BUNDLE_REQ` (`0x11`):
+/// outside Resource `0x01–0x07`, REQUEST/RESPONSE `0x09/0x0A`, Channel `0x0E`,
+/// RNS `0xFA–0xFE`. The demux goes by CONTEXT, not by the first byte of the body —
+/// otherwise `BUG-ENVELOPE-PREFIX-COLLISION` would recur.
 ///
-/// Константа живёт здесь, а не в `min-packet`, вместе с кодеком тела: она
-/// не часть Reticulum-формата, а часть propagation-протокола (как
-/// `PROP_SYNC_V1` у `/get`). Уникальность байта держит тест
+/// The constant lives here, not in `min-packet`, together with the body codec: it is
+/// not part of the Reticulum format but of the propagation protocol (like
+/// `PROP_SYNC_V1` of `/get`). Uniqueness of the byte is held by a test
 /// `verdict_context_collides_with_nothing_the_link_dispatch_knows`.
 pub const PROPAGATION_VERDICT_CONTEXT: u8 = 0x12;
 
-/// Версия тела verdict-пакета — тот же приём, что у `/get`
-/// (`propagation_sync::PROP_SYNC_V1`): один байт впереди, чтобы
-/// вторая версия формата отличалась от первой не по длине.
+/// Version of the verdict-packet body — the same trick as in `/get`
+/// (`propagation_sync::PROP_SYNC_V1`): one byte in front, so that
+/// a second format version differs from the first not by length.
 const PROP_VERDICT_V1: u8 = 0x01;
 
-/// Длина тела verdict-пакета: версия + код.
+/// Length of the verdict-packet body: version + code.
 const PROP_VERDICT_LEN: usize = 2;
 
-/// Код «конверт принят на хранение».
+/// Code "envelope accepted for storage".
 ///
-/// **Почему не из диапазона LXMF.** `LXMPeer.py:24-30` — таблица ОШИБОК
-/// (`0xF4`/`0xF5`/`0xF6`), и свободного «всё хорошо» в ней нет: у LXMF успех
-/// заливки тоже молчалив. В частности `0xF6` теперь занят под
-/// `ERROR_THROTTLED` ([`UploadReject::Throttled`]), и переиспользовать его под
-/// противоположный по знаку смысл нельзя. Поэтому код успеха взят из НАШЕГО
-/// диапазона, ниже всей таблицы ошибок.
+/// **Why not from the LXMF range.** `LXMPeer.py:24-30` is the table of ERRORS
+/// (`0xF4`/`0xF5`/`0xF6`), and there is no free "all is well" in it: in LXMF the success of
+/// an upload is silent too. In particular `0xF6` is now taken for
+/// `ERROR_THROTTLED` ([`UploadReject::Throttled`]), and it cannot be reused for
+/// the meaning of the opposite sign. Therefore the success code is taken from OUR
+/// range, below the whole error table.
 ///
-/// **Совместимость держится сама.** Старый клиент разбирает тело
-/// `decode_upload_reject`-ом, не знает кода `0x01` и **молча игнорирует**
-/// (ветка `None` — «выдумать за отправителя причину нельзя»), то есть
-/// откатывается ровно к сегодняшнему поведению. Отдельного согласования
-/// версий не нужно: версия тела не менялась, длина не менялась.
+/// **Compatibility holds by itself.** An old client parses the body with
+/// `decode_upload_reject`, does not know the code `0x01` and **silently ignores** it
+/// (the `None` branch — "one cannot invent a reason on the sender's behalf"), that is, it
+/// rolls back exactly to today's behaviour. No separate version negotiation is needed:
+/// the body version did not change, and the length did not change.
 const PROP_VERDICT_ACCEPTED: u8 = 0x01;
 
-/// `PKT-F10b-UPLOAD-REJECT-SILENT`: за что нода отвергла заливку.
+/// `PKT-F10b-UPLOAD-REJECT-SILENT`: why the node rejected the upload.
 ///
-/// Числа — те же, что у LXMF (`LXMPeer.py:24-30`), по той же причине, что и у
-/// [`crate::propagation_sync::SyncStatus`]: при расхождении реализаций один и
-/// тот же отказ читался бы двумя разными кодами, а сверять их было бы не с чем.
-/// Портированы `ERROR_INVALID_DATA`, `ERROR_INVALID_STAMP` и — с приходом
+/// The numbers are the same as LXMF's (`LXMPeer.py:24-30`), for the same reason as for
+/// [`crate::propagation_sync::SyncStatus`]: with divergent implementations one and the
+/// same refusal would be read as two different codes, and there would be
+/// nothing to compare them with.
+/// Ported: `ERROR_INVALID_DATA`, `ERROR_INVALID_STAMP` and — with the arrival of
 /// [`PropagationThrottle`] — `ERROR_THROTTLED` (`0xF6`,
-/// `LXMRouter.py:60,2280-2286`): раньше кода не было, потому что не было
-/// механизма; `PROP-NO-ADMISSION-NO-THROTTLE` его завёл.
+/// `LXMRouter.py:60,2280-2286`): previously there was no code, because there was no
+/// mechanism; `PROP-NO-ADMISSION-NO-THROTTLE` created it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadReject {
-    /// Байты не разобрались как конверт. `LXMPeer.ERROR_INVALID_DATA`.
+    /// The bytes did not parse as an envelope. `LXMPeer.ERROR_INVALID_DATA`.
     InvalidData,
-    /// Конверт без валидного envelope-штампа, а оператор работу требует.
-    /// `LXMPeer.ERROR_INVALID_STAMP` — тот самый код, которым LXMF отвергает
-    /// неоплаченную заливку (`LXMRouter.py:2137`).
+    /// An envelope without a valid envelope stamp, while the operator requires work.
+    /// `LXMPeer.ERROR_INVALID_STAMP` — the very code with which LXMF rejects an
+    /// unpaid upload (`LXMRouter.py:2137`).
     InvalidStamp,
-    /// `PROP-EVICT-AFTER-ACCEPT-SILENT`: конверт не пережил вытеснение по
-    /// потолку очереди — он же и оказался самым тяжёлым.
+    /// `PROP-EVICT-AFTER-ACCEPT-SILENT`: the envelope did not survive eviction by the
+    /// queue cap — it was also the heaviest one.
     ///
-    /// **Кода из LXMF тут нет и быть не может:** у референса «не влез» не
-    /// сигнализируется вовсе (`clean_message_store` чистит молча), поэтому
-    /// байт взят из НАШЕГО диапазона, рядом с [`UploadVerdict::Accepted`]
-    /// (`0x01`) и ниже всей таблицы ошибок LXMF.
+    /// **There is no code from LXMF here and there cannot be one:** in the reference "did not fit"
+    /// is not signalled at all (`clean_message_store` cleans silently), so the
+    /// byte is taken from OUR range, next to [`UploadVerdict::Accepted`]
+    /// (`0x01`) and below the whole LXMF error table.
     QueueFull,
-    /// `PROP-NO-ADMISSION-NO-THROTTLE`: приватная нода (`AllowList`) не пускает
-    /// этого загружающего вовсе. **Не** `InvalidStamp`: платить незачем, его
-    /// не примут ни за какую работу; и **не** `Throttled`: «сюда не пускают» ≠
-    /// «слишком частишь». Код из НАШЕГО диапазона (у LXMF допуска нет).
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: a private node (`AllowList`) does not admit
+    /// this uploader at all. **Not** `InvalidStamp`: no point paying, it would not be
+    /// accepted for any work; and **not** `Throttled`: "not admitted here" ≠
+    /// "you are too frequent". A code from OUR range (LXMF has no admission).
     NotAdmitted,
-    /// `PROP-NO-ADMISSION-NO-THROTTLE`: слишком много отказов подряд от этой
-    /// личности ([`PropagationThrottle`]). `LXMPeer.ERROR_THROTTLED` (`0xF6`).
-    /// **Не** `NotAdmitted`: допущен, но частит; лечится ожиданием, не списком.
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: too many refusals in a row from this identity
+    /// ([`PropagationThrottle`]). `LXMPeer.ERROR_THROTTLED` (`0xF6`).
+    /// **Not** `NotAdmitted`: admitted, but too frequent; it is cured by waiting, not by a list.
     Throttled,
 }
 
@@ -143,11 +145,11 @@ impl UploadReject {
         }
     }
 
-    /// Причина в том виде, в каком её увидит пользователь
-    /// (`SendStatus::Failed { reason }` → FFI → UI). Строки — контракт с
-    /// Kotlin ровно в той же мере, что и у `PropagationSyncStatus`: менять их
-    /// нельзя, не поправив UI. Ради этого различения задача и существует —
-    /// «не оплачено» обязано читаться иначе, чем «не долетело».
+    /// The reason in the form in which the user will see it
+    /// (`SendStatus::Failed { reason }` → FFI → UI). The strings are a contract with
+    /// Kotlin to the same extent as with `PropagationSyncStatus`: they must not be changed
+    /// without fixing the UI. This distinction is what the task exists for:
+    /// "not paid" must read differently from "did not arrive".
     pub fn reason(self) -> &'static str {
         match self {
             UploadReject::InvalidData => "propagation node rejected the upload: malformed envelope",
@@ -165,21 +167,22 @@ impl UploadReject {
     }
 }
 
-/// Исход заливки в том виде, в каком нода сообщает его клиенту.
+/// The outcome of an upload in the form in which the node reports it to the client.
 ///
-/// Два знака, а не один: пока знак был только отрицательный, «принято» и
-/// «нода уронила вставку» (`IngestOutcome::NodeFault`) приезжали клиенту
-/// одинаковым молчанием.
+/// Two signs, not one: while the sign was only negative, "accepted" and
+/// "the node dropped the insert" (`IngestOutcome::NodeFault`) reached the client
+/// as the same silence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadVerdict {
-    /// Конверт принят на хранение. Соответствует `IngestOutcome::Stored` и
-    /// `IngestOutcome::Duplicate` — для заливающего это один и тот же исход.
+    /// Envelope accepted for storage. Corresponds to `IngestOutcome::Stored` and
+    /// `IngestOutcome::Duplicate` — for the uploader this is one and the same outcome.
     ///
-    /// ⚠️ «Принят на хранение» ≠ «доставлен адресату», и подменять одно другим
-    /// нельзя: адресат заберёт конверт своим синком, а нода узнает об этом
-    /// delete-on-proof'ом, до заливающего же этот факт не доезжает вовсе.
+    /// ⚠️ "Accepted for storage" ≠ "delivered to the addressee", and one must not be
+    /// substituted for the other:
+    /// the addressee picks up the envelope with its sync, and the node learns of it through
+    /// delete-on-proof, and this fact does not reach the uploader at all.
     Accepted,
-    /// Отказ с названной причиной.
+    /// A refusal with a named reason.
     Rejected(UploadReject),
 }
 
@@ -199,13 +202,13 @@ impl UploadVerdict {
     }
 }
 
-/// Тело verdict-пакета: `[версия, код]`.
+/// Body of the verdict packet: `[version, code]`.
 pub fn encode_upload_verdict(verdict: UploadVerdict) -> [u8; PROP_VERDICT_LEN] {
     [PROP_VERDICT_V1, verdict.to_byte()]
 }
 
-/// Разобрать тело verdict-пакета. `None` — чужая версия либо незнакомый код:
-/// молчаливо игнорируем, потому что выдумать за отправителя исход нельзя.
+/// Parse the body of the verdict packet. `None` — a foreign version or an unknown code:
+/// silently ignored, because an outcome cannot be invented on the sender's behalf.
 pub fn decode_upload_verdict(buf: &[u8]) -> Option<UploadVerdict> {
     if buf.len() != PROP_VERDICT_LEN || buf[0] != PROP_VERDICT_V1 {
         return None;
@@ -213,14 +216,14 @@ pub fn decode_upload_verdict(buf: &[u8]) -> Option<UploadVerdict> {
     UploadVerdict::from_byte(buf[1])
 }
 
-/// Собрать verdict-пакет поверх живого Link'а (зеркало
-/// `crate::link_state::build_response_packet`, но со своим context'ом и
-/// телом). Живёт рядом с кодеком, а не в `link_state`, по той же причине, что
-/// и [`PROPAGATION_VERDICT_CONTEXT`].
+/// Build a verdict packet over a live Link (mirror of
+/// `crate::link_state::build_response_packet`, but with its own context and
+/// body). It lives next to the codec, not in `link_state`, for the same reason as
+/// [`PROPAGATION_VERDICT_CONTEXT`].
 ///
-/// `dir` — `tx_dir` ОТПРАВИТЕЛЯ: вердикт выносит нода, то есть в живой сцене
-/// responder, но роль остаётся параметром — Link к ноде поднимает клиент, и
-/// закладываться на это здесь нечем.
+/// `dir` — the SENDER's `tx_dir`: the verdict is issued by the node, that is, in the live scene the
+/// responder, but the role stays a parameter — the Link to the node is raised by the client, and
+/// there is nothing here to rely on for that.
 pub fn build_upload_verdict_packet(
     link_id: [u8; min_packet::LINK_ID_LEN],
     derived_key: &[u8; 64],
@@ -232,61 +235,62 @@ pub fn build_upload_verdict_packet(
     min_packet::DataPacket::new_for_link(link_id, cipher, PROPAGATION_VERDICT_CONTEXT)
 }
 
-/// Исход приёма одного конверта на ноде.
+/// The outcome of accepting one envelope on the node.
 ///
-/// Раньше здесь был `bool`, и он схлопывал ТРИ разных исхода в одно значение:
-/// новый конверт (`true`), дубликат и отказ (оба `false`). Пока значение уходило
-/// в `tracing`, разница ничего не стоила; как только по нему надо отвечать
-/// клиенту, она становится решающей — послать отказ на дубликат значит
-/// отвергнуть заливку, которая на самом деле уже принята.
+/// Previously this was a `bool`, and it collapsed THREE different outcomes into one value:
+/// a new envelope (`true`), a duplicate and a refusal (both `false`). While the value went
+/// into `tracing`, the difference was worth nothing; as soon as one must answer the
+/// client by it, it becomes decisive — sending a refusal for a duplicate means
+/// rejecting an upload that has in fact already been accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IngestOutcome {
-    /// Конверт лёг в очередь.
+    /// The envelope went into the queue.
     ///
-    /// ⚠️ «Лёг» ≠ «лежит»: следом отрабатывают потолки очереди, и вытеснение
-    /// считает вес `max(возраст_в_четвертях_недели, 1) × размер`
-    /// (`min-store::propagation::evict_heaviest`). У свежей строки возраст
-    /// зажат единицей, поэтому крупный конверт может перевесить старую мелочь
-    /// и быть удалён тем же вызовом, что его принял. Отказом это не считается
-    /// и клиенту не сообщается — кода «не влез» в `LXMPeer.py:24-30` нет, а
-    /// выдумывать его в рамках этой правки не за что. Названный carry:
-    /// вытеснение сразу после приёма — тихая потеря, и лечится она вместе с
-    /// **G4** (лимиты передачи), а не здесь.
+    /// ⚠️ "Went in" ≠ "lies there": the queue caps act next, and eviction
+    /// computes the weight `max(age_in_quarter_weeks, 1) × size`
+    /// (`min-store::propagation::evict_heaviest`). A fresh row's age is clamped to one,
+    /// so a large envelope may outweigh old small items
+    /// and be deleted by the same call that accepted it. This is not counted as a refusal
+    /// and is not reported to the client — there is no "did not fit" code in `LXMPeer.py:24-30`,
+    /// and there is no reason to invent one within this change. A named carry:
+    /// eviction right after acceptance is a silent loss, and it is cured together with
+    /// **G4** (transfer limits), not here.
     Stored,
-    /// Конверт уже лежал (captured-replay либо честный повтор клиента).
-    /// **Не отказ:** для заливающего исход тот же, что `Stored`.
+    /// The envelope already lay there (captured-replay or an honest client retry).
+    /// **Not a refusal:** for the uploader the outcome is the same as `Stored`.
     Duplicate,
-    /// Отказ с названной причиной — она едет клиенту reject-пакетом.
+    /// A refusal with a named reason — it travels to the client in a reject packet.
     Rejected(UploadReject),
-    /// Сбой на стороне ноды (запись в очередь не удалась). Кода для этого в
-    /// `LXMPeer.py:24-30` нет, и выдумывать его в рамках этой правки не за что:
-    /// названный отказ терминален (повтор той же заливки отвергнут так же), а
-    /// сбой хранилища — нет, его правильный исход именно повтор.
+    /// Failure on the node side (the write to the queue failed). There is no code for this in
+    /// `LXMPeer.py:24-30`, and there is no reason to invent one within this change:
+    /// a named refusal is terminal (a retry of the same upload is rejected the same way), while a
+    /// storage failure is not — its correct outcome is precisely a retry.
     ///
-    /// ⚠️ **Но тишина здесь сегодня читается не как «повтори».** На живом
-    /// Resource-пути клиент уже получил транспортный Resource-proof ноды и по
-    /// нему пометил строку доставленной (`node.rs`, арм `r.delivered` →
-    /// `outbox_mark_delivered`). Значит при упавшей вставке отправитель видит
-    /// «доставлено» и не повторит никогда. Названный carry: пока заливка
-    /// книжится `Delivered` по транспортному proof'у, ЛЮБОЕ молчание ноды
-    /// читается как успех, и никакой код отказа этого не лечит — лечится это
-    /// там, где книжится `Delivered`.
+    /// ⚠️ **But here, today, silence is not read as "retry".** On the live
+    /// Resource path the client has already received the node's transport Resource-proof
+    /// and from it
+    /// marked the row as delivered (`node.rs`, arm `r.delivered` →
+    /// `outbox_mark_delivered`). So on a failed insert the sender sees
+    /// "delivered" and will never retry. A named carry: while the upload
+    /// is booked as `Delivered` on the transport proof, ANY silence of the node
+    /// is read as success, and no refusal code cures this — it is cured
+    /// where `Delivered` is booked.
     NodeFault,
 }
 
 impl IngestOutcome {
-    /// Принят ли конверт (новый или дубль) — то, что раньше значило `true`.
+    /// Whether the envelope was accepted (new or duplicate) — what used to mean `true`.
     pub fn accepted(self) -> bool {
         matches!(self, IngestOutcome::Stored | IngestOutcome::Duplicate)
     }
 
-    /// Что сказать заливающему. `None` — сказать нечего, и это НЕ «всё
-    /// хорошо»: единственный такой исход — [`IngestOutcome::NodeFault`], у
-    /// которого правильная реакция клиента — повтор, а не терминальный статус.
-    /// Молчание работает как «повтори» ровно с тех пор, как приём перестал
-    /// книжиться по транспортному proof'у
-    /// (`PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`); до этого оно читалось
-    /// успехом, и потому кода для сбоя не заводили.
+    /// What to tell the uploader. `None` — there is nothing to say, and this is NOT "all
+    /// is well": the only such outcome is [`IngestOutcome::NodeFault`], for which
+    /// the correct client reaction is a retry, not a terminal status.
+    /// Silence works as "retry" exactly since acceptance stopped
+    /// being booked on the transport proof
+    /// (`PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`); before that it was read
+    /// as success, and therefore no code for the failure was created.
     pub fn verdict(self) -> Option<UploadVerdict> {
         match self {
             IngestOutcome::Stored | IngestOutcome::Duplicate => Some(UploadVerdict::Accepted),
@@ -303,60 +307,60 @@ impl IngestOutcome {
     }
 }
 
-/// Политика приёма на propagation-ноде (`PKT-F10b`). Собирается из
-/// `config.propagation` + того, что известно про КОНКРЕТНОГО загружающего.
+/// The acceptance policy on a propagation node (`PKT-F10b`). Assembled from
+/// `config.propagation` + what is known about the SPECIFIC uploader.
 #[derive(Debug, Clone, Copy)]
 pub struct IngestPolicy {
-    /// Требовать оплаченный конверт со всех, кроме впущенных оператором.
+    /// Require a paid envelope from everyone except those admitted by the operator.
     pub enforce_stamps: bool,
-    /// Стоимость PoW в битах (`config.propagation.stamp_cost`).
+    /// PoW cost in bits (`config.propagation.stamp_cost`).
     pub stamp_cost: u32,
-    /// Загружающий назвался по `LINKIDENTIFY` И стоит в
-    /// `allow_unstamped_from` ⇒ работу с него не требуем. Считает вызывающий:
-    /// у этого модуля нет ни Link'а, ни реестра сессий.
+    /// The uploader identified itself by `LINKIDENTIFY` AND is in
+    /// `allow_unstamped_from` ⇒ we do not require work from it. The caller computes it:
+    /// this module has neither a Link nor a session registry.
     pub uploader_allowed_unstamped: bool,
-    /// `PROP-NO-ADMISSION-NO-THROTTLE`: загружающий вообще допущен на ноду.
-    /// При [`crate::config::PropagationAdmission::Open`] — всегда `true`; при
-    /// `AllowList` — только если хеш ядра стоит в `allowed_uploaders`.
-    /// Проверяется РАНЬШЕ оплаты: «сюда не пускают» ≠ «не оплачено».
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: the uploader is admitted to the node at all.
+    /// With [`crate::config::PropagationAdmission::Open`] — always `true`; with
+    /// `AllowList` — only if the core hash is in `allowed_uploaders`.
+    /// Checked BEFORE payment: "not admitted here" ≠ "not paid".
     pub admitted: bool,
-    /// Потолок очереди в байтах; `0` = выключен.
+    /// Queue cap in bytes; `0` = disabled.
     pub max_queue_bytes: i64,
-    /// Потолок на одного получателя; `0` = выключен.
+    /// Cap per single recipient; `0` = disabled.
     pub max_queue_bytes_per_dest: i64,
 }
 
 impl IngestPolicy {
-    /// Политика для пути, где загружающий заведомо неизвестен (одиночный
-    /// пакет: Link'а нет ⇒ и `LINKIDENTIFY` быть не могло).
+    /// Policy for the path where the uploader is certainly unknown (a single
+    /// packet: there is no Link ⇒ and `LINKIDENTIFY` could not have happened).
     pub fn anonymous(cfg: &crate::config::PropagationConfig) -> Self {
         Self {
             enforce_stamps: cfg.enforce_stamps,
             stamp_cost: cfg.stamp_cost,
             uploader_allowed_unstamped: false,
-            // Путь без Link'а не может доказать личность, поэтому при
-            // `AllowList` он не допущен: приватная нода анонимных не пускает.
+            // A path without a Link cannot prove identity, so with
+            // `AllowList` it is not admitted: a private node does not admit anonymous ones.
             admitted: cfg.admission == crate::config::PropagationAdmission::Open,
             max_queue_bytes: cfg.max_queue_bytes,
             max_queue_bytes_per_dest: cfg.max_queue_bytes_per_dest,
         }
     }
 
-    /// Та же политика, но загружающий доказал ключ и впущен оператором.
+    /// The same policy, but the uploader proved the key and is admitted by the operator.
     pub fn with_allowed_uploader(mut self, allowed: bool) -> Self {
         self.uploader_allowed_unstamped = allowed;
         self
     }
 
-    /// Та же политика с явным вердиктом допуска.
+    /// The same policy with an explicit admission verdict.
     pub fn with_admitted(mut self, admitted: bool) -> Self {
         self.admitted = admitted;
         self
     }
 }
 
-/// Конфиг ноды + разобранный allow-список в одном месте: чтобы «кто впущен»
-/// решалось ОДНОЙ функцией, а не тремя похожими на трёх путях приёма.
+/// The node config + the parsed allow-list in one place: so that "who is admitted"
+/// is decided by ONE function, not by three similar ones on three acceptance paths.
 #[derive(Debug, Clone)]
 pub struct PropagationGate {
     base: IngestPolicy,
@@ -377,24 +381,24 @@ impl PropagationGate {
         }
     }
 
-    /// Ведро проверок штампа этой ноды
+    /// The bucket of stamp checks of this node
     /// ([`StampWorkBudget`], `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`).
     ///
-    /// Живёт в гейте, а не отдельным аргументом трёх путей приёма, по той же
-    /// причине, по которой в гейте живёт допуск: рычаг один на ноду, и три
-    /// его копии разошлись бы. Клон гейта разделяет то же ведро — ядро у ноды
-    /// одно, сколько бы копий политики ни собрали.
+    /// It lives in the gate, not as a separate argument of the three acceptance paths, for the same
+    /// reason the admission lives in the gate: the lever is one per node, and three
+    /// its copies would diverge. A clone of the gate shares the same bucket — the node has
+    /// one core, however many copies of the policy are assembled.
     ///
-    /// Отравленный замок читается через `into_inner`: ведро — счётчик, а не
-    /// инвариант, и падать из-за чужой паники ему не за что.
+    /// A poisoned lock is read via `into_inner`: the bucket is a counter, not an
+    /// invariant, and there is no reason for it to fail because of someone else's panic.
     pub fn stamp_work(&self) -> std::sync::MutexGuard<'_, StampWorkBudget> {
         self.stamp_work
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Пущен ли доказанный ключ. `Open` — всегда; `AllowList` — только из
-    /// списка. Общая половина обоих плеч (заливка и синк).
+    /// Whether the proven key is admitted. `Open` — always; `AllowList` — only from
+    /// the list. The shared half of both arms (upload and sync).
     fn admits(&self, core_hash: Option<[u8; min_identity::ADDRESS_LEN]>) -> bool {
         match self.admission {
             crate::config::PropagationAdmission::Open => true,
@@ -404,25 +408,26 @@ impl PropagationGate {
         }
     }
 
-    /// `PROP-NO-ADMISSION-NO-THROTTLE`: пущен ли на синк тот, кто доказал
-    /// `verified_identity`. Синк-плечо зовёт это до проверки владения адресом.
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: whether the sync admits the one who proved
+    /// `verified_identity`. The sync arm calls this before checking ownership of the address.
     pub fn admits_sync(&self, verified_identity: Option<[u8; 64]>) -> bool {
         self.admits(core_hash_of(verified_identity))
     }
 
-    /// Путь без Link'а: загружающий неизвестен, значит платит (и при
-    /// `AllowList` — не допущен, см. [`IngestPolicy::anonymous`]).
+    /// The path without a Link: the uploader is unknown, so it pays (and with
+    /// `AllowList` — not admitted, see [`IngestPolicy::anonymous`]).
     pub fn anonymous(&self) -> IngestPolicy {
         self.base
     }
 
-    /// Загружающий доказал ключ по `LINKIDENTIFY` (`LinkSession::
-    /// verified_identity`, 64 байта `X25519_pub ‖ Ed25519_pub`).
+    /// The uploader proved the key via `LINKIDENTIFY` (`LinkSession::
+    /// verified_identity`, 64 bytes `X25519_pub ‖ Ed25519_pub`).
     ///
-    /// Сверяем хеш ЯДРА ключей, а не адрес: ML-DSA-ключа в `LINKIDENTIFY` нет,
-    /// и адрес PQ-привязанной identity из этих 64 байт не выводится
-    /// (`PublicIdentity::hash` считает его с ML-DSA). Хеш ядра однозначен
-    /// ровно настолько, насколько однозначно доказанное — сам ключ.
+    /// We compare the hash of the CORE keys, not the address: there is no ML-DSA key
+    /// in `LINKIDENTIFY`,
+    /// and the address of a PQ-bound identity is not derived from these 64 bytes
+    /// (`PublicIdentity::hash` computes it with ML-DSA). The core hash is unambiguous
+    /// exactly to the extent that the proven thing — the key itself — is unambiguous.
     pub fn for_uploader(&self, verified_identity: Option<[u8; 64]>) -> IngestPolicy {
         self.for_link_uploader(verified_identity, false).0
     }
@@ -450,82 +455,82 @@ impl PropagationGate {
     }
 }
 
-/// Хеш ЯДРА ключей из 64 байт `LINKIDENTIFY` (`X25519_pub ‖ Ed25519_pub`).
-/// `None` — личность не доказана или байты не разобрались. Общий для допуска
-/// и для allow-списка: оба сверяют один и тот же хеш ядра, а не адрес (в
-/// `LINKIDENTIFY` нет ML-DSA-ключа, из которого считается адрес).
+/// Hash of the CORE keys from the 64 bytes of `LINKIDENTIFY` (`X25519_pub ‖ Ed25519_pub`).
+/// `None` — the identity is not proven or the bytes did not parse. Shared for admission
+/// and for the allow-list: both compare the same core hash, not the address (in
+/// `LINKIDENTIFY` there is no ML-DSA key from which the address is computed).
 fn core_hash_of(verified_identity: Option<[u8; 64]>) -> Option<[u8; min_identity::ADDRESS_LEN]> {
     verified_identity
         .and_then(|pk| min_identity::PublicIdentity::from_bytes(&pk).ok())
         .map(|id| id.hash())
 }
 
-/// Доля ОДНОГО ядра, которую нода готова отдать проверке чужой, ещё не
-/// подтверждённой работы. Знаменатель, а не проценты: величина смысловая —
-/// «одна шестнадцатая ядра», и в этом виде она читается на любой машине.
+/// The share of ONE core that the node is ready to give to checking someone else's, not yet
+/// confirmed, work. A denominator, not percentages: the quantity is semantic —
+/// "one sixteenth of a core", and in this form it reads the same on any machine.
 const STAMP_WORK_CPU_SHARE_DENOM: f64 = 16.0;
 
-/// Номинальная цена одной проверки envelope-штампа, мс — **замер, не оценка**.
+/// Nominal cost of one envelope-stamp check, ms — **a measurement, not an estimate**.
 ///
-/// `tests/envelope_stamp_cost_asymmetry.rs` (release, N=200, конверт 90 Б):
-/// p50 = **1.20 мс** на машине этой правки, **3.02 мс** на машине, снявшей
-/// строку. Берётся БОЛЬШЕЕ из двух: заниженный номинал даёт завышенную
-/// ставку, то есть ошибку в сторону атакующего.
+/// `tests/envelope_stamp_cost_asymmetry.rs` (release, N=200, envelope 90 B):
+/// p50 = **1.20 ms** on the machine of this change, **3.02 ms** on the machine that took
+/// the row. The LARGER of the two is taken: an understated nominal gives an overstated
+/// rate, that is, an error in the attacker's favour.
 const STAMP_CHECK_NOMINAL_MS: f64 = 3.0;
 
-/// `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: ставка ведра — сколько
-/// проверок штампа нода готова посчитать в секунду. `1000 мс / доля ядра /
-/// цена одной проверки` ≈ 20.8 шт/с.
+/// `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: the bucket's rate — how many
+/// stamp checks the node is ready to compute per second. `1000 ms / core share /
+/// cost of one check` ≈ 20.8 per s.
 pub const STAMP_WORK_CHECKS_PER_SEC: f64 =
     1000.0 / STAMP_WORK_CPU_SHARE_DENOM / STAMP_CHECK_NOMINAL_MS;
 
-/// Ёмкость ведра, в секундах ставки (≈62 проверки). Якорь — пачка заливок
-/// после реконнекта: клиент, простоявший офлайн, заливает накопленное
-/// всплеском, и ставка без burst'а растянула бы его на минуты.
+/// Bucket capacity, in seconds of rate (≈62 checks). Anchor — a batch of uploads
+/// after a reconnect: a client idle offline uploads what accumulated
+/// in a burst, and a rate without a burst would stretch it over minutes.
 pub const STAMP_WORK_BURST_SECS: f64 = 3.0;
 
-/// `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: token bucket на **число
-/// проверок envelope-штампа**, а не на байты.
+/// `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: token bucket on the **number
+/// of envelope-stamp checks**, not on bytes.
 ///
-/// # Что именно лечится
+/// # What exactly is cured
 ///
-/// Проверка штампа считает 256 000-байтный workblock **до** того, как станет
-/// известно, платил ли отправитель ([`crate::stamp::validate_envelope_stamp`]),
-/// и стоимость не зависит от размера конверта — тело сворачивается в 32 байта.
-/// Значит 90 байт мусора от анонима стоят ноде целую проверку: асимметрия
-/// PoW, ради которой штамп и заводился, против НЕПЛАТИВШЕГО развёрнута.
-/// Замер: 160 конвертов мусора — 160 workblock'ов, 183 мс ядра
+/// The stamp check computes a 256 000-byte workblock **before** it becomes
+/// known whether the sender paid ([`crate::stamp::validate_envelope_stamp`]),
+/// and the cost does not depend on the envelope size — the body folds into 32 bytes.
+/// So 90 bytes of garbage from an anonymous source cost the node a whole check: the PoW asymmetry
+/// for which the stamp was introduced is turned against the NON-PAYING sender.
+/// Measurement: 160 garbage envelopes — 160 workblocks, 183 ms of core
 /// (`tests/envelope_stamp_work_budget.rs`).
 ///
-/// Дешёвого полного лечения нет и быть не может: пока вердикт выносится
-/// после работы, цену ОДНОЙ проверки не срезать. Ограничить можно только
-/// **частоту**, и ведро ограничивает её так, что поток любой длины покупает
-/// не больше всплеска.
+/// A cheap full cure does not exist and cannot: while the verdict is issued
+/// after the work, the cost of ONE check cannot be cut. One can only limit
+/// the **frequency**, and the bucket limits it so that a flow of any length buys
+/// no more than a burst.
 ///
-/// # Почему ведро, а не ключ по источнику
+/// # Why a bucket, not a key by source
 ///
-/// Ключ по адресу источника дешевле, но деградирует под ротацией — граница,
-/// уже поданная `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`: на
-/// `auto_iface` адрес выбирает атакующий. Ведро глобальное именно потому,
-/// что защищает ресурс, которого у ноды один — ядро.
+/// A key by source address is cheaper, but degrades under rotation — the boundary
+/// already named `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`: on
+/// `auto_iface` the attacker chooses the address. The bucket is global precisely because
+/// it protects a resource the node has only one of — the core.
 ///
-/// # Цена лечения, названная честно
+/// # The price of the cure, named honestly
 ///
-/// Под потоком честная анонимная заливка получает `0xF6`
-/// ([`UploadReject::Throttled`], «частишь, попробуй позже») вместо приёма.
-/// Это отказ, а не потеря: код терминальным не является, повтор законен.
-/// Впущенный оператором загружающий (`allow_unstamped_from`) не платит вовсе
-/// и ведра не касается — `must_pay` для него `false`.
+/// Under the flow an honest anonymous upload gets `0xF6`
+/// ([`UploadReject::Throttled`], "you are too frequent, try later") instead of acceptance.
+/// This is a refusal, not a loss: the code is not terminal, a retry is legitimate.
+/// An uploader admitted by the operator (`allow_unstamped_from`) does not pay at all
+/// and does not touch the bucket — `must_pay` is `false` for it.
 ///
-/// `per_sec == 0.0` — ставка снята ([`Self::unlimited`]): контрфактная рука
-/// замера и аварийный тумблер, тем же приёмом, что у
+/// `per_sec == 0.0` — the rate is removed ([`Self::unlimited`]): the counterfactual arm
+/// of the measurement and an emergency switch, by the same device as
 /// [`crate::resource_budget::GlobalRxBudget`].
 #[derive(Debug, Clone, Copy)]
 pub struct StampWorkBudget {
     tokens: f64,
     per_sec: f64,
     cap: f64,
-    /// `None` — ведро ещё не видело часов: первая заливка задаёт отсчёт.
+    /// `None` — the bucket has not seen a clock yet: the first upload sets the reference.
     last_ms: Option<i64>,
     refused: u64,
 }
@@ -537,8 +542,8 @@ impl Default for StampWorkBudget {
 }
 
 impl StampWorkBudget {
-    /// Ведро со ставкой `per_sec` проверок/с и ёмкостью `burst_secs` секунд
-    /// этой ставки. Стартует полным — узел загружается готовым впитать пачку.
+    /// A bucket with rate `per_sec` checks/s and capacity `burst_secs` seconds
+    /// of this rate. It starts full — the node loads ready to absorb a batch.
     pub fn new(per_sec: f64, burst_secs: f64) -> Self {
         let cap = per_sec * burst_secs;
         Self {
@@ -550,7 +555,7 @@ impl StampWorkBudget {
         }
     }
 
-    /// Ведро снято: проверка штампа считается всегда.
+    /// The bucket is removed: the stamp check is always computed.
     pub fn unlimited() -> Self {
         Self::new(0.0, 0.0)
     }
@@ -559,11 +564,11 @@ impl StampWorkBudget {
         self.per_sec == 0.0
     }
 
-    /// Взять право посчитать ОДИН workblock. `false` ⇒ права нет, и вызывающий
-    /// обязан отказать ДО работы, иначе ведро бессмысленно.
+    /// Take the right to compute ONE workblock. `false` ⇒ no right, and the caller
+    /// must refuse BEFORE the work, otherwise the bucket is meaningless.
     ///
-    /// Часы здесь — `unix_ms` вызывающего, то есть НЕ монотонные: шаг назад
-    /// пополнения не даёт (`max(0)`), а не отматывает ведро.
+    /// The clock here is the caller's `unix_ms`, that is, NOT monotonic: a step back
+    /// gives no refill (`max(0)`), and does not rewind the bucket.
     pub fn try_spend(&mut self, now_ms: i64) -> bool {
         if self.is_unlimited() {
             return true;
@@ -580,24 +585,24 @@ impl StampWorkBudget {
         false
     }
 
-    /// Сколько проверок ведро отвергло за свою жизнь. Счётчик рассмотренного:
-    /// ноль отказов при живом ведре значит «потока не было», а не «ведро
-    /// не работает», — и различить это можно только этим числом.
+    /// How many checks the bucket rejected over its life. A counter of what was examined:
+    /// zero refusals with a live bucket means "there was no flow", not "the bucket
+    /// does not work" — and this can be told apart only by this number.
     pub fn refused(&self) -> u64 {
         self.refused
     }
 
-    /// Остаток права, в проверках.
+    /// The remaining right, in checks.
     pub fn tokens(&self) -> f64 {
         self.tokens
     }
 }
 
-/// Ёмкость карты троттла: за ней при вставке новой личности выметаются
-/// протухшие вёдра. Личность попадает в карту только доказанной
-/// (`LINKIDENTIFY` над установленным Link'ом), так что заполнение стоит
-/// рукопожатий, а не бесплатно; но карту всё равно ограничиваем, чтобы
-/// включённый троттл сам не стал утечкой памяти.
+/// Capacity of the throttle map: on inserting a new identity, expired buckets are swept
+/// out. An identity enters the map only when proven
+/// (`LINKIDENTIFY` over an established Link), so filling it costs
+/// handshakes, not for free; but we bound the map anyway, so that
+/// an enabled throttle does not itself become a memory leak.
 const THROTTLE_MAP_CAP: usize = 4096;
 
 #[derive(Debug, Clone, Copy)]
@@ -606,18 +611,18 @@ struct ThrottleBucket {
     window_start: f64,
 }
 
-/// `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): счётчик отказов на **доказанную
-/// личность** со скользящим окном. После `after` отказов в окне `window`
-/// секунд личность считается затроттленной, и оба плеча (заливка и синк)
-/// отвечают ей `0xF6`, пока окно не истечёт.
+/// `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): a refusal counter for a **proven
+/// identity** with a sliding window. After `after` refusals within the `window`
+/// seconds the identity counts as throttled, and both arms (upload and sync)
+/// answer it with `0xF6` until the window expires.
 ///
-/// Кормится отказами заливки; проверяется на обоих плечах. Ключ — хеш ЯДРА
-/// ключей: анонимный путь (без Link'а) не троттлится вовсе — у него нет
-/// личности, и его сдерживают штампы и глобальный бюджет.
+/// Fed by upload refusals; checked on both arms. The key is the hash of the CORE
+/// keys: the anonymous path (without a Link) is not throttled at all — it has no
+/// identity, and it is held back by stamps and the global budget.
 ///
-/// ⚠️ Это **инструмент оператора**, не анти-DoS: новая личность бесплатна и
-/// обнуляет счётчик (см. [`crate::config::PropagationConfig::
-/// throttle_after_rejects`]). `after == 0` — выключено.
+/// ⚠️ This is an **operator tool**, not an anti-DoS measure: a new identity is free and
+/// resets the counter (see [`crate::config::PropagationConfig::
+/// throttle_after_rejects`]). `after == 0` — disabled.
 #[derive(Debug)]
 pub struct PropagationThrottle {
     after: u32,
@@ -626,8 +631,8 @@ pub struct PropagationThrottle {
 }
 
 impl PropagationThrottle {
-    /// `after` отказов в окне `window_secs` секунд ⇒ троттл. `after == 0` —
-    /// выключено.
+    /// `after` refusals within a `window_secs` window ⇒ throttle. `after == 0` —
+    /// disabled.
     pub fn new(after: u32, window_secs: f64) -> Self {
         Self {
             after,
@@ -644,8 +649,8 @@ impl PropagationThrottle {
         self.after == 0
     }
 
-    /// Записать отказ доказанной личности. No-op при выключенном троттле или
-    /// недоказанной личности. Окно скользит: отказ старше окна обнуляет счёт.
+    /// Record a refusal of a proven identity. No-op with the throttle disabled or
+    /// an unproven identity. The window slides: a refusal older than the window resets the count.
     pub fn record_reject(&mut self, verified_identity: Option<[u8; 64]>, now: f64) {
         if self.is_disabled() {
             return;
@@ -668,7 +673,7 @@ impl PropagationThrottle {
         bucket.rejects = bucket.rejects.saturating_add(1);
     }
 
-    /// Затроттлена ли личность сейчас: ≥ `after` отказов в живом окне.
+    /// Whether the identity is throttled now: ≥ `after` refusals in the live window.
     pub fn is_throttled(&self, verified_identity: Option<[u8; 64]>, now: f64) -> bool {
         if self.is_disabled() {
             return false;
@@ -700,12 +705,12 @@ const _: () = assert!(
     "the seen table must outlive two queue lifetimes"
 );
 
-/// `transient_id` конверта — первые 16 байт `SHA-256` его байт
+/// `transient_id` of the envelope — the first 16 bytes of the `SHA-256` of its bytes
 /// (design `PROP-PEER-SYNC`).
 ///
-/// Функция ОДНИХ БАЙТ, и на этом стоит весь слой 3: на каждой ноде цепочки
-/// один и тот же конверт получает один и тот же id без всякого согласования,
-/// поэтому дедуп очереди и seen-таблица узнают эхо, пришедшее кружным путём.
+/// A function of the BYTES ALONE, and the whole layer 3 rests on this: on every node of the chain
+/// the same envelope gets the same id with no agreement at all,
+/// so the queue dedup and the seen-table recognise an echo that came by a roundabout path.
 pub fn transient_id_of(envelope_bytes: &[u8]) -> [u8; 16] {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(envelope_bytes);
@@ -714,20 +719,20 @@ pub fn transient_id_of(envelope_bytes: &[u8]) -> [u8; 16] {
     tid
 }
 
-/// C-S2 SEC-3: сохранить propagation envelope в очередь opaque (без decrypt'а).
-/// `tid` детерминирован = первые 16B SHA-256(envelope) → дубликаты
-/// (captured-replay) дедупятся на propagation-уровне.
+/// C-S2 SEC-3: store the propagation envelope in the queue opaque (without decrypting it).
+/// `tid` is deterministic = the first 16B of SHA-256(envelope) → duplicates
+/// (captured-replay) are deduplicated at the propagation level.
 ///
-/// Возвращает [`IngestOutcome`], а не `bool`: у отказа теперь есть адресат
-/// (`PKT-F10b-UPLOAD-REJECT-SILENT`), и «дубликат» с «не оплачено» разъезжаются.
+/// Returns [`IngestOutcome`], not `bool`: the refusal now has an addressee
+/// (`PKT-F10b-UPLOAD-REJECT-SILENT`), and "duplicate" and "not paid" come apart.
 ///
-/// Порядок проверок — от дешёвых к дорогим: разбор заголовка (микросекунды) →
-/// оплата (один workblock, единицы мс) → запись. Обратный порядок дал бы
-/// бесплатный CPU-DoS: заставить ноду считать PoW-проверку мусора.
+/// Order of checks — from cheap to expensive: header parsing (microseconds) →
+/// payment (one workblock, single-digit ms) → write. The reverse order would give
+/// a free CPU-DoS: making the node compute a PoW check of garbage.
 ///
-/// `work` — ведро [`StampWorkBudget`]: порядок «дешёвое раньше дорогого»
-/// сам по себе бесплатного CPU-DoS не закрывает, потому что дорогое всё
-/// равно считается на КАЖДОМ конверте, который дошёл до оплаты
+/// `work` — the [`StampWorkBudget`] bucket: the order "cheap before expensive"
+/// by itself does not close the free CPU-DoS, because the expensive part is still
+/// computed for EVERY envelope that reached payment.
 /// (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`).
 pub fn ingest_propagation_envelope(
     store: &Store,
@@ -746,9 +751,9 @@ pub fn ingest_propagation_envelope(
         }
     };
 
-    // `PROP-NO-ADMISSION-NO-THROTTLE`: допуск — РАНЬШЕ оплаты. «Сюда не
-    // пускают» отвергается до любой работы над штампом, и своим кодом:
-    // незнакомцу при приватной ноде платить незачем — его всё равно не примут.
+    // `PROP-NO-ADMISSION-NO-THROTTLE`: admission comes BEFORE payment. "Not admitted here"
+    // is rejected before any work on the stamp, with its own code:
+    // a stranger at a private node has no reason to pay — it would be rejected anyway.
     if !policy.admitted {
         tracing::warn!(
             dest = %hex::encode(outer.dest_hash),
@@ -757,19 +762,19 @@ pub fn ingest_propagation_envelope(
         return IngestOutcome::Rejected(UploadReject::NotAdmitted);
     }
 
-    // `PROP-ENVELOPE-SINGLE-PACKET-SKIPS-REPLAY-GATE`: дедуп — РАНЬШЕ оплаты.
-    // Повтор уже принятого конверта отличим одним SHA-256 по его байтам и
-    // одним индексным `SELECT`'ом, тогда как проверка штампа стоит целый
-    // workblock (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: 2.78 мс на
-    // 90 байтах). Порядок ничего не пропускает: в очереди лежит только то,
-    // что уже прошло оплату, поэтому «дубль» здесь не может оказаться
-    // неоплаченным конвертом, а неоплаченный — дублем.
+    // `PROP-ENVELOPE-SINGLE-PACKET-SKIPS-REPLAY-GATE`: dedup comes BEFORE payment.
+    // A repeat of an already accepted envelope is distinguishable by one SHA-256 over its bytes and
+    // one index `SELECT`, whereas the stamp check costs a whole
+    // workblock (`ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: 2.78 ms on
+    // 90 bytes). The order skips nothing: the queue holds only what has already passed
+    // payment, so a "duplicate" here cannot be an unpaid envelope, and an unpaid one
+    // cannot be a duplicate.
     let tid = transient_id_of(envelope_bytes);
     match store.propagation_contains(&tid) {
         Ok(true) => return IngestOutcome::Duplicate,
         Ok(false) => {}
-        // Спросить не смогли — не выдаём догадку за факт: идём общим путём,
-        // где ту же строку поймает `ON CONFLICT(transient_id) DO NOTHING`.
+        // We could not ask — we do not pass a guess off as a fact: we go the common path,
+        // where the same row is caught by `ON CONFLICT(transient_id) DO NOTHING`.
         Err(e) => tracing::warn!(error = %e, "propagation_contains до оплаты сорвался"),
     }
     // `PROP-SEEN-TABLE`: the same envelope that already left the queue by the
@@ -790,13 +795,13 @@ pub fn ingest_propagation_envelope(
         }
     }
 
-    // Оплата требуется, только если оператор не впустил этого загружающего.
+    // Payment is required only if the operator did not admit this uploader.
     let must_pay = policy.enforce_stamps && !policy.uploader_allowed_unstamped;
     if must_pay {
-        // `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: право посчитать
-        // workblock берётся ДО самого workblock'а. Иначе порядок «дешёвое
-        // раньше дорогого» защищает только от повторов: у свежего мусора
-        // свой хеш, дедуп его пропускает, и дорогое считается на каждом.
+        // `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY`: the right to compute a
+        // workblock is taken BEFORE the workblock itself. Otherwise the order "cheap
+        // before expensive" protects only against repeats: fresh garbage has its own
+        // hash, dedup lets it through, and the expensive part is computed for each one.
         if !work.try_spend(now_ms) {
             tracing::warn!(
                 refused = work.refused(),
@@ -825,17 +830,17 @@ pub fn ingest_propagation_envelope(
         }
     };
 
-    // Потолки применяются ПОСЛЕ вставки (порт `clean_message_store`): решение
-    // «кто лишний» принимается по весу над всей очередью, включая новичка, —
-    // иначе свежий флуд всегда выигрывал бы у старых честных строк.
+    // Caps are applied AFTER the insert (a port of `clean_message_store`): the decision
+    // "who is surplus" is taken by weight over the whole queue, including the newcomer —
+    // otherwise fresh flood would always win over old honest rows.
     //
-    // `PROP-EVICT-AFTER-ACCEPT-SILENT`: этот же вызов может унести и сам
-    // новичок — у свежей строки возраст в весе зажат единицей, поэтому вес
-    // сводится к размеру, и крупный конверт перевешивает старую мелочь. Сама
-    // политика верна и остаётся нетронутой: защити мы новичка от конкурса,
-    // флудер вытеснял бы честные старые строки гарантированно. Врал здесь
-    // ИСХОД — `Stored` возвращался независимо от того, пережил ли конверт
-    // вытеснение. Поэтому лечим не вытеснение, а ответ клиенту.
+    // `PROP-EVICT-AFTER-ACCEPT-SILENT`: this same call may carry off the newcomer
+    // itself — a fresh row's age in the weight is clamped to one, so the weight
+    // reduces to size, and a large envelope outweighs old small items. The
+    // policy itself is right and stays untouched: if we protected the newcomer from the contest,
+    // a flooder would evict honest old rows guaranteed. What was wrong here was
+    // the OUTCOME — `Stored` was returned regardless of whether the envelope survived
+    // eviction. Hence we cure not the eviction but the answer to the client.
     if stored {
         match store.propagation_evict_to_fit(
             now_ms,
@@ -848,9 +853,9 @@ pub fn ingest_propagation_envelope(
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "propagation_evict_to_fit failed"),
         }
-        // Спрашиваем хранилище, а не считаем по возвращённому числу: удалить
-        // могли и чужие строки, и нашу, и обе сразу — различить это по счётчику
-        // нельзя.
+        // We ask the store rather than count from the returned number: it could have deleted
+        // other rows, ours, or both at once — this cannot be told apart by the counter
+        // alone.
         match store.propagation_contains(&tid) {
             Ok(true) => {}
             Ok(false) => {
@@ -861,9 +866,9 @@ pub fn ingest_propagation_envelope(
                 );
                 return IngestOutcome::Rejected(UploadReject::QueueFull);
             }
-            // Спросить не смогли — не выдаём догадку за факт: молчание
-            // (`NodeFault`) клиент прочитает как «повтори», а ложный `Stored`
-            // стоил бы ему сообщения.
+            // We could not ask — we do not pass a guess off as a fact: silence
+            // (`NodeFault`) the client reads as "retry", and a false `Stored` would
+            // cost it the message.
             Err(e) => {
                 tracing::warn!(error = %e, "propagation_contains после вытеснения сорвался");
                 return IngestOutcome::NodeFault;
@@ -877,28 +882,29 @@ pub fn ingest_propagation_envelope(
     }
 }
 
-/// Сохранить пачку сырых LXMF wire-сообщений в propagation-очередь.
-/// Неразбираемые сообщения пропускаются (warn). При `enforce_stamps`
-/// сообщения с невалидным stamp-PoW отбрасываются (SEC-2). Дубликаты
-/// (по `transient_id`) игнорируются. Возвращает число НОВЫХ сохранённых.
+/// Store a batch of raw LXMF wire messages in the propagation queue.
+/// Unparseable messages are skipped (warn). With `enforce_stamps`
+/// messages with an invalid stamp-PoW are dropped (SEC-2). Duplicates
+/// (by `transient_id`) are ignored. Returns the number of NEW stored ones.
 ///
-/// ⚠️ **Production-вызовов НЕТ** (проверено grep'ом по всему workspace,
-/// 2026-07-30): единственные caller'ы — `#[cfg(test)]` этого же файла.
-/// Прод-путь plain-батча удалён под CC-1 (`handlers.rs`: «legacy propagation
-/// batch (без envelope) — drop»), а живой конверт сюда не попадает. Функция
-/// оставлена как единственный consumer byte-exact порта `crate::stamp`
-/// (cross-tested против golden из настоящего python-LXMF) — удалять её
-/// вместе с этим покрытием не за что, но **строить на ней планы нельзя**:
+/// ⚠️ **There are NO production calls** (checked by grep over the whole workspace,
+/// 2026-07-30): the only callers are `#[cfg(test)]` of this same file.
+/// The production path of the plain batch was removed under CC-1 (`handlers.rs`:
+/// "legacy propagation batch (without envelope) — drop"), and the live envelope does not
+/// reach here. The function
+/// is kept as the only consumer of the byte-exact port of `crate::stamp`
+/// (cross-tested against golden from the real python-LXMF) — there is no reason to delete it
+/// together with this coverage, but **one must not build plans on it**:
 /// the anti-spam premise that broadcast stamp-PoW can reuse this function
-/// («главный готовый рычаг») is false for exactly that reason (`PKT-F10`).
+/// ("the main ready lever") is false for exactly that reason (`PKT-F10`).
 pub fn ingest_propagation_batch(
     store: &Store,
     messages: &[Vec<u8>],
     now_ms: i64,
     enforce_stamps: bool,
 ) -> usize {
-    // SEC: cap на размер батча — иначе клиент мог скормить propagation-ноде
-    // батч из сотен тысяч сообщений (parse+insert каждого = CPU/IO DoS).
+    // SEC: a cap on the batch size — otherwise a client could feed the propagation node
+    // a batch of hundreds of thousands of messages (parse+insert of each = CPU/IO DoS).
     const MAX_BATCH_INGEST: usize = 512;
     if messages.len() > MAX_BATCH_INGEST {
         tracing::warn!(
@@ -925,7 +931,7 @@ pub fn ingest_propagation_batch(
         let tid = min_lxmf::transient_id(raw);
         match store.propagation_store(&tid, &parsed.destination_hash, raw, now_ms, None) {
             Ok(true) => stored += 1,
-            Ok(false) => {} // дубликат — идемпотентно
+            Ok(false) => {} // duplicate — idempotent
             Err(e) => {
                 tracing::warn!(error = %e, "propagation_store failed");
             }
@@ -959,9 +965,9 @@ mod tests {
         let m2 = min_lxmf::build(&alice, bob_d, 2.0, b"to-bob-2");
         let m3 = min_lxmf::build(&alice, carol_d, 3.0, b"to-carol");
 
-        // Различные received_at_ms → детерминированный FIFO (вторичная
-        // сортировка по transient_id срабатывала бы только при равном
-        // received_at_ms — hash-порядок, не insertion).
+        // Distinct received_at_ms → deterministic FIFO (secondary
+        // sorting by transient_id would fire only on an equal
+        // received_at_ms — hash order, not insertion order.
         assert_eq!(
             ingest_propagation_batch(&store, std::slice::from_ref(&m1), 1000, false),
             1
@@ -971,11 +977,11 @@ mod tests {
             1
         );
         assert_eq!(ingest_propagation_batch(&store, &[m3], 1002, false), 1);
-        // Повторный ingest — дедуп по transient_id, ноль новых.
+        // Repeated ingest — dedup by transient_id, zero new.
         let dup = ingest_propagation_batch(&store, &[m1.clone(), m2.clone()], 2000, false);
         assert_eq!(dup, 0);
 
-        // Группировка по получателю + FIFO по времени приёма.
+        // Grouping by recipient + FIFO by receive time.
         let bob_q = store.propagation_list_for_dest(&bob_d).unwrap();
         assert_eq!(bob_q.len(), 2);
         assert_eq!(bob_q[0].payload, m1); // received_at_ms 1000 < 1001
@@ -990,7 +996,7 @@ mod tests {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let good = min_lxmf::build(&alice, dest_hash(&bob), 1.0, b"ok");
-        let garbage = vec![0u8; 8]; // короче LXMF-заголовка → parse Err
+        let garbage = vec![0u8; 8]; // shorter than an LXMF header → parse Err
 
         let n = ingest_propagation_batch(&store, &[garbage, good.clone()], 500, false);
         assert_eq!(n, 1);
@@ -1005,9 +1011,9 @@ mod tests {
 
     #[test]
     fn enforce_stamps_drops_unstamped_messages() {
-        // SEC-2: при enforce_stamps обычное LXMF-сообщение БЕЗ валидного
-        // PoW-stamp'а отбрасывается (последние 32B трактуются как stamp,
-        // PoW почти наверняка не сошёлся). accept-all (false) — хранит.
+        // SEC-2: with enforce_stamps an ordinary LXMF message WITHOUT a valid
+        // PoW-stamp is dropped (the last 32B are treated as the stamp,
+        // the PoW almost certainly did not match). accept-all (false) — stores.
         let store = Store::open_in_memory().unwrap();
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
@@ -1030,10 +1036,10 @@ mod tests {
     }
 }
 
-/// `PKT-F10b`: политика приёма конверта на propagation-ноде.
+/// `PKT-F10b`: the envelope acceptance policy on a propagation node.
 ///
-/// Конверты здесь настоящие (`min_ratchet::offline_envelope`), а не заготовки:
-/// проверяется путь целиком — от версии на wire до записи в очередь.
+/// The envelopes here are real (`min_ratchet::offline_envelope`), not stubs:
+/// the path is checked end to end — from the version on the wire to the write into the queue.
 #[cfg(test)]
 mod ingest_policy_tests {
     use super::*;
@@ -1041,8 +1047,8 @@ mod ingest_policy_tests {
     use min_identity::{Destination, PrivateIdentity};
     use min_store::Store;
 
-    /// Дешёвая стоимость: тест обязан считаться миллисекунды. Продуктовая 13
-    /// мерится отдельно — это не место для замера цены.
+    /// A cheap cost: the test must compute in milliseconds. The production 13
+    /// is measured separately — this is not the place to measure the price.
     const COST: u32 = 4;
 
     fn recipient() -> (PrivateIdentity, [u8; ADDRESS_LEN], [u8; 1568]) {
@@ -1055,7 +1061,7 @@ mod ingest_policy_tests {
         (bob, dest, ek)
     }
 
-    /// Неоплаченный конверт `ver=3` — ровно то, что шлёт клиент с
+    /// An unpaid envelope `ver=3` — exactly what a client sends with
     /// `upload_auth = "identify"`.
     fn unstamped_envelope(bob: &PrivateIdentity, dest: [u8; ADDRESS_LEN], body: &[u8]) -> Vec<u8> {
         let (_dk, ek) =
@@ -1069,8 +1075,8 @@ mod ingest_policy_tests {
         .expect("seal ver=3")
     }
 
-    /// Оплаченный конверт `ver=4`: тело + работа по его финальным байтам —
-    /// та же последовательность, что в проде (`try_pq_offline_propagation`).
+    /// A paid envelope `ver=4`: body + work over its final bytes —
+    /// the same sequence as in production (`try_pq_offline_propagation`).
     fn stamped_envelope(
         bob: &PrivateIdentity,
         dest: [u8; ADDRESS_LEN],
@@ -1146,23 +1152,23 @@ mod ingest_policy_tests {
         );
     }
 
-    /// `PROP-EVICT-AFTER-ACCEPT-SILENT`: вытеснение может унести конверт ТЕМ ЖЕ
-    /// вызовом, что его принял (у свежей строки возраст в весе зажат единицей,
-    /// поэтому вес = размер). До правки функция всё равно отвечала `Stored`, и
-    /// клиент — после единицы 1 — прочитал бы это как `Accepted`, то есть
-    /// «лежит на ноде», хотя не лежит ничего.
+    /// `PROP-EVICT-AFTER-ACCEPT-SILENT`: eviction may carry off the envelope with the SAME
+    /// call that accepted it (a fresh row's age in the weight is clamped to one,
+    /// so the weight = size). Before the fix the function still answered `Stored`, and the
+    /// client — after the one — would read it as `Accepted`, that is, "lies on the node",
+    /// although nothing lies there.
     ///
-    /// Политика вытеснения при этом НЕ меняется: новичок обязан участвовать в
-    /// конкурсе весов, иначе флудер гарантированно вытеснял бы честные старые
-    /// строки. Меняется только правдивость исхода.
+    /// The eviction policy is NOT changed by this: the newcomer must take part in the
+    /// contest of weights, otherwise a flooder would evict honest old
+    /// rows guaranteed. Only the truthfulness of the outcome changes.
     #[test]
     fn an_envelope_evicted_by_the_call_that_accepted_it_is_refused_not_stored() {
         let store = Store::open_in_memory().unwrap();
         let (bob, dest, _ek) = recipient();
         let envelope = stamped_envelope(&bob, dest, &vec![b'x'; 4096], COST);
         let gate = PropagationGate::from_config(&PropagationConfig {
-            // Потолок заведомо меньше конверта ⇒ вытеснение унесёт именно его:
-            // других строк в очереди нет вовсе.
+            // A cap certainly smaller than the envelope ⇒ eviction will carry off exactly it:
+            // there are no other rows in the queue at all.
             max_queue_bytes: 512,
             ..enforcing_config()
         });
@@ -1184,9 +1190,9 @@ mod ingest_policy_tests {
         );
     }
 
-    /// Контрольная рука к предыдущей: тот же конверт, тот же путь, сменился
-    /// ОДИН рычаг — потолок очереди. Без неё правка «отвечать QueueFull» прошла
-    /// бы тест, отвечая отказом всегда.
+    /// A control arm for the previous one: the same envelope, the same path, only
+    /// ONE lever changed — the queue cap. Without it the "answer QueueFull" change would pass
+    /// the test by answering a refusal always.
     #[test]
     fn the_same_envelope_is_stored_when_the_ceiling_fits_it() {
         let store = Store::open_in_memory().unwrap();
@@ -1210,8 +1216,8 @@ mod ingest_policy_tests {
         assert_eq!(store.propagation_list_for_dest(&dest).unwrap().len(), 1);
     }
 
-    /// Заплатить меньше запрошенного не считается оплатой — иначе потолок
-    /// стоимости у оператора не значил бы ничего.
+    /// Paying less than requested does not count as payment — otherwise the operator's
+    /// cost cap would mean nothing.
     #[test]
     fn cheaper_stamp_is_rejected() {
         let store = Store::open_in_memory().unwrap();
@@ -1235,8 +1241,8 @@ mod ingest_policy_tests {
         );
     }
 
-    /// Оператор впустил конкретный ключ ⇒ его `ver=3` принимается. Именно
-    /// этим вторая рука `upload_auth` и оплачивается — метаданными, не работой.
+    /// The operator admitted a specific key ⇒ its `ver=3` is accepted. This is exactly
+    /// what the second arm `upload_auth` pays with — metadata, not work.
     #[test]
     fn allow_listed_uploader_pays_with_its_name() {
         let store = Store::open_in_memory().unwrap();
@@ -1323,8 +1329,8 @@ mod ingest_policy_tests {
         );
     }
 
-    /// Доказать ключ мало — нужно стоять в списке. Иначе `LINKIDENTIFY` был бы
-    /// не пропуском, а способом обойти оплату: назваться может кто угодно.
+    /// Proving the key is not enough — one must be on the list. Otherwise `LINKIDENTIFY` would be
+    /// not a pass, but a way to bypass payment: anyone can claim to be someone.
     #[test]
     fn identified_but_unlisted_uploader_still_pays() {
         let store = Store::open_in_memory().unwrap();
@@ -1346,9 +1352,10 @@ mod ingest_policy_tests {
         );
     }
 
-    /// `PROP-NO-ADMISSION-NO-THROTTLE`: приватная нода (`AllowList`) отвергает
-    /// незнакомца ДО оплаты, а `Open` тот же ОПЛАЧЕННЫЙ конверт принимает —
-    /// рычаг сцены ровно один (членство в списке), оплата снята с уравнения.
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: a private node (`AllowList`) rejects a
+    /// stranger BEFORE payment, while `Open` accepts the same PAID envelope —
+    /// the scene has exactly one lever (membership in the list), payment is taken out
+    /// of the equation.
     #[test]
     fn admission_allowlist_refuses_the_unlisted_before_payment() {
         let store_open = Store::open_in_memory().unwrap();
@@ -1362,11 +1369,11 @@ mod ingest_policy_tests {
                 .hash(),
         );
         let stranger = PrivateIdentity::generate();
-        // Конверт ОПЛАЧЕН: если бы отказ был InvalidStamp, он бы не сработал —
-        // значит красное «NotAdmitted» отвечает за допуск, а не за оплату.
+        // The envelope is PAID: had the refusal been InvalidStamp, it would not have fired —
+        // so the red "NotAdmitted" answers for admission, not for payment.
         let envelope = stamped_envelope(&bob, dest, b"paid but unlisted", COST);
 
-        // Контрфакт — Open: тот же незнакомец с тем же конвертом принят.
+        // Counterfactual — Open: the same stranger with the same envelope is accepted.
         let open = PropagationGate::from_config(&enforcing_config());
         assert_eq!(
             ingest_propagation_envelope(
@@ -1380,7 +1387,7 @@ mod ingest_policy_tests {
             "Open пускает всех — оплаченный конверт незнакомца сохранён"
         );
 
-        // Продукт — AllowList с одним членом.
+        // Product — AllowList with one member.
         let private = PropagationGate::from_config(&PropagationConfig {
             admission: crate::config::PropagationAdmission::AllowList,
             allowed_uploaders: vec![member_core],
@@ -1397,7 +1404,7 @@ mod ingest_policy_tests {
             IngestOutcome::Rejected(UploadReject::NotAdmitted),
             "приватная нода не пускает незнакомца, хотя конверт оплачен"
         );
-        // Анонимный путь (Link'а нет ⇒ личности нет) — тоже не допущен.
+        // The anonymous path (there is no Link ⇒ no identity) is not admitted either.
         assert_eq!(
             ingest_propagation_envelope(
                 &store_priv,
@@ -1409,7 +1416,7 @@ mod ingest_policy_tests {
             IngestOutcome::Rejected(UploadReject::NotAdmitted),
             "приватная нода не пускает анонима"
         );
-        // Член списка — допущен; оплаченный конверт сохранён.
+        // A list member is admitted; the paid envelope is stored.
         assert_eq!(
             ingest_propagation_envelope(
                 &store_priv,
@@ -1427,10 +1434,10 @@ mod ingest_policy_tests {
         );
     }
 
-    /// `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): N отказов подряд от одной
-    /// личности → `0xF6`, а по истечении окна троттл снимается. Композиция
-    /// ровно та, что в `node_loop`: ingest-отказ кормит счётчик, следующий
-    /// запрос его читает.
+    /// `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): N refusals in a row from one
+    /// identity → `0xF6`, and on expiry of the window the throttle is lifted. The composition
+    /// is exactly the one in `node_loop`: an ingest refusal feeds the counter, the next
+    /// request reads it.
     #[test]
     fn throttle_after_n_rejects_then_clears_after_window() {
         let store = Store::open_in_memory().unwrap();
@@ -1439,10 +1446,10 @@ mod ingest_policy_tests {
         let vi = Some(uploader.public_bytes());
         let gate = PropagationGate::from_config(&enforcing_config());
 
-        // after=3, окно 60 с.
+        // after=3, window 60 s.
         let mut throttle = PropagationThrottle::new(3, 60.0);
 
-        // Три неоплаченных заливки подряд: каждая отвергается и кормит счётчик.
+        // Three unpaid uploads in a row: each is rejected and feeds the counter.
         for i in 0..3 {
             assert!(
                 !throttle.is_throttled(vi, 0.0),
@@ -1460,24 +1467,24 @@ mod ingest_policy_tests {
             throttle.record_reject(vi, 0.0);
         }
 
-        // Порог достигнут — следующий запрос затроттлен (оба плеча читают это).
+        // The threshold is reached — the next request is throttled (both arms read this).
         assert!(throttle.is_throttled(vi, 0.0), "3 отказа в окне ⇒ 0xF6");
-        // Окно истекло — троттл снят.
+        // The window has expired — the throttle is lifted.
         assert!(
             !throttle.is_throttled(vi, 61.0),
             "за окном троттл снимается (TTL)"
         );
     }
 
-    /// Выключенный троттл и анонимный путь — no-op: `after = 0` не троттлит
-    /// никогда, а без доказанной личности троттлить нечего (аноним сдержан
-    /// штампами и бюджетом).
+    /// A disabled throttle and the anonymous path are no-ops: `after = 0` never throttles,
+    /// and without a proven identity there is nothing to throttle (the anonymous one is held back
+    /// by stamps and the budget).
     #[test]
     fn throttle_disabled_and_anonymous_are_noops() {
         let uploader = PrivateIdentity::generate();
         let vi = Some(uploader.public_bytes());
 
-        // Выключен (after=0): сколько ни корми — не троттлит.
+        // Disabled (after=0): however much it is fed — it does not throttle.
         let mut off = PropagationThrottle::new(0, 60.0);
         assert!(off.is_disabled());
         for _ in 0..100 {
@@ -1485,7 +1492,7 @@ mod ingest_policy_tests {
         }
         assert!(!off.is_throttled(vi, 0.0), "after=0 не троттлит никогда");
 
-        // Включён, но личности нет — record и is_throttled оба no-op.
+        // Enabled, but there is no identity — record and is_throttled are both no-ops.
         let mut on = PropagationThrottle::new(1, 60.0);
         for _ in 0..100 {
             on.record_reject(None, 0.0);
@@ -1493,8 +1500,8 @@ mod ingest_policy_tests {
         assert!(!on.is_throttled(None, 0.0), "аноним не троттлится");
     }
 
-    /// `enforce_stamps = false` — нода без анти-спама. Валидная конфигурация
-    /// (и ровно то, что было до `PKT-F10b`), поэтому проверяется явно.
+    /// `enforce_stamps = false` — a node without anti-spam. A valid configuration
+    /// (and exactly what was before `PKT-F10b`), therefore checked explicitly.
     #[test]
     fn disabled_enforcement_accepts_unstamped() {
         let store = Store::open_in_memory().unwrap();
@@ -1517,14 +1524,14 @@ mod ingest_policy_tests {
         );
     }
 
-    /// Потолок применяется на самом ingest'е, а не только по таймеру: иначе
-    /// между уборками очередь растёт без границ — а флудеру нужен ровно этот
-    /// промежуток.
+    /// The cap is applied at the ingest itself, not only by a timer: otherwise
+    /// between sweeps the queue grows without bound — and the flooder needs exactly this
+    /// interval.
     #[test]
     fn per_dest_cap_is_applied_at_ingest() {
         let store = Store::open_in_memory().unwrap();
         let (bob, dest, _ek) = recipient();
-        // Конверт ≈1.7 КБ (ML-KEM ct) ⇒ потолок в 4 КБ держит две штуки.
+        // An envelope ≈1.7 KB (ML-KEM ct) ⇒ a 4 KB cap holds two of them.
         let gate = PropagationGate::from_config(&PropagationConfig {
             enforce_stamps: false,
             max_queue_bytes_per_dest: 4096,
@@ -1558,9 +1565,10 @@ mod ingest_policy_tests {
         );
     }
 
-    /// Повторная заливка того же конверта — **не отказ**. До разложения `bool`
-    /// оба исхода были `false`, и сигнализация отвергала бы каждую честную
-    /// ретрансмиссию клиента, который просто не дождался proof'а.
+    /// A repeated upload of the same envelope is **not a refusal**. Before the
+    /// decomposition of `bool`
+    /// both outcomes were `false`, and the signal would reject every honest
+    /// retransmission of a client that simply did not wait for the proof.
     #[test]
     fn a_repeated_upload_is_a_duplicate_and_never_a_refusal() {
         let store = Store::open_in_memory().unwrap();
@@ -1591,8 +1599,8 @@ mod ingest_policy_tests {
         assert_eq!(store.propagation_list_for_dest(&dest).unwrap().len(), 1);
     }
 
-    /// Мусор вместо конверта — тоже названный отказ, но другим кодом: клиент
-    /// должен отличать «твои байты не конверт» от «твой конверт не оплачен».
+    /// Garbage instead of an envelope is also a named refusal, but with another code: the client
+    /// must distinguish "your bytes are not an envelope" from "your envelope is not paid".
     #[test]
     fn bytes_that_are_not_an_envelope_are_refused_as_invalid_data() {
         let store = Store::open_in_memory().unwrap();
@@ -1610,12 +1618,12 @@ mod ingest_policy_tests {
     }
 }
 
-/// `PKT-F10b-UPLOAD-REJECT-SILENT`: кодек сигнала отказа в заливке.
+/// `PKT-F10b-UPLOAD-REJECT-SILENT`: the codec of the refusal signal in the upload.
 #[cfg(test)]
 mod upload_verdict_tests {
     use super::*;
 
-    /// Числа сверены с `LXMPeer.py:24-30` — не «какие-то два свободных байта».
+    /// The numbers are checked against `LXMPeer.py:24-30` — not "some two free bytes".
     #[test]
     fn reject_codes_are_the_same_numbers_lxmf_uses() {
         assert_eq!(UploadReject::InvalidData.to_byte(), 0xF4);
@@ -1628,7 +1636,7 @@ mod upload_verdict_tests {
             UploadReject::from_byte(0xF5),
             Some(UploadReject::InvalidStamp)
         );
-        // `ERROR_THROTTLED` (`0xF6`) теперь портирован — механизм завёл
+        // `ERROR_THROTTLED` (`0xF6`) is now ported — the mechanism created it
         // `PROP-NO-ADMISSION-NO-THROTTLE`.
         assert_eq!(UploadReject::Throttled.to_byte(), 0xF6);
         assert_eq!(UploadReject::from_byte(0xF6), Some(UploadReject::Throttled));
@@ -1649,16 +1657,16 @@ mod upload_verdict_tests {
             decode_upload_verdict(&[0x01, 0x01]),
             Some(UploadVerdict::Accepted)
         );
-        // Чужая версия / чужая длина / незнакомый код — молчим, а не гадаем.
+        // A foreign version / foreign length / unknown code — we stay silent, we do not guess.
         assert_eq!(decode_upload_verdict(&[0x02, 0xF5]), None);
         assert_eq!(decode_upload_verdict(&[0x01, 0xF5, 0x00]), None);
         assert_eq!(decode_upload_verdict(&[0x01]), None);
         assert_eq!(decode_upload_verdict(&[0x01, 0x00]), None);
     }
 
-    /// Код приёма обязан не совпасть ни с одним кодом таблицы ошибок LXMF —
-    /// включая `ERROR_THROTTLED` (`0xF6`), теперь портированный. Без этой руки
-    /// «принято» и «придержано» когда-нибудь приехали бы одним байтом.
+    /// The accept code must not coincide with any code of the LXMF error table —
+    /// including `ERROR_THROTTLED` (`0xF6`), now ported. Without this arm
+    /// "accepted" and "held" would someday arrive as one byte.
     #[test]
     fn the_accept_code_cannot_collide_with_any_lxmf_error_code() {
         for err in [0xF4u8, 0xF5, 0xF6] {
@@ -1667,15 +1675,15 @@ mod upload_verdict_tests {
                 "код приёма занял место кода ошибки LXMF"
             );
         }
-        // `ERROR_THROTTLED` теперь разбирается как отказ, а не «принято».
+        // `ERROR_THROTTLED` is now parsed as a refusal, not as "accepted".
         assert_eq!(
             UploadVerdict::from_byte(0xF6),
             Some(UploadVerdict::Rejected(UploadReject::Throttled)),
         );
-        // Наш собственный диапазон тесен (`0x01` приём, `0x02` очередь полна,
-        // `0x03` не допущен), и столкновение внутри него читалось бы как
-        // «принято» на отказе. Список — все варианты отказа; новый обязан
-        // попасть под эту руку.
+        // Our own range is narrow (`0x01` accept, `0x02` queue full,
+        // `0x03` not admitted), and a collision inside it would read as
+        // "accepted" on a refusal. The list — all refusal variants; a new one must
+        // fall under this arm.
         for reject in [
             UploadReject::QueueFull,
             UploadReject::NotAdmitted,
@@ -1696,9 +1704,9 @@ mod upload_verdict_tests {
         }
     }
 
-    /// Контрольная рука к выбору байта `0x12`: он обязан не совпасть ни с одним
-    /// контекстом, который разбирает `handlers::handle_incoming_link_data`, —
-    /// иначе вердикт уехал бы в чужую ветку демукса.
+    /// A control arm for the choice of the byte `0x12`: it must not coincide with any
+    /// context that `handlers::handle_incoming_link_data` parses —
+    /// otherwise the verdict would go into another demux branch.
     #[test]
     fn verdict_context_collides_with_nothing_the_link_dispatch_knows() {
         let known = [
@@ -1714,14 +1722,14 @@ mod upload_verdict_tests {
             min_packet::channel::CHANNEL_CONTEXT,
         ];
         assert!(!known.contains(&PROPAGATION_VERDICT_CONTEXT));
-        // Resource-диапазон разбирается раньше демукса — по `is_resource_context`.
+        // The Resource range is parsed before the demux — by `is_resource_context`.
         assert!(!crate::resource_session::is_resource_context(
             PROPAGATION_VERDICT_CONTEXT
         ));
     }
 
-    /// Пакет обязан быть читаем ровно тем же `open_link`, которым его прочтёт
-    /// клиент, — и в противоположном направлении (`dir` отправителя).
+    /// The packet must be readable by exactly the same `open_link` that its reader
+    /// the client uses — and in the opposite direction (the sender's `dir`).
     #[test]
     fn verdict_packet_opens_with_the_peers_directional_key() {
         let link_id = [0x7Au8; min_packet::LINK_ID_LEN];

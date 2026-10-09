@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Pure-logic helpers для `transport-mode = on` relay-логики.
+//! Pure-logic helpers for `transport-mode = on` relay logic.
 //!
-//! Reference: `RNS/Transport.py::transport_outgoing` (~строки 1100-1200).
+//! Reference: `RNS/Transport.py::transport_outgoing` (~lines 1100-1200).
 //!
-//! При relay:
-//! 1. `hops++`. Если `hops > MAX_HOPS` → drop (loop guard).
-//! 2. HEADER_1 → HEADER_2: впихиваем `transport_id` = hash промежуточного узла
-//!    (наш long-term identity hash).
-//! 3. Анти-цикл tag-cache для path-request: одну `(target_hash, tag)` пару
-//!    форвардим только раз в окне.
+//! When relaying:
+//! 1. `hops++`. If `hops > MAX_HOPS` → drop (loop guard).
+//! 2. HEADER_1 → HEADER_2: we insert `transport_id` = hash of the intermediate node
+//!    (our long-term identity hash).
+//! 3. Anti-loop tag cache for path-request: a single `(target_hash, tag)` pair
+//!    is forwarded only once per window.
 //!
-//! Pure logic — без сокетов, без I/O, без tokio. Caller вызывает helpers,
-//! применяет (или нет) выводы, шлёт через `ServerSender::broadcast_except`.
+//! Pure logic — no sockets, no I/O, no tokio. The caller invokes the helpers,
+//! applies (or not) their outputs, and sends via `ServerSender::broadcast_except`.
 
 use min_identity::{ADDRESS_LEN, TRUNCATED_HASH_LEN};
 use min_packet::TAG_LEN;
@@ -20,126 +20,126 @@ use std::time::{Duration, Instant};
 
 use min_packet::{AnnouncePacket, DataPacket, LinkProof, LinkRequest, PathRequest, ProofPacket};
 
-/// Reference RNS `Transport.PATHFINDER_E = 1`-ish — мы используем 128 как safety.
-/// На практике mesh из 5-10 hop'ов — это уже много; 128 — overkill.
+/// Reference RNS `Transport.PATHFINDER_E = 1`-ish — we use 128 as a safety margin.
+/// In practice a mesh of 5-10 hops is already a lot; 128 is overkill.
 ///
-/// **ANNOUNCE-A6: понижать НЕ нужно, проверено замером.** Задумывался
-/// адаптивный потолок по степени узла (тактика BitChat: TTL 7, при степени ≥6
-/// клампится до 5). Гистограмма хопов на самой тяжёлой релейной сцене
-/// (`ble_sparse` r=60, `--trace packets`, 112 тыс. pkt-событий) показала
-/// максимум **10** хопов, причём на `hops ≥ 7` приходится 1.1% событий, на
-/// `hops ≥ 8` — 0.3%. После подавления дублей (SIM-FIND-10 для `Data`,
-/// A6 для announce) флуд гасит ДЕДУП, а не этот счётчик: каждый узел
-/// ретранслирует пакет примерно однажды, и суммарная цена ≈ N независимо от
-/// потолка. Потолок режет только те floods, чей диаметр его превышает, — то
-/// есть выигрыш ≤1% эфира, а платят за него ровно дальние доставки
-/// (`line_conv_L12` — 11 хопов). Безопасности он тоже не добавляет:
-/// атакующий с `hops = 0` и так получает ≤N ретрансляций, его связывает дедуп.
+/// **ANNOUNCE-A6: do NOT lower it, verified by measurement.** An adaptive ceiling by
+/// node degree was considered (BitChat tactic: TTL 7, at degree ≥6 clamped to 5). The hop
+/// histogram on the heaviest relay scene
+/// (`ble_sparse` r=60, `--trace packets`, 112k pkt events) showed
+/// a maximum of **10** hops, with 1.1% of events at `hops ≥ 7` and
+/// 0.3% at `hops ≥ 8`. After duplicate suppression (SIM-FIND-10 for `Data`,
+/// A6 for announce) flooding is damped by DEDUP, not by this counter: each node
+/// relays a packet roughly once, and the total cost is ≈ N regardless of the
+/// ceiling. The ceiling cuts only the floods whose diameter exceeds it — i.e. a
+/// gain of ≤1% of airtime, and the price is paid exactly by long-range deliveries
+/// (`line_conv_L12` — 11 hops). It adds no safety either:
+/// an attacker with `hops = 0` gets ≤N relays anyway; dedup bounds it.
 pub const MAX_HOPS: u8 = 128;
 
-/// Time-to-live для записей tag-cache. Reference RNS `PR_TAG_WINDOW = 30s`.
+/// Time-to-live for tag-cache entries. Reference RNS `PR_TAG_WINDOW = 30s`.
 pub const TAG_CACHE_TTL: Duration = Duration::from_secs(30);
 
-/// SIM-FIND-13: сколько помним идентичность уже отрелеенного `LinkRequest`.
+/// SIM-FIND-13: how long we remember the identity of an already relayed `LinkRequest`.
 ///
-/// Смысл тот же, что у [`DATA_RELAY_MEMORY_TTL`]: это НЕ окно подавления —
-/// подавляет счётчик хопов ([`PacketDedup`]), — а только предел жизни записи
-/// в таблице, и потому берётся длинным.
+/// Same meaning as [`DATA_RELAY_MEMORY_TTL`]: this is NOT a suppression window —
+/// suppression is done by the hop counter ([`PacketDedup`]); this is only a lifetime limit
+/// for an entry in the table, and therefore it is long.
 ///
-/// **Почему здесь было окно и почему это оказалось ошибкой.** SIM-FIND-4 гасил
-/// LR-дубли окном 500 мс, выбранным МЕНЬШЕ базы retransmit-backoff инициатора
-/// (1 с), чтобы не съесть намеренный повтор. Ровно про эту конструкцию
-/// предупреждает doc [`DATA_RELAY_MEMORY_TTL`] («короткое окно пропускает
-/// вернувшуюся по петле копию»), но сам LR остался на ней: SIM-FIND-10 перевёл
-/// на хопы `Data`, A6 — announce, а этот арм не тронул никто.
-/// Замер `ble_sparse` r=30 (степень 15.9, `--trace packets`): **394 оригинала
-/// LR порождали 530 163 ретрансляции** — усиление ×1346 и ровное плато копий
-/// по ВСЕМ 128 уровням хопов, то есть 72% эфира сцены. Копия обходит меш
-/// дольше 500 мс, к её возвращению окно истекает, и петля открывается заново
-/// на каждом узле.
+/// **Why there was a window here, and why that proved to be a mistake.** SIM-FIND-4 damped
+/// LR duplicates with a 500 ms window, chosen SMALLER than the initiator's retransmit backoff base
+/// (1 s), so as not to swallow a deliberate retry. The doc of
+/// [`DATA_RELAY_MEMORY_TTL`] warns about this construction ("a short window lets through a copy
+/// that came back around the loop"), but the LR itself kept it: SIM-FIND-10 moved
+/// `Data` to hops, A6 — announce, and nobody touched this arm.
+/// Measurement `ble_sparse` r=30 (degree 15.9, `--trace packets`): **394 originals of
+/// LR produced 530,163 relays** — amplification ×1346 and a flat plateau of copies
+/// across ALL 128 hop levels, i.e. 72% of the scene's airtime. A copy traverses the mesh
+/// for longer than 500 ms; by the time it returns the window has expired, and the loop opens again
+/// on every node.
 pub const LR_RELAY_MEMORY_TTL: Duration = Duration::from_secs(30);
 
-/// SIM-FIND-10: сколько помним идентичность отрелеенного Data.
+/// SIM-FIND-10: how long we remember the identity of a relayed Data.
 ///
-/// Это НЕ «окно подавления» — подавлением управляет счётчик хопов (см.
-/// [`PacketDedup`]), а TTL нужен только чтобы таблица не росла вечно. Поэтому
-/// его можно брать длинным: он обязан переживать оборот копии по петле (под
-/// congestion кадр стоит в очереди секунды — замер `ble_sparse` r=60: ожидание
-/// 4.1e6 мс на 3e5 кадров, p95 глубины очереди = 32 кадра).
+/// This is NOT a "suppression window" — suppression is governed by the hop counter (see
+/// [`PacketDedup`]); the TTL is only needed so the table does not grow forever. Therefore
+/// it may be long: it must survive a copy's trip around the loop (under
+/// congestion a frame sits in the queue for seconds — measurement `ble_sparse` r=60: wait
+/// 4.1e6 ms over 3e5 frames, p95 queue depth = 32 frames).
 ///
-/// ПОЧЕМУ НЕ ОКНО. Окно по одной идентичности не работает ни в одну сторону:
-/// короткое (500ms, как у LR) пропускает вернувшуюся по петле копию — ровно
-/// это и давало шторм; длинное съедает ЧЕСТНЫЙ ретрансмит, потому что
-/// ре-отправка побайтово совпадает с оригиналом (`outbox_retry_frame` хранит
-/// готовый ciphertext, ratchet ре-шлёт стадии handshake'а через
-/// `HS_RETRANSMIT_BASE` = 1s). Разделяет их не время, а `hops`.
+/// NOT A WINDOW, WHY. A window keyed on one identity does not work in either direction:
+/// a short one (500 ms, as for LR) lets through the copy that came back around the loop —
+/// exactly this is what gave rise to the storm; a long one eats the HONEST retransmit, because
+/// the re-send is byte-identical to the original (`outbox_retry_frame` keeps the
+/// ready ciphertext; the ratchet re-sends handshake stages via
+/// `HS_RETRANSMIT_BASE` = 1 s). What separates them is not time but `hops`.
 pub const DATA_RELAY_MEMORY_TTL: Duration = Duration::from_secs(30);
 
-/// SIM-FIND-10: минимальный зазор между релеями копий, пришедших на ТОМ ЖЕ
-/// расстоянии в хопах. Такие копии приносят равноудалённые соседи в пределах
-/// одной вспышки флуда (десятки ms) — их гасим; настоящий ретрансмит приходит
-/// не раньше `HS_RETRANSMIT_BASE` (1s), поэтому проходит.
+/// SIM-FIND-10: minimum gap between relays of copies that arrived at the SAME
+/// hop distance. Such copies are brought by equidistant neighbours within one
+/// flood burst (tens of ms) — we suppress them; a genuine retransmit arrives
+/// no sooner than `HS_RETRANSMIT_BASE` (1 s), so it passes.
 ///
-/// ИНВАРИАНТ: строго МЕНЬШЕ и `HS_RETRANSMIT_BASE`, и
-/// `RATCHET_LR_RETRANSMIT_BASE` (обе 1s) — иначе релей съедает намеренный
-/// повтор инициатора. С SIM-FIND-13 этот зазор общий для `Data`, announce и
-/// `LinkRequest`: все три различают петлю и ретрансмит одинаково.
+/// INVARIANT: strictly LESS than both `HS_RETRANSMIT_BASE` and
+/// `RATCHET_LR_RETRANSMIT_BASE` (both 1 s) — otherwise the relay swallows the deliberate
+/// retry of the initiator. With SIM-FIND-13 this gap is shared by `Data`, announce and
+/// `LinkRequest`: all three distinguish loop and retransmit the same way.
 pub const SAME_HOPS_RELAY_GAP: Duration = Duration::from_millis(500);
 
-/// ANNOUNCE-A6: сколько помним идентичность уже отрелеенной визитки.
+/// ANNOUNCE-A6: how long we remember the identity of an already relayed announce.
 ///
-/// Отдельная константа от [`DATA_RELAY_MEMORY_TTL`], потому что у announce
-/// другой источник повтора. Байт-идентичный Data приходит снова как ЧЕСТНЫЙ
-/// ретрансмит (тот же ciphertext), и там TTL — компромисс. У announce повтора
-/// не бывает вовсе: `random_hash` несёт 5 случайных байт + метку времени,
-/// поэтому каждая новая визитка даёт другой ключ по конструкции, а один и тот
-/// же ключ означает ровно одно — копия, вернувшаяся по сети. Значит TTL нужен
-/// только чтобы пережить оборот копии по диаметру меша под congestion
-/// (замер `ble_sparse` r=60: ожидание эфира до единиц секунд на кадр), и
-/// длинный здесь безопаснее короткого: короткий заново открывает петлю, а
-/// длинный лишь занимает место в таблице с cap'ом.
+/// A separate constant from [`DATA_RELAY_MEMORY_TTL`], because an announce has
+/// a different source of repeats. A byte-identical Data comes back as an HONEST
+/// retransmit (the same ciphertext), and there the TTL is a compromise. An announce has no repeat
+/// at all: `random_hash` carries 5 random bytes + a timestamp,
+/// so every new announce yields a different key by construction, and one and the
+/// same key means exactly one thing — a copy that came back through the network. So the TTL
+/// is needed only to survive a copy's trip across the mesh diameter under congestion
+/// (`ble_sparse` r=60 measurement: airtime wait up to single seconds per frame), and
+/// long here is safer than short: a short one reopens the loop, while a
+/// long one merely takes a place in the table with its cap.
 pub const ANNOUNCE_RELAY_MEMORY_TTL: Duration = Duration::from_secs(60);
 
-/// SIM-FIND-10: TTL записи обратного пути. Покрывает окно ожидания LP
-/// инициатором и окно ожидания delivery-proof отправителем (30s).
+/// SIM-FIND-10: TTL of a reverse-path entry. It covers the window in which the LP is awaited
+/// by the initiator and the window in which the sender awaits delivery-proof (30 s).
 ///
-/// `PKT-F16`: окно ожидания LP перестало быть одним числом — оно растёт по
-/// расстоянию до адресата, — и эта константа стала его ПОТОЛКОМ
-/// (`link_budget::LINK_PROOF_WAIT_MAX`), а не величиной «с запасом». Иначе и
-/// быть не может: LP, вернувшийся к релею с истёкшей записью, дропается, то
-/// есть ждать его дольше здешнего TTL значит ждать пакет, которому уже некуда
-/// приехать. Инвариант сторожит
+/// `PKT-F16`: the LP-wait window stopped being a single number — it grows with
+/// the distance to the addressee — and this constant became its CEILING
+/// (`link_budget::LINK_PROOF_WAIT_MAX`), not a value "with margin". It cannot be otherwise:
+/// an LP that returns to the relay with an expired entry is dropped, so
+/// waiting for it longer than the TTL here means waiting for a packet with nowhere to go.
+/// The invariant is guarded by
 /// `node::lr_retransmit_tests::reverse_path_ttl_outlives_answer_windows`.
 pub const REVERSE_PATH_TTL: Duration = Duration::from_secs(30);
 
-/// SIM-FIND-10: предел записей обратной таблицы. Flood LR/Data от чужого узла
-/// иначе растит её неограниченно (memory-DoS). При переполнении вытесняем
-/// СТАРЕЙШУЮ запись: свежий обратный путь ценнее просроченного.
+/// SIM-FIND-10: cap on the entries of the reverse table. A flood of LR/Data from a foreign node
+/// would otherwise grow it without bound (memory DoS). On overflow we evict the
+/// OLDEST entry: a fresh reverse path is worth more than a stale one.
 pub const REVERSE_PATH_CAP: usize = 4096;
 
-/// SIM-FIND-13 S2: сколько помним путь Link'а, проходящий через нас.
+/// SIM-FIND-13 S2: how long we remember a Link's path that passes through us.
 ///
-/// Ровно столько, сколько живёт сам Link: `link_state::STALE_TIME` = 720 с
-/// (`KEEPALIVE` 360 с × 2). Короче нельзя — запись истекала бы посреди живой
-/// сессии, и трафик Link'а возвращался бы к широковещательному флуду, то есть
-/// ровно к тому, от чего S2 уходит. Обновляется каждым прошедшим пакетом,
-/// поэтому потолок задевает только простаивающие линки. Переполнение
-/// ограничено [`REVERSE_PATH_CAP`] с вытеснением старейшей записи: чужой флуд
-/// LR иначе растил бы таблицу без предела (тот же memory-DoS, что у обратных
-/// путей).
+/// Exactly as long as the Link itself lives: `link_state::STALE_TIME` = 720 s
+/// (`KEEPALIVE` 360 s × 2). Shorter is impossible — the entry would expire in the middle of a live
+/// session, and the Link's traffic would fall back to broadcast flooding, i.e.
+/// exactly what S2 moves away from. It is refreshed by every packet that passes,
+/// so the ceiling touches only idle links. Overflow is
+/// bounded by [`REVERSE_PATH_CAP`] with eviction of the oldest entry: a foreign flood of
+/// LRs would otherwise grow the table without limit (the same memory DoS as the reverse
+/// paths).
 pub const LINK_PATH_TTL: Duration = Duration::from_secs(720);
 
-/// `TAGCACHE-HAS-NO-CAP`: предел записей anti-loop кеша path-request.
+/// `TAGCACHE-HAS-NO-CAP`: cap on the entries of the anti-loop cache of path-requests.
 ///
-/// Потолок тот же, что у [`REVERSE_PATH_CAP`] и `MAX_KNOWN_DESTINATIONS`, и по
-/// той же причине: ключ `(target_hash, tag)` целиком выбирает отправитель
-/// path-request'а, поэтому неаутентифицированный сосед мог растить карту
-/// сколько угодно — TTL на потоке не спасает, он лишь задаёт, сколько
-/// секунд поток успевает накопить. Из 14 таблиц узла потолка не было ровно у
-/// двух, и это одна из них.
+/// The ceiling is the same as [`REVERSE_PATH_CAP`] and `MAX_KNOWN_DESTINATIONS`, and for
+/// the same reason: the key `(target_hash, tag)` is chosen entirely by the path-request's sender,
+/// so an unauthenticated neighbour could grow the map
+/// without limit — the TTL on the stream does not help, it only sets how many
+/// seconds the stream manages to accumulate. Of the node's 14 tables, only
+/// two had no ceiling, and this is one of them.
 pub const TAG_CACHE_CAP: usize = REVERSE_PATH_CAP;
 
-/// Кеш `(target_hash, tag) → first_seen` для anti-loop path-request.
+/// Cache `(target_hash, tag) → first_seen` for the anti-loop path-request.
 pub struct TagCache {
     seen: HashMap<([u8; ADDRESS_LEN], [u8; TAG_LEN]), Instant>,
     ttl: Duration,
@@ -157,13 +157,13 @@ impl TagCache {
         Self::with_ttl(TAG_CACHE_TTL)
     }
 
-    /// Кеш с нестандартным окном.
+    /// Cache with a non-standard window.
     pub fn with_ttl(ttl: Duration) -> Self {
         Self::with_ttl_and_cap(ttl, TAG_CACHE_CAP)
     }
 
-    /// Кеш с нестандартным окном и потолком — для тестов
-    /// `TAGCACHE-HAS-NO-CAP` (с production-cap 4096 unit-тест непрактичен).
+    /// Cache with a non-standard window and cap — for tests
+    /// `TAGCACHE-HAS-NO-CAP` (with the production cap of 4096 a unit test is impractical).
     pub fn with_ttl_and_cap(ttl: Duration, cap: usize) -> Self {
         Self {
             seen: HashMap::new(),
@@ -172,15 +172,15 @@ impl TagCache {
         }
     }
 
-    /// Записать `(target, tag)` как seen. Возвращает `true` если это новая запись
-    /// (caller должен форвардить), `false` если дубликат в окне.
+    /// Record `(target, tag)` as seen. Returns `true` if this is a new record
+    /// (the caller must forward), `false` if a duplicate within the window.
     ///
-    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: истечение проверяется **у своей
-    /// записи**, а не полным проходом карты на каждом пакете. Полный проход
-    /// ([`Self::gc`]) остаётся, но зовётся только при упоре в потолок, то есть
-    /// раз на cap записей, а не раз на пакет. Решение при этом не меняется:
-    /// прежний `retain` удалял ровно те записи, которые здесь читаются как
-    /// истёкшие.
+    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: expiry is checked **on its own
+    /// record**, not by a full pass of the map on every packet. The full pass
+    /// ([`Self::gc`]) remains, but is called only when the cap is reached, i.e.
+    /// once per cap of records, not once per packet. The decision does not change:
+    /// the former `retain` removed exactly the records that are read here as
+    /// expired.
     pub fn try_record(
         &mut self,
         target: [u8; ADDRESS_LEN],
@@ -200,8 +200,8 @@ impl TagCache {
         true
     }
 
-    /// Освободить место под новую запись: сперва снять истёкшие, и лишь если
-    /// это не помогло — вытеснить старейшую.
+    /// Free room for a new record: first drop expired ones, and only if
+    /// that did not help — evict the oldest.
     fn make_room(&mut self, now: Instant) {
         if self.seen.len() < self.cap {
             return;
@@ -212,7 +212,7 @@ impl TagCache {
         }
     }
 
-    /// Удалить записи старше TTL кеша.
+    /// Delete records older than the cache TTL.
     pub fn gc(&mut self, now: Instant) {
         let ttl = self.ttl;
         self.seen
@@ -230,32 +230,32 @@ impl TagCache {
     }
 }
 
-/// SIM-FIND-10: кеш идентичностей уже отрелеенных пакетов (аналог RNS
-/// `Transport.packet_hashlist`). Ключ — relay-инвариантный `packet_hash`
-/// (см. [`min_packet::compute_packet_hash`]: ни `hops`, ни `transport_id`
-/// в него не входят, поэтому вернувшаяся по петле копия даёт ТОТ ЖЕ ключ).
+/// SIM-FIND-10: cache of identities of already relayed packets (analogue of RNS
+/// `Transport.packet_hashlist`). The key is the relay-invariant `packet_hash`
+/// (see [`min_packet::compute_packet_hash`]: neither `hops` nor `transport_id`
+/// is part of it, so a copy that came back around the loop yields THE SAME key).
 ///
-/// **Решение принимается по `hops`, не по времени.** Это ядро фикса. Дедуп по
-/// «идентичность видели в окне» здесь структурно не работает: ре-отправка
-/// побайтово совпадает с оригиналом (см. [`DATA_RELAY_MEMORY_TTL`]), поэтому
-/// любое окно либо пропускает петлю, либо съедает ретрансмит. Но копия,
-/// вернувшаяся по петле, ВСЕГДА прошла больше хопов, чем кратчайший путь, по
-/// которому мы уже видели этот пакет, — а ретрансмит от источника приходит на
-/// том же расстоянии, что и оригинал. Отсюда правило:
+/// **The decision is made by `hops`, not by time.** This is the core of the fix. Dedup by
+/// "identity seen within a window" structurally does not work here: a re-send
+/// is byte-identical to the original (see [`DATA_RELAY_MEMORY_TTL`]), so
+/// any window either lets the loop through or swallows the retransmit. But a copy
+/// that came back around the loop ALWAYS traversed more hops than the shortest path
+/// by which we already saw this packet — while the source's retransmit arrives at
+/// the same distance as the original. Hence the rule:
 ///
-/// - идентичность не видели → релеим, запоминаем `hops`;
-/// - `hops` МЕНЬШЕ запомненного → нашёлся более короткий путь, релеим;
-/// - `hops` РАВЕН запомненному → это либо равноудалённый сосед во вспышке
-///   флуда, либо ретрансмит; различаем по зазору [`SAME_HOPS_RELAY_GAP`];
-/// - `hops` БОЛЬШЕ запомненного → петля, дропаем на весь TTL.
+/// - identity not seen → relay, remember `hops`;
+/// - `hops` LESS than remembered → a shorter path was found, relay;
+/// - `hops` EQUAL to remembered → either an equidistant neighbour in a flood burst,
+///   or a retransmit; distinguish by the gap [`SAME_HOPS_RELAY_GAP`];
+/// - `hops` GREATER than remembered → a loop, drop for the whole TTL.
 ///
-/// Отличие от [`TagCache`]: ограничен по размеру (flood не растит память),
-/// ключуется одним хешем и учитывает `hops`.
+/// Difference from [`TagCache`]: bounded in size (a flood does not grow memory),
+/// keyed by a single hash, and takes `hops` into account.
 pub struct PacketDedup {
-    /// `идентичность → (минимальный виденный hops, когда последний раз релеили)`.
-    /// Ключ — relay-инвариантный хеш пакета, а не адрес: остаётся 16-байтовым.
-    /// У `Data`/announce это `packet_hash`, у `LinkRequest` — `link_id`
-    /// (SIM-FIND-13); оба не хешируют `hops`.
+    /// `identity → (minimum seen hops, when last relayed)`.
+    /// The key is a relay-invariant packet hash, not an address: it stays 16 bytes.
+    /// For `Data`/announce this is `packet_hash`, for `LinkRequest` — `link_id`
+    /// (SIM-FIND-13); neither hashes `hops`.
     seen: HashMap<[u8; TRUNCATED_HASH_LEN], (u8, Instant)>,
     ttl: Duration,
     cap: usize,
@@ -270,21 +270,21 @@ impl PacketDedup {
         }
     }
 
-    /// `true` — пакет надо отрелеить, `false` — дубликат, дропаем.
+    /// `true` — relay the packet, `false` — duplicate, drop.
     ///
-    /// `hops` — счётчик из ПРИНЯТОГО пакета (до инкремента релеем).
+    /// `hops` — the counter from the RECEIVED packet (before the increment by the relay).
     ///
-    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: TTL проверяется **у найденной
-    /// записи**, а не полным `retain`'ом карты на каждом релей-пакете.
-    /// Прежний порядок делал два полных прохода на пакет — безусловный
-    /// `retain` и `min_by_key` при вытеснении, — и на занятой таблице доля
-    /// `retain`'а росла до 0.759 при 20% на обязательный SHA-256. Решение от
-    /// переноса не меняется: истёкшая запись читается здесь ровно так же, как
-    /// её читало отсутствие после `retain`'а.
+    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: TTL is checked **on the found
+    /// record**, not by a full `retain` of the map on every relay packet.
+    /// The former order made two full passes per packet — an unconditional
+    /// `retain` and a `min_by_key` on eviction — and on a busy table the share of
+    /// `retain` grew to 0.759 with 20% on the mandatory SHA-256. The decision after
+    /// the move does not change: an expired record is read here exactly as
+    /// it was read by the absence after `retain`.
     pub fn try_record(&mut self, packet_hash: [u8; 16], hops: u8, now: Instant) -> bool {
         if let Some((min_hops, last_pass)) = self.seen.get_mut(&packet_hash) {
             if now.saturating_duration_since(*last_pass) > self.ttl {
-                // Запись истекла — это тот же случай, что «не видели».
+                // The record expired — the same case as "not seen".
                 *min_hops = hops;
                 *last_pass = now;
                 return true;
@@ -306,9 +306,9 @@ impl PacketDedup {
         true
     }
 
-    /// Освободить место под новую запись: сперва снять истёкшие, и лишь если
-    /// это не помогло — вытеснить старейшую. Оба полных прохода живут здесь,
-    /// то есть раз на `cap` вставок, а не раз на пакет.
+    /// Free room for a new record: first drop the expired ones, and only if
+    /// that did not help — evict the oldest. Both full passes live here,
+    /// i.e. once per `cap` insertions, not once per packet.
     fn make_room(&mut self, now: Instant) {
         if self.seen.len() < self.cap {
             return;
@@ -334,22 +334,23 @@ impl PacketDedup {
     }
 }
 
-/// SIM-FIND-10: таблица обратного пути (аналог RNS `Transport.link_table` для
-/// LinkProof и `Transport.reverse_table` для Proof).
+/// SIM-FIND-10: the reverse-path table (analogue of RNS `Transport.link_table` for
+/// LinkProof and `Transport.reverse_table` for Proof).
 ///
-/// Зачем вообще: LP адресован `link_id`'ом, Proof — `packet_hash`'ем, ни в том
-/// ни в другом НЕТ destination_hash, поэтому по path-table их маршрутизировать
-/// нельзя, и раньше они шли ФЛУДОМ. Но обратный путь известен бесплатно: когда
-/// через нас проходил LR (или Data), мы видели, от какого соседа он пришёл —
-/// туда и надо вернуть ответ. Один unicast вместо широковещания снимает
-/// амплификацию структурно, без окна дедупа.
+/// Why at all: LP is addressed by `link_id`, Proof by `packet_hash`; neither
+/// carries a destination_hash, so they cannot be routed by the path table,
+/// and before this they went by FLOOD. But the reverse path is known for free: when
+/// an LR (or Data) passed through us, we saw which neighbour it came from —
+/// that is where the answer must return. One unicast instead of broadcast removes
+/// the amplification structurally, without a dedup window.
 ///
-/// Запись ОДНОРАЗОВАЯ ([`Self::take`]): один прошедший LR авторизует ровно один
-/// возврат LP. Потерянный LP лечится ре-LR инициатора (SIM-FIND-6, backoff
-/// 1s/2s/4s) — тот заново проложит запись, поэтому одноразовость не ломает
-/// восстановление, зато не даёт зациклиться на повторных копиях ответа.
+/// The entry is ONE-SHOT ([`Self::take`]): one LR that passed authorizes exactly one
+/// return of the LP. A lost LP is healed by the initiator's LR re-send (SIM-FIND-6, backoff
+/// 1s/2s/4s) — it lays the entry again, so one-shot does not break
+/// recovery, but it prevents looping on repeated copies of the answer.
 pub struct ReversePathTable<A> {
-    /// Ключ — `link_id` либо `packet_hash` (чем адресован ответ), не адрес.
+    /// The key is `link_id` or `packet_hash` (whichever the answer is addressed by),
+    /// not an address.
     entries: HashMap<[u8; TRUNCATED_HASH_LEN], (A, Instant)>,
     ttl: Duration,
     cap: usize,
@@ -364,8 +365,8 @@ impl<A> ReversePathTable<A> {
         }
     }
 
-    /// Запомнить: ответ на `key` надо отдать соседу `via`. Повторная запись
-    /// обновляет и соседа, и время (свежий путь важнее старого).
+    /// Remember: the answer to `key` must be given to the neighbour `via`. A repeat record
+    /// updates both the neighbour and the time (a fresh path matters more than the old one).
     pub fn record(&mut self, key: [u8; TRUNCATED_HASH_LEN], via: A, now: Instant) {
         self.gc(now);
         if !self.entries.contains_key(&key) && self.entries.len() >= self.cap {
@@ -374,8 +375,8 @@ impl<A> ReversePathTable<A> {
         self.entries.insert(key, (via, now));
     }
 
-    /// Забрать обратный путь (одноразово). `None` — пути нет либо он просрочен,
-    /// тогда пакет дропается: слепой флуд как фолбэк вернул бы шторм.
+    /// Take the reverse path (one-shot). `None` — there is no path or it has expired,
+    /// then the packet is dropped: a blind flood as a fallback would return the storm.
     pub fn take(&mut self, key: &[u8; TRUNCATED_HASH_LEN], now: Instant) -> Option<A> {
         let (via, at) = self.entries.remove(key)?;
         if now.saturating_duration_since(at) > self.ttl {
@@ -384,13 +385,13 @@ impl<A> ReversePathTable<A> {
         Some(via)
     }
 
-    /// PKT-F14: посмотреть запись, НЕ потребляя её.
+    /// PKT-F14: look at the record WITHOUT consuming it.
     ///
-    /// Нужен там, где решение «пересылать ли» принимается ПОСЛЕ проверки
-    /// подписи. Потребить запись до проверки — значит отдать право сжечь её
-    /// первому встречному: одноразовость здесь подавляет дубли настоящего
-    /// ответа, а не выдаёт мандат подделке. Тот же порядок, что A6-S1 закрепил
-    /// для визиток («сперва проверка, потом запись в дедуп»).
+    /// Needed where the decision "whether to forward" is taken AFTER the signature
+    /// check. Consuming the record before the check would mean handing the right to burn it
+    /// to the first passer-by: one-shot here suppresses duplicates of the real
+    /// answer, and does not issue a mandate to a forgery. The same order that A6-S1 fixed
+    /// for announces ("first verification, then the dedup record").
     pub fn peek(&self, key: &[u8; TRUNCATED_HASH_LEN], now: Instant) -> Option<&A> {
         let (via, at) = self.entries.get(key)?;
         if now.saturating_duration_since(*at) > self.ttl {
@@ -414,41 +415,40 @@ impl<A> ReversePathTable<A> {
     }
 }
 
-/// SIM-FIND-13 S2: с какой стороны Link'а к нам пришёл пакет.
+/// SIM-FIND-13 S2: from which side of the Link a packet came to us.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkSide {
-    /// Ближе к инициатору — сторона, откуда пришёл `LinkRequest`.
+    /// Nearer the initiator — the side from which the `LinkRequest` came.
     Initiator,
-    /// Ближе к отвечающему — сторона, откуда вернулся `LinkProof`.
+    /// Nearer the responder — the side from which the `LinkProof` returned.
     Responder,
 }
 
-/// SIM-FIND-13 S2: путь установленного Link'а, проходящий через нас — оба
-/// соседа, между которыми мы стоим.
+/// SIM-FIND-13 S2: the path of an established Link passing through us — both
+/// neighbours between which we stand.
 ///
-/// **Зачем.** Замер плотной сцены: `Data` = 96% эфира, и **100% этого `Data`
-/// адресовано `link_id`, а не адресу** (`DataTarget::Single` — ровно 0
-/// передач). То есть «направленная пересылка по path-table» здесь не
-/// маршрутизировала бы вообще ничего: в пакете Link'а нет `destination_hash`.
-/// Зато путь известен бесплатно — его проложил handshake: LR прошёл от
-/// инициатора, LP вернулся от отвечающего, и каждый транзитный узел видел, от
-/// какого соседа пришло то и другое. Дальше трафик Link'а идёт по этой паре
-/// как по коммутируемой метке: пришло со стороны инициатора — отдаём в сторону
-/// отвечающего, и наоборот.
+/// **Why.** Measurement of a dense scene: `Data` = 96% of airtime, and **100% of this `Data`
+/// is addressed to `link_id`, not to an address** (`DataTarget::Single` — exactly 0
+/// transmissions). That is, "directed forwarding by the path table" would not route
+/// anything at all here: a Link packet has no `destination_hash`.
+/// But the path is known for free — the handshake laid it: the LR passed from
+/// the initiator, the LP returned from the responder, and every transit node saw from
+/// which neighbour each came. From then on the Link's traffic goes along this pair
+/// like a switched label: it arrived from the initiator's side — we give it to the
+/// responder's side, and vice versa.
 ///
-/// Отличие от [`ReversePathTable`], у которой запись ОДНОРАЗОВАЯ: там один
-/// прошедший LR авторизует один возврат LP. Здесь запись обязана переживать
-/// весь Link (тысячи пакетов, [`LINK_PATH_TTL`]), поэтому она обновляется, а не
-/// потребляется.
+/// Difference from [`ReversePathTable`], whose entry is ONE-SHOT: there one passing
+/// LR authorizes one LP return. Here the entry must survive the whole Link (thousands of
+/// packets, [`LINK_PATH_TTL`]), so it is refreshed, not consumed.
 ///
-/// **Фолбэк — ДРОП, и это замеренное решение, а не осторожность.** Если пары
-/// нет (LP вернулся не через нас, запись вытеснена cap'ом или истекла), пакет
-/// дропается. «Безопасный» фолбэк в широковещание выглядел разумнее и был
-/// отвергнут замером: узлы вне цепочки — это ровно те, кто пути не знает, и
-/// фолбэк гнал их флудить, оставляя усиление ≈ N. `ble_sparse` r=30, 5
-/// seed'ов: с фолбэком 406..480 кадров/сообщение и доставка **0.000**, с
-/// дропом 58..117 и **0.263**. Предохранитель против потери сообщений был тем,
-/// что мешал им доходить.
+/// **The fallback is DROP, and this is a measured decision, not caution.** If the pair
+/// does not exist (the LP did not return through us, the entry was evicted or expired),
+/// the packet is dropped. The "safe" fallback to broadcast looked more reasonable and was
+/// rejected by measurement: nodes off the chain are exactly those that do not know the path,
+/// and the fallback made them flood, leaving amplification ≈ N. `ble_sparse` r=30, 5
+/// seeds: with the fallback 406..480 frames/message and delivery **0.000**, with
+/// the drop 58..117 and **0.263**. The safeguard against message loss was
+/// what prevented them from arriving.
 pub struct LinkPathTable<A> {
     entries: HashMap<[u8; min_packet::LINK_ID_LEN], LinkPath<A>>,
     ttl: Duration,
@@ -470,14 +470,15 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
         }
     }
 
-    /// Запомнить соседа с одной из сторон Link'а. Повторная запись обновляет
-    /// и соседа, и время: свежий путь важнее старого (топология меняется).
+    /// Remember the neighbour on one of the Link's sides. A repeat record updates
+    /// both the neighbour and the time: a fresh path matters more than the old one.
     ///
-    /// Исключение (TASK-195): сторона инициатора Link'а, уже подтверждённого
-    /// LinkProof'ом, не переписывается. `hops` в LR не подписаны, и повтор LR
-    /// с меньшим счётом от другого соседа проходит dedup — без этого правила
-    /// он уводил трафик Link'а к повторившему. До LP повтор LR (retry
-    /// инициатора) по-прежнему двигает путь.
+    /// Exception (TASK-195): the initiator side of a Link already confirmed by a
+    /// LinkProof is not rewritten. `hops` in LR are not signed, and a repeat LR
+    /// with a lower count from another neighbour passes dedup — without this rule
+    /// it would pull the Link's traffic to the repeater. Before the LP, a repeat LR
+    /// (the initiator's
+    /// retry) still moves the path.
     pub fn record(
         &mut self,
         link_id: [u8; min_packet::LINK_ID_LEN],
@@ -502,12 +503,12 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
         path.last_seen = now;
     }
 
-    /// Куда переслать пакет Link'а, пришедший от соседа `from`: на
-    /// ПРОТИВОПОЛОЖНУЮ сторону. `None` — пути нет, звавший обязан решить сам
-    /// (фолбэк — широковещание, см. доки типа).
+    /// Where to forward a Link packet that came from neighbour `from`: to the
+    /// OPPOSITE side. `None` — there is no path; the caller must decide itself
+    /// (the fallback is broadcast, see the type's docs).
     ///
-    /// `from` не совпал ни с одной стороной ⇒ тоже `None`: это копия, пришедшая
-    /// флудом в обход пути, и пересылать её означало бы плодить вторую ветку.
+    /// `from` matches neither side ⇒ also `None`: this is a copy that arrived
+    /// by flood, bypassing the path, and forwarding it would breed a second branch.
     pub fn next_hop(
         &mut self,
         link_id: &[u8; min_packet::LINK_ID_LEN],
@@ -546,17 +547,17 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
     }
 }
 
-/// Вытеснить запись с самым старым timestamp'ом. Вызывается только при
-/// переполнении cap, поэтому линейный проход по ≤ cap записям приемлем.
+/// Evict the record with the oldest timestamp. Called only on
+/// overflow of the cap, so a linear pass over ≤ cap records is acceptable.
 ///
-/// Ключ параметризован: SIM-FIND-13 S2 добавил вторую таблицу с ключом
-/// `link_id`. Он тоже 16-байтовый, и захардкоженный `[u8; TRUNCATED_HASH_LEN]`
-/// продолжал бы компилироваться — то есть связка по ширине была бы молчаливой.
+/// The key is parameterized: SIM-FIND-13 S2 added a second table keyed by
+/// `link_id`. It is also 16 bytes, and a hard-coded `[u8; TRUNCATED_HASH_LEN]`
+/// would keep compiling — i.e. the width coupling would be silent.
 ///
-/// `EVICT-OLDEST-THIRD-COPY`: `pub(crate)`, потому что второй пользователь —
-/// [`crate::announce_rate`], где та же выборка минимума лежала копией.
-/// Третий сайт (`min-path::PathTable::evict_oldest_if_full`) слить нельзя:
-/// направление зависимости обратное — `min-node` зависит от `min-path`.
+/// `EVICT-OLDEST-THIRD-COPY`: `pub(crate)`, because the second user —
+/// [`crate::announce_rate`], where the same minimum selection lay as a copy.
+/// The third site (`min-path::PathTable::evict_oldest_if_full`) cannot be merged:
+/// the dependency direction is reversed — `min-node` depends on `min-path`.
 pub(crate) fn evict_oldest<K: Copy + Eq + std::hash::Hash, V>(
     map: &mut HashMap<K, V>,
     at: impl Fn(&V) -> Instant,
@@ -566,11 +567,11 @@ pub(crate) fn evict_oldest<K: Copy + Eq + std::hash::Hash, V>(
     }
 }
 
-/// Подготовить relayed-копию announce-пакета. Возвращает `None` если hops уже
-/// превышен (нужно drop).
+/// Prepare a relayed copy of an announce packet. Returns `None` if hops are already
+/// exceeded (drop needed).
 ///
-/// `our_transport_id` — наш long-term identity hash (`ADDRESS_LEN` = 24 байта,
-/// см. сигнатуру), которым мы помечаем себя как промежуточный узел в HEADER_2.
+/// `our_transport_id` — our long-term identity hash (`ADDRESS_LEN` = 24 bytes,
+/// see the signature), with which we mark ourselves as an intermediate node in HEADER_2.
 pub fn prepare_relayed_announce(
     src: &AnnouncePacket,
     our_transport_id: [u8; ADDRESS_LEN],
@@ -580,37 +581,37 @@ pub fn prepare_relayed_announce(
     }
     let mut relayed = src.clone();
     relayed.hops = src.hops.saturating_add(1);
-    // Если уже был HEADER_2 (transport_id заполнен прошлым relay'ом), переписываем
-    // только если sender = мы сами — иначе сохраняем исходный (loop detection
-    // делается через hops). На практике для MVP пишем наш id всегда — это даёт
-    // ясный "last hop" semantics, который RNS использует.
+    // If HEADER_2 was already there (transport_id filled by a previous relay), we rewrite
+    // only if the sender is us — otherwise keep the original (loop detection
+    // is done via hops). In practice for the MVP we always write our id — this gives a
+    // clear "last hop" semantics, which RNS uses.
     relayed.transport_id = Some(our_transport_id);
     Some(relayed)
 }
 
-/// ANNOUNCE-A6: что делать с чужой визиткой — исход [`relay_announce`].
+/// ANNOUNCE-A6: what to do with a foreign announce — the outcome of [`relay_announce`].
 #[derive(Debug)]
 pub enum AnnounceRelay {
-    /// Ретранслировать эти байты. `hops` — уже увеличенный (для логов).
+    /// Relay these bytes. `hops` — already incremented (for logs).
     Send { wire: Vec<u8>, hops: u8 },
-    /// Подпись не сошлась (или адрес не сошёлся с известным PQ-ключом пира) —
-    /// такое не размножаем.
+    /// The signature did not match (or the address did not match the known PQ key of the peer) —
+    /// such a thing is not multiplied.
     Unverified(min_packet::AnnounceVerifyError),
-    /// Копию этой визитки мы уже отрелеили — петля.
+    /// We have already relayed a copy of this announce — a loop.
     Duplicate,
-    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: хеш кадра не посчитался.
+    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: the frame hash was not computed.
     ///
-    /// Прежде этот случай возвращал [`Self::Duplicate`] — **буквально тот же
-    /// вариант**, что настоящий повтор, и одно значение отвечало на два разных
-    /// вопроса. Замером установлено, что на боевом пути случай недостижим
-    /// (корпус 65 визиток, ноль срабатываний при рабочем положительном
-    /// контроле), поэтому счётчика у него нет: он есть нарушенный инвариант
-    /// длины, а не событие сети.
+    /// Previously this case returned [`Self::Duplicate`] — **literally the same
+    /// variant** as a real repeat, and one value answered two different
+    /// questions. Measurement established that on the live path the case is unreachable
+    /// (corpus of 65 announces, zero hits with a working positive
+    /// control), so it has no counter: it is a violated length invariant,
+    /// not a network event.
     Unhashable,
-    /// Счётчик хопов исчерпан.
+    /// The hop counter is exhausted.
     HopLimit,
-    /// Это ответ на чей-то path-request (`context = 0x0B`) — адресный по
-    /// смыслу, размножать его не наше дело. RNS: `Transport.py:1872`.
+    /// This is the answer to someone's path-request (`context = 0x0B`) — address-directed in
+    /// meaning, not ours to multiply. RNS: `Transport.py:1872`.
     PathResponse,
     /// AUDIT-4: the relayed copy (with our transport id) is `len` bytes, past
     /// [`min_packet::mtu::RELAYED_WIRE_MAX`]. The receive cap on `app_data` is
@@ -619,25 +620,26 @@ pub enum AnnounceRelay {
     Oversize { len: usize },
 }
 
-/// ANNOUNCE-A6: решение о ретрансляции визитки — **два правила в одном месте**,
-/// потому что оба про одно: не платить эфиром за чужой мусор.
+/// ANNOUNCE-A6: the relay decision for an announce — **two rules in one place**,
+/// because both are about one thing: do not pay airtime for someone else's junk.
 ///
-/// 1. **Проверка до релея** (`SEC-ANNOUNCE-RELAY-PREVERIFY`). До A5 порядок был
-///    обратным осознанно: визитка несла ML-DSA-подпись, и проверка до релея
-///    сама становилась CPU-усилителем, поэтому вектор гасили лимитером (SEC-10).
-///    После слима в визитке остался один Ed25519 — причина порядка уехала в
-///    бандл вместе с PQ-материалом. `known_mldsa = Some` (пир проверен) даёт
-///    заодно и отказ ретранслировать подделку на его адрес: она не сойдётся по
-///    `DestinationMismatch` у ПЕРВОГО же узла, который этого пира знает.
-/// 2. **Подавление дублей** — ровно то же, что SIM-FIND-10 сделал для `Data`:
-///    решение по `hops`, а не по времени. Ключ relay-инвариантен
-///    (`compute_packet_hash` не хеширует ни `hops`, ни `transport_id`), поэтому
-///    вернувшаяся по петле копия узнаётся; а НОВАЯ визитка того же автора
-///    всегда даёт другой ключ, потому что `random_hash` несёт случайные байты и
-///    метку времени.
+/// 1. **Verification before relay** (`SEC-ANNOUNCE-RELAY-PREVERIFY`). Before A5 the order was
+///    deliberately reversed: the announce carried an ML-DSA signature, and verifying before relay
+///    itself became a CPU amplifier, so the vector was blunted with the limiter (SEC-10).
+///    After the slim-down only one Ed25519 remained in the announce — the reason for
+///    the order moved
+///    into the bundle together with the PQ material. `known_mldsa = Some` (peer verified) gives
+///    as a bonus a refusal to relay a forgery to its address: it will not match by
+///    `DestinationMismatch` at the FIRST node that knows this peer.
+/// 2. **Duplicate suppression** — exactly what SIM-FIND-10 did for `Data`:
+///    the decision is by `hops`, not by time. The key is relay-invariant
+///    (`compute_packet_hash` hashes neither `hops` nor `transport_id`), so
+///    a copy that came back around the loop is recognised; and a NEW announce from the same author
+///    always yields a different key, because `random_hash` carries random bytes and
+///    a timestamp.
 ///
-/// Порядок между ними важен: сперва проверка, потом запись в дедуп — иначе
-/// подделка занимала бы слот и глушила настоящую визитку по тому же ключу.
+/// The order between them matters: first verification, then the dedup record — otherwise
+/// a forgery would occupy the slot and silence the genuine announce under the same key.
 pub fn relay_announce(
     src: &AnnouncePacket,
     our_transport_id: [u8; ADDRESS_LEN],
@@ -645,20 +647,21 @@ pub fn relay_announce(
     dedup: &mut PacketDedup,
     now: Instant,
 ) -> AnnounceRelay {
-    // `PATH-RESPONSE-CONTEXT`, плечо 3. Ответ на path-request дальше не идёт —
-    // и это не украшение семантики, а компенсация за плечо 2.
+    // `PATH-RESPONSE-CONTEXT`, arm 3. A path-request response does not go further —
+    // and this is not a decoration of semantics, but compensation for arm 2.
     //
-    // До флипа подавление получалось даром: ответ из таблицы был побайтово той
-    // же визиткой (`hops`/`transport_id` в хеш не входят), поэтому у соседа он
-    // совпадал по ключу дедупа с уже виденной копией. Но `compute_packet_hash`
-    // хеширует хвост ОТ адресного поля, то есть **вместе с контекст-байтом**, —
-    // и как только ответ помечен `0x0B`, ключ расходится, дедуп молчит, и
-    // ответ пошёл бы флудом. RNS ровно поэтому подавляет явно: принятый
-    // PATH_RESPONSE не кладётся в announce-таблицу (`Transport.py:1872`).
+    // Before the flip the suppression came for free: the answer from the table was
+    // byte-for-byte that
+    // same announce (`hops`/`transport_id` are not in the hash), so at the neighbour it
+    // matched the dedup key of an already seen copy. But `compute_packet_hash`
+    // hashes the tail FROM the address field, i.e. **together with the context byte** —
+    // and as soon as the answer is marked `0x0B` the key diverges, dedup stays silent, and the
+    // answer would go as a flood. RNS suppresses explicitly for exactly this reason:
+    // an accepted PATH_RESPONSE is not put into the announce table (`Transport.py:1872`).
     //
-    // Проверка стоит ПЕРЕД `verify` намеренно: пакет, который мы в любом случае
-    // не ретранслируем, не должен стоить нам Ed25519-проверки. Приём пути это
-    // не задевает — путь пишет `handle_incoming_announce`, а не эта функция.
+    // The verification is intentionally placed BEFORE `verify`: a packet we would not relay anyway
+    // must not cost us an Ed25519 verification. Path acceptance is
+    // not affected by this — the path is written by `handle_incoming_announce`, not this function.
     if src.is_path_response {
         return AnnounceRelay::PathResponse;
     }
@@ -672,8 +675,8 @@ pub fn relay_announce(
     if wire.len() > min_packet::mtu::RELAYED_WIRE_MAX {
         return AnnounceRelay::Oversize { len: wire.len() };
     }
-    // Решение по `hops` ПРИНЯТОГО пакета: петля всегда прошла больше хопов,
-    // чем кратчайший путь, по которому мы уже видели эту визитку.
+    // The decision by the `hops` of the RECEIVED packet: the loop always traversed more hops
+    // than the shortest path by which we had already seen this announce.
     let Some(key) = min_packet::compute_packet_hash(&wire) else {
         return AnnounceRelay::Unhashable;
     };
@@ -686,26 +689,26 @@ pub fn relay_announce(
     }
 }
 
-/// Подготовить relayed-копию data-пакета. Возвращает `None` если hops превышен
-/// либо копия не влезает в MTU.
+/// Prepare a relayed copy of a data packet. Returns `None` if hops are exceeded
+/// or the copy does not fit the MTU.
 ///
 /// `RELAY-DOES-NOT-CHECK-MTU`: `ensure_within_mtu`/`ensure_relayable`
-/// существуют, но все их сайты стоят на ОТПРАВКЕ — на релейном пути не было ни
-/// одного. `DataPacket::from_bytes` проверяет только нижние границы, поэтому
-/// один негабаритный Data-кадр (единственная переменная по длине сущность на
-/// этом пути: у визитки есть свой потолок `app_data`, у path-request и
-/// link-request длина фиксирована) ретранслировался каждым узлом сегмента с
+/// exist, but all their sites stand on SENDING — on the relay path there was not
+/// one. `DataPacket::from_bytes` checks only the lower bounds, so
+/// a single oversize Data frame (the only length-variable entity on
+/// this path: the announce has its own `app_data` ceiling, path-request and
+/// link-request have fixed length) was relayed by every node of the segment with
 /// `transport.mode != Off`.
 ///
-/// Меряется [`DataPacket::wire_len`], а не `to_bytes().len()`: сериализация
-/// здесь была бы лишней — вызывающий соберёт байты сам, и только если пакет
-/// прошёл.
-/// Превышает ли уже отрелеенная копия бюджет провода — и на сколько.
+/// Measured by [`DataPacket::wire_len`], not `to_bytes().len()`: serialization
+/// here would be superfluous — the caller assembles the bytes itself, and only if the packet
+/// passed.
+/// Whether the already relayed copy exceeds the wire budget — and by how much.
 ///
-/// Отдельной функцией, потому что решение «ронять или считать» принимает
-/// вызывающий (`min-packet/src/mtu.rs:38`), а факт превышения обязан быть
-/// наблюдаем сам по себе: иначе единственным свидетелем остаётся строка лога,
-/// а от неё тест не краснеет.
+/// As a separate function, because the decision "drop or count" is made by the
+/// caller (`min-packet/src/mtu.rs:38`), and the fact of the excess must be
+/// observable on its own: otherwise the only witness is a log line,
+/// and a test does not turn red from it.
 pub fn oversize_for_relay(relayed: &DataPacket) -> Option<usize> {
     let len = relayed.wire_len();
     (len > min_packet::mtu::RELAYED_WIRE_MAX).then_some(len)
@@ -722,25 +725,26 @@ pub fn prepare_relayed_data(
     relayed.hops = src.hops.saturating_add(1);
     relayed.transport_id = Some(our_transport_id);
     if let Some(len) = oversize_for_relay(&relayed) {
-        // `RELAY-DOES-NOT-CHECK-MTU` (R): дроп безопасен теперь, а не с самого
-        // начала — и это решение по итогам замера, а не полумера. Потолок
-        // здесь — RNS-овский `MTU - IFAC_MIN_SIZE` = 499 Б.
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): the drop is safe now, not from the very
+        // start — and this decision rests on the measurement results, not a half-measure.
+        // The ceiling
+        // here is RNS's `MTU - IFAC_MIN_SIZE` = 499 B.
         //
-        // История: до 2026-09-02 блокером была несегментированная групповая
-        // мета (4040 Б одним кадром); её сняла send-половина сегментации
-        // (`3f96fc1`). Оставшимся блокером был 1-1 PQXDH/MLS handshake поверх
-        // Link'а (BUNDLE_REQUEST/RESPONSE_AND_KP/WELCOME, 988..2056 Б на
-        // проводе — один только ML-KEM-1024-ключ 1568 Б втрое больше потолка)
-        // — раскладка длины и история блокера в
+        // History: until 2026-09-02 the blocker was an unsegmented group
+        // meta (4040 B in one frame); the send half of segmentation removed it
+        // (`3f96fc1`). The remaining blocker was the 1-1 PQXDH/MLS handshake over a
+        // Link (BUNDLE_REQUEST/RESPONSE_AND_KP/WELCOME, 988..2056 B on the
+        // wire — the ML-KEM-1024 key alone, 1568 B, is three times the ceiling)
+        // — the length layout and the history of the blocker are in
         // `tests/relay_mtu_ceiling_blocker.rs`.
         //
-        // Это и был последний легитимный источник негабарита на РЕЛЕЙНОМ
-        // пути: негабаритные handshake-стадии больше им не идут — они уходят
-        // Resource'ом по уже поднятому Link'у
+        // This was the last legitimate source of oversize on the RELAY
+        // path: oversize handshake stages no longer go that way — they go
+        // as a Resource over the already-up Link
         // (`node::send_ratchet_stage`/`ratchet_session::wrap_handshake_resource`),
-        // тем же приёмом, что групповая мета над PKT-F12. Голому relay больше
-        // нечего легитимно проносить сверх потолка, поэтому дроп теперь не
-        // убивает доставку, а отсекает аномальный трафик.
+        // the same trick as the group meta over PKT-F12. The bare relay has no
+        // legitimate traffic left to carry above the ceiling, so the drop now
+        // does not kill delivery, it cuts off anomalous traffic.
         tracing::debug!(
             len,
             max = min_packet::mtu::RELAYED_WIRE_MAX,
@@ -751,7 +755,7 @@ pub fn prepare_relayed_data(
     Some(relayed)
 }
 
-/// Подготовить relayed-копию path-request. Возвращает `None` если hops превышен.
+/// Prepare a relayed copy of a path-request. Returns `None` if hops are exceeded.
 pub fn prepare_relayed_path_request(
     src: &PathRequest,
     our_transport_id: [u8; ADDRESS_LEN],
@@ -765,54 +769,55 @@ pub fn prepare_relayed_path_request(
     Some(relayed)
 }
 
-/// PKT-F15: пауза перед ответом на чужой path-request. RNS
-/// `PATH_REQUEST_GRACE = 0.4` (`Transport.py:81`) — «дать ответить тем, кто
-/// ближе».
+/// PKT-F15: a pause before answering a foreign path-request. RNS
+/// `PATH_REQUEST_GRACE = 0.4` (`Transport.py:81`) — "let those who are
+/// closer answer first".
 ///
-/// Смысл у нас тот же и ещё один сверху: в меше запрошенный путь знают ВСЕ
-/// соседи разом, и без паузы они ответили бы одной вспышкой. Пауза + отмена
-/// по услышанной визитке (`pending_path_answers`) оставляют в эфире, как
-/// правило, один ответ.
+/// Our meaning is the same, plus one more on top: in a mesh the requested path is known to ALL
+/// neighbours at once, and without the pause they would all answer in one burst. The pause + cancel
+/// on an overheard announce (`pending_path_answers`) leave on the air, as
+/// a rule, a single answer.
 pub const PATH_REQUEST_GRACE: Duration = Duration::from_millis(400);
 
-/// PKT-F15: исход [`path_answer_from_table`].
+/// PKT-F15: outcome of [`path_answer_from_table`].
 #[derive(Debug)]
 pub enum PathAnswer {
-    /// Ответить этими байтами (визитка адресата, `hops` уже увеличен).
+    /// Answer with these bytes (the addressee's announce, `hops` already incremented).
     Send(Vec<u8>),
-    /// Пути к запрошенному адресу мы не знаем — ответить нечем.
+    /// We do not know a path to the requested address — nothing to answer with.
     Unknown,
-    /// Путь знаем, а визитку не сохранили (запись поднята из disk-snapshot'а).
-    /// RNS в этой же ситуации пишет warning и не отвечает (`Transport.py:2939`).
+    /// We know the path but did not store the announce (the record was restored
+    /// from a disk snapshot).
+    /// RNS in this same situation writes a warning and does not answer (`Transport.py:2939`).
     NoCachedAnnounce,
-    /// Спрашивающий и есть наш следующий хоп к адресату: отвечать ему нашим же
-    /// путём через него значило бы замкнуть петлю (RNS `Transport.py:2947`).
+    /// The asker is our next hop to the addressee: answering it by our own
+    /// path through it would close a loop (RNS `Transport.py:2947`).
     RequestorIsNextHop,
-    /// Визитка в кеше не разбирается либо исчерпала счётчик хопов.
+    /// The announce in the cache does not parse, or has exhausted its hop counter.
     Unusable,
 }
 
-/// PKT-F15: ответить на чужой path-request из своей таблицы.
+/// PKT-F15: answer a foreign path-request from our own table.
 ///
-/// **Зачем.** До этого путь отдавал ТОЛЬКО сам адресат: на чужой адрес узел
-/// логировал «not own — relay-only» и просто ретранслировал запрос, а
-/// `path_table` в обработчике не читалась ни разу. Значит резолюция работала,
-/// только пока адресат сам в эфире и отвечает; спит или вне радиуса — две
-/// попытки по 15 с и `Failed{NoPath}`, хотя соседи вокруг держат и путь к
-/// нему, и его identity. RNS отдаёт путь ПЕРВЫМ встречным узлом, который его
-/// знает (`Transport.py:2933-2994`).
+/// **Why.** Until now only the addressee itself answered a path: for a foreign address the node
+/// logged "not own — relay-only" and just relayed the request, and
+/// the `path_table` was never read in the handler. So resolution worked
+/// only while the addressee itself was on the air and answering; asleep or out of range — two
+/// attempts of 15 s each and `Failed{NoPath}`, although the neighbours around hold both the path to
+/// it and its identity. RNS gives the path via the FIRST node that knows it
+/// (`Transport.py:2933-2994`).
 ///
-/// **Почему именно сохранённые байты.** Пересобрать чужую визитку мы не можем
-/// — подпись авторская, а `random_hash` и `app_data` принадлежат автору.
-/// Поэтому ответ — это ре-эмиссия сохранённого пакета, ровно как его
-/// ретранслировал бы релей: `hops + 1` и наш `transport_id`. Запросивший
-/// получает то же расстояние, что получил бы, приди визитка флудом через нас.
+/// **Why exactly the stored bytes.** We cannot rebuild a foreign announce —
+/// the signature is the author's, and `random_hash` and `app_data` belong to the author.
+/// So the answer is a re-emission of the stored packet, exactly as a relay
+/// would relay it: `hops + 1` and our `transport_id`. The requester
+/// gets the same distance it would get if the announce came by flood through us.
 ///
-/// **`block_rebroadcasts` RNS получается у нас даром.** RNS специально метит
-/// такой ответ, чтобы соседи не размножили его дальше. У нас это делает
-/// [`PacketDedup`]: ключ визитки relay-инвариантен, а `hops` у ответа БОЛЬШЕ
-/// уже виденного ⇒ соседи опознают её как копию по петле и не ретранслируют.
-/// Принять и записать путь это им не мешает — приём дедуп не смотрит.
+/// **RNS's `block_rebroadcasts` comes for free with us.** RNS specifically marks
+/// such an answer so that neighbours do not multiply it further. For us this is done by
+/// [`PacketDedup`]: the announce key is relay-invariant, and the answer's `hops` is GREATER
+/// than already seen ⇒ neighbours recognise it as a loop copy and do not relay it.
+/// Accepting and recording the path does not hinder them — acceptance does not consult the dedup.
 pub fn path_answer_from_table(
     pr: &PathRequest,
     entry: Option<&min_path::PathEntry>,
@@ -821,8 +826,8 @@ pub fn path_answer_from_table(
     let Some(entry) = entry else {
         return PathAnswer::Unknown;
     };
-    // Спрашивающий = наш next_hop к цели: наш путь к ней идёт ЧЕРЕЗ него, и
-    // отвечать ему им же самим бессмысленно.
+    // The asker = our next_hop to the target: our path to it goes THROUGH him, and
+    // answering him with the same path is pointless.
     if let (Some(req), Some(next)) = (pr.transport_id, entry.transport_id) {
         if req == next {
             return PathAnswer::RequestorIsNextHop;
@@ -836,12 +841,12 @@ pub fn path_answer_from_table(
     };
     match prepare_relayed_announce(&cached, our_transport_id) {
         Some(mut relayed) => {
-            // `PATH-RESPONSE-CONTEXT`: ответ помечается контекстом `0x0B`.
-            // Кешированная визитка приехала как обычный announce, поэтому флаг
-            // ставится здесь, а не наследуется. RNS делает то же самое, только
-            // в два шага: `block_rebroadcasts = True` в announce-таблице
-            // (`Transport.py:2962`) и `announce_context = PATH_RESPONSE` на
-            // ре-эмиссии (`Transport.py:582`).
+            // `PATH-RESPONSE-CONTEXT`: the answer is marked with context `0x0B`.
+            // The cached announce arrived as an ordinary announce, so the flag
+            // is set here, not inherited. RNS does the same, only
+            // in two steps: `block_rebroadcasts = True` in the announce table
+            // (`Transport.py:2962`) and `announce_context = PATH_RESPONSE` on
+            // the re-emission (`Transport.py:582`).
             relayed.is_path_response = true;
             PathAnswer::Send(relayed.to_bytes())
         }
@@ -849,15 +854,15 @@ pub fn path_answer_from_table(
     }
 }
 
-/// SIM-FIND-1: подготовить relayed-копию `LinkRequest`. Возвращает `None` если
-/// hops превышен.
+/// SIM-FIND-1: prepare a relayed copy of a `LinkRequest`. Returns `None` if
+/// hops are exceeded.
 ///
-/// LR — HEADER_1-пакет (без `transport_id`-слота), поэтому relay только
-/// инкрементит `hops` (loop-guard). `link_id` считается по masked-flags +
-/// destination + ключам инициатора (`compute_link_id`), НЕ по `hops` — обе
-/// стороны получают идентичный id независимо от числа хопов. Не-целевой узел
-/// молча дропает LR (`handle_incoming_link_request` → `None`), поэтому флуд
-/// безопасен (симметрично relay Data).
+/// LR is a HEADER_1 packet (no `transport_id` slot), so relay only
+/// increments `hops` (loop guard). `link_id` is computed from masked flags +
+/// destination + the initiator's keys (`compute_link_id`), NOT from `hops` — both
+/// sides get an identical id regardless of hop count. A non-target node
+/// silently drops the LR (`handle_incoming_link_request` → `None`), so the flood
+/// is safe (symmetric to relay of Data).
 pub fn prepare_relayed_link_request(src: &LinkRequest) -> Option<LinkRequest> {
     if src.hops >= MAX_HOPS {
         return None;
@@ -867,35 +872,35 @@ pub fn prepare_relayed_link_request(src: &LinkRequest) -> Option<LinkRequest> {
     Some(relayed)
 }
 
-/// SIM-FIND-13: что делать с чужим `LinkRequest` — исход [`relay_link_request`].
+/// SIM-FIND-13: what to do with a foreign `LinkRequest` — outcome of [`relay_link_request`].
 #[derive(Debug)]
 pub enum LinkRequestRelay {
-    /// Ретранслировать. `link_id` отдаётся наружу, потому что вызывающий обязан
-    /// проложить по нему обратный путь для будущего `LinkProof`, а считается он
-    /// здесь же — второй раз хешировать незачем.
+    /// Relay. `link_id` is handed out, because the caller must
+    /// lay the reverse path along it for the future `LinkProof`, and it is computed
+    /// here — there is no need to hash it a second time.
     Send {
         lr: LinkRequest,
         link_id: [u8; min_packet::LINK_ID_LEN],
     },
-    /// Копию этого LR мы уже отрелеили — петля.
+    /// We have already relayed a copy of this LR — a loop.
     Duplicate,
-    /// Счётчик хопов исчерпан.
+    /// The hop counter is exhausted.
     HopLimit,
 }
 
-/// SIM-FIND-13: решение о ретрансляции `LinkRequest` — по `hops`, а не по времени.
+/// SIM-FIND-13: the relay decision for a `LinkRequest` — by `hops`, not by time.
 ///
-/// Тот же критерий, что SIM-FIND-10 дал `Data`, а A6 — визиткам, и по той же
-/// причине: **время не отличает вернувшуюся по петле копию от честного
-/// ретрансмита, а `hops` отличает.** Петля всегда приходит дальше кратчайшего
-/// пути, по которому мы этот LR уже видели; повтор инициатора приходит на том
-/// же расстоянии и позже [`SAME_HOPS_RELAY_GAP`].
+/// The same criterion SIM-FIND-10 gave to `Data` and A6 to announces, and for the same
+/// reason: **time does not distinguish a copy that came back around the loop from an honest
+/// retransmit, but `hops` does.** A loop always arrives farther than the shortest
+/// path by which we already saw this LR; the initiator's repeat arrives at the
+/// same distance and later than [`SAME_HOPS_RELAY_GAP`].
 ///
-/// Ключ — `compute_link_id`: он хеширует адрес назначения и эфемерные ключи
-/// инициатора, но НЕ `hops`, поэтому relay-инвариантен. Прежний ключ
-/// `(destination_hash, link_id)` был избыточен — адрес и так внутри link_id.
-/// Новая попытка поднять сессию берёт новые эфемерные ключи и потому по
-/// конструкции даёт другой ключ: подавляются копии одной попытки, а не попытки.
+/// The key is `compute_link_id`: it hashes the destination address and the ephemeral keys
+/// of the initiator, but NOT `hops`, so it is relay-invariant. The former key
+/// `(destination_hash, link_id)` was redundant — the address is already inside link_id.
+/// A new attempt to raise a session takes new ephemeral keys, and so by
+/// construction yields a different key: copies of one attempt are suppressed, not the attempts.
 pub fn relay_link_request(
     src: &LinkRequest,
     dedup: &mut PacketDedup,
@@ -905,8 +910,8 @@ pub fn relay_link_request(
         return LinkRequestRelay::HopLimit;
     };
     let link_id = min_packet::compute_link_id(src);
-    // Решение по `hops` ПРИНЯТОГО пакета (`src.hops`, не `relayed.hops`) —
-    // симметрично арму `Data`.
+    // The decision by the `hops` of the RECEIVED packet (`src.hops`, not `relayed.hops`) —
+    // symmetric to the `Data` arm.
     if !dedup.try_record(link_id, src.hops, now) {
         return LinkRequestRelay::Duplicate;
     }
@@ -916,10 +921,10 @@ pub fn relay_link_request(
     }
 }
 
-/// SIM-FIND-1: подготовить relayed-копию `LinkProof`. Возвращает `None` если
-/// hops превышен. HEADER_1 — relay только инкрементит `hops`. LP адресован
-/// `link_id`'ом; только инициатор с pending-link'ом его consume'ит, прочие
-/// молча игнорят.
+/// SIM-FIND-1: prepare a relayed copy of a `LinkProof`. Returns `None` if
+/// hops are exceeded. HEADER_1 — relay only increments `hops`. The LP is addressed
+/// by `link_id`; only the initiator with a pending link consumes it, others
+/// silently ignore it.
 pub fn prepare_relayed_link_proof(src: &LinkProof) -> Option<LinkProof> {
     if src.hops >= MAX_HOPS {
         return None;
@@ -929,68 +934,69 @@ pub fn prepare_relayed_link_proof(src: &LinkProof) -> Option<LinkProof> {
     Some(relayed)
 }
 
-/// PKT-F14: что транзитный узел запомнил о прошедшем через него `LinkRequest`.
+/// PKT-F14: what a transit node remembered about a `LinkRequest` that passed through it.
 ///
-/// Раньше запись была одним `via` и отвечала ровно на один вопрос — «куда
-/// вернуть LinkProof». Проверить же, что LP настоящий, одним `via` нечем:
-/// подпись LP делается долговременным ключом ОТВЕЧАЮЩЕГО, а его адрес есть
-/// только в LR. Отсюда второе поле.
+/// Previously the record was a single `via` and answered exactly one question — "where
+/// to return the LinkProof". But checking that the LP is genuine cannot be done
+/// with a single `via`:
+/// the LP signature is made with the RESPONDER's long-term key, and its address is
+/// only in the LR. Hence the second field.
 #[derive(Debug, Clone)]
 pub struct LinkTransit<A> {
-    /// Сосед, от которого пришёл LR ⇒ туда возвращать LinkProof.
+    /// The neighbour from which the LR came ⇒ return the LinkProof there.
     pub via: A,
-    /// Адрес отвечающего из LR: по нему ищется ключ, которым проверяется LP.
+    /// The responder's address from the LR: the key by which the LP is verified is looked up by it.
     pub dest_hash: [u8; ADDRESS_LEN],
 }
 
-/// PKT-F14: исход [`relay_link_proof`].
+/// PKT-F14: outcome of [`relay_link_proof`].
 #[derive(Debug)]
 pub enum LinkProofRelay<A> {
-    /// Переслать эту копию соседу `via` (обратный путь LR).
+    /// Forward this copy to the neighbour `via` (the LR's reverse path).
     Send { lp: LinkProof, via: A },
-    /// Через нас этот LR не проходил — мы не на цепочке Link'а.
+    /// This LR did not pass through us — we are not on the Link's chain.
     NoReversePath,
-    /// LR проходил, но ключей отвечающего у нас нет — проверить подпись нечем.
+    /// The LR passed, but we have no responder keys — nothing to verify the signature with.
     UnknownResponder,
-    /// Подпись не сошлась с ключом отвечающего — подделка.
+    /// The signature did not match the responder's key — a forgery.
     Unverified,
-    /// Счётчик хопов исчерпан.
+    /// The hop counter is exhausted.
     HopLimit,
 }
 
-/// PKT-F14: решение о пересылке `LinkProof` транзитным узлом — **с проверкой
-/// подписи до того, как что-либо изменится в наших таблицах**.
+/// PKT-F14: the decision to forward a `LinkProof` by a transit node — **with a check
+/// of the signature before anything changes in our tables**.
 ///
-/// **Что было.** Транзит правил маршрутизацию по НЕПРОВЕРЕННОМУ LP: писал
-/// сторону `Responder` в [`LinkPathTable`] безусловно и первым делом, затем
-/// потреблял одноразовую запись `link_table`. Подделать LP мог любой узел в
-/// радиусе: `link_id` = хеш от полей широковещательного `LinkRequest`
-/// ([`min_packet::compute_link_id`]), то есть вычислим всяким, кто LR слышал, а
-/// подпись не смотрелась вовсе — годилась пустая. Один такой пакет давал два
-/// отказа сразу: сжигал запись обратного пути (настоящий LP уходил в ветку «без
-/// пути, drop», сессия не поднималась) и разворачивал весь трафик Link'а на
-/// атакующего.
+/// **What was.** Transit routed by an UNVERIFIED LP: it wrote
+/// the `Responder` side into [`LinkPathTable`] unconditionally and first thing, then
+/// consumed the one-shot `link_table` record. Any node within
+/// range could forge the LP: `link_id` = a hash of the broadcast `LinkRequest` fields
+/// ([`min_packet::compute_link_id`]), i.e. computable by anyone who heard the LR, and
+/// the signature was not checked at all — an empty one would do. One such packet gave two
+/// failures at once: it burned the reverse-path record (the genuine LP went into the "no
+/// path, drop" branch, the session did not come up) and redirected all the Link's traffic to
+/// the attacker.
 ///
-/// **Порядок гейтов** (`RNS/Transport.py:2160-2195` держит на этом же месте
-/// четыре):
-/// 1. запись о прошедшем LR есть (RNS: `destination_hash in link_table`);
-/// 2. подпись LP проверена ключом отвечающего (RNS: `peer_identity.validate`);
-/// 3. только теперь caller потребляет запись и пишет путь.
+/// **Order of gates** (`RNS/Transport.py:2160-2195` holds at this very place
+/// four):
+/// 1. a record of the passed LR exists (RNS: `destination_hash in link_table`);
+/// 2. the LP signature is verified with the responder's key (RNS: `peer_identity.validate`);
+/// 3. only now does the caller consume the record and write the path.
 ///
-/// **Двух гейтов RNS у нас нет, и это осознанно.** `packet.hops ==
-/// link_entry[REM_HOPS]` и «LP пришёл с того интерфейса, куда ушёл LR»
-/// опираются на то, что RNS LR **маршрутизирует** по таблице путей и знает
-/// расстояние до адресата. Мы LR флудим (SIM-FIND-1: иначе multi-hop secure не
-/// устанавливается вовсе), поэтому ни ожидаемого числа хопов, ни единственного
-/// next-hop'а у нас в этот момент не существует. Вес несёт подпись.
+/// **We do not have two of RNS's gates, and this is deliberate.** `packet.hops ==
+/// link_entry[REM_HOPS]` and "the LP came from the interface the LR went out on"
+/// rely on RNS routing the LR **by** the path table and knowing
+/// the distance to the addressee. We flood the LR (SIM-FIND-1: otherwise multi-hop secure is
+/// not established at all), so neither an expected hop count nor a single
+/// next-hop exists for us at that moment. The signature carries the weight.
 ///
-/// **Цена честного отказа.** Не знаем ключей отвечающего — не пересылаем
-/// ([`LinkProofRelay::UnknownResponder`]); RNS в этом месте ведёт себя так же
-/// (`Identity.recall` вернул `None` ⇒ LP не транспортируется). Значит транзит
-/// работает только для тех, чью визитку мы видели. Остаточная цена TOFU
-/// сохраняется: если core-only запись о пире подделана первым announce'ом
-/// (A5-S5), то и LP «того» пира мы проверим не тем ключом — этот размен уже
-/// принят и лечится привязкой бандла, а не здесь.
+/// **The cost of an honest refusal.** If we do not know the responder's keys — we do not forward
+/// ([`LinkProofRelay::UnknownResponder`]); RNS behaves the same here
+/// (`Identity.recall` returned `None` ⇒ the LP is not transported). So transit
+/// works only for those whose announce we have seen. The residual TOFU cost
+/// remains: if the core-only record about a peer was forged by the first announce
+/// (A5-S5), we will verify the LP of "that" peer with the wrong key too — this trade-off is already
+/// accepted and is remedied by binding the bundle, not here.
 pub fn relay_link_proof<A: Clone>(
     lp: &LinkProof,
     transit: Option<&LinkTransit<A>>,
@@ -1014,19 +1020,19 @@ pub fn relay_link_proof<A: Clone>(
     }
 }
 
-/// PKT-F14: подпись LP сходится с долговременным Ed25519 отвечающего?
+/// PKT-F14: does the LP signature verify against the responder's long-term Ed25519?
 ///
-/// Транскрипт собирается ровно как у конечных точек
-/// (`link_initiator::complete_initiated_link` для classic,
-/// `pq_link::finish_pq_link` для PQ), но развилка здесь ДРУГАЯ, и это
-/// намеренно: конечная точка знает, какой Link она затевала, и LP «не того
-/// вида» обязана отвергнуть; транзит не знает и обязан судить по самому
-/// пакету — есть ML-KEM ciphertext, значит транскрипт PQ-шный.
+/// The transcript is built exactly as at the endpoints
+/// (`link_initiator::complete_initiated_link` for classic,
+/// `pq_link::finish_pq_link` for PQ), but the branch here is DIFFERENT, and this is
+/// deliberate: an endpoint knows which Link it opened and must reject an LP "of another
+/// kind"; transit does not know, and must judge by the packet itself
+/// — if an ML-KEM ciphertext is present, the transcript is PQ.
 ///
-/// ML-DSA-подпись (S8c-6) здесь НЕ проверяется: классического подделывателя
-/// останавливает Ed25519, а квантовый forge всё равно разбивается у инициатора,
-/// который сверяет ML-DSA с ключом, вшитым в адрес. Платить за неё на каждом
-/// транзитном узле незачем.
+/// The ML-DSA signature (S8c-6) is NOT checked here: a classical forger is stopped by
+/// Ed25519, and a quantum forge is still broken at the initiator,
+/// which checks ML-DSA against the key bound into the address. Paying for it on every
+/// transit node is pointless.
 fn link_proof_authentic(lp: &LinkProof, responder: &min_identity::PublicIdentity) -> bool {
     let Some(signalling) = lp.signalling else {
         return false;
@@ -1050,9 +1056,9 @@ fn link_proof_authentic(lp: &LinkProof, responder: &min_identity::PublicIdentity
     responder.verify(&signed, &lp.signature)
 }
 
-/// SIM-FIND-1: подготовить relayed-копию `ProofPacket`. Возвращает `None` если
-/// hops превышен. HEADER_1 — relay только инкрементит `hops`. Proof адресован
-/// `packet_hash`'ом; узел без соответствующего pending-receipt игнорит.
+/// SIM-FIND-1: prepare a relayed copy of a `ProofPacket`. Returns `None` if
+/// hops are exceeded. HEADER_1: relay only increments `hops`. The Proof is addressed
+/// by `packet_hash`; a node without a matching pending receipt ignores it.
 pub fn prepare_relayed_proof(src: &ProofPacket) -> Option<ProofPacket> {
     if src.hops >= MAX_HOPS {
         return None;
@@ -1062,55 +1068,55 @@ pub fn prepare_relayed_proof(src: &ProofPacket) -> Option<ProofPacket> {
     Some(relayed)
 }
 
-/// `PROOF-BURNS-REVERSE-PATH-UNVERIFIED`: запись [`RelayState::reverse_table`]
-/// о прошедшем через нас одиночном Data.
+/// `PROOF-BURNS-REVERSE-PATH-UNVERIFIED`: the [`RelayState::reverse_table`] record
+/// of a single Data that passed through us.
 ///
-/// Proof адресован `packet_hash`'ем, а подписан ключом ПОЛУЧАТЕЛЯ Data
-/// (`handlers::push_delivery_proofs`, приём на propagation-ноде) — его адрес
-/// есть только в самом Data. Без второго поля проверить Proof нечем.
+/// The Proof is addressed by `packet_hash`, but signed with the RECIPIENT's key of the Data
+/// (`handlers::push_delivery_proofs`, received at a propagation node); its address
+/// is only in the Data itself. Without a second field, the Proof cannot be verified.
 #[derive(Debug, Clone)]
 pub struct ProofTransit<A> {
-    /// Сосед, от которого пришёл Data ⇒ туда возвращать Proof.
+    /// The neighbour the Data came from ⇒ return the Proof there.
     pub via: A,
-    /// Адресат Data: по нему ищется ключ, которым проверяется Proof.
+    /// The Data's addressee: the key that verifies the Proof is looked up by it.
     pub dest_hash: [u8; ADDRESS_LEN],
 }
 
-/// Исход [`relay_proof`].
+/// Outcome of [`relay_proof`].
 #[derive(Debug)]
 pub enum ProofRelay<A> {
-    /// Переслать эту копию соседу `via` (обратный путь Data).
+    /// Forward this copy to neighbour `via` (the Data's reverse path).
     Send { proof: ProofPacket, via: A },
-    /// Через нас этот Data не проходил либо запись уже потреблена.
+    /// This Data did not pass through us, or the record is already consumed.
     NoReversePath,
-    /// Data проходил, но ключа его адресата у нас нет — проверить нечем.
+    /// The Data passed, but we have no key for its addressee: nothing to verify with.
     UnknownProver,
-    /// Подпись не сошлась с ключом адресата — подделка.
+    /// The signature does not match the addressee's key: a forgery.
     Unverified,
-    /// Счётчик хопов исчерпан.
+    /// The hop counter is exhausted.
     HopLimit,
 }
 
-/// Решение о пересылке `Proof` транзитным узлом — **запись обратного пути
-/// потребляется только после проверки подписи**.
+/// The decision to forward a `Proof` by a transit node: **the reverse-path record
+/// is consumed only after the signature is checked**.
 ///
-/// **Что было.** Ветка Proof цикла узла снимала одноразовую запись первой
-/// строкой. `packet_hash` вычисляет любой, кто слышал Data, так что один
-/// поддельный Proof сжигал обратный путь, и настоящий уходил в «без обратного
-/// пути, drop»: отправитель не получал подтверждения доставки.
+/// **What was.** The Proof branch of the node loop removed the one-shot record first
+/// line. Anyone who heard the Data can compute `packet_hash`, so one
+/// forged Proof burned the reverse path, and the genuine one went into the "no reverse
+/// path, drop" branch: the sender got no delivery confirmation.
 ///
-/// **Порядок** — как у [`relay_link_proof`] (PKT-F14): запись есть → счётчик
-/// хопов не исчерпан → ключ адресата Data есть → подпись сошлась → только
-/// теперь `take`.
+/// **Order**: as in [`relay_link_proof`] (PKT-F14): record exists → hop counter
+/// not exhausted → the Data's addressee key exists → signature matches → only
+/// now `take`.
 ///
-/// **Расхождение с RNS осознанное.** `Transport.py:2245-2256` подпись Proof на
-/// транзите не смотрит: его гейт — «Proof пришёл с того интерфейса, куда ушёл
-/// пакет». Мы одиночный Data флудим (`broadcast_except`), единственного
-/// исходящего соседа нет, и вес несёт подпись.
+/// **Deliberate divergence from RNS.** `Transport.py:2245-2256` does not check the
+/// Proof signature in transit; its gate is "the Proof came in on the interface
+/// the packet went out on". We flood a single Data (`broadcast_except`), so no single
+/// outgoing neighbour exists, and the signature carries the weight.
 ///
-/// **Цена честного отказа** та же, что у LP: ключа адресата в RAM нет —
-/// Proof не пересылаем ([`ProofRelay::UnknownProver`]), запись остаётся для
-/// следующей копии.
+/// **The cost of an honest refusal** is the same as for an LP: no addressee key in RAM,
+/// so the Proof is not forwarded ([`ProofRelay::UnknownProver`]); the record stays for
+/// the next copy.
 pub fn relay_proof<A: Clone>(
     table: &mut ReversePathTable<ProofTransit<A>>,
     proof: &ProofPacket,
@@ -1120,8 +1126,8 @@ pub fn relay_proof<A: Clone>(
     let Some(transit) = table.peek(&proof.packet_hash, now).cloned() else {
         return ProofRelay::NoReversePath;
     };
-    // `hops` вне подписи: исчерпанный счётчик тоже не вправе потребить
-    // запись, а подпись пакета, который всё равно не уйдёт, не проверяем.
+    // `hops` is outside the signature: an exhausted counter likewise may not consume
+    // the record, and a packet that would not go out anyway is not signature-checked.
     let Some(relayed) = prepare_relayed_proof(proof) else {
         return ProofRelay::HopLimit;
     };
@@ -1139,118 +1145,118 @@ pub fn relay_proof<A: Clone>(
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: детектор всплеска path-request'ов.
+// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: a detector for path-request bursts.
 // ───────────────────────────────────────────────────────────────────────────
 
-/// Порог частоты входящих `PathRequest` от ОДНОГО соседа, Гц.
+/// Rate threshold for incoming `PathRequest` from ONE neighbour, in Hz.
 ///
 /// Reference: `RNS/Interfaces/Interface.py::IC_PR_BURST_FREQ = 8`
-/// (`should_ingress_limit_pr`). Число взято у эталона целиком, а не подобрано:
-/// у нас нет своего замера продовых частот path-request'а, и выдумывать порог
-/// там, где есть измеренный чужой, значит поставить литерал без источника.
+/// (`should_ingress_limit_pr`). The number is taken whole from the reference, not tuned:
+/// we have no measurement of our own of production path-request rates, and inventing a
+/// threshold where a measured one exists means a literal with no source.
 ///
-/// Что порог означает для НАШЕЙ нагрузки: узел, разрешающий один адрес, шлёт
-/// не больше `PATHFINDER_R + 1 = 2` запросов за `request_timeout_secs = 15`
-/// (`config::PathfinderConfig`), то есть ≈0.13 Гц. Восемь герц — это ~60
-/// одновременных разрешений с одного соседа, чего штатная работа не даёт.
+/// What the threshold means for OUR load: a node resolving one address sends
+/// at most `PATHFINDER_R + 1 = 2` requests per `request_timeout_secs = 15`
+/// (`config::PathfinderConfig`), i.e. ≈0.13 Hz. Eight Hz means ~60
+/// simultaneous resolutions from one neighbour, which normal operation never produces.
 pub const PATH_REQUEST_BURST_FREQ_HZ: f64 = 8.0;
 
-/// Сколько ограничение держится после того, как частота упала ниже порога.
+/// How long the limit holds after the rate has fallen below the threshold.
 ///
-/// Reference: `IC_BURST_HOLD = 15` с. Гистерезис — не украшение: без него
-/// поток, идущий ровно по порогу, включал бы и выключал лимитер на каждом
-/// пакете, и половина всплеска проходила бы.
+/// Reference: `IC_BURST_HOLD = 15` s. The hysteresis is not decoration: without it
+/// a flow running right at the threshold would toggle the limiter on every
+/// packet, and half of a burst would pass through.
 pub const PATH_REQUEST_BURST_HOLD: Duration = Duration::from_secs(15);
 
-/// Возраст, после которого отсчёт выбывает из окна частоты.
+/// Age after which a sample leaves the rate window.
 ///
-/// Reference: `PR_FREQ_DECAY = 1 / PR_MINFREQ_HZ = 10` с.
+/// Reference: `PR_FREQ_DECAY = 1 / PR_MINFREQ_HZ = 10` s.
 pub const PATH_REQUEST_FREQ_DECAY: Duration = Duration::from_secs(10);
 
-/// Глубина окна отсчётов. Reference: `IA_FREQ_SAMPLES = 48`.
+/// Depth of the sample window. Reference: `IA_FREQ_SAMPLES = 48`.
 pub const PATH_REQUEST_FREQ_SAMPLES: usize = 48;
 
-/// Меньше этого числа отсчётов в окне — частота не считается вовсе.
+/// Below this many samples in the window, the rate is not computed at all.
 ///
-/// Reference: `IC_DEQUE_MIN_SAMPLE = 2` при условии `n > MIN_SAMPLE`, то есть
-/// эталон начинает считать с трёх. Смысл — не объявлять всплеском два запроса,
-/// пришедших подряд: `n / span` на двух отсчётах произвольно велико.
+/// Reference: `IC_DEQUE_MIN_SAMPLE = 2` with the condition `n > MIN_SAMPLE`, i.e.
+/// the reference starts counting at three. The point is not to declare a burst from two
+/// requests arriving in a row: `n / span` over two samples can be arbitrarily large.
 pub const PATH_REQUEST_FREQ_MIN_SAMPLES: usize = 3;
 
-/// Потолок отслеживаемых соседей. Тот же, что у [`REVERSE_PATH_CAP`] и
-/// [`TAG_CACHE_CAP`], и по той же причине: ключ приходит из транспорта, но на
-/// `auto_iface` его младшие биты выбирает сам отправитель
-/// (`ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`), поэтому карта обязана
-/// иметь предел. Вытеснение — старейшего по последнему обращению.
+/// Cap on tracked neighbours. The same as [`REVERSE_PATH_CAP`] and
+/// [`TAG_CACHE_CAP`], for the same reason: the key comes from the transport, but on
+/// `auto_iface` the sender itself chooses the low bits
+/// (`ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`), so the map must
+/// have a limit. Eviction is of the oldest by last access.
 pub const PATH_REQUEST_MAX_SOURCES: usize = REVERSE_PATH_CAP;
 
-/// Окно частоты одного соседа плюс состояние гистерезиса.
+/// The rate window of one neighbour plus the hysteresis state.
 struct PathRequestSource {
-    /// Моменты приёма — не-дублирующихся `PathRequest`, см.
+    /// Arrival times of non-duplicate `PathRequest`s, see
     /// [`PathRequestRelayLimiter::should_relay`].
     samples: std::collections::VecDeque<Instant>,
-    /// Момент включения ограничения; `None` — ограничение выключено.
+    /// When the limit was switched on; `None` means the limit is off.
     burst_since: Option<Instant>,
-    /// Для вытеснения при переполнении карты.
+    /// For eviction when the map overflows.
     last_seen: Instant,
 }
 
-/// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: ограничитель ретрансляции
-/// `PathRequest`, ключуемый на СОСЕДЕ, от которого запрос пришёл.
+/// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: the relay limiter for
+/// `PathRequest`, keyed on the NEIGHBOUR the request came from.
 ///
-/// # Зачем
+/// # Why
 ///
-/// Уникальный `(target_hash, tag)` давал безусловный `broadcast_except` всем
-/// соседям. `tag` — 16 байт, выбирает отправитель, подписи у `PathRequest`
-/// нет, поэтому повтор запроса не стоит ничего, а покупает по одной
-/// ретрансляции у КАЖДОГО узла меша. Замер (`min-sim`,
-/// `tests/path_request_storm.rs`, линия из 8 узлов, 5 seed'ов): **8.00
-/// ретрансляции на один запрос**, и величина линейна по темпу атакующего —
-/// удвоение числа запросов дало ×1.99.
+/// A unique `(target_hash, tag)` gave an unconditional `broadcast_except` to all
+/// neighbours. `tag` is 16 bytes chosen by the sender, and `PathRequest` has no signature,
+/// so a repeat costs nothing and buys one
+/// relay from EVERY node of the mesh. Measured (`min-sim`,
+/// `tests/path_request_storm.rs`, an 8-node line, 5 seeds): **8.00
+/// relays per request**, and the value is linear in the attacker's rate:
+/// doubling the number of requests gave ×1.99.
 ///
-/// # Почему детектор ВСПЛЕСКА, а не квота
+/// # Why a BURST detector, not a quota
 ///
-/// Соседняя строка бэклога `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`
-/// описывает дефект квоты: ограничитель визиток — фиксированное окно
-/// (10 за 60 с, `announce_rate::PER_ORIGINATOR_ANNOUNCE_CAPACITY`), и всё
-/// сверх квоты он ДРОПАЕТ. У квоты два следствия, и оба здесь не нужны:
+/// The neighbouring backlog line `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`
+/// describes a quota defect: the announce limiter is a fixed window
+/// (10 per 60 s, `announce_rate::PER_ORIGINATOR_ANNOUNCE_CAPACITY`), and everything
+/// over the quota it DROPS. The quota has two consequences, neither wanted here:
 ///
-/// 1. Квоту забирает тот, кто быстрее. Поток в 10 Гц выбирает окно за
-///    секунды, и медленный легитимный сосед, попавший в ту же корзину,
-///    получает ноль до конца окна. Детектор всплеска не срабатывает вовсе,
-///    пока частота ниже порога, поэтому штатный трафик он не трогает — не
-///    «трогает мало», а не трогает.
-/// 2. Дропнутая визитка невосстановима: следующей может не быть 240 с, и
-///    маршрут к новому адресату стирается. Дропнутый `PathRequest` —
-///    запрос, и он повторяется по построению, со СВЕЖИМ тегом
-///    (`pathfinder::random_tag`, `PATHFINDER_R`), то есть повтор не упирается
-///    ни в наш дедуп, ни в чужую память. Именно поэтому здесь дроп допустим,
-///    а там нет.
+/// 1. The quota goes to whoever is faster. A 10 Hz flow takes the window within
+///    seconds, and a slow legitimate neighbour in the same bucket
+///    gets zero until the window ends. The burst detector does not fire at all,
+///    while the rate stays below the threshold, so normal traffic is not touched at all —
+///    not "touched little", but not touched.
+/// 2. A dropped announce is unrecoverable: the next one may not come for 240 s, and the route
+///    to the new addressee is erased. A dropped `PathRequest` is a request,
+///    repeated by construction, with a FRESH tag,
+///    (`pathfinder::random_tag`, `PATHFINDER_R`), so a repeat hits neither
+///    our dedup nor anyone's memory. That is why a drop is allowed here,
+///    and not there.
 ///
-/// # Что остаётся ценой, и это замерено, а не предположено
+/// # What remains as a cost, and it is measured, not assumed
 ///
-/// Ограничение — на СОСЕДА, поэтому поток одного соседа не запирает
-/// остальных: у узла, соседнего и с атакующим, и с легитимным источником,
-/// легитимные запросы проходят полностью (замер: 5 из 5 на всех seed'ах).
-/// Глубже по цепочке различитель пропадает — там оба потока приходят от
-/// ОДНОГО соседа-ретранслятора, и первые несколько запросов всплеска,
-/// успевшие пройти до срабатывания детектора, включают его и у следующего
-/// узла. Число этой цены снимается тем же тестом (`legit_far`) и стоит в его
-/// шапке; лечится оно не здесь, а тем, что запрос повторяется.
+/// The limit is per NEIGHBOUR, so one neighbour's flow does not lock out the
+/// others: at a node adjacent to both the attacker and a legitimate source,
+/// legitimate requests pass in full (measured: 5 of 5 across all seeds).
+/// Further down the chain the discriminator disappears: both flows arrive from
+/// ONE relaying neighbour, and the first few burst requests
+/// that got through before the detector fired switch it on at the next
+/// node too. This cost is measured by the same test (`legit_far`), see its header;
+/// it is cured not here but by the request being repeated.
 ///
-/// # Реализация
+/// # Implementation
 ///
-/// Зеркалит `Interface.should_ingress_limit_pr` эталона: скользящее окно
-/// отметок времени, частота `n / span`, включение при превышении порога,
-/// выключение — только когда частота упала И прошёл [`PATH_REQUEST_BURST_HOLD`].
+/// Mirrors the reference `Interface.should_ingress_limit_pr`: a sliding window of timestamps,
+/// rate `n / span`, switch on above the threshold,
+/// switch off only when the rate has fallen AND [`PATH_REQUEST_BURST_HOLD`] has passed.
 ///
-/// Отличий от эталона два, оба намеренные:
-/// - эталон выбрасывает по ОДНОМУ просроченному отсчёту за вызов, здесь
-///   выбрасываются все — иначе частота ещё долго считается по окну, которого
-///   уже нет, и отвечает не на тот вопрос;
-/// - эталон в вызове, который снимает ограничение, всё равно отвечает
-///   «ограничивать»; здесь такой запрос проходит. Лишний дроп на хвосте
-///   всплеска ничего не охраняет.
+/// Two differences from the reference, both deliberate:
+/// - the reference drops ONE expired sample per call; here ALL are dropped, otherwise the rate
+///   keeps being counted over a window that no longer exists,
+///   and answers the wrong question;
+/// - the reference, in the call that lifts the limit, still says "limit"; here it passes.
+///   An extra drop on the tail
+///   of a burst guards nothing.
 pub struct PathRequestRelayLimiter<A> {
     sources: HashMap<A, PathRequestSource>,
     burst_freq_hz: f64,
@@ -1280,7 +1286,7 @@ impl<A: Copy + Eq + std::hash::Hash> PathRequestRelayLimiter<A> {
         }
     }
 
-    /// Тестовая инъекция порогов — production-call всегда [`Self::new`].
+    /// Test injection of thresholds: the production call is always [`Self::new`].
     pub fn with_thresholds(burst_freq_hz: f64, hold: Duration, decay: Duration) -> Self {
         Self {
             burst_freq_hz,
@@ -1290,12 +1296,12 @@ impl<A: Copy + Eq + std::hash::Hash> PathRequestRelayLimiter<A> {
         }
     }
 
-    /// Ретранслировать ли `PathRequest`, пришедший от `from` в момент `now`?
+    /// Should a `PathRequest` arriving from `from` at time `now` be relayed?
     ///
-    /// Зовётся **после** дедупа по `(target_hash, tag)` и только для новых
-    /// запросов: копия, вернувшаяся по петле, не есть новая нагрузка от
-    /// соседа, и заряжать её значило бы считать степень узла темпом
-    /// атакующего — в меше степени `d` каждый запрос приходит `d` раз.
+    /// Called **after** the dedup on `(target_hash, tag)`, and only for new
+    /// requests: a copy that came back around the loop is not new load from
+    /// the neighbour, and charging it would count node degree as the attacker's rate:
+    /// in a mesh each request arrives `d` times, at degree `d`.
     pub fn should_relay(&mut self, from: A, now: Instant) -> bool {
         let max_samples = self.max_samples;
         let decay = self.decay;
@@ -1348,13 +1354,13 @@ impl<A: Copy + Eq + std::hash::Hash> PathRequestRelayLimiter<A> {
         }
     }
 
-    /// Сколько соседей отслеживается (для тестов потолка).
+    /// How many neighbours are tracked (for tests of the cap).
     pub fn tracked_sources(&self) -> usize {
         self.sources.len()
     }
 
-    /// Ограничен ли сейчас этот сосед — только для тестов и логов; решение
-    /// принимает [`Self::should_relay`].
+    /// Whether this neighbour is limited now: for tests and logs only; the decision
+    /// is taken by [`Self::should_relay`].
     pub fn is_limiting(&self, from: &A) -> bool {
         self.sources
             .get(from)
@@ -1363,9 +1369,9 @@ impl<A: Copy + Eq + std::hash::Hash> PathRequestRelayLimiter<A> {
 }
 
 impl PathRequestSource {
-    /// `n / span` по окну. Меньше `min_samples` отсчётов — ноль: на двух
-    /// подряд пришедших запросах отношение произвольно велико и всплеском не
-    /// является.
+    /// `n / span` over the window. Fewer than `min_samples` samples gives zero: on two
+    /// back-to-back requests the ratio is arbitrarily large and is not a burst
+    /// by itself.
     fn frequency_hz(&self, now: Instant, min_samples: usize) -> f64 {
         if self.samples.len() < min_samples {
             return 0.0;
@@ -1381,32 +1387,32 @@ impl PathRequestSource {
     }
 }
 
-/// Состояние, которое нужно ТОЛЬКО релею: три dedup-окна, tag-кеш, обратные
-/// пути и собственный transport_id.
+/// State needed ONLY by the relay: three dedup windows, the tag cache, reverse
+/// paths, and its own transport_id.
 ///
-/// До этого семь отдельных локалей жили среди 63 локалей `node_loop` (50 из
-/// них `mut`) и тянулись через весь arm `select!` на 3150 строк. Собранные в
-/// одну структуру, они дают релей-коду ровно то, что ему нужно, вместо всего
-/// окружения цикла.
+/// Before this, seven separate locals lived among the 63 locals of `node_loop` (50 of
+/// them `mut`) and were threaded through the whole `select!` arm of 3150 lines. Gathered into
+/// one struct, they give the relay code exactly what it needs, instead of the whole
+/// environment of the loop.
 pub struct RelayState<A> {
     pub tag_cache: TagCache,
-    /// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: ограничитель ретрансляции
-    /// path-request'ов, ключ — сосед-источник.
+    /// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: the relay limiter for
+    /// path-requests, keyed on the source neighbour.
     pub path_request_rl: PathRequestRelayLimiter<A>,
-    /// Подавление дублей relay'а LinkRequest (`SIM-FIND-13`).
+    /// Duplicate suppression for relayed LinkRequests (`SIM-FIND-13`).
     pub lr_dedup: PacketDedup,
-    /// Подавление дублей relay'а Data (`SIM-FIND-10`).
+    /// Duplicate suppression for relayed Data (`SIM-FIND-10`).
     pub data_dedup: PacketDedup,
-    /// Подавление дублей relay'а визиток (`ANNOUNCE-A6`).
+    /// Duplicate suppression for relayed announces (`ANNOUNCE-A6`).
     pub announce_dedup: PacketDedup,
-    /// Обратные пути для Link-транзита (`SIM-FIND-10`).
+    /// Reverse paths for Link transit (`SIM-FIND-10`).
     pub link_table: ReversePathTable<LinkTransit<A>>,
-    /// Путь Link'а под весь его трафик (`SIM-FIND-13 S2`).
+    /// The Link path, for all of its traffic (`SIM-FIND-13 S2`).
     pub link_paths: LinkPathTable<A>,
-    /// Обратные пути для Proof: `packet_hash` одиночного Data → сосед и
-    /// адресат (`PROOF-BURNS-REVERSE-PATH-UNVERIFIED`).
+    /// Reverse paths for Proofs: a single Data's `packet_hash` → neighbour and
+    /// addressee (`PROOF-BURNS-REVERSE-PATH-UNVERIFIED`).
     pub reverse_table: ReversePathTable<ProofTransit<A>>,
-    /// Адрес этого узла — подставляется в transport_id релеенного пакета.
+    /// This node's address, substituted as transport_id of the relayed packet.
     pub our_transport_id: [u8; ADDRESS_LEN],
 }
 
@@ -1456,10 +1462,10 @@ mod tests {
         assert!(!same);
     }
 
-    /// `TAGCACHE-HAS-NO-CAP`: ключ `(target_hash, tag)` целиком выбирает
-    /// отправитель path-request'а, поэтому без потолка карта росла ровно
-    /// столько, сколько сосед успевал слать за TTL. Прибор — рост карты на
-    /// заведомо большем числе уникальных ключей, чем потолок.
+    /// `TAGCACHE-HAS-NO-CAP`: the key `(target_hash, tag)` is chosen entirely by
+    /// the path-request sender, so without a cap the map grew by exactly
+    /// as many entries as the neighbour could send within the TTL. Instrument: map growth on
+    /// a known larger number of unique keys than the cap.
     #[test]
     fn tag_cache_is_capped() {
         let cap = 8;
@@ -1478,8 +1484,8 @@ mod tests {
                 c.len()
             );
         }
-        // Справка об исполнении: путь вставки пройден каждой из 1000 итераций,
-        // то есть потолок держали не «ноль попыток», а тысяча.
+        // Execution evidence: the insert path was run by each of the 1000 iterations,
+        // so the cap was exercised by a thousand attempts, not zero.
         assert_eq!(
             accepted, 1000,
             "все ключи уникальны — каждый прошёл вставку"
@@ -1487,18 +1493,18 @@ mod tests {
         assert_eq!(c.len(), cap, "карта стоит ровно на потолке");
     }
 
-    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: истечение читается у своей записи,
-    /// а не полным проходом карты. Решение при этом прежнее — запись за
-    /// пределами TTL снова релеится.
+    /// `RELAY-DEDUP-FULL-SCAN-PER-PACKET`: expiry is read from the record itself,
+    /// not by a full pass over the map. The decision is unchanged: a record past
+    /// the TTL is relayed again.
     #[test]
     fn packet_dedup_expired_entry_is_relayed_again_without_gc() {
         let mut d = PacketDedup::new(Duration::from_secs(10));
         let t0 = Instant::now();
         assert!(d.try_record([1; 16], 3, t0));
-        // Зазор здесь обязан быть МЕНЬШЕ `SAME_HOPS_RELAY_GAP` (500 мс): на том
-        // же расстоянии и позже зазора повтор пропускается НАМЕРЕННО — это
-        // ретрансмит инициатора, а не петля (инвариант при константе). Взять
-        // здесь секунду значило бы мерить не дедуп, а то самое правило.
+        // The gap here must be SMALLER than `SAME_HOPS_RELAY_GAP` (500 ms): at the same
+        // distance and later than the gap, a repeat is deliberately passed — this is
+        // the initiator's retransmit, not a loop (an invariant of the constant). Taking
+        // one second here would measure not the dedup but that very rule.
         assert!(
             !d.try_record([1; 16], 3, t0 + Duration::from_millis(100)),
             "внутри TTL и внутри зазора — дубликат"
@@ -1528,12 +1534,12 @@ mod tests {
         DataPacket::new([9; ADDRESS_LEN], vec![0xAB; len], 0x00)
     }
 
-    /// Превышение бюджета **видно** — и ровно на границе, а не «где-то около».
+    /// Exceeding the budget is **visible** — exactly at the boundary, not "somewhere near".
     ///
-    /// Обе половины обязательны. Кадр ровно по потолку обязан молчать: иначе
-    /// зеленела бы функция, объявляющая негабаритным вообще всё. Кадр на байт
-    /// больше обязан назвать длину: иначе зеленела бы функция, не считающая
-    /// ничего.
+    /// Both halves are required. A frame at the ceiling must stay silent; otherwise
+    /// a function declaring everything oversize would pass. A frame one byte
+    /// larger must name the length, otherwise a function that counts
+    /// nothing would pass.
     #[test]
     fn oversize_is_seen_exactly_at_the_budget_edge() {
         let our = [1; ADDRESS_LEN];
@@ -1551,11 +1557,11 @@ mod tests {
             "ровно по бюджету — не негабарит"
         );
 
-        // На байт больше бюджета `prepare_relayed_data` теперь роняет кадр
-        // (см. `oversize_data_is_dropped_now_that_the_pq_handshake_routes_via_resource`
-        // ниже) — `oversize_for_relay` здесь проверяется на копии, собранной
-        // вручную той же сборкой, какую `prepare_relayed_data` делает изнутри
-        // до своего решения ронять.
+        // One byte over budget, `prepare_relayed_data` now drops the frame
+        // (see `oversize_data_is_dropped_now_that_the_pq_handshake_routes_via_resource`
+        // below): `oversize_for_relay` is checked here on a copy assembled
+        // by hand with the same assembly that `prepare_relayed_data` does internally
+        // before its decision to drop.
         let mut over = data_with_token(room + 1);
         over.hops = over.hops.saturating_add(1);
         over.transport_id = Some(our);
@@ -1570,31 +1576,31 @@ mod tests {
         );
     }
 
-    /// Негабаритный Data **дропается** на релее — блокер снят.
+    /// An oversize Data is **dropped** at the relay — the blocker is lifted.
     ///
-    /// `RELAY-DOES-NOT-CHECK-MTU` (R): последний легитимный источник
-    /// негабарита на этом пути, 1-1 PQXDH/MLS handshake поверх Link'а
-    /// (BUNDLE_REQUEST/RESPONSE_AND_KP/WELCOME), больше НЕ идёт сырым
-    /// relayed-кадром — негабаритные стадии уходят Resource'ом по уже
-    /// поднятому Link'у (`node::send_ratchet_stage`,
-    /// `ratchet_session::wrap_handshake_resource`), тем же приёмом, что
-    /// групповая мета сняла раньше (`3f96fc1`). Раскладка длины и история
-    /// блокера — `tests/relay_mtu_ceiling_blocker.rs`.
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): the last legitimate source of
+    /// oversize on this path, the 1-1 PQXDH/MLS handshake over a Link,
+    /// (BUNDLE_REQUEST/RESPONSE_AND_KP/WELCOME), NO LONGER goes raw
+    /// as a relayed frame: oversize stages go as a Resource over the already
+    /// established Link (`node::send_ratchet_stage`,
+    /// `ratchet_session::wrap_handshake_resource`), by the same method that
+    /// group meta used earlier (`3f96fc1`). The length layout and the history of
+    /// the blocker: `tests/relay_mtu_ceiling_blocker.rs`.
     ///
-    /// Рука краснеет, если дроп когда-нибудь уберут, не сняв замену: тогда
-    /// негабаритный кадр снова начнёт ретранслироваться сырым, минуя Resource.
+    /// The arm turns red if the drop is ever removed without the replacement: then
+    /// an oversize frame would be relayed raw again, bypassing the Resource.
     #[test]
     fn oversize_data_is_dropped_now_that_the_pq_handshake_routes_via_resource() {
         let our = [1; ADDRESS_LEN];
-        // 4040 Б — не круглое число: столько весила групповая мета одним
-        // кадром до сегментации. Класс кадра прежний — длина как длина.
+        // 4040 B is not a round number: that is how much the group meta weighed in one
+        // frame before segmentation. The frame class is unchanged: a length is a length.
         let welcome_sized = data_with_token(4040);
         assert!(
             prepare_relayed_data(&welcome_sized, our).is_none(),
             "негабарит дропается: легитимный трафик такой длины релеем больше \
              не проносится сырым"
         );
-        // 64 КиБ — за пределами любого легитимного кадра. Тоже дропается.
+        // 64 KiB — beyond any legitimate frame. Also dropped.
         assert!(prepare_relayed_data(&data_with_token(64 * 1024), our).is_none());
     }
 
@@ -1613,32 +1619,32 @@ mod tests {
 
     // ---- SIM-FIND-10: PacketDedup ----
 
-    /// Ядро SIM-FIND-10: петлевая копия (больше хопов) глушится СКОЛЬ УГОДНО
-    /// долго, а ретрансмит источника (столько же хопов, позже зазора) проходит.
-    /// Именно эта пара свойств несовместима с дедупом по одному окну времени.
+    /// The core of SIM-FIND-10: a looped copy (more hops) is suppressed for ANY
+    /// length of time, while the source's retransmit (same hops, later than the gap) passes.
+    /// This pair of properties is incompatible with dedup on a single time window.
     #[test]
     fn packet_dedup_kills_loop_copy_but_passes_retransmit() {
         let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
         let t0 = Instant::now();
         assert!(d.try_record([7; 16], 0, t0), "первая копия релеится");
 
-        // Копия вернулась по петле: хопов больше. Окно LR (500ms) её бы
-        // пропустило — ровно этот зазор и давал шторм. Правило по hops глушит
-        // её и через 3s, и через 25s.
+        // The copy came back around the loop: more hops. The LR window (500 ms) would have
+        // let it through — exactly this gap produced the storm. The hops rule suppresses
+        // it both at 3 s and at 25 s.
         assert!(!d.try_record([7; 16], 2, t0 + Duration::from_secs(3)));
         assert!(!d.try_record([7; 16], 5, t0 + Duration::from_secs(25)));
 
-        // Ретрансмит источника: тот же hops, что у оригинала, спустя
-        // HS_RETRANSMIT_BASE. Обязан пройти, иначе релей молча съедает
-        // повторную попытку доставки.
+        // Source retransmit: the same hops as the original, after
+        // HS_RETRANSMIT_BASE. It must pass, otherwise the relay silently eats
+        // the delivery retry.
         assert!(
             d.try_record([7; 16], 0, t0 + Duration::from_secs(1)),
             "ретрансмит на том же расстоянии обязан пройти"
         );
     }
 
-    /// Равноудалённые соседи приносят копию в пределах одной вспышки флуда —
-    /// это дубли, а не ретрансмит.
+    /// Equidistant neighbours bring the copy within a single flood burst —
+    /// those are duplicates, not a retransmit.
     #[test]
     fn packet_dedup_suppresses_same_hops_burst() {
         let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
@@ -1646,25 +1652,25 @@ mod tests {
         assert!(d.try_record([7; 16], 1, t0));
         assert!(!d.try_record([7; 16], 1, t0 + Duration::from_millis(10)));
         assert!(!d.try_record([7; 16], 1, t0 + Duration::from_millis(499)));
-        // За пределами зазора — уже ретрансмит.
+        // Beyond the gap, it is already a retransmit.
         assert!(d.try_record([7; 16], 1, t0 + SAME_HOPS_RELAY_GAP));
     }
 
-    /// Более короткий путь — новая информация о маршруте, релеим сразу.
+    /// A shorter path is new route information: relay at once.
     #[test]
     fn packet_dedup_passes_strictly_shorter_path() {
         let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
         let t0 = Instant::now();
         assert!(d.try_record([7; 16], 3, t0));
         assert!(d.try_record([7; 16], 1, t0 + Duration::from_millis(5)));
-        // Теперь запомнен hops=1, и копия с hops=3 — петля.
+        // hops=1 is now remembered, and a copy with hops=3 is a loop.
         assert!(!d.try_record([7; 16], 3, t0 + Duration::from_millis(10)));
     }
 
-    /// SIM-FIND-10: копия, пришедшая через ДРУГОГО соседа, обязана давать тот
-    /// же ключ дедупа — relay вписал свой `transport_id` и инкрементил `hops`,
-    /// но identity пакета от этого не меняется. Без этого свойства дедуп на
-    /// релее не работал бы вовсе.
+    /// SIM-FIND-10: a copy arriving via a DIFFERENT neighbour must yield the same
+    /// dedup key: the relay wrote its own `transport_id` and incremented `hops`,
+    /// but the packet identity does not change. Without this property, dedup at the
+    /// relay would not work at all.
     #[test]
     fn relayed_copy_keeps_dedup_identity() {
         let original = fake_announce(0);
@@ -1677,7 +1683,7 @@ mod tests {
 
     // ─── ANNOUNCE-A6: relay_announce ────────────────────────────────────────
 
-    /// Визитка конкретной личности (нужна, чтобы подделывать её адрес).
+    /// The announce of a concrete identity (needed to forge its address).
     fn announce_of(id: &PrivateIdentity, hops: u8) -> (AnnouncePacket, Destination) {
         let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
         let mut p = AnnouncePacket::build(id, &dest, [0u8; 10], b"x");
@@ -1701,7 +1707,7 @@ mod tests {
             &mut d,
             t0
         )));
-        // Та же визитка, вернувшаяся по петле на большем числе хопов.
+        // The same announce, returned around the loop with a larger hop count.
         let mut looped = a.clone();
         looped.hops = 3;
         assert!(matches!(
@@ -1710,9 +1716,9 @@ mod tests {
         ));
     }
 
-    /// Ключ дедупа обязан различать РАЗНЫЕ визитки одного автора, иначе
-    /// подавление съело бы обновление пути и сеть молча перестала бы сходиться.
-    /// Различает их `random_hash` (5 случайных байт + метка времени).
+    /// The dedup key must tell DIFFERENT announces of one author apart, otherwise
+    /// suppression would eat a path update and the network would silently stop converging.
+    /// They are told apart by `random_hash` (5 random bytes + a timestamp).
     #[test]
     fn relay_announce_does_not_suppress_a_fresh_card_of_same_author() {
         let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
@@ -1764,7 +1770,7 @@ mod tests {
         )));
     }
 
-    /// `SEC-ANNOUNCE-RELAY-PREVERIFY`: битую подпись не размножаем.
+    /// `SEC-ANNOUNCE-RELAY-PREVERIFY`: we do not multiply a broken signature.
     #[test]
     fn relay_announce_refuses_broken_signature() {
         let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
@@ -1776,16 +1782,16 @@ mod tests {
         ));
     }
 
-    /// Узел, который знает PQ-ключ пира, отказывается ПЕРЕНОСИТЬ подделку на
-    /// его адрес — перехват пути умирает у первого же знающего, не доходя до
-    /// тех, кто проверить не может.
+    /// A node that knows the peer's PQ key refuses to CARRY a forgery to
+    /// its address: a path hijack dies at the first node that knows, before it reaches
+    /// those who cannot verify.
     #[test]
     fn relay_announce_refuses_forgery_on_known_peer_address() {
         let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
         let victim = PrivateIdentity::generate();
         let attacker = PrivateIdentity::generate();
         let (_, victim_dest) = announce_of(&victim, 0);
-        // Подделка: чужие core-ключи, адрес и имя жертвы, подпись безупречна.
+        // A forgery: foreign core keys, the victim's address and name, a flawless signature.
         let mut forged = AnnouncePacket::build(&attacker, &victim_dest, [3u8; 10], b"");
         forged.destination_hash = victim_dest.hash;
         forged.name_hash = victim_dest.name_hash;
@@ -1804,9 +1810,9 @@ mod tests {
         ));
     }
 
-    /// Порядок «проверка → запись в дедуп»: отвергнутая визитка НЕ занимает
-    /// слот. Иначе подделка глушила бы настоящую визитку по тому же ключу —
-    /// подавление превратилось бы из защиты в оружие.
+    /// Order "check → record in dedup": a rejected announce does NOT take
+    /// the slot. Otherwise a forgery would suppress the genuine announce under the same key —
+    /// suppression would turn from a defence into a weapon.
     #[test]
     fn rejected_announce_does_not_burn_a_dedup_slot() {
         let mut d = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
@@ -1853,7 +1859,7 @@ mod tests {
     fn packet_dedup_is_bounded_by_cap() {
         let mut d = PacketDedup::new(DATA_RELAY_MEMORY_TTL);
         let t0 = Instant::now();
-        // Больше cap уникальных хешей в пределах окна: память не растёт.
+        // More than cap unique hashes within the window: memory does not grow.
         for i in 0..(REVERSE_PATH_CAP + 64) {
             let mut k = [0u8; 16];
             k[..8].copy_from_slice(&(i as u64).to_be_bytes());
@@ -1952,7 +1958,7 @@ mod tests {
         let parsed = AnnouncePacket::from_bytes(&bytes).expect("HEADER_2 parses");
         assert_eq!(parsed.transport_id, Some(our_id));
         assert_eq!(parsed.hops, 1);
-        // Подпись осталась валидной — wire-байты роутера не трогает signed fields.
+        // The signature stays valid — the router's wire bytes do not touch the signed fields.
         let _ = parsed
             .verify(None)
             .expect("подпись переживает релей: hops/transport_id в неё не входят");
@@ -1960,7 +1966,7 @@ mod tests {
 
     #[test]
     fn relayed_data_wire_format_is_header2_roundtrip() {
-        // Сборка минимально-валидного DataPacket-стуба.
+        // Assembling a minimally valid DataPacket stub.
         let token: Vec<u8> = vec![0xABu8; 96];
         let mut p = DataPacket::new([0x11; ADDRESS_LEN], token, 0x00);
         p.hops = 5;
@@ -2001,7 +2007,7 @@ mod tests {
         let lr = fake_link_request(2);
         let r = prepare_relayed_link_request(&lr).expect("under MAX_HOPS");
         assert_eq!(r.hops, 3);
-        // Всё остальное неизменно — compute_link_id стабилен для обеих сторон.
+        // Everything else is unchanged — compute_link_id is stable for both sides.
         assert_eq!(r.destination_hash, lr.destination_hash);
         assert_eq!(r.initiator_x25519_pub, lr.initiator_x25519_pub);
         assert_eq!(
@@ -2015,7 +2021,7 @@ mod tests {
 
     const L1: [u8; min_packet::LINK_ID_LEN] = [0xA1; min_packet::LINK_ID_LEN];
 
-    /// Ядро S2: пакет уходит на ПРОТИВОПОЛОЖНУЮ сторону пути, в обе стороны.
+    /// The core of S2: the packet goes to the OPPOSITE side of the path, both ways.
     #[test]
     fn link_path_forwards_to_the_opposite_side() {
         let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
@@ -2026,9 +2032,9 @@ mod tests {
         assert_eq!(t.next_hop(&L1, &20, t0), Some(10), "обратно — к инициатору");
     }
 
-    /// Знаем только одну сторону (LP вернулся не через нас) ⇒ next_hop'а нет,
-    /// и вызывающий обязан уйти в широковещание. Иначе неполное знание пути
-    /// превратилось бы в потерю сообщения.
+    /// We know only one side (the LP came back not through us) ⇒ there is no next_hop,
+    /// and the caller must broadcast. Otherwise incomplete path knowledge would
+    /// turn into message loss.
     #[test]
     fn link_path_with_one_known_side_yields_no_next_hop() {
         let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
@@ -2037,8 +2043,8 @@ mod tests {
         assert_eq!(t.next_hop(&L1, &10, t0), None);
     }
 
-    /// Копия, пришедшая флудом в обход пути (сосед — ни та ни другая сторона),
-    /// по пути НЕ пересылается: иначе у линка появилась бы вторая ветка.
+    /// A copy that arrived by flood bypassing the path (the neighbour is neither side),
+    /// is NOT forwarded along the path: otherwise the link would get a second branch.
     #[test]
     fn link_path_ignores_a_neighbour_off_the_path() {
         let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
@@ -2048,25 +2054,25 @@ mod tests {
         assert_eq!(t.next_hop(&L1, &99, t0), None);
     }
 
-    /// Запись живёт весь Link, а не одну передачу: трафик её обновляет.
-    /// Одноразовость (как у `ReversePathTable`) убила бы второй же пакет.
+    /// The record lives for the whole Link, not one transfer: traffic refreshes it.
+    /// One-shot semantics (as in `ReversePathTable`) would kill the second packet.
     #[test]
     fn link_path_survives_traffic_and_expires_only_on_silence() {
         let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
         let mut at = Instant::now();
         t.record(L1, LinkSide::Initiator, 10, at);
         t.record(L1, LinkSide::Responder, 20, at);
-        // Тысяча пакетов по половине TTL — путь обязан оставаться живым.
+        // A thousand packets at half the TTL — the path must stay alive.
         for _ in 0..1000 {
             at += LINK_PATH_TTL / 2;
             assert_eq!(t.next_hop(&L1, &10, at), Some(20));
         }
-        // Тишина дольше TTL — запись уходит (иначе таблица вечная).
+        // Silence longer than the TTL — the record goes (otherwise the table is eternal).
         assert_eq!(t.next_hop(&L1, &10, at + LINK_PATH_TTL * 2), None);
     }
 
-    /// Чужой флуд LR не должен растить таблицу без предела (memory-DoS) —
-    /// тот же cap, что у обратных путей.
+    /// A foreign LR flood must not grow the table without limit (memory DoS) —
+    /// the same cap as for reverse paths.
     #[test]
     fn link_path_is_bounded_by_cap() {
         let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
@@ -2088,8 +2094,8 @@ mod tests {
         );
     }
 
-    /// Топология меняется — повторная запись стороны обновляет соседа, а не
-    /// оставляет первого навсегда.
+    /// Topology changes — a repeated write of a side updates the neighbour, not
+    /// keeps the first one forever.
     #[test]
     fn link_path_record_refreshes_the_side() {
         let mut t: LinkPathTable<u8> = LinkPathTable::new(LINK_PATH_TTL);
@@ -2134,9 +2140,9 @@ mod tests {
 
     // ---- SIM-FIND-13: relay_link_request ----
 
-    /// Ядро правки: копия, вернувшаяся по петле, глушится и через 3 с, и через
-    /// 25 с — то есть ровно те два случая, которые прежнее окно 500 мс
-    /// пропускало, и которыми набирались измеренные ×1346.
+    /// The core of the fix: a copy that came back around the loop is suppressed at 3 s and at
+    /// 25 s — exactly the two cases that the former 500 ms window
+    /// let through, and which produced the measured ×1346.
     #[test]
     fn relay_lr_kills_loop_copy_beyond_the_old_window() {
         let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
@@ -2160,9 +2166,9 @@ mod tests {
         }
     }
 
-    /// Обратная сторона: намеренный ретрансмит инициатора (тот же LR, то же
-    /// расстояние, позже зазора) обязан пройти — иначе релей молча съедает
-    /// SIM-FIND-6 и establishment теряется на дропе одного LR.
+    /// The other side: the initiator's deliberate retransmit (the same LR, the same
+    /// distance, later than the gap) must pass — otherwise the relay silently eats
+    /// SIM-FIND-6, and establishment is lost on a drop of one LR.
     #[test]
     fn relay_lr_passes_initiator_retransmit_at_same_hops() {
         let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
@@ -2172,20 +2178,20 @@ mod tests {
             relay_link_request(&lr, &mut d, t0),
             LinkRequestRelay::Send { .. }
         ));
-        // Внутри зазора — вспышка флуда от равноудалённых соседей, глушим.
+        // Within the gap — a flood burst from equidistant neighbours, suppressed.
         assert!(matches!(
             relay_link_request(&lr, &mut d, t0 + Duration::from_millis(100)),
             LinkRequestRelay::Duplicate
         ));
-        // Через RATCHET_LR_RETRANSMIT_BASE (1s) — честный повтор, пропускаем.
+        // After RATCHET_LR_RETRANSMIT_BASE (1 s) — an honest repeat, let through.
         assert!(matches!(
             relay_link_request(&lr, &mut d, t0 + Duration::from_secs(1)),
             LinkRequestRelay::Send { .. }
         ));
     }
 
-    /// Более короткий путь до нас обязан пройти: иначе первая же копия,
-    /// пришедшая кружным путём, навсегда закрывает прямой.
+    /// A shorter path to us must pass: otherwise the first copy,
+    /// arriving by a detour, closes the direct one forever.
     #[test]
     fn relay_lr_passes_shorter_path() {
         let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
@@ -2212,9 +2218,9 @@ mod tests {
         }
     }
 
-    /// Ключ — link_id, и он относится к ОДНОЙ попытке: следующая попытка берёт
-    /// новые эфемерные ключи, и подавление её не касается. Если бы ключом был
-    /// один `destination_hash`, вторая попытка к тому же адресату не уехала бы.
+    /// The key is link_id, and it belongs to ONE attempt: the next attempt takes
+    /// new ephemeral keys, and suppression does not touch it. If the key were
+    /// the single `destination_hash`, a second attempt to the same addressee would not go out.
     #[test]
     fn relay_lr_does_not_suppress_a_new_attempt_to_same_destination() {
         let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
@@ -2225,7 +2231,7 @@ mod tests {
             LinkRequestRelay::Send { .. }
         ));
         let mut second = fake_link_request(0);
-        second.initiator_x25519_pub = [0xAA; 32]; // новая попытка = новые эфемерные ключи
+        second.initiator_x25519_pub = [0xAA; 32]; // new attempt = new ephemeral keys
         assert_ne!(
             min_packet::compute_link_id(&first),
             min_packet::compute_link_id(&second),
@@ -2237,8 +2243,8 @@ mod tests {
         ));
     }
 
-    /// Отданный наружу `link_id` — тот самый, которым адресован LinkProof;
-    /// иначе обратный путь прокладывается не тем ключом и LP не возвращается.
+    /// The `link_id` handed out is the very one the LinkProof is addressed by;
+    /// otherwise the reverse path is laid with the wrong key and the LP does not come back.
     #[test]
     fn relay_lr_returns_the_link_id_used_by_link_proof() {
         let mut d = PacketDedup::new(LR_RELAY_MEMORY_TTL);
@@ -2246,7 +2252,7 @@ mod tests {
         match relay_link_request(&lr, &mut d, Instant::now()) {
             LinkRequestRelay::Send { link_id, .. } => {
                 assert_eq!(link_id, min_packet::compute_link_id(&lr));
-                // Relay-инвариантность: у отрелеенной копии id тот же.
+                // Relay invariance: the relayed copy has the same id.
                 let relayed = prepare_relayed_link_request(&lr).unwrap();
                 assert_eq!(link_id, min_packet::compute_link_id(&relayed));
             }
@@ -2309,13 +2315,13 @@ mod tests {
         assert!(prepare_relayed_proof(&p).is_none());
     }
 
-    // ---- PROOF-BURNS-REVERSE-PATH-UNVERIFIED: Proof проверяется до `take` ----
+    // ---- PROOF-BURNS-REVERSE-PATH-UNVERIFIED: the Proof is verified before `take` ----
 
     const DATA_DEST: [u8; ADDRESS_LEN] = [0x24; ADDRESS_LEN];
     const DATA_HASH: [u8; TRUNCATED_HASH_LEN] = [0xAB; TRUNCATED_HASH_LEN];
 
-    /// Сцена транзита: одиночный Data к `DATA_DEST` прошёл через нас от
-    /// соседа 7. Возвращает таблицу и получателя, который подпишет Proof.
+    /// Transit scene: a single Data to `DATA_DEST` passed through us from
+    /// neighbour 7. Returns the table and the recipient who will sign the Proof.
     fn proof_transit_scene(now: Instant) -> (ReversePathTable<ProofTransit<u8>>, PrivateIdentity) {
         let mut table = ReversePathTable::new(REVERSE_PATH_TTL);
         table.record(
@@ -2339,8 +2345,8 @@ mod tests {
     fn forged_data_proof_does_not_burn_the_reverse_path() {
         let now = Instant::now();
         let (mut table, recipient) = proof_transit_scene(now);
-        // `packet_hash` вычисляет любой, кто слышал Data; подписать его
-        // ключом получателя — нет.
+        // Anyone who heard the Data can compute `packet_hash`; signing it
+        // with the recipient's key — no.
         let forger = PrivateIdentity::generate();
         let forged = ProofPacket::build(DATA_HASH, min_packet::ProofKind::Packet, &forger);
         let genuine = ProofPacket::build(DATA_HASH, min_packet::ProofKind::Packet, &recipient);
@@ -2428,15 +2434,15 @@ mod tests {
         ));
     }
 
-    // ---- PKT-F14: транзит проверяет LinkProof до того, как правит таблицы ----
+    // ---- PKT-F14: transit verifies the LinkProof before it edits the tables ----
 
     const RESPONDER_DEST: [u8; ADDRESS_LEN] = [0x42; ADDRESS_LEN];
 
-    /// Настоящий classic-LP отвечающего. Транскрипт строится не «как в
-    /// relay.rs», а как его строит сам отвечающий (`handlers.rs`); проверка
-    /// на не-цикличность — тест
-    /// [`genuine_proof_is_accepted_by_both_transit_and_initiator`], где ТОТ ЖЕ
-    /// LP скармливается конечной точке.
+    /// The genuine classic LP of the responder. The transcript is built not "as in
+    /// relay.rs" but as the responder itself builds it (`handlers.rs`); the check
+    /// for non-looping is the test
+    /// [`genuine_proof_is_accepted_by_both_transit_and_initiator`], where the SAME
+    /// LP is fed to the endpoint.
     fn genuine_classic_lp(lr: &LinkRequest, responder: &PrivateIdentity) -> LinkProof {
         let link_id = min_packet::compute_link_id(lr);
         let ephemeral = PrivateIdentity::generate();
@@ -2461,8 +2467,8 @@ mod tests {
         }
     }
 
-    /// Сцена транзита: инициатор шлёт LR к `responder`, LR прошёл через нас от
-    /// соседа 7. Возвращает `(lr, responder-identity, запись link_table)`.
+    /// Transit scene: the initiator sends an LR to `responder`, the LR passed through us from
+    /// neighbour 7. Returns `(lr, responder-identity, link_table record)`.
     fn transit_scene() -> (LinkRequest, PrivateIdentity, LinkTransit<u8>) {
         let responder = PrivateIdentity::generate();
         let built = crate::link_initiator::build_direct_link_request(
@@ -2476,14 +2482,14 @@ mod tests {
         (built.lr, responder, transit)
     }
 
-    /// Ядро F14: подделать LP мог кто угодно в радиусе. `link_id` считается по
-    /// полям широковещательного LR, подпись раньше не смотрелась вовсе — то
-    /// есть годилась пустая. Теперь это `Unverified`.
+    /// The core of F14: anyone in range could forge an LP. `link_id` is computed from
+    /// the fields of the broadcast LR, and the signature was not checked at all before — that
+    /// is, an empty one would do. Now this is `Unverified`.
     #[test]
     fn forged_link_proof_is_rejected() {
         let (lr, responder, transit) = transit_scene();
         let attacker_lp = LinkProof {
-            // всё, что нужно атакующему, он взял из услышанного LR
+            // everything the attacker needs, he took from the overheard LR
             link_id: min_packet::compute_link_id(&lr),
             hops: 0,
             signature: [0u8; 64],
@@ -2501,9 +2507,9 @@ mod tests {
         ));
     }
 
-    /// Вторая половина цены F14: подделка не должна СЖИГАТЬ одноразовую запись
-    /// обратного пути. Иначе настоящий LP уходит в «без пути, drop», и сессия
-    /// не поднимается вовсе — отказ с одного пакета.
+    /// The second half of the F14 cost: a forgery must not BURN the one-shot record
+    /// of the reverse path. Otherwise the genuine LP goes into "no path, drop", and the session
+    /// does not come up at all — a refusal from a single packet.
     #[test]
     fn forged_proof_does_not_burn_the_reverse_path() {
         let (lr, responder, transit) = transit_scene();
@@ -2524,7 +2530,7 @@ mod tests {
             responder_mlkem_ct: None,
             responder_mldsa_sig: None,
         };
-        // Порядок как в узле: peek (не потребляя) → решение → только на Send take.
+        // Order as in the node: peek (without consuming) → decision → take only on Send.
         let peeked = table.peek(&link_id, now).cloned();
         assert!(matches!(
             relay_link_proof(&forged, peeked.as_ref(), Some(&responder.public())),
@@ -2540,9 +2546,9 @@ mod tests {
         ));
     }
 
-    /// Не-цикличность: ТОТ ЖЕ байт-в-байт LP обязан приниматься и транзитом, и
-    /// конечной точкой. Если транскрипт транзита разъедется с транскриптом
-    /// инициатора, тест упадёт на одной из половин.
+    /// Non-looping: the SAME byte-for-byte LP must be accepted both by transit and by
+    /// the endpoint. If the transit transcript diverges from the initiator's transcript,
+    /// the test fails on one of the halves.
     #[test]
     fn genuine_proof_is_accepted_by_both_transit_and_initiator() {
         let responder = PrivateIdentity::generate();
@@ -2565,9 +2571,9 @@ mod tests {
         );
     }
 
-    /// PQ-LP (S6-A4/S8c-6) несёт ML-KEM ciphertext, и подпись сделана над ДРУГИМ
-    /// транскриптом. Транзит выбирает вариант по самому пакету — конечная точка
-    /// по тому, какой Link она затевала.
+    /// A PQ-LP (S6-A4/S8c-6) carries an ML-KEM ciphertext; its signature covers a DIFFERENT
+    /// transcript. Transit chooses the variant from the packet itself — the endpoint
+    /// by which Link it opened.
     #[test]
     fn genuine_pq_proof_is_accepted_by_transit() {
         let responder = PrivateIdentity::generate();
@@ -2587,7 +2593,7 @@ mod tests {
         ));
     }
 
-    /// Через нас LR не проходил — мы не на цепочке, пересылать нечего и некуда.
+    /// The LR did not pass through us — we are not on the chain, nothing to forward and nowhere to.
     #[test]
     fn link_proof_without_transit_entry_is_dropped() {
         let (lr, responder, _) = transit_scene();
@@ -2598,9 +2604,9 @@ mod tests {
         ));
     }
 
-    /// Ключей отвечающего нет — проверить нечем. Честный отказ, а не «пропустим
-    /// на всякий случай»: RNS в этом месте (`Identity.recall` → `None`) тоже
-    /// не транспортирует LP.
+    /// There are no responder keys — nothing to verify with. An honest refusal, not "let's pass
+    /// just in case": RNS at this point (`Identity.recall` → `None`) also
+    /// does not transport the LP.
     #[test]
     fn link_proof_from_unknown_responder_is_dropped() {
         let (lr, responder, transit) = transit_scene();
@@ -2611,9 +2617,9 @@ mod tests {
         ));
     }
 
-    /// Подпись сделана НЕ тем, чей адрес стоял в LR: сосед-самозванец
-    /// подписывает своим настоящим ключом. Проверка идёт против ключа
-    /// адресата, поэтому не проходит.
+    /// The signature was made NOT by the one whose address stood in the LR: an impostor neighbour
+    /// signs with its own genuine key. The check runs against the key
+    /// of the addressee, so it fails.
     #[test]
     fn link_proof_signed_by_another_identity_is_rejected() {
         let (lr, responder, transit) = transit_scene();
@@ -2625,8 +2631,8 @@ mod tests {
         ));
     }
 
-    /// `peek` не потребляет, `take` потребляет — иначе проверка «до» была бы
-    /// невозможна, а одноразовость записи перестала бы подавлять дубли ответа.
+    /// `peek` does not consume, `take` does — otherwise the check "before" would be
+    /// impossible, and the one-shot record would stop suppressing duplicate answers.
     #[test]
     fn peek_does_not_consume_take_does() {
         let mut table: ReversePathTable<u8> = ReversePathTable::new(REVERSE_PATH_TTL);
@@ -2639,7 +2645,7 @@ mod tests {
         assert_eq!(table.peek(&[9; TRUNCATED_HASH_LEN], now), None);
     }
 
-    // ---- PKT-F15: ответ на чужой path-request из своей таблицы ----
+    // ---- PKT-F15: answer a foreign path-request from our own table ----
 
     const US: [u8; ADDRESS_LEN] = [0xEE; ADDRESS_LEN];
 
@@ -2655,7 +2661,7 @@ mod tests {
         }
     }
 
-    /// Таблица с путём к автору визитки, заведённая штатным приёмом announce.
+    /// A table with the path to the announce's author, set up by the normal announce intake.
     fn table_with_path(announce: &AnnouncePacket) -> min_path::PathTable {
         let mut t = min_path::PathTable::new();
         let pub_id = announce.verify(None).expect("тестовая визитка валидна");
@@ -2663,9 +2669,9 @@ mod tests {
         t
     }
 
-    /// Ядро F15: узел, который сам не адресат, отдаёт путь из своей таблицы.
-    /// Ответ — ре-эмиссия СОХРАНЁННОЙ визитки: `hops + 1`, наш `transport_id`,
-    /// авторская подпись нетронута.
+    /// The core of F15: a node that is not the addressee itself returns the path from its table.
+    /// The answer is a re-emission of the STORED announce: `hops + 1`, our `transport_id`,
+    /// the author's signature untouched.
     #[test]
     fn path_answer_reemits_the_cached_card() {
         let card = fake_announce(2);
@@ -2684,9 +2690,9 @@ mod tests {
         assert_eq!(answer.signature, card.signature, "подпись авторская");
     }
 
-    /// Не-цикличность: ответ обязан оставаться ПРОВЕРЯЕМОЙ визиткой. Если бы
-    /// ре-эмиссия пересобирала пакет, а не переносила авторские байты, verify
-    /// у получателя развалился бы — и узнали бы мы об этом только в сети.
+    /// Non-looping: the answer must remain a VERIFIABLE announce. If the
+    /// re-emission rebuilt the packet rather than carrying the author's bytes, verify
+    /// at the recipient would break — and we would learn of it only on the network.
     #[test]
     fn path_answer_still_verifies_as_a_genuine_card() {
         let card = fake_announce(0);
@@ -2705,8 +2711,8 @@ mod tests {
         );
     }
 
-    /// Пути нет — отвечать нечем. Это не ошибка, а норма для узла, который
-    /// адресата не знает: запрос уходит дальше флудом, как и раньше.
+    /// No path — nothing to answer with. This is not an error, but the norm for a node that
+    /// does not know the addressee: the request goes on by flood, as before.
     #[test]
     fn path_answer_without_path_is_unknown() {
         let pr = path_request_for([0x77; ADDRESS_LEN], None);
@@ -2716,8 +2722,8 @@ mod tests {
         ));
     }
 
-    /// Путь подняли из disk-snapshot'а — визитки там нет. Честный отказ:
-    /// собрать её заново нельзя, подпись авторская.
+    /// The path was restored from a disk snapshot — the announce is not there. An honest refusal:
+    /// it cannot be rebuilt, the signature is the author's.
     #[test]
     fn path_answer_refuses_when_card_was_not_cached() {
         let card = fake_announce(1);
@@ -2741,8 +2747,8 @@ mod tests {
         ));
     }
 
-    /// Спрашивает тот, ЧЕРЕЗ кого лежит наш путь к цели. Отвечать ему нашим
-    /// путём — рассказывать ему про него самого (RNS `Transport.py:2947`).
+    /// The asker is the one THROUGH whom our path to the target lies. Answering him with our
+    /// path would be telling him about himself (RNS `Transport.py:2947`).
     #[test]
     fn path_answer_not_returned_to_our_own_next_hop() {
         let mut card = fake_announce(1);
@@ -2755,8 +2761,8 @@ mod tests {
         ));
     }
 
-    /// Сохранённая визитка на потолке хопов: ре-эмитировать нечего, иначе мы
-    /// сами породили бы пакет за пределом счётчика.
+    /// A stored announce at the hop ceiling: nothing to re-emit, otherwise we
+    /// would ourselves create a packet beyond the counter.
     #[test]
     fn path_answer_refuses_at_hop_limit() {
         let card = fake_announce(MAX_HOPS);
@@ -2768,15 +2774,15 @@ mod tests {
         ));
     }
 
-    /// Соседи не размножают ответ из таблицы — но **уже не даром**, и подмена
-    /// механизма здесь принципиальна.
+    /// Neighbours do not re-multiply the table answer, but **no longer for free**; the swap
+    /// of the mechanism is essential here.
     ///
-    /// Раньше подавление было побочным эффектом: ответ был побайтово той же
-    /// визиткой, и сосед узнавал его по ключу дедупа. `PATH-RESPONSE-CONTEXT`
-    /// этот эффект снял — `compute_packet_hash` хеширует контекст-байт, и
-    /// помеченный ответ даёт ДРУГОЙ ключ (это доказывает
-    /// `marking_the_answer_breaks_the_free_dedup_suppression` ниже). Держит
-    /// теперь явная проверка `is_path_response`, как в RNS.
+    /// Previously suppression was a side effect: the answer was byte-for-byte the same
+    /// announce, and the neighbour recognised it by the dedup key. `PATH-RESPONSE-CONTEXT`
+    /// removed that effect — `compute_packet_hash` hashes the context byte, and
+    /// a marked answer yields a DIFFERENT key (this is proven by
+    /// `marking_the_answer_breaks_the_free_dedup_suppression` below). It is now held by
+    /// an explicit `is_path_response` check, as in RNS.
     #[test]
     fn path_answer_is_not_rebroadcast_by_neighbours() {
         let card = fake_announce(1);
@@ -2788,7 +2794,7 @@ mod tests {
             panic!("путь известен");
         };
 
-        // Сосед уже видел эту визитку на расстоянии 1 хопа.
+        // The neighbour has already seen this announce at a distance of 1 hop.
         let mut dedup = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
         let t0 = Instant::now();
         let seen = prepare_relayed_announce(&card, [0x01; ADDRESS_LEN]).unwrap();
@@ -2810,11 +2816,11 @@ mod tests {
         );
     }
 
-    /// **Замер, из-за которого плечо подавления обязано ехать тем же коммитом.**
-    /// Пометка ответа контекстом `0x0B` меняет его `packet_hash`, потому что
-    /// хешируется хвост ОТ адресного поля — вместе с контекст-байтом. Значит
-    /// прежнее «подавление даром» после флипа не сработало бы ни разу, и без
-    /// явной проверки ответ пошёл бы флудом.
+    /// **Measurement that forces the suppression leg to ship in the same commit.**
+    /// Marking the answer with context `0x0B` changes its `packet_hash`, because
+    /// the tail FROM the address field is hashed — together with the context byte. So
+    /// the former "free suppression" would not have worked once after the flip, and without
+    /// an explicit check the answer would go out by flood.
     #[test]
     fn marking_the_answer_breaks_the_free_dedup_suppression() {
         let card = fake_announce(1);
@@ -2831,8 +2837,8 @@ mod tests {
              про потерю бесплатного подавления неверно"
         );
 
-        // И прямое следствие: по ключу непомеченной копии помеченный ответ
-        // дедупом НЕ ловится.
+        // And the direct consequence: a marked answer is NOT caught by dedup
+        // on the key of an unmarked copy.
         let mut dedup = PacketDedup::new(ANNOUNCE_RELAY_MEMORY_TTL);
         let t0 = Instant::now();
         assert!(dedup.try_record(plain_key, card.hops, t0));
@@ -2842,9 +2848,9 @@ mod tests {
         );
     }
 
-    /// Контрольная рука: обычная чужая визитка (контекст `NONE`) обязана
-    /// ретранслироваться как и раньше. Без неё «ответы не релеятся» было бы
-    /// неотличимо от «сломали релей вообще».
+    /// Control arm: an ordinary foreign announce (context `NONE`) must
+    /// be relayed as before. Without it, "answers are not relayed" would be
+    /// indistinguishable from "the relay is broken altogether".
     #[test]
     fn a_plain_announce_is_still_relayed() {
         let card = fake_announce(1);
@@ -2859,16 +2865,16 @@ mod tests {
         )));
     }
 
-    // ─── `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: детектор всплеска ────────────
+    // ─── `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: burst detector ────────────
 
-    /// Адреса-соседи для тестов лимитера. `u32` вместо `TransportAddr` —
-    /// лимитер дженерик по ключу, а тесту нужна ровно различимость ключей.
+    /// Neighbour addresses for limiter tests. `u32` instead of `TransportAddr` —
+    /// the limiter is generic over the key, and the test needs exactly distinguishable keys.
     const NEIGHBOUR_A: u32 = 1;
     const NEIGHBOUR_B: u32 = 2;
 
-    /// Подать `n` запросов от `who` с шагом `step` и вернуть, сколько из них
-    /// разрешено ретранслировать. Счёт РАССМОТРЕННОГО возвращается вместе с
-    /// ним: ноль допусков сам по себе не отличает «задушено» от «не звали».
+    /// Feed `n` requests from `who` at step `step` and return how many of them
+    /// are allowed to relay. The count of EXAMINED requests is returned together with
+    /// it: zero allowed by itself does not tell "throttled" from "not called".
     fn feed(
         limiter: &mut PathRequestRelayLimiter<u32>,
         who: u32,
@@ -2889,8 +2895,8 @@ mod tests {
     fn quiet_neighbour_is_never_limited() {
         let mut l = PathRequestRelayLimiter::<u32>::new();
         let t0 = Instant::now();
-        // 0.5 Гц — вчетверо ниже порога 8 Гц и вчетверо выше штатного
-        // темпа разрешения одного адреса (≈0.13 Гц).
+        // 0.5 Hz — four times below the 8 Hz threshold and four times above the normal
+        // resolution rate of one address (≈0.13 Hz).
         let (allowed, considered) = feed(&mut l, NEIGHBOUR_A, t0, 40, Duration::from_secs(2));
         assert_eq!(
             (allowed, considered),
@@ -2904,7 +2910,7 @@ mod tests {
     fn burst_above_threshold_is_limited() {
         let mut l = PathRequestRelayLimiter::<u32>::new();
         let t0 = Instant::now();
-        // 20 Гц — вдвое выше порога.
+        // 20 Hz — twice the threshold.
         let (allowed, considered) = feed(&mut l, NEIGHBOUR_A, t0, 100, Duration::from_millis(50));
         assert_eq!(considered, 100);
         assert!(
@@ -2914,8 +2920,8 @@ mod tests {
         assert!(l.is_limiting(&NEIGHBOUR_A));
     }
 
-    /// Ось соседа — то самое свойство, ради которого лимитер ключуется на
-    /// `from`: поток одного соседа не запирает остальных.
+    /// The neighbour axis is the very property for which the limiter is keyed on
+    /// `from`: one neighbour's flow does not lock out the others.
     #[test]
     fn burst_from_one_neighbour_does_not_lock_another() {
         let mut l = PathRequestRelayLimiter::<u32>::new();
@@ -2923,7 +2929,7 @@ mod tests {
         let (flood_allowed, _) = feed(&mut l, NEIGHBOUR_A, t0, 100, Duration::from_millis(50));
         assert!(flood_allowed < 5, "сосед A не задушен, тест бессмыслен");
 
-        // B шлёт редко, вперемешку по времени с потоком A.
+        // B sends rarely, interleaved in time with A's flow.
         let (allowed, considered) = feed(&mut l, NEIGHBOUR_B, t0, 5, Duration::from_secs(1));
         assert_eq!(
             (allowed, considered),
@@ -2932,8 +2938,8 @@ mod tests {
         );
     }
 
-    /// Гистерезис: после того как поток стих, ограничение держится ещё
-    /// [`PATH_REQUEST_BURST_HOLD`], и только потом снимается.
+    /// Hysteresis: after the flow dies down, the limit holds for a further
+    /// [`PATH_REQUEST_BURST_HOLD`], and only then is lifted.
     #[test]
     fn limit_holds_after_burst_stops_then_releases() {
         let mut l = PathRequestRelayLimiter::<u32>::new();
@@ -2941,20 +2947,20 @@ mod tests {
         feed(&mut l, NEIGHBOUR_A, t0, 100, Duration::from_millis(50));
         assert!(l.is_limiting(&NEIGHBOUR_A));
 
-        // Поток стих; внутри окна удержания запрос ещё не проходит.
+        // The flow has died down; within the hold window the request still does not pass.
         let inside_hold = t0 + PATH_REQUEST_BURST_HOLD / 2;
         assert!(!l.should_relay(NEIGHBOUR_A, inside_hold));
         assert!(l.is_limiting(&NEIGHBOUR_A));
 
-        // За окном удержания и при упавшей частоте — снимается.
+        // Past the hold window and with the rate fallen — the limit is lifted.
         let after_hold = t0 + PATH_REQUEST_BURST_HOLD + Duration::from_secs(1);
         assert!(l.should_relay(NEIGHBOUR_A, after_hold));
         assert!(!l.is_limiting(&NEIGHBOUR_A));
     }
 
-    /// Два запроса подряд — не всплеск. `n / span` на паре отсчётов
-    /// произвольно велико, и без нижней границы по числу отсчётов детектор
-    /// срабатывал бы на любых двух пакетах, пришедших в одну миллисекунду.
+    /// Two requests in a row are not a burst. `n / span` over a pair of samples
+    /// can be arbitrarily large, and without a lower bound on the sample count the detector
+    /// would fire on any two packets arriving within one millisecond.
     #[test]
     fn two_back_to_back_requests_are_not_a_burst() {
         let mut l = PathRequestRelayLimiter::<u32>::new();
@@ -2964,10 +2970,10 @@ mod tests {
         assert!(!l.is_limiting(&NEIGHBOUR_A));
     }
 
-    /// Карта соседей имеет потолок: ключ приходит из транспорта, но на
-    /// `auto_iface` его младшие биты выбирает сам отправитель
-    /// (`ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`), то есть без
-    /// потолка это memory-DoS.
+    /// The neighbour map has a cap: the key comes from the transport, but on
+    /// `auto_iface` the sender itself chooses the low bits
+    /// (`ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`), so without
+    /// a cap it is a memory DoS.
     #[test]
     fn source_map_is_capped() {
         let mut l = PathRequestRelayLimiter::<u32>::new();

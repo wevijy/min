@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Link session state machine: keepalive + STALE + teardown + GC.
 //!
-//! Pure logic — без сокетов, без I/O, без tokio. Caller вызывает `apply_inbound`
-//! при получении пакета на link и `tick(now)` каждые `WATCHDOG_MAX_SLEEP`,
-//! применяет возвращённые [`TickAction`] (send keepalive/teardown packets,
-//! очистить ресурсы).
+//! Pure logic — no sockets, no I/O, no tokio. The caller calls `apply_inbound`
+//! when a packet arrives on the link and `tick(now)` every `WATCHDOG_MAX_SLEEP`,
+//! applies the returned [`TickAction`] (send keepalive/teardown packets,
+//! clean up resources).
 //!
-//! **RNS-2 (wired):** node_loop шлёт initiator-probe `0xFF` по `TickAction::
-//! SendKeepalive` (+`note_keepalive_sent`), responder отвечает echo `0xFE`
+//! **RNS-2 (wired):** node_loop sends the initiator probe `0xFF` via `TickAction::
+//! SendKeepalive` (+`note_keepalive_sent`), the responder answers with an echo `0xFE`
 //! (`LinkDataOutcome::keepalive_reply` → `build_keepalive_reply_packet`).
 //!
-//! Reference: `RNS/Link.py::__watchdog_job` (строки ~750-810).
+//! Reference: `RNS/Link.py::__watchdog_job` (lines ~750-810).
 //!
-//! Состояния (зеркало RNS):
-//! - `Active`: link работает, обмен идёт.
-//! - `Stale`: тишина больше `STALE_TIME`. Промежуточное состояние; следующий
-//!   tick после `STALE_GRACE` → teardown.
-//! - `Closed`: link окончательно закрыт. Будет удалён из registry в следующий tick.
+//! States (mirror of RNS):
+//! - `Active`: the link works, the exchange goes on.
+//! - `Stale`: silence longer than `STALE_TIME`. An intermediate state; the next
+//!   tick after `STALE_GRACE` → teardown.
+//! - `Closed`: the link is closed for good. It is removed from the registry on the next tick.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -34,10 +34,10 @@ pub const KEEPALIVE_MIN: Duration = Duration::from_secs(5);
 /// The RTT at which the keepalive reaches `KEEPALIVE`.
 /// `Link.py::KEEPALIVE_MAX_RTT = 1.75`.
 pub const KEEPALIVE_MAX_RTT: f64 = 1.75;
-/// Payload keepalive-запроса (initiator → responder).
+/// Payload of a keepalive request (initiator → responder).
 /// Reference: `Link.py:849` `RNS.Packet(self, bytes([0xFF]), context=KEEPALIVE)`.
 pub const KEEPALIVE_PROBE: u8 = 0xFF;
-/// Payload keepalive-ответа (responder → initiator, echo).
+/// Payload of a keepalive response (responder → initiator, echo).
 /// Reference: `Link.py:1151` `RNS.Packet(self, bytes([0xFE]), context=KEEPALIVE)`.
 pub const KEEPALIVE_REPLY: u8 = 0xFE;
 /// `Link.py::STALE_FACTOR = 2`.
@@ -49,38 +49,38 @@ pub const STALE_GRACE: Duration = Duration::from_secs(5);
 /// `Link.py::WATCHDOG_MAX_SLEEP = 5`.
 pub const WATCHDOG_MAX_SLEEP: Duration = Duration::from_secs(5);
 
-/// `LINK-COUNT-UNCAPPED`: сколько НЕПРОШЕНЫХ (responder-role) Link-сессий узел
-/// держит одновременно.
+/// `LINK-COUNT-UNCAPPED`: how many UNSOLICITED (responder-role) Link sessions the node
+/// holds at the same time.
 ///
-/// **Почему потолок вообще нужен.** Сессию с этой стороны заводит удалённый
-/// пир одним пакетом `LinkRequest`, а снимает её только watchdog — через
-/// `STALE_TIME + STALE_GRACE` = 725 с молчания. То есть установившийся размер
-/// карты равен `частота LR × 725 с` и не ограничен ничем: узел, которому шлют
-/// LR, растит не только эту карту, но и её спутников в `node_loop`
-/// (`resource_links`, `bundle_served`), заводимых на КАЖДОМ поднятом Link'е.
+/// **Why a cap is needed at all.** A session on this side is opened by the remote
+/// peer with a single `LinkRequest` packet, and only the watchdog removes it, after
+/// `STALE_TIME + STALE_GRACE` = 725 s of silence. So the steady-state size
+/// of the map equals `LR rate × 725 s` and is limited by nothing: a node that is sent
+/// LRs grows not only this map but also its companions in `node_loop`
+/// (`resource_links`, `bundle_served`), created for EVERY established Link.
 ///
-/// **Откуда число — замер, а не вкус.** 20 000 responder-сессий, поднятых
-/// настоящим `handle_incoming_link_request`, по дельте RSS:
+/// **Where the number comes from: a measurement, not taste.** 20 000 responder
+/// sessions raised by the real `handle_incoming_link_request`, by RSS delta:
 ///
 /// ```text
-/// сам реестр (LinkSession, 240 Б struct)          471 Б/сессию
-/// resource_links + bundle_served (368 Б struct)   965 Б/сессию
-/// ИТОГО                                          1436 Б/сессию
+/// the registry itself (LinkSession, 240 B struct)          471 B/session
+/// resource_links + bundle_served (368 B struct)            965 B/session
+/// TOTAL                                                    1436 B/session
 /// ```
 ///
-/// (Больше `size_of` — в цену входят слот таблицы и удвоение `HashMap` при
-/// росте; это резидентная память, поэтому считаем именно её.)
+/// (More than `size_of`: the table slot and the `HashMap` doubling on
+/// growth are part of the cost; this is resident memory, so that is what we count.)
 ///
-/// Отсюда и опасность: `LinkRequest` весит 94 Б на проводе и покупает
-/// отправителю ~1.4 КБ чужой памяти на 725 с — усиление ~15× по байтам и
-/// неограниченное по времени. Без капа 100 МБ набираются ~70 000 сессий, то
-/// есть потоком ~96 LR/с (~9 КБ/с трафика) — цена, доступная кому угодно.
+/// Hence the danger: a `LinkRequest` weighs 94 B on the wire and buys the
+/// sender ~1.4 KB of someone else's memory for 725 s — an amplification of ~15× by bytes and
+/// unbounded in time. Without a cap, 100 MB fills with ~70 000 sessions, that
+/// is, a flow of ~96 LR/s (~9 KB/s of traffic) — a cost available to anyone.
 ///
-/// 256 сессий — это ~0.36 МБ по замеренной цене: потолок, незаметный даже на
-/// телефоне, и при этом 8× больше самой крупной ЗАМЕРЕННОЙ легитимной группы
-/// (~32 участника, `GROUP-WIRE-RESOURCE-CUT`) и 4× больше потолка адресатов
-/// `QUEUE-3`. Считаются только responder-сессии: исходящие Link'и заводит наш
-/// собственный код, и их число уже ограничено его же очередями.
+/// 256 sessions are ~0.36 MB at the measured cost: a cap invisible even on a
+/// phone, and yet 8× larger than the largest MEASURED legitimate group
+/// (~32 members, `GROUP-WIRE-RESOURCE-CUT`) and 4× larger than the recipient cap of
+/// `QUEUE-3`. Only responder sessions are counted: outgoing Links are opened by our
+/// own code, and their number is already bounded by its own queues.
 pub const MAX_RESPONDER_LINKS: usize = 256;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -90,11 +90,11 @@ pub enum LinkState {
     Closed,
 }
 
-/// Роль нашего узла в данной Link-сессии. Зеркало RNS `initiator: bool`.
-/// **Initiator** активно шлёт `KEEPALIVE`-probe (`0xFF`); **Responder** не
-/// инициирует, но отвечает echo (`0xFE`) на каждый probe (RNS-2, mirror
-/// `Link.py:1149-1153`). Watchdog STALE/teardown работает у обеих сторон
-/// одинаково.
+/// The role of our node in this Link session. Mirror of RNS `initiator: bool`.
+/// **Initiator** actively sends the `KEEPALIVE` probe (`0xFF`); **Responder** does not
+/// initiate, but answers each probe with an echo (`0xFE`) (RNS-2, mirror
+/// `Link.py:1149-1153`). The STALE/teardown watchdog works on both sides
+/// identically.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkRole {
     Initiator,
@@ -102,8 +102,8 @@ pub enum LinkRole {
 }
 
 impl LinkRole {
-    /// `dir`-байт AAD для пакета, который ОТПРАВЛЯЕМ МЫ (WIRE-CRYPTO-2 S4
-    /// anti-reflection). См. `min_crypto::seal_link`.
+    /// `dir` byte of the AAD for a packet that WE send (WIRE-CRYPTO-2 S4
+    /// anti-reflection). See `min_crypto::seal_link`.
     pub fn tx_dir(self) -> u8 {
         match self {
             LinkRole::Initiator => min_crypto::LINK_DIR_INITIATOR,
@@ -111,8 +111,8 @@ impl LinkRole {
         }
     }
 
-    /// Ожидаемый `dir`-байт ВХОДЯЩЕГО пакета (= роль ПИРА, противоположная нашей).
-    /// Отражённый назад наш же пакет несёт наш `tx_dir` → не сойдётся с этим.
+    /// The expected `dir` byte of an INCOMING packet (= the peer's role, opposite to ours).
+    /// Our own packet reflected back carries our `tx_dir` → it will not match this.
     pub fn rx_dir(self) -> u8 {
         match self {
             LinkRole::Initiator => min_crypto::LINK_DIR_RESPONDER,
@@ -121,10 +121,10 @@ impl LinkRole {
     }
 }
 
-/// Назначение Link-сессии (Шаг 4.5). Responder тегирует при LR-приёме по
-/// тому, к какому из наших destination'ов адресован LinkRequest; dispatch
-/// link-data маршрутизирует `CONTEXT_NONE` payload: `Delivery` → расшифровать
-/// + emit LxmfReceived; `Propagation` → parse `0xC0`-batch + ingest в очередь.
+/// Purpose of the Link session (Step 4.5). The responder tags it on LR receipt by
+/// which of our destinations the LinkRequest is addressed to; the dispatch of
+/// link data routes the `CONTEXT_NONE` payload: `Delivery` → decrypt
+/// + emit LxmfReceived; `Propagation` → parse the `0xC0` batch + ingest into the queue.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum LinkTargetKind {
     #[default]
@@ -196,50 +196,50 @@ pub struct LinkPq {
 #[derive(Clone, Debug)]
 pub struct LinkSession {
     pub link_id: [u8; 16],
-    /// SEC-4: session key зануляется при drop сессии (HashMap-evict в `tick`/
-    /// `close`, drop регистра). Deref'ится в `&[u8; 64]` / `[u8; 64]` через
-    /// `*session.derived_key` для transient-use (Token-конструкция, teardown-
-    /// пакет) — Token сам уже zeroize-on-drop (SEC-4 keystone).
+    /// SEC-4: the session key is zeroed when the session is dropped (HashMap evict in `tick`/
+    /// `close`, or the registry drop). Dereferenced to `&[u8; 64]` / `[u8; 64]` via
+    /// `*session.derived_key` for transient use (Token construction, teardown-
+    /// packet) — the Token itself is already zeroize-on-drop (SEC-4 keystone).
     pub derived_key: Zeroizing<[u8; 64]>,
     pub role: LinkRole,
-    /// Назначение сессии (delivery vs propagation). Default `Delivery`.
+    /// Purpose of the session (delivery vs propagation). Default `Delivery`.
     pub target_kind: LinkTargetKind,
     pub state: LinkState,
-    /// Когда состояние стало `Active`.
+    /// When the state became `Active`.
     pub activated_at: Instant,
-    /// Последний входящий пакет (любого типа, в т.ч. keepalive).
+    /// The last incoming packet (of any type, incl. keepalive).
     pub last_inbound: Instant,
-    /// Последний keepalive отправленный нами (только initiator).
+    /// The last keepalive sent by us (initiator only).
     pub last_keepalive_sent: Option<Instant>,
     /// TASK-233: since when we wait for the peer to answer something we
     /// sent on this Link; cleared by any inbound packet.
     pub awaiting_reply_since: Option<Instant>,
     /// G7 LINK_IDENTIFY: pubkey64 = X25519_pub(32) ‖ Ed25519_pub(32)
-    /// инициатора, после успешной верификации входящего IDENTIFY-пакета
+    /// of the initiator, after successful verification of the incoming IDENTIFY packet
     /// (`handle_incoming_link_data` arm `LINKIDENTIFY_CONTEXT`).
-    /// `None` пока initiator не идентифицировался (это опциональная RNS-фича;
-    /// Link работает и без identify). Mirror python-rns `Link.set_remote_
+    /// `None` until the initiator has identified (this is an optional RNS feature;
+    /// the Link works without identify too). Mirror python-rns `Link.set_remote_
     /// identity()` (`Link.py:1020-1024`).
     pub verified_identity: Option<[u8; 64]>,
-    /// RNS-C2-S3b (LRRTT): измеренный round-trip-time линка в секундах.
-    /// Initiator меряет handshake-RTT (`now - LR_sent`) и шлёт его peer'у
-    /// LRRTT-пакетом (`Link.py:440`); responder заполняет из входящего LRRTT.
-    /// `None` пока не измерен. Потребляется Resource-ретрансмиссией
-    /// (`PART_TIMEOUT_FACTOR * rtt` вместо `ASSUMED_RTT`-константы).
+    /// RNS-C2-S3b: the measured round-trip time of the link, in seconds.
+    /// The initiator measures the handshake RTT (`now - LR_sent`) and sends it to the peer
+    /// in an LRRTT packet (`Link.py:440`); the responder fills it from the incoming LRRTT.
+    /// `None` until measured. Consumed by Resource retransmission
+    /// (`PART_TIMEOUT_FACTOR * rtt` instead of the `ASSUMED_RTT` constant).
     pub rtt: Option<f64>,
-    /// SIM-FIND-4: wire-байты LinkProof, отправленного нами как responder.
-    /// Дубликат LR с тем же link_id (flood в петлевой топологии) НЕ ре-ключит
-    /// сессию — вместо этого ре-шлём байт-идентичный LP (идемпотентность;
-    /// заодно лечит потерянный LP). `None` у initiator-сессий. LP = публичные
-    /// wire-данные, zeroize не требуется.
+    /// SIM-FIND-4: the wire bytes of the LinkProof we sent as responder.
+    /// A duplicate LR with the same link_id (flood in a loop topology) does NOT re-key
+    /// the session: instead we re-send the byte-identical LP (idempotence;
+    /// it also heals a lost LP). `None` for initiator sessions. LP = public
+    /// wire data, zeroize is not required.
     pub responder_lp_wire: Option<Vec<u8>>,
-    /// `LINK-CAP-PER-SOURCE`: транспортный адрес, с которого пришёл LR,
-    /// породивший эту responder-сессию. `None` у initiator-сессий (Link
-    /// подняли мы сами — вытеснять её чужой волей `responder_victim` и так
-    /// не станет, `role` фильтрует раньше) и там, где источник не важен.
-    /// Единственный потребитель — [`LinkRegistry::responder_victim`]: не
-    /// даёт одному источнику вытеснять ЧУЖИЕ сессии, пока у него самого
-    /// есть что вытеснить в том же ярусе (Unproven/Proven).
+    /// `LINK-CAP-PER-SOURCE`: the transport address from which the LR arrived,
+    /// that spawned this responder session. `None` for initiator sessions (the Link
+    /// was raised by us: it is not evicted by someone else's will via `responder_victim` and so
+    /// it never will, `role` filters earlier) and where the source does not matter.
+    /// The only consumer is [`LinkRegistry::responder_victim`]: it does not
+    /// let one source evict OTHER sessions while it still has something of its own to evict
+    /// in the same tier (Unproven/Proven).
     pub source: Option<TransportAddr>,
     /// `LINK-PQ-UPGRADE`: where this Link stands in the PQ upgrade.
     pub pq: LinkPq,
@@ -261,15 +261,15 @@ impl LinkSession {
     }
 }
 
-/// Действия, которые должен выполнить caller после `tick`.
+/// Actions the caller must perform after `tick`.
 #[derive(Clone, PartialEq, Eq)]
 pub enum TickAction {
-    /// Послать KEEPALIVE-пакет (DataPacket context=0xFA, payload=`encrypt([0xFF])`).
+    /// Send a KEEPALIVE packet (DataPacket context=0xFA, payload=`encrypt([0xFF])`).
     SendKeepalive { link_id: [u8; 16] },
-    /// Послать LINKCLOSE-пакет (DataPacket context=0xFC, payload=encrypt(link_id)).
-    /// Сессия удалена из registry — caller должен ОТПРАВИТЬ пакет до того как live_links
-    /// мапинг dropнет. `dir` = `tx_dir` нашей роли (S4 anti-reflection): snapshot'им
-    /// здесь, т.к. сессия уже выселена из registry к моменту send.
+    /// Send a LINKCLOSE packet (DataPacket context=0xFC, payload=encrypt(link_id)).
+    /// The session is removed from the registry — the caller must SEND the packet before live_links
+    /// mapping drops it. `dir` = `tx_dir` of our role (S4 anti-reflection): we snapshot it
+    /// here, since the session has already been evicted from the registry by the time of send.
     SendTeardown {
         link_id: [u8; 16],
         derived_key: Zeroizing<[u8; 64]>,
@@ -294,21 +294,22 @@ impl std::fmt::Debug for TickAction {
     }
 }
 
-/// `RESPONDER-EVICTION-PROOF-IS-ONE-PACKET`: ранг кандидата на вытеснение.
-/// Меньший уходит первым; порядок вариантов — часть контракта, поэтому `Ord`
-/// выведен, а не написан руками.
+/// `RESPONDER-EVICTION-PROOF-IS-ONE-PACKET`: the rank of an eviction candidate.
+/// The smaller goes first; the order of variants is part of the contract, so `Ord`
+/// is derived, not written by hand.
 ///
-/// Обе величины ранга ставим МЫ: `activated_at` пишут наши часы при вставке
-/// сессии. `last_inbound` в ранг не входит намеренно — это поведение пира, и
-/// у responder-сессии её выбирает тот, кто эту сессию завёл. Разбор — в доке
+/// WE set both rank quantities: `activated_at` is written by our clock on insertion
+/// of the session. `last_inbound` is deliberately NOT part of the rank — it is the peer's
+/// behaviour, and
+/// for a responder session it is chosen by whoever opened it. The analysis is in the doc
 /// [`LinkRegistry::responder_victim`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum VictimRank {
-    /// После установки по сессии не пришло ничего. Уходит первой, среди таких
-    /// — самая старая.
+    ///     Nothing arrived on the session after establishment. It goes first; among those
+    ///     — the oldest.
     Unproven(Instant),
-    /// По сессии что-то приходило. Уходит последней, среди таких — самая
-    /// поздно установленная (`Reverse` = «свежая раньше старой»).
+    ///     Something arrived on the session. It goes last; among those the most
+    ///     recently established (`Reverse` = "the fresh before the old").
     Proven(Reverse<Instant>),
 }
 
@@ -324,7 +325,7 @@ impl VictimRank {
 
 #[derive(Default)]
 pub struct LinkRegistry {
-    /// Ключ — `link_id` (не адрес): 16 байт.
+    /// Key — `link_id` (not the address): 16 bytes.
     sessions: HashMap<[u8; LINK_ID_LEN], LinkSession>,
 }
 
@@ -333,21 +334,21 @@ impl LinkRegistry {
         Self::default()
     }
 
-    /// Зарегистрировать новую сессию (после успешного LR/LP handshake).
+    /// Register a new session (after a successful LR/LP handshake).
     ///
-    /// `LINK-COUNT-UNCAPPED`: если новая сессия — **responder**-роль и
-    /// непрошеных сессий уже [`MAX_RESPONDER_LINKS`], одна вытесняется, и
-    /// возвращается сюда. Caller ОБЯЗАН снять её спутников (`resource_links`,
-    /// `bundle_served`, `sync_links`, ratchet-привязку) — иначе кап на реестр
-    /// не даёт ничего: карты `node_loop` продолжат расти.
+    /// `LINK-COUNT-UNCAPPED`: if the new session is in the **responder** role and
+    /// unsolicited sessions are already at [`MAX_RESPONDER_LINKS`], one is evicted, and
+    /// is returned here. The caller MUST remove its companions (`resource_links`,
+    /// `bundle_served`, `sync_links`, the ratchet binding) — otherwise the cap on the registry
+    /// achieves nothing: the `node_loop` maps will keep growing.
     ///
-    /// Возврат `Some` возможен ТОЛЬКО на responder-вставке: исходящие Link'и
-    /// заводит наш собственный код, и вытеснять их по чужому LR значило бы
-    /// отдать наши сессии тому, кто громче шлёт.
+    /// A `Some` return is possible ONLY on a responder insertion: outgoing Links
+    /// are opened by our own code, and evicting them on the strength of a foreign LR would mean
+    /// handing our sessions to whoever sends the loudest.
     ///
-    /// `#[must_use]` не для красоты: проглоченный возврат = утечка спутников,
-    /// которую уже ничто не подберёт. Пусть новые call-сайты перечисляет
-    /// компилятор, а не ревью, — ровно так и была пропущена PQ-preauth-дверь.
+    /// `#[must_use]` is not for beauty: a swallowed return = a leak of companions
+    /// that nothing will pick up any more. Let the compiler enumerate the new call sites
+    /// rather than review — exactly how the PQ-preauth door was missed.
     #[must_use = "вытесненную сессию обязан прибрать caller (forget_link_satellites)"]
     pub fn insert(&mut self, session: LinkSession) -> Option<LinkSession> {
         let evicted = self
@@ -357,98 +358,99 @@ impl LinkRegistry {
         evicted
     }
 
-    /// `LINK-COUNT-UNCAPPED`: кого вытеснить ради `incoming`, если непрошеных
-    /// сессий уже [`MAX_RESPONDER_LINKS`]. `None` — место есть либо вставка
-    /// вообще не увеличивает их число.
+    /// `LINK-COUNT-UNCAPPED`: whom to evict for `incoming` if unsolicited
+    /// sessions are already at [`MAX_RESPONDER_LINKS`]. `None` — there is room, or the insertion
+    /// does not increase their count at all.
     ///
-    /// **Вытесняем, а не отказываем.** Отказ в `LinkRequest` по переполнению
-    /// сделал бы флуд способом ВЫДАВИТЬ чужие сессии: заняв все слоты, атакующий
-    /// закрывал бы узел для всех остальных на те же 725 с. Вытеснение оставляет
-    /// узел достижимым всегда, а цена ошибки ограничена: вытесненный пир узнаёт
-    /// о смерти Link'а своим же watchdog'ом и поднимает его заново.
+    /// **We evict, we do not refuse.** A refusal of a `LinkRequest` on overflow
+    /// would make a flood a way to SQUEEZE OUT others' sessions: by taking all slots, the attacker
+    /// would close the node to everyone else for the same 725 s. Eviction keeps
+    /// the node reachable at all times, and the cost of a mistake is bounded: the evicted
+    /// peer learns of its Link's death from its own watchdog and brings it up again.
     ///
-    /// **Жертва — сначала НЕПОДТВЕРЖДЁННАЯ, среди них самая старая.**
+    /// **The victim is first the UNCONFIRMED one; among them, the oldest.**
     ///
-    /// Первая редакция брала просто `min last_inbound` («самая молчащая»), и
-    /// посылка под этим была ЛОЖНОЙ — её сняло ревью, а не замер, поэтому она
-    /// записана здесь целиком. Рассуждение было: живой Link освежает
-    /// `last_inbound` не реже `KEEPALIVE` (360 с), а брошенная сессия только
-    /// стареет. Но во время флуда всё наоборот: сессии атакующего создаются
-    /// прямо сейчас и потому САМЫЕ СВЕЖИЕ в таблице, а легитимная сессия между
-    /// keepalive'ами молчит до 360 с. При 96 LR/с (цена, посчитанная у
-    /// [`MAX_RESPONDER_LINKS`]) весь возраст флуд-сессий укладывается в ~2.7 с,
-    /// то есть по «самой молчащей» первыми вылетали бы ровно ЛЕГИТИМНЫЕ пиры.
-    /// Вытеснение тогда защищало бы доступность не лучше отказа.
+    /// The first revision simply took `min last_inbound` ("the most silent"), and
+    /// the premise under it was FALSE — review, not measurement, removed it, so it is
+    /// recorded here in full. The reasoning was: a live Link refreshes
+    /// `last_inbound` at least as often as `KEEPALIVE` (360 s), while an abandoned session only
+    /// ages. But during a flood everything is the other way round: the attacker's sessions
+    /// are created right now and are therefore the FRESHEST in the table, while a legitimate
+    /// session between keepalives stays silent for up to 360 s. At 96 LR/s (the cost computed at
+    /// session between keepalives stays silent for up to 360 s. At 96 LR/s (the cost computed at
+    /// [`MAX_RESPONDER_LINKS`]) the whole age of the flood sessions fits into ~2.7 s,
+    /// so by "the most silent" the first to go would be exactly the LEGITIMATE peers.
+    /// Eviction would then protect availability no better than a refusal.
     ///
-    /// Различитель первого яруса: **приходило ли по сессии хоть что-нибудь
-    /// после установки** (`last_inbound != activated_at`). Легитимный Link
-    /// поднимают, чтобы им пользоваться, и первый же входящий пакет по нему —
-    /// LRRTT инициатора сразу после handshake (`RNS-C2-S3b`, `Link.py:440`) —
-    /// переводит сессию в «подтверждённые» за один RTT.
+    /// The discriminator of the first tier: **did anything arrive on the session
+    /// after establishment** (`last_inbound != activated_at`). A legitimate Link
+    /// is raised so that it can be used, and the first incoming packet on it —
+    /// the initiator's LRRTT right after the handshake (`RNS-C2-S3b`, `Link.py:440`) —
+    /// moves the session to "confirmed" within one RTT.
     ///
-    /// **`RESPONDER-EVICTION-PROOF-IS-ONE-PACKET`: вторая редакция стояла на
-    /// второй непроверенной посылке, и её сняло измерение.** Посылка была
-    /// «сессия флуда не присылает НИЧЕГО и остаётся неподтверждённой
-    /// навсегда». Она ложна: ключ каждой своей responder-сессии атакующий
-    /// держит сам (handshake провёл он), поэтому один keepalive-probe или
-    /// LRRTT на сессию помечает её подтверждённой — и **вход в ярус выбирает
-    /// он, а не мы**. Второй ярус ранжировал подтверждённые по молчанию, а
-    /// сессии флуда самые свежие в таблице ⇒ жертвой снова становился
-    /// легитимный пир, молчащий между keepalive'ами до 360 с. Один лишний
-    /// пакет на сессию возвращал ровно тот дефект, против которого писалась
-    /// первая редакция.
+    /// **`RESPONDER-EVICTION-PROOF-IS-ONE-PACKET`: the second revision stood on a
+    /// second unverified premise, and a measurement removed it.** The premise was
+    /// "a flood session sends NOTHING and remains unconfirmed
+    /// forever". It is false: the attacker holds the key of each of its own responder sessions
+    /// itself (it ran the handshake), so a single keepalive probe or
+    /// LRRTT per session marks it confirmed — and **the entry into the tier is chosen
+    /// by him, not by us**. The second tier ranked the confirmed ones by silence, while
+    /// the flood sessions are the freshest in the table ⇒ the victim again became
+    /// the legitimate peer, silent between keepalives for up to 360 s. One extra
+    /// packet per session brought back exactly the defect against which the
+    /// first revision was written.
     ///
-    /// Поэтому второй ярус больше не смотрит на `last_inbound` вовсе:
-    /// поведение пира — та величина, которую атакующий подделывает бесплатно.
-    /// Смотрит он на `activated_at`, а его ставим МЫ своими часами в момент
-    /// вставки, и подделать его нельзя ничем, кроме времени. Итог:
+    /// Therefore the second tier no longer looks at `last_inbound` at all:
+    /// the peer's behaviour is the quantity the attacker forges for free.
+    /// It looks at `activated_at`, which WE set with our own clock at the moment
+    /// of insertion, and it cannot be forged by anything but time. Result:
     ///
-    /// 1. если есть неподтверждённые — уходит самая старая из них (у неё было
-    ///    больше всего времени себя проявить, и она им не воспользовалась);
-    /// 2. если подтверждены все — уходит **самая поздно установленная**.
+    /// 1. if there are unconfirmed ones, the oldest of them leaves (it had the most
+    ///    time to show itself, and it did not use it);
+    /// 2. if all are confirmed, the **most recently established** one leaves.
     ///
-    /// Под флудом обе ветки заставляют атакующего вытеснять СОБСТВЕННЫЕ
-    /// сессии: они и самые молодые, и (если он молчит) самые свежие
-    /// неподтверждённые. Установившаяся сессия переживает шторм любой длины
-    /// независимо от того, идёт ли по ней сейчас трафик.
+    /// Under a flood both branches force the attacker to evict its OWN
+    /// sessions: they are both the youngest and (if it is silent) the freshest
+    /// unconfirmed ones. An established session survives a storm of any length
+    /// regardless of whether traffic is flowing on it right now.
     ///
-    /// **Цена названа, а не умолчана.** Плата за второй ярус — «первым пришёл,
-    /// первым остался»: пока таблица полна, новый легитимный пир занимает
-    /// слот, но и вылетает из него первым, а мёртвую-но-подтверждённую сессию
-    /// теперь снимает не вытеснение, а watchdog (`STALE_TIME + STALE_GRACE`
-    /// = 725 с). Это осознанный обмен: установившееся состояние (ratchet,
-    /// Resource, очередь) дороже нового handshake'а, который пир повторит
-    /// сам. Легитимный потолок в 256 непрошеных сессий на порядок выше
-    /// замеренного (~32 участника, `GROUP-WIRE-RESOURCE-CUT`), так что в
-    /// доброкачественном режиме второй ярус вообще не достижим.
+    /// **The cost is named, not glossed over.** The price of the second tier is "first in,
+    /// first out": while the table is full, a new legitimate peer takes
+    /// a slot but also leaves it first, and a dead-but-confirmed session
+    /// is now removed not by eviction but by the watchdog (`STALE_TIME + STALE_GRACE`
+    /// = 725 s). This is a deliberate trade: an established state (ratchet,
+    /// Resource, queue) is worth more than a new handshake, which the peer will repeat
+    /// on its own. The legitimate cap of 256 unsolicited sessions is an order of magnitude above
+    /// the measured one (~32 members, `GROUP-WIRE-RESOURCE-CUT`), so in
+    /// benign operation the second tier is not reachable at all.
     ///
-    /// **Вытесняем, а не отказываем** (см. выше) — тем самым узел остаётся
-    /// достижимым, а не запирается на 725 с первым же, кто занял все слоты.
+    /// **We evict, we do not refuse** (see above) — thereby the node stays
+    /// reachable, and is not locked out for 725 s by the first one to take all slots.
     ///
-    /// Ничья разводится по `link_id`, а НЕ порядком обхода `HashMap`: обход
-    /// недетерминирован (`SIM-FIND-2` — OsRng узла меняет его между прогонами),
-    /// и вытеснение по нему было бы невоспроизводимо.
-    /// `LINK-CAP-PER-SOURCE`: внутри яруса (Unproven/Proven — какой из них
-    /// вытесняется, решает всё то же правило, что и раньше), жертва
-    /// предпочтительно берётся из ТОГО ЖЕ источника, что и `incoming`, а не
-    /// глобально худшая по ярусу. Источник узнаёт про самого себя первым:
-    /// под флудом с одного адреса атакующий вытесняет СВОИ ЖЕ более старые
-    /// сессии, а чужой (легитимный, другого адреса) источник этот ярус не
-    /// трогает, пока у атакующего есть что вытеснить в нём самому. Ровно тот
-    /// же принцип, каким второй ярус уже защищён от «атакующий вытесняет
-    /// легитимного» — здесь он применён по источнику, а не только по рангу.
-    /// Глобальное правило — fallback ровно для первой сессии нового
-    /// источника, когда вытеснять у него самого ещё нечего.
+    /// A tie is broken by `link_id`, NOT by the `HashMap` iteration order: the iteration
+    /// is non-deterministic (`SIM-FIND-2` — the node's OsRng changes it between runs),
+    /// and eviction by it would not be reproducible.
+    /// `LINK-CAP-PER-SOURCE`: within a tier (Unproven/Proven — which of them
+    /// is evicted is decided by the same rule as before), the victim
+    /// is preferably taken from THE SAME source as `incoming`, not
+    /// the globally worst one in the tier. The source recognises itself first:
+    /// under a flood from one address the attacker evicts its OWN older
+    /// sessions, while a foreign (legitimate, other-address) source does not touch this tier
+    /// as long as the attacker has something of its own to evict in it. Exactly the
+    /// same principle by which the second tier is already protected from "the attacker evicts
+    /// the legitimate one" — here it is applied per source, not only per rank.
+    /// The global rule is the fallback exactly for the first session of a new
+    /// source, when it has nothing of its own to evict yet.
     fn responder_victim(&self, incoming: &LinkSession) -> Option<[u8; LINK_ID_LEN]> {
-        // Ре-вставка уже известного link_id (идемпотентный дубль LR) число
-        // сессий не растит — вытеснять не за что.
+        // Re-insertion of an already known link_id (an idempotent duplicate LR) does not
+        // grow the session count — there is nothing to evict.
         if incoming.role != LinkRole::Responder || self.sessions.contains_key(&incoming.link_id) {
             return None;
         }
-        // Один проход: и счёт непрошеных, и поиск жертвы (глобальной И
-        // «свой источник»). Отдельный кэшированный счётчик пришлось бы
-        // синхронизировать ещё в `tick` и `close` — лишний источник
-        // рассинхрона, а `n` здесь ограничен самим капом.
+        // One pass: both the unsolicited count and the victim search (global AND
+        // "own source"). A separate cached counter would have to be
+        // synchronised also in `tick` and `close` — one more source of
+        // drift, while `n` here is bounded by the cap itself.
         let mut live = 0usize;
         let mut victim: Option<([u8; LINK_ID_LEN], VictimRank)> = None;
         let mut own_source_victim: Option<([u8; LINK_ID_LEN], VictimRank)> = None;
@@ -473,9 +475,9 @@ impl LinkRegistry {
         if live < MAX_RESPONDER_LINKS {
             return None;
         }
-        // «Свой источник» бьёт глобальную жертву, только если он нашёлся в
-        // ТОМ ЖЕ ярусе — иначе пришлось бы вытеснять Proven ради Unproven-
-        // флуда (или наоборот), что развязывает уже принятый порядок ярусов.
+        // "Own source" beats the global victim only if it was found in
+        // THE SAME tier — otherwise one would have to evict Proven for the sake of Unproven-
+        // flood (or vice versa), which breaks the already accepted tier order.
         match (victim, own_source_victim) {
             (Some((_, vrank)), Some((oid, orank)))
                 if std::mem::discriminant(&orank) == std::mem::discriminant(&vrank) =>
@@ -486,8 +488,8 @@ impl LinkRegistry {
         }
     }
 
-    /// `LINK-COUNT-UNCAPPED`: сколько сейчас непрошеных (responder) сессий.
-    /// Отдельно от [`Self::len`]: под капом ходят только они.
+    /// `LINK-COUNT-UNCAPPED`: how many unsolicited (responder) sessions there are now.
+    /// Separate from [`Self::len`]: only they are subject to the cap.
     pub fn responder_len(&self) -> usize {
         self.sessions
             .values()
@@ -499,15 +501,15 @@ impl LinkRegistry {
         self.sessions.get(link_id)
     }
 
-    /// Достать session key для decrypt'а incoming пакета.
+    /// Get the session key for decrypting an incoming packet.
     pub fn derived_key(&self, link_id: &[u8; 16]) -> Option<Zeroizing<[u8; 64]>> {
         self.sessions.get(link_id).map(|s| s.derived_key.clone())
     }
 
-    /// G7: проставить verified identity (pubkey64) после успешного verify
-    /// LINK_IDENTIFY proof'а. Идемпотентно: повторный identify с тем же
-    /// pubkey64 = no-op; с другим = перезапись (caller должен решать, нужно ли
-    /// логировать смену).
+    /// G7: set the verified identity (pubkey64) after a successful verify of the
+    /// LINK_IDENTIFY proof. Idempotent: a repeated identify with the same
+    /// pubkey64 = no-op; with a different one = overwrite (the caller must decide whether
+    /// to log the change).
     ///
     /// Returns whether the core was bound (`LINK-PQ-UPGRADE` §5.4): `false`
     /// for an unknown Link and for a Link in `Upgrading` or `Upgraded` — a
@@ -616,15 +618,15 @@ impl LinkRegistry {
         })
     }
 
-    /// G7: вытащить verified pubkey64 инициатора по link_id (`None` если не
-    /// идентифицировался ИЛИ link не найден).
+    /// G7: fetch the verified pubkey64 of the initiator by link_id (`None` if it did not
+    /// identify OR the link was not found).
     pub fn verified_identity(&self, link_id: &[u8; 16]) -> Option<[u8; 64]> {
         self.sessions.get(link_id).and_then(|s| s.verified_identity)
     }
 
-    /// RNS-C2-S3b: записать измеренный RTT (сек) для линка. Возвращает `true`
-    /// если сессия найдена. Идемпотентно (последнее значение побеждает —
-    /// LRRTT шлётся однократно после establish, mirror `Link.py:440`).
+    /// RNS-C2-S3b: record the measured RTT (s) for the link. Returns `true`
+    /// if the session is found. Idempotent (the last value wins —
+    /// LRRTT is sent once after establish, mirror `Link.py:440`).
     pub fn note_rtt(&mut self, link_id: &[u8; 16], rtt: f64) -> bool {
         if let Some(s) = self.sessions.get_mut(link_id) {
             s.rtt = Some(rtt);
@@ -634,16 +636,16 @@ impl LinkRegistry {
         }
     }
 
-    /// RNS-C2-S3b: измеренный RTT (сек) линка (`None` если не измерен ИЛИ
-    /// link не найден). Потребляется Resource-ретрансмиссией.
+    /// RNS-C2-S3b: the measured RTT (s) of the link (`None` if not measured OR
+    /// the link is not found). Consumed by Resource retransmission.
     pub fn rtt(&self, link_id: &[u8; 16]) -> Option<f64> {
         self.sessions.get(link_id).and_then(|s| s.rtt)
     }
 
-    /// Отметить что мы получили валидный пакет на этот link (любой context: data, keepalive).
-    /// Обновляет `last_inbound`; `Stale`-сессию возвращает в `Active` (mirror
-    /// `Link.py:983-984` — любой inbound оживляет STALE-link). `Closed` не
-    /// оживляет. Возвращает `true` если сессия найдена.
+    /// Mark that we received a valid packet on this link (any context: data, keepalive).
+    /// Updates `last_inbound`; returns a `Stale` session to `Active` (mirror
+    /// `Link.py:983-984` — any inbound revives a STALE link). `Closed` does not
+    /// revive it. Returns `true` if the session is found.
     pub fn note_inbound(&mut self, link_id: &[u8; 16], at: Instant) -> bool {
         if let Some(s) = self.sessions.get_mut(link_id) {
             s.last_inbound = at;
@@ -670,26 +672,26 @@ impl LinkRegistry {
         }
     }
 
-    /// Отметить что мы отправили keepalive (вызывать после реального send).
+    /// Mark that we sent a keepalive (call after a real send).
     pub fn note_keepalive_sent(&mut self, link_id: &[u8; 16], at: Instant) {
         if let Some(s) = self.sessions.get_mut(link_id) {
             s.last_keepalive_sent = Some(at);
         }
     }
 
-    /// Принудительно закрыть link (явный teardown пользователем / получен LINKCLOSE
-    /// от peer'а). Удаляет из registry, возвращает сессию для финального send.
+    /// Force-close the link (an explicit teardown by the user / a LINKCLOSE received
+    /// from the peer). Removes it from the registry and returns the session for the final send.
     pub fn close(&mut self, link_id: &[u8; 16]) -> Option<LinkSession> {
         self.sessions.remove(link_id)
     }
 
-    /// Один тик watchdog'а. Вызывать каждые `WATCHDOG_MAX_SLEEP`.
+    /// One watchdog tick. Call every `WATCHDOG_MAX_SLEEP`.
     ///
-    /// Логика:
-    /// 1. **Active**, тишина ≥ `STALE_TIME` → `Stale`.
-    /// 2. **Active**, initiator + тишина ≥ `KEEPALIVE` + давно не слали keepalive
+    /// Logic:
+    /// 1. **Active**, silence ≥ `STALE_TIME` → `Stale`.
+    /// 2. **Active**, initiator + silence ≥ `KEEPALIVE` + no keepalive sent for a long time
     ///    → `SendKeepalive`.
-    /// 3. **Stale**, тишина ≥ `STALE_TIME + STALE_GRACE` → `SendTeardown` + remove.
+    /// 3. **Stale**, silence ≥ `STALE_TIME + STALE_GRACE` → `SendTeardown` + remove.
     ///
     /// TASK-233: an initiator awaiting a reply uses
     /// [`LinkSession::waiting_keepalive`] for `KEEPALIVE` and twice it for
@@ -712,8 +714,8 @@ impl LinkRegistry {
 
             match s.state {
                 LinkState::Active => {
-                    // Initiator: actively send keepalive когда долго тихо
-                    // и мы давно не слали свой keepalive.
+                    // Initiator: actively send keepalive when it has been quiet for a long time
+                    // and we have not sent our own keepalive for a long time.
                     if s.role == LinkRole::Initiator && since_inbound >= keepalive {
                         let last_ka = s.last_keepalive_sent.unwrap_or(s.activated_at);
                         if now.saturating_duration_since(last_ka.max(quiet_from)) >= keepalive {
@@ -757,16 +759,16 @@ impl LinkRegistry {
     }
 }
 
-/// Построить KEEPALIVE-пакет: DataPacket(LINK, context=0xFA, payload=`wrap(encrypt([0xFF]))`).
-/// SEC-11: type-enforced 256 — Link session key всегда 64 байта (X25519+HKDF).
-/// Payload запечатан `seal_link` (Link AEAD, anti-downgrade через suite-tag).
-/// `Result` сохранён сурджично для совместимости call-сайтов; ветка `Err`
-/// недостижима по конструкции `&[u8; 64]`.
+/// Build a KEEPALIVE packet: DataPacket(LINK, context=0xFA, payload=`wrap(encrypt([0xFF]))`).
+/// SEC-11: type-enforced 256 — the Link session key is always 64 bytes (X25519+HKDF).
+/// The payload is sealed with `seal_link` (Link AEAD, anti-downgrade via the suite tag).
+/// `Result` is kept for compatibility with the call sites; the `Err` branch
+/// is unreachable by the construction of `&[u8; 64]`.
 pub fn build_keepalive_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
 ) -> Result<DataPacket, min_crypto::TokenError> {
-    // Probe (0xFF) шлёт ТОЛЬКО initiator ⇒ dir=Initiator.
+    // Probe (0xFF) is sent ONLY by the initiator ⇒ dir=Initiator.
     build_keepalive_with(
         link_id,
         derived_key,
@@ -775,14 +777,14 @@ pub fn build_keepalive_packet(
     )
 }
 
-/// Построить keepalive-ОТВЕТ (echo, payload `0xFE`): responder шлёт его
-/// initiator'у на каждый probe `0xFF` — иначе у initiator'а `last_inbound`
-/// не освежается и живой link уходит в STALE. Mirror `Link.py:1149-1153`.
+/// Build a keepalive RESPONSE (echo, payload `0xFE`): the responder sends it
+/// to the initiator for every probe `0xFF` — otherwise the initiator's `last_inbound`
+/// is not refreshed and a live link goes STALE. Mirror `Link.py:1149-1153`.
 pub fn build_keepalive_reply_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
 ) -> Result<DataPacket, min_crypto::TokenError> {
-    // Echo-reply (0xFE) шлёт ТОЛЬКО responder ⇒ dir=Responder.
+    // The echo reply (0xFE) is sent ONLY by the responder ⇒ dir=Responder.
     build_keepalive_with(
         link_id,
         derived_key,
@@ -791,8 +793,8 @@ pub fn build_keepalive_reply_packet(
     )
 }
 
-/// WIRE-CRYPTO-2 S4: keepalive payload через `seal_link` (flags=0, без ratchet).
-/// `dir` = роль отправителя данного payload'а.
+/// WIRE-CRYPTO-2 S4: keepalive payload via `seal_link` (flags=0, no ratchet).
+/// `dir` = the role of the sender of this payload.
 fn build_keepalive_with(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
@@ -803,9 +805,9 @@ fn build_keepalive_with(
     Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_KEEPALIVE))
 }
 
-/// RNS-C2-S3b: построить LRRTT-пакет (initiator → responder, `Link.py:440`).
-/// Payload = msgpack-f64 измеренного handshake-RTT (сек), encrypt'нутый через
-/// `seal_link` (dir=Initiator — LRRTT шлёт ТОЛЬКО initiator), context=0xFE.
+/// RNS-C2-S3b: build an LRRTT packet (initiator → responder, `Link.py:440`).
+/// Payload = msgpack-f64 of the measured handshake RTT (s), encrypted via
+/// `seal_link` (dir=Initiator — only the initiator sends LRRTT), context=0xFE.
 pub fn build_lrrtt_packet(link_id: [u8; 16], derived_key: &[u8; 64], rtt: f64) -> DataPacket {
     let cipher = min_crypto::seal_link(
         derived_key,
@@ -817,16 +819,16 @@ pub fn build_lrrtt_packet(link_id: [u8; 16], derived_key: &[u8; 64], rtt: f64) -
     DataPacket::new_for_link(link_id, cipher, LRRTT_CONTEXT)
 }
 
-/// `PKT-F10d` G1: построить REQUEST-пакет поверх живого Link.
+/// `PKT-F10d` G1: build a REQUEST packet over a live Link.
 ///
 /// Mirror `RNS.Link.request` (`Link.py:489-497`): payload = umsgpack
-/// `[time, path_hash16, data]`, контекст `0x09`. Возвращает `(пакет,
-/// request_id)`; `request_id = truncated_hash(packed)` — тот же хеш, который
-/// посчитает по этим байтам отвечающий, поэтому сверка ответа не требует
-/// договорённостей сверх формата.
+/// `[time, path_hash16, data]`, context `0x09`. Returns `(packet,
+/// `request_id)`; `request_id = truncated_hash(packed)` — the same hash that
+/// the responder computes over these same bytes, so matching the response needs
+/// no agreement beyond the format.
 ///
-/// `dir` — `tx_dir` отправителя: запрос шлёт кто угодно из двух сторон
-/// (клиент — ноде), поэтому роль здесь параметр, а не константа как у
+/// `dir` — the sender's `tx_dir`: either side may send a request
+/// (client → node), so the role is a parameter here, not a constant as in
 /// keepalive-probe.
 pub fn build_request_packet(
     link_id: [u8; 16],
@@ -850,7 +852,7 @@ pub fn build_request_packet(
     )
 }
 
-/// `PKT-F10d` G1: построить RESPONSE-пакет (`Link.py:897-899`, контекст `0x0A`).
+/// `PKT-F10d` G1: build a RESPONSE packet (`Link.py:897-899`, context `0x0A`).
 pub fn build_response_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
@@ -867,23 +869,23 @@ pub fn build_response_packet(
     DataPacket::new_for_link(link_id, cipher, min_packet::request::RESPONSE_CONTEXT)
 }
 
-/// G7 initiator-side helper: построить LINKIDENTIFY-пакет.
+/// G7 initiator-side helper: build a LINKIDENTIFY packet.
 ///
 /// Mirror python-rns `Link.identify()` (`Link.py:459-475`):
 /// ```text
 /// signed_data = link_id ‖ pubkey64
 /// signature   = Ed25519(sign_key, signed_data)
-/// proof_data  = pubkey64 ‖ signature                  // 128 байт plaintext
+/// proof_data  = pubkey64 ‖ signature                  // 128 bytes plaintext
 /// packet      = DataPacket(LINK, context=LINKIDENTIFY=0xFB,
 ///                          payload=wrap(encrypt(proof_data)))
 /// ```
 ///
 /// `me.public_bytes()` = `X25519_pub(32) ‖ Ed25519_pub(32)` (mirror
-/// `Identity.py:730-734`). Подписываем `link_id ‖ pubkey64` Ed25519-ключом
-/// инициатора, and seal it with the Link AEAD (`min_crypto::link::seal_link`).
+/// `Identity.py:730-734`). We sign `link_id ‖ pubkey64` with the Ed25519 key of the
+/// initiator, and seal it with the Link AEAD (`min_crypto::link::seal_link`).
 ///
-/// Receiver вызовет `IdentifyProof::unpack(plaintext).verify(&link_id)` и
-/// при успехе — `note_identified(link_id, pubkey64)`.
+/// The receiver calls `IdentifyProof::unpack(plaintext).verify(&link_id)` and
+/// on success, `note_identified(link_id, pubkey64)`.
 pub fn build_identify_packet(
     link_id: [u8; LINK_ID_LEN],
     derived_key: &[u8; 64],
@@ -899,7 +901,7 @@ pub fn build_identify_packet(
         signature,
     };
     let plain = proof.pack();
-    // IDENTIFY шлёт ТОЛЬКО initiator ⇒ dir=Initiator.
+    // IDENTIFY is sent ONLY by the initiator ⇒ dir=Initiator.
     let cipher = min_crypto::seal_link(
         derived_key,
         &link_id,
@@ -914,18 +916,19 @@ pub fn build_identify_packet(
     ))
 }
 
-/// Построить LINKCLOSE-пакет: DataPacket(LINK, context=0xFC, payload=wrap(encrypt(link_id))).
-/// Receiver unwrap'ит + decrypt'ит и проверит `plaintext == link_id` (proof владения session key).
-/// SEC-11: type-enforced 256 — Link session key всегда 64 байта (X25519+HKDF).
-/// Payload запечатан `seal_link` (Link AEAD).
-/// `Result` сохранён сурджично для совместимости call-сайтов; ветка `Err`
-/// недостижима по конструкции `&[u8; 64]`.
+/// Build a LINKCLOSE packet: DataPacket(LINK, context=0xFC, payload=wrap(encrypt(link_id))).
+/// The receiver unwraps + decrypts and checks `plaintext == link_id`
+/// (proof of session-key ownership).
+/// SEC-11: type-enforced 256 — the Link session key is always 64 bytes (X25519+HKDF).
+/// The payload is sealed with `seal_link` (Link AEAD).
+/// `Result` is kept for compatibility with the call sites; the `Err` branch
+/// is unreachable by the construction of `&[u8; 64]`.
 pub fn build_linkclose_packet(
     link_id: [u8; 16],
     derived_key: &[u8; 64],
     dir: u8,
 ) -> Result<DataPacket, min_crypto::TokenError> {
-    // Закрыть link может любая сторона ⇒ `dir` = tx_dir НАШЕЙ роли (caller).
+    // Either side may close the link ⇒ `dir` = tx_dir of OUR role (the caller).
     let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &link_id);
     Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_LINKCLOSE))
 }
@@ -934,9 +937,9 @@ pub fn build_linkclose_packet(
 mod tests {
     use super::*;
 
-    /// `link_id` из порядкового номера: 16 сессий одной пачки должны быть
-    /// различимы, а порядок байт — предсказуем (ничья капа разводится по
-    /// `link_id`, и тест обязан знать ожидаемого победителя).
+    /// `link_id` from the ordinal: the 16 sessions of one batch must be
+    /// distinguishable, and the byte order predictable (the cap's tie is broken by
+    /// `link_id`, and the test must know the expected winner).
     fn link_id_of(n: u16) -> [u8; LINK_ID_LEN] {
         let mut link_id = [0u8; LINK_ID_LEN];
         link_id[..2].copy_from_slice(&n.to_be_bytes());
@@ -947,8 +950,8 @@ mod tests {
         session_of_source(n, role, last_inbound, None)
     }
 
-    /// `LINK-CAP-PER-SOURCE`: то же самое, но с явным источником — только
-    /// он и отличает флуд-сессии одного источника от другого в тестах.
+    /// `LINK-CAP-PER-SOURCE`: the same, but with an explicit source — only
+    /// it is what tells flood sessions of one source apart from another's in the tests.
     fn session_of_source(
         n: u16,
         role: LinkRole,
@@ -973,8 +976,8 @@ mod tests {
         }
     }
 
-    /// Реестр, забитый responder-сессиями ровно до потолка. `n`-я молчит тем
-    /// дольше, чем меньше `n` (у нулевой `last_inbound == t0`).
+    /// A registry filled with responder sessions exactly to the cap. The `n`-th one is silent
+    /// longer the smaller `n` is (the zeroth has `last_inbound == t0`).
     fn registry_at_cap(t0: Instant) -> LinkRegistry {
         let mut reg = LinkRegistry::new();
         for n in 0..MAX_RESPONDER_LINKS as u16 {
@@ -1203,7 +1206,7 @@ mod tests {
         let t0 = Instant::now();
         let _ = reg.insert(make_session(LinkRole::Initiator, t0));
 
-        // Через KEEPALIVE (360s) тишины → keepalive должен быть отправлен.
+        // After KEEPALIVE (360s) of silence → a keepalive must be sent.
         let t1 = t0 + KEEPALIVE;
         let actions = reg.tick(t1);
         assert_eq!(
@@ -1220,7 +1223,7 @@ mod tests {
         let t0 = Instant::now();
         let _ = reg.insert(make_session(LinkRole::Responder, t0));
 
-        // Через KEEPALIVE — responder НЕ шлёт keepalive (только initiator).
+        // After KEEPALIVE — the responder does NOT send a keepalive (only the initiator).
         let actions = reg.tick(t0 + KEEPALIVE);
         assert!(actions.is_empty());
     }
@@ -1231,12 +1234,12 @@ mod tests {
         let t0 = Instant::now();
         let _ = reg.insert(make_session(LinkRole::Initiator, t0));
 
-        // t0 + 200s — пришёл пакет, reset.
+        // t0 + 200s — a packet arrives, reset.
         let t_msg = t0 + Duration::from_secs(200);
         assert!(reg.note_inbound(&[0xAB; 16], t_msg));
 
-        // t0 + 500s — не было бы keepalive (потому что last_inbound = t0+200,
-        // не t0; 500 - 200 = 300 < 360 = KEEPALIVE).
+        // t0 + 500s — there would be no keepalive (because last_inbound = t0+200,
+        // not t0; 500 - 200 = 300 < 360 = KEEPALIVE).
         let actions = reg.tick(t0 + Duration::from_secs(500));
         assert!(actions.is_empty());
     }
@@ -1247,13 +1250,13 @@ mod tests {
         let t0 = Instant::now();
         let _ = reg.insert(make_session(LinkRole::Initiator, t0));
 
-        // t0 + STALE_TIME (720s) — STALE состояние, но teardown ещё нет.
+        // t0 + STALE_TIME (720s) — STALE state, but no teardown yet.
         let t_stale = t0 + STALE_TIME;
         let actions = reg.tick(t_stale);
-        // Initiator успеет ещё разок попытаться keepalive до stale (because both branches run).
-        // Главное: state стал Stale.
+        // The initiator still gets one more keepalive try before stale (both branches run).
+        // Main point: the state became Stale.
         assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
-        // SendTeardown ещё нет (grace не прошёл).
+        // No SendTeardown yet (grace has not passed).
         assert!(
             !actions
                 .iter()
@@ -1268,11 +1271,11 @@ mod tests {
         let t0 = Instant::now();
         let _ = reg.insert(make_session(LinkRole::Responder, t0));
 
-        // Сначала пройдём через STALE.
+        // First, we go through STALE.
         reg.tick(t0 + STALE_TIME);
         assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
 
-        // Затем через STALE_GRACE → teardown.
+        // Then through STALE_GRACE → teardown.
         let actions = reg.tick(t0 + STALE_TIME + STALE_GRACE);
         let teardowns: Vec<_> = actions
             .iter()
@@ -1282,7 +1285,7 @@ mod tests {
             })
             .collect();
         assert_eq!(teardowns, vec![[0xAB; 16]]);
-        // Сессия удалена.
+        // The session is removed.
         assert!(reg.is_empty());
     }
 
@@ -1292,15 +1295,15 @@ mod tests {
         let t0 = Instant::now();
         let _ = reg.insert(make_session(LinkRole::Responder, t0));
 
-        // Тишина STALE_TIME → Stale.
+        // Silence of STALE_TIME → Stale.
         reg.tick(t0 + STALE_TIME);
         assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
 
-        // Любой inbound до teardown → обратно Active (Link.py:983-984).
+        // Any inbound before teardown → back to Active (Link.py:983-984).
         assert!(reg.note_inbound(&[0xAB; 16], t0 + STALE_TIME + Duration::from_secs(1)));
         assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Active);
 
-        // И teardown по старому таймеру больше не случается.
+        // And the teardown by the old timer no longer happens.
         let actions = reg.tick(t0 + STALE_TIME + STALE_GRACE);
         assert!(actions.is_empty(), "{actions:?}");
     }
@@ -1323,14 +1326,14 @@ mod tests {
         let t0 = Instant::now();
         let _ = reg.insert(make_session(LinkRole::Initiator, t0));
 
-        // t0 + KEEPALIVE → отправляем keepalive
+        // t0 + KEEPALIVE → we send a keepalive
         let t1 = t0 + KEEPALIVE;
         let actions = reg.tick(t1);
         assert_eq!(actions.len(), 1);
         reg.note_keepalive_sent(&[0xAB; 16], t1);
 
-        // t0 + KEEPALIVE + 100s — рано для следующего (last_keepalive_sent = t1,
-        // ещё 360s не прошло).
+        // t0 + KEEPALIVE + 100s — too early for the next one (last_keepalive_sent = t1,
+        // 360s have not yet passed).
         let actions = reg.tick(t1 + Duration::from_secs(100));
         assert!(
             !actions
@@ -1339,13 +1342,13 @@ mod tests {
             "{actions:?}"
         );
 
-        // t0 + 2 * KEEPALIVE — снова пора. Но! к этому времени уже since_inbound = 720s = STALE_TIME,
-        // так что мы попадём в STALE без emit'а keepalive. Проверяем что state стал Stale.
+        // t0 + 2 * KEEPALIVE — time again. But! By now since_inbound = 720s = STALE_TIME,
+        // so we fall into STALE without emitting a keepalive. Check that the state became Stale.
         let _ = reg.tick(t0 + KEEPALIVE * 2);
         assert_eq!(reg.get(&[0xAB; 16]).unwrap().state, LinkState::Stale);
     }
 
-    // --- `LINK-COUNT-UNCAPPED`: потолок непрошеных сессий ---
+    // --- `LINK-COUNT-UNCAPPED`: cap on unsolicited sessions ---
 
     #[test]
     fn responder_sessions_stop_at_the_cap_instead_of_growing_without_bound() {
@@ -1353,8 +1356,8 @@ mod tests {
         let mut reg = registry_at_cap(t0);
         assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
 
-        // Ещё десять LR подряд: каждый вытесняет ровно одну сессию, и размер
-        // реестра не меняется НИ НА ОДНУ. До капа здесь росло линейно.
+        // Ten more LRs in a row: each evicts exactly one session, and the size
+        // of the registry does not change BY ONE. Before the cap it grew linearly here.
         for n in 0..10u16 {
             let evicted = reg.insert(session_of(
                 1000 + n,
@@ -1383,7 +1386,7 @@ mod tests {
             ))
             .expect("реестр полон ⇒ кап сработал");
 
-        // Нулевая молчит дольше всех (last_inbound == t0) — она и уходит.
+        // The zeroth is silent the longest (last_inbound == t0) — it is the one that leaves.
         assert_eq!(evicted.link_id, link_id_of(0));
         assert!(reg.get(&link_id_of(0)).is_none(), "жертва снята с реестра");
         assert!(
@@ -1395,10 +1398,10 @@ mod tests {
 
     #[test]
     fn a_tie_on_silence_is_broken_by_link_id_not_by_hashmap_traversal_order() {
-        // Все сессии с ОДНИМ `last_inbound`: разрешать ничью порядком обхода
-        // `HashMap` нельзя — он недетерминирован (`SIM-FIND-2`), и жертва
-        // менялась бы от прогона к прогону. Пять независимых реестров обязаны
-        // назвать одну и ту же.
+        // All sessions with ONE `last_inbound`: resolving the tie by the iteration order
+        // `HashMap` is not allowed — it is non-deterministic (`SIM-FIND-2`), and the victim
+        // would change from run to run. Five independent registries must
+        // name the same one.
         let victims: Vec<[u8; LINK_ID_LEN]> = (0..5)
             .map(|_| {
                 let t0 = Instant::now();
@@ -1429,21 +1432,21 @@ mod tests {
 
     #[test]
     fn a_session_that_carried_traffic_outlives_a_flood_of_fresher_silent_ones() {
-        // Регрессия на ЛОЖНУЮ посылку первой редакции: жертву выбирали по
-        // `min last_inbound`, а во время флуда сессии атакующего — самые
-        // СВЕЖИЕ, и вылетал ровно легитимный пир. Здесь легитимная сессия
-        // старая (last_inbound давно), но подтверждённая: по ней приходил
-        // трафик. Флуд-сессии моложе её на часы — и уходить обязаны они.
+        // Regression for the FALSE premise of the first revision: the victim was chosen by
+        // `min last_inbound`, but during a flood the attacker's sessions are the
+        // FRESHEST, and exactly the legitimate peer was evicted. Here the legitimate session
+        // is old (last_inbound long ago), but confirmed: traffic had arrived on it
+        // Flood sessions are hours younger than it — and they must be the ones that leave.
         let t0 = Instant::now();
         let mut reg = LinkRegistry::new();
 
-        // Легитимная: установлена в t0, входящий пришёл на секунду позже
-        // (LRRTT инициатора) ⇒ last_inbound != activated_at.
+        // Legitimate: established at t0, the incoming packet came a second later
+        // (the initiator's LRRTT) ⇒ last_inbound != activated_at.
         let mut proven = session_of(1, LinkRole::Responder, t0);
         proven.last_inbound = t0 + Duration::from_secs(1);
         let _ = reg.insert(proven);
 
-        // Потолок добираем «тихими» сессиями, каждая СВЕЖЕЕ легитимной.
+        // We fill up the cap with "quiet" sessions, each FRESHER than the legitimate one.
         let flood_base = t0 + Duration::from_secs(3600);
         for n in 2..=MAX_RESPONDER_LINKS as u16 {
             let _ = reg.insert(session_of(
@@ -1462,7 +1465,7 @@ mod tests {
             ))
             .expect("реестр полон ⇒ кап сработал");
 
-        // Ушла самая старая НЕПОДТВЕРЖДЁННАЯ (n=2), а не самая молчащая (n=1).
+        // The oldest UNCONFIRMED one left (n=2), not the most silent (n=1).
         assert_eq!(evicted.link_id, link_id_of(2));
         assert!(
             reg.get(&link_id_of(1)).is_some(),
@@ -1472,19 +1475,19 @@ mod tests {
 
     #[test]
     fn with_every_session_proven_the_victim_is_the_latest_established_one() {
-        // Вторая ветка политики: неподтверждённых нет — жертва выбирается по
-        // МОМЕНТУ УСТАНОВКИ, а не по молчанию.
+        // Second policy branch: there are no unconfirmed ones — the victim is chosen by
+        // the MOMENT OF ESTABLISHMENT, not by silence.
         //
-        // Сцена разводит две оси НАВСТРЕЧУ друг другу, иначе тест зеленел бы
-        // при обеих политиках: `n`-я установлена тем позже, чем больше `n`,
-        // а молчит тем дольше, чем `n` МЕНЬШЕ. Прежний порядок («самая
-        // молчащая») назвал бы жертвой `n=0`, нынешний — `n=MAX-1`.
+        // The scene separates the two axes in OPPOSITE directions, otherwise the test would pass
+        // under both policies: the `n`-th is established the later, the larger `n` is,
+        // and is silent the longer, the SMALLER `n` is. The previous order ("the most
+        // silent") would have named `n=0` as the victim, the current one `n=MAX-1`.
         let t0 = Instant::now();
         let mut reg = LinkRegistry::new();
         for n in 0..MAX_RESPONDER_LINKS as u16 {
             let activated = t0 + Duration::from_secs(n as u64);
             let mut s = session_of(n, LinkRole::Responder, activated);
-            // Каждая что-то приняла ⇒ подтверждена.
+            // Each one received something ⇒ confirmed.
             s.last_inbound = activated + Duration::from_secs(1 + n as u64);
             let _ = reg.insert(s);
         }
@@ -1510,27 +1513,27 @@ mod tests {
 
     #[test]
     fn one_extra_packet_per_session_no_longer_picks_the_victim() {
-        // `RESPONDER-EVICTION-PROOF-IS-ONE-PACKET`: сцена из разбора строки.
-        // Порядок вытеснения управлялся снаружи — атакующий помечал свои
-        // сессии «подтверждёнными» ОДНИМ лишним пакетом на сессию, после чего
-        // второй ярус ранжировал по молчанию, и самой молчащей оказывалась
-        // легитимная сессия, молчащая между keepalive'ами до 360 с.
+        // `RESPONDER-EVICTION-PROOF-IS-ONE-PACKET`: the scene from the analysis above.
+        // The eviction order was driven from outside — the attacker marked its own
+        // sessions as "confirmed" with ONE extra packet per session, after which
+        // the second tier ranked by silence, and the most silent one turned out to be
+        // the legitimate session, silent between keepalives for up to 360 s.
         //
-        // Различитель прямой: обе руки отличаются РОВНО тем, послал ли флуд
-        // по одному пакету. Молчащая рука — соседний тест
+        // The direct discriminator: the two arms differ EXACTLY by whether the flood sent
+        // one packet each. The silent arm is in the neighbouring test
         // `a_session_that_carried_traffic_outlives_a_flood_of_fresher_silent_ones`.
         let t0 = Instant::now();
         let mut reg = LinkRegistry::new();
 
-        // Легитимная: установлена в t0, LRRTT инициатора пришёл через
-        // секунду ⇒ подтверждена, дальше молчит.
+        // Legitimate: established at t0, the initiator's LRRTT arrived after
+        // one second ⇒ confirmed, then silent.
         let mut legit = session_of(1, LinkRole::Responder, t0);
         legit.last_inbound = t0 + Duration::from_secs(1);
         let _ = reg.insert(legit);
 
-        // Флуд часом позже: каждая сессия шлёт РОВНО ОДИН пакет сразу после
-        // handshake'а — ключ сессии у атакующего свой, `note_inbound`
-        // достижим штатно.
+        // The flood an hour later: each session sends EXACTLY ONE packet right after
+        // the handshake — the attacker has its own session key, so `note_inbound`
+        // is reachable normally.
         let flood_base = t0 + Duration::from_secs(3600);
         for n in 2..=MAX_RESPONDER_LINKS as u16 {
             let activated = flood_base + Duration::from_millis(n as u64);
@@ -1562,22 +1565,22 @@ mod tests {
 
     #[test]
     fn a_flood_from_one_source_evicts_its_own_sessions_not_a_quiet_stranger() {
-        // `LINK-CAP-PER-SOURCE`: контрфакт на «резерв слотов». Без source-aware
-        // предпочтения глобальная жертва в Unproven-ярусе — самая старая
-        // неподтверждённая сессия ВООБЩЕ, и легитимный молчащий пир (B),
-        // установившийся раньше флуда, вылетал бы первым, хотя ничего не
-        // натворил. С предпочтением источник A вытесняет СВОИ ЖЕ более старые
-        // неподтверждённые сессии, пока они у него есть.
+        // `LINK-CAP-PER-SOURCE`: a counterfactual for "slot reservation". Without source-aware
+        // preference, the global victim in the Unproven tier is the oldest
+        // unconfirmed session AT ALL, and the legitimate silent peer (B),
+        // established before the flood, would be evicted first, although it had done nothing
+        // wrong. With the preference, source A evicts its OWN older
+        // unconfirmed sessions, while it has them.
         let addr_a = TransportAddr::Tcp("10.0.0.1:4242".parse().unwrap());
         let addr_b = TransportAddr::Tcp("10.0.0.2:4242".parse().unwrap());
         let t0 = Instant::now();
         let mut reg = LinkRegistry::new();
 
-        // B: единственная сессия легитимного, другого источника — самая
-        // старая неподтверждённая в таблице (last_inbound == activated_at).
+        // B: the single session of the legitimate, other source — the oldest
+        // unconfirmed one in the table (last_inbound == activated_at).
         let _ = reg.insert(session_of_source(1, LinkRole::Responder, t0, Some(addr_b)));
 
-        // Флуд с A: все Unproven, все моложе B, добираем до потолка минус 1.
+        // Flood from A: all Unproven, all younger than B; fill up to the cap minus 1.
         let flood_base = t0 + Duration::from_secs(3600);
         for n in 2..=MAX_RESPONDER_LINKS as u16 {
             let activated = flood_base + Duration::from_secs(n as u64);
@@ -1590,7 +1593,7 @@ mod tests {
         }
         assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
 
-        // Реестр полон ⇒ ещё одна сессия того же A вытесняет.
+        // The registry is full ⇒ another session of the same A evicts.
         let evicted = reg
             .insert(session_of_source(
                 9999,
@@ -1615,7 +1618,7 @@ mod tests {
     fn our_own_initiator_links_are_never_evicted_by_a_stranger_link_request() {
         let t0 = Instant::now();
         let mut reg = LinkRegistry::new();
-        // Три НАШИХ исходящих Link'а, молчащих дольше всех в реестре.
+        // Three of OUR outgoing Links, silent longer than all others in the registry.
         for n in 0..3u16 {
             let _ = reg.insert(session_of(n, LinkRole::Initiator, t0));
         }
@@ -1635,8 +1638,8 @@ mod tests {
             ))
             .expect("непрошеных ровно потолок ⇒ кап сработал");
 
-        // Жертва — responder, ХОТЯ наши initiator'ы молчат дольше: иначе
-        // чужой флуд выдавливал бы наши собственные сессии.
+        // The victim is a responder, ALTHOUGH our initiators are silent longer: otherwise
+        // a foreign flood would squeeze out our own sessions.
         assert_eq!(evicted.role, LinkRole::Responder);
         for n in 0..3u16 {
             assert!(
@@ -1655,8 +1658,8 @@ mod tests {
 
         let evicted = reg.insert(session_of(9999, LinkRole::Initiator, t0));
 
-        // Потолок считает ТОЛЬКО непрошеные сессии — наш исходящий Link
-        // проходит поверх него и никого не трогает.
+        // The cap counts ONLY unsolicited sessions — our outgoing Link
+        // goes over it and touches no one.
         assert!(evicted.is_none());
         assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
         assert_eq!(reg.len(), MAX_RESPONDER_LINKS + 1);
@@ -1667,8 +1670,8 @@ mod tests {
         let t0 = Instant::now();
         let mut reg = registry_at_cap(t0);
 
-        // Идемпотентный дубль LR (`SIM-FIND-4`) числа сессий не растит —
-        // вытеснять не за что.
+        // An idempotent duplicate LR (`SIM-FIND-4`) does not grow the session count —
+        // there is nothing to evict.
         let evicted = reg.insert(session_of(
             5,
             LinkRole::Responder,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Resource↔Link coupling (R4a). Per-Link Resource-сессии +
-//! context-router. Зеркало sans-io: работает на УЖЕ расшифрованном
-//! plaintext (caller сделал `token.decrypt`, как `handlers.rs`),
-//! отдаёт пакеты-к-отправке (caller Token-шифрует в DataPacket).
+//! Resource↔Link coupling (R4a). Per-Link Resource sessions +
+//! context-router. A mirror of the sans-io core: it works on an ALREADY decrypted
+//! plaintext (the caller did `token.decrypt`, as `handlers.rs` does),
+//! and returns packets to send (the caller Token-encrypts them into a DataPacket).
 //!
 //! **Deliberate deviation from RNS:** an RNS Resource encrypts its own
 //! stream and does not let the Link encrypt the parts again. Min seals
@@ -13,9 +13,9 @@
 //! stream, so repeated chunks do not collide on `map_hash`, and keeps a
 //! part that ever misses `outer_seal` from reaching the air in clear.
 //!
-//! Resource sans-io ядро (R0–R3) + Link-initiator (R4a-pre) уже
-//! verified; здесь — склейка + демультиплексирование нескольких
-//! одновременных Resource по resource-hash (advisor-инвариант).
+//! The Resource sans-io core (R0–R3) and the Link-initiator (R4a-pre) are already
+//! verified; here is the glue and demultiplexing of several
+//! simultaneous Resources by resource-hash (an advisor invariant).
 
 use min_packet::resource::{
     unpack_resource_hmu, unpack_resource_req, ResourceAdvertisement, RESOURCE_ADV_CONTEXT,
@@ -29,61 +29,61 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
-/// Пакет к отправке: `(context_byte, plaintext_payload)`. Caller
-/// Token-шифрует payload и шлёт `DataPacket::new_for_link`.
+/// A packet to send: `(context_byte, plaintext_payload)`. The caller
+/// Token-encrypts the payload and sends `DataPacket::new_for_link`.
 pub type OutPacket = (u8, Vec<u8>);
 
-/// `RES-INCOMING-UNCAPPED`: сколько входящих Resource'ов Link принимает
-/// ОДНОВРЕМЕННО.
+/// `RES-INCOMING-UNCAPPED`: how many incoming Resources a Link accepts
+/// AT THE SAME TIME.
 ///
-/// Число не выбрано, а взято с того конца провода, где одновременность
-/// порождается. Единственная сцена, где её много, — синк почты: клиент
-/// запрашивает следующую страницу по ответу на `want`, НЕ дожидаясь тел
-/// (сопоставить входящий Resource со страницей нечем — `transient_id` в нём
-/// не написан), поэтому в худшем случае на Link'е живёт
-/// `(1 + MAX_SYNC_ROUNDS) × MAX_SYNC_IDS` передач. Это число уже выведено и
-/// объяснено у [`crate::propagation_sync::MAX_SYNC_ROUNDS`]; берём его
-/// оттуда, а не переписываем сюда литералом.
+/// The number is not chosen, it is taken from the end of the wire where concurrency
+/// is generated. The only scene where there is much of it is mail sync: the client
+/// requests the next page in reply to `want`, WITHOUT waiting for the bodies
+/// (there is nothing to match an incoming Resource to its page with — `transient_id` is not
+/// written in it), so in the worst case the Link carries
+/// `(1 + MAX_SYNC_ROUNDS) × MAX_SYNC_IDS` transfers. This number is already derived and
+/// explained at [`crate::propagation_sync::MAX_SYNC_ROUNDS`]; we take it
+/// from there, rather than rewriting it here as a literal.
 ///
-/// Меньше — сломало бы синк почты; больше — не нужно ни одной честной сцене.
+/// Fewer would break mail sync; more is not needed by any honest scene.
 pub const MAX_INCOMING_RESOURCES: usize =
     (1 + crate::propagation_sync::MAX_SYNC_ROUNDS as usize) * crate::propagation_sync::MAX_SYNC_IDS;
 
-/// `RES-INCOMING-UNCAPPED`: потолок суммарно ОБЪЯВЛЕННЫХ байт одновременных
-/// входящих Resource'ов Link'а.
+/// `RES-INCOMING-UNCAPPED`: a cap on the total DECLARED bytes of concurrent
+/// incoming Resources of a Link.
 ///
-/// Без него потолок на число не закрывает исчерпание: 144 приёмника по
-/// `MAX_TRANSFER_SIZE` — это 144 МиБ на один Link, то есть «кап есть, а
-/// исчерпание осталось». Два потолка закрывают РАЗНЫЕ нападения и порознь не
-/// заменяют друг друга: на число — поток крошечных объявлений (бюджет их не
-/// замечает), на байты — десяток огромных (число их не замечает).
+/// Without it, the count cap does not close exhaustion: 144 receivers at
+/// `MAX_TRANSFER_SIZE` is 144 MiB per Link, that is, "the cap exists, yet
+/// exhaustion remains". Two caps close DIFFERENT attacks and do not replace each other
+/// alone: against the count, a stream of tiny announces (the byte budget does not
+/// notice them); against bytes, a dozen huge ones (the count does not notice them).
 ///
-/// Величина — вдвое от `config::DEFAULT_MAX_QUEUE_BYTES_PER_DEST` = 4 МиБ:
-/// столько почты отдающая сторона вообще хранит на одного получателя, то есть
-/// столько синк и способен привезти за сессию. Удвоение — на то, чтобы
-/// обычная передача того же Link'а (вложение, PQ-бандл) не соревновалась с
-/// синком за бюджет.
+/// The value is twice `config::DEFAULT_MAX_QUEUE_BYTES_PER_DEST` = 4 MiB:
+/// that is how much mail the giving side stores per recipient at all, that is,
+/// how much sync can bring in one session. The doubling is so that
+/// an ordinary transfer over the same Link (an attachment, a PQ bundle) does not compete with
+/// the sync for the budget.
 pub const MAX_INCOMING_BYTES: usize = 2 * 4 * 1024 * 1024;
 
-/// `LINK-BUDGET-PRODUCT`: во что обходится РАЗМЕТКА объявленных байт.
+/// `LINK-BUDGET-PRODUCT`: what the MARKUP of declared bytes costs.
 ///
-/// `ResourceReceiver::accept` выделяет `vec![None; total_parts]` дважды —
-/// под части (`Option<Vec<u8>>`) и под hashmap (`Option<[u8;4]>`) — то есть
-/// платит за объявление ДО единого байта тела. Замер
-/// `min-node/tests/link_markup_budget.rs` на боевом `SDU`: **31.2 Б на
-/// часть**, 619.5 КиБ на полный бюджет Link'а.
+/// `ResourceReceiver::accept` allocates `vec![None; total_parts]` twice —
+/// for the parts (`Option<Vec<u8>>`) and for the hashmap (`Option<[u8;4]>`) — that is,
+/// it pays for the declaration BEFORE a single byte of the body. Measurement
+/// `min-node/tests/link_markup_budget.rs` on the real `SDU`: **31.2 B per
+/// part**, 619.5 KiB for the full Link budget.
 ///
-/// `sdu` берётся параметром, а не константой, намеренно: связь «разметка —
-/// линейная функция объявленных байт» держится только при фиксированном SDU,
-/// и при интеропе с чужим MTU порвётся. Параметр делает это видимым.
+/// `sdu` is taken as a parameter, not a constant, deliberately: the link "markup —
+/// a linear function of declared bytes" holds only for a fixed SDU,
+/// and it breaks with interop on a foreign MTU. The parameter makes this visible.
 ///
-/// ⚠️ **Это НИЖНЯЯ граница, и промах в опасную сторону.** Формула считает
-/// только два вектора и не видит ни самой структуры `ResourceReceiver`, ни
-/// её `hash`/`random_hash`. Сверка с аллокатором
-/// (`tests/link_markup_budget.rs`, рука «формула против аллокатора»): **99.6%**
-/// от факта на крупных объявлениях и **92.6%** на мелких, то есть занижение
-/// до 7.4%. Бюджет поверх неё считает нападение дешевле, чем оно есть;
-/// сверка держит расхождение в полосе ±15% и покраснеет, если оно уедет.
+/// ⚠️ **This is a LOWER bound, and a miss on the dangerous side.** The formula counts
+/// only two vectors and sees neither the `ResourceReceiver` structure itself, nor
+/// its `hash`/`random_hash`. The check against the allocator
+/// (`tests/link_markup_budget.rs`, arm "formula versus allocator"): **99.6%**
+/// of the fact on large announces and **92.6%** on small ones, that is, an underestimate
+/// of up to 7.4%. A budget on top of it counts the attack as cheaper than it is;
+/// the check keeps the divergence within a ±15% band and turns red if it drifts out.
 pub fn markup_bytes_for(declared_bytes: usize, sdu: usize) -> usize {
     if sdu == 0 {
         return 0;
@@ -92,116 +92,116 @@ pub fn markup_bytes_for(declared_bytes: usize, sdu: usize) -> usize {
     parts * (PART_SLOT_BYTES + MAPHASH_SLOT_BYTES)
 }
 
-/// `Option<Vec<u8>>` — ниша указателя, поэтому размер равен `Vec`.
+/// `Option<Vec<u8>>` — a pointer niche, so its size equals `Vec`.
 const PART_SLOT_BYTES: usize = std::mem::size_of::<Option<Vec<u8>>>();
-/// `Option<[u8; MAPHASH_LEN]>` — ниши нет, выравнивание 1, отсюда +1 байт.
+/// `Option<[u8; MAPHASH_LEN]>` — no niche, alignment 1, hence +1 byte.
 const MAPHASH_SLOT_BYTES: usize = std::mem::size_of::<Option<[u8; 4]>>();
 
-/// Завершённый входящий Resource: `(original_hash, data)`.
+/// A completed incoming Resource: `(original_hash, data)`.
 pub type CompletedResource = (Vec<u8>, Vec<u8>);
 
-/// Результат маршрутизации одного входящего RESOURCE-пакета.
+/// The result of routing one incoming RESOURCE packet.
 #[derive(Debug, Default)]
 pub struct RouterOut {
-    /// Пакеты к отправке (parts/HMU/REQ/PRF) в порядке.
+    /// Packets to send (parts/HMU/REQ/PRF), in order.
     pub sends: Vec<OutPacket>,
-    /// Если входящий Resource собран — `(resource_hash, payload)`.
+    /// If an incoming Resource is assembled — `(resource_hash, payload)`.
     pub completed: Option<CompletedResource>,
-    /// Исходящий Resource подтверждён proof'ом (resource_hash).
+    /// An outgoing Resource confirmed by a proof (resource_hash).
     pub delivered: Option<Vec<u8>>,
-    /// PKT-F8: получатель отверг наш исходящий Resource (`RESOURCE_RCL`) —
-    /// его приём сдался по retry-timeout. Зеркало `Resource._rejected()`
-    /// (`Resource.py:1106-1117`), который в RNS немедленно зовёт callback
-    /// приложения. Отдельно от `delivered`: это провал, а не доставка.
+    /// PKT-F8: the receiver rejected our outgoing Resource (`RESOURCE_RCL`) —
+    /// its reception gave up on the retry-timeout. A mirror of `Resource._rejected()`
+    /// (`Resource.py:1106-1117`), which in RNS immediately calls the application
+    /// callback. Separate from `delivered`: this is a failure, not a delivery.
     pub rejected: Option<Vec<u8>>,
-    /// MSGR-ATTACH-progress: текущий прогресс sender'а (rhash, [0.0..1.0])
-    /// если данная маршрутизация продвинула отправку. None — прогресс
-    /// не изменился (ничего не posted).
+    /// MSGR-ATTACH-progress: the sender's current progress (rhash, [0.0..1.0])
+    /// if this routing advanced the send. None — progress
+    /// did not change (nothing posted).
     pub outgoing_progress: Option<(Vec<u8>, f32)>,
-    /// PKT-F1: на входящий part ответили ПОВТОРНЫМ `RESOURCE_PRF` из
-    /// TIME_WAIT-следа — то есть механизм починки одноразового proof'а реально
-    /// сработал (а не просто был включён). Метрика, не действие.
+    /// PKT-F1: an incoming part was answered with a REPEATED `RESOURCE_PRF` from
+    /// a TIME_WAIT trace — that is, the mechanism repairing a one-shot proof really
+    /// fired (not merely enabled). A metric, not an action.
     pub proof_echo: bool,
-    /// MSGR-ATTACH-progress-rx: текущий прогресс receiver'а (rhash, [0.0..1.0])
-    /// если данный пакет продвинул приём. None — ничего не продвинулось
-    /// (чужой part / уже Complete / corrupt). Ключ = rhash, потому что
-    /// у receiver'а нет send_id (его присвоил отправитель); UI рисует
-    /// placeholder per-rhash и удаляет на LxmfReceived completion.
+    /// MSGR-ATTACH-progress-rx: the receiver's current progress (rhash, [0.0..1.0])
+    /// if this packet advanced reception. None — nothing advanced
+    /// (a foreign part / already Complete / corrupt). The key is rhash, because
+    /// the receiver has no send_id (the sender assigned it); the UI draws
+    /// a placeholder per-rhash and removes it on LxmfReceived completion.
     pub incoming_progress: Option<(Vec<u8>, f32)>,
-    /// `PKT-F20`: REQ, порождённые ХОДОМ ПРИЁМА — окно закрылось
-    /// (`PartOutcome::NeedRequest`) либо пришёл HMU-continuation. Пара к
-    /// [`ResourceTick::timeout_requests`], который считает REQ по молчанию.
+    /// `PKT-F20`: REQs generated by the RECEPTION PROCESS — the window closed
+    /// (`PartOutcome::NeedRequest`) or an HMU continuation arrived. A pair to
+    /// [`ResourceTick::timeout_requests`], which counts REQs on silence.
     ///
-    /// Зачем разделять. На проводе оба — один и тот же `RESOURCE_REQ` (0x03),
-    /// и `PktCtx::ResourceReq` в min-sim их складывает. Но означают они
-    /// противоположное: оконный REQ = передача идёт, таймаутный = она
-    /// простояла целое окно `part_rtx_timeout`. Без различителя «дорого,
-    /// потому что много ретрансмитов» неотличимо от «дорого, потому что
-    /// простаиваем», а лечения у них разные.
+    /// Why separate them. On the wire both are the same `RESOURCE_REQ` (0x03),
+    /// and `PktCtx::ResourceReq` in min-sim adds them together. But they mean
+    /// the opposite: a window REQ = the transfer is going, a timeout one = it
+    /// stood idle for a whole `part_rtx_timeout` window. Without a discriminator, "expensive,
+    /// because there are many retransmits" is indistinguishable from "expensive, because
+    /// we are idle", and their cures differ.
     pub window_requests: u64,
-    /// `RES-INCOMING-UNCAPPED`: отказы принять входящий Resource, РАЗЛОЖЕННЫЕ
-    /// по причинам. Одним счётчиком они неразличимы, а лечатся разным:
-    /// «объявление больше потолка» — чужой или битый отправитель, «мест нет» —
-    /// поток объявлений, «бюджет исчерпан» — поток крупных объявлений.
+    /// `RES-INCOMING-UNCAPPED`: refusals to accept an incoming Resource, BROKEN DOWN
+    /// by cause. A single counter cannot tell them apart, yet they are cured differently:
+    /// "announce above the cap" — a foreign or broken sender; "no room" —
+    /// a stream of announces; "budget exhausted" — a stream of large announces.
     ///
-    /// Разложение здесь не роскошь: до этой правки отказ `accept` вообще
-    /// проглатывался молча (`let Ok(rx) = … else { return }`), то есть уже
-    /// стоявший потолок на `total_parts` не был виден ни одному прогону.
+    /// The breakdown here is not a luxury: before this change a refusal by `accept` was swallowed
+    /// silently (`let Ok(rx) = … else { return }`), that is, the already-existing
+    /// cap on `total_parts` was visible to no run.
     pub refused_oversize: u64,
     pub refused_sessions: u64,
     pub refused_bytes: u64,
-    /// `LINK-BUDGET-PRODUCT`: входящие Resource'ы, ДОШЕДШИЕ до `accept`.
+    /// `LINK-BUDGET-PRODUCT`: incoming Resources that REACHED `accept`.
     ///
-    /// Пара к трём `refused_*` и без неё они неполны: ноль отказов значит
-    /// «потолок не сработал» и «до потолка никто не дошёл» одновременно, а
-    /// это разные состояния. Замер `link_markup_budget.rs` говорит, во что
-    /// обходится состояние; этот счётчик — сколько раз до него дошли.
+    /// A pair to the three `refused_*`, and they are incomplete without it: zero refusals means
+    /// "the cap did not fire" and "nobody reached the cap" at once, while
+    /// these are different states. `link_markup_budget.rs` measures what the
+    /// state costs; this counter — how many times it was reached.
     pub accepted: u64,
-    /// `INBOUND-MTU-UNENFORCED`: part'ы, отвергнутые по длине.
+    /// `INBOUND-MTU-UNENFORCED`: parts rejected by length.
     ///
-    /// Счётчик, а не молчаливый дроп, ровно по уроку
-    /// `RELAY-DOES-NOT-CHECK-MTU`: там дословно применённое «ронять по
-    /// потолку» убило групповую доставку, и цену этого показал только лог.
-    /// Здесь потолок не про MTU (кадр законно бывает 64 КиБ — preauth-
-    /// фрагменты, сам Resource), а про инвариант самого протокола Resource:
-    /// нарезка считалась от `sdu`, значит part длиннее `sdu` невалиден
-    /// независимо от того, каким кадром он приехал.
+    /// A counter, not a silent drop, exactly by the lesson of
+    /// `RELAY-DOES-NOT-CHECK-MTU`: there the verbatim "drop on the
+    /// ceiling" killed group delivery, and only the log showed the cost of it.
+    /// Here the ceiling is not about MTU (a frame is legitimately 64 KiB — preauth-
+    /// fragments, the Resource itself), but about the invariant of the Resource protocol:
+    /// slicing is computed from `sdu`, so a part longer than `sdu` is invalid
+    /// regardless of which frame it arrived in.
     pub refused_part_len: u64,
 }
 
-/// Per-Link Resource-состояние. `outgoing`/`incoming` keyed by
-/// resource-hash (32B) — демультиплексор нескольких одновременных
-/// Resource поверх одного Link (advisor-инвариант).
+/// Per-Link Resource state. `outgoing`/`incoming` keyed by
+/// resource-hash (32 B) — a demultiplexer of several simultaneous
+/// Resources over one Link (an advisor invariant).
 pub struct ResourceLinkState {
     /// SEC-4: long-lived copy of session key — zeroize-on-drop.
     derived_key: Zeroizing<[u8; 64]>,
     outgoing: HashMap<Vec<u8>, ResourceSender>,
     incoming: HashMap<Vec<u8>, ResourceReceiver>,
-    /// PKT-F1: следы уже собранных входящих Resource'ов (TIME_WAIT). Ключ тот
-    /// же resource-hash, что у `incoming`, — приёмник ПЕРЕЕЗЖАЕТ сюда при
-    /// сборке, поэтому одновременно в двух картах не живёт.
+    /// PKT-F1: traces of already-assembled incoming Resources (TIME_WAIT). The key is the
+    /// same resource-hash as `incoming`; the receiver MOVES here on
+    /// assembly, so it never lives in both maps at once.
     echoes: HashMap<Vec<u8>, ProofEcho>,
-    /// PKT-F1: потолок стуков отправителя (`0` — механизм выключен целиком:
-    /// ни стуков, ни TIME_WAIT-следов). Драйвер обновляет из конфига узла,
-    /// как и `rtt`.
+    /// PKT-F1: the sender's knock cap (`0` — the mechanism is fully off:
+    /// no knocks and no TIME_WAIT traces). The driver updates it from the node config,
+    /// as with `rtt`.
     proof_knocks: u32,
-    /// RNS-C2-S3b: измеренный link-RTT (сек), если известен (LRRTT). Применяется
-    /// к part-rtx-таймауту КАЖДОГО нового sender/receiver. `None` → консервативный
-    /// ASSUMED_RTT-default (нулевая регрессия для линков без RTT).
+    /// RNS-C2-S3b: measured link RTT (s), if known (LRRTT). It applies
+    /// to the part-rtx timeout of EVERY new sender/receiver. `None` → the conservative
+    /// ASSUMED_RTT default (zero regression for links without RTT).
     rtt: Option<f64>,
-    /// `RES-WARM-WINDOW`: окно, которым закончился ПОСЛЕДНИЙ входящий Resource
-    /// этого Link'а (`Link.last_resource_window`, `Link.py:1284`). Новый
-    /// приёмник стартует с него вместо холодного `WINDOW = 4`.
+    /// `RES-WARM-WINDOW`: the window on which the LAST incoming Resource of
+    /// this Link ended (`Link.last_resource_window`, `Link.py:1284`). The new
+    /// receiver starts from it instead of the cold `WINDOW = 4`.
     ///
-    /// Только входящие — как у RNS: окно приёмника наблюдаемо только на
-    /// приёме, у отправителя его нет. И только `window`, не `window_max`:
-    /// потолок заново зарабатывается тирингом, иначе один быстрый ресурс
-    /// навсегда снимал бы предохранитель с последующих.
+    /// Incoming only — as in RNS: the receiver's window is observable only on
+    /// reception; the sender does not have it. And only `window`, not `window_max`:
+    /// the ceiling is earned again by tiering, otherwise one fast resource
+    /// would forever remove the safety catch from the subsequent ones.
     last_incoming_window: Option<usize>,
 }
 
 impl ResourceLinkState {
-    /// Новое состояние поверх установленного Link session key.
+    /// New state on top of the established Link session key.
     pub fn new(derived_key: impl Into<Zeroizing<[u8; 64]>>) -> Self {
         Self {
             derived_key: derived_key.into(),
@@ -214,33 +214,33 @@ impl ResourceLinkState {
         }
     }
 
-    /// PKT-F1: потолок стуков по proof'у (см. [`Self::proof_knocks`]).
-    /// `0` выключает механизм целиком — это и есть контрфакт-рука замера.
+    /// PKT-F1: the knock cap for the proof (see [`Self::proof_knocks`]).
+    /// `0` switches the mechanism off entirely — this is the counterfactual arm of the measurement.
     pub fn set_proof_knocks(&mut self, knocks: u32) {
         self.proof_knocks = knocks;
     }
 
-    /// RNS-C2-S3b: обновить измеренный link-RTT (драйвер зовёт из
-    /// `link_registry.rtt(link_id)`). Влияет на таймауты ВНОВЬ создаваемых
-    /// sender/receiver (уже идущие transfer'ы держат свой таймаут).
+    /// RNS-C2-S3b: update the measured link RTT (the driver calls from
+    /// `link_registry.rtt(link_id)`). It affects the timeouts of NEWLY created
+    /// sender/receiver (transfers already in flight keep their own timeout).
     pub fn set_rtt(&mut self, rtt: Option<f64>) {
         self.rtt = rtt;
     }
 
-    /// Начать отправку `data` как Resource. Возвращает
-    /// `(resource_hash, RESOURCE_ADV payload)` — caller Token-шифрует
-    /// и шлёт `context=RESOURCE_ADV`. `random`-провайдер = caller
-    /// (min_identity RNG в проде; детерминизм в тестах). Collision →
-    /// caller повторяет с новым `resource_random` (retry≤2, advisor).
+    /// Start sending `data` as a Resource. Returns
+    /// `(resource_hash, RESOURCE_ADV payload)` — the caller Token-encrypts
+    /// and sends `context=RESOURCE_ADV`. The `random` provider = the caller
+    /// (min_identity RNG in production; determinism in tests). Collision →
+    /// the caller retries with a new `resource_random` (retry≤2, advisor).
     pub fn start_send(
         &mut self,
         data: &[u8],
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<(Vec<u8>, OutPacket), String> {
-        // P2 (roadmap §4.3): условное bz2 по RNS-семантике (жмём только
-        // если выгодно). Byte-compatible — приёмник уже декомпрессит по
-        // флагу `c`; hash считается над сырым `data` на обеих сторонах.
+        // P2 (roadmap §4.3): conditional bz2 by RNS semantics (we compress only
+        // if it pays off). Byte-compatible — the receiver already decompresses by
+        // the `c` flag; the hash is computed over the raw `data` on both sides.
         let (stream, compressed) = min_resource::compress::auto_compress(data);
         self.start_send_stream(data, &stream, compressed, prefix_random, resource_random)
     }
@@ -271,8 +271,8 @@ impl ResourceLinkState {
         // computes from the same `data` and `resource_random` inside `new`.
         let stream_nonce = min_resource::hash::resource_hash(data, resource_random);
         let (mut sender, adv) = ResourceSender::new(
-            data,   // original (для resource_hash — над сырым)
-            stream, // payload_stream: bz2 либо raw
+            data,   // original (for resource_hash — over the raw)
+            stream, // payload_stream: bz2 or raw
             compressed,
             prefix_random,
             resource_random,
@@ -289,9 +289,9 @@ impl ResourceLinkState {
             adv.h, stream_nonce,
             "the stream nonce is the advertised hash"
         );
-        // RNS-C2-S3b: part-rtx-таймаут из измеренного link-RTT (fallback default).
+        // RNS-C2-S3b: part-rtx timeout from the measured link RTT (fallback default).
         sender.set_part_rtx_timeout(min_resource::consts::part_rtx_timeout_for_rtt(self.rtt));
-        // PKT-F1: политика стуков по proof'у — из конфига узла.
+        // PKT-F1: the knock policy for the proof — from the node config.
         sender.set_proof_knock_cap(self.proof_knocks);
         let rhash = adv.h.clone();
         let adv_payload = adv.pack(0);
@@ -299,11 +299,11 @@ impl ResourceLinkState {
         Ok((rhash, (RESOURCE_ADV_CONTEXT, adv_payload)))
     }
 
-    /// Маршрутизация входящего RESOURCE-пакета (plaintext уже
-    /// расшифрован Link-Token caller'ом, как `handlers.rs`).
-    /// `now` — абсолютное время, с. Явным аргументом, а не полем состояния:
-    /// раунд окна на быстром линке короче тика драйвера, и неявные часы
-    /// округляли бы его скорость до мусора (см. `ResourceReceiver::on_part_at`).
+    /// Routing of an incoming RESOURCE packet (the plaintext is already
+    /// decrypted by the caller's Link-Token, as `handlers.rs`).
+    /// `now` — absolute time, in s. An explicit argument, not a state field:
+    /// a window round on a fast link is shorter than a driver tick, and implicit clocks
+    /// would round its rate to garbage (see `ResourceReceiver::on_part_at`).
     pub fn route(&mut self, context: u8, plain: &[u8], now: f64) -> RouterOut {
         let mut out = RouterOut::default();
         match context {
@@ -312,9 +312,9 @@ impl ResourceLinkState {
             RESOURCE_CONTEXT => self.on_part(plain, &mut out, now),
             RESOURCE_HMU_CONTEXT => self.on_hmu(plain, &mut out, now),
             RESOURCE_PRF_CONTEXT => self.on_proof(plain, &mut out),
-            // PKT-F8: ICL и RCL — РАЗНЫЕ пути, а не синонимы «отмены»
-            // (`Link.py:1131-1147`): ICL отменяет ВХОДЯЩИЙ Resource,
-            // RCL отвергает ИСХОДЯЩИЙ и обязан быть слышен приложению.
+            // PKT-F8: ICL and RCL are DIFFERENT paths, not synonyms of "cancel"
+            // (`Link.py:1131-1147`): ICL cancels an INCOMING Resource,
+            // RCL rejects an OUTGOING one and must be heard by the application.
             RESOURCE_ICL_CONTEXT => self.on_incoming_cancel(plain),
             RESOURCE_RCL_CONTEXT => self.on_outgoing_rejected(plain, &mut out),
             _ => {}
@@ -328,17 +328,17 @@ impl ResourceLinkState {
         };
         let rhash = adv.h.clone();
         if self.incoming.contains_key(&rhash) {
-            return; // уже принимаем (RNS: ignore dup adv)
+            return; // already accepting (RNS: ignore dup adv)
         }
-        // `RES-INCOMING-UNCAPPED`: потолки Link'а — ДО `accept`, потому что
-        // `accept` и есть то место, где выделяются буферы под ещё не пришедшие
-        // байты.
+        // `RES-INCOMING-UNCAPPED`: the Link's caps — BEFORE `accept`, because
+        // `accept` is exactly where buffers are allocated for bytes that have not yet
+        // arrived.
         //
-        // Отказ говорится вслух `RESOURCE_RCL`'ом, а не молчанием. Путь не
-        // новый — им же приёмник отвергает передачу, сдавшуюся по
-        // retry-timeout (`tick`), — и отправитель узнаёт об отказе сразу,
-        // вместо того чтобы выяснять его ретрансмитами. Усиления здесь нет:
-        // RCL короче объявления, на которое отвечает.
+        // The refusal is said aloud with a `RESOURCE_RCL`, not silence. The path is not
+        // new — the receiver uses the same path to reject a transfer that gave up on
+        // retry-timeout (`tick`), and the sender learns of the refusal at once,
+        // instead of finding out by retransmits. There is no amplification here:
+        // RCL is shorter than the announce it answers.
         if self.incoming.len() >= MAX_INCOMING_RESOURCES {
             out.refused_sessions += 1;
             out.sends.push((RESOURCE_RCL_CONTEXT, rhash));
@@ -354,15 +354,15 @@ impl ResourceLinkState {
             out.sends.push((RESOURCE_RCL_CONTEXT, rhash));
             return;
         };
-        // RNS-C2-S3b: part-rtx-таймаут из измеренного link-RTT (fallback default).
+        // RNS-C2-S3b: part-rtx timeout from the measured link RTT (fallback default).
         rx.set_part_rtx_timeout(min_resource::consts::part_rtx_timeout_for_rtt(self.rtt));
-        // `RES-WARM-WINDOW` (`Resource.py:216-219`): тёплый старт окна.
+        // `RES-WARM-WINDOW` (`Resource.py:216-219`): a warm start of the window.
         if let Some(w) = self.last_incoming_window {
             rx.set_start_window(w);
         }
         out.accepted += 1;
         self.incoming.insert(rhash.clone(), rx);
-        // первый REQ
+        // first REQ
         if let Some(req) = self.incoming.get_mut(&rhash).unwrap().take_request_at(now) {
             out.sends.push((RESOURCE_REQ_CONTEXT, req));
         }
@@ -382,28 +382,28 @@ impl ResourceLinkState {
         if let Some(hmu) = act.hmu {
             out.sends.push((RESOURCE_HMU_CONTEXT, hmu));
         }
-        // MSGR-ATTACH-progress: каждый REQ батчем продвигает sent_parts.
+        // MSGR-ATTACH-progress: each REQ batch advances sent_parts.
         out.outgoing_progress = Some((req.hash.clone(), sender.progress() as f32));
     }
 
     fn on_part(&mut self, part: &[u8], out: &mut RouterOut, now: f64) {
-        // `INBOUND-MTU-UNENFORCED`. Приёмник кладёт `part_data` в слот, ни с
-        // чем не сверяя длину: `sdu` участвует только в `accept()` при
-        // расчёте `total_parts` и на приёмнике не хранится вовсе
-        // (`self.sdu` — 0 вхождений в `min-resource/src/receiver.rs`).
-        // Сверять там не с чем, а здесь есть с чем: демультиплексор сам
-        // завёл КАЖДЫЙ свой приёмник через `accept(&adv, SDU)` с этой же
-        // константой, поэтому один потолок точен для всех.
+        // `INBOUND-MTU-UNENFORCED`. The receiver puts `part_data` into the slot, without
+        // checking the length against anything: `sdu` takes part only in `accept()` when
+        // computing `total_parts`, and is not stored at all on the receiver
+        // (`self.sdu` — 0 occurrences in `min-resource/src/receiver.rs`).
+        // There is nothing to check against there, but there is here: the demultiplexer itself
+        // created EACH of its receivers via `accept(&adv, SDU)` with the same
+        // constant, so one cap is exact for all.
         //
-        // Замер до правки (`tests/inbound_part_exceeds_sdu.rs`): 73 part'а по
-        // 61 440 Б занимают 73 слота при объявленных 30 636 Б — **×146.4**.
-        // Глобальный бюджет этот разрыв не зажимает по построению: он
-        // номинирован в ОБЪЯВЛЕННЫХ байтах (`incoming_declared_bytes() +
-        // adv.t`), а память расходуется на ДОСТАВЛЕННЫЕ.
+        // Measurement before the fix (`tests/inbound_part_exceeds_sdu.rs`): 73 parts of
+        // 61 440 B each occupy 73 slots at a declared 30 636 B — **×146.4**.
+        // By construction the global budget does not clamp this gap: it
+        // is denominated in DECLARED bytes (`incoming_declared_bytes() +
+        // adv.t`), while memory is spent on DELIVERED ones.
         //
-        // Потолок здесь — НЕ протокольный MTU 500 Б: кадр законно бывает
-        // куда больше (`MAX_PENDING_FRAME` = 64 КиБ), и зажать его убило бы
-        // preauth-фрагменты и Resource заодно.
+        // The cap here is NOT the protocol MTU of 500 B: a frame is legitimately
+        // much larger (`MAX_PENDING_FRAME` = 64 KiB), and clamping it would kill
+        // preauth fragments and the Resource along with it.
         if part.len() > SDU {
             out.refused_part_len += 1;
             tracing::warn!(
@@ -413,35 +413,35 @@ impl ResourceLinkState {
             );
             return;
         }
-        // Демультиплексор: part не несёт resource-hash. Скармливаем
-        // приёмникам; владелец = тот, чей `on_part` вернул НЕ `NoMatch`
-        // (map_hash с ЕГО random_hash совпал). Раньше владелец выводился из
-        // побочного роста `progress()` — латентно-хрупко (matched-part без
-        // роста progress ложно считался бы чужим). Теперь ownership читается
-        // из явного match-сигнала `PartOutcome`; `progress()` берётся только
-        // для UI-тика после установленного совпадения.
-        // Реакция — ПО `outcome` (как R3-драйвер), НЕ на каждый part:
-        //   ReadyToAssemble → assemble+proof; NeedRequest (окно
-        //   выбрано, outstanding==0) → следующий REQ; InFlight → ждём
-        //   остаток окна (иначе REQ-флуд + повторные параллельные
-        //   запросы тех же part'ов).
+        // Demultiplexer: a part carries no resource-hash. We feed
+        // the receivers; the owner is the one whose `on_part` returned anything but `NoMatch`
+        // (map_hash matched ITS random_hash). Previously the owner was derived from
+        // a side effect of `progress()` growth — latently fragile (a matched part without
+        // progress growth would be falsely counted as foreign). Now ownership is read
+        // from the explicit match signal `PartOutcome`; `progress()` is taken only
+        // for the UI tick after a match has been established.
+        // The reaction is BY `outcome` (as the R3 driver does), NOT per part:
+        // ReadyToAssemble → assemble+proof; NeedRequest (window
+        // selected, outstanding==0) → next REQ; InFlight → we wait for
+        // the rest of the window (otherwise a REQ flood + repeated parallel
+        // requests for the same parts).
         let mut owner: Option<(Vec<u8>, PartOutcome)> = None;
         for (rh, rx) in self.incoming.iter_mut() {
             let outcome = rx.on_part_at(part, now);
             if outcome != PartOutcome::NoMatch {
-                // MSGR-ATTACH-progress-rx: тик прогресса (rhash, [0.0..1.0]).
-                // UI рисует placeholder per-rhash, удаляет на LxmfReceived
-                // (completed_lxmf через completion-arm).
+                // MSGR-ATTACH-progress-rx: a progress tick (rhash, [0.0..1.0]).
+                // The UI draws a placeholder per-rhash and removes it on LxmfReceived
+                // (completed_lxmf via the completion arm).
                 out.incoming_progress = Some((rh.clone(), rx.progress() as f32));
                 owner = Some((rh.clone(), outcome));
                 break;
             }
         }
         let Some((rh, outcome)) = owner else {
-            // PKT-F1: живого приёмника нет — но это может быть «стук» по уже
-            // собранному ресурсу (отправитель не увидел нашего proof'а).
-            // Отвечаем повтором proof'а из TIME_WAIT-следа. Промах по чужому
-            // part'у остаётся тем же no-op, что и раньше.
+            // PKT-F1: there is no live receiver — but this may be a "knock" on an already
+            // assembled resource (the sender did not see our proof).
+            // We answer with a repeat of the proof from the TIME_WAIT trace. A miss on a foreign
+            // part remains the same no-op as before.
             if let Some(echo) = self.echoes.values().find(|e| e.matches(part)) {
                 out.sends
                     .push((RESOURCE_PRF_CONTEXT, echo.proof_payload().to_vec()));
@@ -465,8 +465,8 @@ impl ResourceLinkState {
                         out.sends
                             .push((RESOURCE_PRF_CONTEXT, a.proof_payload.clone()));
                         out.completed = Some((rh.clone(), a.data));
-                        // `RES-WARM-WINDOW` (`Link.py:1284`): запомнить окно
-                        // ЗАВЕРШЁННОГО приёма — следующий стартует с него.
+                        // `RES-WARM-WINDOW` (`Link.py:1284`): remember the window of
+                        // the COMPLETED reception — the next one starts from it.
                         self.last_incoming_window = Some(
                             self.incoming
                                 .get(&rh)
@@ -474,8 +474,8 @@ impl ResourceLinkState {
                                 .window()
                                 .0,
                         );
-                        // PKT-F1: приёмник переезжает в TIME_WAIT-след. Буфер
-                        // part'ов при этом уходит — след стоит десятки байт.
+                        // PKT-F1: the receiver moves into a TIME_WAIT trace. Its buffer
+                        // of parts is released — the trace costs tens of bytes.
                         let rx = self.incoming.remove(&rh).expect("owner just matched");
                         if self.proof_knocks > 0 {
                             if let Some(echo) = rx.into_proof_echo(a.proof_payload) {
@@ -484,13 +484,13 @@ impl ResourceLinkState {
                         }
                     }
                     Ok(AssembleOutcome::Corrupt) | Err(_) => {
-                        // `RES-CORRUPT-NO-RCL`: приёмник просто исчезал, а
-                        // отправитель ждал полный бюджет ретрансмитов —
-                        // передача, которая уже никогда не сойдётся, держала
-                        // линк занятым до самого конца. Отказ обязан ехать
-                        // назад: `RESOURCE_RCL` — тот же путь, которым
-                        // получатель сдаётся у RNS (`Resource._rejected()`),
-                        // и на той стороне он уже разобран `on_outgoing_rejected`.
+                        // `RES-CORRUPT-NO-RCL`: the receiver simply vanished, and
+                        // the sender waited out the full retransmit budget —
+                        // a transfer that would never converge kept
+                        // the link busy to the very end. The refusal must travel
+                        // back: `RESOURCE_RCL` — the same path by which
+                        // a receiver gives up in RNS (`Resource._rejected()`),
+                        // and on that side it is already handled by `on_outgoing_rejected`.
                         out.sends.push((RESOURCE_RCL_CONTEXT, rh.clone()));
                         self.incoming.remove(&rh);
                     }
@@ -503,8 +503,8 @@ impl ResourceLinkState {
                 }
             }
             PartOutcome::InFlight => {}
-            // owner выставляется только при outcome != NoMatch (см. фильтр
-            // выше) ⇒ сюда не доходит; арм для exhaustiveness.
+            // owner is set only when outcome != NoMatch (see the filter
+            // above) ⇒ it never reaches here; the arm is for exhaustiveness.
             PartOutcome::NoMatch => {}
         }
     }
@@ -519,8 +519,8 @@ impl ResourceLinkState {
         rx.on_hashmap_update(seg, &hm);
         if let Some(req) = rx.take_request_at(now) {
             out.sends.push((RESOURCE_REQ_CONTEXT, req));
-            // `PKT-F20`: continuation после HMU — тоже ход приёма, а не
-            // простой: карта хешей продвинулась, значит передача жива.
+            // `PKT-F20`: a continuation after HMU is also a reception step, not
+            // an idle period: the hash map advanced, so the transfer is alive.
             out.window_requests += 1;
         }
     }
@@ -538,9 +538,9 @@ impl ResourceLinkState {
         }
     }
 
-    /// `RESOURCE_ICL`: отправитель снял СВОЮ передачу ⇒ роняем приёмник.
-    /// Зеркало `Link.py:1131-1138` — цикл там идёт по `incoming_resources`
-    /// и только по ним. Исходящих не касается: у нас для этого RCL.
+    /// `RESOURCE_ICL`: the sender cancelled ITS transfer ⇒ we drop the receiver.
+    /// A mirror of `Link.py:1131-1138` — there the loop runs over `incoming_resources`
+    /// and only over them. It does not touch outgoing ones: for those we have RCL.
     fn on_incoming_cancel(&mut self, plain: &[u8]) {
         if plain.len() >= RESOURCE_HASH_LEN {
             let h = plain[..RESOURCE_HASH_LEN].to_vec();
@@ -548,17 +548,17 @@ impl ResourceLinkState {
         }
     }
 
-    /// `RESOURCE_RCL`: получатель сдался на НАШЕЙ передаче ⇒ роняем
-    /// отправителя И сообщаем наверх. Зеркало `Link.py:1140-1147` →
+    /// `RESOURCE_RCL`: the receiver gave up on OUR transfer ⇒ we drop
+    /// the sender AND report upward. A mirror of `Link.py:1140-1147` →
     /// `Resource._rejected()`.
     ///
-    /// Сигнал наверх — суть правки (PKT-F8). Снятый отправитель больше не
-    /// доживёт до `TxTick::Failed`, поэтому без него единственным путём
-    /// передачи в «не доставлено» оставалась смерть Link'а по `STALE_TIME`
-    /// (720 с), а при живом keepalive — вообще никакого.
+    /// The signal upward is the point of the fix (PKT-F8). A dropped sender no longer
+    /// reaches `TxTick::Failed`, so without it the only path
+    /// of a transfer into "not delivered" was the death of the Link by `STALE_TIME`
+    /// (720 s), and with a live keepalive — none at all.
     ///
-    /// Флаг ставим, только если такой отправитель у нас был: RCL на чужой
-    /// hash — это не наш провал, и выдумывать его в UI нечестно.
+    /// We set the flag only if such a sender was ours: an RCL for a foreign
+    /// hash is not our failure, and inventing it in the UI would be dishonest.
     fn on_outgoing_rejected(&mut self, plain: &[u8], out: &mut RouterOut) {
         if plain.len() >= RESOURCE_HASH_LEN {
             let h = plain[..RESOURCE_HASH_LEN].to_vec();
@@ -568,17 +568,17 @@ impl ResourceLinkState {
         }
     }
 
-    /// `(принято, всего)` part'ов по всем ВХОДЯЩИМ Resource'ам этого Link'а.
+    /// `(accepted, total)` parts across all INCOMING Resources of this Link.
     ///
-    /// Нужен замеру брошенных передач: снаружи (`node_loop`) виден только
-    /// `link_id`, а состояние приёма живёт здесь. Суммируем, потому что поверх
-    /// одного Link'а Resource'ов может быть несколько (демультиплексор по
-    /// `RES-INCOMING-UNCAPPED`: сколько входящих Resource'ов сейчас живо.
+    /// Needed by the measurement of abandoned transfers: from outside (`node_loop`) only
+    /// `link_id` is visible, while the reception state lives here. We sum, because on top of
+    /// one Link there may be several Resources (the demultiplexer by
+    /// `RES-INCOMING-UNCAPPED`: how many incoming Resources are alive now.
     ///
-    /// Нужен как ПОЛОЖИТЕЛЬНЫЙ различитель. Считать принятые «по отсутствию
-    /// отказа» нельзя: пакет, не прошедший внешний Link-слой, отказа тоже не
-    /// даёт, и молчание читалось бы как приём (ровно на этом первая версия
-    /// руки насчитала 149 принятых из 149).
+    /// Needed as a POSITIVE discriminator. Counting the accepted ones "by absence of
+    /// refusal" is not allowed: a packet that did not pass the outer Link layer also gives no
+    /// refusal, and silence would read as reception (this is exactly where the first version of the
+    /// arm counted 149 accepted out of 149).
     pub fn incoming_count(&self) -> usize {
         self.incoming.len()
     }
@@ -588,17 +588,17 @@ impl ResourceLinkState {
         self.incoming.contains_key(hash)
     }
 
-    /// `RES-INCOMING-UNCAPPED`: сколько байт суммарно ОБЪЯВЛЕНО живыми
-    /// входящими Resource'ами.
+    /// `RES-INCOMING-UNCAPPED`: how many bytes in total are DECLARED by live
+    /// incoming Resources.
     ///
-    /// Обходом, а не полем-счётчиком: приёмники удаляются из карты в четырёх
-    /// разных местах (сборка, отмена, срок годности, ICL), и поле разошлось бы
-    /// с картой на первом же из них, которое кто-нибудь добавит пятым.
+    /// By iteration, not a counter field: receivers are removed from the map in four
+    /// different places (assembly, cancellation, expiry, ICL), and a field would drift
+    /// from the map at the first of them that someone adds a fifth to.
     pub fn incoming_declared_bytes(&self) -> usize {
         self.incoming.values().map(|rx| rx.declared_size()).sum()
     }
 
-    /// resource-hash); у подтяжки бандла он ровно один.
+    /// resource-hash); the bundle fetch has exactly one.
     pub fn incoming_parts(&self) -> (usize, usize) {
         self.incoming
             .values()
@@ -606,15 +606,15 @@ impl ResourceLinkState {
             .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
     }
 
-    /// Driver-петля retry/timeout по всем Resource-сессиям Link'а.
-    /// node_loop зовёт периодически (`watchdog_tick`, 1 с) с `now`
-    /// (абсолют, с). Тикает каждый receiver/sender:
-    ///   * receiver `Request` → пере-REQ (восстановление потерянных part'ов);
-    ///   * receiver `Failed` → `RESOURCE_RCL`(hash) + drop приёмника;
-    ///   * sender `Failed` → `RESOURCE_ICL`(hash) + drop + сигнал caller'у
-    ///     (для emit `SendStatus::Failed`).
+    /// The driver loop for retry/timeout over all Resource sessions of the Link.
+    /// node_loop calls it periodically (`watchdog_tick`, 1 s) with `now`
+    /// (absolute, s). Each receiver/sender ticks:
+    ///   * receiver `Request` → re-REQ (recovery of lost parts);
+    ///   * receiver `Failed` → `RESOURCE_RCL`(hash) + drop of the receiver;
+    ///   * sender `Failed` → `RESOURCE_ICL`(hash) + drop + a signal to the caller
+    ///     (to emit `SendStatus::Failed`).
     ///
-    /// Пакеты — plaintext (caller Token-шифрует, как `route`).
+    /// Packets — plaintext (the caller Token-encrypts, as in `route`).
     pub fn tick(&mut self, now: f64) -> ResourceTick {
         let mut out = ResourceTick::default();
 
@@ -637,31 +637,31 @@ impl ResourceLinkState {
             self.incoming.remove(&rh);
         }
 
-        // PKT-F1: TIME_WAIT следов собранных Resource'ов. Истёк — стучать уже
-        // некому и незачем: отправитель к этому моменту либо получил proof,
-        // либо исчерпал стуки.
+        // PKT-F1: TIME_WAIT traces of assembled Resources. Once expired, there is no longer
+        // anyone to knock for and no reason to: by this time the sender has either got the proof,
+        // or exhausted its knocks.
         self.echoes.retain(|_, echo| !echo.tick(now));
 
         let mut drop_tx: Vec<Vec<u8>> = Vec::new();
-        // PKT-F1: политику перечитываем на КАЖДОМ тике, а не только при
-        // `start_send`. Отправитель рождается раньше, чем драйвер успевает
-        // сказать конфиг (контекст создаётся и тут же шлёт ADV), и захваченный
-        // при рождении потолок оказался бы дефолтным — контрфакт-рука тогда
-        // течёт: замер «выключено» ловил стуки.
+        // PKT-F1: the policy is re-read on EVERY tick, not only at
+        // `start_send`. The sender is born before the driver manages to
+        // pass the config (the context is created and immediately sends the ADV), and a cap
+        // captured at birth would be the default — the counterfactual arm then
+        // leaks: the "off" measurement was catching knocks.
         let knock_cap = self.proof_knocks;
         for (rh, tx) in self.outgoing.iter_mut() {
             tx.set_proof_knock_cap(knock_cap);
             match tx.tick(now) {
                 TxTick::Idle => {}
-                // PKT-F1: стук по молчащему proof'у — повтор последнего part'а.
+                // PKT-F1: a knock on a silent proof — a repeat of the last part.
                 TxTick::KnockProof(part) => {
                     out.sends.push((RESOURCE_CONTEXT, part));
                     out.proof_knocks += 1;
                 }
-                // SIM-FIND-13-S3: ADV, похоже, не дошёл — повторяем его.
-                // Сегментный индекс тот же `0`, что и при первой отправке
-                // (scope R3 — один сегмент), иначе получатель принял бы повтор
-                // за другой сегмент.
+                // SIM-FIND-13-S3: the ADV apparently did not arrive — we repeat it.
+                // The segment index is the same `0` as at the first send
+                // (scope R3 — one segment), otherwise the receiver would take the repeat
+                // for another segment.
                 TxTick::Readvertise => {
                     out.sends
                         .push((RESOURCE_ADV_CONTEXT, tx.advertisement().pack(0)));
@@ -682,104 +682,104 @@ impl ResourceLinkState {
     }
 }
 
-/// Исход `ResourceLinkState::tick` (plaintext-пакеты + провалы).
+/// Outcome of `ResourceLinkState::tick` (plaintext packets + failures).
 #[derive(Debug, Default)]
 pub struct ResourceTick {
-    /// Пакеты к отправке (REQ/RCL/ICL, plaintext), в порядке.
+    /// Packets to send (REQ/RCL/ICL, plaintext), in order.
     pub sends: Vec<OutPacket>,
-    /// resource-hash'и исходящих Resource, провалившихся по retry-timeout.
+    /// resource-hashes of outgoing Resources that failed on retry-timeout.
     pub failed_outgoing: Vec<Vec<u8>>,
-    /// PKT-F1: сколько стуков по молчащему proof'у ушло этим тиком (метрика:
-    /// ровно столько раз потерялся `RESOURCE_PRF`).
+    /// PKT-F1: how many knocks on a silent proof went out this tick (a metric:
+    /// exactly that many times a `RESOURCE_PRF` was lost).
     pub proof_knocks: u64,
-    /// `PKT-F20`: REQ, отправленные ПО ТАЙМАУТУ — приём простоял целое окно
-    /// `part_rtx_timeout` без единой новой части. Пара к
-    /// [`RouterOut::window_requests`]; см. там разбор, зачем разделять.
+    /// `PKT-F20`: REQs sent ON TIMEOUT — reception stood idle for a whole window
+    /// `part_rtx_timeout` without a single new part. A pair to
+    /// [`RouterOut::window_requests`]; see the analysis there of why they are separated.
     pub timeout_requests: u64,
-    /// `PKT-F20`: сколько ВХОДЯЩИХ Resource'ов сдалось этим тиком
-    /// (`MAX_RETRIES` окон молчания ⇒ `RESOURCE_RCL` + сброс всех принятых
-    /// частей). Каждый такой отказ на той стороне убивает отправителя, и тело
-    /// поедет заново новым Resource'ом — resume нет ни у нас, ни в RNS.
+    /// `PKT-F20`: how many INCOMING Resources gave up on this tick
+    /// (`MAX_RETRIES` windows of silence ⇒ `RESOURCE_RCL` + reset of all received
+    /// parts). Each such refusal on the other side kills the sender, and the body
+    /// will be re-sent as a NEW Resource — there is no resume, neither ours nor in RNS.
     pub gave_up: u64,
-    /// `PKT-F20`: повторы ADV (`TxTick::Readvertise`). Вместе со счётчиком
-    /// начатых передач раскладывает `resource_adv` на проводе без остатка.
+    /// `PKT-F20`: ADV repeats (`TxTick::Readvertise`). Together with the counter of
+    /// started transfers, it accounts for `resource_adv` on the wire without remainder.
     pub readvertised: u64,
 }
 
-/// R4b-integ: является ли `context` одним из RESOURCE-контекстов
-/// (0x01–0x07). Используется node_loop'ом для peek'а ДО decrypt'а:
-/// RESOURCE-пакет на live Link → `ResourceLinkContext`, иначе —
-/// нетронутый `handle_incoming_link_data` (keepalive/linkclose/none).
-/// Контексты непрерывны и не пересекаются с `CONTEXT_KEEPALIVE`
+/// R4b-integ: is `context` one of the RESOURCE contexts
+/// (0x01–0x07)? Used by node_loop to peek BEFORE decrypt:
+/// a RESOURCE packet on a live Link → `ResourceLinkContext`, otherwise
+/// the untouched `handle_incoming_link_data` (keepalive/linkclose/none).
+/// The contexts are contiguous and do not overlap with `CONTEXT_KEEPALIVE`
 /// (0xFA)/`CONTEXT_LINKCLOSE` (0xFC)/`CONTEXT_NONE` (0x00).
 pub fn is_resource_context(context: u8) -> bool {
     (RESOURCE_CONTEXT..=RESOURCE_RCL_CONTEXT).contains(&context)
 }
 
-/// Что node_loop должен сделать после маршрутизации RESOURCE-пакета
-/// поверх живого Link. `sends` УЖЕ Link-Token-зашифрованы (caller лишь
-/// оборачивает `DataPacket::new_for_link(link_id, payload, ctx)`).
+/// What node_loop must do after routing a RESOURCE packet
+/// over a live Link. `sends` are ALREADY Link-Token-encrypted (the caller only
+/// wraps them in `DataPacket::new_for_link(link_id, payload, ctx)`).
 #[derive(Debug, Default)]
 pub struct ResourceRouteOutcome {
-    /// Пакеты к отправке (ctx, Link-encrypted payload), в порядке.
+    /// Packets to send (ctx, Link-encrypted payload), in order.
     pub sends: Vec<OutPacket>,
-    /// Входящий Resource собран: raw signed-LXMF байты. Caller:
-    /// `min_lxmf::parse` + verify (как `handle_incoming_data`).
+    /// An incoming Resource is assembled: raw signed-LXMF bytes. The caller:
+    /// `min_lxmf::parse` + verify (as `handle_incoming_data` does).
     pub completed_lxmf: Option<Vec<u8>>,
-    /// MSGR-ATTACH-progress receiver-bar: `rhash` собранного Resource'а
-    /// (hex). Caller прокидывает в `NodeEvent::LxmfReceived.resource_
-    /// rhash_hex`, чтобы Android матчил с `ResourceReceiveProgress`-event'ом
-    /// (он именует прогресс тем же `rhash_hex`). `Some` ⇒ Resource path
-    /// (крупное вложение); пара с `completed_lxmf=Some`.
+    /// MSGR-ATTACH-progress receiver-bar: the `rhash` of the assembled Resource
+    /// (hex). The caller passes it into `NodeEvent::LxmfReceived.resource_
+    /// rhash_hex`, so that Android matches it with the `ResourceReceiveProgress` event
+    /// (it names the progress by the same `rhash_hex`). `Some` ⇒ the Resource path
+    /// (a large attachment); paired with `completed_lxmf=Some`.
     pub completed_rhash_hex: Option<String>,
-    /// Исходящий Resource подтверждён proof'ом: `(send_id, outbox_id)`
-    /// для emit `SendStatus::Delivered` + `outbox_mark_delivered`.
+    /// An outgoing Resource confirmed by a proof: `(send_id, outbox_id)`
+    /// for the `SendStatus::Delivered` emit + `outbox_mark_delivered`.
     pub delivered: Option<(String, i64)>,
-    /// PQ-BODY-1 **P2-A.2**: исходящий propagation-delivery Resource подтверждён
-    /// proof'ом получателя — `transient_id` store-записи для **delete-on-proof**.
-    /// Отдельный канал от `delivered` (у delivery нет outbox-строки; удаляем
-    /// хранимый конверт, а не помечаем outbox доставленным).
+    /// PQ-BODY-1 **P2-A.2**: an outgoing propagation-delivery Resource confirmed by
+    /// the recipient's proof — the `transient_id` of the store record for **delete-on-proof**.
+    /// A channel separate from `delivered` (delivery has no outbox row; we delete
+    /// the stored envelope, not mark the outbox as delivered).
     pub delivered_delivery: Option<Vec<u8>>,
     /// `GROUP-META-RESOURCE-UNTRACKED`: a watched send was proved by its
     /// receiver — the token it was started with.
     pub delivered_watched: Option<[u8; WATCH_TOKEN_LEN]>,
-    /// PKT-F8: получатель отверг исходящий Resource (`RESOURCE_RCL`) —
-    /// `(send_id, outbox_id)` для того же `fail_upload_attempt`, которым
-    /// уже обрабатывается провал по таймауту (`ResourceContextTick::failed`).
-    /// `None` у delivery-передач: у них нет outbox-строки, конверт ждёт
-    /// следующего announce (как и при teardown Link'а).
+    /// PKT-F8: the receiver rejected the outgoing Resource (`RESOURCE_RCL`) —
+    /// `(send_id, outbox_id)` for the same `fail_upload_attempt` by which
+    /// a timeout failure is already handled (`ResourceContextTick::failed`).
+    /// `None` for delivery transfers: they have no outbox row, the envelope waits
+    /// for the next announce (as at Link teardown too).
     pub rejected: Option<(String, i64)>,
-    /// MSGR-ATTACH-progress: `(send_id, progress [0.0..1.0])` если
-    /// данный пакет продвинул отправку. None — прогресс не изменился.
-    /// Маппинг rhash→send_id через `outgoing_ids` (single source).
+    /// MSGR-ATTACH-progress: `(send_id, progress [0.0..1.0])` if
+    /// this packet advanced the send. None — progress did not change.
+    /// The rhash→send_id mapping goes through `outgoing_ids` (single source).
     pub progress: Option<(String, f32)>,
-    /// MSGR-ATTACH-progress-rx: `(rhash_hex, progress [0.0..1.0])` если
-    /// этот пакет продвинул приём. У receiver'а нет send_id (его присвоил
-    /// отправитель); UI использует rhash_hex как ключ placeholder'а.
+    /// MSGR-ATTACH-progress-rx: `(rhash_hex, progress [0.0..1.0])` if
+    /// this packet advanced reception. The receiver has no send_id (the sender assigned it);
+    /// the UI uses rhash_hex as the placeholder key.
     pub incoming_progress: Option<(String, f32)>,
-    /// PKT-F1: ответили повторным proof'ом из TIME_WAIT-следа (метрика).
+    /// PKT-F1: answered with a repeat proof from a TIME_WAIT trace (a metric).
     pub proof_echo: bool,
-    /// `PKT-F20`: REQ по ходу приёма (см. [`RouterOut::window_requests`]).
+    /// `PKT-F20`: a REQ in the course of reception (see [`RouterOut::window_requests`]).
     pub window_requests: u64,
-    /// `PKT-F20`: пришедший `RESOURCE_RCL` убил НАШ исходящий Resource.
+    /// `PKT-F20`: an arriving `RESOURCE_RCL` killed OUR outgoing Resource.
     ///
-    /// Отдельно от [`Self::rejected`], который несёт `(send_id, outbox_id)` и
-    /// потому пуст у delivery- и untracked-передач (у них нет outbox-строки).
-    /// Для метрики перезапусков важен сам факт смерти передачи, а не то,
-    /// нашлась ли к ней строка очереди, — иначе счётчик показывал бы ноль там,
-    /// где передача всё-таки поедет заново.
+    /// Separate from [`Self::rejected`], which carries `(send_id, outbox_id)` and
+    /// is therefore empty for delivery and untracked transfers (they have no outbox row).
+    /// For the restart metric the fact that the transfer died matters, not whether
+    /// a queue row was found for it — otherwise the counter would show zero where
+    /// the transfer will nevertheless be re-sent.
     pub rejected_any: bool,
-    /// `RES-INCOMING-UNCAPPED`: отказы принять входящий Resource, по причинам
-    /// (см. одноимённые поля [`RouterOut`]).
+    /// `RES-INCOMING-UNCAPPED`: refusals to accept an incoming Resource, by cause
+    /// (see the same-named fields of [`RouterOut`]).
     pub refused_oversize: u64,
     pub refused_sessions: u64,
     pub refused_bytes: u64,
-    /// `LINK-BUDGET-PRODUCT`: см. [`RouterOut::accepted`].
+    /// `LINK-BUDGET-PRODUCT`: see [`RouterOut::accepted`].
     pub accepted: u64,
-    /// `LINK-BUDGET-PRODUCT`: отказы по ГЛОБАЛЬНОМУ бюджету узла. Отдельно от
-    /// `refused_bytes` (per-Link) намеренно: «бюджет этого Link'а исчерпан»
-    /// ждёт, «бюджет узла исчерпан» означает нагрузку или нападение — лечатся
-    /// разным. Ставится в узловой обёртке, не в sans-io `route`.
+    /// `LINK-BUDGET-PRODUCT`: refusals against the GLOBAL node budget. Kept apart from
+    /// `refused_bytes` (per-Link) on purpose: "this Link's budget is exhausted"
+    /// waits, while "the node budget is exhausted" means load or attack — they are cured
+    /// differently. Set in the node wrapper, not in the sans-io `route`.
     pub refused_global: u64,
     /// `LINK-PQ-UPGRADE`: the packet opened under this context's key. Its
     /// absence on an upgraded Link is `link_pq_unopened_after_switch`.
@@ -797,29 +797,29 @@ pub struct ResourceRouteOutcome {
     pub upgrade_rx_failed: bool,
 }
 
-/// R4b-integ production-обёртка над proven [`ResourceLinkState`]:
-/// (1) владеет Link-layer Token-crypt'ом (node_loop остаётся
-/// transport-only); (2) привязывает исходящий resource-hash к
-/// `(send_id, outbox_id)` — без неё нечем emit'ить `Delivered` на
-/// Resource-proof. `ResourceLinkState` НЕ тронут (resource_e2e.rs
+/// R4b-integ production wrapper over the proven [`ResourceLinkState`]:
+/// (1) owns the Link-layer Token-crypt (node_loop stays
+/// transport-only); (2) binds the outgoing resource-hash to
+/// `(send_id, outbox_id)` — without it there is nothing to emit `Delivered` on
+/// the Resource proof. `ResourceLinkState` is NOT touched (resource_e2e.rs
 /// proven, surgical).
 pub struct ResourceLinkContext {
     state: ResourceLinkState,
-    /// resource_hash → (send_id, outbox_id) для исходящих Resource.
+    /// resource_hash → (send_id, outbox_id) for outgoing Resources.
     outgoing_ids: HashMap<Vec<u8>, (String, i64)>,
-    /// P2-A.2: resource_hash → propagation `transient_id` для исходящих
-    /// **delivery** Resource (нода → получатель). Отдельно от `outgoing_ids`
-    /// (у delivery нет outbox); delete-on-proof, teardown НЕ эмитит Failed.
+    /// P2-A.2: resource_hash → propagation `transient_id` for outgoing
+    /// **delivery** Resources (node → recipient). Separate from `outgoing_ids`
+    /// (delivery has no outbox); delete-on-proof, teardown does NOT emit Failed.
     outgoing_delivery: HashMap<Vec<u8>, Vec<u8>>,
     /// `GROUP-META-RESOURCE-UNTRACKED`: resource_hash → the token of a send
     /// whose proof the caller waits for ([`Self::start_send_watched`]).
     outgoing_watched: HashMap<Vec<u8>, [u8; WATCH_TOKEN_LEN]>,
-    /// S4: link_id для AAD внешнего Link-слоя.
+    /// S4: link_id for the AAD of the outer Link layer.
     link_id: [u8; 16],
-    /// S4: наша роль в Link — `tx_dir`/`rx_dir` AAD (anti-reflection).
+    /// S4: our role in the Link — the `tx_dir`/`rx_dir` AAD (anti-reflection).
     role: crate::events::LinkRole,
-    /// Отложенные старты под [`serialize_outgoing_measurement`] — ждут,
-    /// пока `state.outgoing` опустеет. Дренаж — в [`Self::tick`].
+    /// Deferred starts under [`serialize_outgoing_measurement`] wait
+    /// until `state.outgoing` empties. Draining happens in [`Self::tick`].
     /// `STAGE-OVERTAKEN-BY-BODY`: here also wait the sends that came while a
     /// handshake stage was in flight; they start once none is left.
     outgoing_pending: VecDeque<PendingOutgoing>,
@@ -872,29 +872,29 @@ fn referenced_hash(context: u8, plain: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// `RES-OUTGOING-NOT-SERIALIZED` измерение (temporary, process-wide
-/// рычаг, НЕ постоянный API — снять вместе с закрытием бэклог-строки).
+/// `RES-OUTGOING-NOT-SERIALIZED` measurement (temporary, process-wide
+/// lever, NOT a permanent API — remove it together with closing the backlog line).
 ///
-/// Global (`AtomicBool`), а не поле `ResourceLinkContext`: контекст
-/// создаётся в 12 местах `node.rs`, протаскивать флаг через каждый
-/// конструктор избыточно для временного измерительного рычага одного
-/// прогона симулятора — вызывающая сторона (min-sim сценарий/тест)
-/// зовёт [`set_serialize_outgoing_measurement`] один раз до старта
-/// node_loop, а не на каждый Link.
+/// Global (`AtomicBool`), not a field of `ResourceLinkContext`: the context
+/// is created in 12 places in `node.rs`, and threading the flag through each
+/// constructor is excessive for a temporary measurement lever of a single
+/// simulator run — the calling side (a min-sim scenario/test)
+/// calls [`set_serialize_outgoing_measurement`] once before the start of
+/// node_loop, not on every Link.
 ///
-/// `false` (по умолчанию) — сегодняшнее поведение: несколько исходящих
-/// Resource на одном Link параллельно, без изменений.
+/// `false` (the default) — today's behaviour: several outgoing
+/// Resources on one Link in parallel, unchanged.
 ///
-/// `true` — строгая сериализация N=1: пока `state.outgoing` не пуст,
-/// следующий `start_send_tracked`/`start_send_delivery`/
-/// `start_send_untracked` не стартует сразу, а встаёт в
-/// `outgoing_pending` и возвращает `Ok(None)`; [`ResourceLinkContext::tick`]
-/// стартует следующий отложенный, когда `outgoing` освобождается (proof/
-/// ICL/timeout) — с задержкой до одного периода тика, дренаж только там.
+/// `true` — strict serialization with N=1: while `state.outgoing` is not empty,
+/// the next `start_send_tracked`/`start_send_delivery`/
+/// `start_send_untracked` does not start at once, but is queued in
+/// `outgoing_pending` and returns `Ok(None)`; [`ResourceLinkContext::tick`]
+/// starts the next deferred one when `outgoing` is freed (proof/
+/// ICL/timeout) — with a delay of up to one tick period; draining happens only there.
 static SERIALIZE_OUTGOING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// См. [`SERIALIZE_OUTGOING`].
+/// See [`SERIALIZE_OUTGOING`].
 pub fn set_serialize_outgoing_measurement(on: bool) {
     SERIALIZE_OUTGOING.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -903,10 +903,10 @@ fn serialize_outgoing_measurement() -> bool {
     SERIALIZE_OUTGOING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Один отложенный `start_send_*` под `serialize_outgoing`
-/// (`RES-OUTGOING-NOT-SERIALIZED`, измерение). Хранит ровно те аргументы,
-/// которых не хватает [`ResourceLinkState::start_send`], чтобы потом
-/// восстановить привязку (`outgoing_ids`/`outgoing_delivery`/ничего).
+/// One deferred `start_send_*` under `serialize_outgoing`
+/// (`RES-OUTGOING-NOT-SERIALIZED`, measurement). It stores exactly the arguments
+/// that [`ResourceLinkState::start_send`] lacks, so that later
+/// it can restore the binding (`outgoing_ids`/`outgoing_delivery`/nothing).
 enum PendingOutgoing {
     Tracked {
         data: Vec<u8>,
@@ -937,8 +937,8 @@ enum PendingOutgoing {
 pub const WATCH_TOKEN_LEN: usize = min_identity::TRUNCATED_HASH_LEN;
 
 impl ResourceLinkContext {
-    /// Новый контекст поверх установленного Link session key. `link_id`+`role`
-    /// — для XChaCha20-Poly1305 AAD внешнего Link-слоя (WIRE-CRYPTO-2 S4).
+    /// A new context on top of the established Link session key. `link_id`+`role`
+    /// — for the XChaCha20-Poly1305 AAD of the outer Link layer (WIRE-CRYPTO-2 S4).
     pub fn new(
         derived_key: impl Into<Zeroizing<[u8; 64]>>,
         link_id: [u8; 16],
@@ -1141,21 +1141,21 @@ impl ResourceLinkContext {
         }
     }
 
-    /// RNS-C2-S3b: прокинуть измеренный link-RTT в состояние (драйвер зовёт из
-    /// `link_registry.rtt(link_id)`). Влияет на таймауты новых sender/receiver.
+    /// RNS-C2-S3b: pass the measured link RTT into the state (the driver calls from
+    /// `link_registry.rtt(link_id)`). It affects the timeouts of new sender/receiver.
     pub fn set_rtt(&mut self, rtt: Option<f64>) {
         self.state.set_rtt(rtt);
     }
 
-    /// PKT-F1: политика стуков по proof'у из конфига узла
-    /// ([`ResourceLinkState::set_proof_knocks`]). Прокидывается там же, где
-    /// `set_rtt`, — драйвер зовёт оба перед tick'ом и перед маршрутизацией.
+    /// PKT-F1: the knock policy for the proof, from the node config
+    /// ([`ResourceLinkState::set_proof_knocks`]). It is passed in the same place as
+    /// `set_rtt` — the driver calls both before the tick and before routing.
     pub fn set_proof_knocks(&mut self, knocks: u32) {
         self.state.set_proof_knocks(knocks);
     }
 
-    /// S4 внешний Link-слой: XChaCha20-Poly1305 seal исходящего resource-payload
-    /// (`flags=0`, не ratchet). `dir` = наш `tx_dir`. Under this layer the
+    /// S4 outer Link layer: XChaCha20-Poly1305 seal of the outgoing resource payload
+    /// (`flags=0`, not ratchet). `dir` = our `tx_dir`. Under this layer the
     /// stream stays XORed with the Resource keystream (see the module doc).
     fn outer_seal(&self, plain: &[u8]) -> Vec<u8> {
         min_crypto::seal_link(
@@ -1167,9 +1167,9 @@ impl ResourceLinkContext {
         )
     }
 
-    /// S4 зеркало [`Self::outer_seal`]: open входящего resource-payload.
-    /// `dir` = наш `rx_dir` (= tx_dir пира; anti-reflection). `Err` ⇒ caller
-    /// отбрасывает пакет (keep-link), как раньше при Token-decrypt-fail.
+    /// S4 mirror of [`Self::outer_seal`]: open of an incoming resource payload.
+    /// `dir` = our `rx_dir` (= the peer's tx_dir; anti-reflection). `Err` ⇒ the caller
+    /// drops the packet (keep-link), as before on a Token-decrypt failure.
     fn outer_open(&self, wire: &[u8]) -> Result<Vec<u8>, ()> {
         min_crypto::open_link(
             &self.state.derived_key,
@@ -1181,11 +1181,11 @@ impl ResourceLinkContext {
         .map_err(|_| ())
     }
 
-    /// Начать отправку `data` как Resource, привязав к
-    /// `(send_id, outbox_id)`. Возвращает `(RESOURCE_ADV, Link-
-    /// encrypted ADV)` — caller шлёт `DataPacket::new_for_link`.
-    /// `Err` пробрасывается caller'у (collision-retry с новым
-    /// `resource_random` ≤ 2, advisor R4a-инвариант).
+    /// Start sending `data` as a Resource, bound to
+    /// `(send_id, outbox_id)`. Returns `(RESOURCE_ADV, Link-
+    /// encrypted ADV)` — the caller sends `DataPacket::new_for_link`.
+    /// `Err` is passed up to the caller (collision-retry with a new
+    /// `resource_random` ≤ 2, an advisor R4a invariant).
     pub fn start_send_tracked(
         &mut self,
         data: &[u8],
@@ -1218,13 +1218,13 @@ impl ResourceLinkContext {
         Ok(Some((ctx, self.outer_seal(&adv_plain))))
     }
 
-    /// P2-A.2: начать отправку офлайн-конверта как **delivery** Resource
-    /// (propagation-нода → получатель), привязав к propagation `transient_id`.
-    /// По proof получателя [`Self::on_link_packet`] вернёт `delivered_delivery =
-    /// Some(transient_id)` → caller удаляет хранимую запись (**delete-on-proof**).
-    /// Отдельно от [`Self::start_send_tracked`]: у delivery нет outbox-строки,
-    /// поэтому teardown/timeout НЕ эмитит `Failed` (конверт остаётся до
-    /// следующего announce получателя).
+    /// P2-A.2: start sending an offline envelope as a **delivery** Resource
+    /// (propagation node → recipient), bound to the propagation `transient_id`.
+    /// On the recipient's proof, [`Self::on_link_packet`] returns `delivered_delivery =
+    /// Some(transient_id)` → the caller deletes the stored record (**delete-on-proof**).
+    /// Separate from [`Self::start_send_tracked`]: delivery has no outbox row,
+    /// so teardown/timeout does NOT emit `Failed` (the envelope stays until
+    /// the recipient's next announce).
     pub fn start_send_delivery(
         &mut self,
         envelope: &[u8],
@@ -1253,23 +1253,23 @@ impl ResourceLinkContext {
         Ok(Some((ctx, self.outer_seal(&adv_plain))))
     }
 
-    /// `PKT-F10d` G1: остались ли на этом Link'е незавершённые исходящие
-    /// передачи.
+    /// `PKT-F10d` G1: whether unfinished outgoing transfers remain on this Link
+    /// transfers.
     ///
-    /// Нужно потому, что у пуша и у синка **разная арность**. Пуш поднимает
-    /// свой Link на КАЖДЫЙ конверт, поэтому proof закрывал и передачу, и весь
-    /// контекст. Синк отдаёт по одному Link'у сколько попросили, и снос
-    /// контекста по первому же proof'у убил бы все остальные передачи вместе
-    /// с приёмной половиной. Спрашивать «пусто ли» дешевле, чем заводить
-    /// вторую карту контекстов.
+    /// This is needed because push and sync have **different arity**. Push raises
+    /// its own Link for EACH envelope, so a proof closed both the transfer and the whole
+    /// context. Sync serves as many as asked over one Link, and removing
+    /// the context on the first proof would kill all the other transfers together
+    /// with the receiving half. Asking "is it empty" is cheaper than creating
+    /// a second context map.
     ///
-    /// `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND`: входящая половина входит в
-    /// ответ наравне с исходящей. Имя метода обещает «передачи», а не
-    /// «отправки», и потребитель (`node.rs:6541`) сносит по нему ВЕСЬ
-    /// контекст — вместе с приёмником и с занятым им глобальным байт-бюджетом
-    /// (`incoming_declared_bytes`). Пока пустой была только исходящая карта,
-    /// снос заставал приём на середине: обе карты живут в одном контексте,
-    /// поэтому и спрашивать надо обе.
+    /// `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND`: the inbound half is included in
+    /// the answer on a par with the outbound one. The method name promises "transfers", not
+    /// "sends", and the consumer (`node.rs:6541`) removes the WHOLE context by it
+    /// — together with the receiver and the global byte budget it occupies
+    /// (`incoming_declared_bytes`). While only the outgoing map was empty,
+    /// the removal caught reception midway: both maps live in one context,
+    /// so both must be asked.
     pub fn has_pending_transfers(&self) -> bool {
         !self.outgoing_ids.is_empty()
             || !self.outgoing_delivery.is_empty()
@@ -1277,38 +1277,38 @@ impl ResourceLinkContext {
             || self.incoming_count() > 0
     }
 
-    /// `RELAY-DOES-NOT-CHECK-MTU` (R): есть ли исходящая передача (любого
-    /// рода — tracked/delivery/untracked, всё живёт в `state.outgoing`) прямо
-    /// сейчас на этом Link'е. В отличие от [`Self::has_pending_transfers`]
-    /// (который untracked-передачи не видит — `outgoing_ids`/
-    /// `outgoing_delivery` их не заводят), нужна именно она: гейт
-    /// backoff-ретрансмита handshake-стадии в `ticks.rs` — как только
-    /// Resource-ADV ушёл, дыры лечит его собственный ARQ, а слепой повтор
-    /// плодил бы конкурентные передачи того же груза.
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): whether there is an outgoing transfer (of any
+    /// kind — tracked/delivery/untracked, all of it lives in `state.outgoing`) right
+    /// now on this Link. Unlike [`Self::has_pending_transfers`]
+    /// (which does not see untracked transfers — `outgoing_ids`/
+    /// `outgoing_delivery` do not register them), this one is needed: the gate
+    /// of the handshake-stage backoff retransmit in `ticks.rs` — as soon as
+    /// the Resource-ADV has gone, holes are healed by its own ARQ, and a blind repeat
+    /// would multiply concurrent transfers of the same cargo.
     pub fn has_outgoing(&self) -> bool {
         !self.state.outgoing.is_empty()
     }
 
-    /// `PKT-F10d-G1-SYNC-CAP`: `transient_id` конвертов, которые прямо сейчас
-    /// летят по этому Link'у.
+    /// `PKT-F10d-G1-SYNC-CAP`: `transient_id`s of envelopes that are right now
+    /// flying over this Link.
     ///
-    /// Нужно ноде, чтобы следующая страница `/get`-списка была СЛЕДУЮЩЕЙ.
-    /// Хранимую запись сносит только proof (`delete-on-proof`), поэтому сразу
-    /// после `want` она ещё в очереди — и список, отсортированный по размеру,
-    /// вернул бы те же самые id, а страница не сдвинулась бы никогда.
-    /// Отдельного «уже отдано на этом Link'е» заводить не нужно: эта карта
-    /// самоочищается — запись уходит по proof'у (там же, где удаляется строка)
-    /// либо по смерти Link'а вместе со всем контекстом.
+    /// The node needs it so that the next page of the `/get` list is the NEXT one.
+    /// A stored record is removed only by the proof (`delete-on-proof`), so right
+    /// after `want` it is still queued — and a list sorted by size would
+    /// return the same ids, and the page would never advance.
+    /// A separate "already handed out on this Link" is not needed: this map
+    /// self-cleans — the record goes on the proof (in the same place the row is deleted)
+    /// or on the death of the Link together with the whole context.
     pub fn delivery_in_flight_ids(&self) -> impl Iterator<Item = &[u8]> + '_ {
         self.outgoing_delivery.values().map(|v| v.as_slice())
     }
 
-    /// ANNOUNCE-A3b: отправить Resource, за которым НЕ стоит ни outbox-строка,
-    /// ни хранимый конверт — сейчас это ответ с PQ-бандлом. Proof получателя
-    /// тогда ничего не завершает: обе карты (`outgoing_ids`/`outgoing_delivery`)
-    /// его не знают, поэтому [`Self::on_link_packet`] честно вернёт пустой
-    /// исход, а не событие о доставке чужого сообщения. Смерть Link'а такой
-    /// transfer тоже не превращает в `Failed` — повторно запросят.
+    /// ANNOUNCE-A3b: send a Resource that is backed by NEITHER an outbox row,
+    /// nor a stored envelope — currently this is a reply with a PQ bundle. The recipient's proof
+    /// then completes nothing: both maps (`outgoing_ids`/`outgoing_delivery`)
+    /// do not know it, so [`Self::on_link_packet`] honestly returns an empty
+    /// outcome, not a delivery event for someone else's message. The death of the Link also does
+    /// not turn such a transfer into `Failed` — it will be requested again.
     pub fn start_send_untracked(
         &mut self,
         data: &[u8],
@@ -1383,22 +1383,22 @@ impl ResourceLinkContext {
         Ok(Some((ctx, self.outer_seal(&adv_plain))))
     }
 
-    /// Маршрутизация входящего RESOURCE DataPacket-over-Link. Link-
+    /// Routing of an incoming RESOURCE DataPacket-over-Link. Link-
     /// Token-decrypt → proven `ResourceLinkState::route` → Link-Token-
-    /// encrypt ответных пакетов. Битый decrypt / неизвестный пакет —
-    /// пустой outcome (keep-link, как `handle_incoming_link_data`).
-    /// `now` — абсолютное время, с; драйвер подаёт те же часы, что и в
-    /// [`Self::tick`]. Без них тарификация раунда окна не работает, а вместе с
-    /// ней молчат `WINDOW_MAX_FAST`/`WINDOW_MAX_VERY_SLOW` — потолок остаётся
-    /// стартовым навсегда (`PKT-F3`).
+    /// encrypt of response packets. A broken decrypt / unknown packet —
+    /// an empty outcome (keep-link, as `handle_incoming_link_data`).
+    /// `now` — absolute time, in s; the driver supplies the same clock as in
+    /// [`Self::tick`]. Without them the window-round accounting does not work, and together with
+    /// it `WINDOW_MAX_FAST`/`WINDOW_MAX_VERY_SLOW` stay silent — the ceiling stays
+    /// at its starting value forever (`PKT-F3`).
     pub fn on_link_packet(
         &mut self,
         context: u8,
         encrypted_token: &[u8],
         now: f64,
     ) -> ResourceRouteOutcome {
-        // Делегат с СНЯТЫМ глобальным бюджетом: sans-io тесты per-Link слоя и
-        // все не-node-loop сайты видят прежнее поведение без правки.
+        // A delegate with the global budget REMOVED: the sans-io tests of the per-Link layer and
+        // all non-node-loop sites see the previous behaviour without an edit.
         self.on_link_packet_budgeted(
             context,
             encrypted_token,
@@ -1407,16 +1407,16 @@ impl ResourceLinkContext {
         )
     }
 
-    /// `LINK-BUDGET-PRODUCT`: [`Self::on_link_packet`] с глобальным потолком.
+    /// `LINK-BUDGET-PRODUCT`: [`Self::on_link_packet`] with the global ceiling.
     ///
-    /// Глобальный допуск живёт ЗДЕСЬ, в узловой обёртке, а не в sans-io
-    /// [`ResourceLinkState::route`]: `budget` — узловое состояние, и тащить
-    /// его в чистый слой (23 сайта, из них 21 в его же тестах) значило бы
-    /// сцепить чистый слой с глобалью. Проверка — ПЕРЕД `route`, потому что
-    /// `accept` внутри `route` и выделяет буферы; учёт — дельтой
-    /// `incoming_declared_bytes()` до/после, что разом покрывает и списание
-    /// (accept растит), и возврат (сборка/отмена/таймаут уменьшают), не трогая
-    /// четыре sans-io места удаления приёмника.
+    /// The global admission lives HERE, in the node wrapper, not in the sans-io
+    /// [`ResourceLinkState::route`]: `budget` is node state, and dragging it
+    /// into the pure layer (23 sites, 21 of them in its own tests) would mean
+    /// coupling the pure layer to the global. The check is BEFORE `route`, because
+    /// `accept` inside `route` allocates buffers; the accounting is a delta of
+    /// `incoming_declared_bytes()` before/after, which covers at once both the charge
+    /// (accept grows it) and the refund (assembly/cancel/timeout shrink it), without touching
+    /// the four sans-io places where the receiver is removed.
     pub fn on_link_packet_budgeted(
         &mut self,
         context: u8,
@@ -1425,7 +1425,7 @@ impl ResourceLinkContext {
         budget: &mut crate::resource_budget::GlobalRxBudget,
     ) -> ResourceRouteOutcome {
         let mut out = ResourceRouteOutcome::default();
-        // S4: внешний Link-слой → XChaCha20-Poly1305 (open входящего, seal ответов).
+        // S4: outer Link layer → XChaCha20-Poly1305 (open of incoming, seal of replies).
         let Ok(plain) = self.outer_open(encrypted_token) else {
             return out;
         };
@@ -1437,10 +1437,10 @@ impl ResourceLinkContext {
             out.quarantine_drops += 1;
             return out;
         }
-        // Глобальный допуск — только на responder-линках (непрошеные; тот же
-        // аргумент, что у `MAX_RESPONDER_LINKS`) и только для ADV, ПЕРЕД
-        // `route`. Отказ говорится вслух `RESOURCE_RCL`'ом — тем же путём, что
-        // оба per-Link отказа; усиления нет (RCL короче ADV с картой хешей).
+        // The global admission — only on responder links (unsolicited; the same
+        // argument as for `MAX_RESPONDER_LINKS`) and only for ADV, BEFORE
+        // `route`. The refusal is said aloud with `RESOURCE_RCL` — by the same path as
+        // both per-Link refusals; no amplification (RCL is shorter than the ADV).
         if context == min_packet::RESOURCE_ADV_CONTEXT
             && self.role == crate::events::LinkRole::Responder
         {
@@ -1490,35 +1490,35 @@ impl ResourceLinkContext {
         }
         out.upgrade_rx_failed = self.upgrade_rx_lost();
         if let Some(rh) = r.delivered {
-            // Один proof → один rhash: это либо tracked-outbox send, либо
-            // delivery send (карты не пересекаются). Проверяем обе.
+            // One proof → one rhash: it is either a tracked-outbox send, or
+            // a delivery send (the maps do not intersect). We check both.
             out.delivered = self.outgoing_ids.remove(&rh);
             out.delivered_delivery = self.outgoing_delivery.remove(&rh);
             out.delivered_watched = self.outgoing_watched.remove(&rh);
         }
-        // PKT-F8: тот же маппинг rhash → (send_id, outbox_id), что у
-        // `delivered`/`failed`, только исход обратный. Привязку delivery-
-        // передачи тоже снимаем: отправителя уже нет, proof по ней не
-        // придёт, а хранимый конверт трогать не за что — он остаётся.
+        // PKT-F8: the same rhash → (send_id, outbox_id) mapping as for
+        // `delivered`/`failed`, only the outcome is reversed. The delivery binding
+        // is removed too: the sender is already gone, no proof will come for it,
+        // and there is no reason to touch the stored envelope — it stays.
         if let Some(rh) = r.rejected {
             out.rejected_any = true;
             out.rejected = self.outgoing_ids.remove(&rh);
             self.outgoing_delivery.remove(&rh);
             self.outgoing_watched.remove(&rh);
         }
-        // MSGR-ATTACH-progress: маппим rhash → send_id (single source —
-        // outgoing_ids, тот же словарь что для delivered). Если delivered
-        // уже remove'нул запись, progress=Some(1.0) тоже честно отбросится
-        // (delivery событие уже эмитится отдельно).
+        // MSGR-ATTACH-progress: map rhash → send_id (single source —
+        // outgoing_ids, the same dictionary as for delivered). If delivered
+        // has already removed the record, progress=Some(1.0) is also honestly dropped
+        // (the delivery event is already emitted separately).
         if let Some((rh, p)) = r.outgoing_progress {
             if let Some((send_id, _)) = self.outgoing_ids.get(&rh) {
                 out.progress = Some((send_id.clone(), p));
             }
         }
-        // MSGR-ATTACH-progress-rx: у receiver'а нет mapping в send_id'ы
-        // (это insertion-property отправителя); ключ = hex(rhash) сам по
-        // себе. UI создаёт placeholder при первом ResourceReceiveProgress,
-        // удаляет при LxmfReceived (когда payload собрался и распарсился).
+        // MSGR-ATTACH-progress-rx: the receiver has no mapping to send_ids
+        // (this is the sender's insertion property); the key is hex(rhash) by
+        // itself. The UI creates a placeholder at the first ResourceReceiveProgress,
+        // and removes it on LxmfReceived (when the payload has been assembled and parsed).
         // An upgrade message is not user content: no receive progress for it.
         if let Some((rh, p)) = r.incoming_progress.filter(|_| self.upgrade_gate.is_none()) {
             out.incoming_progress = Some((hex::encode(&rh), p));
@@ -1532,47 +1532,47 @@ impl ResourceLinkContext {
         out
     }
 
-    /// `RES-INCOMING-UNCAPPED`: сколько входящих Resource'ов сейчас живо
-    /// (см. [`ResourceLinkState::incoming_count`]).
+    /// `RES-INCOMING-UNCAPPED`: how many incoming Resources are alive now
+    /// (see [`ResourceLinkState::incoming_count`]).
     pub fn incoming_count(&self) -> usize {
         self.state.incoming_count()
     }
 
-    /// `LINK-BUDGET-PRODUCT`: сколько байт ОБЪЯВЛЕНО живыми входящими
-    /// (см. [`ResourceLinkState::incoming_declared_bytes`]).
+    /// `LINK-BUDGET-PRODUCT`: how many bytes are DECLARED by live incoming
+    /// (see [`ResourceLinkState::incoming_declared_bytes`]).
     pub fn incoming_declared_bytes(&self) -> usize {
         self.state.incoming_declared_bytes()
     }
 
-    /// `(принято, всего)` part'ов входящих Resource'ов (см.
+    /// `(accepted, total)` parts of incoming Resources (see
     /// [`ResourceLinkState::incoming_parts`]).
     pub fn incoming_parts(&self) -> (usize, usize) {
         self.state.incoming_parts()
     }
 
-    /// `PKT-F20`: ЕСТЬ ли прямо сейчас исходящая Resource-передача под эту
-    /// строку очереди.
+    /// `PKT-F20`: whether there is right now an outgoing Resource transfer under this
+    /// queue row.
     ///
-    /// Нужен delivery-тику: повтор строки перешифровывает тело и стартует
-    /// **новый** Resource, прежнего при этом никто не снимает. На теле 128 КБ
-    /// (передача ~87 с при тике очереди 10 с) это давало **девять** параллельных
-    /// передач одного тела и ×4.3 лишнего эфира.
+    /// The delivery tick needs it: a repeat of the row re-encrypts the body and starts
+    /// a **new** Resource, and nobody removes the old one. On a 128 KB body
+    /// (transfer ~87 s with a 10 s queue tick) this gave **nine** parallel
+    /// transfers of one body and ×4.3 excess airtime.
     ///
-    /// **`PKT-F21`: условие вернулось к «существует» — и это следствие замера,
-    /// а не упрощение.** Первая редакция гейта требовала «движется» (отдана
-    /// хотя бы одна часть), потому что `attachment_e2e` с «существует» вис на
-    /// 240 с при `progress` = 0.0, и вывод был «первая передача залипает».
-    /// Вывод оказался неверным: передачу убивал повтор из соседней ветки того
-    /// же тика — сохранённый кадр в 200 КБ уходил ОДНИМ Link-пакетом и рвал
-    /// соединение (разбор — `sender::build_ratchet_datapacket_checked`). После
-    /// починки та же сцена доезжает за 4 с с ОДНИМ стартом; «движется» же
-    /// стоило ровно одной лишней полной копии тела на каждое сообщение —
-    /// `resource_tx_started` = 2 против 1, детерминированно на трёх прогонах.
+    /// **`PKT-F21`: the condition went back to "exists", a consequence of a measurement,
+    /// not a simplification.** The first version of the gate required "moving" (at least one part
+    /// handed out), because `attachment_e2e` with "exists" hung for
+    /// 240 s at `progress` = 0.0, and the conclusion was "the first transfer sticks".
+    /// The conclusion was wrong: a repeat from a neighbouring branch of the same
+    /// same tick — a stored 200 KB frame went out as ONE Link packet and broke
+    /// the connection (analysis — `sender::build_ratchet_datapacket_checked`). After
+    /// the fix the same scene arrives in 4 s with ONE start; "moving" however
+    /// cost exactly one extra full copy of the body per message —
+    /// `resource_tx_started` = 2 against 1, deterministically across three runs.
     ///
-    /// Почему «существует» не может заклинить строку навсегда: исходящий
-    /// Resource снимает сам себя по `MAX_RETRIES` окон `part_rtx_timeout`
-    /// (`TxTick::Failed` → `outgoing.remove`), после чего гейт открывается.
-    /// Верхняя граница ожидания — этот watchdog, а не бесконечность.
+    /// Why "exists" cannot jam the row forever: an outgoing
+    /// Resource removes itself after `MAX_RETRIES` windows of `part_rtx_timeout`
+    /// (`TxTick::Failed` → `outgoing.remove`), after which the gate opens.
+    /// The upper bound of the wait is this watchdog, not infinity.
     pub fn has_outgoing_for_outbox(&self, outbox_id: i64) -> bool {
         self.outgoing_ids
             .iter()
@@ -1580,21 +1580,21 @@ impl ResourceLinkContext {
             .any(|(rh, _)| self.state.outgoing.contains_key(rh))
     }
 
-    /// Слить все привязки исходящих Resource — для lifetime-sync при
-    /// teardown Link'а (watchdog STALE): node_loop эмитит `Failed`
-    /// каждому `(send_id, outbox_id)`, чтобы UI не висел вечно.
+    /// Drain all bindings of outgoing Resources — for lifetime sync on
+    /// teardown of the Link (watchdog STALE): node_loop emits `Failed`
+    /// for each `(send_id, outbox_id)`, so that the UI does not hang forever.
     pub fn drain_outgoing(&mut self) -> Vec<(String, i64)> {
         self.outgoing_ids.drain().map(|(_, v)| v).collect()
     }
 
-    /// Driver-петля retry/timeout (production-обёртка над
-    /// [`ResourceLinkState::tick`]): Link-Token-шифрует пере-REQ/cancel
-    /// пакеты и маппит провалившиеся исходящие resource-hash'и в
-    /// `(send_id, outbox_id)` для emit `SendStatus::Failed`. node_loop
-    /// зовёт на `watchdog_tick`.
+    /// The driver retry/timeout loop (production wrapper over
+    /// [`ResourceLinkState::tick`]): Link-Token-encrypts re-REQ/cancel
+    /// packets and maps failed outgoing resource-hashes into
+    /// `(send_id, outbox_id)` for the `SendStatus::Failed` emit. node_loop
+    /// calls it on `watchdog_tick`.
     pub fn tick(&mut self, now: f64) -> ResourceContextTick {
         let mut out = ResourceContextTick::default();
-        // S4: внешний Link-слой → XChaCha20-Poly1305 seal (REQ/cancel пакеты).
+        // S4: outer Link layer → XChaCha20-Poly1305 seal (REQ/cancel packets).
         let r = self.state.tick(now);
         out.upgrade_rx_failed = self.upgrade_rx_lost();
         for (ctx, pl) in r.sends {
@@ -1611,11 +1611,11 @@ impl ResourceLinkContext {
         out.gave_up = r.gave_up;
         out.readvertised = r.readvertised;
 
-        // `RES-OUTGOING-NOT-SERIALIZED` измерение: под serialize_outgoing
-        // следующий отложенный старт возможен только когда `outgoing`
-        // опустел ЗДЕСЬ — proof/ICL/timeout между тиками этот дренаж не
-        // будят, задержка до одного периода тика заложена сознательно
-        // (см. doc `SERIALIZE_OUTGOING`).
+        // `RES-OUTGOING-NOT-SERIALIZED` measurement: under serialize_outgoing
+        // the next deferred start is possible only when `outgoing`
+        // has emptied HERE — proof/ICL/timeout between ticks do not wake this drain,
+        // the delay of up to one tick period is deliberate
+        // (see the doc of `SERIALIZE_OUTGOING`).
         if serialize_outgoing_measurement() && self.state.outgoing.is_empty() {
             if let Some(pending) = self.outgoing_pending.pop_front() {
                 let kind = match &pending {
@@ -1659,23 +1659,23 @@ impl ResourceLinkContext {
     }
 }
 
-/// Исход `ResourceLinkContext::tick`: Link-encrypted пакеты + провалы.
+/// Outcome of `ResourceLinkContext::tick`: Link-encrypted packets + failures.
 #[derive(Debug, Default)]
 pub struct ResourceContextTick {
-    /// Пакеты к отправке (ctx, Link-encrypted payload) — caller лишь
-    /// оборачивает `DataPacket::new_for_link`.
+    /// Packets to send (ctx, Link-encrypted payload) — the caller only
+    /// wraps them in `DataPacket::new_for_link`.
     pub sends: Vec<OutPacket>,
-    /// Провалившиеся по timeout исходящие `(send_id, outbox_id)`:
+    /// Outgoing `(send_id, outbox_id)` that failed on timeout:
     /// caller `outbox_mark_dead` + emit `SendStatus::Failed`.
     pub failed: Vec<(String, i64)>,
-    /// PKT-F1: стуки по молчащему proof'у, ушедшие этим тиком (метрика).
+    /// PKT-F1: knocks on a silent proof that went out this tick (a metric).
     pub proof_knocks: u64,
-    /// `PKT-F20`: REQ по таймауту (см. [`ResourceTick::timeout_requests`]).
+    /// `PKT-F20`: REQ on timeout (see [`ResourceTick::timeout_requests`]).
     pub timeout_requests: u64,
-    /// `PKT-F20`: входящие Resource'ы, сдавшиеся этим тиком (см.
+    /// `PKT-F20`: incoming Resources that gave up this tick (see
     /// [`ResourceTick::gave_up`]).
     pub gave_up: u64,
-    /// `PKT-F20`: повторы ADV (см. [`ResourceTick::readvertised`]).
+    /// `PKT-F20`: ADV repeats (see [`ResourceTick::readvertised`]).
     pub readvertised: u64,
     /// `LINK-PQ-UPGRADE` (§6.2): the admitted upgrade transfer's receiver gave
     /// up this tick: `Failed{resource_rx}`.
@@ -1692,12 +1692,12 @@ pub struct ResourceContextTick {
 mod tests {
     use super::*;
 
-    /// Прокачать sender↔receiver через два `ResourceLinkState` поверх
-    /// общего session key (как Link Min↔Min), драйвер-петля без
-    /// транспорта. **FIFO** (`VecDeque::pop_front`) — моделирует
-    /// in-order TCP-доставку (R2 receiver предполагает порядок;
-    /// LIFO ломал бы window-scan — это свойство транспорта, не
-    /// протокола; 2-node TCP integ-тест = тот же поток по FIFO).
+    /// Pump sender↔receiver through two `ResourceLinkState`s over
+    /// a shared session key (as a Link Min↔Min), a driver loop without
+    /// a transport. **FIFO** (`VecDeque::pop_front`) — models
+    /// in-order TCP delivery (the R2 receiver assumes order;
+    /// LIFO would break window-scan — this is a property of the transport, not
+    /// of the protocol; the 2-node TCP integ test = the same flow over FIFO).
     fn pump(a: &mut ResourceLinkState, b: &mut ResourceLinkState, first: OutPacket) -> Vec<u8> {
         use std::collections::VecDeque;
         let mut to_b: VecDeque<OutPacket> = VecDeque::from([first]);
@@ -1719,10 +1719,10 @@ mod tests {
         panic!("петля исчерпана");
     }
 
-    /// Как [`pump`], но с ИДУЩИМИ часами: каждый шаг петли двигает время на
-    /// `step`. Без этого раунд окна не тарифицируется (`elapsed <= 0`), и
-    /// тиринг потолка молчит — ровно то состояние, в котором драйвер жил до
-    /// `PKT-F3`-активации.
+    /// Like [`pump`], but with RUNNING clocks: each loop step advances time by
+    /// `step`. Without this the window round is not charged (`elapsed <= 0`), and
+    /// the cap tiering stays silent — exactly the state the driver lived in before
+    /// the `PKT-F3` activation.
     fn pump_with_clock(
         a: &mut ResourceLinkState,
         b: &mut ResourceLinkState,
@@ -1765,8 +1765,8 @@ mod tests {
         assert_eq!(got, payload, "тело обязано доехать байт-в-байт");
     }
 
-    /// Несжимаемое тело: bz2 схлопнул бы однобайтовый паттерн в одну часть,
-    /// и раундов окна не осталось бы вовсе — тест мерил бы пустоту.
+    /// An incompressible body: bz2 would collapse a one-byte pattern into one part,
+    /// and no window rounds would remain at all — the test would measure emptiness.
     fn incompressible(len: usize, seed: u32) -> Vec<u8> {
         let mut out = vec![0u8; len];
         let mut s = seed;
@@ -1777,17 +1777,17 @@ mod tests {
         out
     }
 
-    /// `RES-CORRUPT-NO-RCL`: не сошедшийся приём говорит об этом отправителю.
+    /// `RES-CORRUPT-NO-RCL`: a reception that did not converge tells the sender so.
     ///
     /// Scene: the two sides hold different Link keys, so the Resource
     /// keystreams differ. The parts arrive and assemble, but the unwhitened
     /// data fails the resource hash. That is `Corrupt`.
-    /// До правки приёмник молча исчезал, и отправитель выяснял это только
-    /// исчерпав бюджет ретрансмитов.
+    /// Before the fix the receiver vanished silently, and the sender found out only
+    /// by exhausting the retransmit budget.
     #[test]
     fn a_corrupt_assembly_tells_the_sender_instead_of_vanishing() {
         let mut a = ResourceLinkState::new([0x11u8; 64]);
-        let mut b = ResourceLinkState::new([0x22u8; 64]); // ДРУГОЙ ключ
+        let mut b = ResourceLinkState::new([0x22u8; 64]); // another key
         let payload = incompressible(8_000, 0xC0FFEE);
 
         let (rhash, first) = a
@@ -1820,7 +1820,7 @@ mod tests {
         }
         assert!(rcl_seen, "приёмник обязан отказать явно, а не исчезнуть");
 
-        // И отказ обязан быть слышен отправителем: его передача — провалена.
+        // And the refusal must be heard by the sender: its transfer has failed.
         let back = a.route(min_packet::RESOURCE_RCL_CONTEXT, &rhash, 0.0);
         assert_eq!(
             back.rejected.as_deref(),
@@ -1829,13 +1829,13 @@ mod tests {
         );
     }
 
-    /// `RES-WARM-WINDOW`: второй Resource того же Link'а не платит рампу
-    /// заново.
+    /// `RES-WARM-WINDOW`: a second Resource on the same Link does not pay the ramp
+    /// again.
     ///
-    /// Единица наблюдения — окно, с которого стартует приём, а не время:
-    /// «быстрее» на синтетической сцене без модели эфира ничего не значило бы
-    /// (BLE RTT и airtime здесь не мерились). А вот стартовое окно — прямое
-    /// следствие переноса и прямо отвечает за число REQ-раундов.
+    /// The unit of observation is the window from which reception starts, not time:
+    /// "faster" on a synthetic scene without an airtime model would mean nothing
+    /// (BLE RTT and airtime were not measured here). The starting window, however, is a direct
+    /// consequence of the carry-over and directly governs the number of REQ rounds.
     #[test]
     fn a_second_resource_on_the_same_link_starts_warm() {
         let dk = [0x21u8; 64];
@@ -1857,8 +1857,8 @@ mod tests {
             min_resource::consts::WINDOW
         );
 
-        // Второй ресурс: ловим окно, с которым приёмник СОЗДАН, до первого
-        // же роста — иначе замер не отличит тёплый старт от быстрой рампы.
+        // Second resource: we catch the window the receiver was CREATED with, before the first
+        // growth — otherwise the measurement would not tell a warm start from a fast ramp.
         let (_h, first) = a
             .start_send(&payload, &[0x22; 4], &[0x33; 4])
             .expect("start_send");
@@ -1879,15 +1879,15 @@ mod tests {
         );
     }
 
-    /// `PKT-F3`-активация: с идущими часами потолок окна поднимается тирингом.
-    /// До правки драйвер звал бесчасовые `take_request`/`on_part`, и
-    /// `WINDOW_MAX_FAST` лежал в `consts.rs` мёртвым.
+    /// `PKT-F3` activation: with running clocks the window cap is raised by tiering.
+    /// Before the fix the driver called the clockless `take_request`/`on_part`, and
+    /// `WINDOW_MAX_FAST` lay dead in `consts.rs`.
     #[test]
     fn the_ceiling_only_moves_when_the_driver_supplies_a_clock() {
         let dk = [0x31u8; 64];
         let payload = incompressible(60_000, 0x9ABC_DEF0);
 
-        // Часы стоят — прежнее поведение: потолок стартовый.
+        // Clocks stopped — previous behaviour: the cap stays at its starting value.
         let (mut a, mut b) = (ResourceLinkState::new(dk), ResourceLinkState::new(dk));
         send_one(&mut a, &mut b, &payload, 0x44, 0.0);
         assert_eq!(
@@ -1896,8 +1896,8 @@ mod tests {
             "без часов окно упирается в стартовый потолок"
         );
 
-        // Часы идут быстро (раунд ≪ секунды) ⇒ скорость выше RATE_FAST,
-        // потолок обязан подняться и окно — уйти выше WINDOW_MAX_SLOW.
+        // Clocks run fast (round ≪ seconds) ⇒ the rate is above RATE_FAST,
+        // the cap must rise and the window must go above WINDOW_MAX_SLOW.
         let (mut a, mut b) = (ResourceLinkState::new(dk), ResourceLinkState::new(dk));
         send_one(&mut a, &mut b, &payload, 0x55, 1e-6);
         let fast = b.last_incoming_window.expect("окно запомнено");
@@ -1928,9 +1928,9 @@ mod tests {
 
     #[test]
     fn concurrent_two_resources_demux() {
-        // advisor-инвариант: 2 одновременных Resource поверх одного
-        // Link демультиплексируются по resource-hash (part'ы — по
-        // map_hash с правильным random_hash).
+        // advisor invariant: 2 simultaneous Resources over one
+        // Link are demultiplexed by resource-hash (parts — by
+        // map_hash with the correct random_hash).
         let dk = [0x33u8; 64];
         let mut a = ResourceLinkState::new(dk);
         let mut b = ResourceLinkState::new(dk);
@@ -1941,10 +1941,10 @@ mod tests {
         let (_h1, adv1) = a.start_send(&p1, &[1, 1, 1, 1], &[2, 2, 2, 2]).unwrap();
         let (_h2, adv2) = a.start_send(&p2, &[3, 3, 3, 3], &[4, 4, 4, 4]).unwrap();
 
-        // Интерливим: оба adv в очередь (FIFO=in-order TCP), общая
-        // петля до сбора обоих — part'ы двух Resource перемешаны в
-        // одном потоке, демультиплексор обязан развести по resource-
-        // hash / map_hash(ЕГО random_hash).
+        // Interleave: both advs into the queue (FIFO = in-order TCP), a shared
+        // loop until both are collected — the parts of the two Resources are mixed in
+        // one stream, and the demultiplexer must separate them by resource-
+        // hash / map_hash (ITS random_hash).
         use std::collections::VecDeque;
         let mut q_b: VecDeque<OutPacket> = VecDeque::from([adv1, adv2]);
         let mut q_a: VecDeque<OutPacket> = VecDeque::new();
@@ -1975,11 +1975,11 @@ mod tests {
         assert_eq!(got2.as_deref(), Some(p2.as_slice()), "resource2 demux");
     }
 
-    /// R4b-integ C1: production-обёртка end-to-end через ЗАШИФРОВАННУЮ
-    /// Link-границу (как node_loop). РЕАЛЬНЫЙ signed-LXMF с вложением-
-    /// изображением (multi-part Resource) едет A→B байт-в-байт +
-    /// parse+verify; A получает `delivered = (send_id, outbox_id)`
-    /// (привязка resource-hash, без которой нечем emit'ить Delivered).
+    /// R4b-integ C1: production wrapper end-to-end through the ENCRYPTED
+    /// Link boundary (as node_loop). A REAL signed-LXMF with an attachment-
+    /// image (a multi-part Resource) travels A→B byte-for-byte +
+    /// parse+verify; A receives `delivered = (send_id, outbox_id)`
+    /// (the resource-hash binding, without which there is nothing to emit Delivered on).
     #[test]
     fn context_roundtrip_signed_lxmf_with_image_tracks_delivery() {
         use min_identity::{Destination, PrivateIdentity};
@@ -1989,7 +1989,7 @@ mod tests {
         let bob = PrivateIdentity::generate();
         let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
 
-        // ~6 KB изображение → заведомо multi-part Resource (SDU=431).
+        // ~6 KB image → a certainly multi-part Resource (SDU=431).
         let mut img = vec![0u8; 6144];
         let mut s: u32 = 0xC0FFEE11;
         for x in img.iter_mut() {
@@ -2017,8 +2017,8 @@ mod tests {
             .expect("start_send_tracked")
             .expect("not queued (serialize_outgoing off)");
 
-        // pump поверх on_link_packet (Link-encrypted boundary, FIFO =
-        // in-order TCP, как другие тесты).
+        // pump over on_link_packet (Link-encrypted boundary, FIFO =
+        // in-order TCP, as the other tests do).
         let mut to_b: VecDeque<OutPacket> = VecDeque::from([adv]);
         let mut to_a: VecDeque<OutPacket> = VecDeque::new();
         let mut completed: Option<Vec<u8>> = None;
@@ -2061,10 +2061,10 @@ mod tests {
         );
     }
 
-    /// RESOURCE-RETRY: драйвер-петля с потерей part'а. Транспорт роняет
-    /// один RESOURCE-part — без watchdog'а приём застрял бы навсегда
-    /// (`outstanding>0`). `tick` обеих сторон по истечении part-timeout
-    /// пере-запрашивает дыру и transfer сходится байт-в-байт.
+    /// RESOURCE-RETRY: a driver loop with a lost part. The transport drops
+    /// one RESOURCE part — without the watchdog the reception would hang forever
+    /// (`outstanding>0`). `tick` of both sides, on part-timeout expiry,
+    /// re-requests the hole and the transfer converges byte-for-byte.
     fn pump_lossy(
         a: &mut ResourceLinkState,
         b: &mut ResourceLinkState,
@@ -2081,7 +2081,7 @@ mod tests {
         let mut empty_rounds = 0usize;
         for _ in 0..2_000_000 {
             if let Some((ctx, p)) = to_b.pop_front() {
-                // Ровно один part-пакет «теряется» в сети.
+                // Exactly one part packet is "lost" on the network.
                 if ctx == RESOURCE_CONTEXT && !dropped {
                     part_seen += 1;
                     if part_seen == drop_kth_part {
@@ -2098,10 +2098,10 @@ mod tests {
                 let r = a.route(ctx, &p, 0.0);
                 to_b.extend(r.sends);
             } else {
-                // Обе очереди пусты — transfer застрял на потерянном part'е.
-                // Продвигаем часы за part-timeout и тикаем обе стороны.
-                // Первый tick лишь взводит дедлайн (Idle); re-request придёт
-                // на следующем окне ⇒ допускаем несколько tick-раундов.
+                // Both queues are empty — the transfer is stuck on a lost part.
+                // Advance the clock past the part-timeout and tick both sides.
+                // The first tick only arms the deadline (Idle); the re-request arrives
+                // on the next window ⇒ we allow several tick rounds.
                 now += timeout + 0.5;
                 let rb = b.tick(now);
                 assert!(rb.failed_outgoing.is_empty(), "у b нет исходящих");
@@ -2147,22 +2147,22 @@ mod tests {
         );
     }
 
-    /// `SIM-FIND-13-S3`: транспорт роняет САМО advertisement — и передача всё
-    /// равно сходится, потому что sender-tick повторяет ADV.
+    /// `SIM-FIND-13-S3`: the transport drops the advertisement ITSELF — and the transfer still
+    /// converges, because the sender tick repeats the ADV.
     ///
-    /// Это не вариант `lossy_part_recovered_via_tick`: потерянный part
-    /// восстанавливает receiver своим `REQ`, а потерянный ADV восстанавливать
-    /// НЕКОМУ — получатель ещё не существует, он рождается из этого пакета. До
-    /// правки такая потеря убивала всю передачу целиком (замер `SIM-FIND-13`:
-    /// 29% ответов с бандлом гибли именно так), и повторить её мог только новый
-    /// запрос сверху — то есть заново все 17 part'ов.
+    /// This is not a variant of `lossy_part_recovered_via_tick`: a lost part
+    /// is recovered by the receiver with its own `REQ`, while a lost ADV has NOBODY
+    /// to recover it — the receiver does not exist yet, it is born from this packet. Before
+    /// the fix such a loss killed the whole transfer (measurement `SIM-FIND-13`:
+    /// 29% of bundle replies died exactly so), and only a fresh request from above could redo it
+    /// — that is, all 17 parts again.
     #[test]
     fn lost_advertisement_recovered_via_readvertise() {
         use std::collections::VecDeque;
         let dk = [0x2Bu8; 64];
         let mut a = ResourceLinkState::new(dk);
         let mut b = ResourceLinkState::new(dk);
-        let mut payload = vec![0u8; 6915]; // размер PQ-бандла
+        let mut payload = vec![0u8; 6915]; // PQ-bundle size
         let mut s: u32 = 0x13571357;
         for x in payload.iter_mut() {
             s = s.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -2175,7 +2175,7 @@ mod tests {
         let timeout = min_resource::consts::PART_RTX_TIMEOUT;
         let mut to_b: VecDeque<OutPacket> = VecDeque::new();
         let mut to_a: VecDeque<OutPacket> = VecDeque::new();
-        // Первый ADV НЕ доезжает — просто не кладём его в очередь.
+        // The first ADV does NOT arrive — we simply do not put it in the queue.
         drop(adv);
         let mut now = 0.0f64;
         let mut readvertised = 0usize;
@@ -2227,9 +2227,9 @@ mod tests {
         );
     }
 
-    /// `SIM-FIND-13-S3`, обратная сторона: повторы ADV не бесконечны. Если
-    /// получателя нет вообще, отправка обязана честно провалиться после
-    /// `MAX_ADV_RETRIES`, а не висеть, повторяя 6.9 КБ объявления в пустоту.
+    /// `SIM-FIND-13-S3`, the other side: ADV repeats are not infinite. If
+    /// the receiver does not exist at all, the send must honestly fail after
+    /// `MAX_ADV_RETRIES`, rather than hang, repeating a 6.9 KB announce into the void.
     #[test]
     fn readvertise_gives_up_after_max_adv_retries() {
         let dk = [0x3Cu8; 64];
@@ -2263,11 +2263,11 @@ mod tests {
         );
     }
 
-    /// Прокачать передачу A→B до сборки у B, **потеряв по пути каждый
-    /// `RESOURCE_PRF`**. Возвращает число выброшенных proof'ов.
+    /// Pump the transfer A→B up to assembly at B, **losing along the way every
+    /// `RESOURCE_PRF`**. Returns the number of dropped proofs.
     ///
-    /// Это и есть сцена `PKT-F1` в чистом виде: у получателя данные лежат,
-    /// отправитель об этом не знает.
+    /// This is the `PKT-F1` scene in its pure form: the data sits at the receiver,
+    /// and the sender does not know it.
     fn pump_dropping_proof(
         a: &mut ResourceLinkState,
         b: &mut ResourceLinkState,
@@ -2300,14 +2300,14 @@ mod tests {
         panic!("петля исчерпана");
     }
 
-    /// `PKT-F1`: единственный потерянный `RESOURCE_PRF` больше не хоронит
-    /// доставленную передачу.
+    /// `PKT-F1`: a single lost `RESOURCE_PRF` no longer buries
+    /// a delivered transfer.
     ///
-    /// До правки клетка была тупиковой: приёмник формировал proof ровно один
-    /// раз при сборке и тут же удалялся, отправитель в `AWAITING_PROOF` только
-    /// считал окна молчания. Здесь проверяется весь путь починки: стук
-    /// последним part'ом → TIME_WAIT-след → повторный proof → отправитель
-    /// COMPLETE. Плюс граница: след не вечен.
+    /// Before the fix the cell was a dead end: the receiver built the proof exactly once
+    /// at assembly and was removed at once, and the sender in `AWAITING_PROOF` only
+    /// counted silent windows. Here the whole repair path is checked: a knock
+    /// with the last part → a TIME_WAIT trace → a repeat proof → the sender
+    /// COMPLETE. Plus the boundary: the trace is not eternal.
     #[test]
     fn lost_proof_is_repaired_by_a_knock() {
         let dk = [0x4Bu8; 64];
@@ -2326,7 +2326,7 @@ mod tests {
             "данные У ПОЛУЧАТЕЛЯ"
         );
 
-        // Отправитель молчания не понимает: тикаем до первого стука.
+        // The sender does not understand silence: we tick until the first knock.
         let mut now = 0.0f64;
         let knock = loop {
             now += min_resource::consts::WATCHDOG_MAX_SLEEP;
@@ -2359,8 +2359,8 @@ mod tests {
             "повторный proof обязан завершить ту же передачу"
         );
 
-        // Граница: след живёт TIME_WAIT, не дольше. Иначе состояние узла росло
-        // бы с каждым принятым Resource'ом.
+        // Boundary: the trace lives for TIME_WAIT, no longer. Otherwise the node state would grow
+        // with every accepted Resource.
         b.tick(now);
         b.tick(now + min_resource::consts::PROOF_ECHO_TIME_WAIT + 1.0);
         assert!(
@@ -2369,13 +2369,13 @@ mod tests {
         );
     }
 
-    /// `PKT-F1` контрфакт: **тот же бинарь** с `proof_knocks = 0` на той же
-    /// сцене. Ни стука, ни следа — передача, лежащая у получателя целиком,
-    /// объявляется провалом, и наверх уходит `Failed` (то есть сообщение
-    /// поедет заново).
+    /// `PKT-F1` counterfactual: **the same binary** with `proof_knocks = 0` on the same
+    /// scene. Neither a knock nor a trace — the transfer, lying at the receiver in full,
+    /// is declared a failure, and `Failed` goes up (that is, the message
+    /// will be re-sent).
     ///
-    /// Этот тест — не дубль предыдущего: он фиксирует, что рука замера
-    /// действительно ВЫКЛЮЧАЕТ механизм, а не ослабляет его.
+    /// This test is not a duplicate of the previous one: it records that the measurement arm
+    /// really SWITCHES the mechanism off, rather than weakening it.
     #[test]
     fn without_knocks_the_delivered_transfer_is_declared_failed() {
         let dk = [0x4Bu8; 64];
@@ -2401,7 +2401,7 @@ mod tests {
                 completed |= r.completed_lxmf.is_some();
                 for (c, pl) in r.sends {
                     if c == RESOURCE_PRF_CONTEXT {
-                        continue; // потеря того самого одного пакета
+                        continue; // loss of that very one packet
                     }
                     to_a.push_back((c, pl));
                 }
@@ -2430,16 +2430,16 @@ mod tests {
         );
     }
 
-    /// `PKT-F8`: получатель сдался и прислал `RESOURCE_RCL` — отправитель
-    /// обязан УЗНАТЬ об этом сразу, а не выяснить по смерти Link'а.
+    /// `PKT-F8`: the receiver gave up and sent `RESOURCE_RCL` — the sender
+    /// must LEARN of it at once, not find out from the Link's death.
     ///
-    /// Сцена как в проде: A начинает отслеживаемую передачу, ADV доезжает, а
-    /// дальше между сторонами глухо. Приёмник B исчерпывает повторы и шлёт
-    /// RCL. До правки этот пакет попадал в общую с ICL ветку `on_cancel`,
-    /// которая молча выбрасывала отправителя: `outgoing_ids` держал строку,
-    /// `Failed` не эмитился, а `TxTick::Failed` для уже снятого отправителя
-    /// не приходил никогда. Единственным выходом оставался teardown Link'а
-    /// по `STALE_TIME` (720 с) — при живом keepalive не наступающий вовсе.
+    /// The scene as in production: A starts a tracked transfer, the ADV arrives, and
+    /// after that the sides go silent. Receiver B exhausts its retries and sends
+    /// RCL. Before the fix this packet fell into the `on_cancel` branch shared with ICL,
+    /// which silently dropped the sender: `outgoing_ids` kept the row,
+    /// `Failed` was not emitted, and `TxTick::Failed` for the already-removed sender
+    /// never came. The only way out was the teardown of the Link
+    /// by `STALE_TIME` (720 s) — which, with a live keepalive, never came at all.
     #[test]
     fn receiver_rcl_fails_the_tracked_send() {
         let dk = [0x6Eu8; 64];
@@ -2457,21 +2457,21 @@ mod tests {
             )
             .expect("start_send_tracked")
             .expect("not queued (serialize_outgoing off)");
-        // ADV доехал — B завёл приёмник и попросил первое окно.
+        // The ADV arrived — B set up the receiver and asked for the first window.
         let _ = b.on_link_packet(ctx, &adv, 0.0);
 
-        // Дальше тишина: part'ы до B не доходят, его REQ до A не доходят.
-        // B тикает, пока не исчерпает повторы и не отвергнет передачу.
+        // Then silence: the parts do not reach B, his REQ does not reach A.
+        // B ticks until it exhausts the retries and rejects the transfer.
         let timeout = min_resource::consts::PART_RTX_TIMEOUT;
         let mut now = 0.0f64;
         let mut rcl: Option<Vec<u8>> = None;
         for attempt in 0..(min_resource::consts::MAX_RETRIES as usize + 8) {
-            // Шаг сцены обязан СЛЕДОВАТЬ за механизмом, а не быть константой.
-            // `RES-RETRY-NO-BACKOFF` сделал окно растущим
-            // (`retry_extra_wait = PER_RETRY_DELAY * retries`), и прежний
-            // постоянный шаг `timeout + 0.5` покрывал только первый откат: уже
-            // на втором требуется 1.0 с, и приёмник переставал исчерпывать
-            // повторы — рука краснела не на дефекте, а на своей арифметике.
+            // The scene step must FOLLOW the mechanism, not be a constant.
+            // `RES-RETRY-NO-BACKOFF` made the window grow
+            // (`retry_extra_wait = PER_RETRY_DELAY * retries`), and the former
+            // constant step `timeout + 0.5` covered only the first back-off: already
+            // on the second 1.0 s is required, and the receiver stopped exhausting
+            // its retries — the arm turned red not on a defect, but on its own arithmetic.
             now += timeout + min_resource::consts::retry_extra_wait(attempt as u32) + 0.5;
             for (c, payload) in b.tick(now).sends {
                 if c == RESOURCE_RCL_CONTEXT {
@@ -2484,7 +2484,7 @@ mod tests {
         }
         let rcl = rcl.expect("приёмник обязан отвергнуть передачу через RESOURCE_RCL");
 
-        // RCL на чужой hash — не наш провал: выдумывать его в UI нечестно.
+        // An RCL on a foreign hash is not our failure: inventing it in the UI would be dishonest.
         let bogus = b.outer_seal(&[0xEEu8; RESOURCE_HASH_LEN]);
         assert!(
             a.on_link_packet(RESOURCE_RCL_CONTEXT, &bogus, 0.0)
@@ -2499,19 +2499,19 @@ mod tests {
             Some(("snd-r".to_string(), 42)),
             "RCL обязан вернуть (send_id, outbox_id) для emit'а Failed"
         );
-        // Привязка снята ⇒ teardown того же Link'а не сообщит о провале
-        // ВТОРОЙ раз (двойной Failed на одно сообщение).
+        // The binding is removed ⇒ the teardown of the same Link will not report the failure
+        // a SECOND time (a double Failed for one message).
         assert!(
             a.drain_outgoing().is_empty(),
             "отвергнутая передача не должна оставаться в outgoing_ids"
         );
     }
 
-    /// `PKT-F8`, вторая половина расщепления: `RESOURCE_ICL` — про ВХОДЯЩИЙ
-    /// Resource и не смеет трогать наш исходящий (`Link.py:1131-1138` идёт
-    /// только по `incoming_resources`). До правки общая ветка снимала
-    /// отправителя и по ICL — а значит и честный провал по таймауту после
-    /// этого уже не наступал: передача просто переставала существовать.
+    /// `PKT-F8`, the second half of the split: `RESOURCE_ICL` is about an INCOMING
+    /// Resource and must not touch our outgoing one (`Link.py:1131-1138` runs
+    /// only over `incoming_resources`). Before the fix the shared branch removed
+    /// the sender on ICL too — so an honest timeout failure after that also
+    /// never happened: the transfer simply ceased to exist.
     #[test]
     fn icl_does_not_touch_our_outgoing_send() {
         let mut a = ResourceLinkState::new([0x1Du8; 64]);
@@ -2522,9 +2522,9 @@ mod tests {
         let out = a.route(RESOURCE_ICL_CONTEXT, &rhash, 0.0);
         assert!(out.rejected.is_none(), "ICL — не отказ по нашей отправке");
 
-        // Отправитель жив ⇒ дожимает повторы ADV и проваливается ЧЕСТНО,
-        // сообщив свой rhash наверх. Общая ветка снимала его молча, и
-        // `failed_outgoing` не приходил уже никогда.
+        // The sender is alive ⇒ it finishes the ADV repeats and fails HONESTLY,
+        // reporting its rhash upward. The shared branch removed it silently, and
+        // `failed_outgoing` never came.
         let timeout = min_resource::consts::PART_RTX_TIMEOUT;
         let mut now = 0.0f64;
         let mut failed: Vec<Vec<u8>> = Vec::new();
@@ -2542,17 +2542,17 @@ mod tests {
         );
     }
 
-    /// P2 (roadmap §4.3): сильно сжимаемый Resource идёт через bz2
-    /// (`start_send` выставит `c=true`) и собирается байт-в-байт.
-    /// Рассогласование флага дало бы hash-mismatch → `Corrupt` → pump
-    /// не сошёлся бы; успешный round-trip валидирует seam compress↔
-    /// decompress сквозь шифрование/нарезку.
+    /// P2 (roadmap §4.3): a highly compressible Resource goes through bz2
+    /// (`start_send` sets `c=true`) and is assembled byte-for-byte.
+    /// A flag mismatch would give a hash-mismatch → `Corrupt` → pump
+    /// would not converge; a successful round-trip validates the compress↔
+    /// decompress seam across encryption/slicing.
     #[test]
     fn compressible_resource_roundtrips_via_bz2() {
         let dk = [0x77u8; 64];
         let mut a = ResourceLinkState::new(dk);
         let mut b = ResourceLinkState::new(dk);
-        // 20 KB повтора → bz2 ужмёт многократно (см. compress unit-тест).
+        // 20 KB of repetition → bz2 will compress it many times over (see the compress unit test).
         let payload = vec![0xCDu8; 20_000];
         let (_h, adv) = a
             .start_send(&payload, &[2, 2, 2, 2], &[7, 7, 7, 7])
@@ -2561,19 +2561,19 @@ mod tests {
         assert_eq!(got, payload, "сжатый Resource собрался байт-в-байт");
     }
 
-    /// `PKT-F20`/`PKT-F21`: гейт delivery-тика держит передачу **с момента
-    /// объявления**, а не с первой отданной части.
+    /// `PKT-F20`/`PKT-F21`: the delivery-tick gate holds the transfer **from the moment
+    /// of the announce**, not from the first part handed out.
     ///
-    /// Раньше здесь стоял обратный контракт («ADV ушёл, но части не поехали ⇒
-    /// повтор разрешён») — он компенсировал дефект `PKT-F21` в соседней ветке
-    /// того же тика и стоил лишней полной копии тела на каждое сообщение: окно
-    /// между ADV и первым REQ всегда ненулевое, и тик, попавший в него, начинал
-    /// вторую передачу. Замер `attachment_e2e` после починки: `resource_tx_started`
-    /// 2 → 1, детерминированно.
+    /// Previously the contract here was the reverse ("the ADV went, but the parts did not go ⇒
+    /// a repeat is allowed") — it compensated for the `PKT-F21` defect in the neighbouring branch
+    /// of the same tick and cost an extra full copy of the body per message: the window
+    /// between the ADV and the first REQ is always non-zero, and a tick that landed in it started
+    /// a second transfer. Measurement `attachment_e2e` after the fix: `resource_tx_started`
+    /// 2 → 1, deterministically.
     ///
-    /// Тест держит обе границы: гейт закрыт сразу после `start_send_tracked` и
-    /// остаётся закрытым, когда части поехали, — но отвечает только про СВОЮ
-    /// строку очереди.
+    /// The test holds both boundaries: the gate is closed right after `start_send_tracked`, and
+    /// stays closed when the parts have gone, — but answers only about ITS OWN
+    /// queue row.
     #[test]
     fn the_gate_holds_a_transfer_from_the_advertisement_on() {
         let dk = [0x5Au8; 64];
@@ -2596,7 +2596,7 @@ mod tests {
             "гейт обязан отвечать про СВОЮ строку очереди, а не про любую"
         );
 
-        // Приёмник принимает объявление и просит первое окно ⇒ части поехали.
+        // The receiver accepts the announce and asks for the first window ⇒ the parts go.
         let r = b.on_link_packet(adv.0, &adv.1, 0.0);
         for (ctx, pl) in r.sends {
             a.on_link_packet(ctx, &pl, 0.0);
@@ -2608,15 +2608,15 @@ mod tests {
         );
     }
 
-    // ──────────── RES-INCOMING-UNCAPPED: потолки входящих ────────────
+    // ──────────── RES-INCOMING-UNCAPPED: incoming caps ────────────
 
-    /// Объявление с ЗАДАННЫМ объявленным размером и уникальным
-    /// resource-hash'ем.
+    /// An announce with a GIVEN declared size and a unique
+    /// resource-hash.
     ///
-    /// Размер подделывается, а не набирается настоящей нагрузкой, и это не
-    /// срезание угла: потолок проверяет `adv.t`, то есть ровно ту величину,
-    /// которую противник и пишет от руки. Собирать под неё восемь мегабайт
-    /// значило бы мерить аллокатор вместо потолка.
+    /// The size is forged, not built up by a real payload, and this is not
+    /// cutting a corner: the cap checks `adv.t`, that is exactly the value
+    /// that an adversary writes by hand. Building eight megabytes for it
+    /// would mean measuring the allocator instead of the cap.
     fn advertisement_declaring(size: usize, tag: u8) -> ResourceAdvertisement {
         let (_tx, mut adv) = min_resource::sender::ResourceSender::new(
             &[0xC3u8; 8],
@@ -2636,17 +2636,17 @@ mod tests {
         adv
     }
 
-    /// `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND`: гейт видит принимаемый Resource.
+    /// `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND`: the gate sees the incoming Resource.
     ///
-    /// Различитель — именно ВТОРАЯ рука: на прежнем коде обе давали `false`,
-    /// то есть «входящих нет» и «входящие есть, но их не видно» были
-    /// неразличимы, и снос контекста по proof'у на исходящую половину убивал
-    /// приём на середине. Первая рука здесь положительный контроль: она
-    /// доказывает, что гейт не заклинило на `true`.
+    /// The discriminator is precisely the SECOND arm: on the former code both gave `false`,
+    /// that is, "there are no incoming" and "there are incoming but they are not visible" were
+    /// indistinguishable, and removing the context on a proof for the outgoing half killed
+    /// reception midway. The first arm here is a positive control: it
+    /// proves that the gate is not stuck at `true`.
     ///
-    /// Справка об исполнении: `incoming_count` между руками обязан пройти
-    /// 0 → 1. Без него зелёная рука не отличалась бы от руки, где объявление
-    /// не доехало вовсе.
+    /// Execution evidence: `incoming_count` between the arms must pass
+    /// 0 → 1. Without it a green arm would not differ from an arm where the announce
+    /// did not arrive at all.
     #[test]
     fn a_link_receiving_a_resource_is_not_reported_as_idle() {
         let dk = [0x93u8; 64];
@@ -2685,12 +2685,12 @@ mod tests {
         );
     }
 
-    /// Поток объявлений упирается в потолок ЧИСЛА, а не в бюджет байт.
+    /// A stream of announces hits the count cap, not the byte budget.
     ///
-    /// Объявления здесь крошечные намеренно: бюджет `MAX_INCOMING_BYTES` их
-    /// не замечает, поэтому остановить поток может только счётчик сессий. Без
-    /// этого разделения две руки мерили бы один и тот же потолок и вторая
-    /// была бы украшением — а закрывают они разные нападения.
+    /// The announces here are tiny on purpose: the `MAX_INCOMING_BYTES` budget
+    /// does not notice them, so only the session counter can stop the stream. Without
+    /// this separation the two arms would measure the same cap, and the second
+    /// would be decoration — yet they close different attacks.
     #[test]
     fn a_flood_of_tiny_advertisements_stops_at_the_session_cap() {
         let dk = [0x71u8; 64];
@@ -2737,9 +2737,9 @@ mod tests {
             "на каждый отказ обязан уехать RESOURCE_RCL: молчаливый отказ \
              отправитель выясняет ретрансмитами"
         );
-        // `LINK-BUDGET-PRODUCT`: справка об исполнении для приёмного счётчика.
-        // Без неё его ноль в снапшоте читался бы как «нападения не было», а не
-        // как «счётчик не проведён».
+        // `LINK-BUDGET-PRODUCT`: execution evidence for the receive counter.
+        // Without it its zero in the snapshot would read as "there was no attack", not
+        // as "the counter was not wired".
         assert_eq!(
             accepted_counter, accepted as u64,
             "счётчик `accepted` разошёлся с картой приёмников ({accepted_counter} \
@@ -2747,12 +2747,12 @@ mod tests {
         );
     }
 
-    /// Десяток КРУПНЫХ объявлений упирается в бюджет байт, а не в число.
+    /// A dozen LARGE announces hit the byte budget, not the count.
     ///
-    /// Пара к руке выше и её различитель: принятых здесь заведомо МЕНЬШЕ
-    /// потолка сессий, то есть остановил поток именно бюджет. Без этой руки
-    /// потолок на число выглядел бы достаточным — а 144 приёмника по мегабайту
-    /// это 144 МиБ на один Link, то есть «кап есть, исчерпание осталось».
+    /// A pair to the arm above and its discriminator: the accepted here are certainly FEWER
+    /// than the session cap, that is, it was the budget that stopped the stream. Without this arm
+    /// the cap on the count would look sufficient — yet 144 receivers at a megabyte
+    /// is 144 MiB per Link, that is, "the cap exists, exhaustion remains".
     #[test]
     fn a_few_huge_advertisements_stop_at_the_byte_budget() {
         let dk = [0x72u8; 64];
@@ -2785,8 +2785,8 @@ mod tests {
             accepted_counter, accepted as u64,
             "счётчик `accepted` разошёлся с картой приёмников"
         );
-        // `LINK-BUDGET-PRODUCT`: та же сцена отвечает и за объявленные байты —
-        // величину, поверх которой встанет глобальный бюджет.
+        // `LINK-BUDGET-PRODUCT`: the same scene also covers the declared bytes —
+        // the quantity on top of which the global budget will sit.
         assert_eq!(
             b.incoming_declared_bytes(),
             accepted * huge,
@@ -2813,13 +2813,13 @@ mod tests {
         );
     }
 
-    /// Объявление больше того, что вообще способен произвести честный
-    /// отправитель, отвергается — и отказ ВИДЕН.
+    /// An announce larger than an honest sender can ever produce is refused,
+    /// and the refusal is VISIBLE.
     ///
-    /// До этой правки `accept` отказывал молча (`let Ok(rx) = … else
-    /// { return }`), то есть уже стоявший потолок на `total_parts` не был
-    /// виден ни одному прогону: ноль в отчёте значил «не видно», а не «не
-    /// было».
+    /// Before this fix `accept` refused silently (`let Ok(rx) = … else
+    /// { return }`), that is, the cap on `total_parts`, already in place, was
+    /// visible to no run: zero in the report meant "not visible", not "not
+    /// there".
     #[test]
     fn an_oversized_advertisement_is_refused_out_loud() {
         let dk = [0x73u8; 64];

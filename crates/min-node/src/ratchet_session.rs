@@ -1,58 +1,58 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S4c2: `RatchetRegistry` — оркестрация PQXDH→MLS handshake'ов и
-//! app-message encrypt/decrypt поверх direct-Link (sans-io).
+//! A-S4c2: `RatchetRegistry` — orchestration of PQXDH→MLS handshakes and
+//! app-message encrypt/decrypt over direct Link (sans-io).
 //!
-//! Wire — `DataPacket-over-Link` с `ctx = CONTEXT_RATCHET` (0x10):
+//! Wire — `DataPacket-over-Link` with `ctx = CONTEXT_RATCHET` (0x10):
 //!   `seal_link(link_key, link_id, dir, flags, plain)`
 //!   - `flags = F_MLS_HANDSHAKE` ⇒ `plain` = handshake-stream
-//!     (subtype-prefixed, см. [`min_ratchet::handshake`]);
+//!     (subtype-prefixed, see [`min_ratchet::handshake`]);
 //!   - `flags = F_MLS_APP_MESSAGE` ⇒ `plain` = TLS-bytes MLS PrivateMessage
 //!     (`Session::encrypt` output).
 //!
-//! `RELAY-DOES-NOT-CHECK-MTU` (R): ML-KEM-1024 делает handshake-стадии
-//! структурно негабаритными для релея (BUNDLE_REQUEST 1711 Б / RESPONSE_AND_KP
-//! 2056 Б / WELCOME 992 Б на потолке 499 Б) — стадия, не влезающая в
-//! [`min_packet::mtu::LINK_MDU`], едет Resource'ом поверх уже поднятого Link'а
-//! вместо одного сырого кадра (`wrap_handshake_resource`/`send_ratchet_stage`
-//! в `min-node/src/node.rs`), тем же приёмом, что `PKT-F12-mtu-policy` — для
-//! app-тела. BUNDLE_REQUEST — единственная стадия без адресата на приёмной
-//! стороне (`dest_for_link` ещё пуст), поэтому ей предшествует пустой
-//! raw-маркер `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`
-//! (см. [`RatchetRegistry::accepts_resource_handshake`]).
+//! `RELAY-DOES-NOT-CHECK-MTU` (R): ML-KEM-1024 makes the handshake stages
+//! structurally oversized for the relay (BUNDLE_REQUEST 1711 B / RESPONSE_AND_KP
+//! 2056 B / WELCOME 992 B against a ceiling of 499 B) — a stage that does not fit in
+//! [`min_packet::mtu::LINK_MDU`] travels as a Resource over the already-up Link
+//! instead of one raw frame (`wrap_handshake_resource`/`send_ratchet_stage`
+//! in `min-node/src/node.rs`), by the same trick as `PKT-F12-mtu-policy`, for
+//! app bodies. BUNDLE_REQUEST is the only stage with no addressee on the receiving
+//! side (`dest_for_link` is still empty), so it is preceded by an empty
+//! raw marker `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`
+//! (see [`RatchetRegistry::accepts_resource_handshake`]).
 //!
-//! Identity-binding (MITM-defense): после Established сверяем
-//! `Session::other_member_credential()` с long-term Ed25519 пира из
-//! path_table; несовпадение ⇒ `Failed` (НЕ Established).
+//! Identity binding (MITM defense): after Established we check
+//! `Session::other_member_credential()` against the peer's long-term Ed25519 from
+//! path_table; a mismatch ⇒ `Failed` (NOT Established).
 //!
 //! Concurrent-init tiebreak: `my_dest_hash < peer_dest_hash` ⇒ keep my
-//! Initiator, drop received bundle; иначе ⇒ drop my, transition в Responder.
-//! См. unit-test ниже.
+//! Initiator, drop received bundle; otherwise ⇒ drop mine, transition to Responder.
+//! See the unit test below.
 //!
-//! Sans-io: возвращает [`RatchetAction`] caller'у — он сам wrap'ит,
-//! broadcast'ит и emit'ит `NodeEvent`. Зеркало паттерна `resource_session`.
+//! Sans-io: returns [`RatchetAction`] to the caller — it wraps,
+//! broadcasts and emits `NodeEvent`. Mirrors the `resource_session` pattern.
 //!
-//! ## Что тут решено (бывший блок «Carries» A-S4c1 — все шесть закрыты)
-//! - **Персист.** Session рестарт переживает: каждая state-mutating операция
-//!   идёт через `persist_after_op` → `mls_state_save_cas`, restore — на boot.
-//! - **Link.** Время жизни сессии синхронизировано с Link'ом
-//!   (`on_link_closed` → [`LinkClosedOutcome`]), а не «новый Link на каждый
-//!   handshake».
-//! - **N>2.** Групповой wire живёт в [`crate::group_session`]; здесь ровно
-//!   1:1, и это by design, а не отложенное.
-//! - **Несколько сессий на пира = rotate.** Established + новый
-//!   BUNDLE_REQUEST = rekey-слот (peer потерял MLS-state — при живом
-//!   snapshot'е он шёл бы restore-LR fast-path'ом, не BUNDLE). Rotate
-//!   завершается ТОЛЬКО валидным WELCOME (identity-binding); до того старая
-//!   сессия работает — спуф-bundle не сносит рабочую сессию (anti-DoS).
-//!   Параллельные сессии на НЕСКОЛЬКО устройств одного identity = MULTIDEV
-//!   (post-v1, отдельный identity-handoff design).
-//! - **Роутинг.** PQ-BODY-1 P1b: 1-1 `SendLxmf` (`channel_id_hex == None`)
-//!   перехватывается в `node_loop` и уезжает через secure-MLS — дефолт
-//!   флипнут, opportunistic-fallback'а для тела 1-1 нет (fail-closed).
-//!   `SendLxmfSecure` остался явной командой поверх уже Established сессии.
-//! - **MISS.** Pathfinder-resume подключён: PathRequest +
-//!   `pending_secure_establish`, возобновление по `AnnounceReceived`
-//!   (а не honest Failed, как планировалось изначально).
+//! ## What is settled here (former "Carries" block A-S4c1 — all six closed)
+//! - **Persistence.** The Session survives a restart: every state-mutating operation
+//!   goes through `persist_after_op` → `mls_state_save_cas`, restored on boot.
+//! - **Link.** Session lifetime is synchronized with the Link
+//!   (`on_link_closed` → [`LinkClosedOutcome`]), not "a new Link per
+//!   handshake".
+//! - **N>2.** The group wire lives in [`crate::group_session`]; here it is exactly
+//!   1:1, by design, not deferred.
+//! - **Several sessions per peer = rotate.** Established + a new
+//!   BUNDLE_REQUEST = rekey slot (the peer lost its MLS state — with a live
+//!   snapshot it would take the restore-LR fast path, not BUNDLE). Rotate
+//!   completes ONLY with a valid WELCOME (identity binding); until then the old
+//!   session keeps working — a spoofed bundle does not tear down the working session (anti-DoS).
+//!   Parallel sessions on SEVERAL devices of one identity = MULTIDEV
+//!   (post-v1, separate identity-handoff design).
+//! - **Routing.** PQ-BODY-1 P1b: 1-1 `SendLxmf` (`channel_id_hex == None`)
+//!   is intercepted in `node_loop` and goes via secure MLS — the default
+//!   is flipped; there is no opportunistic fallback for a 1-1 body (fail-closed).
+//!   `SendLxmfSecure` remains an explicit command over an already Established session.
+//! - **MISS.** Pathfinder resume is wired in: PathRequest +
+//!   `pending_secure_establish`, resumed on `AnnounceReceived`
+//!   (rather than an honest Failed, as originally planned).
 
 use min_identity::ADDRESS_LEN;
 use min_packet::LINK_ID_LEN;
@@ -71,44 +71,44 @@ use min_ratchet::{Identity, RatchetError, Session};
 
 use crate::events::LinkRole;
 
-/// TTL для Pending-сессий (handshake-timeout). LP/BUNDLE/RESPONSE/WELCOME
-/// должны завершиться в этот срок; иначе `gc_expired` эвиктит + caller
-/// эмитит `SecureSessionFailed{reason="handshake timeout"}`.
+/// TTL for Pending sessions (handshake timeout). LP/BUNDLE/RESPONSE/WELCOME
+/// must finish within this window; otherwise `gc_expired` evicts it and the caller
+/// emits `SecureSessionFailed{reason="handshake timeout"}`.
 pub const RATCHET_PENDING_TTL: Duration = Duration::from_secs(30);
 
-/// SIM-FIND-6: база backoff'а ретрансмита handshake-стадий поверх Link'а
-/// (BUNDLE_REQUEST / RESPONSE_AND_KP / WELCOME). Один дроп любой стадии
-/// раньше = стойло до 30s-gc (потерян RESPONSE) или перманентная дивергенция
-/// Established-initiator ↔ PendingResponder (потерян WELCOME). Расписание
-/// 1s/2s/4s, сумма 7s « [`RATCHET_PENDING_TTL`]. Дубли безопасны:
-/// BUNDLE идемпотентен (SIM-FIND-4), stray RESPONSE/WELCOME кладут entry
-/// на место (put-back).
+/// SIM-FIND-6: base of the retransmit backoff for handshake stages over the Link
+/// (BUNDLE_REQUEST / RESPONSE_AND_KP / WELCOME). One drop of any stage
+/// used to mean a stall until the 30s gc (RESPONSE lost) or permanent divergence
+/// Established-initiator ↔ PendingResponder (WELCOME lost). The schedule
+/// 1s/2s/4s, summing to 7s « [`RATCHET_PENDING_TTL`]. Duplicates are safe:
+/// BUNDLE is idempotent (SIM-FIND-4); a stray RESPONSE/WELCOME puts the entry
+/// back in place (put-back).
 pub const HS_RETRANSMIT_BASE: Duration = Duration::from_secs(1);
-/// SIM-FIND-6: максимум ретрансмитов одной handshake-стадии.
+/// SIM-FIND-6: maximum retransmits of one handshake stage.
 pub const HS_RETRANSMIT_MAX_ATTEMPTS: u32 = 3;
 
-/// SIM-FIND-6: пора ли ретранслировать стадию (экспоненциальный backoff).
+/// SIM-FIND-6: whether it is time to retransmit the stage (exponential backoff).
 fn hs_retransmit_due(now: Instant, last_sent: Instant, attempts: u32) -> bool {
     attempts < HS_RETRANSMIT_MAX_ATTEMPTS
         && now.saturating_duration_since(last_sent) >= HS_RETRANSMIT_BASE * (1u32 << attempts)
 }
 
-/// `COLD-START-STALL-UNDER-LOSS`: стадия исчерпала ретрансмиты и её последнее
-/// окно тоже вышло — ждать от неё больше нечего.
+/// `COLD-START-STALL-UNDER-LOSS`: the stage exhausted its retransmits and its last
+/// window has also passed — there is nothing more to wait for from it.
 ///
-/// Дословно то же условие, по которому [`Entry::Established`] выбрасывает
-/// `welcome_retx`; здесь оно применяется к самому handshake'у.
-/// Почему запись снята [`RatchetRegistry::gc_expired`]. Различитель нужен не
-/// отчёту, а пользователю: `Ttl` — handshake действительно не состоялся, честный
-/// `Failed` на экран; `StageExhausted` — стадия сдалась, очередь тут же поднимет
-/// новую попытку, и ошибка в UI была бы ложной. Раньше оба случая летели в UI
-/// одним текстом «timeout (>30s без завершения)», и с fail-fast он стал вдвойне
-/// неверен (`COLD-START-STALL-UNDER-LOSS`).
+/// Verbatim the same condition by which [`Entry::Established`] drops
+/// `welcome_retx`; here it applies to the handshake itself.
+/// Why the entry was removed by [`RatchetRegistry::gc_expired`]. The discriminator
+/// is needed not for the report but for the user: `Ttl` — the handshake really did
+/// not complete, an honest `Failed` on screen; `StageExhausted` — the stage gave up,
+/// the queue will immediately raise a new attempt, and an error in the UI would be false.
+/// Previously both cases went to the UI with one text "timeout (>30s without completion)",
+/// and with fail-fast it became doubly wrong (`COLD-START-STALL-UNDER-LOSS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpiredBy {
-    /// Запись старше [`RATCHET_PENDING_TTL`].
+    /// Entry older than [`RATCHET_PENDING_TTL`].
     Ttl,
-    /// Стадия handshake'а исчерпала ретрансмиты (+ отсрочка, если задана).
+    /// The handshake stage exhausted its retransmits (+ grace, if set).
     StageExhausted,
 }
 
@@ -128,19 +128,19 @@ pub enum RatchetSessionError {
     Registry(String),
 }
 
-/// Исход попытки начать handshake со стороны инициатора.
+/// Outcome of an attempt to start a handshake from the initiator side.
 ///
-/// ANNOUNCE-A5: «уже в полёте» перестало быть ошибкой. До слима handshake
-/// начинался сразу на отправке и успевал завершиться между визитками; после
-/// слима первый контакт стоит подтяжки бандла, и в это окно штатно попадает
-/// announce-driven resume — то есть ВТОРАЯ попытка establish'а к тому же пиру.
-/// Считать её отказом значило бы валить пользовательскую отправку ровно тогда,
-/// когда сессия уже поднимается (SIM-FIND-4: дубль обязан быть no-op'ом).
+/// ANNOUNCE-A5: "already in flight" stopped being an error. Before the slim-down the handshake
+/// started right at send and managed to finish between announces; after the
+/// slim-down, the first contact costs a bundle fetch, and that window routinely catches
+/// an announce-driven resume — that is, a SECOND establish attempt to the same peer.
+/// Counting it as a refusal would fail the user's send exactly when
+/// the session is already coming up (SIM-FIND-4: a duplicate must be a no-op).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartInitiator {
-    /// Handshake начат — вызывающий обязан отправить LR.
+    /// Handshake started — the caller must send the LR.
     Started,
-    /// Handshake с этим пиром уже идёт; делать нечего, ждать существующий.
+    /// A handshake with this peer is already running; nothing to do, wait for the existing one.
     AlreadyInFlight,
 }
 
@@ -150,47 +150,47 @@ impl From<RatchetError> for RatchetSessionError {
     }
 }
 
-/// Output sans-io: caller сам делает I/O (broadcast / emit-event /
+/// Sans-io output: the caller does the I/O itself (broadcast / emit-event /
 /// store-update).
 #[derive(Debug, Clone)]
 pub enum RatchetAction {
-    /// Завернуть `plain` через [`wrap_for_ratchet`] и отправить как
+    /// Wrap `plain` via [`wrap_for_ratchet`] and send it as
     /// `DataPacket::new_for_link(link_id, wrapped, CONTEXT_RATCHET)`.
     SendOnLink {
         link_id: [u8; 16],
         wrapper_flags: u8,
         plain: Vec<u8>,
     },
-    /// Эмит `NodeEvent::SecureSessionEstablished`.
+    /// Emit `NodeEvent::SecureSessionEstablished`.
     Established {
         dest_hash: [u8; ADDRESS_LEN],
         role: LinkRole,
     },
-    /// Эмит `NodeEvent::SecureSessionFailed{reason}`.
+    /// Emit `NodeEvent::SecureSessionFailed{reason}`.
     Failed {
         dest_hash: [u8; ADDRESS_LEN],
         reason: String,
     },
-    /// Расшифрованное app-сообщение (TLS-bytes raw signed LXMF по
-    /// конвенции `SendLxmfSecure`). Caller парсит через `min_lxmf` и
-    /// эмитит `LxmfReceived`.
+    /// Decrypted app message (TLS bytes of raw signed LXMF by
+    /// the `SendLxmfSecure` convention). The caller parses it via `min_lxmf` and
+    /// emits `LxmfReceived`.
     DecryptedApp {
         dest_hash: [u8; ADDRESS_LEN],
         plaintext: Vec<u8>,
     },
-    /// `A-S1-DRIFT-AUTHENTICATED-PATH`: эмит `NodeEvent::SessionDesyncDetected`.
+    /// `A-S1-DRIFT-AUTHENTICATED-PATH`: emit `NodeEvent::SessionDesyncDetected`.
     ///
-    /// Отдаётся, когда подряд [`DESYNC_DECRYPT_FAILURES`] app-сообщений не
-    /// открылись на **Established**-сессии. Это и есть аутентифицированный
-    /// путь: сессия установлена через identity-binding, пакет приехал на её
-    /// link, ключ link'а сошёлся — то есть автор именно тот пир, а не сосед по
-    /// интерфейсу, угадавший epoch. Ровно этого не хватало сигналу по
-    /// restore-LR, из-за чего тот и был снят (см. `link_restore`).
+    /// Returned when [`DESYNC_DECRYPT_FAILURES`] app messages in a row do not
+    /// decrypt on an **Established** session. This is the authenticated
+    /// path: the session was set up via identity binding, the packet arrived on its
+    /// link, and the link key matched — that is, the author is exactly that peer, not a neighbour
+    /// on the interface who guessed the epoch. This is exactly what the signal lacked for
+    /// restore-LR, which is why it was removed (see `link_restore`).
     ///
-    /// Диагноз тут честно двоякий и различается эпохами: `peer_epoch !=
-    /// own_epoch` — стороны разъехались по эпохам; равные — разъехалось
-    /// состояние на одной эпохе. Обе ветки сами не сходятся: пир считает
-    /// сессию исправной и BUNDLE_REQUEST не пришлёт.
+    /// The diagnosis here is honestly two-fold and is told apart by epochs: `peer_epoch !=
+    /// own_epoch` — the sides drifted apart by epoch; equal — the state diverged
+    /// within one epoch. The two branches do not converge on their own: the peer considers
+    /// the session healthy and will not send a BUNDLE_REQUEST.
     DesyncDetected {
         dest_hash: [u8; ADDRESS_LEN],
         peer_credential_pk: Vec<u8>,
@@ -204,14 +204,14 @@ pub enum RatchetAction {
     StaleSender { dest_hash: [u8; ADDRESS_LEN] },
 }
 
-/// `A-S1-DRIFT-AUTHENTICATED-PATH`: сколько подряд неудачных расшифровок на
-/// Established-сессии считать расхождением, а не помехой.
+/// `A-S1-DRIFT-AUTHENTICATED-PATH`: how many failed decrypts in a row on an
+/// Established session count as divergence rather than noise.
 ///
-/// **Это суждение, а не замер.** Одиночный промах бывает штатным: дубль
-/// ретрансмита, кадр из уже пройденной эпохи, гонка с только что завершённым
-/// rotate. Три подряд без единой удачи между ними такими причинами уже не
-/// объясняются — а цена ошибки в другую сторону высока: событие ведёт к
-/// диалогу, предлагающему снести рабочую сессию.
+/// **This is a judgment, not a measurement.** A single miss can be normal: a duplicate
+/// of a retransmit, a frame from an already-passed epoch, a race with a just-completed
+/// rotate. Three in a row without a single success are no longer explained by these
+/// causes, and the cost of an error the other way is high: the event leads to a dialog
+/// offering to tear down the working session.
 pub const DESYNC_DECRYPT_FAILURES: u32 = 3;
 
 /// TASK-177: hashes of the latest opened app messages a session keeps, to
@@ -220,46 +220,45 @@ pub const DESYNC_DECRYPT_FAILURES: u32 = 3;
 /// [`min_ratchet::DecryptFailure::Reused`]; only the copy matches a hash.
 const OPENED_HASHES_KEPT: usize = 64;
 
-/// Peek по context-байту входящего `DataPacket-over-Link` — это ratchet?
-/// Mirror `is_resource_context` в [`crate::resource_session`].
+/// Peek at the context byte of an incoming `DataPacket-over-Link` — is it a ratchet?
+/// Mirror of `is_resource_context` in [`crate::resource_session`].
 pub fn is_ratchet_context(ctx: u8) -> bool {
     ctx == CONTEXT_RATCHET
 }
 
-/// `PKT-F12-mtu-policy`: префикс payload'а Resource'а, который несёт
-/// MLS-шифротекст 1-1. Соседи по неймспейсу: `0xC0` — офлайн-конверт
-/// (`min_crypto::propagation`), `0xC3`/`0xC4` — части PQ-бандла
+/// `PKT-F12-mtu-policy`: prefix of a Resource payload that carries
+/// the 1-1 MLS ciphertext. Namespace neighbours: `0xC0` — offline envelope
+/// (`min_crypto::propagation`), `0xC3`/`0xC4` — parts of a PQ bundle
 /// (`min_ratchet::pq_bundle`).
 ///
-/// Зачем вообще тег: по одному Link'у Resource'ом ездит больше одного вида
-/// груза, а собранный ресурс — просто байты. Но **тега мало, и это уже
-/// стоило бага**: подписанный LXMF начинается со случайного байта
-/// `destination_hash`, поэтому «сниффинг по первому байту» уводил бы каждое
-/// 256-е сообщение не в ту ветку (`BUG-ENVELOPE-PREFIX-COLLISION`). Поэтому
-/// демукс на приёме решает КОНТЕКСТ — Link, на котором стоит established
-/// MLS-сессия с этим пиром, — а тег лишь подтверждает форму.
-/// `PKT-F21`: замеренный ПОТОЛОК накладных MLS-app-сообщения (`encrypt_app`)
-/// над открытым LXMF-wire — то есть насколько шифротекст длиннее тела.
+/// Why have a tag at all: one Link carries more than one kind of cargo as Resources, and
+/// an assembled resource is just bytes. But **the tag is not enough, and it already
+/// cost a bug**: a signed LXMF starts with a random byte of `destination_hash`, so
+/// "sniffing by the first byte" would send every 256th message to the wrong branch
+/// (`BUG-ENVELOPE-PREFIX-COLLISION`). That is why demux on receive is decided by CONTEXT,
+/// the Link carrying an established MLS session with this peer; the tag only confirms form.
+/// `PKT-F21`: the measured CEILING of the MLS app-message overhead (`encrypt_app`)
+/// over the open LXMF wire — i.e. how much longer the ciphertext is than the body.
 ///
-/// Число замерено, а не выведено, и держится тестом
-/// `secure_path_overhead_is_measured` (там же раскладка на 206 Б всего
-/// secure-пакета: Link-заголовок + конверт + эти 145..146 Б MLS). Берётся
-/// верхняя граница диапазона: колеблется он на 1 Б от varint'а длины, и
-/// занижение превратило бы точную границу в редкий ложный отказ.
+/// The number is measured, not derived, and is held by the test
+/// `secure_path_overhead_is_measured` (the layout of the 206 B total secure packet is there too:
+/// Link header + envelope + these 145..146 B of MLS). The top of the range is taken:
+/// it wobbles by 1 B with the length varint, and undershooting would turn the exact bound
+/// into a rare false refusal.
 ///
-/// Единственный читатель — [`crate::sender::SECURE_RETRY_FRAME_MAX`]: повтору
-/// из delivery-тика достаётся уже шифротекст, а решение «одним пакетом или
-/// Resource'ом» первая отправка принимала по открытому телу.
+/// The only reader is [`crate::sender::SECURE_RETRY_FRAME_MAX`]: a retry from the delivery tick
+/// already gets the ciphertext, while "one packet or a Resource" was decided by the first send
+/// on the open body.
 pub const MLS_APP_OVERHEAD_MAX: usize = 146;
 
 pub const SECURE_RESOURCE_PREFIX: u8 = 0xC5;
 
-/// Версия обёртки [`SECURE_RESOURCE_PREFIX`]. Версия, а не флаг: сменится
-/// раскладка — сменится и она, и старый приёмник честно не опознает груз
-/// вместо того, чтобы разобрать его наполовину.
+/// Version of the [`SECURE_RESOURCE_PREFIX`] wrapper. A version, not a flag:
+/// a layout change bumps it, and an old receiver honestly fails to recognise the cargo
+/// instead of half-parsing it.
 pub const SECURE_RESOURCE_VER: u8 = 1;
 
-/// Завернуть MLS-шифротекст для отправки Resource'ом поверх secure-Link'а.
+/// Wrap the MLS ciphertext for sending as a Resource over a secure Link.
 pub fn wrap_secure_resource(mls_ct: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(2 + mls_ct.len());
     out.push(SECURE_RESOURCE_PREFIX);
@@ -268,9 +267,9 @@ pub fn wrap_secure_resource(mls_ct: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Обратное [`wrap_secure_resource`]: `Some(mls_ct)`, если payload собранного
-/// Resource'а — наша обёртка. Пустое тело отвергается: MLS-шифротекст пустым
-/// не бывает, а `Some(&[])` увёл бы дальше по пути заведомо дохлый груз.
+/// Inverse of [`wrap_secure_resource`]: `Some(mls_ct)` if the payload of the assembled
+/// Resource is our wrapper. An empty body is rejected: an MLS ciphertext is never empty,
+/// and `Some(&[])` would carry a known-dead cargo further down the path.
 pub fn unwrap_secure_resource(raw: &[u8]) -> Option<&[u8]> {
     match raw {
         [SECURE_RESOURCE_PREFIX, SECURE_RESOURCE_VER, ct @ ..] if !ct.is_empty() => Some(ct),
@@ -278,17 +277,17 @@ pub fn unwrap_secure_resource(raw: &[u8]) -> Option<&[u8]> {
     }
 }
 
-/// `RELAY-DOES-NOT-CHECK-MTU` (R): тот же приём, что [`SECURE_RESOURCE_PREFIX`],
-/// но для handshake-стадии (`plain` = subtype-prefixed handshake-stream, см.
-/// [`min_ratchet::handshake`]), а не MLS app-шифротекста. Отдельный тег —
-/// демукс на приёме не должен путать «рукопожатие» с «телом уже установленной
-/// сессии»: у первого `dest_for_link` может ещё не существовать.
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): the same trick as [`SECURE_RESOURCE_PREFIX`],
+/// but for a handshake stage (`plain` = subtype-prefixed handshake-stream, see
+/// [`min_ratchet::handshake`]), not for MLS app ciphertext. A separate tag —
+/// demux on receive must not confuse a "handshake" with the "body of an already established
+/// session": the first may have no `dest_for_link` yet.
 pub const HANDSHAKE_RESOURCE_PREFIX: u8 = 0xC6;
 
-/// Версия обёртки [`HANDSHAKE_RESOURCE_PREFIX`] (см. [`SECURE_RESOURCE_VER`]).
+/// Version of the [`HANDSHAKE_RESOURCE_PREFIX`] wrapper (see [`SECURE_RESOURCE_VER`]).
 pub const HANDSHAKE_RESOURCE_VER: u8 = 1;
 
-/// Завернуть handshake-стадию для отправки Resource'ом поверх Link'а.
+/// Wrap a handshake stage for sending as a Resource over a Link.
 pub fn wrap_handshake_resource(plain: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(2 + plain.len());
     out.push(HANDSHAKE_RESOURCE_PREFIX);
@@ -297,9 +296,9 @@ pub fn wrap_handshake_resource(plain: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Обратное [`wrap_handshake_resource`]. Пустой payload отвергается тем же
-/// доводом, что у [`unwrap_secure_resource`]: `dispatch_handshake` пустой
-/// `plain` не читает никогда.
+/// Inverse of [`wrap_handshake_resource`]. An empty payload is rejected for the same reason as
+/// [`unwrap_secure_resource`]: `dispatch_handshake` never reads an empty
+/// `plain`.
 pub fn unwrap_handshake_resource(raw: &[u8]) -> Option<&[u8]> {
     match raw {
         [HANDSHAKE_RESOURCE_PREFIX, HANDSHAKE_RESOURCE_VER, plain @ ..] if !plain.is_empty() => {
@@ -309,18 +308,18 @@ pub fn unwrap_handshake_resource(raw: &[u8]) -> Option<&[u8]> {
     }
 }
 
-/// `RELAY-DOES-NOT-CHECK-MTU` (R): нужен ли raw-маркер
-/// (`F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`) перед Resource-ADV этой стадии.
-/// Только BUNDLE_REQUEST: остальные стадии отвечают на что-то, уже
-/// зарегистрировавшее `dest_for_link` на приёмной стороне.
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): whether a raw marker
+/// (`F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`) is needed before the Resource-ADV of this stage.
+/// Only BUNDLE_REQUEST: the other stages answer something that
+/// has already registered `dest_for_link` on the receiving side.
 pub fn handshake_stage_needs_announce(plain: &[u8]) -> bool {
     plain.first() == Some(&HS_TYPE_BUNDLE_REQUEST)
 }
 
-/// WIRE-CRYPTO-2 S4: XChaCha20-Poly1305 AEAD-обёртка байтов для отправки
-/// `RatchetAction::SendOnLink`. `dir` = `tx_dir` НАШЕЙ роли в Link (anti-
-/// reflection); `wrapper_flags` (F_MLS_*) едут cleartext-байтом, аутентифицированы
-/// AAD. Возвращает `encrypted_token` для `DataPacket::new_for_link`.
+/// WIRE-CRYPTO-2 S4: XChaCha20-Poly1305 AEAD wrapping of bytes for sending as
+/// `RatchetAction::SendOnLink`. `dir` = `tx_dir` of OUR role in the Link (anti-
+/// reflection); `wrapper_flags` (F_MLS_*) travel as a cleartext byte, authenticated as
+/// AAD. Returns `encrypted_token` for `DataPacket::new_for_link`.
 pub fn wrap_for_ratchet(
     plain: &[u8],
     link_id: &[u8; 16],
@@ -331,8 +330,8 @@ pub fn wrap_for_ratchet(
     min_crypto::seal_link(link_key, link_id, dir, wrapper_flags, plain)
 }
 
-/// Зеркало [`wrap_for_ratchet`]: `open_link` → `(wrapper_flags, plain)`.
-/// `dir` = ОЖИДАЕМЫЙ `tx_dir` ПИРА (= наш `rx_dir`); подмена dir/flags/suite →
+/// Mirror of [`wrap_for_ratchet`]: `open_link` → `(wrapper_flags, plain)`.
+/// `dir` = the EXPECTED `tx_dir` of the PEER (= our `rx_dir`); substituting dir/flags/suite →
 /// `AeadError` ⇒ `RatchetSessionError::Wrap`.
 pub fn unwrap_ratchet(
     wrapped: &[u8],
@@ -344,27 +343,27 @@ pub fn unwrap_ratchet(
         .map_err(|e| RatchetSessionError::Wrap(e.to_string()))
 }
 
-/// Rotate-in-progress: peer прислал BUNDLE_REQUEST при живой Established-
-/// сессии (потерял MLS-state: reinstall / restore identity из бэкапа).
-/// Живёт внутри [`Entry::Established`] до валидного WELCOME; старая сессия
-/// продолжает работать (anti-DoS: неподтверждённый bundle её не сносит).
+/// Rotate-in-progress: the peer sent a BUNDLE_REQUEST while a live Established
+/// session exists (it lost MLS state: reinstall / restore identity from backup).
+/// Lives inside [`Entry::Established`] until a valid WELCOME; the old session
+/// keeps working (anti-DoS: an unconfirmed bundle does not tear it down).
 struct PendingRekey {
     handshake: HandshakeResponder,
     link_id: [u8; 16],
     started_at: Instant,
-    /// SIM-FIND-4 (ratchet-слой): hash BUNDLE_REQUEST-plain'а, породившего
-    /// этот rekey. Дубль того же bundle (flood-копия) НЕ пересоздаёт
-    /// handshake — ре-шлём сохранённый RESPONSE (иначе initiator'ов WELCOME
-    /// матчит первый RESPONSE, а наше состояние уже второе = дивергенция).
+    /// SIM-FIND-4 (ratchet layer): hash of the BUNDLE_REQUEST plain that produced
+    /// this rekey. A duplicate of the same bundle (flood copy) does NOT rebuild the
+    /// handshake — it re-sends the stored RESPONSE (otherwise the initiator's WELCOME
+    /// matches the first RESPONSE, while our state is already the second = divergence).
     bundle_hash: [u8; 32],
-    /// RESPONSE_AND_KP-plain для идемпотентного ре-send'а на дубль bundle.
+    /// RESPONSE_AND_KP plain for an idempotent re-send on a duplicate bundle.
     response_plain: Vec<u8>,
 }
 
-/// SIM-FIND-6: retransmit-state WELCOME'а у Established-initiator'а. WELCOME
-/// не ack'ается протоколом — храним plain до первого входящего app-сообщения
-/// peer'а (оно возможно ТОЛЬКО после принятого WELCOME = implicit ack) либо
-/// исчерпания попыток.
+/// SIM-FIND-6: retransmit state of the WELCOME at the Established initiator. WELCOME
+/// is not acked by the protocol — the plain is kept until the first incoming app message
+/// from the peer (possible ONLY after an accepted WELCOME = implicit ack) or until
+/// the attempts run out.
 struct WelcomeRetx {
     plain: Vec<u8>,
     link_id: [u8; 16],
@@ -372,72 +371,72 @@ struct WelcomeRetx {
     attempts: u32,
 }
 
-/// State одной 1:1-сессии с конкретным peer'ом.
+/// State of one 1:1 session with a specific peer.
 enum Entry {
-    /// Локально инициированный handshake; ждём LP пира (link не Established).
+    /// Locally initiated handshake; waiting for the peer's LP (link not Established).
     PendingInitiator {
         handshake: HandshakeInitiator,
         link_id: Option<[u8; 16]>,
         started_at: Instant,
-        /// SIM-FIND-6: BUNDLE_REQUEST-plain после отправки (`Some` = post-LP,
-        /// BUNDLE ушёл; ретрансмитим по backoff пока нет RESPONSE).
+        /// SIM-FIND-6: BUNDLE_REQUEST plain after sending (`Some` = post-LP,
+        /// BUNDLE went out; retransmit on backoff until a RESPONSE arrives).
         bundle_plain: Option<Vec<u8>>,
-        /// Когда последняя стадия уходила на wire (init/ретрансмит).
+        /// When the last stage went to the wire (init/retransmit).
         last_hs_sent: Instant,
-        /// Счётчик backoff-ретрансмитов текущей стадии.
+        /// Backoff retransmit counter of the current stage.
         hs_attempts: u32,
     },
-    /// Локально responder: обработали BUNDLE_REQUEST, отправили
-    /// RESPONSE_AND_KP, ждём WELCOME.
+    /// Locally as responder: processed a BUNDLE_REQUEST, sent
+    /// RESPONSE_AND_KP, waiting for WELCOME.
     PendingResponder {
         handshake: HandshakeResponder,
         link_id: [u8; 16],
         started_at: Instant,
-        /// SIM-FIND-4 (ratchet-слой): см. [`PendingRekey::bundle_hash`].
+        /// SIM-FIND-4 (ratchet layer): see [`PendingRekey::bundle_hash`].
         bundle_hash: [u8; 32],
-        /// См. [`PendingRekey::response_plain`].
+        /// See [`PendingRekey::response_plain`].
         response_plain: Vec<u8>,
-        /// SIM-FIND-6: когда RESPONSE уходил на wire последний раз.
+        /// SIM-FIND-6: when the RESPONSE last went to the wire.
         last_hs_sent: Instant,
-        /// SIM-FIND-6: счётчик backoff-ретрансмитов RESPONSE.
+        /// SIM-FIND-6: backoff retransmit counter of the RESPONSE.
         hs_attempts: u32,
     },
-    /// Установлено: encrypt/decrypt доступны.
+    /// Established: encrypt/decrypt available.
     Established {
         session: Session,
         link_id: [u8; 16],
-        /// Credential пира, зафиксированный identity-binding'ом на
-        /// установлении. Он же адресует строку `mls_state` пира — уезжает в
-        /// `SessionDesyncDetected`, чтобы UI знал, что именно сбрасывать.
+        /// Credential of the peer, pinned by identity binding at
+        /// establishment. It also addresses the peer's `mls_state` row — it goes into
+        /// `SessionDesyncDetected`, so the UI knows what to reset.
         peer_credential: Vec<u8>,
-        /// Какая сторона мы. Carry: возможный UI-нюанс A-S4d.
+        /// Which side we are. Carry: a possible UI nuance A-S4d.
         #[allow(dead_code)]
         role: LinkRole,
-        /// A-S1-persist S3: monotonic version, известная store'у. На каждую
-        /// state-mutating операцию registry зовёт `mls_state_save_cas` с
-        /// `expected=persisted_version`; на успех — увеличивает.
-        /// 0 = ещё не персистилось (после restore — > 0).
+        /// A-S1-persist S3: monotonic version known to the store. On every
+        /// state-mutating operation the registry calls `mls_state_save_cas` with
+        /// `expected=persisted_version`; on success it increments.
+        /// 0 = not persisted yet (after restore — > 0).
         ///
-        /// TASK-261: `None` — версия строки на диске ещё не прочитана. Новая
-        /// сессия продолжает CAS-цепочку прежней строки пира, а запертое
-        /// хранилище её версии не отдаёт; читаем при первой записи.
+        /// TASK-261: `None` — the row version on disk has not been read yet. The new
+        /// session continues the CAS chain of the peer's previous row, and the locked
+        /// store does not give out its version; read on first write.
         persisted_version: Option<u64>,
-        /// TASK-261: состояние в ОЗУ ушло дальше диска, потому что запертое
-        /// хранилище отказало в записи. Пишет [`RatchetRegistry::persist_unsaved`]
-        /// на разблокировке либо первая следующая запись.
+        /// TASK-261: the in-RAM state has moved past the disk, because the locked
+        /// store refused the write. Written by [`RatchetRegistry::persist_unsaved`]
+        /// on unlock or by the first next write.
         unsaved: bool,
-        /// Rotate-in-progress (см. [`PendingRekey`]). `None` = штатный режим.
+        /// Rotate-in-progress (see [`PendingRekey`]). `None` = normal mode.
         rekey: Option<Box<PendingRekey>>,
-        /// SIM-FIND-6: см. [`WelcomeRetx`]. `Some` только у initiator'а сразу
-        /// после отправки WELCOME; сбрасывается первым входящим app-сообщением
-        /// peer'а либо исчерпанием попыток.
+        /// SIM-FIND-6: see [`WelcomeRetx`]. `Some` only for the initiator right
+        /// after sending WELCOME; reset by the first incoming app message
+        /// from the peer or by exhausting the attempts.
         welcome_retx: Option<Box<WelcomeRetx>>,
-        /// `A-S1-DRIFT-AUTHENTICATED-PATH`: сколько app-сообщений подряд не
-        /// открылись на этой сессии. Любая удача обнуляет.
+        /// `A-S1-DRIFT-AUTHENTICATED-PATH`: how many app messages in a row did not
+        /// decrypt on this session. Any success zeroes it.
         ///
-        /// Живёт только в RAM и в snapshot не едет намеренно: рестарт читает
-        /// состояние с диска заново, и тащить через него старое подозрение —
-        /// значит показывать диалог по поводу, которого может уже не быть.
+        /// Lives only in RAM and deliberately is not carried in the snapshot: a restart reads
+        /// the state from disk anew, and carrying the old suspicion through it would mean
+        /// showing a dialog about something that may no longer be there.
         decrypt_failures: u32,
         /// TASK-177: [`OPENED_HASHES_KEPT`] latest opened app messages, by
         /// hash. RAM only: after a restart a copy of an earlier message reads
@@ -456,40 +455,40 @@ enum OnLocked {
     Fail,
 }
 
-/// In-memory registry secure-сессий одного узла. Keyed by peer LXMF dest_hash.
+/// In-memory registry of secure sessions of this node. Keyed by peer LXMF dest_hash.
 pub struct RatchetRegistry {
     entries: HashMap<[u8; ADDRESS_LEN], Entry>,
-    /// link_id → peer LXMF dest_hash. Заполняется при on_link_established
-    /// (initiator) или при decode BUNDLE_REQUEST (responder).
-    /// `link_id → dest_hash`: ключ — link_id (16), значение — адрес.
+    /// link_id → peer LXMF dest_hash. Filled on on_link_established
+    /// (initiator) or on decode of a BUNDLE_REQUEST (responder).
+    /// `link_id → dest_hash`: key — link_id (16), value — address.
     link_to_dest: HashMap<[u8; LINK_ID_LEN], [u8; ADDRESS_LEN]>,
-    /// Owner's LXMF dest_hash — нужен для concurrent-init tiebreak
-    /// (lower-dest_hash-wins) и embed в BUNDLE_REQUEST.
+    /// Owner's LXMF dest_hash — needed for the concurrent-init tiebreak
+    /// (lower-dest_hash-wins) and to embed into BUNDLE_REQUEST.
     my_dest_hash: [u8; ADDRESS_LEN],
-    /// SIM-1 S1b: источник `started_at` для pending-TTL (`gc_expired`).
-    /// Дефолт = Real; node_loop инжектирует ctx.clock через [`Self::set_clock`]
-    /// (сигнатуры `start_initiator`/`on_link_message` не раздуваем — 17+
-    /// call-сайтов).
+    /// SIM-1 S1b: source of `started_at` for the pending TTL (`gc_expired`).
+    /// Default = Real; node_loop injects ctx.clock via [`Self::set_clock`]
+    /// (we do not widen the signatures of `start_initiator`/`on_link_message` — 17+
+    /// call sites).
     clock: Clock,
-    /// `COLD-START-STALL-UNDER-LOSS`: снимать ли handshake сразу, как только
-    /// его стадия исчерпала ретрансмиты, не досиживая до
-    /// [`RATCHET_PENDING_TTL`]. Выключатель существует ради контрфактной руки
-    /// замера (`SIM-AB-SPLIT-NO-CONFIG-LEVER`: две руки обязаны выбираться
-    /// конфигом, а не пересборкой).
+    /// `COLD-START-STALL-UNDER-LOSS`: whether to drop a handshake right away once
+    /// its stage has exhausted its retransmits, instead of sitting it out until
+    /// [`RATCHET_PENDING_TTL`]. The switch exists for the counterfactual arm
+    /// of the measurement (`SIM-AB-SPLIT-NO-CONFIG-LEVER`: the two arms must be selected
+    /// by config, not by rebuilding).
     handshake_fail_fast: bool,
-    /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии
-    /// (`0` — снимать сразу). Нужна фиктивной руке замера и медленным каналам,
-    /// где ответ пира не успевает в окно стадии.
+    /// `COLD-START-STALL-UNDER-LOSS`: delay before dropping after the stage is exhausted
+    /// (`0` — drop immediately). Needed by the fake measurement arm and by slow channels
+    /// where the peer's reply does not arrive within the stage window.
     hs_stage_grace: Duration,
-    /// Сколько handshake'ов снято именно по исчерпанию ретрансмитов. Без
-    /// этого счётчика руки замера неразличимы: обе дают «сессии нет».
+    /// How many handshakes were dropped specifically on retransmit exhaustion. Without
+    /// this counter the measurement arms are indistinguishable: both give "no session".
     hs_exhausted: u64,
-    /// `RELAY-DOES-NOT-CHECK-MTU` (R): link_id'ы, на которые ушёл
-    /// `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE` — на этом Link'е ждём
-    /// Resource-доставленный BUNDLE_REQUEST, даже пока `dest_for_link` для
-    /// него ещё пуст (демукс `recv_resource.rs`). Одноразовая запись:
-    /// снимается в [`Self::on_resource_handshake_message`] и в
-    /// [`Self::on_link_closed`] (Link умер раньше передачи).
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): link_ids on which
+    /// `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE` went out — on this Link we wait for
+    /// the Resource-delivered BUNDLE_REQUEST, even while `dest_for_link` for it
+    /// is still empty (demux in `recv_resource.rs`). One-shot record:
+    /// removed in [`Self::on_resource_handshake_message`] and in
+    /// [`Self::on_link_closed`] (the Link died before the transfer).
     expected_bundle_via_resource: HashSet<[u8; LINK_ID_LEN]>,
 }
 
@@ -510,12 +509,12 @@ impl RatchetRegistry {
     }
 }
 
-/// **ТОЛЬКО** placeholder для `mem::take` (`node_loop` Group A collapse,
-/// `crates/min-node/src/node.rs`) — временно вынуть `RatchetRegistry` из
-/// `NodeLoopState`-поля, отдать owned-значение в spawn_blocking и сразу
-/// положить обратно. Placeholder никогда не читается, поэтому нулевой
-/// `my_dest_hash` безвреден — `RatchetRegistry::new` не делает I/O, дёшево
-/// в отличие от `Store::default()` (там дороже — см. min-store).
+/// **ONLY** a placeholder for `mem::take` (`node_loop` Group A collapse,
+/// `crates/min-node/src/node.rs`) — temporarily take `RatchetRegistry` out of the
+/// `NodeLoopState` field, hand the owned value to spawn_blocking and put it straight
+/// back. The placeholder is never read, so a zero `my_dest_hash` is harmless —
+/// `RatchetRegistry::new` does no I/O, cheap unlike `Store::default()` (which is more
+/// costly — see min-store).
 impl Default for RatchetRegistry {
     fn default() -> Self {
         Self::new([0u8; ADDRESS_LEN])
@@ -523,37 +522,37 @@ impl Default for RatchetRegistry {
 }
 
 impl RatchetRegistry {
-    /// SIM-1 S1b: инъекция источника времени (node_loop, после конструкции).
+    /// SIM-1 S1b: injection of the time source (node_loop, after construction).
     pub fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
     }
 
-    /// `COLD-START-STALL-UNDER-LOSS`: включить/выключить fail-fast (см. поле).
+    /// `COLD-START-STALL-UNDER-LOSS`: enable/disable fail-fast (see the field).
     pub fn set_handshake_fail_fast(&mut self, on: bool) {
         self.handshake_fail_fast = on;
     }
 
-    /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии.
+    /// `COLD-START-STALL-UNDER-LOSS`: delay before dropping after the stage is exhausted.
     pub fn set_handshake_stage_grace(&mut self, grace: Duration) {
         self.hs_stage_grace = grace;
     }
 
-    /// Сколько handshake'ов снято по исчерпанию ретрансмитов за время жизни
-    /// реестра (метрика `node.ratchet_hs_exhausted`).
+    /// How many handshakes were dropped on retransmit exhaustion over the lifetime of the
+    /// registry (metric `node.ratchet_hs_exhausted`).
     pub fn hs_exhausted(&self) -> u64 {
         self.hs_exhausted
     }
 
-    /// `true` ⇒ есть Established-сессия c этим peer'ом.
+    /// `true` ⇒ there is an Established session with this peer.
     pub fn is_established(&self, peer_dest: &[u8; ADDRESS_LEN]) -> bool {
         matches!(self.entries.get(peer_dest), Some(Entry::Established { .. }))
     }
 
-    /// MSGR-DELIVERY (SIM-FIND-8): `link_id` живой Established-сессии с пиром.
-    /// Нужен повтору отправки: он пересылает СОХРАНЁННЫЙ MLS-кадр, а не шифрует
-    /// заново (тело лежит в sealed-колонке и при запертом DEK недоступно), —
-    /// поэтому `link_id` неоткуда взять из `encrypt_app`, как это делает обычный
-    /// send-путь. `None` для Pending/отсутствующей сессии.
+    /// MSGR-DELIVERY (SIM-FIND-8): `link_id` of the live Established session with the peer.
+    /// The resend path needs it: it re-sends the STORED MLS frame instead of encrypting
+    /// again (the body sits in a sealed column and is unavailable while the DEK is locked) —
+    /// so `link_id` cannot be taken from `encrypt_app`, as the ordinary
+    /// send path does. `None` for Pending / no session.
     pub fn established_link_id(&self, peer_dest: &[u8; ADDRESS_LEN]) -> Option<[u8; LINK_ID_LEN]> {
         match self.entries.get(peer_dest) {
             Some(Entry::Established { link_id, .. }) => Some(*link_id),
@@ -561,35 +560,35 @@ impl RatchetRegistry {
         }
     }
 
-    /// Contact-delete S2: drop **всех** in-memory state'ов сессии с пиром
-    /// (Pending / PendingResponder / Established) + связанные `link_id`-
-    /// mapping'и. Возвращает `true` если что-то было удалено. Idempotent.
-    /// `mls_state` в Store **НЕ** трогается — это отдельный slice
-    /// (ResetRatchet) или часть Store::forget_contact.
+    /// Contact-delete S2: drop **all** in-memory session state with the peer
+    /// (Pending / PendingResponder / Established) + the associated `link_id`-
+    /// mappings. Returns `true` if anything was removed. Idempotent.
+    /// `mls_state` in the Store is NOT touched — it is a separate slice
+    /// (ResetRatchet) or part of Store::forget_contact.
     pub fn remove(&mut self, peer_dest: &[u8; ADDRESS_LEN]) -> bool {
         let had_entry = self.entries.remove(peer_dest).is_some();
-        // link_to_dest может иметь несколько link_id'ов для одного peer'а
-        // (исторические Pending'и); чистим все.
+        // link_to_dest may have several link_id's for one peer
+        // (historical Pendings); clean them all.
         let links_before = self.link_to_dest.len();
         self.link_to_dest.retain(|_, dest| dest != peer_dest);
         let had_links = self.link_to_dest.len() < links_before;
         had_entry || had_links
     }
 
-    /// `Some(dest_hash)` если для `link_id` есть associated peer
-    /// (initiator-side после LP, responder-side после BUNDLE_REQUEST).
+    /// `Some(dest_hash)` if an associated peer exists for `link_id`
+    /// (initiator side after LP, responder side after BUNDLE_REQUEST).
     pub fn dest_for_link(&self, link_id: &[u8; LINK_ID_LEN]) -> Option<[u8; ADDRESS_LEN]> {
         self.link_to_dest.get(link_id).copied()
     }
 
-    /// `RELAY-DOES-NOT-CHECK-MTU` (R): гейт демукса `recv_resource.rs` для
-    /// Resource-доставленной handshake-стадии — mirror `state.bundle_pulls`
-    /// у ANNOUNCE-A3b, обобщённый на обе стороны Link'а. `true`, если этот
-    /// `link_id` уже привязан к пиру (RESPONSE_AND_KP/WELCOME отвечают на
-    /// что-то, что сами и завели), либо получил raw-маркер
-    /// `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE` (первый BUNDLE_REQUEST — до
-    /// `dest_for_link` адресата ещё нет). Тег `0xC6` лишь подтверждает форму:
-    /// тег без контекста не демукс (`BUG-ENVELOPE-PREFIX-COLLISION`).
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): the demux gate of `recv_resource.rs` for
+    /// the Resource-delivered handshake stage — a mirror of `state.bundle_pulls`
+    /// from ANNOUNCE-A3b, generalized to both sides of the Link. `true` if this
+    /// `link_id` is already bound to a peer (RESPONSE_AND_KP/WELCOME answer
+    /// something that they themselves opened), or it got the raw marker
+    /// `F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE` (the first BUNDLE_REQUEST — before
+    /// the addressee's `dest_for_link` exists yet). The tag `0xC6` only confirms the shape:
+    /// a tag without context is not a demux (`BUG-ENVELOPE-PREFIX-COLLISION`).
     pub fn accepts_resource_handshake(&self, link_id: &[u8; LINK_ID_LEN]) -> bool {
         self.dest_for_link(link_id).is_some() || self.expected_bundle_via_resource.contains(link_id)
     }
@@ -613,13 +612,13 @@ impl RatchetRegistry {
         }
     }
 
-    /// SIM-FIND-9: снять осиротевший pre-LP `PendingInitiator` (`link_id:
-    /// None`). Осиротевший = его LR умер по `RATCHET_LINK_TTL` (caller
-    /// проверил, что `pending_ratchet_links`-entry для peer'а снят ⇒ LP
-    /// физически некому обработать), а Pending блокировал `start_initiator`
-    /// («handshake уже в Pending») до 30s-gc — новые establish-попытки
-    /// проваливались впустую. Post-LP (`link_id: Some`, BUNDLE в полёте),
-    /// Responder и Established НЕ трогаем. Возвращает `true` если снят.
+    /// SIM-FIND-9: remove an orphaned pre-LP `PendingInitiator` (`link_id:
+    /// None`). Orphaned = its LR died by `RATCHET_LINK_TTL` (the caller
+    /// checked that the `pending_ratchet_links` entry for the peer was removed ⇒ no one
+    /// physically can process the LP), while the Pending blocked `start_initiator`
+    /// ("handshake already in Pending") until the 30s gc — new establish attempts
+    /// failed for nothing. Post-LP (`link_id: Some`, BUNDLE in flight), Responder and
+    /// Established are NOT touched. Returns `true` if removed.
     pub fn clear_orphaned_initiator(&mut self, peer_dest: &[u8; ADDRESS_LEN]) -> bool {
         if matches!(
             self.entries.get(peer_dest),
@@ -631,21 +630,21 @@ impl RatchetRegistry {
         false
     }
 
-    /// ANNOUNCE-A4 (сторона отвечающего): снять `PendingResponder`, созданный
-    /// `BUNDLE_REQUEST`'ом пира, чью личность мы ещё не можем проверить.
+    /// ANNOUNCE-A4 (answering side): remove the `PendingResponder` created by the
+    /// peer's `BUNDLE_REQUEST`, whose identity we cannot verify yet.
     ///
-    /// BUNDLE_REQUEST — первый момент, когда мы узнаём АДРЕС собеседника
-    /// (Link-уровень знает лишь эфемерный ключ). Если PQ-ключ этого адреса нам
-    /// неизвестен, проверить подпись его сообщений нечем: `lxmf_source_hash`
-    /// выводится из полной identity, а у core-only её пересчитать нельзя — и
-    /// каждое сообщение приходило бы неподтверждённым, то есть с обрезанным
-    /// SEC-5 телом. Поэтому сессию не начинаем, пока не подтянем бандл.
+    /// BUNDLE_REQUEST is the first moment we learn the counterpart's ADDRESS (the Link
+    /// level knows only the ephemeral key). If the PQ key of this address is
+    /// unknown to us, there is nothing to verify its messages' signature with: `lxmf_source_hash`
+    /// is derived from the full identity, and a core-only one cannot be recomputed — and
+    /// every message would arrive unverified, i.e. with a truncated
+    /// SEC-5 body. So we do not start the session until we fetch the bundle.
     ///
-    /// Снимаем состояние, а не «откладываем»: повтор BUNDLE_REQUEST'а
-    /// прилетит через секунду (SIM-FIND-6) и застанет нас готовыми, а
-    /// идемпотентность дублей (SIM-FIND-4) считает его свежим. `Established`
-    /// и `PendingInitiator` НЕ трогаем — живую сессию отсутствие бандла не
-    /// отменяет. Возвращает `true`, если состояние было снято.
+    /// We drop the state, not "defer": a BUNDLE_REQUEST repeat arrives in a second
+    /// (SIM-FIND-6) and finds us ready, and
+    /// idempotency of duplicates (SIM-FIND-4) treats it as fresh. `Established`
+    /// and `PendingInitiator` are NOT touched — a live session is not
+    /// cancelled by a missing bundle. Returns `true` if the state was dropped.
     pub fn drop_pending_responder(&mut self, peer_dest: &[u8; ADDRESS_LEN]) -> bool {
         if !matches!(
             self.entries.get(peer_dest),
@@ -658,9 +657,9 @@ impl RatchetRegistry {
         true
     }
 
-    /// Caller вызывает на `NodeCommand::EstablishSecureSession`.
-    /// `Err` — только настоящий отказ (`Identity::from_min_identity`);
-    /// повторный вызов при живом handshake'е — [`StartInitiator::AlreadyInFlight`].
+    /// The caller invokes it on `NodeCommand::EstablishSecureSession`.
+    /// `Err` — only a real refusal (`Identity::from_min_identity`);
+    /// a repeat call while a handshake is alive — [`StartInitiator::AlreadyInFlight`].
     pub fn start_initiator(
         &mut self,
         peer_dest_hash: [u8; ADDRESS_LEN],
@@ -688,7 +687,7 @@ impl RatchetRegistry {
         Ok(StartInitiator::Started)
     }
 
-    /// LP пришёл для PendingInitiator. Отправляем BUNDLE_REQUEST поверх Link.
+    /// LP arrived for a PendingInitiator. We send BUNDLE_REQUEST over the Link.
     pub fn on_link_established_as_initiator(
         &mut self,
         peer_dest_hash: [u8; ADDRESS_LEN],
@@ -718,7 +717,7 @@ impl RatchetRegistry {
         // §16.5 D5: the handshake starts now; the upgrade before it had a
         // deadline of its own (see `note_link_proved`).
         *started_at = self.clock.now();
-        // SIM-FIND-6: BUNDLE ушёл — включаем backoff-ретрансмит стадии.
+        // SIM-FIND-6: BUNDLE went out — enable the stage's backoff retransmit.
         *bundle_plain = Some(plain.clone());
         *last_hs_sent = self.clock.now();
         *hs_attempts = 0;
@@ -730,10 +729,10 @@ impl RatchetRegistry {
         }])
     }
 
-    /// Driver для входящего `DataPacket-over-Link` c `ctx=CONTEXT_RATCHET`.
+    /// Driver for an incoming `DataPacket-over-Link` with `ctx=CONTEXT_RATCHET`.
     /// `peer_pub_lookup` — fn `peer_dest_hash → Ed25519 long-term pubkey 32B`
-    /// (caller передаёт closure поверх PathTable). `me` нужен для
-    /// `Identity::from_min_identity` при создании PendingResponder.
+    /// (the caller passes a closure over PathTable). `me` is needed for
+    /// `Identity::from_min_identity` when creating a PendingResponder.
     #[allow(clippy::too_many_arguments)]
     pub fn on_link_message(
         &mut self,
@@ -746,14 +745,14 @@ impl RatchetRegistry {
         peer_pub_lookup: impl Fn(&[u8; ADDRESS_LEN]) -> Option<[u8; 32]>,
         store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
-        // S4: `peer_dir` = ожидаемый tx_dir ПИРА (= наш rx_dir; caller считает из
-        // link_state::LinkRole сессии). Anti-reflection: отражённый назад наш пакет
-        // несёт наш tx_dir ≠ peer_dir → AEAD-тег не сойдётся.
+        // S4: `peer_dir` = the PEER's expected tx_dir (= our rx_dir; the caller derives it from
+        // the session's link_state::LinkRole). Anti-reflection: our packet reflected back
+        // carries our tx_dir ≠ peer_dir → the AEAD tag will not match.
         let link_key = link_key.into();
         let (flags, plain) = unwrap_ratchet(wrapped, &link_id, peer_dir, &link_key)?;
-        // `RELAY-DOES-NOT-CHECK-MTU` (R): raw-маркер перед Resource-ADV
-        // BUNDLE_REQUEST'а — пустой `plain` намеренно (см. флаг), поэтому
-        // проверяется ДО общего guard'а «plain пуст».
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): the raw marker before the Resource-ADV of the
+        // BUNDLE_REQUEST — empty `plain` deliberately (see the flag), so it is
+        // checked BEFORE the common "plain is empty" guard.
         if flags & F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE != 0 {
             self.expected_bundle_via_resource.insert(link_id);
             return Ok(vec![]);
@@ -773,15 +772,15 @@ impl RatchetRegistry {
         }
     }
 
-    /// `PKT-F12-mtu-policy`: то же app-сообщение, но приехавшее **Resource'ом**,
-    /// а не одним пакетом. Внешний Link-слой и обёртку
-    /// [`unwrap_secure_resource`] снял вызывающий, поэтому здесь — сразу
-    /// MLS-шифротекст, и дальше он идёт в ТОТ ЖЕ `dispatch_app`, что и
-    /// single-packet путь: одно место, где ratchet продвигается и persist'ится.
+    /// `PKT-F12-mtu-policy`: the same app message, but arrived as a **Resource**,
+    /// not as a single packet. The outer Link layer and the wrapper
+    /// [`unwrap_secure_resource`] are stripped by the caller, so here it is straight
+    /// the MLS ciphertext, and from there it goes into the SAME `dispatch_app` as the
+    /// single-packet path: one place where the ratchet advances and is persisted.
     ///
-    /// Здесь же и живёт контекстная половина демукса: сессию ищет `dispatch_app`
-    /// по `link_id`, и если на этом Link'е MLS-сессии нет, расшифровать нечем —
-    /// то есть «случайно совпавший тег» дальше этой точки не проходит
+    /// The contextual half of demux also lives here: `dispatch_app` finds the session
+    /// by `link_id`; with no MLS session on this Link there is nothing to decrypt with —
+    /// so an "accidentally matching tag" does not get past this point.
     /// (`tag_alone_is_not_a_discriminator_context_is`).
     pub fn on_resource_app_message(
         &mut self,
@@ -796,12 +795,12 @@ impl RatchetRegistry {
     }
 
     /// `RELAY-DOES-NOT-CHECK-MTU` (R): mirror [`Self::on_resource_app_message`]
-    /// для handshake-стадий — та же экономия: внешний Link-слой и
-    /// [`unwrap_handshake_resource`] снял вызывающий, дальше — ТОТ ЖЕ
-    /// `dispatch_handshake`, что и single-packet путь (персист, dedup,
-    /// concurrent-init tiebreak — всё в одном месте). Снимает
-    /// `expected_bundle_via_resource`-маркер безусловно (одноразовый —
-    /// повторная передача либо не понадобится, либо получит свежий маркер).
+    /// for handshake stages — the same economy: the outer Link layer and
+    /// [`unwrap_handshake_resource`] are stripped by the caller, and from there — the SAME
+    /// `dispatch_handshake` as the single-packet path (persist, dedup,
+    /// concurrent-init tiebreak — all in one place). It clears the
+    /// `expected_bundle_via_resource` marker unconditionally (one-shot —
+    /// a re-send either will not be needed, or will get a fresh marker).
     pub fn on_resource_handshake_message(
         &mut self,
         link_id: [u8; 16],
@@ -820,17 +819,17 @@ impl RatchetRegistry {
         self.dispatch_handshake(link_id, plain, link_peer, me, &peer_pub_lookup, store)
     }
 
-    /// A-S1-persist S3: snapshot Established-сессии в store. CAS-save с
-    /// expected=persisted_version → защита от rollback. На успех обновляет
-    /// persisted_version. Save fail → propagated up; caller возвращает
-    /// Err и НЕ broadcast'ит action (save-before-send invariant).
+    /// A-S1-persist S3: snapshot of the Established session into the store. CAS-save with
+    /// expected=persisted_version → protection against rollback. On success updates
+    /// persisted_version. On save failure → propagated up; the caller returns
+    /// Err and does NOT broadcast the action (save-before-send invariant).
     ///
-    /// A-S1-RESTORE-SCAN-PREAUTH: вместе с blob'ом пишется его
-    /// `StateFingerprint` — по нему responder находит сессию под restore-LR
-    /// одним индексным SELECT'ом вместо перебора таблицы с расшифровкой
-    /// каждой строки. Write-through здесь, в единственной точке персиста
-    /// established-сессии: индекс не может отстать от blob'а, потому что
-    /// пишется той же транзакцией.
+    /// A-S1-RESTORE-SCAN-PREAUTH: alongside the blob its `StateFingerprint` is written —
+    /// by it the responder finds the session under the restore-LR
+    /// in one indexed SELECT instead of scanning the table and decrypting
+    /// every row. Write-through here, at the single persist point
+    /// of an established session: the index cannot lag the blob, because
+    /// it is written in the same transaction.
     ///
     /// TASK-261: with [`OnLocked::Defer`] a locked store is not an error —
     /// RAM stays authoritative and the entry is marked unsaved. Sending
@@ -948,12 +947,12 @@ impl RatchetRegistry {
                         hex::encode(peer_dest)
                     )));
                 }
-                // SIM-FIND-4 (ratchet-слой): дубль того же BUNDLE_REQUEST
-                // (flood в петлевой топологии: прямая копия + relay) НЕ должен
-                // пересоздавать HandshakeResponder — второй RESPONSE с новыми
-                // ключами перманентно расходится с WELCOME'ом инициатора
-                // (он матчит первый RESPONSE). Идемпотентно ре-шлём
-                // сохранённый RESPONSE.
+                // SIM-FIND-4 (ratchet layer): a duplicate of the same BUNDLE_REQUEST
+                // (flood in the loop topology: direct copy + relay) must NOT
+                // rebuild the HandshakeResponder — a second RESPONSE with new
+                // keys permanently diverges from the initiator's WELCOME
+                // (it matches the first RESPONSE). Idempotently re-send the
+                // stored RESPONSE.
                 let bundle_hash = min_identity::full_hash(plain);
                 match self.entries.get(&peer_dest) {
                     Some(Entry::PendingResponder {
@@ -985,10 +984,10 @@ impl RatchetRegistry {
                     Some(Entry::PendingInitiator { .. })
                 ) {
                     if self.my_dest_hash < peer_dest {
-                        // Мой Initiator выигрывает — игнорить чужой bundle.
+                        // My Initiator wins — ignore the foreign bundle.
                         return Ok(vec![]);
                     }
-                    // Иначе — drop свой PendingInitiator, transition в Responder.
+                    // Otherwise — drop our own PendingInitiator, transition to Responder.
                     if let Some(Entry::PendingInitiator {
                         link_id: Some(lid), ..
                     }) = self.entries.remove(&peer_dest)
@@ -997,10 +996,10 @@ impl RatchetRegistry {
                     }
                 }
                 // Rotate: Established +
-                // новый BUNDLE_REQUEST ⇒ peer потерял MLS-state (при живом
-                // snapshot'е он шёл бы restore-LR fast-path'ом). Открываем
-                // rekey-слот; старая сессия работает до валидного WELCOME
-                // (anti-DoS: спуф-bundle не сносит рабочую сессию).
+                // a new BUNDLE_REQUEST ⇒ the peer lost its MLS state (with a live
+                // snapshot it would take the restore-LR fast path). We open a
+                // rekey slot; the old session keeps working until a valid WELCOME
+                // (anti-DoS: a spoofed bundle does not tear down the working session).
                 if let Some(Entry::Established {
                     rekey,
                     link_id: est_lid,
@@ -1015,9 +1014,10 @@ impl RatchetRegistry {
                             "BUNDLE_REQUEST peer_dest mismatch (внутренний инвариант)".into(),
                         ));
                     }
-                    // Last-writer-wins (mirror re-bundle rebind в Pending-
-                    // Responder-пути): незавершённый прежний rekey заменяем,
-                    // его link-mapping чистим (если не делит link с сессией).
+                    // Last-writer-wins (mirror of the re-bundle rebind in the Pending-
+                    // Responder path): an unfinished previous rekey is replaced, and
+                    // its link mapping is cleaned up (if it does not share the link
+                    // with the session).
                     let est_lid = *est_lid;
                     if let Some(old) = rekey.take() {
                         if old.link_id != link_id && old.link_id != est_lid {
@@ -1072,10 +1072,10 @@ impl RatchetRegistry {
                         hex::encode(link_id)
                     ))
                 })?;
-                // SIM-FIND-6: дубль RESPONSE при Established-initiator'е с
-                // неподтверждённым WELCOME = прямое свидетельство «peer не
-                // получил WELCOME» (responder ретрансмитит RESPONSE, пока
-                // ждёт) — немедленный ре-send WELCOME вместо stray-Err.
+                // SIM-FIND-6: a duplicate RESPONSE at an Established initiator with an
+                // unconfirmed WELCOME = direct evidence that "the peer did not
+                // receive the WELCOME" (the responder retransmits RESPONSE while it
+                // waits) — an immediate re-send of WELCOME instead of a stray Err.
                 if let Some(Entry::Established {
                     welcome_retx: Some(w),
                     ..
@@ -1095,8 +1095,8 @@ impl RatchetRegistry {
                     RatchetSessionError::Registry("RESPONSE_AND_KP: no entry".into())
                 })?;
                 let Entry::PendingInitiator { mut handshake, .. } = entry else {
-                    // Stray-сообщение: вернуть entry на место, НЕ дропать
-                    // (для Established молчаливый drop = потеря сессии).
+                    // Stray message: put the entry back in place, do NOT drop it
+                    // (for Established a silent drop = session loss).
                     self.entries.insert(peer_dest, entry);
                     return Err(RatchetSessionError::Registry(
                         "RESPONSE_AND_KP: ожидался PendingInitiator".into(),
@@ -1115,15 +1115,15 @@ impl RatchetRegistry {
                                 link_id,
                                 peer_credential: peer_cred,
                                 role: LinkRole::Initiator,
-                                // Существующая row (напр. битый snapshot →
-                                // vanilla-handshake) легитимно заменяется —
-                                // CAS-цепочка продолжается от её версии.
+                                // Existing row (e.g. a broken snapshot →
+                                // vanilla handshake) is legitimately replaced —
+                                // the CAS chain continues from its version.
                                 persisted_version: None,
                                 unsaved: false,
                                 rekey: None,
-                                // SIM-FIND-6: WELCOME без ack — держим для
-                                // backoff-ретрансмита до первого app-сообщения
-                                // peer'а (implicit ack).
+                                // SIM-FIND-6: WELCOME without ack — keep it for
+                                // backoff retransmit until the first app message from
+                                // the peer (implicit ack).
                                 welcome_retx: Some(Box::new(WelcomeRetx {
                                     plain: welcome_plain.clone(),
                                     link_id,
@@ -1134,9 +1134,9 @@ impl RatchetRegistry {
                                 opened: VecDeque::new(),
                             },
                         );
-                        // A-S1-persist S3: save-before-emit. Сначала snapshot
-                        // в store, потом возвращаем actions caller'у (только
-                        // тогда WELCOME уйдёт на wire).
+                        // A-S1-persist S3: save-before-emit. First snapshot
+                        // into the store, then return the actions to the caller (only
+                        // then does WELCOME go onto the wire).
                         self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
                         Ok(vec![
                             RatchetAction::SendOnLink {
@@ -1166,8 +1166,8 @@ impl RatchetRegistry {
                         hex::encode(link_id)
                     ))
                 })?;
-                // WELCOME завершает rotate,
-                // если на этом link'е ждёт rekey-слот Established-entry.
+                // WELCOME completes the rotate,
+                // if the rekey slot of the Established entry waits on this link.
                 if matches!(
                     self.entries.get(&peer_dest),
                     Some(Entry::Established { rekey: Some(rk), .. }) if rk.link_id == link_id
@@ -1184,8 +1184,8 @@ impl RatchetRegistry {
                     ..
                 } = entry
                 else {
-                    // Stray-WELCOME (напр. rekey-слот уже gc-снят): вернуть
-                    // entry на место, НЕ дропать живую Established-сессию.
+                    // Stray WELCOME (e.g. the rekey slot is already gc-removed): put the
+                    // entry back in place, do NOT drop the live Established session.
                     self.entries.insert(peer_dest, entry);
                     return Err(RatchetSessionError::Registry(
                         "WELCOME: ожидался PendingResponder".into(),
@@ -1204,9 +1204,9 @@ impl RatchetRegistry {
                                 link_id: lid,
                                 peer_credential: peer_cred,
                                 role: LinkRole::Responder,
-                                // Существующая row (наш рестарт + peer-re-
-                                // bundle до restore) легитимно заменяется —
-                                // CAS-цепочка продолжается от её версии.
+                                // Existing row (our restart + peer re-
+                                // bundle before restore) is legitimately replaced —
+                                // the CAS chain continues from its version.
                                 persisted_version: None,
                                 unsaved: false,
                                 rekey: None,
@@ -1237,11 +1237,11 @@ impl RatchetRegistry {
         }
     }
 
-    /// Завершение rotate — WELCOME пришёл
-    /// на link rekey-слота. Identity-binding прошёл ⇒ Established заменяется
-    /// новой сессией (version-цепочка продолжается от store-row); не прошёл ⇒
-    /// rekey-слот снят, СТАРАЯ сессия нетронута, `Err` (MITM-сигнал уходит в
-    /// tracing caller'а; `Failed`-event был бы ложным для UI — сессия жива).
+    /// Completing the rotate — a WELCOME arrived
+    /// on the rekey slot's link. Identity binding passed ⇒ the Established is replaced by a
+    /// new session (the version chain continues from the store row); did not pass ⇒
+    /// the rekey slot is dropped, the OLD session is untouched, `Err` (the MITM signal goes into
+    /// the caller's tracing; a `Failed` event would be false for the UI — the session is alive).
     fn complete_rekey(
         &mut self,
         peer_dest: [u8; ADDRESS_LEN],
@@ -1270,8 +1270,8 @@ impl RatchetRegistry {
             link_id: rk_lid,
             ..
         } = *rk;
-        // Ошибки ниже (on_welcome/into_session) ⇒ слот уже снят, старая
-        // сессия не тронута; peer ре-инициирует свежим BUNDLE_REQUEST.
+        // Errors below (on_welcome/into_session) ⇒ the slot is already dropped, the old
+        // session untouched; the peer re-initiates with a fresh BUNDLE_REQUEST.
         handshake.on_welcome(plain)?;
         let session = handshake.into_session().ok_or_else(|| {
             RatchetSessionError::Ratchet("session not Established after on_welcome".into())
@@ -1294,9 +1294,9 @@ impl RatchetRegistry {
                     },
                 );
                 self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
-                // MSGR-DELIVERY: сброс устаревших retry-кадров делает caller на
-                // `RatchetAction::Established` — единая точка для rotate и для
-                // обычного (пере)установления сессии.
+                // MSGR-DELIVERY: the caller clears stale retry frames on
+                // `RatchetAction::Established` — one point for both rotate and the
+                // ordinary (re)establishment of a session.
                 Ok(vec![RatchetAction::Established {
                     dest_hash: peer_dest,
                     role: LinkRole::Responder,
@@ -1343,15 +1343,15 @@ impl RatchetRegistry {
                 "app msg на не-Established session".into(),
             ));
         };
-        // `RATCHET-LINK-BINDS-TO-CLAIMED-DEST`: в `link_to_dest` привязку
-        // заводит и BUNDLE_REQUEST, а он несёт адрес собеседника открытым
-        // текстом и ничем не подписан — то есть чужой link может указывать
-        // на запись Алисы. Сессия же живёт на ОДНОМ link'е (`est_link_id`),
-        // и её собеседник по определению говорит по нему. Кадр с любого
-        // другого link'а — не расхождение и не сообщение Алисы; считать его
-        // тем или другим значит отдать чужаку право на ложную MITM-тревогу
-        // про невиновного. Тот же различитель `est_lid != link_id` уже стоит
-        // в `on_link_closed`.
+        // `RATCHET-LINK-BINDS-TO-CLAIMED-DEST`: the binding in `link_to_dest` is also created
+        // by BUNDLE_REQUEST, which carries the counterpart's address in plain
+        // text and is signed by nothing — so a foreign link can point at
+        // Alice's record. The session lives on ONE link (`est_link_id`), and
+        // its counterpart by definition speaks over it. A frame from any other
+        // link is neither a divergence nor a message from Alice; to count it as
+        // one or the other would hand a stranger the right to a false MITM alarm
+        // about an innocent party. The same discriminator `est_lid != link_id` is already in
+        // `on_link_closed`.
         if *est_link_id != link_id {
             return Err(RatchetSessionError::Registry(format!(
                 "app msg по link_id {}, к которому сессия не привязана",
@@ -1372,12 +1372,12 @@ impl RatchetRegistry {
                 }]);
             }
             Err(e) => {
-                // `A-S1-DRIFT-AUTHENTICATED-PATH`. Считаем только РАЗБОРНЫЕ
-                // MLS-сообщения: мусор на link'е — это не расхождение, и
-                // раздувать им счётчик значило бы выводить диалог из-за
-                // битого кадра. Эпоху отправителя берём из публичной шапки —
-                // расшифровать её нечем, а без неё диагноз «разъехались
-                // эпохи» неотличим от «эпоха та же, состояние другое».
+                // `A-S1-DRIFT-AUTHENTICATED-PATH`. We count only PARSEABLE
+                // MLS messages: junk on the link is not a divergence, and inflating
+                // the counter with it would mean raising a dialog over a
+                // broken frame. The sender's epoch is taken from the public header —
+                // there is nothing to decrypt it with, and without it the diagnosis "the epochs
+                // diverged" is indistinguishable from "same epoch, different state".
                 let Ok(peer_epoch) = min_ratchet::peek_epoch(plain) else {
                     return Err(e.into());
                 };
@@ -1397,19 +1397,19 @@ impl RatchetRegistry {
                 }]);
             }
         };
-        // SIM-FIND-6: успешный decrypt = у peer'а есть сессия ⇒ WELCOME
-        // доставлен (implicit ack) — ретрансмит больше не нужен.
+        // SIM-FIND-6: a successful decrypt = the peer has a session ⇒ WELCOME
+        // delivered (implicit ack) — the retransmit is no longer needed.
         *welcome_retx = None;
-        // Удача снимает подозрение целиком: расхождение — это когда НИ ОДНО
-        // сообщение не открывается, а не «иногда промахивались».
+        // A success clears the suspicion entirely: divergence means that NOT ONE
+        // message opens, not "we sometimes missed".
         *decrypt_failures = 0;
         if opened.len() == OPENED_HASHES_KEPT {
             opened.pop_front();
         }
         opened.push_back(min_identity::full_hash(plain));
-        // A-S1-persist S3: ratchet продвинут — persist ДО возврата plaintext
-        // caller'у (caller'ы пишут в inbox/UI; если crash после decrypt+UI
-        // но до persist, restart перепрожуёт ratchet старой эпохой → fail).
+        // A-S1-persist S3: the ratchet advanced — persist BEFORE returning the plaintext
+        // to the caller (callers write to the inbox/UI; if a crash happens after decrypt+UI
+        // but before persist, a restart re-runs the ratchet with the old epoch → fail).
         self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
         Ok(vec![RatchetAction::DecryptedApp {
             dest_hash: peer_dest,
@@ -1417,8 +1417,8 @@ impl RatchetRegistry {
         }])
     }
 
-    /// `SendLxmfSecure` entry: MLS encrypt `plaintext`, возвращает action
-    /// для caller-broadcast'а. `Err` если нет Established.
+    /// `SendLxmfSecure` entry: MLS encrypt `plaintext`, returns the action
+    /// for the caller to broadcast. `Err` if there is no Established session.
     pub fn encrypt_app(
         &mut self,
         peer_dest: &[u8; ADDRESS_LEN],
@@ -1441,9 +1441,9 @@ impl RatchetRegistry {
         };
         let ct = session.encrypt(plaintext)?;
         let link_id_copy = *link_id;
-        // A-S1-persist S3: save-before-send. Если store отвергает (rollback
-        // detected либо locked), ciphertext не уйдёт на wire — caller-fail-
-        // close, retransmit покроет (LXMF stamps / Resource retry).
+        // A-S1-persist S3: save-before-send. If the store refuses (rollback
+        // detected or locked), the ciphertext will not go onto the wire — caller fail-
+        // close; a retransmit covers it (LXMF stamps / Resource retry).
         self.persist_after_op(peer_dest, store, OnLocked::Fail)?;
         Ok(RatchetAction::SendOnLink {
             link_id: link_id_copy,
@@ -1452,22 +1452,22 @@ impl RatchetRegistry {
         })
     }
 
-    /// A-S1-persist S4: восстанавливает Established-сессию из ранее
-    /// persisted snapshot'а. Caller передаёт НОВЫЙ `link_id` (старый Link
-    /// мёртв после рестарта). На успех — `Entry::Established` готова
-    /// encrypt/decrypt с продолжением ratchet state.
+    /// A-S1-persist S4: restores an Established session from a previously
+    /// persisted snapshot. The caller passes a NEW `link_id` (the old Link
+    /// is dead after the restart). On success `Entry::Established` is ready for
+    /// encrypt/decrypt, continuing the ratchet state.
     ///
-    /// **P0-A инвариант (WIRE-CRYPTO-2 S4, defence-in-depth):** транспортный
-    /// link-ключ восстановлению не подлежит — MLS-ratchet (`snapshot_blob`)
-    /// восстанавливается, ключ Link'а нет. `SESSION-STRUCTS-HOLD-UNREAD-KEY-
-    /// MATERIAL`: реестр этот ключ больше и не получает — единственный его
-    /// держатель `LinkRegistry` (`link_state::LinkSession::derived_key`,
-    /// `Zeroizing`), и он же выводится свежим ECDH на каждом Link'е. То есть
-    /// «reattach старого link_key» здесь невозможен не по договорённости, а
-    /// потому что реестру нечего было бы переприкрепить.
+    /// **P0-A invariant (WIRE-CRYPTO-2 S4, defence-in-depth):** the transport
+    /// link key is not subject to restoration — the MLS ratchet (`snapshot_blob`)
+    /// is restored, the Link key is not. `SESSION-STRUCTS-HOLD-UNREAD-KEY-
+    /// MATERIAL`: the registry no longer receives this key — its only holder is
+    /// the `LinkRegistry` (`link_state::LinkSession::derived_key`,
+    /// `Zeroizing`), and it is also derived by a fresh ECDH on each Link. That is,
+    /// "reattaching the old link_key" is impossible here not by agreement, but
+    /// because the registry would have nothing to reattach.
     ///
-    /// `persisted_version` — версия, прочитанная из store (caller передаёт
-    /// `row.version`). Дальнейшие persist'ы инкрементятся от неё.
+    /// `persisted_version` — the version read from the store (the caller passes
+    /// `row.version`). Subsequent persists increment from it.
     pub fn restore_established(
         &mut self,
         peer_dest: [u8; ADDRESS_LEN],
@@ -1499,13 +1499,13 @@ impl RatchetRegistry {
         Ok(())
     }
 
-    /// GC: возвращает `Vec<dest_hash>` Pending-сессий, чей `started_at`
-    /// старше [`RATCHET_PENDING_TTL`]. Caller emit'ит `SecureSessionFailed`
-    /// для каждого.
-    /// SIM-FIND-6: backoff-ретрансмит незавершённых handshake-стадий
-    /// (BUNDLE post-LP / RESPONSE до WELCOME / WELCOME до первого app-msg).
-    /// Caller (node_loop, ~500ms-тик) оборачивает SendOnLink-actions в
-    /// link-wrap и шлёт. Дубли на приёме безопасны: BUNDLE идемпотентен
+    /// GC: returns the `Vec<dest_hash>` of Pending sessions whose `started_at`
+    /// is older than [`RATCHET_PENDING_TTL`]. The caller emits `SecureSessionFailed`
+    /// for each one.
+    /// SIM-FIND-6: backoff retransmit of unfinished handshake stages
+    /// (BUNDLE post-LP / RESPONSE before WELCOME / WELCOME before the first app msg).
+    /// The caller (node_loop, ~500ms tick) wraps the SendOnLink actions into
+    /// link-wrap and sends them. Duplicates on receive are safe: BUNDLE is idempotent
     /// (SIM-FIND-4), stray RESPONSE/WELCOME → put-back.
     pub fn tick_retransmits(&mut self, now: Instant) -> Vec<RatchetAction> {
         let mut acts = Vec::new();
@@ -1555,9 +1555,9 @@ impl RatchetRegistry {
                         w.attempts += 1;
                         w.last_sent = now;
                     }
-                    // Исчерпали попытки — прекращаем держать plain (peer
-                    // восстановится re-bundle/rotate-путём при следующем
-                    // своём send'е).
+                    // Attempts exhausted — we stop holding the plain (the peer
+                    // recovers via the re-bundle/rotate path on its next
+                    // send).
                     if w.attempts >= HS_RETRANSMIT_MAX_ATTEMPTS
                         && now.saturating_duration_since(w.last_sent)
                             >= HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1))
@@ -1572,9 +1572,9 @@ impl RatchetRegistry {
     }
 
     pub fn gc_expired(&mut self, now: Instant) -> Vec<([u8; ADDRESS_LEN], ExpiredBy)> {
-        // Rekey-слоты (rotate при живой Established): expired → ТИХИЙ clear,
-        // БЕЗ Failed-эвента и БЕЗ попадания в возвращаемый Vec — сессия
-        // работает, ошибка для UI была бы ложной. Peer ре-инициирует сам.
+        // Rekey slots (rotate with a live Established): expired → SILENT clear,
+        // WITHOUT a Failed event and WITHOUT going into the returned Vec — the session
+        // keeps working, an error for the UI would be false. The peer re-initiates on its own.
         let mut stale_rekey_links: Vec<([u8; ADDRESS_LEN], [u8; LINK_ID_LEN])> = Vec::new();
         for (dest, entry) in self.entries.iter_mut() {
             if let Entry::Established {
@@ -1599,13 +1599,13 @@ impl RatchetRegistry {
                 self.link_to_dest.remove(&lid);
             }
         }
-        // `COLD-START-STALL-UNDER-LOSS`: стадия, исчерпавшая ретрансмиты, мертва
-        // ЗАДОЛГО до TTL. Арифметика окна: последний ретрансмит уходит на ~7-й
-        // секунде (1+2+4), мёртвой стадия объявляется ещё через окно 4 с, то
-        // есть на ~11-й, а запись жила до 30 с — и все эти ~19 с каждый новый
-        // send получал `AlreadyInFlight` и молча оставался в очереди. Это и был
-        // «холодный старт в молчание»: не отказ, а окно без единой попытки.
-        // Правило зеркалит уже существующее для `welcome_retx` (см. выше).
+        // `COLD-START-STALL-UNDER-LOSS`: a stage that has exhausted its retransmits is dead
+        // WELL BEFORE the TTL. Window arithmetic: the last retransmit goes out at ~the 7th
+        // second (1+2+4), the stage is declared dead a further 4 s window later, that is
+        // at ~the 11th, while the entry lived until 30 s — and during all these ~19 s every new
+        // send got `AlreadyInFlight` and silently stayed in the queue. This was the
+        // "cold start into silence": not a refusal, but a window without a single attempt.
+        // The rule mirrors the existing one for `welcome_retx` (see above).
         let fail_fast = self.handshake_fail_fast;
         let grace = self.hs_stage_grace;
         let mut exhausted_now = 0u64;
@@ -1614,8 +1614,8 @@ impl RatchetRegistry {
             .iter()
             .filter_map(|(dest, entry)| {
                 let (started_at, stage_dead) = match entry {
-                    // Pre-LP initiator стадии не имеет: его окно — `lp_wait`
-                    // в node_loop, а не ретрансмиты стадии.
+                    // A pre-LP initiator has no stage: its window is `lp_wait`
+                    // in node_loop, not the stage's retransmits.
                     Entry::PendingInitiator {
                         started_at,
                         bundle_plain: Some(_),
@@ -1666,32 +1666,32 @@ impl RatchetRegistry {
         expired
     }
 
-    /// A-S4c2-link-reuse (lifetime-sync): Link умер (локальный STALE-teardown
-    /// или входящий LINKCLOSE) — синхронизировать привязанную сессию.
+    /// A-S4c2-link-reuse (lifetime sync): the Link died (a local STALE teardown
+    /// or an incoming LINKCLOSE) — synchronize the bound session.
     ///
-    /// - `Pending*` на этом Link'е → entry снимается; caller эмитит
-    ///   `SecureSessionFailed` (mirror `gc_expired`-контракта): handshake по
-    ///   мёртвому Link'у не завершится, честный fail вместо TTL-ожидания.
-    /// - `Established` на этом Link'е → in-memory entry демонтируется.
-    ///   Persisted snapshot (A-S1 per-op CAS-save) остаётся в store ⇒
-    ///   следующий send увидит `!is_established` и пере-establish'ится через
-    ///   restore-LR fast-path (resume без BUNDLE, epoch сохранён). Без этого
-    ///   сессия навсегда привязана к мёртвому `link_id`: каждый secure-send
-    ///   падает «link session не активна», а `encrypt_app` продвигает ratchet
-    ///   на неотправленном сообщении.
-    /// - Entry привязан к ДРУГОМУ (более новому) Link'у → чистится только
-    ///   stale `link_to_dest`-mapping, entry не трогаем → `None`.
+    /// - `Pending*` on this Link → the entry is removed; the caller emits
+    ///   `SecureSessionFailed` (mirror of the `gc_expired` contract): the handshake over
+    ///   a dead Link will not complete; an honest fail instead of waiting for the TTL.
+    /// - `Established` on this Link → the in-memory entry is dismantled.
+    ///   The persisted snapshot (A-S1 per-op CAS save) stays in the store ⇒
+    ///   the next send sees `!is_established` and re-establishes via the
+    ///   restore-LR fast path (resume without BUNDLE, epoch kept). Without this
+    ///   the session stays bound to a dead `link_id` forever: every secure send
+    ///   fails with "link session not active", and `encrypt_app` advances the ratchet
+    ///   on an unsent message.
+    /// - Entry bound to a DIFFERENT (newer) Link → only the stale `link_to_dest` mapping
+    ///   is cleaned up, the entry is not touched → `None`.
     ///
-    /// Идемпотентно: повторный вызов для того же link_id → `None`.
+    /// Idempotent: a repeat call for the same link_id → `None`.
     pub fn on_link_closed(&mut self, link_id: &[u8; 16]) -> Option<LinkClosedOutcome> {
-        // `RELAY-DOES-NOT-CHECK-MTU` (R): маркер может существовать для
-        // link_id БЕЗ `link_to_dest`-записи (Link умер до того, как
-        // Resource-доставленный BUNDLE_REQUEST вообще пришёл) — снимаем
-        // безусловно, до раннего возврата ниже.
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): the marker may exist for
+        // a link_id WITHOUT a `link_to_dest` record (the Link died before
+        // the Resource-delivered BUNDLE_REQUEST arrived at all) — we clear it
+        // unconditionally, before the early return below.
         self.expected_bundle_via_resource.remove(link_id);
         let dest = self.link_to_dest.remove(link_id)?;
-        // Rekey-Link умер при живой Established на ДРУГОМ Link'е → тихий
-        // clear слота (сессия работает; peer ре-инициирует rotate сам).
+        // The rekey Link died while an Established session lives on ANOTHER Link → a silent
+        // clear of the slot (the session keeps working; the peer re-initiates the rotate itself).
         if let Some(Entry::Established {
             link_id: est_lid,
             rekey,
@@ -1715,8 +1715,8 @@ impl RatchetRegistry {
         };
         let was_established = bound?;
         let removed = self.entries.remove(&dest);
-        // Незавершённый rekey уходит вместе с entry (peer ре-инициирует,
-        // TTL на его стороне); mapping его link'а чистим.
+        // An unfinished rekey goes away together with the entry (the peer re-initiates,
+        // its TTL on its side); we clean up the mapping of its link.
         if let Some(Entry::Established {
             rekey: Some(rk), ..
         }) = &removed
@@ -1733,20 +1733,20 @@ impl RatchetRegistry {
     }
 }
 
-/// Исход [`RatchetRegistry::on_link_closed`] для node_loop.
+/// Outcome of [`RatchetRegistry::on_link_closed`] for node_loop.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinkClosedOutcome {
-    /// Handshake ехал по умершему Link — caller эмитит `SecureSessionFailed`.
+    /// The handshake was riding a dead Link — the caller emits `SecureSessionFailed`.
     PendingAborted { dest_hash: [u8; ADDRESS_LEN] },
-    /// Established-сессия отвязана от умершего Link'а; state persisted ⇒
-    /// resumable (restore-LR на следующем establish). Caller логирует, БЕЗ
-    /// `SecureSessionFailed` (сессия не потеряна, UI-ошибка была бы ложной).
+    /// The Established session is unbound from the dead Link; the state is persisted ⇒
+    /// resumable (restore-LR on the next establish). The caller logs, WITHOUT
+    /// `SecureSessionFailed` (the session is not lost; a UI error would be false).
     EstablishedDetached { dest_hash: [u8; ADDRESS_LEN] },
 }
 
-/// Identity-binding check после Established: peer_credential ==
-/// `path_table[peer_dest].ed25519`. Возвращает `Ok(peer_credential)` либо
-/// `Err(reason)` для `RatchetAction::Failed`.
+/// Identity-binding check after Established: peer_credential ==
+/// `path_table[peer_dest].ed25519`. Returns `Ok(peer_credential)` or
+/// `Err(reason)` for `RatchetAction::Failed`.
 fn check_identity_binding(
     session: &Session,
     peer_dest: &[u8; ADDRESS_LEN],
@@ -1784,8 +1784,8 @@ mod tests {
         (pid, dest, pub32)
     }
 
-    /// `PKT-F12-mtu-policy`: обёртка переживает round-trip и не путается с
-    /// соседями по байтовому неймспейсу.
+    /// `PKT-F12-mtu-policy`: the wrapper survives a round-trip and is not confused with
+    /// its neighbours in the byte namespace.
     #[test]
     fn secure_resource_wrapper_roundtrips_and_rejects_neighbours() {
         let ct = vec![0x5Au8; 700];
@@ -1793,20 +1793,20 @@ mod tests {
         assert_eq!(wrapped.len(), ct.len() + 2);
         assert_eq!(unwrap_secure_resource(&wrapped), Some(&ct[..]));
 
-        // Соседи по неймспейсу и вырожденные случаи.
+        // Neighbours in the namespace and degenerate cases.
         assert_eq!(unwrap_secure_resource(&[]), None);
         assert_eq!(unwrap_secure_resource(&[SECURE_RESOURCE_PREFIX]), None);
-        // Пустое тело: MLS-шифротекст пустым не бывает.
+        // Empty body: an MLS ciphertext is never empty.
         assert_eq!(
             unwrap_secure_resource(&[SECURE_RESOURCE_PREFIX, SECURE_RESOURCE_VER]),
             None
         );
-        // Чужая версия — не «разобрать наполовину», а не опознать.
+        // A foreign version — not "half-parse it" but fail to recognise it.
         assert_eq!(
             unwrap_secure_resource(&[SECURE_RESOURCE_PREFIX, SECURE_RESOURCE_VER + 1, 0xAA]),
             None
         );
-        // 0xC0 — офлайн-конверт, 0xC3/0xC4 — части PQ-бандла.
+        // 0xC0 — offline envelope, 0xC3/0xC4 — parts of a PQ bundle.
         for foreign in [0xC0u8, 0xC3, 0xC4] {
             assert_eq!(
                 unwrap_secure_resource(&[foreign, SECURE_RESOURCE_VER, 0xAA]),
@@ -1816,14 +1816,15 @@ mod tests {
         }
     }
 
-    /// Фиксирует ГРАНИЦУ обёртки, а не её силу: тега мало, различает контекст.
+    /// Pins the BOUNDARY of the wrapper, not its strength:
+    /// the tag alone is too weak; the context discriminates.
     ///
-    /// Подписанный LXMF начинается со случайного байта `destination_hash`,
-    /// поэтому раз в 65536 сообщений его первые два байта совпадут с нашими
-    /// `0xC5 0x01` — и `unwrap_secure_resource` честно скажет `Some`. Это не
-    /// баг обёртки, а причина, по которой демукс на приёме ОБЯЗАН сперва
-    /// смотреть контекст (established MLS-сессия на этом Link'е) и только
-    /// потом форму. Ровно на сниффинге по первому байту прогорел
+    /// A signed LXMF starts with a random byte of `destination_hash`,
+    /// so once in 65536 messages its first two bytes match ours
+    /// `0xC5 0x01` — and `unwrap_secure_resource` honestly says `Some`. This is not
+    /// a wrapper bug, but the reason demux on receive MUST first
+    /// look at the context (an established MLS session on this Link), and only
+    /// then the shape. It was exactly on sniffing by the first byte that we got burned
     /// `BUG-ENVELOPE-PREFIX-COLLISION` (1/256).
     #[test]
     fn tag_alone_is_not_a_discriminator_context_is() {
@@ -1833,7 +1834,7 @@ mod tests {
                 .expect("dest")
                 .hash;
         let mut lxmf = min_lxmf::build(&alice, bob_dest, 1.0, b"an ordinary message");
-        // Тот самый случай «повезло с байтами»: подменяем ровно два первых.
+        // The very case of "lucky with the bytes": we replace exactly the first two.
         lxmf[0] = SECURE_RESOURCE_PREFIX;
         lxmf[1] = SECURE_RESOURCE_VER;
         assert!(
@@ -1843,9 +1844,9 @@ mod tests {
         );
     }
 
-    /// `RELAY-DOES-NOT-CHECK-MTU` (R): та же форма, что у
-    /// `secure_resource_wrapper_roundtrips_and_rejects_neighbours`, для
-    /// handshake-обёртки (`0xC6`, не `0xC5`).
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): the same shape as
+    /// `secure_resource_wrapper_roundtrips_and_rejects_neighbours`, for the
+    /// handshake wrapper (`0xC6`, not `0xC5`).
     #[test]
     fn handshake_resource_wrapper_roundtrips_and_rejects_neighbours() {
         let plain = vec![HS_TYPE_BUNDLE_REQUEST; 1626];
@@ -1870,7 +1871,7 @@ mod tests {
             ]),
             None
         );
-        // Соседи по неймспейсу, включая `0xC5` (app-тело).
+        // Neighbours in the namespace, including `0xC5` (app body).
         for foreign in [0xC0u8, 0xC3, 0xC4, SECURE_RESOURCE_PREFIX] {
             assert_eq!(
                 unwrap_handshake_resource(&[foreign, HANDSHAKE_RESOURCE_VER, 0xAA]),
@@ -1880,8 +1881,8 @@ mod tests {
         }
     }
 
-    /// Только BUNDLE_REQUEST просит raw-маркер перед ADV — RESPONSE_AND_KP и
-    /// WELCOME отвечают на что-то, уже знающее `dest_for_link`.
+    /// Only BUNDLE_REQUEST asks for the raw marker before the ADV — RESPONSE_AND_KP and
+    /// WELCOME answer something that already knows `dest_for_link`.
     #[test]
     fn handshake_stage_needs_announce_only_for_bundle_request() {
         assert!(handshake_stage_needs_announce(&[
@@ -1896,9 +1897,9 @@ mod tests {
         assert!(!handshake_stage_needs_announce(&[]));
     }
 
-    /// `RELAY-DOES-NOT-CHECK-MTU` (R): гейт демукса до и после маркера, и
-    /// снятие маркера при закрытии Link'а, даже когда `dest_for_link` для
-    /// него так и не появился (BUNDLE_REQUEST не доехал вовсе).
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): the demux gate before and after the marker, and
+    /// removal of the marker when the Link is closed, even when `dest_for_link` for
+    /// it never appeared (BUNDLE_REQUEST did not arrive at all).
     #[test]
     fn accepts_resource_handshake_gates_on_marker_or_dest() {
         let (_bob_pid, bob_dest, _bob_pub) = make("lxmf");
@@ -1931,17 +1932,17 @@ mod tests {
         assert!(acts.is_empty(), "маркер не порождает действий");
         assert!(bob.accepts_resource_handshake(&link_id));
 
-        // Link умер раньше, чем Resource-BUNDLE_REQUEST доехал: маркер
-        // снимается, хотя `link_to_dest` для этого link_id никогда не
-        // существовал (ранний возврат `on_link_closed` его не видит).
+        // the Link died before the Resource-BUNDLE_REQUEST arrived: the marker
+        // is removed, although `link_to_dest` for this link_id never
+        // existed (the early return of `on_link_closed` does not see it).
         assert!(bob.on_link_closed(&link_id).is_none());
         assert!(!bob.accepts_resource_handshake(&link_id));
     }
 
-    /// `RELAY-DOES-NOT-CHECK-MTU` (R): полный handshake, но все три стадии —
-    /// Resource'ом (`wrap_handshake_resource`/`on_resource_handshake_message`),
-    /// не одним сырым кадром. BUNDLE_REQUEST'у предшествует raw-маркер, как
-    /// того требует `accepts_resource_handshake` на стороне Bob'а.
+    /// `RELAY-DOES-NOT-CHECK-MTU` (R): a full handshake, but all three stages —
+    /// as Resources (`wrap_handshake_resource`/`on_resource_handshake_message`),
+    /// not as one raw frame. BUNDLE_REQUEST is preceded by a raw marker, as
+    /// `accepts_resource_handshake` on Bob's side requires.
     #[test]
     fn full_handshake_via_resource_round_trip() {
         let (alice_pid, alice_dest, alice_pub) = make("lxmf");
@@ -1973,7 +1974,7 @@ mod tests {
         };
         assert!(handshake_stage_needs_announce(bundle_req));
 
-        // Маркер перед ADV: без него Bob не признал бы Resource-груз своим.
+        // The marker before the ADV: without it Bob would not recognise the Resource cargo as his.
         let marker = wrap_for_ratchet(
             &[],
             &link_id,
@@ -2004,7 +2005,7 @@ mod tests {
                 &mut store_b,
             )
             .expect("bob resource BUNDLE_REQUEST");
-        // Маркер одноразовый: снят внутри on_resource_handshake_message.
+        // The marker is one-shot: removed inside on_resource_handshake_message.
         assert_eq!(bob.dest_for_link(&link_id), Some(alice_dest));
         let RatchetAction::SendOnLink {
             plain: response_kp, ..
@@ -2014,8 +2015,8 @@ mod tests {
         };
         assert!(!handshake_stage_needs_announce(response_kp));
 
-        // RESPONSE_AND_KP: Alice уже знает dest_for_link (сама завела link_id
-        // в on_link_established_as_initiator) — маркер не нужен.
+        // RESPONSE_AND_KP: Alice already knows dest_for_link (she set up the link_id
+        // in on_link_established_as_initiator) — no marker needed.
         assert!(alice.accepts_resource_handshake(&link_id));
         let alice_acts = alice
             .on_resource_handshake_message(
@@ -2044,7 +2045,7 @@ mod tests {
         };
         assert!(!handshake_stage_needs_announce(welcome_plain));
 
-        // WELCOME: Bob уже знает dest_for_link (заведён при BUNDLE_REQUEST).
+        // WELCOME: Bob already knows dest_for_link (set up at BUNDLE_REQUEST).
         let bob_acts2 = bob
             .on_resource_handshake_message(
                 link_id,
@@ -2067,12 +2068,13 @@ mod tests {
         assert!(bob.is_established(&alice_dest));
     }
 
-    /// ANNOUNCE-A4 (сторона отвечающего): снятие `PendingResponder` не ломает
-    /// повтор — второй BUNDLE_REQUEST обслуживается как свежий.
+    /// ANNOUNCE-A4 (answering side): removing `PendingResponder` does not break
+    /// a retry — the second BUNDLE_REQUEST is served as fresh.
     ///
-    /// Это несущее свойство гейта: узел не отвечает непроверенной личности, но
-    /// и не отказывает ей навсегда — он просто ждёт повтора (SIM-FIND-6),
-    /// который к тому моменту застаёт бандл уже подтянутым.
+    /// This is the load-bearing property of the gate: the node does not answer an unverified
+    /// identity, but
+    /// does not refuse it forever — it just waits for a retry (SIM-FIND-6),
+    /// which by then finds the bundle already fetched.
     #[test]
     fn dropped_pending_responder_lets_the_repeat_start_over() {
         let (alice_pid, alice_dest, alice_pub) = make("lxmf");
@@ -2118,7 +2120,7 @@ mod tests {
             &mut store_b,
         )
         .expect("первый BUNDLE_REQUEST");
-        // Адрес инициатора стал известен — на этом и стоит триггер подтяжки.
+        // The initiator's address is now known — the bundle-fetch trigger sits right here.
         assert_eq!(bob.dest_for_link(&link_id), Some(alice_dest));
         assert!(bob.drop_pending_responder(&alice_dest));
         assert_eq!(bob.dest_for_link(&link_id), None, "link-мэппинг тоже снят");
@@ -2127,7 +2129,7 @@ mod tests {
             "идемпотентно: снимать больше нечего"
         );
 
-        // Повтор того же запроса (ретрансмит инициатора) обслуживается заново.
+        // A repeat of the same request (the initiator's retransmit) is served again.
         let again = bob
             .on_link_message(
                 link_id,
@@ -2144,8 +2146,8 @@ mod tests {
         assert_eq!(bob.dest_for_link(&link_id), Some(alice_dest));
     }
 
-    /// …и живую сессию гейт не трогает: отсутствие бандла не повод рвать то,
-    /// что уже установлено и проверено.
+    /// …and the gate does not touch a live session: a missing bundle is no reason to tear down what
+    /// is already established and verified.
     #[test]
     fn drop_pending_responder_leaves_established_alone() {
         let (_alice_pid, alice_dest, _alice_pub) = make("lxmf");
@@ -2157,9 +2159,9 @@ mod tests {
         );
     }
 
-    /// Полный handshake в одном тесте без транспорта: проверяем, что
-    /// registry собирает обе стороны в Established и encrypt/decrypt
-    /// app round-trip работает.
+    /// A full handshake in one test without transport: we check that
+    /// the registry brings both sides to Established and encrypt/decrypt
+    /// an app round-trip works.
     #[test]
     fn full_handshake_via_registry_and_app_round_trip() {
         let (alice_pid, alice_dest, alice_pub) = make("lxmf");
@@ -2187,7 +2189,7 @@ mod tests {
         };
         assert_eq!(*wrapper_flags, F_MLS_HANDSHAKE);
 
-        // wrap для wire-проверки (используется в integ-test caller'ом).
+        // wrap for the wire check (used by the integ-test caller).
         let wire_bundle = wrap_for_ratchet(
             bundle_req,
             &link_id,
@@ -2196,7 +2198,7 @@ mod tests {
             &link_key,
         );
 
-        // Bob (peer_pub_lookup возвращает alice_pub под alice_dest):
+        // Bob (peer_pub_lookup returns alice_pub under alice_dest):
         let alice_lookup = |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> {
             if *dh == alice_dest {
                 Some(alice_pub)
@@ -2250,7 +2252,7 @@ mod tests {
                 &mut store_a,
             )
             .expect("alice on_link_message");
-        // Должны быть 2 action: SendOnLink(WELCOME) + Established.
+        // There must be 2 actions: SendOnLink(WELCOME) + Established.
         assert!(matches!(alice_acts[0], RatchetAction::SendOnLink { .. }));
         assert!(matches!(
             alice_acts[1],
@@ -2295,7 +2297,7 @@ mod tests {
             }
         ));
 
-        // Обе стороны Established.
+        // Both sides Established.
         assert!(alice.is_established(&bob_dest));
         assert!(bob.is_established(&alice_dest));
 
@@ -2341,10 +2343,10 @@ mod tests {
         assert_eq!(plaintext, b"hello");
     }
 
-    /// SIM-FIND-4 (ratchet-слой): дубликат BUNDLE_REQUEST (flood-копия:
-    /// прямая + relay) НЕ пересоздаёт HandshakeResponder. Ожидание: второй
-    /// вызов возвращает байт-идентичный RESPONSE, и handshake, завершённый
-    /// по ПЕРВОМУ RESPONSE, всё ещё сходится (Established у обеих сторон).
+    /// SIM-FIND-4 (ratchet layer): a duplicate BUNDLE_REQUEST (flood copy:
+    /// direct + relay) does NOT rebuild the HandshakeResponder. Expectation: the second
+    /// call returns a byte-identical RESPONSE, and the handshake completed
+    /// by the FIRST RESPONSE still converges (Established on both sides).
     #[test]
     fn duplicate_bundle_request_is_idempotent_and_handshake_completes() {
         let (alice_pid, alice_dest, alice_pub) = make("lxmf");
@@ -2381,7 +2383,7 @@ mod tests {
         let bob_lookup =
             |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> { (*dh == bob_dest).then_some(bob_pub) };
 
-        // Bob получает BUNDLE_REQUEST дважды (flood-дубль).
+        // Bob receives BUNDLE_REQUEST twice (a flood duplicate).
         let resp1 = bob
             .on_link_message(
                 link_id,
@@ -2417,7 +2419,7 @@ mod tests {
             "дубль BUNDLE_REQUEST обязан дать идентичный RESPONSE"
         );
 
-        // Alice завершает по ПЕРВОМУ RESPONSE (реальный порядок прибытия).
+        // Alice completes on the FIRST RESPONSE (the real arrival order).
         let wire_response = wrap_for_ratchet(
             r1,
             &link_id,
@@ -2474,9 +2476,9 @@ mod tests {
         assert!(bob.is_established(&alice_dest));
     }
 
-    /// SIM-FIND-6: потерян RESPONSE — tick_retransmits responder'а ре-шлёт
-    /// его по backoff'у; alice завершает по ретрансмиту; потерян WELCOME —
-    /// tick_retransmits alice ре-шлёт; bob завершает. Оба хвоста сходятся.
+    /// SIM-FIND-6: RESPONSE lost — the responder's tick_retransmits re-sends
+    /// it on backoff; alice completes on the retransmit; WELCOME lost —
+    /// alice's tick_retransmits re-sends; bob completes. Both tails converge.
     #[test]
     fn tick_retransmits_recovers_lost_response_and_welcome() {
         let (alice_pid, alice_dest, alice_pub) = make("lxmf");
@@ -2509,7 +2511,7 @@ mod tests {
             F_MLS_HANDSHAKE,
             &link_key,
         );
-        // Bob обработал BUNDLE; его RESPONSE «потерян» (не доставляем).
+        // Bob processed the BUNDLE; his RESPONSE is "lost" (we do not deliver it).
         let _lost = bob
             .on_link_message(
                 link_id,
@@ -2523,7 +2525,7 @@ mod tests {
             )
             .unwrap();
 
-        // До backoff-дедлайна тик молчит; после — ре-шлёт RESPONSE.
+        // Before the backoff deadline the tick stays silent; after — it re-sends the RESPONSE.
         let now = Instant::now();
         assert!(bob.tick_retransmits(now).is_empty());
         let retx = bob.tick_retransmits(now + HS_RETRANSMIT_BASE);
@@ -2535,7 +2537,7 @@ mod tests {
             unreachable!()
         };
 
-        // Alice завершает по ретрансмиту; её WELCOME «потерян».
+        // Alice completes on the retransmit; her WELCOME is "lost".
         let wire_response = wrap_for_ratchet(
             response_kp,
             &link_id,
@@ -2558,7 +2560,7 @@ mod tests {
         assert!(matches!(alice_acts[0], RatchetAction::SendOnLink { .. }));
         assert!(alice.is_established(&bob_dest));
 
-        // WELCOME-ретрансмит от alice — bob завершает по нему.
+        // WELCOME retransmit from alice — bob completes on it.
         let wretx = alice.tick_retransmits(now + HS_RETRANSMIT_BASE * 2);
         assert_eq!(wretx.len(), 1, "WELCOME обязан ретранслироваться");
         let RatchetAction::SendOnLink {
@@ -2591,8 +2593,8 @@ mod tests {
         assert!(bob.is_established(&alice_dest));
     }
 
-    /// SIM-FIND-6: дубль RESPONSE при Established-initiator'е с
-    /// неподтверждённым WELCOME → немедленный ре-send WELCOME (не stray-Err).
+    /// SIM-FIND-6: a duplicate RESPONSE at an Established initiator with an
+    /// unconfirmed WELCOME → an immediate WELCOME re-send (not a stray Err).
     #[test]
     fn dup_response_triggers_welcome_resend() {
         let (alice_pid, alice_dest, alice_pub) = make("lxmf");
@@ -2670,8 +2672,8 @@ mod tests {
         };
         let welcome1 = welcome1.clone();
 
-        // Дубль RESPONSE (bob ретранслирует, WELCOME не дошёл) → alice
-        // ре-шлёт байт-идентичный WELCOME вместо Err.
+        // Duplicate RESPONSE (bob retransmits, WELCOME did not arrive) → alice
+        // re-sends a byte-identical WELCOME instead of an Err.
         let dup = alice
             .on_link_message(
                 link_id,
@@ -2694,8 +2696,8 @@ mod tests {
         assert!(alice.is_established(&bob_dest), "сессия alice цела");
     }
 
-    /// Identity-binding MITM-reject: peer_pub_lookup даёт ДРУГОЙ Ed25519
-    /// (не тот, что peer заявил в MLS-credential) ⇒ Failed вместо Established.
+    /// Identity-binding MITM reject: peer_pub_lookup returns a DIFFERENT Ed25519
+    /// (not the one the peer declared in the MLS credential) ⇒ Failed instead of Established.
     #[test]
     fn identity_binding_mismatch_rejects() {
         let (alice_pid, alice_dest, _alice_pub_true) = make("lxmf");
@@ -2722,11 +2724,11 @@ mod tests {
             &link_key,
         );
 
-        // Bob's lookup для alice = ПРАВИЛЬНЫЙ (alice_pub_true) — bob
-        // отдаст RESPONSE_AND_KP без identity-объекта-проверки на своей
-        // стороне (identity-binding делается ПОСЛЕ Established).
-        // Alice's lookup для bob — мокаем АТАКУЮЩИЙ Ed25519 (≠ bob_cred);
-        // alice ждёт bob_pub_true, видит attacker ⇒ Failed.
+        // Bob's lookup for alice = CORRECT (alice_pub_true) — bob
+        // hands out RESPONSE_AND_KP without an identity check on its own
+        // side (identity binding is done AFTER Established).
+        // Alice's lookup for bob — we mock an ATTACKING Ed25519 (≠ bob_cred);
+        // alice expects bob_pub_true, sees the attacker ⇒ Failed.
         let attacker = [0xFFu8; 32];
         let _alice_pub_used = _alice_pub_true;
         let alice_lookup_true = move |dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> {
@@ -2738,7 +2740,7 @@ mod tests {
         };
         let alice_lookup_attacker =
             |_dh: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> { Some(attacker) };
-        let _ = bob_pub; // bob_pub неиспользован в этом тесте (mock-attacker сценарий)
+        let _ = bob_pub; // bob_pub is unused in this test (mock-attacker scenario)
         let bob_acts = bob
             .on_link_message(
                 link_id,
@@ -2777,7 +2779,7 @@ mod tests {
                 &mut store_a,
             )
             .expect("alice");
-        // Должен быть Failed, не Established.
+        // Must be Failed, not Established.
         assert!(
             alice_acts.iter().any(|a| matches!(
                 a,
@@ -2793,9 +2795,9 @@ mod tests {
         );
     }
 
-    /// Concurrent-init tiebreak: lower-dest_hash-wins. Симметричный
-    /// scenario — оба EstablishSecureSession одновременно к друг другу,
-    /// потом каждая сторона получает чужой BUNDLE_REQUEST.
+    /// Concurrent-init tiebreak: lower-dest_hash-wins. A symmetric
+    /// scenario — both EstablishSecureSession at once toward each other,
+    /// then each side receives the foreign BUNDLE_REQUEST.
     #[test]
     fn concurrent_init_lower_dest_hash_wins() {
         let pid_a = PrivateIdentity::generate();
@@ -2806,7 +2808,7 @@ mod tests {
         let dest_b_full = Destination::single_input(&pid_b.public(), "lxmf", &["delivery"])
             .expect("b")
             .hash;
-        // Принудительно делаем dest_a < dest_b чтобы tiebreak был детерминирован.
+        // Force dest_a < dest_b so the tiebreak is deterministic.
         let (mut dest_a, mut dest_b) = (dest_a_full, dest_b_full);
         if dest_a > dest_b {
             std::mem::swap(&mut dest_a, &mut dest_b);
@@ -2818,19 +2820,19 @@ mod tests {
         low.start_initiator(dest_b, &pid_a).expect("low start");
         high.start_initiator(dest_a, &pid_b).expect("high start");
 
-        // Имитируем bundle от high-стороны к low-стороне.
+        // Simulate a bundle from the high side to the low side.
         let link_id = [0xAAu8; 16];
         let link_key = [0xBBu8; 64];
         let _ = high
             .on_link_established_as_initiator(dest_a, link_id)
             .expect("high link");
-        // High построил свой BUNDLE_REQUEST с initiator_dest_hash=dest_b.
-        // Low получит — peer=high, my_dest=dest_a, dest_a < dest_b ⇒ keep my,
-        // игнор чужого bundle. Симулируем плеймой high's bundle к low'у.
-        // Сначала достанем сам bundle из low.entries[dest_b].handshake'а? Нет —
-        // нам нужен СВОЙ объект handshake, мы не имеем доступ. Симулируем
-        // отдельной парой: high строит свой Initiator + start вручную, low
-        // имитирует приём.
+        // High built its own BUNDLE_REQUEST with initiator_dest_hash=dest_b.
+        // Low receives — peer=high, my_dest=dest_a, dest_a < dest_b ⇒ keep mine,
+        // ignore the foreign bundle. We simulate playing high's bundle to low.
+        // Should we first take the bundle itself out of low.entries[dest_b].handshake? No —
+        // we need OUR OWN handshake object, we have no access. We simulate
+        // with a separate pair: high builds its own Initiator + start by hand, low
+        // imitates the receive.
         let mut high_init_only =
             HandshakeInitiator::new(Identity::from_min_identity(&pid_b).expect("hi"), dest_b);
         let high_bundle_plain = high_init_only.start().expect("hb start");
@@ -2858,8 +2860,8 @@ mod tests {
             "low (my < peer) должен игнорить чужой bundle при concurrent init, получили {acts:?}"
         );
 
-        // Симметрично: low-bundle → high должен принять (drop свой Initiator,
-        // стать Responder).
+        // Symmetrically: a low bundle → high must accept it (drop its own Initiator,
+        // become Responder).
         let mut low_init_only =
             HandshakeInitiator::new(Identity::from_min_identity(&pid_a).expect("lo"), dest_a);
         let low_bundle_plain = low_init_only.start().expect("lb start");
@@ -2892,11 +2894,11 @@ mod tests {
         );
     }
 
-    /// `gc_expired` снимает Pending старше TTL.
-    /// A-S1-persist S3: после каждой MLS state-mutating операции store
-    /// содержит обновлённую (sealed) snapshot row с инкрементированной
-    /// version. Save-before-send гарантирует: action возвращается caller'у
-    /// ТОЛЬКО когда blob записан.
+    /// `gc_expired` removes Pending entries older than the TTL.
+    /// A-S1-persist S3: after each MLS state-mutating operation the store
+    /// holds an updated (sealed) snapshot row with an incremented
+    /// version. Save-before-send guarantees: the action is returned to the caller
+    /// ONLY once the blob is written.
     #[test]
     fn persist_after_each_state_mutation() {
         let (alice_pid, alice_dest, alice_pub) = make("lxmf");
@@ -2938,7 +2940,7 @@ mod tests {
         let bob_lookup =
             move |dh: &[u8; ADDRESS_LEN]| if *dh == bob_dest { Some(bob_pub) } else { None };
 
-        // До handshake — store пуст.
+        // Before the handshake — the store is empty.
         assert!(store_a.mls_state_load(&bob_dest).unwrap().is_none());
         assert!(store_b.mls_state_load(&alice_dest).unwrap().is_none());
 
@@ -2954,7 +2956,7 @@ mod tests {
                 &mut store_b,
             )
             .unwrap();
-        // Bob ещё PendingResponder — store пуст у bob'а.
+        // Bob is still a PendingResponder — the store is empty for bob.
         assert!(
             store_b.mls_state_load(&alice_dest).unwrap().is_none(),
             "bob persist должен случиться ТОЛЬКО при transition в Established"
@@ -2986,7 +2988,7 @@ mod tests {
                 &mut store_a,
             )
             .unwrap();
-        // Alice → Established. Persist должен случиться.
+        // Alice → Established. Persist must happen.
         let row_a = store_a
             .mls_state_load(&bob_dest)
             .unwrap()
@@ -3027,18 +3029,18 @@ mod tests {
             .expect("bob persist after Established");
         assert_eq!(row_b.version, 1);
 
-        // encrypt_app → version++. Store ГАРАНТИРОВАННО ОБНОВЛЁН ДО действия —
-        // если бы persist не случился, action не вернулся бы caller'у.
+        // encrypt_app → version++. The store is GUARANTEED UPDATED BEFORE the action —
+        // if persist had not happened, the action would not have been returned to the caller.
         let _ = alice.encrypt_app(&bob_dest, b"hi", &mut store_a).unwrap();
         let row_a2 = store_a.mls_state_load(&bob_dest).unwrap().unwrap();
         assert_eq!(row_a2.version, 2, "encrypt должен инкрементить версию");
         assert_ne!(row_a2.blob, row_a.blob, "blob изменился после encrypt");
     }
 
-    /// A-S1-persist S4: e2e restart-восстановление.
-    /// Alice/Bob handshake → exchange → snapshot Alice'а в store → drop
-    /// Alice's registry → restore из store → Alice продолжает encrypt/decrypt
-    /// с Bob'ом байт-в-байт.
+    /// A-S1-persist S4: e2e restart recovery.
+    /// Alice/Bob handshake → exchange → snapshot of Alice in the store → drop
+    /// Alice's registry → restore from the store → Alice continues encrypt/decrypt
+    /// with Bob byte-for-byte.
     #[test]
     fn restart_recovery_continues_exchange() {
         let (alice_pid, alice_dest, alice_pub) = make("lxmf");
@@ -3168,7 +3170,7 @@ mod tests {
             .mls_state_load(&bob_dest)
             .unwrap()
             .expect("alice persisted");
-        drop(alice); // Эмулирует cold-start: registry уничтожена.
+        drop(alice); // Emulates a cold start: the registry is destroyed.
 
         let mut alice_resumed = RatchetRegistry::new(alice_dest);
         alice_resumed
@@ -3212,7 +3214,7 @@ mod tests {
         };
         assert_eq!(plaintext, b"post-restart");
 
-        // Bob → Alice также работает (decrypt restored session).
+        // Bob → Alice also works (decrypt of the restored session).
         let RatchetAction::SendOnLink { plain: ct3, .. } = bob
             .encrypt_app(&alice_dest, b"bob-msg", &mut store_b)
             .unwrap()
@@ -3243,7 +3245,7 @@ mod tests {
         };
         assert_eq!(plaintext, b"bob-msg");
 
-        // Версия в store монотонно растёт.
+        // The version in the store grows monotonically.
         let row_final = store_a.mls_state_load(&bob_dest).unwrap().unwrap();
         assert!(
             row_final.version > row.version,
@@ -3251,8 +3253,8 @@ mod tests {
         );
     }
 
-    /// Contact-delete S2: remove очищает entry+link_to_dest для peer'а,
-    /// idempotent, не трогает соседей.
+    /// Contact-delete S2: remove clears the entry+link_to_dest for the peer,
+    /// idempotent, does not touch neighbours.
     #[test]
     fn remove_drops_pending_and_links_for_peer() {
         let (alice_pid, alice_dest, _) = make("lxmf");
@@ -3265,7 +3267,7 @@ mod tests {
         alice
             .start_initiator(eve_dest, &alice_pid)
             .expect("eve-start");
-        // Симулируем link_to_dest mapping (без полного handshake).
+        // Simulate a link_to_dest mapping (without a full handshake).
         alice.link_to_dest.insert([0x10; LINK_ID_LEN], bob_dest);
         alice.link_to_dest.insert([0x11; LINK_ID_LEN], bob_dest);
         alice.link_to_dest.insert([0x22; LINK_ID_LEN], eve_dest);
@@ -3285,9 +3287,9 @@ mod tests {
         let (_, bob_dest, _) = make("lxmf");
         let mut alice = RatchetRegistry::new(alice_dest);
         alice.start_initiator(bob_dest, &alice_pid).expect("start");
-        // С Instant::now() (fresh) GC не зачистит.
+        // With Instant::now() (fresh) GC will not clear it.
         assert!(alice.gc_expired(Instant::now()).is_empty());
-        // Подменим started_at вручную: имитируем «давно».
+        // Swap started_at by hand: simulate "long ago".
         if let Some(Entry::PendingInitiator { started_at, .. }) = alice.entries.get_mut(&bob_dest) {
             *started_at = Instant::now() - Duration::from_secs(120);
         }
@@ -3341,13 +3343,13 @@ mod tests {
         );
     }
 
-    /// `COLD-START-STALL-UNDER-LOSS`: стадия, исчерпавшая ретрансмиты, мертва —
-    /// и снимается сразу, а не досиживает `RATCHET_PENDING_TTL`.
+    /// `COLD-START-STALL-UNDER-LOSS`: a stage that exhausted its retransmits is dead —
+    /// and is dropped at once, instead of sitting out `RATCHET_PENDING_TTL`.
     ///
-    /// Тест двурукий намеренно: с выключенным fail-fast запись обязана
-    /// остаться. Именно эти 23 с между «стадия сдалась» (7 с) и «TTL истёк»
-    /// (30 с) и были окном, в котором каждый send получал `AlreadyInFlight`,
-    /// а прогон уходил в молчание.
+    /// The test has two arms on purpose: with fail-fast switched off the entry must
+    /// remain. These exact 23 s between "the stage gave up" (7 s) and "TTL expired"
+    /// (30 s) were the window in which every send got `AlreadyInFlight`,
+    /// and the run went silent.
     #[test]
     fn exhausted_handshake_stage_expires_before_ttl() {
         let (alice_pid, alice_dest, _) = make("lxmf");
@@ -3358,9 +3360,9 @@ mod tests {
             let mut alice = RatchetRegistry::new(alice_dest);
             alice.set_handshake_fail_fast(fail_fast);
             alice.start_initiator(bob_dest, &alice_pid).expect("start");
-            // Пост-LP initiator: Link поднят, BUNDLE ушёл, ретрансмиты
-            // исчерпаны, последнее окно вышло. `started_at` СВЕЖИЙ — TTL тут
-            // ни при чём, и это ровно то, что различает руки.
+            // Post-LP initiator: Link up, BUNDLE sent, retransmits
+            // exhausted, last window passed. `started_at` is FRESH — the TTL has nothing
+            // to do with it, and that is exactly what distinguishes the arms.
             let now = Instant::now();
             if let Some(Entry::PendingInitiator {
                 link_id: lid,
@@ -3404,9 +3406,9 @@ mod tests {
         );
         assert_eq!(counted_off, 0);
 
-        // Третья рука — отсрочка. Она же фиктивная рука замера (снос примерно
-        // тогда же, когда его сделал бы TTL) и запас для медленных каналов, где
-        // ответ пира физически не успевает в окно стадии.
+        // The third arm is the delay. It is also the fake measurement arm (dropping at roughly
+        // the same time the TTL would have) and the margin for slow channels, where
+        // the peer's reply physically does not make it within the stage window.
         let mut with_grace = RatchetRegistry::new(alice_dest);
         with_grace.set_handshake_stage_grace(Duration::from_secs(18));
         with_grace
@@ -3436,8 +3438,8 @@ mod tests {
         );
     }
 
-    /// A-S4c2-link-reuse: Link умер во время handshake → PendingAborted,
-    /// entry снят (повторный establish возможен сразу, без TTL-ожидания).
+    /// A-S4c2-link-reuse: the Link died during the handshake → PendingAborted,
+    /// entry removed (a repeat establish is possible at once, without the TTL wait).
     #[test]
     fn on_link_closed_pending_aborts_and_allows_restart() {
         let (alice_pid, alice_dest, _) = make("lxmf");
@@ -3456,33 +3458,33 @@ mod tests {
             })
         );
         assert!(alice.dest_for_link(&link_id).is_none());
-        // Идемпотентность.
+        // Idempotence.
         assert_eq!(alice.on_link_closed(&link_id), None);
-        // Entry снят → повторный start_initiator НЕ падает «уже в Pending».
+        // Entry removed → a repeat start_initiator does NOT fail with "already in Pending".
         alice
             .start_initiator(bob_dest, &alice_pid)
             .expect("restart after abort");
     }
 
-    /// SIM-FIND-9: pre-LP PendingInitiator (link_id: None) — сирота после
-    /// смерти LR по TTL — снимается clear_orphaned_initiator, и повторный
-    /// start_initiator работает сразу (не ждёт 30s-gc). Post-LP (link_id:
-    /// Some) НЕ снимается (BUNDLE в полёте).
+    /// SIM-FIND-9: a pre-LP PendingInitiator (link_id: None) — an orphan after the
+    /// death of its LR by TTL — is removed by clear_orphaned_initiator, and a repeat
+    /// start_initiator works at once (does not wait for the 30s gc). Post-LP (link_id:
+    /// Some) is NOT removed (BUNDLE in flight).
     #[test]
     fn clear_orphaned_initiator_pre_lp_only() {
         let (alice_pid, alice_dest, _) = make("lxmf");
         let (_, bob_dest, _) = make("lxmf");
         let mut alice = RatchetRegistry::new(alice_dest);
 
-        // Pre-LP: снимается, re-init работает.
+        // Pre-LP: removed, re-init works.
         assert_eq!(
             alice.start_initiator(bob_dest, &alice_pid).unwrap(),
             StartInitiator::Started
         );
-        // ANNOUNCE-A5: повторная попытка при живом handshake'е — no-op, а не
-        // отказ. После слима announce-driven resume штатно попадает в окно
-        // первого контакта (подтяжка бандла + handshake), и «уже в полёте»
-        // означает «уже делается», а не «сломалось».
+        // ANNOUNCE-A5: a repeat attempt while a handshake is alive — a no-op, not a
+        // refusal. After the slim-down, announce-driven resume routinely lands in the window
+        // of the first contact (bundle fetch + handshake), and "already in flight"
+        // means "already being done", not "broken".
         assert_eq!(
             alice.start_initiator(bob_dest, &alice_pid).unwrap(),
             StartInitiator::AlreadyInFlight
@@ -3492,7 +3494,7 @@ mod tests {
             .start_initiator(bob_dest, &alice_pid)
             .expect("после clear сирота снят — init проходит");
 
-        // Post-LP (link_id проставлен, BUNDLE в полёте): НЕ снимается.
+        // Post-LP (link_id set, BUNDLE in flight): NOT removed.
         alice
             .on_link_established_as_initiator(bob_dest, [0x77; 16])
             .unwrap();
@@ -3500,9 +3502,9 @@ mod tests {
         assert!(alice.dest_for_link(&[0x77; 16]).is_some());
     }
 
-    /// A-S4c2-link-reuse: Link умер под Established → EstablishedDetached,
-    /// in-memory entry снят, но persisted snapshot остаётся ⇒ restore на
-    /// НОВЫЙ Link продолжает exchange (mirror production restore-LR пути).
+    /// A-S4c2-link-reuse: the Link died under an Established session → EstablishedDetached,
+    /// the in-memory entry removed, but the persisted snapshot stays ⇒ restore on a
+    /// NEW Link continues the exchange (mirror of the production restore-LR path).
     #[test]
     fn on_link_closed_established_detaches_then_restores_on_new_link() {
         let (alice_pid, alice_dest, alice_pub) = make("lxmf");
@@ -3525,7 +3527,7 @@ mod tests {
         let bob_lookup =
             move |dh: &[u8; ADDRESS_LEN]| if *dh == bob_dest { Some(bob_pub) } else { None };
 
-        // Полный handshake (pattern persist_after_each_state_mutation).
+        // Full handshake (pattern persist_after_each_state_mutation).
         alice.start_initiator(bob_dest, &alice_pid).unwrap();
         let acts = alice
             .on_link_established_as_initiator(bob_dest, link_id)
@@ -3608,7 +3610,7 @@ mod tests {
         assert!(alice.is_established(&bob_dest));
         assert!(bob.is_established(&alice_dest));
 
-        // Link умирает (STALE / LINKCLOSE) — обе стороны detach'ат.
+        // The Link dies (STALE / LINKCLOSE) — both sides detach.
         assert_eq!(
             alice.on_link_closed(&link_id),
             Some(LinkClosedOutcome::EstablishedDetached {
@@ -3626,8 +3628,8 @@ mod tests {
         assert!(alice.dest_for_link(&link_id).is_none());
         assert_eq!(alice.on_link_closed(&link_id), None, "идемпотентно");
 
-        // Persisted snapshot пережил detach → restore на НОВЫЙ Link
-        // (production: restore-LR fast-path) и exchange продолжается.
+        // The persisted snapshot survived the detach → restore on a NEW Link
+        // (production: restore-LR fast path) and the exchange continues.
         let new_link_id = [0xEEu8; 16];
         let new_link_key = [0x42u8; 64];
         let row_a = store_a.mls_state_load(&bob_dest).unwrap().expect("snap-a");
@@ -3684,9 +3686,9 @@ mod tests {
         assert_eq!(plaintext, b"after-detach");
     }
 
-    /// A-S4c2-link-reuse: смерть СТАРОГО Link'а не убивает entry, уже
-    /// перепривязанный к более новому Link'у (responder re-bundle rebind);
-    /// чистится только stale link_to_dest-mapping.
+    /// A-S4c2-link-reuse: the death of an OLD Link does not kill an entry already
+    /// rebound to a newer Link (responder re-bundle rebind); only the stale
+    /// link_to_dest mapping is cleaned up.
     #[test]
     fn on_link_closed_stale_link_does_not_kill_rebound_entry() {
         let (alice_pid, alice_dest, _) = make("lxmf");
@@ -3699,7 +3701,7 @@ mod tests {
         let mut store_b = min_store::Store::open_in_memory().unwrap();
         let no_lookup = |_: &[u8; ADDRESS_LEN]| -> Option<[u8; 32]> { None };
 
-        // BUNDLE_REQUEST на link1 (alice-попытка №1, умрёт).
+        // BUNDLE_REQUEST on link1 (alice attempt #1, will die).
         let mut alice1 = RatchetRegistry::new(alice_dest);
         alice1.start_initiator(bob_dest, &alice_pid).unwrap();
         let acts = alice1
@@ -3727,7 +3729,7 @@ mod tests {
         )
         .unwrap();
 
-        // Re-bundle на link2 (alice после рестарта) — entry rebind к link2.
+        // Re-bundle on link2 (alice after restart) — entry rebound to link2.
         let mut alice2 = RatchetRegistry::new(alice_dest);
         alice2.start_initiator(bob_dest, &alice_pid).unwrap();
         let acts = alice2
@@ -3755,7 +3757,7 @@ mod tests {
         )
         .unwrap();
 
-        // Старый link1 умирает: entry (rebound к link2) НЕ трогаем.
+        // The old link1 dies: the entry (rebound to link2) is NOT touched.
         assert_eq!(bob.on_link_closed(&link1), None);
         assert!(bob.dest_for_link(&link1).is_none(), "stale mapping почищен");
         assert_eq!(
@@ -3763,7 +3765,7 @@ mod tests {
             Some(alice_dest),
             "актуальный mapping жив"
         );
-        // Живой link2 умирает → PendingResponder честно abort'ится.
+        // The live link2 dies → PendingResponder honestly aborts.
         assert_eq!(
             bob.on_link_closed(&link2),
             Some(LinkClosedOutcome::PendingAborted {
@@ -3772,9 +3774,9 @@ mod tests {
         );
     }
 
-    // ---- rotate (несколько сессий на пира): хелперы + тесты ----
+    // ---- rotate (several sessions per peer): helpers + tests ----
 
-    /// Сторона rotate-тестов: registry + identity + store.
+    /// The side of the rotate tests: registry + identity + store.
     struct Side {
         reg: RatchetRegistry,
         pid: PrivateIdentity,
@@ -3799,9 +3801,9 @@ mod tests {
         move |dh: &[u8; ADDRESS_LEN]| if *dh == d { Some(p) } else { None }
     }
 
-    /// Полный handshake init→resp поверх (link_id, link_key). Wire-поток
-    /// идентичен для vanilla и rotate (resp уже Established) — различие
-    /// только во внутреннем пути (PendingResponder vs rekey-слот).
+    /// Full handshake init→resp over (link_id, link_key). The wire flow
+    /// is identical for vanilla and rotate (resp already Established) — the difference
+    /// is only in the internal path (PendingResponder vs rekey slot).
     fn run_handshake(init: &mut Side, resp: &mut Side, link_id: [u8; 16], link_key: [u8; 64]) {
         let racts = run_handshake_to_welcome(init, resp, link_id, link_key).expect("resp welcome");
         assert!(matches!(
@@ -3906,7 +3908,7 @@ mod tests {
         )
     }
 
-    /// App-сообщение sender→receiver: encrypt → wire → decrypt, byte-assert.
+    /// App message sender→receiver: encrypt → wire → decrypt, byte-assert.
     fn exchange(
         sender: &mut Side,
         receiver: &mut Side,
@@ -3952,9 +3954,9 @@ mod tests {
         assert_eq!(plaintext, msg);
     }
 
-    /// Открывает rekey-слот на `a`: «переустановленный» B (fresh registry,
-    /// тот же identity) шлёт BUNDLE_REQUEST на (link2, key2), rotate НЕ
-    /// завершается.
+    /// Opens a rekey slot on `a`: a "reinstalled" B (fresh registry,
+    /// same identity) sends BUNDLE_REQUEST on (link2, key2); the rotate does NOT
+    /// complete.
     fn open_rekey_slot(a: &mut Side, b: &Side, link2: [u8; LINK_ID_LEN], key2: [u8; 64]) {
         let mut b2 = RatchetRegistry::new(b.dest);
         b2.start_initiator(a.dest, &b.pid).unwrap();
@@ -3988,15 +3990,15 @@ mod tests {
         );
     }
 
-    /// `PKT-F12`, замер вместо вывода. Накладные secure-пакета фиксированы и
-    /// НЕ помещаются в бюджет `min_packet::mtu`: даже пустое тело даёт 206 Б,
-    /// а гейт `sender::SECURE_BODY_LXMF_MAX` (440 Б тела) — 647 Б своего wire
-    /// и 671 Б отрелеенного при MTU 500.
+    /// `PKT-F12`, a measurement instead of a derivation. The secure packet overhead is fixed and
+    /// does NOT fit in the `min_packet::mtu` budget: even an empty body gives 206 B,
+    /// and the gate `sender::SECURE_BODY_LXMF_MAX` (440 B of body) — 647 B of its own wire
+    /// and 671 B relayed at MTU 500.
     ///
-    /// Тест не «проверяет формулу», он держит число: пока оно тут, утверждение
-    /// «MTU-guard'а нет, потому что стек в MTU не влезает» проверяемо, а не
-    /// является отговоркой. Сдвинется MLS-версия или Link-сюита — тест упадёт
-    /// и заставит пересчитать вывод, а не унаследовать его.
+    /// The test does not "check a formula", it pins the number: while it is here, the claim
+    /// "there is no MTU guard because the stack does not fit in the MTU" is checkable, not
+    /// an excuse. If the MLS version or the Link suite shifts, the test fails
+    /// and forces the derivation to be recomputed, not inherited.
     #[test]
     fn secure_path_overhead_is_measured() {
         use min_packet::mtu;
@@ -4025,36 +4027,36 @@ mod tests {
             );
             overheads.push(wire.len() - body);
         }
-        // Накладные не зависят от размера тела (±1 Б — varint длины в MLS).
+        // The overhead does not depend on the body size (±1 B — the length varint in MLS).
         let min_ovh = *overheads.iter().min().unwrap();
         let max_ovh = *overheads.iter().max().unwrap();
         assert_eq!((min_ovh, max_ovh), (206, 207), "накладные secure-пути");
 
-        // Из чего они складываются — не гадаем, а раскладываем.
+        // What it adds up from — we do not guess, we break it down.
         let non_mls = mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD;
         assert_eq!((min_ovh - non_mls, max_ovh - non_mls), (145, 146), "MLS");
-        // `PKT-F21`: константа, по которой повтор отличает «кадр ещё мог уехать
-        // одним пакетом» от «этот кадр везли Resource'ом», — это ВЕРХНЯЯ граница
-        // того же замера, а не отдельное число.
+        // `PKT-F21`: the constant by which a retry tells "the frame could still have gone
+        // as one packet" from "this frame was carried as a Resource" — the UPPER bound
+        // of the same measurement, not a separate number.
         assert_eq!(max_ovh - non_mls, MLS_APP_OVERHEAD_MAX);
 
-        // Приговор: гейт тела в 440 Б выводит отрелеенный пакет за MTU.
+        // Verdict: the 440 B body gate pushes the relayed packet past the MTU.
         let relayed_at_gate = crate::sender::SECURE_BODY_LXMF_MAX + max_ovh + mtu::RELAY_GROWTH;
         assert_eq!(relayed_at_gate, 671);
         assert!(relayed_at_gate > mtu::MTU);
 
-        // Сколько тела реально влезает по MTU — то, чем гейт СТАЛ БЫ, если бы
-        // размер решался бюджетом, а не удобством. 268 Б тела при 127-байтовом
-        // пустом LXMF — это ≈141 байт пользовательского текста.
+        // How much body really fits within the MTU — what the gate WOULD BE if the size
+        // were decided by the budget rather than convenience. 268 B of body with a 127-byte
+        // empty LXMF — is ≈141 bytes of user text.
         let honest_body_max = mtu::LINK_MDU - (max_ovh - non_mls);
         assert_eq!(honest_body_max, 268);
         assert!(honest_body_max < crate::sender::SECURE_BODY_LXMF_MAX);
     }
 
-    /// Rotate happy-path: B теряет state (reinstall, тот же identity) и
-    /// ре-инициирует; A (Established) открывает rekey-слот, rotate
-    /// завершается — обе стороны на новой сессии, version-цепочка A
-    /// продолжена (не сброшена).
+    /// Rotate happy path: B loses its state (reinstall, same identity) and
+    /// re-initiates; A (Established) opens a rekey slot, the rotate
+    /// completes — both sides on the new session, A's version chain
+    /// continued (not reset).
     #[test]
     fn rebundle_while_established_rotates_session() {
         let mut a = side();
@@ -4071,7 +4073,7 @@ mod tests {
         );
         let ver_before = a.store.mls_state_load(&b.dest).unwrap().unwrap().version;
 
-        // B «переустановился»: same identity, свежие registry + store.
+        // B "reinstalled": same identity, fresh registry + store.
         b.reg = RatchetRegistry::new(b.dest);
         b.store = min_store::Store::open_in_memory().unwrap();
 
@@ -4080,7 +4082,7 @@ mod tests {
         assert!(a.reg.is_established(&b.dest));
         assert!(b.reg.is_established(&a.dest));
 
-        // Новая сессия работает в обе стороны (B = Initiator на link2).
+        // The new session works both ways (B = Initiator on link2).
         exchange(
             &mut b,
             &mut a,
@@ -4105,8 +4107,8 @@ mod tests {
         );
     }
 
-    /// Anti-DoS: rekey-слот открыт (bundle принят), rotate НЕ завершён —
-    /// старая сессия продолжает работать в обе стороны.
+    /// Anti-DoS: the rekey slot is open (bundle accepted), the rotate is NOT complete —
+    /// the old session keeps working both ways.
     #[test]
     fn pending_rekey_does_not_disturb_established_session() {
         let mut a = side();
@@ -4134,9 +4136,9 @@ mod tests {
         );
     }
 
-    /// MITM-reject на rotate: атакующий с ЧУЖИМ identity claim'ит b.dest и
-    /// доводит handshake до WELCOME → identity-binding режет, `Err`
-    /// (НЕ Failed-event), rekey-слот снят, старая сессия нетронута.
+    /// MITM reject on rotate: an attacker with a FOREIGN identity claims b.dest and
+    /// drives the handshake to WELCOME → identity binding cuts it, `Err`
+    /// (NOT a Failed event), the rekey slot is dropped, the old session untouched.
     #[test]
     fn rekey_identity_binding_mismatch_keeps_old_session() {
         let mut a = side();
@@ -4212,8 +4214,8 @@ mod tests {
         );
     }
 
-    /// Протухший rekey-слот gc-чистится ТИХО: не попадает в возвращаемый
-    /// Vec (нет ложного Failed), сессия остаётся рабочей.
+    /// A stale rekey slot is gc-cleaned SILENTLY: it does not get into the returned
+    /// Vec (no false Failed), the session stays working.
     #[test]
     fn gc_clears_expired_rekey_silently() {
         let mut a = side();
@@ -4245,12 +4247,12 @@ mod tests {
         );
     }
 
-    /// Смерть rekey-Link'а чистит ТОЛЬКО слот (тихо, `None`); смерть
-    /// Established-Link'а сносит entry вместе с незавершённым rekey и его
-    /// mapping'ом.
+    /// The death of a rekey Link cleans ONLY the slot (silently, `None`); the death
+    /// of the Established Link takes the entry down together with the unfinished rekey and its
+    /// mapping.
     #[test]
     fn on_link_closed_rekey_aware() {
-        // 1) rekey-link умирает → слот снят, сессия жива.
+        // 1) the rekey link dies → slot dropped, session alive.
         let mut a = side();
         let mut b = side();
         let (link1, key1) = ([0x01u8; 16], [0x11u8; 64]);
@@ -4273,8 +4275,8 @@ mod tests {
             b"rekey-link-died",
         );
 
-        // 2) established-link умирает при pending rekey → detach, оба
-        // mapping'а почищены.
+        // 2) the established link dies with a pending rekey → detach, both
+        // mappings cleaned up.
         open_rekey_slot(&mut a, &b, link2, key2);
         assert_eq!(
             a.reg.on_link_closed(&link1),
@@ -4288,9 +4290,9 @@ mod tests {
         );
     }
 
-    /// Vanilla responder-путь при УЖЕ существующей store-row (наш рестарт
-    /// до restore + peer-reinstall): persist продолжает version-цепочку
-    /// вместо RollbackDetected(expected=0 vs stored=N).
+    /// The vanilla responder path with an ALREADY existing store row (our restart
+    /// before restore + peer reinstall): persist continues the version chain
+    /// instead of RollbackDetected(expected=0 vs stored=N).
     #[test]
     fn responder_with_preexisting_row_continues_version_chain() {
         let mut a = side();
@@ -4299,13 +4301,13 @@ mod tests {
         run_handshake(&mut a, &mut b, link1, key1);
         let ver_before = a.store.mls_state_load(&b.dest).unwrap().unwrap().version;
 
-        // A рестартует (registry пуст, store с row); B переустановлен.
+        // A restarts (registry empty, store has the row); B is reinstalled.
         a.reg = RatchetRegistry::new(a.dest);
         b.reg = RatchetRegistry::new(b.dest);
         b.store = min_store::Store::open_in_memory().unwrap();
 
         let (link2, key2) = ([0x02u8; 16], [0x22u8; 64]);
-        // До фикса: A падал RollbackDetected на persist WELCOME-Established.
+        // Before the fix: A failed with RollbackDetected on persisting WELCOME-Established.
         run_handshake(&mut b, &mut a, link2, key2);
         assert!(a.reg.is_established(&b.dest));
         assert!(b.reg.is_established(&a.dest));
@@ -4321,9 +4323,9 @@ mod tests {
         );
     }
 
-    /// Разборный MLS-шифротекст из ЧУЖОЙ группы — та самая форма, в которой
-    /// приезжает расхождение: пир пересоздал сессию с нуля и пишет из неё, а
-    /// BUNDLE_REQUEST не шлёт, потому что считает себя исправным.
+    /// A parseable MLS ciphertext from a FOREIGN group — exactly the shape in which
+    /// the divergence arrives: the peer rebuilt the session from scratch and writes from it, and
+    /// does not send a BUNDLE_REQUEST, because it considers itself healthy.
     fn ciphertext_from_a_foreign_session() -> Vec<u8> {
         let (mut ghost, mut phantom) = (side(), side());
         let (lid, key) = ([0x77u8; 16], [0x88u8; 64]);
@@ -4338,7 +4340,7 @@ mod tests {
         ct
     }
 
-    /// Скормить `ct` Бобу так, будто он приехал по link'у Алисы.
+    /// Feed `ct` to Bob as if it had arrived over Alice's link.
     fn feed_as_if_from(
         bob: &mut Side,
         alice: &Side,
@@ -4365,13 +4367,13 @@ mod tests {
         )
     }
 
-    /// `A-S1-DRIFT-AUTHENTICATED-PATH`: расхождение на установленной сессии
-    /// перестало быть молчанием.
+    /// `A-S1-DRIFT-AUTHENTICATED-PATH`: a divergence on an established session
+    /// stopped being silent.
     ///
-    /// До этой правки `SessionDesyncDetected` не эмитил НИКТО: сигнал по
-    /// restore-LR сняли осознанно (привязать его к личности пира нечем), а
-    /// замены не появилось. Пользователь видел ровно одно — сообщения от
-    /// собеседника перестали приходить, без единого слова почему.
+    /// Before this fix NOBODY emitted `SessionDesyncDetected`: the signal from
+    /// restore-LR was removed deliberately (nothing to bind it to the peer's identity), and
+    /// no replacement appeared. The user saw exactly one thing — messages from
+    /// the counterpart stopped arriving, without a single word why.
     #[test]
     fn three_undecryptable_messages_report_desync_with_both_epochs() {
         let (mut alice, mut bob) = (side(), side());
@@ -4379,7 +4381,7 @@ mod tests {
         run_handshake(&mut alice, &mut bob, lid, key);
         let ct = ciphertext_from_a_foreign_session();
 
-        // Первые два промаха — ещё не диагноз: одиночный бывает штатным.
+        // The first two misses are not yet a diagnosis: a single one can be normal.
         for i in 0..(DESYNC_DECRYPT_FAILURES - 1) {
             let r = feed_as_if_from(&mut bob, &alice, lid, key, &ct);
             assert!(r.is_err(), "промах #{i} не должен ничего эмитить");
@@ -4399,10 +4401,10 @@ mod tests {
                     !peer_credential_pk.is_empty(),
                     "UI адресует сброс credential'ом — пустой бесполезен"
                 );
-                // Обе стороны сразу после handshake стоят на epoch 1 (MLS
-                // после add_member), поэтому здесь именно 1/1: расхождение
-                // тут не по эпохам, а по состоянию на одной эпохе — и
-                // событие обязано уметь сказать это, а не только «плохо».
+                // Both sides right after the handshake sit on epoch 1 (MLS
+                // after add_member), so here it is exactly 1/1: the divergence
+                // here is not by epoch but by state within one epoch — and
+                // the event must be able to say this, not just "bad".
                 assert_eq!(*own_epoch, 1, "наша эпоха");
                 assert_eq!(*peer_epoch, 1, "эпоха отправителя из публичной шапки");
             }
@@ -4410,8 +4412,8 @@ mod tests {
         }
     }
 
-    /// Контрольная рука: удача обнуляет подозрение. Иначе счётчик копил бы
-    /// редкие промахи месяцами и однажды выдал диалог на исправной сессии.
+    /// Control arm: a success zeroes the suspicion. Otherwise the counter would accumulate
+    /// rare misses for months and one day raise a dialog on a healthy session.
     #[test]
     fn a_single_success_clears_the_suspicion() {
         let (mut alice, mut bob) = (side(), side());
@@ -4433,7 +4435,7 @@ mod tests {
         for _ in 0..(DESYNC_DECRYPT_FAILURES - 1) {
             assert!(feed_as_if_from(&mut bob, &alice, lid, key, &ct).is_err());
         }
-        // Суммарно промахов уже больше порога — но подряд ни разу не было.
+        // Total misses are already above the threshold — but never in a row.
     }
 
     /// `RELIABLE-LANE-REMOTE-SITES-REST`: one desync is one event however
@@ -4457,8 +4459,9 @@ mod tests {
         assert_eq!(reported, 1, "{frames} undecryptable frames");
     }
 
-    /// Мусор на link'е — не расхождение. Считаются только РАЗБОРНЫЕ
-    /// MLS-сообщения, иначе битый кадр выводил бы диалог о сбросе сессии.
+    /// Junk on the link is not a divergence. Only PARSEABLE
+    /// MLS messages are counted, otherwise a broken frame would raise a dialog about
+    /// resetting the session.
     #[test]
     fn garbage_never_counts_as_drift() {
         let (mut alice, mut bob) = (side(), side());
@@ -4467,7 +4470,7 @@ mod tests {
         for _ in 0..(DESYNC_DECRYPT_FAILURES * 3) {
             assert!(feed_as_if_from(&mut bob, &alice, lid, key, &[0xABu8; 64]).is_err());
         }
-        // Живая сессия после мусора обязана продолжать работать.
+        // A live session must keep working after the junk.
         exchange(
             &mut alice,
             &mut bob,
@@ -4478,25 +4481,25 @@ mod tests {
         );
     }
 
-    /// `RATCHET-LINK-BINDS-TO-CLAIMED-DEST`: адрес собеседника едет в
-    /// BUNDLE_REQUEST открытым текстом и ничем не подписан, поэтому третий
-    /// узел, поднявший СВОЙ классический Link (в Reticulum он не
-    /// аутентифицирован), может назвать себя Алисой. Спорной была не эта
-    /// половина, а сквозная: устанавливает ли спуф привязку так, что кадры
-    /// чужака разбираются как кадры Алисы.
+    /// `RATCHET-LINK-BINDS-TO-CLAIMED-DEST`: the counterpart's address travels in
+    /// BUNDLE_REQUEST in plain text and is signed by nothing, so a third
+    /// node that raised ITS OWN classic Link (in Reticulum it is not
+    /// authenticated) can call itself Alice. The contested part was not this
+    /// half, but the end-to-end one: does a spoof establish the binding so that frames
+    /// of the stranger are parsed as Alice's frames.
     ///
-    /// Красная рука на дереве ДО правки: третий `feed` по link'у Мэллори
-    /// возвращал `Ok([DesyncDetected { dest_hash: alice.dest, .. }])` —
-    /// ложная MITM-тревога про **невиновного** собеседника, ровно та, что
-    /// подталкивает пользователя снести рабочую сессию.
+    /// Red arm on the tree BEFORE the fix: a third `feed` over Mallory's link
+    /// returned `Ok([DesyncDetected { dest_hash: alice.dest, .. }])` —
+    /// a false MITM alarm about an **innocent** counterpart, exactly the one that
+    /// pushes the user to tear down a working session.
     #[test]
     fn a_spoofed_bundle_request_does_not_let_a_stranger_speak_as_alice() {
         let (mut alice, mut bob) = (side(), side());
         let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
         run_handshake(&mut alice, &mut bob, lid, key);
 
-        // Мэллори: свой Link, свой честный PQXDH-bundle — и адрес Алисы в
-        // теле кадра.
+        // Mallory: her own Link, her own honest PQXDH bundle — and Alice's address in
+        // the frame body.
         let mut mallory = side();
         let (mlid, mkey) = ([0x99u8; 16], [0xAAu8; 64]);
         mallory
@@ -4533,9 +4536,9 @@ mod tests {
         );
         assert!(refused.is_err(), "bundle naming Alice over Mallory's Link");
 
-        // Приговор: кадры по link'у Мэллори не попадают в сессию Алисы,
-        // сколько бы их ни было — порог DESYNC_DECRYPT_FAILURES перейдён
-        // дважды.
+        // Verdict: frames over Mallory's link do not get into Alice's session,
+        // however many there are — the DESYNC_DECRYPT_FAILURES threshold is crossed
+        // twice.
         let ct = ciphertext_from_a_foreign_session();
         for i in 0..(DESYNC_DECRYPT_FAILURES * 2) {
             let r = feed_as_if_from(&mut bob, &alice, mlid, mkey, &ct);
@@ -4546,7 +4549,7 @@ mod tests {
             );
         }
 
-        // Контрольная половина: настоящая сессия от правки не пострадала.
+        // Control half: the real session was not harmed by the fix.
         exchange(
             &mut alice,
             &mut bob,
