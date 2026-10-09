@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Харнес S2: спавн N реальных `node_loop` поверх [`SimNet`] + исполнение
-//! [`Workload`] + сбор [`RunReport`].
+//! Harness S2: spawns N real `node_loop`s over [`SimNet`] + executes
+//! [`Workload`] and collects [`RunReport`].
 //!
-//! Обобщает паттерны `tests/loopback_sim.rs::spawn_pair` (2 узла) и
-//! `min-node/tests/group_5node_scale.rs` (hub-relay) на произвольную
-//! [`crate::Topology`]. Store каждого узла — in-memory SQLite
-//! (persistence-сценарии — точечно отдельными тестами).
+//! Generalizes the patterns of `tests/loopback_sim.rs::spawn_pair` (2 nodes) and
+//! `min-node/tests/group_5node_scale.rs` (hub-relay) to an arbitrary
+//! [`crate::Topology`]. Each node's store is in-memory SQLite
+//! (persistence scenarios: point-wise, in separate tests).
 //!
-//! Требования к рантайму — те же, что у всего крейта: current-thread +
-//! `start_paused = true` (см. crate-level docs).
+//! Runtime requirements are the same as for the whole crate: current-thread +
+//! `start_paused = true` (see the crate-level docs).
 
 use min_identity::ADDRESS_LEN;
 use std::collections::{HashMap, HashSet};
@@ -38,57 +38,57 @@ use crate::trace::{TraceEvent, TraceRecord, TraceSink};
 // scene cannot drift from the one the node announces.
 use min_node::prop_peer::{DELIVERY_ASPECT, LXMF_APP_NAME as LXMF_APP, PROPAGATION_ASPECT};
 
-/// Ёмкость bounded event-канала каждого узла. Дефолтные 256 (как в ручных
-/// тестах) на N узлов с нагрузкой приводят к try_send-drop'ам внутри
-/// `EventSink` и искажают метрики — коллекторы харнеса дренируют жадно,
-/// но буфер держим с запасом.
+/// Capacity of each node's bounded event channel. The default 256 (as in manual
+/// tests) with N nodes under load causes try_send drops inside
+/// `EventSink` and distorts the metrics: the harness collectors drain greedily,
+/// but we keep the buffer with headroom.
 pub const EVENT_CHANNEL_CAP: usize = 4096;
-/// Ёмкость канала команд узла (как в существующих тестах).
+/// Capacity of the node command channel (as in the existing tests).
 const CMD_CHANNEL_CAP: usize = 16;
-/// Окно дожима «хвостовых» доставок после последней отправки workload'а
-/// (виртуальные мс — под paused-часами проходит мгновенно).
+/// Drain window for the "tail" deliveries after the workload's last send
+/// (virtual ms: under paused clocks it passes instantly).
 const DRAIN_GRACE_MS: u64 = 10_000;
-/// Соль workload-RNG: поток случайности выбора пар независим от
-/// SimNet-RNG (loss/dup/reorder) при общем `Scenario::seed`.
+/// Salt for the workload RNG: the randomness stream for choosing pairs is independent of
+/// SimNet's RNG (loss/dup/reorder) with a shared `Scenario::seed`.
 const WORKLOAD_SEED_SALT: u64 = 0x5349_4d31_574b_4c44; // "SIM1WKLD"
-/// SIM-1 S1b: wall-эпоха виртуальных часов узлов (фикс. точка отсчёта для
-/// LXMF-ts / store-TTL — одинакова во всех прогонах ⇒ детерминизм). Значение
-/// произвольное «правдоподобное настоящее», чтобы age/TTL-логика узла не
-/// сочла сообщения древними.
+/// SIM-1 S1b: wall epoch of the nodes' virtual clocks (a fixed reference point for
+/// LXMF-ts / store-TTL, identical in all runs ⇒ determinism). The value is
+/// an arbitrary "plausible present", so the node's age/TTL logic does not
+/// consider the messages ancient.
 pub const SIM_WALL_EPOCH_MS: u64 = 1_750_000_000_000;
 
-/// Аргументы [`spawn_scenario`] (RORO).
+/// Arguments of [`spawn_scenario`] (RORO).
 pub struct SpawnArgs<'a> {
     pub scenario: &'a Scenario,
-    /// Per-node конфиг: харнес не навязывает политику — relay-узлы
-    /// (`TransportMode::On`), announce-интервалы и т.п. задаёт вызывающий.
+    /// Per-node config: the harness does not impose policy: relay nodes
+    /// (`TransportMode::On`), announce intervals, etc. are set by the caller.
     pub config_fn: &'a dyn Fn(NodeId) -> Config,
 }
 
-/// Хэндл одного заспавненного узла.
+/// Handle of one spawned node.
 pub struct SimNodeHandle {
     pub id: NodeId,
-    /// LXMF delivery dest-hash узла (адресат для `SendLxmf`).
+    /// LXMF delivery dest-hash of the node (recipient for `SendLxmf`).
     pub dest_hash: [u8; ADDRESS_LEN],
-    /// PKT-F9b: `lxmf.propagation` dest-hash — только у узлов, назначенных
-    /// propagation-нодами сценарием. `None` у всех остальных.
+    /// PKT-F9b: `lxmf.propagation` dest-hash, only for nodes assigned
+    /// as propagation nodes by the scenario. `None` for all others.
     pub propagation_dest_hash: Option<[u8; ADDRESS_LEN]>,
     pub cmd_tx: mpsc::Sender<NodeCommand>,
     pub cancel: CancellationToken,
     pub join: JoinHandle<anyhow::Result<()>>,
-    /// S1b: телеметрия узла (rx/tx/dropped/spooled/resource_retransmits) —
-    /// общий `Arc` с `EventSink` node_loop'а; снапшот уходит в `RunReport`.
+    /// S1b: node telemetry (rx/tx/dropped/spooled/resource_retransmits),
+    /// a shared `Arc` with the node_loop's `EventSink`; the snapshot goes into `RunReport`.
     pub metrics: std::sync::Arc<min_node::Metrics>,
     /// TASK-170: restart requests of a durable node (`node_restart`);
     /// `None` for a node no lock, unlock or restart names.
     restart_tx: Option<mpsc::UnboundedSender<Restart>>,
-    /// TASK-170 (м″): how far the node's wall clock is off the scene's
+    /// TASK-170 (m″): how far the node's wall clock is off the scene's
     /// (`clock_shift`); `None` for a node no such action names.
     wall_shift: Option<&'static AtomicI64>,
 }
 
-/// Запущенный прогон: N узлов над одним [`SimNet`] + агрегированный поток
-/// событий (стемплённых виртуальным временем на момент приёма).
+/// Running scenario: N nodes over one [`SimNet`] + an aggregated stream
+/// of events (stamped with the virtual time at receipt).
 pub struct SimRun {
     pub net: SimNet,
     pub nodes: Vec<SimNodeHandle>,
@@ -96,8 +96,8 @@ pub struct SimRun {
     agg_rx: mpsc::UnboundedReceiver<(NodeId, u64, NodeEvent)>,
     e2e: Option<WorkloadReport>,
     trace: Option<TraceSink>,
-    /// Метроном виртуальных часов (см. [`Scenario::clock_step_ms`]);
-    /// `None` — контрфакт-рука с выключенным метрономом.
+    /// Metronome of the virtual clock (see [`Scenario::clock_step_ms`]);
+    /// `None` — the counterfactual arm with the metronome disabled.
     metronome: Option<JoinHandle<()>>,
     /// Durable stores of this run ([`Scenario::durable_nodes`]).
     durable_dir: Option<std::path::PathBuf>,
@@ -105,12 +105,12 @@ pub struct SimRun {
     groups: GroupIds,
 }
 
-/// Метроном виртуальных часов: задача, чей таймер всегда стоит не дальше
-/// `step_ms`, поэтому авто-перемотке некуда прыгнуть дальше шага.
+/// Metronome of the virtual clock: a task whose timer always sits no further than
+/// `step_ms`, so auto-advance has nowhere to jump past the step.
 ///
-/// Зачем — см. [`Scenario::clock_step_ms`]. Задача вечная и снимается
-/// `abort`'ом в [`SimRun::shutdown`]: её собственный дедлайн не должен
-/// удерживать прогон.
+/// Why: see [`Scenario::clock_step_ms`]. The task is eternal and is removed
+/// `abort` in [`SimRun::shutdown`]: its own deadline must not
+/// keep the run alive.
 fn spawn_clock_metronome(step_ms: u64) -> Option<JoinHandle<()>> {
     if step_ms == 0 {
         return None;
@@ -123,21 +123,21 @@ fn spawn_clock_metronome(step_ms: u64) -> Option<JoinHandle<()>> {
     }))
 }
 
-/// Построить сеть по сценарию и заспавнить `node_loop` каждого узла.
-/// Идентичности генерируются на месте (`sim-{i}`), store — in-memory.
+/// Build the network from the scenario and spawn the `node_loop` of each node.
+/// Identities are generated in place (`sim-{i}`), store is in-memory.
 pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     let scenario = args.scenario.clone();
     let (net, ifaces) = scenario.build()?;
     let (agg_tx, agg_rx) = mpsc::unbounded_channel();
     let groups: GroupIds = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
-    // S1b: один виртуальный Clock на все узлы прогона — mono едет по paused
-    // tokio-clock, wall = SIM_WALL_EPOCH_MS + виртуальный elapsed. Создаётся
-    // до спавна (внутри runtime сценария) ⇒ нулевая точка едина.
+    // S1b: one virtual Clock for all nodes of the run: mono runs on the paused
+    // tokio clock, wall = SIM_WALL_EPOCH_MS + virtual elapsed. Created
+    // before spawning (inside the scenario runtime) ⇒ the zero point is shared.
     let clock = Clock::virtual_paused(SIM_WALL_EPOCH_MS);
 
-    // PKT-F9b: identity генерируются ДО спавна — адрес propagation-ноды нужен
-    // в конфиге её клиентов, а адресная книга «прежних знакомств» — в store
-    // до старта узла (`warm_up_path_table` читает его на boot'е).
+    // PKT-F9b: identities are generated BEFORE spawning: the propagation node's address is needed
+    // in its clients' config, and the address book of "prior acquaintances" goes into the store
+    // before the node starts (`warm_up_path_table` reads it at boot).
     let (secrets, cards) = make_cards(&scenario, ifaces.len())?;
     let pairs = known_peer_pairs(&scenario, &cards);
 
@@ -227,22 +227,22 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             }
         };
 
-        // Коллектор: жадно дренирует событийный канал узла, стемплит
-        // виртуальным временем приёма (для e2e-латентностей) и шлёт в
-        // общий агрегат. Завершается при закрытии любой из сторон.
+        // Collector: greedily drains the node's event channel, stamps
+        // with the virtual receipt time (for e2e latencies) and sends into
+        // the shared aggregate. Ends when either side closes.
         let agg = agg_tx.clone();
         let net_for_stamp = net.clone();
         let groups_for_collector = groups.clone();
         let cmd_for_collector = cmd_tx.clone();
         tokio::spawn(async move {
             while let Some(ev) = ev_rx.recv().await {
-                // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без
-                // пина стало вопросом, и у симулятора есть пользователь,
-                // который отвечает «да». Сцены здесь про эфир и про
-                // сходимость, а не про согласие: оно меряется рукой в
-                // `min-node/tests/group_unpinned_invite_consent.rs`. Без
-                // ответа ни одна групповая сцена не собрала бы группу, и
-                // ноль в отчёте назывался бы ценой эфира.
+                // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invite without
+                // a pin became a question, and the simulator has a user
+                // who answers "yes". The scenes here are about the air and about
+                // convergence, not consent: that is measured by an arm in
+                // `min-node/tests/group_unpinned_invite_consent.rs`. Without
+                // an answer, no group scene would assemble a group, and
+                // the zero in the report would be called the price of the air.
                 if let NodeEvent::GroupInviteOffered { sender, .. } = &ev {
                     let _ = cmd_for_collector
                         .send(NodeCommand::AnswerGroupInvite {
@@ -251,7 +251,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
                         })
                         .await;
                 }
-                // `SIM-GROUP-SCENE`: идентификатор группы виден только здесь.
+                // `SIM-GROUP-SCENE`: the group identifier is visible only here.
                 if let NodeEvent::GroupCreated { ref group_id, .. } = ev {
                     groups_for_collector
                         .lock()
@@ -414,8 +414,8 @@ async fn run_durable_node(
     }
 }
 
-/// Сгенерировать identity и «визитки» `n` узлов сцены. `lxmf.propagation`
-/// выдаётся каждой ноде-роли сценария и только им.
+/// Generate identities and "business cards" for the `n` nodes of the scene. `lxmf.propagation`
+/// is issued to each node role of the scenario, and only to them.
 fn make_cards(
     scenario: &Scenario,
     n: usize,
@@ -452,14 +452,14 @@ fn make_cards(
     Ok((secrets, cards))
 }
 
-/// PKT-F9b: публичная «визитка» узла, известная харнесу ДО спавна. Нужна,
-/// потому что и адрес propagation-ноды (в конфиг клиентов), и запись адресной
-/// книги о пире (в его store) — это данные ЧУЖОГО узла, а identity генерируются
-/// внутри харнеса.
+/// PKT-F9b: the node's public "business card", known to the harness BEFORE spawning. Needed,
+/// because both the propagation node's address (in the clients' config) and the address-book entry
+/// about a peer (in its store) are data of ANOTHER node, while identities are generated
+/// inside the harness.
 struct NodeCard {
-    /// Hybrid-представление публичной identity (2016B): проверяемая запись
-    /// (`S8c`: адрес пересчитывается из ключей), в отличие от core-only
-    /// визитки слим-announce.
+    /// Hybrid representation of the public identity (2016B): a verifiable record
+    /// (`S8c`: the address is recomputed from the keys), unlike the core-only
+    /// business card of the slim announce.
     identity_hybrid: Vec<u8>,
     /// PREKEY-ROTATION S2: epoch-0 offline prekey — the identity X25519 key and
     /// the seed-derived ML-KEM-1024 key. No longer what part B carries (that
@@ -470,21 +470,21 @@ struct NodeCard {
     propagation_dest: Option<Destination>,
 }
 
-/// PKT-F9b: доописать конфиг узла propagation-ролями сценария.
+/// PKT-F9b: complete the node config with the scenario's propagation roles.
 ///
-/// Харнес политику не навязывает (см. [`SpawnArgs::config_fn`]) — но адреса
-/// destination'ов знает только он, поэтому именно эти поля дописываются
-/// здесь: `enabled` и `peers` у ноды, `node_dest_hex` у её клиентов.
+/// The harness does not impose policy (see [`SpawnArgs::config_fn`]), but the addresses
+/// of the destinations are known only to it, so exactly these fields are filled in
+/// here: `enabled` and `peers` on the node, `node_dest_hex` on its clients.
 ///
-/// `PROP-PEER-SYNC-INSTRUMENT`: `peers` — hex адресов `lxmf.propagation`
-/// соседних нод, тот же формат, что пишет оператор (`config.rs`,
-/// `PropagationConfig::peers`). Рычаг `peering` уже применён загрузчиком.
+/// `PROP-PEER-SYNC-INSTRUMENT`: `peers` is the hex address of `lxmf.propagation`
+/// of neighbouring nodes, in the same format the operator writes (`config.rs`,
+/// `PropagationConfig::peers`). The `peering` lever is already applied by the loader.
 ///
-/// **`PKT-F10b`: стоимость PoW в симуляторе принудительно `0`.** Штамп —
-/// работа процессора в РЕАЛЬНОМ времени, а сцена живёт по виртуальным часам:
-/// продуктовые `cost=13` (≈0.9 с ядра на конверт) мерили бы машину, а не сеть.
-/// Механизм при этом исполняется целиком — конверт всё равно `ver=4`, нода всё
-/// равно зовёт `validate_envelope_stamp`; бесплатным становится только перебор.
+/// **`PKT-F10b`: the PoW cost in the simulator is forced to `0`.** The stamp is
+/// processor work in REAL time, while the scene lives on virtual clocks:
+/// product `cost=13` (≈0.9 s of core per envelope) would measure the machine, not the network.
+/// The mechanism is still executed in full: the envelope is still `ver=4`, the node still
+/// calls `validate_envelope_stamp`; only the brute-force search becomes free.
 fn propagation_wired_config(
     scenario: &Scenario,
     id: NodeId,
@@ -503,8 +503,8 @@ fn propagation_wired_config(
     };
     if let Some(role) = roles.role_of(id) {
         config.propagation.enabled = true;
-        // `Scenario::validate` гарантирует, что каждый пир — нода-роль, то
-        // есть адрес у него есть; `filter_map` здесь ничего не теряет.
+        // `Scenario::validate` guarantees that every peer is a node role, so
+        // it has an address; `filter_map` loses nothing here.
         config.propagation.peers = role.peers.iter().filter_map(|p| pn_hex(*p)).collect();
     }
     if let Some(node) = roles.node_serving(id) {
@@ -513,12 +513,12 @@ fn propagation_wired_config(
     config
 }
 
-/// PKT-F9b: засеять адресную книгу узла `id` записями о пирах, с которыми он
-/// «уже знаком» ([`crate::scenario::KnownPeer`]).
+/// PKT-F9b: seed node `id`'s address book with entries for peers it
+/// "already knows" ([`crate::scenario::KnownPeer`]).
 ///
-/// Пишем hybrid-identity + ML-KEM пре-ключ, то есть состояние ПОСЛЕ подтяжки
-/// PQ-бандла. `last_seen_ms` = эпоха виртуальных часов узла ([`SIM_WALL_EPOCH_MS`]):
-/// иначе `warm_up_path_table` посчитал бы запись протухшей и молча пропустил.
+/// We write the hybrid identity + ML-KEM prekey, i.e. the state AFTER the pull
+/// of the PQ bundle. `last_seen_ms` = the node's virtual clock epoch ([`SIM_WALL_EPOCH_MS`]):
+/// otherwise `warm_up_path_table` would count the entry stale and silently skip it.
 fn seed_known_peers(
     store: &Store,
     scenario: &Scenario,
@@ -597,22 +597,23 @@ fn known_peer_pairs(scenario: &Scenario, cards: &[NodeCard]) -> Vec<PairRegistry
     pairs
 }
 
-/// Исполнитель [`ScheduledEvent`]-расписания: отдельная задача, спит до
-/// `at_ms` (виртуально) и дёргает `SimNet::connect/disconnect`. NodeOffline
-/// рвёт все топологические рёбра узла; NodeOnline восстанавливает их, кроме
-/// рёбер к узлам, которые сами в офлайне.
+/// Executor of the [`ScheduledEvent`] schedule: a separate task that sleeps until
+/// `at_ms` (virtually) and calls `SimNet::connect/disconnect`. NodeOffline
+/// cuts all topological edges of the node; NodeOnline restores them, except
+/// edges to nodes that are themselves offline.
 ///
-/// **`NodeOnline` восстанавливает только ТОПОЛОГИЧЕСКИЕ рёбра.** Ребро,
-/// поднятое `LinkUp`, в `resolved_edges` не входит и обратно не вернётся —
-/// на этом свойстве держится `SIM-MEET-OVER-AIR`: временное «мы рядом»
-/// исчезает навсегда, и возвращение адресата не воскрешает прямой путь.
+/// **`NodeOnline` restores only the TOPOLOGICAL edges.** An edge
+/// raised by `LinkUp` is not in `resolved_edges` and does not come back:
+/// `SIM-MEET-OVER-AIR` rests on this property: the temporary "we are nearby"
+/// disappears for good, and the recipient's return does not revive the direct path.
 ///
-/// `nodes` нужен из-за `MeetOverAir`: это команда узлу, а не правка сети.
-/// `SIM-GROUP-SCENE`: «какая группа у какого узла», заполняется на лету.
+/// `nodes` is needed because of `MeetOverAir`: it is a command to a node, not an edit of the
+/// network.
+/// `SIM-GROUP-SCENE`: "which group on which node", filled in on the fly.
 ///
-/// Идентификатор группы рождается ВНУТРИ узла (`GroupCreated`), поэтому
-/// расписание не может назвать его заранее — оно называет владельца, а
-/// харнес подставляет идентификатор в момент отправки.
+/// The group identifier is born INSIDE the node (`GroupCreated`), so
+/// the schedule cannot name it in advance: it names the owner, and
+/// the harness substitutes the identifier at the moment of sending.
 type GroupIds = std::sync::Arc<std::sync::Mutex<HashMap<u32, Vec<u8>>>>;
 
 fn spawn_schedule_executor(
@@ -628,8 +629,8 @@ fn spawn_schedule_executor(
     let mut schedule: Vec<ScheduledEvent> = scenario.schedule.clone();
     schedule.sort_by_key(|ev| ev.at_ms);
     let net = net.clone();
-    // Снимок «кому слать команду» и «чей адрес», чтобы задача не держала
-    // ссылку на `nodes` (те переезжают в `SimRun`).
+    // Snapshot of "who to send the command to" and "whose address", so the task does not hold
+    // a reference to `nodes` (those move into `SimRun`).
     let cmd: Vec<mpsc::Sender<NodeCommand>> = nodes.iter().map(|n| n.cmd_tx.clone()).collect();
     let restart: Vec<Option<mpsc::UnboundedSender<Restart>>> =
         nodes.iter().map(|n| n.restart_tx.clone()).collect();
@@ -676,8 +677,8 @@ fn spawn_schedule_executor(
                         .await;
                 }
                 ScheduledAction::GroupSend { who, payload_bytes } => {
-                    // Группы может ещё не быть: приглашение не сошлось к
-                    // этому моменту. Пропускаем молча — см. докблок действия.
+                    // The group may not exist yet: the invite has not converged by
+                    // this point. We skip silently: see the action's doc block.
                     let gid = groups.lock().expect("groups mutex").get(&who.0).cloned();
                     if let Some(group_id) = gid {
                         let send_id = format!("g-{}-{}", who.0, ev.at_ms);
@@ -709,11 +710,11 @@ fn spawn_schedule_executor(
                     to,
                     payload_bytes,
                 } => {
-                    // Диапазон и `who != to` уже проверены `Scenario::validate`.
-                    // `seq`, а не только `at_ms`: две отправки одной пары в
-                    // ОДИН момент — это и есть сцена конкурентности, а по
-                    // `who-to-at_ms` их идентификаторы совпали бы, и замер
-                    // молча считал бы одну вместо N.
+                    // The range and `who != to` are already checked by `Scenario::validate`.
+                    // `seq`, not just `at_ms`: two sends of one pair at
+                    // the SAME moment is exactly the concurrency scene, and by
+                    // `who-to-at_ms` their identifiers would coincide, and the measurement
+                    // would silently count one instead of N.
                     let send_id = format!("s-{}-{}-{}-{seq}", who.0, to.0, ev.at_ms);
                     let payload = marker_payload(&send_id, payload_bytes);
                     let _ = cmd[who.0 as usize]
@@ -721,7 +722,7 @@ fn spawn_schedule_executor(
                         .await;
                 }
                 ScheduledAction::MeetOverAir { who, peer } => {
-                    // Диапазон уже проверен `Scenario::validate`.
+                    // The range is already checked by `Scenario::validate`.
                     let _ = cmd[who.0 as usize]
                         .send(NodeCommand::RequestPqBundle {
                             dest_hash: dest[peer.0 as usize],
@@ -767,8 +768,8 @@ fn spawn_schedule_executor(
     Ok(())
 }
 
-/// `NodeCommand::SendLxmf` с минимальным набором полей (без вложений/
-/// каналов) — общий конструктор для workload'а и ручных тестов.
+/// `NodeCommand::SendLxmf` with a minimal set of fields (no attachments/
+/// channels): the shared constructor for the workload and manual tests.
 pub fn plain_send_lxmf(
     send_id: &str,
     recipient_hash: [u8; ADDRESS_LEN],
@@ -788,8 +789,8 @@ pub fn plain_send_lxmf(
     }
 }
 
-/// Payload workload-сообщения: `send_id`-маркер + zero-padding до
-/// `payload_bytes` (маркер длиннее — payload равен маркеру).
+/// Workload message payload: `send_id` marker + zero-padding up to
+/// `payload_bytes` (the marker is longer: the payload equals the marker).
 fn marker_payload(send_id: &str, payload_bytes: usize) -> Vec<u8> {
     let mut payload = send_id.as_bytes().to_vec();
     if payload.len() < payload_bytes {
@@ -798,7 +799,7 @@ fn marker_payload(send_id: &str, payload_bytes: usize) -> Vec<u8> {
     payload
 }
 
-/// Обратный разбор маркера: байты до первого `\0` как UTF-8.
+/// Reverse parse of the marker: bytes up to the first `\0` as UTF-8.
 fn parse_marker(content: &[u8]) -> Option<&str> {
     let end = content
         .iter()
@@ -813,17 +814,17 @@ struct PendingSend {
 }
 
 impl SimRun {
-    /// Следующее событие любого узла: `(узел, виртуальное_время_приёма_ms,
-    /// событие)`. Для ручных сценариев (`Workload::None` без [`SimRun::run`]),
-    /// когда тест сам шлёт команды и ждёт конкретных событий.
+    /// Next event of any node: `(node, virtual_receipt_time_ms,
+    /// event)`. For manual scenarios (`Workload::None` without [`SimRun::run`]),
+    /// where the test sends commands itself and waits for specific events.
     pub async fn next_event(&mut self) -> Option<(NodeId, u64, NodeEvent)> {
         self.agg_rx.recv().await
     }
 
-    /// Подключить NDJSON-трейс (S4): sink получает и транспортные события
-    /// (`SimNet`: link_up/link_down/pkt), и app-уровень (lxmf_sent/
-    /// lxmf_delivered/announce_rx из workload-контура). Эмитит `node_up`
-    /// для всех узлов на момент подключения.
+    /// Attach an NDJSON trace (S4): the sink receives both transport events
+    /// (`SimNet`: link_up/link_down/pkt) and app-level (lxmf_sent/
+    /// lxmf_delivered/announce_rx from the workload loop). Emits `node_up`
+    /// for all nodes at the moment of attaching.
     pub fn set_trace(&mut self, sink: TraceSink) {
         let t = self.net.now_ms();
         for handle in &self.nodes {
@@ -836,8 +837,8 @@ impl SimRun {
         self.trace = Some(sink);
     }
 
-    /// Исполнить workload сценария и enforce'нуть `duration_ms`
-    /// (в виртуальном времени — под `start_paused` возвращается сразу).
+    /// Execute the scenario's workload and enforce `duration_ms`
+    /// (in virtual time: under `start_paused` it returns immediately).
     pub async fn run(&mut self) -> anyhow::Result<()> {
         match self.scenario.workload.clone() {
             Workload::None => {
@@ -872,9 +873,9 @@ impl SimRun {
                 pairs,
                 rate,
             } => {
-                // S2: `period_ms` может быть задан на узел — тогда сетевой
-                // интервал сжимается в N раз. Пересчёт здесь, а не в
-                // сценарии, потому что число узлов знает только прогон.
+                // S2: `period_ms` may be set per node: then the network
+                // interval is compressed N times. Recomputed here, not in the
+                // scenario, because only the run knows the number of nodes.
                 let network_period_ms = rate.network_period_ms(period_ms, self.scenario.nodes);
                 self.run_uniform(warmup_ms, network_period_ms, payload_bytes, pairs)
                     .await
@@ -898,8 +899,8 @@ impl SimRun {
         let mut latencies_ms: Vec<u64> = Vec::new();
         let mut round_robin: usize = 0;
 
-        // Warmup: события метрик не двигают (pending пуст), но проходят
-        // через handle_event ради trace-эмиссии (announce_rx конвергенции).
+        // Warmup: metric events do not move (pending is empty), but pass
+        // through handle_event for the sake of trace emission (convergence announce_rx).
         let warmup = tokio::time::sleep(Duration::from_millis(warmup_ms));
         tokio::pin!(warmup);
         loop {
@@ -926,8 +927,8 @@ impl SimRun {
             );
         }
 
-        // Окно отправок = duration_ms ПОСЛЕ warmup'а: warmup — конвергенция,
-        // не часть бюджета нагрузки.
+        // Send window = duration_ms AFTER the warmup: the warmup is convergence,
+        // not part of the load budget.
         let start_ms = self.net.now_ms();
         let deadline_ms = start_ms + self.scenario.duration_ms;
 
@@ -983,7 +984,7 @@ impl SimRun {
             }
         }
 
-        // Дожим хвостовых доставок.
+        // Drain of the tail deliveries.
         let grace = tokio::time::sleep(Duration::from_millis(DRAIN_GRACE_MS));
         tokio::pin!(grace);
         loop {
@@ -1045,9 +1046,9 @@ impl SimRun {
         }
     }
 
-    /// Обработка входящего события: матчинг LXMF-доставки против
-    /// отправленных маркеров (засчитывается только адресату, латентность —
-    /// по коллектор-стемпу виртуального времени) + trace-эмиссия
+    /// Handling an incoming event: matching LXMF delivery against
+    /// sent markers (credited only to the recipient, latency:
+    /// by the collector stamp of virtual time) + trace emission
     /// announce_rx/lxmf_delivered.
     fn handle_event(
         pending: &mut HashMap<String, PendingSend>,
@@ -1096,10 +1097,10 @@ impl SimRun {
                     });
                 }
             }
-            // P0: атрибуция недоставки. `Sending` доказывает, что байты
-            // ушли с узла; `Failed` — что узел САМ признал отказ. Всё,
-            // что не попало ни туда, ни в `LxmfDelivered`, — молчаливая
-            // потеря, и это отдельная (худшая) категория для UX.
+            // P0: attribution of non-delivery. `Sending` proves that the bytes
+            // left the node; `Failed`: that the node ITSELF admitted the failure. Everything
+            // that landed in neither, nor in `LxmfDelivered`, is a silent
+            // loss, and this is a separate (worst) category for UX.
             NodeEvent::SendReceipt { send_id, status } => match status {
                 SendStatus::Sending => {
                     if let Some(sink) = trace {
@@ -1113,8 +1114,8 @@ impl SimRun {
                     }
                 }
                 SendStatus::Failed { reason } => {
-                    // Считаем только свои workload-отправки: узел может
-                    // слать и служебное, чего `pending` не знает.
+                    // We count only our own workload sends: the node may
+                    // also send service traffic that `pending` does not know about.
                     if pending.remove(&send_id).is_some() {
                         *failed += 1;
                     }
@@ -1147,11 +1148,11 @@ impl SimRun {
         }
     }
 
-    /// Остановить все узлы и собрать итоговый отчёт.
+    /// Stop all nodes and collect the final report.
     pub async fn shutdown(mut self) -> RunReport {
-        // Метроном снимается ПЕРВЫМ: дальше идёт join узлов под виртуальным
-        // 5-секундным таймаутом, и держать ради него 5000 шагов незачем —
-        // измеряемая часть прогона уже закончилась.
+        // The metronome is removed FIRST: next comes the join of the nodes under the virtual
+        // 5-second timeout, and there is no point keeping 5000 steps for its sake:
+        // the measured part of the run has already ended.
         if let Some(metronome) = self.metronome.take() {
             metronome.abort();
         }
@@ -1161,7 +1162,7 @@ impl SimRun {
         let mut node_metrics = Vec::with_capacity(self.nodes.len());
         for handle in self.nodes.drain(..) {
             let _ = tokio::time::timeout(Duration::from_secs(5), handle.join).await;
-            // S1b: снапшот ПОСЛЕ join — все инкременты node_loop учтены.
+            // S1b: snapshot AFTER the join: all node_loop increments are counted.
             node_metrics.push(handle.metrics.snapshot());
         }
         let group_rows = self.durable_group_rows(node_metrics.len());
@@ -1179,7 +1180,7 @@ impl SimRun {
         }
     }
 
-    /// TASK-170 (р): `group_inbox` rows of each durable node over the groups
+    /// TASK-170 (p): `group_inbox` rows of each durable node over the groups
     /// of this run, read from its store file once the nodes stopped.
     fn durable_group_rows(&self, nodes: usize) -> Vec<Option<usize>> {
         let mut group_ids: Vec<Vec<u8>> = self
@@ -1226,10 +1227,10 @@ mod tests {
         assert_eq!(parse_marker(&payload), Some("wl-123456"));
     }
 
-    /// `PROP-PEER-SYNC-INSTRUMENT` (б): у каждой ноды сцены пиров в
-    /// `config.propagation.peers` лежит hex адреса `lxmf.propagation` соседа,
-    /// у клиентов — `node_dest_hex` своей ноды, а рычаг `peering` доезжает до
-    /// узлов. Адреса знает только харнес, поэтому и проверка здесь.
+    /// `PROP-PEER-SYNC-INSTRUMENT` (b): each scene node's peers in
+    /// `config.propagation.peers` holds the hex address of the neighbour's `lxmf.propagation`,
+    /// clients hold their node's `node_dest_hex`, and the `peering` lever reaches
+    /// the nodes. Only the harness knows the addresses, so the check is here too.
     #[test]
     fn peer_nodes_get_each_others_propagation_address() {
         use crate::scenario_file::{load_scenario_value, set_toml_path};
@@ -1257,7 +1258,7 @@ mod tests {
 
         assert_eq!(cfg(&mutual, 1).peers, vec![pn(2)], "A держит адрес B");
         assert_eq!(cfg(&mutual, 2).peers, vec![pn(1)], "B держит адрес A");
-        // Адрес пира — именно хранилище, а не delivery-адрес того же узла.
+        // The peer address is the store itself, not the delivery address of the same node.
         assert_ne!(pn(2), hex::encode(cards[2].lxmf_dest.hash));
         for (i, enabled, node_dest) in [
             (0, false, Some(pn(1))),
@@ -1281,7 +1282,8 @@ mod tests {
         );
         let off = load("off");
         assert!(cfg(&off, 1).peers.is_empty() && cfg(&off, 2).peers.is_empty());
-        // Контрфакт «пиров нет» не выключает сами ноды: заливка S→A остаётся.
+        // The "no peers" counterfactual does not switch off the nodes themselves: the S→A upload
+        // remains.
         assert!(cfg(&off, 1).enabled && cfg(&off, 2).enabled);
     }
 }
