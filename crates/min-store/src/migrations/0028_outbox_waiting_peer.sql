@@ -1,22 +1,22 @@
--- OFFLINE-WAIT-NOT-DURABLE: «письмо ждёт адресата» переживает рестарт узла.
+-- OFFLINE-WAIT-NOT-DURABLE: 'message waits for the addressee' survives a node restart.
 --
--- До этой колонки состояние существовало ровно в одном месте — в живом
--- событии `SendReceipt { status: WaitingForPeer }`, которое узел эмитит на
--- КАЖДОМ отказе офлайн-плеча. В базе ждущая строка неотличима от
--- отправляемой: обе `in_flight`. После рестарта история собирается из БД,
--- поэтому пузырь показывает «отправляется», пока следующая попытка не
--- переэмитит событие, — а следующая попытка гейтится `next_attempt_at_ms`,
--- то есть остатком backoff'а (до 3600 с у отлежавшейся строки).
+-- Before this column, the state existed in exactly one place: in the live
+-- `SendReceipt { status: WaitingForPeer }` event, which the node emits on
+-- EVERY offline-leg failure. In the DB a waiting row is indistinguishable from
+-- a sending one: both are `in_flight`. After a restart the history is assembled from the DB,
+-- so the bubble shows 'sending' until the next attempt
+-- re-emits the event, — and the next attempt is gated by `next_attempt_at_ms`,
+-- i.e. the remainder of the backoff (up to 3600 s for a long-waiting row).
 --
--- Почему отдельная колонка, а не вывод из `last_error`/`attempts`. Вывод
--- состояния из поля, заведённого для другого, — это `OUTBOX-PAYLOAD-KIND`,
--- уже названный в проекте ошибкой: поле меняет смысл молча, и читатель
--- узнаёт об этом от пользователя.
+-- Why a separate column, not derived from `last_error`/`attempts`. Deriving
+-- state from a field created for something else is `OUTBOX-PAYLOAD-KIND`,
+-- already named in the project as a mistake: the field silently changes meaning, and the reader
+-- learns about it from the user.
 --
--- Метка ВРЕМЕНИ, а не флаг: та же цена в байтах, но отвечает ещё и на
--- «сколько ждём» — без неё вопрос «когда ожидание пора считать провалом»
--- нечем даже поставить.
+-- A TIMESTAMP, not a flag: the same cost in bytes, but it also answers
+-- 'how long we have been waiting' — without it the question 'when should the wait count as a failure'
+-- cannot even be posed.
 --
--- Ловушка 8 (ширина адреса литералом в SQL) здесь НЕ применима: `length(...)`
--- в тексте миграции нет, `ADDRESS_LEN_AT_MIGRATION_*` трогать не нужно.
+-- Pitfall 8 (address width as a literal in SQL) does NOT apply here: `length(...)`
+-- is absent from the migration text, `ADDRESS_LEN_AT_MIGRATION_*` need not be touched.
 ALTER TABLE outbox ADD COLUMN waiting_peer_since_ms INTEGER;

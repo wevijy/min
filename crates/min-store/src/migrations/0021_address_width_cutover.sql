@@ -1,32 +1,32 @@
--- A1b: ширина адреса 16 → 24 байта (min_identity::ADDRESS_LEN).
+-- A1b: address width 16 → 24 bytes (min_identity::ADDRESS_LEN).
 --
--- Схему менять не нужно — адреса лежат в BLOB-колонках без ограничения
--- длины. Но САМИ АДРЕСА изменились: они выводятся из тех же ключей другим
--- усечением SHA-256, поэтому строка со старым адресом указывает в никуда,
--- а её чтение упало бы на `try_into()` в `[u8; ADDRESS_LEN]` — то есть узел
--- не поднялся бы на старой БД.
+-- No schema change is needed: addresses sit in BLOB columns without a length limit.
+-- length. But the ADDRESSES THEMSELVES changed: they are derived from the same keys by a different
+-- SHA-256 truncation, so a row with an old address points nowhere,
+-- and reading it would fail at `try_into()` into `[u8; ADDRESS_LEN]` — that is, the node
+-- would not start on an old DB.
 --
--- Удаляем РОВНО строки со старой шириной (`length(...) <> 24`), а не всё
--- подряд: миграция идемпотентна и на свежей БД не делает ничего.
+-- We delete EXACTLY the rows with the old width (`length(...) <> 24`), not everything
+-- at once: the migration is idempotent and does nothing on a fresh DB.
 --
--- Что НЕ теряется: identity-ключи (живут в файлах, не в БД) — новый адрес
--- выводится из них сам; составы ростеров (`roster_members.member_identity`
--- — полная identity, а не адрес). Что теряется: история переписки, очереди
--- и выученные пути со старыми адресами. Все они восстанавливаются из сети
--- либо пересоздаются; хранить их с мёртвыми адресами хуже, чем не хранить.
+-- What is NOT lost: identity keys (they live in files, not the DB) — the new address
+-- is derived from them directly; roster membership (`roster_members.member_identity`
+-- is the full identity, not an address). What is lost: conversation history, queues
+-- and learned paths with old addresses. All of these are restored from the network
+-- or recreated; keeping them with dead addresses is worse than not keeping them.
 
 DELETE FROM inbox               WHERE length(from_hash)   <> 24;
-DELETE FROM outbox              WHERE length(dest_hash)   <> 24;  -- proof_index уносится по ON DELETE CASCADE
+DELETE FROM outbox              WHERE length(dest_hash)   <> 24;  -- proof_index is removed by ON DELETE CASCADE
 DELETE FROM known_destinations  WHERE length(dest_hash)   <> 24
                                    OR (next_hop IS NOT NULL AND length(next_hop) <> 24);
 DELETE FROM propagation_queue   WHERE length(dest_hash)   <> 24;
 DELETE FROM group_inbox         WHERE length(sender)      <> 24;
 DELETE FROM roster_posts        WHERE length(source_hash) <> 24;
 
--- Здесь адрес лежит внутри блоба и SQL его не видит: `inbound_spool` несёт
--- source_hash в запечатанной записи, а entry-blob MLS-группы — dest_hash'и
--- участников (`group_session::decode_entry_blob`). Отфильтровать нельзя,
--- поэтому чистим целиком: MLS-сессия пересоздаётся handshake'ом.
+-- Here the address sits inside a blob and SQL cannot see it: `inbound_spool` carries
+-- source_hash in the sealed record, and the MLS group entry-blob carries dest_hash values of
+-- members (`group_session::decode_entry_blob`). They cannot be filtered,
+-- so we clear them entirely: the MLS session is re-established by handshake.
 DELETE FROM inbound_spool;
 DELETE FROM mls_state;
 DELETE FROM mls_groups;

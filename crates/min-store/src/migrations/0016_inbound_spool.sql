@@ -1,8 +1,8 @@
 -- FT-net4 bug-2/7: sealed inbound spool.
--- Буфер входящих, пришедших пока DEK залочен (app в фоне). Хранит непрозрачные
--- sealed-байты (identity_crypto seal-to-self на слое node) ⇒ запись/чтение НЕ
--- проходят через seal_col/DEK и работают при locked=true. Drain на foreground
--- расшифровывает identity-privkey'ом и переносит в inbox.
+-- Buffer for inbound messages that arrived while the DEK is locked (app in background). Stores opaque
+-- sealed bytes (identity_crypto seal-to-self at the node layer) ⇒ writes/reads do NOT
+-- go through seal_col/DEK and work with locked=true. Drain on foreground
+-- decrypts with the identity private key and moves them to inbox.
 CREATE TABLE inbound_spool (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     sealed      BLOB    NOT NULL,
