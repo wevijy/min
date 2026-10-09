@@ -45,20 +45,20 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.theme.minColors
 
 /**
- * U6 FT-8: экран «О приложении». Показывает имя, версию билда
- * (`VERSION_NAME (VERSION_CODE)`) и короткий git-SHA сборки — чтобы
- * различать установленный билд (stale sideload неразличим по статичному
- * versionCode). `BuildConfig` импортируется явно (`org.min.android` — у
- * `:min-core` свой BuildConfig).
+ * U6 FT-8: the "About the app" screen. It shows the name, the build version
+ * (`VERSION_NAME (VERSION_CODE)`) and the short git SHA of the build — so as to
+ * tell an installed build apart (a stale sideload is indistinguishable by a static
+ * versionCode). `BuildConfig` is imported explicitly (`org.min.android` — `:min-core` has its own
+ * BuildConfig).
  */
 @Composable
 fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     val ctx = LocalContext.current
     val resources = LocalResources.current
 
-    // PROD-OBS-CRASH Part 2: snapshot lifetime-счётчиков узла (rx/tx/dropped/
-    // spooled) для on-device диагностики тихой потери (FT-net4-2/7). Чтение
-    // дешёвое (атомики, без I/O) — снимок на момент открытия экрана.
+    // PROD-OBS-CRASH Part 2: a snapshot of the node's lifetime counters (rx/tx/dropped/
+    // spooled) for on-device diagnosis of silent loss (FT-net4-2/7). The read is
+    // cheap (atomics, no I/O) — a snapshot at the moment the screen opens.
     // TASK-213: but the first FFI touch can build the whole NodeApi, so the
     // snapshot is taken off the main thread.
     val metrics by produceState<uniffi.min_ffi.NodeMetrics?>(null) {
@@ -69,9 +69,9 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
         }
     }
 
-    // PROD-OBS-CRASH: отдать crash-лог + metrics-снимок в системный chooser.
-    // TASK-213: сначала предпросмотр ровно того, что уйдёт; пустой отчёт —
-    // сообщение, а не молчаливый no-op.
+    // PROD-OBS-CRASH: hand the crash log + the metrics snapshot to the system chooser.
+    // TASK-213: first a preview of exactly what will go out; an empty report is
+    // a message, not a silent no-op.
     val scope = rememberCoroutineScope()
     var preview by remember { mutableStateOf<Diagnostics?>(null) }
 
@@ -160,8 +160,8 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                     label = stringResource(R.string.about_build),
                     value = BuildConfig.GIT_SHA,
                 )
-                // PROD-OBS-CRASH Part 2: lifetime-счётчики (диагностика тихой
-                // потери). `null` (NodeApi недоступен) ⇒ блок скрыт.
+                // PROD-OBS-CRASH Part 2: lifetime counters (diagnosis of silent
+                // loss). `null` (NodeApi unavailable) ⇒ the block is hidden.
                 metrics?.let { m ->
                     InfoRow(
                         label = stringResource(R.string.about_metric_rx),
@@ -207,7 +207,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     }
 }
 
-/** Строка «метка — значение» (значение моноширинным для версии/SHA). */
+/** A "label — value" row (the value monospaced for the version/SHA). */
 @Composable
 private fun InfoRow(label: String, value: String) {
     Row(

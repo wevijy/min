@@ -5,22 +5,22 @@ import java.net.URI
 import java.net.URLDecoder
 
 /**
- * Парсер контакт-QR, который показывает `IdentityScreen` (UX-C, скан камерой).
- * Формат — обратная сторона `IdentityScreen.kt:224`:
+ * Parser of the contact QR shown by `IdentityScreen` (UX-C, scanned by the camera).
+ * Format — the reverse side of `IdentityScreen.kt:224`:
  *
  *     min://contact?hash=<raw-hex>&name=<Uri.encode(name)>
  *
- * Намеренно на `java.net.URI` + `java.net.URLDecoder`, а НЕ `android.net.Uri`:
- * парсер тестируется plain-JVM (в unit-тестах `android.net.Uri` = "stub!").
- * `Uri.encode` делает percent-encoding (пробел → `%20`, не `+`; UTF-8 для
- * не-ASCII), что `URLDecoder.decode(_, "UTF-8")` корректно инвертирует.
- * Hash делегируется в [ContactHash.normalize] — наследует приём `0x`/групп.
+ * Deliberately on `java.net.URI` + `java.net.URLDecoder`, NOT `android.net.Uri`:
+ * the parser is tested on plain JVM (in unit tests `android.net.Uri` = "stub!").
+ * `Uri.encode` does percent-encoding (space → `%20`, not `+`; UTF-8 for
+ * non-ASCII), which `URLDecoder.decode(_, "UTF-8")` inverts correctly.
+ * The hash is delegated to [ContactHash.normalize] — it inherits the handling of `0x`/groups.
  *
- * Edge: `URLDecoder` трактует голый `+` как пробел; наш эмиттер `Uri.encode`
- * пробел кодирует `%20`, а литерал `+` → `%2B`, поэтому коллизии нет.
+ * Edge: `URLDecoder` treats a bare `+` as a space; our `Uri.encode` emitter
+ * encodes a space as `%20`, and a literal `+` → `%2B`, so there is no collision.
  *
- * @return [ContactUri] либо `null`, если scheme≠`min`, authority≠`contact`,
- *   нет/битый `hash`, либо вход — не валидный URI.
+ * @return [ContactUri], or `null` if scheme≠`min`, authority≠`contact`,
+ *   the `hash` is missing/broken, or the input is not a valid URI.
  */
 data class ContactUri(val hash: String, val name: String) {
 

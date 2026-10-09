@@ -19,13 +19,13 @@ import kotlinx.coroutines.withContext
 import org.min.android.R
 
 /**
- * QR-показ через zxing-core (encode only, без камеры/сканера — скан камерой
- * отложен в Phase 5). Контент, напр., `min://contact?hash=…&name=…`.
+ * QR display via zxing-core (encode only, without a camera/scanner — scanning by the camera
+ * is deferred to Phase 5). The content, e.g., `min://contact?hash=…&name=…`.
  *
- * Кодирование + растеризация (640² пикселей) идут на [Dispatchers.Default], а
- * не в composition: иначе ~410k `setPixel`-JNI-вызовов блокировали main-поток
- * (jank/ANR при открытии QR-диалога). `remember(content,sizePx)` кэширует
- * результат до смены входа.
+ * Encoding + rasterization (640² pixels) run on [Dispatchers.Default], and
+ * not in the composition: otherwise ~410k `setPixel` JNI calls would block the main thread
+ * (jank/ANR when the QR dialog opens). `remember(content,sizePx)` caches the
+ * result until the input changes.
  */
 @Composable
 fun QrImage(content: String, modifier: Modifier = Modifier, sizePx: Int = 640) {
@@ -40,7 +40,7 @@ fun QrImage(content: String, modifier: Modifier = Modifier, sizePx: Int = 640) {
     }
 }
 
-/** Растеризация QR одним bulk `setPixels` (1 JNI-вызов вместо width×height). */
+/** Rasterization of the QR with one bulk `setPixels` (1 JNI call instead of width×height). */
 private fun encodeQr(content: String, sizePx: Int): Bitmap {
     val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx)
     val pixels = IntArray(sizePx * sizePx)

@@ -27,17 +27,17 @@ import org.min.android.configFallbackReason
 import uniffi.min_ffi.ConfigFallback
 
 /**
- * `FFI-CONFIG-ERRORS-SWALLOWED`: «узел работает, но не на ваших настройках».
+ * `FFI-CONFIG-ERRORS-SWALLOWED`: "the node works, but not on your settings".
  *
- * Форма выбрана по решению автора 2026-09-01 (вариант 3) и по его же границе:
- * молчать нельзя, но и модальный диалог, который не закрыть, — тоже неверно,
- * потому что узел РАБОТАЕТ, просто не так, как просили. Отсюда полоса, которую
- * можно скрыть, а не блокирующее окно.
+ * The form was chosen by the decision of 2026-09-01 (option 3), and by its same boundary:
+ * one cannot stay silent, but a modal dialog that cannot be closed is also wrong,
+ * because the node IS working, just not the way it was asked. Hence a strip that can be
+ * hidden, not a blocking window.
  *
- * Скрытие живёт в [remember], привязанном к самому [fallback]: та же причина
- * скрыта до ухода с экрана, а НОВАЯ (пользователь поправил файл и промахнулся
- * иначе) покажется снова. Хранить «скрыто навсегда» в prefs было бы ровно тем
- * молчанием, ради снятия которого строка и заведена.
+ * Hiding lives in [remember], bound to the [fallback] itself: the same reason is
+ * hidden until the screen is left, and a NEW one (the user fixed the file and got it wrong
+ * differently) will show again. Keeping "hidden forever" in prefs would be exactly
+ * the silence that this line was introduced to lift.
  */
 @Composable
 fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier) {
@@ -69,9 +69,9 @@ fun ConfigIgnoredBanner(fallback: ConfigFallback, modifier: Modifier = Modifier)
             fontSize = 13.sp,
         )
         if (detailOpen) {
-            // Техническая причина от загрузчика. Секретов не несёт: `Display`
-            // у `ConfigError` печатает путь и (для `unsupported`) перечень
-            // сегментов по имени — passphrase туда не попадает по построению
+            // The technical reason from the loader. It carries no secrets: the `Display`
+            // of `ConfigError` prints the path and (for `unsupported`) the list of
+            // segments by name — a passphrase does not get there by construction
             // (`min-node/src/config.rs`, `IfacUnsupported`).
             Text(
                 text = fallback.detail,
