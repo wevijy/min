@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The upper end of the BLE connection-interval range (`capacity_bps` doc block: 7.5 ms…4 s).
-/// Less than [`SEND_ENQUEUE_TIMEOUT`] ⇒ the PER-ITERATION timeout never fires.
+/// Less than [`SEND_ENQUEUE_TIMEOUT`] ⇒ the per-iteration timeout never fires.
 const SLOW_DRAIN_PERIOD: Duration = Duration::from_secs(4);
 
 const PEER: [u8; ADDRESS_LEN] = [0x77; ADDRESS_LEN];
