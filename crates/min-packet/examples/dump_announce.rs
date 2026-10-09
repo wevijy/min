@@ -21,11 +21,11 @@ use min_identity::{Destination, PrivateIdentity};
 use min_packet::AnnouncePacket;
 
 fn parse_hex_array<const N: usize>(s: &str, label: &str) -> [u8; N] {
-    let bytes = hex::decode(s).unwrap_or_else(|e| panic!("{label} не hex: {e}"));
+    let bytes = hex::decode(s).unwrap_or_else(|e| panic!("{label} is not hex: {e}"));
     assert_eq!(
         bytes.len(),
         N,
-        "{label} должен быть {N} байт ({} hex chars), получено {} байт",
+        "{label} must be {N} bytes ({} hex chars), got {} bytes",
         N * 2,
         bytes.len()
     );
@@ -72,7 +72,7 @@ fn main() {
                 app_data_hex = args[i].clone();
             }
             other => {
-                eprintln!("неизвестный аргумент: {other}");
+                eprintln!("unknown argument: {other}");
                 std::process::exit(2);
             }
         }
@@ -87,13 +87,13 @@ fn main() {
     let app_data: Vec<u8> = if app_data_hex.is_empty() {
         Vec::new()
     } else {
-        hex::decode(&app_data_hex).expect("--app-data не hex")
+        hex::decode(&app_data_hex).expect("--app-data is not hex")
     };
 
     let identity = PrivateIdentity::from_seeds(sign_seed_bytes, enc_seed_bytes);
     let aspect_refs: Vec<&str> = aspects.iter().map(|s| s.as_str()).collect();
     let destination = Destination::single_input(&identity.public(), &app, &aspect_refs)
-        .expect("app/aspects не должны содержать точку");
+        .expect("app/aspects must not contain a dot");
 
     let announce = AnnouncePacket::build(&identity, &destination, random_hash_bytes, &app_data);
     let bytes = announce.to_bytes();

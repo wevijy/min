@@ -32,7 +32,7 @@ fn read_path_validates_identity_name_before_touching_the_filesystem() {
     assert!(api.history("alice".into(), 10).unwrap().is_empty());
     assert!(
         cfg.join("alice").join("messages.db").exists(),
-        "законное имя обязано продолжать создавать стор"
+        "a legitimate name must keep creating the store"
     );
 
     for bad in ["../escaped", "a/b", "..", ".", ""] {
@@ -44,11 +44,11 @@ fn read_path_validates_identity_name_before_touching_the_filesystem() {
     }
     assert!(
         !root.join("escaped").exists(),
-        "имя с сепаратором создало каталог ВНЕ config_dir"
+        "a name with a separator created a directory OUTSIDE config_dir"
     );
     assert!(
         !cfg.join("a").exists(),
-        "вложенный путь в имени создал каталог"
+        "nested path in the name created a directory"
     );
 
     std::fs::remove_dir_all(&root).ok();

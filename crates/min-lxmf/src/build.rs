@@ -122,7 +122,7 @@ fn pad_len_for_bucket(bucket: usize, wire_len: impl Fn(usize) -> usize) -> usize
     }
     debug_assert!(
         wire_len(pad) % bucket == 0,
-        "набивка не сошлась за {PAD_ROUNDS_MAX} кругов",
+        "padding did not converge in {PAD_ROUNDS_MAX} rounds",
     );
     pad
 }

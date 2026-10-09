@@ -42,7 +42,7 @@ fn umsgpack_uint_tripwire_rmp_byte_exact() {
         assert_eq!(
             hex::encode(&buf),
             hex_v.as_str().unwrap(),
-            "rmp::write_uint({n}) != umsgpack — msgpack-parity нарушена"
+            "rmp::write_uint({n}) != umsgpack — msgpack parity broken"
         );
     }
     // str keys: rmp::write_str must match umsgpack (fixstr).
@@ -66,10 +66,7 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
     let ts = root["fixed"]["timestamp"].as_f64().unwrap();
     let content = hex::decode(root["fixed"]["content"].as_str().unwrap()).unwrap();
     let vectors = root["vectors"].as_array().expect("vectors array");
-    assert!(
-        !vectors.is_empty(),
-        "пустой golden — генератор не отработал"
-    );
+    assert!(!vectors.is_empty(), "empty golden — generator did not run");
 
     // The build_with_ttl payload is identity-independent (payload =
     // [ts,title,content,fields], without identity); any key will do.
@@ -95,7 +92,7 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
             assert_eq!(
                 hex::encode(payload),
                 hex::encode(&golden),
-                "vector '{label}': encode payload НЕ byte-exact vs python-LXMF"
+                "vector '{label}': encode payload NOT byte-exact vs python-LXMF"
             );
         }
 
@@ -105,11 +102,11 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
         let mut wire = vec![0u8; HEADER_LEN];
         wire.extend_from_slice(&golden);
         let msg = parse(&wire).unwrap_or_else(|e| {
-            panic!("vector '{label}': parse упал ({e:?}) — forward-compat нарушен")
+            panic!("vector '{label}': parse failed ({e:?}) — forward-compat broken")
         });
         assert_eq!(
             msg.ttl_secs, ttl,
-            "vector '{label}': decode ttl_secs мismatch"
+            "vector '{label}': decode ttl_secs mismatch"
         );
         assert_eq!(
             msg.reply_quote, reply,
@@ -130,7 +127,7 @@ fn lxmf_attach_golden_byte_exact_and_decode() {
     let attach = root["attach"].as_array().expect("attach array");
     assert!(
         !attach.is_empty(),
-        "пустой attach golden — генератор не отработал"
+        "empty attach golden — generator did not run"
     );
 
     let alice = PrivateIdentity::generate();
@@ -178,7 +175,7 @@ fn lxmf_attach_golden_byte_exact_and_decode() {
         assert_eq!(
             hex::encode(payload),
             hex::encode(&golden),
-            "attach '{label}': encode payload НЕ byte-exact vs python-LXMF"
+            "attach '{label}': encode payload NOT byte-exact vs python-LXMF"
         );
 
         // (3) DECODE round-trip (synthetic header + golden payload).

@@ -101,7 +101,7 @@ fn start_combined_expect_id_matching_dest_connects() {
             .await;
         assert!(
             result.is_ok(),
-            "id из ссылки, совпавший с dest_hash Bob'а, должен подтвердиться: {result:?}"
+            "id from the link matching Bob's dest_hash must confirm: {result:?}"
         );
 
         // Execution proof: the node really runs (not just Ok(_)): a second
@@ -177,8 +177,7 @@ fn start_combined_expect_id_unrelated_dest_fails_closed_without_half_open_loop()
                 "delivery".to_string(),
             )
             .await;
-        let err =
-            result.expect_err("не относящийся к делу id обязан не подтвердиться, а не пройти");
+        let err = result.expect_err("an irrelevant id must fail to confirm, not pass");
         assert!(matches!(err, FfiError::Transport(_)), "got {err:?}");
 
         // Counterfactual for fail-closed: NOT half-open. If connect_persistent

@@ -49,9 +49,9 @@ const INFO_ENC: &[u8] = b"min-x25519-seed-v1";
 
 #[derive(Debug, Error)]
 pub enum MnemonicError {
-    #[error("неверная BIP39-мнемоника: {0}")]
+    #[error("invalid BIP39 mnemonic: {0}")]
     Invalid(String),
-    #[error("ожидалось 12 или 24 слова (16/32 байт entropy), получено {0} байт")]
+    #[error("expected 12 or 24 words (16/32 bytes of entropy), got {0} bytes")]
     WrongLength(usize),
 }
 
@@ -79,7 +79,7 @@ pub fn entropy_to_phrase(entropy: &[u8]) -> String {
         entropy.len()
     );
     Mnemonic::from_entropy(entropy)
-        .expect("16/32-байт entropy всегда валиден для BIP39")
+        .expect("16/32-byte entropy is always valid for BIP39")
         .to_string()
 }
 
@@ -105,9 +105,9 @@ pub fn derive_seeds(entropy: &[u8]) -> ([u8; 32], [u8; 32]) {
     let mut sign_seed = [0u8; 32];
     let mut enc_seed = [0u8; 32];
     hk.expand(INFO_SIGN, &mut sign_seed)
-        .expect("32 < 255*HashLen — expand не падает");
+        .expect("32 < 255*HashLen — expand does not fail");
     hk.expand(INFO_ENC, &mut enc_seed)
-        .expect("32 < 255*HashLen — expand не падает");
+        .expect("32 < 255*HashLen — expand does not fail");
     (sign_seed, enc_seed)
 }
 

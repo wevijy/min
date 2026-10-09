@@ -37,20 +37,20 @@ fn main() {
                 aspects.push(args[i].clone());
             }
             other => {
-                eprintln!("неизвестный аргумент: {other}");
+                eprintln!("unknown argument: {other}");
                 std::process::exit(2);
             }
         }
         i += 1;
     }
-    let app = app.expect("--app обязателен");
+    let app = app.expect("--app is required");
 
     let priv_id = PrivateIdentity::generate();
     let pub_id = priv_id.public();
 
     let aspect_refs: Vec<&str> = aspects.iter().map(|s| s.as_str()).collect();
     let dest = Destination::single_input(&pub_id, &app, &aspect_refs)
-        .expect("app/aspects не должны содержать точку");
+        .expect("app/aspects must not contain a dot");
 
     let pub_bytes = pub_id.to_bytes();
     println!("pub_bytes_hex={}", hex::encode(pub_bytes));

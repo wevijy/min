@@ -358,16 +358,16 @@ pub enum GroupMetaTooLarge {
 
 #[derive(Debug, Error)]
 pub enum LxmfError {
-    #[error("wire-buffer слишком короткий: {got} байт (минимум {min})")]
+    #[error("wire buffer too short: {got} bytes (minimum {min})")]
     TooShort { got: usize, min: usize },
     #[error("msgpack decode error: {0}")]
     MsgpackDecode(String),
-    #[error("неожиданная структура payload: ожидался msgpack array из 4 элементов")]
+    #[error("unexpected payload structure: expected a msgpack array of 4 elements")]
     BadPayloadShape,
-    #[error("подпись невалидна")]
+    #[error("signature invalid")]
     BadSignature,
-    #[error("публичный ключ источника невалиден")]
+    #[error("source public key invalid")]
     BadSourceKey,
-    #[error("batch содержит слишком много сообщений: {0} > u32::MAX")]
+    #[error("batch contains too many messages: {0} > u32::MAX")]
     BatchTooLarge(usize),
 }

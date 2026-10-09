@@ -80,8 +80,8 @@ fn transient_id_is_full_sha256_and_stable() {
     let wire = build(&alice, make_dest(&bob.public()), 1.0, b"hi");
     let t1 = transient_id(&wire);
     let t2 = transient_id(&wire);
-    assert_eq!(t1, t2, "детерминирован");
-    assert_eq!(t1.len(), 32, "полный SHA-256, не truncated");
+    assert_eq!(t1, t2, "deterministic");
+    assert_eq!(t1.len(), 32, "full SHA-256, not truncated");
     // Sensitive to the content.
     let mut tampered = wire.clone();
     let n = tampered.len();
@@ -267,8 +267,8 @@ fn decode_reply_oversized_ignored_keeps_ttl() {
     rmp::encode::write_str(&mut f, "min:reply").unwrap();
     rmp::encode::write_str(&mut f, &huge).unwrap();
     let m = parse(&wire_with_fields(b"x", &f)).unwrap();
-    assert_eq!(m.ttl_secs, Some(7), "ttl извлечён несмотря на битый reply");
-    assert_eq!(m.reply_quote, None, "oversized reply отвергнут");
+    assert_eq!(m.ttl_secs, Some(7), "ttl extracted despite a broken reply");
+    assert_eq!(m.reply_quote, None, "oversized reply rejected");
 
     // reply next to a foreign inner key → reply is still extracted.
     let mut g = Vec::new();
@@ -298,9 +298,9 @@ fn build_read_receipt_roundtrip_and_signed() {
     let w = build_read_receipt(&alice, bob_dest, 1.0, cursor_ts);
     let m = parse(&w).unwrap();
     assert!(verify(&m, &alice.public(), &w).is_ok());
-    assert_eq!(m.read_to, Some(cursor_ts), "cursor дошёл");
-    assert!(m.content.is_empty(), "read-receipt без контента");
-    assert!(m.title.is_empty(), "read-receipt без title");
+    assert_eq!(m.read_to, Some(cursor_ts), "cursor reached the end");
+    assert!(m.content.is_empty(), "read-receipt without content");
+    assert!(m.title.is_empty(), "read-receipt without title");
     assert_eq!(m.ttl_secs, None);
     assert_eq!(m.reply_quote, None);
     assert!(m.image.is_none() && m.files.is_empty());
@@ -340,7 +340,7 @@ fn read_to_wrong_type_ignored_does_not_break_parse() {
     rmp::encode::write_str(&mut f, "not-a-float").unwrap();
     let m = parse(&wire_with_fields(b"x", &f)).unwrap();
     assert_eq!(m.ttl_secs, Some(7));
-    assert_eq!(m.read_to, None, "wrong-type read_to молча игнорируется");
+    assert_eq!(m.read_to, None, "wrong-type read_to is silently ignored");
 }
 
 #[test]
@@ -368,8 +368,8 @@ fn build_reaction_roundtrip_and_signed() {
     let w = build_reaction(&alice, bob_dest, 1.0, target_ts, "👍");
     let m = parse(&w).unwrap();
     assert!(verify(&m, &alice.public(), &w).is_ok());
-    let r = m.reaction.expect("reaction присутствует");
-    assert!((r.target_ts - target_ts).abs() < 1e-9, "ts матчится");
+    let r = m.reaction.expect("reaction is present");
+    assert!((r.target_ts - target_ts).abs() < 1e-9, "ts matches");
     assert_eq!(r.emoji, "👍");
     assert!(m.content.is_empty() && m.title.is_empty());
     // Does not touch the other fields.
@@ -386,12 +386,9 @@ fn build_reaction_unreact_preserves_empty_emoji() {
     let alice = PrivateIdentity::generate();
     let bob_dest = make_dest(&PrivateIdentity::generate().public());
     let w = build_reaction(&alice, bob_dest, 1.0, 42.5, "");
-    let r = parse(&w)
-        .unwrap()
-        .reaction
-        .expect("парные ключи отправлены");
+    let r = parse(&w).unwrap().reaction.expect("paired keys sent");
     assert_eq!(r.target_ts, 42.5);
-    assert_eq!(r.emoji, "", "пустая ⇒ unreact-семантика сохранена");
+    assert_eq!(r.emoji, "", "empty ⇒ unreact semantics preserved");
 }
 
 #[test]
@@ -416,7 +413,9 @@ fn reaction_decoded_alongside_other_min_fields_any_order() {
     assert_eq!(m.ttl_secs, Some(3));
     assert_eq!(m.reply_quote.as_deref(), Some("hi"));
     assert_eq!(m.read_to, Some(50.0));
-    let r = m.reaction.expect("react собран из пары в произв. порядке");
+    let r = m
+        .reaction
+        .expect("react assembled from the pair in arbitrary order");
     assert_eq!(r.target_ts, 100.25);
     assert_eq!(r.emoji, "❤️");
 }
@@ -438,11 +437,11 @@ fn reaction_atomic_pair_partial_keys_ignored() {
     let only_ts = mk("min:react_t", &|b| {
         rmp::encode::write_f64(b, 1.5).unwrap();
     });
-    assert!(parse(&only_ts).unwrap().reaction.is_none(), "ts без e");
+    assert!(parse(&only_ts).unwrap().reaction.is_none(), "ts without e");
     let only_e = mk("min:react_e", &|b| {
         rmp::encode::write_str(b, "👍").unwrap();
     });
-    assert!(parse(&only_e).unwrap().reaction.is_none(), "e без ts");
+    assert!(parse(&only_e).unwrap().reaction.is_none(), "e without ts");
 
     // wrong-type react_t (str instead of f64) — the pair is invalid.
     let mut f = Vec::new();
@@ -584,10 +583,7 @@ fn channel_id_invalid_input_to_encode_drops_silently() {
     let bad = "not-hex-at-all-1234567890123456"; // 32 chars but not hex
     let w = build_channel_post(&alice, bob_dest, 1.0, b"x", bad);
     let m = parse(&w).unwrap();
-    assert_eq!(
-        m.channel_id, None,
-        "невалидный hex отбрасывается encoder'ом"
-    );
+    assert_eq!(m.channel_id, None, "invalid hex is dropped by the encoder");
     // The wire does NOT contain min:channel (the field is absent entirely).
     assert!(!w.windows(11).any(|w| w == b"min:channel"));
 }
@@ -827,11 +823,11 @@ fn build_roster_join_roundtrip_and_signed() {
     let sig = [0x5Au8; ROSTER_JOIN_SIG_LEN];
     let w = build_roster_join(&alice, owner_dest, 1.0, &rid, &sig);
     let m = parse(&w).expect("parse join");
-    assert_eq!(m.roster_join_sig, Some(sig), "подпись доезжает целиком");
+    assert_eq!(m.roster_join_sig, Some(sig), "signature travels in full");
     assert_eq!(
         m.channel_id.as_deref(),
         Some(rid.as_str()),
-        "roster_id едет парным min:channel — на нём же держится скип inbox'а",
+        "roster_id travels as a paired min:channel — the inbox skip relies on it",
     );
     assert!(m.title.is_empty() && m.content.is_empty());
     // SEC-5 surface: the neighbouring roster fields are not written.
@@ -868,7 +864,7 @@ fn join_sig_without_channel_tag_is_not_written() {
     let w = build_roster_join(&alice, owner_dest, 1.0, "не-hex", &sig);
     assert!(
         !w.windows(13).any(|c| c == b"min:rost_join"),
-        "без валидного min:channel подпись на провод не идёт",
+        "without a valid min:channel the signature does not go on the wire",
     );
     let m = parse(&w).expect("parse");
     assert!(m.roster_join_sig.is_none());
@@ -892,13 +888,10 @@ fn join_sig_of_wrong_length_ignored() {
         let m = parse(&wire).expect("parse");
         assert!(
             m.roster_join_sig.is_none(),
-            "длина {len} принята, а должна быть отвергнута",
+            "length {len} accepted, but must be rejected",
         );
         // The paired channel label survives meanwhile — exactly the field is ignored.
-        assert!(
-            m.channel_id.is_some(),
-            "длина {len}: channel-метка потеряна"
-        );
+        assert!(m.channel_id.is_some(), "length {len}: channel tag lost");
     }
 }
 
@@ -910,8 +903,8 @@ fn build_kp_request_roundtrip_and_signed() {
     let bob_dest = [3u8; DESTINATION_LEN];
     let w = build_kp_request(&alice, bob_dest, 1.5);
     let m = parse(&w).expect("parse kp_req");
-    assert!(m.kp_request, "kp_request marker должен быть true");
-    assert!(m.kp_response.is_none(), "kp_response не выписан");
+    assert!(m.kp_request, "kp_request marker must be true");
+    assert!(m.kp_response.is_none(), "kp_response not written");
     assert!(m.title.is_empty() && m.content.is_empty());
     // SEC-5 surface: none of the ttl/reply/typing/etc. marks is set.
     assert_eq!(m.ttl_secs, None);
@@ -929,7 +922,7 @@ fn build_kp_response_roundtrip_and_signed() {
     let kp: Vec<u8> = (0..256u32).map(|i| (i ^ 0xA5) as u8).collect();
     let w = build_kp_response(&alice, bob_dest, 2.0, &kp);
     let m = parse(&w).expect("parse kp_resp");
-    assert!(!m.kp_request, "request marker не set");
+    assert!(!m.kp_request, "request marker not set");
     assert_eq!(m.kp_response.as_deref(), Some(kp.as_slice()));
     assert!(m.title.is_empty() && m.content.is_empty());
     verify(&m, &alice.public(), &w).expect("verify signature");
@@ -946,7 +939,7 @@ fn kp_response_oversize_dropped_at_encode() {
     let m = parse(&w).expect("parse");
     assert!(
         m.kp_response.is_none(),
-        "oversize KP не должен попадать в wire"
+        "oversize KP must not reach the wire"
     );
     // The wire does NOT contain the key — meta_count=0 ⇒ still a valid LXMF.
     assert!(!w.windows(11).any(|w| w == b"min:kp_resp"));
@@ -965,8 +958,8 @@ fn kp_response_oversize_dropped_at_decode() {
     let huge: Vec<u8> = vec![0u8; (MAX_KP_RESP_BYTES as usize) + 1];
     rmp::encode::write_bin(&mut f, &huge).unwrap();
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не должен падать на adversarial blob");
-    assert!(m.kp_response.is_none(), "receiver dropнул oversize KP");
+    let m = parse(&wire).expect("parse must not fail on adversarial blob");
+    assert!(m.kp_response.is_none(), "receiver dropped oversize KP");
 }
 
 #[test]
@@ -996,7 +989,7 @@ fn no_kp_keys_byte_identical_to_pre_f3() {
         assert!(
             !w.windows(10)
                 .any(|s| s == b"min:kp_req" || s == b"min:kp_res"),
-            "wire не должен содержать kp_* ключи"
+            "wire must not contain kp_* keys"
         );
     }
 }
@@ -1043,10 +1036,10 @@ fn avatar_over_the_cap_is_dropped_not_truncated() {
     let too_big = vec![7u8; MAX_AVATAR_BYTES + 1];
     let w = build_avatar(&alice, bob_dest, 1.0, &too_big);
     let m = parse(&w).expect("parse");
-    assert_eq!(m.avatar, None, "перебор потолка ⇒ поля нет");
+    assert_eq!(m.avatar, None, "ceiling exceeded ⇒ no field");
     assert!(
         !w.windows(10).any(|s| s == b"min:avatar"),
-        "и на провод такой аватар не выписывается"
+        "such an avatar is not written to the wire either"
     );
 }
 
@@ -1081,8 +1074,8 @@ fn policy_carries_both_flags_independently() {
         for nofwd in [true, false] {
             let w = build_screen_policy(&alice, bob_dest, 1.0, noss, nofwd);
             let m = parse(&w).expect("parse policy");
-            assert_eq!(m.noss, Some(noss), "screen-policy испорчена");
-            assert_eq!(m.nofwd, Some(nofwd), "forward-policy испорчена");
+            assert_eq!(m.noss, Some(noss), "screen-policy corrupted");
+            assert_eq!(m.nofwd, Some(nofwd), "forward-policy corrupted");
             assert!(m.title.is_empty() && m.content.is_empty());
             verify(&m, &alice.public(), &w).expect("verify signature");
         }
@@ -1104,11 +1097,11 @@ fn arm_before_policy_without_the_key_reads_as_not_asked() {
     let w = assemble_signed_wire(&alice, bob_dest, &payload);
     assert!(
         !w.windows(9).any(|s| s == b"min:nofwd"),
-        "рука «до» обязана быть без нового ключа — иначе она не «до»"
+        "the 'before' arm must have no new key — otherwise it is not 'before'"
     );
     let m = parse(&w).expect("parse old policy");
-    assert_eq!(m.noss, Some(true), "старый флаг читается как раньше");
-    assert_eq!(m.nofwd, None, "нового ключа не было ⇒ None");
+    assert_eq!(m.noss, Some(true), "old flag is read as before");
+    assert_eq!(m.nofwd, None, "no new key existed ⇒ None");
 }
 
 /// CONTROL: the new key does not appear in packets that do not carry it:
@@ -1124,7 +1117,7 @@ fn control_nofwd_key_absent_from_other_builders() {
     for w in [&plain, &typing, &ss] {
         assert!(
             !w.windows(9).any(|s| s == b"min:nofwd"),
-            "ключ политики не должен протекать в чужие пакеты"
+            "the policy key must not leak into foreign packets"
         );
         assert_eq!(parse(w).expect("parse").nofwd, None);
     }
@@ -1281,11 +1274,11 @@ fn welcome_oversize_is_refused_at_build() {
             len: (MAX_WELCOME_CARRIED_BYTES as usize) + 1,
             cap: MAX_WELCOME_CARRIED_BYTES,
         },
-        "отказ обязан называть и длину, и cap: без них отправителю нечего показать"
+        "refusal must name both the length and the cap: without them the sender has nothing to show"
     );
     // Exactly at the ceiling — passes: the boundary is named, not "somewhere there".
     build_mls_welcome(&alice, bob_dest, 1.0, &huge[..huge.len() - 1])
-        .expect("ровно на потолке сборщик обязан выписывать");
+        .expect("exactly at the ceiling the assembler must write");
 }
 
 #[test]
@@ -1299,7 +1292,7 @@ fn welcome_oversize_dropped_at_decode() {
     let huge: Vec<u8> = vec![0u8; (MAX_WELCOME_BYTES as usize) + 1];
     rmp::encode::write_bin(&mut f, &huge).unwrap();
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не должен падать");
+    let m = parse(&wire).expect("parse must not fail");
     assert!(m.mls_welcome.is_none());
 }
 
@@ -1325,7 +1318,7 @@ fn no_welcome_key_byte_identical_to_pre_f4() {
     for w in [&plain, &with_ttl, &kp_req, &kp_resp] {
         assert!(
             !w.windows(15).any(|s| s == b"min:mls_welcome"),
-            "wire НЕ должен содержать min:mls_welcome"
+            "wire must NOT contain min:mls_welcome"
         );
     }
 }
@@ -1384,7 +1377,7 @@ fn commit_oversize_is_refused_at_build() {
         },
     );
     build_mls_commit(&alice, bob_dest, 1.0, &huge[..huge.len() - 1])
-        .expect("ровно на потолке сборщик обязан выписывать");
+        .expect("exactly at the ceiling the assembler must write");
 }
 
 #[test]
@@ -1398,7 +1391,7 @@ fn commit_oversize_dropped_at_decode() {
     let huge: Vec<u8> = vec![0u8; (MAX_COMMIT_BYTES as usize) + 1];
     rmp::encode::write_bin(&mut f, &huge).unwrap();
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не должен падать");
+    let m = parse(&wire).expect("parse must not fail");
     assert!(m.mls_commit.is_none());
 }
 
@@ -1415,7 +1408,7 @@ fn no_commit_key_byte_identical_to_pre_f6() {
     for w in [&plain, &with_ttl, &kp_req, &welcome] {
         assert!(
             !w.windows(14).any(|s| s == b"min:mls_commit"),
-            "wire НЕ должен содержать min:mls_commit"
+            "wire must NOT contain min:mls_commit"
         );
     }
 }
@@ -1447,7 +1440,7 @@ fn build_mls_welcome_relay_roundtrip_and_signed() {
     assert!(m.title.is_empty() && m.content.is_empty());
     assert!(
         m.mls_welcome.is_none(),
-        "relay не должен populate mls_welcome"
+        "relay must not populate mls_welcome"
     );
     verify(&m, &alice.public(), &w).expect("verify signature");
 }
@@ -1505,11 +1498,11 @@ fn build_mls_welcome_golden_bytes() {
         0x59, 0x52, 0x31, 0x5D, 0x4F, 0x20, 0x4C, 0xED, 0x3B, 0x2F, 0x6B, 0x3E, 0x0D, 0xC5, 0x0B,
         0x87, 0xE7,
     ];
-    assert_eq!(wire.len(), GOLDEN_WIRE_LEN, "длина wire'а сменилась");
+    assert_eq!(wire.len(), GOLDEN_WIRE_LEN, "wire length changed");
     assert_eq!(
         Sha256::digest(&wire).as_slice(),
         &GOLDEN_WIRE_SHA256[..],
-        "байты welcome'а сменились — это wire-формат, пересчитай пин глазами"
+        "welcome bytes changed — this is the wire format, recheck the pin by eye"
     );
 
     // What exactly is pinned: one welcome and nothing else.
@@ -1565,11 +1558,11 @@ fn build_mls_add_burst_golden_bytes() {
         0x45, 0x6A, 0x4D, 0xF0, 0xB2, 0xD8, 0x23, 0x25, 0xD5, 0x7E, 0x4A, 0x3A, 0x18, 0x88, 0x40,
         0xA5, 0xDD,
     ];
-    assert_eq!(wire.len(), GOLDEN_WIRE_LEN, "длина wire'а сменилась");
+    assert_eq!(wire.len(), GOLDEN_WIRE_LEN, "wire length changed");
     assert_eq!(
         Sha256::digest(&wire).as_slice(),
         &GOLDEN_WIRE_SHA256[..],
-        "байты пакета залпа сменились — это wire-формат, пересчитай пин глазами"
+        "volley packet bytes changed — this is the wire format, recheck the pin by eye"
     );
 
     // What exactly is pinned: two fields in one message and nothing else.
@@ -1581,7 +1574,7 @@ fn build_mls_add_burst_golden_bytes() {
     assert_eq!(relay.group_id, group_id);
     assert!(
         m.mls_welcome.is_none(),
-        "Welcome едет ВНУТРИ relay-тройки — второй копии на проводе быть не должно"
+        "Welcome travels INSIDE the relay triple — there must be no second copy on the wire"
     );
     assert!(m.title.is_empty() && m.content.is_empty());
     verify(&m, &owner().public(), &wire).expect("verify");
@@ -1591,11 +1584,11 @@ fn build_mls_add_burst_golden_bytes() {
     let pos = |k: &str| {
         wire.windows(k.len())
             .position(|w| w == k.as_bytes())
-            .unwrap_or_else(|| panic!("ключ {k} не найден на проводе"))
+            .unwrap_or_else(|| panic!("key {k} not found on the wire"))
     };
     assert!(
         pos(MIN_MLS_COMMIT_KEY) < pos(MIN_MLS_WELCOME_RELAY_KEY),
-        "min:mls_commit обязан идти перед min:mls_welcome_relay"
+        "min:mls_commit must go before min:mls_welcome_relay"
     );
 }
 
@@ -1634,7 +1627,7 @@ impl<'a> RawMsgpack<'a> {
             t @ 0x90..=0x9f => (t & 0x0f) as usize,
             0xdc => self.be(2),
             0xdd => self.be(4),
-            t => panic!("ожидался array, встретился тег {t:#04x}"),
+            t => panic!("expected array, found tag {t:#04x}"),
         }
     }
 
@@ -1643,7 +1636,7 @@ impl<'a> RawMsgpack<'a> {
             t @ 0x80..=0x8f => (t & 0x0f) as usize,
             0xde => self.be(2),
             0xdf => self.be(4),
-            t => panic!("ожидался map, встретился тег {t:#04x}"),
+            t => panic!("expected map, found tag {t:#04x}"),
         }
     }
 
@@ -1653,7 +1646,7 @@ impl<'a> RawMsgpack<'a> {
             0xd9 => self.be(1),
             0xda => self.be(2),
             0xdb => self.be(4),
-            t => panic!("ожидался str, встретился тег {t:#04x}"),
+            t => panic!("expected str, found tag {t:#04x}"),
         };
         let s = String::from_utf8(self.b[self.i..self.i + n].to_vec()).expect("utf-8");
         self.i += n;
@@ -1665,7 +1658,7 @@ impl<'a> RawMsgpack<'a> {
             0xc4 => self.be(1),
             0xc5 => self.be(2),
             0xc6 => self.be(4),
-            t => panic!("ожидался bin, встретился тег {t:#04x}"),
+            t => panic!("expected bin, found tag {t:#04x}"),
         };
         let s = &self.b[self.i..self.i + n];
         self.i += n;
@@ -1679,7 +1672,7 @@ impl<'a> RawMsgpack<'a> {
             0xcd => self.be(2) as u64,
             0xce => self.be(4) as u64,
             0xcf => self.be(8) as u64,
-            t => panic!("ожидался uint, встретился тег {t:#04x}"),
+            t => panic!("expected uint, found tag {t:#04x}"),
         }
     }
 
@@ -1726,7 +1719,7 @@ impl<'a> RawMsgpack<'a> {
                     self.skip();
                 }
             }
-            t => panic!("skip: неподдержанный тег {t:#04x}"),
+            t => panic!("skip: unsupported tag {t:#04x}"),
         }
     }
 }
@@ -1770,15 +1763,19 @@ fn add_burst_wire_shape_read_independently() {
     r.skip(); // content
 
     // fields: the single key 0xFD, the value is a meta map.
-    assert_eq!(r.map_len(), 1, "у залпа нет ни вложений, ни картинки");
-    assert_eq!(r.uint(), 0xFD, "field-id пользовательской меты");
+    assert_eq!(
+        r.map_len(),
+        1,
+        "volley has neither attachments nor an image"
+    );
+    assert_eq!(r.uint(), 0xFD, "field-id of user meta");
 
     // Two keys and their order — the same red line pinned by the bytes above,
     // but read from the structure, not by a substring search over the wire.
-    assert_eq!(r.map_len(), 2, "ровно два поля и ничего больше");
+    assert_eq!(r.map_len(), 2, "exactly two fields and nothing else");
 
     assert_eq!(r.str(), MIN_MLS_COMMIT_KEY);
-    assert_eq!(r.bin(), commit.as_slice(), "commit едет одним bin");
+    assert_eq!(r.bin(), commit.as_slice(), "commit travels as one bin");
 
     assert_eq!(r.str(), MIN_MLS_WELCOME_RELAY_KEY);
     assert_eq!(
@@ -1798,7 +1795,7 @@ fn add_burst_wire_shape_read_independently() {
     assert_eq!(
         r.i,
         wire.len(),
-        "после меты на проводе не осталось ни байта"
+        "not a single byte left on the wire after meta"
     );
 }
 
@@ -1836,7 +1833,7 @@ fn delivery_ack_wrong_length_ignored() {
         rmp::encode::write_bin(&mut buf, &vec![0xEEu8; bad]).unwrap();
         assert!(
             parse_delivery_ack_slice(&buf).is_none(),
-            "длина {bad} должна отвергаться",
+            "length {bad} must be rejected",
         );
     }
     // Exactly 16 — accepted (a control, so that the test is not always None).
@@ -1932,7 +1929,7 @@ fn between_the_two_caps_only_the_carried_parse_sees_the_field() {
     let welcome_wire = build_mls_welcome(&alice, bob_dest, 1.0, &w).expect("under carried cap");
     assert!(
         parse(&welcome_wire).expect("parse").mls_welcome.is_none(),
-        "одиночный пакет обязан остаться при своём потолке"
+        "single packet must stay at its own ceiling"
     );
     assert_eq!(
         parse_carried(&welcome_wire)
@@ -1940,7 +1937,7 @@ fn between_the_two_caps_only_the_carried_parse_sees_the_field() {
             .mls_welcome
             .as_deref(),
         Some(w.as_slice()),
-        "носитель обязан отдать Welcome байт-в-байт"
+        "the carrier must hand over the Welcome byte-for-byte"
     );
 
     let commit_wire = build_mls_commit(&alice, bob_dest, 1.0, &c).expect("under carried cap");
@@ -1989,7 +1986,7 @@ fn between_the_two_caps_only_the_carried_parse_sees_the_field() {
     rmp::encode::write_bin(&mut f, &past).unwrap();
     let wire = wire_with_fields(b"", &f);
     assert!(parse_carried(&wire)
-        .expect("parse не падает")
+        .expect("parse does not fail")
         .mls_welcome
         .is_none());
 }
@@ -2008,7 +2005,7 @@ fn relay_oversize_welcome_dropped_at_decode() {
     rmp::encode::write_bin(&mut f, &huge).unwrap();
     rmp::encode::write_bin(&mut f, b"gid").unwrap();
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не падает");
+    let m = parse(&wire).expect("parse does not fail");
     assert!(m.welcome_relay.is_none());
 }
 
@@ -2058,7 +2055,7 @@ fn no_relay_key_byte_identical_to_pre_s4() {
     for w in [&plain, &with_ttl, &welcome, &commit] {
         assert!(
             !w.windows(20).any(|s| s == b"min:mls_welcome_relay"),
-            "wire НЕ должен содержать min:mls_welcome_relay"
+            "wire must NOT contain min:mls_welcome_relay"
         );
     }
 }
@@ -2107,7 +2104,7 @@ fn mls_left_oversize_dropped_at_decode() {
     let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
     rmp::encode::write_bin(&mut f, &huge).unwrap();
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не падает");
+    let m = parse(&wire).expect("parse does not fail");
     assert!(m.mls_left.is_none());
 }
 
@@ -2124,7 +2121,7 @@ fn no_mls_left_key_byte_identical_to_pre_f8() {
     for w in [&plain, &with_ttl, &welcome, &commit] {
         assert!(
             !w.windows(13).any(|s| s == b"min:mls_left"),
-            "wire НЕ должен содержать min:mls_left"
+            "wire must NOT contain min:mls_left"
         );
     }
 }
@@ -2141,7 +2138,7 @@ fn build_mls_kicked_roundtrip_and_signed() {
     assert_eq!(m.mls_kicked.as_deref(), Some(gid.as_slice()));
     assert!(
         m.mls_left.is_none(),
-        "kicked НЕ должен спутаться с left на decode"
+        "kicked must not be confused with left on decode"
     );
     verify(&m, &alice.public(), &w).expect("signature verifies");
 }
@@ -2177,7 +2174,7 @@ fn mls_kicked_oversize_dropped_at_decode() {
     let huge: Vec<u8> = vec![0u8; (MAX_GROUP_ID_BYTES as usize) + 1];
     rmp::encode::write_bin(&mut f, &huge).unwrap();
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не падает");
+    let m = parse(&wire).expect("parse does not fail");
     assert!(m.mls_kicked.is_none());
 }
 
@@ -2194,7 +2191,7 @@ fn no_mls_kicked_key_byte_identical_to_pre_f9() {
     for w in [&plain, &with_ttl, &welcome, &left] {
         assert!(
             !w.windows(15).any(|s| s == b"min:mls_kicked"),
-            "wire НЕ должен содержать min:mls_kicked"
+            "wire must NOT contain min:mls_kicked"
         );
     }
 }
@@ -2267,7 +2264,7 @@ fn member_block_golden_bytes() {
     expected.push(0xC3); // msgpack bool true, NOT str/uint
     assert!(
         w.windows(expected.len()).any(|s| s == expected.as_slice()),
-        "golden byte-exact member_block-фрагмент не найден в wire"
+        "golden byte-exact member_block fragment not found in wire"
     );
 }
 
@@ -2322,7 +2319,7 @@ fn member_block_oversize_gid_dropped_at_decode() {
     rmp::encode::write_bin(&mut f, &[1u8; DESTINATION_LEN]).unwrap();
     rmp::encode::write_bool(&mut f, true).unwrap();
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не падает");
+    let m = parse(&wire).expect("parse does not fail");
     assert!(m.member_block.is_none());
 }
 
@@ -2339,7 +2336,7 @@ fn member_block_non_bool_dropped_at_decode() {
     rmp::encode::write_bin(&mut f, &[1u8; DESTINATION_LEN]).unwrap();
     rmp::encode::write_uint(&mut f, 1).unwrap(); // NOT bool
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не падает");
+    let m = parse(&wire).expect("parse does not fail");
     assert!(m.member_block.is_none(), "non-bool blocked → None");
 }
 
@@ -2354,7 +2351,7 @@ fn no_member_block_key_byte_identical() {
     for w in [&plain, &kicked] {
         assert!(
             !w.windows(16).any(|s| s == b"min:member_block"),
-            "wire НЕ должен содержать min:member_block"
+            "wire must NOT contain min:member_block"
         );
     }
 }
@@ -2396,7 +2393,7 @@ fn qr_invite_wrong_length_dropped_at_decode() {
     let too_long: Vec<u8> = vec![0u8; QR_INVITE_TOKEN_LEN + 1];
     rmp::encode::write_bin(&mut f, &too_long).unwrap();
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не падает");
+    let m = parse(&wire).expect("parse does not fail");
     assert!(m.qr_invite_token.is_none());
 }
 
@@ -2410,7 +2407,7 @@ fn no_qr_invite_key_byte_identical_to_pre_f10() {
     for w in [&plain, &welcome, &kicked] {
         assert!(
             !w.windows(13).any(|s| s == b"min:qr_invite"),
-            "wire НЕ должен содержать min:qr_invite"
+            "wire must NOT contain min:qr_invite"
         );
     }
 }
@@ -2487,21 +2484,20 @@ fn every_min_key_is_both_written_and_read() {
 
     assert!(
         declared.len() >= 32,
-        "ключей найдено {} — регекс перестал их видеть, гейт ослеп",
+        "keys found {} — the regex stopped seeing them, the gate is blind",
         declared.len()
     );
 
     let not_written: Vec<_> = declared.difference(&written).collect();
     assert!(
         not_written.is_empty(),
-        "ключи объявлены, но не выписываются в encode: {not_written:?}"
+        "keys declared but not written in encode: {not_written:?}"
     );
 
     let not_read: Vec<_> = declared.difference(&read).collect();
     assert!(
         not_read.is_empty(),
-        "ключи объявлены, но не читаются в decode — молчаливая потеря поля \
-         на приёме: {not_read:?}"
+        "keys declared but not read in decode — silent field loss on receive: {not_read:?}"
     );
 }
 
@@ -2531,15 +2527,15 @@ fn oversize_attachment_loss_is_expressible_not_silent() {
             None,
             &[("f.bin".to_string(), vec![7u8; n])],
         );
-        let m = parse(&wire).expect("разбор успешен в обоих случаях");
-        assert_eq!(m.files.len(), expect_files, "вложение {n} Б: files");
+        let m = parse(&wire).expect("parse succeeded in both cases");
+        assert_eq!(m.files.len(), expect_files, "attachment {n} B: files");
         assert_eq!(
             m.attachments_dropped, expect_dropped,
-            "вложение {n} Б: dropped"
+            "attachment {n} B: dropped"
         );
         probed += 1;
     }
-    assert_eq!(probed, 2, "справка об исполнении: сняты обе точки");
+    assert_eq!(probed, 2, "execution note: both points removed");
 }
 
 /// A second site of the same class: the picture (`fields[0x06]`) past the cap also went to
@@ -2565,15 +2561,15 @@ fn oversize_image_loss_is_expressible_not_silent() {
             Some(("image/webp", &blob)),
             &[],
         );
-        let m = parse(&wire).expect("разбор успешен в обоих случаях");
-        assert_eq!(m.image.is_some(), expect_some, "картинка {n} Б: image");
+        let m = parse(&wire).expect("parse succeeded in both cases");
+        assert_eq!(m.image.is_some(), expect_some, "picture {n} B: image");
         assert_eq!(
             m.attachments_dropped, expect_dropped,
-            "картинка {n} Б: dropped"
+            "picture {n} B: dropped"
         );
         probed += 1;
     }
-    assert_eq!(probed, 2, "справка об исполнении: сняты обе точки");
+    assert_eq!(probed, 2, "execution note: both points removed");
 }
 
 /// No loss — the counter is zero. Without this arm `attachments_dropped` could be
@@ -2632,8 +2628,8 @@ fn dropped_counts_announced_but_undelivered_entries() {
         ],
     );
     let m = parse(&wire).unwrap();
-    assert_eq!(m.files.len(), 1, "доехал только первый");
-    assert_eq!(m.attachments_dropped, 2, "объявлено 3, отдан 1");
+    assert_eq!(m.files.len(), 1, "only the first arrived");
+    assert_eq!(m.attachments_dropped, 2, "declared 3, delivered 1");
 }
 
 // ───────────────────── META-PADDING-POLICY ─────────────────────
@@ -2683,25 +2679,22 @@ fn padding_hits_the_bucket_on_total_wire_length() {
             assert_eq!(
                 wire.len() % bucket,
                 0,
-                "content={n} bucket={bucket}: итоговая длина {} не кратна бакету",
+                "content={n} bucket={bucket}: final length {} is not a multiple of the bucket",
                 wire.len()
             );
             match pad_marker(&wire) {
                 Some(0xc4) => bin8 += 1,
                 Some(0xc5) => bin16 += 1,
-                Some(m) => panic!("неожиданный маркер набивки {m:#x} при content={n}"),
+                Some(m) => panic!("unexpected padding marker {m:#x} for content={n}"),
                 None => {}
             }
             probed += 1;
         }
     }
-    assert_eq!(
-        probed, 2400,
-        "справка об исполнении: сцена прогнана целиком"
-    );
+    assert_eq!(probed, 2400, "execution note: scene ran in full");
     assert!(
         bin8 > 0 && bin16 > 0,
-        "сцена не пересекла границу префикса: bin8={bin8} bin16={bin16}"
+        "scene did not cross the prefix boundary: bin8={bin8} bin16={bin16}"
     );
 }
 
@@ -2738,7 +2731,7 @@ fn padding_disabled_is_byte_identical() {
     assert_eq!(
         pad_marker(&bare),
         None,
-        "ключа набивки в небитом кадре быть не должно"
+        "a padding key must not be present in an unpadded frame"
     );
 }
 
@@ -2798,7 +2791,7 @@ fn padding_crosses_the_bin32_boundary() {
     assert_eq!(
         pad_marker(&wire),
         Some(0xc6),
-        "набивка > 65535 обязана быть bin32"
+        "padding > 65535 must be bin32"
     );
     parse(&wire).unwrap();
 }
@@ -2833,7 +2826,7 @@ fn group_meta_frag_oversize_chunk_dropped_at_encode() {
     let m = parse(&wire).expect("parse");
     assert!(
         m.group_meta_frag.is_none(),
-        "oversize чанк не должен попасть на wire"
+        "oversize chunk must not reach the wire"
     );
     assert!(!wire.windows(20).any(|s| s == b"min:group_meta_frag"));
 }
@@ -2853,7 +2846,7 @@ fn group_meta_frag_index_ge_total_dropped_at_decode() {
     rmp::encode::write_uint(&mut f, 2).unwrap(); // total (index >= total)
     rmp::encode::write_bin(&mut f, b"chunk").unwrap();
     let wire = wire_with_fields(b"", &f);
-    let m = parse(&wire).expect("parse не должен падать");
+    let m = parse(&wire).expect("parse must not fail");
     assert!(m.group_meta_frag.is_none());
 }
 
@@ -2935,7 +2928,7 @@ fn no_group_meta_frag_key_byte_identical_to_pre_fragmentation() {
     for w in [&plain, &welcome, &commit] {
         assert!(
             !w.windows(20).any(|s| s == b"min:group_meta_frag"),
-            "wire НЕ должен содержать min:group_meta_frag"
+            "wire must NOT contain min:group_meta_frag"
         );
     }
 }

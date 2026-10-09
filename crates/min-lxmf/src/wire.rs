@@ -26,7 +26,7 @@ use crate::*;
 /// are always valid.
 pub(crate) fn lxmf_source_hash(source_pub: &PublicIdentity) -> [u8; DESTINATION_LEN] {
     Destination::single_input(source_pub, "lxmf", &["delivery"])
-        .expect("lxmf/delivery — валидные aspect-имена")
+        .expect("lxmf/delivery — valid aspect names")
         .hash
 }
 

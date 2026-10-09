@@ -168,30 +168,30 @@ pub fn join_core_public(
 
 #[derive(Debug, Error)]
 pub enum IdentityError {
-    #[error("неверная длина публичного ключа: ожидалось {expected}, получено {got}")]
+    #[error("invalid public key length: expected {expected}, got {got}")]
     InvalidKeyLength { expected: usize, got: usize },
     /// ANNOUNCE-A2: the persist representation allows exactly two lengths —
     /// [`CORE_PUBLIC_LEN`] (PQ key not yet received) and [`HYBRID_PUBLIC_LEN`].
     /// A separate variant is needed so that the message does not lie about the single
     /// "expected".
-    #[error("неверная длина persist-identity: ожидалось {CORE_PUBLIC_LEN} (core-only) либо {HYBRID_PUBLIC_LEN} (hybrid), получено {got}")]
+    #[error("invalid persist-identity length: expected {CORE_PUBLIC_LEN} (core-only) or {HYBRID_PUBLIC_LEN} (hybrid), got {got}")]
     InvalidStoredLength { got: usize },
-    #[error("неверный Ed25519 ключ: {0}")]
+    #[error("invalid Ed25519 key: {0}")]
     InvalidEd25519(#[from] ed25519_dalek::SignatureError),
     /// `X25519-LOW-ORDER-UNCHECKED`: the X25519 half of the key is small-order ⇒
     /// a DH with it gives a zero "shared secret" that any
     /// observer can compute. It is rejected at parse time, so further down the stack
     /// a degenerate recipient cannot exist — see
     /// [`x25519_pub_is_degenerate`].
-    #[error("X25519-половина публичного ключа вырождена (малый порядок)")]
+    #[error("X25519 half of the public key is degenerate (small order)")]
     DegenerateX25519,
 }
 
 #[derive(Debug, Error)]
 pub enum DestinationError {
-    #[error("app_name не может содержать точку: {0:?}")]
+    #[error("app_name must not contain a dot: {0:?}")]
     DotInAppName(String),
-    #[error("aspect не может содержать точку: {0:?}")]
+    #[error("aspect must not contain a dot: {0:?}")]
     DotInAspect(String),
 }
 
@@ -316,7 +316,7 @@ impl PrivateIdentity {
     pub fn public_hybrid_bytes(&self) -> Vec<u8> {
         self.public()
             .hybrid_bytes()
-            .expect("своя identity всегда несёт ML-DSA pub")
+            .expect("own identity always carries the ML-DSA pub")
     }
 
     /// Sign an arbitrary message with the Ed25519 key.
@@ -350,7 +350,7 @@ impl PrivateIdentity {
         let mut seed = Zeroizing::new([0u8; 32]);
         Hkdf::<Sha256>::new(None, &sign_seed[..])
             .expand(info, &mut seed[..])
-            .expect("HKDF expand 32B всегда успешен");
+            .expect("HKDF expand 32B always succeeds");
         seed
     }
 
@@ -361,7 +361,7 @@ impl PrivateIdentity {
     /// the operation); the ml-dsa `zeroize` feature gives zero-on-drop for the seed.
     fn mldsa_signing_key(&self) -> ml_dsa::SigningKey<ml_dsa::MlDsa65> {
         let seed = self.derive_seed32(MLDSA_SEED_INFO);
-        let xi = ml_dsa::Seed::try_from(&seed[..]).expect("seed ровно 32 байта");
+        let xi = ml_dsa::Seed::try_from(&seed[..]).expect("seed must be exactly 32 bytes");
         ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&xi)
     }
 
@@ -389,7 +389,7 @@ impl PrivateIdentity {
             .mldsa_signing_key()
             .expanded_key()
             .sign_deterministic(message, &[])
-            .expect("ML-DSA sign_deterministic с пустым ctx не падает");
+            .expect("ML-DSA sign_deterministic with empty ctx does not fail");
         let enc = sig.encode();
         let mut out = [0u8; ML_DSA_65_SIG_LEN];
         out.copy_from_slice(&enc[..]);
@@ -858,7 +858,11 @@ mod tests {
         let core = pub_id.to_bytes();
         let spoofed =
             PublicIdentity::from_core_and_mldsa(&core, &other_mldsa).expect("spoof bound");
-        assert_ne!(spoofed.hash(), pub_id.hash(), "подмена ML-DSA меняет адрес");
+        assert_ne!(
+            spoofed.hash(),
+            pub_id.hash(),
+            "substituting ML-DSA changes the address"
+        );
     }
 
     /// ANNOUNCE-A2: the persist representation is read by both widths, and
@@ -960,7 +964,7 @@ mod tests {
         let pub_id = PrivateIdentity::generate().public();
         let single = Destination::single_input(&pub_id, "min", &["channel"]).unwrap();
         let group = Destination::group_input(&pub_id, "min", &["channel"]).unwrap();
-        assert_eq!(group.hash, single.hash, "GROUP-адрес обязан == SINGLE");
+        assert_eq!(group.hash, single.hash, "GROUP address must == SINGLE");
         assert_eq!(group.identity_hash, single.identity_hash);
         assert_eq!(group.name_hash, single.name_hash);
         assert_eq!(group.destination_type(), DestinationType::Group);
@@ -1046,7 +1050,7 @@ mod tests {
         assert_eq!(
             pk,
             id_same.mldsa_public_bytes(),
-            "тот же seed ⇒ тот же ML-DSA pubkey"
+            "same seed ⇒ same ML-DSA pubkey"
         );
         let msg = b"announce signed bytes";
         let sig = id.mldsa_sign(msg);
@@ -1066,7 +1070,7 @@ mod tests {
         assert!(!mldsa_verify(&pk, b"hello pq w0rld", &sig), "tamper msg");
         assert!(
             !mldsa_verify(&other.mldsa_public_bytes(), msg, &sig),
-            "чужой ключ"
+            "foreign key"
         );
         sig[10] ^= 0xFF;
         assert!(!mldsa_verify(&pk, msg, &sig), "tamper sig");
@@ -1085,19 +1089,19 @@ mod tests {
         assert_eq!(
             *seed,
             *id_same.mlkem_derivation_seed(),
-            "тот же identity ⇒ тот же ML-KEM seed"
+            "same identity ⇒ same ML-KEM seed"
         );
         assert_ne!(
             *seed,
             *other.mlkem_derivation_seed(),
-            "разные identity ⇒ разные seed"
+            "different identities ⇒ different seeds"
         );
         // Domain separation: ML-KEM seed ≠ HKDF(sign_seed, MLDSA_SEED_INFO).
         let mut mldsa_seed = Zeroizing::new([0u8; 32]);
         Hkdf::<Sha256>::new(None, &id.sign_key_bytes()[..])
             .expand(MLDSA_SEED_INFO, &mut mldsa_seed[..])
             .unwrap();
-        assert_ne!(*seed, *mldsa_seed, "ML-KEM домен ≠ ML-DSA домен");
+        assert_ne!(*seed, *mldsa_seed, "ML-KEM domain ≠ ML-DSA domain");
     }
 
     // ── `X25519-LOW-ORDER-UNCHECKED` ────────────────────────────────────────
@@ -1128,7 +1132,7 @@ mod tests {
             match c {
                 b'0'..=b'9' => c - b'0',
                 b'a'..=b'f' => c - b'a' + 10,
-                _ => panic!("не hex"),
+                _ => panic!("not hex"),
             }
         }
         let mut out = [0u8; 32];
@@ -1151,13 +1155,13 @@ mod tests {
             assert_eq!(
                 a.diffie_hellman(&point),
                 [0u8; 32],
-                "малопорядковая точка обязана дать нулевой secret"
+                "small-order point must yield a zero secret"
             );
             assert_eq!(a.diffie_hellman(&point), b.diffie_hellman(&point));
             assert!(x25519_pub_is_degenerate(&point));
             checked += 1;
         }
-        assert_eq!(checked, LOW_ORDER_POINTS.len(), "рассмотрено точек");
+        assert_eq!(checked, LOW_ORDER_POINTS.len(), "points examined");
     }
 
     #[test]
@@ -1184,10 +1188,10 @@ mod tests {
             raw[..32].copy_from_slice(&point);
             match PublicIdentity::from_bytes(&raw) {
                 Err(IdentityError::DegenerateX25519) => rejected += 1,
-                other => panic!("ожидался DegenerateX25519, получено {other:?}"),
+                other => panic!("expected DegenerateX25519, got {other:?}"),
             }
         }
-        assert_eq!(rejected, LOW_ORDER_POINTS.len(), "отвергнуто точек");
+        assert_eq!(rejected, LOW_ORDER_POINTS.len(), "points rejected");
         // Control: honest bytes of the same shape are accepted.
         assert!(PublicIdentity::from_bytes(&good.to_bytes()).is_ok());
     }
@@ -1197,7 +1201,7 @@ mod tests {
         // `from_hybrid_bytes` / `from_stored_bytes` go through `from_bytes`,
         // and the check must be one for all three entry points.
         let good = PrivateIdentity::generate().public();
-        let hybrid = good.hybrid_bytes().expect("своя identity — hybrid");
+        let hybrid = good.hybrid_bytes().expect("own identity — hybrid");
         let mut bad = hybrid.clone();
         bad[..32].copy_from_slice(&LOW_ORDER_POINTS[2]);
         assert!(matches!(

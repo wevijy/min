@@ -45,7 +45,7 @@ fn hit_is_visible_in_its_own_chat_and_only_there() {
             .unwrap()
             .len(),
         1,
-        "глобально совпадение есть — иначе тест ниже ничего не различает"
+        "a global match exists — otherwise the test below distinguishes nothing"
     );
     let mine = api
         .search_messages_in_chat("alice".to_string(), me.clone(), "домофон".to_string(), 10)

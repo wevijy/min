@@ -233,7 +233,7 @@ fn ble_binding_known_peer_with_swapped_keypair_is_rejected() {
     assert_eq!(
         verdict,
         BleIdentityBinding::Mismatch,
-        "чужая пара под известным адресом обязана быть отвергнута"
+        "a foreign pair under a known address must be rejected"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -252,7 +252,7 @@ fn ble_binding_known_peer_with_own_keys_verifies() {
     assert_eq!(
         verdict,
         BleIdentityBinding::Verified,
-        "своя пара под своим адресом обязана проходить"
+        "own pair under own address must pass"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -272,7 +272,7 @@ fn ble_binding_stranger_is_unknown_peer_and_never_verified() {
     assert_ne!(
         verdict,
         BleIdentityBinding::Verified,
-        "«сверять не с чем» не имеет права схлопываться в «проверено»"
+        "'nothing to compare against' must not collapse into 'verified'"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -292,7 +292,7 @@ fn ble_binding_core_only_peer_is_unknown_not_verified() {
     assert_eq!(
         verdict,
         BleIdentityBinding::UnknownPeer,
-        "core-only запись PQ-ключа не даёт — проверять нечем"
+        "core-only PQ-key record gives nothing — nothing to check against"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -315,7 +315,7 @@ fn old_kotlin_formula_can_never_match_an_address() {
     assert_ne!(
         &unbound[..ADDRESS_LEN],
         &peer_hash[..],
-        "SHA256(x‖ed) выглядит адресом, но им не является (класс A1)"
+        "SHA256(x‖ed) looks like an address, but is not one (class A1)"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -352,16 +352,12 @@ fn ble_ephemeral_sign_mints_a_distinct_keypair_per_call() {
         ed_pubs.insert(signed.ed_pub);
         sigs.insert(signed.sig);
     }
-    assert_eq!(calls, N, "справка об исполнении: вызовов ровно N");
-    assert_eq!(
-        ed_pubs.len(),
-        N,
-        "N вызовов дают N различных эфемерных ed_pub"
-    );
+    assert_eq!(calls, N, "execution note: calls exactly N");
+    assert_eq!(ed_pubs.len(), N, "N calls give N distinct ephemeral ed_pub");
     assert_eq!(
         sigs.len(),
         N,
-        "разные пары дают разные подписи над тем же nonce"
+        "different pairs give different signatures over the same nonce"
     );
 }
 

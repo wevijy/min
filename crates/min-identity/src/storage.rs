@@ -31,9 +31,9 @@ const IDENTITY_DIR_MODE: u32 = 0o700;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
-    #[error("файл уже существует: {0} (используйте --force для перезаписи)")]
+    #[error("file already exists: {0} (use --force to overwrite)")]
     Exists(String),
-    #[error("неверный размер файла identity: ожидалось {expected} байт, получено {got}")]
+    #[error("invalid identity file size: expected {expected} bytes, got {got}")]
     InvalidSize { expected: usize, got: usize },
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
@@ -126,7 +126,7 @@ mod tests {
         let path = tempfile();
         save_identity(&path, &id, false).unwrap();
         let mode = fs::metadata(&path).unwrap().mode() & 0o777;
-        assert_eq!(mode, 0o600, "ожидался mode 0o600, получено 0o{:o}", mode);
+        assert_eq!(mode, 0o600, "expected mode 0o600, got 0o{:o}", mode);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(path.parent().unwrap());
     }

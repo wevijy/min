@@ -41,7 +41,7 @@ fn saved_chat_hash_is_my_own_delivery_address() {
     assert_eq!(saved, info.destination_hash_hex);
     assert_ne!(
         saved, info.identity_hash_hex,
-        "именно dest доставки, а не хэш личности — иначе заметки уедут в чат, которого нет на экране"
+        "exactly the delivery dest, not the identity hash — otherwise notes would land in a chat that is not on screen"
     );
 }
 
@@ -59,13 +59,13 @@ fn note_survives_with_the_node_never_started() {
     let hist = api.history("alice".to_string(), 50).unwrap();
     assert_eq!(hist.len(), 1);
     let item = &hist[0];
-    assert_eq!(item.peer_hash_hex, me, "чат = мой собственный адрес");
-    assert!(item.mine, "заметка рисуется как своя, а не как входящая");
+    assert_eq!(item.peer_hash_hex, me, "chat = my own address");
+    assert!(item.mine, "note is drawn as my own, not as incoming");
     assert_eq!(item.text, "купить хлеб");
     assert_eq!(
         item.status,
         MsgStatus::Local,
-        "не Delivered: заметка никуда не ехала"
+        "not Delivered: the note went nowhere"
     );
     assert_eq!(item.send_id.as_deref(), Some(send_id.as_str()));
 }
@@ -97,7 +97,7 @@ fn delete_removes_the_note_and_refuses_a_foreign_id() {
     assert!(
         !api.saved_delete("alice".to_string(), "snd-не-заметка".to_string())
             .unwrap(),
-        "чужой send_id не удаляет ничего"
+        "a foreign send_id deletes nothing"
     );
     assert_eq!(api.history("alice".to_string(), 50).unwrap().len(), 2);
 
