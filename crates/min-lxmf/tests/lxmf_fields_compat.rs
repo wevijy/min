@@ -10,11 +10,11 @@
 //!
 //! Checks:
 //! 1. umsgpack-uint tripwire — `rmp::encode::write_uint` == umsgpack
-//! at all boundaries (de-risking narrow→wide before the payload test).
+//!    at all boundaries (de-risking narrow→wide before the payload test).
 //! 2. ENCODE byte-exact — the `build_with_ttl` payload == golden (incl.
-//! the `empty` regression: `None` ⇒ `{}` fixmap0, signed_part==wire).
+//!    the `empty` regression: `None` ⇒ `{}` fixmap0, signed_part==wire).
 //! 3. DECODE forward-compat — `parse` extracts the ttl tolerantly, including
-//! with a foreign standard field next to `0xFD` (it does NOT fail).
+//!    with a foreign standard field next to `0xFD` (it does NOT fail).
 
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::{build_with_attachments, build_with_fields, parse, DESTINATION_LEN, SIGNATURE_LEN};

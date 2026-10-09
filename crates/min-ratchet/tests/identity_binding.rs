@@ -4,10 +4,10 @@
 //!
 //! What we prove:
 //! 1. `Identity::from_min_identity` uses THE SAME Ed25519 that is in
-//! `PrivateIdentity`: `credential_pubkey()` matches
+//!    `PrivateIdentity`: `credential_pubkey()` matches
 //!    `PublicIdentity::sign_pub_bytes()`.
 //! 2. A round-trip between two such identities works (signatures from
-//! the reused keys are valid in the MLS handshake).
+//!    the reused keys are valid in the MLS handshake).
 //!
 //! Without this binding the handshake is MITM-able: the attacker replaces the KeyPackage
 //! with its own fresh Ed25519, the recipient has a "secure session" with the attacker, the lock

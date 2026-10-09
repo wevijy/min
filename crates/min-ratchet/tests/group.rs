@@ -3,11 +3,11 @@
 //!
 //! Goals:
 //! - prove that the MLS TreeKEM ratchet works with 3+ participants under
-//! sequential Add (Alice ⇒ +Bob ⇒ +Charlie), including the mandatory
-//! wiring of `apply_commit` to the existing members at each Add;
+//!   sequential Add (Alice ⇒ +Bob ⇒ +Charlie), including the mandatory
+//!   wiring of `apply_commit` to the existing members at each Add;
 //! - prove forward secrecy on Remove: after `remove_member_by_identity`
-//! the removed participant is NOT able to decrypt application messages
-//! of the following epochs (epoch rotate ⇒ no TreeKEM secret).
+//!   the removed participant is NOT able to decrypt application messages
+//!   of the following epochs (epoch rotate ⇒ no TreeKEM secret).
 //!
 //! Persistence (out-of-process reload) and group PQ-PSK (distributing the
 //! same hybrid secret to N>2: pairwise PQXDH vs distributed

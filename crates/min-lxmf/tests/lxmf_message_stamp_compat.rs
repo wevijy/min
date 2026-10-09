@@ -19,9 +19,9 @@
 //! the byte semantics of the payload. The narrow→wide order:
 //! 1. `signed_payload` on a REAL LXMF payload == `msgpack.packb(p[:4])`;
 //! 2. on the same vectors the raw tail of the payload ≠ the signed bytes
-//! (otherwise test (1) would also pass on pre-fix code);
+//!    (otherwise test (1) would also pass on pre-fix code);
 //! 3. E2E in the Min format: a stamp element cut from the real LXMF wire,
-//! spliced into our own wire ⇒ `verify` must accept it.
+//!    spliced into our own wire ⇒ `verify` must accept it.
 
 use min_identity::PrivateIdentity;
 use min_lxmf::{build, parse, signed_payload, verify, LxmfError, DESTINATION_LEN, SIGNATURE_LEN};
