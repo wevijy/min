@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Cross-test полного LRPROOF-флоу Rust min-packet ↔ reference python-rns 1.2.5.
+"""Cross-test of the full LRPROOF flow, Rust min-packet ↔ reference python-rns 1.2.5.
 
-Принимает на stdin вывод `cargo run -p min-packet --example dump_link_proof`.
-Воспроизводит вычисление в Python независимо и сверяет:
-- link_id (truncated SHA-256 от hashable_part LR);
-- responder_x25519_pub (производный от seed);
+Reads on stdin the output of `cargo run -p min-packet --example dump_link_proof`.
+Recomputes the values in Python independently and checks:
+- link_id (truncated SHA-256 of hashable_part LR);
+- responder_x25519_pub (derived from the seed);
 - shared_x25519 (DH);
 - derived_key (HKDF-SHA256, salt=link_id, info=b"");
 - signed_data layout;
 - ed25519 verify(signature, signed_data, responder identity sig pub);
 - lp_bytes (wire-format).
 
-Запуск:
+Run:
     PYTHON_RNS_VENV/bin/python verify_link_proof.py < dump.txt
 """
 
@@ -65,7 +65,7 @@ def main() -> int:
     if rns_link_id != rust_link_id:
         fails.append(f"link_id: rust={rust_link_id.hex()} rns={rns_link_id.hex()}")
 
-    # === 2. derived_key (HKDF) — проверяем напрямую через RNS hkdf ===
+    # === 2. derived_key (HKDF) — checked directly via RNS hkdf ===
     rns_derived = rns_hkdf(
         length=64,
         derive_from=rust_shared,

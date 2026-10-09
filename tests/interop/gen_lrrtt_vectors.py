@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""LRRTT payload golden-vector generator — авторитетный ground-truth из
-РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг C2/S3 slice S3a (Link RTT-measurement
+"""LRRTT payload golden-vector generator — the authoritative ground truth from
+REAL python-rns 1.2.5. RNS-Step C2/S3 slice S3a (Link RTT-measurement
 wire-payload).
 
-Источник байт-в-байт: `RNS/Link.py:440-442` —
+Byte-for-byte source: `RNS/Link.py:440-442` —
     `rtt_data = umsgpack.packb(self.rtt)`
     `rtt_packet = RNS.Packet(self, rtt_data, context=RNS.Packet.LRRTT)`
-т.е. payload LRRTT-пакета = `RNS.vendor.umsgpack.packb(<float rtt>)`
-(НЕ pip `msgpack` — именно вендоренный umsgpack, который зовёт Link).
-`RNS.Packet.LRRTT` фиксируется тем же скриптом (lock контекст-байта).
+i.e. the LRRTT packet payload = `RNS.vendor.umsgpack.packb(<float rtt>)`
+(NOT pip `msgpack` — specifically the vendored umsgpack that Link calls).
+`RNS.Packet.LRRTT` is pinned by the same script (it locks the context byte).
 
-Проверено: umsgpack.packb(float) = `0xcb` + 8B BE IEEE754 double
-(Python float ≡ C double всегда; никогда float32 0xca). Rust-сторона
-ОБЯЗАНА использовать явный `rmp::encode::write_f64` (не auto-shrink
-rmp_serde) — иначе рассинхрон. Это проектный wire red-line (урок SEC-2:
-self-consistent Rust-тестов мало; авторитет = реальный python-rns).
+Verified: umsgpack.packb(float) = `0xcb` + 8B BE IEEE754 double
+(Python float ≡ C double always; never float32 0xca). The Rust side
+MUST use an explicit `rmp::encode::write_f64` (not auto-shrink
+rmp_serde), otherwise they diverge. This is a project wire red-line (lesson SEC-2:
+self-consistent Rust tests are not enough; the authority is the real python-rns).
 
-Запуск: ~/.local/share/uv/tools/rns/bin/python \
+Run: ~/.local/share/uv/tools/rns/bin/python \
             tests/interop/gen_lrrtt_vectors.py > tests/interop/lrrtt_vectors.json
 """
 import json
@@ -33,8 +33,8 @@ def vec(rtt: float) -> dict:
 
 
 if __name__ == "__main__":
-    # Репрезентативные RTT (сек) + края: 0, субмиллисекунда, типичный
-    # mesh/Wi-Fi, доли секунды, секунды-уровень (LoRa/relay).
+    # Representative RTT values (s) + edges: 0, sub-millisecond, typical
+    # mesh/Wi-Fi, fractions of a second, seconds-level (LoRa/relay).
     rtts = [0.0, 1e-6, 0.001, 0.0428, 0.123, 0.5, 1.5, 2.5, 4.2]
     out = {
         "_source": "python-rns " + RNS.__version__ + " real installed source",

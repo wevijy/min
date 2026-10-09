@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Reference-client тест: full Reticulum клиент через RNS API подключается к rnsd,
-делает announce, шлёт encrypted packet к recipient'у. Сравнить с поведением `min send`.
+"""Reference-client test: a full Reticulum client via the RNS API connects to rnsd,
+makes an announce, sends an encrypted packet to the recipient. Compare with the behaviour of `min send`.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def main() -> int:
     print(f"sender config: {cfg}", file=sys.stderr)
 
     RNS.Reticulum(configdir=cfg, loglevel=6)
-    time.sleep(1.5)  # дать interface время подняться
+    time.sleep(1.5)  # give the interface time to come up
 
     # Sender identity.
     sender_id = RNS.Identity()
@@ -64,7 +64,7 @@ def main() -> int:
     sender_dest.announce(app_data=b"py-sender")
     time.sleep(2.0)
 
-    # Recipient identity (только public).
+    # Recipient identity (public only).
     recipient_pub_bytes = bytes.fromhex(args.to_pub)
     recipient_id = RNS.Identity(create_keys=False)
     recipient_id.load_public_key(recipient_pub_bytes)
@@ -73,7 +73,7 @@ def main() -> int:
     print(f"expected dest from pub: {expected_dest.hex()}", file=sys.stderr)
     print(f"provided dest:          {args.to_dest}", file=sys.stderr)
 
-    # Outbound destination к recipient'у.
+    # Outbound destination to the recipient.
     recipient_dest = RNS.Destination(
         recipient_id, RNS.Destination.OUT, RNS.Destination.SINGLE, "lxmf", "delivery"
     )

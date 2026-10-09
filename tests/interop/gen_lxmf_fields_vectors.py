@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""LXMF `fields[0xFD]` ephemeral-TTL golden-vector generator — авторитетный
-ground-truth из РЕАЛЬНОГО установленного python-LXMF 0.9.8 (MSGR-EPHEMERAL E2).
+"""LXMF `fields[0xFD]` ephemeral-TTL golden-vector generator — the authoritative
+ground truth from the REAL installed python-LXMF 0.9.8 (MSGR-EPHEMERAL E2).
 
-Min-extension (осознанная деривация vs LXMF-спека, цель п.1/5): LXMF НЕ имеет
-нативного TTL. Используем LXMF-санкционированный `FIELD_CUSTOM_META` (`0xFD`,
-`LXMF/LXMF.py:36`) с project-wide namespace-конвенцией `min:`:
+Min extension (a deliberate derivation vs the LXMF spec, goal items 1/5): LXMF does NOT have
+a native TTL. We use the LXMF-sanctioned `FIELD_CUSTOM_META` (`0xFD`,
+`LXMF/LXMF.py:36`) with the project-wide namespace convention `min:`:
 
     fields = { 0xFD: { "min:ttl_s": <u32> } }
 
 Wire = `msgpack.packb([timestamp_f64, title_bin, content_bin, fields_map])`,
-где `msgpack` в LXMF = `RNS.vendor.umsgpack` (`LXMessage.py:2`, НЕ C-msgpack).
-Это байт-в-байт ground-truth, против которого Rust `min-lxmf::encode_payload`
-cross-тестится (проект wire red-line; урок SEC-2/IFAC/LRRTT: self-consistent
-Rust-тесты недостаточны — нужен реальный python-LXMF).
+where `msgpack` in LXMF = `RNS.vendor.umsgpack` (`LXMessage.py:2`, NOT C-msgpack).
+This is the byte-for-byte ground truth against which Rust `min-lxmf::encode_payload`
+is cross-tested (project wire red-line; lesson SEC-2/IFAC/LRRTT: self-consistent
+Rust tests are not enough — the real python-LXMF is needed).
 
-Покрытие:
-  - `empty_fields` — regression: текущее min-lxmf поведение (`{}` = fixmap0)
-    обязано остаться байт-идентичным (advisor guard #6: signed_part==wire).
-  - `ttl_*` — minimal-uint границы (fixint / uint8 / uint16 / uint32).
-  - `unknown_field_alongside` — forward-compat (advisor guard #4): чужое
-    стандартное поле (FIELD_TELEMETRY=0x02) рядом с нашим 0xFD; Min обязан
-    извлечь ttl и НЕ упасть.
-  - `umsgpack_uint` tripwire — `rmp::encode::write_uint` обязан совпасть с
-    umsgpack на каждой границе ДО payload-теста (narrow→wide де-риск).
+Coverage:
+    - `empty_fields` — regression: current min-lxmf behaviour (`{}` = fixmap0)
+        must stay byte-identical (advisor guard #6: signed_part==wire).
+    - `ttl_*` — minimal-uint boundaries (fixint / uint8 / uint16 / uint32).
+    - `unknown_field_alongside` — forward-compat (advisor guard #4): a foreign
+        standard field (FIELD_TELEMETRY=0x02) next to ours, 0xFD; Min must
+        extract ttl and NOT fail.
+    - `umsgpack_uint` tripwire — `rmp::encode::write_uint` must match
+        umsgpack at every boundary BEFORE the payload test (narrow→wide de-risking).
 
-Запуск: ~/.local/share/uv/tools/lxmf/bin/python \
+Run: ~/.local/share/uv/tools/lxmf/bin/python \
             tests/interop/gen_lxmf_fields_vectors.py \
             > tests/interop/lxmf_fields_vectors.json
 """
@@ -40,7 +40,7 @@ from LXMF.LXMF import (
     FIELD_TELEMETRY,
 )
 
-TS = 1747440000.0  # детерминированный фикс timestamp (f64)
+TS = 1747440000.0  # deterministic fixed timestamp (f64)
 TITLE = b""
 CONTENT = b"hello ephemeral"
 
@@ -48,19 +48,19 @@ CONTENT = b"hello ephemeral"
 def payload_hex(fields: dict) -> str:
     payload = [TS, TITLE, CONTENT, fields]
     packed = umsgpack.packb(payload)
-    # self-consistency реальным umsgpack (как RNS-RX в IFAC-ген).
+    # self-consistency with the real umsgpack (like RNS-RX in IFAC-gen).
     assert umsgpack.unpackb(packed) == payload, "umsgpack roundtrip mismatch"
     return packed.hex()
 
 
 def vec(label, fields, expected_ttl, note="", expected_reply=None):
-    # expected_reply — kwarg, чтобы НЕ ломать существующие позиционные
-    # вызовы vec(label, fields, ttl, note). MSGR-REPLY R1.
+    # expected_reply is a kwarg, so as NOT to break the existing positional
+    # calls vec(label, fields, ttl, note). MSGR-REPLY R1.
     return {
         "label": label,
         "fields_desc": repr(fields),
-        "expected_ttl": expected_ttl,  # что Rust decode обязан извлечь (или null)
-        "expected_reply": expected_reply,  # min:reply snippet (или null)
+        "expected_ttl": expected_ttl,  # what the Rust decode must extract (or null)
+        "expected_reply": expected_reply,  # min:reply snippet (or null)
         "payload_hex": payload_hex(fields),
         "note": note,
     }
@@ -80,7 +80,7 @@ if __name__ == "__main__":
         "reply_key": "min:reply",
         "umsgpack_str_min_reply": umsgpack.packb("min:reply").hex(),
         "fixed": {"timestamp": TS, "title": TITLE.hex(), "content": CONTENT.hex()},
-        # umsgpack-tripwire: Rust packer обязан совпасть до payload-теста.
+        # umsgpack-tripwire: the Rust packer must match before the payload test.
         "umsgpack_uint": {
             str(n): umsgpack.packb(n).hex()
             for n in (0, 1, 127, 128, 255, 256, 3600, 65535, 65536, 86400,
@@ -115,9 +115,9 @@ if __name__ == "__main__":
                 "reply snippet, no ttl; inner map count=1",
                 expected_reply="Original message quoted"),
             vec("ttl_and_reply",
-                # ВАЖНО: insertion order ttl→reply = фикс-порядок Rust
-                # encode (umsgpack сохраняет порядок dict; golden обязан
-                # совпасть byte-exact). inner map count=2.
+                # IMPORTANT: insertion order ttl→reply = fixed order of the Rust
+                # encode (umsgpack keeps the dict order; the golden must
+                # match byte-exact). inner map count=2.
                 {FIELD_CUSTOM_META: {"min:ttl_s": 3600,
                                      "min:reply": "quoted text"}},
                 3600,
@@ -129,12 +129,12 @@ if __name__ == "__main__":
                 "UTF-8 multibyte snippet (char-safe encode/decode)",
                 expected_reply="Привет 👋 ответ"),
         ],
-        # --- R4b: LXMF reserved attach-поля (FIELD_IMAGE 0x06 =
+        # --- R4b: LXMF reserved attach fields (FIELD_IMAGE 0x06 =
         # [type,bytes]; FIELD_FILE_ATTACHMENTS 0x05 = [[fn,bytes],…]).
-        # Порядок ключей в dict = ВОЗРАСТАНИЕ field-id (0x05<0x06<0xFD)
-        # — Rust encode эмитит так же; umsgpack сохраняет insertion
-        # order ⇒ byte-exact. Reserved (НЕ min:-ext) для interop с
-        # Sideband/Columba. Запинено из РЕАЛЬНОГО python-LXMF. ---
+        # Key order in the dict = ASCENDING field-id (0x05<0x06<0xFD)
+        # — the Rust encode emits the same way; umsgpack keeps insertion
+        # order ⇒ byte-exact. Reserved (NOT min:-ext) for interop with
+        # Sideband/Columba. Pinned from the REAL python-LXMF. ---
         "field_image": FIELD_IMAGE,  # 0x06
         "field_file_attachments": FIELD_FILE_ATTACHMENTS,  # 0x05
         "attach": [

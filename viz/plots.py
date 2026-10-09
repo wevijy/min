@@ -3,20 +3,20 @@
 # requires-python = ">=3.12"
 # dependencies = ["pandas", "matplotlib"]
 # ///
-"""SIM-1 S5: sweep-аналитика по summary.json нескольких прогонов run_scenario.
+"""SIM-1 S5: sweep analytics over summary.json of several run_scenario runs.
 
-Каждый аргумент — run-директория с summary.json (артефакт
-``cargo run -p min-sim --release --example run_scenario``). Метка прогона =
-имя директории. Выход: сравнительная картинка (delivery ratio + латентности
-+ трафик) и таблица в stdout.
+Each argument is a run directory with summary.json (the artifact of
+``cargo run -p min-sim --release --example run_scenario``). The run label =
+directory name. Output: a comparison picture (delivery ratio + latencies
++ traffic) and a table on stdout.
 
-Пример::
+Example::
 
     uv run viz/plots.py target/sim-out/sweep-loss-* --out target/sim-out/sweep.png
 
-SIM-2 P2 S1: многосидовая кампания рисуется из ``campaign.json`` — там уже
-посчитаны медиана и квартили, поэтому лента разброса честная, а не
-«соединили точки»::
+SIM-2 P2 S1: a multi-seed campaign is drawn from ``campaign.json`` — there the
+median and quartiles are already computed, so the spread band is honest, not
+'joined the dots'::
 
     uv run viz/plots.py --campaign target/sim-out/crowd-curve/campaign.json \\
         --out target/sim-out/crowd-curve.png
@@ -36,12 +36,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
-# Палитра — референс dataviz (validated, light-mode).
+# Palette — dataviz reference (validated, light-mode).
 BLUE, AQUA, CRIT, MUTED, GRID = "#2a78d6", "#1baf7a", "#d03b3b", "#898781", "#e1e0d9"
 
 
 def load_run(run_dir: Path) -> dict | None:
-    """Одна строка датафрейма из summary.json прогона (None — файла нет)."""
+    """One dataframe row from a run's summary.json (None — no file)."""
     summary_path = run_dir / "summary.json"
     if not summary_path.is_file():
         print(f"warn: {summary_path} нет — пропуск", file=sys.stderr)
@@ -68,7 +68,7 @@ def load_run(run_dir: Path) -> dict | None:
 
 
 def style_axis(ax: plt.Axes) -> None:
-    """Рецессивные оси/сетка по dataviz-референсу."""
+    """Recessive axes/grid per the dataviz reference."""
     ax.grid(axis="y", color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
     for spine in ("top", "right"):
@@ -78,15 +78,15 @@ def style_axis(ax: plt.Axes) -> None:
     ax.tick_params(colors=MUTED, labelsize=9)
 
 
-# Панели кампании: (ключ метрики, заголовок, цвет, log-шкала).
+# Campaign panels: (metric key, title, colour, log scale).
 #
-# `SIM-GATE-LOAD-SENSITIVITY` (замер 2026-08-06): панель p95 оставлена как
-# диагностика формы кривой, но снятые с неё ЧИСЛА не ссылочны. p95 сидит на
-# 30-секундной стене `PQ_BUNDLE_PULL_TTL`, и при фиксированном seed'е
-# перепрыгивает её целиком (6.3-48.4 с на 132 прогонах `ble_crowd` N=5).
-# Ссылочная величина того же явления — счётчик `node.pq_pull_timeout_handshake`;
-# подпись «(не цитировать)» стоит в заголовке панели, чтобы это не терялось
-# при пересылке картинки без контекста.
+# `SIM-GATE-LOAD-SENSITIVITY` (measured 2026-08-06): the p95 panel is kept as
+# a diagnostic of the curve's shape, but the NUMBERS taken from it are not citable. p95 sits on
+# the 30-second wall of `PQ_BUNDLE_PULL_TTL`, and with a fixed seed
+# it jumps across it entirely (6.3-48.4 s over 132 runs of `ble_crowd` N=5).
+# The citable quantity of the same phenomenon is the counter `node.pq_pull_timeout_handshake`;
+# the label '(do not cite)' sits in the panel title so that this is not lost
+# when the picture is forwarded without context.
 CAMPAIGN_PANELS = (
     ("e2e.delivery_ratio", "e2e delivery ratio", BLUE, False),
     ("e2e.p95_ms", "e2e p95, ms (log) — не цитировать", AQUA, True),
@@ -96,7 +96,7 @@ CAMPAIGN_PANELS = (
 
 
 def plot_campaign(campaign_path: Path, out: Path) -> int:
-    """Кривая развёртки из campaign.json: медиана + лента p25..p75 + усы min..max."""
+    """Sweep curve from campaign.json: median + p25..p75 band + min..max whiskers."""
     campaign = json.loads(campaign_path.read_text())
     points = campaign["points"]
     if not points:
