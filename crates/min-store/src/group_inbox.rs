@@ -423,7 +423,7 @@ mod tests {
         );
         let h2 = store.group_history(&g2, 100).unwrap();
         assert_eq!(h2.len(), 2, "g2 keeps its history");
-        assert_eq!(store.group_inbox_gc(2).unwrap(), 0, "повторный GC — no-op");
+        assert_eq!(store.group_inbox_gc(2).unwrap(), 0, "repeated GC — no-op");
         assert_eq!(store.group_inbox_gc(0).unwrap(), 4);
     }
 
@@ -444,7 +444,7 @@ mod tests {
             .unwrap();
         let items = store.group_history(&gid, 100).unwrap();
         assert_eq!(items.len(), 1);
-        assert!(items[0].mine, "ждать транспорта может только своё");
+        assert!(items[0].mine, "only one's own may wait for transport");
         assert_eq!(items[0].plaintext, "без сети".as_bytes());
         assert_eq!(items[0].pending_send_id.as_deref(), Some("sid-1"));
         // Another group does not see it: the column does not break isolation.
@@ -488,9 +488,12 @@ mod tests {
             .unwrap();
 
         let pending = store.group_inbox_list_pending(100).unwrap();
-        assert_eq!(pending.len(), 2, "ровно две ждущие строки из четырёх");
+        assert_eq!(pending.len(), 2, "exactly two waiting rows out of four");
         assert_eq!(pending[0].plaintext, "ждёт-1".as_bytes());
-        assert_eq!(pending[0].group_id, g1, "группа ждущей строки не потеряна");
+        assert_eq!(
+            pending[0].group_id, g1,
+            "the waiting row's group is not lost"
+        );
         assert_eq!(pending[1].plaintext, "ждёт-2".as_bytes());
         assert_eq!(pending[1].group_id, g2);
 
@@ -501,12 +504,12 @@ mod tests {
         assert!(store.group_inbox_clear_pending(&g1, "sid-a").unwrap());
         assert!(
             !store.group_inbox_clear_pending(&g1, "sid-a").unwrap(),
-            "повторное снятие — no-op, а не правка чужой строки"
+            "repeated clearing — no-op, not an edit of someone else's row"
         );
         assert_eq!(store.group_inbox_list_pending(100).unwrap().len(), 1);
         // Clearing the mark does NOT delete what was written: the row stayed in the history.
         let h1 = store.group_history(&g1, 100).unwrap();
-        assert_eq!(h1.len(), 3, "было три строки в g1 — столько и осталось");
+        assert_eq!(h1.len(), 3, "there were three rows in g1 — three remained");
         assert!(h1.iter().all(|e| e.pending_send_id.is_none()));
         assert_eq!(h1[2].plaintext, "ждёт-1".as_bytes());
     }

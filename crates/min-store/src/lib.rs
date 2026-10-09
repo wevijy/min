@@ -232,8 +232,7 @@ pub const LATEST_SCHEMA_VERSION: i64 = 44;
 const ADDRESS_LEN_AT_MIGRATION_0021: usize = 24;
 const _: () = assert!(
     ADDRESS_LEN_AT_MIGRATION_0021 == min_identity::ADDRESS_LEN,
-    "ширина адреса изменилась: `0021_address_width_cutover.sql` написан под старую и \
-     удалит корректные строки — добавьте новую миграцию-cutover"
+    "address width changed: `0021_address_width_cutover.sql` was written for the old one and will delete correct rows — add a new cutover migration"
 );
 
 /// Width of `transient_id` that `0026_propagation_transient_id_cutover.sql` was written for,
@@ -310,13 +309,13 @@ mod migration_width_literal_tests {
         let found = width_literals(SQL_0021);
         assert!(
             found.len() >= 7,
-            "разборщик нашёл {} литералов в 0021 — миграция изменилась или сломан разбор",
+            "the parser found {} literals in 0021 — the migration changed or the parse is broken",
             found.len()
         );
         for n in found {
             assert_eq!(
                 n, ADDRESS_LEN_AT_MIGRATION_0021,
-                "литерал ширины в 0021 разошёлся с ADDRESS_LEN_AT_MIGRATION_0021"
+                "width literal in 0021 diverged from ADDRESS_LEN_AT_MIGRATION_0021"
             );
         }
     }
@@ -327,18 +326,15 @@ mod migration_width_literal_tests {
         // everything else is deleted. No other numbers may appear there.
         const OLD_WIDTH: usize = 32;
         let found = width_literals(SQL_0026);
-        assert!(
-            !found.is_empty(),
-            "в 0026 не найдено ни одного литерала ширины"
-        );
+        assert!(!found.is_empty(), "no width literal found in 0026");
         assert!(
             found.contains(&TRANSIENT_ID_LEN_AT_MIGRATION_0026),
-            "в 0026 нет литерала новой ширины {TRANSIENT_ID_LEN_AT_MIGRATION_0026}"
+            "0026 lacks the literal of the new width {TRANSIENT_ID_LEN_AT_MIGRATION_0026}"
         );
         for n in found {
             assert!(
                 n == OLD_WIDTH || n == TRANSIENT_ID_LEN_AT_MIGRATION_0026,
-                "неожиданный литерал ширины {n} в 0026"
+                "unexpected width literal {n} in 0026"
             );
         }
     }
@@ -377,9 +373,7 @@ mod migration_width_literal_tests {
             .collect();
         assert!(
             unguarded.is_empty(),
-            "миграции {unguarded:?} вводят литерал ширины и не покрыты именным \
-             тестом: добавь сверку литералов с константой *_AT_MIGRATION_* и \
-             впиши версию в GUARDED_VERSIONS"
+            "migrations {unguarded:?} introduce a width literal and are not covered by a named test: add a literal check against the *_AT_MIGRATION_* constant and list the version in GUARDED_VERSIONS"
         );
     }
 
@@ -401,8 +395,7 @@ mod migration_width_literal_tests {
         for version in GUARDED_VERSIONS {
             assert!(
                 with_literals.contains(version),
-                "свод не нашёл литералов ширины в миграции {version} — \
-                 сломан разбор или изменилась миграция"
+                "the survey found no width literals in migration {version} — parse broken or migration changed"
             );
         }
     }
@@ -869,8 +862,7 @@ impl Store {
 impl Default for Store {
     fn default() -> Self {
         Self {
-            conn: Connection::open_in_memory()
-                .expect("in-memory sqlite connection не может упасть"),
+            conn: Connection::open_in_memory().expect("in-memory sqlite connection cannot fail"),
             dek: None,
             locked: false,
             memory_sidecars: MemorySidecars::default(),
@@ -959,7 +951,7 @@ mod sec9_lock_tests {
             .unwrap_err();
         assert!(
             matches!(err, StoreError::Locked),
-            "ожидался Locked, получено {err:?}"
+            "expected Locked, got {err:?}"
         );
         // Outbox too:
         let err2 = store
@@ -1118,7 +1110,7 @@ mod tests {
             .conn
             .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ms, 5000, "busy_timeout должен быть 5000ms");
+        assert_eq!(ms, 5000, "busy_timeout must be 5000ms");
         drop(store);
         let _ = std::fs::remove_file(&tmp);
     }
@@ -1140,14 +1132,14 @@ mod tests {
                 .conn
                 .query_row("PRAGMA journal_mode", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(mode, "delete", "journal_mode должен быть DELETE");
+            assert_eq!(mode, "delete", "journal_mode must be DELETE");
             store
                 .inbox_insert([1u8; ADDRESS_LEN], None, b"x", 1)
                 .expect("write a row");
-            assert!(!wal.exists(), "WAL-сайдкар не должен существовать в DELETE");
+            assert!(!wal.exists(), "WAL sidecar must not exist in DELETE");
         }
         // After Drop there is no `-wal` either.
-        assert!(!wal.exists(), "после закрытия `-wal` не должен остаться");
+        assert!(!wal.exists(), "`-wal` must not remain after closing");
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -1435,7 +1427,7 @@ mod tests {
             .conn
             .query_row("SELECT COUNT(*) FROM mls_state", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(mls_rows, 0, "миграция 21 чистит mls_state");
+        assert_eq!(mls_rows, 0, "migration 21 clears mls_state");
         // The new mls_groups table exists and is empty.
         let n: i64 = s
             .conn
@@ -1688,7 +1680,7 @@ mod tests {
         assert_eq!(v, LATEST_SCHEMA_VERSION);
 
         // The snapshot and its CAS counter survived the migration.
-        let row = s.mls_state_load(OLD_PK).unwrap().expect("строка выжила");
+        let row = s.mls_state_load(OLD_PK).unwrap().expect("row survived");
         assert_eq!(row.blob, b"pre-v24-snapshot");
         assert_eq!(row.version, 3);
 
@@ -1874,7 +1866,7 @@ mod tests {
             assert_eq!(
                 retired_sniff(row_dest, payload),
                 *label,
-                "корпус «{name}» не лежит там, где задуман"
+                "corpus '{name}' is not where it was meant to be"
             );
         }
 
@@ -1929,27 +1921,30 @@ mod tests {
             let row = s
                 .outbox_get(*id)
                 .unwrap()
-                .expect("строка пережила миграцию");
-            assert_eq!(&row.payload, payload, "«{name}»: payload изменился");
+                .expect("row survived the migration");
+            assert_eq!(&row.payload, payload, "'{name}': payload changed");
             assert_eq!(
                 row.payload_kind,
                 retired_sniff(row_dest, payload),
-                "«{name}»: backfill разошёлся со снятым сниффом"
+                "'{name}': backfill diverged from the captured sniff"
             );
             checked += 1;
         }
         assert_eq!(
             checked,
             corpus.len(),
-            "справка об исполнении: не все строки сверены"
+            "execution note: not all rows were checked"
         );
 
         let sealed = s.outbox_get(sealed_id).unwrap().unwrap();
-        assert_eq!(sealed.payload, raw_lxmf, "сцена: запечатан именно raw LXMF");
+        assert_eq!(
+            sealed.payload, raw_lxmf,
+            "scene: exactly the raw LXMF was sealed"
+        );
         assert_eq!(
             sealed.payload_kind,
             PayloadKind::Empty,
-            "запечатанную строку SQL прочитать не может — fail-closed Empty"
+            "cannot read the sealed SQL row — fail-closed Empty"
         );
         drop(s);
         let _ = std::fs::remove_file(&tmp);
@@ -1980,12 +1975,12 @@ mod tests {
 
         assert!(
             opened.is_ok(),
-            "открытие при чужом write-lock'е обязано пройти, got {:?}",
+            "opening under someone else's write-lock must pass, got {:?}",
             opened.err()
         );
         assert!(
             waited < std::time::Duration::from_millis(500),
-            "открытие ждало write-lock: {waited:?} (busy_timeout = 5000 мс)"
+            "opening waited for the write-lock: {waited:?} (busy_timeout = 5000 ms)"
         );
         // Evidence of execution: the schema is in place, not "an empty DB opened".
         let store = opened.unwrap();
@@ -2017,7 +2012,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             uv, LATEST_SCHEMA_VERSION,
-            "быстрый путь пропустил восстановление user_version"
+            "the fast path skipped the user_version recovery"
         );
         drop(store);
         let _ = std::fs::remove_file(&tmp);
@@ -2035,15 +2030,15 @@ mod tests {
 
         let store = Store::open(&tmp, None).expect("open");
         // Evidence of execution: the file was actually created by this call.
-        assert!(tmp.exists(), "БД не создана — сцена не та");
+        assert!(tmp.exists(), "DB not created — the scene is wrong");
         let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "режим БД {mode:o}, ожидалось 600");
+        assert_eq!(mode, 0o600, "DB mode {mode:o}, expected 600");
 
         // A second open of an existing file does not reset the mode.
         drop(store);
         let _ = Store::open(&tmp, None).expect("reopen");
         let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "переоткрытие сбросило режим: {mode:o}");
+        assert_eq!(mode, 0o600, "reopening reset the mode: {mode:o}");
 
         let _ = std::fs::remove_file(&tmp);
     }
@@ -2063,7 +2058,7 @@ mod tests {
         assert_eq!(
             std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
             0o644,
-            "сцена: файл действительно стал world-readable"
+            "scene: the file really became world-readable"
         );
 
         let _ = Store::open(&tmp, None).expect("reopen");

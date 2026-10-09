@@ -691,7 +691,7 @@ mod tests {
                 msg_hash: None,
             })
             .unwrap()
-            .expect("свежая строка — не дубль");
+            .expect("a fresh row is not a duplicate");
         let e = &store.inbox_list(10).unwrap()[0];
         assert_eq!(e.id, id);
         assert_eq!(e.from_hash, [7; ADDRESS_LEN]);
@@ -747,13 +747,13 @@ mod tests {
         let first = store
             .inbox_insert_full(dedup_row(b"hello", Some(h)))
             .unwrap();
-        assert!(first.is_some(), "первая доставка кладёт строку");
+        assert!(first.is_some(), "the first delivery puts a row in");
         // Byte-identical repeat: the same wire ⇒ the same hash. The content is
         // deliberately DIFFERENT on repeat — the dedup arbiter is one thing: the index.
         let second = store
             .inbox_insert_full(dedup_row(b"hello-again", Some(h)))
             .unwrap();
-        assert_eq!(second, None, "дубль схлопнут");
+        assert_eq!(second, None, "the duplicate was collapsed");
         assert_eq!(store.inbox_list(10).unwrap().len(), 1);
         assert_eq!(store.inbox_list(10).unwrap()[0].content, b"hello");
     }
@@ -818,7 +818,7 @@ mod tests {
                 .conn
                 .query_row("SELECT COUNT(*) FROM inbox", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(n, 0, "при Locked ничего не записано");
+            assert_eq!(n, 0, "under Locked nothing was written");
         }
         let _ = std::fs::remove_file(&path);
     }
@@ -868,7 +868,7 @@ mod tests {
             let raw = raw_content(&store, id);
             assert!(
                 min_crypto::at_rest::is_sealed(&raw),
-                "content sealed на диске"
+                "content sealed on disk"
             );
             assert!(!raw.windows(11).any(|w| w == b"secret-body"));
             // list decrypts back byte-exact.
@@ -894,12 +894,12 @@ mod tests {
         {
             let store = Store::open(&path, Some(dek())).unwrap();
             let list = store.inbox_list(10).unwrap();
-            assert_eq!(list[0].content, b"legacy-msg", "legacy читается верно");
+            assert_eq!(list[0].content, b"legacy-msg", "legacy reads correctly");
             assert_eq!(list[0].title.as_deref(), Some(&b"t"[..]));
             let raw = raw_content(&store, list[0].id);
             assert!(
                 min_crypto::at_rest::is_sealed(&raw),
-                "legacy-строка мигрирована в sealed на read"
+                "legacy row migrated to sealed on read"
             );
             // a repeat read (already sealed) — also correct.
             assert_eq!(store.inbox_list(10).unwrap()[0].content, b"legacy-msg");
@@ -938,7 +938,7 @@ mod tests {
         assert_eq!(store.purge_expired(1000).unwrap(), 1);
         let list = store.inbox_list(10).unwrap();
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0].content, b"b", "NULL-TTL строка выжила");
+        assert_eq!(list[0].content, b"b", "NULL-TTL row survived");
     }
 
     // ── MSGR-REPLY-persist (v7): inbox_set_reply_quote ───────────────────
@@ -986,7 +986,7 @@ mod tests {
                 .unwrap();
             assert!(
                 min_crypto::at_rest::is_sealed(&raw),
-                "reply_quote sealed на диске"
+                "reply_quote sealed on disk"
             );
             assert!(!raw.windows(15).any(|w| w == b"sensitive-quote"));
             // list decrypts back.
@@ -1056,8 +1056,8 @@ mod tests {
 
         // lite: no bytes, but sizes and metadata are present.
         let lite = &store.inbox_list_lite(10).unwrap()[0];
-        assert!(lite.image_bytes.is_none(), "lite не грузит image_bytes");
-        assert!(lite.file_bytes.is_none(), "lite не грузит file_bytes");
+        assert!(lite.image_bytes.is_none(), "lite does not load image_bytes");
+        assert!(lite.file_bytes.is_none(), "lite does not load file_bytes");
         assert_eq!(lite.image_size, Some(11));
         assert_eq!(lite.file_size, Some(10));
         assert_eq!(lite.image_type.as_deref(), Some("png"));
@@ -1193,7 +1193,7 @@ mod tests {
         assert_eq!(
             row.reaction_mine_emoji.as_deref(),
             Some("👍"),
-            "mine не задет"
+            "mine is not affected"
         );
         assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("❤️"));
         assert_eq!(row.reaction_theirs_at_ms, Some(3_000));
@@ -1216,7 +1216,7 @@ mod tests {
         assert_eq!(n, 1);
         let row = &store.inbox_list(1).unwrap()[0];
         assert!(row.reaction_mine_emoji.is_none(), "emoji NULL");
-        assert!(row.reaction_mine_at_ms.is_none(), "at_ms NULL (парно)");
+        assert!(row.reaction_mine_at_ms.is_none(), "at_ms NULL (paired)");
     }
 
     #[test]
@@ -1394,7 +1394,7 @@ mod tests {
 
             // (a) scene control: everything is sealed — the row reads back.
             let list = store.inbox_list(10).unwrap();
-            assert_eq!(list.len(), 1, "справка: сцена собрана");
+            assert_eq!(list.len(), 1, "note: scene assembled");
             assert_eq!(list[0].edit_content.as_deref(), Some(&b"edited"[..]));
             assert_eq!(list[0].file_name.as_deref(), Some(&b"f.pdf"[..]));
 
@@ -1411,18 +1411,18 @@ mod tests {
                     )
                     .unwrap();
             }
-            assert_eq!(planted, 3, "подменено колонок {planted}");
+            assert_eq!(planted, 3, "columns planted: {planted}");
 
             assert!(
                 matches!(store.inbox_list(10).unwrap_err(), StoreError::Decrypt),
-                "незапечатанный blob в post-SEC-1 колонке обязан быть отвергнут"
+                "an unsealed blob in a post-SEC-1 column must be rejected"
             );
             assert!(
                 matches!(
                     store.inbox_get_attachment(peer, 7.0).unwrap_err(),
                     StoreError::Decrypt
                 ),
-                "тот же отказ на ленивой загрузке вложения"
+                "the same refusal on lazy loading of an attachment"
             );
         }
         let _ = std::fs::remove_file(&path);
@@ -1443,7 +1443,7 @@ mod tests {
             assert_eq!(
                 list[0].edit_content.as_deref(),
                 Some(&b"forged-plaintext"[..]),
-                "legacy-режим без DEK читает колонки как есть"
+                "legacy mode without DEK reads the columns as is"
             );
         }
         let _ = std::fs::remove_file(&path);

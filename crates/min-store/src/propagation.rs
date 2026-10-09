@@ -678,7 +678,7 @@ mod tests {
             assert!(
                 s.propagation_store(&tid16(i as u8), D1, &body, 1000 + i as i64, None)
                     .unwrap(),
-                "сцена: строка {i} действительно легла в очередь"
+                "scene: row {i} really landed in the queue"
             );
         }
 
@@ -686,8 +686,12 @@ mod tests {
         let head = s.propagation_list_for_dest_limited(D1, CAP).unwrap();
 
         // Execution proof: both arms went through the query, not returned empty.
-        assert_eq!(whole.len(), QUEUED, "без ограничения читается вся очередь");
-        assert_eq!(head.len(), CAP, "с ограничением — ровно потолок");
+        assert_eq!(
+            whole.len(),
+            QUEUED,
+            "without a limit the whole queue is read"
+        );
+        assert_eq!(head.len(), CAP, "with a limit — exactly the ceiling");
 
         let whole_bytes: usize = whole.iter().map(|e| e.payload.len()).sum();
         let head_bytes: usize = head.iter().map(|e| e.payload.len()).sum();
@@ -695,7 +699,7 @@ mod tests {
         assert_eq!(head_bytes, CAP * ENVELOPE_BYTES);
         assert!(
             head_bytes < whole_bytes,
-            "ограничение обязано срезать байты, а не только строки"
+            "the limit must cut bytes, not only rows"
         );
 
         // The TAIL is cut: the FIFO head is taken whole and in the same order.
@@ -708,7 +712,7 @@ mod tests {
                 .take(CAP)
                 .map(|e| e.transient_id.clone())
                 .collect::<Vec<_>>(),
-            "ограниченная выборка — префикс полной, а не другая её часть"
+            "the limited selection is a prefix of the full one, not another part of it"
         );
 
         // `0` stays "no limit" — the old caller relies on it.
@@ -775,7 +779,7 @@ mod tests {
         assert_eq!(
             idx.entries.iter().map(|(_, sz)| *sz).collect::<Vec<_>>(),
             vec![50, 900, 3000],
-            "мелкое первым"
+            "small first"
         );
         assert_eq!(idx.entries[0].0, tid16(2));
         assert_eq!(idx.skipped_foreign_width, 0);
@@ -801,7 +805,7 @@ mod tests {
         assert_eq!(idx.entries[0].0, tid16(2));
         assert_eq!(
             idx.skipped_foreign_width, 1,
-            "пропуск виден числом, а не молчанием"
+            "the skip is visible as a number, not as silence"
         );
     }
 
@@ -879,13 +883,17 @@ mod tests {
         let idx = store.propagation_index_for_dest(&dest, 16, 0).unwrap();
         assert_eq!(
             idx.skipped_foreign_width, 0,
-            "после пересчёта синку не видимых строк не осталось"
+            "after recount no invisible rows remain in sync"
         );
-        assert_eq!(idx.entries.len(), 2, "видимы ОБЕ записи, а не только живая");
+        assert_eq!(
+            idx.entries.len(),
+            2,
+            "BOTH records are visible, not only the live one"
+        );
         let ids: Vec<Vec<u8>> = idx.entries.iter().map(|(t, _)| t.clone()).collect();
         assert!(
             ids.contains(&recovered_tid_16),
-            "восстановленный id = SHA-256(хранимых байт)[..16], как у живого ingest'а"
+            "the restored id = SHA-256(stored bytes)[..16], as in the live ingest"
         );
         assert!(ids.contains(&live_tid_16));
         // The envelope is fetched by the recovered id — the id is not merely "the right
@@ -915,7 +923,7 @@ mod tests {
         );
         assert!(
             s.propagation_get_for_dest(&tid16(1), D2).unwrap().is_none(),
-            "чужой адрес не открывает конверт"
+            "a foreign address does not open the envelope"
         );
         assert!(s.propagation_get_for_dest(&tid16(7), D1).unwrap().is_none());
     }
@@ -990,7 +998,7 @@ mod tests {
             .unwrap();
         assert!(
             min_crypto::at_rest::is_sealed(&raw_blob),
-            "payload должен быть sealed (MNK1-маркер), получено {:?}",
+            "payload must be sealed (MNK1 marker), got {:?}",
             &raw_blob[..raw_blob.len().min(8)]
         );
         // msg_size — the size of the OPEN payload, not of the sealed blob.
@@ -1077,14 +1085,14 @@ mod tests {
             .unwrap(); // newest
 
         let removed = s.propagation_evict_to_fit(now, 2000, 0).unwrap();
-        assert_eq!(removed, 1, "хватило одной строки, чтобы влезть в потолок");
+        assert_eq!(removed, 1, "one row was enough to fit under the ceiling");
         let left: Vec<_> = s
             .propagation_list_for_dest(D1)
             .unwrap()
             .into_iter()
             .map(|e| e.transient_id)
             .collect();
-        assert!(!left.contains(&tid(1)), "старейшее вытеснено");
+        assert!(!left.contains(&tid(1)), "the oldest was evicted");
         assert!(left.contains(&tid(2)) && left.contains(&tid(3)));
         assert!(s.propagation_total_bytes().unwrap() <= 2000);
     }
@@ -1105,7 +1113,7 @@ mod tests {
         assert_eq!(
             left[0].transient_id,
             tid(2),
-            "крупное вытеснено, мелкое живо"
+            "the large one evicted, the small one alive"
         );
     }
 
@@ -1129,12 +1137,12 @@ mod tests {
             .unwrap();
 
         let removed = s.propagation_evict_to_fit(now, 0, 2000).unwrap();
-        assert_eq!(removed, 2, "переполненный адрес ужат до потолка");
+        assert_eq!(removed, 2, "the overfull address squeezed to the ceiling");
         assert_eq!(s.propagation_list_for_dest(D1).unwrap().len(), 2);
         assert_eq!(
             s.propagation_list_for_dest(D2).unwrap().len(),
             1,
-            "чужая очередь не тронута"
+            "a foreign queue untouched"
         );
     }
 
@@ -1152,7 +1160,7 @@ mod tests {
                 dests: 0,
                 oldest_received_at_ms: None,
             },
-            "на пустой очереди `oldest` = None, а не 0"
+            "on an empty queue `oldest` = None, not 0"
         );
 
         store

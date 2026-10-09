@@ -470,7 +470,10 @@ mod tests {
             .known_dest_forget_unverified([1; ADDRESS_LEN])
             .unwrap());
         let kept = store.known_dest_get([1; ADDRESS_LEN]).unwrap().unwrap();
-        assert!(kept.is_pq_bound(), "PQ-привязка пережила попытку забыть");
+        assert!(
+            kept.is_pq_bound(),
+            "PQ binding survived an attempt to forget it"
+        );
     }
 
     #[test]
@@ -499,7 +502,7 @@ mod tests {
         assert_eq!(store.known_dest_load_all().unwrap().len(), 3);
 
         let pruned = store.known_dest_prune(1024, ttl_ms, now_ms).unwrap();
-        assert_eq!(pruned, 2, "убраны обе просроченные");
+        assert_eq!(pruned, 2, "both expired ones removed");
         let left = store.known_dest_load_all().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].dest_hash, [1; ADDRESS_LEN]);
@@ -526,7 +529,7 @@ mod tests {
         assert_eq!(
             left.iter().map(|e| e.dest_hash[0]).collect::<Vec<_>>(),
             vec![7, 8, 9, 10],
-            "остались самые свежие, а не первые встречные"
+            "the freshest remained, not the first ones at random"
         );
     }
 
@@ -555,7 +558,7 @@ mod tests {
         assert_eq!(
             recent.iter().map(|e| e.dest_hash[0]).collect::<Vec<_>>(),
             vec![6, 5, 4],
-            "по убыванию last_seen_ms, ровно limit строк"
+            "descending by last_seen_ms, exactly limit rows"
         );
         // Execution proof: without the cap all six are visible — that is, the truncation
         // was done by `LIMIT`, not by an empty table.
@@ -601,7 +604,7 @@ mod tests {
         let got = store
             .known_dest_get([1; ADDRESS_LEN])
             .unwrap()
-            .expect("строка есть");
+            .expect("row exists");
         assert_eq!(got.dest_hash, [1; ADDRESS_LEN]);
         assert_eq!(got.identity_pub.len(), CORE_PUBLIC_LEN);
         assert_eq!(got.next_hop, Some([8; ADDRESS_LEN]));
@@ -681,7 +684,7 @@ mod tests {
             store
                 .prekey_wanted_is_set(dest, 1_000, TEST_TTL_MS)
                 .unwrap(),
-            "привязка бандла стёрла намерение — часть Б не будет запрошена никогда"
+            "bundle binding erased the intent — part B will never be requested"
         );
     }
 
@@ -781,7 +784,7 @@ mod tests {
         assert_eq!(row.last_seen_ms, 200);
         assert_eq!(row.next_hop, Some([9; ADDRESS_LEN]));
         // …and the PQ material is in place.
-        assert!(row.is_pq_bound(), "identity_pub осталась hybrid");
+        assert!(row.is_pq_bound(), "identity_pub remained hybrid");
         assert_eq!(row.identity_pub, vec![1u8; HYBRID_PUBLIC_LEN]);
         assert_eq!(
             store.known_dest_prekey([1; ADDRESS_LEN]).unwrap(),

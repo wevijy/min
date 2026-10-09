@@ -271,8 +271,7 @@ mod tests {
         );
         assert_eq!(
             loaded[0].since_ms, 1_000,
-            "отметка обязана быть ПЕРВОЙ записи: иначе поток от одного пира \
-             продлевал бы себе срок годности сам"
+            "the mark must be on the FIRST record: otherwise a stream from one peer would extend its own validity period"
         );
     }
 
@@ -304,7 +303,7 @@ mod tests {
         assert_eq!(
             s.held_inbound_count().unwrap(),
             1,
-            "снятие исходящей очереди убрало входящую — очереди делят таблицу"
+            "clearing the outgoing queue removed the incoming one — the queues share a table"
         );
         let held = s.held_inbound_load_all().unwrap();
         assert_eq!(held[0].wires, vec![b"in".to_vec()]);
@@ -327,8 +326,7 @@ mod tests {
         assert_eq!(left[0].wires, vec![vec![0u8], vec![1u8]]);
         assert_eq!(
             left[0].since_ms, 100,
-            "отметка уцелевшей записи обязана быть ИСХОДНОЙ: свежая означала бы \
-             перезапись, а с ней — полный срок годности заново"
+            "the mark on the surviving record must be ORIGINAL: a fresh one would mean an overwrite, and with it the full validity period again"
         );
     }
 
@@ -346,7 +344,7 @@ mod tests {
         assert_eq!(
             s.held_inbound_count().unwrap(),
             1,
-            "усечение исходящей задело входящую"
+            "truncating the outgoing queue touched the incoming one"
         );
     }
 

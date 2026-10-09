@@ -674,7 +674,7 @@ mod tests {
         // idempotent: a repeated block does not duplicate the row.
         s.roster_block_author(&rid, &author_ed, 6_000).unwrap();
         let list = s.roster_blocked_list(&rid).unwrap();
-        assert_eq!(list.len(), 1, "повторный блок idempotent");
+        assert_eq!(list.len(), 1, "repeated block idempotent");
         assert_eq!(list[0], author_ed.to_vec());
 
         // unblock returns the number of removed rows; a repeat gives 0.
@@ -702,11 +702,11 @@ mod tests {
         let owner = ident(0x22);
         let id1 = derive_roster_id(&owner, 12345);
         let id2 = derive_roster_id(&owner, 12345);
-        assert_eq!(id1, id2, "тот же owner+момент → тот же id");
+        assert_eq!(id1, id2, "same owner+moment → same id");
         let id3 = derive_roster_id(&owner, 12346);
-        assert_ne!(id1, id3, "разный момент → разный id");
+        assert_ne!(id1, id3, "different moment → different id");
         let id4 = derive_roster_id(&ident(0x23), 12345);
-        assert_ne!(id1, id4, "разный owner → разный id");
+        assert_ne!(id1, id4, "different owner → different id");
     }
 
     #[test]
@@ -755,7 +755,7 @@ mod tests {
         s.roster_add_member(&rid, &m1, RosterRole::Admin, 30)
             .unwrap(); // OR IGNORE
         let members = s.roster_list_members(&rid).unwrap();
-        assert_eq!(members.len(), 2, "owner + m1, дубликат проигнорирован");
+        assert_eq!(members.len(), 2, "owner + m1, duplicate ignored");
         assert!(members.iter().any(|m| m.member_identity == owner));
         assert_eq!(
             members
@@ -764,7 +764,7 @@ mod tests {
                 .unwrap()
                 .role,
             RosterRole::Member,
-            "первая вставка зафиксировала role; OR IGNORE НЕ обновляет"
+            "the first insert recorded role; OR IGNORE does NOT update"
         );
         // Remove → 1 deleted; a repeat → 0.
         assert_eq!(s.roster_remove_member(&rid, &m1).unwrap(), 1);
@@ -790,7 +790,7 @@ mod tests {
         assert_eq!(
             s.roster_list_members(&rid).unwrap().len(),
             0,
-            "FK CASCADE снёс members"
+            "FK CASCADE removed members"
         );
     }
 
@@ -813,7 +813,7 @@ mod tests {
             raw,
             b"\xd1\x81\xd0\xb5\xd0\xba\xd1\x80\xd0\xb5\xd1\x82".to_vec()
         );
-        assert!(min_crypto::at_rest::is_sealed(&raw), "должно быть sealed");
+        assert!(min_crypto::at_rest::is_sealed(&raw), "must be sealed");
         // Reading via the API decrypts.
         let got = s.roster_list().unwrap();
         assert_eq!(got[0].name, "секрет");
@@ -865,14 +865,24 @@ mod tests {
             .unwrap();
 
         let feed = s.roster_posts_list(&r1, 50).unwrap();
-        assert_eq!(feed.len(), 2, "ждущий пост стоит в ленте рядом с обычным");
-        assert_eq!(feed[0].pending_send_id, None, "чужой пост не ждущий");
+        assert_eq!(
+            feed.len(),
+            2,
+            "the waiting post stands in the feed next to the ordinary one"
+        );
+        assert_eq!(
+            feed[0].pending_send_id, None,
+            "a foreign post is not waiting"
+        );
         assert_eq!(feed[1].content, "мой ждёт".as_bytes());
         assert_eq!(feed[1].pending_send_id.as_deref(), Some("pid-1"));
 
         let pending = s.roster_posts_list_pending(50).unwrap();
-        assert_eq!(pending.len(), 2, "ровно два ждущих из трёх постов");
-        assert_eq!(pending[0].roster_id, r1, "roster ждущего поста не потерян");
+        assert_eq!(pending.len(), 2, "exactly two waiting out of three posts");
+        assert_eq!(
+            pending[0].roster_id, r1,
+            "roster of the waiting post not lost"
+        );
         assert_eq!(pending[1].roster_id, r2);
         assert_eq!(pending[1].content, "и тут ждёт".as_bytes());
     }
@@ -897,11 +907,15 @@ mod tests {
         assert!(s.roster_post_clear_pending("pid-x").unwrap());
         assert!(
             !s.roster_post_clear_pending("pid-x").unwrap(),
-            "повторное снятие — no-op"
+            "repeated clearing — no-op"
         );
         assert!(s.roster_posts_list_pending(50).unwrap().is_empty());
         let feed = s.roster_posts_list(&rid, 50).unwrap();
-        assert_eq!(feed.len(), 1, "строка осталась — она и есть пузырь в ленте");
+        assert_eq!(
+            feed.len(),
+            1,
+            "the row remained — it is the bubble in the feed"
+        );
         assert_eq!(feed[0].content, "ушёл".as_bytes());
         assert_eq!(feed[0].pending_send_id, None);
     }
@@ -925,7 +939,7 @@ mod tests {
         assert!(id1 > 0 && id2 > id1, "incremental ids");
         let posts = s.roster_posts_list(&rid, 50).unwrap();
         assert_eq!(posts.len(), 2);
-        assert_eq!(posts[0].content, b"first", "ASC по wire-ts (oldest-first)");
+        assert_eq!(posts[0].content, b"first", "ASC by wire-ts (oldest-first)");
         assert_eq!(posts[1].content, b"second");
     }
 
@@ -942,7 +956,7 @@ mod tests {
         // The same (roster, source, lxmf_ts) — fan-out over two paths ⇒
         // INSERT OR IGNORE silently no-op (id=0).
         let id2 = s.roster_post_insert(&rid, &src, b"x", 50.0, 200).unwrap();
-        assert_eq!(id2, 0, "dedup сработал");
+        assert_eq!(id2, 0, "dedup worked");
         assert_eq!(s.roster_posts_count(&rid).unwrap(), 1);
     }
 
@@ -964,7 +978,7 @@ mod tests {
             .unwrap();
         }
         let posts = s.roster_posts_list(&rid, 3).unwrap();
-        assert_eq!(posts.len(), 3, "limit=3 даёт 3 самых свежих");
+        assert_eq!(posts.len(), 3, "limit=3 gives the 3 freshest");
         // ASC order after reverse: [p3, p4, p5].
         assert_eq!(posts[0].content, b"p3");
         assert_eq!(posts[2].content, b"p5");
@@ -985,7 +999,7 @@ mod tests {
         assert_eq!(
             s.roster_posts_count(&rid).unwrap(),
             0,
-            "FK CASCADE снёс посты"
+            "FK CASCADE removed posts"
         );
     }
 
@@ -1007,7 +1021,7 @@ mod tests {
             .conn
             .query_row("SELECT content FROM roster_posts LIMIT 1", [], |r| r.get(0))
             .unwrap();
-        assert!(min_crypto::at_rest::is_sealed(&raw), "должно быть sealed");
+        assert!(min_crypto::at_rest::is_sealed(&raw), "must be sealed");
         let plain = s.roster_posts_list(&rid, 10).unwrap();
         assert_eq!(plain[0].content, "секрет".as_bytes());
         drop(s);
@@ -1026,12 +1040,12 @@ mod tests {
              created_at_ms, joined_at_ms) VALUES (?1, ?2, ?3, 'wat', 'owner', 1, 1)",
             params![&rid[..], &owner[..], b"x".as_ref()],
         );
-        assert!(err.is_err(), "policy='wat' должна упасть CHECK");
+        assert!(err.is_err(), "policy='wat' must fail CHECK");
         let err2 = s.conn.execute(
             "INSERT INTO rosters (roster_id, owner_identity, name, policy, my_role, \
              created_at_ms, joined_at_ms) VALUES (?1, ?2, ?3, 'channel', 'god', 1, 1)",
             params![&rid[..], &owner[..], b"x".as_ref()],
         );
-        assert!(err2.is_err(), "my_role='god' должна упасть CHECK");
+        assert!(err2.is_err(), "my_role='god' must fail CHECK");
     }
 }

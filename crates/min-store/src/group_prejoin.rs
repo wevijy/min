@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(s.group_prejoin_save(PK, b"bb").unwrap(), 2);
         assert_eq!(s.group_prejoin_save(PK, b"ccc").unwrap(), 3);
         let row = s.group_prejoin_load(PK).unwrap().unwrap();
-        assert_eq!(row.blob, b"ccc", "последняя запись выигрывает");
+        assert_eq!(row.blob, b"ccc", "the last write wins");
         assert_eq!(row.version, 3);
     }
 
@@ -175,7 +175,7 @@ mod tests {
                 &sealed,
             )
             .is_err(),
-            "снимок pre-join не имеет права открываться доменом mls_state"
+            "a pre-join snapshot must not be opened by the mls_state domain"
         );
         let _ = std::fs::remove_file(&p);
     }

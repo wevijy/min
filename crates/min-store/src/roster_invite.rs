@@ -46,21 +46,21 @@ const HEADER_LEN: usize = 4 + 1 + 8 + OWNER_ID_LEN + 2;
 
 #[derive(Debug, Error)]
 pub enum InviteError {
-    #[error("invite слишком короткий ({0}B), минимум {min}B", min = HEADER_LEN + SIG_LEN)]
+    #[error("invite too short ({0}B), minimum {min}B", min = HEADER_LEN + SIG_LEN)]
     TooShort(usize),
-    #[error("неверная магия: ожидали MRI1, получили {0:02x?}")]
+    #[error("wrong magic: expected MRI1, got {0:02x?}")]
     BadMagic([u8; 4]),
-    #[error("неизвестная policy-byte: {0}")]
+    #[error("unknown policy byte: {0}")]
     UnknownPolicy(u8),
     #[error("name_len={got} > MAX_NAME_LEN={max}", max = MAX_NAME_LEN)]
     NameTooLong { got: usize },
-    #[error("name_len={declared} не совпадает с фактическим payload (доступно {available}B)")]
+    #[error("name_len={declared} does not match the actual payload (available {available}B)")]
     NameLenMismatch { declared: usize, available: usize },
-    #[error("name невалидный UTF-8: {0}")]
+    #[error("name is invalid UTF-8: {0}")]
     NameNotUtf8(String),
-    #[error("owner_identity невалиден: {0}")]
+    #[error("owner_identity invalid: {0}")]
     InvalidOwnerIdentity(String),
-    #[error("Ed25519 подпись владельца не прошла")]
+    #[error("owner's Ed25519 signature did not pass")]
     BadSignature,
 }
 
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(
             parsed.invite_sig[..],
             blob[blob.len() - INVITE_SIG_LEN..],
-            "invite_sig — ровно хвост blob'а",
+            "invite_sig — exactly the tail of the blob",
         );
         assert!(verify_invite_sig(
             &owner,
@@ -390,19 +390,19 @@ mod tests {
         flipped[0] ^= 0x01;
         assert!(
             !verify_invite_sig(&owner, "открытый", RosterPolicy::Group, 777, &flipped),
-            "битая подпись",
+            "broken signature",
         );
         assert!(
             !verify_invite_sig(&owner, "другой", RosterPolicy::Group, 777, &good),
-            "подпись связывает имя",
+            "the signature binds the name",
         );
         assert!(
             !verify_invite_sig(&owner, "открытый", RosterPolicy::Group, 778, &good),
-            "подпись связывает created_at_ms",
+            "the signature binds created_at_ms",
         );
         assert!(
             !verify_invite_sig(&other, "открытый", RosterPolicy::Group, 777, &good),
-            "подпись связывает владельца",
+            "the signature binds the owner",
         );
     }
 

@@ -193,11 +193,11 @@ mod tests {
         add_outbox(&store, peer(3), "WORLD domination plan", 3000);
 
         let hits = store.search_messages("world", 50).unwrap();
-        assert_eq!(hits.len(), 2, "оба сообщения с 'world' (любой регистр)");
+        assert_eq!(hits.len(), 2, "both messages with 'world' (any case)");
         let mines: Vec<bool> = hits.iter().map(|h| h.mine).collect();
         assert!(
             mines.contains(&false) && mines.contains(&true),
-            "и in, и out"
+            "both in and out"
         );
     }
 
@@ -222,7 +222,7 @@ mod tests {
         add_inbox(&store, peer(1), "secret content", 1000, 5.0);
         store.inbox_set_deleted(peer(1), 5.0, 9999).unwrap();
         let hits = store.search_messages("secret", 50).unwrap();
-        assert!(hits.is_empty(), "удалённое не всплывает в поиске");
+        assert!(hits.is_empty(), "deleted one does not surface in search");
     }
 
     #[test]
@@ -279,8 +279,7 @@ mod tests {
         assert_eq!(
             in_chat.len(),
             0,
-            "сужение снаружи: совпадение в чате есть, а на экране его нет — \
-             limit отсекает выдачу ДО фильтра по чату"
+            "narrowing from outside: a match exists in the chat but not on screen — limit cuts the results BEFORE the chat filter"
         );
     }
 
@@ -291,11 +290,11 @@ mod tests {
         let hits = store
             .search_messages_in_chat(peer(1), "встреча", APP_SEARCH_LIMIT)
             .unwrap();
-        assert_eq!(hits.len(), 1, "сужение внутри: совпадение найдено");
+        assert_eq!(hits.len(), 1, "narrowing from inside: match found");
         assert_eq!(hits[0].text, "встреча в четверг".as_bytes());
         assert!(
             hits.iter().all(|h| h.peer_hash == peer(1)),
-            "чужой чат в выдачу не подмешивается"
+            "a foreign chat is not mixed into the results"
         );
     }
 
@@ -304,10 +303,14 @@ mod tests {
     fn control_global_search_unchanged() {
         let store = scene_busy_neighbour();
         let global = store.search_messages("встреча", APP_SEARCH_LIMIT).unwrap();
-        assert_eq!(global.len(), APP_SEARCH_LIMIT, "лимит выдачи прежний");
+        assert_eq!(
+            global.len(),
+            APP_SEARCH_LIMIT,
+            "the results limit is unchanged"
+        );
         assert!(
             global.iter().all(|h| h.peer_hash == peer(2)),
-            "свежие-первыми, как и было"
+            "freshest first, as before"
         );
     }
 
@@ -319,7 +322,7 @@ mod tests {
         add_outbox(&store, peer(2), "выезд отменён", 3_000);
 
         let hits = store.search_messages_in_chat(peer(1), "выезд", 50).unwrap();
-        assert_eq!(hits.len(), 2, "и входящее, и исходящее своего чата");
+        assert_eq!(hits.len(), 2, "both incoming and outgoing of its own chat");
         let mines: Vec<bool> = hits.iter().map(|h| h.mine).collect();
         assert!(mines.contains(&false) && mines.contains(&true));
     }
@@ -334,14 +337,14 @@ mod tests {
                 .search_messages_in_chat(peer(1), "секрет", 50)
                 .unwrap()
                 .is_empty(),
-            "удалённое не всплывает и в поиске по чату"
+            "deleted one does not surface in chat search either"
         );
         assert!(
             store
                 .search_messages_in_chat(peer(1), "   ", 50)
                 .unwrap()
                 .is_empty(),
-            "пустой запрос — пустая выдача"
+            "empty query — empty results"
         );
     }
 
@@ -352,7 +355,7 @@ mod tests {
             add_inbox(&store, peer(1), "match token", 1000 + i, i as f64);
         }
         let hits = store.search_messages("token", 3).unwrap();
-        assert_eq!(hits.len(), 3, "limit обрезает");
+        assert_eq!(hits.len(), 3, "limit cuts");
         assert!(hits[0].timestamp_ms >= hits[1].timestamp_ms);
         assert!(hits[1].timestamp_ms >= hits[2].timestamp_ms);
     }

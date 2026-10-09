@@ -1854,14 +1854,14 @@ mod tests {
 
         assert!(
             store.outbox_due_unacked(30_999, 10).unwrap().is_empty(),
-            "до дедлайна строка не считается потерянной"
+            "before the deadline a row is not considered lost"
         );
         let due = store.outbox_due_unacked(31_000, 10).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].id, id);
         assert_eq!(due[0].attempts, 1);
         assert_eq!(due[0].created_at_ms, 1000);
-        assert!(!due[0].has_retry_frame, "кадр не сохраняли");
+        assert!(!due[0].has_retry_frame, "the frame was not saved");
 
         // Delivery acknowledgement removes the row from the query.
         store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
@@ -1961,7 +1961,7 @@ mod tests {
                 .outbox_by_msg_hash(&[0xAB; 16], &[2; ADDRESS_LEN])
                 .unwrap()
                 .is_none(),
-            "строка к пиру A нашлась по подтверждению от пира B"
+            "a row to peer A was found by confirmation from peer B"
         );
     }
 
@@ -2019,12 +2019,12 @@ mod tests {
         assert_eq!(
             store.outbox_get(queued).unwrap().unwrap().status,
             Status::InFlight,
-            "строка очереди остаётся за delivery-тиком",
+            "the queue row stays for the delivery tick",
         );
         assert_eq!(
             store.outbox_get(plain).unwrap().unwrap().status,
             Status::Pending,
-            "обычная строка по-прежнему воскресает",
+            "a normal row still resurrects",
         );
     }
 
@@ -2060,12 +2060,12 @@ mod tests {
         assert_eq!(due[0].id, mine);
         assert_eq!(
             due[0].attempts, attempts_before,
-            "re-drive — не новая попытка"
+            "re-drive is not a new attempt"
         );
         assert!(store.outbox_has_unacked([1; ADDRESS_LEN]).unwrap());
         assert!(
             !store.outbox_has_unacked([2; ADDRESS_LEN]).unwrap(),
-            "обычная outbox-строка в secure-очередь не считается",
+            "a normal outbox row does not count in the secure queue",
         );
 
         // A repeated re-drive on an already-ready row changes nothing.
@@ -2101,21 +2101,21 @@ mod tests {
                 .outbox_redrive_retried([1; ADDRESS_LEN], 50_000)
                 .unwrap(),
             1,
-            "узкая рука берёт только строку с закрытым ACK-окном"
+            "the narrow arm takes only a row with a closed ACK window"
         );
         assert_eq!(
             store
                 .outbox_redrive_unacked([1; ADDRESS_LEN], 50_000)
                 .unwrap(),
             1,
-            "широкой достаётся ровно остаток — строка в открытом окне"
+            "the wide one gets exactly the remainder — the row in the open window"
         );
         assert_eq!(
             store
                 .outbox_redrive_unacked([1; ADDRESS_LEN], 50_000)
                 .unwrap(),
             0,
-            "подтягивать больше нечего"
+            "nothing more to pull"
         );
         let due: Vec<i64> = store
             .outbox_due_unacked(50_000, 10)
@@ -2134,7 +2134,7 @@ mod tests {
 
         assert!(store.outbox_reschedule_unacked(id, 65_000).unwrap());
         let e = store.outbox_get(id).unwrap().unwrap();
-        assert_eq!(e.status, Status::InFlight, "в pending не уходим");
+        assert_eq!(e.status, Status::InFlight, "we do not go into pending");
         assert_eq!(e.attempts, 2);
         assert_eq!(e.next_attempt_at_ms, 65_000);
         assert!(store.outbox_due_unacked(64_999, 10).unwrap().is_empty());
@@ -2307,8 +2307,8 @@ mod tests {
             .unwrap();
 
         let lite = &store.outbox_list_lite(10).unwrap()[0];
-        assert!(lite.image_bytes.is_none(), "lite не грузит image_bytes");
-        assert!(lite.file_bytes.is_none(), "lite не грузит file_bytes");
+        assert!(lite.image_bytes.is_none(), "lite does not load image_bytes");
+        assert!(lite.file_bytes.is_none(), "lite does not load file_bytes");
         assert_eq!(lite.image_size, Some(11));
         assert_eq!(lite.file_size, Some(10));
         assert_eq!(lite.image_type.as_deref(), Some("png"));
@@ -2318,7 +2318,7 @@ mod tests {
         let full = &store.outbox_list(10).unwrap()[0];
         assert_eq!(full.image_bytes.as_deref(), Some(&b"\x89PNG-12byte"[..]));
         assert_eq!(full.file_bytes.as_deref(), Some(&b"%PDF-data!"[..]));
-        assert_eq!(full.image_size, Some(11), "full деривит size из blob");
+        assert_eq!(full.image_size, Some(11), "full derives size from the blob");
         assert_eq!(full.file_size, Some(10));
     }
 
@@ -2473,8 +2473,8 @@ mod tests {
         let lite = by_id(store.outbox_list_lite(10).unwrap());
         let list = by_id(store.outbox_list(10).unwrap());
         // `content IS NOT NULL` keeps legacy `outbox_insert` out of both lists.
-        assert_eq!(lite.len(), 5, "лента: {lite:?}");
-        assert_eq!(lite, list, "lite и full читают kind с разных индексов");
+        assert_eq!(lite.len(), 5, "feed: {lite:?}");
+        assert_eq!(lite, list, "lite and full read kind from different indices");
         assert!(lite.contains(&(envelope, PayloadKind::PropagationEnvelope)));
         assert_eq!(
             by_id(store.outbox_list_awaiting_transport(10).unwrap())[0].1,
@@ -2620,7 +2620,7 @@ mod tests {
             assert_eq!(
                 texts,
                 vec!["msg4".to_string(), "msg5".to_string()],
-                "{label}: кап обязан оставить свежие и вернуть их старые→новые"
+                "{label}: the cap must keep the fresh ones and return them oldest→newest"
             );
         }
 
@@ -2634,7 +2634,7 @@ mod tests {
         assert_eq!(
             inbox_texts,
             vec!["in5".to_string(), "in4".to_string()],
-            "inbox_list_lite отдаёт свежие (порядок DESC — его собственный контракт)"
+            "inbox_list_lite returns the fresh ones (DESC order is its own contract)"
         );
     }
 
@@ -2693,12 +2693,16 @@ mod tests {
             .outbox_mark_dead_unless_queued(queued, "LinkProof timeout")
             .unwrap());
         let e = store.outbox_get(queued).unwrap().unwrap();
-        assert_eq!(e.status, Status::InFlight, "строка очереди пережила отказ");
+        assert_eq!(
+            e.status,
+            Status::InFlight,
+            "the queue row survived the refusal"
+        );
         assert_eq!(e.last_error, None);
         assert_eq!(
             store.outbox_due_unacked(31_000, 10).unwrap().len(),
             1,
-            "delivery-тик по-прежнему видит её как ждущую ACK"
+            "the delivery tick still sees it as awaiting ACK"
         );
 
         // The queue's own verdict (TTL) remains unconditional.
@@ -2753,7 +2757,7 @@ mod tests {
         // Only p4 (created_at=400) is left.
         assert!(store.outbox_get(ids[3]).unwrap().is_some());
         assert!(store.outbox_get(ids[2]).unwrap().is_none());
-        assert_eq!(store.outbox_gc(1).unwrap(), 0, "повторный GC — no-op");
+        assert_eq!(store.outbox_gc(1).unwrap(), 0, "repeated GC — no-op");
         assert_eq!(store.outbox_gc(0).unwrap(), 1);
     }
 
@@ -2896,7 +2900,7 @@ mod tests {
             let raw = raw_payload(&s, id);
             assert!(
                 min_crypto::at_rest::is_sealed(&raw),
-                "payload sealed на диске"
+                "payload sealed on disk"
             );
             assert!(!raw.windows(10).any(|w| w == b"wire-bytes"));
             // get / get_by_send_id / list decrypt byte-exact.
@@ -2925,7 +2929,10 @@ mod tests {
                 .unwrap();
             let due = s.outbox_claim_due(1500, 10).unwrap();
             assert_eq!(due.len(), 1);
-            assert_eq!(due[0].payload, b"due-wire", "claim_due расшифровал payload");
+            assert_eq!(
+                due[0].payload, b"due-wire",
+                "claim_due decrypted the payload"
+            );
             assert_eq!(due[0].status, Status::InFlight);
             assert_eq!(due[0].attempts, 1);
             // On disk the payload remains sealed (the claim did not unseal it).
@@ -2994,8 +3001,11 @@ mod tests {
         store.outbox_set_expires(a, Some(500)).unwrap(); // expired by now=1000
                                                          // b — no TTL (NULL) → eternal.
         assert_eq!(store.purge_expired(1000).unwrap(), 1);
-        assert!(store.outbox_get(a).unwrap().is_none(), "истёкший удалён");
-        assert!(store.outbox_get(b).unwrap().is_some(), "NULL-TTL выжил");
+        assert!(
+            store.outbox_get(a).unwrap().is_none(),
+            "expired one removed"
+        );
+        assert!(store.outbox_get(b).unwrap().is_some(), "NULL-TTL survived");
     }
 
     #[test]
@@ -3171,7 +3181,7 @@ mod tests {
         store.outbox_set_lxmf_timestamp(id_other, 50.0).unwrap();
 
         let marked = store.outbox_mark_read_to(peer, 150.0, 9999).unwrap();
-        assert_eq!(marked, 1, "ровно id1 (ts=100 <= 150)");
+        assert_eq!(marked, 1, "exactly id1 (ts=100 <= 150)");
         assert_eq!(
             store.outbox_get(id1).unwrap().unwrap().read_at_ms,
             Some(9999)
@@ -3184,12 +3194,12 @@ mod tests {
         assert_eq!(
             store.outbox_get(id3).unwrap().unwrap().read_at_ms,
             None,
-            "NULL ts пропускается"
+            "NULL ts is skipped"
         );
         assert_eq!(
             store.outbox_get(id_other).unwrap().unwrap().read_at_ms,
             None,
-            "чужой пир не тронут",
+            "a foreign peer untouched",
         );
     }
 
@@ -3204,11 +3214,11 @@ mod tests {
         let first = store.outbox_mark_read_to(peer, 200.0, 5000).unwrap();
         assert_eq!(first, 1);
         let again = store.outbox_mark_read_to(peer, 200.0, 7777).unwrap();
-        assert_eq!(again, 0, "уже прочитано — игнор");
+        assert_eq!(again, 0, "already read — ignored");
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().read_at_ms,
             Some(5000),
-            "оригинальный read_at_ms не перетёрт",
+            "original read_at_ms not overwritten",
         );
     }
 
@@ -3240,7 +3250,7 @@ mod tests {
         assert_eq!(
             row.reaction_theirs_emoji.as_deref(),
             Some("👍"),
-            "theirs не задет"
+            "theirs untouched"
         );
         assert_eq!(row.reaction_mine_emoji.as_deref(), Some("🔥"));
 
@@ -3252,7 +3262,11 @@ mod tests {
         let row = store.outbox_get(id).unwrap().unwrap();
         assert!(row.reaction_theirs_emoji.is_none());
         assert!(row.reaction_theirs_at_ms.is_none());
-        assert_eq!(row.reaction_mine_emoji.as_deref(), Some("🔥"), "mine выжил");
+        assert_eq!(
+            row.reaction_mine_emoji.as_deref(),
+            Some("🔥"),
+            "mine survived"
+        );
     }
 
     #[test]
@@ -3308,7 +3322,7 @@ mod tests {
         assert_eq!(
             pending.len(),
             1,
-            "рука «до»: заметка стоит в очереди отправки"
+            "'before' arm: the note is in the send queue"
         );
         assert_eq!(pending[0].status, Status::Pending);
     }
@@ -3325,29 +3339,29 @@ mod tests {
 
         assert!(
             store.outbox_list_pending(2000, 10).unwrap().is_empty(),
-            "отправитель не должен видеть заметку"
+            "the sender must not see the note"
         );
         assert!(
             store.outbox_claim_due(2000, 10).unwrap().is_empty(),
-            "claim_due не должен видеть заметку"
+            "claim_due must not see the note"
         );
         assert_eq!(
             store.outbox_resurrect_in_flight(2000).unwrap(),
             0,
-            "resurrect не должен трогать заметку"
+            "resurrect must not touch the note"
         );
         assert_eq!(
             store.outbox_revive_for_resend("note-1", 2000).unwrap(),
             None,
-            "ручной повтор не должен воскрешать заметку"
+            "a manual retry must not resurrect the note"
         );
         assert!(
             !store.outbox_has_unacked(me).unwrap(),
-            "заметка не является неподтверждённым сообщением"
+            "the note is not an unconfirmed message"
         );
 
         let feed = store.outbox_list_lite(10).unwrap();
-        assert_eq!(feed.len(), 1, "но в ленте она есть");
+        assert_eq!(feed.len(), 1, "but it is in the feed");
         assert_eq!(feed[0].status, Status::Local);
         assert_eq!(feed[0].content.as_deref(), Some("заметка".as_bytes()));
     }
@@ -3397,7 +3411,7 @@ mod tests {
 
         assert!(
             !store.outbox_delete_local("snd-1").unwrap(),
-            "чужой send_id"
+            "foreign send_id"
         );
         assert_eq!(store.outbox_list_lite(10).unwrap().len(), 2);
 
@@ -3462,7 +3476,11 @@ mod tests {
         assert!(!store.outbox_has_unacked(peer).unwrap());
 
         let feed = store.outbox_list_lite(10).unwrap();
-        assert_eq!(feed.len(), 1, "но в ленте она есть — иначе это потеря");
+        assert_eq!(
+            feed.len(),
+            1,
+            "but it is in the feed — otherwise this is a loss"
+        );
         assert_eq!(feed[0].status, Status::AwaitingTransport);
         assert_eq!(
             feed[0].content.as_deref(),

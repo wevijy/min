@@ -374,7 +374,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_ne!(raw, b"sealed snapshot", "blob должен быть sealed на диске");
+        assert_ne!(raw, b"sealed snapshot", "blob must be sealed on disk");
         let _ = std::fs::remove_file(&tmp);
     }
 
