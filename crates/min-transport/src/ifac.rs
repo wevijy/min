@@ -139,13 +139,13 @@ pub fn note_foreign_segment_frame() -> Option<&'static str> {
     }
     FOREIGN_SEGMENT_SPOKEN.fetch_add(1, Ordering::Relaxed);
     Some(
-        "transport: кадр несёт бит IFAC-обёртки, но дошёл до разбора \
-         необёрнутым — он принадлежит ЧУЖОМУ IFAC-сегменту. Кадр погашен \
-         целиком. Раньше такой кадр шёл в разбор с замаскированным байтом \
-         flags, примерно каждый четырнадцатый разбирался мусорным пакетом, и \
-         при transport.mode=on узел рассылал его дальше в свою сеть. Если \
-         сосед должен быть слышен — настройте у себя тот же IFAC-сегмент, что \
-         у него, либо снимите сегмент у обоих",
+        "transport: frame carries the IFAC wrapper bit, but reached parsing \
+         unwrapped — it belongs to a FOREIGN IFAC segment. The frame is dropped \
+         as a whole. Previously such a frame went to parsing with a masked byte \
+         flags, about every fourteenth one parsed as a garbage packet, and \
+         with transport.mode=on the node relayed it further into its network. If \
+         the neighbour must be heard — configure the same IFAC segment that \
+         it has, or remove the segment from both",
     )
 }
 
@@ -335,8 +335,8 @@ impl IfacContext {
                 used = size,
                 min = IFAC_MIN_SIZE_BYTES,
                 max = IFAC_MAX_SIZE_BYTES,
-                "IFAC: размер токена вне диапазона, зажат до потолка \
-                 (проверьте `ifac_size` в config.toml — он в БИТАХ)"
+                "IFAC: token size out of range, clamped to the ceiling \
+                 (check `ifac_size` in config.toml — it is in BITS)"
             );
         }
         Self {
@@ -468,7 +468,7 @@ mod budget_tests {
         let t0 = Instant::now();
         assert!(b.try_consume(t0));
         assert!(b.try_consume(t0));
-        assert!(!b.try_consume(t0), "третий заявленный сверх ёмкости");
+        assert!(!b.try_consume(t0), "a third claim beyond capacity");
     }
 
     #[test]
@@ -479,7 +479,7 @@ mod budget_tests {
         assert!(!b.try_consume(t0));
         assert!(
             b.try_consume(t0 + Duration::from_secs(61)),
-            "окно истекло — счётчик обязан сброситься"
+            "window expired — the counter must reset"
         );
     }
 
@@ -488,11 +488,11 @@ mod budget_tests {
         let mut b = IfacVerifyBudget::default();
         let t0 = Instant::now();
         for i in 0..IFAC_VERIFY_BUDGET_CAPACITY {
-            assert!(b.try_consume(t0), "допуск {i} обязан пройти под ёмкостью");
+            assert!(b.try_consume(t0), "admission {i} must pass under capacity");
         }
         assert!(
             !b.try_consume(t0),
-            "допуск сверх IFAC_VERIFY_BUDGET_CAPACITY обязан быть отказан"
+            "admission beyond IFAC_VERIFY_BUDGET_CAPACITY must be refused"
         );
     }
 }

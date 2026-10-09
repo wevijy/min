@@ -469,7 +469,7 @@ mod tests {
             let mut hs_id = [0u8; 16];
             hs_id[..4].copy_from_slice(&i.to_be_bytes());
             let frags = fr.fragment(hs_id, &[3u8; 10]);
-            assert_eq!(frags.len(), 1, "сцена — одно-фрагментный handshake");
+            assert_eq!(frags.len(), 1, "scene — single-fragment handshake");
             if matches!(
                 g.receive(&frags[0], s, t0).unwrap(),
                 GuardOutcome::Complete(_)
@@ -480,22 +480,22 @@ mod tests {
 
         assert_eq!(
             completed, offered,
-            "путь Complete исполнен на каждом фрагменте: {completed} из {offered}"
+            "the Complete path executed on each fragment: {completed} of {offered}"
         );
         assert_eq!(
             g.pending_for(&s),
             0,
-            "одно-фрагментный handshake не занимает pending-слот — \
-             ровно поэтому max_per_source его не ловит"
+            "a single-fragment handshake does not occupy a pending slot — \
+             exactly why max_per_source does not catch it"
         );
         assert!(
             g.swept_entries() < 4 * u64::from(offered),
-            "sweep рассмотрел {} записей на {offered} фрагментов — это не линия",
+            "sweep examined {} entries for {offered} fragments — this is not a line",
             g.swept_entries()
         );
         assert!(
             g.seen_count() <= 512,
-            "dedup-окно {} при потолке 512",
+            "dedup window {} with ceiling 512",
             g.seen_count()
         );
     }
@@ -519,7 +519,11 @@ mod tests {
             let frags = fr.fragment(hs_id, &[3u8; 10]);
             g.receive(&frags[0], s, t0).unwrap();
         }
-        assert_eq!(g.seen_count(), 512, "ровно до потолка ничего не вытеснено");
+        assert_eq!(
+            g.seen_count(),
+            512,
+            "nothing evicted up to exactly the ceiling"
+        );
 
         // And the very first hs_id is still caught as a replay.
         let mut first = [0u8; 16];

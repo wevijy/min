@@ -47,7 +47,7 @@ fn run_scene_in_netns(test_name: &str) -> bool {
     if std::env::var(CHILD_ENV).is_ok() {
         return false; // we are already inside — execute the body
     }
-    let exe = std::env::current_exe().expect("путь к тестовому бинарю");
+    let exe = std::env::current_exe().expect("path to the test binary");
     let status = Command::new("unshare")
         .args(["-Urn"])
         .arg(&exe)
@@ -58,13 +58,13 @@ fn run_scene_in_netns(test_name: &str) -> bool {
     match status {
         Ok(status) => assert!(
             status.success(),
-            "сцена внутри netns упала — разбор выше по выводу ребёнка"
+            "the scene inside netns failed — see the child output above"
         ),
         Err(e) => panic!(
-            "ПРИБОР ОТСУТСТВУЕТ: не удалось запустить `unshare -Urn` ({e}). Сцена \
-             требует user namespaces (`/proc/sys/user/max_user_namespaces > 0`). \
-             Отказаться можно только фильтром — `--skip netns`, и тогда механизм \
-             смены ifindex не проверен ничем."
+            "INSTRUMENT MISSING: could not run `unshare -Urn` ({e}). The scene \
+             requires user namespaces (`/proc/sys/user/max_user_namespaces > 0`). \
+             Opting out is only possible with a filter — `--skip netns`, and then the mechanism \
+             of ifindex change is verified by nothing."
         ),
     }
     true
@@ -74,10 +74,10 @@ fn ip(args: &[&str]) -> String {
     let out = Command::new("ip")
         .args(args)
         .output()
-        .unwrap_or_else(|e| panic!("ПРИБОР ОТСУТСТВУЕТ: нет `ip` ({e}); сцена невозможна"));
+        .unwrap_or_else(|e| panic!("INSTRUMENT MISSING: no `ip` ({e}); the scene is impossible"));
     assert!(
         out.status.success(),
-        "ip {args:?} упал: {}",
+        "ip {args:?} failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -105,14 +105,14 @@ async fn recreate_dummy() -> u32 {
             assert_eq!(
                 addr.to_string(),
                 EXPECTED_LINK_LOCAL,
-                "link-local уехал от закреплённого MAC — сцена больше не про смену \
-                 одного лишь индекса"
+                "link-local moved away from the pinned MAC — the scene is no longer about changing \
+                 the index alone"
             );
             return min_transport::auto_iface::if_nametoindex(IFNAME).expect("ifindex");
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("ПРИБОР СЛОМАН: у {IFNAME} так и не появился link-local");
+    panic!("INSTRUMENT BROKEN: {IFNAME} never got a link-local");
 }
 
 /// Multicast group membership by the KERNEL's version, not by our code's version.
@@ -123,7 +123,7 @@ async fn recreate_dummy() -> u32 {
 fn group_membership_ifindexes(group: Ipv6Addr) -> Vec<u32> {
     let hex: String = group.octets().iter().map(|b| format!("{b:02x}")).collect();
     std::fs::read_to_string("/proc/net/igmp6")
-        .expect("ПРИБОР ОТСУТСТВУЕТ: нет /proc/net/igmp6")
+        .expect("INSTRUMENT MISSING: no /proc/net/igmp6")
         .lines()
         .filter_map(|line| {
             let mut f = line.split_whitespace();
@@ -202,15 +202,15 @@ fn the_scene_hears_its_own_multicast_before_anything_is_broken() {
         let heard = wait_for_self_echo(&mut discovery.events, Duration::from_secs(5)).await;
         assert!(
             heard.is_some(),
-            "ПРИБОР СЛОМАН, а не дефект найден: dummy0 в netns не вернул собственное \
-             multicast-эхо на ИСПРАВНОМ сокете. Всё, что сцена скажет дальше про \
-             пропавшее эхо, будет ложью по умолчанию"
+            "INSTRUMENT BROKEN, not a defect found: dummy0 in netns did not return its own \
+             multicast echo on a WORKING socket. Everything the scene says next about \
+             the missing echo will be false by default"
         );
 
         assert_eq!(
             group_membership_ifindexes(group),
             vec![ifindex],
-            "ядро обязано числить членство ровно на том индексе, на котором мы его просили"
+            "the kernel must record membership exactly on the index we asked for"
         );
     });
 }
@@ -245,7 +245,7 @@ fn a_new_ifindex_puts_the_node_back_on_the_group() {
             wait_for_self_echo(&mut discovery.events, Duration::from_secs(5))
                 .await
                 .is_some(),
-            "ПРИБОР СЛОМАН: эха нет ещё ДО смены индекса — дальше верить нечему"
+            "INSTRUMENT BROKEN: no echo yet BEFORE the index change — nothing further can be believed"
         );
         assert_eq!(group_membership_ifindexes(group), vec![first_index]);
 
@@ -253,7 +253,7 @@ fn a_new_ifindex_puts_the_node_back_on_the_group() {
         let second_index = recreate_dummy().await;
         assert_ne!(
             second_index, first_index,
-            "ПРИБОР СЛОМАН: пере-создание не сменило индекс, сцены не было"
+            "INSTRUMENT BROKEN: re-creation did not change the index, there was no scene"
         );
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
@@ -263,9 +263,9 @@ fn a_new_ifindex_puts_the_node_back_on_the_group() {
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "узел остался в группе на индексах {:?} вместо нового {second_index}: \
-                 сокет привязан к устройству, которого больше нет, и всё приходящее \
-                 по сети до него не доезжает",
+                "the node stayed in the group on indexes {:?} instead of the new {second_index}: \
+                 the socket is bound to a device that no longer exists, and everything arriving \
+                 over the network does not reach it",
                 group_membership_ifindexes(group)
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -275,8 +275,8 @@ fn a_new_ifindex_puts_the_node_back_on_the_group() {
             wait_for_self_echo(&mut discovery.events, Duration::from_secs(5))
                 .await
                 .is_some(),
-            "членство переехало, а своё эхо не вернулось — отправка всё ещё уходит \
-             в старый индекс"
+            "membership moved, but its own echo did not return — sending still goes \
+             to the old index"
         );
     });
 }

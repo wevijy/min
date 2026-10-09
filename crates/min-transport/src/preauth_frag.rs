@@ -134,7 +134,7 @@ impl PreauthFragmenter {
         let num_fragments = payload.len().div_ceil(self.payload_size);
         assert!(
             num_fragments <= MAX_FRAGMENTS as usize,
-            "payload {}B требует {num_fragments} фрагментов (max {MAX_FRAGMENTS})",
+            "payload {}B needs {num_fragments} fragments (max {MAX_FRAGMENTS})",
             payload.len()
         );
         let total = num_fragments as u16;
@@ -162,7 +162,7 @@ impl PreauthFragmenter {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FragError {
     /// Fragment shorter than the 20-byte header.
-    #[error("фрагмент {0}B < HEADER_SIZE")]
+    #[error("fragment {0}B < HEADER_SIZE")]
     HeaderTooShort(usize),
     /// `total == 0` — an invalid header.
     #[error("total == 0")]
@@ -175,13 +175,13 @@ pub enum FragError {
     TooManyFragments { total: u16, max: u16 },
     /// The same `seq` arrived with DIFFERENT data. The fragment is rejected, the buffer
     /// is KEPT (drop-not-wipe): integrity is decided by the Ed25519 verification of the bundle.
-    #[error("duplicate seq {seq} с конфликтующими данными — фрагмент отвергнут")]
+    #[error("duplicate seq {seq} with conflicting data — fragment rejected")]
     DuplicateConflict { hs_id: HandshakeId, seq: u16 },
     /// Assembly would exceed [`MAX_REASSEMBLY_BYTES`]. The fragment is rejected.
-    #[error("буфер переполнен (> {0}B)")]
+    #[error("buffer overflowed (> {0}B)")]
     BufferOverflow(usize),
     /// The cap on concurrent buffers has been reached — the new hs_id is rejected.
-    #[error("исчерпан потолок буферов ({0})")]
+    #[error("buffer ceiling exhausted ({0})")]
     CapacityExhausted(usize),
 }
 

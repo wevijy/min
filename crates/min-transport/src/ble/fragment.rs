@@ -140,7 +140,7 @@ impl BleFragmenter {
         let num_fragments = packet_size.div_ceil(self.payload_size);
         assert!(
             num_fragments <= MAX_FRAGMENTS,
-            "пакет {packet_size}B требует {num_fragments} фрагментов (max {MAX_FRAGMENTS})"
+            "packet {packet_size}B needs {num_fragments} fragments (max {MAX_FRAGMENTS})"
         );
         let total = num_fragments as u16;
         let total_be = total.to_be_bytes();
@@ -174,7 +174,7 @@ impl BleFragmenter {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FragError {
     /// A fragment shorter than the 5-byte header.
-    #[error("фрагмент {0}B < HEADER_SIZE")]
+    #[error("fragment {0}B < HEADER_SIZE")]
     HeaderTooShort(usize),
     /// `total == 0` — an invalid header.
     #[error("total == 0")]
@@ -184,7 +184,7 @@ pub enum FragError {
     SeqOutOfRange { seq: u16, total: u16 },
     /// The same `seq` arrived with DIFFERENT data — the buffer is reset (source:
     /// duplicate-with-different-data ⇒ discard + raise).
-    #[error("duplicate seq {0} с конфликтующими данными — буфер сброшен")]
+    #[error("duplicate seq {0} with conflicting data — buffer reset")]
     DuplicateConflict(u16),
     /// The [`MAX_PARTIAL_BUFFERS`] ceiling is reached — a new `total` key
     /// is rejected (C3 resource-DoS guard).
@@ -319,7 +319,7 @@ impl BleReassembler {
             tracing::debug!(
                 gap_ms = now.saturating_duration_since(buf.last_seen).as_millis(),
                 total,
-                "ble: разрыв между фрагментами — прежний буфер сброшен"
+                "ble: gap between fragments — previous buffer reset"
             );
             *buf = Buffer {
                 // `started` survives the reset — see the field's doc block.
@@ -491,7 +491,7 @@ mod tests {
         );
         assert!(
             !matches!(out, Ok(Some(_))),
-            "склеен пакет из фрагментов ДВУХ разных: {out:?}"
+            "packet assembled from fragments of TWO different ones: {out:?}"
         );
 
         // The first packet's remnant did not survive the pause: the buffer restarted and holds
@@ -522,7 +522,7 @@ mod tests {
                 t0 + Duration::from_millis(30)
             ),
             Ok(None),
-            "out-of-order внутри одного пакета обязан собираться — это red-line"
+            "out-of-order within one packet must reassemble — this is a red line"
         );
         // The radio ate seq=1 of its own packet; after the pause a FOREIGN seq=1 arrives.
         let out = reasm.receive_fragment_at(
@@ -530,8 +530,8 @@ mod tests {
             peer,
             t0 + Duration::from_millis(30) + INTER_FRAGMENT_TIMEOUT + Duration::from_millis(1),
         );
-        assert_eq!(out, Ok(None), "склейка через паузу: {out:?}");
-        assert_eq!(reasm.buffer_count_for_peer(peer), 1, "начат новый буфер");
+        assert_eq!(out, Ok(None), "reassembly across a pause: {out:?}");
+        assert_eq!(reasm.buffer_count_for_peer(peer), 1, "a new buffer started");
     }
 
     /// What the rule does NOT close is fixed by a test, not by default: two
@@ -558,7 +558,7 @@ mod tests {
         assert_eq!(
             out,
             Ok(Some(vec![0xA0, 0xB1])),
-            "остаток осознан: внутри окна склейка ещё возможна"
+            "the remainder is acknowledged: reassembly is still possible within the window"
         );
     }
 
@@ -647,7 +647,7 @@ mod tests {
                     assert_eq!(cap, MAX_PARTIAL_BUFFERS_PER_PEER);
                     refused += 1;
                 }
-                other => panic!("неожиданный исход на total={total}: {other:?}"),
+                other => panic!("unexpected outcome at total={total}: {other:?}"),
             }
         }
         assert_eq!(accepted, MAX_PARTIAL_BUFFERS_PER_PEER);
@@ -693,14 +693,14 @@ mod tests {
             assert_eq!(
                 reasm.receive_fragment_at(&f, peer, now),
                 Ok(None),
-                "дрип {i}: ветка сброса не исполнилась (иначе был бы DuplicateConflict)"
+                "drip {i}: the reset branch did not execute (otherwise it would be DuplicateConflict)"
             );
             if i > 0 {
                 resets += 1;
             }
             now += step;
         }
-        assert!(resets >= 1, "сцена не прогнала ни одного сброса");
+        assert!(resets >= 1, "the scene did not run a single reset");
         assert_eq!(reasm.buffer_count_for_peer(peer), 1);
         // The age of the RECORD exceeds the TTL, although the last fragment has just arrived.
         assert!(now.saturating_duration_since(t0) > PARTIAL_BUFFER_TTL);
@@ -709,7 +709,7 @@ mod tests {
         assert_eq!(
             reasm.buffer_count_for_peer(peer),
             0,
-            "буфер пережил TTL: базу сброса держит атакующий"
+            "the buffer survived the TTL: the attacker holds the reset base"
         );
     }
 

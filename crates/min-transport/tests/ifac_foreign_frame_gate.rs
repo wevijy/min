@@ -105,12 +105,15 @@ fn all_128_legal_flags_bytes_are_free_of_the_wrapped_bit() {
             }
         }
     }
-    println!("законных flags-байтов рассмотрено: {considered}");
-    println!("из них с битом обёртки           : {}", carrying.len());
-    assert_eq!(considered, 128, "перебор неполон, ноль читать нельзя");
+    println!("legitimate flags bytes examined: {considered}");
+    println!("of which with the wrapper bit      : {}", carrying.len());
+    assert_eq!(
+        considered, 128,
+        "enumeration incomplete, zero must not be read"
+    );
     assert!(
         carrying.is_empty(),
-        "признак совпал с законным flags-байтом: {carrying:02x?}"
+        "marker matched a legitimate flags byte: {carrying:02x?}"
     );
 }
 
@@ -131,9 +134,12 @@ fn every_frame_apply_outbound_produces_carries_the_wrapped_bit() {
             without += 1;
         }
     }
-    println!("обёрнутых кадров построено : {FRAMES}");
-    println!("из них без бита обёртки    : {without}");
-    assert_eq!(without, 0, "бит стоит не на всех кадрах — гейт дырявый");
+    println!("wrapped frames built           : {FRAMES}");
+    println!("of which without the wrapper bit: {without}");
+    assert_eq!(
+        without, 0,
+        "the bit is not set on all frames — the gate leaks"
+    );
 }
 
 // ------------------------------------ 3. a node without a segment suppresses and counts
@@ -160,7 +166,7 @@ fn a_node_without_a_segment_drops_foreign_frames_and_counts_them() {
         if framed[0] == PREAUTH_FRAG_MARKER {
             marker_bytes += 1;
         }
-        let raw = apply_inbound(None, framed).expect("без своего сегмента байты идут как есть");
+        let raw = apply_inbound(None, framed).expect("without its own segment bytes pass as is");
         let Some(pkt) = try_parse_packet(&raw) else {
             continue;
         };
@@ -172,40 +178,40 @@ fn a_node_without_a_segment_drops_foreign_frames_and_counts_them() {
     }
     let gated = foreign_segment_frames_dropped() - before;
 
-    println!("== узел БЕЗ сегмента, кадры соседа С сегментом ==");
-    println!("скормлено кадров              : {FRAMES}");
-    println!("первый байт == 0xFF (маркер)  : {marker_bytes}");
+    println!("== node WITHOUT a segment, neighbour frames WITH a segment ==");
+    println!("frames fed                     : {FRAMES}");
+    println!("first byte == 0xFF (marker)   : {marker_bytes}");
     println!(
-        "уехало наверх                 : {passed_up} ({:.2}%)",
+        "went up                       : {passed_up} ({:.2}%)",
         100.0 * passed_up as f64 / FRAMES as f64
     );
-    println!("  из них PreauthFragment      : {preauth}");
-    println!("  из них релеемых пакетов     : {relayable}");
-    println!("погашено гейтом (счётчик)     : {gated}");
+    println!("  of which PreauthFragment      : {preauth}");
+    println!("  of which relayable packets     : {relayable}");
+    println!("dropped by the gate (counter)    : {gated}");
 
     assert_eq!(
         relayable, 0,
-        "чужой кадр всё ещё уезжает наверх релеемым пакетом"
+        "the foreign frame still goes up as a relayable packet"
     );
     assert_eq!(
         preauth, marker_bytes,
-        "остаток обязан состоять РОВНО из кадров с маркерным первым байтом"
+        "the remainder must consist EXACTLY of frames with a marker first byte"
     );
     assert_eq!(
         gated as usize,
         FRAMES - marker_bytes,
-        "счётчик обязан сойтись с числом фактически погашенных кадров"
+        "the counter must match the number of frames actually dropped"
     );
     assert!(
         gated > 0,
-        "ноль гашений на {FRAMES} кадрах: гейт не исполнился, числа выше читать нельзя"
+        "zero drops on {FRAMES} frames: the gate did not run, the numbers above must not be read"
     );
     // Order-independent: as soon as at least one suppression has happened in the process,
     // "said aloud" equals one and stays one.
     assert_eq!(
         foreign_segment_frames_spoken(),
         1,
-        "предупредить обязано ровно один раз, а не на каждый кадр"
+        "must warn exactly once, not on every frame"
     );
 }
 
@@ -224,10 +230,10 @@ fn a_node_with_the_same_segment_still_receives_its_own() {
     let mut delivered = 0usize;
     for _ in 0..FRAMES {
         let framed = wrapped_announce(&ours);
-        let raw = apply_inbound(Some(&ours), framed).expect("свой сегмент — токен сходится");
+        let raw = apply_inbound(Some(&ours), framed).expect("own segment — the token matches");
         assert!(
             !has_ifac_wrapped_bit(&raw),
-            "unwrap_inbound обязан снять бит обёртки"
+            "unwrap_inbound must clear the wrapper bit"
         );
         if matches!(try_parse_packet(&raw), Some(IncomingPacket::Announce(_))) {
             delivered += 1;
@@ -235,11 +241,14 @@ fn a_node_with_the_same_segment_still_receives_its_own() {
     }
     let gated = foreign_segment_frames_dropped() - before;
 
-    println!("== узел С сегментом, свой кадр ==");
-    println!("доставлено announce'ов : {delivered} из {FRAMES}");
-    println!("погашено гейтом        : {gated}");
-    assert_eq!(delivered, FRAMES, "свой сегмент потерял свои же кадры");
-    assert_eq!(gated, 0, "гейт задел законный трафик своего сегмента");
+    println!("== node WITH a segment, own frame ==");
+    println!("announces delivered : {delivered} of {FRAMES}");
+    println!("dropped by the gate      : {gated}");
+    assert_eq!(delivered, FRAMES, "own segment lost its own frames");
+    assert_eq!(
+        gated, 0,
+        "the gate touched legitimate traffic of its own segment"
+    );
 }
 
 /// Neighbour 2: a node WITH a segment receives a FOREIGN frame. It was suppressed before too — on
@@ -263,16 +272,16 @@ fn a_node_with_a_different_segment_still_drops_at_the_token() {
     }
     let gated = foreign_segment_frames_dropped() - before;
 
-    println!("== узел С сегментом, чужой кадр ==");
-    println!("погашено на токене : {dropped_at_token} из {FRAMES}");
-    println!("погашено гейтом    : {gated}");
+    println!("== node WITH a segment, foreign frame ==");
+    println!("dropped at the token : {dropped_at_token} of {FRAMES}");
+    println!("dropped by the gate    : {gated}");
     assert_eq!(
         dropped_at_token, FRAMES,
-        "чужой кадр прошёл проверку токена"
+        "the foreign frame passed the token check"
     );
     assert_eq!(
         gated, 0,
-        "до гейта дело дойти не должно — токен отбивает раньше"
+        "it must not reach the gate — the token rejects it earlier"
     );
 }
 
@@ -301,23 +310,23 @@ fn a_network_without_ifac_is_untouched() {
     let mut parsed = 0usize;
     for (name, raw) in cases {
         // The same plumbing as for a node without a segment: the bytes go through as is.
-        let passed = apply_inbound(None, raw.to_vec()).expect("без сегмента — как есть");
+        let passed = apply_inbound(None, raw.to_vec()).expect("without a segment — as is");
         let outcome = try_parse_packet(&passed);
         println!(
-            "{name:<16}: первый байт {:#04x}, разобрано {}",
+            "{name:<16}: first byte {:#04x}, parsed {}",
             raw[0],
             outcome.is_some()
         );
-        assert!(outcome.is_some(), "{name} перестал разбираться после гейта");
+        assert!(outcome.is_some(), "{name} stopped parsing after the gate");
         parsed += 1;
     }
     let gated = foreign_segment_frames_dropped() - before;
 
-    println!("законных кадров рассмотрено : {parsed}");
-    println!("погашено гейтом             : {gated}");
-    assert_eq!(parsed, 3, "рассмотрены не все случаи");
+    println!("legitimate frames examined : {parsed}");
+    println!("dropped by the gate         : {gated}");
+    assert_eq!(parsed, 3, "not all cases were examined");
     assert_eq!(
         gated, 0,
-        "гейт задел сеть, в которой IFAC не пользуется никто"
+        "the gate touched a network in which nobody uses IFAC"
     );
 }

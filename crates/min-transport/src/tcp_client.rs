@@ -37,13 +37,13 @@ pub enum ClientError {
     Hdlc(#[from] HdlcError),
     #[error("announce parse error: {0}")]
     Parse(#[from] AnnounceParseError),
-    #[error("peer закрыл соединение")]
+    #[error("peer closed the connection")]
     PeerClosed,
-    #[error("буфер frame превысил {limit} байт, peer возможно malicious")]
+    #[error("frame buffer exceeded {limit} bytes, peer possibly malicious")]
     FrameTooLarge { limit: usize },
     /// `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: the connection was silent in both
     /// directions for longer than the idle cap and was closed by us.
-    #[error("соединение простаивало дольше {}s и закрыто", .after.as_secs())]
+    #[error("connection idle longer than {}s and closed", .after.as_secs())]
     IdleTimeout { after: std::time::Duration },
     /// `TCP-PEER-WRITE-NO-TIMEOUT` (TASK-214): the peer took no bytes of an
     /// outbound frame within the write timeout and is closed by us.
@@ -371,12 +371,12 @@ fn note_and_log(kind: ParseFailure, err: &dyn std::fmt::Display) {
         warn!(
             ?kind,
             error = %err,
-            "transport: кадр не разобрался. Дальше по этой причине молча — \
-             безусловный warn на каждый кадр давал ≈26-кратное усиление записи \
-             на диск от неаутентифицированного пира"
+            "transport: frame did not parse. From here on silently for this reason — \
+             an unconditional warn per frame gave ≈26-fold write amplification \
+             to disk from an unauthenticated peer"
         );
     } else {
-        trace!(?kind, error = %err, "transport: кадр не разобрался");
+        trace!(?kind, error = %err, "transport: frame did not parse");
     }
 }
 
@@ -420,7 +420,7 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
         trace!(
             first_byte = raw[0],
             len = raw.len(),
-            "кадр чужого IFAC-сегмента погашен"
+            "frame of a foreign IFAC segment dropped"
         );
         return None;
     }
@@ -483,7 +483,7 @@ pub fn try_parse_packet(raw: &[u8]) -> Option<IncomingPacket> {
             }
         }
         (pt, dt) => {
-            trace!(?pt, ?dt, "пакет неизвестного типа, пропускаем");
+            trace!(?pt, ?dt, "unknown packet type, skipping");
             None
         }
     }
@@ -564,7 +564,7 @@ impl TcpClientSender {
         self.dropped.fetch_add(1, Ordering::Relaxed);
         tracing::debug!(
             peer = %self.peer_addr,
-            "outbound: очередь пира полна — кадр отброшен"
+            "outbound: peer queue full — frame dropped"
         );
         false
     }
@@ -861,18 +861,18 @@ pub(crate) fn parse_frames(
             Ok(b) => b,
             Err(e) => {
                 note_and_log(ParseFailure::Hdlc, &e);
-                trace!(?peer, "битый HDLC frame, пропускаем");
+                trace!(?peer, "broken HDLC frame, skipping");
                 continue;
             }
         };
         // IFAC: strip the wrapper (None ⇒ foreign segment/forged/non-IFAC → drop).
         let Some(raw) = apply_inbound(ifac, decoded) else {
-            trace!(?peer, "IFAC reject (не наш сегмент), пропускаем");
+            trace!(?peer, "IFAC reject (not our segment), skipping");
             continue;
         };
         match try_parse_packet(&raw) {
             Some(p) => out.push(p),
-            None => trace!(?peer, "неизвестный тип пакета, пропускаем"),
+            None => trace!(?peer, "unknown packet type, skipping"),
         }
     }
     out
@@ -948,9 +948,9 @@ mod tests {
         frag.extend_from_slice(&body);
         match try_parse_packet(&frag) {
             Some(IncomingPacket::PreauthFragment(got)) => {
-                assert_eq!(got, body, "marker снят, тело сохранено");
+                assert_eq!(got, body, "marker removed, body kept");
             }
-            other => panic!("ожидался PreauthFragment, получено {other:?}"),
+            other => panic!("expected PreauthFragment, got {other:?}"),
         }
     }
 
@@ -969,7 +969,7 @@ mod tests {
                 try_parse_packet(&frag),
                 Some(IncomingPacket::PreauthFragment(_))
             ),
-            "структурная половина различителя не работает"
+            "the structural half of the discriminator does not work"
         );
     }
 
@@ -987,7 +987,7 @@ mod tests {
         frag.extend_from_slice(&body);
         assert!(
             try_parse_packet(&frag).is_none(),
-            "пару маркера кто-то начал разбирать — выбор значения больше не безопасен"
+            "someone started parsing the marker pair — the choice of value is no longer safe"
         );
     }
 

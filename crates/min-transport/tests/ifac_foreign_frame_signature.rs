@@ -282,27 +282,30 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
     let (candidates, bytes) = packable_flag_bytes();
     let with_bit7 = bytes.iter().filter(|b| *b & 0x80 != 0).count();
     let reserved_header = bytes.iter().filter(|b| (*b >> 6) & 0b11 > 1).count();
-    println!("== пространство законных байтов flags ==");
-    println!("комбинаций полей перебрано : {candidates}");
-    println!("различных байтов получилось : {}", bytes.len());
-    println!("из них с битом 7            : {with_bit7}");
-    println!("из них header_type ∈ {{2,3}}  : {reserved_header}");
+    println!("== space of legitimate flags bytes ==");
+    println!("field combinations enumerated : {candidates}");
+    println!("distinct bytes obtained : {}", bytes.len());
+    println!("of which with bit 7              : {with_bit7}");
+    println!("of which header_type ∈ {{2,3}}  : {reserved_header}");
     println!(
-        "максимальный байт           : 0x{:02X}",
+        "maximum byte                    : 0x{:02X}",
         bytes.iter().copied().max().unwrap()
     );
     assert_eq!(
         with_bit7, 0,
-        "законный упаковщик поставил бит 7 — признак больше не признак"
+        "the legitimate packer sets bit 7 — the marker is no longer a marker"
     );
-    assert_eq!(reserved_header, 0, "законный header_type вышел за {{0,1}}");
+    assert_eq!(
+        reserved_header, 0,
+        "legitimate header_type went outside {{0,1}}"
+    );
 
     let corpus = legit_corpus();
     let mut bit7 = 0usize;
     let mut roundtrip_len_ok = 0usize;
     let mut roundtrip_bytes_ok = 0usize;
     let mut parsed = 0usize;
-    println!("\n== корпус законных кадров ==");
+    println!("\n== corpus of legitimate frames ==");
     for (name, raw) in &corpus {
         let b0 = raw[0];
         if b0 & 0x80 != 0 {
@@ -323,7 +326,7 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
             roundtrip_bytes_ok += 1;
         }
         println!(
-            "  {name:<30} flags=0x{b0:02X} bit7={} len={} разобрался={} len_ok={len_ok} \
+            "  {name:<30} flags=0x{b0:02X} bit7={} len={} parsed={} len_ok={len_ok} \
              bytes_ok={byte_ok}",
             u8::from(b0 & 0x80 != 0),
             raw.len(),
@@ -331,8 +334,8 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
         );
     }
     println!(
-        "итого: кадров {} · разобралось {parsed} · бит 7 у {bit7} · круговой разбор по длине {} \
-         · побайтово {}",
+        "total: frames {} · parsed {parsed} · bit 7 at {bit7} · round-trip by length {} \
+         · byte-by-byte {}",
         corpus.len(),
         roundtrip_len_ok,
         roundtrip_bytes_ok
@@ -346,15 +349,15 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
     // means exactly one thing — a foreign segment.
     assert_eq!(
         bit7, 0,
-        "законный кадр с битом 7 вернулся ({bit7} шт.) — у признака чужого \
-         сегмента снова появилось исключение, и гейт снова двусмыслен"
+        "a legitimate frame with bit 7 came back ({bit7} of them) — the foreign-segment marker \
+         has an exception again, and the gate is ambiguous again"
     );
     // The resolving power of the round trip: on legitimate frames it must
     // agree, otherwise "agreed for foreign ones" means nothing.
     assert!(
         roundtrip_len_ok >= parsed,
-        "круговой разбор не сходится по длине даже на законных кадрах — \
-         прибор без разрешающей способности"
+        "the round-trip parse does not match on length even for legitimate frames — \
+         an instrument without resolving power"
     );
 
     // The third half of the control: two legitimate roads by which a frame arrives
@@ -384,20 +387,20 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
         }
     }
     println!(
-        "\nзаконные дороги: без сегмента бит7 у {no_segment_bit7} из {} · \
-         тот же сегмент снял обёртку у {same_segment_unwrapped} из {}, бит7 у {same_segment_bit7}",
+        "\nlegitimate paths: without a segment bit7 at {no_segment_bit7} of {} · \
+         the same segment unwrapped {same_segment_unwrapped} of {}, bit7 at {same_segment_bit7}",
         corpus.len(),
         corpus.len()
     );
-    println!("не пережили СВОЙ сегмент: {lost_in_own_segment:?}");
+    println!("did not survive OUR segment: {lost_in_own_segment:?}");
     assert_eq!(
         same_segment_bit7, 0,
-        "после `apply_inbound` со своим сегментом бит 7 обязан быть снят"
+        "after `apply_inbound` with its own segment, bit 7 must be cleared"
     );
     // No legitimate frame carries bit 7 on the "without a segment" road either.
     assert_eq!(
         no_segment_bit7, 0,
-        "без сегмента бит 7 не должен встречаться ни у одного законного кадра"
+        "without a segment, bit 7 must not appear on any legitimate frame"
     );
     // ⚠️ Here stood the SIDE FINDING of this instrument, which became the line
     // `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: `wrap_outbound` wrote `raw[0] | 0x80`,
@@ -408,8 +411,8 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
     assert_eq!(
         lost_in_own_segment,
         Vec::<&str>::new(),
-        "свой сегмент снова теряет собственные кадры: {lost_in_own_segment:?} — \
-         это регресс `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`"
+        "our segment loses its own frames again: {lost_in_own_segment:?} — \
+         this is a regression of `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`"
     );
 
     // Counterfactual to the side finding: the cause is precisely the already set bit 7, not
@@ -433,20 +436,20 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
         }
     }
     println!(
-        "контрфакт бита 7: проверено {checked} буферов · пережили свой сегмент \
-         с битом 7 — {survived_with_bit7} из 3, без бита 7 — {survived_without_bit7} из 3"
+        "counter-factual for bit 7: {checked} buffers checked · survived their own segment \
+         with bit 7 — {survived_with_bit7} of 3, without bit 7 — {survived_without_bit7} of 3"
     );
     assert_eq!(
         (survived_with_bit7, survived_without_bit7),
         (0, 3),
-        "контрфакт не разделил руки: причина потери не в бите 7"
+        "the counter-factual did not separate the arms: the cause of loss is not bit 7"
     );
 }
 
 // -------------------------------------------------------------------- rig
 
 #[test]
-#[ignore = "стенд ~25 с (сборка PQ-announce ≈2.7 мс на кадр)"]
+#[ignore = "rig ~25 s (PQ-announce assembly ≈2.7 ms per frame)"]
 fn foreign_frame_length_and_flag_signature() {
     let theirs = IfacContext::new(Some(IFAC_NETWORK), Some(IFAC_PASSPHRASE), IFAC_SIZE_BYTES);
 
@@ -467,7 +470,7 @@ fn foreign_frame_length_and_flag_signature() {
     for _ in 0..FRAMES {
         let framed = wrapped_announce(&theirs);
         built += 1;
-        let raw = apply_inbound(None, framed).expect("без своего сегмента байты идут как есть");
+        let raw = apply_inbound(None, framed).expect("without its own segment bytes pass as is");
         let b0 = raw[0];
         if b0 & 0x80 != 0 {
             wrapped_bit7 += 1;
@@ -501,48 +504,51 @@ fn foreign_frame_length_and_flag_signature() {
         }
     }
 
-    println!("== ЗАМЕР №4: структурный признак чужого IFAC-кадра ==");
-    println!("построено кадров соседа           : {built}");
+    println!("== MEASUREMENT #4: structural marker of a foreign IFAC frame ==");
+    println!("neighbour frames built             : {built}");
     println!(
-        "у них бит 7 в байте flags         : {wrapped_bit7} ({:.2}%)",
+        "bit 7 in the flags byte          : {wrapped_bit7} ({:.2}%)",
         100.0 * wrapped_bit7 as f64 / built as f64
     );
     println!(
-        "у них header_type ∈ {{2,3}}         : {wrapped_reserved_header} ({:.2}%)",
+        "header_type ∈ {{2,3}}              : {wrapped_reserved_header} ({:.2}%)",
         100.0 * wrapped_reserved_header as f64 / built as f64
     );
     println!(
-        "из них байт flags == 0xFF (маркер) : {wrapped_is_marker} ({:.2}%)",
+        "flags byte == 0xFF (marker)      : {wrapped_is_marker} ({:.2}%)",
         100.0 * wrapped_is_marker as f64 / built as f64
     );
     println!(
-        "разобралось как пакет             : {parsed} ({:.2}%)",
+        "parsed as a packet                : {parsed} ({:.2}%)",
         100.0 * parsed as f64 / built as f64
     );
     for (k, v) in &by_kind {
         println!("   {k:<16} : {v}");
     }
-    println!("\n-- гипотеза о ДЛИНЕ (круговой разбор) --");
-    println!("длина сошлась                     : {len_equal}");
-    println!("длина разошлась                   : {len_differs}");
-    println!("байт-в-байт совпало               : {bytes_equal}");
-    println!("распределение дельты длины (байт) :");
+    println!("\n-- hypothesis about LENGTH (round-trip parse) --");
+    println!("length matched                    : {len_equal}");
+    println!("length differed                   : {len_differs}");
+    println!("byte-for-byte matched            : {bytes_equal}");
+    println!("distribution of the length delta (bytes) :");
     for (d, c) in &len_delta {
         println!("   {d:>+5} : {c}");
     }
-    println!("\n-- признак «бит 7» --");
-    println!("ловит из разобравшихся            : {parsed_bit7} из {parsed}");
+    println!("\n-- marker «bit 7» --");
+    println!("catches among those parsed     : {parsed_bit7} of {parsed}");
     for (k, v) in &kind_caught_by_bit7 {
-        println!("   {k:<16} : {v} из {}", by_kind[k]);
+        println!("   {k:<16} : {v} of {}", by_kind[k]);
     }
     println!(
-        "остаток при постановке ПОСЛЕ ветки маркера: {wrapped_is_marker} кадров \
-         (те, чей flags совпал с 0xFF)"
+        "remainder when placed AFTER the marker branch: {wrapped_is_marker} frames \
+         (those whose flags matched 0xFF)"
     );
 
     assert!(
         parsed > 0,
-        "ноль разборов на {built} кадрах — прибор не исполнился, числа читать нельзя"
+        "zero parses on {built} frames — the instrument did not run, the numbers must not be read"
     );
-    assert_eq!(built, FRAMES, "прибор построил не заявленное число кадров");
+    assert_eq!(
+        built, FRAMES,
+        "the instrument built a different number of frames than declared"
+    );
 }

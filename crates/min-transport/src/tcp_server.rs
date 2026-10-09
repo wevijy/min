@@ -277,8 +277,8 @@ impl ServerSender {
     fn note_drop(&self, peer: Option<SocketAddr>) {
         self.dropped.fetch_add(1, Ordering::Relaxed);
         match peer {
-            Some(a) => tracing::debug!(peer = %a, "broadcast: очередь пира полна — кадр отброшен"),
-            None => tracing::debug!("broadcast: очередь пира полна — кадр отброшен"),
+            Some(a) => tracing::debug!(peer = %a, "broadcast: peer queue full — frame dropped"),
+            None => tracing::debug!("broadcast: peer queue full — frame dropped"),
         }
     }
 
@@ -393,7 +393,7 @@ async fn accept_loop(
         let (stream, peer_addr) = match accepted {
             Ok(p) => p,
             Err(e) => {
-                warn!(error = %e, "TCP accept error, продолжаем");
+                warn!(error = %e, "TCP accept error, continuing");
                 continue;
             }
         };
@@ -410,14 +410,14 @@ async fn accept_loop(
                     taken,
                     cap = MAX_TCP_PEERS,
                     refused_total = total,
-                    "TCP: потолок соединений достигнут, входящее отвергнуто"
+                    "TCP: connection ceiling reached, incoming rejected"
                 );
                 drop(stream);
                 continue;
             }
         }
         if let Err(e) = stream.set_nodelay(true) {
-            warn!(error = %e, "не удалось set_nodelay на incoming");
+            warn!(error = %e, "failed to set_nodelay on incoming");
         }
         info!(%peer_addr, "TCP peer accepted");
 
@@ -468,7 +468,7 @@ fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         // (TASK-203).
         let mut map = lock_peers(peers);
         if map.len() >= MAX_TCP_PEERS {
-            warn!(%peer_addr, cap = MAX_TCP_PEERS, "TCP: потолок соединений достигнут после рукопожатия, пир отброшен");
+            warn!(%peer_addr, cap = MAX_TCP_PEERS, "TCP: connection ceiling reached after handshake, peer dropped");
             return true;
         }
         map.insert(peer_addr, out_tx);
@@ -478,8 +478,8 @@ fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         Ok(()) => {}
         Err(mpsc::error::TrySendError::Full(_)) => {
             if note_events_full() {
-                warn!(%peer_addr, "server events full — PeerConnected dropped (дальше по \
-                      этой причине молча, счёт — events_dropped_on_full())");
+                warn!(%peer_addr, "server events full — PeerConnected dropped (from here on \
+                      silently for this reason, count — events_dropped_on_full())");
             } else {
                 trace!(%peer_addr, "server events full — PeerConnected dropped");
             }
@@ -587,7 +587,7 @@ async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
                 };
                 let packet = pending
                     .pop_front()
-                    .expect("ветка включена только при непустой очереди");
+                    .expect("branch enabled only with a non-empty queue");
                 permit.send(ServerEvent::Packet {
                     from: peer_addr,
                     packet: Box::new(packet),

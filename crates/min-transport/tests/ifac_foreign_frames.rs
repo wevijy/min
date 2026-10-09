@@ -148,14 +148,14 @@ fn census(frames: usize) -> Census {
 /// [`foreign_frames_no_longer_reach_a_real_socket`]. Run:
 /// `cargo test -p min-transport --test ifac_foreign_frames -- --ignored --nocapture`.
 #[test]
-#[ignore = "стенд ~70 с; сторожит явление foreign_frames_no_longer_reach_a_real_socket"]
+#[ignore = "rig ~70 s; guards the phenomenon foreign_frames_no_longer_reach_a_real_socket"]
 fn foreign_frames_census() {
     let c = census(FRAMES);
     println!("== IFAC foreign-frame census ==");
-    println!("скормлено кадров           : {}", c.fed);
-    println!("  первый байт == маркер    : {}", c.marker_first_byte);
+    println!("frames fed                 : {}", c.fed);
+    println!("  first byte == marker      : {}", c.marker_first_byte);
     println!(
-        "уехало наверх пакетом      : {} ({:.2}%)",
+        "went up as a packet        : {} ({:.2}%)",
         c.parsed,
         100.0 * c.parsed as f64 / c.fed as f64
     );
@@ -171,32 +171,35 @@ fn foreign_frames_census() {
     println!("  Data → transport_id=Some : {}", c.data_transport_id_some);
     println!("  Data → hops < MAX_HOPS   : {}", c.data_hops_under_max);
     println!("  Data → context=RATCHET   : {}", c.data_ratchet_context);
-    println!("погашено гейтом (счётчик)  : {}", c.gated);
+    println!("dropped by the gate (counter): {}", c.gated);
 
-    assert!(c.fed == FRAMES, "прибор не скормил заявленное число кадров");
+    assert!(
+        c.fed == FRAMES,
+        "the instrument did not feed the declared number of frames"
+    );
     assert_eq!(
         c.parsed, c.preauth_fragment,
-        "наверх уехало что-то кроме preauth-фрагмента: гейт дырявый"
+        "something other than a preauth fragment went up: the gate leaks"
     );
     assert_eq!(
         c.preauth_fragment, c.marker_first_byte,
-        "остаток не сошёлся с кадрами, у которых первый байт == PREAUTH_FRAG_MARKER"
+        "the remainder does not match frames whose first byte == PREAUTH_FRAG_MARKER"
     );
     assert_eq!(
         c.marker_first_byte, 0,
-        "замаскированный байт совпал с маркером {} раз — маркер снова несёт \
-         бит обёртки, и ветка маркера снова обходит гейт",
+        "the masked byte matched the marker {} times — the marker again carries \
+         the wrapper bit, and the marker branch again bypasses the gate",
         c.marker_first_byte
     );
     assert_eq!(
         c.gated as usize,
         c.fed - c.marker_first_byte,
-        "счётчик гашений не сошёлся с числом погашенных кадров"
+        "the drop counter does not match the number of dropped frames"
     );
     assert!(
         c.gated > 0,
-        "ноль гашений на {FRAMES} кадрах: прибор не исполнил переход, \
-         числа выше читать нельзя"
+        "zero drops on {FRAMES} frames: the instrument did not execute the transition, \
+         the numbers above must not be read"
     );
 }
 
@@ -274,8 +277,8 @@ async fn foreign_frames_no_longer_reach_a_real_socket() {
     }
     client.close().await.expect("client half-close");
     let foreign = collect(&mut server).await.expect(
-        "ПРИБОР СЛОМАН: сервер не отдал PeerDisconnected обёрнутого клиента — \
-         числа читать нельзя",
+        "INSTRUMENT BROKEN: the server did not emit PeerDisconnected for the wrapped client — \
+         the numbers must not be read",
     );
     let gated = foreign_segment_frames_dropped() - before;
     let passed_up: usize = foreign.iter().sum();
@@ -292,14 +295,14 @@ async fn foreign_frames_no_longer_reach_a_real_socket() {
     }
     plain.close().await.expect("control half-close");
     let control = collect(&mut server).await.expect(
-        "ПРИБОР СЛОМАН: сервер не отдал PeerDisconnected контрольного клиента — \
-         числа читать нельзя",
+        "INSTRUMENT BROKEN: the server did not emit PeerDisconnected for the control client — \
+         the numbers must not be read",
     );
 
     println!("== IFAC foreign frames over a REAL TCP socket ==");
-    println!("отправлено клиентом С сегментом        : {SENT}");
+    println!("sent by the client WITH a segment   : {SENT}");
     println!(
-        "сервер БЕЗ сегмента отдал наверх       : {passed_up} ({:.2}%)",
+        "server WITHOUT a segment passed up     : {passed_up} ({:.2}%)",
         100.0 * passed_up as f64 / SENT as f64
     );
     println!(
@@ -307,29 +310,29 @@ async fn foreign_frames_no_longer_reach_a_real_socket() {
          LinkProof {} · Proof {} · PreauthFragment {}",
         foreign[0], foreign[1], foreign[2], foreign[3], foreign[4], foreign[5], foreign[6]
     );
-    println!("погашено гейтом (счётчик)              : {gated}");
+    println!("dropped by the gate (counter)              : {gated}");
     println!(
-        "положительный контроль: отправлено {CONTROL}, принято Announce {}",
+        "positive control: sent {CONTROL}, Announce accepted {}",
         control[0]
     );
 
     assert_eq!(
         control[0], CONTROL,
-        "ПРИБОР СЛОМАН либо ГЕЙТ ЗАДЕЛ ЗАКОННЫЙ ТРАФИК: клиент БЕЗ сегмента \
-         не доставил свои announce'ы тому же серверу"
+        "INSTRUMENT BROKEN or GATE TOUCHED LEGITIMATE TRAFFIC: the client WITHOUT a segment \
+         did not deliver its announces to the same server"
     );
     assert_eq!(
         passed_up, foreign[6],
-        "наверх уехал релеемый пакет чужого сегмента: {foreign:?}"
+        "a relayable packet of a foreign segment went up: {foreign:?}"
     );
     assert_eq!(
         gated as usize + passed_up,
         SENT,
-        "кадры не сошлись без остатка: погашено {gated}, уехало наверх {passed_up}, \
-         отправлено {SENT}"
+        "frames did not reconcile exactly: dropped {gated}, went up {passed_up}, \
+         sent {SENT}"
     );
     assert!(
         gated > 0,
-        "ноль гашений на {SENT} кадрах через настоящий сокет: гейт не исполнился"
+        "zero drops on {SENT} frames through a real socket: the gate did not run"
     );
 }

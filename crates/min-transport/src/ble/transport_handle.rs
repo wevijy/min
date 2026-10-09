@@ -43,7 +43,7 @@ pub const MAX_BLE_MTU: u16 = 517;
 
 const _: () = assert!(
     MIN_BLE_MTU as usize > crate::ble::fragment::HEADER_SIZE,
-    "MIN_BLE_MTU должен оставлять место под BLE-заголовок фрагмента"
+    "MIN_BLE_MTU must leave room for the BLE fragment header"
 );
 
 /// `BLE-HANDLE-PEER-MAP-UNCAPPED`: a ceiling on simultaneously known BLE peers.
@@ -336,12 +336,12 @@ enum SendFailure {
 impl SendFailure {
     fn why(self) -> &'static str {
         match self {
-            Self::TooLongForQueue => "пакет длиннее всей outbound-очереди",
-            Self::RadioGone => "outbound-канал закрыт (радио отвалилось)",
-            Self::QueueStalled => "outbound-очередь не сливается",
-            Self::BroadcastQueueFull => "очередь не вмещает пакет целиком (broadcast)",
-            Self::BroadcastRaceLost => "try_send отказал после проверки ёмкости",
-            Self::PeerReserveSpent => "доля пира в очереди исчерпана (broadcast)",
+            Self::TooLongForQueue => "packet is longer than the whole outbound queue",
+            Self::RadioGone => "outbound channel closed (radio gone)",
+            Self::QueueStalled => "outbound queue is not draining",
+            Self::BroadcastQueueFull => "queue cannot hold the whole packet (broadcast)",
+            Self::BroadcastRaceLost => "try_send refused after the capacity check",
+            Self::PeerReserveSpent => "the peer's share of the queue is spent (broadcast)",
         }
     }
 
@@ -505,7 +505,7 @@ impl BleTransportHandle {
         // `limit: None` there is no check at all.
         let slots = self
             .claim(peer, chunks.len(), None)
-            .expect("учёт без потолка не отказывает");
+            .expect("accounting without a ceiling does not refuse");
         for ((permit, chunk), slot) in permits.into_iter().zip(chunks).zip(slots) {
             permit.send(BleOutbound {
                 to: peer,
@@ -533,7 +533,7 @@ impl BleTransportHandle {
                 s
             }),
             reason = why.why(),
-            "ble: кадр дропнут, в эфир не ушёл"
+            "ble: frame dropped, did not go on air"
         );
         why
     }
@@ -681,13 +681,13 @@ impl Transport for BleTransportHandle {
         let TransportAddr::Ble(peer) = addr else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "BleTransportHandle поддерживает только Ble-адреса",
+                "BleTransportHandle supports only Ble addresses",
             ));
         };
         let mtu = {
             let m = self.peers.read().await;
             *m.get(&peer)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "BLE peer не найден"))?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "BLE peer not found"))?
         };
         self.send_packet_to(peer, mtu, &bytes)
             .await

@@ -83,7 +83,7 @@ async fn arm(server_ifac: Option<IfacContext>, client_ifac: Option<IfacContext>)
     for f in &frags {
         assert_eq!(
             f[0], PREAUTH_FRAG_MARKER,
-            "боевой фрагмент обязан выходить с marker-байтом"
+            "a production fragment must go out with the marker byte"
         );
         tx.send(f.clone()).await.expect("send fragment");
     }
@@ -123,44 +123,44 @@ async fn arm(server_ifac: Option<IfacContext>, client_ifac: Option<IfacContext>)
 
 fn dump(label: &str, a: &Arm) {
     println!("--- {label} ---");
-    println!("отправлено preauth-фрагментов   : {}", a.sent);
-    println!("приёмник увидел PreauthFragment : {}", a.fragments);
-    println!("положительный контроль Announce : {}", a.control);
-    println!("прочее                          : {}", a.other);
+    println!("preauth fragments sent         : {}", a.sent);
+    println!("receiver saw PreauthFragment    : {}", a.fragments);
+    println!("positive control Announce       : {}", a.control);
+    println!("other                           : {}", a.other);
 }
 
 #[tokio::test]
 async fn a_preauth_fragment_survives_its_own_ifac_segment() {
-    println!("== preauth-фрагмент через настоящий TCP ==");
+    println!("== preauth fragment over real TCP ==");
 
     let plain = arm(None, None).await;
-    dump("обе стороны БЕЗ сегмента (контроль прибора)", &plain);
+    dump("both sides WITHOUT a segment (instrument control)", &plain);
     assert_eq!(
         plain.control, 1,
-        "ПРИБОР СЛОМАН: контрольный announce не доехал даже без IFAC"
+        "INSTRUMENT BROKEN: the control announce did not arrive even without IFAC"
     );
     assert_eq!(
         plain.fragments, FRAGMENTS,
-        "ПРИБОР СЛОМАН: без IFAC фрагменты обязаны доезжать все — \
-         числа второй руки после этого читать нельзя"
+        "INSTRUMENT BROKEN: without IFAC all fragments must arrive — \
+         the second arm's numbers must not be read after this"
     );
 
     let segmented = arm(Some(seg("alpha")), Some(seg("alpha"))).await;
-    dump("обе стороны С ОДНИМ сегментом", &segmented);
+    dump("both sides WITH ONE segment", &segmented);
     assert_eq!(
         segmented.control, 1,
-        "ПРИБОР СЛОМАН: контрольный announce не доехал внутри сегмента, \
-         значит ноль фрагментов ниже — про сокет, а не про обёртку"
+        "INSTRUMENT BROKEN: the control announce did not arrive inside the segment, \
+         so zero fragments below is about the socket, not the wrapper"
     );
     assert_eq!(
         segmented.fragments, FRAGMENTS,
-        "РЕГРЕСС `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: внутри своего сегмента \
-         доехало {} фрагментов из {} — свой же сегмент снова роняет собственное \
-         PQ-рукопожатие",
+        "REGRESSION `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7`: inside its own segment \
+         {} fragments of {} arrived — its own segment again breaks its own \
+         PQ handshake",
         segmented.fragments, FRAGMENTS
     );
     assert_eq!(
         segmented.other, 0,
-        "фрагмент доехал чем-то другим — маркер распознан не тем армом"
+        "the fragment arrived as something else — the marker was recognised by the wrong arm"
     );
 }

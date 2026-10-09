@@ -37,7 +37,7 @@ async fn handle_with_stalled_radio(peer: [u8; ADDRESS_LEN]) -> (BleTransportHand
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(h.peer_count().await, 1, "peer не зарегистрировался");
+    assert_eq!(h.peer_count().await, 1, "peer did not register");
     (h, port)
 }
 
@@ -77,7 +77,7 @@ async fn handle_with_draining_radio(peer: [u8; ADDRESS_LEN]) -> (BleTransportHan
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(h.peer_count().await, 1, "peer не зарегистрировался");
+    assert_eq!(h.peer_count().await, 1, "peer did not register");
     (h, drained)
 }
 
@@ -93,7 +93,7 @@ async fn wait_until_drained(drained: &DrainedCount, expected: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ble_counts_its_own_drops_when_the_radio_stops_draining() {
     let (h, _port) = handle_with_stalled_radio([0x21; ADDRESS_LEN]).await;
-    assert_eq!(h.dropped_frames(), 0, "до отправок дропов быть не может");
+    assert_eq!(h.dropped_frames(), 0, "there cannot be drops before sends");
 
     // We send deliberately more frames than the queue holds; `broadcast` is
     // a best-effort path, it does not wait for space, and drops the packet whole.
@@ -115,13 +115,13 @@ async fn ble_counts_its_own_drops_when_the_radio_stops_draining() {
     assert_eq!(
         refused,
         rounds - BLE_OUTBOUND_QUEUE_DEPTH,
-        "сцена переполнила очередь не на столько кадров, на сколько собиралась"
+        "the scene overflowed the queue by not as many frames as it intended"
     );
     assert_eq!(
         h.dropped_frames(),
         refused as u64,
-        "счётчик обязан совпасть С ЧИСЛОМ отказов, а не просто быть ненулевым: \
-         счётчик, срабатывающий не на то событие, иначе прошёл бы тест"
+        "the counter must match THE NUMBER of refusals, not merely be non-zero: \
+         a counter firing on the wrong event would otherwise pass the test"
     );
 }
 
@@ -139,7 +139,7 @@ async fn ble_reports_zero_when_nothing_is_dropped() {
     assert_eq!(
         h.dropped_frames(),
         0,
-        "радио сливает очередь — отбрасывать нечего"
+        "the radio drains the queue — nothing to drop"
     );
 }
 
@@ -162,16 +162,16 @@ async fn multi_transport_breakdown_names_the_choking_iface() {
     assert_eq!(per_iface.len(), 2);
     assert!(
         per_iface[0] > 0,
-        "захлебнувшийся iface обязан назваться, а не раствориться в сумме"
+        "the choked iface must be named, not dissolved into the sum"
     );
     assert_eq!(
         per_iface[1], 0,
-        "здоровый iface не должен получить чужие дропы"
+        "a healthy iface must not get others' drops"
     );
     assert_eq!(
         mt.dropped_frames(),
         per_iface.iter().sum::<u64>(),
-        "сумма обязана сходиться с разбивкой"
+        "the sum must match the breakdown"
     );
 }
 
@@ -208,7 +208,7 @@ async fn fill_outbound_leaving(h: &BleTransportHandle, peer: [u8; ADDRESS_LEN], 
     for _ in 0..(BLE_OUTBOUND_QUEUE_DEPTH - free) {
         h.send_to(TransportAddr::Ble(peer), vec![0x01; PAYLOAD])
             .await
-            .expect("одно-фрагментный пакет обязан влезть в свободную очередь");
+            .expect("the single-fragment packet must fit into the free queue");
     }
 }
 
@@ -234,7 +234,7 @@ async fn ble_send_to_leaves_not_one_fragment_behind_when_the_packet_does_not_fit
             vec![0x02; PAYLOAD * BIG_FRAGMENTS],
         )
         .await
-        .expect_err("пакет не помещается — send_to обязан отказать");
+        .expect_err("the packet does not fit — send_to must refuse");
     // `BLE-SEND-ERROR-REASON-LOST`: here there was `BrokenPipe` — not because
     // the radio had broken, but because ALL the refusal reasons collapsed into it.
     // The radio here is alive, it just does not drain the queue ⇒ congestion is temporary,
@@ -243,7 +243,7 @@ async fn ble_send_to_leaves_not_one_fragment_behind_when_the_packet_does_not_fit
     assert_eq!(
         h.dropped_frames(),
         1,
-        "отказ — это ОДИН дропнутый кадр, а не по дропу на каждый неушедший чанк"
+        "a refusal is ONE dropped frame, not one drop per unsent chunk"
     );
 
     let mut drained = Vec::new();
@@ -253,12 +253,12 @@ async fn ble_send_to_leaves_not_one_fragment_behind_when_the_packet_does_not_fit
     assert_eq!(
         drained.len(),
         filler,
-        "в очереди обязаны остаться только набивочные чанки: \
-         отказавший пакет не имеет права оставить в эфире свой префикс"
+        "only the padding chunks must remain in the queue: \
+         the refused packet must not leave its prefix on air"
     );
     assert!(
         drained.iter().all(|o| fragment_total(&o.chunk) == 1),
-        "ни один чанк отказавшего пакета (total={BIG_FRAGMENTS}) не должен уехать"
+        "no chunk of the refused packet (total={BIG_FRAGMENTS}) must go out"
     );
 }
 
@@ -282,7 +282,7 @@ async fn ble_send_to_does_not_poison_the_peer_reassembler_with_a_half_sent_packe
     let truncated = vec![0x11; PAYLOAD * 2];
     h.send_to(TransportAddr::Ble(peer), truncated)
         .await
-        .expect_err("двух-фрагментный пакет в одно место не влезает");
+        .expect_err("the two-fragment packet does not fit in one place");
 
     // Everything that would actually go out on the air from this packet.
     let mut leaked = Vec::new();
@@ -312,9 +312,9 @@ async fn ble_send_to_does_not_poison_the_peer_reassembler_with_a_half_sent_packe
     assert_eq!(
         assembled,
         vec![second, third],
-        "получатель обязан собрать РОВНО два отправленных пакета; \
-         хвост обрезанного склеивается со следующим в химеру, \
-         которая проходит try_parse_packet как настоящий пакет"
+        "the receiver must assemble EXACTLY two sent packets; \
+         the tail of a truncated one is glued to the next into a chimera, \
+         which passes try_parse_packet as a real packet"
     );
 }
 
@@ -354,19 +354,21 @@ async fn ble_send_to_still_waits_out_a_slow_radio_instead_of_refusing_outright()
         vec![0x02; PAYLOAD * BIG_FRAGMENTS],
     )
     .await
-    .expect("радио разгребло очередь в пределах SEND_ENQUEUE_TIMEOUT");
+    .expect("the radio drained the queue within SEND_ENQUEUE_TIMEOUT");
 
-    let seen = seen_rx.await.expect("drain-задача обязана дособрать чанки");
+    let seen = seen_rx
+        .await
+        .expect("the drain task must finish collecting chunks");
     assert_eq!(
         seen.iter()
             .filter(|o| fragment_total(&o.chunk) == BIG_FRAGMENTS as u16)
             .count(),
         BIG_FRAGMENTS,
-        "все фрагменты дождавшегося пакета обязаны уехать"
+        "all fragments of the awaited packet must go out"
     );
     assert_eq!(
         h.dropped_frames(),
         0,
-        "ожидание места не должно превращаться в отказ"
+        "waiting for space must not turn into a refusal"
     );
 }

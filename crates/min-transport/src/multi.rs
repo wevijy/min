@@ -109,9 +109,9 @@ mod tunnel_table_tests {
     #[test]
     fn dedup_decision_survives_the_lazy_expiry() {
         let mut t = TunnelTable::default();
-        assert!(!t.already_relayed(b"first"), "первый раз — релеим");
-        assert!(t.already_relayed(b"first"), "копия по петле — подавляем");
-        assert!(!t.already_relayed(b"second"), "другой пакет проходит");
+        assert!(!t.already_relayed(b"first"), "first time — relay");
+        assert!(t.already_relayed(b"first"), "loop copy — suppress");
+        assert!(!t.already_relayed(b"second"), "another packet passes");
     }
 
     #[test]
@@ -121,9 +121,9 @@ mod tunnel_table_tests {
         for i in 0..probes {
             assert!(
                 !t.already_relayed(&i.to_be_bytes()),
-                "пакет {i} уникален — обязан пройти"
+                "packet {i} is unique — must pass"
             );
-            assert!(t.seen.len() <= TUNNEL_CAP, "потолок пробит на {i}");
+            assert!(t.seen.len() <= TUNNEL_CAP, "ceiling breached at {i}");
         }
         // Execution proof: the insertion path was passed by each of the probes
         // iterations, that is, the cap was held, not "zero attempts".
@@ -172,7 +172,7 @@ mod tunnel_table_tests {
 
         let mut t = TunnelTable::default();
         let victim: &[u8] = b"echo of a relayed packet";
-        assert!(!t.already_relayed(victim), "первая встреча — релеим");
+        assert!(!t.already_relayed(victim), "first encounter — relay");
 
         // Arm 1: the cap minus one entry — the victim is still in place.
         let mut inserted = 0usize;
@@ -180,32 +180,36 @@ mod tunnel_table_tests {
             assert!(!t.already_relayed(&(i as u64).to_be_bytes()));
             inserted += 1;
         }
-        assert_eq!(inserted, TUNNEL_CAP - 1, "справка: столько вставок прошло");
+        assert_eq!(
+            inserted,
+            TUNNEL_CAP - 1,
+            "reference: this many inserts passed"
+        );
         assert_eq!(t.seen.len(), TUNNEL_CAP);
         assert!(
             t.seen.contains_key(&key_of(victim)),
-            "до потолка запись обязана жить: TTL {TUNNEL_TTL:?} не истёк"
+            "before the ceiling the entry must live: TTL {TUNNEL_TTL:?} has not expired"
         );
 
         // Arm 2: one more foreign packet — and the victim is evicted, although its TTL is intact.
         assert!(!t.already_relayed(&(u64::MAX).to_be_bytes()));
-        assert_eq!(t.seen.len(), TUNNEL_CAP, "потолок не сдвинулся");
+        assert_eq!(t.seen.len(), TUNNEL_CAP, "the ceiling did not move");
         assert!(
             !t.seen.contains_key(&key_of(victim)),
-            "запись пережила {TUNNEL_CAP}-й пакет — окно шире потолка"
+            "the entry survived the {TUNNEL_CAP}th packet — the window is wider than the ceiling"
         );
 
         // The consequence the measurement was for: the same byte-for-byte frame,
         // arriving via the loop, is now relayed a SECOND time.
         assert!(
             !t.already_relayed(victim),
-            "подавление потеряно — это и есть цена вытеснения"
+            "suppression lost — this is the price of eviction"
         );
         // Exactly a second time, not endlessly: the repeat insertion restored
         // the entry, and a third copy is suppressed again. The duplicate is bounded.
         assert!(
             t.already_relayed(victim),
-            "после переучёта — снова подавлен"
+            "after re-learning — suppressed again"
         );
     }
 }
@@ -239,7 +243,7 @@ impl MultiTransport {
     pub fn new(ifaces: Vec<Iface>) -> Self {
         assert!(
             !ifaces.is_empty(),
-            "MultiTransport требует ≥1 Iface (пустой набор → recv-lockup)"
+            "MultiTransport requires ≥1 Iface (an empty set → recv-lockup)"
         );
         Self {
             ifaces,
@@ -408,7 +412,7 @@ impl Transport for MultiTransport {
         Err(last_err.unwrap_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotConnected,
-                "MultiTransport: нет iface для адреса",
+                "MultiTransport: no iface for the address",
             )
         }))
     }

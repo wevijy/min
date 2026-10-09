@@ -219,7 +219,7 @@ impl Transport for ServerHandle {
         let TransportAddr::Tcp(sock) = addr else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "ServerHandle поддерживает только Tcp-адреса",
+                "ServerHandle supports only Tcp addresses",
             ));
         };
         self.sender()
@@ -257,7 +257,7 @@ fn log_send_errors(site: &str, errors: &[(std::net::Ipv6Addr, io::Error)]) {
             peer = %addr,
             site,
             error = %e,
-            "auto_iface: UDP-отправка отказала — кадр этому пиру не ушёл"
+            "auto_iface: UDP send refused — frame did not go to this peer"
         );
     }
 }
@@ -319,7 +319,7 @@ impl Transport for AutoInterfaceHandle {
         let TransportAddr::Udp { addr, scope_id } = addr else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "AutoInterfaceHandle поддерживает только Udp-адреса",
+                "AutoInterfaceHandle supports only Udp addresses",
             ));
         };
         self.send_to_peer(addr, scope_id, &bytes).await
