@@ -5,7 +5,7 @@ SHOULD, MAY) follow RFC 2119.
 
 ## 1. Purpose and scope
 
-MLS (RFC 9420, implemented here by `openmls` 0.8) authenticates members but
+MLS (RFC 9420, implemented here by `openmls` 0.9) authenticates members but
 does not decide who may add, remove or promote whom; RFC 9750 leaves
 authorization to the application. This document specifies how Min builds that
 layer:
@@ -543,9 +543,9 @@ Measured cost (test `group_wire_size_gate`,
 root plus 17 members, with a full registry of 16 entries (2 co-owners and 14
 admins).
 
-- The largest registry commit is 3607 B.
-- The Welcome for the next member is 6309 B.
-- With an empty registry the same Welcome is 4756 B, so a full registry costs
+- The largest registry commit is 3605 B.
+- The Welcome for the next member is 6271 B.
+- With an empty registry the same Welcome is 4718 B, so a full registry costs
   1553 B.
 
 All three values are under the 8192 B single-packet caps.
