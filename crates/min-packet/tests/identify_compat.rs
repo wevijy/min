@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! G7 LINK_IDENTIFY payload cross-test — byte-exact против golden из
-//! РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг 6.5 G7 (gap-G7, interop с
-//! Sideband/Columba после G8).
+//! G7 LINK_IDENTIFY payload cross-test — byte-exact against golden from a
+//! REAL python-rns 1.2.5. RNS step 6.5 G7 (gap-G7, interop with
+//! Sideband/Columba after G8).
 //!
-//! Источник: `tests/interop/identify_vectors.json`, сгенерирован
+//! Source: `tests/interop/identify_vectors.json`, generated
 //! `tests/interop/gen_identify_vectors.py` (RNS.Link.identify, Link.py:459-475).
-//! Проектный wire red-line: авторитет = реальный python-rns, не
-//! self-consistent Rust (паттерн Channel/LRRTT/Resource/Buffer).
+//! Project wire red line: authority = the real python-rns, not
+//! self-consistent Rust (pattern of Channel/LRRTT/Resource/Buffer).
 
 use ed25519_dalek::{Signer, SigningKey};
 use min_packet::identify::{IdentifyProof, LINKIDENTIFY_CONTEXT, PROOF_DATA_LEN, PUBKEY_LEN};
@@ -18,7 +18,7 @@ const VECTORS: &str = include_str!("../../../tests/interop/identify_vectors.json
 fn identify_golden_vectors_byte_exact() {
     let root: Value = serde_json::from_str(VECTORS).expect("parse identify_vectors.json");
 
-    // Контекст-байт залочен против python `RNS.Packet.LINKIDENTIFY`.
+    // Context byte locked against python `RNS.Packet.LINKIDENTIFY`.
     assert_eq!(
         root["linkidentify_context"]
             .as_u64()
@@ -70,14 +70,14 @@ fn identify_golden_vectors_byte_exact() {
             "vec[{idx}={label}] signed_data mismatch"
         );
 
-        // (3) verify подписи python-rns против Rust ed25519_dalek.
+        // (3) verify the python-rns signature against Rust ed25519_dalek.
         proof
             .verify(&link_id)
             .unwrap_or_else(|e| panic!("vec[{idx}={label}] verify failed: {e}"));
 
-        // (4) пере-подписать тем же приватом → байт-в-байт совпадает с golden.
-        // Уверяемся что python-rns RFC8032 (ed25519-dalek) даёт ту же
-        // detereministic-подпись над тем же сообщением и приватом.
+        // (4) re-sign with the same private key → byte-for-byte match with golden.
+        // We make sure python-rns RFC8032 (ed25519-dalek) gives the same
+        // deterministic signature over the same message and private key.
         let ed_priv: [u8; 32] = hex::decode(ed25519_priv_hex).unwrap().try_into().unwrap();
         let sk = SigningKey::from_bytes(&ed_priv);
         let resigned = sk.sign(&expected_signed).to_bytes();

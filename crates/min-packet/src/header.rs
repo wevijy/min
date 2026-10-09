@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Заголовок Reticulum-пакета: 1 байт flags + 1 байт hops + 24 байта dest_hash
-//! (`min_identity::ADDRESS_LEN`; у RNS — 16) + 1 байт context
-//! для HEADER_1 (нормальный режим, без transport-relay).
+//! Reticulum packet header: 1 byte flags + 1 byte hops + 24 bytes dest_hash
+//! (`min_identity::ADDRESS_LEN`; RNS uses 16) + 1 byte context
+//! for HEADER_1 (normal mode, without transport relay).
 //!
-//! Биты `flags`:
+//! Bits of `flags`:
 //! ```text
 //!  7 6 | 5      | 4         | 3 2       | 1 0
 //!  htype| cflag | transport | dest_type | packet_type
 //! ```
-//! Где:
-//! - `htype` (2 бита): HEADER_1 = 0, HEADER_2 = 1.
-//! - `cflag` (1 бит): context_flag — установлен если context-зависимый флаг (например, ratchet present).
-//! - `transport` (1 бит): BROADCAST = 0, TRANSPORT = 1.
-//! - `dest_type` (2 бита): SINGLE = 0, GROUP = 1, PLAIN = 2, LINK = 3.
-//! - `packet_type` (2 бита): DATA = 0, ANNOUNCE = 1, LINKREQUEST = 2, PROOF = 3.
+//! Where:
+//! - `htype` (2 bits): HEADER_1 = 0, HEADER_2 = 1.
+//! - `cflag` (1 bit): context_flag, set for a context-dependent flag (e.g. ratchet present).
+//! - `transport` (1 bit): BROADCAST = 0, TRANSPORT = 1.
+//! - `dest_type` (2 bits): SINGLE = 0, GROUP = 1, PLAIN = 2, LINK = 3.
+//! - `packet_type` (2 bits): DATA = 0, ANNOUNCE = 1, LINKREQUEST = 2, PROOF = 3.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderType {
@@ -43,7 +43,7 @@ pub enum PacketType {
     Proof = 3,
 }
 
-/// Декодированные биты flags (1 байт).
+/// Decoded flags bits (1 byte).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacketFlags {
     pub header_type: HeaderType,
@@ -53,12 +53,12 @@ pub struct PacketFlags {
     pub packet_type: PacketType,
 }
 
-/// Выбрать `header_type`/`transport_type` и ширину transport_id-поля по тому,
-/// релеится пакет или нет.
+/// Choose `header_type`/`transport_type` and the transport_id field width by
+/// whether the packet is relayed or not.
 ///
-/// Один и тот же `match self.transport_id` стоял в `announce::to_bytes` и
-/// `data::to_bytes` — единственные два типа, работающие с HEADER_2.
-/// Возвращает `extra` = сколько байт займёт transport_id в кадре.
+/// The same `match self.transport_id` was in `announce::to_bytes` and
+/// `data::to_bytes` - the only two types that work with HEADER_2.
+/// Returns `extra`, the number of bytes transport_id takes up in the frame.
 pub fn relay_header_parts(is_relayed: bool) -> (HeaderType, TransportType, usize) {
     if is_relayed {
         (
@@ -72,8 +72,8 @@ pub fn relay_header_parts(is_relayed: bool) -> (HeaderType, TransportType, usize
 }
 
 impl PacketFlags {
-    /// Ширина поля `transport_id` в кадре с этими флагами: `ADDRESS_LEN` для
-    /// HEADER_2, иначе 0.
+    /// Width of the `transport_id` field in a frame with these flags: `ADDRESS_LEN` for
+    /// HEADER_2, otherwise 0.
     pub fn transport_id_len(&self) -> usize {
         match self.header_type {
             HeaderType::Header1 => 0,
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn announce_with_ratchet_flag_byte() {
-        // context_flag=1 (для announce с ratchet) → 0x21
+        // context_flag=1 (for announce with ratchet) → 0x21
         let f = PacketFlags {
             header_type: HeaderType::Header1,
             context_flag: true,
@@ -149,9 +149,9 @@ mod tests {
 
     #[test]
     fn flags_pack_unpack_roundtrip_valid_range() {
-        // header_type занимает 2 бита, но reference RNS допускает только 0 (Header1) и 1 (Header2).
-        // Значения 2 и 3 в Reticulum-protocol зарезервированы — наш парсер мапит их в Header2,
-        // поэтому roundtrip проверяем только на валидных байтах (биты 7-6 ∈ {00, 01}).
+        // header_type takes 2 bits, but reference RNS accepts only 0 (Header1) and 1 (Header2).
+        // Values 2 and 3 are reserved in Reticulum-protocol — our parser maps them to Header2,
+        // so the roundtrip is checked only on valid bytes (bits 7-6 ∈ {00, 01}).
         for byte in 0u8..=255u8 {
             if (byte >> 6) & 0b11 > 1 {
                 continue;

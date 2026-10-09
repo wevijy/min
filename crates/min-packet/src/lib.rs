@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Wire-формат Reticulum-пакетов и HDLC-кадрирование для TCP-транспорта.
+//! Wire format of Reticulum packets and HDLC framing for the TCP transport.
 //!
 //! Packet types follow Reticulum's layout; the cryptography inside them does
 //! not (suite `0x02`, `min_crypto::suite`), so the wire is not RNS-compatible.
 //!
-//! Reference (читается как описание формата, код не копируется):
+//! Reference (read as a format description, code is not copied):
 //! `python-rns/RNS/Packet.py`, `python-rns/RNS/Destination.py::announce`,
 //! `python-rns/RNS/Interfaces/TCPInterface.py::HDLC`.
 

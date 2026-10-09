@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Сгенерировать path-request bytes детерминированно из pinned input'ов
-//! для cross-test'а с `tests/interop/verify_path_request.py`.
+//! Generate path-request bytes deterministically from pinned inputs
+//! for the cross-test with `tests/interop/verify_path_request.py`.
 //!
 //! CLI:
-//!   --target-hash <32hex>      обязательный 16-байтный target destination_hash
-//!   --tag <32hex>              обязательный 16-байтный tag
-//!   --transport-id <32hex>     необязательный 16-байтный transport_id (relay-mode)
+//!   --target-hash <32hex>      required 16-byte target destination_hash
+//!   --tag <32hex>              required 16-byte tag
+//!   --transport-id <32hex>     optional 16-byte transport_id (relay mode)
 //!
-//! Выводит KV-строки:
+//! Outputs KV lines:
 //!   target_hash=<hex>
 //!   tag=<hex>
 //!   transport_id=<hex|none>
@@ -15,9 +15,9 @@
 //!   bytes=<hex>
 //!   bytes_len=<int>
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// debug trace. The rule "only tracing in the library" (workspace lint
+// print_stdout) does not apply to it, so it is allowed locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::ADDRESS_LEN;

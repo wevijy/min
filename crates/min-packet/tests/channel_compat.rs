@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Channel/Buffer codec cross-test — byte-exact против golden из РЕАЛЬНОГО
-//! python-rns 1.2.5. RNS-Шаг C2 slice S1.
+//! Channel/Buffer codec cross-test — byte-exact against golden vectors from a REAL
+//! python-rns 1.2.5. RNS step C2 slice S1.
 //!
-//! Источник векторов: `tests/interop/channel_vectors.json`, сгенерирован
+//! Vector source: `tests/interop/channel_vectors.json`, generated
 //! `tests/interop/gen_channel_vectors.py` (`Envelope.pack` /
-//! `StreamDataMessage.pack` транскрибированы из `RNS/Channel.py` /
+//! `StreamDataMessage.pack` transcribed from `RNS/Channel.py` /
 //! `RNS/Buffer.py:84-85`).
 //!
-//! Проектный wire red-line: self-consistent Rust-тесты НЕдостаточны —
-//! авторитет = что эмитит реальный python-rns (урок SEC-2). Покрывает
-//! framing обоих слоёв + интеграцию (Envelope ⊃ StreamDataMessage =
-//! Buffer-over-Channel wire). bz2 НЕ в S1 (Buffer-слой S4).
+//! Project wire red line: self-consistent Rust tests are NOT sufficient —
+//! authority = what the real python-rns emits (SEC-2 lesson). Covers
+//! framing of both layers + integration (Envelope ⊃ StreamDataMessage =
+//! Buffer-over-Channel wire). bz2 is NOT in S1 (Buffer layer S4).
 
 use min_packet::channel::{ChannelCodecError, Envelope, StreamDataMessage, SMT_STREAM_DATA};
 use serde_json::Value;
@@ -30,7 +30,7 @@ fn hexd(v: &Value, key: &str) -> Vec<u8> {
 fn channel_golden_vectors_byte_exact() {
     let root: Value = serde_json::from_str(VECTORS).expect("parse channel_vectors.json");
 
-    // (0) Системная MSGTYPE-константа залочена против python.
+    // (0) The system MSGTYPE constant locked against python.
     assert_eq!(
         root["smt_stream_data"].as_u64().expect("smt_stream_data"),
         SMT_STREAM_DATA as u64,
@@ -95,7 +95,7 @@ fn channel_golden_vectors_byte_exact() {
         assert_eq!(decoded, m, "stream_data[{idx}] roundtrip");
     }
 
-    // (3) Интеграция: Envelope(msgtype=SMT_STREAM_DATA) ⊃ StreamDataMessage.
+    // (3) Integration: Envelope(msgtype=SMT_STREAM_DATA) ⊃ StreamDataMessage.
     let integ = root["integration"].as_array().expect("integration array");
     assert!(!integ.is_empty());
     for (idx, v) in integ.iter().enumerate() {
@@ -123,7 +123,7 @@ fn channel_golden_vectors_byte_exact() {
             "integration[{idx}] to_bytes mismatch"
         );
 
-        // Полная decode-цепочка: распаковать Envelope, затем вложенный SDM.
+        // Full decode chain: unpack the Envelope, then the nested SDM.
         let denv = Envelope::from_bytes(&expected).expect("integ envelope decode");
         assert_eq!(denv.msgtype, SMT_STREAM_DATA, "integration[{idx}] msgtype");
         let dsdm = StreamDataMessage::from_bytes(&denv.data).expect("integ sdm decode");
@@ -134,9 +134,9 @@ fn channel_golden_vectors_byte_exact() {
     }
 }
 
-/// Негатив-инвариант поверх golden: stream_id > 14 бит = ошибка (зеркало
-/// python `ValueError` в `StreamDataMessage.__init__`), а не молчаливая
-/// порча wire-байтов.
+/// Negative invariant on top of the golden: stream_id > 14 bits = error (mirror of the
+/// python `ValueError` in `StreamDataMessage.__init__`), not a silent
+/// corruption of wire bytes.
 #[test]
 fn stream_id_overflow_is_rejected() {
     let m = StreamDataMessage {

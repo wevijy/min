@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! LRRTT (Link Round-Trip-Time measurement) payload-codec (RNS-Шаг S3a).
+//! LRRTT (Link Round-Trip-Time measurement) payload codec (RNS step S3a).
 //!
-//! Reference: `python-rns/RNS/Link.py:440-442` — после установления Link
-//! инициатор шлёт `RNS.Packet(self, umsgpack.packb(self.rtt),
-//! context=RNS.Packet.LRRTT)`. Т.е. payload = msgpack-кодированный
-//! `float` (RTT в секундах), контекст-байт пакета = `LRRTT = 0xFE`
+//! Reference: `python-rns/RNS/Link.py:440-442` — after the Link is established
+//! the initiator sends `RNS.Packet(self, umsgpack.packb(self.rtt),
+//! context=RNS.Packet.LRRTT)`. I.e. payload = msgpack-encoded
+//! `float` (RTT in seconds), packet context byte = `LRRTT = 0xFE`
 //! (`Packet.py:91`).
 //!
-//! Проверено против `RNS.vendor.umsgpack`: `packb(float)` ВСЕГДА
-//! `0xCB` + 8 байт BE IEEE754 double (Python `float` ≡ C double;
-//! никогда float32 `0xCA`). Поэтому кодируем явным
-//! `rmp::encode::write_f64` (НЕ auto-shrink `rmp_serde`). Декод —
-//! строго f64: единственный продьюсер (python-rns) шлёт только f64
-//! (verified) — честная граница; расширить при появлении иных
-//! продьюсеров. Cross-тест byte-exact: `tests/interop/lrrtt_vectors.json`
-//! (golden из РЕАЛЬНОГО python-rns 1.2.5; проектный wire red-line).
+//! Checked against `RNS.vendor.umsgpack`: `packb(float)` ALWAYS
+//! `0xCB` + 8 bytes BE IEEE754 double (Python `float` ≡ C double;
+//! never float32 `0xCA`). So we encode explicitly
+//! `rmp::encode::write_f64` (NOT auto-shrink `rmp_serde`). Decode —
+//! strictly f64: the only producer (python-rns) sends only f64
+//! (verified) — an honest boundary; extend when other producers appear.
+//! producers. Cross-test byte-exact: `tests/interop/lrrtt_vectors.json`
+//! (golden from REAL python-rns 1.2.5; project wire red line).
 
 use thiserror::Error;
 
-/// `Packet.LRRTT` (`Packet.py:91`) — контекст-байт LRRTT-пакета
-/// (DataPacket-over-Link). Отправка/диспатч = S3b (не здесь).
+/// `Packet.LRRTT` (`Packet.py:91`) — context byte of the LRRTT packet
+/// (DataPacket-over-Link). Sending/dispatch = S3b (not here).
 pub const LRRTT_CONTEXT: u8 = 0xFE;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -28,17 +28,17 @@ pub enum LrrttError {
     Decode(String),
 }
 
-/// Закодировать измеренный RTT (сек) в LRRTT-payload.
-/// Эквивалент `umsgpack.packb(rtt)` (`Link.py:440`): `0xCB` + f64-BE.
+/// Encode the measured RTT (seconds) into an LRRTT payload.
+/// Equivalent of `umsgpack.packb(rtt)` (`Link.py:440`): `0xCB` + f64-BE.
 pub fn encode_rtt(rtt: f64) -> Vec<u8> {
     let mut buf = Vec::with_capacity(9);
-    // Vec<u8>: io::Write инфаллибелен → write_f64 не может упасть.
+    // Vec<u8>: io::Write is infallible → write_f64 cannot fail.
     rmp::encode::write_f64(&mut buf, rtt).expect("Vec<u8> write is infallible");
     buf
 }
 
-/// Распарсить LRRTT-payload обратно в RTT. Строго msgpack f64
-/// (`0xCB`+8B) — формат, который реально шлёт python-rns.
+/// Parse an LRRTT payload back into RTT. Strictly msgpack f64
+/// (`0xCB`+8B) — the format python-rns actually sends.
 pub fn decode_rtt(buf: &[u8]) -> Result<f64, LrrttError> {
     let mut rd = buf;
     rmp::decode::read_f64(&mut rd).map_err(|e| LrrttError::Decode(e.to_string()))
@@ -72,8 +72,8 @@ mod tests {
 
     #[test]
     fn decode_rejects_non_f64() {
-        // 0xCA = msgpack float32 — python-rns его не шлёт; строгий
-        // декод обязан отвергнуть (не молча принять усечённое).
+        // 0xCA = msgpack float32 — python-rns does not send it; strict
+        // decode must reject it (not silently accept a truncated value).
         assert!(matches!(
             decode_rtt(&[0xCA, 0x3F, 0x00, 0x00, 0x00]),
             Err(LrrttError::Decode(_))

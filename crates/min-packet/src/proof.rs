@@ -1,37 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-//! PROOF-пакет (packet_type = 3) — receipt о доставке для ранее отправленного
-//! DATA-пакета. Шаг 3f, Task #41a.
+//! PROOF packet (packet_type = 3) — a delivery receipt for a previously sent
+//! DATA packet. Step 3f, Task #41a.
 //!
-//! Wire-format (HEADER_1, SINGLE, PROOF, без context_flag):
+//! Wire format (HEADER_1, SINGLE, PROOF, without context_flag):
 //!
 //! ```text
 //! flags (1)        = 0x03
 //! hops (1)
-//! packet_hash (16)        — слот destination_hash; идентифицирует оригинал
+//! packet_hash (16)        — the destination_hash slot; identifies the original
 //! context (1)             = 0x00 (Packet-PROOF) | 0xFE (LXMF-PROOF)
 //! payload:
-//!   signature (64)        — Ed25519 от identity получателя над `packet_hash`
+//!   signature (64)        — Ed25519 from the recipient's identity over `packet_hash`
 //! ```
 //!
-//! Итого: **83 байта**.
+//! Total: **83 bytes**.
 //!
-//! `packet_hash` оригинала вычисляется по правилу RNS `Packet.get_hashable_part`:
-//!   `flags_low_nibble || (transport_id если HEADER_2) || dest_hash || ciphertext`
-//! где ciphertext — body после dest_hash (включая context-байт и payload).
-//! Маска младших 4 бит делает hash инвариантным к header_type, transport, cflag —
-//! relay не меняет hash, и подпись остаётся валидной.
+//! The original's `packet_hash` is computed by the RNS rule `Packet.get_hashable_part`:
+//!   `flags_low_nibble || (transport_id if HEADER_2) || dest_hash || ciphertext`
+//! where ciphertext is the body after dest_hash (including the context byte and payload).
+//! Masking the low 4 bits makes the hash invariant to header_type, transport and cflag —
+//! a relay does not change the hash, and the signature stays valid.
 //!
-//! **Сопоставление со стороны отправителя:** при отправке DATA-пакета пишем
-//! `packet_hash → outbox_id` в `proof_index` (min-store). Входящий PROOF c
+//! **Sender-side mapping:** when a DATA packet is sent, we write
+//! `packet_hash → outbox_id` into `proof_index` (min-store). An incoming PROOF with
 //! `dest_hash == packet_hash` → lookup → mark_delivered.
 //!
-//! **Контекст-байт** различает два уровня доставки:
-//! - `0x00` (Packet) — Layer-3, отправляется автоматически после receive+verify.
-//! - `0xFE` (LXMF)  — Application-level, после успешного LXMF-parse+sig-check.
+//! **The context byte** distinguishes two delivery levels:
+//! - `0x00` (Packet) — Layer 3, sent automatically after receive+verify.
+//! - `0xFE` (LXMF)  — application level, after a successful LXMF parse+signature check.
 //!
-//! Reference: `python-rns/RNS/Packet.py::prove` и `get_hashable_part`. Наша реализация —
-//! EXPLICIT-PROOF (dest_hash = packet_hash). IMPLICIT-mode (dest_hash = original
-//! dest_hash) отложен — Min↔Min для 3f покрывается EXPLICIT.
+//! Reference: `python-rns/RNS/Packet.py::prove` and `get_hashable_part`. Our implementation is
+//! EXPLICIT-PROOF (dest_hash = packet_hash). IMPLICIT mode (dest_hash = original
+//! dest_hash) is deferred — Min↔Min for 3f is covered by EXPLICIT.
 
 use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN, TRUNCATED_HASH_LEN};
 
@@ -41,9 +41,9 @@ use thiserror::Error;
 
 use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
 
-/// Context-byte для Layer-3 PROOF (packet получен и подпись валидна).
+/// Context byte for Layer-3 PROOF (packet received and signature valid).
 pub const PROOF_CONTEXT_PACKET: u8 = 0x00;
-/// Context-byte для application-level PROOF (LXMF parsed и валидно).
+/// Context byte for application-level PROOF (LXMF parsed and valid).
 pub const PROOF_CONTEXT_LXMF: u8 = 0xFE;
 
 pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
@@ -91,7 +91,7 @@ pub struct ProofPacket {
 }
 
 impl ProofPacket {
-    /// Построить PROOF, подписав `packet_hash` приватным ключом получателя.
+    /// Build a PROOF by signing `packet_hash` with the recipient's private key.
     pub fn build(
         packet_hash: [u8; TRUNCATED_HASH_LEN],
         kind: ProofKind,
@@ -106,8 +106,8 @@ impl ProofPacket {
         }
     }
 
-    /// Проверить подпись PROOF против известного публичного ключа предполагаемого подписанта.
-    /// Возвращает `true` если подпись валидна над `self.packet_hash`.
+    /// Verify the PROOF signature against the known public key of the presumed signer.
+    /// Returns `true` if the signature is valid over `self.packet_hash`.
     pub fn verify(&self, signer_pub: &PublicIdentity) -> bool {
         signer_pub.verify(&self.packet_hash, &self.signature)
     }
@@ -162,40 +162,40 @@ impl ProofPacket {
     }
 }
 
-/// Вычислить `packet_hash` уже сериализованного DATA/ANNOUNCE-пакета по правилу
-/// RNS `Packet.get_hashable_part`:
-///   `flags_low_nibble || адресное поле || tail`
-/// где `tail` — байты после адресного поля (context + payload).
+/// Compute the `packet_hash` of an already serialized DATA/ANNOUNCE packet by the
+/// RNS rule `Packet.get_hashable_part`:
+///   `flags_low_nibble || address field || tail`
+/// where `tail` is the bytes after the address field (context + payload).
 ///
-/// **Инвариант к релею** (SIM-FIND-12): ни `hops` (маскируется тем, что байт
-/// просто не хешируется), ни `transport_id` HEADER_2 (пропускается) в хеш не
-/// входят. Поэтому отправитель, хеширующий свой HEADER_1-кадр, и получатель
-/// за N хопов получают ОДИН И ТОТ ЖЕ `packet_hash` — иначе PROOF по multi-hop
-/// не сматчился бы с ожиданием отправителя. Ровно так же поступает RNS
-/// (`hashable_part += raw[TRUNCATED_HASHLENGTH//8+2:]` для HEADER_2 —
-/// срез начинается с адреса, `transport_id` остаётся снаружи).
+/// **Relay invariance** (SIM-FIND-12): neither `hops` (masked, since that byte is
+/// simply not hashed) nor the HEADER_2 `transport_id` (skipped) enters the hash.
+/// So the sender, hashing its own HEADER_1 frame, and a receiver N hops away get
+/// the SAME `packet_hash` — otherwise a multi-hop PROOF would never match the
+/// sender's expectation. RNS does exactly the same (`hashable_part +=
+/// raw[TRUNCATED_HASHLENGTH//8+2:]` for HEADER_2 — the slice starts at the address,
+/// `transport_id` stays outside).
 ///
-/// **Ширина адресного поля здесь не нужна.** Хешируется непрерывный хвост от
-/// начала поля, поэтому функция одинаково работает и для SINGLE-пакета
-/// ([`min_identity::ADDRESS_LEN`]), и для link-адресованного
-/// ([`crate::link::LINK_ID_LEN`]), и для PROOF (`packet_hash`). Единственное
-/// место, где ширина важна, — пропуск `transport_id` в HEADER_2: он **всегда**
-/// адрес, отсюда `ADDRESS_LEN`.
+/// **The width of the address field is not needed here.** The contiguous tail from
+/// the start of the field is hashed, so the function works the same for a SINGLE
+/// packet ([`min_identity::ADDRESS_LEN`]), a link-addressed one
+/// ([`crate::link::LINK_ID_LEN`]) and PROOF (`packet_hash`). The only place where
+/// the width matters — skipping `transport_id` in HEADER_2 — is **always** an
+/// address, hence `ADDRESS_LEN`.
 ///
-/// Возвращает `None` если буфер слишком короткий для своего header_type.
+/// Returns `None` if the buffer is too short for its header_type.
 pub fn compute_packet_hash(packet_bytes: &[u8]) -> Option<[u8; TRUNCATED_HASH_LEN]> {
     let flags = *packet_bytes.first()?;
     let flags_low = flags & 0x0F;
     let header_type = (flags >> 6) & 0b11;
 
     let dest_start = if header_type == 1 {
-        // HEADER_2: между flags+hops и адресным полем лежит transport_id —
-        // он меняется на каждом релее и в identity пакета не входит.
+        // HEADER_2: between flags+hops and the address field lies transport_id —
+        // it changes at every relay and is not part of the packet's identity.
         2 + ADDRESS_LEN
     } else {
         2
     };
-    // Минимально возможное адресное поле — link_id; плюс байт context.
+    // The minimal possible address field is link_id; plus the context byte.
     if packet_bytes.len() < dest_start + LINK_ID_LEN + 1 {
         return None;
     }
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn rejects_non_proof_flags() {
-        // flags=0x01 → ANNOUNCE, не PROOF.
+        // flags=0x01 → ANNOUNCE, not PROOF.
         let mut bytes = vec![0u8; PROOF_PACKET_LEN];
         bytes[0] = 0x01;
         assert!(matches!(
@@ -303,22 +303,22 @@ mod tests {
 
     #[test]
     fn compute_packet_hash_header1_invariant_to_hops_byte() {
-        // hops меняется на relay'е, но hash должен оставаться тем же.
-        // Сделаем минимальный синтетический "DATA-пакет" длиной 19+1 = 20 байт.
+        // hops changes at a relay, but the hash must stay the same.
+        // Build a minimal synthetic "DATA packet" of 19+1 = 20 bytes.
         let mut packet = vec![0x00u8, 0u8]; // flags=DATA, hops=0
         packet.extend_from_slice(&[0xAA; ADDRESS_LEN]); // dest_hash
         packet.push(0x00); // context
         let h0 = compute_packet_hash(&packet).unwrap();
 
-        packet[1] = 5; // только hops изменился
+        packet[1] = 5; // only hops changed
         let h1 = compute_packet_hash(&packet).unwrap();
         assert_eq!(h0, h1, "hops не должен влиять на packet_hash");
     }
 
     #[test]
     fn compute_packet_hash_header1_invariant_to_header_type_bit() {
-        // bit 6 (header_type) и bit 5 (context_flag) маскируются в
-        // hashable_part — их смена не меняет hash.
+        // bit 6 (header_type) and bit 5 (context_flag) are masked in
+        // hashable_part — changing them does not change the hash.
         let mut packet = vec![0x00u8, 0u8];
         packet.extend_from_slice(&[0xAA; ADDRESS_LEN]);
         packet.push(0x00);
@@ -329,12 +329,12 @@ mod tests {
         assert_eq!(h0, h1, "context_flag не должен влиять на packet_hash");
     }
 
-    /// SIM-FIND-12: `packet_hash` обязан быть ИНВАРИАНТЕН к релею. Отправитель
-    /// хеширует свой HEADER_1-кадр, получатель за ≥1 хопом — HEADER_2 (relay
-    /// вписал `transport_id`). Если `transport_id` попадает в хеш, PROOF
-    /// ссылается на хеш, которого отправитель никогда не регистрировал ⇒
-    /// delivery-ACK по multi-hop не сходится НИКОГДА. RNS
-    /// `Packet.get_hashable_part` пропускает `transport_id` именно поэтому.
+    /// SIM-FIND-12: `packet_hash` MUST be INVARIANT to a relay. The sender hashes its
+    /// own HEADER_1 frame, and the receiver behind ≥1 hop gets HEADER_2 (the relay
+    /// inserted `transport_id`). If `transport_id` entered the hash, the PROOF would
+    /// reference a hash the sender never registered ⇒ a delivery ACK over multi-hop
+    /// never matches. RNS `Packet.get_hashable_part` skips `transport_id` for exactly
+    /// this reason.
     #[test]
     fn compute_packet_hash_is_invariant_across_relay() {
         let h1_wire = {
@@ -344,9 +344,9 @@ mod tests {
             p
         };
         let h2_wire = {
-            // Тот же пакет после релея: HEADER_2, hops=1, transport_id релея.
+            // The same packet after a relay: HEADER_2, hops=1, transport_id of the relay.
             let mut p = vec![0b0100_0000u8, 1u8];
-            p.extend_from_slice(&[0x77; ADDRESS_LEN]); // transport_id — НЕ часть identity
+            p.extend_from_slice(&[0x77; ADDRESS_LEN]); // transport_id — NOT part of identity
             p.extend_from_slice(&[0xAA; ADDRESS_LEN]); // dest_hash
             p.extend_from_slice(&[0x00, 0xDE, 0xAD, 0xBE, 0xEF]);
             p
@@ -358,7 +358,7 @@ mod tests {
         );
     }
 
-    /// Второй релей вписывает СВОЙ `transport_id` — identity пакета не меняется.
+    /// A second relay inserts ITS OWN `transport_id` — the packet's identity does not change.
     #[test]
     fn compute_packet_hash_same_for_two_different_relays() {
         let relayed_by = |tid: u8| {

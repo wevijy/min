@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! RES R1 wire red-line: Rust `min-packet::resource::ResourceAdvertisement`
-//! `pack(segment)` обязан давать байт-в-байт тот же umsgpack-вывод, что
-//! `ResourceAdvertisement.pack` РЕАЛЬНОГО python-rns 1.2.5
-//! (`RNS/Resource.py:1333-1355`, vendored `umsgpack`), а `unpack`
-//! round-трипить поля + flag-биты.
+//! `pack(segment)` must produce byte-for-byte the same umsgpack output as
+//! `ResourceAdvertisement.pack` of the REAL python-rns 1.2.5
+//! (`RNS/Resource.py:1333-1355`, vendored `umsgpack`), and `unpack`
+//! round-trips the fields + flag bits.
 //!
-//! Keystone Resource-кодека: дикт-порядок `t,d,n,h,r,o,i,l,q,f,m`
-//! (umsgpack пакует `dict.items()` как есть); int-пороги
-//! fixint/cc/cd/ce/cf; bin8 `0xc4` (даже пустые); nil при `q=None`;
-//! multi-segment hashmap-нарезка. Источник — committed
-//! `tests/interop/resource_vectors.json` (паттерн как `channel_compat`,
-//! `lrrtt_compat`, `buffer_compat`; очередное применение wire red-line —
-//! урок SEC-2: self-consistent Rust-тестов мало).
+//! Keystone of the Resource codec: dict order `t,d,n,h,r,o,i,l,q,f,m`
+//! (umsgpack packs `dict.items()` as is); int thresholds
+//! fixint/cc/cd/ce/cf; bin8 `0xc4` (even empty ones); nil when `q=None`;
+//! multi-segment hashmap slicing. Source — committed
+//! `tests/interop/resource_vectors.json` (pattern as `channel_compat`,
+//! `lrrtt_compat`, `buffer_compat`; another application of the wire red line —
+//! SEC-2 lesson: self-consistent Rust tests are not enough).
 
 use min_packet::resource::{
     compose_adv_flags, pack_resource_hmu, pack_resource_req, unpack_resource_hmu,
@@ -27,8 +27,8 @@ fn b(v: &Value, k: &str) -> Vec<u8> {
 
 #[test]
 fn resource_adv_anchors_match_pinned_consts() {
-    // Кросс-валидация R0-якорей: python-rns выводит их из Link.MDU=431.
-    // Расхождение здесь = неверный TOKEN_OVERHEAD/MDU-пин (non-circular).
+    // Cross-check of the R0 anchors: python-rns derives them from Link.MDU=431.
+    // A mismatch here = a wrong TOKEN_OVERHEAD/MDU pin (non-circular).
     let root: Value = serde_json::from_str(V).expect("resource_vectors.json parse");
     assert_eq!(root["hashmap_max_len"].as_u64().unwrap(), 74);
     assert_eq!(root["adv_overhead"].as_u64().unwrap(), 134);
@@ -72,9 +72,9 @@ fn resource_adv_wire_golden_byte_exact() {
             "vector '{name}' (seg={segment}): pack НЕ byte-exact vs python-rns"
         );
 
-        // unpack(golden): n=полный, m=срез сегмента. Скаляры/байты
-        // round-трипят; m-срез сверяется сильным re-pack там, где
-        // сегмент не режет (segment 0 ∧ n ≤ HASHMAP_MAX_LEN) — тогда
+        // unpack(golden): n=full, m=segment slice. Scalars/bytes
+        // round-trip; the m-slice is checked by a strong re-pack where the
+        // segment does not split (segment 0 ∧ n ≤ HASHMAP_MAX_LEN) — then
         // `unpack(golden).pack(0) == golden` (non-circular vs python).
         let back = ResourceAdvertisement::unpack(&golden).expect("unpack golden");
         assert_eq!(back.t, adv.t, "{name}: t");
@@ -94,7 +94,7 @@ fn resource_adv_wire_golden_byte_exact() {
                 "{name}: unpack→pack(0) НЕ восстановил golden"
             );
         } else {
-            // Multi-segment: m = ровно срез этого сегмента.
+            // Multi-segment: m = exactly the slice of this segment.
             let hml = min_packet::HASHMAP_MAX_LEN;
             let start = segment * hml;
             let end = ((segment + 1) * hml).min(back.n as usize);
@@ -122,7 +122,7 @@ fn resource_adv_flags_golden_byte_exact() {
             .map(|h| hex::decode(h).unwrap());
         let is_response = inp["is_response"].as_bool().unwrap();
 
-        // Деривация u/p из request_id+is_response (`Resource.py:1298-1304`).
+        // Derivation of u/p from request_id+is_response (`Resource.py:1298-1304`).
         let (u, p) = match (&req_id, is_response) {
             (None, _) => (false, false),
             (Some(_), false) => (true, false),
@@ -137,7 +137,7 @@ fn resource_adv_flags_golden_byte_exact() {
         assert_eq!(u, v["u"].as_bool().unwrap(), "{name}: u-derive");
         assert_eq!(p, v["p"].as_bool().unwrap(), "{name}: p-derive");
 
-        // Реконструируем adv из известных полей генератора (flag_vec):
+        // Reconstruct the adv from the known fields of the generator (flag_vec):
         // size=123, total_size=456, n=2, hash=[0xAA;32], r=01020304,
         // o=[0xBB;32], m=range(8), i=1, l=1, q=request_id.
         let adv = ResourceAdvertisement {
@@ -160,7 +160,7 @@ fn resource_adv_flags_golden_byte_exact() {
             "vector '{name}': pack НЕ byte-exact vs python-rns"
         );
 
-        // unpack-сверка с python-стороной (e/c/s/u/p/x из f).
+        // unpack check against the python side (e/c/s/u/p/x from f).
         let back = ResourceAdvertisement::unpack(&got).expect("unpack");
         let up = &v["unpack"];
         assert_eq!(back.t, up["t"].as_u64().unwrap(), "{name}: ut");
