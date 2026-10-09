@@ -25,8 +25,8 @@ use tokio::sync::mpsc;
 
 mod common;
 
-/// MockTransport — фиксирует все broadcast'ы Bob'а, чтобы достать его
-/// forwarded `min:mls_welcome` к Carol.
+/// MockTransport — records all of Bob's broadcasts, so as to extract the
+/// forwarded `min:mls_welcome` to Carol.
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
 }
@@ -140,10 +140,10 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         "Bob записал Alice (delivery-dest из owner binding) как owner"
     );
 
-    // --- Alice добавляет Carol → welcome_for_carol + commit_for_bob. ---
-    // ВАЖНО: Carol's registry создаём ДО handle_kp_request и переиспользуем
-    // в handle_welcome (openmls private init-key живёт в singleton-Identity
-    // внутри registry; отдельная registry для KP уничтожит keystore).
+    // --- Alice adds Carol → welcome_for_carol + commit_for_bob. ---
+    // IMPORTANT: Carol's registry is created BEFORE handle_kp_request and reused
+    // in handle_welcome (the openmls private init-key lives in the singleton Identity
+    // inside the registry; a separate registry for the KP would destroy the keystore).
     let mut carol_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_reg = GroupRegistry::new();
     alice_reg
@@ -156,8 +156,8 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         .handle_kp_response(carol_id, &carol_kp, &mut alice_store)
         .unwrap()
         .unwrap();
-    // Bob применяет commit → теперь current member на новой epoch'е.
-    // HUNT-C2: actor = owner (alice_dest) ⇒ owner-pin авторизует Add.
+    // Bob applies the commit → now a current member at the new epoch.
+    // HUNT-C2: actor = owner (alice_dest) ⇒ the owner pin authorizes the Add.
     bob_reg
         .apply_commit_for_group(
             &bob,
@@ -172,7 +172,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         .unwrap();
     assert!(bob_reg.am_member_of(&gid));
 
-    // --- Bob получает welcome_relay (от Alice, target=Carol). ---
+    // --- Bob receives welcome_relay (from Alice, target=Carol). ---
     let mut bob_path = PathTable::new();
     seed_path(&mut bob_path, &carol.public(), carol_dest);
     seed_path(&mut bob_path, &alice.public(), alice_dest);
@@ -197,13 +197,13 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     .await;
     assert!(handled, "relay arm matched");
 
-    // --- Извлекаем Bob's forwarded packet, расшифровываем как Carol. ---
+    // --- Extract Bob's forwarded packet and decrypt it as Carol. ---
     let pkts = broadcasts.lock().unwrap().clone();
-    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: Welcome-relay за
-    // `ORIGINATOR_WIRE_MAX` уезжает нарезкой, поэтому «ровно один» считается
-    // по СООБЩЕНИЯМ, а разбирается склейка. Кадр `pkts[0]` теперь лишь
-    // фрагмент — парсить его как LXMF было бы проверкой оболочки нарезки, а
-    // не пересланного Welcome.
+    // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: a Welcome relay beyond
+    // `ORIGINATOR_WIRE_MAX` goes out sliced, so 'exactly one' is counted
+    // by MESSAGES, and the reassembly is what gets parsed. The frame `pkts[0]` now is only a
+    // fragment — parsing it as LXMF would check the slicing shell, and not the
+    // forwarded Welcome.
     let msgs = common::group_meta_messages(&pkts, &carol, &bob.public());
     assert_eq!(msgs.len(), 1, "ровно один forward к Carol");
     let dp = DataPacket::from_bytes(&pkts[0]).expect("DataPacket::from_bytes");
@@ -233,7 +233,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
         "forward — простой `min:mls_welcome`, без relay-обёртки и Commit'а"
     );
 
-    // --- Carol обрабатывает welcome через тот же handler-семейство. ---
+    // --- Carol processes the welcome through the same handler family. ---
     // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: Carol scanned Alice's QR, so
     // her Welcome joins on arrival. The pin is on Alice's signing key and her
     // group id, and the relayer cannot satisfy it — which is the point: this
@@ -309,7 +309,7 @@ async fn carol_records_alice_from_the_owners_direct_welcome() {
         .handle_kp_response(bob_id, &bob_kp, &mut alice_store)
         .unwrap()
         .unwrap();
-    // Carol's registry persistent (openmls private init-key для KP).
+    // Carol's registry is persistent (openmls private init-key for the KP).
     let mut carol_store = min_store::Store::open_in_memory().unwrap();
     let mut carol_reg = GroupRegistry::new();
     alice_reg
@@ -434,7 +434,7 @@ async fn carol_drops_welcome_with_a_flipped_byte() {
     .await;
     assert!(handled, "welcome arm matched (consumed)");
 
-    // Fail-closed: Carol НЕ вступила в группу (подпись не прошла).
+    // Fail-closed: Carol did NOT join the group (the signature did not pass).
     assert!(
         !carol_reg.am_member_of(&gid),
         "Carol отвергла повреждённый Welcome (fail-closed, не joined)",

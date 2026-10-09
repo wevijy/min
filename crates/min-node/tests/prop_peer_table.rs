@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-PEER-SYNC-ABSENT`, слой 2: что узел помнит про соседнюю
-//! propagation-ноду и когда перестаёт к ней ходить.
+//! `PROP-PEER-SYNC-ABSENT`, layer 2: what the node remembers about a neighbouring
+//! propagation node and when it stops going to it.
 //!
-//! Слой 1 (`propagation.peers`) даёт только СЫРОЙ список оператора. Между ним
-//! и синком стоят два решения, которых разбор конфига принять не может, потому
-//! что своего адреса не знает: собственный адрес узла в списке пиров и один и
-//! тот же адрес, вписанный дважды.
+//! Layer 1 (`propagation.peers`) gives only the RAW list of the operator. Between it
+//! and the sync stand two decisions that config parsing cannot make, because it
+//! does not know its own address: the node's own address in the list of peers, and one and
+//! the same address entered twice.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::config::PropagationConfig;
 use min_node::prop_peer::PeerTable;
 
-/// Destination propagation-ноды по её identity — та же пара `("lxmf",
-/// ["propagation"])`, которой узел заводит собственный `my_propagation_dest`,
-/// и по которой эталон восстанавливает адрес пира из предъявленной личности
+/// The destination of a propagation node from its identity — the same pair `("lxmf",
+/// ["propagation"])` with which the node creates its own `my_propagation_dest`,
+/// and by which the reference restores a peer's address from the presented identity
 /// (`LXMRouter.py:2099`).
 fn propagation_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     Destination::single_input(&id.public(), "lxmf", &["propagation"])
@@ -21,9 +21,9 @@ fn propagation_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// `hex` — обычная зависимость `min-node`, а не dev-зависимость, поэтому
-/// интеграционному тесту она недоступна; кодируем на месте, как это уже
-/// делает `prop_node_dest_typo_is_loud`.
+/// `hex` is an ordinary dependency of `min-node`, not a dev-dependency, so for an
+/// integration test it is unavailable; we encode in place, as
+/// `prop_node_dest_typo_is_loud` already does.
 fn hex_of(h: &[u8; ADDRESS_LEN]) -> String {
     h.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -35,11 +35,11 @@ fn cfg_with_peers(entries: &[[u8; ADDRESS_LEN]]) -> PropagationConfig {
     }
 }
 
-/// Красная рука слоя 2. Оператор вписал в `peers` три строки: чужую ноду,
-/// ЕЁ ЖЕ второй раз и адрес собственного узла. Ни одно из двух — не гипотеза
-/// о невнимательном операторе: свой адрес попадает в список при раскатке
-/// одного `config.toml` на весь парк нод, а дубликат — при слиянии двух
-/// списков.
+/// Red arm of layer 2. The operator entered three lines in `peers`: a foreign node,
+/// ITS SAME ONE a second time, and the address of the node itself. Neither is a
+/// hypothesis about an inattentive operator: the node's own address gets into the list when
+/// one `config.toml` is rolled out to the whole fleet, and the duplicate when two
+/// lists are merged.
 #[test]
 fn own_node_and_duplicates_do_not_enter_peer_table() {
     let own = PrivateIdentity::generate();
@@ -72,10 +72,10 @@ fn own_node_and_duplicates_do_not_enter_peer_table() {
     );
 }
 
-/// Полный жизненный цикл достижимости на адресах, посчитанных из настоящих
-/// identity, а не на синтетических байтах: пир не отвечает трижды, потом
-/// отвечает. Справка об исполнении — счётчик отказов, реально доросший до 3,
-/// и сдвинувшийся срок следующей попытки; «не упало» здесь не вердикт.
+/// The full reachability life cycle on addresses computed from real
+/// identities, not on synthetic bytes: a peer does not answer three times, then
+/// answers. Execution evidence — the failure counter that really grew to 3,
+/// and the moved deadline of the next attempt; 'did not crash' is not a verdict here.
 #[test]
 fn peer_reachability_lifecycle_is_recorded() {
     let own = PrivateIdentity::generate();
@@ -116,7 +116,7 @@ fn peer_reachability_lifecycle_is_recorded() {
     assert_eq!(peer.consecutive_failures(), 0, "ответ снял backoff целиком");
     assert!(peer.is_due(4_000));
 
-    // Пир остаётся в таблице при любом молчании: удаляет его правка конфига.
+    // The peer stays in the table under any silence: a config edit removes it.
     peer.record_unreachable(5_000);
     let silent_for = 14 * 24 * 60 * 60 * 1_000u64;
     let peer = table.get_mut(&other_dest).expect("сосед на месте");

@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: LWW-таблицы группы не растут
-//! без границы.
+//! `GROUP-LWW-TABLES-ACCEPT-NON-MEMBER-TARGETS`: the group's LWW tables do not grow
+//! without bound.
 //!
-//! Уточнение посылки. «Принимают `target_dest` без проверки членства» — это
-//! **намеренная конструкция**, а не дефект: комментарий у самого места
-//! (`group_session.rs`, `apply_member_block`) говорит «блокируемый обычно
-//! не-член группы — kp_req-спамер», и `is_blocked_anywhere` существует ровно
-//! ради него. Проверка членства target'а сломала бы то, ради чего блок
-//! написан.
+//! A refinement of the premise. 'They accept `target_dest` without a membership check' is
+//! a **deliberate construction**, not a defect: the comment at the very place
+//! (`group_session.rs`, `apply_member_block`) says 'the blocked one is usually a
+//! non-member of the group — a kp_req spammer', and `is_blocked_anywhere` exists precisely
+//! for it. A membership check of the target would break the very thing the block is
+//! written for.
 //!
-//! Что действительно измеряется здесь — названное записью **последствие**:
-//! рост sealed-blob'а группы неограничен, а перезапись на каждой вставке
-//! O(n). Драйвер — авторизованный актор (Owner/Admin: `can(Member, Kick, …)`
-//! = false), то есть цена ложится не на него одного: `min:member_block`
-//! подписан и применяется КАЖДЫМ членом, у каждого на устройстве.
+//! What is really measured here — the **consequence** named by the entry:
+//! the growth of the group's sealed blob is unbounded, and the rewrite on every insert is
+//! O(n). The driver is an authorized actor (Owner/Admin: `can(Member, Kick, …)`
+//! = false), so the cost does not land on it alone: `min:member_block`
+//! is signed and applied by EVERY member, on each device.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::GroupRegistry;
 
 const T0: i64 = 1_000;
-/// Сколько посторонних адресов блокирует владелец.
+/// How many foreign addresses the owner blocks.
 const BLOCKS: usize = 2_000;
 
 fn lxmf_dest(who: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
@@ -55,7 +55,7 @@ fn blocking_strangers_does_not_grow_the_group_blob_without_bound() {
 
     let mut applied = 0usize;
     for i in 0..BLOCKS {
-        // ts растёт — каждая запись доминирует над своей предшественницей.
+        // ts grows — each record dominates its predecessor.
         let ts = 100.0 + i as f64;
         if reg
             .apply_member_block(
@@ -85,9 +85,9 @@ fn blocking_strangers_does_not_grow_the_group_blob_without_bound() {
         .blob
         .len();
 
-    // Числа замера (2000 записей ⇒ blob 6381 → 72381 Б до правки; 256 ⇒
-    // 6356 → 14804 Б после) названы в сообщении assert'а ниже — печатать их
-    // отдельно нельзя, `print_stdout` в этом дереве ошибка гейта.
+    // The measurement numbers (2000 records ⇒ blob 6381 → 72381 B before the fix; 256 ⇒
+    // 6356 → 14804 B after) are named in the assert message below — printing them
+    // separately is not allowed, `print_stdout` is a gate error in this tree.
     assert!(
         blocked_len <= min_node::group_session::MAX_LWW_TABLE_ENTRIES,
         "таблица blocked выросла до {blocked_len} записей при потолке {} \
@@ -95,9 +95,9 @@ fn blocking_strangers_does_not_grow_the_group_blob_without_bound() {
         min_node::group_session::MAX_LWW_TABLE_ENTRIES,
     );
 
-    // Свежая блокировка обязана быть В таблице: потолок вытесняет старое, а
-    // не отказывает новому — иначе спамер, пришедший последним, оставался бы
-    // необслуженным.
+    // A fresh block must be IN the table: the cap evicts the old one, and does not
+    // refuse the new one — otherwise a spammer who came last would stay
+    // unserved.
     assert!(
         reg.is_blocked(&gid, &victim(BLOCKS - 1)),
         "последняя блокировка не применилась",

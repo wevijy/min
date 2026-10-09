@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S4-group-wire S1 golden + canary: запинить, что групповой MLS-путь
-//! (`min:mls_*` + app-msg) едет на wire под WIRE-CRYPTO-2 suite
-//! (XChaCha20-Poly1305, suite-tag `0x02`) и что downgrade/tamper режется
+//! A-S4-group-wire S1 golden + canary: pin that the group MLS path
+//! (`min:mls_*` + app-msg) travels on the wire under the WIRE-CRYPTO-2 suite
+//! (XChaCha20-Poly1305, suite-tag `0x02`) and that downgrade/tamper is cut
 //! fail-closed.
 //!
-//! Since TASK-170 step 6д an `min:mls_*` message on the single-packet path
+//! Since TASK-170 step 6d an `min:mls_*` message on the single-packet path
 //! goes only under a pair (`pair_send::seal_for_peer`,
 //! `plans/pq-pair-envelope.md` §8). These tests pin that the group path
 //! inherits the same suite and hard cutover. Golden here is structural
@@ -47,10 +47,10 @@ fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Запинить, что `signed_lxmf` (готовое `min:mls_*` сообщение) после
-/// реального send→wire→receive цикла: (a) запечатан под suite-tag `0x02`;
-/// (b) имеет ожидаемый envelope-layout; (c) расшифровывается byte-exact.
-/// Возвращает восстановленный plaintext для дополнительных проверок.
+/// Pin that `signed_lxmf` (a ready `min:mls_*` message) after a real
+/// send→wire→receive cycle: (a) is sealed under suite-tag `0x02`;
+/// (b) has the expected envelope layout; (c) decrypts byte-exact.
+/// Returns the recovered plaintext for additional checks.
 fn assert_group_wire_on_new_suite(
     sender: &PrivateIdentity,
     recipient: &PrivateIdentity,
@@ -62,7 +62,7 @@ fn assert_group_wire_on_new_suite(
     // send-path seal (mirror of `pair_send::seal_for_peer`).
     let envelope = pair_envelope::seal(&recipient.public(), &PAIR_SEED, signed_lxmf);
 
-    // (a) golden wire-format: suite-tag = XChaCha (НЕ legacy AES-CBC).
+    // (a) golden wire format: suite-tag = XChaCha (NOT legacy AES-CBC).
     assert!(
         envelope.len() >= MIN_GROUP_ENVELOPE_LEN,
         "{label}: envelope {} < минимум {MIN_GROUP_ENVELOPE_LEN}",
@@ -74,12 +74,12 @@ fn assert_group_wire_on_new_suite(
          а не остаточный AES-256-CBC",
     );
 
-    // (b) полный DataPacket wire round-trip (send → receive).
+    // (b) full DataPacket wire round-trip (send → receive).
     let pkt = DataPacket::new(recipient_dest, envelope, CONTEXT_NONE);
     let wire = pkt.to_bytes();
     let parsed_pkt = DataPacket::from_bytes(&wire).expect("DataPacket parse");
 
-    // (c) receive-path open: byte-exact восстановление signed_lxmf.
+    // (c) receive-path open: byte-exact recovery of signed_lxmf.
     let plain = open_under_pair(recipient, &parsed_pkt.encrypted_token)
         .unwrap_or_else(|e| panic!("{label}: decrypt после wire round-trip упал: {e}"));
     assert_eq!(
@@ -87,7 +87,7 @@ fn assert_group_wire_on_new_suite(
         "{label}: signed_lxmf byte-exact после send→wire→receive",
     );
 
-    // Восстановленное сообщение всё ещё валидно подписано отправителем.
+    // The recovered message is still validly signed by the sender.
     let reparsed = parse(&plain).unwrap_or_else(|e| panic!("{label}: re-parse: {e:?}"));
     verify(&reparsed, &sender.public(), &plain)
         .unwrap_or_else(|e| panic!("{label}: подпись отправителя не верифицируется: {e:?}"));
@@ -107,7 +107,7 @@ fn mls_app_msg_wire_on_xchacha_suite() {
 
     let plain = assert_group_wire_on_new_suite(&alice, &bob, &signed, "mls_app_msg");
 
-    // app-msg-специфика: group_msg доезжает byte-exact внутри envelope.
+    // app-msg specifics: group_msg travels byte-exact inside the envelope.
     let parsed = parse(&plain).expect("parse");
     let app = parsed.group_msg.as_ref().expect("group_msg present");
     assert_eq!(app.group_id, group_id, "gid byte-exact через wire");
@@ -137,13 +137,13 @@ fn mls_commit_wire_on_xchacha_suite() {
     let commit_bytes = vec![0x5Au8; 256]; // synthetic MLS Commit
     let signed = build_mls_commit(&alice, bob_dest, 9.0, &commit_bytes).expect("fits the cap");
 
-    // commit едет тем же запечатанным путём; pin = suite + round-trip.
+    // commit travels by the same sealed path; pin = suite + round-trip.
     assert_group_wire_on_new_suite(&alice, &bob, &signed, "mls_commit");
 }
 
-/// Canary/cutover: групповой wire наследует hard-cutover S3 — downgrade на
-/// legacy `0x01`, unknown suite-tag и tamper режутся fail-closed (Err, не
-/// паника, не plaintext).
+/// Canary/cutover: the group wire inherits the hard cutover of S3 — a downgrade to
+/// legacy `0x01`, an unknown suite-tag and tamper are cut fail-closed (Err, not
+/// a panic, not plaintext).
 #[test]
 fn mls_group_wire_rejects_downgrade_and_tamper() {
     let alice = PrivateIdentity::generate();
@@ -153,13 +153,13 @@ fn mls_group_wire_rejects_downgrade_and_tamper() {
     let signed = build_mls_app_msg(&alice, bob_dest, 3.0, &[0x09u8; 32], &[0xCDu8; 80]);
     let envelope = pair_envelope::seal(&bob.public(), &PAIR_SEED, &signed);
 
-    // Sanity: чистый envelope расшифровывается.
+    // Sanity: a clean envelope decrypts.
     assert!(
         open_under_pair(&bob, &envelope).is_ok(),
         "чистый групповой envelope должен расшифровываться",
     );
 
-    // (1) downgrade на legacy AES-CBC suite-tag 0x01 → fail-closed.
+    // (1) downgrade to the legacy AES-CBC suite-tag 0x01 → fail-closed.
     let mut legacy = envelope.clone();
     legacy[SUITE_TAG_OFFSET] = SUITE_TAG_CLASSIC_RNS_CBC;
     assert!(
@@ -175,7 +175,7 @@ fn mls_group_wire_rejects_downgrade_and_tamper() {
         "unknown suite-tag ОБЯЗАН быть отвергнут fail-closed",
     );
 
-    // (3) tamper последнего байта (Poly1305 tag) → AEAD reject.
+    // (3) tamper of the last byte (Poly1305 tag) → AEAD reject.
     let mut tampered = envelope.clone();
     let last = tampered.len() - 1;
     tampered[last] ^= 0x01;
@@ -184,7 +184,7 @@ fn mls_group_wire_rejects_downgrade_and_tamper() {
         "tampered групповой ciphertext ОБЯЗАН быть отвергнут (Poly1305)",
     );
 
-    // (4) чужой получатель не расшифрует (привязка к ключу).
+    // (4) a foreign recipient will not decrypt it (binding to the key).
     let mallory = PrivateIdentity::generate();
     assert!(
         open_under_pair(&mallory, &envelope).is_err(),

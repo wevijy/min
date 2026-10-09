@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! RES-R4a load-bearing gate: **2-node Resource transfer поверх
-//! РЕАЛЬНЫХ loopback-TCP сокетов** (зеркало `ifac_e2e` shape,
-//! advisor-предписанный гейт). Прогоняет полный стек:
+//! RES-R4a load-bearing gate: **2-node Resource transfer over
+//! REAL loopback-TCP sockets** (a mirror of the `ifac_e2e` shape,
+//! as the advisor prescribed for the gate). It runs the full stack:
 //! TCP+HDLC+DataPacket-framing + Link-handshake (`link_initiator`
-//! ↔ inline-responder) + Resource протокол (`resource_session`).
+//! ↔ inline-responder) + the Resource protocol (`resource_session`).
 //!
-//! Доказывает «file transfer работает end-to-end на уровне
-//! протокола»: node-A инициирует direct-Link к node-B, шлёт 100 KB
-//! Resource, node-B собирает байт-в-байт. Concurrent-demux отдельно
-//! залочен `resource_session::tests` (та же `route`-логика).
+//! It proves 'file transfer works end-to-end at the protocol level':
+//! node-A initiates a direct Link to node-B, sends a 100 KB
+//! Resource, node-B assembles it byte-for-byte. Concurrent demux is separately
+//! locked by `resource_session::tests` (the same `route` logic).
 //!
-//! HDLC: `client.send_data` и server per-peer writer фреймят сами —
-//! в тест передаём RAW `to_bytes()` (НЕ pre-encode).
+//! HDLC: `client.send_data` and the server per-peer writer frame by themselves —
+//! so the test passes RAW `to_bytes()` (NOT pre-encoded).
 
 use min_identity::ADDRESS_LEN;
 use std::time::Duration;
@@ -26,9 +26,9 @@ use min_packet::DataPacket;
 use min_transport::{serve, IncomingPacket, ServerEvent, TcpAnnounceClient};
 use tokio::sync::oneshot;
 
-/// Inline-responder node-B (зеркало `handlers.rs::
-/// handle_incoming_link_request` крипто; addressing-проверка опущена
-/// — покрыта его тестами, здесь тестируем Resource-transport).
+/// Inline-responder node-B (a mirror of `handlers.rs::
+/// handle_incoming_link_request` crypto; the addressing check is omitted
+/// — it is covered by its tests, here we test the Resource transport).
 fn responder_lp(lr: &min_packet::link::LinkRequest, me: &PrivateIdentity) -> (LinkProof, [u8; 64]) {
     let link_id = compute_link_id(lr);
     let eph = PrivateIdentity::generate();
@@ -118,8 +118,8 @@ async fn resource_2node_loopback_100kb_byte_equal() {
                     }
                     _ => {}
                 },
-                Ok(Some(_)) => continue, // PeerConnected/Disconnected — игнор
-                Ok(None) | Err(_) => break, // канал закрыт / timeout
+                Ok(Some(_)) => continue, // PeerConnected/Disconnected — ignored
+                Ok(None) | Err(_) => break, // channel closed / timeout
             }
         }
     });

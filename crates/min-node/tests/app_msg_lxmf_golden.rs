@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F5 golden round-trip: реальный MLS ciphertext из
-//! `min_ratchet::Session::encrypt()` едет туда-обратно через
-//! `min_lxmf::build_mls_app_msg` / `parse` byte-в-byte.
+//! GROUP-FS F5 golden round-trip: a real MLS ciphertext from
+//! `min_ratchet::Session::encrypt()` travels back and forth through
+//! `min_lxmf::build_mls_app_msg` / `parse` byte-for-byte.
 //!
-//! Зачем: F5 в min-lxmf тестируется здесь end-to-end с реальной
-//! группой (Alice + Bob через Welcome). Запинивает: (a) реальный
-//! ciphertext под ciphersuite `MLS_128_DHKEMX25519_CHACHA20POLY1305_
-//! SHA256_Ed25519` укладывается в [`min_lxmf::MAX_GROUP_MSG_BYTES`];
-//! (b) wire-роундтрип не повреждает структуру пары (gid, ct).
+//! Why: F5 in min-lxmf is tested here end-to-end with a real
+//! group (Alice + Bob via Welcome). It pins: (a) the real
+//! ciphertext under ciphersuite `MLS_128_DHKEMX25519_CHACHA20POLY1305_
+//! SHA256_Ed25519` fits into [`min_lxmf::MAX_GROUP_MSG_BYTES`];
+//! (b) the wire round-trip does not corrupt the structure of the pair (gid, ct).
 
 use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
@@ -26,7 +26,7 @@ fn app_msg_roundtrip_with_real_ciphertext() {
     let bob_min = PrivateIdentity::generate();
     let bob_dest = lxmf_dest(&bob_min);
 
-    // Alice создаёт группу, Bob KP, Welcome → Bob join.
+    // Alice creates the group, Bob KP, Welcome → Bob joins.
     let alice_id = Identity::from_min_identity(&alice_min).expect("alice mls");
     let bob_id = Identity::from_min_identity(&bob_min).expect("bob mls");
     let bob_kp = bob_id.keypackage().expect("bob kp");
@@ -41,9 +41,9 @@ fn app_msg_roundtrip_with_real_ciphertext() {
     let ciphertext = alice_session.encrypt(plaintext).expect("encrypt");
     let group_id = alice_session.group_id_bytes();
 
-    // Запинить: реальный ciphertext не превышает cap. Если будущая
-    // версия OpenMLS / ciphersuite раздует framing — этот assert упадёт
-    // раньше, чем sender path упрётся в drop-as-too-big.
+    // Pin: the real ciphertext does not exceed the cap. If a future
+    // version of OpenMLS / the ciphersuite inflates the framing, this assert will fail
+    // earlier than the sender path hits drop-as-too-big.
     assert!(
         (ciphertext.len() as u64) <= MAX_GROUP_MSG_BYTES,
         "реальный ciphertext ({} байт) > cap ({}) — пересмотреть cap или \
@@ -57,7 +57,7 @@ fn app_msg_roundtrip_with_real_ciphertext() {
     let parsed = parse(&wire).expect("parse app_msg");
     verify(&parsed, &alice_min.public(), &wire).expect("alice sig");
 
-    // Plaintext-поля пустые (plaintext едет внутри ciphertext'а).
+    // Plaintext fields are empty (the plaintext travels inside the ciphertext).
     assert!(parsed.title.is_empty(), "title пусто");
     assert!(parsed.content.is_empty(), "content пусто");
     assert!(!parsed.kp_request);
@@ -74,10 +74,10 @@ fn app_msg_roundtrip_with_real_ciphertext() {
 
 #[test]
 fn app_msg_oversized_ciphertext_dropped() {
-    // Forward-compat / cap: если sender по ошибке передаст ct > cap,
-    // builder молча НЕ выписывает поле (caller получит app_msg=None
-    // на receive — defensive layer). Plaintext title/content тоже пусты,
-    // так что parse даст group_msg=None.
+    // Forward-compat / cap: if a sender by mistake passes a ct > cap,
+    // the builder silently does NOT write the field (the caller gets app_msg=None
+    // on receive — a defensive layer). The plaintext title/content are empty too,
+    // so parse gives group_msg=None.
     let me = PrivateIdentity::generate();
     let peer_dest = lxmf_dest(&PrivateIdentity::generate());
     let gid = vec![0u8; 32];
@@ -89,8 +89,8 @@ fn app_msg_oversized_ciphertext_dropped() {
 
 #[test]
 fn app_msg_empty_gid_dropped() {
-    // Empty gid не имеет смысла (group_id всегда >0 в MLS) — atomic-pair
-    // дропается, parse даёт group_msg=None.
+    // An empty gid makes no sense (group_id is always >0 in MLS) — the atomic pair
+    // is dropped, parse gives group_msg=None.
     let me = PrivateIdentity::generate();
     let peer_dest = lxmf_dest(&PrivateIdentity::generate());
     let ct = vec![1u8; 100];
