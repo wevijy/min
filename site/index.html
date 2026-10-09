@@ -9,12 +9,12 @@
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#0A0E16">
-<!-- Карточка ссылки. og.png собирается из og-source.html (те же локальные
-     шрифты, что и у страницы) командой:
+<!-- Link card. og.png is built from og-source.html (same local
+     fonts as the page itself) with the command:
      google-chrome-stable --headless=new --window-size=1200,630 \
        --screenshot=og.png http://127.0.0.1:8137/og-source.html
-     ⚠️ Появится домен — заменить og:image на АБСОЛЮТНЫЙ URL: часть
-     сборщиков карточек относительный путь не резолвит. -->
+     ⚠️ Once a domain exists, replace og:image with an ABSOLUTE URL: some
+     card builders do not resolve a relative path. -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Min">
 <meta property="og:locale" content="ru_RU">
@@ -26,9 +26,9 @@
 <meta property="og:image:alt" content="Знак Min: маршрут сообщения через узлы складывается в букву M">
 <meta name="twitter:card" content="summary_large_image">
 <style>
-/* Шрифты лежат в fonts/ и грузятся со своего же адреса: страница про работу
-   без интернета не имеет права зависеть от чужого CDN. Лицензии — OFL,
-   тексты рядом с файлами (fonts/OFL-*.txt). */
+/* Fonts live in fonts/ and load from their own origin: a page about working
+   without internet must not depend on a third-party CDN. Licenses are OFL,
+   license texts sit next to the files (fonts/OFL-*.txt). */
 @font-face{font-family:'Golos Text';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/golos-text-400-cyrillic.woff2') format('woff2');unicode-range:U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;}
 @font-face{font-family:'Golos Text';font-style:normal;font-weight:400;font-display:swap;src:url('fonts/golos-text-400-latin.woff2') format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;}
 @font-face{font-family:'Golos Text';font-style:normal;font-weight:500;font-display:swap;src:url('fonts/golos-text-500-cyrillic.woff2') format('woff2');unicode-range:U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;}
@@ -45,8 +45,8 @@
 @font-face{font-family:'Wix Madefor Display';font-style:normal;font-weight:800;font-display:swap;src:url('fonts/wix-madefor-display-800-latin.woff2') format('woff2');unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;}
 
 /* ─────────────────────────────────────────────────────────────
-   Min — лендинг. Собственная визуальная система, намеренно НЕ
-   палитра Android-приложения. Один тёмный мир, всё красится явно.
+   Min — landing page. Its own visual system, deliberately NOT
+   the Android app palette. One dark world, every color set explicitly.
    ───────────────────────────────────────────────────────────── */
 :root{
   color-scheme: dark;
@@ -62,9 +62,9 @@
   --muted: #8792A8;
   --dim:   #5A6580;
 
-  --idle:   #6FA8B8;   /* сеть в покое */
-  --signal: #E8944A;   /* пакет в полёте */
-  --stop:   #C4564E;   /* оборванная инфраструктура */
+  --idle:   #6FA8B8;   /* network at rest */
+  --signal: #E8944A;   /* packet in flight */
+  --stop:   #C4564E;   /* severed infrastructure */
   --ok:     #7FBF8F;
 
   --display: 'Wix Madefor Display', 'Segoe UI', system-ui, sans-serif;
@@ -91,7 +91,7 @@ body{
   overflow-x: hidden;
 }
 
-/* Атмосфера: два очень тихих источника света, не градиентный «поп» */
+/* Atmosphere: two very quiet light sources, not a gradient "pop" */
 body::before{
   content: "";
   position: fixed;
@@ -113,7 +113,7 @@ a{ color: inherit; }
   border-radius: 2px;
 }
 
-/* ── типографика ───────────────────────────────────────────── */
+/* ── typography ───────────────────────────────────────────── */
 h1,h2,h3{
   font-family: var(--display);
   font-weight: 800;
@@ -144,7 +144,7 @@ p{ margin: 0; }
   color: var(--dim);
 }
 
-/* ── каркас ────────────────────────────────────────────────── */
+/* ── frame ────────────────────────────────────────────────── */
 .wrap{
   width: 100%;
   max-width: var(--max);
@@ -180,7 +180,7 @@ p{ margin: 0; }
 .stack{ display: grid; gap: clamp(22px, 2.6vw, 34px); align-content: start; }
 .stack-tight{ display: grid; gap: 12px; align-content: start; }
 
-/* ── шапка ─────────────────────────────────────────────────── */
+/* ── header ─────────────────────────────────────────────────── */
 header{
   position: sticky;
   top: 0;
@@ -245,7 +245,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
 .lang button[aria-pressed="true"]{ background: var(--surface-2); color: var(--text); }
 .lang button:hover{ color: var(--text); }
 
-/* ── герой ─────────────────────────────────────────────────── */
+/* ── hero ─────────────────────────────────────────────────── */
 .hero{ padding-block: clamp(56px, 7vw, 96px) clamp(52px, 6vw, 88px); }
 .hero-grid{
   display: grid;
@@ -336,7 +336,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
 }
 .hero-note b{ color: var(--muted); font-weight: 500; }
 
-/* ── прибор в герое ────────────────────────────────────────── */
+/* ── instrument in the hero ────────────────────────────────────────── */
 .scope{
   border: 1px solid var(--rule);
   border-radius: 6px;
@@ -422,7 +422,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
 .rd-v.is-signal{ color: var(--signal); }
 .rd-v.is-stop{ color: var(--stop); }
 
-/* ── транспорты ────────────────────────────────────────────── */
+/* ── transports ────────────────────────────────────────────── */
 .cards{
   display: grid;
   gap: 1px;
@@ -441,7 +441,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
 .card .tag{ color: var(--idle); opacity: .85; }
 .card p{ color: var(--muted); font-size: .96rem; }
 
-/* ── маршрут: настоящая последовательность ─────────────────── */
+/* ── route: real sequence ─────────────────── */
 .steps{ display: grid; gap: 0; }
 .step{
   display: grid;
@@ -461,7 +461,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
 }
 .step p{ color: var(--muted); font-size: .97rem; margin-top: 6px; max-width: 58ch; }
 
-/* ── криптография ──────────────────────────────────────────── */
+/* ── cryptography ──────────────────────────────────────────── */
 .halves{
   display: grid;
   gap: 16px;
@@ -509,7 +509,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
 .spec-k{ font-family: var(--mono); font-size: .72rem; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
 .spec-v{ font-family: var(--mono); font-size: .87rem; color: var(--text); overflow-wrap: anywhere; }
 
-/* ── приватность ───────────────────────────────────────────── */
+/* ── privacy ───────────────────────────────────────────── */
 .list{ display: grid; gap: 0; }
 .list-item{
   display: grid;
@@ -538,7 +538,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
   white-space: nowrap;
 }
 
-/* ── приложение ────────────────────────────────────────────── */
+/* ── app ────────────────────────────────────────────── */
 .app-grid{
   display: grid;
   gap: clamp(32px, 4vw, 56px);
@@ -605,7 +605,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
   gap: 10px;
 }
 
-/* ── статус ────────────────────────────────────────────────── */
+/* ── status ────────────────────────────────────────────────── */
 .status{
   border: 1px solid rgba(196,86,78,.32);
   border-radius: 6px;
@@ -629,7 +629,7 @@ nav a .ext{ display: inline-block; margin-left: 3px; opacity: .55; font-size: .8
 .limit span{ color: var(--muted); font-size: .95rem; max-width: 62ch; }
 .limit b{ color: var(--text); font-weight: 600; }
 
-/* ── подвал ────────────────────────────────────────────────── */
+/* ── footer ────────────────────────────────────────────────── */
 footer{
   border-top: 1px solid var(--rule-soft);
   padding-block: 52px 68px;
@@ -687,7 +687,7 @@ footer{
 
 <main id="top">
 
-  <!-- ── ГЕРОЙ ────────────────────────────────────────────── -->
+  <!-- ── HERO ────────────────────────────────────────────── -->
   <section class="hero">
     <div class="wrap hero-grid">
 
@@ -731,7 +731,7 @@ footer{
     </div>
   </section>
 
-  <!-- ── ТРАНСПОРТЫ ───────────────────────────────────────── -->
+  <!-- ── TRANSPORTS ───────────────────────────────────────── -->
   <section class="section" id="transports">
     <div class="wrap section-grid">
       <div class="rail"><span class="tag" data-en="Transports">Транспорты</span></div>
@@ -765,7 +765,7 @@ footer{
     </div>
   </section>
 
-  <!-- ── МАРШРУТ ──────────────────────────────────────────── -->
+  <!-- ── ROUTE ──────────────────────────────────────────── -->
   <section class="section" id="route">
     <div class="wrap section-grid">
       <div class="rail"><span class="tag" data-en="Route">Маршрут</span></div>
@@ -815,7 +815,7 @@ footer{
     </div>
   </section>
 
-  <!-- ── КРИПТОГРАФИЯ ─────────────────────────────────────── -->
+  <!-- ── CRYPTOGRAPHY ─────────────────────────────────────── -->
   <section class="section" id="crypto">
     <div class="wrap section-grid">
       <div class="rail"><span class="tag" data-en="Cryptography">Криптография</span></div>
@@ -858,7 +858,7 @@ footer{
     </div>
   </section>
 
-  <!-- ── ПРИВАТНОСТЬ ──────────────────────────────────────── -->
+  <!-- ── PRIVACY ──────────────────────────────────────── -->
   <section class="section" id="privacy">
     <div class="wrap section-grid">
       <div class="rail"><span class="tag" data-en="Privacy">Приватность</span></div>
@@ -893,7 +893,7 @@ footer{
     </div>
   </section>
 
-  <!-- ── ПРИЛОЖЕНИЕ ───────────────────────────────────────── -->
+  <!-- ── APP ───────────────────────────────────────── -->
   <section class="section" id="app">
     <div class="wrap section-grid">
       <div class="rail"><span class="tag" data-en="The app">Приложение</span></div>
@@ -946,7 +946,7 @@ footer{
     </div>
   </section>
 
-  <!-- ── СТАТУС ───────────────────────────────────────────── -->
+  <!-- ── STATUS ───────────────────────────────────────────── -->
   <section class="section" id="status">
     <div class="wrap section-grid">
       <div class="rail"><span class="tag" data-en="Status">Статус</span></div>
@@ -1009,7 +1009,7 @@ footer{
 
 <script>
 /* ─────────────────────────────────────────────────────────────
-   1. Переключатель языка. RU — исходная разметка, EN — data-en.
+   1. Language toggle. RU — original markup, EN — data-en.
    ───────────────────────────────────────────────────────────── */
 (function () {
   var nodes = Array.prototype.slice.call(document.querySelectorAll('[data-en]'));
@@ -1052,8 +1052,8 @@ footer{
 })();
 
 /* ─────────────────────────────────────────────────────────────
-   2. Прибор в герое: настоящая маршрутизация, а не картинка.
-      Узлы и рёбра заданы жёстко — состояние детерминировано.
+   2. Instrument in the hero: real routing, not a picture.
+      Nodes and edges are hard-coded — the state is deterministic.
    ───────────────────────────────────────────────────────────── */
 (function () {
   var canvas = document.getElementById('mesh');
@@ -1069,15 +1069,15 @@ footer{
     text:   '#E8EBF2'
   };
 
-  /* нормированные координаты в поле 1×1 */
-  /* m1..m3 — вершины логотипа «фолд-м» (MinLogo.kt, viewBox 32):
-     (5,23) (13,9) (16,14) (19,9) (27,23), нормированы по x в [5,27],
-     по y в [9,23] и уложены в поле 0.085..0.915 × 0.20..0.80.
-     Отправитель и адресат стоят на внешних концах знака, поэтому
-     доставленный маршрут — это ровно логотип Min, а не похожая буква.
-     d1..d5 — остальная сеть: она обязана выглядеть сетью, поэтому
-     стоит СНАРУЖИ штрихов, без зеркальной симметрии, и линиями знак не
-     пересекает (за это отвечает OUTWARD ниже — дуги гнутся от центра). */
+  /* normalized coordinates in the 1×1 field */
+  /* m1..m3 — vertices of the "fold-m" logo (MinLogo.kt, viewBox 32):
+     (5,23) (13,9) (16,14) (19,9) (27,23), normalized by x into [5,27],
+     by y into [9,23] and laid out in the field 0.085..0.915 × 0.20..0.80.
+     The sender and recipient sit on the outer ends of the mark, so the
+     delivered route is exactly the Min logo, not a similar letter.
+     d1..d5 — the rest of the network: it must look like a network, so it
+     sits OUTSIDE the strokes, with no mirror symmetry, and lines do not
+     cross the mark (OUTWARD below handles this — arcs bend away from the center). */
   var N = {
     A:  { x: 0.085, y: 0.800, kind: 'phone' },
     m1: { x: 0.387, y: 0.200, kind: 'node'  },
@@ -1104,19 +1104,19 @@ footer{
     infra: ['A','T','B']
   };
 
-  /* Прямая линия читается как схема, а сеть должна читаться как сеть.
-     Каждое ребро получает свой изгиб — детерминированный по имени, чтобы
-     не дрожал между кадрами. Штрихи знака гнутся слабо (буква обязана
-     остаться читаемой), маршрут через вышку не гнётся вовсе: жёсткая
-     инфраструктура против живого меша. */
+  /* A straight line reads as a diagram, but a network must read as a network.
+     Each edge gets its own bend — deterministic by name, so it does not jitter
+     between frames. Mark strokes bend slightly (the letter must stay
+     readable); the route through the tower does not bend at all: rigid
+     infrastructure against a living mesh. */
   function ekey(a, b) { return a < b ? a + '~' + b : b + '~' + a; }
 
   var SOFT = {}, STRAIGHT = {};
   PATHS.mesh.forEach(function (id, i, a) { if (i) SOFT[ekey(a[i - 1], id)] = 1; });
   PATHS.infra.forEach(function (id, i, a) { if (i) STRAIGHT[ekey(a[i - 1], id)] = 1; });
 
-  /* ребро, у которого ровно один конец лежит на маршруте, дугой уходит
-     внутрь буквы и размывает её — такие гнём строго ОТ центра поля */
+  /* an edge with exactly one endpoint on the route arcs
+     into the letter and blurs it — so these bend strictly AWAY from the field center */
   var OUTWARD = {};
   MESH_EDGES.forEach(function (e) {
     if ((PATHS.mesh.indexOf(e[0]) >= 0) !== (PATHS.mesh.indexOf(e[1]) >= 0)) {
@@ -1132,13 +1132,13 @@ footer{
       for (var i = 0; i < k.length; i++) { h ^= k.charCodeAt(i); h = Math.imul(h, 16777619); }
       h = h >>> 0;
       var amp = STRAIGHT[k] ? 0 : (SOFT[k] ? 0.07 : 0.17);
-      /* магнитуда не ниже половины амплитуды — иначе ребро выглядит прямым */
+      /* magnitude is not below half the amplitude — otherwise the edge looks straight */
       BEND[k] = (0.5 + (h % 512) / 1024) * amp * (((h >>> 9) & 1) ? 1 : -1);
     }
     return BEND[k];
   }
 
-  /* контрольная точка квадратичной кривой: вершина отходит от хорды на k*|pq| */
+  /* control point of the quadratic curve: the vertex moves off the chord by k*|pq| */
   function ctrl(p, q, k) {
     return { x: (p.x + q.x) / 2 - (q.y - p.y) * 2 * k,
              y: (p.y + q.y) / 2 + (q.x - p.x) * 2 * k };
@@ -1161,7 +1161,7 @@ footer{
              y: u * u * p.y + 2 * u * t * c.y + t * t * q.y };
   }
 
-  /* длина кривой — выборкой: скорость пакета должна быть ровной по всем рёбрам */
+  /* curve length via sampling: packet speed must be even across all edges */
   function quadLen(p, c, q) {
     var prev = p, sum = 0;
     for (var i = 1; i <= 16; i++) {
@@ -1172,7 +1172,7 @@ footer{
     return sum;
   }
 
-  /* кривая, обрезанная в точке t (де Кастельжо): первая половина — p, a, e */
+  /* curve cut at point t (de Casteljau): the first half is p, a, e */
   function splitQuad(p, c, q, t) {
     var a = { x: p.x + (c.x - p.x) * t, y: p.y + (c.y - p.y) * t };
     var b = { x: c.x + (q.x - c.x) * t, y: c.y + (q.y - c.y) * t };
@@ -1204,7 +1204,7 @@ footer{
     return { x: 26 + n.x * (W - 52), y: 26 + n.y * (H - 52) };
   }
 
-  /* длины сегментов текущего пути — для равномерной скорости */
+  /* lengths of the current path's segments — for uniform speed */
   function segments() {
     var ids = PATHS[mode];
     var out = [], total = 0;
@@ -1337,7 +1337,7 @@ footer{
     var f = Math.min(elapsed / TRAVEL, 1);
     var travelled = f * seg.total;
 
-    /* какое ребро сейчас несёт пакет и где он на нём */
+    /* which edge the packet is currently on and where it is on it */
     var acc = 0, activeSeg = -1, packet = null, lastNodeIdx = 0;
     for (var i = 0; i < seg.list.length; i++) {
       var s = seg.list[i];
@@ -1352,7 +1352,7 @@ footer{
       acc += s.len;
     }
 
-    /* фоновая сетка меша */
+    /* background grid of the mesh */
     MESH_EDGES.forEach(function (e) {
       var p = px(e[0]), q = px(e[1]);
       curve(p, edgeCtrl(e[0], e[1], p, q), q,
@@ -1363,11 +1363,11 @@ footer{
            1, mode === 'infra' ? 0.22 : 0.13, [4, 6]);
     });
 
-    /* пройденная часть маршрута */
+    /* the traversed part of the route */
     var done = elapsed >= TRAVEL;
     seg.list.forEach(function (s, i) {
       if (done) {
-        /* сообщение дошло — знак стоит целиком */
+        /* message delivered — the mark stands whole */
         curve(s.p, s.c, s.q, COL.signal, 2.4, .92, null, 14);
       } else if (i < activeSeg) {
         curve(s.p, s.c, s.q, COL.signal, 1.8, .55, null, 6);
@@ -1380,7 +1380,7 @@ footer{
       }
     });
 
-    /* узлы */
+    /* nodes */
     Object.keys(N).forEach(function (id) {
       var n = N[id], p = px(id);
       if (n.kind === 'tower') { drawTower(p, mode === 'infra'); return; }
@@ -1407,12 +1407,12 @@ footer{
       }
     });
 
-    /* пакет */
+    /* packet */
     if (packet && (!reduced ? elapsed < TRAVEL : false)) {
       dot({ x: packet.x, y: packet.y }, 3.6, COL.signal, 16);
     }
 
-    /* вспышка доставки */
+    /* delivery flash */
     if (elapsed >= TRAVEL) {
       var t = reduced ? 0 : (elapsed - TRAVEL) / HOLD;
       var b = px('B');
@@ -1429,7 +1429,7 @@ footer{
     if (!reduced) requestAnimationFrame(frame);
   }
 
-  /* ── показания прибора ─────────────────────────────────── */
+  /* ── instrument readings ─────────────────────────────────── */
   var RD = {
     mesh: {
       ru: { state: 'вышки недоступны', path: '4 хопа', tr: 'BLE → Wi-Fi → Wi-Fi → BLE', del: 'сквозное шифрование' },
@@ -1452,7 +1452,7 @@ footer{
     document.getElementById('rd-del').textContent = d.del;
   }
 
-  /* переключатель языка дёргает это, чтобы подписи в канвасе не отстали */
+  /* language toggle triggers this so canvas labels do not fall behind */
   window.__meshRelabel = function (lang) {
     caps = CAPTIONS[lang] || CAPTIONS.ru;
     paint();

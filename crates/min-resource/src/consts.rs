@@ -16,7 +16,7 @@
 //! has no consumers. Without a marker such a constant reads as
 //! "unfinished, someone lost the mechanism" — and gets reopened by every
 //! new review pass. That is why each such constant carries a one-line
-//! `⚠️ МЁРТВАЯ` marker, and the list of marked names is guarded by
+//! `⚠️ DEAD CONST` marker, and the list of marked names is guarded by
 //! `every_transcribed_dead_const_carries_its_marker` together with their count.
 //!
 //! Measured 2026-09-01, `grep -rn '\bNAME\b' --include='*.rs' crates/` minus its
@@ -46,7 +46,7 @@
 // `link.mtu=None`, `link.mdu=431` ⇒ **sdu = 431**.
 
 /// The class default `Resource.SDU = RNS.Packet.MDU` (when there is no Link).
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const SDU_DEFAULT: usize = 464;
 
@@ -152,7 +152,7 @@ pub const RATE_VERY_SLOW: f64 = (2.0 * 1000.0) / 8.0;
 /// (cap 0xFFFFFF per segment in the advertisement).
 pub const MAX_EFFICIENT_SIZE: usize = 1024 * 1024 - 1;
 /// `METADATA_MAX_SIZE = 16*1024*1024 - 1`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const METADATA_MAX_SIZE: usize = 16 * 1024 * 1024 - 1;
 /// `AUTO_COMPRESS_MAX_SIZE = 64*1024*1024`.
@@ -189,7 +189,7 @@ pub fn decompress_ceiling(declared_data_size: usize) -> usize {
         .saturating_add(DECOMPRESS_CEILING_SLACK)
 }
 /// `RESPONSE_MAX_GRACE_TIME`, s.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const RESPONSE_MAX_GRACE_TIME: f64 = 10.0;
 
@@ -198,11 +198,11 @@ pub const PART_TIMEOUT_FACTOR: f64 = 4.0;
 /// `PART_TIMEOUT_FACTOR_AFTER_RTT`.
 pub const PART_TIMEOUT_FACTOR_AFTER_RTT: f64 = 2.0;
 /// `PROOF_TIMEOUT_FACTOR`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const PROOF_TIMEOUT_FACTOR: f64 = 3.0;
 /// `HMU_WAIT_FACTOR`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const HMU_WAIT_FACTOR: f64 = 3.5;
 /// `MAX_RETRIES`.
@@ -267,15 +267,15 @@ pub const MAX_PROOF_KNOCKS: u32 = MAX_ADV_RETRIES;
 /// of the driver tick (`PKT-F7`: the tick period rounds the deadline UP).
 pub const PROOF_ECHO_TIME_WAIT: f64 = PART_RTX_TIMEOUT * (MAX_PROOF_KNOCKS as f64 + 1.0);
 /// `SENDER_GRACE_TIME`, s.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const SENDER_GRACE_TIME: f64 = 10.0;
 /// `PROCESSING_GRACE`, s.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const PROCESSING_GRACE: f64 = 1.0;
 /// `RETRY_GRACE_TIME`, s.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const RETRY_GRACE_TIME: f64 = 0.25;
 /// `PER_RETRY_DELAY`, s — the step of the linear back-off of the retry window
@@ -407,11 +407,11 @@ pub use min_packet::{HASHMAP_IS_EXHAUSTED, HASHMAP_IS_NOT_EXHAUSTED};
 // (an alias), and the order matters for `status < ASSEMBLING` / `< COMPLETE`
 // in the watchdog/cancel — the numeric monotonicity is preserved verbatim.
 /// `NONE`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_NONE: u8 = 0x00;
 /// `QUEUED`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_QUEUED: u8 = 0x01;
 /// `ADVERTISED`.
@@ -421,7 +421,7 @@ pub const STATUS_TRANSFERRING: u8 = 0x03;
 /// `AWAITING_PROOF`.
 pub const STATUS_AWAITING_PROOF: u8 = 0x04;
 /// `ASSEMBLING`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_ASSEMBLING: u8 = 0x05;
 /// `COMPLETE`.
@@ -429,11 +429,11 @@ pub const STATUS_COMPLETE: u8 = 0x06;
 /// `FAILED`.
 pub const STATUS_FAILED: u8 = 0x07;
 /// `CORRUPT`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_CORRUPT: u8 = 0x08;
 /// `REJECTED` — an alias of `NONE` (`Resource.py:152`).
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_REJECTED: u8 = STATUS_NONE;
 
@@ -443,7 +443,7 @@ mod tests {
 
     /// The marker of a dead constant (`RES-DEAD-CONSTS-UNMARKED`). Kept on one line
     /// so that it can be recounted with grep from outside the test.
-    const DEAD_MARKER: &str = "МЁРТВАЯ";
+    const DEAD_MARKER: &str = "DEAD CONST";
 
     /// The transcribed constants WITHOUT consumers — a map, not an opinion.
     /// A consumer appears ⇒ remove the marker and the name from here; a new
