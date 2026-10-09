@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! RES R1b wire red-line: Resource hash-algo
-//! (`min_resource::hash`) обязан давать байт-в-байт те же значения,
-//! что РЕАЛЬНЫЙ python-rns `RNS.Identity` поверх
-//! `Resource.py:441-443,505-506,755`-конкатенаций. Источник —
+//! (`min_resource::hash`) must produce byte-for-byte the same values as
+//! the REAL python-rns `RNS.Identity` over
+//! `Resource.py:441-443,505-506,755` concatenations. Source —
 //! committed `tests/interop/resource_vectors.json` (`hashes`),
-//! генератор зовёт реальные `RNS.Identity.full_hash/truncated_hash`.
+//! the generator calls the real `RNS.Identity.full_hash/truncated_hash`.
 //!
-//! Эти хеши идут на провод косвенно (resource `hash`/`map_hash` в
-//! advertisement/req/hmu, `proof` в RESOURCE_PRF) — расхождение
-//! ломает interop с любым RNS-пиром ⇒ wire red-line, не self-test.
+//! These hashes go on the wire indirectly (resource `hash`/`map_hash` in
+//! advertisement/req/hmu, `proof` in RESOURCE_PRF) — a mismatch
+//! breaks interop with any RNS peer ⇒ wire red line, not a self-test.
 
 use min_resource::hash::{expected_proof, map_hash, resource_hash, resource_truncated_hash};
 use serde_json::Value;

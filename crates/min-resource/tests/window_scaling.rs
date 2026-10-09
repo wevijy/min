@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-//! ЗАМЕР: во что обходится нетарифицированный раунд окна приёмника.
+//! MEASUREMENT: what an unpriced window round of the receiver costs.
 //!
-//! Не «тесты зелёные», а числа на ОДНОЙ сцене: сколько раундов окна и
-//! сколько part-передач стоит сборка ресурса заданного размера, с
-//! тирингом потолка и без него.
+//! Not "the tests are green", but numbers on ONE scene: how many window rounds and
+//! how many part transmissions the assembly of a resource of a given size costs, with
+//! the ceiling tiering and without it.
 //!
-//! Два замера, две контрфакт-руки, и рука каждый раз выключает РОВНО один
-//! рычаг:
-//!   * `PKT-F3` (сцена без потерь, [`transfer`]) — приёмнику не подают часы
-//!     вообще (`on_part`/`take_request` вместо `*_at`), поэтому ни один
-//!     раунд не тарифицируется и потолок остаётся стартовым
+//! Two measurements, two control arms, and each arm switches off EXACTLY one
+//! lever:
+//!   * `PKT-F3` (lossless scene, [`transfer`]) — the receiver is not given a clock
+//!     at all (`on_part`/`take_request` instead of `*_at`), so no single
+//!     round is priced and the ceiling stays at its starting value
 //!     [`WINDOW_MAX_SLOW`];
-//!   * `RES-TICK-UNPRICED-ROUND` (сцена с потерями, [`lossy_transfer`]) —
-//!     часы подают везде, КРОМЕ пере-запроса по part-таймауту: его REQ
-//!     пере-выдаётся бесчасовым `take_request`, чем дословно
-//!     воспроизводится прежний `tick`.
+//!   * `RES-TICK-UNPRICED-ROUND` (lossy scene, [`lossy_transfer`]) — the clock is
+//!     supplied everywhere EXCEPT the re-request on part timeout: its REQ
+//!     is re-issued by the clockless `take_request`, which literally
+//!     reproduces the previous `tick`.
 //!
-//! Сцена — модель линка, а не мок: REQ стоит `latency`, каждый part стоит
-//! `len/rate` секунд. Скорость раунда, которую меряет приёмник, поэтому
-//! равна пропускной способности сцены, а не выдуманному числу.
+//! The scene is a link model, not a mock: a REQ costs `latency`, each part costs
+//! `len/rate` seconds. The round speed the receiver measures is therefore
+//! equal to the scene's throughput, not to an invented number.
 
 use min_packet::resource::{unpack_resource_hmu, unpack_resource_req, ResourceAdvertisement};
 use min_resource::consts::{
@@ -28,32 +28,32 @@ use min_resource::consts::{
 use min_resource::receiver::{AssembleOutcome, PartOutcome, ResourceReceiver, RxTick};
 use min_resource::sender::{ResourceSender, SenderError};
 
-/// Пропускная способность сцены сильно выше [`RATE_FAST`] (6250 Б/с).
+/// The scene's throughput is far above [`RATE_FAST`] (6250 B/s).
 const RATE_LINK_FAST: f64 = 50_000.0;
-/// ...и ниже [`RATE_VERY_SLOW`] (250 Б/с) — сцена «очень медленный линк».
+/// ...and below [`RATE_VERY_SLOW`] (250 B/s) — the "very slow link" scene.
 const RATE_LINK_VERY_SLOW: f64 = 120.0;
-/// Задержка доставки REQ до отправителя, с.
+/// Delivery latency of a REQ to the sender, s.
 const LATENCY: f64 = 0.01;
 
-/// Итог одной передачи.
+/// Outcome of one transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Transfer {
-    /// Раундов окна = сколько раз приёмник просил очередную порцию.
+    /// Window rounds = how many times the receiver asked for the next batch.
     rounds: usize,
-    /// Part-передач = сколько part'ов реально проехало по линку.
+    /// Part transmissions = how many parts actually crossed the link.
     parts_sent: usize,
-    /// Потолок окна на момент сборки.
+    /// Window ceiling at the moment of assembly.
     window_max: usize,
 }
 
-/// Детерминированная сцена: несжимаемая нагрузка ровно на `target_parts`
-/// частей плюс готовая пара отправитель/приёмник.
+/// Deterministic scene: incompressible payload of exactly `target_parts`
+/// parts plus a ready sender/receiver pair.
 ///
-/// Нагрузка возвращается, потому что приёмка каждой сцены — byte-exact
-/// сверка собранного ресурса с ней, а не «assemble не упал».
+/// The payload is returned because the acceptance of each scene is a byte-exact
+/// comparison of the assembled resource against it, not "assemble did not fail".
 fn scene(target_parts: usize) -> (Vec<u8>, ResourceSender, ResourceReceiver) {
     let payload: Vec<u8> = {
-        // stream = prefix_random(4) + payload ⇒ подбираем длину под part'ы.
+        // stream = prefix_random(4) + payload ⇒ choose the length to fit the parts.
         let len = target_parts * SDU - 4;
         let mut s: u32 = 0x9E3779B9;
         (0..len)
@@ -64,7 +64,7 @@ fn scene(target_parts: usize) -> (Vec<u8>, ResourceSender, ResourceReceiver) {
             .collect()
     };
 
-    // collision-guard: детерминированный подбор resource_random.
+    // collision guard: deterministic choice of resource_random.
     let (sender, adv) = (0u8..32)
         .find_map(|seed| {
             match ResourceSender::new(
@@ -94,15 +94,15 @@ fn scene(target_parts: usize) -> (Vec<u8>, ResourceSender, ResourceReceiver) {
     (payload, sender, rx)
 }
 
-/// Прогнать полную сборку ресурса из `target_parts` частей.
-/// `adaptive` — подавать ли приёмнику часы (рука «после» / «до»).
+/// Run a full resource assembly of `target_parts` parts.
+/// `adaptive` — whether to feed the receiver a clock (the "after" / "before" arm).
 fn transfer(target_parts: usize, rate: f64, adaptive: bool) -> Transfer {
     let (payload, mut sender, mut rx) = scene(target_parts);
 
     let mut now = 0.0f64;
     let (mut rounds, mut parts_sent) = (0usize, 0usize);
     for _ in 0..100_000 {
-        now += LATENCY; // REQ едет до отправителя
+        now += LATENCY; //         now += LATENCY; // the REQ travels to the sender
         let req_bytes = if adaptive {
             rx.take_request_at(now)
         } else {
@@ -118,7 +118,7 @@ fn transfer(target_parts: usize, rate: f64, adaptive: bool) -> Transfer {
         }
         let mut ready = false;
         for p in &act.parts {
-            now += p.len() as f64 / rate; // part занимает эфир
+            now += p.len() as f64 / rate; // the part occupies the air
             parts_sent += 1;
             let outcome = if adaptive {
                 rx.on_part_at(p, now)
@@ -147,14 +147,14 @@ fn transfer(target_parts: usize, rate: f64, adaptive: bool) -> Transfer {
     panic!("передача не сошлась: rounds={rounds} parts={parts_sent}");
 }
 
-/// `PKT-F3`, посылка бэклога: «бандл = 17 частей, раунды упираются ровно
-/// в это окно». **Опровергнуто замером.**
+/// `PKT-F3`, backlog premise: "a bundle = 17 parts, the rounds hit exactly
+/// this window". **Refuted by measurement.**
 ///
-/// На 17 частях потолок не связывает вообще: окно растёт на +1 за раунд
-/// (4,5,6,7) и ресурс кончается раньше, чем упирается в 10. Обе руки дают
-/// одно и то же число раундов. Узкое место коротких ресурсов — РАМПА
-/// окна, а не её потолок; PQ-бандл первого контакта подъёмом потолка не
-/// ускоряется ни на один раунд.
+/// With 17 parts the ceiling does not bind at all: the window grows by +1 per round
+/// (4,5,6,7) and the resource ends before it reaches 10. Both arms give
+/// the same number of rounds. The bottleneck of short resources is the RAMP
+/// of the window, not its ceiling: raising the ceiling does not speed up
+/// the PQ first-contact bundle by a single round.
 #[test]
 fn seventeen_parts_never_touch_the_ceiling() {
     let before = transfer(17, RATE_LINK_FAST, false);
@@ -169,9 +169,9 @@ fn seventeen_parts_never_touch_the_ceiling() {
     assert_eq!(before.parts_sent, 17, "лишних передач нет ни в одной руке");
 }
 
-/// `PKT-F3`: где потолок действительно связывает. Рампа 4,5,…,10
-/// исчерпывает 49 частей за 7 раундов; всё сверх этого едет по 10 за
-/// раунд, и вот тут заморозка потолка стоит раундов.
+/// `PKT-F3`: where the ceiling actually binds. The ramp 4,5,…,10
+/// uses up 49 parts in 7 rounds; everything beyond that goes at 10 per
+/// round, and this is where freezing the ceiling costs rounds.
 #[test]
 fn the_ceiling_binds_only_past_fifty_parts() {
     let before = transfer(400, RATE_LINK_FAST, false);
@@ -186,16 +186,16 @@ fn the_ceiling_binds_only_past_fifty_parts() {
         after.rounds < before.rounds,
         "подъём потолка обязан сократить раунды: {before:?} vs {after:?}"
     );
-    // Числа сцены — отчёт цитирует их.
+    // The scene's numbers — the report quotes them.
     assert_eq!((before.rounds, before.parts_sent), (45, 400));
     assert_eq!((after.rounds, after.parts_sent), (27, 400));
 }
 
-/// `PKT-F3`, вторая половина приёмки: предохранитель не снят.
+/// `PKT-F3`, second half of the acceptance: the safeguard is not removed.
 ///
-/// На очень медленном линке потолок обязан ОПУСКАТЬСЯ до
-/// [`WINDOW_MAX_VERY_SLOW`] (4), а не только расти. Иначе правка была бы
-/// односторонней: «окно всегда больше» — это не адаптация.
+/// On a very slow link the ceiling MUST come DOWN to
+/// [`WINDOW_MAX_VERY_SLOW`] (4), not only grow. Otherwise the fix would be
+/// one-sided: "the window is always larger" is not adaptation.
 #[test]
 fn a_very_slow_link_lowers_the_ceiling_instead() {
     let after = transfer(400, RATE_LINK_VERY_SLOW, true);
@@ -203,7 +203,7 @@ fn a_very_slow_link_lowers_the_ceiling_instead() {
         after.window_max, WINDOW_MAX_VERY_SLOW,
         "медленный линк обязан опустить потолок, а не поднять"
     );
-    // Опускание — не запись в поле: окно физически не уходит выше потолка.
+    // Lowering is not a write to a field: the window does not go above the ceiling.
     let before = transfer(400, RATE_LINK_VERY_SLOW, false);
     assert!(
         after.rounds > before.rounds,
@@ -213,20 +213,20 @@ fn a_very_slow_link_lowers_the_ceiling_instead() {
     assert_eq!((before.rounds, after.rounds), (45, 103));
 }
 
-/// `PKT-F17` G5, и одновременно предохранитель к `PKT-F3`: поднятый
-/// потолок обязан УМЕТЬ вернуться вниз, когда линк начал терять.
+/// `PKT-F17` G5, and at the same time the safeguard for `PKT-F3`: a raised
+/// ceiling MUST be able to come back down when the link starts losing.
 ///
-/// Сцена: быстрый линк доводит потолок до [`WINDOW_MAX_FAST`], после чего
-/// связь пропадает совсем. Каждый `tick` без прогресса — одна потеря.
-/// Без ветки сжатия приёмник продолжал бы просить по 75 part'ов на раунд
-/// в линк, который уже не отвечает.
+/// Scene: a fast link brings the ceiling to [`WINDOW_MAX_FAST`], after which
+/// the connection disappears entirely. Each `tick` without progress is one loss.
+/// Without the compression branch the receiver would keep asking for 75 parts per round
+/// on a link that no longer answers.
 #[test]
 fn a_raised_ceiling_comes_back_down_under_loss() {
-    // Доводим приёмник до быстрого тира на настоящей передаче.
+    // Bring the receiver to the fast tier on a real transfer.
     let (_payload, mut sender, mut rx) = scene(400);
 
     let mut now = 0.0f64;
-    // Крутим ровно до подъёма потолка, потом обрываем связь.
+    // Run exactly until the ceiling rises, then cut the link.
     while rx.window().1 != WINDOW_MAX_FAST {
         now += LATENCY;
         let Some(req) = rx.take_request_at(now) else {
@@ -246,7 +246,7 @@ fn a_raised_ceiling_comes_back_down_under_loss() {
     let (window_at_peak, ceiling_at_peak) = rx.window();
     assert_eq!(ceiling_at_peak, WINDOW_MAX_FAST);
 
-    // Связь оборвалась: тикаем окнами тишины, ничего не доставляя.
+    // The link dropped: tick through silence windows, delivering nothing.
     let mut shrinks = 0;
     for _ in 0..10 {
         now += PART_RTX_TIMEOUT + 0.5;
@@ -265,91 +265,91 @@ fn a_raised_ceiling_comes_back_down_under_loss() {
         window_after < window_at_peak,
         "окно обязано сжиматься при потерях: {window_at_peak} -> {window_after}"
     );
-    // Двойной шаг потолка (`Resource.py:617-620`): на каждый сработавший
-    // шаг окна потолок делает ДВА, пока люфт шире WINDOW_FLEXIBILITY.
+    // Double ceiling step (`Resource.py:617-620`): for each fired
+    // window step the ceiling makes TWO, while the slack is wider than WINDOW_FLEXIBILITY.
     assert_eq!(
         ceiling_at_peak - ceiling_after,
         2 * (window_at_peak - window_after),
         "потолок обязан идти вниз вдвое быстрее окна"
     );
-    // Замер: 75 -> 69 и 8 -> 5. Сжатие упирается в `window_min` (RNS гейтит
-    // всю ветку по `window > window_min`), поэтому из 10 окон тишины
-    // сработали 3 — остальные уже ничего не двигали.
+    // Measured: 75 -> 69 and 8 -> 5. The shrink hits `window_min` (RNS gates
+    // the whole branch by `window > window_min`), so of 10 silence windows
+    // only 3 fired — the rest moved nothing.
     assert_eq!((window_at_peak, ceiling_at_peak), (8, WINDOW_MAX_FAST));
     assert_eq!((window_after, ceiling_after), (5, 69));
 }
 
-// ───────────── RES-TICK-UNPRICED-ROUND: сцена с потерями ──────────────
+// ───────────── RES-TICK-UNPRICED-ROUND: lossy scene ──────────────
 //
-// `tick` выдавал пере-запрос по part-таймауту бесчасовым `take_request`,
-// хотя `now` уже лежал у него в параметре. Цена, как показалось из кода, —
-// «один нетарифицированный раунд после каждого таймаута». Замер ниже
-// показал, что цена другая и больше: на теряющем линке штатный путь
-// `on_part → NeedRequest` не срабатывает ВООБЩЕ (потерянная часть держит
-// `outstanding_parts > 0`), раунд закрывает только пере-запрос, — и
-// нетарифицированными оказывались не «лишние» раунды, а все.
+// `tick` issued the part-timeout re-request via the clockless `take_request`,
+// although `now` was already in its parameter. The cost, as it seemed from the code,
+// "one unpriced round after each timeout". The measurement below
+// showed the cost is different and larger: on a losing link the normal path
+// `on_part → NeedRequest` does NOT fire AT ALL (a lost part keeps
+// `outstanding_parts > 0`), only the re-request closes the round — and
+// the unpriced ones turned out to be not "extra" rounds but all of them.
 
-/// Каждая третья передача теряется. Плохой, но реальный mesh-линк; здесь
-/// на нём видно, во что восстановленный тиринг превращается в эфире.
+/// Every third transmission is lost. A bad but real mesh link; here
+/// it shows what the restored tiering turns into on the air.
 const DROP_ONE_IN_THREE: usize = 3;
-/// Каждая четвёртая. Порог сцены: стартовое окно — [`WINDOW`] = 4 части,
-/// поэтому при этой доле КАЖДЫЙ полный раунд теряет часть и закрывается
-/// только по таймауту. Не «подобранное» число, а то, при котором механизм
-/// либо работает, либо мёртв целиком.
+/// Every fourth. The scene's threshold: the starting window is [`WINDOW`] = 4 parts,
+/// so at this share EVERY full round loses a part and closes
+/// only on timeout. Not a "tuned" number, but the one at which the mechanism
+/// either works or is entirely dead.
 const DROP_ONE_IN_FOUR: usize = 4;
-/// Каждая девятая. Потерь уже мало, часть раундов доезжает целиком, и
-/// тиринг добирается до порога даже без часов в `tick` — сцена, где правка
-/// меняет только МОМЕНТ срабатывания предохранителя.
+/// Every ninth. Losses are already few, some rounds arrive whole, and
+/// tiering reaches the threshold even without a clock in `tick` — a scene where the fix
+/// changes only the MOMENT the safeguard fires.
 const DROP_ONE_IN_NINE: usize = 9;
-/// «Потерь нет» — контрольная рука сцены: `usize::MAX` не делит ни один
-/// достижимый номер передачи.
+/// "No losses" — the scene's control arm: `usize::MAX` divides no
+/// reachable transmission number.
 const DROP_NONE: usize = usize::MAX;
 
-/// Запас поверх part-таймаута: дедлайн `tick`'а обязан истечь заведомо.
+/// Margin above the part timeout: the `tick` deadline must certainly expire.
 const TICK_SLACK: f64 = 0.5;
-/// Потолок, после которого сцена считает передачу зависшей. Сцене хватает
-/// ДВУХ окон: первое истёкшее видит прогресс закончившегося раунда и лишь
-/// перевзводит дедлайн, пере-запрос выдаёт второе (и пины `silence_windows`
-/// ниже — ровно 2 на таймаутный раунд). Значение здесь — заведомый запас,
-/// а не число, от которого зависит замер: сцена никогда его не касается.
+/// Ceiling after which the scene considers the transfer hung. The scene needs
+/// TWO windows: the first expired one sees the progress of the finished round and only
+/// re-arms the deadline; the re-request is issued by the second (and the pins `silence_windows`
+/// below — exactly 2 per timeout round). The value here is a certain margin,
+/// not a number the measurement depends on: the scene never touches it.
 const MAX_SILENCE_WINDOWS: usize = 4;
 
-/// Размер сцены с потерями: весь hashmap обязан уместиться в
-/// advertisement (`HASHMAP_MAX_LEN` = 74 хеша). Иначе появятся HMU-раунды,
-/// а на них контрольная рука ниже перестаёт быть точной — бесчасовая
-/// пере-выдача REQ упёрлась бы в уже поднятый `waiting_for_hmu`.
+/// Size of the lossy scene: the whole hashmap must fit into one
+/// advertisement (`HASHMAP_MAX_LEN` = 74 hashes). Otherwise HMU rounds appear,
+/// and on them the control arm below stops being exact — the clockless
+/// REQ re-issue would hit the already raised `waiting_for_hmu`.
 const LOSSY_PARTS: usize = 60;
 
-/// Итог одной передачи по теряющему линку.
+/// Outcome of one transfer over a losing link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LossyTransfer {
-    /// Всего REQ, выданных приёмником (штатных + по part-таймауту).
+    /// Total REQs issued by the receiver (normal + by part timeout).
     rounds: usize,
-    /// Из них выдано `tick`'ом по part-таймауту — те самые раунды, цену
-    /// которых правка возвращает в тарификацию.
+    /// Of these, issued by `tick` on part timeout — exactly the rounds whose cost
+    /// the fix returns to pricing.
     timeout_rounds: usize,
-    /// Part-передач в эфир, включая потерянные: эфир платится за обе.
+    /// Part transmissions on the air, including lost ones: the air is paid for both.
     parts_sent: usize,
-    /// Окон тишины (`PART_RTX_TIMEOUT` каждое), оплаченных сценой. Самая
-    /// дорогая статья: одно окно — 6.5 с молчащего эфира.
+    /// Silence windows (`PART_RTX_TIMEOUT` each) paid by the scene. The most
+    /// expensive item: one window — 6.5 s of silent air.
     silence_windows: usize,
-    /// Потолок окна на момент сборки.
+    /// Window ceiling at the moment of assembly.
     window_max: usize,
-    /// `(fast_rate_rounds, very_slow_rate_rounds)` на момент сборки —
-    /// сколько раундов реально ТАРИФИЦИРОВАНО. Различитель: потолок на
-    /// теряющем линке дёргает ещё и сжатие по потере, поэтому по одному
-    /// `window_max` нельзя сказать, был раунд оплачен или пропущен.
+    /// `(fast_rate_rounds, very_slow_rate_rounds)` at the moment of assembly —
+    /// how many rounds were actually PRICED. Discriminator: the ceiling on a
+    /// losing link is also moved by the loss shrink, so from one
+    /// `window_max` one cannot tell whether a round was paid or skipped.
     rate_rounds: (usize, usize),
 }
 
-/// Полная сборка по линку, который теряет каждую `drop_every`-ю передачу.
+/// Full assembly over a link that loses every `drop_every`-th transmission.
 ///
-/// `priced_tick` — рука «после»: `tick` отдаёт REQ с часами, как сейчас.
-/// `false` — контрольная рука: тот же самый REQ пере-выдаётся бесчасовым
-/// [`ResourceReceiver::take_request`], что дословно возвращает прежний
-/// `tick` (он звал именно его, и больше `tick` ничем не отличался).
-/// Байтовое равенство обеих выдач проверяется на месте — руки обязаны
-/// отличаться ТОЛЬКО часами.
+/// `priced_tick` — the "after" arm: `tick` issues the REQ with the clock, as now.
+/// `false` — the control arm: the same REQ is re-issued by the clockless
+/// [`ResourceReceiver::take_request`], which literally restores the previous
+/// `tick` (it called exactly that, and `tick` did nothing else differently).
+/// The byte equality of both issues is checked in place — the arms must
+/// differ ONLY in the clock.
 fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTransfer {
     let (payload, mut sender, mut rx) = scene(LOSSY_PARTS);
 
@@ -357,12 +357,12 @@ fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTrans
     let (mut rounds, mut timeout_rounds) = (0usize, 0usize);
     let (mut parts_sent, mut silence_windows) = (0usize, 0usize);
 
-    // Часы стартуют В МОМЕНТ выдачи REQ, и только потом REQ едет: `req_sent`
-    // у RNS — когда приёмник отдал запрос, а не когда его получил
-    // отправитель, поэтому измеренный раунд обязан включать полёт REQ.
-    // Оба пути сцены (штатный и таймаутный) держат этот порядок, иначе
-    // таймаутный раунд мерился бы интервалом на `LATENCY` длиннее штатного —
-    // ровно по той величине, которую сравнивают пороги тиров.
+    // The clock starts WHEN the REQ is issued, and only then does the REQ travel:
+    // in RNS `req_sent` is when the receiver handed out the request, not when
+    // the sender received it, so the measured round must include the REQ's flight.
+    // Both scene paths (normal and timeout) keep this order, otherwise
+    // a timeout round would be measured as LATENCY longer than a normal one —
+    // exactly the quantity that the tier thresholds compare.
     let mut pending = rx.take_request_at(now);
     now += LATENCY;
 
@@ -378,14 +378,14 @@ fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTrans
 
         let (mut ready, mut need_request) = (false, false);
         for p in &act.parts {
-            now += p.len() as f64 / rate; // part занимает эфир — и потерянный тоже
+            now += p.len() as f64 / rate; // the part occupies the air, lost ones too
             parts_sent += 1;
-            // Потеря детерминирована сквозным номером передачи (= `parts_sent`,
-            // потерянные и пере-переданные считаются наравне). Сквозной счёт, а
-            // не «номер части»: одна и та же часть тогда не теряется дважды
-            // подряд и сцена не упирается в `MAX_RETRIES`.
+            // The loss is deterministic: the running transmission number (= `parts_sent`,
+            // lost and re-sent ones count alike). A running count, not
+            // a "part number": the same part then is not lost twice
+            // in a row and the scene does not hit `MAX_RETRIES`.
             if parts_sent % drop_every == 0 {
-                continue; // потеряна в эфире
+                continue; //                 continue; // lost on the air
             }
             match rx.on_part_at(p, now) {
                 PartOutcome::ReadyToAssemble => ready = true,
@@ -419,9 +419,9 @@ fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTrans
             continue;
         }
 
-        // Раунд не закрылся: часть потеряна, `outstanding_parts` не дошёл до
-        // нуля, и штатный путь `on_part → NeedRequest` молчит. Единственный,
-        // кто выдаст следующий REQ, — part-таймаут.
+        // The round did not close: a part was lost, `outstanding_parts` did not reach
+        // zero, and the normal path `on_part → NeedRequest` is silent. The only one
+        // to issue the next REQ is the part timeout.
         for _ in 0..MAX_SILENCE_WINDOWS {
             now += PART_RTX_TIMEOUT + TICK_SLACK;
             silence_windows += 1;
@@ -456,20 +456,20 @@ fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTrans
     panic!("передача не сошлась: rounds={rounds} parts={parts_sent}");
 }
 
-/// `RES-TICK-UNPRICED-ROUND`, контрольная рука: где part-таймаутов НЕТ,
-/// правка обязана быть нулевой дельтой.
+/// `RES-TICK-UNPRICED-ROUND`, control arm: where there are NO part timeouts,
+/// the fix must be a zero delta.
 ///
-/// Сцена без потерь закрывает каждый раунд штатным `on_part → NeedRequest`,
-/// `tick` не вызывается ни разу — и обе руки обязаны совпасть целиком, до
-/// последней передачи и до счётчиков тарификации. Иначе замеры ниже мерили
-/// бы не часы в `tick`, а саму сцену.
+/// A lossless scene closes every round by the normal `on_part → NeedRequest`,
+/// `tick` is never called — and both arms must match entirely, down to
+/// the last transmission and the pricing counters. Otherwise the measurements below measure
+/// not the clock in `tick`, but the scene itself.
 ///
-/// Что этот тест **НЕ** проверяет: `priced_tick` читается только внутри
-/// ветки `RxTick::Request`, а сюда она недостижима, так что обе руки — одно
-/// и то же исполнение и `before == after` не упало бы ни при какой правке
-/// `tick`. Содержание теста — два гейта выше него: `timeout_rounds == 0` и
-/// `silence_windows == 0` доказывают, что сцена в tick-путь не заходит.
-/// Считать это покрытием разницы «с часами / без» нельзя.
+/// What this test does **NOT** check: `priced_tick` is read only inside
+/// the `RxTick::Request` branch, and that is unreachable here, so both arms are one
+/// and the same execution, and `before == after` would not fail under any edit
+/// of `tick`. The test's content is the two gates above it: `timeout_rounds == 0` and
+/// `silence_windows == 0` prove that the scene does not enter the tick path.
+/// This cannot be counted as coverage of the "with clock / without clock" difference.
 #[test]
 fn without_losses_the_clocked_tick_changes_nothing() {
     let before = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_NONE, false);
@@ -485,21 +485,21 @@ fn without_losses_the_clocked_tick_changes_nothing() {
     );
 }
 
-/// `RES-TICK-UNPRICED-ROUND`, суть находки — и **опровержение её
-/// собственной посылки**.
+/// `RES-TICK-UNPRICED-ROUND`, the essence of the finding — and the **refutation of its
+/// own premise**.
 ///
-/// Из кода следовало «один нетарифицированный раунд после каждого
-/// таймаута». Замер: при потере каждой четвёртой передачи КАЖДЫЙ полный
-/// раунд теряет часть (стартовое окно — 4 части), закрывает раунд только
-/// пере-запрос по таймауту, и рука «до» тарифицирует **ноль** раундов из
-/// 39. Не «недосчёт», а полностью мёртвый механизм: обе тировые ветки
-/// (`WINDOW_MAX_FAST` и `WINDOW_MAX_VERY_SLOW`) на теряющем линке не
-/// исполнялись никогда, а потолок молол вниз одним лишь сжатием по потере —
-/// до `window_min` (2) на обеих скоростях.
+/// The code implied "one unpriced round after each
+/// timeout". Measurement: with the loss of every fourth transmission EVERY full
+/// round loses a part (the starting window is 4 parts), only the timeout re-request closes
+/// the round, and the "before" arm prices **zero** rounds out of
+/// 39. Not an "undercount" but a fully dead mechanism: both tier branches
+/// (`WINDOW_MAX_FAST` and `WINDOW_MAX_VERY_SLOW`) never ran on a losing link,
+/// and the ceiling ground down by the loss shrink alone —
+/// to `window_min` (2) at both speeds.
 ///
-/// Честная вторая половина: тиринг **восстановлен, но здесь ничего не
-/// покупает** — раунды и передачи в обеих руках совпадают до штуки. На
-/// такой доле потерь окно ограничено потерями, а не потолком.
+/// The honest second half: tiering is **restored, but here it buys nothing
+/// **— rounds and transmissions in both arms match exactly. At
+/// this share of losses the window is bounded by the losses, not the ceiling.
 #[test]
 fn a_quarter_of_losses_left_the_tiering_dead() {
     let fast_before = lossy_transfer(RATE_LINK_FAST, DROP_ONE_IN_FOUR, false);
@@ -507,14 +507,14 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     let slow_before = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_ONE_IN_FOUR, false);
     let slow_after = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_ONE_IN_FOUR, true);
 
-    // Сцена обязана состоять из таймаутных раундов — иначе мерить нечего.
+    // The scene must consist of timeout rounds — otherwise there is nothing to measure.
     assert_eq!(
         (fast_before.rounds, fast_before.timeout_rounds),
         (39, 20),
         "20 из 39 раундов закрывает пере-запрос по таймауту"
     );
 
-    // Различитель: сколько раундов реально оплачено.
+    // Discriminator: how many rounds were actually paid.
     assert_eq!(
         (fast_before.rate_rounds, slow_before.rate_rounds),
         ((0, 0), (0, 0)),
@@ -531,7 +531,7 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
         "и медленный — свою"
     );
 
-    // Следствие для потолка: 2 (одно сжатие по потере) против настоящего тира.
+    // Consequence for the ceiling: 2 (one loss shrink) against the real tier.
     assert_eq!(
         (fast_before.window_max, fast_after.window_max),
         (WINDOW_MIN, 45)
@@ -542,22 +542,22 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
         "на медленном тир опускает потолок туда же, куда его уже смолол лосс"
     );
 
-    // Но эфир на этой сцене НЕ дешевеет: пин отрицательного результата.
+    // But the air on this scene does NOT get cheaper: a pin of the negative result.
     //
-    // И этот пин отвечает ровно за свою посылку. Потеря здесь задана долей
-    // передач (`parts_sent % drop_every`) и от размера окна НЕ зависит,
-    // поэтому «цена одинакова» означает «на сцене с независимыми от окна
-    // потерями», а вовсе не «поднять потолок под лоссом бесплатно». Настоящий
-    // риск — лосс, растущий с числом частей в полёте (затор, коллизии эфира),
-    // — этой сценой не моделируется и ею не опровергается.
+    // And this pin answers exactly for its premise. The loss here is set by a share
+    // of transmissions (`parts_sent % drop_every`) and does NOT depend on the window size,
+    // so "the cost is the same" means "on a scene with losses independent of the window
+    // losses", and not "raising the ceiling under loss is free". The real
+    // risk — loss growing with the number of parts in flight (congestion, air collisions),
+    // — is not modelled by this scene and is not refuted by it.
     //
-    // Окна тишины у быстрого и медленного линка расходятся на одно, и это
-    // НЕ про тиринг: внутри каждой скорости руки «до» и «после» совпадают.
-    // Причина — `RES-RETRY-NO-BACKOFF`: шаг драйвера в сцене фиксирован
-    // (`PART_RTX_TIMEOUT + TICK_SLACK`, слэк 0.5 с), а окно каждой следующей
-    // безответной попытки длиннее предыдущей на `PER_RETRY_DELAY` (те же
-    // 0.5 с), поэтому со второго подряд retry одного шага уже не хватает.
-    // До отката шаг покрывал окно всегда, и обе скорости давали 39.
+    // Silence windows on the fast and slow links differ by one, and this
+    // is NOT about tiering: within each speed the "before" and "after" arms match.
+    // Cause — `RES-RETRY-NO-BACKOFF`: the driver step in the scene is fixed
+    // (`PART_RTX_TIMEOUT + TICK_SLACK`, slack 0.5 s), and the window of each next
+    // unanswered attempt is longer than the previous by `PER_RETRY_DELAY` (the same
+    // 0.5 s), so from the second consecutive retry one step no longer suffices.
+    // Before the back-off the step always covered the window, and both speeds gave 39.
     for (link, before, after, silence) in [
         ("быстрый", fast_before, fast_after, 40usize),
         ("медленный", slow_before, slow_after, 39usize),
@@ -572,18 +572,18 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     }
 }
 
-/// `RES-TICK-UNPRICED-ROUND`, где восстановленный тиринг **платит**: тот же
-/// быстрый линк, но потерь треть.
+/// `RES-TICK-UNPRICED-ROUND`, where the restored tiering **pays**: the same
+/// fast link, but a third lost.
 ///
-/// Здесь окно успевает вырасти настолько, что потолок начинает связывать, и
-/// поднятый потолок сокращает не раунды (их поровну), а сам эфир: девять
-/// передач и шесть окон тишины. Окно тишины — [`PART_RTX_TIMEOUT`]
-/// + запас сцены, то есть ≈39 с молчания на одну сборку в 60 частей.
+/// Here the window has time to grow enough that the ceiling starts to bind, and
+/// the raised ceiling cuts not the rounds (equal in number) but the air itself: nine
+/// transmissions and six silence windows. A silence window is [`PART_RTX_TIMEOUT`]
+/// + the scene's margin, i.e. ≈39 s of silence per assembly of 60 parts.
 ///
-/// ⚠️ Числа окон тишины пере-сняты с `RES-RETRY-NO-BACKOFF` (74→76, 59→70):
-/// окно retry теперь растёт на `PER_RETRY_DELAY` за попытку, и шаг драйвера
-/// в сцене иногда покрывает его за два прохода вместо одного. Направление
-/// находки не изменилось — восстановленный тир по-прежнему СНИМАЕТ окна.
+/// ⚠️ Silence-window numbers re-measured after `RES-RETRY-NO-BACKOFF` (74→76, 59→70):
+/// the retry window now grows by `PER_RETRY_DELAY` per attempt, and the driver step
+/// in the scene sometimes covers it in two passes instead of one. The direction
+/// of the finding did not change — the restored tier still CUTS the windows.
 #[test]
 fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
     let before = lossy_transfer(RATE_LINK_FAST, DROP_ONE_IN_THREE, false);
@@ -614,20 +614,20 @@ fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
     assert_eq!((before.window_max, after.window_max), (WINDOW_MIN, 37));
 }
 
-/// `RES-TICK-UNPRICED-ROUND`, обратная сторона и **валидный отрицательный
-/// результат**: на очень медленном линке правка не ускоряет, а СТОИТ.
+/// `RES-TICK-UNPRICED-ROUND`, the reverse side and a **valid negative
+/// result**: on a very slow link the fix does not speed up, it COSTS.
 ///
-/// Потерь здесь мало (каждая девятая), часть раундов доезжает целиком, и
-/// порог [`VERY_SLOW_RATE_THRESHOLD`] рука «до» добирает даже без часов в
-/// `tick` — счётчики тарификации у обеих рук одинаковы. Правка меняет
-/// только МОМЕНТ: с часами предохранитель срабатывает раньше, окно
-/// прижимается к [`WINDOW_MAX_VERY_SLOW`] на большей части передачи, и
-/// сборка стоит **+11 раундов при тех же +2 передачах**.
+/// Losses are few here (every ninth), some rounds arrive whole, and
+/// the "before" arm reaches [`VERY_SLOW_RATE_THRESHOLD`] even without the clock in
+/// `tick` — the pricing counters are identical in both arms. The fix changes
+/// only the MOMENT: with the clock the safeguard fires earlier, the window
+/// is pressed to [`WINDOW_MAX_VERY_SLOW`] for most of the transfer, and
+/// the assembly costs **+11 rounds at the same +2 transmissions**.
 ///
-/// Это не регресс и не выигрыш: сцена моделирует эфир, но не затор, ради
-/// которого предохранитель существует, поэтому вознаграждать его ей нечем.
-/// Выигрыш правки живёт на быстром линке (тест выше); здесь пинится её
-/// цена, чтобы следующий читатель не «починил» её обратно.
+/// This is neither a regression nor a gain: the scene models the air but not the congestion,
+/// for which the safeguard exists, so it has nothing to reward it with.
+/// The fix's gain lives on the fast link (the test above); here its cost is pinned
+/// so that the next reader does not "fix" it back.
 #[test]
 fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
     let before = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_ONE_IN_NINE, false);
@@ -651,8 +651,8 @@ fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
     );
 }
 
-// Сцены различают тиры своей скоростью, а не подстройкой порогов: быстрая
-// сцена заведомо выше `RATE_FAST`, медленная — ниже `RATE_VERY_SLOW`.
-// Компайл-тайм, чтобы сцена не съехала в «объясняющую сама себя».
+// The scenes tell the tiers apart by their speed, not by tuning the thresholds: the fast
+// scene is certainly above `RATE_FAST`, the slow one below `RATE_VERY_SLOW`.
+// Compile-time, so the scene cannot drift into "explaining itself".
 const _: () = assert!(RATE_LINK_FAST > RATE_FAST * 4.0);
 const _: () = assert!(RATE_LINK_VERY_SLOW < RATE_VERY_SLOW);
