@@ -68,10 +68,10 @@ async fn a_flood_of_link_requests_parks_the_registry_at_the_cap_instead_of_growi
             &mut registry,
         )
         .await
-        .expect("LR адресован нам ⇒ сессия поднята");
+        .expect("LR addressed to us => session established");
         assert_eq!(
             outcome.evicted_link_id, None,
-            "пока есть место, вытеснять нечего (n={n})"
+            "while there is room, there is nothing to evict (n={n})"
         );
         if n == 0 {
             first_link_id = Some(outcome.link_id);
@@ -95,12 +95,12 @@ async fn a_flood_of_link_requests_parks_the_registry_at_the_cap_instead_of_growi
             &mut registry,
         )
         .await
-        .expect("узел обязан обслужить LR и на полном реестре");
-        evicted_ids.push(outcome.evicted_link_id.expect("кап обязан вытеснить"));
+        .expect("the node must serve the LR even on a full registry");
+        evicted_ids.push(outcome.evicted_link_id.expect("the cap must evict"));
         assert_eq!(
             registry.responder_len(),
             MAX_RESPONDER_LINKS,
-            "размер реестра зафиксирован потолком"
+            "the registry size is fixed by the ceiling"
         );
     }
 
@@ -108,7 +108,7 @@ async fn a_flood_of_link_requests_parks_the_registry_at_the_cap_instead_of_growi
     assert_eq!(evicted_ids[0], first_link_id.unwrap());
     assert!(
         registry.get(&first_link_id.unwrap()).is_none(),
-        "вытесненная сессия снята с реестра"
+        "the evicted session was removed from the registry"
     );
 
     // Availability: EVERY LR got a LinkProof. Refusing service would make
@@ -117,6 +117,6 @@ async fn a_flood_of_link_requests_parks_the_registry_at_the_cap_instead_of_growi
     assert_eq!(
         sent.lock().unwrap().len(),
         MAX_RESPONDER_LINKS + 10,
-        "ни один LR не остался без LP"
+        "no LR was left without an LP"
     );
 }

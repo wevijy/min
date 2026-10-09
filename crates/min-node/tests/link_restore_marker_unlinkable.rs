@@ -67,7 +67,7 @@ fn restore_marker_wire_bytes_differ_across_reconnects() {
     let mut markers = Vec::with_capacity(RECONNECTS);
     for _ in 0..RECONNECTS {
         let built = build_restore_link_request(dest, peer_pub, fp);
-        markers.push(built.lr.restore_marker.expect("restore-LR несёт marker"));
+        markers.push(built.lr.restore_marker.expect("restore-LR has a marker"));
     }
     let first = markers[0];
     let collisions = markers[1..].iter().filter(|m| **m == first).count();
@@ -75,8 +75,8 @@ fn restore_marker_wire_bytes_differ_across_reconnects() {
     assert_eq!(
         collisions,
         0,
-        "restore-marker байт-в-байт совпал на {collisions} из {} реконнектов \
-         с первым — коррелятор всё ещё на проводе",
+        "restore marker byte-identical to the first in {collisions} of {} reconnects — \
+         the correlator is still on the wire",
         RECONNECTS - 1
     );
     // Literal tripwire (maintainer, remark 2): full struct equality of the markers
@@ -86,8 +86,8 @@ fn restore_marker_wire_bytes_differ_across_reconnects() {
     // derived `blinded`.
     assert_ne!(
         markers[0].salt, markers[1].salt,
-        "salt должен быть свежим на КАЖДОМ вызове — иначе несцепляемость \
-         держится случайно, а не по построению"
+        "the salt must be fresh on EVERY call — otherwise unlinkability \
+         holds by chance, not by construction"
     );
 }
 
@@ -114,7 +114,7 @@ fn responder_still_resolves_matching_marker() {
 
     let peer = PrivateIdentity::generate();
     let built = build_restore_link_request([0x22u8; ADDRESS_LEN], peer.public().to_bytes(), bob_fp);
-    let marker = built.lr.restore_marker.expect("restore-LR несёт marker");
+    let marker = built.lr.restore_marker.expect("restore-LR has a marker");
 
     let (outcome, cost) = resolve_restore_marker(&marker, &store);
     match outcome {
@@ -123,7 +123,7 @@ fn responder_still_resolves_matching_marker() {
         } => {
             assert_eq!(peer_credential_pk, peer_cred);
         }
-        RestoreOutcome::NoMatch => panic!("expected Match: ответчик не нашёл свою сессию"),
+        RestoreOutcome::NoMatch => panic!("expected Match: responder did not find its session"),
     }
     println!(
         "MARKER_MATCH_ROWS_EXAMINED={} MARKER_MATCH_BLOBS_UNSEALED={} MARKER_MATCH_SESSIONS_DECODED={}",

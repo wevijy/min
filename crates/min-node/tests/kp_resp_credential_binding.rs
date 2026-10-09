@@ -135,11 +135,11 @@ fn scene() -> Scene {
         .handle_kp_request(&carol, bob_src, 1_000)
         .expect("carol kp_req");
     let carol_cred =
-        min_ratchet::peek_keypackage_credential(&carol_kp).expect("credential из KP Кэрол");
+        min_ratchet::peek_keypackage_credential(&carol_kp).expect("credential from Carol's KP");
     assert_eq!(
         carol_cred.as_slice(),
         carol.public().sign_pub_bytes().as_slice(),
-        "предпосылка сцены: credential в KP = байты Ed25519-pubkey владельца KP",
+        "scene precondition: the credential in the KP = the owner's Ed25519 pubkey bytes",
     );
 
     let mut alice_path = PathTable::new();
@@ -185,36 +185,33 @@ async fn feed_kp_resp(s: &mut Scene, outcome: &LxmfOutcome) -> bool {
 #[tokio::test]
 async fn kp_resp_with_a_third_partys_keypackage_is_rejected() {
     let mut s = scene();
-    assert_eq!(s.alice_reg.pending_count(), 1, "приглашение Боба висит");
+    assert_eq!(s.alice_reg.pending_count(), 1, "Bob's invite is pending");
 
     let carol_kp = s.carol_kp.clone();
     let alice_dest = lxmf_dest(&s.alice);
     let outcome = kp_resp_outcome(&s.bob, alice_dest, &carol_kp);
     let handled = feed_kp_resp(&mut s, &outcome).await;
-    assert!(
-        handled,
-        "kp_resp-арм обязан поглотить событие в любом случае"
-    );
+    assert!(handled, "the kp_resp arm must absorb the event in any case");
 
     assert!(
         s.alice_reg.other_members_credentials(&s.gid).is_empty(),
-        "лист третьего лица вклеен в группу: {:?}",
+        "a third party's leaf was spliced into the group: {:?}",
         s.alice_reg.other_members_credentials(&s.gid),
     );
     assert_eq!(
         s.alice_reg.member_credential(&s.gid, &s.bob_src),
         None,
-        "карта владельца связала адрес Боба с чужим credential'ом",
+        "the owner's map bound Bob's address to a foreign credential",
     );
     assert_ne!(
         s.alice_reg.member_credential(&s.gid, &s.bob_src),
         Some(s.carol_cred.as_slice()),
-        "адрес Боба указывает на credential Кэрол",
+        "Bob's address points at Carol's credential",
     );
     assert_eq!(
         s.alice_reg.pending_count(),
         1,
-        "отвергнутый ответ съел настоящее приглашение — оно умерло молча",
+        "the rejected response consumed the real invite — it died silently",
     );
 }
 
@@ -228,22 +225,22 @@ async fn kp_resp_with_the_senders_own_keypackage_still_joins() {
     let alice_dest = lxmf_dest(&s.alice);
     let outcome = kp_resp_outcome(&s.bob, alice_dest, &bob_kp);
     let handled = feed_kp_resp(&mut s, &outcome).await;
-    assert!(handled, "kp_resp-арм поглотил событие");
+    assert!(handled, "the kp_resp arm absorbed the event");
 
-    let bob_cred = min_ratchet::peek_keypackage_credential(&s.bob_kp).expect("credential Боба");
+    let bob_cred = min_ratchet::peek_keypackage_credential(&s.bob_kp).expect("Bob's credential");
     assert_eq!(
         s.alice_reg.other_members_credentials(&s.gid),
         vec![bob_cred.clone()],
-        "честный ответ обязан добавить в группу ровно лист Боба",
+        "an honest response must add exactly Bob's leaf to the group",
     );
     assert_eq!(
         s.alice_reg.member_credential(&s.gid, &s.bob_src),
         Some(bob_cred.as_slice()),
-        "карта владельца связала адрес Боба с его же credential'ом",
+        "the owner's map bound Bob's address to his own credential",
     );
     assert_eq!(
         s.alice_reg.pending_count(),
         0,
-        "приглашение потреблено успешным вступлением",
+        "the invite was consumed by a successful join",
     );
 }

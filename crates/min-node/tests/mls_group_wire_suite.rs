@@ -65,13 +65,13 @@ fn assert_group_wire_on_new_suite(
     // (a) golden wire format: suite-tag = XChaCha (NOT legacy AES-CBC).
     assert!(
         envelope.len() >= MIN_GROUP_ENVELOPE_LEN,
-        "{label}: envelope {} < минимум {MIN_GROUP_ENVELOPE_LEN}",
+        "{label}: envelope {} < minimum {MIN_GROUP_ENVELOPE_LEN}",
         envelope.len(),
     );
     assert_eq!(
         envelope[SUITE_TAG_OFFSET], SUITE_TAG_XCHACHA_PQ_HYBRID,
-        "{label}: групповой wire ОБЯЗАН нести suite-tag 0x02 (XChaCha20-Poly1305), \
-         а не остаточный AES-256-CBC",
+        "{label}: the group wire MUST carry suite-tag 0x02 (XChaCha20-Poly1305), \
+         not the residual AES-256-CBC",
     );
 
     // (b) full DataPacket wire round-trip (send → receive).
@@ -81,16 +81,16 @@ fn assert_group_wire_on_new_suite(
 
     // (c) receive-path open: byte-exact recovery of signed_lxmf.
     let plain = open_under_pair(recipient, &parsed_pkt.encrypted_token)
-        .unwrap_or_else(|e| panic!("{label}: decrypt после wire round-trip упал: {e}"));
+        .unwrap_or_else(|e| panic!("{label}: decrypt after the wire round-trip failed: {e}"));
     assert_eq!(
         plain, signed_lxmf,
-        "{label}: signed_lxmf byte-exact после send→wire→receive",
+        "{label}: signed_lxmf byte-exact after send→wire→receive",
     );
 
     // The recovered message is still validly signed by the sender.
     let reparsed = parse(&plain).unwrap_or_else(|e| panic!("{label}: re-parse: {e:?}"));
     verify(&reparsed, &sender.public(), &plain)
-        .unwrap_or_else(|e| panic!("{label}: подпись отправителя не верифицируется: {e:?}"));
+        .unwrap_or_else(|e| panic!("{label}: the sender's signature does not verify: {e:?}"));
 
     plain
 }
@@ -110,8 +110,8 @@ fn mls_app_msg_wire_on_xchacha_suite() {
     // app-msg specifics: group_msg travels byte-exact inside the envelope.
     let parsed = parse(&plain).expect("parse");
     let app = parsed.group_msg.as_ref().expect("group_msg present");
-    assert_eq!(app.group_id, group_id, "gid byte-exact через wire");
-    assert_eq!(app.ciphertext, ciphertext, "ct byte-exact через wire");
+    assert_eq!(app.group_id, group_id, "gid byte-exact through the wire");
+    assert_eq!(app.ciphertext, ciphertext, "ct byte-exact through the wire");
 }
 
 #[test]
@@ -125,7 +125,10 @@ fn mls_welcome_wire_on_xchacha_suite() {
 
     let plain = assert_group_wire_on_new_suite(&alice, &bob, &signed, "mls_welcome");
     let parsed = parse(&plain).expect("parse");
-    assert!(parsed.mls_welcome.is_some(), "welcome доезжает через wire");
+    assert!(
+        parsed.mls_welcome.is_some(),
+        "welcome arrives through the wire"
+    );
 }
 
 #[test]
@@ -156,7 +159,7 @@ fn mls_group_wire_rejects_downgrade_and_tamper() {
     // Sanity: a clean envelope decrypts.
     assert!(
         open_under_pair(&bob, &envelope).is_ok(),
-        "чистый групповой envelope должен расшифровываться",
+        "a clean group envelope must decrypt",
     );
 
     // (1) downgrade to the legacy AES-CBC suite-tag 0x01 → fail-closed.
@@ -164,7 +167,7 @@ fn mls_group_wire_rejects_downgrade_and_tamper() {
     legacy[SUITE_TAG_OFFSET] = SUITE_TAG_CLASSIC_RNS_CBC;
     assert!(
         open_under_pair(&bob, &legacy).is_err(),
-        "legacy suite-tag 0x01 ОБЯЗАН быть отвергнут fail-closed (anti-downgrade)",
+        "legacy suite-tag 0x01 MUST be rejected fail-closed (anti-downgrade)",
     );
 
     // (2) unknown suite-tag → fail-closed.
@@ -172,7 +175,7 @@ fn mls_group_wire_rejects_downgrade_and_tamper() {
     unknown[SUITE_TAG_OFFSET] = 0x7F;
     assert!(
         open_under_pair(&bob, &unknown).is_err(),
-        "unknown suite-tag ОБЯЗАН быть отвергнут fail-closed",
+        "an unknown suite-tag MUST be rejected fail-closed",
     );
 
     // (3) tamper of the last byte (Poly1305 tag) → AEAD reject.
@@ -181,13 +184,13 @@ fn mls_group_wire_rejects_downgrade_and_tamper() {
     tampered[last] ^= 0x01;
     assert!(
         open_under_pair(&bob, &tampered).is_err(),
-        "tampered групповой ciphertext ОБЯЗАН быть отвергнут (Poly1305)",
+        "tampered group ciphertext MUST be rejected (Poly1305)",
     );
 
     // (4) a foreign recipient will not decrypt it (binding to the key).
     let mallory = PrivateIdentity::generate();
     assert!(
         open_under_pair(&mallory, &envelope).is_err(),
-        "чужой identity не должен расшифровать групповой envelope",
+        "a foreign identity must not decrypt the group envelope",
     );
 }

@@ -72,11 +72,11 @@ async fn dup_lr_does_not_rekey_and_resends_identical_lp() {
         &mut registry,
     )
     .await;
-    assert!(outcome1.is_some(), "первый LR устанавливает сессию");
+    assert!(outcome1.is_some(), "the first LR establishes the session");
     assert_eq!(registry.len(), 1);
     let key_after_first = registry
         .derived_key(&built.pending.expected_link_id)
-        .expect("сессия в registry");
+        .expect("session in the registry");
 
     // Duplicate of the same LR (flood copy).
     let outcome2 = handle_incoming_link_request(
@@ -90,19 +90,25 @@ async fn dup_lr_does_not_rekey_and_resends_identical_lp() {
         &mut registry,
     )
     .await;
-    assert!(outcome2.is_none(), "дубль не рождает новый LinkOutcome");
-    assert_eq!(registry.len(), 1, "дубль не плодит сессий");
+    assert!(
+        outcome2.is_none(),
+        "a duplicate does not produce a new LinkOutcome"
+    );
+    assert_eq!(registry.len(), 1, "a duplicate does not multiply sessions");
     let key_after_dup = registry
         .derived_key(&built.pending.expected_link_id)
-        .expect("сессия жива");
+        .expect("the session is alive");
     assert_eq!(
         key_after_first, key_after_dup,
-        "derived_key НЕ должен меняться на дубликате LR (ре-ключ = дивергенция)"
+        "derived_key must NOT change on a duplicate LR (re-keying = divergence)"
     );
 
     let sent = sent.lock().unwrap();
-    assert_eq!(sent.len(), 2, "на оба LR отправлен LP");
-    assert_eq!(sent[0], sent[1], "повторный LP байт-идентичен первому");
+    assert_eq!(sent.len(), 2, "an LP was sent for both LRs");
+    assert_eq!(
+        sent[0], sent[1],
+        "the repeated LP is byte-identical to the first"
+    );
 }
 
 #[tokio::test]
@@ -133,15 +139,15 @@ async fn initiator_key_matches_responder_after_dup_lr() {
 
     // The initiator accepts the FIRST LP (as in the real flow) and commits to the key.
     let first_lp_wire = sent.lock().unwrap()[0].clone();
-    let lp = LinkProof::from_bytes(&first_lp_wire).expect("LP парсится");
+    let lp = LinkProof::from_bytes(&first_lp_wire).expect("the LP parses");
     let initiator_key =
-        complete_initiated_link(&built.pending, &lp).expect("LP валиден для initiator");
+        complete_initiated_link(&built.pending, &lp).expect("the LP is valid for the initiator");
 
     let responder_key = registry
         .derived_key(&built.pending.expected_link_id)
-        .expect("сессия responder'а");
+        .expect("the responder's session");
     assert_eq!(
         initiator_key, *responder_key,
-        "после дубликата LR ключи сторон обязаны сходиться"
+        "after a duplicate LR the parties' keys must converge"
     );
 }

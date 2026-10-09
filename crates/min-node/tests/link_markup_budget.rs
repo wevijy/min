@@ -118,7 +118,7 @@ fn fill_budget(each: usize) -> Arm {
     let before = held();
     let mut live: Vec<ResourceReceiver> = Vec::with_capacity(advs.len());
     for adv in &advs {
-        live.push(ResourceReceiver::accept(adv, SDU).expect("объявление в пределах капов"));
+        live.push(ResourceReceiver::accept(adv, SDU).expect("announce within the caps"));
     }
     let after = held();
 
@@ -166,8 +166,8 @@ fn markup_alone_costs_this_much_per_link() {
     let probe_delta = held() - probe_before;
     assert!(
         probe_delta >= 1_000_000,
-        "ПРИБОР СЛОМАН: миллион байт дал прирост {probe_delta} — \
-         счётчик аллокаций не видит выделений, и любое число ниже бессмысленно"
+        "INSTRUMENT BROKEN: one million bytes gave a growth of {probe_delta} — \
+         the allocation counter does not see allocations, so any number below is meaningless"
     );
     drop(probe);
 
@@ -216,7 +216,7 @@ fn markup_alone_costs_this_much_per_link() {
     for _ in 0..links {
         let mut one = Vec::with_capacity(advs.len());
         for adv in &advs {
-            one.push(ResourceReceiver::accept(adv, SDU).expect("в пределах капов"));
+            one.push(ResourceReceiver::accept(adv, SDU).expect("within the caps"));
         }
         park.push(one);
     }
@@ -249,8 +249,8 @@ fn markup_alone_costs_this_much_per_link() {
     );
     assert_eq!(
         live_links, links,
-        "СПРАВКА ОБ ИСПОЛНЕНИИ: набито {live_links} Link'ов из {links} — \
-         произведение снято не на той сцене"
+        "PROOF OF EXECUTION: packed {live_links} Links out of {links} — \
+         the product was measured on the wrong scene"
     );
 
     // `markup_bytes_for` — the formula the budget will use. Here it is checked NOT against itself
@@ -274,8 +274,8 @@ fn markup_alone_costs_this_much_per_link() {
         );
         assert!(
             (0.85..=1.15).contains(&ratio),
-            "формула разошлась с аллокатором на {:.1}% — она перестала описывать \
-             механизм, и бюджет поверх неё считал бы не то",
+            "the formula diverged from the allocator by {:.1}% — it no longer describes \
+             the mechanism, and a budget built on top of it would count the wrong thing",
             100.0 * (ratio - 1.0)
         );
     }
@@ -286,14 +286,14 @@ fn markup_alone_costs_this_much_per_link() {
     // not the threshold loosened.
     assert!(
         worst >= 400 * 1024,
-        "разметка на Link {worst} Б — меньше 400 КиБ, то есть сработало второе \
-         плечо пред-регистрации: число бэклога неверно на порядок и приоритет \
-         между двумя половинами нападения переворачивается"
+        "markup per Link {worst} B — less than 400 KiB, so the second arm of the pre-registration \
+         fired: the backlog number is wrong by an order of magnitude and the priority \
+         between the two halves of the attack is reversed"
     );
     assert!(
         a.parts > 0 && b.parts > 0,
-        "СПРАВКА ОБ ИСПОЛНЕНИИ: рука не объявила ни одной части ({} и {}) — \
-         бюджет не набивался, и число выше ни о чём",
+        "PROOF OF EXECUTION: the arm declared no parts ({} and {}) — \
+         the budget was not filled, and the number above means nothing",
         a.parts,
         b.parts
     );

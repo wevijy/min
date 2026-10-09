@@ -129,7 +129,7 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
             &mut registry,
         )
         .await
-        .expect("LR адресован нам ⇒ сессия поднята");
+        .expect("LR addressed to us => session established");
 
         if let Some(ev) = outcome.evicted_link_id {
             resource_links.remove(&ev);
@@ -139,7 +139,7 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
 
         let dk = registry
             .derived_key(&outcome.link_id)
-            .expect("сессия только что зарегистрирована");
+            .expect("session just registered");
         keys.insert(outcome.link_id, *dk);
         resource_links.insert(
             outcome.link_id,
@@ -157,7 +157,7 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
     let live_ids: Vec<[u8; 16]> = resource_links.keys().copied().collect();
     for (link_no, link_id) in live_ids.iter().enumerate() {
         let dk = keys[link_id];
-        let rctx = resource_links.get_mut(link_id).expect("живой Link");
+        let rctx = resource_links.get_mut(link_id).expect("live Link");
         for adv_no in 0..MAX_INCOMING_RESOURCES {
             let adv = advertisement(each, link_no as u8, adv_no as u8);
             let sealed =
@@ -200,13 +200,13 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
     assert_eq!(
         *sent.lock().unwrap(),
         flood,
-        "не на каждый LR ушёл LinkProof — handshake-путь исполнён не полностью"
+        "not every LR got a LinkProof — the handshake path did not run in full"
     );
     // The registry settles EXACTLY at the cap and holds it under continuing flood.
     assert_eq!(
         registry.responder_len(),
         MAX_RESPONDER_LINKS,
-        "реестр не зафиксировался на потолке"
+        "the registry did not settle at the ceiling"
     );
 
     // The main number: how many unsolicited receivers COEXIST in the live node.
@@ -215,20 +215,20 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
     let expected = MAX_RESPONDER_LINKS * MAX_INCOMING_RESOURCES;
     assert_eq!(
         live_links, MAX_RESPONDER_LINKS,
-        "живых Link'ов {live_links}, а не {MAX_RESPONDER_LINKS} — реестр не в потолке"
+        "live Links {live_links}, not {MAX_RESPONDER_LINKS} — the registry is not at the ceiling"
     );
     assert_eq!(
         live_receivers, expected,
-        "сосуществует {live_receivers} приёмников из {expected} — если меньше, \
-         посылка слайса ослаблена; если этот assert покраснел ПОСЛЕ постройки \
-         бюджета — правится ЗАМЕР, это приёмка лечения"
+        "{live_receivers} receivers coexist out of {expected} — if fewer, \
+         the slice premise is weakened; if this assert turns red AFTER the budget \
+         is built — the MEASUREMENT is fixed, that is the acceptance of the cure"
     );
     // The markup is reachable and matches the independent measurement of cost
     // (link_markup_budget: 154.9 MiB), up to the lower bound of the formula.
     assert!(
         markup >= 140 * 1024 * 1024,
-        "разметка {markup} Б < 140 МиБ — произведение через живой узел \
-         недостижимо в ожидаемом объёме, посылка слайса под вопросом"
+        "markup {markup} B < 140 MiB — the product through the live node \
+         is unreachable at the expected volume, the slice premise is in doubt"
     );
     // No receiver must hit the BYTE budget: each one, on its own Link, fits into
     // MAX_INCOMING_BYTES. Refusals, if any, are not due to bytes (this confirms that
@@ -236,7 +236,7 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
     // not by the byte cap cutting them down).
     assert!(
         declared <= live_links * MAX_INCOMING_BYTES,
-        "объявленные байты превысили сумму per-Link бюджетов — сцена сломана"
+        "the declared bytes exceeded the sum of per-Link budgets — the scene is broken"
     );
 }
 
@@ -294,7 +294,7 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
                 &mut registry,
             )
             .await
-            .expect("LR наш");
+            .expect("our LR");
 
             if let Some(ev) = outcome.evicted_link_id {
                 if let Some(victim) = resource_links.remove(&ev) {
@@ -308,7 +308,7 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
                 keys.remove(&ev);
             }
 
-            let dk = registry.derived_key(&outcome.link_id).expect("ключ сессии");
+            let dk = registry.derived_key(&outcome.link_id).expect("session key");
             keys.insert(outcome.link_id, *dk);
             let mut rctx =
                 ResourceLinkContext::new(dk.clone(), outcome.link_id, LinkRole::Responder);
@@ -353,25 +353,25 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
     // (the same invariant that `reconcile` in node.rs guards).
     assert!(
         with_level <= CAP,
-        "бюджет выше капа ({with_level} > {CAP}) — учёт сломан"
+        "the budget is above the cap ({with_level} > {CAP}) — accounting is broken"
     );
     assert_eq!(
         with_level, with_declared,
-        "level {with_level} разошёлся с картой {with_declared} — поле соврало"
+        "level {with_level} diverged from the map {with_declared} — the field lied"
     );
     // The cap really cut the product: live admitted is two orders of magnitude less than
     // 2 GiB, and the node KEEPS serving (live load ≈ cap, not zero).
     assert!(
         with_declared <= CAP,
-        "живьём {with_declared} > cap {CAP}: кап не сработал"
+        "live {with_declared} > cap {CAP}: the cap did not fire"
     );
     assert!(
         with_declared >= CAP / 2,
-        "с возвратом узел обязан держать живую нагрузку ≈ cap, а держит {with_declared}"
+        "with the release the node must hold a live load ≈ cap, but it holds {with_declared}"
     );
     assert!(
         with_refused > 0,
-        "ни одного отказа по глобальному бюджету — кап не включился"
+        "no refusal under the global budget — the cap did not engage"
     );
 
     // Counterfactual: `level` is NOT above the cap (can_admit), but it GOT STUCK on it while
@@ -379,14 +379,14 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
     // release in forget_link_satellites repairs.
     assert!(
         without_level > without_declared,
-        "контрфакт не показал утечку: поле {without_level} = карта {without_declared}, \
-         значит возврат ни на что не влияет и рука with_release ничего не доказывает"
+        "the control did not show the leak: field {without_level} = map {without_declared}, \
+         so the release changes nothing and the with_release arm proves nothing"
     );
     // The consequence of the leak is starvation: new legitimate Links accept almost nothing,
     // because the budget is stuck on the bytes of long-evicted ones.
     assert!(
         without_declared < with_declared,
-        "без возврата живая нагрузка обязана быть МЕНЬШЕ ({without_declared} \
-         не меньше {with_declared}) — узел голодает от застрявшего бюджета"
+        "without the release the live load must be SMALLER ({without_declared} \
+         not less than {with_declared}) — the node starves on a stuck budget"
     );
 }

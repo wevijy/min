@@ -61,7 +61,7 @@ fn a_flood_of_kp_requests_does_not_kill_a_pending_invite() {
     assert_eq!(
         bob_reg.pending_keypackage_count(),
         1,
-        "справка об исполнении: чеканка Алисы действительно легла в пул",
+        "proof of execution: Alice's mint did land in the pool",
     );
 
     // The flood of outsiders. Refusing to serve them is a legitimate outcome, so
@@ -77,7 +77,7 @@ fn a_flood_of_kp_requests_does_not_kill_a_pending_invite() {
     assert_eq!(
         minted + refused,
         FLOOD,
-        "справка об исполнении: все {FLOOD} запросов дошли до тракта",
+        "proof of execution: all {FLOOD} requests reached the path",
     );
 
     let evicted = bob_reg.evicted_keypackage_count();
@@ -86,19 +86,19 @@ fn a_flood_of_kp_requests_does_not_kill_a_pending_invite() {
     let out = alice_reg
         .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
         .expect("handle_kp_response")
-        .expect("pending-invite Боба найден");
+        .expect("Bob's pending-invite found");
 
     // And here the invitation is either alive, or died silently.
     let joined = bob_reg.handle_welcome(&bob, &out.welcome_bytes, Some(alice_dest), &mut bob_store);
     assert!(
         joined.is_ok(),
-        "приглашение убито потоком: чеканок {minted}, отказов {refused}, \
-         вытеснено {evicted}, ошибка join'а: {:?}",
+        "the invite was killed by the flood: mints {minted}, refusals {refused}, \
+         evicted {evicted}, join error: {:?}",
         joined.err(),
     );
     assert_eq!(
         evicted, 0,
-        "ни один приватный init-key не имеет права быть вытеснен чужим потоком",
+        "no private init-key may be evicted by someone else's flood",
     );
     // Proof of execution: a green arm must assert that the new
     // branch RAN, not merely that the test did not fail. Budget — mints per window,
@@ -107,11 +107,11 @@ fn a_flood_of_kp_requests_does_not_kill_a_pending_invite() {
     assert_eq!(
         minted,
         min_ratchet::MAX_PENDING_KEY_PACKAGES - 1,
-        "чеканок посторонним сверх ожидаемого бюджета",
+        "mints by outsiders beyond the expected budget",
     );
     assert_eq!(
         refused,
         FLOOD - (min_ratchet::MAX_PENDING_KEY_PACKAGES - 1),
-        "бюджет не сработал: отказов меньше, чем требует окно",
+        "the budget did not fire: fewer refusals than the window requires",
     );
 }

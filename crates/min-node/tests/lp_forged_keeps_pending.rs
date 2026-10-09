@@ -175,7 +175,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
             last_seen_ms: min_store::now_ms(),
             prekey: None,
         })
-        .expect("посев bound-записи");
+        .expect("seeding the bound record");
 
     let mut config = Config::default();
     // Our own card must not tick within the run window.
@@ -229,7 +229,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
             ))),
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     // 2. A 1-1 send → auto-establish → LR onto the air. We do not answer the LP.
     commands_tx
@@ -246,11 +246,11 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
             rel_from_hex: None,
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     let lr = wait_broadcast(&broadcasts, first_lr)
         .await
-        .expect("secure-send обязан выпустить LinkRequest");
+        .expect("secure-send must emit a LinkRequest");
 
     // 3. A third party heard the LR ⇒ it computes `link_id` itself and sends an LP with
     //    a garbage signature.
@@ -261,24 +261,24 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
             packet: Box::new(IncomingPacket::LinkProof(forged_lp(&lr))),
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
     // Barrier: `PeerConnected` is handled by the same `select!` arm as
     // packets, and strictly after the forgery ⇒ its arrival means the forgery
     // was ALREADY processed. Without a barrier, zero in the delta would read as 'not visible'.
     transport_tx
         .send(TransportEvent::PeerConnected(from_addr()))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
     wait_event(&events, |e| matches!(e, NodeEvent::PeerConnected { .. }))
         .await
-        .expect("барьер: узел обязан дообработать подделку");
+        .expect("barrier: the node must finish processing the forgery");
 
     let after = metrics.snapshot().link_proof_verify_rejected;
     assert_eq!(
         after - before,
         1,
-        "гейт обязан погасить ровно одну подделку; \
-         ноль значил бы, что рука до гейта не дотянулась"
+        "the gate must neutralize exactly one forgery; \
+         zero would mean the arm did not reach the gate"
     );
 
     // No false error on behalf of the peer must appear.
@@ -289,7 +289,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
         .any(|e| matches!(e, NodeEvent::SecureSessionFailed { .. }));
     assert!(
         !false_failure,
-        "подделка не имеет права печатать пользователю отказ от имени пира"
+        "a forgery must not be allowed to show the user a refusal on behalf of the peer"
     );
 
     // 4. Positive control: the peer's GENUINE LP MUST raise the Link —
@@ -300,7 +300,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
             packet: Box::new(IncomingPacket::LinkProof(genuine_lp(&lr, &peer))),
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     // §16.5 D5: a genuine LP starts the upgrade on the proved Link.
     let started = tokio::time::timeout(E2E_STAGE_TIMEOUT, async {
@@ -311,8 +311,8 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
     .await;
     assert!(
         started.is_ok(),
-        "настоящий LP после подделки обязан поднять Link; \
-         его отсутствие = pending-запись сожжена подделкой"
+        "the genuine LP after the forgery must bring up the Link; \
+         its absence = the pending record was burned by the forgery"
     );
 
     cancel.cancel();

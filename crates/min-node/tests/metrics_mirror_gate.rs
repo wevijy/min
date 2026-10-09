@@ -25,11 +25,11 @@ const METRICS_RS: &str = include_str!("../src/node/metrics.rs");
 fn struct_field_names(src: &str, header: &str) -> BTreeSet<String> {
     let after = src
         .split_once(header)
-        .unwrap_or_else(|| panic!("в metrics.rs не найдено объявление `{header}`"))
+        .unwrap_or_else(|| panic!("declaration of `{header}` not found in metrics.rs"))
         .1;
     let body = after
         .split_once("\n}\n")
-        .expect("не найден конец объявления структуры")
+        .expect("end of the struct declaration not found")
         .0;
     body.lines()
         .filter_map(|line| line.trim().strip_prefix("pub "))
@@ -45,11 +45,11 @@ fn struct_field_names(src: &str, header: &str) -> BTreeSet<String> {
 fn snapshot_assignments(src: &str) -> Vec<(String, String)> {
     let after = src
         .split_once("pub fn snapshot(&self) -> MetricsSnapshot {")
-        .expect("не найдено тело `Metrics::snapshot`")
+        .expect("body of `Metrics::snapshot` not found")
         .1;
     let body = after
         .split_once("\n    }\n")
-        .expect("не найден конец `Metrics::snapshot`")
+        .expect("end of `Metrics::snapshot` not found")
         .0;
     let dense: String = body.chars().filter(|c| !c.is_whitespace()).collect();
     dense
@@ -75,13 +75,13 @@ fn metrics_and_snapshot_mirror_each_other_field_for_field() {
     // would mean "the template does not know the form", not "there are no fields".
     assert!(
         metrics.len() > 50,
-        "разобрано лишь {} полей Metrics — шаблон не знает формы объявления",
+        "only {} fields of Metrics were parsed — the template does not know the declaration's shape",
         metrics.len()
     );
     assert_eq!(
         assignments.len(),
         snapshot.len(),
-        "присваиваний в snapshot() {} при {} полях MetricsSnapshot",
+        "assignments in snapshot() {} with {} fields in MetricsSnapshot",
         assignments.len(),
         snapshot.len()
     );
@@ -90,11 +90,11 @@ fn metrics_and_snapshot_mirror_each_other_field_for_field() {
     let only_in_snapshot: Vec<_> = snapshot.difference(&metrics).cloned().collect();
     assert!(
         only_in_metrics.is_empty(),
-        "поля есть в Metrics и нет в MetricsSnapshot — наружу они не выйдут: {only_in_metrics:?}"
+        "fields present in Metrics and absent from MetricsSnapshot — they will not leave the process: {only_in_metrics:?}"
     );
     assert!(
         only_in_snapshot.is_empty(),
-        "поля есть в MetricsSnapshot и нет в Metrics: {only_in_snapshot:?}"
+        "fields present in MetricsSnapshot and absent from Metrics: {only_in_snapshot:?}"
     );
 
     // The source of each assignment is the identically named field, not a neighbour.
@@ -105,7 +105,7 @@ fn metrics_and_snapshot_mirror_each_other_field_for_field() {
         .collect();
     assert!(
         mismatched.is_empty(),
-        "поле снимка читает ЧУЖОЙ счётчик: {mismatched:?}"
+        "a snapshot field reads a FOREIGN counter: {mismatched:?}"
     );
 
     // And no counter is read twice (the second field would be left without
@@ -114,10 +114,10 @@ fn metrics_and_snapshot_mirror_each_other_field_for_field() {
     assert_eq!(
         distinct.len(),
         assignments.len(),
-        "в snapshot() есть повторяющееся имя поля"
+        "snapshot() has a duplicated field name"
     );
     assert_eq!(
         distinct, snapshot,
-        "множество присвоенных полей ≠ полям MetricsSnapshot"
+        "the set of assigned fields ≠ the fields of MetricsSnapshot"
     );
 }

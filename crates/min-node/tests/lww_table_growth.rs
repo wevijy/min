@@ -74,10 +74,10 @@ fn blocking_strangers_does_not_grow_the_group_blob_without_bound() {
     }
     assert_eq!(
         applied, BLOCKS,
-        "справка об исполнении: все {BLOCKS} блокировок дошли до тракта",
+        "proof of execution: all {BLOCKS} blocks reached the path",
     );
 
-    let blocked_len = reg.lww_table_size(&gid).expect("группа на месте");
+    let blocked_len = reg.lww_table_size(&gid).expect("group in place");
     let blob_after = store
         .mls_group_load(&gid)
         .expect("load")
@@ -90,8 +90,8 @@ fn blocking_strangers_does_not_grow_the_group_blob_without_bound() {
     // separately is not allowed, `print_stdout` is a gate error in this tree.
     assert!(
         blocked_len <= min_node::group_session::MAX_LWW_TABLE_ENTRIES,
-        "таблица blocked выросла до {blocked_len} записей при потолке {} \
-         (blob {blob_before} → {blob_after} байт)",
+        "the blocked table grew to {blocked_len} records at the ceiling {} \
+         (blob {blob_before} → {blob_after} bytes)",
         min_node::group_session::MAX_LWW_TABLE_ENTRIES,
     );
 
@@ -100,6 +100,6 @@ fn blocking_strangers_does_not_grow_the_group_blob_without_bound() {
     // unserved.
     assert!(
         reg.is_blocked(&gid, &victim(BLOCKS - 1)),
-        "последняя блокировка не применилась",
+        "the last block was not applied",
     );
 }
