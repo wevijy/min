@@ -1,65 +1,67 @@
-# Защита от военного применения — Threat Model и слои защиты
+# Protection Against Military Use — Threat Model and Defense Layers
 
-> ⚠️ **ЧАСТИЧНО ИСПРАВЛЕН НА МЕСТЕ (2026-08-26).** Документ написан в мае 2026,
-> и два его слоя описывали планы, которые не состоялись. Оба **переписаны в
-> тексте ниже**, а не просто помечены:
-> · **Слой 7** обещал переходный период с форком `Reticulum-rs` и
->   Beechat-родословной в коде до v1.0 — такого периода не было, стек свой с
->   самого начала (14 крейтов, ноль хитов Beechat в дереве);
-> · **Слой 5** предписывал кастомную анти-военную лицензию — проект под
->   Apache-2.0, эта лицензия не заводилась никогда.
-> **Сроки сняты 2026-09-01** (`THREAT-MODEL-SCHEDULE-IS-FICTION`): формулировки
-> вида «месяц N» и привязка открытой беты к v0.2 отсчитывали график, которого
-> нет. Своих сроков у документа больше нет: вех четыре —
-> v0.1 → v0.2 → v0.3 → v1.0, публикация на **v1.0** (v0.2 её только гейтит), а
-> состояние каждого слоя читается из трекера. Прибор:
-> просмотрен весь документ (380 строк на момент правки), снято 7 календарных
-> упоминаний и 1 упоминание беты; повторный счёт —
-> `grep -ci 'есяц\|Month\|бет\|beta' docs/threat-model-and-defense-layers.md`,
-> и всё, что он сегодня находит, живёт в этом абзаце.
-> **В силе:** §1 (сценарии военного применения), Слои 1–4 и 6, и **причина**
-> zero-Beechat — позиционирование, а не лицензия.
-> Актуально → `ROADMAP.md` §Red lines и §Milestones.
+> ⚠️ **PARTLY CORRECTED IN PLACE (2026-08-26).** The document was written in
+> May 2026, and two of its layers described plans that did not happen. Both are
+> **rewritten in the text below**, not just marked:
+> · **Layer 7** promised a transition period with a `Reticulum-rs` fork and
+>   Beechat lineage in the code until v1.0. There was no such period. The stack
+>   has been our own from the start (14 crates, zero Beechat hits in the tree);
+> · **Layer 5** prescribed a custom anti-military license. The project is under
+>   Apache-2.0, and that license was never introduced.
+> **Deadlines removed on 2026-09-01** (`THREAT-MODEL-SCHEDULE-IS-FICTION`):
+> wordings such as "month N" and the tie of the open beta to v0.2 counted down a
+> schedule that does not exist. The document no longer has its own deadlines.
+> There are four milestones: v0.1 → v0.2 → v0.3 → v1.0. Publication happens at
+> **v1.0** (v0.2 only gates it), and the state of each layer is read from the
+> tracker. Instrument:
+> the whole document was reviewed (380 lines at the time of the edit), 7
+> calendar mentions and 1 mention of the beta were removed; to recount, run
+> `grep -ci 'month\|beta' docs/threat-model-and-defense-layers.md`,
+> and everything it finds today lives in this paragraph.
+> **Still valid:** §1 (military-use scenarios), Layers 1–4 and 6, and the
+> **reason** for zero-Beechat: positioning, not licensing.
+> Current → `ROADMAP.md` §Red lines and §Milestones.
 
-> Перечисляет все механизмы, которыми проект защищается от использования его сети и кода в военных, разведывательных, surveillance и harm-related применениях. Дата: май 2026.
-
----
-
-## 1. Что мы защищаем
-
-**Главный сценарий, которого избегаем:**
-Civilian-пользователь устанавливает приложение → его телефон становится частью mesh-сети → через эту же сеть проходит командно-боевой трафик (например, БПЛА с MAVLink-over-Reticulum) → пользователь стал невольным звеном в strike-сети, направленной против себя же или своего окружения.
-
-**Дополнительные сценарии:**
-- Использование нашего кода/протокола для surveillance гражданских
-- Использование сети для координации силовых операций
-- Использование identity-системы для деанонимизации
-- Использование инфраструктуры для AI/ML training datasets
-
-**Что мы НЕ можем предотвратить технически:**
-Если злоумышленник целенаправленно форкает наш код, меняет его и использует — мы это не остановим. Открытый исходный код по определению переиспользуем. Защита от **целенаправленного** военного использования — задача лицензии и публичной репутации, не кода.
-
-**Что мы МОЖЕМ предотвратить:**
-Случайное или попутное использование нашей сети и инфраструктуры для не-мирных целей. На это направлены слои защиты ниже.
-
-**Второй противник, добавленный 2026-09-03: цензор.** Всё выше описывает того,
-кто хочет сеть **использовать** не по назначению. Есть противоположный: тот, кто
-хочет **не дать ею пользоваться** — заблокировать адреса узлов, опознать
-протокол на канале и перекрыть доставку самого приложения. Семь слоёв ниже
-против него не работают ни одним пунктом, поэтому он разобран отдельным
-разделом («Цензор как противник»), а не добавлен восьмым слоем.
+> Lists all mechanisms by which the project protects itself against the use of its network and code in military, intelligence, surveillance and harm-related applications. Date: May 2026.
 
 ---
 
-## 2. Семь слоёв защиты
+## 1. What we are protecting
 
-Каждый слой работает независимо. Принцип defense in depth: если один слой пробит, остальные сохраняют защиту.
+**The main scenario we avoid:**
+A civilian user installs the app → their phone becomes part of the mesh network → command-and-control traffic passes through this same network (for example, a UAV with MAVLink-over-Reticulum) → the user has become an unwitting link in a strike network aimed at themselves or their surroundings.
 
-### Слой 1 — IFAC (Interface Authentication Code) по умолчанию
+**Additional scenarios:**
+- Use of our code/protocol for surveillance of civilians
+- Use of the network to coordinate force operations
+- Use of the identity system for deanonymization
+- Use of the infrastructure for AI/ML training datasets
 
-**Что это:** Встроенная фича Reticulum. HMAC-фильтр на уровне интерфейса. Каждый пакет подписывается ключом, выведенным из `networkname + passphrase`. Пакеты без правильной подписи **отбрасываются на интерфейсе**, до попадания в transport-слой.
+**What we CANNOT prevent technically:**
+If an attacker deliberately forks our code, changes it and uses it, we will not stop that. Open source code is reusable by definition. Protection against **deliberate** military use is a job for the license and public reputation, not for code.
 
-**Конфиг приложения по умолчанию:**
+**What we CAN prevent:**
+Accidental or incidental use of our network and infrastructure for non-peaceful purposes. The defense layers below are aimed at this.
+
+**A second adversary, added 2026-09-03: the censor.** Everything above describes
+someone who wants to **use** the network for something it was not meant for.
+There is an opposite one: someone who wants to **prevent it from being used**.
+This adversary blocks node addresses, identifies the protocol on the wire and
+cuts off delivery of the app itself. The seven layers below do not work against
+this adversary on any point, so it is covered in a separate section ("The
+censor as an adversary"), not added as an eighth layer.
+
+---
+
+## 2. Seven defense layers
+
+Each layer works independently. The principle is defense in depth: if one layer is broken, the others keep the protection.
+
+### Layer 1 — IFAC (Interface Authentication Code) by default
+
+**What it is:** A built-in Reticulum feature. An HMAC filter at the interface level. Each packet is signed with a key derived from `networkname + passphrase`. Packets without a correct signature are **dropped at the interface**, before they reach the transport layer.
+
+**Default app config:**
 ```toml
 [[interfaces.AutoInterface]]
 networkname = "lumen-mesh-v1"
@@ -67,120 +69,120 @@ passphrase = "<baked-in-secret>"
 ifac_size = 16
 ```
 
-**Что защищает:**
-- ✅ Beechat-устройства с дефолтной конфигурацией → отвергаются (нет нашего IFAC-ключа)
-- ✅ Любой mainline-Reticulum узел (Sideband, Columba, публичные релеи) → отвергается
-- ✅ Военные deployment'ы с их собственным IFAC → взаимно изолированы
-- ✅ Нулевая модификация протокола, нулевой кастомный код
+**What it protects:**
+- ✅ Beechat devices with the default configuration → rejected (they do not have our IFAC key)
+- ✅ Any mainline Reticulum node (Sideband, Columba, public relays) → rejected
+- ✅ Military deployments with their own IFAC → mutually isolated
+- ✅ Zero protocol modification, zero custom code
 
-**Чего не защищает:**
-- ❌ Кто-то реверс-инжинирит наш APK, извлекает passphrase → может вступить в сеть. Защита от этого — Слой 4 (transport off) и Слой 7 (lineage).
+**What it does not protect:**
+- ❌ Someone reverse-engineers our APK, extracts the passphrase → can join the network. Protection against this is Layer 4 (transport off) and Layer 7 (lineage).
 
-**Приоритет реализации:** **CRITICAL.** Срока у документа нет — веха берётся из
-`ROADMAP.md`, состояние из трекера. Стоимость: часы
-(конфигурация). Сегодня IFAC — **opt-in на интерфейс**, а не умолчание:
-`InterfaceConfig::ifac_enabled` (`min-node/src/config.rs`) истинна лишь при
-заданном `network_name` или `passphrase`, оба `Option` и по умолчанию `None`.
-Прибор: `grep -n 'fn ifac_enabled' -A 3 crates/min-node/src/config.rs`.
+**Implementation priority:** **CRITICAL.** The document has no deadline: the milestone is taken from
+`ROADMAP.md`, the state from the tracker. Cost: hours
+(configuration). Today IFAC is **opt-in per interface**, not the default:
+`InterfaceConfig::ifac_enabled` (`min-node/src/config.rs`) is true only when
+`network_name` or `passphrase` is set. Both are `Option` and default to `None`.
+Instrument: `grep -n 'fn ifac_enabled' -A 3 crates/min-node/src/config.rs`.
 
 ---
 
-### Слой 2 — Transport mode отключён по умолчанию
+### Layer 2 — Transport mode off by default
 
-**Что это:** В конфиге Reticulum: `enable_transport = no` по умолчанию. Пользователь маршрутизирует **только свои** пакеты, не чужие.
+**What it is:** In the Reticulum config: `enable_transport = no` by default. The user routes **only their own** packets, not other people's.
 
-**UX-следствие:** Toggle в настройках «Помогать соседям» (default: off), с описанием:
-> «Ваш телефон будет передавать сообщения других пользователей через себя. Это поможет тем, кто без интернета и не в радиусе вашего собеседника. Дополнительный расход батареи: ~5-10%.»
+**UX consequence:** A "Help neighbors" toggle in settings (default: off), with the description:
+> "Your phone will relay other users' messages through itself. This helps people who have no internet and are out of range of the person they are talking to. Extra battery use: ~5-10%."
 
-**Авто-режим (для опытных юзеров):** Включать transport автоматически когда `на зарядке + Wi-Fi + батарея >50%`. Паттерн Briar.
+**Auto mode (for experienced users):** Enable transport automatically when `charging + Wi-Fi + battery >50%`. The Briar pattern.
 
-**Что защищает:**
-- ✅ Даже **внутри** нашей сети (с правильным IFAC) пользователь по умолчанию не является звеном для чужого трафика
-- ✅ Если в сети окажется malicious узел — он не сможет использовать наших юзеров как невольные релеи
+**What it protects:**
+- ✅ Even **inside** our network (with the correct IFAC) the user is not, by default, a link for other people's traffic
+- ✅ If a malicious node appears in the network, it cannot use our users as unwitting relays
 
-**Чего не защищает:**
-- ❌ Пользователей, которые сознательно включили transport mode — они становятся релеями для всего трафика своей сети (но всё ещё только в рамках IFAC-сети)
+**What it does not protect:**
+- ❌ Users who deliberately enabled transport mode. They become relays for all the traffic of their network (but still only within the IFAC network)
 
-**Приоритет реализации:** **CRITICAL.** Срока у документа нет; веха — из
-`ROADMAP.md`. Половина «off по умолчанию» **сделана**: вариант
-`TransportMode::Off` помечен `#[default]`. Прибор:
+**Implementation priority:** **CRITICAL.** The document has no deadline; the milestone comes from
+`ROADMAP.md`. The "off by default" half is **done**: the variant
+`TransportMode::Off` is marked `#[default]`. Instrument:
 `grep -n 'enum TransportMode' -A 5 crates/min-node/src/config.rs`.
 
 ---
 
-### Слой 3 — Мост в mainline Reticulum только как opt-in advanced setting
+### Layer 3 — Bridge to mainline Reticulum only as an opt-in advanced setting
 
-**Что это:** Возможность подключиться к публичной Reticulum-сети **есть**, но **спрятана в advanced settings** и требует явного согласия:
+**What it is:** The ability to connect to the public Reticulum network **exists**, but is **hidden in advanced settings** and requires explicit consent:
 
 ```
-Настройки → Дополнительно → Эксперименты
-[ ] Подключиться к публичной Reticulum-сети
+Settings → Advanced → Experiments
+[ ] Connect to the public Reticulum network
 
-⚠️ Внимание: при включении ваш телефон будет видеть и видим
-   для пользователей других Reticulum-приложений (Sideband, Columba).
-   Ваши сообщения смогут идти через узлы, которыми мы не управляем
-   и не можем верифицировать. Включайте только если хотите общаться
-   с конкретными контактами вне нашей сети.
+⚠️ Warning: when enabled, your phone will see and be visible
+   to users of other Reticulum apps (Sideband, Columba).
+   Your messages may pass through nodes that we do not control
+   and cannot verify. Enable only if you want to talk
+   to specific contacts outside our network.
 ```
 
-**Технически:** Второй интерфейс в Reticulum-конфиге без IFAC, активируется по флагу из настроек.
+**Technically:** A second interface in the Reticulum config without IFAC, activated by a flag from the settings.
 
-**Что защищает:**
-- ✅ По умолчанию пользователь **не пересекается** с публичной Reticulum-инфраструктурой вообще
-- ✅ Сознательное согласие на риск, не «гладкий онбординг в опасную сеть»
-- ✅ Большинство пользователей никогда не включат — значит большинство сети изолировано
+**What it protects:**
+- ✅ By default the user **does not intersect** with the public Reticulum infrastructure at all
+- ✅ Conscious consent to the risk, not "smooth onboarding into a dangerous network"
+- ✅ Most users will never enable it, which means most of the network is isolated
 
-**Чего не защищает:**
-- ❌ Тех, кто включил мост — они находятся в обычной Reticulum-сети со всеми её рисками. Но это **их выбор** с информированным согласием.
+**What it does not protect:**
+- ❌ Those who enabled the bridge. They are in the ordinary Reticulum network with all its risks. But that is **their choice**, with informed consent.
 
-**Приоритет реализации:** →v0.3, не блокирует MVP. Своего срока у документа нет.
+**Implementation priority:** →v0.3, does not block the MVP. The document has no deadline of its own.
 
 ---
 
-### Слой 4 — Featureset prohibitions (чего мы никогда не строим)
+### Layer 4 — Featureset prohibitions (what we never build)
 
-**Что это:** В README, code of conduct и contribution guidelines **явно прописано**, что следующие фичи **не принимаются** в основной репозиторий:
+**What it is:** The README, the code of conduct and the contribution guidelines **explicitly state** that the following features are **not accepted** into the main repository:
 
-**Прямо запрещённые интеграции:**
-- ❌ MAVLink-bridge или любая интеграция с протоколами БПЛА
-- ❌ ATAK / WinTAK / iTAK плагины и интеграции
+**Explicitly prohibited integrations:**
+- ❌ A MAVLink bridge or any integration with UAV protocols
+- ❌ ATAK / WinTAK / iTAK plugins and integrations
 - ❌ Cursor on Target (CoT) message support
 - ❌ HopSync / frequency-hopping / anti-jamming layers
 - ❌ Tactical command-and-control extensions
-- ❌ Integration с тactical mesh hardware (Kaonic, RAJANT, Persistent Systems, и т.п.)
-- ❌ Интеграция с системами огневого управления / weapon systems
+- ❌ Integration with tactical mesh hardware (Kaonic, RAJANT, Persistent Systems, etc.)
+- ❌ Integration with fire-control systems / weapon systems
 
-**Прямо запрещённые feature-areas:**
-- ❌ Surveillance/tracking features (location broadcast за пределами пользовательского контроля)
-- ❌ Network analysis tooling для деанонимизации участников
-- ❌ Telemetry/analytics, отсылающая данные на серверы проекта
+**Explicitly prohibited feature areas:**
+- ❌ Surveillance/tracking features (location broadcast beyond the user's control)
+- ❌ Network analysis tooling for deanonymizing participants
+- ❌ Telemetry/analytics that sends data to project servers
 - ❌ Backdoors, kill switches, key escrow
 - ❌ AI/ML training data collection
 
-**Что защищает:**
-- ✅ Если приходит PR с одной из этих фич — отклоняется на этапе review
-- ✅ Если фича появится в форке — это **их форк**, явно отличающийся от нашего проекта
-- ✅ Публичный сигнал ценностей для пользователей и community
+**What it protects:**
+- ✅ If a PR arrives with one of these features, it is rejected at review
+- ✅ If a feature appears in a fork, it is **their fork**, clearly distinct from our project
+- ✅ A public signal of values for users and the community
 
-**Чего не защищает:**
-- ❌ Не предотвращает форки. Кто-то возьмёт наш код и добавит ATAK-плагин — это его проблема и его репозиторий.
+**What it does not protect:**
+- ❌ It does not prevent forks. If someone takes our code and adds an ATAK plugin, that is their problem and their repository.
 
-**Приоритет реализации:** **С самого первого коммита**. Это документ, не код.
+**Implementation priority:** **From the very first commit.** This is a document, not code.
 
 ---
 
-### Слой 5 — Лицензия с anti-harm + anti-AI + anti-military clauses
+### Layer 5 — License with anti-harm + anti-AI + anti-military clauses
 
-⚠️ **ЭТОТ СЛОЙ НЕ РЕАЛИЗОВАН И ОТМЕНЁН.** Проект лицензирован под
-**Apache-2.0** (`LICENSE`, инвентарь третьих сторон в `NOTICE`) — решение
-автора 2026-08-19, до этого лицензия была проприетарной; кастомной
-анти-военной лицензии не было никогда. Текст ниже сохранён как **запись
-рассуждения**, почему такой вариант рассматривался, и чем за него пришлось бы
-платить. Читать его как описание действующей лицензии нельзя: строка «мы НЕ
-под MIT, который позволяет всё» сегодня ложна, а анти-военную работу несут
-Слои 1–4, 6 и 7, не лицензия.
+⚠️ **THIS LAYER IS NOT IMPLEMENTED AND IS CANCELLED.** The project is licensed under
+**Apache-2.0** (`LICENSE`, third-party inventory in `NOTICE`). This was the
+decision of 2026-08-19; before that the license was proprietary. A custom
+anti-military license never existed. The text below is kept as a **record of the
+reasoning**: why this option was considered, and what it would have cost. It
+cannot be read as a description of the current license. The line "we are NOT
+under MIT, which allows everything" is false today, and the anti-military work
+is carried by Layers 1–4, 6 and 7, not by the license.
 
-**Что это было:** Кастомная лицензия на основе Mark Qvist-style ограничений, плюс явное military/intelligence clause:
+**What it was:** A custom license based on Mark Qvist-style restrictions, plus an explicit military/intelligence clause:
 
 ```
 Permission is granted to use, copy, modify, merge, publish, distribute,
@@ -204,497 +206,509 @@ conditions:
   purpose that violates internationally recognized human rights.
 ```
 
-**Возможные основы:** Hippocratic License 3.0 как fallback, либо собственная формулировка.
+**Possible bases:** Hippocratic License 3.0 as a fallback, or our own wording.
 
-**Что защищает:**
-- ✅ Юридический инструмент для публичного давления на нарушителей
-- ✅ Trust signal для пользователей: «мы НЕ под MIT, который позволяет всё»
-- ✅ Делает наш проект непригодным для defense-procurement (юристы оборонных компаний обходят такие лицензии стороной)
-- ✅ Mark Qvist-style выбор: жертвуем DFSG-compliance ради этики
+**What it protects:**
+- ✅ A legal instrument for public pressure on violators
+- ✅ A trust signal for users: "we are NOT under MIT, which allows everything"
+- ✅ Makes our project unsuitable for defense procurement (lawyers at defense companies steer clear of such licenses)
+- ✅ Mark Qvist-style choice: we sacrifice DFSG compliance for ethics
 
-**Чего не защищает:**
-- ❌ Не имеет юрисдикции над государственными акторами (ФСБ или CIA проигнорируют любую лицензию)
-- ❌ В суде может не выстоять (как отметил FOSDEM-доклад про Reticulum License)
-- ❌ Блокирует Debian/F-Droid main, как и оригинальная Reticulum License
+**What it does not protect:**
+- ❌ It has no jurisdiction over state actors (the FSB or the CIA will ignore any license)
+- ❌ It may not hold up in court (as a FOSDEM talk about the Reticulum License noted)
+- ❌ It blocks Debian/F-Droid main, like the original Reticulum License
 
-**Приоритет реализации:** **CRITICAL — первый коммит** с правильным `LICENSE` файлом.
-
----
-
-### Слой 6 — Brand и identity separation
-
-**Что это:** Чёткое визуальное, текстовое и репутационное отделение от Beechat и любых defense-aligned акторов.
-
-**Что входит:**
-- Своё имя проекта (без Beechat/Kaonic/RNS в названии)
-- Свой домен, свой брендинг, своя визуальная идентичность
-- В README — чёткое позиционирование: *«Privacy-first mesh messenger for civilians. Built on the public-domain Reticulum protocol. Independent of Beechat Network Systems and any defense-related entities.»*
-- Никаких упоминаний Beechat в маркетинговых материалах
-- Никаких partnership badges с defense-related компаниями
-- Прозрачный contributor list — без contributors из defense-индустрии
-- Code of Conduct: запрет на coordination с military/intelligence для проекта
-
-**Что защищает:**
-- ✅ Внешне проект не выглядит как Beechat-derivative
-- ✅ Журналист, который копнёт глубже, найдёт чёткую публичную позицию
-- ✅ Юридически легче доказать independence (важно в РФ-юрисдикции)
-
-**Чего не защищает:**
-- ❌ Не меняет код — но менять и нечего: Beechat-родословной в коде нет (Слой 7).
-
-**Приоритет реализации:** **С первого коммита** — название, README, домен, lic.
+**Implementation priority:** **CRITICAL — first commit** with the correct `LICENSE` file.
 
 ---
 
-### Слой 7 — Code independence (достигнута)
+### Layer 6 — Brand and identity separation
 
-**Что это:** независимость кодовой базы от Beechat.
+**What it is:** A clear visual, textual and reputational separation from Beechat and any defense-aligned actors.
 
-⚠️ **Прежняя редакция этого раздела описывала переходный период — форк
-`Reticulum-rs` на v0.2, постепенный rewrite к v1.0, «Beechat-родословная в коде
-присутствует». Такого периода не было.** План отменён до его начала: стек
-написан своими руками с самого начала, форка не делалось ни на один день.
+**What it includes:**
+- Our own project name (no Beechat/Kaonic/RNS in the name)
+- Our own domain, our own branding, our own visual identity
+- A clear positioning statement in the README: *"Privacy-first mesh messenger for civilians. Built on the public-domain Reticulum protocol. Independent of Beechat Network Systems and any defense-related entities."*
+- No mentions of Beechat in marketing materials
+- No partnership badges with defense-related companies
+- A transparent contributor list, with no contributors from the defense industry
+- Code of Conduct: a ban on coordination with the military/intelligence for the project
 
-**Как есть сегодня:** 14 собственных крейтов (`members` в `Cargo.toml`), ни
-одной зависимости от `reticulum`, `Reticulum-rs`, `kaonic-*`, `rns-vpn-rs`,
-`rns-tun-rs`, и ноль хитов Beechat в дереве (замер — `README.md` §Reticulum).
-Reticulum взят как протокол (Public Domain) и реализован по спецификации;
-`python-rns` (markqvist) читается как спецификация, а не копируется. PR в
-апстрим не отправляются.
+**What it protects:**
+- ✅ Outwardly the project does not look like a Beechat derivative
+- ✅ A journalist who digs deeper will find a clear public position
+- ✅ It is legally easier to prove independence (important under Russian jurisdiction)
 
-**Что защищает:**
-- ✅ Проект code-independent от Beechat — не «к v1.0», а сейчас
-- ✅ Нет промежуточного состояния, которое пришлось бы объяснять пользователю
-- ✅ Нечего вычищать: вопрос закрыт на уровне решения, а не миграции
+**What it does not protect:**
+- ❌ It does not change the code. But there is nothing to change: there is no Beechat lineage in the code (Layer 7).
 
-**Чего не защищает:**
-- ❌ Не мешает третьей стороне самой строить Beechat-совместимый мост — это
-  вне нашего контроля и закрывается Слоем 3 (мост только opt-in).
+**Implementation priority:** **From the first commit** — name, README, domain, license.
 
 ---
 
-## 3. Что **не является** защитой (хотя кажется ею)
+### Layer 7 — Code independence (achieved)
 
-Чтобы не тратить время на иллюзии:
+**What it is:** The independence of the codebase from Beechat.
+
+⚠️ **The previous edition of this section described a transition period — a
+`Reticulum-rs` fork at v0.2, a gradual rewrite by v1.0, "Beechat lineage is
+present in the code". There was no such period.** The plan was cancelled before
+it began: the stack was written by our own hands from the start, and no fork was
+made for a single day.
+
+**How it is today:** 14 crates of our own (`members` in `Cargo.toml`), not
+one dependency on `reticulum`, `Reticulum-rs`, `kaonic-*`, `rns-vpn-rs`,
+`rns-tun-rs`, and zero Beechat hits in the tree (measurement: `README.md` §Reticulum).
+Reticulum is taken as a protocol (Public Domain) and implemented from the specification;
+`python-rns` (markqvist) is read as a specification, not copied. No PRs are sent
+upstream.
+
+**What it protects:**
+- ✅ The project is code-independent from Beechat — not "by v1.0", but now
+- ✅ There is no intermediate state that would have to be explained to the user
+- ✅ Nothing to clean up: the question is closed at the level of the decision, not a migration
+
+**What it does not protect:**
+- ❌ It does not stop a third party from building a Beechat-compatible bridge itself. This is
+  outside our control and is covered by Layer 3 (the bridge is opt-in only).
+
+---
+
+## 3. What is **not** protection (although it looks like it)
+
+So we do not waste time on illusions:
 
 ### Magic bytes / wire-format fork
 
-**Идея:** Поменять magic bytes в Reticulum-пакетах, чтобы наша сеть была wire-несовместима со стандартным Reticulum.
+**The idea:** Change the magic bytes in Reticulum packets so that our network is wire-incompatible with standard Reticulum.
 
-**Почему не работает как защита:**
-- IFAC (Слой 1) **уже даёт криптографическую изоляцию** без модификации wire-формата
-- Wire-incompat **не предотвращает** военное применение — кто-то форкает наш форк с нашими magic bytes, использует. Защита уровня «replace символов» — это не защита от целевой атаки.
-- **Ломает опциональный мост (Слой 3)** — пользователи теряют возможность связи с большим Reticulum
-- **Дополнительный код на поддержку** — техдолг
+**Why it does not work as protection:**
+- IFAC (Layer 1) **already gives cryptographic isolation** without modifying the wire format
+- Wire incompatibility **does not prevent** military use. Someone forks our fork with our magic bytes and uses it. A "replace the symbols" defense is not protection against a targeted attack.
+- **It breaks the optional bridge (Layer 3)**: users lose the ability to talk to the larger Reticulum
+- **Extra code to maintain**: technical debt
 
-**Вердикт:** **Не нужно.** IFAC решает ту же задачу штатно.
+**Verdict:** **Not needed.** IFAC solves the same problem as a standard feature.
 
 ### Self-hosted-only mode
 
-**Идея:** Запретить пользователям подключаться к публичным релеям.
+**The idea:** Forbid users from connecting to public relays.
 
-**Почему не работает:**
-- Пользователи могут хотеть relay для надёжности (когда BLE/Wi-Fi mesh не достижим)
-- Решение через Слой 3 (opt-in advanced toggle) лучше — даёт контроль, а не запрет
+**Why it does not work:**
+- Users may want a relay for reliability (when a BLE/Wi-Fi mesh is out of reach)
+- The solution through Layer 3 (an opt-in advanced toggle) is better: it gives control, not a ban
 
 ### Mandatory identity verification
 
-**Идея:** Не пускать в сеть без верификации identity (KYC-style).
+**The idea:** Do not let anyone into the network without identity verification (KYC-style).
 
-**Почему не работает:**
-- Уничтожает privacy-первую природу проекта
-- Создаёт single point of trust (наш сервер верификации)
-- Делает невозможным истинный mesh без интернета
+**Why it does not work:**
+- It destroys the privacy-first nature of the project
+- It creates a single point of trust (our verification server)
+- It makes a true mesh without internet impossible
 
-### Blacklist известных военных идентификаторов
+### Blacklist of known military identifiers
 
-**Идея:** Поддерживать список known-military identities и блокировать их.
+**The idea:** Maintain a list of known military identities and block them.
 
-**Почему не работает:**
-- Они эфемерные — генерируются заново
-- Требует постоянной поддержки списка
-- Может быть использовано против гражданских (false positives)
-- Создаёт инфраструктуру централизованного контроля
+**Why it does not work:**
+- They are ephemeral: they are generated anew
+- It requires constant maintenance of the list
+- It can be used against civilians (false positives)
+- It creates an infrastructure of centralized control
 
 ---
 
-## 4. Приоритет реализации в проекте
+## 4. Implementation priority in the project
 
-Что делать когда:
+What to do when:
 
-Колонки «когда» у таблицы больше нет: она несла календарь, которого не
-существовало. Веха берётся из `ROADMAP.md`, открыт слой или закрыт — из
-трекера (GitHub Issues, после публикации репозитория).
+The table no longer has a "when" column: it carried a calendar that did not
+exist. The milestone is taken from `ROADMAP.md`, and whether a layer is open or
+closed from the tracker (GitHub Issues, after the repository is published).
 
-| Слой | Стадия | Стоимость | Состояние |
+| Layer | Stage | Cost | State |
 |---|---|---|---|
-| ~~**5. Лицензия anti-harm/AI/military**~~ | **отменено** | — | лицензия = Apache-2.0 |
-| **6. Brand separation** | первый коммит | 0 (документация) | **готово** |
-| **4. Featureset prohibitions** | первый коммит | 0 (документация) | **готово** |
-| **1. IFAC по умолчанию** | до публикации | часы (конфиг) | opt-in на интерфейс, не умолчание (`InterfaceConfig::ifac_enabled`) |
-| **2. Transport off по умолчанию** | сделано | часы (конфиг) + UI | `TransportMode::Off` помечен `#[default]` |
-| **3. Opt-in mainline bridge** | →v0.3 | дни (UI + конфиг) | запланировано |
-| **7. Code independence** | — | 0 (стек изначально свой) | **готово** |
+| ~~**5. Anti-harm/AI/military license**~~ | **cancelled** | — | license = Apache-2.0 |
+| **6. Brand separation** | first commit | 0 (documentation) | **done** |
+| **4. Featureset prohibitions** | first commit | 0 (documentation) | **done** |
+| **1. IFAC by default** | before publication | hours (config) | opt-in per interface, not the default (`InterfaceConfig::ifac_enabled`) |
+| **2. Transport off by default** | done | hours (config) + UI | `TransportMode::Off` is marked `#[default]` |
+| **3. Opt-in mainline bridge** | →v0.3 | days (UI + config) | planned |
+| **7. Code independence** | — | 0 (the stack was our own from the start) | **done** |
 
-**Никакой защитный слой не требует ломать архитектуру.** Все они либо документация, либо штатные фичи Reticulum, либо UX-решения.
+**No defense layer requires breaking the architecture.** All of them are either documentation, standard Reticulum features, or UX decisions.
 
 ---
 
-## 5. Прозрачность для пользователей
+## 5. Transparency for users
 
-Все эти меры должны быть **видны и понятны** пользователям. В приложении и на сайте:
+All these measures must be **visible and understandable** to users. In the app and on the site:
 
-### В README:
+### In the README:
 ```
-## Наши обязательства
-- Никаких военных интеграций. Никогда.
-- Никаких AI/ML training datasets из вашего трафика.
-- Никакой surveillance, никакой телеметрии, никаких бэкдоров.
-- Своя лицензия запрещает использование военными,
-  спецслужбами и для harm-related применений.
-- Прозрачный roadmap движения к полной code-independence.
+## Our commitments
+- No military integrations. Ever.
+- No AI/ML training datasets from your traffic.
+- No surveillance, no telemetry, no backdoors.
+- Our license forbids use by the military,
+  intelligence services and for harm-related applications.
+- A transparent roadmap toward full code independence.
 ```
 
-### На экране настроек:
+### On the settings screen:
 ```
-ℹ️ О приложении
-   Это приложение работает в изолированной сети.
-   Ваш телефон не передаёт сообщения других пользователей
-   без вашего согласия. Подключение к публичной Reticulum-сети
-   отключено по умолчанию.
+ℹ️ About the app
+   This app works in an isolated network.
+   Your phone does not relay other users' messages
+   without your consent. Connection to the public Reticulum network
+   is off by default.
    
-   Подробнее → ссылка на threat model
+   Learn more → link to the threat model
 ```
 
-### Threat model документ (этот файл):
-Публикуется в репозитории как `docs/threat-model-and-defense-layers.md`. Существует только на русском: английской версии нет и не было.
+### Threat model document (this file):
+Published in the repository as `docs/threat-model-and-defense-layers.md`. It was originally written in Russian and has since been translated into English in place.
 
 ---
 
-## 6. Честные ограничения
+## 6. Honest limitations
 
-Чтобы не создавать иллюзий:
+So we do not create illusions:
 
-1. **Мы не остановим целенаправленного злоумышленника**, который форкает наш код, меняет license и использует для своих целей. Open source = переиспользуемо. Это цена открытости.
+1. **We will not stop a deliberate attacker** who forks our code, changes the license and uses it for their own purposes. Open source = reusable. This is the price of openness.
 
-2. **Мы не остановим государственный аппарат**, который проигнорирует нашу лицензию. ФСБ, CIA, MOD любой страны не подчиняются GitHub-лицензиям.
+2. **We will not stop a state apparatus** that ignores our license. The FSB, the CIA, the MOD of any country do not obey GitHub licenses.
 
-3. **Защита от «случайного» применения — да, защита от целевого — нет.** Главная задача — не быть **инфраструктурой**, которую можно использовать "из коробки" для не-мирных целей.
+3. **Protection against "accidental" use — yes, protection against targeted use — no.** The main task is not to be an **infrastructure** that can be used "out of the box" for non-peaceful purposes.
 
-4. ⚠️ **Этот пункт отменён вместе со Слоем 5.** Он гласил: «цена защиты — потеря Debian/F-Droid main, наша лицензия не DFSG-compliant». Проект под **Apache-2.0**, она DFSG-compliant, и этой цены нет. Обратная сторона тоже реальна: лицензия больше не является анти-военным сигналом, и всю эту работу несут Слои 1–4, 6 и 7.
+4. ⚠️ **This item is cancelled together with Layer 5.** It said: "the price of protection is losing Debian/F-Droid main, our license is not DFSG-compliant". The project is under **Apache-2.0**, which is DFSG-compliant, and this price does not exist. The reverse side is also real: the license is no longer an anti-military signal, and all of that work is carried by Layers 1–4, 6 and 7.
 
-5. ⚠️ **Этот пункт отменён вместе со Слоем 7.** Он гласил: «в переходный период (v0.2 → v1.0) код имеет Beechat-родословную». Переходного периода не было, родословной нет.
+5. ⚠️ **This item is cancelled together with Layer 7.** It said: "during the transition period (v0.2 → v1.0) the code has Beechat lineage". There was no transition period, and there is no lineage.
 
 ---
 
-## BLE-плечо (Шаг 6) — что оно добавляет к модели
+## BLE arm (Step 6) — what it adds to the model
 
-> Раздел намеренно **без номера**: «Слой 7» в этом же документе уже занят
-> (Code independence), и вторая ось нумерации читалась бы как третья.
+> The section is intentionally **unnumbered**: "Layer 7" in this same document is
+> already taken (Code independence), and a second numbering axis would read as a
+> third.
 
-> Заведено 2026-09-01 (`BLE-DESIGN-DOC-MISSING`). До этого BLE в документе не
-> упоминался ни разу по существу — один попутный хит на 398 строк, — и читатель
-> вправе был решить, что второе радиоплечо в модель угроз не входит. Входит.
-> Реализация — `crates/min-transport/src/ble/` и Android-половина в
-> `android/min-core/`.
+> Added 2026-09-01 (`BLE-DESIGN-DOC-MISSING`). Before that, BLE was not mentioned
+> in the document in any substantive way — one incidental hit in 398 lines — and a
+> reader could reasonably conclude that the second radio arm is not part of the
+> threat model. It is. The implementation is `crates/min-transport/src/ble/` and the
+> Android half is in `android/min-core/`.
 
-BLE — второй транспорт наравне с TCP/AutoInterface: узлы находят друг друга и
-обмениваются кадрами напрямую, без интернета и без релея. Для §1 это важно
-дважды.
+BLE is a second transport alongside TCP/AutoInterface: nodes find each other and
+exchange frames directly, without the internet and without a relay. For §1 this
+matters twice.
 
-**Что BLE НЕ меняет.** Слои 1–4 и 6 к нему применяются как к любому интерфейсу:
-IFAC (Слой 1) стоит на интерфейсе, а не на несущей; transport-mode по умолчанию
-выключен (Слой 2), поэтому телефон не становится релеем от того, что рядом
-оказался чужой узел; моста в mainline (Слой 3) через BLE нет; запреты
-featureset'а (Слой 4) от несущей не зависят вовсе. Zero-Beechat цел: порт
-clean-room с MIT-референса, к их железу интерфейса нет и не будет.
+**What BLE does NOT change.** Layers 1–4 and 6 apply to it as to any interface:
+IFAC (Layer 1) sits on the interface, not on the carrier; transport mode is off
+by default (Layer 2), so a phone does not become a relay just because a foreign
+node happens to be nearby; there is no bridge to mainline (Layer 3) over BLE;
+the featureset prohibitions (Layer 4) do not depend on the carrier at all.
+Zero-Beechat is intact: the port is clean-room from an MIT reference, and there
+is no interface to their hardware and there will not be.
 
-**Что BLE добавляет — физическую локальность.** Радио выдаёт присутствие тому,
-кто физически рядом, и этот факт не лечится никаким шифрованием полезной
-нагрузки. Три следствия, которые мы принимаем и называем вслух:
+**What BLE adds — physical locality.** The radio gives away presence to anyone
+who is physically nearby, and no payload encryption cures this fact. Three
+consequences, which we accept and name out loud:
 
-1. **Присутствие наблюдаемо.** Устройство, которое рекламируется, видно любому
-   сканеру в радиусе. Рекламный пакет у нас **минимален** — имени устройства в
-   нём нет, только service-UUID
+1. **Presence is observable.** A device that advertises is visible to any
+   scanner in range. Our advertising packet is **minimal**: it has no device
+   name, only a service UUID
    (`android/.../service/BleRadioManager.kt:499-500`,
-   `setIncludeDeviceName(false)`), — но сам этот UUID и есть признак «здесь
-   работает Min». Скрыть факт использования приложения от того, кто стоит
-   рядом, мы не умеем и не обещаем.
-2. **Пеленгация не входит в нашу модель.** Направление и расстояние до
-   источника берутся приёмником, а не протоколом. Это ровно тот класс риска,
-   ради которого §1 существует, и единственная работающая мера здесь —
-   пользовательская: выключить BLE-плечо там, где его наличие само по себе
-   опасно. Переключатель должен быть очевидным и обязан выключать радио, а не
-   только логику.
-3. **Канальный уровень BLE у нас не защищён, и это открытое место, а не
-   решение.** Канального шифрования и бондинга нет: характеристики объявлены
-   `PERMISSION_READ`/`PERMISSION_WRITE`, а не `*_ENCRYPTED`
-   (`android/.../service/BleRadioManager.kt:462-512`), и бондинг не
-   запрашивается нигде — замер по дереву: 171 Kotlin-файл просмотрен,
-   `createBond`/`setEncryptionRequired`/`PERMISSION_*_ENCRYPTED` встречаются
-   **один раз**, и это комментарий теста, который как раз фиксирует
-   отсутствие шифрования. Часть GATT-характеристик читается без всякой
-   аутентификации — Identity-характеристика отдаёт заявленный адрес по
-   `PROPERTY_READ` любому подключившемуся (`:480-483`), и это сделано
-   намеренно: правами визитки.
-   ✅ **Аутентификация пира с 2026-09-01 двусторонняя** (`SEC-BLE-SYMMETRIC-AUTH`;
-   прежняя редакция этого пункта говорила «только в одну сторону» — это было
-   верно для исходной реализации Ed25519 challenge/response
-   (`df84dfb`/`0787ac8`) и устарело). Обе стороны доказывают владение
-   заявленной парой ключей в одном обмене:
-   отвечая на challenge, peripheral вкладывает свой встречный nonce в хвост
-   NOTIFY, central обязан подписать его и вернуть вторым WRITE'ом
-   (`BleRadioManager.kt:1139-1147`), и только после проверки этого пруфа
-   peripheral переходит в `Authed`
-   (`BleChallengeStateMachine.kt:284-324`, вход в состояние возможен лишь из
-   `AwaitingPeerProof`, `:286`). До `Authed` всё от пира дропается.
-   ⚠️ Что этим **не** закрыто: для незнакомого пира адрес не с чем сверять,
-   и он принимается без проверки привязки ключа к адресу — с теми же правами,
-   что у незнакомой визитки. Это принятое допущение, зафиксированное тестом
-   (`BleSymmetricAuthTest.kt`), а не дыра, но и не «пир проверен».
-   `UNCONFIRMED`: механизм прочитан в коде и покрыт unit-тестами, на двух
-   реальных устройствах не проверялся — полевая проверка BLE стоит в
+   `setIncludeDeviceName(false)`). But this UUID itself is the sign "Min runs
+   here". We cannot hide the fact of using the app from someone standing
+   nearby, and we do not promise to.
+2. **Direction finding is not part of our model.** Direction and distance to
+   the source are obtained by the receiver, not by the protocol. This is exactly
+   the class of risk for which §1 exists, and the only working measure here is
+   a user one: turn off the BLE arm where its presence is itself dangerous. The
+   switch must be obvious and must turn off the radio, not only the logic.
+3. **The BLE link layer is not protected in our stack, and this is an open
+   gap, not a decision.** There is no link-layer encryption and no bonding: the
+   characteristics are declared `PERMISSION_READ`/`PERMISSION_WRITE`, not
+   `*_ENCRYPTED`
+   (`android/.../service/BleRadioManager.kt:462-512`), and bonding is not
+   requested anywhere. Measurement across the tree: 171 Kotlin files reviewed,
+   `createBond`/`setEncryptionRequired`/`PERMISSION_*_ENCRYPTED` appear
+   **once**, and it is a test comment that records exactly
+   the absence of encryption. Some GATT characteristics are readable without any
+   authentication: the Identity characteristic hands out the claimed address via
+   `PROPERTY_READ` to anyone who connects (`:480-483`), and this is deliberate:
+   it has the rights of a business card.
+   ✅ **Peer authentication is mutual since 2026-09-01** (`SEC-BLE-SYMMETRIC-AUTH`;
+   the earlier edition of this item said "one direction only". That was
+   true for the original Ed25519 challenge/response implementation
+   (`df84dfb`/`0787ac8`) and is now outdated). Both sides prove possession of
+   the claimed key pair in one exchange:
+   when answering the challenge, the peripheral puts its own counter-nonce in the tail of
+   the NOTIFY, the central must sign it and return it in a second WRITE
+   (`BleRadioManager.kt:1139-1147`), and only after this proof is verified
+   does the peripheral move to `Authed`
+   (`BleChallengeStateMachine.kt:284-324`; entering the state is possible only from
+   `AwaitingPeerProof`, `:286`). Until `Authed`, everything from the peer is dropped.
+   ⚠️ What this does **not** close: for an unknown peer there is nothing to check the address against,
+   and it is accepted without verifying the binding of the key to the address, with the same rights
+   as an unknown business card. This is an accepted assumption, recorded by a test
+   (`BleSymmetricAuthTest.kt`), not a hole, but it is also not "peer verified".
+   `UNCONFIRMED`: the mechanism was read in the code and is covered by unit tests, but was not
+   checked on two real devices. The BLE field check is listed in
    `ROADMAP.md` §v1.0.
-   Что именно ещё открыто, чем лечится и какой ценой — задачи `BLE-*` в трекере;
-   **сюда механизм не переносится, пока они
-   открыты** (`SEC-DOCS-CARRY-OPEN-RECIPES`). Ценой лечения оставшегося —
-   канального шифрования — является требование бондинга, а это решение уровня
-   модели угроз, а не правка на одну строку: бондинг оставляет след в
-   системных настройках обоих устройств.
+   What exactly is still open, how it is cured and at what cost — see the `BLE-*` tasks in the tracker;
+   **the mechanism is not carried over here while they
+   are open** (`SEC-DOCS-CARRY-OPEN-RECIPES`). The cost of curing the remainder —
+   link-layer encryption — is a bonding requirement, and this is a decision at the
+   threat-model level, not a one-line fix: bonding leaves a trace in the
+   system settings of both devices.
 
-**Что из этого следует для пользователя.** BLE — режим для встречи вживую и для
-работы без сети; он не режим для скрытности. Обещание анонимности, которое даёт
-остальной стек, на радиоуровне не действует.
+**What follows for the user.** BLE is a mode for meeting in person and for
+working without a network; it is not a mode for stealth. The promise of anonymity
+given by the rest of the stack does not hold at the radio level.
 
 ---
 
-## Цензор как противник — блокировка, отпечаток, распространение
+## The censor as an adversary — blocking, fingerprint, distribution
 
-> Раздел, как и BLE-плечо выше, намеренно **без номера**: нумерация «Слой N» в
-> этом документе принадлежит семи анти-военным слоям, а цензор — не восьмой из
-> них.
+> This section, like the BLE arm above, is intentionally **unnumbered**: the
+> "Layer N" numbering in this document belongs to the seven anti-military layers,
+> and the censor is not an eighth one of them.
 
-> Заведено 2026-09-03 (`CENSORSHIP-NOT-IN-THREAT-MODEL`) по решению автора:
-> «цензор как один из главных противников сети нужно добавить в модель угроз».
-> До этой правки сетевой цензуры в документе не было вовсе. Прибор:
-> `grep -ic 'DPI\|блокиров\|цензур\|ТСПУ\|РКН'` по файлу до правки дал
-> **1 хит на 458 строк**, и тот — про блокировку военных идентификаторов (§3),
-> то есть про нас как про блокирующего, а не про нас как про блокируемого.
-> Объём раздела назван автором там же и состоит из трёх плеч: блокировка
-> известных адресов, отпечаток протокола, распространение приложения.
+> Added 2026-09-03 (`CENSORSHIP-NOT-IN-THREAT-MODEL`) on the decision:
+> "the censor as one of the main adversaries of the network needs to be added to
+> the threat model". Before this edit there was no network censorship in the
+> document at all. Instrument:
+> `grep -ic 'DPI\|block\|censor\|TSPU\|RKN'` over the file before the edit gave
+> **1 hit in 458 lines**, and that one was about blocking military identifiers
+> (§3), that is, about us as the blocker, not about us as the blocked.
+> The scope of the section was named by the user in the same place and consists of
+> three arms: blocking of known addresses, protocol fingerprint, app distribution.
 
-**Это другой противник, чем в §1, и семь слоёв против него не работают ни одним
-пунктом.** Противник §1 хочет сеть **использовать** — его останавливают
-криптографическая изоляция (Слой 1), отказ быть релеем по умолчанию (Слой 2),
-запреты фичей (Слой 4). Цензор хочет **не дать ею пользоваться**, и в его
-сторону не смотрит ни один слой: IFAC отбрасывает чужой пакет уже после того,
-как тот дошёл, а DPI-коробка стоит раньше и решает не «мой ли это пакет», а
-«пропускать ли этот поток вообще». Поэтому цензор — не восьмой слой, а **вторая
-ось модели**.
+**This is a different adversary than in §1, and the seven layers do not work
+against it on any point.** The adversary of §1 wants to **use** the network. It
+is stopped by cryptographic isolation (Layer 1), the refusal to be a relay by
+default (Layer 2), and the feature prohibitions (Layer 4). The censor wants to
+**prevent it from being used**, and no layer looks in its direction: IFAC drops
+a foreign packet only after it has arrived, while the DPI box stands earlier and
+decides not "is this my packet" but "should this flow be let through at all".
+So the censor is not an eighth layer but the **second axis of the model**.
 
-**Целевая среда — РФ.** Противник здесь не гипотетический и не будущий: он уже
-стоит на канале у операторов (Xue et al., «TSPU: Russia's Decentralized
-Censorship System», ACM IMC 2022 — свыше миллиона endpoint'ов в 650 AS за
-устройствами ТСПУ; Government Decree No. 1667, октябрь 2025, дал РКН прямую
-блокировку по DPI).
+**The target environment is the Russian Federation.** The adversary here is not
+hypothetical and not future: it already stands on the channel at the operators
+(Xue et al., "TSPU: Russia's Decentralized
+Censorship System", ACM IMC 2022 — over a million endpoints in 650 ASes behind
+TSPU devices; Government Decree No. 1667, October 2025, gave Roskomnadzor (RKN)
+direct blocking by DPI).
 
-Оговорка ко всему разделу, без которой числа ниже врут: **внешние замеры
-сделаны не нами.** Мы их не воспроизводили и на своём трафике не проверяли —
-они перенесены из названных публикаций вместе с их датами и этими же датами
-устаревают. Наши собственные утверждения — только те, что несут координату в
-дереве.
+A caveat for the whole section, without which the numbers below lie: **the
+external measurements were not made by us.** We did not reproduce them and did
+not check them on our own traffic. They are carried over from the named
+publications together with their dates and go stale with those same dates. Our
+own claims are only those that carry a coordinate in the tree.
 
-### Плечо 1 — блокировка известных адресов
+### Arm 1 — blocking of known addresses
 
-Дальняя связность строится по схеме «у каждого круга свой узел»: адрес узла
-человек получает ссылкой и вводит руками (механизма рандеву пока нет — задача
-`NET-RENDEZVOUS`, веха в `ROADMAP.md` §v0.3). Отсюда свойство модели, которое
-стоит назвать вслух как сильную сторону: **множества адресов, которое можно
-заблокировать целиком, не существует** — общего пула публичных релеев, чей
-список берётся одним запросом, у нас нет по построению.
+Long-range connectivity is built on the scheme "each circle has its own node":
+a person receives the node address as a link and enters it by hand (there is no
+rendezvous mechanism yet — task `NET-RENDEZVOUS`, milestone in `ROADMAP.md`
+§v0.3). From this follows a property of the model that is worth naming out loud
+as a strength: **a set of addresses that can be blocked all at once does not
+exist** — we have no shared pool of public relays whose list is obtained with
+one request, by construction.
 
-Слабая сторона того же свойства: **узел, ставший известным, теряется вместе со
-своим кругом.** Замена узла — ручное действие владельца, а не свойство
-протокола, и цена ошибки ложится на круг целиком.
+The weak side of the same property: **a node that becomes known is lost together
+with its circle.** Replacing a node is a manual action of the owner, not a
+property of the protocol, and the cost of a mistake falls on the whole circle.
 
-Два внешних факта задают здесь проектные границы:
+Two external facts set the design boundaries here:
 
-- **Порог объёма на зарубежный IP.** В одном TCP-соединении к адресу за
-  границей проходит около **16 КБ / 25 пакетов**, дальше соединение рвётся
+- **A volume threshold for a foreign IP.** In one TCP connection to an address
+  abroad, about **16 KB / 25 packets** pass, and then the connection is cut
   ([Cloudflare, 2025-06-26](https://blog.cloudflare.com/russian-internet-users-are-unable-to-access-the-open-internet/),
-  [OONI, 2026-03-30](https://explorer.ooni.org/findings/96225549500)). Для нас
-  это ограничение не на библиотеку, а на **саму идею persistent-соединения**:
-  узел за границей обречён на разрывы, узел внутри РФ этого ограничения не
-  имеет.
-- **Residual censorship.** Заблокированный 4-кортеж остаётся заблокированным
-  **420 с, и каждый следующий пакет продлевает таймер**
+  [OONI, 2026-03-30](https://explorer.ooni.org/findings/96225549500)). For us
+  this is a limit not on a library but on **the very idea of a persistent
+  connection**: a node abroad is doomed to disconnects, while a node inside the
+  RF does not have this limit.
+- **Residual censorship.** A blocked 4-tuple stays blocked for
+  **420 s, and every following packet extends the timer**
   ([FOCI 2026](https://www.petsymposium.org/foci/2026/foci-2026-0010.pdf),
-  замеры март–апрель 2026). Для мессенджера с автоматическим переподключением
-  это **хуже честного дропа**: клиент своими же попытками держит собственную
-  блокировку открытой, и «дёргать чаще, раз не отвечает» — ровно неверная
-  реакция. Требование к реконнекту отсюда прямое: backoff обязан уметь ждать
-  дольше 420 с.
+  measurements March–April 2026). For a messenger with automatic reconnection
+  this is **worse than an honest drop**: the client, by its own attempts, keeps
+  its own block open, and "retry more often since it is not answering" is exactly
+  the wrong reaction. The requirement for reconnect follows directly: the backoff
+  must be able to wait longer than 420 s.
 
-Тот же замер **ослабляет** прежний довод «в РФ прямые UDP-соединения всё равно
-сведутся к релею»: ТСПУ разбирает QUIC Initial и достаёт из него SNI,
-цензурируется QUICv1, QUICv2 проходит (там же, FOCI 2026). Как класс QUIC не
-блокируется, и планировать сеть исходя из обратного больше нельзя.
+The same measurement **weakens** the earlier argument "in the RF direct UDP
+connections will come down to a relay anyway": TSPU parses QUIC Initial and
+extracts the SNI from it, QUICv1 is censored, QUICv2 passes (same source, FOCI
+2026). QUIC as a class is not blocked, and planning the network on the opposite
+assumption is no longer possible.
 
-Обратная сторона выбора «узел внутри РФ» называется честно: оператора внутри
-страны можно найти и спросить, тогда как зарубежный VPS вне досягаемости. Это
-tradeoff в модели «люди держат свои серверы», а не победа одной из сторон, и
-решает его тот, кто поднимает узел, — значит он должен быть проговорён в
-инструкции оператора, а не выбран за него умолчанием.
+The flip side of the choice "a node inside the RF" is named honestly: an operator
+inside the country can be found and questioned, whereas a foreign VPS is out of
+reach. This is a tradeoff in the "people run their own servers" model, not a win
+for either side, and it is decided by whoever sets up the node. So it must be
+spelled out in the operator's instructions, not chosen for them by default.
 
-### Плечо 2 — отпечаток протокола
+### Arm 2 — protocol fingerprint
 
-**Сегодня Min для классификатора — «неопознанный протокол», и это измеримо на
-этом коммите.** На проводе идёт сырой TCP без всякого TLS: в `Cargo.lock`
-**ноль пакетов** `rustls`/`native-tls`/`openssl`/`ring` **из 345**. Первый байт
-каждого соединения — константа `0x7E` (`crates/min-packet/src/hdlc.rs:16`);
-кадрирование ставится в `crates/min-transport/src/tcp_client.rs:96` и
-`crates/min-transport/src/tcp_server.rs:491`. Классификатору этого достаточно:
-сигнатура длиной в один байт, **одинаковая у всей сети**.
+**Today, to a classifier, Min is an "unidentified protocol", and this is
+measurable at this commit.** The wire carries raw TCP with no TLS at all: in
+`Cargo.lock` there are **zero packages** `rustls`/`native-tls`/`openssl`/`ring`
+**out of 345**. The first byte of every connection is the constant `0x7E`
+(`crates/min-packet/src/hdlc.rs:16`); framing is applied in
+`crates/min-transport/src/tcp_client.rs:96` and
+`crates/min-transport/src/tcp_server.rs:491`. This is enough for a classifier:
+a signature one byte long, **the same across the whole network**.
 
-⚠️ **`0x7E` — не наша выдумка, и назвать её здесь ничего не стоит.** Это
-HDLC-кадрирование самого Reticulum: референсная реализация кадрирует так же
-(`python-rns`, `RNS/Interfaces/TCPInterface.py:45` — `FLAG = 0x7E`, строка
-323 — `FLAG + escape(data) + FLAG`; сверено на локально установленном
-`rns 1.2.5`, а не по нашему собственному комментарию). Протокол публичный, и
-его сигнатура известна всякому, кто читал спецификацию.
+⚠️ **`0x7E` is not our invention, and naming it here costs nothing.** It is the
+HDLC framing of Reticulum itself: the reference implementation frames the same way
+(`python-rns`, `RNS/Interfaces/TCPInterface.py:45` — `FLAG = 0x7E`, line
+323 — `FLAG + escape(data) + FLAG`; checked against a locally installed
+`rns 1.2.5`, not against our own comment). The protocol is public, and
+its signature is known to anyone who has read the specification.
 
-Отсюда же — почему «убрать константу» неверная постановка задачи: `0x7E`
-держит **RNS-interop**, который поддерживается намеренно
-(`scripts/e2e_via_rnsd.sh`), и глобальное снятие его порвёт. Верная
-формулировка: **обёртка заменяет кадрирование целиком** — `0x7E` исчезает
-внутри профиля обёртки и остаётся на голом RNS-пути. Работа звучит как
-«определить, где обёртка стоит относительно HDLC», а не «удалить строку».
+This is also why "remove the constant" is the wrong problem statement: `0x7E`
+holds up **RNS interop**, which is maintained deliberately
+(`scripts/e2e_via_rnsd.sh`), and removing it globally would break it. The correct
+formulation: **the wrapper replaces the framing entirely** — `0x7E` disappears
+inside the wrapper profile and stays on the bare RNS path. The work reads as
+"decide where the wrapper sits relative to HDLC", not "delete a line".
 
-**Готовый обфускатор мы не берём, и это решение, а не отсутствие выбора.**
-Shadowsocks отклонён (решение автора 2026-08-21, по практике): РКН объявил о
-блокировке протокола в ноябре 2023
-([Коммерсантъ](https://www.kommersant.ru/doc/6337671)), и то, что сегодня
-описывают как рабочее, — это SS **с плагином обфускации**, а не сам протокол.
-Вывод шире одного крейта: **работает не протокол, а параметры на инсталляцию.**
-Единственный подтверждённый работающий пример в целевой среде — AmneziaWG, и
-механизм его не в криптографии: junk-пакеты перед хендшейком, изменённые
-заголовки, а параметры задаёт владелец сервера — то есть сигнатура своя у
-каждой инсталляции. Для нас это переводится в требование: **параметры обёртки —
-свойство узла**, которое едет в ссылке на него, а не имя готового протокола,
-общее на всю сеть.
+**We do not take a ready-made obfuscator, and this is a decision, not a lack of
+choice.** Shadowsocks was rejected (decision of 2026-08-21, based on
+practice): RKN announced the blocking of the protocol in November 2023
+([Kommersant](https://www.kommersant.ru/doc/6337671)), and what is described as
+working today is SS **with an obfuscation plugin**, not the protocol itself.
+The conclusion is wider than one crate: **what works is not the protocol but
+per-installation parameters.** The only confirmed working example in the target
+environment is AmneziaWG, and its mechanism is not in the cryptography: junk
+packets before the handshake, changed headers, and the parameters are set by the
+server owner — that is, the signature is different for each installation. For us
+this translates into a requirement: **the wrapper parameters are a property of
+the node**, which travels in the link to it, not the name of a ready-made
+protocol shared by the whole network.
 
-**TLS-камуфляж может дать обратный эффект.** Блокировка TLS по JA3-отпечатку
-Rust-библиотеки `ring` 2026-06-05 сломала Delta Chat
-([разбор, 2026-06-15](https://habr.com/ru/articles/1047442/)). Отпечаток
-определяется набором и порядком расширений, то есть со сменой
-crypto-провайдера меняется не полностью. Ход «добавим rustls и станем похожи
-на HTTPS» этим замером **ослаблен, а не подтверждён**. Туда же ECH: он был бы
-очевидным способом спрятать SNI и **заблокирован 5 ноября 2024** — в пределах
-30 дней после того, как Cloudflare включил его по умолчанию (отчёт ACF/FBK
-«Access Denied», март 2026).
+**TLS camouflage can have the opposite effect.** The blocking of TLS by the JA3
+fingerprint of the Rust library `ring` on 2026-06-05 broke Delta Chat
+([analysis, 2026-06-15](https://habr.com/ru/articles/1047442/)). The fingerprint
+is determined by the set and order of extensions, so changing the crypto provider
+does not change it completely. The move "let's add rustls and look like HTTPS" is
+**weakened, not confirmed**, by this measurement. Likewise ECH: it would have been
+the obvious way to hide the SNI and was **blocked on 5 November 2024** — within
+30 days after Cloudflare turned it on by default (ACF/FBK report
+"Access Denied", March 2026).
 
-⚠️ **Здесь у нас отсутствие данных, а не знание.** Энтропийный детект
-(popcount по первым байтам потока) документирован для **китайского** GFW
+⚠️ **Here we have an absence of data, not knowledge.** Entropy detection
+(popcount over the first bytes of the stream) is documented for the **Chinese** GFW
 ([Wu et al., USENIX Security 2023](https://www.usenix.org/conference/usenixsecurity23/presentation/wu-mingshi));
-для РФ он **не документирован**. Отсюда следует лишь, что «случайный поток»
-(obfs4, SS-2022) в РФ *может* оказаться безопаснее TLS-камуфляжа, — и **не
-следует**, что энтропийного детекта в РФ нет. `UNCONFIRMED`. Вывод раздела
-построен так, чтобы не зависеть от ответа: обёртка делается **сменной**, и
-профиль объявляет узел, а не проект за всех сразу.
+for the RF it is **not documented**. All that follows is that a "random stream"
+(obfs4, SS-2022) in the RF *may* turn out safer than TLS camouflage, and it does
+**not** follow that entropy detection does not exist in the RF. `UNCONFIRMED`. The
+conclusion of the section is built so as not to depend on the answer: the wrapper
+is made **swappable**, and the profile is declared by the node, not by the project
+for everyone at once.
 
-**Честный потолок.** Самодельная обфускация — известный способ обмануть себя:
-её ловят не по энтропии, а по размерам пакетов, таймингам и по реакции сервера
-на активные пробы. Реалистичная цель — «не классифицируемся тривиально», а не
-«неотличимы от легитимного трафика». Второе требует постоянной операционной
-гонки, которая не является компетенцией проекта, и обещать его мы не будем.
+**The honest ceiling.** Home-made obfuscation is a known way to fool yourself:
+it is caught not by entropy but by packet sizes, timings, and the server's
+reaction to active probes. A realistic goal is "we are not trivially classified",
+not "indistinguishable from legitimate traffic". The second requires a permanent
+operational race, which is not a competence of the project, and we will not
+promise it.
 
-### Плечо 3 — распространение приложения
+### Arm 3 — app distribution
 
-Плечо обязательное, а не опциональное: сеть, до которой нельзя дойти, ничем не
-лучше заблокированной. Приложение должно доезжать до пользователя и тогда,
-когда магазин или сайт перекрыт.
+This arm is mandatory, not optional: a network that cannot be reached is no
+better than a blocked one. The app must reach the user even when the store or the
+site is cut off.
 
-**Как есть сегодня: канала распространения нет ни одного.** Это состояние, а не
-план — репозиторий не опубликован, сборок нет, и сайт говорит об этом прямым
-текстом («Скачать APK — после v1.0», `site/index.html:700`). `ROADMAP.md` §v1.0
-описывает публикацию как git remote + CI + SPDX-заголовки + первый тег;
-**канала доставки в вехе не названо**. Это открытое место модели, и здесь оно
-названо раньше, чем закрыто.
+**How it is today: there is not a single distribution channel.** This is a state,
+not a plan: the repository is not published, there are no builds, and the site
+says so in plain text ("Download APK — after v1.0", `site/index.html:700`).
+`ROADMAP.md` §v1.0 describes publication as git remote + CI + SPDX headers + the
+first tag; **no delivery channel is named in the milestone**. This is an open
+gap in the model, and here it is named before it is closed.
 
-**Что уже есть в дереве и работает на это плечо:**
+**What is already in the tree and works for this arm:**
 
-- **Подпись релиза** — `signingConfigs` в `android/app/build.gradle.kts:147`,
-  release-вариант подписывается своим ключом (`:181`). Вне магазина подпись —
-  единственное, чем APK отличается от подделки, поэтому она предпосылка любого
-  зеркала, а не деталь сборки.
-- **Идентификация сборки** — `BuildConfig.GIT_SHA`
-  (`android/app/build.gradle.kts:137`) виден на экране «О приложении».
-  Пользователь, взявший APK со стороннего зеркала, может назвать точный
-  коммит, из которого тот собран.
-- **Раздача обновлений через саму mesh** — уже записана как следствие
-  content-addressed storage (`docs/killer-features-decisions.md`,
-  `KF-FILE-FUNDAMENT`: «распространение апдейтов приложения без интернета,
-  критично при шатдаунах, когда Google Play недоступен»). Это единственный
-  канал в проекте, который цензору нечем перекрыть централизованно, — и он
-  **не построен**.
+- **Release signing** — `signingConfigs` in `android/app/build.gradle.kts:147`,
+  the release variant is signed with our own key (`:181`). Outside a store, the
+  signature is the only thing that distinguishes an APK from a forgery, so it is
+  a precondition of any mirror, not a build detail.
+- **Build identification** — `BuildConfig.GIT_SHA`
+  (`android/app/build.gradle.kts:137`) is visible on the "About" screen.
+  A user who took an APK from a third-party mirror can name the exact commit it
+  was built from.
+- **Update distribution through the mesh itself** — already recorded as a
+  consequence of content-addressed storage (`docs/killer-features-decisions.md`,
+  `KF-FILE-FUNDAMENT`: "distribution of app updates without the internet,
+  critical during shutdowns, when Google Play is unavailable"). This is the only
+  channel in the project that the censor has no way to block centrally, and it is
+  **not built**.
 
-**Чего нет и что придётся решать явно** (`UNCONFIRMED` — ни одно из решений не
-принято):
+**What is missing and will have to be decided explicitly** (`UNCONFIRMED` — none
+of the decisions has been made):
 
-- зеркала и способ узнать про них тогда, когда основной сайт уже заблокирован;
-- воспроизводимая сборка, без которой стороннее зеркало приходится принимать на
-  веру: подпись доказывает «собрано тем же ключом», но не «собрано из этого
-  исходника»;
-- F-Droid и его репозиторий как канал — лицензия этому больше не мешает
-  (Apache-2.0, DFSG-compliant; см. §6, пункт 4), но канал от этого не
-  появляется сам;
-- публикация отпечатка ключа подписи так, чтобы его можно было проверить **не**
-  через тот же заблокированный сайт.
+- mirrors, and a way to learn about them when the main site is already blocked;
+- a reproducible build, without which a third-party mirror has to be taken on
+  faith: the signature proves "built with the same key", but not "built from this
+  source";
+- F-Droid and its repository as a channel — the license no longer gets in the way
+  (Apache-2.0, DFSG-compliant; see §6, item 4), but the channel does not appear
+  by itself because of that;
+- publishing the signing-key fingerprint so that it can be verified **not**
+  through the same blocked site.
 
-### Что цензор получает даром — названо, чтобы не создавать иллюзий
+### What the censor gets for free — named so as not to create illusions
 
-- **Первый байт TCP-соединения сегодня одинаков у всей сети** — до появления
-  профиля обёртки блокировка по сигнатуре стоит цензору один байт.
-- **Сам факт использования Min виден тому, кто рядом по BLE** (раздел выше):
-  service-UUID — признак приложения, и шифрование полезной нагрузки его не
-  прячет.
-- **Узел круга видит IP тех, кто к нему подключился.** Это свойство схемы
-  «свой узел у круга» и прямого TCP-соединения, а не дефект; анонимности от
-  собственного узла модель не обещает.
-- **Наличие связи наблюдаемо, даже когда содержимое — нет.** Ни одно из трёх
-  плеч не обещает скрыть от стоящего на канале сам факт соединения; они
-  обещают только, что по этому факту трудно опознать, **какой именно** это
-  протокол и **кому** принадлежит адрес.
+- **The first byte of a TCP connection is the same across the whole network
+  today** — until the wrapper profile appears, blocking by signature costs the
+  censor one byte.
+- **The very fact of using Min is visible to anyone nearby over BLE** (section
+  above): the service UUID is a sign of the app, and payload encryption does not
+  hide it.
+- **A circle's node sees the IPs of those who connected to it.** This is a
+  property of the "own node per circle" scheme and of a direct TCP connection,
+  not a defect; the model does not promise anonymity from one's own node.
+- **The presence of a connection is observable even when the content is not.**
+  None of the three arms promises to hide from whoever stands on the channel the
+  very fact of a connection; they promise only that this fact makes it hard to
+  identify **which** protocol it is and **whom** the address belongs to.
 
 ---
 
 ## TL;DR
 
-**Семь слоёв, реализуемых параллельно**, защищают от случайного использования сети в военных и harm-related целях:
+**Seven layers, implemented in parallel**, protect against accidental use of the network for military and harm-related purposes:
 
-1. **IFAC** — криптографическая изоляция сети (штатно, нулевой код)
-2. **Transport off** — пользователи не релеи по умолчанию (UX)
-3. **Opt-in bridge** — мост в mainline только сознательно (UX)
-4. **Featureset prohibitions** — никаких MAVLink/ATAK/tactical интеграций (документация)
-5. ~~**Лицензия** — anti-harm/AI/military/intelligence clauses~~ — **отменено**, проект под Apache-2.0 (Слой 5)
-6. **Brand separation** — отделение от Beechat по всем фронтам (документация + маркетинг)
-7. **Code independence** — достигнута, стек свой с самого начала (Слой 7)
+1. **IFAC** — cryptographic isolation of the network (standard, zero code)
+2. **Transport off** — users are not relays by default (UX)
+3. **Opt-in bridge** — the bridge to mainline only by conscious choice (UX)
+4. **Featureset prohibitions** — no MAVLink/ATAK/tactical integrations (documentation)
+5. ~~**License** — anti-harm/AI/military/intelligence clauses~~ — **cancelled**, the project is under Apache-2.0 (Layer 5)
+6. **Brand separation** — separation from Beechat on all fronts (documentation + marketing)
+7. **Code independence** — achieved, the stack has been our own from the start (Layer 7)
 
-**Что мы НЕ делаем:** не форкаем wire-формат (IFAC уже даёт изоляцию), не вводим KYC, не строим blacklist'ы.
+**What we do NOT do:** we do not fork the wire format (IFAC already gives isolation), we do not introduce KYC, we do not build blacklists.
 
-**BLE-плечо** (см. раздел выше) слои 1–4 и 6 не ослабляет, но добавляет к модели
-физическую локальность: присутствие устройства наблюдаемо тем, кто рядом, а
-канальный уровень BLE у нас пока не защищён (аутентификация пира при этом с
-2026-09-01 **двусторонняя**). Это режим для встречи вживую и работы без сети, а
-не режим для скрытности.
+**The BLE arm** (see the section above) does not weaken layers 1–4 and 6, but adds
+physical locality to the model: the presence of a device is observable to those
+nearby, and the BLE link layer is not yet protected in our stack (peer
+authentication has been **mutual** since 2026-09-01, though). It is a mode for
+meeting in person and working without a network, not a mode for stealth.
 
-**Цензор — вторая ось модели, а не восьмой слой** (см. раздел выше). Семь слоёв
-защищают от того, кто хочет сеть использовать; цензор хочет не дать ею
-пользоваться, и против него они не работают. Три плеча: блокировка известных
-адресов (порог 16 КБ на зарубежный IP, residual censorship 420 с — реконнект
-обязан ждать дольше), отпечаток протокола (сегодня — константа `0x7E` первым
-байтом, одинаковая у всей сети; лечение — сменная обёртка с параметрами на
-узел, не готовый обфускатор и не TLS-камуфляж) и распространение приложения
-(канала нет ни одного, и это открытое место, названное вслух).
-
-**Целевая аудитория защиты — мирные пользователи в РФ, которым важно не быть невольной частью кинетических операций.** Не безграничная защита от любых угроз — а адекватная защита от конкретного класса рисков.
+**The censor is the second axis of the model, not an eighth layer** (see the
+section above). The seven layers protect against someone who wants to use the
+network; the censor wants to prevent it from being used, and against the censor
+they do not work. Three arms: blocking of known addresses (16 KB threshold for a
+foreign IP, residual censorship of 420 s — reconnect must wait longer),
+protocol fingerprint (today the constant `0x7E` as the first byte, the same
+across the whole network; the cure is a swappable wrapper with per-node
+parameters, not a ready-made obfuscator and not TLS camouflage) and app
+distribution (there is not a single channel, and this is an open gap, named out
+loud).
