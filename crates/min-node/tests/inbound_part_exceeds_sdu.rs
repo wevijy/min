@@ -79,8 +79,8 @@ fn run_scene(feed: usize) -> (usize, usize, u64) {
     let out = state.route(RESOURCE_ADV_CONTEXT, &adv.pack(0), 0.0);
     assert_eq!(
         out.accepted, 1,
-        "справка об исполнении: приёмник заведён — иначе рука мерила бы \
-         отказ на объявлении, а не длину part'а"
+        "proof of execution: the receiver is set up — otherwise the arm would measure \
+         a refusal at the announce, not the length of the part"
     );
     let declared = state.incoming_declared_bytes();
 
@@ -122,11 +122,11 @@ fn a_part_longer_than_the_sdu_never_reaches_a_slot() {
     assert_eq!(
         refused,
         (PARTS - 1) as u64,
-        "каждый негабаритный part обязан быть отвергнут ИМЕННО потолком длины"
+        "every oversize part must be rejected BY the length ceiling"
     );
     assert_eq!(
         peak, 0,
-        "part длиннее SDU не имеет права занять слот — занято {peak}"
+        "a part longer than the SDU must not take a slot — occupied {peak}"
     );
 }
 
@@ -168,7 +168,7 @@ fn the_same_scene_with_parts_of_exactly_sdu_fills_its_slots() {
             .route(RESOURCE_ADV_CONTEXT, &adv.pack(0), 0.0)
             .accepted,
         1,
-        "справка об исполнении: приёмник заведён"
+        "proof of execution: the receiver is set up"
     );
     let mut peak = 0usize;
     for i in 0..PARTS - 1 {
@@ -179,7 +179,7 @@ fn the_same_scene_with_parts_of_exactly_sdu_fills_its_slots() {
     println!("MEASURE контрфакт: part ровно SDU={SDU} B ⇒ пик слотов={peak}");
     assert!(
         peak > 0,
-        "сцена обязана работать при легальной длине — иначе предыдущая рука \
-         мерила сломанный стенд, а не длину part'а"
+        "the scene must work at a legal length — otherwise the previous arm \
+         measured a broken stand, not the length of the part"
     );
 }

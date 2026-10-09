@@ -265,7 +265,7 @@ async fn remove_member_3node_loopback() {
     })
     .await;
     assert_eq!(alice_removed.0, bob_dest);
-    assert_eq!(alice_removed.1, 3, "Alice epoch 2→3 после remove Bob");
+    assert_eq!(alice_removed.1, 3, "Alice epoch 2→3 after remove Bob");
 
     // 4b. Carol applied the Commit (Bob removed from her TreeKEM); epoch=3.
     wait_for(&mut evc_rx, E2E_STAGE_TIMEOUT, |ev| match ev {

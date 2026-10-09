@@ -115,11 +115,14 @@ async fn refusing_to_remove_a_stranger_reaches_the_ui_instead_of_the_log() {
         })
         .await;
 
-    assert_eq!(failed_gid, group_id, "отказ пришёл про другую группу");
-    assert_eq!(failed_member, stranger, "отказ пришёл про другого члена");
+    assert_eq!(failed_gid, group_id, "the refusal concerned another group");
+    assert_eq!(
+        failed_member, stranger,
+        "the refusal concerned another member"
+    );
     assert!(
         !reason.is_empty(),
-        "причина пустая — UI нечего показать, а именно молчание мы и чиним"
+        "the reason is empty — the UI has nothing to show, and silence is exactly what we are fixing"
     );
 
     cancel.cancel();

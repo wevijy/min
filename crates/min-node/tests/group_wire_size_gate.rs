@@ -100,7 +100,7 @@ fn real_length_text() -> Vec<u8> {
         .to_vec();
     assert!(
         s.len() > 250,
-        "текст сцены должен быть реальной длины, а не «hello mesh»: {} Б",
+        "the scene text must have a real length, not 'hello mesh': {} B",
         s.len()
     );
     s
@@ -183,7 +183,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
                     destination_hash, ..
                 }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("alice events закрыты до bob-announce"),
+                None => panic!("alice events closed before bob-announce"),
             }
         }
     })
@@ -196,12 +196,12 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
                     destination_hash, ..
                 }) if destination_hash == alice_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("bob events закрыты до alice-announce"),
+                None => panic!("bob events closed before alice-announce"),
             }
         }
     })
     .await
-    .expect("bob узнаёт alice");
+    .expect("bob learns alice");
 
     // 2. Group of Alice + Bob.
     cmd_tx
@@ -216,7 +216,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
             match eva_rx.recv().await {
                 Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
                 Some(_) => continue,
-                None => panic!("alice events закрыты до GroupCreated"),
+                None => panic!("alice events closed before GroupCreated"),
             }
         }
     })
@@ -227,7 +227,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
             match evb_rx.recv().await {
                 Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
                 Some(_) => continue,
-                None => panic!("bob events закрыты до GroupCreated"),
+                None => panic!("bob events closed before GroupCreated"),
             }
         }
     })
@@ -250,7 +250,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
             match evb_rx.recv().await {
                 Some(NodeEvent::GroupMessageReceived { plaintext, .. }) => break plaintext,
                 Some(_) => continue,
-                None => panic!("bob events закрыты до GroupMessageReceived"),
+                None => panic!("bob events closed before GroupMessageReceived"),
             }
         }
     })
@@ -269,18 +269,18 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
     let text = logs.text();
     assert!(
         text.contains("групповая мета нарезана"),
-        "сообщение на {} Б обязано было уехать нарезкой; лог:\n{}",
+        "the message of {} B was required to go out split; log:\n{}",
         plaintext.len(),
         text
     );
     assert!(
         !text.contains("GROUP-WIRE-NO-SIZE-GATE"),
-        "негабаритный opportunistic-пакет всё ещё уходит целым; лог:\n{}",
+        "the oversize opportunistic packet still goes out whole; log:\n{}",
         text
     );
     assert!(
         !text.contains("нарезка НЕ СОБЕРЁТСЯ"),
-        "часть фрагментов не ушла — сообщение доехало бы только случайно; лог:\n{}",
+        "some fragments did not go out — the message would arrive only by chance; log:\n{}",
         text
     );
 
@@ -302,7 +302,7 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
                     break status
                 }
                 Some(_) => continue,
-                None => panic!("alice events закрыты до SendReceipt"),
+                None => panic!("alice events closed before SendReceipt"),
             }
         }
     })
@@ -312,12 +312,12 @@ async fn group_message_at_real_length_is_segmented_and_over_cap_fails() {
         min_node::SendStatus::Failed { ref reason } => {
             assert!(
                 reason.contains("too large"),
-                "reason должен называть причину: {reason}"
+                "reason must name the cause: {reason}"
             );
         }
         other => panic!(
-            "сообщение за cap'ом min:mls_app_msg вырезается молча, \
-             а отправитель получил {other:?} вместо Failed"
+            "a min:mls_app_msg beyond the cap is cut silently, \
+             and the sender got {other:?} instead of Failed"
         ),
     }
 
@@ -346,13 +346,13 @@ fn short_group_text_size_on_the_wire() {
     let dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     assert!(
         bob.public().is_pq_bound(),
-        "сцена подразумевает адресуемого пира — иначе продакшн придержал бы отправку"
+        "the scene assumes an addressable peer — otherwise production would hold the send"
     );
 
     let wire_len = |text: &[u8], reg: &mut GroupRegistry| -> usize {
         let ct = reg
             .session_mut(&gid)
-            .expect("сессия")
+            .expect("session")
             .encrypt(&min_node::group_app::frame_live(1_700_000_000_000, text))
             .expect("encrypt");
         let signed = min_lxmf::build_mls_app_msg(&alice, dest.hash, 1_700_000_000.0, &gid, &ct);
@@ -366,9 +366,9 @@ fn short_group_text_size_on_the_wire() {
     assert_eq!(
         wire_len(b"hello mesh", &mut reg),
         439,
-        "«hello mesh» на проводе — 439 Б: 422 Б до TASK-170, плюс 9 Б \
-         заголовка живого сообщения (`GROUP_APP_VER` ‖ `msg_ts_ms`), плюс 8 Б \
-         подсказки пары в конверте v3"
+        "'hello mesh' on the wire — 439 B: 422 B before TASK-170, plus 9 B \
+         of the live message header (`GROUP_APP_VER` ‖ `msg_ts_ms`), plus 8 B \
+         of the pair hint in the v3 envelope"
     );
 
     // The ceiling is found by search, not by division: the outer cipher pads up to a
@@ -385,8 +385,8 @@ fn short_group_text_size_on_the_wire() {
     }
     assert_eq!(
         largest_fitting, 46,
-        "потолок текста в одном пакете съехал (бюджет {budget} Б; 54 Б до \
-         конверта v3, 63 Б до заголовка живого сообщения TASK-170)"
+        "the text ceiling in one packet has shifted (budget {budget} B; 54 B before \
+         the v3 envelope, 63 B before the live message header of TASK-170)"
     );
 }
 
@@ -465,21 +465,21 @@ fn welcome_and_commit_headroom_is_measured() {
     );
     assert!(
         (welcome_len as u64) < min_lxmf::MAX_WELCOME_BYTES,
-        "Welcome 6-членной группы {welcome_len} Б достиг cap'а {} — поле начнёт \
-         вырезаться молча",
+        "the Welcome of a 6-member group {welcome_len} B reached the cap {} — the field will \
+         start being cut silently",
         min_lxmf::MAX_WELCOME_BYTES
     );
     assert!(
         (commit_len as u64) < min_lxmf::MAX_COMMIT_BYTES,
-        "Commit 6-членной группы {commit_len} Б достиг cap'а {}",
+        "the Commit of a 6-member group {commit_len} B reached the cap {}",
         min_lxmf::MAX_COMMIT_BYTES
     );
     // Both are already over the MTU budget of one packet — that is why a warn is needed, not
     // silence: on the RNS interface with MTU 500 such a group would not assemble.
     assert!(
         welcome_len > min_packet::mtu::ENCRYPTED_MDU,
-        "Welcome {welcome_len} Б внезапно влез в ENCRYPTED_MDU {} — пересчитай \
-         посылку задачи",
+        "the Welcome {welcome_len} B suddenly fit into ENCRYPTED_MDU {} — recompute \
+         the task's premise",
         min_packet::mtu::ENCRYPTED_MDU
     );
 }

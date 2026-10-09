@@ -147,7 +147,8 @@ fn parsable_foreign_frames(frames: usize) -> (usize, Vec<Vec<u8>>) {
     let mut out = Vec::new();
     for _ in 0..frames {
         let framed = wrapped_announce(&theirs);
-        let raw = apply_inbound(None, framed).expect("без своего сегмента байты идут как есть");
+        let raw = apply_inbound(None, framed)
+            .expect("without its own segment the bytes pass through as they are");
         if try_parse_packet(&raw).is_some() {
             out.push(raw);
         }
@@ -165,7 +166,8 @@ fn own_frames_that_parse(frames: usize) -> usize {
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
         let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
-        let passed = apply_inbound(None, raw).expect("без сегмента байты идут как есть");
+        let passed =
+            apply_inbound(None, raw).expect("without a segment the bytes pass through as they are");
         if try_parse_packet(&passed).is_some() {
             parsed += 1;
         }
@@ -178,7 +180,7 @@ fn own_frames_that_parse(frames: usize) -> usize {
 fn classify(raws: &[Vec<u8>]) -> BTreeMap<&'static str, usize> {
     let mut m: BTreeMap<&'static str, usize> = BTreeMap::new();
     for raw in raws {
-        let pkt = try_parse_packet(raw).expect("байты уже разбирались");
+        let pkt = try_parse_packet(raw).expect("the bytes were already parsed");
         let key = match pkt {
             min_transport::IncomingPacket::Announce(_) => "Announce",
             min_transport::IncomingPacket::PathRequest(_) => "PathRequest",
@@ -261,14 +263,14 @@ async fn run_arm(raws: &[Vec<u8>], mode: TransportMode, hist: Histogram) -> ArmO
 
     let mut fed = 0usize;
     for raw in raws {
-        let packet = try_parse_packet(raw).expect("байты уже разбирались");
+        let packet = try_parse_packet(raw).expect("the bytes were already parsed");
         transport_tx
             .send(TransportEvent::Packet {
                 from,
                 packet: Box::new(packet),
             })
             .await
-            .expect("node_loop жив");
+            .expect("node_loop is alive");
         fed += 1;
     }
 
@@ -285,14 +287,14 @@ async fn run_arm(raws: &[Vec<u8>], mode: TransportMode, hist: Histogram) -> ArmO
             packet: Box::new(min_transport::IncomingPacket::Data(control)),
         })
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     // Marker barrier: `node_loop` processes events one at a time, so its
     // arrival means that ALL packets above are already processed.
     transport_tx
         .send(TransportEvent::PeerConnected(from))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     let barrier = tokio::time::timeout(Duration::from_secs(60), async {
         while let Some(ev) = events_rx.recv().await {
@@ -305,8 +307,8 @@ async fn run_arm(raws: &[Vec<u8>], mode: TransportMode, hist: Histogram) -> ArmO
     .await;
     assert!(
         matches!(barrier, Ok(true)),
-        "маркер-барьер не дошёл ({barrier:?}): узел НЕ дообработал {fed} пакетов, \
-         и нули в гистограмме читать нельзя"
+        "the barrier marker did not arrive ({barrier:?}): the node did NOT finish processing {fed} packets, \
+         and the zeros in the histogram cannot be read"
     );
 
     cancel.cancel();
@@ -347,7 +349,7 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
     let subscriber = tracing_subscriber::registry()
         .with(MessageCollector(Arc::clone(&hist)))
         .with(tracing_subscriber::filter::LevelFilter::TRACE);
-    tracing::subscriber::set_global_default(subscriber).expect("один сборщик на бинарь");
+    tracing::subscriber::set_global_default(subscriber).expect("one collector per binary");
 
     let (fed_frames, raws) = parsable_foreign_frames(FRAMES);
     println!("== сцена ==");
@@ -364,8 +366,8 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
     println!("контроль (свои кадры)    : {control} из 64 разобралось");
     assert_eq!(
         control, 64,
-        "ПРИБОР СЛОМАН: свои же кадры не разбираются ({control} из 64) — \
-         ноль на чужих кадрах ничего не значит"
+        "INSTRUMENT BROKEN: our own frames do not parse ({control} of 64) — \
+         zero on foreign frames means nothing"
     );
 
     // The Off/On arms exist so that on a REGRESSION the report names the branch —
@@ -409,8 +411,8 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
 
     assert!(
         raws.is_empty(),
-        "чужие кадры снова доходят до разбора ({} из {fed_frames}) — это регресс: \
-         ветка маркера опять обходит гейт чужого сегмента",
+        "foreign frames reach parsing again ({} of {fed_frames}) — this is a regression: \
+         the marker branch bypasses the foreign-segment gate again",
         raws.len()
     );
 }

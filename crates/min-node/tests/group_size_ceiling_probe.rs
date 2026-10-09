@@ -141,7 +141,7 @@ fn ceiling_for(walk: &[usize], cap: u64) -> (usize, usize, usize) {
         .expect("some size fits the cap");
     assert!(
         last + 1 < walk.len(),
-        "прогон не дошёл до потолка {cap} — число было бы «не видно», а не «нет»"
+        "the run did not reach the ceiling {cap} — the number would be 'not visible', not 'none'"
     );
     (last + 2, walk[last], walk[last + 1])
 }
@@ -185,25 +185,25 @@ fn probe_welcome_cap_group_size() {
     assert_eq!(
         (n_single, at_single, over_single),
         (35, 8168, 8377),
-        "прежний потолок (cap одиночного пакета)",
+        "the old ceiling (single-packet cap)",
     );
     assert_eq!(
         (n_w, at_w, over_w),
         (621, 130_922, 131_131),
-        "потолок носимого Welcome'а",
+        "the ceiling of a portable Welcome",
     );
     assert_eq!(
         (n_c, at_c, over_c),
         (588, 49_126, 49_208),
-        "потолок носимого Commit'а",
+        "the ceiling of a portable Commit",
     );
     // The task verdict in one number: how many members the group holds today.
     // `GROUP-CEILING-STOPS-AT-THE-FRAGMENT-INDEX` (2026-09-25): the wall is held by
     // Commit, not Welcome and not the fragment index.
-    assert_eq!(n_w.min(n_c), 588, "потолок группы по носимой форме");
+    assert_eq!(n_w.min(n_c), 588, "the group ceiling by portable form");
     assert!(
         n_w.min(n_c) > n_single * 4,
-        "шаг 2 обязан поднять потолок кратно, а не на несколько членов",
+        "step 2 must raise the ceiling by a multiple, not by a few members",
     );
 }
 
@@ -247,15 +247,15 @@ fn probe_welcome_cap_group_size_with_a_heir_chain() {
     assert_eq!(
         (cost.iter().min().copied(), cost.iter().max().copied()),
         (Some(1289), Some(1291)),
-        "цена цепочки в каждом Welcome'е",
+        "the cost of the chain in every Welcome",
     );
     assert_eq!(
         (n_w, at_w, over_w),
         (615, 130_957, 131_166),
-        "потолок Welcome'а с цепочкой"
+        "the Welcome ceiling with the chain"
     );
     // With raised caps the group is held by Commit, and the chain that only Welcome
     // carries no longer moves the group cap.
-    assert_eq!(n_w.min(n_c), 588, "потолок группы с цепочкой");
-    assert_eq!(n_plain - n_w, 6, "цепочка стоит шести участников");
+    assert_eq!(n_w.min(n_c), 588, "the group ceiling with the chain");
+    assert_eq!(n_plain - n_w, 6, "the chain costs six members");
 }

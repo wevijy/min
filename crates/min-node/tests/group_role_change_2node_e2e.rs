@@ -221,6 +221,6 @@ async fn role_change_2node_loopback_bob_promoted_to_admin() {
     assert_eq!(
         bob_reg.role_of(&alice_gid, &bob_dest),
         Some(Role::Admin),
-        "S4: роль пережила wire fan-out + S3 apply + persist+restore",
+        "S4: the role survived the wire fan-out + S3 apply + persist+restore",
     );
 }

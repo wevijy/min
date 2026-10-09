@@ -235,7 +235,7 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
             initial_members: vec![alice_dest],
         })
         .await
-        .expect("CreateGroup доставлена");
+        .expect("CreateGroup delivered");
     tokio::time::sleep(HOLD_WINDOW).await;
 
     // --- Restart arm: kill Bob and bring him up on the SAME Store ---
@@ -285,8 +285,8 @@ async fn released_without_restart_outgoing() {
     let released = run_scene("no-restart", false).await;
     assert!(
         released > 0,
-        "контрольная рука: придержанное обязано выпуститься после привязки, \
-         получено opportunistic_released = {released}"
+        "control arm: the held item must be released after binding, \
+         got opportunistic_released = {released}"
     );
 }
 
@@ -297,8 +297,8 @@ async fn survives_restart_outgoing() {
     let released = run_scene("restart", true).await;
     assert!(
         released > 0,
-        "придержанная отправка не пережила рестарт узла: \
-         opportunistic_released = {released} у поднятого заново Боба"
+        "the held send did not survive a node restart: \
+         opportunistic_released = {released} on the restarted Bob"
     );
 }
 
@@ -385,7 +385,7 @@ async fn run_inbound_scene(tag: &str, restart: bool) -> Inbound {
                     ..
                 }) if source_hash == alice_dest => break (content, verified),
                 Some(_) => continue,
-                None => panic!("события Боба закрылись до доставки"),
+                None => panic!("Bob's events closed before delivery"),
             }
         }
     })
@@ -418,7 +418,7 @@ async fn delivered_without_restart_inbound() {
     assert_eq!(
         out.delivered.as_deref(),
         Some(&b"held before the restart"[..]),
-        "контроль провалился: сцена не доставляет придержанное даже без рестарта"
+        "control failed: the scene does not deliver the held item even without a restart"
     );
     assert!(out.verified);
 }
@@ -431,13 +431,13 @@ async fn survives_restart_inbound() {
     assert_eq!(
         out.delivered.as_deref(),
         Some(&b"held before the restart"[..]),
-        "придержанное входящее не пережило рестарт узла: после подъёма его \
-         никто не разобрал, хотя визитка отправителя приехала"
+        "the held inbound did not survive a node restart: after startup nobody decoded it, \
+         although the sender's card arrived"
     );
     assert!(
         out.verified,
-        "тело дошло непроверенным — это пустой пузырь после SEC-5, \
-         а не разобранное после привязки письмо"
+        "the body arrived unverified — this is an empty bubble after SEC-5, \
+         not a letter decoded after binding"
     );
 }
 
@@ -523,16 +523,16 @@ async fn restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     let refused = snap.opportunistic_restore_refused;
     assert_eq!(
         snap.opportunistic_dropped_expired, 0,
-        "очередь протухла на подъёме — значит отметки в спуле не свежие, и \
-         рука мерит срок годности, а не усечение"
+        "the queue expired at startup — so the marks in the spool are not fresh, and \
+         the arm measures the freshness check, not the truncation"
     );
     bob2.cancel.cancel();
     let _ = bob2.join.await;
 
     assert_eq!(
         refused, EXTRA as u64,
-        "потолок на подъёме обязан назвать отказ ЧИСЛОМ: без счётчика эта \
-         ветка не видна ни одному прогону"
+        "the ceiling at startup must name the refusal as a NUMBER: without the counter this \
+         branch is invisible to every run"
     );
 
     let s = Store::open(bob_db, None).unwrap();
@@ -541,22 +541,22 @@ async fn restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     assert_eq!(
         mine.len(),
         1,
-        "очередь пира исчезла из зеркала целиком — усечение выродилось в снос"
+        "the peer's queue vanished from the mirror entirely — the truncation degenerated into a wipe"
     );
     assert_eq!(
         mine[0].wires.len(),
         MAX_BLOCKED_SENDS_PER_PEER,
-        "в зеркале осталось не столько строк, сколько потолок пустил в ОЗУ"
+        "fewer rows remained in the mirror than the ceiling let into RAM"
     );
     assert_eq!(
         mine[0].wires[0],
         vec![0u8; 16],
-        "уцелеть обязано НАЧАЛО очереди: в ОЗУ ушёл префикс"
+        "the START of the queue must survive: a prefix went into RAM"
     );
     assert_eq!(
         mine[0].since_ms, base_ms,
-        "отметка свежая — значит уцелевших переписали заново, и усечённая \
-         очередь получила полный срок годности с нуля"
+        "the mark is fresh — so the survivors were rewritten, and the truncated \
+         queue received a full freshness window from scratch"
     );
 }
 
@@ -625,16 +625,16 @@ async fn inbound_restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     let refused = snap.held_inbound_restore_refused;
     assert_eq!(
         snap.held_inbound_expired, 0,
-        "очередь протухла на подъёме — значит отметки в спуле не свежие, и \
-         рука мерит срок годности, а не усечение"
+        "the queue expired at startup — so the marks in the spool are not fresh, and \
+         the arm measures the freshness check, not the truncation"
     );
     bob.cancel.cancel();
     let _ = bob.join.await;
 
     assert_eq!(
         refused, EXTRA as u64,
-        "потолок на подъёме входящих обязан назвать отказ ЧИСЛОМ: без счётчика \
-         эта ветка не видна ни одному прогону"
+        "the inbound ceiling at startup must name the refusal as a NUMBER: without the counter \
+         this branch is invisible to every run"
     );
 
     let s = Store::open(bob_db, None).unwrap();
@@ -643,23 +643,23 @@ async fn inbound_restore_trims_the_mirror_to_the_cap_and_keeps_the_marks() {
     assert_eq!(
         mine.len(),
         1,
-        "очередь отправителя исчезла из зеркала целиком — усечение выродилось \
-         в снос"
+        "the sender's queue vanished from the mirror entirely — the truncation degenerated \
+         into a wipe"
     );
     assert_eq!(
         mine[0].wires.len(),
         MAX_HELD_PER_SENDER,
-        "в зеркале осталось не столько строк, сколько потолок пустил в ОЗУ"
+        "fewer rows remained in the mirror than the ceiling let into RAM"
     );
     assert_eq!(
         mine[0].wires[0],
         vec![0u8; 16],
-        "уцелеть обязано НАЧАЛО очереди: `restore` останавливается на первой \
-         не влезшей записи именно для того, чтобы остаток был префиксом"
+        "the START of the queue must survive: `restore` stops at the first \
+         entry that does not fit, precisely so that the remainder is a prefix"
     );
     assert_eq!(
         mine[0].since_ms, base_ms,
-        "отметка свежая — значит уцелевших переписали заново, и усечённая \
-         очередь получила полный срок годности с нуля"
+        "the mark is fresh — so the survivors were rewritten, and the truncated \
+         queue received a full freshness window from scratch"
     );
 }

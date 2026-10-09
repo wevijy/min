@@ -34,7 +34,7 @@ fn kp_response_roundtrip_with_real_keypackage() {
     // Alice → Bob: kp_req (sanity check; the real semantics are in F4).
     let req_wire = build_kp_request(&alice, bob_dest, 1.0);
     let req_msg = parse(&req_wire).expect("parse kp_req");
-    assert!(req_msg.kp_request, "kp_req marker должен быть true");
+    assert!(req_msg.kp_request, "kp_req marker must be true");
     assert!(req_msg.kp_response.is_none());
     verify(&req_msg, &alice.public(), &req_wire).expect("alice sig");
 
@@ -48,8 +48,8 @@ fn kp_response_roundtrip_with_real_keypackage() {
     // the Resource fallback. Then — reconsider `MAX_KP_RESP_BYTES`.
     assert!(
         (kp_bytes.len() as u64) <= MAX_KP_RESP_BYTES,
-        "реальный KP ({} байт) превышает cap ({}) — пересмотреть cap или \
-         перевести kp_resp на Resource-over-Link",
+        "real KP ({} bytes) exceeds the cap ({}) — reconsider the cap or \
+         move kp_resp to Resource-over-Link",
         kp_bytes.len(),
         MAX_KP_RESP_BYTES,
     );
@@ -57,7 +57,7 @@ fn kp_response_roundtrip_with_real_keypackage() {
     // Bob → Alice: kp_resp with the real tls_codec bytes.
     let resp_wire = build_kp_response(&bob_min, alice_dest, 2.0, &kp_bytes);
     let resp_msg = parse(&resp_wire).expect("parse kp_resp");
-    assert!(!resp_msg.kp_request, "не должно быть request marker'а");
+    assert!(!resp_msg.kp_request, "there must be no request marker");
     let received_kp = resp_msg
         .kp_response
         .as_deref()

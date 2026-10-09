@@ -178,7 +178,7 @@ async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
     .await;
     assert!(
         !bob_first_prev,
-        "F11-S1: Bob fresh-join (первый Welcome) ⇒ previous_membership=false",
+        "F11-S1: Bob fresh-join (first Welcome) => previous_membership=false",
     );
 
     // 3. F8 S2: Bob LeaveGroup.
@@ -249,17 +249,17 @@ async fn rejoin_2node_loopback_group_id_preserved_prev_sticky() {
     let bob_row = bob_store
         .mls_group_load(&alice_gid)
         .expect("load")
-        .expect("Bob's row остался после rejoin");
+        .expect("Bob's row remained after rejoin");
 
     // group_id preservation (trivially by construction — the Welcome with the same
     // gid; but the explicit assert documents the invariant).
     // The comparison via load-key already proves it; we add an explicit length check.
     assert!(
         !bob_row.blob.is_empty(),
-        "blob непустой — rejoin перетёр tombstone"
+        "blob is non-empty — the rejoin overwrote the tombstone"
     );
     assert!(
         bob_row.previous_membership,
-        "F9 sticky: previous_membership=true PRESERVED через leave→rejoin"
+        "F9 sticky: previous_membership=true PRESERVED across leave→rejoin"
     );
 }

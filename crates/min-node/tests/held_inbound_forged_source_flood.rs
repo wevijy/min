@@ -104,8 +104,11 @@ fn one_attacker_key_reaches_the_map_with_as_many_keys_as_it_writes() {
         );
         let (key, _) = out
             .needs_bundle
-            .expect("непроверяемый отправитель обязан быть помечен к удержанию");
-        assert_eq!(key, claimed, "ключ карты — ровно то, что написал атакующий");
+            .expect("an unverifiable sender must be marked for holding");
+        assert_eq!(
+            key, claimed,
+            "the map key is exactly what the attacker wrote"
+        );
         keys.insert(key);
     }
     println!(
@@ -116,7 +119,7 @@ fn one_attacker_key_reaches_the_map_with_as_many_keys_as_it_writes() {
     assert_eq!(
         keys.len(),
         MAX_HELD_SENDERS,
-        "справка об исполнении: все ключи различны, потока хватает на всю карту"
+        "proof of execution: all keys are distinct, the flood is enough to fill the map"
     );
 }
 
@@ -141,11 +144,11 @@ fn a_flood_of_forged_sources_no_longer_starves_a_sender_whose_card_we_heard() {
     assert_eq!(
         squatted + refused,
         MAX_HELD_SENDERS,
-        "рука подала весь поток"
+        "the arm submitted the whole flood"
     );
     assert_eq!(
         squatted, MAX_HELD_UNKNOWN_SENDERS,
-        "неизвестным доступна доля карты, а не вся карта"
+        "unknown senders get a share of the map, not the whole map"
     );
 
     let honest = [0xEEu8; ADDRESS_LEN];
@@ -157,7 +160,7 @@ fn a_flood_of_forged_sources_no_longer_starves_a_sender_whose_card_we_heard() {
     assert_eq!(
         outcome,
         HoldOutcome::Held,
-        "поток подделанных source_hash не должен съедать слоты тех, чью визитку мы слышали"
+        "a flood of forged source_hash values must not eat the slots of those whose card we heard"
     );
 }
 
@@ -174,15 +177,15 @@ fn a_wholly_unknown_stranger_is_still_starved_and_that_is_the_named_limit() {
         assert_eq!(
             held.hold(squatter(i), vec![0u8; 400], now, SenderKnowledge::Unknown),
             HoldOutcome::Held,
-            "сквоттер {i} занял слот из доли неизвестных"
+            "squatter {i} took a slot from the unknown share"
         );
     }
     let stranger = [0xEEu8; ADDRESS_LEN];
     assert_eq!(
         held.hold(stranger, vec![0u8; 400], now, SenderKnowledge::Unknown),
         HoldOutcome::RefusedSenders,
-        "честный НЕЗНАКОМЕЦ под потоком по-прежнему теряет сообщение — \
-         отличить его от анонима нечем"
+        "an honest STRANGER under the flood still loses the message — \
+         there is no way to tell them apart from an anonymous sender"
     );
 }
 
@@ -216,11 +219,11 @@ fn the_byte_budget_is_split_along_the_same_line() {
     assert_eq!(
         bytes_admitted,
         held.bytes(),
-        "счётчик руки сошёлся с картой"
+        "the arm's counter matches the map"
     );
     assert!(
         held.bytes() <= MAX_HELD_UNKNOWN_BYTES,
-        "неизвестным доступна доля байтов ({} из {MAX_HELD_BYTES})",
+        "unknown senders get a share of the bytes ({} of {MAX_HELD_BYTES})",
         held.bytes()
     );
     println!(
@@ -238,7 +241,7 @@ fn the_byte_budget_is_split_along_the_same_line() {
             SenderKnowledge::PathKnown
         ),
         HoldOutcome::Held,
-        "остаток байтового бюджета принадлежит тем, чью визитку мы слышали"
+        "the rest of the byte budget belongs to those whose card we heard"
     );
 }
 

@@ -177,7 +177,7 @@ async fn run_hold_scene(tag: &str, alice_first: bool) -> SceneOutcome {
                     ..
                 }) if source_hash == alice_dest => break (content, verified),
                 Some(_) => continue,
-                None => panic!("события Боба закрылись до доставки"),
+                None => panic!("Bob's events closed before delivery"),
             }
         }
     })
@@ -209,13 +209,13 @@ async fn a_letter_held_from_a_stranger_is_delivered_once_his_card_arrives() {
     assert_eq!(
         out.delivered.as_deref(),
         Some(&b"written before you knew me"[..]),
-        "визитка отправителя приехала, а придержанное письмо так и не разобрано — \
-         у очереди придержанных нет двигателя"
+        "the sender's card arrived, but the held letter was never decoded — \
+         the held queue has no engine"
     );
     assert!(
         out.verified,
-        "тело дошло непроверенным — значит это пустой пузырь после SEC-5, \
-         а не разобранное после привязки письмо"
+        "the body arrived unverified — so this is an empty bubble after SEC-5, \
+         not a letter decoded after binding"
     );
 }
 
@@ -229,8 +229,8 @@ async fn the_same_letter_from_an_already_known_sender_arrives_without_the_driver
     assert_eq!(
         out.delivered.as_deref(),
         Some(&b"written before you knew me"[..]),
-        "контроль провалился: сцена не доставляет даже известного отправителя — \
-         вторая рука ничего не меряет"
+        "control failed: the scene does not deliver even a known sender — \
+         the second arm measures nothing"
     );
     assert!(out.verified);
 }
