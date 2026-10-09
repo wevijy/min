@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Помощник для reverse-direction interop-теста.
+"""Helper for the reverse-direction interop test.
 
-Запускает мини-Reticulum stack как **клиент** (TCPClientInterface к нашему
-тестовому rnsd), создаёт SINGLE destination, делает announce. rnsd с
-`enable_transport = yes` ретранслирует этот announce на все подключённые
-интерфейсы — включая наш `min listen`.
+Starts a mini Reticulum stack as a **client** (TCPClientInterface to our
+test rnsd), creates a SINGLE destination and makes an announce. rnsd with
+`enable_transport = yes` relays this announce to all connected
+interfaces — including our `min listen`.
 
-Использование:
+Usage:
     PYTHON_RNS_VENV/bin/python rns_announce_helper.py \\
         --rnsd 127.0.0.1:4242 --app min --aspect chat --app-data hello
 """
@@ -64,7 +64,7 @@ def main() -> int:
     print(f"client config: {cfg_dir}", file=sys.stderr)
 
     reticulum = RNS.Reticulum(configdir=cfg_dir, loglevel=4)
-    time.sleep(1.5)  # дать клиенту время подключиться к rnsd
+    time.sleep(1.5)  # give the client time to connect to rnsd
 
     identity = RNS.Identity()
     destination = RNS.Destination(

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Сверка announce-bytes из Rust min-packet с reference python-rns.
+"""Check announce bytes from Rust min-packet against reference python-rns.
 
-Принимает на stdin вывод `cargo run -p min-packet --example dump_announce` (KEY=VALUE).
-По тем же seeds и параметрам воссоздаёт announce_bytes через RNS primitives
-и сравнивает байт-в-байт.
+Takes on stdin the output of `cargo run -p min-packet --example dump_announce` (KEY=VALUE).
+Using the same seeds and parameters, it recreates announce_bytes via RNS primitives
+and compares byte-for-byte.
 
-Layout полного announce-пакета без ratchet (HEADER_1, BROADCAST, SINGLE, ANNOUNCE):
+Layout of the full announce packet without ratchet (HEADER_1, BROADCAST, SINGLE, ANNOUNCE):
     flags(1=0x01) + hops(1=0x00) + dest_hash(16) + context(1=0x00) +
     pub_key(64) + name_hash(10) + random_hash(10) + signature(64) + app_data(N)
 
-Запуск:
+Run:
     PYTHON_RNS_VENV/bin/python verify_announce.py < dump.txt
 """
 
@@ -64,7 +64,7 @@ def main() -> int:
 
     pub_key = identity.get_public_key()  # X25519 pub (32) || Ed25519 pub (32)
 
-    # 2. name_hash и destination_hash через RNS.Destination.hash (static).
+    # 2. name_hash and destination_hash via RNS.Destination.hash (static).
     rns_destination_hash = RNS.Destination.hash(identity, app, *aspects)
     name = expand_name(app, aspects)
     name_hash = RNS.Identity.full_hash(name.encode("utf-8"))[: RNS.Identity.NAME_HASH_LENGTH // 8]
@@ -77,14 +77,14 @@ def main() -> int:
         )
         return 1
 
-    # 3. signed_data = dest_hash + pub_key + name_hash + random_hash + app_data (без ratchet).
+    # 3. signed_data = dest_hash + pub_key + name_hash + random_hash + app_data (without ratchet).
     signed_data = rns_destination_hash + pub_key + name_hash + random_hash + app_data
     signature = identity.sign(signed_data)
     if len(signature) != RNS.Identity.SIGLENGTH // 8:
         print(f"FAIL: signature length {len(signature)} != {RNS.Identity.SIGLENGTH // 8}", file=sys.stderr)
         return 2
 
-    # 4. Сборка полного пакета.
+    # 4. Assemble the full packet.
     flags = 0x01  # HEADER_1, BROADCAST, SINGLE, ANNOUNCE, no ratchet
     hops = 0x00
     context = 0x00  # NONE
@@ -96,7 +96,7 @@ def main() -> int:
     print(f"announce rns : {rns_announce_bytes.hex()}")
 
     if rust_announce_bytes != rns_announce_bytes:
-        # Найти первое расхождение.
+        # Find the first mismatch.
         for i, (a, b) in enumerate(zip(rust_announce_bytes, rns_announce_bytes)):
             if a != b:
                 print(f"first diff at byte {i}: rust=0x{a:02x} rns=0x{b:02x}", file=sys.stderr)
@@ -104,7 +104,7 @@ def main() -> int:
         print("FAIL: announce bytes mismatch", file=sys.stderr)
         return 1
 
-    # 5. Контроль: проверим что подпись валидна через RNS.Identity.validate (cross-check).
+    # 5. Control: check that the signature is valid via RNS.Identity.validate (cross-check).
     if not identity.validate(signature, signed_data):
         print("FAIL: RNS.Identity.validate отверг нашу подпись", file=sys.stderr)
         return 1

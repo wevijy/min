@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Interop тест Data-пакета: Rust строит DataPacket с зашифрованным envelope,
-Python через RNS.Identity.decrypt извлекает plaintext.
+"""Interop test of the Data packet: Rust builds a DataPacket with an encrypted envelope,
+Python extracts the plaintext via RNS.Identity.decrypt.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def main() -> int:
 
         # Sanity: flags byte = 0x00 (HEADER_1 DATA SINGLE BROADCAST no-ratchet).
         assert wire[0] == 0x00, f"unexpected flags 0x{wire[0]:02x}"
-        # dest_hash совпадает с расчётом RNS.
+        # dest_hash matches the RNS computation.
         recipient = RNS.Identity(create_keys=False)
         recipient.load_private_key(recipient_prv)
         expected_dest = RNS.Destination.hash(recipient, app, *aspects)
@@ -54,7 +54,7 @@ def main() -> int:
             f"dest mismatch: rust={rust_dest.hex()} rns={expected_dest.hex()}"
         )
 
-        # Token = wire[HEADER1_OVERHEAD:] — расшифровываем как RNS recipient.
+        # Token = wire[HEADER1_OVERHEAD:] — decrypt it as the RNS recipient.
         token = wire[HEADER1_OVERHEAD:]
         decrypted = recipient.decrypt(token)
         if decrypted != plaintext:
