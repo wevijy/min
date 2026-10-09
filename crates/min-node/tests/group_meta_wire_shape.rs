@@ -307,7 +307,7 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
         let seen = hunt(&wire, addressee);
         assert!(
             seen.is_empty(),
-            "залп, класс {class}: релей без ключей вычитал из провода {seen:?}"
+            "burst, class {class}: the keyless relay read {seen:?} off the wire"
         );
     }
     for (class, wire) in handshake_wires(&inv) {
@@ -319,7 +319,7 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
         let seen = hunt(&wire, addressee);
         assert!(
             seen.is_empty(),
-            "рукопожатие, класс {class}: релей без ключей вычитал из провода {seen:?}"
+            "handshake, class {class}: the keyless relay read {seen:?} off the wire"
         );
     }
 
@@ -343,8 +343,8 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
     ] {
         assert!(
             plain.windows(needle.len()).any(|w| w == needle.as_slice()),
-            "контроль поиска провалился: «{what}» не найден даже в открытом \
-             LXMF — значит пустые списки выше ничего не доказывают"
+            "search control failed: «{what}» not found even in the open \
+             LXMF — so the empty lists above prove nothing"
         );
     }
 }
@@ -377,8 +377,8 @@ fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
         println!("{class:>16}: {:>5} байт", wire.len());
         assert!(
             !band.contains(&wire.len()),
-            "{class} ({} Б) вдруг попал в opportunistic-полосу — если это правда, \
-             GROUP-META-SIZE-CLASS-VISIBLE пора закрывать",
+            "{class} ({} B) suddenly landed in the opportunistic lane — if true, \
+             GROUP-META-SIZE-CLASS-VISIBLE should be closed",
             wire.len()
         );
     }
@@ -388,13 +388,13 @@ fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
         hs.iter()
             .find(|(c, _)| *c == name)
             .map(|(_, w)| w.len())
-            .expect("класс построен")
+            .expect("class built")
     };
     let (kp_req_len, kp_resp_len) = (len_of("kp_req"), len_of("kp_resp"));
     println!("{:>16}: {kp_resp_len:>5} байт", "kp_resp");
     assert!(
         !band.contains(&kp_resp_len),
-        "kp_resp ({kp_resp_len} Б) внутри opportunistic-полосы — замер устарел"
+        "kp_resp ({kp_resp_len} B) is inside the opportunistic lane — the measurement is stale"
     );
 
     // The control arm of the band: `kp_req` DOES fall into it. Without this, "everything outside
@@ -405,8 +405,8 @@ fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
     );
     assert!(
         band.contains(&kp_req_len),
-        "контроль полосы провалился: даже kp_req ({kp_req_len} Б) вне \
-         {lo}..={hi} — полоса измерена неверно"
+        "lane control failed: even kp_req ({kp_req_len} B) is outside \
+         {lo}..={hi} — the lane was measured incorrectly"
     );
 }
 
@@ -450,12 +450,12 @@ fn the_burst_no_longer_sorts_its_recipients() {
     assert_eq!(
         legacy_sizes.len(),
         3,
-        "контрфакт «до» должен давать три разные длины, получено {legacy_sizes:?} —          сцена выродилась, и сравнивать не с чем"
+        "the 'before' control must give three different lengths, got {legacy_sizes:?} — the scene degenerated, and there is nothing to compare with"
     );
     assert_eq!(
         legacy_counts,
         BTreeSet::from([1, 2]),
-        "контрфакт «до» должен делить получателей 1 против 2, получено {legacy_counts:?}"
+        "the 'before' control must split recipients 1 vs 2, got {legacy_counts:?}"
     );
 
     let wires = burst_wires(&inv);
@@ -473,19 +473,19 @@ fn the_burst_no_longer_sorts_its_recipients() {
     assert_eq!(
         sizes.len(),
         1,
-        "длины пакетов залпа снова различаются ({sizes:?}) — релей опять читает          роль адресата по одному размеру"
+        "the burst packet lengths differ again ({sizes:?}) — the relay reads the recipient's role from a single size again"
     );
 
     let counts: BTreeSet<usize> = per_recipient.values().map(|v| v.len()).collect();
     assert_eq!(
         counts,
         BTreeSet::from([1]),
-        "число пакетов на адресата: {counts:?}. Каждый получатель залпа обязан          получить РОВНО один пакет — иначе счёт снова выдаёт новичка"
+        "packets per recipient: {counts:?}. Each burst recipient must receive EXACTLY one packet — otherwise the count again reveals the newcomer"
     );
     assert_eq!(
         per_recipient.len(),
         2,
-        "получателей залпа должно быть двое (новичок + старый член), получено {}",
+        "there must be two burst recipients (newcomer + old member), got {}",
         per_recipient.len()
     );
 
@@ -596,7 +596,7 @@ fn the_price_of_equalising_the_burst_is_measured() {
     for (members, _, dp) in &deltas {
         assert!(
             *dp < 0,
-            "группа {members}: пакетов должно стать МЕНЬШЕ, дельта {dp}"
+            "group {members}: the packet count must become SMALLER, delta {dp}"
         );
     }
     // More bytes — exactly the Commit sent to the newcomer. The cost is named by a number,
@@ -605,8 +605,8 @@ fn the_price_of_equalising_the_burst_is_measured() {
     for (members, db, _) in &deltas {
         assert!(
             (0..=1500).contains(db),
-            "группа {members}: дельта эфира {db} Б вне ожидаемого 0..=1500 — \
-             пересними цену"
+            "group {members}: air delta {db} B outside the expected 0..=1500 — \
+             re-measure the cost"
         );
     }
 }
@@ -686,8 +686,8 @@ fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
     assert_eq!(
         wire_class(&short),
         wire_class(&long),
-        "контроль провалился: класс 1-1 меняется с длиной — тогда это не класс, \
-         а размер под другим именем"
+        "control failed: the 1-1 class changes with length — then it is not a class, \
+         but a size under another name"
     );
     assert_eq!(
         wire_class(&short),
@@ -695,7 +695,7 @@ fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
             min_packet::PacketDestinationType::Link,
             min_packet::CONTEXT_RATCHET
         ),
-        "тело 1-1 обязано ехать Link-пакетом с CONTEXT_RATCHET"
+        "the 1-1 body must travel as a Link packet with CONTEXT_RATCHET"
     );
 
     for (class, _, wire) in burst_wires(&inv) {
@@ -707,13 +707,13 @@ fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
                 min_packet::PacketDestinationType::Single,
                 min_packet::CONTEXT_NONE
             ),
-            "{class}: групповая мета едет SINGLE/CONTEXT_NONE"
+            "{class}: group meta travels as SINGLE/CONTEXT_NONE"
         );
         assert_ne!(
             got,
             wire_class(&short),
-            "{class}: класс совпал с 1-1 — если это правда, признак из байта [0] \
-             закрыт и запись пора переписывать"
+            "{class}: the class matches 1-1 — if true, the marker from byte [0] \
+             is closed and the note must be rewritten"
         );
     }
 
@@ -723,7 +723,7 @@ fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
         assert_eq!(
             wire_class(&wire).0,
             min_packet::PacketDestinationType::Single,
-            "{class}: рукопожатие тоже SINGLE"
+            "{class}: the handshake is also SINGLE"
         );
     }
 }
@@ -744,12 +744,12 @@ fn padding_cannot_move_group_meta_into_the_conversation_class() {
     let inv = real_invite();
 
     let band = one_to_one_secure_band(&inv.alice, &inv.bob);
-    let lo = *band.iter().next().expect("полоса непуста");
-    let hi = *band.iter().next_back().expect("полоса непуста");
+    let lo = *band.iter().next().expect("the lane is not empty");
+    let hi = *band.iter().next_back().expect("the lane is not empty");
     println!("полоса обычного 1-1 одним Link-пакетом: {lo}..={hi} байт");
     assert!(
         hi <= min_packet::mtu::ORIGINATOR_WIRE_MAX,
-        "потолок полосы = ORIGINATOR_WIRE_MAX"
+        "the lane ceiling = ORIGINATOR_WIRE_MAX"
     );
 
     let sdu = min_resource::consts::SDU;
@@ -763,12 +763,12 @@ fn padding_cannot_move_group_meta_into_the_conversation_class() {
         );
         assert!(
             shrink > 0,
-            "{class} вдруг влез в полосу переписки — тогда посылку надо переписывать"
+            "{class} suddenly fit into the chat lane — then the probe must be rewritten"
         );
         // Padding increases the length: any result of it is all the more outside the band.
         assert!(
             wire.len() + 1 > hi,
-            "{class}: набитый пакет обязан остаться вне полосы"
+            "{class}: a full packet must stay outside the lane"
         );
     }
 
@@ -776,7 +776,7 @@ fn padding_cannot_move_group_meta_into_the_conversation_class() {
     // stays within the budget of one packet, otherwise "slicing" would solve nothing.
     assert!(
         sdu <= min_packet::mtu::ORIGINATOR_WIRE_MAX,
-        "SDU {sdu} обязан помещаться в бюджет одного пакета {}",
+        "SDU {sdu} must fit the budget of one packet {}",
         min_packet::mtu::ORIGINATOR_WIRE_MAX
     );
 }
@@ -802,7 +802,7 @@ fn the_retry_pair_no_longer_sorts_its_recipients_either() {
         .filter(|(class, _, _)| *class == "welcome→новичок" || *class == "commit→старый")
         .map(|(_, _, w)| w.len())
         .collect();
-    assert_eq!(legacy_retry.len(), 2, "пара повтора — два класса");
+    assert_eq!(legacy_retry.len(), 2, "the repeat pair — two classes");
     println!(
         "повтор до:    {:?} — {} разных длин на {} адресата",
         legacy_retry,
@@ -812,7 +812,7 @@ fn the_retry_pair_no_longer_sorts_its_recipients_either() {
     assert_eq!(
         legacy_retry.iter().collect::<BTreeSet<_>>().len(),
         2,
-        "контрфакт «до» обязан давать две разные длины — иначе сравнивать не с чем"
+        "the 'before' control must give two different lengths — otherwise there is nothing to compare with"
     );
 
     // "After": both halves of the retry — one and the same packet.
@@ -821,6 +821,6 @@ fn the_retry_pair_no_longer_sorts_its_recipients_either() {
     assert_eq!(
         now.len(),
         1,
-        "длины повтора снова различаются ({now:?}) — релей опять читает роль адресата"
+        "the repeat lengths differ again ({now:?}) — the relay reads the recipient's role again"
     );
 }

@@ -85,19 +85,22 @@ fn add_burst_never_fits_one_packet() {
 
     assert!(
         empty <= budget,
-        "контрольная рука: пустой залп {empty} Б обязан влезать в {budget} — \
-         иначе замер мерит накладные пути, а не размер меты",
+        "control arm: the empty burst of {empty} B must fit into {budget} — \
+         otherwise the measurement measures overhead paths, not the meta size",
     );
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: 123 B less than with the owner
     // anchor this measurement used to carry (2031 / 3387). TASK-170 step 6d:
     // sealed under a pair, as the send path is, +8 B of pair hint. TASK-234:
     // +74 B for the named forwarders (3 × 24 B in one bin).
-    assert_eq!((b2, b6), (1990, 3346), "залп на проводе: 2 / 6 членов");
+    assert_eq!((b2, b6), (1990, 3346), "burst on the wire: 2 / 6 members");
     assert!(
         b2 > budget * 4,
-        "минимальный залп {b2} Б обязан быть кратно за бюджетом {budget}",
+        "the minimal burst of {b2} B must be a multiple over the budget {budget}",
     );
-    assert!(b6 > budget * 6, "залп на 6 членов {b6} Б против {budget}");
+    assert!(
+        b6 > budget * 6,
+        "burst for 6 members {b6} B against {budget}"
+    );
 }
 
 /// What the Resource slicing of the burst will cost — a number of parts, not an opinion.
@@ -110,6 +113,6 @@ fn add_burst_takes_a_handful_of_resource_parts() {
         // TASK-234: the forwarders' 74 B tip the 6-member burst over a part.
         (b2.div_ceil(sdu), b6.div_ceil(sdu)),
         (5, 9),
-        "частей Resource'а на залп: 2 / 6 членов при SDU {sdu}",
+        "Resource parts per burst: 2 / 6 members at SDU {sdu}",
     );
 }

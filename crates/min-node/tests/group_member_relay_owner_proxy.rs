@@ -137,7 +137,7 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     assert_eq!(
         bob_reg.group_owner_dest_hash(&gid),
         Some(alice_dest),
-        "Bob записал Alice (delivery-dest из owner binding) как owner"
+        "Bob recorded Alice (delivery-dest from the owner binding) as owner"
     );
 
     // --- Alice adds Carol → welcome_for_carol + commit_for_bob. ---
@@ -205,14 +205,14 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     // fragment — parsing it as LXMF would check the slicing shell, and not the
     // forwarded Welcome.
     let msgs = common::group_meta_messages(&pkts, &carol, &bob.public());
-    assert_eq!(msgs.len(), 1, "ровно один forward к Carol");
+    assert_eq!(msgs.len(), 1, "exactly one forward to Carol");
     let dp = DataPacket::from_bytes(&pkts[0]).expect("DataPacket::from_bytes");
     assert_eq!(
         dp.target,
         min_packet::DataTarget::Single(carol_dest),
-        "адрес = Carol"
+        "address = Carol"
     );
-    let lxmf_wire = msgs.into_iter().next().expect("склеенное сообщение");
+    let lxmf_wire = msgs.into_iter().next().expect("the glued message");
     let lxmf = min_lxmf::parse(&lxmf_wire).expect("parse forwarded LXMF");
     min_lxmf::verify(&lxmf, &bob.public(), &lxmf_wire)
         .expect("verify forwarded LXMF (signed by Bob = relayer)");
@@ -226,11 +226,11 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     assert_eq!(
         lxmf.mls_welcome.as_deref(),
         Some(out_c.welcome_bytes.as_slice()),
-        "forward несёт байты Welcome'а владельца без изменений"
+        "the forward carries the owner's Welcome bytes unchanged"
     );
     assert!(
         lxmf.welcome_relay.is_none() && lxmf.mls_commit.is_none(),
-        "forward — простой `min:mls_welcome`, без relay-обёртки и Commit'а"
+        "the forward is a plain `min:mls_welcome`, with no relay wrapper and no Commit"
     );
 
     // --- Carol processes the welcome through the same handler family. ---
@@ -270,12 +270,12 @@ async fn carol_records_alice_as_owner_after_bob_relay() {
     assert_eq!(
         carol_reg.group_owner_dest_hash(&gid),
         Some(alice_dest),
-        "Carol записала РЕАЛЬНОГО owner'а Alice (delivery-dest из owner binding)",
+        "Carol recorded the REAL owner of Alice (delivery-dest from the owner binding)",
     );
     assert_ne!(
         carol_reg.group_owner_dest_hash(&gid),
         Some(bob_dest),
-        "Carol НЕ записала Bob (relayer) как owner",
+        "Carol did NOT record Bob (the relayer) as owner",
     );
 }
 
@@ -361,7 +361,7 @@ async fn carol_records_alice_from_the_owners_direct_welcome() {
     assert_eq!(
         carol_reg.group_owner_dest_hash(&gid),
         Some(alice_dest),
-        "owner взят из owner binding = delivery-dest Alice (direct path)",
+        "owner taken from the owner binding = Alice's delivery-dest (direct path)",
     );
 }
 
@@ -437,11 +437,11 @@ async fn carol_drops_welcome_with_a_flipped_byte() {
     // Fail-closed: Carol did NOT join the group (the signature did not pass).
     assert!(
         !carol_reg.am_member_of(&gid),
-        "Carol отвергла повреждённый Welcome (fail-closed, не joined)",
+        "Carol rejected the corrupted Welcome (fail-closed, not joined)",
     );
     assert_eq!(
         carol_reg.group_owner_dest_hash(&gid),
         None,
-        "Carol не записала НИ owner'а (group не создана)",
+        "Carol did not record ANY owner (group not created)",
     );
 }

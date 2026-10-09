@@ -166,17 +166,14 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     })
     .await;
     assert_eq!(token.len(), 32);
-    assert!(
-        token.iter().any(|&b| b != 0),
-        "token не должен быть нулевым"
-    );
+    assert!(token.iter().any(|&b| b != 0), "token must not be zero");
     // `GROUP-FABRICATED-IN-OWNERS-NAME`: the QR carries Alice's signing key, and this is
     // the same key with which she signs the GroupInfo of Bob's Welcome. We check it against
     // her identity here, so that "the Welcome passes the pin" below cannot turn out to be a
     // pin on a wrong key that happened to match itself.
     assert_eq!(
         alice_key, alice_sign_pub,
-        "InviteTokenGenerated назвал не ключ подписи Alice",
+        "InviteTokenGenerated named a key other than Alice's signing key",
     );
 
     // 4. Bob "scans the QR" → AcceptInviteByQr(alice_dest, key, gid, token).
@@ -211,8 +208,8 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
         _ => None,
     })
     .await;
-    assert_eq!(gid_b, alice_gid, "Bob получил тот же group_id");
-    assert!(!prev_b, "первый Welcome ⇒ previous_membership=false");
+    assert_eq!(gid_b, alice_gid, "Bob received the same group_id");
+    assert!(!prev_b, "the first Welcome => previous_membership=false");
 
     // Cleanup.
     cancel_a.cancel();

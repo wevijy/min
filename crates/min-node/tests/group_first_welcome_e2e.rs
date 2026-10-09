@@ -140,26 +140,26 @@ async fn group_create_kp_welcome_2node_loopback() {
                     destination_hash, ..
                 }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("node-A events закрылся до bob-announce"),
+                None => panic!("node-A events closed before bob-announce"),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(15), saw_bob_at_alice)
         .await
-        .expect("node-A должен получить announce от Bob (path HIT)");
+        .expect("node-A must receive the announce from Bob (path HIT)");
 
     let saw_alice_at_bob = async {
         match b_rx.recv().await {
             Some(BMsg::AliceAnnounced) => {}
             Some(BMsg::BobGroupCreated { .. }) => {
-                panic!("Bob GroupCreated до отправки CreateGroup?!")
+                panic!("Bob's GroupCreated before CreateGroup was sent?!")
             }
-            None => panic!("node-B коллектор закрылся до alice-announce"),
+            None => panic!("node-B collector closed before alice-announce"),
         }
     };
     tokio::time::timeout(Duration::from_secs(15), saw_alice_at_bob)
         .await
-        .expect("node-B должен получить announce от Alice (verify)");
+        .expect("node-B must receive the announce from Alice (verify)");
 
     let _ = alice_dest_hash; // used implicitly via the bob-side announce
 
@@ -179,12 +179,12 @@ async fn group_create_kp_welcome_2node_loopback() {
             match eva_rx.recv().await {
                 Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
                 Some(_) => continue,
-                None => panic!("node-A events закрылся до GroupCreated"),
+                None => panic!("node-A events closed before GroupCreated"),
             }
         }
     })
     .await
-    .expect("node-A не эмитил GroupCreated за 10s");
+    .expect("node-A did not emit GroupCreated within 10s");
     assert!(!alice_group_id.is_empty(), "non-empty group_id");
 
     // 4. Bob must, after kp_req↔kp_resp↔welcome, see GroupCreated
@@ -194,7 +194,7 @@ async fn group_create_kp_welcome_2node_loopback() {
             match b_rx.recv().await {
                 Some(BMsg::BobGroupCreated { group_id }) => break group_id,
                 Some(BMsg::AliceAnnounced) => continue,
-                None => panic!("node-B коллектор закрылся до GroupCreated"),
+                None => panic!("node-B collector closed before GroupCreated"),
             }
         }
     })
@@ -202,9 +202,9 @@ async fn group_create_kp_welcome_2node_loopback() {
     .unwrap_or_else(|_| {
         let snap = b_metrics.snapshot();
         panic!(
-            "node-B не получил GroupCreated за 30s (kp_req/kp_resp/welcome chain); \
-             сброшено событий у Bob'а: {} — ненулевое значение означает, что событие \
-             ДОЕХАЛО и было выброшено переполненной полосой, а не что цепочка не прошла",
+            "node-B did not receive GroupCreated within 30s (kp_req/kp_resp/welcome chain); \
+             events dropped at Bob: {} — a non-zero value means the event \
+             ARRIVED and was discarded by a full lane, not that the chain failed",
             snap.dropped
         )
     });
@@ -212,7 +212,7 @@ async fn group_create_kp_welcome_2node_loopback() {
     // 5. The main gate: byte-equal group_id.
     assert_eq!(
         alice_group_id, bob_group_id,
-        "оба узла должны видеть одинаковый MLS group_id после wire round-trip"
+        "both nodes must see the same MLS group_id after the wire round-trip"
     );
 
     // Cleanup.

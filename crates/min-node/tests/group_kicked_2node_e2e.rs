@@ -195,7 +195,7 @@ async fn kicked_2node_loopback_bob_tombstones_on_mls_kicked() {
     let bob_row = bob_store
         .mls_group_load(&alice_gid)
         .expect("load")
-        .expect("tombstone row остался после kicked");
+        .expect("tombstone row remained after kicked");
     assert!(
         bob_row.blob.is_empty(),
         "F9 kicked → tombstone blob=&[] (mirror leave_group)"

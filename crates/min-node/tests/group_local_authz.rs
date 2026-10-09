@@ -51,7 +51,7 @@ fn alice_creates_group_and_bob_joins(
             Some(alice.public().hash()),
             bob_store,
         )
-        .expect("Боб вступает");
+        .expect("Bob joins");
     gid
 }
 
@@ -78,13 +78,13 @@ fn a_welcomed_member_cannot_start_an_invite() {
     assert_eq!(
         bob_reg.role_of(&gid, &lxmf_dest(&bob)),
         Some(Role::Member),
-        "сцена подразумевает рядового члена — иначе тест ни о чём"
+        "the scene assumes an ordinary member — otherwise the test means nothing"
     );
 
     let carol = PrivateIdentity::generate();
     let err = bob_reg
         .register_pending_invite(&bob, &gid, carol.public().hash(), 2_000)
-        .expect_err("рядовой член в закрытой группе не вправе звать");
+        .expect_err("an ordinary member of a closed group may not invite");
 
     match err {
         GroupRegistryError::NotAuthorized {
@@ -95,14 +95,14 @@ fn a_welcomed_member_cannot_start_an_invite() {
         } => {
             assert_eq!(action, Action::Invite);
             assert_eq!(actor_role, Role::Member);
-            assert_eq!(target_role, None, "Invite безадресен");
+            assert_eq!(target_role, None, "Invite is not addressed");
         }
-        other => panic!("отказ обязан быть типизирован, получено: {other:?}"),
+        other => panic!("the refusal must be typed, got: {other:?}"),
     }
     assert_eq!(
         bob_reg.pending_count(),
         0,
-        "отказ обязан быть до всякого побочного эффекта"
+        "the refusal must come before any side effect"
     );
 }
 
@@ -128,7 +128,7 @@ fn the_owner_still_starts_invites() {
     let carol = PrivateIdentity::generate();
     alice_reg
         .register_pending_invite(&alice, &gid, carol.public().hash(), 2_000)
-        .expect("владелец зовёт всегда");
+        .expect("the owner may always invite");
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
     let carol_source: [u8; ADDRESS_LEN] = carol.public().hash();
     bob_reg
         .register_pending_invite(&bob, &gid, carol_source, 2_000)
-        .expect("admin вправе звать");
+        .expect("an admin may invite");
     let carol_kp = carol_reg
         .handle_kp_request(&carol, alice.public().hash(), 1_000)
         .expect("kp_req");
@@ -229,7 +229,7 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
     );
     assert!(
         bob_reg.member_credential(&gid, &carol_source).is_some(),
-        "сцена подразумевает известный credential — иначе упрёмся не в тот отказ"
+        "the scene assumes a known credential — otherwise we hit a different refusal"
     );
 
     // The owner demotes Bob back.
@@ -237,10 +237,10 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
     apply(&mut bob_reg, &bob, &mut bob_store, &demotion, &alice);
     assert_eq!(bob_reg.role_of(&gid, &bob_dest), Some(Role::Member));
 
-    let epoch_before = bob_reg.session_mut(&gid).expect("сессия").current_epoch();
+    let epoch_before = bob_reg.session_mut(&gid).expect("session").current_epoch();
     let err = bob_reg
         .remove_member(&bob, &gid, carol_source, &mut bob_store)
-        .expect_err("понижённый больше не вправе исключать");
+        .expect_err("the demoted member may no longer kick");
 
     match err {
         GroupRegistryError::NotAuthorized {
@@ -253,16 +253,16 @@ fn demotion_takes_the_kick_power_away_and_the_epoch_stays_put() {
             assert_eq!(actor_role, Role::Member);
             assert_eq!(target_role, Some(Role::Member));
         }
-        other => panic!("отказ обязан быть типизирован, получено: {other:?}"),
+        other => panic!("the refusal must be typed, got: {other:?}"),
     }
     assert_eq!(
-        bob_reg.session_mut(&gid).expect("сессия").current_epoch(),
+        bob_reg.session_mut(&gid).expect("session").current_epoch(),
         epoch_before,
-        "отказ обязан быть до мутации — мутировавшая сессия при отказе и есть раскол"
+        "the refusal must come before the mutation — a session that mutated and then refused is the split"
     );
     assert!(
         bob_reg.member_credential(&gid, &carol_source).is_some(),
-        "и карта не должна была потерять пару"
+        "and the map must not have lost the pair"
     );
 }
 

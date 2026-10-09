@@ -334,7 +334,7 @@ async fn member_send_works_when_owner_offline() {
         .await;
         assert_eq!(
             got, payload,
-            "{tag}: byte-equal plaintext без owner involvement"
+            "{tag}: byte-equal plaintext without owner involvement"
         );
     }
 

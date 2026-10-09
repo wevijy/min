@@ -111,7 +111,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
             &out.commit_bytes,
             &[src; min_lxmf::WELCOME_FORWARDERS],
         )
-        .expect("залп обязан собираться за прежним потолком");
+        .expect("the burst must be assembled under the old ceiling");
         let added = Added {
             welcome_len: out.welcome_bytes.len(),
             commit_len: out.commit_bytes.len(),
@@ -124,10 +124,10 @@ fn a_group_past_the_old_ceiling_still_talks() {
         let relay = parsed
             .welcome_relay
             .as_ref()
-            .expect("залп обязан нести welcome_relay");
+            .expect("the burst must carry welcome_relay");
         assert_eq!(
             relay.welcome_bytes, out.welcome_bytes,
-            "Welcome обязан пережить провод байт-в-байт"
+            "the Welcome must survive the wire byte-for-byte"
         );
         {
             let m = &mut members[i];
@@ -140,10 +140,10 @@ fn a_group_past_the_old_ceiling_still_talks() {
         let commit = parsed
             .mls_commit
             .as_ref()
-            .expect("залп обязан нести mls_commit");
+            .expect("the burst must carry mls_commit");
         assert_eq!(
             commit, &out.commit_bytes,
-            "Commit пережил провод байт-в-байт"
+            "the Commit survived the wire byte-for-byte"
         );
         for m in members.iter_mut().take(i) {
             m.reg
@@ -157,12 +157,12 @@ fn a_group_past_the_old_ceiling_still_talks() {
                     0,
                 )
                 .expect("apply commit")
-                .expect("commit обязан примениться у старого члена");
+                .expect("the commit must apply on the old member");
         }
         last = Some(added);
     }
 
-    let last = last.expect("хотя бы одно добавление");
+    let last = last.expect("at least one addition");
     println!(
         "group size {GROUP_SIZE}: last welcome={} B, last commit={} B, \
          adds over the old {} B cap: {over_old_cap}",
@@ -172,8 +172,8 @@ fn a_group_past_the_old_ceiling_still_talks() {
     );
     assert!(
         over_old_cap >= 5,
-        "сцена обязана уйти за прежний потолок с запасом, а не задеть его \
-         краем: {over_old_cap} добавлений за cap'ом"
+        "the scene must go past the old ceiling with margin, not graze it: \
+         {over_old_cap} additions beyond the cap"
     );
 
     // --- Counterfactual: the strict parse of the same burst loses the Welcome.
@@ -182,22 +182,22 @@ fn a_group_past_the_old_ceiling_still_talks() {
     // against 8192, the Commit 4130 B — under its own cap, and it survived. A burst without a
     // Welcome is exactly yesterday's behaviour: a package arrives at the newcomer from which
     // there is nothing to join with.
-    let strict = min_lxmf::parse(&last.burst).expect("parse не падает");
+    let strict = min_lxmf::parse(&last.burst).expect("parse does not fail");
     assert!(
         (last.welcome_len as u64) > min_lxmf::MAX_WELCOME_BYTES
             && (last.commit_len as u64) <= min_lxmf::MAX_COMMIT_BYTES,
-        "сцена обязана быть той, про которую контрфакт: welcome за cap'ом, \
-         commit под своим"
+        "the scene must be the one the control is about: Welcome beyond the cap, \
+         commit under its own"
     );
     assert!(
         strict.welcome_relay.is_none(),
-        "потолок одиночного пакета обязан вырезать Welcome — иначе рука \
-         меряет не тот механизм"
+        "the single-packet ceiling must cut the Welcome — otherwise the arm \
+         measures a different mechanism"
     );
     assert!(
         strict.mls_commit.is_some(),
-        "Commit под своим cap'ом обязан уцелеть и у строгого разбора: \
-         контрфакт про Welcome, а не про «строгий разбор теряет всё»"
+        "a Commit under its own cap must survive the strict parse too: \
+         the control is about the Welcome, not about 'strict parsing loses everything'"
     );
 
     // --- 1. The newcomer reads the messages of the group.
@@ -213,7 +213,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
         .session_mut(&gid)
         .expect("newcomer session")
         .decrypt(&ct)
-        .expect("новичок обязан расшифровать сообщение владельца");
+        .expect("the newcomer must decrypt the owner's message");
     assert_eq!(got, text);
 
     // --- 2. The others read the messages of the newcomer.
@@ -230,7 +230,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
             .session_mut(&gid)
             .expect("member session")
             .decrypt(&ct)
-            .expect("старый член обязан расшифровать сообщение новичка");
+            .expect("the old member must decrypt the newcomer's message");
         assert_eq!(got, reply, "member {probe}");
     }
 
@@ -258,7 +258,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
         &out.commit_bytes,
         &[extra_src; min_lxmf::WELCOME_FORWARDERS],
     )
-    .expect("залп");
+    .expect("burst");
     let parsed = min_lxmf::parse_carried(&burst).expect("parse burst");
     let commit = parsed.mls_commit.as_ref().expect("mls_commit");
     extra
@@ -282,7 +282,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
                 0,
             )
             .expect("apply commit")
-            .expect("новый Commit обязан примениться у КАЖДОГО");
+            .expect("the new Commit must apply on EVERY member");
     }
     let after = b"still one group after the next commit";
     let ct = members[newcomer]
@@ -298,7 +298,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
                 .session_mut(&gid)
                 .expect("member session")
                 .decrypt(&ct)
-                .expect("группа обязана остаться одной после следующего Commit'а"),
+                .expect("the group must remain one after the next Commit"),
             after,
         );
     }
@@ -308,7 +308,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
             .session_mut(&gid)
             .expect("extra session")
             .decrypt(&ct)
-            .expect("свежий член обязан читать группу"),
+            .expect("a fresh member must be able to read the group"),
         after,
     );
 }

@@ -112,13 +112,13 @@ fn make_scene() -> Scene {
             .expect("kp_req");
         reg.handle_kp_response(who_dest, &kp, &mut store)
             .expect("kp_resp")
-            .expect("Some — приглашение было зарегистрировано");
+            .expect("Some — the invite was registered");
     }
 
     // Alice (Owner) promotes Bob to Admin — an ordinary product action.
     reg.change_role(&gid, bob_dest, Role::Admin, &mut store)
-        .expect("owner вправе повысить member'а")
-        .expect("роль изменилась");
+        .expect("the owner may promote a member")
+        .expect("the role changed");
     assert_eq!(reg.role_of(&gid, &bob_dest), Some(Role::Admin));
 
     let mut path = PathTable::new();
@@ -153,7 +153,7 @@ async fn feed(scene: &mut Scene, wire: Vec<u8>, sender_pub: &PublicIdentity) {
         &mut Default::default(),
     )
     .await;
-    assert!(handled, "group-meta обработчик обязан поглотить сообщение");
+    assert!(handled, "the group-meta handler must absorb the message");
 }
 
 #[tokio::test(start_paused = true)]
@@ -176,11 +176,11 @@ async fn attacker_chosen_member_block_ts_is_clamped() {
 
     assert!(
         scene.reg.is_blocked(&gid, &victim),
-        "предпосылка сцены: блок применился (иначе LWW не при чём)"
+        "scene precondition: the block was applied (otherwise LWW is irrelevant)"
     );
     assert!(
         scene.reg.is_blocked_anywhere(&victim),
-        "именно эта половина глушит kp_req жертвы во ВСЕХ группах"
+        "this very half silences the victim's kp_req in ALL groups"
     );
 
     // The owner lifts the block with real time.
@@ -195,11 +195,11 @@ async fn attacker_chosen_member_block_ts_is_clamped() {
             OWNER_ACTS_AT,
             &mut scene.store,
         )
-        .expect("owner вправе снимать блок");
+        .expect("the owner may lift a block");
     assert_eq!(
         unblocked,
         Some(false),
-        "unblock владельца обязан доминировать: чужой ts зажат потолком"
+        "the owner's unblock must dominate: a foreign ts is clamped by the ceiling"
     );
     assert!(!scene.reg.is_blocked(&gid, &victim));
     assert!(!scene.reg.is_blocked_anywhere(&victim));
@@ -239,7 +239,7 @@ async fn honest_ts_within_skew_still_wins_over_older() {
             honest_ts - 1.0,
             &mut scene.store,
         )
-        .expect("authz проходит, решает LWW");
-    assert_eq!(stale, None, "устаревшее действие остаётся no-op");
+        .expect("authz passes, LWW decides");
+    assert_eq!(stale, None, "a stale action remains a no-op");
     assert!(scene.reg.is_blocked(&gid, &victim));
 }

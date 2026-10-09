@@ -180,7 +180,9 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
     let first_refusal = rounds
         .iter()
         .find(|r| r.invite_failed.is_some())
-        .unwrap_or_else(|| panic!("the group must hit the ceiling within {ADDS_WALKED} adds"));
+        .unwrap_or_else(|| {
+            panic!("the group must reach the ceiling within {ADDS_WALKED} additions")
+        });
     println!(
         "first refusal at members_before={} reason={:?} delta={}",
         first_refusal.members_before, first_refusal.invite_failed, first_refusal.refused_delta

@@ -288,12 +288,12 @@ async fn group_meta_leaves_no_oversize_single_packet() {
                     destination_hash, ..
                 }) if destination_hash == bob_dest_hash => break,
                 Some(_) => continue,
-                None => panic!("события Алисы закрылись до визитки Боба"),
+                None => panic!("Alice's events closed before Bob's card"),
             }
         }
     })
     .await
-    .expect("Алиса обязана узнать путь к Бобу");
+    .expect("Alice must learn the path to Bob");
 
     // 2. Alice creates a group with Bob — this is where the oversized burst is born.
     cmd_tx
@@ -308,12 +308,12 @@ async fn group_meta_leaves_no_oversize_single_packet() {
             match eva_rx.recv().await {
                 Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
                 Some(_) => continue,
-                None => panic!("события Алисы закрылись до GroupCreated"),
+                None => panic!("Alice's events closed before GroupCreated"),
             }
         }
     })
     .await
-    .expect("Алиса не эмитила GroupCreated");
+    .expect("Alice did not emit GroupCreated");
 
     // 3. Control: Bob must end up in the same group. Without it zero
     //    oversized frames would mean "the meta never got to be sent".
@@ -322,13 +322,13 @@ async fn group_meta_leaves_no_oversize_single_packet() {
             match evb_rx.recv().await {
                 Some(NodeEvent::GroupCreated { group_id, .. }) => break group_id,
                 Some(_) => continue,
-                None => panic!("события Боба закрылись до GroupCreated"),
+                None => panic!("Bob's events closed before GroupCreated"),
             }
         }
     })
     .await
-    .expect("Боб не вступил в группу — сцена не исполнила отправку меты");
-    assert_eq!(alice_group_id, bob_group_id, "group_id обязан совпасть");
+    .expect("Bob did not join the group — the scene did not run the meta send");
+    assert_eq!(alice_group_id, bob_group_id, "group_id must match");
 
     let _ = alice_dest_hash;
     cancel_a.cancel();
@@ -374,8 +374,8 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     );
     assert!(
         oversize_a.is_empty(),
-        "негабаритных SINGLE-кадров обязано не остаться; получено {oversize_a:?} \
-         при бюджете {}",
+        "oversize SINGLE frames must not remain; got {oversize_a:?} \
+         with a budget of {}",
         mtu::ORIGINATOR_WIRE_MAX,
     );
 
@@ -409,7 +409,7 @@ async fn group_meta_leaves_no_oversize_single_packet() {
         assert_eq!(
             seen.len(),
             *total as usize,
-            "нарезка {} неполна: {} частей из {total}",
+            "the split {} is incomplete: {} parts out of {total}",
             hex::encode(blob_id),
             seen.len(),
         );

@@ -68,7 +68,7 @@ fn kp_request_flood_is_capped() {
     assert_eq!(
         reg.pending_keypackage_count(),
         0,
-        "identity создаётся лениво — до первого kp_req держать нечего"
+        "identity is created lazily — before the first kp_req there is nothing to hold"
     );
 
     let flood = MAX_PENDING_KEY_PACKAGES * 4;
@@ -80,12 +80,12 @@ fn kp_request_flood_is_capped() {
             Err(_) => refused += 1,
         }
     }
-    assert_eq!(minted + refused, flood, "все запросы дошли до тракта");
+    assert_eq!(minted + refused, flood, "all requests reached the path");
 
     assert_eq!(
         reg.pending_keypackage_count(),
         MAX_PENDING_KEY_PACKAGES,
-        "поток обязан упереться в кап, а не в объём памяти"
+        "the flood must hit the cap, not the memory volume"
     );
     // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: the stream now hits the
     // minting budget per window BEFORE eviction. Previously this stood as
@@ -96,14 +96,17 @@ fn kp_request_flood_is_capped() {
     assert_eq!(
         reg.evicted_keypackage_count(),
         0,
-        "вытеснять чужой живой init-key больше нечем — бюджет не пускает"
+        "there is nothing left to evict someone else's live init-key with — the budget does not allow it"
     );
-    assert_eq!(minted, MAX_PENDING_KEY_PACKAGES, "чеканок ровно на бюджет");
+    assert_eq!(
+        minted, MAX_PENDING_KEY_PACKAGES,
+        "minted exactly up to the budget"
+    );
     assert_eq!(
         refused,
         flood - MAX_PENDING_KEY_PACKAGES,
-        "остальным отказано — счётчик отказов и есть сигнал «запросов больше, \
-         чем узел держит»"
+        "the rest were refused — the refusal counter is the signal that \
+         'there are more requests than the node holds'"
     );
 }
 
@@ -126,19 +129,19 @@ fn a_retry_storm_from_one_source_mints_once() {
     for i in 1..=(MAX_PENDING_KEY_PACKAGES * 3) {
         let again = reg
             .handle_kp_request(&invitee, src, 1_000 + (i as i64) * 5_000)
-            .expect("ретрай");
-        assert_eq!(again, first, "повтор обязан вернуть ТОТ ЖЕ KeyPackage");
+            .expect("retry");
+        assert_eq!(again, first, "a repeat must return THE SAME KeyPackage");
     }
 
     assert_eq!(
         reg.pending_keypackage_count(),
         1,
-        "пул не имеет права расти от повторов одного источника"
+        "the pool must not grow from repeats of one source"
     );
     assert_eq!(
         reg.evicted_keypackage_count(),
         0,
-        "а вытеснять — тем более: вытеснять здесь нечего"
+        "and evicting is even less of an option: there is nothing to evict here"
     );
 }
 
@@ -162,24 +165,24 @@ fn legitimate_invite_survives_flood_below_the_cap() {
         &mut bob_reg,
         MAX_PENDING_KEY_PACKAGES - 1,
     );
-    assert_eq!(bob_reg.evicted_keypackage_count(), 0, "кап не достигнут");
+    assert_eq!(bob_reg.evicted_keypackage_count(), 0, "cap not reached");
 
     let joined = bob_reg
         .handle_welcome(&bob, &welcome, None, &mut bob_store)
-        .expect("под капом приглашение обязано доехать");
+        .expect("under the cap the invite must get through");
     assert_eq!(joined.group_id, gid);
 
     // And the joiner must read — "a member who decrypts nothing"
     // here would be the same silent outcome as in F4.
     let ct = alice_reg
         .session_mut(&gid)
-        .expect("сессия Алисы")
+        .expect("Alice's session")
         .encrypt(b"hello")
         .expect("encrypt");
     assert_eq!(
         bob_reg
             .session_mut(&gid)
-            .expect("сессия Боба")
+            .expect("Bob's session")
             .decrypt(&ct)
             .expect("decrypt"),
         b"hello"
@@ -217,12 +220,12 @@ fn flood_past_the_cap_costs_the_stranger_not_the_invite() {
     assert_eq!(
         bob_reg.evicted_keypackage_count(),
         0,
-        "поток обязан упереться в бюджет, а не в чужой init-key"
+        "the flood must hit the budget, not someone else's init-key"
     );
 
     bob_reg
         .handle_welcome(&bob, &welcome, None, &mut bob_store)
-        .expect("приглашение обязано пережить поток");
+        .expect("the invite must survive the flood");
     assert_eq!(bob_reg.group_count(), 1);
 }
 
@@ -255,7 +258,7 @@ fn joining_returns_the_slot() {
     assert_eq!(
         bob_reg.pending_keypackage_count(),
         0,
-        "потраченный init-key не имеет права занимать слот после вступления"
+        "a spent init-key must not occupy a slot after the join"
     );
     let _ = gid;
 }
