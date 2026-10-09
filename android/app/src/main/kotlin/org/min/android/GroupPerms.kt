@@ -2,31 +2,31 @@
 package org.min.android
 
 /**
- * GROUP-ROLES S7: чистая UI-сторона матрицы прав.
- * Решает ТОЛЬКО какие affordances показать — авторитетная проверка
- * остаётся в Rust: роль читается из состояния группы (реестр ролей MLS), и
- * узел проверяет действие по нему (fail-closed). Поэтому
- * лёгкая over-permissiveness здесь безопасна: запрещённое действие Rust
- * молча отклонит (no event), UI просто не должен предлагать заведомо
- * бессмысленное.
+ * GROUP-ROLES S7: the pure UI side of the permissions matrix.
+ * It decides ONLY which affordances to show — the authoritative check
+ * stays in Rust: the role is read from the group state (the MLS role registry), and
+ * the node checks the action against it (fail-closed). Therefore
+ * a slight over-permissiveness here is safe: a forbidden action is
+ * silently rejected by Rust (no event), and the UI simply must not offer
+ * something pointless.
  *
- * Иерархия (SimpleX rule): действие над членом применимо лишь к роли ≤ роли
- * актора; Owner недемоутим; Admin оперирует только Member'ами для promote/
- * demote, но может кикнуть и Member, и Admin (target ≤ Admin).
+ * Hierarchy (SimpleX rule): an action on a member applies only to a role ≤ the role
+ * of the actor; the Owner is not demotable; an Admin operates only on Members for promote /
+ * demote, but may kick both a Member and an Admin (target ≤ Admin).
  */
 object GroupPerms {
 
     /**
-     * Роли, в которые [self] вправе перевести [target] (пусто ⇒ не показывать
-     * меню смены роли). Текущая роль target из списка исключена.
-     * - Owner: Admin/Member. `GROUP-OWNERSHIP-CONTINUITY` U-CO4: не Owner —
-     *   `GroupRole` не различает криптографического владельца от со-владельца
-     *   (оба читаются `GroupRole.Owner`), а дарить Owner вправе только
-     *   первый; без такого сигнала на FFI-границе UI фейл-close'ится, не
-     *   предлагая действие, которое Rust всё равно отклонит
+     * The roles to which [self] may move [target] (empty ⇒ do not show
+     * the role-change menu). The target's current role is excluded from the list.
+     * - Owner: Admin / Member. `GROUP-OWNERSHIP-CONTINUITY` U-CO4: not Owner —
+     *   `GroupRole` does not distinguish the cryptographic owner from a co-owner
+     *   (both read as `GroupRole.Owner`), and only the first may give away Owner; without such a
+     *   signal at the FFI boundary the UI fails closed, not offering an action that
+     *   Rust would reject anyway
      *   (`OwnerGrantRequiresBindingOwner`/`CoOwnerCapReached`).
-     * - Admin: только Member → Admin (target<Admin, не до Owner).
-     * - Member: ничего.
+     * - Admin: only Member → Admin (target < Admin, not up to Owner).
+     * - Member: nothing.
      */
     fun allowedRoleTargets(self: GroupRole, target: GroupRole): List<GroupRole> = when (self) {
         GroupRole.Owner ->
@@ -37,9 +37,9 @@ object GroupPerms {
     }
 
     /**
-     * Может ли [self] кикнуть [target]. Owner — любого кроме Owner; Admin —
-     * любого кроме Owner (target ≤ Admin); Member — никого. Self-кик отсекает
-     * вызывающий UI (target ≠ свой dest).
+     * May [self] kick [target]. Owner — anyone except Owner; Admin —
+     * anyone except Owner (target ≤ Admin); Member — nobody. A self-kick is cut off by
+     * the calling UI (target ≠ its own dest).
      */
     fun canKick(self: GroupRole, target: GroupRole): Boolean = when (self) {
         GroupRole.Owner -> target != GroupRole.Owner
@@ -48,9 +48,9 @@ object GroupPerms {
     }
 
     /**
-     * Вправе ли [self] приглашать в группу с данной [open]-политикой.
-     * Owner и Admin — всегда: роль берётся из реестра в состоянии группы,
-     * одинакового у всех участников. Member — только в open-группе
+     * May [self] invite into a group with the given [open] policy.
+     * Owner and Admin — always: the role is taken from the registry in the group state,
+     * identical for all members. Member — only in an open group
      * (closed ⇒ ✗).
      */
     fun canInvite(self: GroupRole, open: Boolean): Boolean = when (self) {

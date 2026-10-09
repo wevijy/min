@@ -10,45 +10,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `GROUP-FABRICATED-IN-OWNERS-NAME`, рука Q8b.
+ * `GROUP-FABRICATED-IN-OWNERS-NAME`, arm Q8b.
  *
- * Дизайн `GROUP-ROLE-CERTS-V2` посчитал длины URI арифметикой
- * по коду — 177 сегодня, 246 после правки, 309 у отвергнутого варианта B, — но
- * **версия QR-кода осталась `UNCONFIRMED`**: из длины она не следует, её
- * задают режим кодирования и уровень коррекции.
+ * The `GROUP-ROLE-CERTS-V2` design estimated the URI lengths by arithmetic
+ * over the code — 177 today, 246 after the edit, 309 for the rejected variant B — but
+ * **the QR code version remains `UNCONFIRMED`**: it does not follow from the length; it is
+ * set by the encoding mode and the correction level.
  *
- * Режим здесь — **byte**, и это не выбор, а следствие: alphanumeric-алфавит
- * QR не содержит ни `?`, ни `&`, ни `=`, ни строчных букв, а в URI есть все
- * четыре. Уровень коррекции — **L**: [QRCodeWriter] без подсказок ставит
- * именно его, а приложение зовёт его без подсказок
+ * The mode here is **byte**, and this is not a choice but a consequence: the alphanumeric alphabet
+ * of a QR contains none of `?`, `&`, `=`, nor lowercase letters, while the URI has all
+ * four. The correction level is **L**: [QRCodeWriter] without hints picks
+ * exactly that one, while the app calls it without hints.
  * (`ui/components/Qr.kt`, `QRCodeWriter().encode(content, QR_CODE, …)`).
  *
- * Прибор читается в двух форматах, чтобы совпадение не было совпадением
- * одного счётчика с самим собой:
- * 1. [Encoder.encode] → `version.versionNumber` — прямое число;
- * 2. ширина матрицы [QRCodeWriter] (то, что реально рисует приложение) —
- *    `17 + 4×версия` плюс тихая зона 4 модуля с каждой стороны.
+ * The instrument is read in two formats, so that the match is not a match
+ * of one counter with itself:
+ * 1. [Encoder.encode] → `version.versionNumber` — a direct number;
+ * 2. the matrix width of [QRCodeWriter] (what the app actually draws) —
+ *    `17 + 4×version` plus a quiet zone of 4 modules on each side.
  *
- * Пред-регистрация обоих исходов (§11, Q8b):
- * - **прошло** ⇔ 246 и 309 различаются не больше чем на одну версию И
- *   246 не тяжелее версии 12;
- * - **не прошло** ⇔ различие больше одной версии ЛИБО 246 ≥ версии 13; тогда
- *   выбор §5.6 возвращается к автору.
+ * Pre-registration of both outcomes (§11, Q8b):
+ * - **passed** ⇔ 246 and 309 differ by no more than one version AND
+ *   246 is not heavier than version 12;
+ * - **failed** ⇔ the difference is more than one version OR 246 ≥ version 13; then
+ *   the §5.6 choice goes back to the user.
  */
 class InviteQrVersionTest {
 
     private fun body(len: Int): String {
-        // Ровно тот алфавит, что в URI: строчный hex и разделители.
+        // Exactly the alphabet that is in the URI: lowercase hex and separators.
         val head = "min://invite?gid="
         require(len > head.length)
         return head + "0123456789abcdef".repeat(len).take(len - head.length)
     }
 
-    /** Версия QR по прямому чтению энкодера (уровень L, byte-режим). */
+    /** The QR version by a direct reading of the encoder (level L, byte mode). */
     private fun version(content: String): Int =
         Encoder.encode(content, ErrorCorrectionLevel.L).version.versionNumber
 
-    /** Второй формат того же прибора: ширина матрицы, которую рисует UI. */
+    /** The second format of the same instrument: the matrix width the UI draws. */
     private fun matrixWidth(content: String): Int =
         QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 1, 1).width
 
@@ -82,16 +82,16 @@ class InviteQrVersionTest {
             "246 (v$v246) и 309 (v$v309) разошлись больше чем на одну версию",
             v309 - v246 <= 1,
         )
-        // Монотонность — контроль прибора: если бы более длинная строка дала
-        // меньшую версию, мерили бы не то.
+        // Monotonicity is a control on the instrument: if a longer string gave a
+        // smaller version, we would be measuring the wrong thing.
         assertTrue("v177=$v177 v246=$v246", v177 <= v246)
         assertTrue("v246=$v246 v309=$v309", v246 <= v309)
     }
 
     /**
-     * Реальный URI, собранный тем же сборщиком, что и в проде, ложится в ту же
-     * версию, что и синтетическая строка его длины. Иначе замер выше был бы про
-     * строку, которой никто не показывает.
+     * A real URI, built by the same builder as in production, lands in the same
+     * version as a synthetic string of its length. Otherwise the measurement above would be about a
+     * string nobody shows.
      */
     @Test
     fun the_real_built_uri_lands_in_the_same_version_as_its_synthetic_twin() {

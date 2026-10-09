@@ -1,12 +1,12 @@
-# Машинная версия тех правил дома, которые иначе живут только прозой в
-# CONTRIBUTING.md и держатся вниманием автора.
+# The machine version of those house rules that otherwise live only as prose in
+# CONTRIBUTING.md and are held by the author's attention.
 #
-# Замер 2026-08-21: ноль нарушений в дереве — конфиг консервирует достигнутое,
-# а не требует правок. Смысл в том, что нарушение появится красным, а не тихо.
+# Measured 2026-08-21: zero violations in the tree — the config preserves what is achieved
+# rather than demanding edits. The point is that a violation shows up red, not silently.
 
 disallowed-methods = [
-  # «Never block the runtime» из CONTRIBUTING.md. В async-контексте нужен
-  # tokio::time::sleep; std-версия останавливает весь исполнитель, и найти это
-  # потом можно только по симптому «всё встало».
+  # "Never block the runtime" from CONTRIBUTING.md. In an async context you need
+  # tokio::time::sleep; the std version stops the whole executor, and that can
+  # later be found only by the symptom "everything stalled".
   { path = "std::thread::sleep", reason = "блокирует runtime tokio — используй tokio::time::sleep" },
 ]

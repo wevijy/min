@@ -8,19 +8,19 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Шаг 4.5 Phase 5 → META-1: `config.toml` writer для Rust-FFI (только релей).
- * Чистая логика — без Android-зависимостей (plain JVM).
+ * Step 4.5 Phase 5 → META-1: `config.toml` writer for the Rust FFI (relay only).
+ * Pure logic, no Android dependencies (plain JVM).
  *
- * WIDTH-DRIFT S2: адреса ноды строятся из [AddressWidth] через [addrHex] —
- * литерал старой ширины держал `isValidNodeHex` зелёным, пока узел вообще
- * нельзя было добавить вручную.
+ * WIDTH-DRIFT S2: node addresses are built from [AddressWidth] via [addrHex] —
+ * a literal of the old width kept `isValidNodeHex` green, while a node could not be
+ * added by hand at all.
  */
 class NodeConfigTest {
 
     /**
-     * META-1: хеш узла доставки в открытый файл не пишется — он идёт в ядро
-     * через FFI. Прежняя сигнатура `toml(hex, relay)` писала его
-     * `[propagation] node_dest_hex`; секции больше нет ни при каком вводе.
+     * META-1: the delivery node hash is not written to the open file — it goes to the core
+     * via FFI. The former signature `toml(hex, relay)` wrote it into
+     * `[propagation] node_dest_hex`; the section no longer exists for any input.
      */
     @Test
     fun propagation_hash_is_never_written() {
@@ -29,11 +29,11 @@ class NodeConfigTest {
     }
 
     /**
-     * Единица 10, кросс-язычный контракт. Заморожен ТОЧНЫЙ текст: его парсит
-     * Rust (`min-node::config::tests::android_writer_toml_parses` держит те же
-     * литералы). Проверка `contains` здесь не годится — расхождение формата
-     * (лишний пробел, другой регистр значения, потерянный перевод строки)
-     * уводит настройку в дефолт молча, и увидел бы это только пользователь.
+     * Unit 10, cross-language contract. The EXACT text is frozen: it is parsed by
+     * Rust (`min-node::config::tests::android_writer_toml_parses` holds the same
+     * literals). A `contains` check is not suitable here — a format divergence
+     * (an extra space, a different value case, a lost newline)
+     * silently moves the setting to the default, and only the user would notice.
      */
     @Test
     fun toml_matches_rust_contract() {
@@ -41,8 +41,8 @@ class NodeConfigTest {
     }
 
     /**
-     * Выключенный релей = отсутствие секции, а не `mode = "off"`: Rust-дефолт
-     * и так `Off`. Пустой файл обязан означать ровно «все дефолты».
+     * A disabled relay means no section, not `mode = "off"`: the Rust default
+     * is already `Off`. An empty file must mean exactly "all defaults".
      */
     @Test
     fun relay_off_writes_empty_file() {
@@ -55,9 +55,9 @@ class NodeConfigTest {
         assertTrue(NodeConfig.isValidNodeHex(addrHex("AABBCCDDEEFF00112233445566778899")))
         assertTrue(NodeConfig.isValidNodeHex("  " + addrHex() + "  "))
         assertFalse(NodeConfig.isValidNodeHex(""))
-        assertFalse(NodeConfig.isValidNodeHex(addrHex().dropLast(2))) // короткий
-        assertFalse(NodeConfig.isValidNodeHex(addrHex() + "aa")) // длинный
-        assertFalse(NodeConfig.isValidNodeHex("zz" + addrHex().drop(2))) // не-hex
+        assertFalse(NodeConfig.isValidNodeHex(addrHex().dropLast(2))) // too short
+        assertFalse(NodeConfig.isValidNodeHex(addrHex() + "aa")) // too long
+        assertFalse(NodeConfig.isValidNodeHex("zz" + addrHex().drop(2))) // not hex
     }
 
     @Test
@@ -75,7 +75,7 @@ class NodeConfigTest {
             assertFalse(f.readText().contains("node_dest_hex"))
             assertTrue(f.readText().contains("[transport]"))
 
-            // Очистка настроек → файл перезаписан пустым (Rust defaults).
+            // Clearing the settings → the file is overwritten empty (Rust defaults).
             NodeConfig.write(dir, relayForwarding = false)
             assertEquals("", f.readText())
         } finally {

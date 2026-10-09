@@ -9,7 +9,7 @@ import org.junit.Test
 import uniffi.min_ffi.NodeEvent
 
 /**
- * TASK-182 п. 13: which inbound event raises a missed notification, under
+ * TASK-182 item 13: which inbound event raises a missed notification, under
  * which key, and which mute silences it.
  */
 class MissedSourceTest {

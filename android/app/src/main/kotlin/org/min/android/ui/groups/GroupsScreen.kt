@@ -43,8 +43,8 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.ScreenHeader
 
 /**
- * GROUP-FS F11-S3: главный экран MLS-групп. List + FAB. Detail (chat-view) —
- * F11-S5; create-dialog — F11-S4 (раскрывается через [onCreate]).
+ * GROUP-FS F11-S3: main screen of MLS groups. List + FAB. Detail (chat view) —
+ * F11-S5; create dialog — F11-S4 (opened via [onCreate]).
  */
 @Composable
 fun GroupsScreen(
@@ -95,8 +95,8 @@ fun GroupsScreen(
     }
 
     if (showCreate) {
-        // F11-S4: контакты из state.chats (известные нам peer-hash'и с
-        // именами). Используем uniq-by-hex (превью могут дублироваться).
+        // F11-S4: contacts from state.chats (peer hashes we know, with
+        // names). We use unique-by-hex (previews may duplicate).
         val contacts = state.chats
             .distinctBy { it.peerHashHex }
             .map { it.peerHashHex to it.name.ifBlank { it.peerHashHex.take(8) } }

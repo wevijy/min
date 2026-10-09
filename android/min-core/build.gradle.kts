@@ -16,39 +16,39 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // .so собираются scripts/build-android.sh (Phase 4a); bindings генерятся ниже.
+    // .so are built by scripts/build-android.sh (Phase 4a); bindings are generated below.
     // Both land in AGP's default source dirs (src/main/jniLibs, src/main/kotlin);
     // AGP 9 cannot resolve the old `sourceSets["main"]` accessor here.
 }
 
 dependencies {
-    // UniFFI 0.32.2 Kotlin runtime; @aar — Android-вариант с нативными либами.
+    // UniFFI 0.32.2 Kotlin runtime; @aar is the Android variant with native libraries.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-    // `LINT-UNIFFI-CLEANER`: Android-вариант UniffiCleaner (см.
-    // crates/min-ffi/uniffi.toml) генерится с `@RequiresApi`, а модуль тянул
-    // только JNA + korutiny. Версия совпадает с той, что уже приезжала сюда
-    // транзитивно, — новый артефакт не заводим.
+    // `LINT-UNIFFI-CLEANER`: the Android variant of UniffiCleaner (see
+    // crates/min-ffi/uniffi.toml) is generated with `@RequiresApi`, and the module pulled in
+    // only JNA + coroutines. The version matches the one already arriving here
+    // transitively — we do not add a new artifact.
     implementation("androidx.annotation:annotation:1.11.0")
 }
 
-// Repo root = на уровень выше android/ (rootProject = android/).
+// Repo root = one level above android/ (rootProject = android/).
 val repoRoot = rootProject.projectDir.parentFile
 
-// Пересобрать libmin_ffi.so под arm64-v8a + x86_64 (cargo-ndk).
-// buildType-aware: release-сборка тянула debug-unstripped .so (~48M/abi).
-// taskNames не всегда содержит весь граф — эвристика «есть Release-таск»;
-// проверять по `file`/timestamp .so (см. M2.6 verify).
+// Rebuild libmin_ffi.so for arm64-v8a + x86_64 (cargo-ndk).
+// buildType-aware: the release build pulled in the debug unstripped .so (~48M/ABI).
+// taskNames does not always contain the whole graph — a heuristic "there is a Release task";
+// check by `file`/timestamp of the .so (see M2.6 verify).
 val buildMode =
     if (gradle.startParameter.taskNames.any { it.contains("Release") }) "release" else "debug"
 
-// jniLibs-каталог = выход syncNativeLibs (вход generateBindings).
+// jniLibs directory = output of syncNativeLibs (input of generateBindings).
 val jniLibsDir = file("src/main/jniLibs")
 
 val syncNativeLibs by tasks.registering(Exec::class) {
     workingDir = repoRoot
     commandLine("bash", "scripts/build-android.sh", buildMode, "all")
-    // Up-to-date: .so зависит от Rust-исходников + lock + режима сборки.
+    // Up-to-date: the .so depends on the Rust sources + lock + build mode.
     inputs.dir(repoRoot.resolve("crates")).withPropertyName("rustSources")
     inputs.file(repoRoot.resolve("Cargo.toml")).withPropertyName("cargoToml")
     inputs.file(repoRoot.resolve("Cargo.lock")).withPropertyName("cargoLock")
@@ -56,14 +56,14 @@ val syncNativeLibs by tasks.registering(Exec::class) {
     outputs.dir(jniLibsDir).withPropertyName("jniLibs")
 }
 
-// ANDROID-RELEASE-BUILD-FFI-BINDGEN-STRIPPED-SO: release .so собирается с
-// `strip = "symbols"` (Cargo.toml, намеренно для PROD-FFI-PANIC) — uniffi-bindgen
-// в library-mode молча (exit 0, без единой строки вывода) не находит в нём
-// метаданные и генерирует 0 файлов. FFI API-поверхность от профиля не зависит,
-// поэтому для генерации `.kt` всегда собираем ОТДЕЛЬНЫЙ debug .so (только
-// arm64-v8a — bindgen не смотрит на ABI), не трогая тот, что реально пакуется в
-// APK. В debug-сборке jniLibs/ уже содержит debug .so — этот таск там не нужен
-// и не запускается (`onlyIf`).
+// ANDROID-RELEASE-BUILD-FFI-BINDGEN-STRIPPED-SO: the release .so is built with
+// `strip = "symbols"` (Cargo.toml, deliberately, for PROD-FFI-PANIC) — uniffi-bindgen
+// in library mode silently (exit 0, without a single line of output) does not find
+// metadata in it and generates 0 files. The FFI API surface does not depend on the profile,
+// so to generate `.kt` we always build a SEPARATE debug .so (arm64-v8a only —
+// bindgen does not look at the ABI), without touching the one that is actually packed into the
+// APK. In a debug build jniLibs/ already contains the debug .so — this task is not needed there
+// and does not run (`onlyIf`).
 val bindgenSoDir = layout.buildDirectory.dir("bindgenSo").get().asFile
 val bindgenSoFile = bindgenSoDir.resolve("arm64-v8a/libmin_ffi.so")
 
@@ -77,7 +77,7 @@ val syncNativeLibsForBindgen by tasks.registering(Exec::class) {
     outputs.dir(bindgenSoDir).withPropertyName("bindgenSo")
 }
 
-// Сгенерировать Kotlin-bindings из .so (namespace = min_ffi по crate-имени).
+// Generate Kotlin bindings from the .so (namespace = min_ffi from the crate name).
 val generateBindings by tasks.registering(Exec::class) {
     dependsOn(syncNativeLibs, syncNativeLibsForBindgen)
     workingDir = repoRoot
@@ -91,11 +91,11 @@ val generateBindings by tasks.registering(Exec::class) {
         "--language", "kotlin",
         "--out-dir", "android/min-core/src/main/kotlin",
     )
-    // Up-to-date: bindings зависят от .so, использованного ДЛЯ ГЕНЕРАЦИИ (debug
-    // в release-сборке, см. выше) И от конфига генератора; выход = сгенерированный
-    // пакет uniffi/. Без второго входа правка `uniffi.toml` молча не применялась
-    // бы на инкрементальной сборке: таск оставался бы UP-TO-DATE, а `.kt` —
-    // прежним, то есть «починено» было бы неотличимо от «не пересобралось».
+    // Up-to-date: the bindings depend on the .so used FOR GENERATION (debug
+    // in a release build, see above) AND on the generator config; the output is the generated
+    // uniffi/ package. Without a second input, an edit of `uniffi.toml` would silently not apply
+    // on an incremental build: the task would stay UP-TO-DATE and the `.kt` would stay the
+    // same, so "fixed" would be indistinguishable from "not rebuilt".
     inputs.file(bindgenLibrary).withPropertyName("bindgenLibrary")
     inputs.file(repoRoot.resolve("crates/min-ffi/uniffi.toml")).withPropertyName("uniffiConfig")
     outputs.dir(file("src/main/kotlin/uniffi")).withPropertyName("generatedBindings")

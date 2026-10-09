@@ -60,55 +60,55 @@ import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.TcpPeer
 
 /**
- * Foreground Service — драйвер node lifecycle (Phase 4d). Владелец NodeApi —
- * MinApp (app-scoped singleton, decision A): Service ссылается, НЕ создаёт/не
- * `destroy()`'ит. Отклонение от blueprint-sketch осознанное: tokio-рантайм
- * внутри `NodeApi` живёт всё время работы процесса, поэтому владение
- * app-scoped, а не привязано к жизни Service'а (см. `MinApp.kt`).
- * Единственный consumer `recvEvent` → fan-out в SharedFlow для UI.
+ * Foreground Service — the driver of the node lifecycle (Phase 4d). The owner of NodeApi —
+ * MinApp (app-scoped singleton, decision A): the Service references it and does NOT create or
+ * `destroy()` it. A deviation from the blueprint-sketch is deliberate: the tokio runtime
+ * inside `NodeApi` lives for the whole lifetime of the process, so ownership is
+ * app-scoped, not tied to the Service's lifetime (see `MinApp.kt`).
+ * The single consumer of `recvEvent` → fan-out into a SharedFlow for the UI.
  */
 class MinService : Service() {
 
     private lateinit var nodeApi: NodeApi
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND (Kotlin-половина): раньше здесь
-    // стоял голый MutableSharedFlow(replay = 0) — без подписчика эмиты молча
-    // пропадали, а подписчика нет всё время, пока Activity в onStop.
+    // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND (the Kotlin half): previously here
+    // stood a bare MutableSharedFlow(replay = 0) — without a subscriber, emits silently
+    // were lost, and there is no subscriber for the whole time the Activity is in onStop.
     private val eventFanout = EventFanout(EVENT_BACKLOG_CAPACITY, ::parkingKeyOf)
     private val events = eventFanout.flow
 
-    // NET-RENDEZVOUS item 3: fail-closed отказ start_combined (например
-    // "узел не подтверждён") ловится ДО того, как у узла появляется
-    // NodeEvent-канал (тот заводится внутри finalize_start, которого при
-    // такой ошибке не достигаем) — отдельный fan-out строк, та же парковка
-    // на случай отсутствия подписчика, что у eventFanout.
+    // NET-RENDEZVOUS item 3: a fail-closed refusal from start_combined (for example
+    // "node not confirmed") is caught BEFORE the node gets its
+    // NodeEvent channel (that one is created inside finalize_start, which is not reached on
+    // such an error) — a separate fan-out of strings, with the same parking
+    // for the case of no subscriber, as eventFanout has.
     private val transportErrorFanout = EventFanout<String>(TRANSPORT_ERROR_BACKLOG_CAPACITY)
     private val transportErrors = transportErrorFanout.flow
     private val peers = mutableSetOf<String>()
     private val missed = MissedTracker()
 
-    // Шаг 6 S4: BLE-радио (Kotlin GATT central+peripheral). Живёт пока
-    // узел в BLE-режиме; teardown в shutdown() ДО nodeApi.stop().
+    // Step 6 S4: BLE radio (Kotlin GATT central+peripheral). Lives while the
+    // node is in BLE mode; teardown in shutdown() BEFORE nodeApi.stop().
     private var bleRadio: BleRadioManager? = null
 
-    // FT-net2 bug-2-discovery: Wi-Fi link-local multicast приём аппаратно
-    // фильтруется Wi-Fi-чипом без удержанного MulticastLock (отправка — нет).
-    // Lock держит СЕРВИС (FGS), а НЕ Activity-scoped NodeViewModel: узел живёт
-    // в FGS и переживает уничтожение Activity. Раньше lock освобождался в
-    // ViewModel.onCleared при destroy фоновой Activity → FGS-узел продолжал
-    // АНОНСИТЬ (lock не нужен), но переставал ПРИНИМАТЬ multicast → асимметрия
-    // «меня видят, я никого». Теперь lifetime(lock) = lifetime(wifi-транспорт).
+    // FT-net2 bug-2-discovery: Wi-Fi link-local multicast reception is filtered in hardware
+    // by the Wi-Fi chip without a held MulticastLock (sending is not).
+    // the SERVICE (FGS) holds the lock, NOT the Activity-scoped NodeViewModel: the node lives
+    // in the FGS and survives Activity destruction. Previously the lock was released in
+    // ViewModel.onCleared when the background Activity was destroyed → the FGS node kept
+    // ANNOUNCING (the lock is not needed for that) but stopped RECEIVING multicast → an asymmetry
+    // "they see me, I see nobody". Now lifetime(lock) = lifetime(wifi transport).
     private var multicastLock: WifiManager.MulticastLock? = null
 
-    // MSGR-NOTIFY N3: service-side read-only lookup имени контакта по
-    // dest-hash для per-sender нотифа. Тот же prefs-файл (MinApp.PREFS) +
-    // тот же [PrefSealer], что [NodeViewModel] → те же SEC-1c-sealed
-    // значения; имена совпадают с чат-листом, второй sealing-ключ НЕ
-    // плодим. `by lazy`: Service base-context отсутствует во
-    // field-инициализаторе (нет AndroidViewModel.getApplication) —
-    // строим при первом обращении (onInboundLxmf, после onCreate).
+    // MSGR-NOTIFY N3: a service-side read-only lookup of a contact name by
+    // dest-hash for the per-sender notification. The same prefs file (MinApp.PREFS) +
+    // the same [PrefSealer] as [NodeViewModel] → the same SEC-1c-sealed
+    // values; the names match the chat list, a second sealing key is NOT
+    // created. `by lazy`: the Service base-context is absent in the
+    // field initialiser (there is no AndroidViewModel.getApplication) —
+    // it is built on first access (onInboundLxmf, after onCreate).
     // MSGR-NOTIFY lock-redaction: read-only lock-state probe. `by lazy`
-    // по той же причине, что [contacts] (Service base-context).
+    // for the same reason as [contacts] (the Service base-context).
     private val appLock: AppLockVault by lazy {
         AppLockVault.real(MinApp.from(this).prefs)
     }
@@ -119,13 +119,13 @@ class MinService : Service() {
 
     private val contacts: ContactStore by lazy { ContactStore(sealedPrefs) }
 
-    // TASK-182 п. 13: group names for the notification lines and the
+    // TASK-182 item 13: group names for the notification lines and the
     // group/channel mutes — same sealed prefs as [NodeViewModel]'s stores.
     private val groups: GroupStore by lazy { GroupStore(sealedPrefs) }
     private val chatMutes: ChatMuteStore by lazy { ChatMuteStore(sealedPrefs) }
 
-    // FT-net bug-2: сериализует смену транспорта — быстрые флипы тогглов
-    // (ACTION_SET_TRANSPORT) не должны гонять stop/start одного node_loop'а.
+    // FT-net bug-2: serialises transport switches — fast flips of the toggles
+    // (ACTION_SET_TRANSPORT) must not drive stop/start of the same node_loop.
     private val transportMutex = Mutex()
 
     @Volatile
@@ -134,36 +134,36 @@ class MinService : Service() {
     @Volatile
     private var reconnecting = false
 
-    /** FT-net4 bug-3: гард от дубль-reapply на серию actionless-intent'ов. */
+    /** FT-net4 bug-3: a guard against duplicate reapply on a series of actionless intents. */
     @Volatile
     private var transportArmed = false
 
     /**
-     * Идемпотентная graceful-остановка node-loop. nodeApi app-scoped (decision A)
-     * — НЕ destroy(), только stop(). Защищён [shuttingDown] от double-stop из
+     * Idempotent graceful stop of the node loop. nodeApi is app-scoped (decision A)
+     * — NOT destroy(), only stop(). Guarded by [shuttingDown] against a double stop from
      * ACTION_STOP + onDestroy.
      */
     private suspend fun shutdown() {
         if (shuttingDown) return
         shuttingDown = true
-        // BLE-радио ДО nodeApi.stop(): прекращаем pump'ить в закрывающийся
-        // FFI-канал (recvBleOutbound вернёт None по node-stop в любом случае).
+        // BLE radio BEFORE nodeApi.stop(): stop pumping into the closing
+        // FFI channel (recvBleOutbound returns None on node-stop anyway).
         runCatching { bleRadio?.stop() }
             .onFailure { Timber.w(it, "ble radio stop failed") }
         bleRadio = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.w(it, "node stop failed") }
-        // Узел остановлен — приём multicast не нужен; не течём lock'ом за
-        // остановленным узлом (battery/Wi-Fi-помеха другим приложениям).
+        // The node is stopped — multicast reception is not needed; do not leak the lock past
+        // a stopped node (battery / Wi-Fi interference for other apps).
         releaseMulticast()
     }
 
     /**
-     * FT-net2 bug-2-discovery: взять device-level MulticastLock (idempotent).
-     * Зовётся когда РЕАЛЬНО стартует wifi-содержащая комбинация
-     * (`start_combined` с wifi=true — см. [applyTransport]). `applicationContext` —
-     * Service base-context жив весь lifetime FGS.
-     * setReferenceCounted(false): один логический держатель.
+     * FT-net2 bug-2-discovery: take the device-level MulticastLock (idempotent).
+     * Called when a combination containing wifi actually starts
+     * (`start_combined` with wifi=true — see [applyTransport]). `applicationContext` —
+     * the Service base-context lives for the whole lifetime of the FGS.
+     * setReferenceCounted(false): one logical holder.
      */
     private fun acquireMulticast() {
         if (multicastLock?.isHeld == true) return
@@ -175,7 +175,7 @@ class MinService : Service() {
         Timber.i("MulticastLock acquired (wifi transport up)")
     }
 
-    /** FT-net2 bug-2-discovery: отпустить MulticastLock (idempotent, no-op если нет). */
+    /** FT-net2 bug-2-discovery: release the MulticastLock (idempotent, no-op if none is held). */
     private fun releaseMulticast() {
         multicastLock?.let {
             if (it.isHeld) {
@@ -187,13 +187,13 @@ class MinService : Service() {
     }
 
     /**
-     * `ble://<hex>` → identity-hash ширины [AddressWidth.BYTES]; `null` если
-     * формат не тот.
+     * `ble://<hex>` → identity hash of the width [AddressWidth.BYTES]; `null` if
+     * the format is wrong.
      *
-     * WIDTH-DRIFT S1: здесь стояли `!= 32` и `ByteArray(16)`, а FFI отдаёт
-     * `hex::encode(me.public().hash())` = `ADDRESS_LEN`×2 символов ⇒ парс
-     * возвращал `null` ВСЕГДА, [spawnBleRadio] уходил в ранний return и
-     * BLE-радио не поднималось вовсе (ни advertise, ни scan, ни GATT-сервер).
+     * WIDTH-DRIFT S1: here stood `!= 32` and `ByteArray(16)`, while the FFI returns
+     * `hex::encode(me.public().hash())` = `ADDRESS_LEN`×2 characters ⇒ the parse
+     * ALWAYS returned `null`, [spawnBleRadio] took an early return and
+     * the BLE radio never came up at all (neither advertise, nor scan, nor GATT server).
      */
     private fun parseBleUrlId(url: String): ByteArray? {
         val hex = url.removePrefix("ble://")
@@ -219,15 +219,15 @@ class MinService : Service() {
     }
 
     /**
-     * Поднять [BleRadioManager] по `ble://<hex>` из `start_ble`
-     * (BLE-only ветка [onStartCommand]) либо `start_combined` (ветка
-     * [applyTransport]) — общий хвост двух живых путей (DRY).
-     * Радио живёт в Service (FGS) — переживает бэкграунд.
+     * Bring up [BleRadioManager] from `ble://<hex>` out of `start_ble`
+     * (the BLE-only branch of [onStartCommand]) or `start_combined` (the branch of
+     * [applyTransport]) — the common tail of the two live paths (DRY).
+     * The radio lives in the Service (FGS) — it survives the background.
      */
     private fun spawnBleRadio(url: String) {
-        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: `ble://<hex>` только валидируется
-        // (диагностика неожиданного `start_ble*`), сам адрес больше некуда
-        // передавать — радио его не принимает и по GATT не гоняет.
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: `ble://<hex>` is only validated
+        // (diagnostics of an unexpected `start_ble*`); the address itself has nowhere
+        // left to go — the radio does not accept it and does not send it over GATT.
         if (parseBleUrlId(url) == null) {
             Timber.w("start_ble* вернул неожиданный url: %s", url)
             return
@@ -239,18 +239,18 @@ class MinService : Service() {
     }
 
     /**
-     * FT-net bug-2: применить целевой набор транспортов (независимые тогглы
-     * Wi-Fi/BLE). Маппинг на единственный FFI node_loop:
-     * off→stop · любая непустая комбинация (tcp/wifi/ble)→`start_combined`
-     * с независимыми флагами.
+     * FT-net bug-2: apply the target set of transports (independent toggles
+     * Wi-Fi/BLE). Mapping onto the single FFI node_loop:
+     * off→stop · any non-empty combination (tcp/wifi/ble)→`start_combined`
+     * with independent flags.
      *
-     * Switch = **bare-stop** текущего режима (`bleRadio.stop` + `nodeApi.stop`)
-     * затем старт целевого. НЕ через [shutdown] — он ставит `shuttingDown=true`
-     * и [superviseEvents] вышел бы; bare-stop оставляет event-loop живым
-     * (`recv_event` вернёт `None` на закрытый канал → idle-poll 250ms до
-     * нового канала). Сериализуется [transportMutex] от гонок быстрых флипов.
-     * Multicast-lock держит САМ сервис (FT-net2): release на каждом переходе,
-     * re-acquire только если реально стартовал wifi-содержащий режим.
+     * Switch = **bare-stop** of the current mode (`bleRadio.stop` + `nodeApi.stop`)
+     * then start of the target. NOT via [shutdown] — it sets `shuttingDown=true`
+     * and [superviseEvents] would exit; bare-stop keeps the event loop alive
+     * (`recv_event` returns `None` on a closed channel → idle-poll 250ms until
+     * the new channel). Serialised by [transportMutex] against races of fast flips.
+     * The multicast lock is held by the service ITSELF (FT-net2): released on each transition,
+     * re-acquired only if a wifi-containing mode actually started.
      */
     private suspend fun applyTransport(
         identity: String,
@@ -259,23 +259,23 @@ class MinService : Service() {
         device: String?,
         tcpPeers: List<TcpPeer>,
     ) = transportMutex.withLock {
-        // 1. bare-stop текущего (любого) режима. NotRunning = уже стоит → ок.
+        // 1. bare-stop of the current (any) mode. NotRunning = already stopped → ok.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
         bleRadio = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.d(it, "node stop (switch) — вероятно NotRunning") }
         peers.clear()
-        // Любой переход сначала отпускает lock; wifi-ветка ниже заберёт заново.
-        // Гарантирует: lock держится ⟺ wifi-режим реально запущен (не течёт на
-        // ble-only/off и на failed-start с device==null).
+        // Any transition releases the lock first; the wifi branch below takes it again.
+        // Guarantees: the lock is held ⟺ a wifi mode is really running (no leak on
+        // ble-only/off and on a failed start with device==null).
         releaseMulticast()
         updateNotification()
-        // 2. старт целевого режима — АДДИТИВНАЯ комбинация транспортов в одном
-        // node_loop (start_combined: TCP-client + Wi-Fi + BLE независимо).
-        // TCP больше не гасит wifi/ble — «автотранспорт при полном включении».
-        // Wi-Fi требует device (имя интерфейса); без него гасим только Wi-Fi-
-        // половину, TCP/BLE поднимаем. MulticastLock держим только когда Wi-Fi
-        // реально стартовал. НЕ используем device для TCP (host:port ≠ интерфейс).
+        // 2. start of the target mode — an ADDITIVE combination of transports in one
+        // node_loop (start_combined: TCP client + Wi-Fi + BLE independently).
+        // TCP no longer turns off wifi/ble — "auto transport when everything is on".
+        // Wi-Fi needs a device (interface name); without it we turn off only the Wi-Fi
+        // half and bring up TCP/BLE. We hold the MulticastLock only when Wi-Fi
+        // actually started. We do NOT use device for TCP (host:port ≠ interface).
         if (wifi && device == null) {
             Timber.w("applyTransport wifi без device — пропуск Wi-Fi половины")
         }
@@ -286,28 +286,28 @@ class MinService : Service() {
             checkRollbackAnchor(identity)
             val result =
                 nodeApi.startCombined(identity, tcpPeers, effectiveWifi, ble, device, ASPECT)
-            // Возврат "ble://<hex>" нужен только BLE-стороне (advertise).
+            // The return of "ble://<hex>" is needed only by the BLE side (advertise).
             if (ble) spawnBleRadio(result)
             if (effectiveWifi) acquireMulticast()
         }
-        // else off: остаёмся остановленными
-        // PROD-ANDROID-FGS: тип FGS = активная работа (BLE ⇒ +connectedDevice).
+        // else off: we stay stopped
+        // PROD-ANDROID-FGS: the FGS type = active work (BLE ⇒ +connectedDevice).
         updateForegroundType(ble)
-        // FT-net4 bug-2/7: re-push тогла «Доставка в фоне» после (ре)старта
-        // транспорта. Rust-дефолт ON, но без re-push выбор OFF не пережил бы
-        // рестарт узла. No-op для off-ветки (узел стоит → NotRunning best-effort).
+        // FT-net4 bug-2/7: re-push the "Background delivery" toggle after the (re)start
+        // of the transport. The Rust default is ON, but without a re-push OFF would not survive
+        // a node restart. No-op for the off branch (the node is stopped → NotRunning, best-effort).
         MinApp.from(this).setBackgroundDeliveryAsync(MinApp.from(this).backgroundDelivery)
-        // MSGR-DELIVERY: та же логика для исходящей половины («Досылка в фоне»).
+        // MSGR-DELIVERY: the same logic for the outgoing half ("Background resend").
         MinApp.from(this).setBackgroundResendAsync(MinApp.from(this).backgroundResend)
-        // MSGR-PROFILE: re-push self-статуса активной identity после (ре)старта
-        // узла (иначе announce нёс бы пустой статус до ручного edit).
+        // MSGR-PROFILE: re-push the self status of the active identity after the (re)start
+        // of the node (otherwise the announce would carry an empty status until a manual edit).
         MinApp.from(this).pushProfileStatusAsync()
-        // `TRANSPORT-BATTERY-AWARE`: та же причина, что у соседних re-push'ей —
-        // (ре)старт узла обнуляет loop-local `power_state` (fail-closed, no
-        // reading), а [pushPowerStateLoop] дошёл бы до него только со
-        // следующим тиком (до [POWER_PUSH_INTERVAL_MS]). Без этой строки
-        // каждый переключатель транспорта открывал бы окно ложного
-        // fail-closed на чужой трафик.
+        // `TRANSPORT-BATTERY-AWARE`: the same reason as for the neighbouring re-pushes —
+        // the (re)start of the node zeroes the loop-local `power_state` (fail-closed, no
+        // reading), and [pushPowerStateLoop] would reach it only with the
+        // next tick (up to [POWER_PUSH_INTERVAL_MS]). Without this line
+        // every transport switch would open a window of false
+        // fail-closed on other people's traffic.
         runCatching { PowerStateReader.read(this) }
             .onFailure { Timber.w(it, "PowerStateReader.read failed (transport switch)") }
             .getOrNull()
@@ -315,14 +315,14 @@ class MinService : Service() {
     }
 
     /**
-     * NET-RENDEZVOUS item 3: обёртка над [applyTransport] для обоих
-     * launch-сайтов (`ACTION_SET_TRANSPORT` и actionless-реаплай) — при
-     * исключении публикует его текст в [transportErrorFanout] (UI-видимая
-     * причина, например "узел не подтверждён: dest_hash … не ответил за …"
-     * из `start_combined`), затем перебрасывает исключение дальше —
-     * `launchFfi`/`reapplyTransport`'ов `try/finally` работают как раньше.
-     * `CancellationException` не перехватываем: это отмена coroutine
-     * (shutdown/scope.cancel), а не отказ применения транспорта.
+     * NET-RENDEZVOUS item 3: a wrapper over [applyTransport] for both
+     * launch sites (`ACTION_SET_TRANSPORT` and the actionless reapply) — on
+     * an exception it publishes its text to [transportErrorFanout] (the UI-visible
+     * reason, for example "node not confirmed: dest_hash … did not answer within …"
+     * from `start_combined`), then rethrows the exception —
+     * the `try/finally` blocks of `launchFfi`/`reapplyTransport` work as before.
+     * we do not catch `CancellationException`: it is a coroutine cancellation
+     * (shutdown/scope.cancel), not a refusal to apply the transport.
      */
     private suspend fun applyTransportReportingFailure(
         identity: String,
@@ -382,12 +382,12 @@ class MinService : Service() {
     }
 
     /**
-     * MSGR-NOTIFY: возврат в foreground (binder != null) = нотификация
-     * «пропущено» отслужила → сброс счётчика + снятие нотификации.
-     * Идемпотентно (повторные non-null значения безвредны). Граница:
-     * `binder` ≈ видимость UI (MainActivity.onStop обнуляет), не точная
-     * visibility — `ProcessLifecycleOwner` точнее, но это новая dep
-     * (carry); для v1 binder-прокси достаточно.
+     * MSGR-NOTIFY: returning to the foreground (binder != null) means the "missed"
+     * notification has served its purpose → counter reset + notification dismissed.
+     * Idempotent (repeated non-null values are harmless). Boundary:
+     * `binder` ≈ UI visibility (MainActivity.onStop nulls it), not the exact
+     * visibility — `ProcessLifecycleOwner` is more precise, but it is a new dep
+     * (carry); for v1 a binder proxy is enough.
      */
     private suspend fun observeForegroundClear() {
         AppContainer.binder.collect { b ->
@@ -399,30 +399,30 @@ class MinService : Service() {
     }
 
     /**
-     * Супервизор event-loop'а: при терминальном сбое recvEvent (узел/линк упал)
-     * пытается авто-reconnect с экспоненциальным backoff, иначе завершает.
+     * The event-loop supervisor: on a terminal recvEvent failure (the node/link went down)
+     * it tries an auto-reconnect with exponential backoff, otherwise it terminates.
      */
     private suspend fun superviseEvents() {
         while (scope.isActive && !shuttingDown) {
             val terminal = runEventLoop()
             if (shuttingDown || !scope.isActive || !terminal) return
             if (!reconnectWithBackoff()) return
-            // reconnect успешен → пере-входим в runEventLoop.
+            // reconnect succeeded → re-enter runEventLoop.
         }
     }
 
     /**
-     * @return true — выход из-за терминального сбоя recvEvent (нужен reconnect);
-     *   false — чистый выход (shutdown / scope cancelled).
+     * @return true — exit because of a terminal recvEvent failure (reconnect needed);
+     *   false — a clean exit (shutdown / scope cancelled).
      */
     private suspend fun runEventLoop(): Boolean {
         while (scope.isActive) {
-            // null = узел не запущен / событий пока нет (idle-poll). Бросок =
-            // терминальный FFI-сбой (канал закрыт / panic).
+            // null = the node is not running / no events yet (idle-poll). A throw =
+            // a terminal FFI failure (channel closed / panic).
             val ev = try {
                 nodeApi.recvEvent()
             } catch (e: CancellationException) {
-                // Чистая отмена scope (onDestroy/stop) — не сбой; пробрасываем.
+                // A clean scope cancellation (onDestroy/stop) — not a failure; rethrow.
                 throw e
             } catch (e: Exception) {
                 Timber.w(e, "recvEvent terminated")
@@ -439,9 +439,9 @@ class MinService : Service() {
                 else -> {}
             }
             // LxmfReceived / BackgroundMessageSpooled (FT-net4 bug-2/7: DEK
-            // залочен, контент доедет на drain после unlock) — по отправителю;
-            // TASK-182 п. 13: сообщение группы и пост канала — по чату, со
-            // своим «Без уведомлений». Снимается на возврат в foreground
+            // locked, the content will arrive on drain after unlock) — per sender;
+            // TASK-182 item 13: a group message and a channel post — per chat, with
+            // its own "Muted" label. Cleared on return to the foreground
             // (observeForegroundClear → cancel).
             if (AppContainer.binder.value == null) {
                 MissedSource.keyFor(ev, contacts::isMuted, chatMutes::isMuted)
@@ -454,16 +454,16 @@ class MinService : Service() {
     }
 
     /**
-     * Backoff-reconnect для client-сценария: `startClient(lastNodeAddress)`.
-     * Гейт = есть identity + last-addr + canRunNode (NodeViewModel.connect идёт
-     * мимо onStartCommand, поэтому не трекаем «режим» флагом — addr-эвристика).
-     * `AlreadyRunning` = узел жив → resume без повторного старта (no-op).
-     * Known limits: (a) фичится ТОЛЬКО на терминальный бросок recvEvent
-     * (FFI-катастрофа: канал закрыт/panic), НЕ на обычный `PeerDisconnected`
-     * при живом узле — reconnect по «отвалился единственный пир» = backlog (B);
-     * (b) в listen/auto-режиме при stale last-addr попытка client-reconnect
-     * зафейлится и сдастся (без вреда/потери данных).
-     * @return true — узел переподнят (можно re-enter loop); false — сдались.
+     * Backoff reconnect for the client scenario: `startClient(lastNodeAddress)`.
+     * Gate = identity + last-addr + canRunNode present (NodeViewModel.connect goes
+     * around onStartCommand, so we do not track the "mode" with a flag — an addr heuristic).
+     * `AlreadyRunning` = the node is alive → resume without a repeated start (no-op).
+     * Known limits: (a) it triggers ONLY on a terminal recvEvent throw
+     * (an FFI catastrophe: channel closed/panic), NOT on an ordinary `PeerDisconnected`
+     * while the node is alive — a reconnect on "the only peer dropped" is backlog (B);
+     * (b) in listen/auto mode with a stale last-addr, the client-reconnect attempt
+     * fails and gives up (no harm / data loss).
+     * @return true — the node was brought up again (the loop can be re-entered); false — gave up.
      */
     private suspend fun reconnectWithBackoff(): Boolean {
         val app = MinApp.from(this)
@@ -471,9 +471,9 @@ class MinService : Service() {
         val addr = app.lastNodeAddress
         if (identity == null || addr == null || !app.canRunNode()) return false
         reconnecting = true
-        // Сбрасываем peers: link умер, старые записи stale; после reconnect
-        // PeerConnected наполнит набор заново (иначе notif-счётчик врёт, если
-        // новое соединение придёт с другого addr — NAT/смена хоста).
+        // Reset peers: the link died, old entries are stale; after the reconnect
+        // PeerConnected refills the set (otherwise the notif counter lies if
+        // the new connection arrives from another addr — NAT / host change).
         peers.clear()
         updateNotification()
         for (attempt in 1..MAX_RECONNECT) {
@@ -481,8 +481,8 @@ class MinService : Service() {
             val backoffMs = backoffDelayMs(attempt)
             Timber.i("node lost; reconnect %d/%d in %dms", attempt, MAX_RECONNECT, backoffMs)
             delay(backoffMs)
-            // delay не прерывается флагом shuttingDown — закрываем окно «STOP
-            // пришёл во время backoff → startClient уже после stop()/stopSelf».
+            // the delay is not interrupted by the shuttingDown flag — we close the window "STOP
+            // arrives during backoff → startClient already after stop()/stopSelf".
             if (shuttingDown || !scope.isActive) return false
             val ok = try {
                 nodeApi.startClient(identity, addr, ASPECT)
@@ -529,7 +529,7 @@ class MinService : Service() {
                 }
             }
             ACTION_START_BLE -> {
-                // Шаг 6 S4: BLE-only режим. startBle → "ble://<hex>".
+                // Step 6 S4: BLE-only mode. startBle → "ble://<hex>".
                 if (identity != null) {
                     scope.launchFfi("startBle") {
                         checkRollbackAnchor(identity)
@@ -538,8 +538,8 @@ class MinService : Service() {
                 }
             }
             ACTION_SET_TRANSPORT -> {
-                // FT-net bug-2: независимые тогглы Wi-Fi/BLE. Любая комбинация
-                // → applyTransport (bare-stop + старт целевого режима).
+                // FT-net bug-2: independent Wi-Fi/BLE toggles. Any combination
+                // → applyTransport (bare-stop + start of the target mode).
                 // EXTRA_TCP_NODES — the saved entries (link or
                 // host:port) the TCP client holds at once; empty = TCP off.
                 // Each carries its own `id` (NET-RENDEZVOUS item 3), so the
@@ -549,11 +549,11 @@ class MinService : Service() {
                 val wifi = intent.getBooleanExtra(EXTRA_WIFI, false)
                 val ble = intent.getBooleanExtra(EXTRA_BLE, false)
                 val device = intent.getStringExtra(EXTRA_DEVICE)
-                // FT-net4 bug-3 / ANDROID-TCP-CLIENT (additive): персистим ПОЛНЫЙ
-                // набор режимов — переживает process-kill (reapply в else-ветке на
-                // null-intent). Режимы НЕЗАВИСИМЫ (combo в одном node_loop через
-                // start_combined): VM шлёт полную комбинацию каждый раз, сервис —
-                // stateless-зеркало. tcpOn = есть ли активные узлы.
+                // FT-net4 bug-3 / ANDROID-TCP-CLIENT (additive): we persist the FULL
+                // set of modes — it survives a process kill (reapply in the else branch on
+                // a null intent). The modes are INDEPENDENT (combo in one node_loop via
+                // start_combined): the VM sends the full combination each time, the service is
+                // a stateless mirror. tcpOn = whether there are active nodes.
                 // lastNodeAddress/lastNodeExpectIdHex keep the first active
                 // node only for [reconnectWithBackoff]; they are written
                 // together so a node without `id` never inherits another's.
@@ -575,8 +575,8 @@ class MinService : Service() {
             }
             ACTION_STOP -> {
                 peers.clear()
-                // Единый teardown: ждём shutdown(), затем снимаем foreground и
-                // stopSelf — без гонки async-stop vs onDestroy scope.cancel().
+                // Single teardown: wait for shutdown(), then remove the foreground and
+                // stopSelf — without a race of async-stop vs onDestroy scope.cancel().
                 scope.launch {
                     shutdown()
                     withContext(Dispatchers.Main) {
@@ -589,16 +589,16 @@ class MinService : Service() {
                 }
             }
             else -> {
-                // FT-net4 bug-3: null intent = START_STICKY-рестарт после kill,
-                // плюс штатный actionless startNodeService (cold-start/onboarding).
-                // Пере-армируем последний персистнутый набор транспортов; гард
-                // [transportArmed] гасит дубль-заходы (несколько actionless
-                // intent'ов подряд), сам applyTransport идемпотентен.
+                // FT-net4 bug-3: null intent = START_STICKY restart after a kill,
+                // plus the usual actionless startNodeService (cold-start/onboarding).
+                // We re-arm the last persisted set of transports; the guard
+                // [transportArmed] stops duplicate entries (several actionless
+                // intents in a row); applyTransport itself is idempotent.
                 val app = MinApp.from(this)
                 val wifi = app.wifiOn
                 val ble = app.bleOn
-                // ANDROID-TCP-CLIENT (additive): пере-армируем ВЕСЬ персистнутый
-                // набор разом (TCP + wifi + ble в одном node_loop), не выбирая один.
+                // ANDROID-TCP-CLIENT (additive): we re-arm the WHOLE persisted
+                // set at once (TCP + wifi + ble in one node_loop), not choosing one.
                 // NET-RENDEZVOUS item 3: entries carry their `id`, so the
                 // reapply after a service restart runs the same fail-closed check.
                 val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
@@ -608,8 +608,8 @@ class MinService : Service() {
                     if (wifi && device == null) {
                         Timber.w("transport reapply: wifi без интерфейса — пропуск Wi-Fi половины")
                     }
-                    // applyTransport сам гасит Wi-Fi-половину при device==null и
-                    // поднимает остальные; пустой набор туда не дойдёт (гард выше).
+                    // applyTransport itself turns off the Wi-Fi half when device==null and
+                    // brings up the others; an empty set never gets there (guard above).
                     scope.launchFfi("reapplyTransport") {
                         try {
                             applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
@@ -626,10 +626,10 @@ class MinService : Service() {
     override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, transportErrors, this)
 
     override fun onDestroy() {
-        // onDestroy на main-thread с ANR-бюджетом ~5s. Best-effort graceful stop
-        // с жёстким timeout << бюджета (не unbounded runBlocking). При ACTION_STOP
-        // shutdown() уже прошёл — shuttingDown делает это no-op. nodeApi app-scoped
-        // (decision A) — НЕ destroy().
+        // onDestroy on the main thread with an ANR budget of ~5s. Best-effort graceful stop
+        // with a hard timeout << budget (not an unbounded runBlocking). On ACTION_STOP
+        // shutdown() has already run — shuttingDown makes this a no-op. nodeApi is app-scoped
+        // (decision A) — NOT destroy().
         runBlocking { withTimeoutOrNull(2_500) { shutdown() } }
         scope.cancel()
         super.onDestroy()
@@ -644,8 +644,8 @@ class MinService : Service() {
                 NotificationManager.IMPORTANCE_LOW,
             ),
         )
-        // MSGR-NOTIFY: отдельный канал для пропущенных — DEFAULT (heads-up),
-        // в отличие от тихого FGS-ongoing min_fg (LOW).
+        // MSGR-NOTIFY: a separate channel for missed items — DEFAULT (heads-up),
+        // unlike the quiet FGS-ongoing min_fg (LOW).
         nm.createNotificationChannel(
             NotificationChannel(
                 MSGR_CHANNEL_ID,
@@ -656,35 +656,35 @@ class MinService : Service() {
     }
 
     /**
-     * MSGR-NOTIFY N3/N2: входящий LXMF. Нотификация только если app в
-     * фоне (`binder == null`) — на переднем плане in-app unread-бейдж
-     * ([ChatPreview.unread]) уже несёт сигнал. Per-sender `InboxStyle`:
-     * строка «имя (N)» на отправителя (имя из [ContactStore], fallback
-     * `dest-hash[:8]` — паттерн [NodeViewModel]); collapsed contentText
-     * = summary «пропущено N всего». `notify()` при отозванном
-     * POST_NOTIFICATIONS (Android 13+) = тихий no-op (не падаем; лог для
-     * диагностики). NB (advisor): тела сообщений в нотиф НЕ кладём
-     * (InboxStyle, не MessagingStyle). lock-redaction: при включённом
-     * app-lock и заблокированном UI имена/счётчики НЕ раскрываются
-     * (generic «новые сообщения»). N2: один отправитель → tap deep-
-     * link'ит прямо в его чат (intent-extra → nav-arg), несколько → app.
+     * MSGR-NOTIFY N3/N2: incoming LXMF. A notification only if the app is in
+     * the background (`binder == null`) — in the foreground the in-app unread badge
+     * ([ChatPreview.unread]) already carries the signal. Per-sender `InboxStyle`:
+     * a line "name (N)" per sender (the name from [ContactStore], fallback
+     * `dest-hash[:8]` — the [NodeViewModel] pattern); collapsed contentText
+     * = summary "N missed in total". `notify()` with a revoked
+     * POST_NOTIFICATIONS (Android 13+) is a silent no-op (we do not crash; a log for
+     * diagnostics). NB (advisor): message bodies are NOT put into the notification
+     * (InboxStyle, not MessagingStyle). lock-redaction: when app-lock is enabled
+     * and the UI is locked, names/counters are NOT revealed
+     * (generic "new messages"). N2: one sender → tap deep-
+     * links straight into its chat (intent-extra → nav-arg), several → the app.
      */
     private fun notifyMissed(missedKey: String) {
-        // MSGR-BLOCK (mute-only): сообщение принимается обычным путём
-        // (event-loop → NodeViewModel reduce), но missed-нотификация от
-        // заглушённого отправителя (TASK-182 п. 13: или чата) подавляется
-        // ещё в [MissedSource.keyFor] — сюда не доходит, НЕ record'им.
+        // MSGR-BLOCK (mute-only): the message is accepted by the normal path
+        // (event-loop → NodeViewModel reduce), but a missed notification from
+        // a muted sender (TASK-182 item 13: or chat) is suppressed
+        // already in [MissedSource.keyFor] — it does not get here, so we do NOT record it.
         missed.record(missedKey)
         val perSender = missed.bySender()
-        // N2 atomicity: summary «N» из ТОГО ЖЕ снимка, что и строки —
-        // без второго @Synchronized-вызова (race reset() между bySender()
-        // и total() мог рассинхронить summary с суммой строк).
+        // N2 atomicity: the summary "N" comes from the SAME snapshot as the lines —
+        // without a second @Synchronized call (a reset() race between bySender()
+        // and total() could desync the summary from the sum of the lines).
         val total = perSender.values.sum()
-        // MSGR-NOTIFY lock-redaction: app-lock включён И UI заблокирован
-        // → НЕ раскрываем «кто/сколько» на lock-screen/shade (иначе
-        // app-lock+FLAG_SECURE обходятся через нотиф-shade). Generic
-        // «новые сообщения». Deep-link extra (ниже) сохраняется: lock-
-        // gate перехватит тап и потребует PIN до показа чата (N2-дизайн).
+        // MSGR-NOTIFY lock-redaction: app-lock is on AND the UI is locked
+        // → do NOT reveal "who/how many" on the lock screen/shade (otherwise
+        // app-lock+FLAG_SECURE is bypassed via the notification shade). Generic
+        // "new messages". The deep-link extra (below) is kept: the lock-
+        // gate intercepts the tap and requires the PIN before the chat is shown (N2 design).
         val locked = appLock.isEnabled() && !AppContainer.unlocked.value
         Timber.i(
             "MSGR-NOTIFY: missed=%d from %d sender(s), locked=%b (app backgrounded)",
@@ -692,19 +692,19 @@ class MinService : Service() {
             perSender.size,
             locked,
         )
-        // MSGR-NOTIFY N2: один отправитель → deep-link прямо в его чат
-        // (intent-extra → nav-arg в MainActivity); несколько → открыть
-        // app (chat-list) — у summary-нотифа нет одного «того» чата.
-        // FLAG_UPDATE_CURRENT обязателен: extras не входят в filterEquals
-        // → без него повторный нотиф от другого отправителя переиспользует
-        // устаревший PendingIntent. SINGLE_TOP → onNewIntent на тёплом app.
+        // MSGR-NOTIFY N2: one sender → deep-link straight into its chat
+        // (intent-extra → nav-arg in MainActivity); several → open the
+        // app (chat list) — a summary notification has no single "the" chat.
+        // FLAG_UPDATE_CURRENT is required: extras are not part of filterEquals
+        // → without it a repeat notification from another sender reuses a stale
+        // PendingIntent. SINGLE_TOP → onNewIntent on a warm app.
         val tapIntent = Intent(this, MainActivity::class.java).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
-        // TASK-182 п. 13: deep-link ведёт только в 1:1-чат; группа или
-        // канал открывают приложение (nav-arg у них другой).
+        // TASK-182 item 13: the deep-link goes only to a 1:1 chat; a group or
+        // a channel opens the app (their nav-arg is different).
         val soleKey = perSender.keys.singleOrNull()
         if (soleKey != null && MissedSource.isDirect(soleKey)) {
             tapIntent
@@ -724,16 +724,16 @@ class MinService : Service() {
             .setContentIntent(tap)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             // MSGR-NOTIFY N2: system lockscreen redaction. VISIBILITY_PRIVATE
-            // = на lockscreen Android показывает только название канала +
-            // счётчик, БЕЗ контента/имени отправителя. Signal-стиль privacy-
-            // first дефолт (зеркало MSGR-SCRSEC FLAG_SECURE для recents).
-            // App-lock-сценарий уже redact'ит builder.setContentText выше
-            // (`locked → msgs_notif_locked`); этот флаг покрывает ОТДЕЛЬНУЮ
-            // поверхность — phone lockscreen, когда app не lock'нут, но
-            // экран заблокирован.
+            // = on the lockscreen Android shows only the channel name +
+            // the counter, WITHOUT the content/sender name. A Signal-style privacy-
+            // first default (mirror of MSGR-SCRSEC FLAG_SECURE for recents).
+            // The app-lock scenario already redacts builder.setContentText above
+            // (`locked → msgs_notif_locked`); this flag covers a SEPARATE
+            // surface — the phone lockscreen, when the app is not locked but
+            // the screen is locked.
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         if (locked) {
-            // Никакого InboxStyle/имён/числа — только generic-строка.
+            // No InboxStyle/names/count — only the generic line.
             builder.setContentText(getString(R.string.msgs_notif_locked))
         } else {
             val summary = getString(R.string.msgs_notif_text, total)
@@ -782,12 +782,12 @@ class MinService : Service() {
     }
 
     /**
-     * PROD-ANDROID-FGS: привести FGS-тип в соответствие активной работе.
-     * `dataSync` держим всегда (сетевой узел качает данные); `connectedDevice`
-     * добавляем когда активен BLE — иначе API34+ может убить FGS как не
-     * соответствующий заявленной работе (манифест декларирует
-     * `dataSync|connectedDevice` + обе FGS-permission). Повторный
-     * `startForeground` = легальное обновление типа без пере-создания нотиф.
+     * PROD-ANDROID-FGS: bring the FGS type in line with the active work.
+     * `dataSync` is always kept (the network node downloads data); `connectedDevice`
+     * is added when BLE is active — otherwise API34+ may kill the FGS as not
+     * matching the declared work (the manifest declares
+     * `dataSync|connectedDevice` + both FGS permissions). A repeated
+     * `startForeground` = a legal update of the type without re-creating the notification.
      */
     private fun updateForegroundType(ble: Boolean) {
         val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
@@ -810,10 +810,10 @@ class MinService : Service() {
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            // MSGR-NOTIFY N2: FGS-notif на lockscreen скрывает status-line
-            // (transport=offline/online — НЕ секрет, но privacy-first style:
-            // network-presence не раскрываем при заблокированном экране).
-            // Generic «Min работает» вместо состояния (Android отрисует
+            // MSGR-NOTIFY N2: the FGS notification on the lockscreen hides the status line
+            // (transport=offline/online — NOT a secret, but privacy-first style:
+            // we do not reveal network presence on a locked screen).
+            // A generic "Min is running" instead of the state (Android draws
             // channel name + generic message).
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .addAction(0, getString(R.string.svc_stop), stopIntent)
@@ -824,7 +824,7 @@ class MinService : Service() {
         private const val MAX_RECONNECT = 5
         private const val MAX_BACKOFF_MS = 60_000L
 
-        /** Экспоненциальный backoff с потолком: attempt 1→1s, 2→2s … cap 60s. */
+        /** Exponential backoff with a cap: attempt 1→1s, 2→2s … cap 60s. */
         internal fun backoffDelayMs(attempt: Int): Long =
             minOf(1000L shl (attempt - 1), MAX_BACKOFF_MS)
         private const val NOTIF_ID = 1
@@ -836,7 +836,7 @@ class MinService : Service() {
         const val ACTION_START_LISTEN = "org.min.android.START_LISTEN"
         const val ACTION_START_CLIENT = "org.min.android.START_CLIENT"
         const val ACTION_START_BLE = "org.min.android.START_BLE"
-        // FT-net bug-2: независимые тогглы транспортов (off/wifi/ble/both).
+        // FT-net bug-2: independent transport toggles (off/wifi/ble/both).
         const val ACTION_SET_TRANSPORT = "org.min.android.SET_TRANSPORT"
         const val ACTION_STOP = "org.min.android.STOP"
         const val EXTRA_ADDR = "addr"
@@ -849,76 +849,76 @@ class MinService : Service() {
         // drives the fail-closed check of its own node (`start_combined`).
         const val EXTRA_TCP_NODES = "tcp_nodes"
 
-        // MSGR-NOTIFY N2: single-sender deep-link → конкретный чат.
+        // MSGR-NOTIFY N2: single-sender deep-link → a specific chat.
         const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"
         const val EXTRA_OPEN_CHAT_NAME = "open_chat_name"
 
-        // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND: сколько событий держим,
-        // пока подписчика нет. Совпадает с extraBufferCapacity живого потока —
-        // второго порога заводить не за что.
+        // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND: how many events we keep
+        // while there is no subscriber. Matches extraBufferCapacity of the live stream —
+        // there is no reason for a second threshold.
         internal const val EVENT_BACKLOG_CAPACITY = 256
 
-        // NET-RENDEZVOUS item 3: тот же класс парковки, что EVENT_BACKLOG_CAPACITY,
-        // но на порядки реже — один connect = максимум один отказ; 8 с запасом.
+        // NET-RENDEZVOUS item 3: the same parking class as EVENT_BACKLOG_CAPACITY,
+        // but orders of magnitude rarer — one connect = at most one refusal; 8 s of margin.
         internal const val TRANSPORT_ERROR_BACKLOG_CAPACITY = 8
 
-        // `TRANSPORT-BATTERY-AWARE`: период re-push'а PowerState. Инженерный
-        // дефолт (не замер) — комфортный запас под
-        // `min_node::config::DEFAULT_POWER_STALE_AFTER_MINS` (5 минут) на
-        // Rust-стороне; имя константы совпадает с комментарием там.
+        // `TRANSPORT-BATTERY-AWARE`: the period of the PowerState re-push. An engineering
+        // default (not a measurement) — a comfortable margin under
+        // `min_node::config::DEFAULT_POWER_STALE_AFTER_MINS` (5 minutes) on the
+        // Rust side; the constant's name matches the comment there.
         internal const val POWER_PUSH_INTERVAL_MS = 2 * 60_000L
     }
 }
 
 /**
- * Fan-out узловых событий с парковкой на время, пока подписчиков нет.
+ * Fan-out of node events with parking while there are no subscribers.
  *
- * `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND` (Kotlin-половина): состав группы
- * в UI собирается только из событий (`GroupMemberAdded`/`GroupMemberRemoved` →
- * [org.min.android.GroupReducer] → `GroupStore`), а `MainActivity.onStop`
- * снимает биндер, и подписчика у потока не остаётся вовсе. При `replay = 0`
- * `SharedFlow` в этот момент выбрасывает эмиты молча (замер:
- * `EventFanoutTest.rawSharedFlowWithoutSubscriberLosesEverything` — 3 эмита,
- * 0 доставлено). Парковка держит их до возвращения подписчика.
+ * `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND` (the Kotlin half): the group's members
+ * in the UI are built only from events (`GroupMemberAdded`/`GroupMemberRemoved` →
+ * [org.min.android.GroupReducer] → `GroupStore`), and `MainActivity.onStop`
+ * drops the binder, and the flow is left with no subscriber at all. With `replay = 0`
+ * the `SharedFlow` drops emits silently at that moment (a measurement:
+ * `EventFanoutTest.rawSharedFlowWithoutSubscriberLosesEverything` — 3 emits,
+ * 0 delivered). Parking holds them until a subscriber returns.
  *
- * Порядок в [emit] — «сначала припарковать, потом слить», а не «проверить
- * подписчика → эмитить»: подписчик, появившийся между проверкой и `emit`,
- * заберёт событие своим [onSubscription], и потери в гонке нет.
+ * The order in [emit] is "park first, then drain", not "check the
+ * subscriber → emit": a subscriber that appears between the check and `emit`
+ * takes the event through its [onSubscription], so there is no loss in the race.
  *
- * Очередь ограничена [backlogCapacity] с вытеснением САМОГО СТАРОГО:
- * неограниченная парковка в FGS — это рост на сутки фона. Сколько выброшено,
- * считает [dropped]: молчаливый ноль неотличим от «ничего не терялось».
+ * The queue is bounded by [backlogCapacity] with eviction of the OLDEST item:
+ * unbounded parking in the FGS means growth over a day in the background. How many were dropped
+ * is counted by [dropped]: a silent zero is indistinguishable from "nothing was lost".
  *
- * Событие с ключом [coalesceKey] заменяет припаркованное с тем же ключом и
- * встаёт в конец (TASK-241): так поток, который пир шлёт без конца, держит
- * одно место, а не вытесняет чужое.
+ * An event with the key [coalesceKey] replaces the parked one with the same key and
+ * goes to the end (TASK-241): so a flow that a peer sends without end holds
+ * one slot instead of evicting someone else's.
  *
- * Рустовая половина находки (переполнение `EVENTS_BUFFER` в
- * `min-node/src/node/event_sink.rs`) и отсутствие авторитетного снимка
- * членства в FFI этим НЕ закрыты — см. строку бэклога.
+ * The Rust half of the finding (overflow of `EVENTS_BUFFER` in
+ * `min-node/src/node/event_sink.rs`) and the absence of an authoritative snapshot
+ * of membership in the FFI are NOT closed by this — see the backlog line.
  */
 internal class EventFanout<T>(
     private val backlogCapacity: Int,
     private val coalesceKey: (T) -> Any? = { null },
 ) {
 
-    // Живой буфер и парковка — про одно и то же «сколько событий держим»,
-    // поэтому один порог, а не литерал рядом с константой.
+    // The live buffer and the parking are about the same thing — "how many events we keep",
+    // so one threshold, not a literal next to the constant.
     private val shared = MutableSharedFlow<T>(replay = 0, extraBufferCapacity = backlogCapacity)
     private val parkedLock = Mutex()
     private val parked = ArrayDeque<T>()
 
-    /** Сколько событий вытеснено переполнением парковки. */
+    /** How many events were evicted by parking overflow. */
     @Volatile
     var dropped: Int = 0
         private set
 
-    /** Поток для подписчиков: на подписке первым делом отдаёт парковку. */
+    /** The stream for subscribers: on subscription it first hands out the parking. */
     val flow: SharedFlow<T> = shared.onSubscription {
         takeParked().forEach { emit(it) }
     }
 
-    /** Опубликовать событие: парковка, затем слив, если есть кому. */
+    /** Publish an event: park it, then drain it if anyone is there. */
     suspend fun emit(event: T) {
         parkedLock.withLock {
             coalesceKey(event)?.let { key -> parked.removeAll { coalesceKey(it) == key } }
@@ -933,7 +933,7 @@ internal class EventFanout<T>(
         }
     }
 
-    /** Число событий, ждущих подписчика (диагностика и тесты). */
+    /** The number of events waiting for a subscriber (diagnostics and tests). */
     suspend fun parkedCount(): Int = parkedLock.withLock { parked.size }
 
     private suspend fun takeParked(): List<T> = parkedLock.withLock {

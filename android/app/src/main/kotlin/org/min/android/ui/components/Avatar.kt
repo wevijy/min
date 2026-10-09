@@ -28,16 +28,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Аватар «градиент + инициал» из имени — формула совпадает с Min.html Avatar:
+ * Avatar "gradient + initial" from the name — the formula matches Min.html Avatar:
  * hue = (code0*37 + code1*7) % 360, s=30%, gradient hsl(h,32%) → hsl(h+25,22%)
- * под 135° (top-left → bottom-right). Инициал — первая буква/цифра, белый.
+ * under 135° (top-left → bottom-right). The initial is the first letter/digit, white.
  *
- * MSGR-PROFILE: [photo] — фото БАЙТАМИ (WebP; своё из `ProfileStore`, чужое
- * из `min:avatar`). Единица 16 заменила ими content-URI: грант picker'а
- * живёт до перезапуска, и фото молча превращалось в инициал. Когда байты
- * заданы и декодируются — рендерим фото (crop в круг); иначе fallback на
- * имя-дериватив (инициал+градиент). [hueOverride] перебивает hue. Декод —
- * off-main (produceState + Dispatchers.IO); битые байты ⇒ инициал.
+ * MSGR-PROFILE: [photo] — the photo as BYTES (WebP; own from `ProfileStore`, others'
+ * from `min:avatar`). Unit 16 replaced the content URI with them: the picker grant
+ * lives until restart, and the photo silently turned into an initial. When the bytes
+ * are set and decodable, we render the photo (cropped to a circle); otherwise fall back to
+ * the name-derived one (initial + gradient). [hueOverride] overrides the hue. Decoding is
+ * off-main (produceState + Dispatchers.IO); corrupt bytes ⇒ initial.
  *
  * [color] — a free colour from the wheel; it overrides [hueOverride] and picks
  * black or white ink by contrast ([avatarLook]).
@@ -50,17 +50,17 @@ fun Avatar(
     photo: ByteArray? = null,
     color: AvatarColor? = null,
 ) {
-    // См. LINT-APP-GATE-8-ERRORS: `ProduceStateDoesNotAssignValue` не понимает
-    // перегрузку `produceState` с ключами (сужено пятью руками). Ключ — сами
-    // байты: без него фото не перерисуется при смене аватара.
+    // See LINT-APP-GATE-8-ERRORS: `ProduceStateDoesNotAssignValue` does not understand
+    // the `produceState` overload with keys (worked around by hand, five times). The key is
+    // the bytes themselves: without it the photo would not redraw when the avatar changes.
     @Suppress("ProduceStateDoesNotAssignValue")
     val bitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, photo) {
         value = photo?.takeIf { it.isNotEmpty() }?.let { bytes ->
             withContext(Dispatchers.IO) {
                 runCatching {
-                    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: аватар пира —
-                    // недоверенный вход, потолок на проводе байтовый, а
-                    // аллокация идёт от чисел в заголовке.
+                    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: a peer's avatar is
+                    // untrusted input, the wire cap is in bytes, and the
+                    // allocation is driven by numbers in the header.
                     ImageAttachment.decodeInbound(bytes)?.asImageBitmap()
                 }.getOrNull()
             }

@@ -7,22 +7,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `CLEARTEXT-PERMITTED-APP-WIDE` — сторож пары «политика ⇄ отсутствие
- * потребителей».
+ * `CLEARTEXT-PERMITTED-APP-WIDE` — a guard of the pair "policy ⇄ absence
+ * of consumers".
  *
- * `cleartextTrafficPermitted` читают только cleartext-aware клиенты
- * (HttpURLConnection / OkHttp / Cronet / WebView / MediaPlayer по http-URL);
- * сырых сокетов транспорта он не касается. Поэтому одного утверждения
- * «в конфиге `false`» мало: политика осмысленна ровно до тех пор, пока в
- * приложении нет такого клиента, который в один день попросит вернуть `true`
- * «чтобы заработало». Обе половины проверяются вместе — у стража их две, и
- * они бывают из разных мест: страж одной половины поломку другой не видит.
+ * `cleartextTrafficPermitted` is read only by cleartext-aware clients
+ * (HttpURLConnection / OkHttp / Cronet / WebView / MediaPlayer over http URLs);
+ * it does not touch the raw sockets of the transport. Therefore a single assertion
+ * "`false` in the config" is not enough: the policy makes sense exactly as long as the
+ * app has no such client that one day asks to return `true`
+ * "so that it works". Both halves are checked together — the guard has two of them, and
+ * they can come from different places: a guard of one half does not see a breakage of the other.
  */
 class NetworkSecurityPolicyTest {
 
     private fun moduleRoot(): File {
-        // Рабочий каталог Gradle-теста = каталог модуля (`android/app`); не
-        // полагаемся на это молча — не найдя дерева, тест обязан краснеть.
+        // The Gradle test working directory = the module directory (`android/app`); we do not
+        // rely on it silently — if the tree is not found, the test must go red.
         val candidates = listOf(File("src/main"), File("app/src/main"), File("android/app/src/main"))
         val root = candidates.firstOrNull { it.isDirectory }
         assertTrue("не найдено src/main (cwd=${File(".").absolutePath}) — прибор сломан", root != null)
@@ -34,7 +34,7 @@ class NetworkSecurityPolicyTest {
         val xml = File(moduleRoot(), "res/xml/network_security_config.xml")
         assertTrue("нет ${xml.path}", xml.isFile)
         val text = xml.readText()
-        // Комментарий разбирать нечем и незачем: смотрим только атрибуты.
+        // A comment has nothing to parse and no reason to: we look only at the attributes.
         val attrs = Regex("""cleartextTrafficPermitted\s*=\s*"(\w+)"""")
             .findAll(text.replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), ""))
             .map { it.groupValues[1] }
@@ -45,7 +45,7 @@ class NetworkSecurityPolicyTest {
 
     @Test
     fun the_manifest_still_points_at_that_config() {
-        // Конфиг, на который не ссылается манифест, не действует вовсе.
+        // A config that the manifest does not reference has no effect at all.
         val manifest = File(moduleRoot(), "AndroidManifest.xml")
         assertTrue("нет ${manifest.path}", manifest.isFile)
         val text = manifest.readText()
@@ -61,8 +61,8 @@ class NetworkSecurityPolicyTest {
 
     @Test
     fun no_cleartext_aware_http_client_exists_to_be_broken_by_it() {
-        // Перечисление, а не выборка: если клиент появится, вернуть `true`
-        // окажется дешевле, чем разобраться, — и строка откроется заново.
+        // An enumeration, not a sample: if a client appears, returning `true`
+        // would be cheaper than figuring it out — and the line is reopened anyway.
         val suspects = mapOf(
             "HttpURLConnection" to Regex("""\bHttpURLConnection\b"""),
             "okhttp" to Regex("""okhttp3?\b""", RegexOption.IGNORE_CASE),
@@ -90,8 +90,8 @@ class NetworkSecurityPolicyTest {
                 }
             }
         }
-        // Счётчик рассмотренного: ноль совпадений при нуле просмотренных
-        // файлов — это «прибор не туда смотрит», а не «клиентов нет».
+        // The counter of what was examined: zero matches with zero files viewed
+        // means "the instrument is looking in the wrong place", not "there are no clients".
         assertTrue("просмотрено файлов: $scanned — дерево не найдено", scanned > 50)
         assertEquals(
             "появился cleartext-aware клиент: пересмотри network_security_config.xml, " +

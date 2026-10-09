@@ -17,15 +17,15 @@
 #   scripts/gate.sh rust     all of the above, in that order   (default)
 #   scripts/gate.sh android  assembleDebug + unit tests + lintDebug
 #   scripts/gate.sh deny     cargo-deny: advisories/licenses/bans/sources
-#   scripts/gate.sh maven    CVE Android-зависимостей по OSV (из lock-файлов)
-#   scripts/gate.sh coverage нулевые клетки матрицы покрытия против живого замера
-#   scripts/gate.sh metrics  счётчики MetricsSnapshot, которых не читает ни один тест
-#   scripts/gate.sh supply   deny + maven — supply-chain целиком
+#   scripts/gate.sh maven    CVE of the Android dependencies via OSV (from lock files)
+#   scripts/gate.sh coverage zero cells of the coverage matrix against a live measurement
+#   scripts/gate.sh metrics  MetricsSnapshot counters that no test reads
+#   scripts/gate.sh supply   deny + maven — the whole supply chain
 #   scripts/gate.sh all      rust, then android
 #
-# `deny`, `maven` и `supply` НЕ входят в `rust`/`all`: обе стадии ходят в сеть
-# (advisory-база RustSec, api.osv.dev), и в оффлайне они краснели бы не по делу.
-# Их место — перед релизом и в CI, а не в pre-commit.
+# `deny`, `maven` and `supply` are NOT part of `rust`/`all`: both stages go to the network
+# (the RustSec advisory DB, api.osv.dev), and offline they would go red for no reason.
+# Their place is before a release and in CI, not in pre-commit.
 #
 # Exit code is the result. Note it is captured directly and never through a
 # pipe: `cmd | tail` reports the status of `tail`, which turns a home-made
@@ -124,19 +124,19 @@ step() {
 }
 
 rust_fmt()    { step "cargo fmt --check"   cargo fmt --manifest-path "$MANIFEST" --all -- --check; }
-# Форматирование ТОЛЬКО застейдженных .rs — область стража приравнена к области
-# коммита.
+# Formatting of STAGED .rs files ONLY — the guard's scope equals the scope
+# of the commit.
 #
-# Зачем отдельная функция. `cargo fmt --all --check` смотрит всё дерево, а
-# коммит здесь всегда ограничен путями (`git commit -- <пути>`, потому что
-# индекс один на несколько сессий). Из-за этого чужой НЕЗАКОНЧЕННЫЙ файл
-# блокировал чужой же коммит в совсем другую область — поймано 2026-08-23 на
-# правке двух `.md`, которую не пускал WIP соседней сессии в `min-resource`.
-# Это тот самый класс «страж сторожит не ту пару»: проверялось дерево,
-# коммитились пути.
+# Why a separate function. `cargo fmt --all --check` looks at the whole tree, while
+# a commit here is always limited to paths (`git commit -- <paths>`, because
+# the index is shared by several sessions). Because of that, another session's UNFINISHED file
+# blocked an unrelated commit to a quite different area — caught 2026-08-23 on
+# an edit of two `.md` files that a neighbour session's WIP in `min-resource` would not let through.
+# This is exactly the class "the guard watches the wrong pair": the tree was checked,
+# the paths were committed.
 #
-# Ничего не теряется: неотформатированный файл всё равно не пройдёт pre-commit
-# у ТОГО, кто его коммитит, а `rust`/`all` по-прежнему смотрят дерево целиком.
+# Nothing is lost: an unformatted file still fails pre-commit
+# for WHOEVER commits it, and `rust`/`all` still look at the whole tree.
 rust_fmt_staged() {
   local files
   files="$(git -C "$TREE" diff --cached --name-only --diff-filter=ACM -- '*.rs')" || return 1
@@ -221,19 +221,19 @@ cargo_deny() {
   fi
   step "cargo deny" cargo deny --manifest-path "$MANIFEST" check
 }
-# Читает разрешённый граф из android/**/gradle.lockfile. Без замка падает с
-# кодом 2, а не проверяет прямые координаты: «проверено 17 из 123» читается
-# как «проверено».
+# Reads the resolved graph from android/**/gradle.lockfile. Without the lock it fails with
+# code 2 rather than checking direct coordinates: "checked 17 of 123" reads
+# as "checked".
 maven_cve() { step "check-maven-cve" python3 "$TREE/scripts/check-maven-cve.py"; }
-# Сверяет НУЛЕВЫЕ клетки docs/sim-coverage-matrix.md с живым замером всех сцен.
-# Не в `rust`: прогон всех сцен — минуты. Место то же, что у deny/maven — перед
-# тем как СОСЛАТЬСЯ на таблицу, и перед релизом. Таблица уже врала три недели
-# восемью клетками, и по ней был сделан неверный вывод (SIM-COVERAGE-MATRIX-STALE).
+# Compares the ZERO cells of docs/sim-coverage-matrix.md with a live measurement of all scenes.
+# Not in `rust`: running every scene takes minutes. Its place is that of deny/maven — before
+# CITING the table, and before a release. The table had already lied for three weeks
+# with eight cells, and a wrong conclusion was drawn from it (SIM-COVERAGE-MATRIX-STALE).
 sim_coverage() { step "check-sim-coverage" python3 "$TREE/scripts/check-sim-coverage.py"; }
-# Храповик на счётчики: поле MetricsSnapshot, которого нет в тестовом коде
-# ВООБЩЕ, молча отдаёт ноль, а ноль читается как «механизма не было». Список
-# нынешних непрочитанных зафиксирован в скрипте и вправе только сокращаться.
-# Не в `rust`: сканирование дерева, правится редко.
+# A ratchet on counters: a MetricsSnapshot field that does not appear in test code
+# AT ALL silently yields zero, and zero reads as "the mechanism never ran". The list
+# of currently unread ones is pinned in the script and may only shrink.
+# Not in `rust`: a tree scan, rarely edited.
 metrics_asserted() { step "check-metrics-asserted" python3 "$TREE/scripts/check-metrics-asserted.py"; }
 
 android_gate() {

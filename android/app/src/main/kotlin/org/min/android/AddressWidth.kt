@@ -2,32 +2,32 @@
 package org.min.android
 
 /**
- * WIDTH-DRIFT S2 (FFI-CONST-SYNC): единственная точка на Kotlin-стороне, где
- * живёт ширина протокольного адреса.
+ * WIDTH-DRIFT S2 (FFI-CONST-SYNC): the single point on the Kotlin side where the
+ * protocol address width lives.
  *
- * Адрес — это `identity_hash` / `destination_hash` / `transport_id` / BLE
- * `peer_id`; все они одной ширины (Rust: `min-identity::ADDRESS_LEN`).
- * Значение НЕ литерал: оно приезжает из Rust-исходника через
- * `BuildConfig.RUST_ADDRESS_LEN` (парсится в `app/build.gradle.kts` на этапе
- * конфигурации). Тот же number отдаёт и рантайм-FFI — `uniffi.min_ffi
- * .addressLen()`; сверка прод-константы с живым `.so` — в
- * `AddressWidthFfiInstrumentedTest` (ловит stale-`.so` при sideload'е).
+ * An address is `identity_hash` / `destination_hash` / `transport_id` / BLE
+ * `peer_id`; all of them have the same width (Rust: `min-identity::ADDRESS_LEN`).
+ * The value is NOT a literal: it arrives from the Rust source via
+ * `BuildConfig.RUST_ADDRESS_LEN` (parsed in `app/build.gradle.kts` at the
+ * configuration stage). The runtime FFI returns the same number — `uniffi.min_ffi
+ * .addressLen()`; the check of the production constant against the live `.so` is in
+ * `AddressWidthFfiInstrumentedTest` (catches a stale `.so` on sideload).
  *
- * **Зачем так.** Расширение адреса 16 → 24 байта (`A1b`, `90c656c`) Rust
- * разнёс по своим сайтам компилятором, а пять Kotlin-сайтов остались на 16 и
- * молча сломали скан контакт-QR, скан QR-инвайта, ручной ввод адреса,
- * добавление узла, разбор `ble://` peer-id и экран верификации. Компилятор за
- * FFI-границу не смотрит — значит числа там быть не должно.
+ * **Why this way.** Widening the address from 16 to 24 bytes (`A1b`, `90c656c`) was
+ * propagated across the Rust sites by the compiler, but five Kotlin sites stayed at 16 and
+ * silently broke contact-QR scanning, invite-QR scanning, manual address entry,
+ * adding a node, parsing `ble://` peer IDs and the verification screen. The compiler does not
+ * look across the FFI boundary, so the number must not live there.
  *
- * **Не путать** с шириной RNS `truncated_hash` (16 байт): под ней живут
- * `msg_hash`, `packet_hash`, `link_id` — они адресами не являются и с ростом
- * адреса не растут.
+ * **Do not confuse** with the RNS `truncated_hash` width (16 bytes): `msg_hash`,
+ * `packet_hash` and `link_id` live under it; they are not addresses and do not grow with
+ * the address.
  */
 object AddressWidth {
 
-    /** Ширина адреса в байтах (Rust `min-identity::ADDRESS_LEN`). */
+    /** Address width in bytes (Rust `min-identity::ADDRESS_LEN`). */
     val BYTES: Int = BuildConfig.RUST_ADDRESS_LEN
 
-    /** Она же в hex-символах — форма, в которой адрес ходит по UI/QR/URI. */
+    /** The same in hex characters, the form in which addresses travel through UI/QR/URI. */
     val HEX_CHARS: Int = BYTES * 2
 }

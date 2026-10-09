@@ -6,17 +6,17 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * UX-C: парсер контакт-QR `min://contact?hash=<hex>&name=<Uri.encode>`,
- * который эмитит `IdentityScreen.kt:224`. Чистая логика — plain JVM, без
- * Android (`android.net.Uri` тут = stub! → парсер на `java.net.URI` +
+ * UX-C: the contact-QR parser `min://contact?hash=<hex>&name=<Uri.encode>`,
+ * which `IdentityScreen.kt:224` emits. Pure logic — plain JVM, without
+ * Android (`android.net.Uri` here is a stub! → the parser runs on `java.net.URI` +
  * `URLDecoder`).
  *
- * Каноника encode-стороны: `Uri.encode(name)` = percent-encoding (пробел →
- * `%20`, кириллица → UTF-8 `%XX` uppercase). Round-trip-кейсы ниже фиксируют
- * вывод реального `Uri.encode` ЖЁСТКО (stub звать нельзя) — декодер ОБЯЗАН
- * его инвертировать. Hash делегируется в [ContactHash.normalize] и
- * строится из [AddressWidth] через [addrHex] (WIDTH-DRIFT S2: литерал
- * фиксировал бы старую ширину и врал бы зелёным).
+ * The canon of the encoding side: `Uri.encode(name)` = percent-encoding (space →
+ * `%20`, Cyrillic → UTF-8 `%XX` uppercase). The round-trip cases below pin the
+ * output of the real `Uri.encode` HARD (the stub must not be called) — the decoder MUST
+ * invert it. The hash is delegated to [ContactHash.normalize] and
+ * is built from [AddressWidth] via [addrHex] (WIDTH-DRIFT S2: a literal
+ * would pin the old width and would lie green).
  */
 class ContactUriTest {
 
@@ -45,15 +45,15 @@ class ContactUriTest {
 
     @Test
     fun url_encoded_space_in_name_decoded() {
-        // Uri.encode("Alice Smith") → "Alice%20Smith" (пробел = %20, НЕ '+').
+        // Uri.encode("Alice Smith") → "Alice%20Smith" (space = %20, NOT '+').
         val r = ContactUri.parse("min://contact?hash=$h&name=Alice%20Smith")
         assertEquals("Alice Smith", r?.name)
     }
 
     @Test
     fun cyrillic_name_round_trips_against_real_uri_encode_output() {
-        // Uri.encode("Алиса") = "%D0%90%D0%BB%D0%B8%D1%81%D0%B0"
-        // (UTF-8 байты, uppercase hex). Декодер ОБЯЗАН вернуть "Алиса".
+        // Uri.encode(the Cyrillic name below) = "%D0%90%D0%BB%D0%B8%D1%81%D0%B0"
+        // (UTF-8 bytes, uppercase hex). The decoder MUST return the Cyrillic name below.
         val r = ContactUri.parse(
             "min://contact?hash=$h&name=%D0%90%D0%BB%D0%B8%D1%81%D0%B0",
         )
@@ -63,8 +63,8 @@ class ContactUriTest {
 
     @Test
     fun grouped_hash_with_0x_prefix_delegated_to_normalize() {
-        // ContactHash.normalize снимает 0x/whitespace — парсер должен это
-        // унаследовать через делегирование (робастность к рукотворному QR).
+        // ContactHash.normalize strips 0x / whitespace — the parser must
+        // inherit this through delegation (robustness against a hand-made QR).
         val r = ContactUri.parse("min://contact?hash=0x$h&name=Bob")
         assertEquals(h, r?.hash)
         assertEquals("Bob", r?.name)
@@ -90,7 +90,7 @@ class ContactUriTest {
 
     @Test
     fun malformed_hash_is_null() {
-        // Делегируется в ContactHash.normalize: слишком короткий / non-hex.
+        // Delegated to ContactHash.normalize: too short / non-hex.
         assertNull(ContactUri.parse("min://contact?hash=dead&name=Alice"))
         assertNull(ContactUri.parse("min://contact?hash=zz" + h.drop(2)))
     }

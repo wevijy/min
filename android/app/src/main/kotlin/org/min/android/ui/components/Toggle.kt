@@ -24,10 +24,10 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * Переключатель: 44×26 pill, primary/surface2 track, 48 dp touch zone.
+ * Switch: 44×26 pill, primary/surface2 track, 48 dp touch zone.
  *
- * UI-TELEGRAM-POLISH-V1: knob перекрашен под прототип (`.toggle::after`) —
- * accent-ink на включённом треке, muted на выключенном; было «всегда белый».
+ * UI-TELEGRAM-POLISH-V1: knob recolored to match the prototype (`.toggle::after`) —
+ * accent-ink on the enabled track, muted on the disabled one; previously it was "always white".
  *
  * TASK-190: with [onChange] it is a switch for TalkBack (role and on/off
  * state). Inside a row that toggles as a whole, pass no [onChange] and put

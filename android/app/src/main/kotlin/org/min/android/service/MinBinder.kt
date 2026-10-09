@@ -7,15 +7,15 @@ import uniffi.min_ffi.NodeApi
 import uniffi.min_ffi.NodeEvent
 
 /**
- * IPC-граница Activity↔MinService. `nodeApi` — app-scoped singleton (MinApp),
- * Service им НЕ владеет (decision A). `events` — fan-out single-consumer FFI
- * recvEvent в SharedFlow (Phase 2 hardening контракт).
+ * IPC boundary Activity↔MinService. `nodeApi` — an app-scoped singleton (MinApp),
+ * the Service does NOT own it (decision A). `events` — a single-consumer FFI
+ * recvEvent fan-out into a SharedFlow (Phase 2 hardening contract).
  *
- * `transportError` — NET-RENDEZVOUS item 3: fail-closed отказ `start_combined`
- * (например "узел не подтверждён") ловится ДО того, как у узла появляется
- * событийный канал, поэтому `events`/`NodeEvent` этот случай не переносит —
- * отдельный поток строк специально под синхронные ошибки применения
- * транспорта в [MinService].
+ * `transportError` — NET-RENDEZVOUS item 3: a fail-closed refusal of `start_combined`
+ * (e.g. "node not confirmed") is caught BEFORE the node gets an event channel,
+ * so `events`/`NodeEvent` does not carry this case — a separate stream of strings is
+ * dedicated to synchronous errors of applying the transport
+ * in [MinService].
  */
 class MinBinder(
     val nodeApi: NodeApi,

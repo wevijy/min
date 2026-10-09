@@ -14,18 +14,18 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 
 /**
- * MEDIA-IMAGE-RECOMPRESS: спросить, отправлять ужатое фото или оригинал.
+ * MEDIA-IMAGE-RECOMPRESS: ask whether to send the recompressed photo or the original.
  *
- * **Почему диалог, а не молчаливое ужатие** (решение автора 2026-08-22).
- * Молча ухудшить качество снимка — та же нечестность, что молча
- * деградировать доставку: человек видит в чате не то, что отправлял, и
- * узнать об этом ему неоткуда. Поэтому ужатие названо числами, а оригинал
- * остаётся доступен одним нажатием.
+ * **Why a dialog, not silent recompression** (decision 2026-08-22).
+ * Silently degrading picture quality is the same dishonesty as silently degrading
+ * delivery: the person sees in the chat something other than what they sent, and has no
+ * way to learn that. So the recompression is named in numbers, and the original stays
+ * available with one tap.
  *
- * Цена оригинала названа **в пакетах, а не в мегабайтах**: мегабайты
- * пользователю ничего не говорят о mesh-сети, а «29 000 пакетов вместо 170» —
- * говорит. Делитель — `min-packet::LINK_MDU` (414 Б), полезная нагрузка
- * одного пакета на Link-пути.
+ * The cost of the original is named **in packets, not megabytes**: megabytes tell the user
+ * nothing about the mesh network, while "29 000 packets instead of 170" does.
+ * The divisor is `min-packet::LINK_MDU` (414 B), the payload of one packet
+ * on the Link path.
  */
 @Composable
 fun ImageSendDialog(
@@ -65,13 +65,13 @@ fun ImageSendDialog(
 }
 
 /**
- * Полезная нагрузка одного пакета по Link-пути — `min-packet::LINK_MDU`.
+ * The payload of one packet on the Link path — `min-packet::LINK_MDU`.
  *
- * Число здесь литералом сознательно и с ограничением: оно участвует только в
- * тексте для человека, а не в нарезке. Если завести его через FFI — придётся
- * тащить константу через границу ради строки в диалоге; если оно разъедется с
- * Rust, соврёт оценка, но не протокол. Порядок величины («тысячи пакетов
- * против сотни») от единиц байт не зависит.
+ * The number is a literal here on purpose and with a limit: it participates only in
+ * the text for the person, not in the chunking. If it were routed through FFI, the constant
+ * would have to cross the boundary for the sake of a dialog string; if it drifts from
+ * Rust, the estimate will lie, but not the protocol. The order of magnitude
+ * ("thousands of packets vs a hundred") does not depend on byte units.
  */
 private const val LINK_MDU_BYTES = 414
 

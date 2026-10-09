@@ -40,23 +40,23 @@ internal fun mergeHistory(
                 sendId = if (h.mine) h.sendId else null,
                 status = mapStatus(h.status),
                 verified = h.verified,
-                // MSGR-REPLY-persist (v7): цитата выживает рестарт UI.
+                // MSGR-REPLY-persist (v7): the quote survives a UI restart.
                 replyQuote = h.replyQuote,
-                // MSGR-READ (v8): «прочитано» переживает рестарт.
+                // MSGR-READ (v8): "read" survives a restart.
                 readAtMs = h.readAtMs,
-                // MSGR-REACT (v9): identifier для wire-react +
-                // persisted slots переживают рестарт.
+                // MSGR-REACT (v9): identifier for the wire react +
+                // persisted slots survive a restart.
                 lxmfTimestampF64 = h.lxmfTimestampF64,
                 reactionMineEmoji = h.reactionMineEmoji,
                 reactionTheirsEmoji = h.reactionTheirsEmoji,
-                // MSGR-EDITDEL (v12): edit/delete переживают рестарт.
+                // MSGR-EDITDEL (v12): edit/delete survive a restart.
                 editContent = h.editContent,
                 editAtMs = h.editAtMs,
                 deletedAtMs = h.deletedAtMs,
-                // PROD-ANDROID-ATTACH-RAM: history() даёт ТОЛЬКО
-                // метаданные+размер; байты картинки/файла грузятся
-                // лениво в Bubble через loadAttachment (OOM-fix —
-                // байты ≤500 строк больше не висят в messages).
+                // PROD-ANDROID-ATTACH-RAM: history() gives ONLY
+                // metadata + size; the picture/file bytes are loaded
+                // lazily in the Bubble via loadAttachment (OOM fix —
+                // bytes of ≤500 rows no longer hang in messages).
                 imageType = h.imageType,
                 fileName = h.fileName,
                 imageSize = h.imageSize?.toInt(),

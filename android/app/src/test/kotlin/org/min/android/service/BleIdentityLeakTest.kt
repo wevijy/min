@@ -10,83 +10,83 @@ import org.min.android.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
 
 /**
- * `BLE-IDENTITY-CHAR-WORLD-READABLE` — **ЗАМЕР УТЕЧКИ, НЕ ОДОБРЕНИЕ.**
+ * `BLE-IDENTITY-CHAR-WORLD-READABLE` — **MEASUREMENT OF A LEAK, NOT AN APPROVAL.**
  *
- * Тест зелёный потому, что он пинит СЕГОДНЯШНЕЕ поведение, а не потому, что
- * поведение правильное. Он утверждает ровно одно: посторонний, не знающий о
- * нас ничего и ничем себя не подтвердивший, доводит peripheral-плечо
- * рукопожатия до конца, предъявив ТОЛЬКО две правильные ДЛИНЫ — 24-байтовый
- * write в RX и 32-байтовый nonce в `AUTH_CHALLENGE` (характеристика заведена
- * с `PERMISSION_WRITE`, не `PERMISSION_WRITE_ENCRYPTED`:
- * `BleRadioManager.kt:465-469`) — и уносит 64 байта наших долгоживущих
- * публичных ключей, одних и тех же от соединения к соединению.
+ * The test is green because it pins TODAY's behaviour, not because
+ * the behaviour is correct. It asserts exactly one thing: an outsider who knows
+ * nothing about us and has proved nothing about itself completes the peripheral side
+ * of the handshake, presenting ONLY two correct LENGTHS — a 24-byte
+ * write to RX and a 32-byte nonce to `AUTH_CHALLENGE` (the characteristic is declared
+ * with `PERMISSION_WRITE`, not `PERMISSION_WRITE_ENCRYPTED`:
+ * `BleRadioManager.kt:465-469`) — and walks away with 64 bytes of our long-lived
+ * public keys, the same ones from connection to connection.
  *
- * **Что НЕ перевернулось `SEC-BLE-SYMMETRIC-AUTH` (2026-09-01).** Фикс
- * добавил central'у встречное доказательство ДО `Authed`/регистрации в
- * `serverDeviceById`, но НЕ до самого ответа на challenge — peripheral по
- * прежнему отвечает кому угодно, предъявившему только две правильные длины
- * (это легитимно само по себе: ответ доказывает НАШУ личность, а не
- * central'ову, тот же довод, что у READ Identity-char). Поэтому головная
- * строка [strangerReachesRespondAndTakesBothOurPublicKeys] —
+ * **What did NOT flip with `SEC-BLE-SYMMETRIC-AUTH` (2026-09-01).** The fix
+ * added a counter-proof for the central BEFORE `Authed`/registration in
+ * `serverDeviceById`, but NOT before the answer to the challenge itself — the peripheral still
+ * answers anyone who presents only two correct lengths
+ * (this is legitimate in itself: the answer proves OUR identity, not
+ * the central's, the same argument as for the READ of the Identity char). Therefore the lead
+ * test [strangerReachesRespondAndTakesBothOurPublicKeys] —
  * `assertTrue("...", outcome is BleChallengeStateMachine.ChallengeOutcome.Respond)`
- * — **осталась истинной**, только длина ответа выросла с 128 до
- * `BleChallengeStateMachine.COMBINED_RESPONSE_LEN` (160: те же 64B подписи +
- * 64B наших ключей + новые 32B встречного nonce). Мировая читаемость
- * identity — отдельная, НЕ моя строка (`BLE-IDENTITY-CHAR-WORLD-READABLE`,
- * P1 privacy, решения не имеет); закрывать её значило бы менять порядок
- * challenge/response, а не то, что происходит ПОСЛЕ него.
+ * — **remains true**; only the response length grew from 128 to
+ * `BleChallengeStateMachine.COMBINED_RESPONSE_LEN` (160: the same 64B signatures +
+ * 64B of our keys + a new 32B counter nonce). World readability of the identity is
+ * a separate line, NOT mine (`BLE-IDENTITY-CHAR-WORLD-READABLE`,
+ * P1 privacy, no decision yet); closing it would mean changing the order of
+ * challenge/response, not what happens AFTER it.
  *
- * **Что перевернулось.** [strangerAlsoOpensTheDataPathUnderAClaimedAddress] —
- * до фикса один ответ на challenge открывал data-путь (`Authed` сразу).
- * Теперь `Authed` ставит только `peripheralOnPeerProof` (второй раунд,
- * central доказывает владение claimed id) — эта же дыра была общим корнем с
+ * **What flipped.** [strangerAlsoOpensTheDataPathUnderAClaimedAddress] —
+ * before the fix one answer to the challenge opened the data path (`Authed` at once).
+ * Now `Authed` is set only by `peripheralOnPeerProof` (the second round,
+ * the central proves ownership of the claimed id) — this same hole was the common root with
  * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`
- * (см. `BleServerDeviceMapEvictionTest`, `BleSymmetricAuthTest`).
+ * (see `BleServerDeviceMapEvictionTest`, `BleSymmetricAuthTest`).
  *
- * **Чего тест НЕ утверждает.** Он не утверждает, что из утёкших 64 байт
- * выводится адрес. Не выводится: адрес — `SHA-256(X25519‖Ed25519‖ML-DSA-65)`
- * (`crates/min-identity/src/lib.rs:556-566`), а ML-DSA-ключ (1952 Б) по GATT
- * не ездит вовсе. Отдельный прибор на это уже стоит в Rust —
- * `min-identity` `tests::identity_roundtrip_bytes` со строкой
+ * **What the test does NOT assert.** It does not assert that from the leaked 64 bytes
+ * the address is derived. It is not: the address is `SHA-256(X25519‖Ed25519‖ML-DSA-65)`
+ * (`crates/min-identity/src/lib.rs:556-566`), and the ML-DSA key (1952 B) does not travel over GATT
+ * at all. A separate instrument for this already exists in Rust —
+ * `min-identity` `tests::identity_roundtrip_bytes` with the string
  * `assert_ne!(unbound.hash(), pub_id.hash(), "core-hash != binding-hash")`
- * (`lib.rs:795`). Уравнение адреса здесь не считается и считаться не должно
- * (`BLE-AUTH-HASH-PQ-MISMATCH`: вторая копия уравнения на Kotlin-стороне уже
- * была и была неверной). Вред тут другой и он от вывода адреса не зависит:
- * 64 байта сами по себе — стабильный идентификатор, переживающий ротацию RPA.
+ * (`lib.rs:795`). The address equation is not computed here and must not be
+ * (`BLE-AUTH-HASH-PQ-MISMATCH`: a second copy of the equation on the Kotlin side already
+ * existed and was wrong). The harm here is different and does not depend on deriving
+ * the address: 64 bytes on their own are a stable identifier that survives RPA rotation.
  *
- * **`BLE-IDENTITY-CHAR-WORLD-READABLE` закрыт этим же коммитом** — в проде.
- * Оба плеча (READ Identity-char/RX-write под (а), `ed_pub`/`x25519_pub` в
- * AUTH_RESPONSE/AUTH_PEER_RESPONSE под (б)) теперь чеканят/подписывают
- * одноразовым значением на КАЖДОЕ соединение — [linkLabel]/`mintLinkLabel`
- * и `uniffi.min_ffi.bleEphemeralSign` соответственно.
- * [linkLabelMintsFiftyDistinctLabelsNoneEqualToOwnId] меряет это ПРЯМО (зовёт
- * реальный `mintLinkLabel` — чистый Kotlin, без FFI). [ephemeralSignMintsFiftyDistinctTails]
- * меряет только СЕАМ: `testDebugUnitTest` — голый JVM, реальную нативную FFI
- * (`.so` — android-таргет) сюда позвать нельзя, поэтому рука проверяет, что
- * FSM честно проводит на wire РАЗНОЕ, если ей на каждый вызов подсовывать
- * разное — то, что настоящий `ble_ephemeral_sign` и делает на своей стороне
- * границы (там же и его собственный тест —
- * `min-ffi/tests/sign_verify_roundtrip.rs`). Остальные руки этого файла
- * ([strangerReachesRespondAndTakesBothOurPublicKeys] и другие) специально
- * держат `machine()`'s `ephemeralSign` константным — они проверяют СВОЙСТВО
- * FSM (дословно проводит, что дали), не конкретное прод-значение.
+ * **`BLE-IDENTITY-CHAR-WORLD-READABLE` is closed by this same commit** — in production.
+ * Both arms (READ of the Identity char / RX-write under (a), `ed_pub`/`x25519_pub` in
+ * AUTH_RESPONSE/AUTH_PEER_RESPONSE under (b)) now mint/sign
+ * a one-off value for EACH connection — [linkLabel]/`mintLinkLabel`
+ * and `uniffi.min_ffi.bleEphemeralSign` respectively.
+ * [linkLabelMintsFiftyDistinctLabelsNoneEqualToOwnId] measures this DIRECTLY (calls the
+ * real `mintLinkLabel` — pure Kotlin, no FFI). [ephemeralSignMintsFiftyDistinctTails]
+ * measures only the SEAM: `testDebugUnitTest` is a bare JVM, and the real native FFI
+ * (`.so` — an android target) cannot be called here, so the arm checks that the FSM
+ * honestly puts DIFFERENT values on the wire if it is fed a different value on each call
+ * different — which is what the real `ble_ephemeral_sign` does on its side
+ * of the boundary (its own test is there too —
+ * `min-ffi/tests/sign_verify_roundtrip.rs`). The other arms of this file
+ * ([strangerReachesRespondAndTakesBothOurPublicKeys] and others) deliberately
+ * keep `machine()`'s `ephemeralSign` constant — they check the PROPERTY
+ * of the FSM (it passes through verbatim what it was given), not a concrete production value.
  */
 class BleIdentityLeakTest {
 
-    /** Наши долгоживущие публичные ключи. Различимые, чтобы промах был виден. */
+    /** Our long-lived public keys. Distinguishable, so that a miss is visible. */
     private val ownEdPub = ByteArray(32) { 0xE0.toByte() }
     private val ownXPub = ByteArray(32) { 0x11 }
 
-    /** Наш адрес — то, что `BleRadioManager` отдаёт из Identity-char (`:550`). */
+    /** Our address — what `BleRadioManager` hands out from the Identity char (`:550`). */
     private val ownAdvertisedId = ByteArray(AddressWidth.BYTES) { i -> (0x40 + i).toByte() }
 
-    /** Байты, которые посторонний пишет первым write'ом. Ни с кем не связаны. */
+    /** Bytes that an outsider writes as its first write. Not linked to anyone. */
     private fun strangerClaim(fill: Int) = ByteArray(AddressWidth.BYTES) { fill.toByte() }
 
     /**
-     * Счётчики вызовов — справка об ИСПОЛНЕНИИ, а не об отсутствии исключения.
-     * `sign` > 0 значит, что переход реально прошёл (мы подписали чужой nonce);
-     * `verify` == 0 значит, что о собеседнике не спрошено ничего.
+     * Call counters — evidence of EXECUTION, not of the absence of an exception.
+     * `sign` > 0 means the transition really ran (we signed the foreign nonce);
+     * `verify` == 0 means nothing about the counterpart was asked.
      */
     private class Probe {
         var sign = 0
@@ -94,24 +94,24 @@ class BleIdentityLeakTest {
     }
 
     /**
-     * Общая FSM-заглушка: `ephemeralSign` отдаёт КОНСТАНТНУЮ пару
-     * (`ownEdPub`/`ownXPub`) на любой вызов — чистая проверка того, что FSM
-     * дословно проводит на wire то, что ей подсунули, безотносительно того,
-     * откуда это взято. `uniffi.min_ffi.bleEphemeralSign` — настоящую FFI —
-     * сюда звать нельзя: `testDebugUnitTest` — голый JVM без Robolectric,
-     * нативная `.so` (android-таргет, arm64-v8a/x86_64) для него не грузится
-     * ни при одном вызове в этом файле, и такого прецедента нет ни в одном
-     * соседнем тесте (все они то же самое подделывают — `fakeSign`/
-     * `fakeVerify` рядом). Про-варьирующий пер-соединение сценарий —
-     * [ephemeralSignMintsFiftyDistinctTails], у него СВОЯ, отдельная от
-     * `machine()` заглушка.
+     * Shared FSM stub: `ephemeralSign` returns a CONSTANT pair
+     * (`ownEdPub`/`ownXPub`) on any call — a pure check that the FSM
+     * passes verbatim onto the wire what it was given, regardless of
+     * where it came from. `uniffi.min_ffi.bleEphemeralSign` — the real FFI —
+     * cannot be called here: `testDebugUnitTest` is a bare JVM without Robolectric,
+     * the native `.so` (android target, arm64-v8a/x86_64) is not loaded for it
+     * in any call in this file, and there is no such precedent in any
+     * neighbouring test (all of them fake the same — `fakeSign`/
+     * `fakeVerify` next to it). The per-connection varying scenario —
+     * [ephemeralSignMintsFiftyDistinctTails] has its OWN stub, separate from
+     * `machine()`'s stub.
      */
     private fun machine(probe: Probe): BleChallengeStateMachine =
         BleChallengeStateMachine(
             ephemeralSign = { nonce ->
                 probe.sign++
-                // Детерминированная 64-байтовая «подпись»: содержимое роли не
-                // играет, играет длина — её единственную FSM и проверяет.
+                // Deterministic 64-byte "signature": the role's content does not
+                // matter, only the length does — the FSM checks exactly that.
                 BleEphemeralSignature(
                     edPub = ownEdPub,
                     x25519Pub = ownXPub,
@@ -127,10 +127,10 @@ class BleIdentityLeakTest {
         )
 
     /**
-     * Вопросы 1 и 2 разом: чего требует peripheral и что уносит посторонний.
+     * Questions 1 and 2 at once: what the peripheral requires and what an outsider walks away with.
      *
-     * Печатает числа и сверяет их — «не упало» здесь ничего не значило бы,
-     * потому что сегодняшнее поведение как раз и есть успешный проход.
+     * Prints the numbers and checks them — "did not fail" would mean nothing here,
+     * because today's behaviour is exactly the successful pass.
      */
     @Test
     fun strangerReachesRespondAndTakesBothOurPublicKeys() {
@@ -153,10 +153,10 @@ class BleIdentityLeakTest {
         )
         val payload = (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload
 
-        // Ключи лежат в фиксированных байтах SIG_LEN..RESPONSE_LEN; дальше
-        // (RESPONSE_LEN..COMBINED_RESPONSE_LEN) — встречный nonce
-        // (`SEC-BLE-SYMMETRIC-AUTH`), он на каждой сессии свой и к «утечке
-        // долгоживущих ключей» отношения не имеет — не берём его в keyTail.
+        // The keys lie in the fixed bytes SIG_LEN..RESPONSE_LEN; beyond that
+        // (RESPONSE_LEN..COMBINED_RESPONSE_LEN) is the counter nonce
+        // (`SEC-BLE-SYMMETRIC-AUTH`); it is fresh in every session and is unrelated to the
+        // "leak of long-lived keys" — so we do not take it into keyTail.
         val keyTail = payload.copyOfRange(
             BleChallengeStateMachine.SIG_LEN,
             BleChallengeStateMachine.RESPONSE_LEN,
@@ -181,7 +181,7 @@ class BleIdentityLeakTest {
         assertEquals("мы ИСПОЛНИЛИ подпись чужого nonce (и выдачу ключей — один вызов)", 1, probe.sign)
         assertEquals("о собеседнике не спрошено ничего (verify)", 0, probe.verify)
 
-        // Адрес в ответе не едет — его отдаёт другая характеристика.
+        // The address does not travel in the reply — another characteristic hands it out.
         assertFalse(
             "адрес отдаётся Identity-char'ом отдельно, в 128B ответе его нет",
             payload.toHexString().contains(ownAdvertisedId.toHexString()),
@@ -189,14 +189,14 @@ class BleIdentityLeakTest {
     }
 
     /**
-     * Вопрос 1 со счётчиком рассмотренного: peripheral требует РОВНО две длины
-     * и ничего кроме. Обе оси прометены целиком, а не выборочно.
+     * Question 1 with a count of what was examined: the peripheral requires EXACTLY two lengths
+     * and nothing else. Both axes are swept in full, not selectively.
      */
     @Test
     fun peripheralDemandsExactlyTwoLengthsAndNothingElse() {
-        // Обе оси метутся целиком. Числа не литералами: ширина адреса приезжает
-        // из Rust (`AddressWidth`), поэтому и границу оси, и счёт рассмотренного
-        // считаем от самой оси — иначе они разойдутся при смене ширины молча.
+        // Both axes are swept in full. The numbers are not literals: the address width comes
+        // from Rust (`AddressWidth`), so the axis bound and the count of what was examined
+        // computed from the axis itself — otherwise they would diverge silently on a width change.
         val sweep = 0..64
         assertTrue("ось обязана накрывать ширину адреса", AddressWidth.BYTES in sweep)
         assertTrue("ось обязана накрывать длину nonce", BleChallengeStateMachine.NONCE_LEN in sweep)
@@ -247,8 +247,8 @@ class BleIdentityLeakTest {
     }
 
     /**
-     * Содержимое заявленного адреса не рассматривается вовсе: пять несвязанных
-     * значений нужной ширины, все пять проходят.
+     * The content of the claimed address is not examined at all: five unrelated
+     * values of the required width; all five pass.
      */
     @Test
     fun claimedIdentityContentIsNeverExamined() {
@@ -281,9 +281,9 @@ class BleIdentityLeakTest {
     }
 
     /**
-     * Цена утечки: 64 байта одни и те же на трёх несвязанных соединениях с
-     * разными транспортными адресами и разными nonce. Ротация RPA от такого
-     * наблюдателя не спасает — он сшивает сессии по ключам, а не по адресу.
+     * The price of the leak: the same 64 bytes on three unrelated connections with
+     * different transport addresses and different nonces. RPA rotation does not protect
+     * against such an observer — it links sessions by keys, not by address.
      */
     @Test
     fun sameSixtyFourBytesLeakAcrossThreeUnrelatedConnections() {
@@ -304,10 +304,10 @@ class BleIdentityLeakTest {
                 outcome is BleChallengeStateMachine.ChallengeOutcome.Respond,
             )
             val payload = (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload
-            // Только фиксированная ключевая часть — хвостовой встречный
-            // nonce (`SEC-BLE-SYMMETRIC-AUTH`) свежий на каждой сессии по
-            // построению, включать его сюда сломало бы именно то, что этот
-            // тест меряет (совпадение ДОЛГОЖИВУЩИХ ключей).
+            // Only the fixed key part — the trailing counter
+            // nonce (`SEC-BLE-SYMMETRIC-AUTH`) is fresh in every session by
+            // construction; including it here would break exactly what this
+            // test measures (the match of the LONG-LIVED keys).
             tails += payload.copyOfRange(
                 BleChallengeStateMachine.SIG_LEN,
                 BleChallengeStateMachine.RESPONSE_LEN,
@@ -323,16 +323,16 @@ class BleIdentityLeakTest {
     }
 
     /**
-     * Вторая половина того же перехода — **перевернулась** фиксом
-     * `SEC-BLE-SYMMETRIC-AUTH` (была отдельная строка бэклога, документ
-     * анонсировал именно этот флип). ДО фикса: ответив на челлендж,
-     * peripheral открывал постороннему ещё и путь данных, атрибутируя чанки
-     * адресом, который тот сам назвал, — тот же корень, что у
+     * The second half of the same transition — **flipped** by the fix
+     * `SEC-BLE-SYMMETRIC-AUTH` (it was a separate backlog line; the document
+     * announced exactly this flip). BEFORE the fix: having answered the challenge,
+     * the peripheral also opened the data path to the outsider, attributing chunks
+     * to the address that it named itself — the same root as
      * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`
-     * (историческое красное измерение до фикса — `BleServerDeviceMapEvictionTest`,
-     * 5 из 5). Теперь ответ на челлендж (доказательство НАШЕЙ личности)
-     * данных не открывает: нужен ещё `peripheralOnPeerProof` — central
-     * обязан доказать владение заявленным id.
+     * (the historical red measurement before the fix — `BleServerDeviceMapEvictionTest`,
+     * 5 of 5). Now the answer to the challenge (proof of OUR identity)
+     * does not open the data path: `peripheralOnPeerProof` is still needed — the central
+     * must prove ownership of the claimed id.
      */
     @Test
     fun strangerAlsoOpensTheDataPathUnderAClaimedAddressWasFixedBySymmetricAuth() {
@@ -374,21 +374,21 @@ class BleIdentityLeakTest {
             fsm.peripheralIsAuthed(addr),
         )
 
-        // Без встречного proof'а — дальнейшие чанки тоже drop, сколько ни присылай.
+        // Without the counter-proof, further chunks are also dropped, however many are sent.
         val stillAfter = fsm.peripheralOnDataChunk(addr)
         assertTrue(stillAfter is BleChallengeStateMachine.PeripheralIngestDecision.Drop)
     }
 
     /**
-     * Рука A (`BLE-IDENTITY-CHAR-WORLD-READABLE`, плечо (а)/(а')): [linkLabel]
-     * держит слово только если `mint` реально чеканит РАЗНОЕ на РАЗНЫЙ
-     * `deviceAddr`. `mint` здесь — САМА `::mintLinkLabel` (реальная прод-функция
-     * `BleRadioManager.kt`, чистый Kotlin — `SecureRandom`, без FFI, поэтому
-     * прямой вызов из JVM-теста безопасен), обёрнутая только счётчиком
-     * вызовов. `ownId` ниже — не прод-значение (поле `BleRadioManager.ownId`
-     * убрано вместе с фиксом), а СЕНТИНЕЛ старого до-фиксового поведения
-     * (`{ ownId }`, константа): ассерт «ни одна метка не равна ownId» остаётся
-     * содержательным именно как страж от регрессии к константе.
+     * Arm A (`BLE-IDENTITY-CHAR-WORLD-READABLE`, arm (a)/(a')): [linkLabel]
+     * holds its word only if `mint` really mints a DIFFERENT value for each DIFFERENT
+     * `deviceAddr`. `mint` here is `::mintLinkLabel` ITSELF (the real production function
+     * in `BleRadioManager.kt`, pure Kotlin — `SecureRandom`, no FFI, so a direct call from
+     * the JVM test is safe), wrapped only in a call counter.
+     * `ownId` below is not a production value (the field `BleRadioManager.ownId`
+     * was removed together with the fix), but a SENTINEL of the old pre-fix behaviour
+     * (`{ ownId }`, a constant): the assert "no label equals ownId" remains
+     * meaningful precisely as a guard against regression to a constant.
      */
     @Test
     fun linkLabelMintsFiftyDistinctLabelsNoneEqualToOwnId() {
@@ -419,20 +419,20 @@ class BleIdentityLeakTest {
     }
 
     /**
-     * Рука B (`BLE-IDENTITY-CHAR-WORLD-READABLE`, плечо (б)): инверсия
-     * [strangerReachesRespondAndTakesBothOurPublicKeys] — N=50 соединений
-     * обязаны дать 50 РАЗНЫХ 64-байтовых хвостов (`ed_pub‖x25519_pub`), а не
-     * один и тот же долгоживущий.
+     * Arm B (`BLE-IDENTITY-CHAR-WORLD-READABLE`, arm (b)): the inverse of
+     * [strangerReachesRespondAndTakesBothOurPublicKeys] — N=50 connections
+     * must yield 50 DIFFERENT 64-byte tails (`ed_pub‖x25519_pub`), not
+     * the same long-lived one.
      *
-     * Не через общий `machine()` — та нарочно держит `ephemeralSign`
-     * константным для остальных рук этого файла (см. её докблок). Здесь —
-     * СВОЯ FSM с `ephemeralSign`, чеканящим РАЗНОЕ на каждый вызов
-     * (`SecureRandom`, по одному экземпляру на вызов — реальная `ble_ephemeral_sign`
-     * в проде делает то же самое своей стороной границы; звать саму FFI
-     * отсюда нельзя — голый JVM-тест без нативной `.so`, см. докблок класса).
-     * Тест проверяет СВОЙСТВО FSM (проводит на wire ровно то, что подсунуто,
-     * без кеширования между вызовами), не рандомность самого Rust-генератора
-     * — та проверена в `min-ffi/tests/sign_verify_roundtrip.rs`.
+     * Not through the shared `machine()` — it deliberately keeps `ephemeralSign`
+     * constant for the other arms of this file (see its doc block). Here —
+     * its OWN FSM with an `ephemeralSign` that mints a DIFFERENT value on each call
+     * (`SecureRandom`, one instance per call — the real `ble_ephemeral_sign`
+     * in production does the same on its side of the boundary; calling the FFI itself
+     * from here is not possible: a bare JVM test, no native `.so`, see the class doc).
+     * The test checks a PROPERTY of the FSM (it puts on the wire exactly what was supplied,
+     * without caching between calls), not the randomness of the Rust generator itself
+     * — that is checked in `min-ffi/tests/sign_verify_roundtrip.rs`.
      */
     @Test
     fun ephemeralSignMintsFiftyDistinctTails() {

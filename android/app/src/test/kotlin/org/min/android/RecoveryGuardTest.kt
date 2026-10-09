@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** IDEXPORT #1 — детектор brick-состояния DEK (advisor edge-(b)). */
+/** IDEXPORT #1 — DEK brick-state detector (advisor edge-(b)). */
 class RecoveryGuardTest {
 
     @Test
@@ -32,7 +32,7 @@ class RecoveryGuardTest {
 
     @Test
     fun post_logout_identity_no_blob_with_flag_is_safe() {
-        // Ожидаемо после B2-logout: DEK намеренно стёрт, re-auth восстановит.
+        // Expected after B2-logout: the DEK was erased on purpose, re-auth will restore it.
         assertFalse(
             RecoveryGuard.isInconsistentBrickState(
                 identityFilesPresent = true,
@@ -44,7 +44,7 @@ class RecoveryGuardTest {
 
     @Test
     fun identity_no_blob_no_flag_is_brick() {
-        // Blob пропал БЕЗ флага logout'а = повреждённый write → brick.
+        // The blob vanished WITHOUT a logout flag = a damaged write → brick.
         assertTrue(
             RecoveryGuard.isInconsistentBrickState(
                 identityFilesPresent = true,

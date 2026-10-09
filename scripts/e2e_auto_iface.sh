@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# e2e AutoInterface (Шаг 3d) на одной машине через network namespaces.
+# e2e AutoInterface (Step 3d) on one machine via network namespaces.
 #
-# Создаёт две `ip netns` (ns_a/ns_b), соединённые veth-парой. У каждой стороны
-# свой fe80::* link-local адрес → two-process discovery работает (в отличие от
-# одного физического wlan0 где оба процесса видят один link-local).
+# Creates two `ip netns` (ns_a/ns_b) joined by a veth pair. Each side has
+# its own fe80::* link-local address → two-process discovery works (unlike
+# a single physical wlan0, where both processes see one link-local).
 #
-# Требует `sudo`. После выполнения убирает namespaces и veth.
+# Requires `sudo`. Removes the namespaces and the veth afterwards.
 
 set -euo pipefail
 
@@ -82,8 +82,8 @@ fi
 : "${RUST_LOG:=info,min=debug,min_transport::auto_iface=debug}"
 export RUST_LOG
 
-# Под `sudo bash` весь скрипт уже под root, поэтому `$HOME` = `/root`. Нам нужна
-# домашка реального пользователя, чтобы min нашёл `~/.config/min/*.identity`.
+# Under `sudo bash` the whole script already runs as root, so `$HOME` = `/root`. We need
+# the real user's home so that min finds `~/.config/min/*.identity`.
 ORIG_USER="${SUDO_USER:-${USER:-}}"
 if [[ -z "$ORIG_USER" || "$ORIG_USER" == "root" ]]; then
     echo "ERROR: cannot determine original (non-root) user (SUDO_USER/USER unset)" >&2

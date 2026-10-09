@@ -7,31 +7,31 @@ import org.junit.Test
 import org.min.android.MainSourceTree
 
 /**
- * `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE` — пользовательский текст не
- * живёт в saveable-состоянии.
+ * `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE` — user text does not
+ * live in saveable state.
  *
- * `rememberSaveable` кладёт значение в `Bundle` активности, то есть отдаёт его
- * за границу процесса: держит `Bundle` система, и переживает он в том числе
- * экран app-lock'а. Неотправленный черновик и поисковые запросы по телам
- * сообщений уезжали туда открытым текстом мимо обоих запечатывающих слоёв
- * (SEC-1c `SealingContactPrefs`, SEC-1 `IdentityDek`). Это граница хранения,
- * а не эксплойт: обхода замка тут нет — гейт композится раньше экрана, а
- * запись `Bundle` на диск остаётся `UNCONFIRMED`, потому что `persistableMode`
- * не задан и `PersistableBundle` не используется. Лечение от этого ответа не
- * зависит.
+ * `rememberSaveable` puts the value into the activity's `Bundle`, i.e. hands it
+ * across the process boundary: the system holds the `Bundle`, and it survives
+ * the app-lock screen as well. An unsent draft and search queries over message
+ * bodies went there in the clear, bypassing both sealing layers
+ * (SEC-1c `SealingContactPrefs`, SEC-1 `IdentityDek`). This is a storage boundary,
+ * not an exploit: there is no bypass of the lock here — the gate is composed before the screen, and
+ * writing the `Bundle` to disk remains `UNCONFIRMED`, because `persistableMode`
+ * is not set and `PersistableBundle` is not used. The fix does not
+ * depend on this answer.
  *
- * Правило перечисляющее: разбирается ВСЁ saveable-состояние дерева, и каждое
- * имя обязано стоять в списке ниже с причиной. Новая переменная — это решение
- * «содержимое или флаг», и принять его придётся здесь, а не молча.
+ * The rule is enumerating: ALL saveable state of the tree is parsed, and each
+ * name must be in the list below with a reason. A new variable is a decision
+ * "content or flag", and it has to be made here, not silently.
  *
- * Прибор — исходный текст ([MainSourceTree]): `rememberSaveable` это
- * `@Composable`, в plain-JVM его не исполнить.
+ * The instrument is the source text ([MainSourceTree]): `rememberSaveable` is a
+ * `@Composable`, and it cannot be executed in plain JVM.
  */
 class PlaintextUiStatePolicyTest {
 
     /**
-     * Что имеет право уезжать в `Bundle`, и почему. Значения — флаги, индексы
-     * и уже публичный материал; содержимого переписки среди них нет.
+     * What has the right to go into `Bundle`, and why. The values are flags, indices
+     * and already-public material; conversation content is not among them.
      */
     private val allowed = mapOf(
         "ui/onboarding/OnboardingScreen.kt::step" to "индекс шага мастера",
@@ -55,7 +55,7 @@ class PlaintextUiStatePolicyTest {
         "ui/licenses/LicensesScreen.kt::openIndex" to "индекс открытой записи в публичном списке лицензий",
     )
 
-    /** Сайты, ради которых строка заведена: содержимое, набранное человеком. */
+    /** Sites for which the line was introduced: content typed by a person. */
     private val mustStayOffTheBundle = listOf(
         "ui/chat/ChatScreen.kt" to "draft",
         "ui/chat/ChatScreen.kt" to "searchQuery",
@@ -85,11 +85,11 @@ class PlaintextUiStatePolicyTest {
     fun every_saveable_state_in_the_tree_is_a_flag_an_index_or_public_material() {
         val (found, nonImportOccurrences) = saveableNames()
 
-        // Мощность против независимого счёта. Разобранных объявлений обязано
-        // быть ровно столько, сколько упоминаний `rememberSaveable` за вычетом
-        // импортов; занижение читать как «шаблон не знает формы» (например,
-        // появилась форма `val x = rememberSaveable { … }` без `by`), а не как
-        // «saveable-состояния стало меньше».
+        // Power against an independent count. The parsed declarations must be
+        // exactly as many as the mentions of `rememberSaveable` minus the
+        // imports; an undercount is read as "the template does not know the shape" (for example,
+        // a form `val x = rememberSaveable { … }` without `by` appeared), not as
+        // "there is less saveable state".
         assertEquals(
             "разобрано объявлений против упоминаний вне импортов — шаблон не знает формы",
             nonImportOccurrences,
@@ -110,9 +110,9 @@ class PlaintextUiStatePolicyTest {
 
     @Test
     fun the_draft_and_both_search_queries_are_plain_remember() {
-        // Отсутствие имени в saveable-множестве само по себе значило бы и
-        // «переменной больше нет». Поэтому проверяется положительно: она есть
-        // и объявлена через `remember`.
+        // The absence of a name in the saveable set by itself would mean
+        // "the variable no longer exists". So it is checked positively: it is there
+        // and declared via `remember`.
         var checked = 0
         val offenders = mutableListOf<String>()
         for ((relative, name) in mustStayOffTheBundle) {

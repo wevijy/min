@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Root build script — версии плагинов пинятся здесь, применяются в модулях.
-// Отклонения от blueprint-таблицы (задокументированы внутри, как и NDK r29):
+// Root build script — plugin versions are pinned here and applied in the modules.
+// Deviations from the blueprint table (documented inside, as is NDK r29):
 //   AGP 9.4.1             — built-in Kotlin; its test platform brings CVE-flagged netty (floored below).
 //   Kotlin 2.4.20         — AGP 9 depends on KGP 2.2.10 at runtime; declaring
 //                           kotlin.android here (never applied) lifts the KGP on
@@ -13,16 +13,16 @@ plugins {
     id("io.github.takahirom.roborazzi") version "1.75.0" apply false
 }
 
-// Транзитивные зависимости — та половина графа, где CVE и живут: прямых
-// Maven-координат 17, а разрешается их несколько сотен. Без lock-файла
-// «какая версия у нас на самом деле» отвечает только сборка, и ответ меняется
-// молча — репозиторий отдаёт новую ревизию, диффа нет.
+// Transitive dependencies — the half of the graph where CVEs live: there are 17 direct
+// Maven coordinates, but several hundred get resolved. Without a lock file
+// "which version we actually use" is answered only by the build, and the answer changes
+// silently — the repository serves a new revision, and there is no diff.
 //
-// Замок фиксирует разрешённый граф в android/*/gradle.lockfile. С ним
-// проверка CVE (OSV.dev по координатам из lock-файла) становится
-// воспроизводимой, а подмена версии — видимой в диффе.
+// The lock pins the resolved graph in android/*/gradle.lockfile. With it the
+// CVE check (OSV.dev by the coordinates from the lock file) becomes
+// reproducible, and a version substitution is visible in the diff.
 //
-// Обновление после правки зависимостей:
+// Update after editing dependencies:
 //   cd android && ./gradlew assembleDebug --write-locks
 //
 // --write-locks never drops entries of configurations that stopped resolving,

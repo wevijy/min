@@ -11,64 +11,65 @@ import org.min.android.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
 
 /**
- * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE` — **ЗАМЕР
- * `UNCONFIRMED`-половины, НЕ одобрение.**
+ * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE` — **MEASUREMENT
+ * of the `UNCONFIRMED` half, NOT an approval.**
  *
- * ⚠️ Замер ниже сделан ДО фикса `SEC-BLE-SYMMETRIC-AUTH` (5 из 5 линков
- * атакующего вытесняли запись настоящего пира, рамка HEAD `099252a`). Сам файл
- * зовёт ЖИВОЙ `BleChallengeStateMachine` через `peripheralOnChallenge`, а
- * не замороженную копию, поэтому первый тест ниже проверяет ОДИН раунд —
- * контракт, который фикс этого же коммита упразднил (регистрация теперь
- * ждёт `peripheralOnPeerProof`, второй раунд). Оставлять его исполняемым
- * и красным нельзя (гейт релиза), а переписывать под новый контракт значило
- * дублировать тогдашний замер ТОЙ ЖЕ сцены ПОСЛЕ фикса в `BleSymmetricAuthTest`
- * (реальный binding-оракул: VERIFIED/MISMATCH по настоящим ключам, не общий
- * permissive пропуск). Тот замер снят вместе с оракулом — см. последний абзац.
- * `@Ignore` — честнее удаления без разрешения: число снято и записано
- * здесь же (5 из 5 — в первом абзаце и в причине `@Ignore`), тест это не
- * прячет, а прямо называет.
+ * ⚠️ The measurement below was taken BEFORE the fix `SEC-BLE-SYMMETRIC-AUTH` (5 of 5 links
+ * of the attacker evicted the real peer's entry, HEAD `099252a` frame). The file itself
+ * calls the LIVE `BleChallengeStateMachine` via `peripheralOnChallenge`, and not
+ * a frozen copy, so the first test below checks ONE round —
+ * a contract that the fix of this same commit abolished (registration now
+ * waits for `peripheralOnPeerProof`, the second round). It must not stay executable
+ * and red (release gate), and rewriting it to the new contract would mean
+ * duplicating the old measurement of the SAME scene AFTER the fix in `BleSymmetricAuthTest`
+ * (the real binding oracle: VERIFIED/MISMATCH on the real keys, not a common
+ * permissive pass). That measurement was removed together with the oracle — see the last paragraph.
+ * `@Ignore` — more honest than deletion without permission: the number is recorded
+ * here (5 of 5 — in the first paragraph and in the reason for `@Ignore`), and the test does not
+ * hide it, it names it directly.
  *
- * Прежняя запись сняла числами только то, что гейт «после auth» на
- * `BleRadioManager.kt` проходит кто угодно (`BleIdentityLeakTest`, 5 из 5
- * произвольных заявленных id доводят peripheral-FSM до `Authed`). Вторая
- * половина — «а `serverDeviceById` от этого реально вытесняется» — была
- * снята чтением, не прибором. Здесь она замеряется: сцена ниже сначала
- * доводит НАСТОЯЩЕГО пира до `Authed` на его линке и регистрирует его
- * (ровно то, что делает `BleRadioManager` на `AUTH_CHALLENGE`-ветке, только
- * через вынесенную [registerAuthedServerPeer] — сам `put` GATT-стэка не
- * тянет, а сегодняшний вызывающий код проверяем только чтением). Затем
- * атакующий на ДРУГОМ соединении заявляет ТОТ ЖЕ identity-hash, проходит
- * ТОТ ЖЕ challenge/response (не зная ни одного секрета настоящего пира —
- * `verifyCallback` в тесте намеренно пропускает всех, как это де-факто и
- * делает сегодняшний одноплечий FSM), и его `put` молча вытесняет запись
- * настоящего пира.
+ * The previous entry recorded with numbers only that the "after auth" gate on
+ * `BleRadioManager.kt` is passed by anyone (`BleIdentityLeakTest`, 5 of 5
+ * arbitrary claimed ids drive the peripheral FSM to `Authed`). The second
+ * half — "and `serverDeviceById` is really evicted by that" — was
+ * recorded by reading, not by an instrument. Here it is measured: the scene below first
+ * drives the REAL peer to `Authed` on its link and registers it
+ * (exactly what `BleRadioManager` does on the `AUTH_CHALLENGE` branch, only
+ * through the extracted [registerAuthedServerPeer] — the GATT stack's `put` itself is not
+ * involved, and today's calling code is checked only by reading). Then the
+ * attacker, on a DIFFERENT connection, claims the SAME identity hash, passes
+ * the SAME challenge/response (without knowing any secret of the real peer —
+ * `verifyCallback` in the test deliberately passes everyone, as today's
+ * one-sided FSM de facto does), and its `put` silently evicts the entry of the
+ * real peer.
  *
- * **Класс тот же, что у `SEC-BLE-SYMMETRIC-AUTH`** (см. докблок
- * [BleChallengeStateMachine]): у обеих записей общий корень — переход в
- * `Authed` на peripheral-плече не спрашивает о собеседнике ничего.
+ * **The class is the same as `SEC-BLE-SYMMETRIC-AUTH`** (see the doc block of
+ * [BleChallengeStateMachine]): both entries share a root — the transition to
+ * `Authed` on the peripheral side asks nothing about the counterpart.
  *
- * Замер сделан ДО фикса `SEC-BLE-SYMMETRIC-AUTH` в этом же файле.
- * `BLE-IDENTITY-CHAR-WORLD-READABLE` затем убрал сам binding-оракул
- * (`bindingCallback`/`BleIdentityBinding`) — вопрос «MISMATCH вместо второй
- * регистрации» больше не имеет смысла: пара одноразовая, сверять адрес не
- * с чем по построению. Актуальный тест того же класса (симметрия обоих
- * раундов) — `BleSymmetricAuthTest`.
+ * The measurement was taken BEFORE the fix `SEC-BLE-SYMMETRIC-AUTH` in this same file.
+ * `BLE-IDENTITY-CHAR-WORLD-READABLE` then removed the binding oracle itself
+ * (`bindingCallback`/`BleIdentityBinding`) — the question "MISMATCH instead of a second
+ * registration" no longer makes sense: the pairing is one-off, and there is nothing to
+ * check the address against by construction. The current test of the same class (symmetry of both
+ * rounds) is `BleSymmetricAuthTest`.
  *
- * Поэтому 2026-09-08 из `BleSymmetricAuthTest` удалён прежний после-фиксовый
- * замер этой сцены, `symmetricAuthClosesTheEvictionForAKnownPeer`: он
- * проверял, что MISMATCH останавливает атакующего с чужим id, а сверять id
- * стало не с чем. Сцена этого файла тоже больше не описывает продакшн: та же
- * задача перестала ключевать `serverDeviceById` заявленным id. RX-ветка
- * `BleRadioManager` содержимое первого write не читает, а ключом берёт метку,
- * которую peripheral сам чеканит на `device.address`
- * (`linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)`), — заявлять
- * чужой id не во что. Что разные соединения получают разные ключи и `put`
- * второго не вытесняет запись первого, замеряет
- * [aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing] (с контрфактной рукой,
- * ключующей все линки одним id). Вытеснить запись другого пира можно только
- * с тем же `device.address`, пока его метка лежит в `serverLabelByAddr`
- * (при отключении она удаляется). Что `BleRadioManager` проводит хелперы
- * именно так, прочитано в коде, прибором не снято — `UNCONFIRMED`.
+ * So on 2026-09-08 the previous post-fix measurement of this scene,
+ * `symmetricAuthClosesTheEvictionForAKnownPeer`, was removed from `BleSymmetricAuthTest`:
+ * it checked that MISMATCH stops an attacker with a foreign id, but there was nothing
+ * left to compare the id against. The scene of this file no longer describes production either: the
+ * same
+ * task no longer keys `serverDeviceById` by the claimed id. The RX branch of
+ * `BleRadioManager` does not read the contents of the first write, and takes the key as a label
+ * that the peripheral mints itself on `device.address`
+ * (`linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)`) — there is nothing
+ * to claim a foreign id with. That different connections get different keys and that `put`
+ * does not evict the first one's entry is measured by
+ * [aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing] (with a counterfactual arm
+ * keying all links by one id). One can evict another peer's entry only
+ * with the same `device.address`, while its label is in `serverLabelByAddr`
+ * (it is deleted on disconnect). That `BleRadioManager` wires the helpers
+ * exactly this way was read in the code, not measured by an instrument — `UNCONFIRMED`.
  */
 class BleServerDeviceMapEvictionTest {
 
@@ -76,9 +77,9 @@ class BleServerDeviceMapEvictionTest {
     private val realPeerHex = realPeerId.bleIdHex()
 
     /**
-     * FSM, воспроизводящая СЕГОДНЯШНЕЕ (до-фиксовое) поведение: verify
-     * пропускает любого — ровно то, что измерил `BleIdentityLeakTest` для
-     * одного заявленного id; здесь используется дважды на двух связях.
+     * FSM reproducing TODAY'S (pre-fix) behaviour: verify
+     * passes anyone — exactly what `BleIdentityLeakTest` measured for
+     * one claimed id; it is used twice here, on two links.
      */
     private fun permissiveFsm(): BleChallengeStateMachine =
         BleChallengeStateMachine(
@@ -107,23 +108,23 @@ class BleServerDeviceMapEvictionTest {
     }
 
     /**
-     * Головной замер. Печатает числа на каждом шаге: сколько записей в
-     * карте, что вернул `put`, что осталось под ключом настоящего пира.
+     * The head measurement. Prints numbers at each step: how many entries are in the
+     * map, what `put` returned, what is left under the real peer's key.
      *
-     * ДО фикса: `reachPeripheralAuthed` (один раунд) реально доводил обе
-     * стороны до `Authed` — числа записаны утверждениями теста ниже (`put`
-     * вернул запись настоящего пира, в карте одна запись), итог по линкам
-     * атакующего — в причине `@Ignore`. ПОСЛЕ фикса того же
-     * коммита `peripheralOnChallenge` больше не переводит FSM в `Authed`
-     * (нужен второй раунд, `peripheralOnPeerProof`) — `realReached` из
-     * предусловия «настоящий пир Authed» стал `false`, и живой прогон этого теста
-     * красен структурно, не по регрессии. `@Ignore`, не переписываю под
-     * новый контракт: сцена ключует карту заявленным id, а продакшн так
-     * больше не ключует (см. шапку). Что любой заявленный id проходит оба
-     * раунда FSM, меряет
+     * BEFORE the fix: `reachPeripheralAuthed` (one round) really drove both
+     * sides to `Authed` — the numbers are recorded by the assertions of the test below (`put`
+     * returned the real peer's entry, one entry in the map), the outcome for the
+     * attacker's links is in the reason for `@Ignore`. AFTER the fix of the same
+     * commit `peripheralOnChallenge` no longer moves the FSM to `Authed`
+     * (a second round is needed, `peripheralOnPeerProof`) — `realReached` from
+     * the precondition "the real peer is Authed" became `false`, and a live run of this test
+     * is red structurally, not by regression. `@Ignore`, I am not rewriting it to
+     * the new contract: the scene keys the map by the claimed id, and production no longer
+     * keys it that way (see the header). That any claimed id passes both
+     * rounds of the FSM is measured by
      * `BleSymmetricAuthTest.symmetricAuthStillAdmitsUnknownPeerWithSameRightsAsCentral`;
-     * текущую ключёвку карты — [aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing];
-     * голую механику `put` под одним ключом —
+     * the current keying of the map — [aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing];
+     * the bare mechanics of `put` under one key —
      * [evictionSucceedsForEveryAttackerLinkExamined].
      */
     @Ignore(
@@ -137,8 +138,8 @@ class BleServerDeviceMapEvictionTest {
     fun aStrangerClaimingAKnownPeersIdEvictsItsRoutingEntry() {
         val serverDeviceById = ConcurrentHashMap<String, String>()
 
-        // Шаг 1: настоящий пир доходит до Authed на своём линке и
-        // регистрируется — ровно то, что AUTH_CHALLENGE-ветка делает сегодня.
+        // Step 1: the real peer reaches Authed on its link and
+        // registers — exactly what the AUTH_CHALLENGE branch does today.
         val realAuth = permissiveFsm()
         val realLink = "AA:BB:CC:00:00:01"
         val realReached = reachPeripheralAuthed(realAuth, realLink, realPeerId)
@@ -152,10 +153,10 @@ class BleServerDeviceMapEvictionTest {
         assertNull("предусловие: карта была пуста", evictedByReal)
         assertEquals("device-of-the-real-peer", serverDeviceById[realPeerHex])
 
-        // Шаг 2: атакующий на ДРУГОМ линке заявляет ТОТ ЖЕ id. Не знает ни
-        // одного секрета настоящего пира — ключи `ownPubKeys` в `permissiveFsm`
-        // общие для обеих FSM-инстанций теста нарочно (сегодняшний код не
-        // спрашивает, совпадают ли они с настоящими).
+        // Step 2: the attacker on a DIFFERENT link claims the SAME id. It knows none
+        // of the real peer's secrets — the `ownPubKeys` keys in `permissiveFsm`
+        // are deliberately shared by both FSM instances of the test (today's code
+        // does not check whether they match the real ones).
         val attackerAuth = permissiveFsm()
         val attackerLink = "AA:BB:CC:00:00:99"
         val attackerReached = reachPeripheralAuthed(attackerAuth, attackerLink, realPeerId)
@@ -172,8 +173,8 @@ class BleServerDeviceMapEvictionTest {
                 "карта после=${serverDeviceById.toMap()}",
         )
 
-        // Справка об исполнении: put реально ИСПОЛНИЛ вытеснение, а не
-        // "не упал" — вернувшееся значение и есть переход.
+        // Proof of execution: put really PERFORMED the eviction, and did not merely
+        // "not fail" — the returned value is the transition itself.
         assertEquals(
             "put вернул СНЕСЁННУЮ запись настоящего пира — переход исполнен, не просто не упал",
             "device-of-the-real-peer",
@@ -188,22 +189,22 @@ class BleServerDeviceMapEvictionTest {
     }
 
     /**
-     * Тот же переход, но считает ОБА исхода на 5 разных заявленных
-     * MAC-линков атакующего — мощность замера, а не один анекдот.
+     * The same transition, but it counts BOTH outcomes over 5 different claimed
+     * MAC links of the attacker — the power of the measurement, not a single anecdote.
      *
-     * ⚠️ Остаётся зелёным и ПОСЛЕ фикса `SEC-BLE-SYMMETRIC-AUTH` — но не
-     * потому, что дыра ещё жива. Тест зовёт `registerAuthedServerPeer`
-     * БЕЗУСЛОВНО (не гейтит его результатом `reachPeripheralAuthed`),
-     * то есть меряет голую механику самого `put` (она не менялась и не
-     * должна), а не текущую достижимость этого вызова с продовым кодом.
-     * Текущая достижимость с реальным FSM-гейтом — предыдущий тест выше
-     * (`@Ignore`) и `BleSymmetricAuthTest`. Читать «5 из 5» здесь как
-     * «put вытесняет, если его вызвать», а не как «дыра открыта». Ключ
-     * чужой записи с другого соединения в продакшне не получить: ключ —
-     * метка соединения, а не заявленный id (шапка файла). Разные ключи на
-     * разных линках на уровне хелперов меряет
-     * [aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing]; проводка в
-     * `BleRadioManager` прочитана, не замерена — `UNCONFIRMED`.
+     * ⚠️ It stays green AFTER the fix `SEC-BLE-SYMMETRIC-AUTH` too — but not
+     * because the hole is still alive. The test calls `registerAuthedServerPeer`
+     * UNCONDITIONALLY (it does not gate it on the result of `reachPeripheralAuthed`),
+     * i.e. it measures the bare mechanics of `put` itself (it did not change and
+     * should not), not the current reachability of this call from the production code.
+     * The current reachability with the real FSM gate is the previous test above
+     * (`@Ignore`) and `BleSymmetricAuthTest`. Read "5 of 5" here as
+     * "put evicts, if it is called", not as "the hole is open". The key of
+     * another entry from another connection cannot be obtained in production: the key is
+     * the connection label, not the claimed id (the file header). Different keys on
+     * different links at the level of the helpers are measured by
+     * [aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing]; the wiring in
+     * `BleRadioManager` was read, not measured — `UNCONFIRMED`.
      */
     @Test
     fun evictionSucceedsForEveryAttackerLinkExamined() {
@@ -221,8 +222,8 @@ class BleServerDeviceMapEvictionTest {
             reachPeripheralAuthed(attackerAuth, link, realPeerId)
             val prevOwner = registerAuthedServerPeer(realPeerHex, "device-$i", serverDeviceById)
             if (prevOwner != null) evicted++
-            // Восстановить настоящего пира между попытками, чтобы каждая
-            // атака стартовала с одной и той же сцены (не накапливать эффект).
+            // Restore the real peer between attempts, so that each
+            // attack starts from the same scene (do not accumulate the effect).
             registerAuthedServerPeer(realPeerHex, "device-of-the-real-peer", serverDeviceById)
         }
         println("[EVICT] линков атакующего рассмотрено=$examined, вытеснений=$evicted")

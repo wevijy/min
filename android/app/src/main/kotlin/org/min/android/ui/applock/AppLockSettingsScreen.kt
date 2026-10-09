@@ -41,11 +41,11 @@ import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 
 /**
- * MSGR-APPLOCK A4 — настройки замка. Атомарный enable-flow (advisor):
- * тоггл «Включить» НЕ persist'ит `enabled=true` сам — он открывает
- * PIN-set; замок включается ТОЛЬКО вместе с записью PIN
- * ([AppLockVault.setPin] = один atomic write). Иначе race:
- * enabled-без-PIN ⇒ вечный lockout / bypass.
+ * MSGR-APPLOCK A4 — lock settings. Atomic enable flow (advisor):
+ * the "Enable" toggle does NOT persist `enabled=true` itself; it opens
+ * the PIN setup; the lock is enabled ONLY together with writing the PIN
+ * ([AppLockVault.setPin] = one atomic write). Otherwise a race:
+ * enabled-without-PIN ⇒ permanent lockout / bypass.
  */
 @Composable
 fun AppLockSettingsScreen(onBack: () -> Unit) {
@@ -94,9 +94,9 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                     onClick = { showChangeVerify = true },
                 )
             }
-            // FT-6: биометрия-строка ВСЕГДА видима (обнаружимость), но
-            // включается только при заданном PIN И доступном железе.
-            // Иначе disabled с подсказкой ПОЧЕМУ (не молчаливо скрыта).
+            // FT-6: the biometric row is ALWAYS visible (discoverability), but
+            // it is enabled only when a PIN is set AND the hardware is available.
+            // Otherwise it is disabled with a hint about WHY (not silently hidden).
             val bioToggleEnabled = enabled && biometricAvailable
             MinRow(
                 title = stringResource(R.string.applock_biometric),
@@ -129,7 +129,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
         )
     }
 
-    // Установка PIN (enable-flow): атомарно включает замок.
+    // PIN setup (enable flow): atomically enables the lock.
     if (showSet) {
         PinSetDialog(
             title = stringResource(R.string.applock_set_title),
@@ -145,7 +145,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
         )
     }
 
-    // Смена PIN: verify текущего → ввод нового.
+    // PIN change: verify the current one, then enter the new one.
     if (showChangeVerify) {
         PinVerifyDialog(
             title = stringResource(R.string.applock_change_verify),
@@ -198,7 +198,7 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     }
 }
 
-/** Диалог ввода нового PIN с подтверждением (политика + совпадение). */
+/** Dialog for entering a new PIN with confirmation (policy + match). */
 @Composable
 private fun PinSetDialog(
     title: String,
@@ -244,10 +244,10 @@ private fun PinSetDialog(
 }
 
 /**
- * Диалог проверки текущего PIN (для смены). BUG-NEW-5: [verify] —
- * suspend, throttle применяется внутри [AppLockVault.verify], кнопка
- * заблокирована во время in-flight проверки чтобы не плодить параллельные
- * попытки.
+ * Dialog for verifying the current PIN (for changing it). BUG-NEW-5: [verify] —
+ * is suspend, the throttle is applied inside [AppLockVault.verify], and the button
+ * is disabled during an in-flight check so as not to spawn parallel
+ * attempts.
  */
 @Composable
 private fun PinVerifyDialog(

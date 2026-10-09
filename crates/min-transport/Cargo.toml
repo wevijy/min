@@ -8,10 +8,10 @@ publish.workspace = true
 authors.workspace = true
 
 [features]
-# `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: `ble::mock` (мок-пара BLE-handle'ов с
-# фиксированными identity-хешами) собирается только под этой фичей. Включают её
-# dev-зависимости тех крейтов, чьи интеграционные тесты мок используют, —
-# релизная библиотека этой поверхности не несёт.
+# `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: `ble::mock` (a mock pair of BLE handles with
+# fixed identity hashes) is built only under this feature. It is enabled by
+# the dev-dependencies of those crates whose integration tests use the mock —
+# the release library does not carry this surface.
 test-support = []
 # The OpenSSL half of the `t1` profile — the node's TLS listener
 # and the desktop TLS engine. Enabled by `min-cli` only: on Android the TLS
@@ -38,10 +38,10 @@ tokio-openssl = { version = "0.6", optional = true }
 [dev-dependencies]
 hex = { workspace = true }
 serde_json = "1"
-# `test-util` — только ради виртуальных часов в `tests/tcp_server_limits.rs`:
-# рука на `PEER_IDLE_TIMEOUT` (720 с) в реальном времени стоила бы 12 минут.
-# Новых крейтов не появляется, `Cargo.lock` не меняется — та же фича уже
-# включена у `min-node` и `min-sim`.
+# `test-util` — only for the virtual clock in `tests/tcp_server_limits.rs`:
+# an arm on `PEER_IDLE_TIMEOUT` (720 s) in real time would cost 12 minutes.
+# No new crates appear, `Cargo.lock` does not change — the same feature is already
+# enabled in `min-node` and `min-sim`.
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

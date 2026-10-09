@@ -4,11 +4,11 @@ package org.min.android
 import android.os.Build
 
 /**
- * Что должно стоять на окне прямо сейчас.
+ * What must be set on the window right now.
  *
- * @param flagSecure `WindowManager.LayoutParams.FLAG_SECURE` — запрещает
- *   скриншот и запись экрана целиком (и заодно гасит снимок задачи).
- * @param recentsSnapshot разрешён ли системе снимок для «Недавних».
+ * @param flagSecure `WindowManager.LayoutParams.FLAG_SECURE` — forbids
+ *   a screenshot and screen recording entirely (and also suppresses the task snapshot).
+ * @param recentsSnapshot whether the system may take a snapshot for "Recents".
  */
 data class ScreenSecurity(
     val flagSecure: Boolean,
@@ -16,29 +16,29 @@ data class ScreenSecurity(
 )
 
 /**
- * `APPLOCK-DOES-NOT-BLANK-RECENTS-SNAPSHOT`: снимок задачи делается **до**
- * гейта, поэтому при включённом app-lock последний экран был виден в
- * «Недавних» до ввода PIN'а. В формуле `secure` замка не было вовсе, а
- * `setRecentsScreenshotEnabled` не встречался в дереве ни разу.
+ * `APPLOCK-DOES-NOT-BLANK-RECENTS-SNAPSHOT`: the task snapshot is taken **before**
+ * the gate, so with app lock enabled the last screen was visible in
+ * "Recents" before the PIN was entered. The `secure` formula had no lock in it at all,
+ * and `setRecentsScreenshotEnabled` appeared nowhere in the tree.
  *
- * Решение вынесено сюда чистой функцией: в [MainActivity] его не проверить
- * (окно, флаги, API-уровень), а разъехаться оно может тихо — ровно так и
- * разъехалось.
+ * The decision is put here as a pure function: it cannot be checked in [MainActivity]
+ * (window, flags, API level), and it can drift silently — which is exactly what
+ * happened.
  *
- * Разделение по API-уровню намеренное. С 33 система умеет погасить **только**
- * снимок задачи, оставив пользователю его собственные скриншоты — это то,
- * чего он просил, включая замок. Ниже 33 такого рычага нет, и единственный
- * способ убрать содержимое из «Недавних» — `FLAG_SECURE` на всё окно; цена
- * (нельзя сделать скриншот самому) названа здесь явно, а не спрятана.
+ * The split by API level is deliberate. From 33 the system can suppress **only** the task
+ * snapshot, leaving the user their own screenshots — which is what they asked for, including
+ * the lock. Below 33 there is no such lever, and the only way to remove content from
+ * Recents is `FLAG_SECURE` on the whole window; the price (the user cannot take a screenshot
+ * themselves) is named here explicitly, not hidden.
  */
 object ScreenSecurityPolicy {
 
     /**
-     * @param selfBlock тоггл «скрывать мой экран» (SCRSEC-2 B).
-     * @param extraSecure причина текущего экрана (собеседник просил не скринить).
-     * @param appLockEnabled задан ли PIN приложения.
-     * @param sdkInt `Build.VERSION.SDK_INT` — параметром, чтобы политика
-     *   проверялась на обоих ветках, а не только на той, где идёт тест.
+     * @param selfBlock the "hide my screen" toggle (SCRSEC-2 B).
+     * @param extraSecure the reason for the current screen (the peer asked not to screenshot).
+     * @param appLockEnabled whether an app PIN is set.
+     * @param sdkInt `Build.VERSION.SDK_INT` — a parameter, so the policy
+     *   is checked on both branches, not only on the one the test runs on.
      * @param secretShown on screen is the recovery phrase or a backup secret
      *   (TASK-194): the window is secure regardless of the toggles.
      */
@@ -53,8 +53,8 @@ object ScreenSecurityPolicy {
         val flagSecure = secretShown || selfBlock || extraSecure || (appLockEnabled && !canBlankRecentsAlone)
         return ScreenSecurity(
             flagSecure = flagSecure,
-            // FLAG_SECURE и сам гасит снимок; отдельный рычаг нужен ровно для
-            // случая «замок есть, а запрещать скриншоты пользователю нечем».
+            // FLAG_SECURE also suppresses the snapshot itself; a separate lever is needed
+            // exactly for the case "the lock is on, but nothing forbids screenshots".
             recentsSnapshot = !flagSecure && !appLockEnabled,
         )
     }

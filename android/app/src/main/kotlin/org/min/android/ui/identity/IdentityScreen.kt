@@ -63,9 +63,9 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * Экран идентификатора (Min.html Identity, Variant A): аватар + имя, карточка
- * с hex destination-hash, backup-фраза. QR/backup/change-name — заглушки
- * (реализация — Phase 4e/5).
+ * Identity screen (Min.html Identity, Variant A): avatar + name, a card
+ * with the hex destination-hash, backup phrase. QR/backup/change-name are stubs
+ * (implementation — Phase 4e/5).
  */
 @Composable
 fun IdentityScreen(
@@ -117,16 +117,16 @@ private fun IdentityBody(
     onDismissRename: () -> Unit,
     onOpenNfc: () -> Unit,
 ) {
-    // FT-2(a): scan-QR уводит в внешнюю CaptureActivity → MainActivity может
-    // быть пересоздан («Don't keep activities»/memory-pressure), и обычный
-    // remember сбрасывал showQr → свой QR пропадал после возврата. saveable
-    // переживает recreate.
+    // FT-2(a): scan-QR hands off to the external CaptureActivity → MainActivity can
+    // be recreated ("Don't keep activities"/memory pressure), and the plain
+    // remember reset showQr → one's own QR disappeared after returning. saveable
+    // survives recreate.
     var showQr by rememberSaveable { mutableStateOf(false) }
     var showEditName by rememberSaveable { mutableStateOf(false) }
 
-    // MSGR-PROFILE: локальный профиль (статус/акцент/фото) активной identity.
-    // Ключ — имя identity (= MinApp.activeIdentity). Store читается синхронно из
-    // sealed-prefs; re-init при смене identity (remember(name)).
+    // MSGR-PROFILE: the local profile (status/accent/photo) of the active identity.
+    // The key is the identity name (= MinApp.activeIdentity). The store is read synchronously from
+    // sealed prefs; re-init on identity change (remember(name)).
     val profileStore = rememberProfileStore()
     val appContext = LocalContext.current.applicationContext
     var statusDraft by remember(name) { mutableStateOf(profileStore.statusText(name) ?: "") }
@@ -134,9 +134,9 @@ private fun IdentityBody(
     val hueOverride = remember(name) { profileStore.avatarHueOverride(name) }
     var avatarColor by remember(name) { mutableStateOf(profileStore.avatarColor(name)) }
     var showColorSheet by remember { mutableStateOf(false) }
-    // Единица 16: фото живёт БАЙТАМИ. Прежняя схема (сохранить content-URI)
-    // измерена и опровергнута: грант photo-picker'а исчезает вместе с
-    // процессом, и после перезапуска фото молча становилось инициалом.
+    // Unit 16: the photo lives as BYTES. The former scheme (keep the content URI)
+    // was measured and refuted: the photo-picker grant disappears together with the
+    // process, and after a restart the photo silently became an initial.
     var avatarPhoto by remember(name) { mutableStateOf(profileStore.avatarPhoto(name)) }
     var avatarTooBig by remember(name) { mutableStateOf(false) }
     val photoScope = rememberCoroutineScope()
@@ -144,8 +144,8 @@ private fun IdentityBody(
         ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
         if (uri != null) photoScope.launch {
-            // Читаем байты СРАЗУ, пока грант жив, и сжимаем под потолок
-            // провода: тот же аватар уезжает пиру (`min:avatar`).
+            // Read the BYTES RIGHT AWAY, while the grant is alive, and compress them under the
+            // wire cap: the same avatar goes to the peer (`min:avatar`).
             // TASK-190: read and re-encode off the main thread.
             val encoded = withContext(Dispatchers.IO) {
                 // TASK-213: the ceiling is an FFI call — here, not in composition.
@@ -159,7 +159,7 @@ private fun IdentityBody(
                 avatarTooBig = false
                 profileStore.setAvatarPhoto(name, encoded)
             } else {
-                // Честный отказ вместо тихого «ничего не произошло».
+                // An honest refusal instead of a silent "nothing happened".
                 avatarTooBig = true
             }
         }
@@ -178,7 +178,7 @@ private fun IdentityBody(
             )
         }
         if (showEditName) {
-            // FT-4: успешный rename → закрыть диалог и сбросить состояние.
+            // FT-4: successful rename → close the dialog and reset the state.
             androidx.compose.runtime.LaunchedEffect(renameState) {
                 if (renameState is RenameUi.Saved) {
                     showEditName = false
@@ -205,7 +205,7 @@ private fun IdentityBody(
         )
         Spacer(Modifier.height(12.dp))
 
-        // карточка: локальный профиль (статус, акцент аватара, фото)
+        // card: the local profile (status, avatar accent, photo)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -234,8 +234,8 @@ private fun IdentityBody(
                         val trimmed = statusDraft.trim()
                         profileStore.setStatusText(name, trimmed)
                         savedStatus = trimmed.ifEmpty { null }
-                        // MSGR-PROFILE: сразу протолкнуть статус в живой узел →
-                        // следующий announce несёт его пирам (без рестарта).
+                        // MSGR-PROFILE: immediately push the status to the live node →
+                        // the next announce carries it to peers (no restart needed).
                         MinApp.from(appContext).setProfileStatusAsync(trimmed)
                     },
                     enabled = statusDraft.trim() != (savedStatus ?: ""),
@@ -291,9 +291,9 @@ private fun IdentityBody(
                     }
                 }
             }
-            // Единица 16: честный отказ. Аватар обязан уехать ОДНИМ пакетом,
-            // и если даже 24×24 не влезло — молчать нельзя, иначе «нажал, а
-            // ничего не произошло».
+            // Unit 16: an honest refusal. The avatar must go out in ONE packet,
+            // and if even 24×24 did not fit, we must not stay silent, otherwise "pressed, and
+            // nothing happened".
             if (avatarTooBig) {
                 Text(
                     stringResource(R.string.profile_photo_too_big),
@@ -305,7 +305,7 @@ private fun IdentityBody(
         }
         Spacer(Modifier.height(12.dp))
 
-        // карточка: идентификатор
+        // card: identifier
         IdCard(hash = hash, onShowQr = { showQr = true }, onOpenNfc = onOpenNfc)
         Spacer(Modifier.height(20.dp))
     }
@@ -398,13 +398,13 @@ private fun IdCard(hash: String, onShowQr: () -> Unit, onOpenNfc: () -> Unit) {
 }
 
 /**
- * ONBOARD-1-NFC: вход в обмен по касанию. Рядом с QR намеренно — это тот же
- * жест знакомства, только несущий визитку целиком (QR потолок ёмкости не
- * пускает: визитка 7058 Б + до 64 Б имени против 2953 Б у QR v40 в binary/L).
- * 7058 — это `INTRO_CARD_FIXED_LEN` (`crates/min-node/src/pq_bundle_session.rs:622`);
- * 6915 Б, стоявшие здесь раньше, — размер МОНОЛИТНОГО PQ-бандла ДО его
- * деления на части А/Б (`crates/min-ratchet/src/pq_bundle.rs:168`), то есть
- * не то, что везёт визитка.
+ * ONBOARD-1-NFC: entry to the tap exchange. It sits next to QR on purpose — this is the same
+ * gesture of acquaintance, only carrying the whole card (QR's capacity ceiling does not
+ * allow it: the card is 7058 B + up to 64 B of name against 2953 B for QR v40 in binary/L).
+ * 7058 is `INTRO_CARD_FIXED_LEN` (`crates/min-node/src/pq_bundle_session.rs:622`);
+ * 6915 B, which stood here before, was the size of the MONOLITHIC PQ bundle BEFORE its
+ * split into parts A/B (`crates/min-ratchet/src/pq_bundle.rs:168`), that is,
+ * not what the card carries.
  */
 @Composable
 private fun NfcEntryButton(onClick: () -> Unit) {
@@ -421,9 +421,9 @@ private fun NfcEntryButton(onClick: () -> Unit) {
 }
 
 /**
- * FT-4: смена имени профиля (см. [IdentityViewModel.renameProfile]).
- * При [RenameUi.Blocked] говорим, что имя сменить не удалось — не имитируем
- * успешный сейв.
+ * FT-4: change of the profile name (see [IdentityViewModel.renameProfile]).
+ * On [RenameUi.Blocked] we say that the name could not be changed — we do not imitate a
+ * successful save.
  */
 @Composable
 private fun EditNameDialog(
@@ -491,10 +491,10 @@ private fun EditNameDialog(
 }
 
 /**
- * MSGR-PROFILE: [ProfileStore] поверх того же sealed prefs-шва, что
- * [org.min.android.service.NodeViewModel] строит для ContactStore/GroupStore
- * (Keystore AES-256-GCM, namespace "profile.*" — без коллизий с "contact."/
- * "group."). Создаётся один раз на композицию.
+ * MSGR-PROFILE: [ProfileStore] on top of the same sealed prefs seam that
+ * [org.min.android.service.NodeViewModel] builds for ContactStore/GroupStore
+ * (Keystore AES-256-GCM, namespace "profile.*" — no collisions with "contact."/
+ * "group."). Created once per composition.
  */
 @Composable
 private fun rememberProfileStore(): ProfileStore {

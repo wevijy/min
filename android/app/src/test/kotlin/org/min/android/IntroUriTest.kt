@@ -10,28 +10,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * ONBOARD-1: носитель визитки — ссылка `min://intro?c=<base64url>`.
- * Чистая логика, plain JVM: [IntroUri] намеренно не трогает `android.*`.
+ * ONBOARD-1: the carrier of a contact card is the link `min://intro?c=<base64url>`.
+ * Pure logic, plain JVM: [IntroUri] deliberately does not touch `android.*`.
  *
- * Что здесь сторожится и почему именно так:
- *  - **round-trip на корпусе**, а не на одном золотом векторе. Один вектор
- *    ловит опечатку в алфавите и не ловит ошибку на границе паддинга —
- *    у base64 период 3 байта, поэтому корпус идёт по длинам подряд.
- *  - **отказ на подменённом алфавите**: обычный base64 (`+`/`/`) не должен
- *    доезжать до верификатора молча.
- *  - **дубль `c`** — отказ, а не «побеждает первый».
- * Формат самой визитки (магия, версия, подписи) здесь НЕ проверяется: его
- * владелец — `bind_verified_intro_card` в Rust, и второй владелец ему не нужен.
+ * What is guarded here, and why this way:
+ *  - **round-trip over a corpus**, not on one golden vector. One vector
+ *    catches a typo in the alphabet but not an error at a padding boundary —
+ *    base64 has a 3-byte period, so the corpus runs through the lengths in a row.
+ *  - **rejection of a substituted alphabet**: plain base64 (`+`/`/`) must not
+ *    reach the verifier silently.
+ *  - **duplicate `c`** — rejection, not "the first one wins".
+ * The format of the card itself (magic, version, signatures) is NOT checked here: its
+ * owner is `bind_verified_intro_card` in Rust, and a second owner is not needed.
  */
 class IntroUriTest {
 
-    /** Детерминированная «визитка» нужной длины — содержимое роли не играет. */
+    /** A deterministic "card" of the required length — its content does not matter. */
     private fun card(n: Int): ByteArray = ByteArray(n) { (it * 31 + 7).toByte() }
 
     @Test
     fun round_trip_over_a_corpus_of_lengths() {
-        // 1..64 закрывает все три остатка по модулю 3 многократно; 7058 и 7122
-        // — реальные границы визитки (INTRO_CARD_FIXED_LEN и она же + имя).
+        // 1..64 covers all three residues mod 3 many times over; 7058 and 7122
+        // are the real card bounds (INTRO_CARD_FIXED_LEN, and that plus the name).
         val lengths = (1..64).toList() + listOf(1963, 5003, 7058, 7122)
         var checked = 0
         for (n in lengths) {
@@ -41,7 +41,7 @@ class IntroUriTest {
             assertArrayEquals("длина $n разъехалась", original, back)
             checked++
         }
-        // Справка об исполнении: рука утверждает, что ПРОШЛА все длины.
+        // Evidence of execution: the hand asserts it PASSED all the lengths.
         assertEquals(68, checked)
     }
 
@@ -50,17 +50,17 @@ class IntroUriTest {
         val link = IntroUri.build(card(7058))
         assertTrue(link.startsWith("min://intro?c="))
         val payload = link.removePrefix("min://intro?c=")
-        // Алфавит base64url целиком легален в query ⇒ ни одного `%`, `+`, `/`
-        // или `=`; если это перестанет быть правдой, ссылка начнёт разбухать
-        // вторично при percent-encoding.
+        // The whole base64url alphabet is legal in a query ⇒ not a single `%`, `+`, `/`
+        // or `=`; if this stops being true, the link starts to bloat again through
+        // percent-encoding.
         assertTrue(payload.all { it.isLetterOrDigit() || it == '-' || it == '_' })
-        // Порядок величины ссылки — тот, ради которого QR отвергнут.
+        // The order of magnitude of the link — the reason the QR was rejected.
         assertEquals(9411, payload.length)
     }
 
     @Test
     fun standard_base64_alphabet_is_rejected() {
-        // Подбираем вход, где стандартный алфавит реально даёт `+` или `/`.
+        // Pick an input where the standard alphabet actually yields `+` or `/`.
         val raw = ByteArray(300) { (it * 17 + 251).toByte() }
         val std = Base64.getEncoder().withoutPadding().encodeToString(raw)
         assertTrue("нужен вход с + или /", std.any { it == '+' || it == '/' })

@@ -2,44 +2,44 @@
 package org.min.android
 
 /**
- * `FFI-CONFIG-ERRORS-SWALLOWED`: как показать «узел работает, но не на ваших
- * настройках».
+ * `FFI-CONFIG-ERRORS-SWALLOWED`: how to show "the node works, but not on your
+ * settings".
  *
- * Решение автора 2026-09-01 — вариант 3, «сказать в интерфейсе»: fail-closed
- * отвергнут («отказ запускаться вовсе — может быть неправильным фиксом, и люди
- * будут ждать релиз»), поэтому узел стартует ВСЕГДА, а несовпадение просьбы с
- * действительностью обязано быть видно. До этого факт уходил в `warn!` в
- * logcat, то есть разработчику и никому больше.
+ * The decision of 2026-09-01 — option 3, "say it in the interface": fail-closed
+ * was rejected ("refusing to start at all — may be the wrong fix, and people
+ * would wait for a release"), so the node ALWAYS starts, and a mismatch between the request and
+ * reality must be visible. Until now the fact went into `warn!` in
+ * logcat, that is, to the developer and nobody else.
  *
- * Rust отдаёт машинный различитель (`ConfigFallback.kind`, те же три ветки
- * `min_node::config::ConfigError`); формулировка — здесь. Разбор чистой
- * функцией, а не внутри `@Composable`: гейт внутри composable нечем измерить
- * (тот же довод, что у [saveOutOfChatAllowed]).
+ * Rust gives a machine discriminator (`ConfigFallback.kind`, the same three branches of
+ * `min_node::config::ConfigError`); the wording is here. Parsing is done by a pure
+ * function, not inside `@Composable`: a gate inside a composable cannot be measured
+ * (the same argument as for [saveOutOfChatAllowed]).
  */
 enum class ConfigFallbackReason {
-    /** Файл есть, но не прочитался: права, битый носитель, не-UTF-8. */
+    /** The file exists but did not read: permissions, a broken medium, not UTF-8. */
     READ,
 
-    /** TOML не лёг на схему — опечатка. Лечится правкой буквы. */
+    /** The TOML did not fit the schema — a typo. Fixed by correcting a letter. */
     MALFORMED,
 
-    /** Файл разобран, опечаток нет — просит того, чего узел не умеет. */
+    /** The file parsed, no typos — it asks for something the node cannot do. */
     UNSUPPORTED,
 
     /**
-     * Rust назвал ветку, которой здесь ещё нет.
+     * Rust named a branch that does not exist here yet.
      *
-     * Ветка обязана существовать и обязана показывать плашку: новый вариант
-     * `ConfigError` иначе уехал бы в «ничего не показываем», и регресс был бы
-     * ровно тем же самым — тихо не тот конфиг.
+     * The branch must exist and must show the banner: a new `ConfigError` variant
+     * would otherwise slip into "we show nothing", and the regression would be exactly
+     * the same — silently a wrong config.
      */
     UNKNOWN,
 }
 
 /**
- * Разобрать `kind` из FFI. Регистр и пробелы приводятся — значение приходит с
- * чужой стороны шва, и подстраиваться под её форматирование дешевле, чем
- * ловить пустую плашку.
+ * Parse `kind` from the FFI. Case and whitespace are normalised — the value arrives from the
+ * other side of the seam, and adapting to its formatting is cheaper than
+ * catching an empty banner.
  */
 fun configFallbackReason(kind: String): ConfigFallbackReason =
     when (kind.trim().lowercase()) {

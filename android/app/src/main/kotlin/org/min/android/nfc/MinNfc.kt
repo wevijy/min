@@ -5,21 +5,21 @@ import android.content.Context
 import android.nfc.NfcAdapter
 
 /**
- * ONBOARD-1-NFC: наличие NFC — РАНТАЙМ-условие, а не допущение.
+ * ONBOARD-1-NFC: NFC presence is a RUNTIME condition, not an assumption.
  *
- * На дешёвых аппаратах NFC нет вовсе, и `NfcAdapter.getDefaultAdapter`
- * возвращает там `null`. Поэтому `uses-feature` в манифесте стоит с
- * `required="false"` (иначе Play отфильтровал бы такие устройства из-за
- * необязательной фичи), а экран обмена деградирует на QR/ссылку.
+ * On cheap hardware there is no NFC at all, and `NfcAdapter.getDefaultAdapter`
+ * returns `null` there. That is why `uses-feature` in the manifest is set with
+ * `required="false"` (otherwise Play would filter such devices out over an
+ * optional feature), and the exchange screen degrades to QR/link.
  */
 enum class NfcState {
-    /** Железа нет — путь один: QR/ссылка. */
+    /** No hardware — the only path is QR/link. */
     NO_HARDWARE,
 
-    /** Железо есть, но NFC выключен в системных настройках. */
+    /** Hardware is present, but NFC is off in system settings. */
     DISABLED,
 
-    /** Готов к обмену. */
+    /** Ready for exchange. */
     READY,
 }
 

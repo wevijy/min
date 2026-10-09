@@ -1,16 +1,16 @@
-# Конфиг генератора Kotlin-биндингов. Читается в library-mode из корня КРЕЙДА
-# (`uniffi_bindgen::cargo_metadata` ищет `<crate-root>/uniffi.toml` по
-# `cargo metadata`), поэтому файл лежит здесь, а не рядом с Gradle-модулем.
+# Config of the Kotlin bindings generator. Read in library mode from the CRATE root
+# (`uniffi_bindgen::cargo_metadata` looks for `<crate-root>/uniffi.toml` via
+# `cargo metadata`), so the file lives here rather than next to the Gradle module.
 [bindings.kotlin]
-# `LINT-UNIFFI-CLEANER`: без этого флага генератор выдаёт JVM-вариант
-# `UniffiCleaner`, который зовёт `java.lang.ref.Cleaner` (API 33) под
-# `Class.forName`-охраной. Рантайм от этого безопасен, а `lint` видит голый
-# `NewApi` и валит `lintDebug` — то есть гейт «0 errors» недостижим по
-# построению.
+# `LINT-UNIFFI-CLEANER`: without this flag the generator emits the JVM variant of
+# `UniffiCleaner`, which calls `java.lang.ref.Cleaner` (API 33) under
+# a `Class.forName` guard. The runtime is safe with it, but `lint` sees a bare
+# `NewApi` and fails `lintDebug` — so the "0 errors" gate is unreachable by
+# construction.
 #
-# С флагом генерится Android-вариант: `android.system.SystemCleaner` под
-# `Build.VERSION.SDK_INT >= 34` и `@RequiresApi`, ниже 34 — JNA-cleaner.
-# Значение `android_cleaner` берётся как `android_cleaner.unwrap_or(android)`,
-# и на генерацию флаг `android` больше НИ НА ЧТО не влияет, поэтому взят
-# узкий ключ, а не общий.
+# With the flag the Android variant is generated: `android.system.SystemCleaner` under
+# `Build.VERSION.SDK_INT >= 34` and `@RequiresApi`, below 34 — the JNA cleaner.
+# The value of `android_cleaner` is taken as `android_cleaner.unwrap_or(android)`,
+# and the `android` flag affects NOTHING else in generation, so the narrow
+# key is used rather than the general one.
 android_cleaner = true

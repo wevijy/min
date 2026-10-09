@@ -57,54 +57,54 @@ import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 
 /**
- * Пузырь сообщения (Min.html Bubble, Variant A): асимметричные углы, статус.
- * MSGR-EPHEMERAL E3: при `ephemeral` (per-chat TTL включён, E1b-UI) —
- * субтильная честная метка-часы (НЕ live-countdown: тикающий таймер
- * подразумевал бы enforced-точность, которой фича лишена — получатель
- * может не удалить; honest-scope мандат). Метка = «в этом чате
- * сообщения исчезают», не per-message гарантия.
+ * Message bubble (Min.html Bubble, Variant A): asymmetric corners, status.
+ * MSGR-EPHEMERAL E3: with `ephemeral` (per-chat TTL on, E1b-UI) —
+ * a subtle, honest clock label (NOT a live countdown: a ticking timer
+ * would imply enforced precision, which the feature does not have — the recipient
+ * may not delete; honest-scope mandate). The label means "in this chat
+ * messages disappear", not a per-message guarantee.
  */
-// MSGR-REPLY R3: long-press → меню «Ответить» (onReply); при
-// msg.replyQuote != null — quoted-блок над текстом (Telegram-стиль,
-// левый акцент-бордюр, ellipsize). Цитата уже ≤120 char (single-cap).
+// MSGR-REPLY R3: long press → the "Reply" menu (onReply); when
+// msg.replyQuote != null — a quoted block above the text (Telegram style,
+// a left accent border, ellipsize). The quote is already ≤120 chars (single cap).
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Bubble(
     msg: ChatMsg,
     ephemeral: Boolean = false,
-    // IFACE-BACKING: показывать ли read-state (синяя ✓✓ прочтения). При false
-    // прочитанное визуально не отличается от доставленного.
+    // IFACE-BACKING: whether to show the read state (blue ✓✓ read receipts). When false
+    // a read message looks visually the same as a delivered one.
     showRead: Boolean = true,
-    // IFACE-BACKING: подробные статусы доставки. true = цветовое различие
-    // SENDING/DELIVERED/READ; false (минимально) = нейтральная галочка
-    // (FAILED всё равно красным — потерю нельзя скрывать).
+    // IFACE-BACKING: detailed delivery statuses. true = colour difference between
+    // SENDING/DELIVERED/READ; false (minimal) = a neutral tick
+    // (FAILED is still red — a loss must not be hidden).
     deliveryDetailed: Boolean = true,
-    // MSGR-ATTACH-progress: sender-side прогресс отправки крупного
-    // вложения (Resource-over-Link) `[0.0..1.0]`. `null` = не показывать.
-    // ChatScreen передаёт `ui.sendProgress[msg.sendId]`.
+    // MSGR-ATTACH-progress: sender-side send progress of a large
+    // attachment (Resource-over-Link) `[0.0..1.0]`. `null` = do not show.
+    // ChatScreen passes `ui.sendProgress[msg.sendId]`.
     progress: Float? = null,
     onRetry: (() -> Unit)? = null,
     onReply: (() -> Unit)? = null,
-    // MSGR-REACT (v9): callback с выбранным emoji (`""` = снять
-    // mine-реакцию). `null` ⇒ menu-item скрыт (msg.lxmfTimestampF64 ==
-    // null, legacy/pre-v8 — нечем target'нуть wire).
+    // MSGR-REACT (v9): callback with the chosen emoji (`""` = remove
+    // the mine-reaction). `null` ⇒ the menu item is hidden (msg.lxmfTimestampF64 ==
+    // null, legacy / pre-v8 — there is nothing to target on the wire).
     onReact: ((String) -> Unit)? = null,
-    // MSGR-EDITDEL B5: callback на «Изменить» — открыть EditDialog
-    // с текущим текстом. `null` ⇒ item скрыт (показываем только для
-    // own messages с lxmf_timestamp_f64).
+    // MSGR-EDITDEL B5: callback for "Edit" — opens EditDialog
+    // with the current text. `null` ⇒ the item is hidden (shown only for
+    // own messages with lxmf_timestamp_f64).
     onEdit: (() -> Unit)? = null,
-    // MSGR-EDITDEL B5: callback на «Удалить» (после confirm).
+    // MSGR-EDITDEL B5: callback for "Delete" (after confirm).
     onDelete: (() -> Unit)? = null,
-    // Единица 12: «Сохранить в избранное» — положить текст этой строки
-    // заметкой себе. `null` ⇒ item скрыт (в самом «Избранном» сохранять
-    // заметку в себя же бессмысленно, и там же `onDelete` — уже локальный).
+    // Unit 12: "Save to favourites" — put this row's text
+    // as a note to oneself. `null` ⇒ the item is hidden (saving a note into the
+    // Favourites themselves is meaningless, and there `onDelete` is already local).
     onSave: (() -> Unit)? = null,
-    // PROD-ANDROID-ATTACH-RAM: ленивый загрузчик байт вложения этой строки
-    // (ChatScreen биндит к nodeVm.loadAttachment(peer, mine, lxmfTs)).
-    // `null` ⇒ нет ленивого пути (legacy/нет lxmfTs) — рендерим только
-    // live-байты msg.imageBytes/fileBytes. Bubble зовёт его из produceState
-    // ТОЛЬКО когда у строки есть вложение, но байт нет (history) ⇒ off-screen
-    // бабблы байт не держат (OOM-fix).
+    // PROD-ANDROID-ATTACH-RAM: lazy loader of this row's attachment bytes
+    // (ChatScreen binds it to nodeVm.loadAttachment(peer, mine, lxmfTs)).
+    // `null` ⇒ there is no lazy path (legacy / no lxmfTs) — we render only the
+    // live bytes msg.imageBytes/fileBytes. Bubble calls it from produceState
+    // ONLY when the row has an attachment but no bytes (history) ⇒ off-screen
+    // bubbles do not hold bytes (OOM fix).
     loadAttachment: (suspend () -> AttachmentBlob?)? = null,
     // TASK-246: this session's joins by invite, per channel address, and the
     // actions of the invite's button. `null` callbacks hide the button.
@@ -181,17 +181,18 @@ fun Bubble(
                         )
                     }
                 }
-                // MSGR-ATTACH R4c (P1) + PROD-ANDROID-ATTACH-RAM: изображение.
-                // Байты — из live-rx/send (msg.imageBytes) ИЛИ лениво из истории
-                // (msg.imageType set, байт нет → produceState грузит off-Main,
-                // off-screen бабблы байт/битмап не держат — OOM-fix). Decode
-                // keyed by msg.id (пере-decode только при смене пузыря/прихода).
+                // MSGR-ATTACH R4c (P1) + PROD-ANDROID-ATTACH-RAM: image.
+                // Bytes come from live rx/send (msg.imageBytes) OR lazily from history
+                // (msg.imageType set, no bytes → produceState loads off-Main;
+                // off-screen bubbles do not hold bytes/bitmap — OOM fix). Decode
+                // keyed by msg.id (re-decode only when the bubble changes / a new one arrives).
                 if (msg.imageBytes != null || msg.imageType != null) {
-                    // См. LINT-APP-GATE-8-ERRORS: правило `ProduceStateDoesNotAssignValue`
-                    // не понимает перегрузку `produceState` с ключами — сужено пятью
-                    // руками (без ключа не падает, с ключом падает при любом типе и
-                    // любой форме вызова). Ключ обязателен по существу: пере-decode
-                    // при смене пузыря. Глушим правило, а не выкидываем ключ.
+                    // See LINT-APP-GATE-8-ERRORS: the rule `ProduceStateDoesNotAssignValue`
+                    // does not understand the `produceState` overload with keys — narrowed by five
+                    // hand-rolled cases (without a key it does not fail; with a key it fails
+                    // for any type and any form of call).
+                    // The key is required in substance: re-decode
+                    // when the bubble changes. We silence the rule, rather than drop the key.
                     @Suppress("ProduceStateDoesNotAssignValue")
                     val imgBytes: ByteArray? = if (msg.imageBytes != null) {
                         msg.imageBytes
@@ -201,7 +202,7 @@ fun Bubble(
                         }.value
                     }
                     // Decode off the composition thread (Dispatchers.Default) —
-                    // BitmapFactory на больших образах блокировал кадр (PROD-POLISH).
+                    // BitmapFactory on large images blocked the frame (PROD-POLISH).
                     @Suppress("ProduceStateDoesNotAssignValue")
                     val bmp = produceState<ImageBitmap?>(
                         initialValue = null,
@@ -211,9 +212,9 @@ fun Bubble(
                         value = imgBytes?.let { bytes ->
                             withContext(Dispatchers.Default) {
                                 runCatching {
-                                    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: байты
-                                    // пришли по сети; без Options аллокация шла
-                                    // от размеров из заголовка.
+                                    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: the bytes
+                                    // arrived over the network; without Options the allocation went
+                                    // by the sizes from the header.
                                     org.min.android.ImageAttachment
                                         .decodeInbound(bytes)
                                         ?.asImageBitmap()
@@ -233,17 +234,17 @@ fun Bubble(
                         )
                     }
                 }
-                // MSGR-FILE R4d (P2): file-chip (icon + имя + размер).
-                // MSGR-VOICE: для .m4a/.opus/.ogg расширений — chip-плеер
-                // вместо обычного file-chip'а (одна кнопка ▶/⏸).
+                // MSGR-FILE R4d (P2): file chip (icon + name + size).
+                // MSGR-VOICE: for .m4a/.opus/.ogg extensions — a chip player
+                // instead of the usual file chip (a single ▶/⏸ button).
                 msg.fileName?.let { fname ->
                     val isVoice = fname.endsWith(".m4a", true)
                         || fname.endsWith(".opus", true)
                         || fname.endsWith(".ogg", true)
-                    // PROD-ANDROID-ATTACH-RAM: размер из live-байт ИЛИ msg.fileSize
-                    // (history — без чтения blob). Voice грузит байты лениво
-                    // (produceState, только on-screen); обычный file-chip байты
-                    // НЕ грузит вовсе (показывает имя+размер).
+                    // PROD-ANDROID-ATTACH-RAM: size from the live bytes OR msg.fileSize
+                    // (history — without reading the blob). Voice loads bytes lazily
+                    // (produceState, on-screen only); the usual file chip does NOT load
+                    // bytes at all (it shows the name and size).
                     val size = humanSize(LocalContext.current, ((msg.fileBytes?.size ?: msg.fileSize) ?: 0).toLong())
                     @Suppress("ProduceStateDoesNotAssignValue")
                     val voiceBytes: ByteArray? = when {
@@ -292,8 +293,8 @@ fun Bubble(
                     }
                 }
                 // MSGR-EDITDEL (v12): deleted → placeholder (priority over
-                // text + editContent); edited → editContent + лейбл; иначе
-                // оригинал. Original `content` сохраняется в БД до tombstone.
+                // text + editContent); edited → editContent + a label; otherwise
+                // the original. The original `content` is kept in the DB until tombstone.
                 if (msg.deletedAtMs != null) {
                     Text(
                         text = stringResource(R.string.chat_msg_deleted),
@@ -316,13 +317,13 @@ fun Bubble(
                         )
                     }
                 }
-                // MSGR-ATTACH-progress: видим только пока progress в (0..1).
-                // sender-side: `mine && progress` (передаётся как
+                // MSGR-ATTACH-progress: visible only while the progress is in (0..1).
+                // sender side: `mine && progress` (passed as
                 // `ui.sendProgress[msg.sendId]`). receiver-side: `!mine &&
-                // progress` (передаётся как `ui.receiveProgress[msg.rhashHex]`,
-                // mapping msg.rhashHex= ev.resourceRhashHex). Цвет одинаков —
-                // одна и та же визуальная семантика «загрузка крупного
-                // вложения», просто симметрично с двух сторон.
+                // progress` (passed as `ui.receiveProgress[msg.rhashHex]`,
+                // mapping msg.rhashHex= ev.resourceRhashHex). The colour is the same —
+                // one and the same visual semantics of "loading a large
+                // attachment", just symmetric on both sides.
                 if (progress != null && progress in 0f..1f) {
                     androidx.compose.material3.LinearProgressIndicator(
                         progress = { progress },
@@ -347,7 +348,7 @@ fun Bubble(
                 BubbleReactions(msg, Modifier.weight(1f))
                 BubbleStatus(msg, ephemeral, time, showRead, deliveryDetailed)
             }
-            // TASK-182 п. 7: actions live in a bottom sheet (MessageActionSheet).
+            // TASK-182 item 7: actions live in a bottom sheet (MessageActionSheet).
             if (menuOpen) {
                 MessageActionSheet(
                     msg = msg,
@@ -411,31 +412,31 @@ private fun BubbleStatus(
             color = meta,
             style = MaterialTheme.typography.labelSmall,
         )
-        // Единица 12: у заметки «Избранного» состояния доставки не
-        // существует — весь ряд значков для неё выключен целиком.
+        // Unit 12: a note in "Favourites" has no delivery states —
+        // the whole row of badges is turned off for it.
         if (mine && msg.status != MsgStatus.LOCAL) {
-            // MSGR-DELIVERY: четыре различимых состояния вместо одной
-            // галочки, менявшей только оттенок (серый/зелёный/синий
-            // «чек» пользователь читал как один и тот же значок):
-            //   ⏳ в пути · ✓ доставлено · ✓✓ прочитано · ⚠ не доставлено.
-            // «Доставлено» приходит подтверждением от устройства
-            // адресата (min:ack), «в пути» держится, пока сообщение
-            // лежит в очереди — в том числе когда собеседник офлайн.
-            // MSGR-READ + IFACE-BACKING: ✓✓ показываем только при
-            // showRead; минимальный режим (!deliveryDetailed) гасит
-            // зелёное «доставлено» в нейтральное.
+            // MSGR-DELIVERY: four distinguishable states instead of one
+            // tick that changed only the shade (grey / green / blue — the user read
+            // the "tick" as the same badge):
+            //   ⏳ in transit · ✓ delivered · ✓✓ read · ⚠ not delivered.
+            // "Delivered" arrives as a confirmation from the device
+            // of the addressee (min:ack); "in transit" holds while the message
+            // sits in the queue — including when the counterpart is offline.
+            // MSGR-READ + IFACE-BACKING: ✓✓ is shown only with
+            // showRead; the minimal mode (!deliveryDetailed) turns
+            // the green "delivered" into a neutral one.
             val read = showRead && msg.readAtMs != null
             val icon = when {
                 msg.status == MsgStatus.FAILED -> MinIcons.Warning
                 msg.status == MsgStatus.WAITING -> MinIcons.PeerAway
-                // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: «ждёт сети».
-                // Глиф — тот же Wi-Fi, что и в переключателях
-                // транспорта: пузырь показывает ровно ту вещь, которую
-                // пользователю нужно включить, чтобы письмо уехало.
+                // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: "waiting for network".
+                // The glyph is the same Wi-Fi as in the transport
+                // toggles: the bubble shows exactly the thing the user
+                // needs to turn on for the letter to go out.
                 msg.status == MsgStatus.AWAITING_TRANSPORT -> MinIcons.Wifi
-                // UI-STORED-ON-NODE-GLYPH: конверт на узле, адресат
-                // не забрал. Глиф ретрансляции — он и означает «идёт
-                // через посредника», а не «лежит у меня».
+                // UI-STORED-ON-NODE-GLYPH: an envelope on the node, the addressee
+                // has not picked it up. The relay glyph is what means "going through
+                // an intermediary", not "lying with me".
                 msg.status == MsgStatus.STORED_ON_NODE -> MinIcons.ViaRelay
                 msg.status == MsgStatus.SENDING -> MinIcons.Clock
                 read -> MinIcons.Check2
@@ -443,15 +444,15 @@ private fun BubbleStatus(
             }
             val c = when {
                 msg.status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
-                // `WAITING` — не ошибка: письмо живо и уедет само.
-                // Тот же нейтральный оттенок, что у «в пути»; вся
-                // разница несётся глифом.
+                // `WAITING` is not an error: the letter is alive and will go by itself.
+                // The same neutral shade as "in transit"; the whole
+                // difference is carried by the glyph.
                 msg.status == MsgStatus.WAITING -> meta
-                // Тоже не ошибка: письмо цело и уедет, когда включат
-                // транспорт. Нейтральный оттенок, разница — в глифе.
+                // Also not an error: the letter is intact and will go when the
+                // transport is turned on. Neutral shade, the difference is in the glyph.
                 msg.status == MsgStatus.AWAITING_TRANSPORT ->
                     meta
-                // Не ошибка и не доставка: письмо на полпути.
+                // Neither an error nor a delivery: the letter is halfway there.
                 msg.status == MsgStatus.STORED_ON_NODE ->
                     meta
                 msg.status == MsgStatus.SENDING -> meta
@@ -473,11 +474,11 @@ private fun BubbleStatus(
                 read -> stringResource(R.string.msg_status_read)
                 else -> stringResource(R.string.msg_status_delivered)
             }
-            // «Не доставлено» подписываем словами: одного значка мало,
-            // чтобы понять, что сообщение не дошло и его можно
-            // отправить снова из меню. Остальные состояния остаются значком (подпись у
-            // каждого сообщения была бы шумом) — их читает screen
-            // reader через contentDescription.
+            // "Not delivered" is labelled in words: one badge is not enough
+            // to understand that the message did not arrive and can be
+            // sent again from the menu. The other states stay as a badge (a caption on
+            // every message would be noise) — a screen reader reads them
+            // via contentDescription.
             if (msg.status == MsgStatus.FAILED) {
                 Text(
                     desc,
@@ -586,8 +587,8 @@ private fun BubbleReactions(msg: ChatMsg, modifier: Modifier = Modifier) {
     }
 }
 
-/** MSGR-REACT: маленький chip с emoji. Mine = акцент-tint (primary),
- *  theirs = surface-tint. Плоский — не cluttered. */
+/** MSGR-REACT: a small chip with an emoji. Mine = accent tint (primary),
+ *  theirs = surface tint. Flat — not cluttered. */
 @Composable
 private fun ReactionChip(emoji: String, isMine: Boolean) {
     val bg = if (isMine) {

@@ -12,20 +12,20 @@ import org.junit.Test
 import uniffi.min_ffi.NodeEvent
 
 /**
- * `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`, Kotlin-половина. Активити в
- * `onStop` снимает биндер (`MainActivity.onStop`), подписчик у event-flow
- * исчезает, и всё, что узел прислал за это время, пропадало навсегда —
- * вместе с `GroupMemberAdded`/`GroupMemberRemoved`, из которых UI собирает
- * состав группы.
+ * `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`, the Kotlin half. The activity in
+ * `onStop` drops the binder (`MainActivity.onStop`), the subscriber to the event flow
+ * disappears, and everything the node sent in the meantime was lost for good —
+ * together with `GroupMemberAdded` / `GroupMemberRemoved`, from which the UI assembles
+ * the group's membership.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class EventFanoutTest {
 
     /**
-     * Литерал-трипвайр на сам механизм потери: голый
-     * `MutableSharedFlow(replay = 0)` без подписчиков молча выбрасывает
-     * эмиты. Тест утверждает ИСПОЛНЕНИЕ пути (три `emit` прошли), а не
-     * «не упало»: счёт эмитов сверяется с числом доставленных.
+     * A literal tripwire on the loss mechanism itself: a bare
+     * `MutableSharedFlow(replay = 0)` with no subscribers silently discards
+     * the emits. The test asserts that the path was EXECUTED (three `emit`s went through), not
+     * "did not fall": the emit count is checked against the number delivered.
      */
     @Test
     fun rawSharedFlowWithoutSubscriberLosesEverything() = runTest {
@@ -43,9 +43,9 @@ class EventFanoutTest {
     }
 
     /**
-     * Красно-зелёная пара к трипвайру выше: три события, эмитнутые БЕЗ
-     * подписчика, доезжают до подписчика, появившегося после. Число ДО
-     * (голый SharedFlow) — 0 из 3, см. тест выше.
+     * The red-green pair to the tripwire above: three events emitted WITHOUT
+     * a subscriber reach a subscriber that appeared later. The count BEFORE
+     * (a bare SharedFlow) is 0 of 3, see the test above.
      */
     @Test
     fun parkedEventsReachTheSubscriberThatArrivesLater() = runTest {
@@ -63,7 +63,7 @@ class EventFanoutTest {
         job.cancel()
     }
 
-    /** Живой подписчик получает событие сразу, парковка не копится. */
+    /** A live subscriber gets the event at once; the parking does not accumulate. */
     @Test
     fun liveSubscriberGetsEventsImmediately() = runTest {
         val fanout = EventFanout<Int>(backlogCapacity = 256)
@@ -81,8 +81,8 @@ class EventFanoutTest {
     }
 
     /**
-     * Переполнение вытесняет САМОЕ СТАРОЕ и считает вытесненное: «0
-     * выброшенных» обязано быть отличимо от «счётчика нет».
+     * Overflow evicts the OLDEST and counts the evicted: "0 dropped" must be
+     * distinguishable from "there is no counter".
      */
     @Test
     fun backlogOverflowDropsOldestAndCountsThem() = runTest {

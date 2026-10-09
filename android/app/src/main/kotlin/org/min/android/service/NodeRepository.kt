@@ -12,18 +12,18 @@ import uniffi.min_ffi.recoveryUnwrapDek
 import uniffi.min_ffi.recoveryWrapDek
 
 /**
- * `FFI-CALLS-SCATTERED-INTO-UI`: единственная точка входа UI-слоя к ядру.
- * Оборачивает [NodeApiInterface] через `by`-делегирование (сигнатуры живут в
- * одном месте — у самого uniffi-генератора) и пять свободных recovery/backup-
- * функций, которые FFI экспортирует без привязки к инстансу узла. Экраны и
- * ViewModel'и держат ссылку на [NodeRepository], не на `NodeApi`/
- * `uniffi.min_ffi` напрямую.
+ * `FFI-CALLS-SCATTERED-INTO-UI`: the single entry point of the UI layer to the core.
+ * Wraps [NodeApiInterface] via `by` delegation (the signatures live in
+ * one place — in the uniffi generator itself) and five free recovery/backup
+ * functions that the FFI exports without binding to a node instance. Screens and
+ * ViewModels hold a reference to [NodeRepository], not to `NodeApi`/
+ * `uniffi.min_ffi` directly.
  *
- * `KDF-GUARD-RED-AFTER-FACADE-REFACTOR`: пять обёрток ниже сами зовут Argon2id
- * / полный проход по файлам аккаунта, поэтому `withContext(Dispatchers.IO)`
- * стоит здесь, а не только у вызывающих экранов — `BlockingKdfPolicyTest`
- * ищет вызов лексически в том же файле, где он стоит, а после переноса
- * FFI-вызовов сюда этим файлом стал этот.
+ * `KDF-GUARD-RED-AFTER-FACADE-REFACTOR`: the five wrappers below themselves call Argon2id
+ * / a full pass over the account's files, so `withContext(Dispatchers.IO)`
+ * is here, not only in the calling screens — `BlockingKdfPolicyTest`
+ * searches lexically for the call in the same file where it sits, and after the move of the
+ * FFI calls here, this file became the one.
  */
 class NodeRepository(private val api: NodeApiInterface) : NodeApiInterface by api {
 

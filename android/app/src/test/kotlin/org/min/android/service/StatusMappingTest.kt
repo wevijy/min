@@ -7,8 +7,8 @@ import org.min.android.ui.chat.MsgStatus
 import uniffi.min_ffi.MsgStatus as FfiMsgStatus
 
 /**
- * Регресс-сеть: FFI [FfiMsgStatus] → UI [MsgStatus] (см. [mapStatus]).
- * Ловит рассинхрон при изменении вариантов на Rust-стороне.
+ * Regression net: FFI [FfiMsgStatus] → UI [MsgStatus] (see [mapStatus]).
+ * Catches a desync when the variants change on the Rust side.
  */
 class StatusMappingTest {
 
@@ -27,16 +27,16 @@ class StatusMappingTest {
         assertEquals(MsgStatus.FAILED, mapStatus(FfiMsgStatus.FAILED))
     }
 
-    /** Единица 12: заметка «Избранного» — своё значение, не DELIVERED. */
+    /** Unit 12: the "Favourites" note — its own value, not DELIVERED. */
     @Test
     fun local_maps_to_local() {
         assertEquals(MsgStatus.LOCAL, mapStatus(FfiMsgStatus.LOCAL))
     }
 
     /**
-     * SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: письмо, написанное при
-     * выключенных транспортах, — своё значение, а не SENDING: ничего никуда
-     * не летит, узла нет вовсе.
+     * SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: a letter written while
+     * the transports were off — its own value, not SENDING: nothing goes anywhere,
+     * there is no node at all.
      */
     @Test
     fun awaiting_transport_maps_to_its_own_value() {
@@ -47,13 +47,13 @@ class StatusMappingTest {
     }
 
     /**
-     * OFFLINE-WAIT-NOT-DURABLE: «ждём адресата», поднятое ИЗ БАЗЫ.
+     * OFFLINE-WAIT-NOT-DURABLE: "waiting for the addressee", raised FROM THE DATABASE.
      *
-     * Значение то же, что у живого `SendStatus.WaitingForPeer`, и это
-     * проверяется намеренно: пузырь после рестарта обязан выглядеть ровно
-     * так же, как до него. Разойдись эти два пути — дефект вернулся бы в
-     * виде «после перезапуска значок другой», что читается как новая ошибка,
-     * а не как та же самая.
+     * The value is the same as for the live `SendStatus.WaitingForPeer`, and this is
+     * checked deliberately: the bubble after a restart must look exactly the same as before it. If
+     * these two paths diverged, the defect would come back as "after a restart the badge is
+     * different", which reads as a new error,
+     * rather than as the same one.
      */
     @Test
     fun waiting_for_peer_from_the_database_maps_to_the_live_value() {
@@ -65,21 +65,22 @@ class StatusMappingTest {
 
     @Test
     fun every_ffi_variant_is_covered() {
-        // when() в mapStatus exhaustive — упадёт компиляцией при новом
-        // FFI-варианте; этот тест фиксирует намерение «маппинг тотален».
+        // when() in mapStatus is exhaustive — it fails to compile on a new
+        // FFI variant; this test records the intent that "the mapping is total".
         FfiMsgStatus.entries.forEach { mapStatus(it) }
-        // Четвёртый вариант — `StoredOnNode` (конверт принят propagation-нодой
-        // на хранение, `dd16dee`); UI показывает его как SENDING, своего значка
-        // пока нет. Литерал стоял `3` и был красным с того самого коммита:
-        // гейт единицы гонял только assemble+lint, Kotlin-юниты не запускал
-        // никто. Расхождение нашлось, когда гейт расширили до
-        // `testDebugUnitTest` (единица 10).
-        // Пятый вариант — `Local` (заметка «Избранного», единица 12).
-        // Шестой — `AwaitingTransport` (написано при выключенных транспортах,
+        // The fourth variant — `StoredOnNode` (the envelope accepted by a propagation node
+        // for storage, `dd16dee`); the UI shows it as SENDING, there is no badge of its own
+        // yet. The literal stood as `3` and had been red since that very commit:
+        // the unit gate ran only assemble+lint, and nobody ran the Kotlin unit tests.
+        // The mismatch was found when the gate was widened to
+        // `testDebugUnitTest` (unit 10).
+        // The fifth variant — `Local` (a "Favourites" note, unit 12).
+        // The sixth — `AwaitingTransport` (written while the transports were off,
         // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`).
-        // Седьмой — `WaitingForPeer` (адресат недостижим, сдать письмо
-        // некому; `OFFLINE-WAIT-NOT-DURABLE`). Литерал ниже — трипвайр, а не
-        // счёт: он сработал на этом варианте ровно как задуман.
+        // The seventh — `WaitingForPeer` (the addressee is unreachable, there is no one
+        // to hand the letter to; `OFFLINE-WAIT-NOT-DURABLE`). The literal below is a tripwire, not
+        // a
+        // count: it fired on this variant exactly as designed.
         assertEquals(7, FfiMsgStatus.entries.size)
     }
 }

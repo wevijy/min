@@ -35,20 +35,20 @@ __pycache__/
 *.idsig
 *.zip
 
-# understand-anything: локальные данные графа знаний + токен дашборда.
-# Токен — креденшл (UNDERSTAND_ACCESS_TOKEN), в git ему не место.
+# understand-anything: local knowledge-graph data + the dashboard token.
+# The token is a credential (UNDERSTAND_ACCESS_TOKEN) and has no place in git.
 .ua/
 
-# Lock-файлы офисных редакторов (OnlyOffice/LibreOffice) — попадают рядом с
-# открытым документом и уезжают в коммит вместе с ним.
+# Lock files of office editors (OnlyOffice/LibreOffice) — they appear next to
+# an open document and ride into the commit with it.
 .~lock.*#
 
-# Исходники внешних исследований — лежат локально, в историю не идут
-# (решение decided 2026-08-22).
+# Sources of external research — kept locally, they do not go into history
+# (decision 2026-08-22).
 docs/dnetwork-research/
 
-# Агентная конфигурация: под версией только то, что описывает проект.
-# Локальные оверрайды, журналы и резервные копии — нет.
+# Agent configuration: only what describes the project is under version control.
+# Local overrides, logs and backups are not.
 .claude/settings.local.json
 .claude/.cc-writes/
 .claude/scheduled_tasks.lock

@@ -2,34 +2,34 @@
 package org.min.android
 
 /**
- * Единица 11 цикла `min-v1-e2e`: закреплённые чаты — device-local набор
- * ключей ленты, которые держатся вверху списка независимо от времени
- * последней активности.
+ * Unit 11 of the `min-v1-e2e` cycle: pinned chats — a device-local set of
+ * feed keys that stay at the top of the list regardless of the time of
+ * the last activity.
  *
- * Ключ — `FeedItem.stableKey` (`"d:<dest_hash>"` | `"g:<group_id>"` |
- * `"c:<roster_id>"`), поэтому закрепить можно и 1:1-чат, и группу, и канал
- * ОДНИМ механизмом: лента на главном экране единая, а отдельного хранилища
- * у каналов вообще нет ([ContactStore] знает только dest-hash, [GroupStore]
- * — только group-id).
+ * The key is `FeedItem.stableKey` (`"d:<dest_hash>"` | `"g:<group_id>"` |
+ * `"c:<roster_id>"`), so a 1:1 chat, a group and a channel can be pinned
+ * by ONE mechanism: the feed on the main screen is single, and there is no separate storage
+ * for channels at all ([ContactStore] knows only the dest hash, [GroupStore]
+ * only the group id).
  *
- * **Схема БД не нужна и не заводится.** Закрепление — та же порода метки,
- * что alias/mute/block/ttl ([ContactStore]): живёт на одном устройстве,
- * в сеть не уходит (собеседник не узнаёт, что его закрепили), рестарт
- * переживает через те же sealed prefs.
+ * **No DB schema is needed or introduced.** A pin is the same kind of label
+ * as alias/mute/block/ttl ([ContactStore]): it lives on one device,
+ * it does not go to the network (the counterpart does not learn it was pinned), and it
+ * survives a restart through the same sealed prefs.
  *
- * Хранится ОДНИМ csv-значением под ключом [KEY], а не флагом на чат:
- * [SealingContactPrefs] запечатывает значения, но НЕ имена ключей, и
- * раскладка `pin.<hash>` выложила бы список важных чатов прямо в
- * `min_prefs.xml`. Оговорка честная: `contact.<hash>.*` и так перечисляет
- * известные хеши — csv не делает адресную книгу тайной, он лишь не
- * добавляет НОВОГО перечня «а эти для меня важны».
+ * It is stored as ONE csv value under the key [KEY], not as a flag per chat:
+ * [SealingContactPrefs] seals values, but NOT key names, and
+ * a `pin.<hash>` layout would lay out the list of important chats right in
+ * `min_prefs.xml`. The caveat is honest: `contact.<hash>.*` already enumerates the
+ * known hashes — csv does not make the address book a secret, it only
+ * does not add a NEW list of "these are important to me".
  *
- * Порядок в csv не значим (это множество): внутри закреплённого блока
- * лента всё равно сортируется по активности — см. `orderedForFeed`.
+ * The order in the csv is not meaningful (it is a set): within the pinned block
+ * the feed is still sorted by activity — see `orderedForFeed`.
  */
 class ChatPinStore(private val prefs: ContactPrefs) {
 
-    /** Закреплённые ключи. Пусто, если не закреплено ничего. */
+    /** The pinned keys. Empty if nothing is pinned. */
     fun pinned(): Set<String> =
         prefs.getString(KEY)
             ?.split(SEP)
@@ -40,13 +40,13 @@ class ChatPinStore(private val prefs: ContactPrefs) {
     fun isPinned(stableKey: String): Boolean = stableKey in pinned()
 
     /**
-     * Закрепить/открепить. Идемпотентно. Пустое множество удаляет ключ
-     * (а не пишет пустую строку) — тогда `min_prefs.xml` не хранит даже
-     * факта «пользователь трогал закрепление».
+     * Pin/unpin. Idempotent. An empty set removes the key
+     * (rather than writing an empty string) — then `min_prefs.xml` does not even keep
+     * the fact that "the user touched pinning".
      */
     fun setPinned(stableKey: String, pinned: Boolean) {
-        // Разделитель безопасен: ключи ленты — префикс + hex-идентификатор,
-        // запятой в них не бывает по построению (`FeedItem.directKey` и др.).
+        // The separator is safe: feed keys are a prefix + a hex identifier,
+        // and there is no comma in them by construction (`FeedItem.directKey` etc.).
         val next = if (pinned) pinned() + stableKey else pinned() - stableKey
         if (next.isEmpty()) {
             prefs.remove(KEY)

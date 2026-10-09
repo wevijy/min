@@ -64,7 +64,7 @@ internal fun shortDate(context: Context, ms: Long, nowMs: Long): String =
         DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_NUMERIC_DATE or yearFlag(ms, nowMs),
     )
 
-/** Spelled-out date ("29 сентября", "29 сентября 2025 г."). */
+/** Spelled-out date (e.g. "29" + the genitive month name, and with the year "29 <month> 2025"). */
 internal fun longDate(context: Context, ms: Long, nowMs: Long): String =
     DateUtils.formatDateTime(context, ms, DateUtils.FORMAT_SHOW_DATE or yearFlag(ms, nowMs))
 

@@ -7,20 +7,20 @@ import org.min.android.ui.chat.packetsFor
 import org.junit.Test
 
 /**
- * MEDIA-IMAGE-RECOMPRESS: чистая арифметика ужатия.
+ * MEDIA-IMAGE-RECOMPRESS: pure arithmetic of recompression.
  *
- * **Границы покрытия — важнее самих тестов.** Здесь проверяется ТОЛЬКО то,
- * что считается без Android: выбор `inSampleSize`, определение формата по
- * сигнатуре и пересчёт байтов в пакеты. Сам путь ужатия
- * ([ImageAttachment.recompress]) держится на `BitmapFactory` и
- * `Bitmap.compress`, которых в plain-JVM нет («stub!»), поэтому он этими
- * тестами **не покрыт вовсе** — ни размер результата, ни то, какой кодек
- * выиграет.
+ * **Coverage limits matter more than the tests.** Only what is computed without Android is
+ * checked here: the choice of `inSampleSize`, format detection by
+ * signature, and the conversion of bytes into packets. The recompression path itself
+ * ([ImageAttachment.recompress]) relies on `BitmapFactory` and
+ * `Bitmap.compress`, which do not exist in plain JVM ("stub!"), so it is **not covered
+ * by these tests at all** — neither the size of the result nor which codec
+ * will win.
  *
- * Это не халтура, а честная граница: числа кодировщика Android даёт только
- * устройство. Прецедент в дереве — [encodeAvatar], где хостовый замер обещал
- * WebP 74–114 Б, а телефон дал пол ≈570 Б. Поэтому WebP-vs-JPEG в проде
- * решается замером на месте (кодируем оба, берём меньший), а не тестом здесь.
+ * This is not sloppiness but an honest boundary: Android's encoder numbers come only from
+ * the device. Precedent in the tree: [encodeAvatar], where a host measurement promised
+ * WebP 74–114 B, while the phone gave a floor of ≈570 B. So WebP-vs-JPEG in prod is
+ * decided by an on-site measurement (encode both, take the smaller), not by a test here.
  */
 class ImageAttachmentTest {
 
@@ -34,19 +34,19 @@ class ImageAttachmentTest {
 
     @Test
     fun sample_size_halves_until_next_step_would_undershoot() {
-        // 4032 -> 2016 -> 1008 < 1024, поэтому останавливаемся на 2016 (sample 2).
-        // Недобор здесь хуже перебора: доводить кадр вверх уже нечем.
+        // 4032 -> 2016 -> 1008 < 1024, so we stop at 2016 (sample 2).
+        // Undershoot here is worse than overshoot: there is no way to bring the frame up any more.
         assertEquals(2, ImageAttachment.sampleSizeFor(4032, 3024, 1024))
-        // 8192 делится до РОВНО 1024 (sample 8) — деление на 2 всё ещё
-        // удовлетворяет `>= maxEdge`, и остановка происходит уже под потолком.
-        // Ожидание «4» в первой редакции теста было арифметической ошибкой
-        // автора, а не поведения: тест поймал меня, а не код.
+        // 8192 divides down to EXACTLY 1024 (sample 8) — dividing by 2 still
+        // satisfies `>= maxEdge`, and the stop happens right at the ceiling.
+        // The expectation "4" in the first revision of the test was an arithmetic error
+        // by the author, not of the behaviour: the test caught me, not the code.
         assertEquals(8, ImageAttachment.sampleSizeFor(8192, 6144, 1024))
     }
 
     @Test
     fun sample_size_uses_long_edge() {
-        // Портретный кадр: решает высота, а не ширина.
+        // Portrait frame: the height decides, not the width.
         assertEquals(ImageAttachment.sampleSizeFor(3024, 4032, 1024), 2)
     }
 
@@ -59,15 +59,15 @@ class ImageAttachmentTest {
 
     @Test
     fun inbound_sample_size_guarantees_the_frame_fits_under_the_cap() {
-        // Именно ГАРАНТИРУЕТ — в отличие от `sampleSizeFor`, который
-        // останавливается, пока кадр ещё не меньше потолка. Перечисляем
-        // заголовки, включая заведомо крафченый; счётчик рассмотренного = 6.
+        // It GUARANTEES the bound — unlike `sampleSizeFor`, which
+        // stops while the frame is still not below the ceiling. We enumerate the headers,
+        // including a deliberately crafted one; the count examined = 6.
         val headers = listOf(
             1 to 1,
             1024 to 768,
             4032 to 3024,
             8192 to 6144,
-            40_000 to 40_000, // 208-байтовый PNG может объявить и такое
+            40_000 to 40_000, // a 208-byte PNG can declare such a size too
             Int.MAX_VALUE to 1,
         )
         var considered = 0
@@ -88,20 +88,20 @@ class ImageAttachmentTest {
     fun inbound_sample_size_does_not_shrink_what_already_fits() {
         assertEquals(1, ImageAttachment.inboundSampleSize(1024, 768, 1024))
         assertEquals(1, ImageAttachment.inboundSampleSize(16, 16, 1024))
-        // 1025 уже не влезает — ровно один шаг вниз.
+        // 1025 no longer fits — exactly one step down.
         assertEquals(2, ImageAttachment.inboundSampleSize(1025, 10, 1024))
     }
 
     @Test
     fun inbound_cap_bounds_the_allocation_of_a_crafted_header() {
-        // Крафченый заголовок 40000×40000 обещал декодеру 1.6 Гпикселя
-        // (6.4 ГБ в ARGB_8888). После потолка — не больше 4 МиБ.
+        // A crafted 40000×40000 header promised the decoder 1.6 gigapixels
+        // (6.4 GB in ARGB_8888). After the ceiling — no more than 4 MiB.
         val sample = ImageAttachment.inboundSampleSize(40_000, 40_000, ImageAttachment.MAX_INBOUND_EDGE)
         val pixels = (40_000L / sample) * (40_000L / sample)
         assertTrue("пикселей после даунсэмпла: $pixels", pixels <= 1024L * 1024L)
     }
 
-    // ── Формат по сигнатуре ──────────────────────────────────────────────
+    // ── Format by signature ──────────────────────────────────────────────
 
     @Test
     fun type_of_detects_png_and_webp_and_falls_back_to_jpg() {
@@ -115,12 +115,12 @@ class ImageAttachmentTest {
 
     @Test
     fun type_of_short_input_does_not_throw() {
-        // Обрезанный файл не должен ронять выбор расширения.
+        // A truncated file must not break the choice of extension.
         assertEquals("jpg", ImageAttachment.typeOf(ByteArray(0)))
         assertEquals("jpg", ImageAttachment.typeOf(byteArrayOf(0x89.toByte())))
     }
 
-    // ── Пересчёт в пакеты (текст диалога) ────────────────────────────────
+    // ── Conversion to packets (dialog text) ────────────────────────────────
 
     @Test
     fun packets_round_up_never_to_zero() {
@@ -131,8 +131,8 @@ class ImageAttachmentTest {
 
     @Test
     fun packets_show_the_gap_that_justifies_the_dialog() {
-        // Ровно тот разрыв, ради которого человека и спрашивают:
-        // снимок с камеры против ужатого.
+        // Exactly the gap the person is asked about:
+        // a camera snapshot versus the recompressed one.
         assertTrue(packetsFor(4_000_000) > 9_000)
         assertTrue(packetsFor(70_000) < 200)
     }

@@ -8,37 +8,37 @@ import timber.log.Timber
 import java.io.File
 
 /**
- * MSGR-VOICE: тонкая обёртка над `MediaRecorder` для voice-notes.
+ * MSGR-VOICE: a thin wrapper over `MediaRecorder` for voice notes.
  *
- * **MEDIA-VOICE-OPUS.** Раньше писалось M4A/AAC 32 kbps: 30 секунд ≈ 120 КБ,
- * то есть ≈290 пакетов по `min-packet::LINK_MDU` (414 Б). Opus на 16 kbps даёт
- * то же на слух для речи 16 кГц моно вдвое дешевле — ≈145 пакетов.
- * `OutputFormat.OGG` и `AudioEncoder.OPUS` появились в API 29, поэтому правка
- * стала возможна только после подъёма `minSdk` 26 → 29 (решение автора
- * 2026-08-22, Android 8.0/8.1 отпали).
+ * **MEDIA-VOICE-OPUS.** Previously it wrote M4A/AAC at 32 kbps: 30 seconds ≈ 120 KB,
+ * i.e. ≈290 packets over `min-packet::LINK_MDU` (414 B). Opus at 16 kbps gives
+ * the same to the ear for speech at 16 kHz mono, at half the cost — ≈145 packets.
+ * `OutputFormat.OGG` and `AudioEncoder.OPUS` appeared in API 29, so the change
+ * became possible only after raising `minSdk` 26 → 29 (the decision
+ * of 2026-08-22: Android 8.0/8.1 were dropped).
  *
- * **Почему лестница профилей, а не один набор параметров.** `MediaRecorder`
- * принимает не любую комбинацию контейнера, кодека и частоты, и набор
- * допустимых комбинаций зависит от устройства и вендорской прошивки —
- * `prepare()` кидает на неподдерживаемой. Один жёстко заданный профиль
- * означал бы «на части телефонов голосовые просто не записываются», причём
- * молча. Поэтому пробуем по порядку и берём первый заработавший; последняя
- * ступень — прежний AAC, то есть хуже, чем было, не станет нигде.
+ * **Why a ladder of profiles, not one set of parameters.** `MediaRecorder`
+ * does not accept every combination of container, codec and sample rate, and the set
+ * of valid combinations depends on the device and the vendor firmware —
+ * `prepare()` throws on an unsupported one. A single hard-coded profile
+ * would mean "on some phones voice notes simply do not record", and
+ * silently at that. So we try in order and take the first one that works; the last
+ * step is the old AAC, so it will not be worse than before anywhere.
  *
- * **Чего здесь нет: DTX.** Обрезка тишины дала бы больше, чем сам битрейт
- * (на голосовой с паузами), но `MediaRecorder` её не выставляет — нужен
- * `MediaCodec` со своим конвейером. Это отдельная работа, и делать её вслепую,
- * без замера на устройстве, смысла нет.
+ * **What is not here: DTX.** Trimming silence would save more than the bitrate itself
+ * (on voice with pauses), but `MediaRecorder` does not expose it — it needs
+ * `MediaCodec` with its own pipeline. That is separate work, and doing it blind,
+ * without a measurement on a device, makes no sense.
  *
- * Lifecycle: один экземпляр живёт пока compose Composable активен;
- * `start()`/`stop()` парные, `release()` обязателен в DisposableEffect.
+ * Lifecycle: one instance lives while the compose Composable is active;
+ * `start()`/`stop()` are paired, and `release()` is mandatory in a DisposableEffect.
  */
 class VoiceRecorder(private val ctx: Context) {
 
     /**
-     * Профиль записи. `ext` обязан совпадать с тем, что распознаёт
-     * `Bubble.kt` как голосовое (`.m4a` / `.opus` / `.ogg`) — иначе клип
-     * приедет обычным файлом без плеера.
+     * The recording profile. `ext` must match what `Bubble.kt`
+     * recognises as voice (`.m4a` / `.opus` / `.ogg`) — otherwise the clip
+     * arrives as an ordinary file without a player.
      */
     private data class Profile(
         val outputFormat: Int,
@@ -52,7 +52,7 @@ class VoiceRecorder(private val ctx: Context) {
     private var outputFile: File? = null
     private var activeProfile: Profile? = null
 
-    /** Создать MediaRecorder, начать запись во временный файл. */
+    /** Create a MediaRecorder, start recording to a temp file. */
     fun start(): Result<Unit> = runCatching {
         if (recorder != null) error("recorder уже активен")
         val failures = mutableListOf<String>()
@@ -65,7 +65,7 @@ class VoiceRecorder(private val ctx: Context) {
         error("ни один профиль записи не поднялся: ${failures.joinToString("; ")}")
     }
 
-    /** Одна ступень лестницы. `true` — запись пошла. */
+    /** One step of the ladder. `true` — recording started. */
     private fun tryStart(profile: Profile, failures: MutableList<String>): Boolean {
         val file = runCatching {
             File.createTempFile("voice_", ".${profile.ext}", ctx.cacheDir)
@@ -93,9 +93,9 @@ class VoiceRecorder(private val ctx: Context) {
             }
         }
         if (started.isFailure) {
-            // Ступень не поднялась — прибираем за собой и идём дальше.
-            // Без release() следующая попытка упирается в занятый микрофон,
-            // и лестница вырождается в один отказ.
+            // The step did not come up — clean up after ourselves and move on.
+            // Without release() the next attempt hits the busy microphone,
+            // and the ladder degrades into a single failure.
             runCatching { rec.release() }
             file.delete()
             failures += "${profile.ext}@${profile.samplingRate}: ${started.exceptionOrNull()?.message}"
@@ -111,8 +111,8 @@ class VoiceRecorder(private val ctx: Context) {
     }
 
     /**
-     * Остановить запись. Возвращает `(filename, bytes)` либо `null` если
-     * запись не была запущена (recorder == null) или файл пуст.
+     * Stop the recording. Returns `(filename, bytes)`, or `null` if
+     * the recording was not started (recorder == null) or the file is empty.
      */
     fun stop(): Pair<String, ByteArray>? {
         val rec = recorder ?: return null
@@ -132,7 +132,7 @@ class VoiceRecorder(private val ctx: Context) {
         return "voice_$ts.$ext" to bytes
     }
 
-    /** Аварийный teardown без save (диалог dismissed). */
+    /** Emergency teardown without save (the dialog was dismissed). */
     fun cancel() {
         recorder?.runCatching { stop() }
         recorder?.runCatching { release() }
@@ -143,13 +143,13 @@ class VoiceRecorder(private val ctx: Context) {
     }
 
     private companion object {
-        /** Расширение на случай, если профиль потерялся: прежнее поведение. */
+        /** The extension in case the profile was lost: the previous behaviour. */
         const val DEFAULT_EXT = "m4a"
 
         /**
-         * Порядок ступеней: сначала дешёвый по эфиру, последним — прежний AAC.
-         * 16 кГц для речи достаточно; 48 кГц — вторая ступень, потому что
-         * часть прошивок принимает у Opus только её.
+         * The order of steps: the cheap one on air first, the old AAC last.
+         * 16 kHz is enough for speech; 48 kHz is the second step, because
+         * some firmwares accept only it for Opus.
          */
         val PROFILES = listOf(
             Profile(MediaRecorder.OutputFormat.OGG, MediaRecorder.AudioEncoder.OPUS, "ogg", 16_000, 16_000),

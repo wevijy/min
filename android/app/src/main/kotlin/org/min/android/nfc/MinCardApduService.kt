@@ -6,16 +6,16 @@ import android.os.Bundle
 import timber.log.Timber
 
 /**
- * ONBOARD-1-NFC: сторона «показать» — эмуляция карты (HCE).
+ * ONBOARD-1-NFC: the "show" side emulates a card (HCE).
  *
- * Beam (NDEF push телефон-в-телефон) удалён в API 34, поэтому обе стороны
- * симметричными быть не могут: одна прикидывается картой, вторая её читает.
- * Жест от этого не усложняется — у QR роли ровно те же.
+ * Beam (NDEF phone-to-phone push) was removed in API 34, so the two sides
+ * cannot be symmetric: one pretends to be a card, the other reads it.
+ * The gesture does not get more complicated because of this: QR has exactly the same roles.
  *
- * Сервис БЕЗ СОСТОЯНИЯ: он держит только неизменный снимок визитки из
- * [MinCardHolder] и отвечает на индексированные чтения. Обрыв поля (телефон
- * увели на середине) не оставляет полусессии — считывающая сторона просто
- * перечитывает недостающие чанки, см. [MinCardApdu].
+ * The service is STATELESS: it holds only an immutable snapshot of the card from
+ * [MinCardHolder] and answers indexed reads. A field drop (the phone
+ * was pulled away midway) leaves no half-session: the reading side simply
+ * re-reads the missing chunks, see [MinCardApdu].
  */
 class MinCardApduService : HostApduService() {
 
@@ -47,8 +47,8 @@ class MinCardApduService : HostApduService() {
     }
 
     /**
-     * Поле пропало или ридер выбрал другой AID. Чистить нечего — состояния
-     * нет; режим «показать» снимает UI, а не NFC-стек.
+     * The field is gone or the reader selected another AID. Nothing to clean up: there is no
+     * state; the "show" mode is turned off by the UI, not by the NFC stack.
      */
     override fun onDeactivated(reason: Int) {
         Timber.d("nfc: HCE deactivated, reason=%d", reason)

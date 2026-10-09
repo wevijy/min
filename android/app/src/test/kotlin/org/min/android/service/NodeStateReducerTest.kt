@@ -14,9 +14,9 @@ import uniffi.min_ffi.ReactionSide
 import uniffi.min_ffi.SendStatus
 
 /**
- * DEBT-3: регресс-сеть на чистое ядро [NodeStateReducer]. Бьёт по
- * вынесенным переходам [NodeUiState] и по pure list-хелперам без
- * конструирования [NodeViewModel] / Android-окружения.
+ * DEBT-3: a regression net for the pure core [NodeStateReducer]. It hits the
+ * extracted transitions of [NodeUiState] and the pure list helpers without
+ * constructing [NodeViewModel] / the Android environment.
  */
 class NodeStateReducerTest {
 

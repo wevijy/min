@@ -2,57 +2,57 @@
 package org.min.android.service
 
 /**
- * MSGR-NOTIFY: счётчик пропущенных сообщений (пришедших пока app в
- * фоне, UI не виден), сгруппированный **по отправителю** (N3). Чистая
- * логика → plain-JVM unit-тест.
+ * MSGR-NOTIFY: a counter of missed messages (arrived while the app is in
+ * the background and the UI is not visible), grouped **by sender** (N3). Pure
+ * logic → plain-JVM unit test.
  *
- * **Honest boundary (advisor):** на эмуляторе нет реального mesh-peer →
- * нет настоящих `LxmfReceived`-событий, поэтому Android-постинг
- * нотификации on-device напрямую не воспроизвести. Верифицируем здесь
- * детерминированную счётную логику (record/​reset/total/bySender);
- * Service — тонкая Android-оболочка над ней (канал создаётся, codepath
- * не падает — проверяется отдельно `dumpsys`/no-crash).
+ * **Honest boundary (advisor):** the emulator has no real mesh peer →
+ * there are no real `LxmfReceived` events, so the Android posting
+ * of the notification on the device cannot be reproduced directly. Here we verify
+ * the deterministic counting logic (record/reset/total/bySender);
+ * the Service is a thin Android shell over it (the channel is created, the codepath
+ * does not crash — checked separately by `dumpsys`/no-crash).
  *
- * Семантика «при reconnect» из спеки реализована как **missed-while-
- * backgrounded** (developer-решение; counter-argument против буквального
- * «при reconnect»):
- * shipped-архитектура FGS-always-online ⇒ строгий offline→online редок и
- * пропускал бы доминирующий кейс; LXMF без node-side store-and-forward ⇒
- * сообщения не приходят burst'ом. Сброс — при возврате в foreground.
+ * The "on reconnect" semantics from the spec is implemented as **missed-while-
+ * backgrounded** (developer decision; a counter-argument against the literal
+ * "on reconnect"):
+ * the shipped FGS-always-online architecture ⇒ a strict offline→online transition is rare and
+ * would miss the dominant case; LXMF without node-side store-and-forward ⇒
+ * messages do not arrive in a burst. Reset — when returning to the foreground.
  *
- * N3-решение (advisor): данные = только счётчики per-sender ⇒ нотиф
- * рендерится `InboxStyle` (строка на отправителя), НЕ `MessagingStyle`
- * (та требует тел сообщений → scope-взрыв + немедленная
- * lock-redaction-проблема; «MessagingStyle» в исходной задаче —
- * казуальный лейбл N1-автора, не контракт).
+ * N3 decision (advisor): the data = only per-sender counters ⇒ the notification is
+ * rendered as `InboxStyle` (a row per sender), NOT `MessagingStyle`
+ * (that one requires message bodies → a scope explosion plus an immediate
+ * lock-redaction problem; "MessagingStyle" in the original task was a
+ * casual label of the N1 author, not a contract).
  *
- * `@Synchronized`: `record()` зовётся из event-loop (Dispatchers.IO),
- * `reset()`/`bySender()` — из binder-коллектора / построителя нотифа
- * (другие корутины) → конкурентно. `bySender()` отдаёт **копию-снимок**
- * (insertion-order), чтобы конкурентный `record()` во время построения
- * нотификации не корраптил отрисовку.
+ * `@Synchronized`: `record()` is called from the event loop (Dispatchers.IO),
+ * `reset()`/`bySender()` — from the binder collector / the notification builder
+ * (other coroutines) → concurrently. `bySender()` returns a **snapshot copy**
+ * (insertion order), so that a concurrent `record()` during building of the
+ * notification does not corrupt the rendering.
  */
 class MissedTracker {
 
     private val perSender = LinkedHashMap<String, Int>()
 
-    /** Зарегистрировать пропущенное сообщение от отправителя. */
+    /** Register a missed message from a sender. */
     @Synchronized
     fun record(senderHash: String) {
         perSender[senderHash] = (perSender[senderHash] ?: 0) + 1
     }
 
-    /** Сброс при возврате в foreground (нотификация своё отслужила). */
+    /** Reset on return to the foreground (the notification has served its purpose). */
     @Synchronized
     fun reset() {
         perSender.clear()
     }
 
-    /** Всего пропущено (сумма по отправителям) — для summary «N». */
+    /** Total missed (sum over senders) — for the "N" summary. */
     @Synchronized
     fun total(): Int = perSender.values.sum()
 
-    /** Снимок «отправитель → счётчик» в порядке первого появления. */
+    /** Snapshot "sender → counter" in order of first appearance. */
     @Synchronized
     fun bySender(): Map<String, Int> = LinkedHashMap(perSender)
 }

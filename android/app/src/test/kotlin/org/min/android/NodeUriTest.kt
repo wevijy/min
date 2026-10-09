@@ -9,24 +9,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * NET-RENDEZVOUS: парсер ссылки на узел `min://node?…` ([NodeUri]).
- * Чистая логика — plain JVM, без Android.
+ * NET-RENDEZVOUS: parser for the node link `min://node?…` ([NodeUri]).
+ * Pure logic — plain JVM, no Android.
  *
- * Главное, что здесь проверяется и чего НЕТ у соседних двух парсеров:
- * **дубль любого ключа отвергает ссылку целиком** (§3.8.4 п.2). Без этого
- * `?h=good&h=evil` разные парсеры разрешают по-разному, и человек видит
- * один адрес, а соединение уходит на другой.
+ * The main thing checked here, and NOT present in the two neighbouring parsers:
+ * **a duplicate of any key rejects the whole link** (§3.8.4 item 2). Without this
+ * `?h=good&h=evil` is resolved differently by different parsers, and the person sees
+ * one address while the connection goes to another.
  *
- * `id` строится из [AddressWidth] через [addrHex], а не литералом на 48
- * символов (WIDTH-DRIFT S2: литерал зафиксировал бы старую ширину и врал бы
- * зелёным после следующего расширения адреса).
+ * `id` is built from [AddressWidth] via [addrHex], not as a literal of 48
+ * characters (WIDTH-DRIFT S2: a literal would pin the old width and lie
+ * green after the next address widening).
  */
 class NodeUriTest {
 
     private val id = addrHex()
     private val pin = "9f".repeat(32)
 
-    // ── Минимум и полная форма ───────────────────────────────────────────
+    // ── Minimum and full form ───────────────────────────────────────────
 
     @Test
     fun minimal_host_and_port() {
@@ -54,7 +54,7 @@ class NodeUriTest {
         assertEquals("Коля", r?.label)
     }
 
-    // ── Схема и authority ────────────────────────────────────────────────
+    // ── Scheme and authority ────────────────────────────────────────────
 
     @Test
     fun wrong_scheme_is_null() {
@@ -72,12 +72,12 @@ class NodeUriTest {
         assertNull(NodeUri.parse(""))
     }
 
-    // ── §3.8.4 п.2: дубль ключа отвергает ссылку целиком ─────────────────
+    // ── §3.8.4 item 2: a duplicate key rejects the whole link ───────────
 
     @Test
     fun duplicate_host_rejects_whole_link() {
-        // Ровно тот случай, ради которого правило заведено: человек видит
-        // первый host, а другой парсер мог бы взять последний.
+        // Exactly the case the rule was introduced for: the person sees
+        // the first host, while another parser could take the last one.
         assertNull(NodeUri.parse("min://node?h=203.0.113.7&p=443&h=198.51.100.9"))
     }
 
@@ -93,8 +93,8 @@ class NodeUriTest {
 
     @Test
     fun duplicate_unknown_key_also_rejects() {
-        // §3.8.4 п.3: неизвестный ключ игнорируется, но его ДУБЛЬ всё равно
-        // отвергает — иначе правило обходится переименованием поля.
+        // §3.8.4 item 3: an unknown key is ignored, but its DUPLICATE still
+        // rejects — otherwise the rule is bypassed by renaming a field.
         assertNull(NodeUri.parse("min://node?h=203.0.113.7&p=443&zz=1&zz=2"))
     }
 
@@ -105,11 +105,11 @@ class NodeUriTest {
         assertEquals(443, r?.port)
     }
 
-    // ── Порт: обязателен, дефолта нет ────────────────────────────────────
+    // ── Port: mandatory, no default ─────────────────────────────────────
 
     @Test
     fun missing_port_is_null() {
-        // Дефолта нет намеренно: общий дефолт сам стал бы сигнатурой.
+        // There is deliberately no default: a common default would itself become a signature.
         assertNull(NodeUri.parse("min://node?h=203.0.113.7"))
     }
 
@@ -133,7 +133,7 @@ class NodeUriTest {
         assertEquals(65535, NodeUri.parse("min://node?h=203.0.113.7&p=65535")?.port)
     }
 
-    // ── Пин: ровно 64 hex, без усечения ──────────────────────────────────
+    // ── Key: exactly 64 hex, no truncation ──────────────────────────────
 
     @Test
     fun pin_must_be_exactly_64_hex() {
@@ -150,7 +150,7 @@ class NodeUriTest {
         assertEquals(pin, r?.pin)
     }
 
-    // ── id: ширина из AddressWidth, сверяется с ответившим ───────────────
+    // ── id: width from AddressWidth, checked against the responder ──────
 
     @Test
     fun id_must_match_address_width() {
@@ -170,21 +170,22 @@ class NodeUriTest {
 
     @Test
     fun ipv6_in_brackets_is_accepted() {
-        // В ссылке скобки percent-кодируются: %5B…%5D.
+        // In the link the brackets are percent-encoded: %5B…%5D.
         val r = NodeUri.parse("min://node?h=%5B2001%3Adb8%3A%3A1%5D&p=443")
         assertEquals("[2001:db8::1]", r?.host)
     }
 
     @Test
     fun ipv4_with_leading_zero_is_null() {
-        // inet_aton читает «010» как восьмеричное — неоднозначность, которая
-        // приводит человека не на тот адрес.
+        // inet_aton reads "010" as octal — an ambiguity that
+        // leads the person to the wrong address.
         assertNull(NodeUri.parse("min://node?h=203.0.113.010&p=443"))
     }
 
     @Test
     fun bare_number_host_is_null() {
-        // «203» resolver примет как адрес, и соединение уйдёт не туда.
+        // A resolver will accept "203" as an address, and the connection will go to the wrong
+        // place.
         assertNull(NodeUri.parse("min://node?h=203&p=443"))
     }
 
@@ -205,7 +206,7 @@ class NodeUriTest {
         assertNull(NodeUri.parse("min://node?h=$tooLong&p=443"))
     }
 
-    // ── Метка ────────────────────────────────────────────────────────────
+    // ── Label ───────────────────────────────────────────────────────────
 
     @Test
     fun label_at_limit_is_accepted_and_over_limit_is_null() {
@@ -217,13 +218,13 @@ class NodeUriTest {
 
     @Test
     fun label_is_percent_decoded() {
-        // Эмиттер — Uri.encode: пробел → %20, литерал «+» → %2B, коллизии с
-        // трактовкой «+ = пробел» у URLDecoder нет.
+        // The emitter is Uri.encode: space → %20, literal "+" → %2B; there are no collisions with
+        // the "+ = space" reading of URLDecoder.
         assertEquals("Коля дома", NodeUri.parse("min://node?h=203.0.113.7&p=443&n=%D0%9A%D0%BE%D0%BB%D1%8F%20%D0%B4%D0%BE%D0%BC%D0%B0")?.label)
         assertEquals("a+b", NodeUri.parse("min://node?h=203.0.113.7&p=443&n=a%2Bb")?.label)
     }
 
-    // ── Пустые необязательные поля ───────────────────────────────────────
+    // ── Empty optional fields ───────────────────────────────────────────
 
     @Test
     fun empty_wrapper_and_sni_read_as_absent() {
@@ -235,12 +236,12 @@ class NodeUriTest {
 
     @Test
     fun invalid_sni_is_null_not_silently_dropped() {
-        // `s` задан и невалиден — это ошибка ссылки. Молча уронить его в null
-        // значило бы соединиться с другим SNI, чем написано.
+        // `s` is set and invalid — this is an error in the link. Silently dropping it to null
+        // would mean connecting with a different SNI than written.
         assertNull(NodeUri.parse("min://node?h=203.0.113.7&p=443&s=-bad-"))
     }
 
-    // ── Хранение и показ (NetSettingsScreen) ─────────────────────────────
+    // ── Storage and display (NetSettingsScreen) ─────────────────────────
 
     @Test
     fun endpoint_keeps_ipv6_brackets() {
@@ -250,16 +251,17 @@ class NodeUriTest {
 
     @Test
     fun legacy_host_port_passes_through_unchanged() {
-        // §3.8.7: запись без `min://` читается как старый формат — миграции
-        // хранилища не требуется, и она не должна ничего ломать.
+        // §3.8.7: an entry without `min://` is read as the old format — no
+        // storage migration is needed, and it must not break anything.
         assertEquals("203.0.113.7:4242", nodeEndpointOf("203.0.113.7:4242"))
         assertEquals("203.0.113.7:4242", nodeDisplayName("203.0.113.7:4242"))
     }
 
     @Test
     fun link_is_shown_by_label_not_raw_uri() {
-        // Сырая ссылка в списке нечитаема; метка «от кого» — то, по чему
-        // человек узнаёт узел. Но именно как подпись давшего (§3.8.4 п.7).
+        // The raw link in the list is unreadable; the label "from whom" is what
+        // the person recognises the node by. But exactly as the signature of the giver (§3.8.4 item
+        // 7).
         val link = "min://node?h=203.0.113.7&p=443&n=%D0%9A%D0%BE%D0%BB%D1%8F"
         assertEquals("Коля · 203.0.113.7:443", nodeDisplayName(link))
         assertEquals("203.0.113.7:443", nodeEndpointOf(link))
@@ -272,12 +274,12 @@ class NodeUriTest {
 
     @Test
     fun broken_link_yields_no_endpoint() {
-        // Битую ссылку в список не пускает валидатор диалога; здесь это
-        // означает испорченные prefs — подключаться наугад нельзя.
+        // The dialog validator does not let a broken link into the list; here it
+        // means damaged prefs — connecting at random is not allowed.
         assertNull(nodeEndpointOf("min://node?h=203.0.113.7"))
     }
 
-    // ── NET-RENDEZVOUS item 3: id вместе с endpoint (nodeExpectIdOf) ──────
+    // ── NET-RENDEZVOUS item 3: id together with the endpoint (nodeExpectIdOf) ──────
 
     @Test
     fun expect_id_extracted_alongside_endpoint() {
@@ -293,19 +295,19 @@ class NodeUriTest {
 
     @Test
     fun expect_id_absent_for_legacy_host_port() {
-        // Legacy `host:port` не несёт `id` вовсе — не путать с «ссылка
-        // сломана»: это не min://, значит и парсить как ссылку не пытаемся.
+        // Legacy `host:port` carries no `id` at all — not to be confused with "a link
+        // is broken": this is not min://, so we do not even try to parse it as a link.
         assertNull(nodeExpectIdOf("203.0.113.7:4242"))
     }
 
     @Test
     fun expect_id_null_for_broken_link() {
-        // Та же битая ссылка, что в broken_link_yields_no_endpoint — id
-        // не должен отдаться отдельно от эндпоинта.
+        // The same broken link as in broken_link_yields_no_endpoint — the id
+        // must not be returned separately from the endpoint.
         assertNull(nodeExpectIdOf("min://node?h=203.0.113.7"))
     }
 
-    // ── w вместе с endpoint (nodeWrapperOf) ───────────────────────────────
+    // ── w together with the endpoint (nodeWrapperOf) ────────────────────
 
     @Test
     fun wrapper_extracted_alongside_endpoint() {
@@ -333,7 +335,7 @@ class NodeUriTest {
         assertNull(nodeSniOf("min://node?h=203.0.113.7&p=443&w=$w"))
     }
 
-    /** §3.8.2 п.2: only the key inside `w` confirms the node; `id` and `k` alone do not. */
+    /** §3.8.2 item 2: only the key inside `w` confirms the node; `id` and `k` alone do not. */
     @Test
     fun only_a_wrapper_makes_a_node_verified() {
         val key = "ab".repeat(32)

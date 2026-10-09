@@ -20,8 +20,8 @@ import org.min.android.R
 import org.min.android.ui.theme.minColors
 
 /**
- * Шапка экрана Min.html ScreenHeader: [back] title/subtitle [right].
- * surface-фон, нижний бордер. padding top8/bottom14/horiz12.
+ * Screen header of Min.html ScreenHeader: [back] title/subtitle [right].
+ * surface background, bottom border. padding top8/bottom14/horiz12.
  */
 @Composable
 fun ScreenHeader(

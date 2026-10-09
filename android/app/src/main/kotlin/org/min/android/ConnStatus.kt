@@ -2,18 +2,18 @@
 package org.min.android
 
 /**
- * Единый источник истины статуса связи для UI (ChatScreen sub-header и др.).
+ * The single source of truth for connection status in the UI (ChatScreen sub-header and others).
  *
- * Раньше `ChatScreen` показывал статичное «via Wi-Fi» независимо от
- * реального состояния — конфликтовало с `NetworkBanner` («Network
- * unavailable»). Источник правды = число подключённых пиров + флаг
- * запущенного FFI node-loop (`NodeUiState.peers` / `nodeRunning`).
+ * Previously `ChatScreen` showed a static "via Wi-Fi" regardless of the
+ * real state — it conflicted with `NetworkBanner` ("Network
+ * unavailable"). The source of truth = the number of connected peers plus the flag of the
+ * running FFI node-loop (`NodeUiState.peers` / `nodeRunning`).
  */
 enum class ConnStatus { OFFLINE, CONNECTING, CONNECTED }
 
 /**
- * @param peers число подключённых пиров (`NodeUiState.peers.size`)
- * @param nodeRunning запущен ли FFI node-loop (`NodeUiState.nodeRunning`)
+ * @param peers number of connected peers (`NodeUiState.peers.size`)
+ * @param nodeRunning whether the FFI node-loop is running (`NodeUiState.nodeRunning`)
  */
 fun connStatusOf(peers: Int, nodeRunning: Boolean): ConnStatus = when {
     peers > 0 -> ConnStatus.CONNECTED

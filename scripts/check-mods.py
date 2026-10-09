@@ -24,14 +24,14 @@ DECL = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\
 
 
 def blobs(rev: str | None) -> tuple[dict[str, str], int]:
-    """`{путь: oid}` для индекса (`rev is None`) либо для коммита.
+    """`{path: oid}` for the index (`rev is None`) or for a commit.
 
-    Список и содержимое обязаны приходить из ОДНОГО источника. Раньше список
-    брался из индекса, а текст файла читался с диска — и при `git commit --
-    <пути>` (а этот проект коммитит только так) хук получал временный индекс
-    БЕЗ чужих staged-файлов, но с диска видел их `mod`-объявления. Итог —
-    33 ложных отказа на файле, который в настоящем индексе лежал. Отсюда oid'ы:
-    что перечислено, то и читается.
+    The list and the content must come from ONE source. Previously the list
+    was taken from the index while the file text was read from disk — and on `git commit --
+    <paths>` (and this project commits only that way) the hook got a temporary index
+    WITHOUT other staged files, yet saw their `mod` declarations on disk. The result:
+    33 false rejections of a file that was present in the real index. Hence the oids:
+    what is listed is what is read.
     """
     if rev:
         cmd = ["git", "ls-tree", "-r", rev]
@@ -54,12 +54,12 @@ def blobs(rev: str | None) -> tuple[dict[str, str], int]:
 
 
 def read_all(paths: list[str], oids: dict[str, str]) -> dict[str, str]:
-    """Содержимое перечисленных путей одним `git cat-file --batch`."""
+    """Content of the listed paths via one `git cat-file --batch`."""
     if not paths:
         return {}
-    # Строго БАЙТЫ: `size` в заголовке — байты, а комментарии здесь русские,
-    # то есть в UTF-8 длина в символах меньше. Резать str по байтовой длине
-    # значит разъехаться на первом же не-ASCII файле.
+    # Strictly BYTES: `size` in the header is bytes, while comments here may be non-ASCII,
+    # so in UTF-8 the length in characters is smaller. Slicing a str by the byte length
+    # means drifting apart on the very first non-ASCII file.
     proc = subprocess.run(
         ["git", "cat-file", "--batch"],
         input=("\n".join(oids[p] for p in paths) + "\n").encode(),
@@ -96,13 +96,13 @@ def main() -> int:
         stem = os.path.splitext(os.path.basename(path))[0]
         # lib.rs/main.rs/mod.rs own their directory; foo.rs owns foo/.
         #
-        # Плюс СВОЙ crate root у каждого файла, лежащего прямо в tests/,
-        # examples/, benches/ или src/bin/: cargo собирает каждый из них
-        # отдельным крейтом, поэтому `mod common;` внутри tests/foo.rs ищется
-        # в tests/common.rs (или tests/common/mod.rs), а НЕ в tests/foo/.
-        # Без этой ветки страж давал ложное срабатывание ровно на общем
-        # модуле интеграционных тестов — и блокировал коммиты обеим сессиям
-        # (поймано 2026-08-23 на `crates/min-node/tests/common/mod.rs`).
+        # Plus its OWN crate root for every file lying directly in tests/,
+        # examples/, benches/ or src/bin/: cargo builds each of them
+        # as a separate crate, so `mod common;` inside tests/foo.rs is looked up
+        # in tests/common.rs (or tests/common/mod.rs), NOT in tests/foo/.
+        # Without this branch the guard fired falsely exactly on the shared
+        # integration-test module — and blocked commits for both sessions
+        # (caught 2026-08-23 on `crates/min-node/tests/common/mod.rs`).
         is_crate_root_dir = os.path.basename(directory) in ("tests", "examples", "benches") or (
             directory.endswith(os.path.join("src", "bin"))
         )

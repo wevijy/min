@@ -8,11 +8,11 @@ import org.junit.Test
 import java.io.File
 
 /**
- * IDEXPORT #3-S3 — пин brick-критичного prefs-контракта [BackupRestore]
- * (advisor-чекпоинт: именно ради этого набора ключей и порядка). Каждый
- * переход = РОВНО ОДИН atomic write; точный key-set зафиксирован, чтобы
- * регрессия (забытый ключ → brick / висящий recovery-blob от старого
- * DEK) падала тестом, а не on-device. Зеркало [RecoverySessionTest].
+ * IDEXPORT #3-S3 — a pin of the brick-critical prefs contract of [BackupRestore]
+ * (advisor checkpoint: this key set and this order exist for exactly this purpose). Each
+ * transition = EXACTLY ONE atomic write; the exact key set is fixed, so that a
+ * regression (a forgotten key → brick / a hanging recovery blob from the old
+ * DEK) fails a test, not on-device. A mirror of [RecoverySessionTest].
  */
 class BackupRestoreTest {
 
@@ -43,7 +43,7 @@ class BackupRestoreTest {
     @Test
     fun clearForRestore_is_one_atomic_write_with_exact_keyset() {
         val s = FakeStore()
-        // Предзаполнить «старым аккаунтом» — clear обязан всё снять.
+        // Pre-fill with the "old account" — clear must remove everything.
         s.strings[MinApp.KEY_ACTIVE_ID] = "old"
         s.strings[RecoverySession.KEY_RECOVERY_BLOB] = "oldblob"
         s.bools[MinApp.KEY_ONBOARDED] = true
@@ -65,8 +65,8 @@ class BackupRestoreTest {
             ),
             s.lastBools,
         )
-        // Эффект: указатели/recovery сняты (старый blob от старого DEK
-        // ушёл — иначе unwrap в мусор).
+        // Effect: the pointers / recovery are cleared (the old blob from the old DEK
+        // is gone — otherwise unwrapping it gives garbage).
         assertFalse(s.bool(MinApp.KEY_ONBOARDED))
         assertEquals(null, s.string(RecoverySession.KEY_RECOVERY_BLOB))
     }
@@ -93,7 +93,7 @@ class BackupRestoreTest {
     @Test
     fun fingerprint_first8_last4_with_short_passthrough() {
         assertEquals("9414b06e…9c4a", BackupRestore.fingerprint("9414b06e0000000000009c4a"))
-        assertEquals("abc", BackupRestore.fingerprint("abc")) // короче 12 → as-is
+        assertEquals("abc", BackupRestore.fingerprint("abc")) // shorter than 12 → as-is
     }
 
     @Test
@@ -139,17 +139,17 @@ class BackupRestoreTest {
         val (dir, store) = sceneWithAccount()
         val point = BackupRestore.stageForRestore(dir, store)
 
-        // Из боевого каталога аккаунт ушёл — как и раньше.
+        // The account left the live directory — as before.
         assertFalse(File(dir, "alice.identity").exists())
         assertFalse(File(dir, "alice.seed").exists())
         assertFalse(File(dir, "alice").exists())
         assertTrue("посторонний файл не трогаем", File(dir, "config.toml").exists())
-        // …но не в никуда: три записи лежат в staging.
+        // …but not into nowhere: three records lie in staging.
         assertEquals("перенесено записей", 3, point.staged)
         assertEquals("перенос не удался для", emptyList<String>(), point.failed)
         assertEquals("id-alice", File(point.staging, "alice.identity").readText())
         assertEquals("db-alice", File(point.staging, "alice/messages.db").readText())
-        // B′ по-прежнему до B: указатели сняты.
+        // B′ is still before B: the pointers are cleared.
         assertEquals(null, store.string(MinApp.KEY_ACTIVE_ID))
         assertFalse(store.bool(MinApp.KEY_ONBOARDED))
         dir.deleteRecursively()
@@ -159,8 +159,8 @@ class BackupRestoreTest {
     fun rollback_puts_the_old_account_and_its_pointers_back() {
         val (dir, store) = sceneWithAccount()
         val point = BackupRestore.stageForRestore(dir, store)
-        // Полу-записанный новый аккаунт: `backupImportApply` успел положить
-        // db и seed и упал до identity.
+        // A half-written new account: `backupImportApply` managed to put
+        // the db and the seed in, and failed before the identity.
         File(dir, "bob.seed").writeText("seed-bob")
         File(dir, "alice").apply { mkdirs() }.let { File(it, "messages.db").writeText("db-bob") }
 
@@ -219,9 +219,9 @@ class BackupRestoreTest {
 
     @Test
     fun the_leftovers_of_an_interrupted_attempt_do_not_become_the_next_rollback() {
-        // Процесс убили между staging и apply: staging пережил, точка отката —
-        // нет. Следующая попытка обязана начать со своей, а не подсунуть
-        // пользователю чужой аккаунт из прошлого захода.
+        // The process was killed between staging and apply: the staging survived, the restore point
+        // did not. The next attempt must start from its own, and not hand the
+        // user a foreign account from the previous session.
         val (dir, store) = sceneWithAccount()
         val stale = File(dir, BackupRestore.STAGING_DIR_NAME).apply { mkdirs() }
         File(stale, "mallory.identity").writeText("id-mallory")
@@ -237,8 +237,8 @@ class BackupRestoreTest {
 
     @Test
     fun staging_never_swallows_its_own_directory() {
-        // Счётчик рассмотренного: перечень записей аккаунта не должен
-        // включать сам staging — иначе второй заход унёс бы его в себя.
+        // The count of what was examined: the list of the account's records must not
+        // include the staging itself — otherwise a second run would carry it into itself.
         val (dir, store) = sceneWithAccount()
         val point = BackupRestore.stageForRestore(dir, store)
         val again = BackupRestore.stageForRestore(dir, store)

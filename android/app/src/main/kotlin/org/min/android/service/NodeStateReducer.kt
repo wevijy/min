@@ -8,35 +8,35 @@ import uniffi.min_ffi.ReactionSide
 import uniffi.min_ffi.SendStatus
 
 /**
- * DEBT-3: чистое ядро state-перехода [NodeViewModel].
+ * DEBT-3: the pure core of the state transition of [NodeViewModel].
  *
- * `reduce(state, event, nowMs) -> NodeUiState` (RORO) — детерминированная,
- * без Android-зависимостей, тестируется без конструирования ViewModel.
+ * `reduce(state, event, nowMs) -> NodeUiState` (RORO) — deterministic,
+ * free of Android dependencies, testable without constructing a ViewModel.
  *
- * Граница (намеренно частичная — поведение сохраняется 1:1):
- *  - ЗДЕСЬ живут только события, чей эффект — это переход полей самого
+ * Boundary (deliberately partial — behaviour is preserved 1:1):
+ *  - ONLY events whose effect is a transition of the fields of
  *    [NodeUiState] (peers/secureSessions/sendProgress/receiveProgress/
- *    channelPosts/groupBlocked/…). Для не-обработанных событий [reduce]
- *    возвращает `state` без изменений — их инлайн-ветки остаются в
- *    [NodeViewModel.reduce] (FFI/store/нотификации/корутины).
- *  - Сообщения чата хранятся в `NodeViewModel` как mutable `msgMap`
- *    (`Map<peer, MutableList<ChatMsg>>`), вне [NodeUiState]. Поэтому
- *    list-mutating события (LxmfReceived/SendReceipt-list-patch/Reaction/
- *    Read/Edit/Delete/Typing/Screenshot/Announce) НЕ проходят через
- *    [reduce]. Их чистая логика поиска-и-копирования вынесена сюда
- *    отдельными pure-функциями ([applyReadReceipt]/[applyEdit]/
- *    [applyDelete]/[applyReaction]) — ViewModel вызывает их, поведение
- *    идентично, а тесты бьют по ним напрямую.
+ *    channelPosts/groupBlocked/…). For unhandled events [reduce]
+ *    returns `state` unchanged — their inline branches stay in
+ *    [NodeViewModel.reduce] (FFI/store/notifications/coroutines).
+ *  - Chat messages are stored in `NodeViewModel` as a mutable `msgMap`
+ *    (`Map<peer, MutableList<ChatMsg>>`), outside [NodeUiState]. Therefore
+ *    list-mutating events (LxmfReceived/SendReceipt-list-patch/Reaction/
+ *    Read/Edit/Delete/Typing/Screenshot/Announce) do NOT go through
+ *    [reduce]. Their pure find-and-copy logic is moved here as separate
+ *    pure functions ([applyReadReceipt]/[applyEdit]/
+ *    [applyDelete]/[applyReaction]) — the ViewModel calls them, behaviour is
+ *    identical, and the tests hit them directly.
  *
- * `nowMs` инъектируется (а не `System.currentTimeMillis()` внутри),
- * чтобы переход оставался чистой функцией и был детерминированно тестируем.
+ * `nowMs` is injected (rather than `System.currentTimeMillis()` inside),
+ * so that the transition stays a pure function and is deterministically testable.
  */
 object NodeStateReducer {
 
     /**
-     * Чистый переход для событий, влияющих только на поля [NodeUiState].
-     * Не-обработанные варианты возвращают `state` неизменным (обрабатываются
-     * инлайн в [NodeViewModel.reduce] из-за побочных эффектов / mutable-списков).
+     * Pure transition for events that affect only the [NodeUiState] fields.
+     * Unhandled variants return `state` unchanged (they are handled
+     * inline in [NodeViewModel.reduce] because of side effects / mutable lists).
      */
     fun reduce(state: NodeUiState, event: NodeEvent, nowMs: Long): NodeUiState =
         when (event) {
@@ -50,8 +50,8 @@ object NodeStateReducer {
                 state.copy(sendProgress = state.sendProgress + (event.sendId to event.progress))
 
             is NodeEvent.ResourceReceiveProgress -> {
-                // MSGR-ATTACH-progress-rx: progress >= 1.0 → следующий
-                // LxmfReceived принесёт payload, placeholder уже не нужен.
+                // MSGR-ATTACH-progress-rx: progress >= 1.0 → the next
+                // LxmfReceived will bring the payload; the placeholder is no longer needed.
                 val cur = state.receiveProgress
                 val next = if (event.progress >= 1.0f) {
                     cur - event.rhashHex
@@ -75,7 +75,7 @@ object NodeStateReducer {
                 )
 
             is NodeEvent.ChannelPostReceived -> {
-                // UI-3: append к posts для этого roster'а (live-only).
+                // UI-3: append to posts for this roster (live-only).
                 val cur = state.channelPosts[event.rosterIdHex] ?: emptyList()
                 val post = ChannelPost(
                     id = "cp-${event.timestampUnix}-${event.sourceHashHex.take(8)}-${cur.size}",
@@ -92,7 +92,7 @@ object NodeStateReducer {
             }
 
             is NodeEvent.GroupMemberBlocked -> {
-                // F10 S2: incremental add в blocked-set (idempotent, Set-семантика).
+                // F10 S2: incremental add into the blocked set (idempotent, Set semantics).
                 val gid = event.groupIdHex.lowercase()
                 val member = event.memberDestHashHex.lowercase()
                 val current = state.groupBlocked[gid] ?: emptySet()
@@ -113,9 +113,9 @@ object NodeStateReducer {
         }
 
     /**
-     * MSGR-ATTACH-progress: на финальный Delivered/Failed убираем запись
-     * прогресса отправки. Чистый срез [NodeEvent.SendReceipt] (патч самого
-     * msgMap-списка остаётся в ViewModel). Для не-финальных статусов — no-op.
+     * MSGR-ATTACH-progress: on the final Delivered/Failed remove the send-progress
+     * record. A pure slice of [NodeEvent.SendReceipt] (the patch of the msgMap list
+     * itself stays in the ViewModel). For non-final statuses — a no-op.
      */
     /**
      * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: settle one of our invite sends.
@@ -203,11 +203,11 @@ object NodeStateReducer {
     }
 
     /**
-     * MSGR-READ: пометить наши (mine) сообщения прочитанными. Идём по тому же
-     * chronologically-ascending порядку, что и store, и помечаем первые
-     * `count` ещё-непрочитанных mine-строк `readAtMs = nowMs`. Возвращает
-     * новый список ИЛИ исходный инстанс, если ничего не помечено (caller так
-     * решает, надо ли publish()). `count == 0` ⇒ no-op (idempotent re-mark).
+     * MSGR-READ: mark our (mine) messages as read. Walk the same
+     * chronologically-ascending order as the store, and mark the first
+     * `count` still-unread mine rows with `readAtMs = nowMs`. Returns a
+     * NEW list OR the original instance if nothing was marked (the caller decides
+     * whether to publish() that way). `count == 0` ⇒ no-op (idempotent re-mark).
      */
     fun applyReadReceipt(list: List<ChatMsg>, count: Int, nowMs: Long): List<ChatMsg> {
         if (count <= 0) return list
@@ -225,8 +225,8 @@ object NodeStateReducer {
     }
 
     /**
-     * MSGR-EDITDEL: применить edit к сообщению с `lxmfTimestampF64 == targetTsF64`
-     * (cmp с эпсилоном 1e-9, как REACT). Если target не найден — исходный список.
+     * MSGR-EDITDEL: apply an edit to the message with `lxmfTimestampF64 == targetTsF64`
+     * (epsilon 1e-9, as in REACT). Target not found — the original list.
      */
     fun applyEdit(
         list: List<ChatMsg>,
@@ -242,8 +242,8 @@ object NodeStateReducer {
     }
 
     /**
-     * MSGR-EDITDEL: пометить сообщение `targetTsF64` удалённым (`deletedAtMs`).
-     * Если target не найден — исходный список.
+     * MSGR-EDITDEL: mark the message `targetTsF64` as deleted (`deletedAtMs`).
+     * If the target is not found — the original list.
      */
     fun applyDelete(list: List<ChatMsg>, targetTsF64: Double, deletedAtMs: Long): List<ChatMsg> {
         val i = indexOfTimestamp(list, targetTsF64)
@@ -254,9 +254,9 @@ object NodeStateReducer {
     }
 
     /**
-     * MSGR-REACT: применить реакцию к сообщению `targetTsF64`. `side` задаёт
-     * слот (MINE=наше устройство, THEIRS=peer). Пустой `emoji` ⇒ снять слот.
-     * Если target не найден — исходный список.
+     * MSGR-REACT: apply a reaction to the message `targetTsF64`. `side` sets the
+     * slot (MINE = our device, THEIRS = the peer). An empty `emoji` ⇒ clear the slot.
+     * If the target is not found — the original list.
      */
     fun applyReaction(
         list: List<ChatMsg>,
@@ -276,8 +276,8 @@ object NodeStateReducer {
     }
 
     /**
-     * Индекс сообщения с `lxmfTimestampF64 == target` (эпсилон 1e-9) или -1.
-     * `null`-ts строки (legacy/pre-v8) пропускаются.
+     * Index of the message with `lxmfTimestampF64 == target` (epsilon 1e-9) or -1.
+     * Rows with a `null` ts (legacy/pre-v8) are skipped.
      */
     private fun indexOfTimestamp(list: List<ChatMsg>, target: Double): Int =
         list.indexOfFirst { m ->

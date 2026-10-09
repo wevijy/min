@@ -62,21 +62,21 @@ import org.min.android.ui.theme.minColors
 import timber.log.Timber
 
 /**
- * Карточка backup-фразы в «Резервная копия». Перенесена сюда из
- * `IdentityScreen` (аккаунт): фраза — это recovery-секрет, её место рядом с
- * экспортом/импортом бэкапа, а не в карточке профиля.
+ * Backup-phrase card in "Backup". Moved here from
+ * `IdentityScreen` (account): the phrase is a recovery secret, and it belongs next to the
+ * backup export/import, not in the profile card.
  *
- * U6 FT-3 (SECURITY P1): при включённом app-lock показ фразы идёт через
- * [BackupGateDialog] (свежая верификация PIN/биометрии, без disable-эскейпа).
- * Замок выключен → прямой [IdentityViewModel.revealMnemonic].
- * VM переиспользуется через [viewModel] — фраза read-only из sealed-entropy,
- * отдельный инстанс безопасен.
+ * U6 FT-3 (SECURITY P1): with app lock enabled, the phrase is shown through
+ * [BackupGateDialog] (fresh PIN/biometric verification, no disable escape).
+ * With the lock off → directly [IdentityViewModel.revealMnemonic].
+ * The VM is reused via [viewModel] — the phrase is read-only from the sealed entropy,
+ * so a separate instance is safe.
  *
- * `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: третье состояние —
- * [AppLockVault.SecretAccess.DENIED]. Гейт спрашивал `vault.isEnabled()`, а
- * «Забыли PIN?» на экране-замке снимал ровно этот флаг, поэтому один тап на
- * соседнем экране выдавал мнемонику. Решение принимает
- * [AppLockVault.secretAccess], метка сброса переживает снятие замка.
+ * `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: a third state —
+ * [AppLockVault.SecretAccess.DENIED]. The gate asked `vault.isEnabled()`, and
+ * "Forgot PIN?" on the lock screen cleared exactly that flag, so one tap on the
+ * neighbouring screen produced the mnemonic. The decision is taken by
+ * [AppLockVault.secretAccess]; the reset marker survives lifting the lock.
  */
 @Composable
 fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
@@ -108,9 +108,9 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = {
-                // `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: решение принимает
-                // vault, а не `isEnabled()`. Прежнее условие снималось одним тапом
-                // «Забыли PIN?» на экране-замке — тот выключал ровно этот флаг.
+                // `APPLOCK-FORGOT-PIN-DISABLES-SEED-PHRASE-GATE`: the vault decides,
+                // not `isEnabled()`. The old condition was cleared by one tap on
+                // "Forgot PIN?" on the lock screen — which switched off exactly this flag.
                 when (vault.secretAccess()) {
                     AppLockVault.SecretAccess.GATED -> showGate = true
                     AppLockVault.SecretAccess.DENIED -> showDenied = true
@@ -205,7 +205,7 @@ private fun MnemonicDialog(
                                     text = "${col * half + i + 1}. $w",
                                     color = MaterialTheme.colorScheme.onSurface,
                                     fontFamily = FontFamily.Monospace,
-                                    // SEC-17 UI: 24-слов фраза = меньший размер чтобы влезло.
+                                    // SEC-17 UI: a 24-word phrase is smaller, so that it fits.
                                     style = if (words.size > 12) MaterialTheme.typography.bodyMedium
                                             else MaterialTheme.typography.bodyLarge,
                                     modifier = Modifier.padding(vertical = 3.dp),
@@ -242,13 +242,13 @@ private fun MnemonicDialog(
 }
 
 /**
- * U6 FT-3 (SECURITY P1): шлюз перед показом backup-фразы при включённом
- * app-lock. Реюзает подход `LockGateScreen` (suspend [AppLockVault.verify]
- * с встроенным throttle + опциональный [BiometricPrompt]), но БЕЗ
- * «Забыли PIN?»/disable-эскейпа: единственные выходы наружу — успешный
- * `verify()` ИЛИ успешная биометрия. Отмена просто закрывает диалог
- * (фраза не показывается). [verify] — suspend, кнопка заблокирована
- * во время in-flight (не плодим параллельные попытки).
+ * U6 FT-3 (SECURITY P1): the gate before showing the backup phrase when app lock
+ * is enabled. It reuses the `LockGateScreen` approach (suspend [AppLockVault.verify]
+ * with the built-in throttle + an optional [BiometricPrompt]), but WITHOUT a
+ * "Forgot PIN?"/disable escape: the only ways out are a successful
+ * `verify()` OR successful biometrics. Cancel simply closes the dialog
+ * (the phrase is not shown). [verify] is suspend; the button is locked
+ * while in flight (no parallel attempts).
  */
 @Composable
 private fun BackupGateDialog(

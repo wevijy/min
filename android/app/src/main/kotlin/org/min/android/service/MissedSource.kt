@@ -5,7 +5,7 @@ import org.min.android.ui.chats.FeedItem
 import uniffi.min_ffi.NodeEvent
 
 /**
- * TASK-182 п. 13: which inbound event raises a missed notification and
+ * TASK-182 item 13: which inbound event raises a missed notification and
  * under which [MissedTracker] key. A direct message keys by the sender's
  * dest-hash (as before); a group message and a channel post key by the
  * chat (`FeedItem.groupKey` / `FeedItem.channelKey`), so the notification

@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** In-memory [ContactPrefs] для plain-JVM теста (в app — SharedPreferences). */
+/** In-memory [ContactPrefs] for the plain-JVM test (in the app: SharedPreferences). */
 private class FakePinPrefs : ContactPrefs {
     val map = HashMap<String, String>()
     override fun getString(key: String): String? = map[key]
@@ -20,8 +20,8 @@ private class FakePinPrefs : ContactPrefs {
 }
 
 /**
- * Единица 11: закрепление чатов. Хранилище — device-local sealed prefs,
- * тот же шов [ContactPrefs], что у адресной книги.
+ * Unit 11: chat pinning. Storage is device-local sealed prefs,
+ * the same seam [ContactPrefs] as the address book.
  */
 class ChatPinStoreTest {
 
@@ -43,7 +43,7 @@ class ChatPinStoreTest {
 
     @Test
     fun pin_survives_a_new_store_over_the_same_prefs() {
-        // Рестарт процесса: prefs те же, объект store — другой.
+        // Process restart: the prefs are the same, the store object is a new one.
         val prefs = FakePinPrefs()
         ChatPinStore(prefs).setPinned("g:beef", true)
         assertTrue(ChatPinStore(prefs).isPinned("g:beef"))
@@ -60,8 +60,8 @@ class ChatPinStoreTest {
 
     @Test
     fun unpinning_the_last_one_removes_the_key_entirely() {
-        // Пустая строка в prefs хранила бы факт «пользователь трогал
-        // закрепление» — при снятом закреплении хранить нечего.
+        // An empty string in prefs would record the fact that the user touched
+        // pinning; when a pin is removed there is nothing to store.
         val prefs = FakePinPrefs()
         val store = ChatPinStore(prefs)
         store.setPinned("d:aabb", true)

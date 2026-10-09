@@ -40,11 +40,11 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * Диалог старта нового 1-on-1 чата по LXMF destination-hash контакта.
+ * Dialog to start a new 1-on-1 chat by the contact's LXMF destination hash.
  *
- * Hash нормализуется «на лету» ([ContactHash]): принимает grouped-формат
- * из `IdentityScreen`, `0x`-префикс, whitespace. Кнопка активна только при
- * валидном адресе. Имя опционально — пустое подставит fallback вызывающий.
+ * The hash is normalised on the fly ([ContactHash]): it accepts the grouped form
+ * from `IdentityScreen`, a `0x` prefix, whitespace. The button is active only with a
+ * valid address. The name is optional — an empty one is filled by the caller's fallback.
  */
 @Composable
 fun NewChatDialog(
@@ -54,23 +54,23 @@ fun NewChatDialog(
 ) {
     var hashInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
-    // MSGR-VERIFY: hash, пришедший из QR-скана (личная встреча = trusted
-    // out-of-band). Ручной ввод НЕ trusted. Правка поля после скана рвёт
-    // равенство → авто-verify не сработает.
+    // MSGR-VERIFY: a hash that came from a QR scan (an in-person meeting = trusted
+    // out-of-band). Manual input is NOT trusted. Editing the field after a scan breaks
+    // equality → auto-verify will not fire.
     var scannedHash by remember { mutableStateOf<String?>(null) }
-    // `GROUP-FABRICATED-IN-OWNERS-NAME`: приглашение старого формата (без
-    // `key`) больше не разбирается. Без этого флага оно доехало бы до общей
-    // ветки «сырой текст в поле» и человек прочёл бы `newchat_invalid` —
-    // то есть про адрес, а не про то, что случилось.
+    // `GROUP-FABRICATED-IN-OWNERS-NAME`: an invite of the old format (without
+    // `key`) is no longer parsed. Without this flag it would reach the common
+    // "raw text in the field" branch and the person would read `newchat_invalid` —
+    // i.e. about the address, not about what happened.
     var staleInvite by remember { mutableStateOf(false) }
     val normalized = ContactHash.normalize(hashInput)
     val showInvalid = hashInput.isNotBlank() && normalized == null && !staleInvite
     val scanPrompt = stringResource(R.string.newchat_scan_prompt)
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val scanned = result.contents ?: return@rememberLauncherForActivityResult
-        // F10 S4b: invite-QR имеет приоритет — если scanner отсканировал
-        // приглашение в группу (а не контакт), пробрасываем в host без подмены
-        // hashInput (новый чат ≠ accept-invite-в-группу). Host закрывает диалог.
+        // F10 S4b: an invite QR takes priority — if the scanner read an invite to a group
+        // (not a contact), pass it to the host without substituting
+        // hashInput (a new chat ≠ accept-invite-to-group). The host closes the dialog.
         val invite = InviteUri.parse(scanned)
         if (invite != null) {
             staleInvite = false
@@ -78,8 +78,8 @@ fun NewChatDialog(
             return@rememberLauncherForActivityResult
         }
         if (InviteUri.looksLikeInvite(scanned)) {
-            // Это приглашение, но не того формата: разбирать его нечем, а
-            // угадывать ключ подписи нельзя — ради этой сверки поле и заведено.
+            // This is an invite, but of the wrong format: there is nothing to parse it with,
+            // and the signing key must not be guessed — this check is why the field exists.
             staleInvite = true
             hashInput = ""
             return@rememberLauncherForActivityResult
@@ -88,13 +88,13 @@ fun NewChatDialog(
         val parsed = ContactUri.parse(scanned)
         if (parsed != null) {
             hashInput = parsed.hash
-            scannedHash = parsed.hash // QR-скан = trusted источник
-            // Пустое/отсутствующее name в QR НЕ затирает уже введённое
-            // пользователем имя (ContactUri.parse → "" при name=/без name).
+            scannedHash = parsed.hash // QR scan = trusted source
+            // An empty/absent name in the QR does NOT overwrite the name the user
+            // already typed (ContactUri.parse → "" for name= or no name).
             if (parsed.name.isNotEmpty()) nameInput = parsed.name
         } else {
-            // Не контакт-QR → сырой текст в поле: сработает existing
-            // showInvalid-путь (newchat_invalid), без нового toast/строки.
+            // Not a contact QR → raw text into the field: the existing
+            // showInvalid path fires (newchat_invalid), with no new toast/string.
             hashInput = scanned
         }
     }
@@ -120,9 +120,9 @@ fun NewChatDialog(
                 OutlinedTextField(
                     value = hashInput,
                     onValueChange = { typed ->
-                        // UX-D: вставка `min://contact?...` URI извлекает hash
-                        // как скан, НО не делает verified (paste = ручной ввод,
-                        // не trusted out-of-band — MSGR-VERIFY).
+                        // UX-D: pasting a `min://contact?...` URI extracts the hash
+                        // like a scan, BUT does not make it verified (paste = manual input,
+                        // not trusted out-of-band — MSGR-VERIFY).
                         val parsed = ContactUri.parse(typed)
                         if (parsed != null) {
                             hashInput = parsed.hash
@@ -145,9 +145,9 @@ fun NewChatDialog(
                                 ScanOptions()
                                     .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                                     .setBeepEnabled(false)
-                                    // FT-2: портретный capture + lock — иначе
-                                    // дефолтная CaptureActivity переворачивает
-                                    // экран в landscape (даже без автоповорота).
+                                    // FT-2: portrait capture + lock — otherwise the
+                                    // default CaptureActivity flips the screen to landscape
+                                    // (even without autorotate).
                                     .setCaptureActivity(PortraitCaptureActivity::class.java)
                                     .setOrientationLocked(true)
                                     .setPrompt(scanPrompt),
@@ -190,8 +190,8 @@ fun NewChatDialog(
                     text = stringResource(R.string.newchat_start),
                     onClick = {
                         normalized?.let {
-                            // verified только если подтверждаемый hash в
-                            // точности равен сканированному (не правлен).
+                            // verified only if the confirmed hash is exactly
+                            // equal to the scanned one (not edited).
                             onConfirm(it, nameInput.trim(), scannedHash == it)
                         }
                     },

@@ -6,14 +6,14 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * NEW-CHAT-1: нормализатор LXMF destination-hash, вводимого пользователем
- * при старте нового чата. Чистая логика — plain JVM, без Android.
+ * NEW-CHAT-1: a normalizer of the LXMF destination hash entered by the user
+ * when starting a new chat. Pure logic — plain JVM, no Android.
  *
- * WIDTH-DRIFT S2: ожидаемая ширина берётся из [AddressWidth] через [addrHex],
- * а НЕ литералом — 32-символьные литералы держали этот гейт зелёным всю ту
- * неделю, что `normalize` возвращал `null` на любом настоящем адресе.
- * IdentityScreen показывает hash сгруппированным по 4 с пробелами
- * (`chunked(4).joinToString(" ")`) — копипаст ОБЯЗАН проходить.
+ * WIDTH-DRIFT S2: the expected width is taken from [AddressWidth] via [addrHex],
+ * and NOT as a literal — 32-character literals kept this gate green all the
+ * week that `normalize` returned `null` for any real address.
+ * IdentityScreen shows the hash grouped by 4 with spaces
+ * (`chunked(4).joinToString(" ")`) — a copy-paste MUST pass.
  */
 class ContactHashTest {
 
@@ -31,7 +31,7 @@ class ContactHashTest {
 
     @Test
     fun grouped_with_spaces_is_stripped() {
-        // Ровно формат IdentityScreen: chunked(4).joinToString(" ").
+        // Exactly the IdentityScreen format: chunked(4).joinToString(" ").
         assertEquals(addrHex(), ContactHash.normalize(addrHexGrouped()))
     }
 
@@ -59,7 +59,7 @@ class ContactHashTest {
 
     @Test
     fun non_hex_is_null() {
-        // Длина верная, символы — нет.
+        // The length is right, the characters are not.
         assertNull(ContactHash.normalize("zz" + addrHex().drop(2)))
     }
 

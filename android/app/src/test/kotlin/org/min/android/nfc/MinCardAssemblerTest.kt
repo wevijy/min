@@ -10,9 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * ONBOARD-1-NFC: сборка визитки из чанков. Второй слой, проверяемый без
- * железа: здесь моделируются ровно те исходы, которые NFC даёт постоянно —
- * обрыв поля посередине, повтор чанка после ретрая, приход не по порядку.
+ * ONBOARD-1-NFC: assembling a card from chunks. A second layer, checkable without
+ * hardware: here exactly those outcomes are modelled that NFC gives all the time —
+ * a field cut off in the middle, a chunk repeated after a retry, arrival out of order.
  */
 class MinCardAssemblerTest {
 
@@ -26,7 +26,7 @@ class MinCardAssemblerTest {
     private fun assembler(size: Int): MinCardAssembler =
         MinCardAssembler.fromSelectResponse(MinCardApdu.header(size))!!
 
-    /** Полный обмен так, как его гоняет reader mode. */
+    /** A full exchange, as the reader mode runs it. */
     private fun exchange(card: ByteArray, order: List<Int>): MinCardAssembler {
         val asm = assembler(card.size)
         for (i in order) {
@@ -53,9 +53,10 @@ class MinCardAssemblerTest {
 
     @Test
     fun `a repeated chunk after a retry is not counted twice`() {
-        // Поле оборвалось, ридер перечитал уже принятые чанки. Если считать
-        // повтор вторым, сборка «завершится» с дырой — то есть визитка уедет
-        // в разбор с нулями внутри и умрёт как «плохая подпись».
+        // The field was cut off, the reader re-read the already accepted chunks. If we counted
+        // the repeat as a second one, the assembly would "complete" with a hole — i.e. the card
+        // would go
+        // into parsing with zeros inside and die as a "bad signature".
         val card = payload(CARD_FIXED_LEN)
         val asm = exchange(card, listOf(0, 1, 2, 0, 1, 2))
         assertEquals(3, asm.receivedCount)
@@ -85,9 +86,9 @@ class MinCardAssemblerTest {
 
     @Test
     fun `a short chunk in the middle is refused`() {
-        // Молча принять короткий чанк = оставить в буфере нули. Нули —
-        // валидные байты, и дефект вышел бы наружу как «визитка не прошла
-        // проверку», а не как «недокачали».
+        // Silently accepting a short chunk = leaving zeros in the buffer. Zeros are
+        // valid bytes, and the defect would surface as "the card failed
+        // verification", not as "it was under-fetched".
         val card = payload(CARD_FIXED_LEN)
         val asm = assembler(card.size)
         assertFalse(asm.accept(0, MinCardApdu.chunkOf(card, 0)!!.copyOfRange(0, 100)))
@@ -104,8 +105,8 @@ class MinCardAssemblerTest {
 
     @Test
     fun `a full sized last chunk is refused when the tail is short`() {
-        // Обратная сторона той же проверки: последний чанк короче, и полный
-        // на его месте вылез бы за буфер.
+        // The other side of the same check: the last chunk is shorter, and a full
+        // one in its place would overflow the buffer.
         val card = payload(CARD_FIXED_LEN)
         val asm = assembler(card.size)
         val last = asm.chunkCount - 1

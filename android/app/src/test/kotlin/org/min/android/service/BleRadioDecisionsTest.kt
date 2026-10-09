@@ -12,17 +12,17 @@ import org.min.android.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
 
 /**
- * Красно-зелёные руки на решения BLE-радио, вынесенные из
- * Android-колбэков ради теста (`attReadSlice` — тот же приём).
+ * Red-green hands for the BLE radio decisions, extracted from the
+ * Android callbacks for the sake of testing (`attReadSlice` — the same technique).
  *
- * Каждая рука названа строкой бэклога, которую она сторожит, и каждая
- * проверена контрфактом: тело вынесенной функции временно возвращалось к
- * до-фиксовому предикату, рука краснела, фикс возвращался — зеленела. Что
- * именно подменялось, сказано в докблоке руки.
+ * Each hand is named after the backlog line it guards, and each one is
+ * checked by a counterfactual: the extracted body was temporarily reverted to the
+ * pre-fix predicate, the hand went red, the fix restored, and it went green. What was
+ * was substituted is stated in the hand's doc block.
  *
- * Всё здесь — чистый JVM: FSM [BleChallengeStateMachine] Android-стэка не
- * тянет, карты подставляются `ConcurrentHashMap`, устройство — строкой
- * (функции обобщены по его типу именно за этим).
+ * Everything here is plain JVM: [BleChallengeStateMachine] pulls in no Android stack,
+ * the maps are stand-ins with `ConcurrentHashMap`, and the device is a string
+ * (the functions are generic over its type for exactly this reason).
  */
 class BleRadioDecisionsTest {
 
@@ -31,7 +31,7 @@ class BleRadioDecisionsTest {
     private val peerId = ByteArray(AddressWidth.BYTES) { 0x11.toByte() }
     private val peerHex = peerId.bleIdHex()
 
-    /** FSM с детерминированными ключами; чужие подписи считаются верными. */
+    /** FSM with deterministic keys; foreign signatures are considered valid. */
     private fun fsm(): BleChallengeStateMachine =
         BleChallengeStateMachine(
             ephemeralSign = { _ ->
@@ -46,10 +46,10 @@ class BleRadioDecisionsTest {
         )
 
     /**
-     * Доводит peripheral-плечо FSM до `Authed` по этому адресу — оба раунда
-     * `SEC-BLE-SYMMETRIC-AUTH`: challenge/response (доказываем СЕБЯ) и
-     * peer-proof (central доказывает СЕБЯ нам). `fsm()` принимает любую
-     * подпись/биндинг, поэтому proof здесь — любые 128 байт нужной длины.
+     * Brings the peripheral arm of the FSM to `Authed` at this address — both rounds of
+     * `SEC-BLE-SYMMETRIC-AUTH`: challenge/response (we prove OURSELVES) and
+     * peer-proof (the central proves ITSELF to us). `fsm()` accepts any
+     * signature/binding, so the proof here is any 128 bytes of the required length.
      */
     private fun authPeripheral(auth: BleChallengeStateMachine, address: String, id: ByteArray) {
         auth.peripheralOnIdWrite(address, id)
@@ -76,7 +76,7 @@ class BleRadioDecisionsTest {
         assertTrue("предусловие руки: peripheral дошёл до Authed", auth.peripheralIsAuthed(address))
     }
 
-    /** Доводит central-плечо FSM до `Authed` по этому адресу. */
+    /** Brings the central arm of the FSM to `Authed` at this address. */
     private fun authCentral(auth: BleChallengeStateMachine, address: String, idHex: String) {
         auth.centralOnIdentityClaimed(address, idHex)
         val response = ByteArray(BleChallengeStateMachine.COMBINED_RESPONSE_LEN) { 0x88.toByte() }
@@ -91,14 +91,14 @@ class BleRadioDecisionsTest {
     // ---- BLE-EGRESS-NO-AUTH-GATE ----
 
     /**
-     * Контрфакт: тело [egressToSubscribedCentralAllowed] возвращалось к
-     * до-фиксовому `subscribed` — рука краснела ровно на первом ассерте
-     * (подписан, не аутентифицирован ⇒ раньше слали).
+     * Counterfactual: the body of [egressToSubscribedCentralAllowed] was returned to the
+     * pre-fix `subscribed` — the hand went red exactly on the first assertion
+     * (subscribed, not authenticated ⇒ it was sent earlier).
      */
     @Test
     fun cccd_subscription_alone_does_not_open_egress_to_a_central() {
         val auth = fsm()
-        // Сосед подписался на TX и назвал id — но челленджа ещё не было.
+        // The neighbour subscribed to TX and named its id — but there was no challenge yet.
         auth.peripheralOnIdWrite(addr, peerId)
         assertFalse(
             "подписка без auth не должна открывать отдачу",
@@ -118,9 +118,9 @@ class BleRadioDecisionsTest {
     }
 
     /**
-     * Контрфакт: тело [egressToLinkedPeripheralAllowed] возвращалось к
-     * до-фиксовому `true` (помпа central-плеча не спрашивала ничего) — рука
-     * краснела на первом ассерте.
+     * Counterfactual: the body of [egressToLinkedPeripheralAllowed] was returned to the
+     * pre-fix `true` (the central arm's pump asked nothing) — the hand
+     * went red on the first assertion.
      */
     @Test
     fun a_dialed_link_does_not_open_egress_before_the_peer_proved_its_key() {
@@ -142,8 +142,8 @@ class BleRadioDecisionsTest {
     // ---- BLE-UNBOUNDED-CONCURRENT-DIAL ----
 
     /**
-     * Контрфакт: тело [shouldDialPeer] возвращалось к до-фиксовому
-     * `!alreadyConnected` (потолка не было) — рука краснела на ассерте про
+     * Counterfactual: the body of [shouldDialPeer] was returned to the pre-fix
+     * `!alreadyConnected` (there was no cap) — the hand went red on the assertion about
      * `activeLinks == maxLinks`.
      */
     @Test
@@ -164,7 +164,7 @@ class BleRadioDecisionsTest {
         )
     }
 
-    /** Потолок из прода — не литерал теста: значение берётся из кода. */
+    /** The production cap — not a test literal: the value is taken from the code. */
     @Test
     fun the_shipped_cap_is_positive_and_bounded() {
         assertTrue(BleRadioManager.MAX_CENTRAL_LINKS in 1..7)
@@ -173,9 +173,9 @@ class BleRadioDecisionsTest {
     // ---- BLE-PREPARED-WRITE-UNHANDLED ----
 
     /**
-     * Контрфакт: [preparedWriteDisposition] возвращала `PROCESS` на любой
-     * вход (до-фиксовое поведение — prepared-фрагмент исполнялся немедленно
-     * как обычная запись) — рука краснела на первом ассерте.
+     * Counterfactual: [preparedWriteDisposition] returned `PROCESS` for any input
+     * (the pre-fix behaviour — the prepared fragment executed immediately as an
+     * ordinary write) — the hand went red on the first assertion.
      */
     @Test
     fun a_prepared_write_fragment_never_reaches_the_protocol() {
@@ -192,10 +192,10 @@ class BleRadioDecisionsTest {
     // ---- BLE-IDENTITY-CHAR-MTU ----
 
     /**
-     * Контрфакт: тело [mtuFailureDisposition] возвращало `PROCEED`
-     * безусловно (до-фиксовое поведение — `onMtuChanged` падал в
-     * `discoverServices()` независимо от исхода) — рука краснела на первом
-     * ассерте.
+     * Counterfactual: the body of [mtuFailureDisposition] returned `PROCEED`
+     * unconditionally (the pre-fix behaviour — `onMtuChanged` fell into
+     * `discoverServices()` regardless of the outcome) — the hand went red on the first
+     * assertion.
      */
     @Test
     fun a_doomed_mtu_after_failed_negotiation_disconnects_instead_of_probing() {
@@ -211,7 +211,7 @@ class BleRadioDecisionsTest {
         )
     }
 
-    /** Граница: `maxReadPayload(mtu) == idLen` — ровно влезает, ещё не DISCONNECT. */
+    /** Boundary: `maxReadPayload(mtu) == idLen` — it fits exactly, and still not DISCONNECT. */
     @Test
     fun mtu_failure_disposition_flips_exactly_where_the_payload_stops_fitting() {
         assertEquals(
@@ -226,7 +226,7 @@ class BleRadioDecisionsTest {
         )
     }
 
-    /** Сегодняшние прод-константы реально доходят до DISCONNECT, не гипотетический вход. */
+    /** Today's production constants really reach DISCONNECT, not a hypothetical input. */
     @Test
     fun the_shipped_default_mtu_is_doomed_for_the_shipped_address_width() {
         assertEquals(
@@ -262,14 +262,14 @@ class BleRadioDecisionsTest {
     )
 
     /**
-     * Контрфакт: условие уведомления возвращалось к до-фиксовому
-     * `peer != null` — рука краснела на ассерте про `null`.
+     * Counterfactual: the notification condition was returned to the pre-fix
+     * `peer != null` — the hand went red on the assertion about `null`.
      */
     @Test
     fun an_unauthenticated_peer_cannot_announce_a_disconnect_for_the_id_it_claimed() {
         val auth = fsm()
         val maps = ServerMaps()
-        // Сосед прислал только 24-байтовый id-write — челленджа не было.
+        // The neighbour sent only a 24-byte id-write — there was no challenge.
         auth.peripheralOnIdWrite(addr, peerId)
         maps.peerByAddr[addr] = peerId
         maps.subscribed[addr] = true
@@ -287,9 +287,9 @@ class BleRadioDecisionsTest {
     }
 
     /**
-     * Контрфакт: `serverDeviceById.remove(key, value)` возвращался к
-     * одноаргументному `remove(key)` — рука краснела на ассерте про
-     * уцелевшую запись настоящего пира.
+     * Counterfactual: `serverDeviceById.remove(key, value)` was returned to the
+     * single-argument `remove(key)` — the hand went red on the assertion about
+     * the surviving entry of the real peer.
      */
     @Test
     fun a_disconnect_evicts_only_its_own_routing_entry() {
@@ -297,7 +297,7 @@ class BleRadioDecisionsTest {
         val maps = ServerMaps()
         authPeripheral(auth, addr, peerId)
         maps.peerByAddr[addr] = peerId
-        // Настоящий пир с тем же id живёт на другом соединении.
+        // The real peer with the same id lives on another connection.
         maps.deviceById[peerHex] = "device-of-the-real-peer"
 
         val notify = serverCleanup(auth, maps, addr, "device-of-the-impostor")
@@ -309,7 +309,7 @@ class BleRadioDecisionsTest {
             maps.deviceById[peerHex],
         )
 
-        // А своя пара уходит.
+        // And its own pair goes away.
         val own = ServerMaps()
         val ownAuth = fsm()
         authPeripheral(ownAuth, addr, peerId)
@@ -320,15 +320,15 @@ class BleRadioDecisionsTest {
     }
 
     /**
-     * Контрфакт: строка `serverMtu.remove(deviceAddr)` убиралась из
-     * [serverDisconnectCleanup] (до-фиксовое состояние — `remove` не было ни
-     * на одном пути) — рука краснела на ассерте про пустую карту.
+     * Counterfactual: the line `serverMtu.remove(deviceAddr)` was removed from
+     * [serverDisconnectCleanup] (the pre-fix state — `remove` was on no path) — the hand
+     * went red on the assertion about the empty map.
      */
     @Test
     fun server_mtu_map_does_not_grow_with_rotating_addresses() {
         val auth = fsm()
         val maps = ServerMaps()
-        // Тот же телефон под тремя RPA подряд.
+        // The same phone under three RPAs in a row.
         listOf("11:11:11:11:11:11", "22:22:22:22:22:22", "33:33:33:33:33:33").forEach { rpa ->
             auth.peripheralOnIdWrite(rpa, peerId)
             maps.peerByAddr[rpa] = peerId
@@ -344,9 +344,9 @@ class BleRadioDecisionsTest {
     }
 
     /**
-     * Central-плечо той же карты. Контрфакт: строка
-     * `pendingMtu.remove(deviceAddr)` убиралась из
-     * [centralDisconnectCleanup] — рука краснела на ассерте про пустую карту.
+     * The central arm of the same map. Counterfactual: the line
+     * `pendingMtu.remove(deviceAddr)` was removed from
+     * [centralDisconnectCleanup] — the hand went red on the assertion about the empty map.
      */
     @Test
     fun pending_mtu_map_does_not_grow_with_rotating_addresses() {
@@ -371,8 +371,8 @@ class BleRadioDecisionsTest {
     }
 
     /**
-     * Central-плечо `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION`: карта
-     * соединений теряет запись только вместе со своим `gatt`.
+     * The central arm of `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION`: the connection map
+     * loses an entry only together with its `gatt`.
      */
     @Test
     fun central_disconnect_evicts_only_its_own_gatt() {

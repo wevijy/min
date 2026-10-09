@@ -13,38 +13,38 @@ import org.junit.Test
 import org.min.android.MainSourceTree
 
 /**
- * `NFC-CARD-ARMED-SURVIVES-BACKGROUNDING-AND-APPLOCK` — уход процесса в фон
- * снимает режим «отдавать визитку».
+ * `NFC-CARD-ARMED-SURVIVES-BACKGROUNDING-AND-APPLOCK` — the process going to background
+ * clears the "hand out the card" mode.
  *
- * Замер, с которого строка заведена: [MinCardHolder] — process-global
- * `@Volatile`, `disarm` имел 2 сайта на всё дерево, и единственным жизненным
- * триггером был `DisposableEffect(Unit).onDispose` NFC-экрана, то есть
- * РАЗРУШЕНИЕ композиции, а не бэкграундинг. Наблюдатель
- * `ProcessLifecycleOwner` ON_STOP в `MinApp` в тот же момент звал
- * `AppContainer.lock()` и `lockNodeDekAsync()`, а `disarm()` — нет. Телефон
- * мог стоять под PIN-гейтом и одновременно отдавать визитку скрытому ридеру;
- * цена названа докблоком [MinCardHolder] — визитка связывает адрес с
- * ФИЗИЧЕСКИМ присутствием.
+ * The measurement this line was filed from: [MinCardHolder] is a process-global
+ * `@Volatile`, `disarm` had 2 sites across the whole tree, and the only lifecycle
+ * trigger was the `DisposableEffect(Unit).onDispose` of the NFC screen, that is,
+ * DESTRUCTION of the composition, not backgrounding. The `ProcessLifecycleOwner`
+ * observer's ON_STOP in `MinApp` at the same moment called
+ * `AppContainer.lock()` and `lockNodeDekAsync()`, but `disarm()` did not. The phone
+ * could stand behind the PIN gate while handing the card out to a hidden reader;
+ * the price is named in the [MinCardHolder] docblock — the card links the address to
+ * PHYSICAL presence.
  *
- * Правило формулируется через тот же момент, что гасит DEK: **каждый**
- * ON_STOP процесса обязан снять раздачу. Проверяется перечислением, а не по
- * одному починенному сайту.
+ * The rule is formulated through the same moment that wipes the DEK: **every**
+ * process ON_STOP must lift the handout. It is checked by enumeration, not by
+ * one fixed site.
  *
- * Чего тест НЕ утверждает: половину «`DisposableEffect(Unit)` не срабатывает
- * на бэкграундинге». Это семантика Compose, на устройстве она не снималась и
- * остаётся `UNCONFIRMED`; лечение от ответа не зависит — наблюдатель процесса
- * закрывает окно независимо от того, разрушалась композиция или нет.
+ * What the test does NOT claim: the half "`DisposableEffect(Unit)` does not fire
+ * on backgrounding". That is Compose semantics; it was not checked on a device and
+ * stays `UNCONFIRMED`; the fix does not depend on the answer — the process observer
+ * closes the window regardless of whether the composition was destroyed or not.
  */
 class CardArmLifecycleTest {
 
     @After
     fun clearHolder() {
-        // Держатель — process-global; тест обязан вернуть его в дефолт, иначе
-        // соседний тест в той же JVM увидит чужую взведённую визитку.
+        // The holder is process-global; the test must return it to the default, otherwise
+        // a neighbouring test in the same JVM would see someone else's armed card.
         MinCardHolder.disarm()
     }
 
-    // ── Рантайм: сам держатель ────────────────────────────────────────────
+    // ── Runtime: the holder itself ──────────────────────────────────────────
 
     @Test
     fun the_holder_starts_disarmed_and_disarm_actually_clears_the_card() {
@@ -57,24 +57,24 @@ class CardArmLifecycleTest {
         assertArrayEquals(card, MinCardHolder.armedCard())
 
         MinCardHolder.disarm()
-        // Справка об исполнении: путь «взвели → сняли» пройден целиком, а не
-        // «не упало» — оба состояния прочитаны прибором.
+        // Proof of execution: the path "armed → disarmed" was traversed in full, not
+        // "did not fail" — both states were read by the instrument.
         assertFalse("после disarm раздача обязана прекратиться", MinCardHolder.isArmed)
         assertNull("SELECT после disarm обязан получить отказ, а не байты", MinCardHolder.armedCard())
     }
 
-    // ── Исходный текст: кто и когда зовёт disarm ──────────────────────────
+    // ── Source text: who calls disarm and when ──────────────────────────
     //
-    // Прибор — [MainSourceTree]. Наблюдатель `ProcessLifecycleOwner` и
-    // `AndroidViewModel` в plain-JVM не поднять: ON_STOP файрит система, а
-    // Robolectric в модуле нет и заводить его ради одного правила незачем.
+    // The instrument is [MainSourceTree]. The `ProcessLifecycleOwner` observer and
+    // `AndroidViewModel` cannot be brought up in plain JVM: ON_STOP is fired by the system, and
+    // Robolectric is not in the module, and adding it for one rule is pointless.
 
     private val onStopHead = Regex("""\boverride\s+fun\s+onStop\s*\(\s*owner\s*:""")
     private val disarmCall = "MinCardHolder.disarm()"
 
     private data class Handler(val where: String, val body: String, val file: File)
 
-    /** Тело `override fun onStop(owner: …)`: блочное либо выражением. */
+    /** Body of `override fun onStop(owner: …)`: block or expression. */
     private fun handlers(): Pair<List<Handler>, Int> {
         val found = mutableListOf<Handler>()
         var unparsed = 0
@@ -113,7 +113,7 @@ class CardArmLifecycleTest {
         return found to unparsed
     }
 
-    /** Функции файла, чьё блочное тело снимает раздачу, — для однохоповой резолвии. */
+    /** Functions of the file whose block body clears the handout — for one-hop resolution. */
     private fun disarmingFunctions(mask: String): Set<String> {
         val names = mutableSetOf<String>()
         for (m in Regex("""\bfun\s+(\w+)\s*\(""").findAll(mask)) {
@@ -135,8 +135,8 @@ class CardArmLifecycleTest {
         val disarmSites = MainSourceTree.files().sumOf {
             MainSourceTree.countOf(MainSourceTree.masked(it.readText()), disarmCall)
         }
-        // Счётчик рассмотренного: и ноль обработчиков, и ноль сайтов `disarm`
-        // читаются как «шаблон не знает формы», а не как «нарушений нет».
+        // The count of the examined: both zero handlers and zero `disarm` sites
+        // read as "the template does not know the shape", not as "there are no violations".
         assertEquals("обработчики onStop с неразобранным телом", 0, unparsed)
         assertTrue("не найдено ни одного ON_STOP процесса — шаблон устарел", found.isNotEmpty())
         assertTrue("не найдено ни одного вызова $disarmCall — шаблон устарел", disarmSites > 0)
@@ -144,9 +144,10 @@ class CardArmLifecycleTest {
 
     @Test
     fun every_process_stop_handler_is_registered_on_the_process_lifecycle() {
-        // `onStop(owner:)` — сигнатура наблюдателя, а не Activity. Если такой
-        // наблюдатель вешается не на процесс, правило ниже сторожило бы не ту
-        // пару: он бы срабатывал в другой момент.
+        // `onStop(owner:)` is the signature of an observer, not an Activity. If such an
+        // observer is attached to something other than the process, the rule below would
+        // guard the wrong
+        // pair: it would fire at a different moment.
         val (found, _) = handlers()
         val offenders = found.filterNot {
             MainSourceTree.masked(it.file.readText())
@@ -178,21 +179,22 @@ class CardArmLifecycleTest {
         )
     }
 
-    // ── TASK-213: гонка «собрали визитку — уже в фоне» ────────────────────
+    // ── TASK-213: race "card assembled — already in background" ─────────────────────
     //
-    // `startShowing` собирал визитку на IO и взводил держатель по возврату.
-    // ON_STOP, пришедший во время сборки, снимал пустой держатель, после чего
-    // корутина взводила его уже в фоне — окно, которое правило выше не видит.
-    // Взведение теперь идёт через [MinCardHolder.armAfter]: проверка
-    // «процесс на переднем плане» и сам `arm` идут одним шагом на том же
-    // потоке, что доставляет ON_STOP.
+    // `startShowing` assembled the card on IO and armed the holder on return.
+    // An ON_STOP arriving during assembly cleared the empty holder, after which the coroutine
+    // armed it already in the background — a window the rule above does not see.
+    // Arming now goes through [MinCardHolder.armAfter]: the check "process in the foreground"
+    // and the `arm` itself go as one step on the same
+    // thread that delivers ON_STOP.
 
     @Test
     fun a_card_built_while_the_process_went_to_background_is_not_armed() = runTest {
         var foreground = true
         val armed = MinCardHolder.armAfter(
             build = {
-                // ON_STOP во время сборки: процесс ушёл в фон, наблюдатель снял держатель.
+                // ON_STOP during assembly: the process went to background, the observer
+                // cleared the holder.
                 foreground = false
                 MinCardHolder.disarm()
                 byteArrayOf(0x4D, 0x49, 0x4E, 0x01)
@@ -205,7 +207,7 @@ class CardArmLifecycleTest {
 
     @Test
     fun a_card_built_in_the_foreground_is_armed() = runTest {
-        // Контрольная рука: без ухода в фон тот же путь взводит держатель.
+        // Control arm: without going to background, the same path arms the holder.
         val card = byteArrayOf(0x4D, 0x49, 0x4E, 0x02)
         assertTrue(MinCardHolder.armAfter(build = { card }, inForeground = { true }))
         assertArrayEquals(card, MinCardHolder.armedCard())
@@ -219,7 +221,7 @@ class CardArmLifecycleTest {
 
     @Test
     fun nothing_outside_the_holder_arms_it_directly() {
-        // Прямой `arm(` в обход [MinCardHolder.armAfter] возвращает гонку.
+        // A direct `arm(` bypassing [MinCardHolder.armAfter] brings the race back.
         val direct = Regex("""\bMinCardHolder\.arm\s*\(""")
         var files = 0
         val offenders = mutableListOf<String>()

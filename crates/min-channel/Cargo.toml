@@ -10,18 +10,18 @@ authors.workspace = true
 [dependencies]
 min-packet = { path = "../min-packet" }
 thiserror = { workspace = true }
-# bzip2 → backend `libbz2-rs-sys` (PURE-RUST порт libbz2, НЕ
-# C `bzip2-sys`; verified `cargo tree`). Таргетит bit-parity с C
-# libbz2; байт-идентичность с python-rns `bz2.compress` level-9
-# ЭМПИРИЧЕСКИ доказана golden-red-line (`buffer_compat.rs`).
-# Pure-Rust ⇒ ноль C-toolchain/NDK (важно для Android cross-compile).
-# User-решение 2026-05-17: оставить pure-Rust.
+# bzip2 → backend `libbz2-rs-sys` (a PURE-RUST port of libbz2, NOT
+# C `bzip2-sys`; verified with `cargo tree`). It targets bit-parity with C
+# libbz2; byte identity with python-rns `bz2.compress` level 9
+# is EMPIRICALLY proven by a golden red-line (`buffer_compat.rs`).
+# Pure Rust ⇒ zero C toolchain/NDK (important for the Android cross-compile).
+# Decision 2026-05-17: keep pure Rust.
 #
-# ВЕРСИЯ ЗАПИНЕНА ТОЧНО (`=`), прецедент `uniffi = "=0.32.2"`:
-# байт-идентичность здесь — СВОЙСТВО КОНКРЕТНОЙ СБОРКИ компрессора, а не
-# контракт его semver'а. При caret-требовании гарантию держал бы только
-# `Cargo.lock`, и первый же `cargo update` мог тихо увести выход
-# компрессии, не сломав ни одного типа. [RNS-C2-S4a]
+# THE VERSION IS PINNED EXACTLY (`=`), precedent `uniffi = "=0.32.2"`:
+# byte identity here is a PROPERTY OF A SPECIFIC BUILD of the compressor, not
+# a contract of its semver. With a caret requirement the guarantee would be held only by
+# `Cargo.lock`, and the very first `cargo update` could silently shift the compression
+# output without breaking a single type. [RNS-C2-S4a]
 bzip2 = "=0.6.1"
 
 [dev-dependencies]

@@ -2,34 +2,34 @@
 package org.min.android
 
 /**
- * GROUP-FS F11-S4a: pure (side-effects ограничены [GroupStore] + queue mutation)
- * редьюсер MLS-event'ов в [GroupStore]. Вынесен из `NodeViewModel.reduce` для
- * unit-тестируемости без AndroidViewModel-фреймворка. Никакого Compose/StateFlow.
+ * GROUP-FS F11-S4a: a pure reducer (side effects limited to [GroupStore] + queue mutation)
+ * of MLS events into [GroupStore]. Extracted from `NodeViewModel.reduce` for
+ * unit testability without the AndroidViewModel framework. No Compose or StateFlow.
  *
- * **Дискриминатор owner-vs-welcomed (advisor 2026-05-27):** `members.len()==1`
- * И единственный член = мы → owner path; иначе → welcomed (Welcome'нули нас в
- * существующую группу). Источник истины: `min-node::events.rs:206-209` — owner
- * после `create_group` эмит `members=[me]` (без приглашённых).
+ * **Discriminator owner-vs-welcomed (advisor 2026-05-27):** `members.len()==1`
+ * AND the only member is us → owner path; otherwise → welcomed (a Welcome put us into an
+ * existing group). Source of truth: `min-node::events.rs:206-209` — the owner
+ * after `create_group` emits `members=[me]` (no invitees).
  *
- * **Invariant:** `me` НИКОГДА не попадает в `GroupStore.knownMembers` (там
- * только другие). Hard-fail `require` ловит баги один раз; silent ignore
- * скрывал бы их.
+ * **Invariant:** `me` NEVER gets into `GroupStore.knownMembers` (there are only
+ * others there). A hard-fail `require` catches the bugs once; a silent ignore would
+ * hide them.
  */
 object GroupReducer {
 
     /**
      * `NodeEvent::GroupCreated` reducer. Side-effects:
-     * - **Owner path** (`others.isEmpty()`): pop первое имя из [pendingNames]
-     *   (если есть) → `setName`; `setRole(Owner)`. Если очередь пуста (race /
-     *   рестарт), имя не задаётся — UI покажет `Group <prefix>`.
-     * - **Welcomed path:** `setRole(Member)`; добавить `others` в
+     * - **Owner path** (`others.isEmpty()`): pop the first name from [pendingNames]
+     *   (if any) → `setName`; `setRole(Owner)`. If the queue is empty (race /
+     *   restart), the name is not set — the UI shows `Group <prefix>`.
+     * - **Welcomed path:** `setRole(Member)`; add `others` to
      *   knownMembers.
      *
-     * F11-S2: `previousMembership` — sticky F9-флаг из Rust. Возвращает
-     * `true` ⇔ событие = rejoin (welcomed-path && previousMembership=true).
-     * Caller (ViewModel) на `true` пишет welcome-arrival timestamp в
-     * `groupRejoinAt[gid]` для banner-разделителя. Owner-path всегда
-     * возвращает `false` (создание свежей группы — не rejoin).
+     * F11-S2: `previousMembership` — the sticky F9 flag from Rust. Returns
+     * `true` ⇔ the event is a rejoin (welcomed path && previousMembership=true).
+     * The caller (ViewModel) on `true` writes the welcome-arrival timestamp into
+     * `groupRejoinAt[gid]` for the banner divider. The owner path always
+     * returns `false` (creating a fresh group is not a rejoin).
      */
     fun onGroupCreated(
         store: GroupStore,
@@ -56,9 +56,9 @@ object GroupReducer {
     }
 
     /**
-     * `NodeEvent::GroupMemberAdded` reducer (owner-side эмит после успешного
-     * `add_member`+fan-out, или receiver-side через `GroupCommitApplied`).
-     * Self-фильтр enforce: hard-fail (см. invariant в doc-комменте).
+     * `NodeEvent::GroupMemberAdded` reducer (owner-side emit after a successful
+     * `add_member` + fan-out, or receiver-side via `GroupCommitApplied`).
+     * Self-filter is enforced: hard-fail (see the invariant in the doc comment).
      */
     fun onGroupMemberAdded(
         store: GroupStore,
@@ -75,10 +75,11 @@ object GroupReducer {
     }
 
     /**
-     * `NodeEvent::GroupMemberInviteFailed` (pending-invite TTL=1h истёк).
-     * Side-effect: НЕ трогает store — failed-invitee ещё не был в knownMembers
-     * (kp_resp не пришёл). Возвращает `member_source_hash`, чтобы caller
-     * добавил его в `state.groupMemberInviteFailed` (UI per-friend chip).
+     * `NodeEvent::GroupMemberInviteFailed` (the pending invite TTL=1h expired).
+     * Side effect: it does NOT touch the store — the failed invitee has not yet been in
+     * knownMembers
+     * (kp_resp did not arrive). Returns `member_source_hash`, so the caller
+     * adds it to `state.groupMemberInviteFailed` (UI per-friend chip).
      */
     fun onGroupMemberInviteFailed(
         groupIdHex: String,
@@ -86,13 +87,13 @@ object GroupReducer {
     ): Pair<String, String> = groupIdHex.lowercase() to memberSourceHashHex.lowercase()
 
     /**
-     * `NodeEvent::GroupMemberRemoved` (F8 S1) — owner-side эмит после
-     * `remove_member` + Commit fan-out. Сторонние члены (welcomed) получают
-     * это через `GroupCommitApplied` (epoch advanced) и diff — но в F8 S1
-     * receiver-side событие НЕ эмитится: текущий редьюсер обрабатывает
-     * только owner self-эмит. Side-effect: `removeKnownMember(member)`.
-     * Hard-fail self-protection: я не могу быть в knownMembers, и UI
-     * gate'у нельзя удалить себя через эту арку (для self → LeaveGroup).
+     * `NodeEvent::GroupMemberRemoved` (F8 S1) — owner-side emit after
+     * `remove_member` + Commit fan-out. Third-party members (welcomed) get
+     * this via `GroupCommitApplied` (epoch advanced) and a diff — but in F8 S1
+     * a receiver-side event is NOT emitted: the current reducer handles only the
+     * owner self-emit. Side effect: `removeKnownMember(member)`.
+     * Hard-fail self-protection: self cannot be in knownMembers, and the UI gate
+     * must not let one remove oneself through this arc (for self → LeaveGroup).
      */
     fun onGroupMemberRemoved(
         store: GroupStore,
@@ -110,8 +111,8 @@ object GroupReducer {
 
     /**
      * `NodeEvent::GroupLeft` (F8 S2) — self leaving. Side-effect:
-     * `store.forget(gid)`. Дальнейшая чистка (state.groups/groupMessages) —
-     * на caller'е (он также triggers nav-back).
+     * `store.forget(gid)`. Further cleanup (state.groups / groupMessages) is
+     * up to the caller (it also triggers nav-back).
      */
     fun onGroupLeft(store: GroupStore, groupIdHex: String) {
         store.forget(groupIdHex.lowercase())

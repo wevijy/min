@@ -27,10 +27,10 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 
 /**
- * MSGR-BLOCK-unblock-ui: список заблокированных контактов с кнопкой
- * «Разблокировать». Источник правды — `NodeUiState.blocked`. Имя
- * показывается через `NodeViewModel.contactName(hash)` (сохранённый
- * alias), либо первые 8 символов хеша как fallback.
+ * MSGR-BLOCK-unblock-ui: list of blocked contacts with an "Unblock" button.
+ * The source of truth is `NodeUiState.blocked`. The name is shown via
+ * `NodeViewModel.contactName(hash)` (the saved alias), or else the first 8
+ * characters of the hash as a fallback.
  */
 @Composable
 fun BlockedContactsScreen(onBack: () -> Unit) {

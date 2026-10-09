@@ -27,66 +27,67 @@ import uniffi.min_ffi.installPlatformTls
 /**
  * Application + interim DI-holder (Phase 4c, pre-Service).
  *
- * `nodeApi` — app-scoped singleton (lifetime = process). НЕ закрывается
- * (`.use{}`) намеренно: tokio-runtime внутри живёт всё время работы приложения;
- * владение уедет в MinService в Phase 4d. SharedPreferences `min_prefs`
- * хранит флаг онбординга и имя активной identity.
+ * `nodeApi` — app-scoped singleton (lifetime = process). NOT closed
+ * (`.use{}`) on purpose: the tokio runtime inside lives for the whole app run;
+ * ownership moves to MinService in Phase 4d. SharedPreferences `min_prefs`
+ * stores the onboarding flag and the name of the active identity.
  */
 class MinApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // PROD-OBS-CRASH: глобальный uncaught-handler ПЕРВЫМ — Kotlin-краши в
-        // release (где Timber молчит) иначе недиагностируемы. Пишет stacktrace
-        // в filesDir/logs/crash.log, шарится из «О приложении».
+        // PROD-OBS-CRASH: the global uncaught handler FIRST — otherwise Kotlin crashes in
+        // release (where Timber is silent) cannot be diagnosed. It writes the stacktrace
+        // to filesDir/logs/crash.log and is shared from "About the app".
         CrashLog.install(this)
-        // Timber только в debug-сборке: release (isDebuggable=false) НЕ сажает
-        // дерево → ноль логов в logcat (privacy: без секретов в проде).
+        // Timber only in the debug build: release (isDebuggable=false) does NOT plant
+        // a tree → zero logs in logcat (privacy: no secrets in prod).
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             Timber.plant(Timber.DebugTree())
         }
-        // MSGR-APPLOCK A4: relock когда ВЕСЬ процесс ушёл в фон.
-        // ProcessLifecycleOwner.ON_STOP файрит только при настоящем
-        // backgrounding (task switcher/home), НЕ при transient
-        // Activity-переходе (photo/file picker, QR-scanner, intent-
-        // result) — иначе каждый attach под замком терял бы результат
-        // (advisor-критфикс vs наивный MainActivity.onStop).
+        // MSGR-APPLOCK A4: relock when the WHOLE process has gone to the background.
+        // ProcessLifecycleOwner.ON_STOP fires only on a real
+        // backgrounding (task switcher/home), NOT on a transient
+        // Activity transition (photo/file picker, QR scanner, intent
+        // result) — otherwise every attach under lock would lose its result
+        // (advisor critical fix vs the naive MainActivity.onStop).
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStop(owner: LifecycleOwner) {
                     AppContainer.lock()
                     // `NFC-CARD-ARMED-SURVIVES-BACKGROUNDING-AND-APPLOCK`:
-                    // держатель визитки — process-global, а снимался только
-                    // разрушением композиции NFC-экрана. Приложение могло
-                    // стоять под PIN-гейтом и одновременно отдавать визитку
-                    // скрытому ридеру, связывая адрес с физическим присутствием
-                    // (докблок `MinCardHolder`). Уход процесса в фон — тот же
-                    // момент, что и relock, значит и снятие здесь же.
+                    // the business-card holder was process-global, and was cleared only by
+                    // destroying the NFC screen's composition. The app could sit behind the
+                    // PIN gate while still handing the card to a hidden
+                    // reader, linking the address to physical presence
+                    // (doc block of `MinCardHolder`). The process going to the background is
+                    // the same moment as relock, so the clearing goes here too.
                     MinCardHolder.disarm()
-                    // SEC-9: ВСЕГДА зовём lockDek при backgrounding — обнуляет
-                    // heap-копию DEK в Rust + сигналит live node_loop'у обнулить
-                    // Store.dek (reactive путь после этого получит Err(Locked) и
-                    // warn+drop вместо silent-plaintext-on-disk). Fire-and-forget:
-                    // Mutex обнуления sync, command-send sync, обе быстрые. Без
-                    // FFI-ошибок здесь молчим — обнуление уже произошло (or no-op
-                    // если nodeApi не инстанциирован).
+                    // SEC-9: ALWAYS call lockDek on backgrounding — it zeroes the
+                    // heap copy of the DEK in Rust and signals the live node_loop to zero
+                    // Store.dek (the reactive path will then get Err(Locked) and
+                    // warn+drop instead of silent plaintext-on-disk). Fire-and-forget:
+                    // the zeroing Mutex is sync, the command send is sync, both fast. No
+                    // FFI errors are silenced here — the zeroing has already happened (or no-op
+                    // if nodeApi was never instantiated).
                     lockNodeDekAsync()
                 }
             },
         )
-        // `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`: плеер больше не пишет тело
-        // на диск, но у уже установленных копий в кэше лежат файлы прежних
-        // сессий — их надо снести один раз, иначе фикс не касается тех, у кого
-        // дефект и сработал.
+        // `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE`: the player no longer writes the body
+        // to disk, but already installed copies still have files from earlier
+        // sessions in the cache — they must be deleted once, otherwise the fix does not touch those
+        // where
+        // the defect has already fired.
         sec9Scope.launch {
             runCatching {
                 cacheDir.listFiles { f -> f.isFile && f.name.startsWith("voice_") }
                     ?.forEach { it.delete() }
             }
         }
-        // FGS только когда есть что гонять: до онбординга / без identity узла
-        // нет — не показываем idle-нотификацию и не создаём Service впустую.
-        // После онбординга Service поднимает MainActivity.onOnboardingComplete().
+        // FGS only when there is something to run: before onboarding / without an identity the node
+        // does not exist — we do not show an idle notification or create a Service for nothing.
+        // After onboarding the Service is started by MainActivity.onOnboardingComplete().
         migrateSealedPrefs()
         if (canRunNode()) startNodeService()
     }
@@ -112,32 +113,32 @@ class MinApp : Application() {
     }
 
     /**
-     * Единый предикат «узел может работать»: онбординг пройден И есть активная
-     * identity. Используется И в [onCreate] (FGS-старт), И в
-     * MainActivity.onStart (bind) — рассинхрон гейтов мог дать bind без
-     * upstream startForegroundService → FGS-exception на API 31+.
+     * A single predicate "the node can run": onboarding passed AND there is an active
+     * identity. Used BOTH in [onCreate] (FGS start) AND in
+     * MainActivity.onStart (bind) — a mismatch of the gates could give a bind without an
+     * upstream startForegroundService → FGS exception on API 31+.
      */
     fun canRunNode(): Boolean =
         isOnboarded && activeIdentity != null && !requiresPassphrase
 
     /**
-     * Persistent foreground Service — mesh-доставка не прерывается при закрытии
-     * UI (blueprint decision 8). Идемпотентно. Service сам зовёт startForeground.
+     * Persistent foreground Service — mesh delivery is not interrupted when the
+     * UI is closed (blueprint decision 8). Idempotent. The Service calls startForeground itself.
      */
     fun startNodeService() {
         ContextCompat.startForegroundService(this, Intent(this, MinService::class.java))
     }
 
-    // SEC-1 (Slice 3): device-DEK из AndroidKeyStore-обёрнутого ключа →
-    // Rust запечатывает <name>.identity at-rest. Legacy plaintext-файл
-    // мигрируется в sealed при первой загрузке (Rust read_identity).
+    // SEC-1 (Slice 3): device DEK from an AndroidKeyStore-wrapped key →
+    // Rust seals <name>.identity at rest. A legacy plaintext file
+    // is migrated to sealed on first load (Rust read_identity).
     //
-    // IDEXPORT #1: resettable holder (НЕ `by lazy` — её нельзя сбросить).
-    // logout → [resetNode] роняет последнюю Kotlin-ссылку: после
-    // teardown'а Service'а Arc<NodeApi> refcount→0 → Rust `Drop` зануляет
-    // DEK + гасит tokio-runtime (best-effort in-mem wipe; реальная
-    // B2-граница = disk-wipe `sec1_dek_*`). Call-site'ы `app.nodeApi`
-    // не меняются (property-синтаксис сохранён) — ноль ripple.
+    // IDEXPORT #1: resettable holder (NOT `by lazy` — it cannot be reset).
+    // logout → [resetNode] drops the last Kotlin reference: after
+    // the Service's teardown the Arc<NodeApi> refcount→0 → Rust `Drop` zeroes
+    // the DEK and stops the tokio runtime (best-effort in-memory wipe; the real
+    // B2 boundary is the disk wipe of `sec1_dek_*`). Call sites `app.nodeApi`
+    // are unchanged (property syntax kept) — zero ripple.
     @Volatile
     private var _nodeApi: NodeApi? = null
     private val nodeApiLock = Any()
@@ -145,9 +146,9 @@ class MinApp : Application() {
     val nodeApi: NodeApi
         get() = _nodeApi ?: synchronized(nodeApiLock) {
             _nodeApi ?: run {
-                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: конструктор NodeApi —
-                // синхронный FFI-вызов (не suspend), Rust получает свою копию
-                // байт до возврата ⇒ безопасно занулить сразу после.
+                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: the NodeApi constructor is
+                // a synchronous FFI call (not suspend), Rust takes its own copy of the
+                // bytes before returning ⇒ it is safe to zero them right away.
                 val dek = IdentityDek.getOrCreate(this)
                 try {
                     NodeApi(filesDir.absolutePath, dek).also {
@@ -165,33 +166,33 @@ class MinApp : Application() {
         }
 
     /**
-     * `FFI-CALLS-SCATTERED-INTO-UI`: фасад для UI-слоя (ViewModel'и, Compose-
-     * экраны) — они держат ссылку на это, не на [nodeApi] напрямую. Сервисный
-     * слой (`BleRadioManager`, `MinService`, `BleChallengeStateMachine`)
-     * остаётся на [nodeApi] — это другой архитектурный шов, находка его не
-     * касалась. Стейтлес-обёртка вокруг живого [nodeApi] — respect'ит
-     * [resetNode] без отдельного инвалидатора.
+     * `FFI-CALLS-SCATTERED-INTO-UI`: a facade for the UI layer (ViewModels, Compose
+     * screens) — they hold a reference to this, not to [nodeApi] directly. The service
+     * layer (`BleRadioManager`, `MinService`, `BleChallengeStateMachine`)
+     * stays on [nodeApi] — this is another architectural seam, which the finding
+     * did not touch. A stateless wrapper around the live [nodeApi] — respects
+     * [resetNode] without a separate invalidator.
      */
     val nodeRepository: NodeRepository
         get() = NodeRepository(nodeApi)
 
-    /** Сбросить holder (logout). Следующий доступ создаст свежий NodeApi. */
+    /** Reset the holder (logout). The next access creates a fresh NodeApi. */
     fun resetNode() {
         synchronized(nodeApiLock) { _nodeApi = null }
     }
 
     /**
-     * SEC-9: application-scoped coroutine для fire-and-forget FFI вызовов
-     * APPLOCK lock/unlock. SupervisorJob — отказ одного не валит остальные;
-     * Dispatchers.Default — без UI блокировок (Mutex и try_send быстрые,
-     * но без main thread).
+     * SEC-9: application-scoped coroutine for fire-and-forget FFI calls
+     * APPLOCK lock/unlock. SupervisorJob — the failure of one does not take down the others;
+     * Dispatchers.Default — no UI blocking (Mutex and try_send are fast,
+     * but off the main thread).
      */
     private val sec9Scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /**
-     * SEC-9: обнулить DEK heap-копию и заблокировать живой Store. Вызывается
-     * из ProcessLifecycleOwner ON_STOP (entire process backgrounded) и из
-     * `resetNode()`-flow при logout. No-op если NodeApi не инстанциирован.
+     * SEC-9: zero the DEK heap copy and lock the live Store. Called
+     * from ProcessLifecycleOwner ON_STOP (entire process backgrounded) and from the
+     * `resetNode()` flow on logout. No-op if NodeApi was not instantiated.
      */
     fun lockNodeDekAsync() {
         val api = _nodeApi ?: return
@@ -201,25 +202,25 @@ class MinApp : Application() {
     }
 
     /**
-     * SEC-9: восстановить DEK heap-копию и разблокировать живой Store.
-     * Вызывается из LockGate `onUnlocked` после успешного PIN/биометрии.
-     * Caller (UI) передаёт DEK байтами (из [IdentityDek.load]).
+     * SEC-9: restore the DEK heap copy and unlock the live Store.
+     * Called from LockGate `onUnlocked` after a successful PIN/biometric.
+     * The caller (UI) passes the DEK as bytes (from [IdentityDek.load]).
      */
     fun unlockNodeDekAsync(dek: ByteArray) {
         val api = _nodeApi
         if (api == null) {
-            // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: не потребили — не
-            // оставлять в куче до GC.
+            // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: not consumed — do not
+            // leave it on the heap until GC.
             dek.fill(0)
             return
         }
         sec9Scope.launch {
-            // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: единая точка зануления
-            // для ВСЕХ вызывающих (MainActivity ×2, RecoveryGateScreen) — сам
-            // вызов не suspend (только launch), поэтому зануление на
-            // call-site гонялось бы с этой корутиной; unlockDek — suspend fun
-            // (генерируемый UniFFI-биндинг), и корутина ждёт её реального
-            // завершения перед finally.
+            // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: a single zeroing point
+            // for ALL callers (MainActivity ×2, RecoveryGateScreen) — the call
+            // itself is not suspend (only launch), so zeroing at the call site would race
+            // with this coroutine; unlockDek is a suspend fun
+            // (the generated UniFFI binding), and the coroutine waits for its real
+            // completion before the finally.
             try {
                 runCatching { api.unlockDek(dek) }.onFailure { Timber.w(it, "unlockDek failed") }
             } finally {
@@ -228,7 +229,7 @@ class MinApp : Application() {
         }
     }
 
-    /** IDEXPORT #1 recovery-сеанс (StateFlow + атомарные переходы). */
+    /** IDEXPORT #1 recovery session (StateFlow + atomic transitions). */
     val recoverySession: RecoverySession by lazy {
         RecoverySession.real(prefs) { blobB64, password ->
             withContext(Dispatchers.IO) {
@@ -240,10 +241,10 @@ class MinApp : Application() {
         }
     }
 
-    /** IFACE-BACKING: персистентные UI-настройки экрана «Интерфейс». */
+    /** IFACE-BACKING: persistent UI settings of the "Interface" screen. */
     val interfaceStore: InterfaceStore by lazy { InterfaceStore(prefs) }
 
-    /** B2: после logout'а узел НЕ стартует, пока не введён recovery-пароль. */
+    /** B2: after logout the node does NOT start until the recovery password is entered. */
     val requiresPassphrase: Boolean
         get() = prefs.getBoolean(RecoverySession.KEY_REQUIRES_PASSPHRASE, false)
 
@@ -264,19 +265,19 @@ class MinApp : Application() {
         set(value) = putSealed(KEY_LAST_ADDR, value)
 
     /**
-     * NET-RENDEZVOUS item 3: `id` из ссылки `min://node?…`, с которым сейчас
-     * связан [lastNodeAddress] — переживает рестарт сервиса (START_STICKY
-     * null-intent реаплай, тоггл Wi-Fi/BLE) тем же путём, что [lastNodeAddress]:
-     * оба пишутся и читаются ВМЕСТЕ ([MinService] ACTION_SET_TRANSPORT), иначе
-     * при подключении к другому узлу без `id` здесь остался бы id ПРЕЖНЕГО —
-     * fail-closed проверка ушла бы не на тот адрес.
+     * NET-RENDEZVOUS item 3: the `id` from the `min://node?…` link that is currently
+     * associated with [lastNodeAddress] — survives a service restart (START_STICKY
+     * null-intent re-delivery, Wi-Fi/BLE toggle) by the same path as [lastNodeAddress]:
+     * both are written and read TOGETHER ([MinService] ACTION_SET_TRANSPORT), otherwise
+     * when connecting to another node without an `id` the previous one's id would remain here —
+     * the fail-closed check would go to the wrong address.
      */
     var lastNodeExpectIdHex: String?
         get() = scalarPrefs.getString(KEY_LAST_NODE_EXPECT_ID)
         set(value) = putSealed(KEY_LAST_NODE_EXPECT_ID, value)
 
     /**
-     * Hex destination-hash propagation-ноды (Шаг 4.5 Phase 5). META-1: sealed
+     * Hex destination hash of the propagation node (Step 4.5 Phase 5). META-1: sealed
      * in prefs and handed to the core through `set_propagation_node_hex`, not
      * written to `config.toml` — the file sits on disk in the clear. The core
      * applies it on the next `start_*`; blank → propagation off.
@@ -289,22 +290,22 @@ class MinApp : Application() {
         }
 
     /**
-     * Единица 10: «передавать чужие сообщения» — узел работает ретранслятором
-     * для соседей (`[transport] mode = "on"`, Rust `TransportMode`). Default
-     * OFF: threat-model §Слой 2 не даёт форвардить чужой трафик без явного
-     * согласия, и это же экономит батарею.
+     * Unit 10: "relay other people's messages" — the node works as a relay
+     * for neighbours (`[transport] mode = "on"`, Rust `TransportMode`). Default
+     * OFF: the threat model §Layer 2 does not allow forwarding others' traffic without explicit
+     * consent, and this also saves battery.
      *
-     * Живёт в `config.toml`, а не в FFI-команде, потому что `node_loop` читает
-     * режим из `Config` при старте: сеттер пишет файл, а применение — рестарт
-     * узла ([org.min.android.service.NodeViewModel.setTransport] делает
-     * bare-stop + `start_combined`, который перечитывает конфиг). Побочный
-     * плюс перед рантайм-командой: настройка переживает рестарт сервиса сама,
-     * без re-push (ср. [backgroundDelivery]).
+     * Lives in `config.toml`, not in an FFI command, because `node_loop` reads the
+     * mode from `Config` at start: the setter writes the file, and applying it is a node
+     * restart ([org.min.android.service.NodeViewModel.setTransport] does a
+     * bare stop + `start_combined`, which rereads the config). A side
+     * benefit over a runtime command: the setting survives a service restart on its own,
+     * without a re-push (cf. [backgroundDelivery]).
      *
-     * Состояний ровно два. Строка `mode = "auto"` в конфиге ещё парсится, но
-     * с 2026-08-23 это просто псевдоним `on`: вариант enum'а убран, обещанного
-     * батарейного условия в коде не было никогда (замер единицы 10). Сама
-     * фича заведена отдельно — `TRANSPORT-BATTERY-AWARE`.
+     * There are exactly two states. The string `mode = "auto"` in the config still parses, but
+     * since 2026-08-23 it is just an alias of `on`: the enum variant was removed, and the
+     * promised battery condition was never in the code (measurement of unit 10). The feature
+     * itself is tracked separately — `TRANSPORT-BATTERY-AWARE`.
      */
     var relayForwarding: Boolean
         get() = prefs.getBoolean(KEY_RELAY_FORWARDING, false)
@@ -314,47 +315,47 @@ class MinApp : Application() {
         }
 
     /**
-     * SCRSEC-2 A (screen-policy): тоггл «просить собеседников не скринить
-     * мои чаты». Default ON (privacy-first). При открытии чата шлём это
-     * состояние пиру (`min:noss`); его Min ставит FLAG_SECURE на свой экран.
-     * Кооперативно — камера/чужой клиент обходят (как секретные чаты
-     * Telegram). Не секрет (UI-настройка) → plain prefs.
+     * SCRSEC-2 A (screen policy): the toggle "ask contacts not to screenshot
+     * my chats". Default ON (privacy-first). When a chat is opened we send this
+     * state to the peer (`min:noss`); its Min sets FLAG_SECURE on its screen.
+     * Cooperative — a camera or a third-party client bypasses it (like Telegram
+     * secret chats). Not a secret (UI setting) → plain prefs.
      */
     var askNoScreenshot: Boolean
         get() = prefs.getBoolean(KEY_ASK_NOSS, true)
         set(value) = prefs.edit().putBoolean(KEY_ASK_NOSS, value).apply()
 
     /**
-     * SCRSEC-2 B (self-block): тоггл «скрывать МОЙ экран от скриншотов и
-     * записи» (локальный FLAG_SECURE, применяется [MainActivity.setScreenSecure]).
-     * Default OFF (opt-in) — отдельная от A вещь: A защищает контент от
-     * собеседника, B — личный выбор не скринить самому. Новый ключ: прежний
-     * `screen_security` (default-ON глобальный) намеренно НЕ переиспользуется —
-     * иначе явный opt-in старых установок продолжил бы блокировать сам себя,
-     * что противоречит цели SCRSEC-2 (deprecated, осиротевший ключ безвреден).
+     * SCRSEC-2 B (self-block): the toggle "hide MY screen from screenshots and
+     * recording" (local FLAG_SECURE, applied by [MainActivity.setScreenSecure]).
+     * Default OFF (opt-in) — a separate thing from A: A protects the content from
+     * the contact, B is a personal choice not to be screenshotted oneself. New key: the old
+     * `screen_security` (global default-ON) is deliberately NOT reused —
+     * otherwise the explicit opt-in of old installs would keep blocking itself,
+     * which contradicts the goal of SCRSEC-2 (deprecated, the orphaned key is harmless).
      */
     var selfScreenSecurity: Boolean
         get() = prefs.getBoolean(KEY_SELF_SCRSEC, false)
         set(value) = prefs.edit().putBoolean(KEY_SELF_SCRSEC, value).apply()
 
     /**
-     * FT-net4 bug-2/7 (sealed inbound spool): тоггл «Доставка в фоне». Default
-     * ON (правильный дефолт — публичный seal-to-self spool ≈ строго доминирует
-     * «accept loss»: та же at-rest стойкость, без потери фоновых сообщений).
-     * ON ⇒ входящее при свёрнутом приложении (DEK залочен) копится в sealed
-     * spool и доезжает на возврат (drain на unlock); OFF ⇒ прежний hard-lock
-     * (drop, ноль in-flight буфера — для максимальной паранойи). Источник
-     * истины Kotlin-стороны; re-push в узел на старте транспорта и при смене
-     * тогла (Rust-дефолт тоже ON, но re-push держит OFF через рестарт).
+     * FT-net4 bug-2/7 (sealed inbound spool): the toggle "Background delivery". Default
+     * ON (the right default — the public seal-to-self spool almost strictly dominates
+     * "accept loss": the same at-rest strength, without losing background messages).
+     * ON ⇒ incoming messages while the app is minimized (DEK locked) accumulate in the sealed
+     * spool and arrive on return (drain on unlock); OFF ⇒ the old hard lock
+     * (drop, zero in-flight buffer — for maximum paranoia). The source
+     * of truth is the Kotlin side; re-push to the node on transport start and on a change
+     * of the toggle (the Rust default is also ON, but the re-push keeps OFF across a restart).
      */
     var backgroundDelivery: Boolean
         get() = prefs.getBoolean(KEY_BACKGROUND_DELIVERY, true)
         set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_DELIVERY, value).apply()
 
     /**
-     * FT-net4 bug-2/7: протолкнуть текущее значение тогла «Доставка в фоне» в
-     * живой узел. Fire-and-forget по образцу [lockNodeDekAsync]; NotRunning =
-     * best-effort (узел подхватит на следующем re-push при старте транспорта).
+     * FT-net4 bug-2/7: push the current value of the "Background delivery" toggle into the
+     * live node. Fire-and-forget, following [lockNodeDekAsync]; NotRunning =
+     * best-effort (the node picks it up on the next re-push at transport start).
      */
     fun setBackgroundDeliveryAsync(enabled: Boolean) {
         val api = _nodeApi ?: return
@@ -365,18 +366,18 @@ class MinApp : Application() {
     }
 
     /**
-     * MSGR-DELIVERY (SIM-FIND-8): тоггл «Досылка в фоне» — зеркало
-     * [backgroundDelivery] для ИСХОДЯЩИХ. Default ON: узел пересылает уже
-     * зашифрованные байты, device-DEK для этого не нужен, поэтому досылка при
-     * свёрнутом приложении ничего не ослабляет — а без неё сообщение ждало бы
-     * возвращения в приложение, хотя адресат появлялся в сети.
-     * OFF ⇒ повторы (и признание «не доставлено») откладываются до открытия.
+     * MSGR-DELIVERY (SIM-FIND-8): the "Background resend" toggle — a mirror of
+     * [backgroundDelivery] for OUTGOING messages. Default ON: the node forwards already
+     * encrypted bytes, no device DEK is needed for this, so resending while the app is
+     * minimized weakens nothing — and without it a message would wait for
+     * the app to be reopened even though the addressee has appeared on the network.
+     * OFF ⇒ retries (and the "not delivered" verdict) are deferred until the app is opened.
      */
     var backgroundResend: Boolean
         get() = prefs.getBoolean(KEY_BACKGROUND_RESEND, true)
         set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_RESEND, value).apply()
 
-    /** MSGR-DELIVERY: протолкнуть [backgroundResend] в живой узел. */
+    /** MSGR-DELIVERY: push [backgroundResend] into the live node. */
     fun setBackgroundResendAsync(enabled: Boolean) {
         val api = _nodeApi ?: return
         sec9Scope.launch {
@@ -386,14 +387,14 @@ class MinApp : Application() {
     }
 
     /**
-     * `TRANSPORT-BATTERY-AWARE`: протолкнуть свежее чтение `BatteryManager` +
-     * `ConnectivityManager` в живой узел (gentle-relay: релеим чужой трафик
-     * только при `(charging ∨ battery > 50%) ∧ Wi-Fi`). Нет отдельного prefs-
-     * тогла — источник значения [org.min.android.service.PowerStateReader],
-     * периодический push — [org.min.android.service.MinService]. Молчание в
-     * канале — то, что делает чтение устаревшим (fail-closed по стороне
-     * Rust'а, `config.power.stale_after_mins`), поэтому у этого пуша нет
-     * варианта «неизвестно»: он несёт только свежие чтения.
+     * `TRANSPORT-BATTERY-AWARE`: push a fresh reading of `BatteryManager` +
+     * `ConnectivityManager` into the live node (gentle relay: we relay others'
+     * traffic only when `(charging ∨ battery > 50%) ∧ Wi-Fi`). There is no separate prefs
+     * toggle — the value source is [org.min.android.service.PowerStateReader],
+     * the periodic push is [org.min.android.service.MinService]. Silence on the
+     * channel is what makes the reading stale (fail-closed on the Rust side,
+     * `config.power.stale_after_mins`), so this push has no
+     * "unknown" variant: it carries only fresh readings.
      */
     fun setPowerStateAsync(charging: Boolean, batteryPercent: Int, onWifi: Boolean) {
         val api = _nodeApi ?: return
@@ -404,43 +405,42 @@ class MinApp : Application() {
     }
 
     /**
-     * MSGR-DELIVERY: тоггл «Отметки о прочтении». Default ON — паритет с
-     * Telegram/WhatsApp (решение 2026-07-25; прежний design-brief
-     * предполагал OFF, решение его заменяет). OFF ⇒ мы не отправляем
-     * read-receipt'ы, то есть собеседник не видит ✓✓ на своих сообщениях.
-     * Гейт стоит на отправке в [org.min.android.service.NodeViewModel];
-     * входящие отметки принимаются всегда (их отправитель — уже решил сам).
+     * MSGR-DELIVERY: the "Read receipts" toggle. Default ON — parity with
+     * Telegram/WhatsApp (decision 2026-07-25; the earlier design brief
+     * assumed OFF, and the decision replaces it). OFF ⇒ we do not send
+     * read receipts, so the contact does not see ✓✓ on its messages.
+     * The gate sits on the send in [org.min.android.service.NodeViewModel];
+     * incoming receipts are always accepted (their sender has already decided for itself).
      */
     var sendReadReceipts: Boolean
         get() = prefs.getBoolean(KEY_SEND_READ_RECEIPTS, true)
         set(value) = prefs.edit().putBoolean(KEY_SEND_READ_RECEIPTS, value).apply()
 
     /**
-     * MSGR-TYPING: тоггл «неписалка» (единица 14). Default ON — паритет с
-     * отметками о прочтении. OFF ⇒ мы не отправляем маркер «печатает» И не
-     * показываем чужой: тумблер взаимный, и это сказано в его подписи.
-     * Решение вынесено в [typingMarkerLeaves]/[peerTypingVisible] — там же
-     * оно и измеряется.
+     * MSGR-TYPING: the "no-typing" toggle (unit 14). Default ON — parity with
+     * read receipts. OFF ⇒ we send no "typing" marker AND
+     * do not show the other side's: the toggle is mutual, and this is stated in its label.
+     * The decision is taken in [typingMarkerLeaves]/[peerTypingVisible] — and it is
+     * measured there too.
      */
     var sendTypingMarkers: Boolean
         get() = prefs.getBoolean(KEY_SEND_TYPING, true)
         set(value) = prefs.edit().putBoolean(KEY_SEND_TYPING, value).apply()
 
     /**
-     * FWD-POLICY (единица 15): «просить собеседников не выносить мои
-     * сообщения из чата». Default **OFF**, в отличие от просьбы про
-     * скриншоты: эта политика ОТНИМАЕТ у собеседника действие, которое у
-     * него сегодня есть («Сохранить в избранное» на моём сообщении), и
-     * включать такое за человека молча нельзя. Едет пиру тем же пакетом,
-     * что политика скриншотов — на открытии чата и при флипе тогла.
+     * FWD-POLICY (unit 15): "ask contacts not to take my messages out of the chat".
+     * Default **OFF**, unlike the screenshot request: this policy TAKES AWAY an action
+     * the contact has today ("Save to Saved" on my message), and enabling it silently
+     * on someone's behalf is not allowed. It travels to the peer in the same packet as
+     * the screenshot policy — on opening the chat and on a toggle flip.
      */
     var askNoForward: Boolean
         get() = prefs.getBoolean(KEY_ASK_NO_FORWARD, false)
         set(value) = prefs.edit().putBoolean(KEY_ASK_NO_FORWARD, value).apply()
 
-    // MSGR-PROFILE: sealed (SEC-1c) ProfileStore для self-статуса активной
-    // identity — тот же namespace "profile.*", что IdentityScreen/NodeViewModel
-    // (Keystore AES-256-GCM). Читается на re-push статуса после старта узла.
+    // MSGR-PROFILE: sealed (SEC-1c) ProfileStore for the self status of the active
+    // identity — the same "profile.*" namespace as IdentityScreen/NodeViewModel
+    // (Keystore AES-256-GCM). Read on the status re-push after the node starts.
     private val profileStore: ProfileStore by lazy {
         ProfileStore(
             sealedContactPrefs(prefs),
@@ -448,10 +448,10 @@ class MinApp : Application() {
     }
 
     /**
-     * MSGR-PROFILE: протолкнуть self-статус в живой узел (announce `app_data`).
-     * Fire-and-forget (образец [setBackgroundDeliveryAsync]); NotRunning =
-     * best-effort (узел подхватит на следующем [pushProfileStatusAsync] при
-     * старте транспорта).
+     * MSGR-PROFILE: push the self status into the live node (announce `app_data`).
+     * Fire-and-forget (pattern of [setBackgroundDeliveryAsync]); NotRunning =
+     * best-effort (the node picks it up on the next [pushProfileStatusAsync] at
+     * transport start).
      */
     fun setProfileStatusAsync(status: String) {
         val api = _nodeApi ?: return
@@ -462,9 +462,9 @@ class MinApp : Application() {
     }
 
     /**
-     * MSGR-PROFILE: re-push сохранённого статуса активной identity после
-     * (ре)старта узла — иначе announce после рестарта нёс бы пустой статус.
-     * No-op, если identity не выбрана.
+     * MSGR-PROFILE: re-push the saved status of the active identity after
+     * the node (re)starts — otherwise the announce after a restart would carry an empty status.
+     * No-op if no identity is selected.
      */
     fun pushProfileStatusAsync() {
         val id = activeIdentity ?: return
@@ -472,27 +472,27 @@ class MinApp : Application() {
     }
 
     /**
-     * MSGR-PROFILE: перенести локальный профиль (статус/акцент/фото) на новое
-     * имя после `identity_rename` — ключи [ProfileStore] привязаны к имени,
-     * иначе профиль «пропадает» при переименовании.
+     * MSGR-PROFILE: move the local profile (status/accent/photo) to the new
+     * name after `identity_rename` — the [ProfileStore] keys are bound to the name,
+     * otherwise the profile "disappears" on rename.
      */
     fun migrateProfile(oldId: String, newId: String) {
         profileStore.migrate(oldId, newId)
     }
 
     /**
-     * MSGR-PROFILE (единица 16): микро-аватар активной identity — байты,
-     * которые уезжают пиру на открытии чата (`min:avatar`). `null` — фото не
-     * задано. Тот же источник, что рисует экран профиля.
+     * MSGR-PROFILE (unit 16): the micro-avatar of the active identity — bytes
+     * that travel to the peer when the chat is opened (`min:avatar`). `null` — no photo
+     * is set. The same source that the profile screen draws.
      */
     fun myAvatarBytes(): ByteArray? = activeIdentity?.let { profileStore.avatarPhoto(it) }
 
     /**
-     * FT-net4 bug-3: целевой набор транспортов (тогглы Wi-Fi/BLE) персистится,
-     * чтобы START_STICKY-рестарт сервиса (null-intent) и cold-start процесса
-     * могли пере-армировать транспорт без ручного тапа. Источник истины —
-     * последний ACTION_SET_TRANSPORT; device НЕ персистим (link-local меняется,
-     * деривим заново при reapply).
+     * FT-net4 bug-3: the target set of transports (Wi-Fi/BLE toggles) is persisted,
+     * so that a START_STICKY service restart (null-intent) and a cold process start
+     * can re-arm the transport without a manual tap. The source of truth is
+     * the last ACTION_SET_TRANSPORT; the device is NOT persisted (link-local changes,
+     * re-derived on reapply).
      */
     var wifiOn: Boolean
         get() = prefs.getBoolean(KEY_WIFI_ON, false)
@@ -503,23 +503,23 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_BLE_ON, value).apply()
 
     /**
-     * ANDROID-TCP-CLIENT (additive): активен ли исходящий TCP-клиент к
-     * [lastNodeAddress]. НЕЗАВИСИМ от [wifiOn]/[bleOn] — все три режима живут в
-     * одном node_loop (`start_combined`), TCP подключается ПОВЕРХ mesh, не гасит
-     * его («автотранспорт при полном включении»). Персистится, чтобы
-     * START_STICKY-рестарт сервиса (null-intent) пере-армировал весь набор.
-     * Адрес пира — в [lastNodeAddress] (не дублируем).
+     * ANDROID-TCP-CLIENT (additive): whether the outgoing TCP client to
+     * [lastNodeAddress] is active. INDEPENDENT of [wifiOn]/[bleOn] — all three modes live in
+     * one node_loop (`start_combined`), TCP connects ON TOP of the mesh and does not turn
+     * it off ("auto-transport when fully enabled"). Persisted so that a
+     * START_STICKY service restart (null-intent) re-arms the whole set.
+     * The peer address is in [lastNodeAddress] (not duplicated).
      */
     var tcpOn: Boolean
         get() = prefs.getBoolean(KEY_TCP_ON, false)
         set(value) = prefs.edit().putBoolean(KEY_TCP_ON, value).apply()
 
     /**
-     * NET-REDESIGN: список сохранённых узлов подключения (host:port). Порядок
-     * = порядок добавления. Активный TCP-узел (зелёная точка) — тот, что в
-     * [lastNodeAddress] при [tcpOn]. Хранится newline-разделённой строкой
-     * (адрес не содержит `\n`). Миграция: при пустом ключе сидируем из
-     * legacy single [lastNodeAddress], чтобы старые установки не теряли узел.
+     * NET-REDESIGN: the list of saved connection nodes (host:port). Order
+     * = order of addition. The active TCP node (green dot) is the one in
+     * [lastNodeAddress] when [tcpOn]. Stored as a newline-separated string
+     * (an address does not contain `\n`). Migration: when the key is empty we seed from the
+     * legacy single [lastNodeAddress], so old installs do not lose their node.
      */
     var nodeAddresses: List<String>
         get() = scalarPrefs.getString(KEY_NODE_ADDRS)
@@ -555,7 +555,7 @@ class MinApp : Application() {
         const val KEY_ASK_NOSS = "ask_no_screenshot" // SCRSEC-2 A (default ON)
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
-        const val KEY_RELAY_FORWARDING = "relay_forwarding" // единица 10 (default OFF)
+        const val KEY_RELAY_FORWARDING = "relay_forwarding" // unit 10 (default OFF)
         const val KEY_BACKGROUND_RESEND = "background_resend" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_TYPING = "send_typing_markers" // MSGR-TYPING (default ON)
@@ -579,10 +579,10 @@ class MinApp : Application() {
             KEY_NODE_ADDRS,
             KEY_ACTIVE_NODES,
         )
-        // MSGR-DELIVERY: ключ "relay_nodes" удалён вместе с UI-секцией
-        // «Ретрансляторы» (2026-07-25). Осиротевшее значение в prefs безвредно;
-        // `propagationNodeHex` и config.toml-backing целы — ими по-прежнему
-        // настраиваются ПК-узлы.
+        // MSGR-DELIVERY: the key "relay_nodes" was removed together with the UI section
+        // "Relays" (2026-07-25). The orphaned value in prefs is harmless;
+        // `propagationNodeHex` and the config.toml backing are intact — the PC nodes
+        // are still configured with them.
 
         fun from(context: Context): MinApp = context.applicationContext as MinApp
     }

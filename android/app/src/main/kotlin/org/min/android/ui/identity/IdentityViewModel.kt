@@ -24,7 +24,7 @@ sealed interface IdentityUi {
     data class Error(@StringRes val message: Int) : IdentityUi
 }
 
-/** Состояние повторного показа backup-фразы (IDEXPORT base-3). */
+/** State of re-showing the backup phrase (IDEXPORT base-3). */
 sealed interface MnemonicUi {
     data object Hidden : MnemonicUi
     data object Loading : MnemonicUi
@@ -33,11 +33,11 @@ sealed interface MnemonicUi {
 }
 
 /**
- * FT-4: состояние смены имени профиля. Имя — первичный ключ identity в FFI
- * (`identity_load`/`identity_mnemonic` ищут по нему). Переименование идёт через
- * `identity_rename` (rename `.identity`+`.seed`+`<name>/messages.db`), после
- * чего переписывается `activeIdentity`-pref. `Blocked` теперь = реальная ошибка
- * FFI (например коллизия имени), а не «метода нет».
+ * FT-4: state of changing the profile name. The name is the primary key of the identity in the FFI
+ * (`identity_load`/`identity_mnemonic` look it up by it). Renaming goes through
+ * `identity_rename` (renames `.identity`+`.seed`+`<name>/messages.db`), after
+ * which the `activeIdentity` pref is rewritten. `Blocked` now means a real error of the
+ * FFI (for example a name collision), not "no such method".
  */
 sealed interface RenameUi {
     data object Idle : RenameUi
@@ -46,7 +46,7 @@ sealed interface RenameUi {
     data object Blocked : RenameUi
 }
 
-/** Грузит активную identity (имя из prefs → `identityLoad` → destination hash). */
+/** Loads the active identity (name from prefs → `identityLoad` → destination hash). */
 class IdentityViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _state = MutableStateFlow<IdentityUi>(IdentityUi.Loading)
@@ -59,8 +59,8 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
     val rename: StateFlow<RenameUi> = _rename.asStateFlow()
     private var activeName: String? = getApplication<MinApp>().activeIdentity
 
-    /** Повторно показать backup-фразу из sealed-entropy (FFI identityMnemonic).
-     * Legacy/imported identity (нет `.seed`) → Unavailable. */
+    /** Re-show the backup phrase from sealed entropy (FFI identityMnemonic).
+     * Legacy/imported identity (no `.seed`) → Unavailable. */
     fun revealMnemonic() {
         val name = activeName ?: return
         if (_mnemonic.value is MnemonicUi.Shown || _mnemonic.value is MnemonicUi.Loading) return
@@ -82,21 +82,21 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * FT-4: переименовать профиль через FFI `identityRename`. MSGR-PROFILE:
-     * статус/акцент/фото хранятся в [ProfileStore] по ключу-имени и
-     * переносятся на новое имя ([MinApp.migrateProfile]); авто-цвет/инициал
-     * аватара (без override) деривится из нового имени (см. `Avatar`).
+     * FT-4: rename the profile via the FFI `identityRename`. MSGR-PROFILE:
+     * status/accent/photo are stored in [ProfileStore] under the name key and
+     * transferred to the new name ([MinApp.migrateProfile]); the auto color/initial
+     * of the avatar (without override) is derived from the new name (see `Avatar`).
      *
-     * Имя — первичный ключ identity: `identityRename` переносит `.identity`,
-     * `.seed` и каталог `<name>/messages.db` под hashed-стем нового имени
-     * (sealed-blob name-agnostic, без reseal). Перед переименованием квисним
-     * node (`ACTION_STOP`) — он держит `messages.db` под старым именем
-     * открытым; после успеха переписываем `activeIdentity`-pref, и node
-     * перезапустится под новым именем штатным reconnect-флоу.
+     * The name is the identity's primary key: `identityRename` moves `.identity`,
+     * `.seed` and the `<name>/messages.db` directory under the hashed stem of the new name
+     * (the sealed blob is name-agnostic, no reseal). Before renaming we quiesce the
+     * node (`ACTION_STOP`) — it holds `messages.db` open under the old name;
+     * after success we rewrite the `activeIdentity` pref, and the node
+     * restarts under the new name via the standard reconnect flow.
      *
-     * Граница (pending-device): on-device-проверка живого rename активной
-     * identity (узкая гонка «сообщение пришло в окно rename» на одной ФС не
-     * корраптит данные — каталог переезжает атомарно/inode-preserving).
+     * Boundary (pending device): an on-device check of a live rename of the active
+     * identity (a narrow race "a message arrived in the rename window" on one filesystem does not
+     * corrupt data — the directory moves atomically, inode-preserving).
      */
     fun renameProfile(newName: String) {
         val old = activeName ?: return
@@ -113,9 +113,9 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
             }
             r.fold(
                 onSuccess = { info ->
-                    // MSGR-PROFILE: перенести профиль на новое имя ДО обновления
-                    // activeIdentity/рестарта узла — иначе статус/акцент/фото
-                    // (ключи по имени) «пропадут» при переименовании.
+                    // MSGR-PROFILE: move the profile to the new name BEFORE updating
+                    // activeIdentity/restarting the node — otherwise the status/accent/photo
+                    // (keyed by name) would "disappear" on rename.
                     app.migrateProfile(old, info.name)
                     app.activeIdentity = info.name
                     activeName = info.name

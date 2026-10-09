@@ -21,9 +21,9 @@ data class OnboardingState(
     val done: Boolean = false,
     /** TASK-190: a string resource; the technical cause goes to the log. */
     @StringRes val error: Int? = null,
-    /** M4: 12-словная backup-фраза. Non-null ТОЛЬКО при свежем
-     * `identityCreate` (модель A) — UI обязан показать до выхода из
-     * онбординга. Null при повторном входе (загружена существующая). */
+    /** M4: 12-word backup phrase. Non-null ONLY on a fresh
+     * `identityCreate` (model A) — the UI must show it before leaving
+     * onboarding. Null on re-entry (an existing identity is loaded). */
     val mnemonic: String? = null,
     /** TASK-190: the phrase step came back without its phrase (the process
      * died on it) and the phrase could not be read again. */
@@ -42,10 +42,10 @@ internal suspend fun readPhraseAgain(name: String?, read: suspend (String) -> St
 }
 
 /**
- * Создание identity при завершении step0. Реальные X25519+Ed25519+I/O —
- * сотни мс, поэтому показываем «Создаём ваши ключи…» (genKeys) пока `creating`.
- * Если identity с таким именем уже есть — загружаем существующую (повторный
- * вход в онбординг до выставления флага).
+ * Identity creation when step 0 completes. The real X25519+Ed25519+I/O —
+ * takes hundreds of ms, so we show "Creating your keys…" (genKeys) while `creating`.
+ * If an identity with this name already exists, we load the existing one (a repeated
+ * entry into onboarding before the flag is set).
  */
 class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -78,9 +78,9 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(creating = true, error = null) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                // SEC-17 UI: highSecurity=true → 256-бит entropy (24 слова BIP39).
-                // Если identity с этим name уже существует — fallback на load
-                // (повторный вход в онбординг), флаг игнорируется.
+                // SEC-17 UI: highSecurity=true → 256-bit entropy (24 BIP39 words).
+                // If an identity with this name already exists, fall back to load
+                // (a repeated entry into onboarding); the flag is ignored.
                 runCatching { app.nodeRepository.identityCreate(name, false, highSecurity) }
                     .recoverCatching { app.nodeRepository.identityLoad(name) }
             }

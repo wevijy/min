@@ -9,27 +9,28 @@ import org.min.android.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
 
 /**
- * `SEC-BLE-SYMMETRIC-AUTH` — фикс: peripheral переводит в `Authed` только
- * ПОСЛЕ второго раунда (`peripheralOnPeerProof`), не после первого ответа на
- * challenge; вызывающий (`BleRadioManager`) регистрирует пира в
- * `serverDeviceById` / зовёт `blePeerConnected` только на `AuthResult.Ok`
- * этого второго раунда.
+ * `SEC-BLE-SYMMETRIC-AUTH` — the fix: the peripheral moves to `Authed` only
+ * AFTER the second round (`peripheralOnPeerProof`), not after the first answer to
+ * the challenge; the caller (`BleRadioManager`) registers the peer in
+ * `serverDeviceById` / calls `blePeerConnected` only on `AuthResult.Ok`
+ * of this second round.
  *
- * `BLE-IDENTITY-CHAR-WORLD-READABLE` убрал из этого раунда id-binding
- * (`bindingCallback`/`BleIdentityBinding`) целиком: пара теперь одноразовая,
- * сверять заявленный адрес не с чем по построению, `addressVerified` всегда
- * `false`. Прежний тест `symmetricAuthClosesTheEvictionForAKnownPeer` (MISMATCH
- * останавливает атакующего, заявившего чужой id) снят вместе с механизмом,
- * который он проверял. Заявлять чужой id с тех пор не во что: `BleRadioManager`
- * ключует `serverDeviceById` меткой, которую peripheral сам чеканит на
- * соединение, а не записанным id; замер ключёвки —
+ * `BLE-IDENTITY-CHAR-WORLD-READABLE` removed the id-binding from this round
+ * (`bindingCallback`/`BleIdentityBinding`) entirely: the pairing is now one-off,
+ * there is nothing to check the claimed address against by construction, `addressVerified` is
+ * always
+ * `false`. The former test `symmetricAuthClosesTheEvictionForAKnownPeer` (MISMATCH
+ * stops an attacker who claims a foreign id) was removed together with the mechanism
+ * it checked. Since then there is nothing to claim a foreign id with: `BleRadioManager`
+ * keys `serverDeviceById` by a label that the peripheral mints itself for the
+ * connection, not by a recorded id; the measurement of the keying —
  * `BleServerDeviceMapEvictionTest.aSecondLinkGetsItsOwnLabelKeyAndEvictsNothing`.
  */
 class BleSymmetricAuthTest {
 
     private val realPeerId = ByteArray(AddressWidth.BYTES) { 0x11 }
 
-    /** peripheral (жертва): verify всегда проходит — тест не про подпись. */
+    /** peripheral (victim): verify always passes — the test is not about the signature. */
     private fun victimFsm(): BleChallengeStateMachine =
         BleChallengeStateMachine(
             ephemeralSign = { _ ->
@@ -42,7 +43,7 @@ class BleSymmetricAuthTest {
             verifyCallback = { _, _, _, _ -> true },
         )
 
-    /** Гоняет оба раунда до конца, возвращает финальный [BleChallengeStateMachine.AuthResult]. */
+    /** Runs both rounds to the end, returns the final [BleChallengeStateMachine.AuthResult]. */
     private fun runBothRounds(
         auth: BleChallengeStateMachine,
         deviceAddr: String,
@@ -64,10 +65,10 @@ class BleSymmetricAuthTest {
     }
 
     /**
-     * Любой второй раунд, прошедший verify, достигает `Authed` с
-     * `addressVerified = false` — `BLE-IDENTITY-CHAR-WORLD-READABLE` убрал
-     * саму возможность узнать постоянного собеседника на этом уровне, так
-     * что известный/незнакомый id больше не различаются здесь никак.
+     * Any second round that passed verify reaches `Authed` with
+     * `addressVerified = false` — `BLE-IDENTITY-CHAR-WORLD-READABLE` removed
+     * the very possibility of learning the permanent counterpart at this level, so
+     * a known and an unknown id are no longer distinguished here in any way.
      */
     @Test
     fun symmetricAuthStillAdmitsUnknownPeerWithSameRightsAsCentral() {
@@ -86,10 +87,10 @@ class BleSymmetricAuthTest {
     }
 
     /**
-     * Первый раунд (ответ на challenge) сам по себе НИЧЕГО не регистрирует —
-     * гейт живёт после второго раунда, не после первого. Контрфакт этого
-     * утверждения — `BleServerDeviceMapEvictionTest` (до фикса регистрация
-     * шла отсюда).
+     * The first round (the answer to the challenge) by itself registers NOTHING —
+     * the gate lives after the second round, not after the first. The counterfactual of this
+     * assertion is `BleServerDeviceMapEvictionTest` (before the fix the registration
+     * went from here).
      */
     @Test
     fun firstRoundAloneNeverReachesAuthed() {

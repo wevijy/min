@@ -54,7 +54,7 @@ class PropagationNodeStoreTest {
         s.record(N1, "old-name", 5, true, 1_000L)
         s.record(N1, "new-name", 20, false, 2_000L)
         val known = s.known()
-        // Повторный record не должен плодить дубли в индексе.
+        // A repeated record must not produce duplicates in the index.
         assertEquals(1, known.size)
         val info = known[0]
         assertEquals("new-name", info.name)

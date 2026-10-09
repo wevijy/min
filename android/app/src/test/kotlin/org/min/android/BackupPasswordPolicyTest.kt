@@ -7,35 +7,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * IDEXPORT #3 — политика backup-пароля (≥12 симв + ≥2 класса, либо ≥20
- * симв любых). Руки те же, что в Rust-тесте
- * `min_ffi::tests::backup_passphrase_policy_floor`: две проверки одного
- * порога расходятся молча, и тогда UI пускает то, что откажет ядро (или
- * наоборот). Совпадение рук делает расхождение видимым.
+ * IDEXPORT #3 — the backup-password policy (≥12 chars + ≥2 classes, or ≥20
+ * chars of any kind). The same hands as in the Rust test
+ * `min_ffi::tests::backup_passphrase_policy_floor`: two checks of one
+ * threshold drift apart silently, and then the UI lets through what the core would refuse (or
+ * the reverse). Matching hands make the divergence visible.
  */
 class BackupPasswordPolicyTest {
 
     @Test
     fun floor_is_twelve_chars_two_classes() {
-        assertTrue(BackupPasswordPolicy.isValid("abcdefghijk1")) // ровно 12/2
-        assertFalse(BackupPasswordPolicy.isValid("abcdefghij1")) // 11 — ниже
-        assertFalse(BackupPasswordPolicy.isValid("abcdefghijkl")) // 12, один класс
+        assertTrue(BackupPasswordPolicy.isValid("abcdefghijk1")) // exactly 12 / 2
+        assertFalse(BackupPasswordPolicy.isValid("abcdefghij1")) // 11 — below
+        assertFalse(BackupPasswordPolicy.isValid("abcdefghijkl")) // 12, one class
     }
 
     @Test
     fun twenty_chars_waive_the_class_rule() {
-        // Фраза из четырёх слов одними строчными: правилу классов не
-        // удовлетворяет, но стоит 191 год перебора — против ~10 минут у
-        // «Пароль123!», который СЧЁТЧИК КЛАССОВ пропускает (4 класса из 4).
-        // Целиком `isValid` его всё же отвергает, и не за словарность —
-        // замер этой разницы ниже, в `there_is_no_dictionary_check`.
+        // A four-word phrase of lowercase letters only: it does not satisfy the class rule, but
+        // costs 191 years of
+        // brute force — against ~10 minutes for the Cyrillic "Password123!" literal below, which
+        // the
+        // CLASS COUNTER lets through (4 classes out of 4).
+        // Taken whole, `isValid` still rejects it, and not for its dictionary content —
+        // this difference is measured below, in `there_is_no_dictionary_check`.
         assertTrue(BackupPasswordPolicy.isValid("horsebatterystapleclip")) // 22
         assertFalse(BackupPasswordPolicy.isValid("abcdefghijklmnopqrs")) // 19
     }
 
     @Test
     fun space_counts_as_a_second_class() {
-        // Те же слова с пробелами проходят и без снятия правила.
+        // The same words with spaces pass even without lifting the rule.
         assertTrue(BackupPasswordPolicy.isValid("horse battery clip"))
     }
 
@@ -49,14 +51,14 @@ class BackupPasswordPolicyTest {
 
     @Test
     fun previous_policy_rejects_would_now_pass() {
-        // Ослабление с ≥14/≥3 — осознанное и проверяемое.
-        assertTrue(BackupPasswordPolicy.isValid("Abc1!Abc1!Abc")) // 13 символов
-        assertTrue(BackupPasswordPolicy.isValid("Abcdefghijklmn")) // 2 класса
+        // Relaxing to ≥14 / ≥3 is deliberate and checkable.
+        assertTrue(BackupPasswordPolicy.isValid("Abc1!Abc1!Abc")) // 13 characters
+        assertTrue(BackupPasswordPolicy.isValid("Abcdefghijklmn")) // 2 classes
     }
 
     /**
      * `BACKUP-PASS-NO-DICTIONARY-CHECK`: a common word padded with digits
-     * and symbols up to the floor is refused. «Пароль123!» itself is still
+     * and symbols up to the floor is refused. The Cyrillic literal "Password123!" below is still
      * refused by LENGTH (10 < 12), not by the dictionary. The arms mirror
      * Rust's `min_ffi::tests::backup_passphrase_rejects_decorated_common_word`.
      */

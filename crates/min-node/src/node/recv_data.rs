@@ -387,7 +387,7 @@ pub(super) async fn on_link_data<T: Transport>(
     // as the flood verdict below: whose Link this is.
     //
     // `PROP-OFFER-WIRE`: on a peer session this is the mask on our page, and
-    // the client sync ledger has nothing to do with it — a peer round has neither
+    // the client sync bookkeeping has nothing to do with it — a peer round has neither
     // `SyncLinkState`, nor the address of whose mail we take.
     if let Some((link_id, resp)) = ld_outcome.response.as_ref() {
         let peer = state
@@ -426,7 +426,7 @@ pub(super) async fn on_link_data<T: Transport>(
     // the same ONE question separates them: whose Link this is.
     //
     // `PROP-PEER-SYNC-DRIVER`: if the Link is our session with a peer, the verdict
-    // answers the body of the sync, and the client queue ledger has nothing to do with it (the
+    // answers the body of the sync, and the client queue bookkeeping is not involved (the
     // forwarded envelope has no row in our outbox — it is someone else's). Otherwise this is
     // our client upload to the node.
     if let Some((link_id, verdict)) = ld_outcome.upload_verdict_in {

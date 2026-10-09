@@ -53,11 +53,11 @@ import org.min.android.ui.theme.PalALightPrimaryFg
 import org.min.android.ui.theme.minColors
 
 /**
- * UI-REDESIGN M4 «Интерфейс» + IFACE-BACKING: контролы оформления,
- * подключённые к персистентному [InterfaceStore] (тема/акцент/размер текста/
- * обои/read-receipt/delivery-detail/autoplay). Запись через store-сеттер
- * сразу переживает рестарт и (для темы/акцента/размера) перекомпозирует весь
- * UI через MainActivity. Autoplay — пока stub (нет триггера авто-проигрывания).
+ * UI-REDESIGN M4 "Interface" + IFACE-BACKING: appearance controls
+ * connected to the persistent [InterfaceStore] (theme/accent/text size/
+ * wallpaper/read-receipt/delivery-detail/autoplay). A write through the store setter
+ * survives a restart at once, and (for theme/accent/size) recomposes the whole
+ * UI through MainActivity. Autoplay is a stub for now (there is no auto-play trigger).
  */
 @Composable
 fun InterfaceSettingsScreen(onBack: () -> Unit) {
@@ -162,9 +162,9 @@ private fun ToggleRow(
 
 @Composable
 internal fun AccentRow(selected: Int, onSelect: (Int) -> Unit) {
-    // IFACE-BACKING: свотчи — стабильная accent-палитра (как в MinTheme-ремапе),
-    // НЕ живой colorScheme.primary: иначе выбранный акцент перезаписывал бы
-    // primary и свотч 0 дублировал бы выбранный цвет.
+    // IFACE-BACKING: the swatches are a stable accent palette (as in the MinTheme remap),
+    // NOT the live colorScheme.primary: otherwise the chosen accent would overwrite
+    // primary and swatch 0 would duplicate the chosen colour.
     val dark = LocalIsDarkTheme.current
     val swatches = if (dark) AccentChoicesDark else AccentChoicesLight
     val checkTint = if (dark) PalADarkPrimaryFg else PalALightPrimaryFg

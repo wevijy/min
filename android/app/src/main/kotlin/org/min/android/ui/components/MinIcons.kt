@@ -11,9 +11,9 @@ import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.unit.dp
 
 /**
- * Line-иконки приложения в стиле Min.html Icon (viewBox 24, stroke 1.7,
- * round). Базовый stroke чёрный — перекрашивается через `Icon(tint = …)`
- * (ColorFilter.tint). Новая иконка добавляется сюда, а не рисуется на месте.
+ * Line icons of the app in the style of Min.html Icon (viewBox 24, stroke 1.7,
+ * round). The base stroke is black — recoloured via `Icon(tint = …)`
+ * (ColorFilter.tint). A new icon is added here, not drawn in place.
  */
 object MinIcons {
 
@@ -43,11 +43,11 @@ object MinIcons {
     }
 
     val Qr: ImageVector = stroke("qr") {
-        // три «finder» квадрата
+        // three "finder" squares
         moveTo(3f, 3f); lineTo(10f, 3f); lineTo(10f, 10f); lineTo(3f, 10f); close()
         moveTo(14f, 3f); lineTo(21f, 3f); lineTo(21f, 10f); lineTo(14f, 10f); close()
         moveTo(3f, 14f); lineTo(10f, 14f); lineTo(10f, 21f); lineTo(3f, 21f); close()
-        // данные (упрощённо)
+        // data (simplified)
         moveTo(14f, 14f); lineTo(17f, 14f); lineTo(17f, 17f); lineTo(14f, 17f); close()
         moveTo(20f, 14f); lineTo(21f, 14f)
         moveTo(14f, 20f); lineTo(17f, 20f)
@@ -61,7 +61,7 @@ object MinIcons {
         curveTo(19f, 17f, 15.5f, 19f, 12f, 19f)
         curveTo(8.5f, 19f, 5f, 17f, 2f, 12f)
         close()
-        // зрачок r≈3
+        // pupil r≈3
         moveTo(15f, 12f)
         arcToRelative(3f, 3f, 0f, true, false, -6f, 0f)
         arcToRelative(3f, 3f, 0f, true, false, 6f, 0f)
@@ -136,10 +136,10 @@ object MinIcons {
     }
 
     val Lock: ImageVector = stroke("lock") {
-        // padlock: тело (прямоугольник 5..19 ширина, 10..21 высота)
+        // padlock: body (a rectangle 5..19 wide, 10..21 high)
         moveTo(5f, 10f); horizontalLineToRelative(14f); verticalLineToRelative(11f)
         horizontalLineToRelative(-14f); close()
-        // дужка (semi-arc сверху)
+        // shackle (semi-arc on top)
         moveTo(8f, 10f); verticalLineTo(7f)
         arcToRelative(4f, 4f, 0f, true, true, 8f, 0f)
         verticalLineTo(10f)
@@ -207,9 +207,9 @@ object MinIcons {
         moveTo(12f, 18f); verticalLineTo(22f)
     }
 
-    /** Единица 11: канцелярская кнопка — «чат закреплён вверху ленты».
-     *  Шляпка + прижимная планка + игла; тот же line-стиль, что соседи
-     *  (в core-наборе Material `PushPin` нет, а extended в проект не тянем). */
+    /** Unit 11: office-style pushpin — "chat pinned to the top of the feed".
+     *  A cap + a clamp plate + a needle; the same line style as its neighbours
+     *  (the core Material set has no `PushPin`, and we do not pull in extended). */
     val Pin: ImageVector = stroke("pin") {
         moveTo(9f, 3f); lineTo(15f, 3f)
         moveTo(10f, 3f); lineTo(10f, 9f); lineTo(7f, 12.5f); lineTo(17f, 12.5f)
@@ -217,9 +217,9 @@ object MinIcons {
         moveTo(12f, 12.5f); lineTo(12f, 20f)
     }
 
-    /** Единица 12: закладка — вход в «Избранное». Тот же line-стиль, что
-     *  у соседей; в core-наборе Material `Bookmark` заливной, а extended в
-     *  проект не тянем (см. [Pin]). */
+    /** Unit 12: a bookmark — the entry to "Favourites". The same line style as
+     *  its neighbours; in the core Material set `Bookmark` is filled, and we do not
+     *  pull in extended (see [Pin]). */
     val Bookmark: ImageVector = stroke("bookmark") {
         moveTo(6f, 3f); lineTo(18f, 3f); lineTo(18f, 21f)
         lineTo(12f, 16f); lineTo(6f, 21f); lineTo(6f, 3f)
@@ -230,14 +230,14 @@ object MinIcons {
         moveTo(11f, 16f); lineTo(22f, 5f)
     }
 
-    /** MSGR-DELIVERY: одиночная галочка — «доставлено» (устройство адресата
-     *  подтвердило приём). Двойная [`Check2`] осталась за «прочитано». */
+    /** MSGR-DELIVERY: a single tick — "delivered" (the recipient's device
+     *  confirmed receipt). The double [`Check2`] is reserved for "read". */
     val Check1: ImageVector = stroke("check1") {
         moveTo(4f, 12f); lineTo(9f, 17f); lineTo(20f, 6f)
     }
 
-    /** MSGR-DELIVERY: «не доставлено» — треугольник с восклицательным знаком.
-     *  Рисуется error-цветом рядом с кнопкой повтора. */
+    /** MSGR-DELIVERY: "not delivered" — a triangle with an exclamation mark.
+     *  Drawn in the error colour next to the retry button. */
     val Warning: ImageVector = stroke("warning") {
         moveTo(12f, 3f); lineTo(22f, 20f); lineTo(2f, 20f); close()
         moveTo(12f, 9f); lineTo(12f, 14f)
@@ -245,43 +245,43 @@ object MinIcons {
     }
 
     val Clock: ImageVector = stroke("clock") {
-        // циферблат r≈9 (два полу-arc, как Eye-зрачок)
+        // dial r≈9 (two half-arcs, like the Eye pupil)
         moveTo(3f, 12f)
         arcToRelative(9f, 9f, 0f, true, false, 18f, 0f)
         arcToRelative(9f, 9f, 0f, true, false, -18f, 0f)
         close()
-        // стрелки: центр → 12ч и центр → 4ч
+        // hands: centre → 12 o'clock and centre → 4 o'clock
         moveTo(12f, 7f); lineTo(12f, 12f); lineTo(15.5f, 14f)
     }
 
-    /** `PREKEY-NO-USER-SURFACE`: письмо ждёт возвращения адресата — силуэт
-     *  собеседника, перечёркнутый косой. Отдельный ГЛИФ, а не оттенок часов:
-     *  комментарий к статус-значкам выше уже фиксирует замер, по которому
-     *  «чек, менявший только оттенок, пользователь читал как один и тот же
-     *  значок», и повторять ту же ошибку новым состоянием нельзя. */
+    /** `PREKEY-NO-USER-SURFACE`: the letter waits for the recipient to return — a silhouette
+     *  of the contact, crossed out by a slash. A separate GLYPH, not a shade of the clock:
+     *  the comment on the status marks above already records the measurement by which
+     *  "a tick that changed only its shade was read by the user as the same
+     *  mark", and the same mistake cannot be repeated with a new state. */
     val PeerAway: ImageVector = stroke("peer_away") {
-        // тот же силуэт, что у `User`, — состояние про собеседника
+        // the same silhouette as `User` — the state is about the contact
         moveTo(16f, 8f)
         arcToRelative(4f, 4f, 0f, true, true, -8f, 0f)
         arcToRelative(4f, 4f, 0f, true, true, 8f, 0f)
         moveTo(4f, 21f); arcToRelative(8f, 8f, 0f, false, true, 16f, 0f)
-        // косая через весь знак — «сейчас недоступен»
+        // a slash across the whole sign — "currently unavailable"
         moveTo(3f, 21f); lineTo(21f, 3f)
     }
 
-    /** UX-D-3: via-relay double-arrow («⇄») — Bubble показывает, что
-     *  сообщение шло через ретрансляторы (transport hops > 0). Две стрелки в
-     *  противоположных направлениях — стандартная mesh-relay семантика. */
+    /** UX-D-3: via-relay double arrow ("⇄") — a Bubble shows that the
+     *  message went through relays (transport hops > 0). Two arrows in
+     *  opposite directions — the standard mesh-relay semantics. */
     val ViaRelay: ImageVector = stroke("via_relay") {
-        // верх: горизонтальная стрелка вправо
+        // top: a horizontal arrow to the right
         moveTo(4f, 9f); lineTo(20f, 9f)
         moveTo(17f, 6f); lineTo(20f, 9f); lineTo(17f, 12f)
-        // низ: горизонтальная стрелка влево
+        // bottom: a horizontal arrow to the left
         moveTo(20f, 15f); lineTo(4f, 15f)
         moveTo(7f, 12f); lineTo(4f, 15f); lineTo(7f, 18f)
     }
 
-    // TASK-182 п. 5: menu glyphs, paths copied from `site/prototype/app.js`
+    // TASK-182 item 5: menu glyphs, paths copied from `site/prototype/app.js`
     // (`PATHS`), same line style as the rest of the set.
 
     /** «⋮». The prototype draws it with stroke 3.2 so the dots read at 22 px. */
@@ -325,7 +325,7 @@ object MinIcons {
         moveTo(16f, 11f); horizontalLineToRelative(6f)
     }
 
-    /** Not in the prototype: a circle with a slash, «заблокировать». */
+    /** Not in the prototype: a circle with a slash — "block". */
     val Block: ImageVector = stroke("block") {
         moveTo(21f, 12f)
         arcToRelative(9f, 9f, 0f, true, true, -18f, 0f)
@@ -333,7 +333,7 @@ object MinIcons {
         moveTo(5.6f, 5.6f); lineToRelative(12.8f, 12.8f)
     }
 
-    /** Not in the prototype: a circle with a check, «разблокировать». */
+    /** Not in the prototype: a circle with a check — "unblock". */
     val Unblock: ImageVector = stroke("unblock") {
         moveTo(21f, 12f)
         arcToRelative(9f, 9f, 0f, true, true, -18f, 0f)

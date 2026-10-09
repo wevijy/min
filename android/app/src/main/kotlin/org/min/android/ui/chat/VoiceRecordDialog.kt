@@ -32,14 +32,14 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 
 /**
- * MSGR-VOICE: модальный диалог записи voice-note.
+ * MSGR-VOICE: modal dialog for recording a voice note.
  *
  * Lifecycle:
- *  1. dialog появляется → запрос RECORD_AUDIO permission (если не выдан).
- *  2. На grant → автоматически запускается запись (VoiceRecorder.start).
- *  3. UI показывает текущую длительность; кнопка «Стоп» останавливает
- *     и вызывает [onSend] с (filename, bytes).
- *  4. Dismiss / «Отмена» → recorder.cancel(), файл удаляется.
+ *  1. The dialog appears → requests the RECORD_AUDIO permission (if not granted).
+ *  2. On grant → recording starts automatically (VoiceRecorder.start).
+ *  3. The UI shows the current duration; the "Stop" button stops recording
+ *     and calls [onSend] with (filename, bytes).
+ *  4. Dismiss / "Cancel" → recorder.cancel(), the file is deleted.
  */
 @Composable
 fun VoiceRecordDialog(

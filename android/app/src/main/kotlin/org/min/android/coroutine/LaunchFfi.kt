@@ -8,17 +8,17 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 
 /**
- * REFACTOR-3: общий fire-and-forget шов для FFI-вызовов из VM/Service.
+ * REFACTOR-3: a shared fire-and-forget seam for FFI calls from VM/Service.
  *
- * Паттерн «launch(Dispatchers.IO) { runCatching { … }.onFailure { Timber.w(…) } }»
- * повторялся в [org.min.android.service.NodeViewModel] и
- * [org.min.android.service.MinService] ~20 раз. Здесь — единая точка:
- * IO-диспетчер + log-only error policy (best-effort UX-side effects;
- * для блоков с state-rollback / markFailed / on-success UI-update
- * вызов остаётся «жирным» launch — это не fire-and-forget).
+ * The pattern "launch(Dispatchers.IO) { runCatching { … }.onFailure { Timber.w(…) } }"
+ * was repeated in [org.min.android.service.NodeViewModel] and
+ * [org.min.android.service.MinService] about 20 times. Here is the single point:
+ * the IO dispatcher + a log-only error policy (best-effort UX-side effects;
+ * for blocks with state rollback / markFailed / an on-success UI update the
+ * call stays a "fat" launch — that is not fire-and-forget).
  *
- * @param label короткое имя FFI-операции для лога (`"%s failed"`).
- * @param block приостанавливаемый блок с FFI-вызовом.
+ * @param label short name of the FFI operation for the log (`"%s failed"`).
+ * @param block suspendable block with the FFI call.
  */
 internal fun CoroutineScope.launchFfi(label: String, block: suspend () -> Unit): Job =
     launch(Dispatchers.IO) {

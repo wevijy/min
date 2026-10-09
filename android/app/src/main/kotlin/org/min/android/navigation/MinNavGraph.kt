@@ -52,29 +52,29 @@ object Routes {
     const val IDENTITY = "identity"
     const val NET = "net"
     const val APPLOCK = "applock"
-    const val PRIVACY = "privacy" // U6 FT-9: хаб (applock + blocked + scrsec)
-    const val INTERFACE = "interface" // UI-REDESIGN M4: оформление (design-first shell)
+    const val PRIVACY = "privacy" // U6 FT-9: hub (applock + blocked + scrsec)
+    const val INTERFACE = "interface" // UI-REDESIGN M4: appearance (design-first shell)
     const val RECOVERY = "recovery" // IDEXPORT #1: set/change pass + logout
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
-    const val RECOVERY_BACKUP = "recovery_backup" // U6 FT-10: хаб (recovery + backup)
-    const val ABOUT = "about" // U6 FT-8: версия/лицензия
+    const val RECOVERY_BACKUP = "recovery_backup" // U6 FT-10: hub (recovery + backup)
+    const val ABOUT = "about" // U6 FT-8: version/licence
     const val LICENSES = "licenses" // licence texts of the bundled components
-    const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: каналы/группы
+    const val ROSTERS = "rosters" // MSGR-CHANNEL/GROUP UI-1: channels/groups
     const val ROSTER_VIEW = "roster_view" // UI-3: roster_view/{id}/{name}
-    const val BLOCKED = "blocked" // MSGR-BLOCK-unblock-ui: список заблокированных
+    const val BLOCKED = "blocked" // MSGR-BLOCK-unblock-ui: the list of blocked contacts
     const val CHAT = "chat" // chat/{hash}/{name}
     const val VERIFY = "verify" // verify/{hash}/{name}
-    const val GROUPS = "groups" // GROUP-FS F11: MLS-группы (отдельно от ROSTERS)
+    const val GROUPS = "groups" // GROUP-FS F11: MLS groups (separate from ROSTERS)
     const val GROUP_CHAT = "group_chat" // F11-S5: group_chat/{gid}/{name}
-    const val NFC = "nfc" // ONBOARD-1-NFC: обмен визитками по касанию
-    const val CHANNEL_DISCOVERY = "channel_discovery" // CHANNEL-S4: поиск каналов
+    const val NFC = "nfc" // ONBOARD-1-NFC: exchanging cards by touch
+    const val CHANNEL_DISCOVERY = "channel_discovery" // CHANNEL-S4: channel search
     const val CHANNEL = "channel" // channel/{channel hex}
 }
 
 /**
  * Single-activity nav. 4e: onboarding → main (tabs) → identity / net /
- * chat/{hash}/{name}. NodeViewModel — activity-scoped (общий event-hub:
- * peers/nearby/chats/messages). name в маршруте — Uri.encode/decode.
+ * chat/{hash}/{name}. NodeViewModel is activity-scoped (a shared event hub:
+ * peers/nearby/chats/messages). The name in the route is Uri.encode/decode.
  */
 @Composable
 fun MinNavGraph(
@@ -86,10 +86,10 @@ fun MinNavGraph(
     onDeepLinkIntroConsumed: () -> Unit = {},
     navController: NavHostController = rememberNavController(),
 ) {
-    // MSGR-NOTIFY N2: deep-link из single-sender нотифа → прямо в чат.
-    // Композится (и эффект стартует) только после AppLock-gate —
-    // замок естественно откладывает переход. isOnboarded-guard: до
-    // онбординга чатов нет (но stale-extra возможен) → просто consume.
+    // MSGR-NOTIFY N2: deep link from a single-sender notification → straight into the chat.
+    // It is composed (and the effect starts) only after the AppLock gate —
+    // the lock naturally postpones the navigation. isOnboarded guard: before
+    // onboarding there are no chats (but a stale extra is possible) → just consume.
     LaunchedEffect(deepLinkChat) {
         val (hash, name) = deepLinkChat ?: return@LaunchedEffect
         if (isOnboarded) {
@@ -99,11 +99,11 @@ fun MinNavGraph(
         }
         onDeepLinkConsumed()
     }
-    // ONBOARD-1: deep-link из `min://intro` → экран обмена, тот же путь,
-    // что у паста ссылки (`IntroLinkSection`). Ссылка едет как query-arg
-    // route'а — `NfcExchangeScreen` сам защищает её от повторного импорта
-    // на recreate (`rememberSaveable`-флаг), consume здесь — только против
-    // повторной НАВИГАЦИИ, зеркалит deepLinkChat выше.
+    // ONBOARD-1: deep link from `min://intro` → the exchange screen, the same path
+    // as pasting a link (`IntroLinkSection`). The link travels as a query arg of the
+    // route — `NfcExchangeScreen` itself protects it from a repeated import
+    // on recreate (a `rememberSaveable` flag), consume here is only against a
+    // repeated NAVIGATION, mirroring deepLinkChat above.
     LaunchedEffect(deepLinkIntro) {
         val raw = deepLinkIntro ?: return@LaunchedEffect
         if (isOnboarded) {
@@ -113,8 +113,8 @@ fun MinNavGraph(
         }
         onDeepLinkIntroConsumed()
     }
-    // A-S1-S4b: activity-scoped VM на уровне графа — нужен для глобального
-    // desync-prompt'а поверх любого экрана (NavHost ниже его хостит).
+    // A-S1-S4b: an activity-scoped VM at the graph level — needed for the global
+    // desync prompt over any screen (the NavHost below hosts it).
     val rootActivity = LocalActivity.current as ComponentActivity
     val rootNodeVm: NodeViewModel = viewModel(viewModelStoreOwner = rootActivity)
     Box {
@@ -336,7 +336,7 @@ fun MinNavGraph(
             )
         }
     }
-        // A-S1-S4b: глобальный desync-prompt поверх текущего экрана.
+        // A-S1-S4b: the global desync prompt over the current screen.
         DesyncDialog(rootNodeVm)
         // ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: global accept/decline prompt
         // for pushed invites, hosted the same way as the desync prompt.

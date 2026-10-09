@@ -39,32 +39,32 @@ import timber.log.Timber
 import uniffi.min_ffi.NodeApi
 
 /**
- * `BLE-GATT-READ-IGNORES-OFFSET`: хвост значения характеристики для ATT
- * READ_BLOB. `null` — сдвиг за пределами значения, то есть в ответ идёт
- * `GATT_INVALID_OFFSET`, а не молча снова начало буфера.
+ * `BLE-GATT-READ-IGNORES-OFFSET`: the tail of the characteristic value for ATT
+ * READ_BLOB. `null` means the offset is past the end of the value, so the response goes out as
+ * `GATT_INVALID_OFFSET`, not silently the start of the buffer again.
  *
- * Отдельной функцией, а не выражением в колбэке: колбэк тянет BLE-стэк и
- * unit-тестом не берётся, а арифметика сдвига берётся (тот же приём, что
- * [BleChallengeStateMachine], вынесенный из этого файла ради теста).
+ * A separate function, not an expression in the callback: the callback pulls in the BLE stack and
+ * cannot be unit-tested, while the offset arithmetic can be (same trick as
+ * [BleChallengeStateMachine], extracted from this file for the test).
  */
 internal fun attReadSlice(value: ByteArray, offset: Int): ByteArray? =
     if (offset < 0 || offset > value.size) null else value.copyOfRange(offset, value.size)
 
-/** identity-hash в нижнем hex. Отдельно от члена [BleRadioManager], чтобы
- *  вынесенные решения не тянули класс (а с ним BLE-стэк) в unit-тест. */
+/** Identity hash in lowercase hex. Kept apart from the [BleRadioManager] member so that
+ *  extracted decisions do not pull the class (and with it the BLE stack) into unit tests. */
 internal fun ByteArray.bleIdHex(): String = joinToString("") { "%02x".format(it) }
 
 /**
- * `BLE-IDENTITY-CHAR-WORLD-READABLE`: одноразовая метка GATT-соединения
- * вместо стабильного `ownId`. Чеканится РОВНО один раз на `deviceAddr` (через
- * [cache]) и дальше отдаётся тем же значением — иначе повторный READ
- * Identity-char на разных offset'ах ([attReadSlice]) резал бы РАЗНЫЕ буферы, а
- * первый write в RX и последующий чтение Identity-char того же соединения
- * разошлись бы.
+ * `BLE-IDENTITY-CHAR-WORLD-READABLE`: a one-off label for the GATT connection
+ * instead of the stable `ownId`. Minted EXACTLY once per `deviceAddr` (via
+ * [cache]) and then returned with the same value. Otherwise repeated READs of the
+ * Identity char at different offsets ([attReadSlice]) would slice DIFFERENT buffers, and
+ * the first write to RX and the later read of the Identity char on the same connection
+ * would disagree.
  *
- * Пуре-функция теста ради (тот же приём, что [attReadSlice],
- * [registerAuthedServerPeer]): [mint] и [cache] вызывающий подставляет сам,
- * поэтому источник случайности проверяется без BLE-стэка.
+ * A pure function for testing (same trick as [attReadSlice],
+ * [registerAuthedServerPeer]): the caller supplies [mint] and [cache] itself,
+ * so the source of randomness is checked without the BLE stack.
  */
 internal fun linkLabel(
     deviceAddr: String,
@@ -73,21 +73,21 @@ internal fun linkLabel(
 ): ByteArray = cache.getOrPut(deviceAddr, mint)
 
 /**
- * Реальный источник [linkLabel]'а: `SecureRandom`, ширина —
- * [AddressWidth.BYTES] (та же, что была у `ownId`, чтобы `attReadSlice`/
- * `warnIdentityLength`/`BLE-IDENTITY-CHAR-MTU` не задело).
+ * The real source of [linkLabel]: `SecureRandom`, width
+ * [AddressWidth.BYTES] (the same width `ownId` had, so `attReadSlice`/
+ * `warnIdentityLength`/`BLE-IDENTITY-CHAR-MTU` stay unaffected).
  */
 internal fun mintLinkLabel(): ByteArray =
     ByteArray(AddressWidth.BYTES).also { SecureRandom().nextBytes(it) }
 
 /**
- * `BLE-EGRESS-NO-AUTH-GATE`, central-плечо: можно ли писать исходящий чанк в
- * RX пира, к которому подключились мы.
+ * `BLE-EGRESS-NO-AUTH-GATE`, central side: may an outgoing chunk be written to the
+ * RX of a peer we connected to?
  *
- * Прежняя помпа не спрашивала об этом ничего — аутентификация гейтила приём и
- * не гейтила отдачу, и трафик узла уходил стороне, не доказавшей владение
- * ключом. Решение вынесено из помпы, потому что помпа тянет `NodeApi` и GATT,
- * а сам вопрос чистый (тот же приём, что [attReadSlice]).
+ * The old pump asked nothing about this: authentication gated receiving but not
+ * sending, so the node's traffic went to a side that had not proven it owns the key.
+ * The decision was moved out of the pump, because the pump pulls in `NodeApi` and GATT,
+ * while the question itself is pure (same trick as [attReadSlice]).
  */
 internal fun egressToLinkedPeripheralAllowed(
     auth: BleChallengeStateMachine,
@@ -95,11 +95,11 @@ internal fun egressToLinkedPeripheralAllowed(
 ): Boolean = auth.centralIsAuthed(deviceAddr)
 
 /**
- * `BLE-EGRESS-NO-AUTH-GATE`, peripheral-плечо: можно ли слать NOTIFY
- * подключившемуся к нам central'у.
+ * `BLE-EGRESS-NO-AUTH-GATE`, peripheral side: may a NOTIFY be sent to a
+ * central that connected to us?
  *
- * Подписка на CCCD (`subscribed`) не доказывает ничего: её ставит кто угодно,
- * дотянувшийся до GATT-сервера. Прежняя редакция смотрела только на неё.
+ * A CCCD subscription (`subscribed`) proves nothing: anyone who can reach the GATT
+ * server can set it. The previous revision looked at that alone.
  */
 internal fun egressToSubscribedCentralAllowed(
     auth: BleChallengeStateMachine,
@@ -108,16 +108,16 @@ internal fun egressToSubscribedCentralAllowed(
 ): Boolean = subscribed && auth.peripheralIsAuthed(deviceAddr)
 
 /**
- * `BLE-UNBOUNDED-CONCURRENT-DIAL`: открывать ли ещё одно central-соединение.
+ * `BLE-UNBOUNDED-CONCURRENT-DIAL`: whether to open one more central connection.
  *
- * `activeLinks` = уже набираемые + уже установленные. Без потолка густой эфир
- * открывал столько GATT-клиентов, сколько успел просканировать, а стек Android
- * начинает отдавать `status=133` и роняет заодно живые линки.
+ * `activeLinks` = links being dialed + links already established. Without a cap, a dense air
+ * opened as many GATT clients as it managed to scan, and the Android stack
+ * started returning `status=133` and dropped the live links as well.
  *
- * `BLE-MAC-ARBITRATION-DEAD`: у решения намеренно **нет** MAC-входа. Сортировка
- * «меньший MAC инициирует connect» здесь стояла, но арбитражем не была: своему
- * приложению `BluetoothAdapter.getAddress()` отдаёт константу, а у соседа
- * адрес настоящий и ротируемый.
+ * `BLE-MAC-ARBITRATION-DEAD`: the decision deliberately has **no** MAC input. The
+ * ordering "the smaller MAC initiates connect" was here, but it was not an arbitration:
+ * `BluetoothAdapter.getAddress()` returns a constant to our own app, while a neighbour's
+ * address is real and rotates.
  */
 internal fun shouldDialPeer(
     alreadyConnected: Boolean,
@@ -125,36 +125,36 @@ internal fun shouldDialPeer(
     maxLinks: Int,
 ): Boolean = !alreadyConnected && activeLinks < maxLinks
 
-/** `BLE-PREPARED-WRITE-UNHANDLED`: что делать с фрагментом ATT-записи. */
+/** `BLE-PREPARED-WRITE-UNHANDLED`: what to do with a fragment of an ATT write. */
 internal enum class BleWriteDisposition {
-    /** Обычная запись — исполняем протокол. */
+    /** A normal write: we run the protocol. */
     PROCESS,
 
-    /** Prepared write: копится в контроллере до EXECUTE. Наш протокол длинных
-     *  записей не использует, поэтому отвечаем `GATT_REQUEST_NOT_SUPPORTED`.
-     *  Прежняя редакция исполняла такой фрагмент немедленно и как обычный
-     *  write — протокол шёл дважды и не в том порядке. */
+    /** Prepared write: queued in the controller until EXECUTE. Our protocol does not use long
+     *  writes, so we answer `GATT_REQUEST_NOT_SUPPORTED`.
+     *  The previous revision executed such a fragment at once, as a plain
+     *  write, so the protocol went through twice and in the wrong order. */
     REJECT_UNSUPPORTED,
 }
 
 internal fun preparedWriteDisposition(preparedWrite: Boolean): BleWriteDisposition =
     if (preparedWrite) BleWriteDisposition.REJECT_UNSUPPORTED else BleWriteDisposition.PROCESS
 
-/** `BLE-IDENTITY-CHAR-MTU`: что делать со связью после провала MTU-негоциации. */
+/** `BLE-IDENTITY-CHAR-MTU`: what to do with the link after a failed MTU negotiation. */
 internal enum class MtuFailureDisposition {
-    /** `mtu` всё ещё несёт `idLen` байт в READ-ответе — продолжаем как обычно. */
+    /** `mtu` still carries `idLen` bytes in the READ response, so we carry on as usual. */
     PROCEED,
 
-    /** Identity-char гарантированно обрежется на этом MTU — доводить связь до
-     *  `discoverServices()`/`readCharacteristic()` бессмысленно, тратит два
-     *  round-trip'а на исход, который уже известен здесь. */
+    /** The identity char is guaranteed to be cut at this MTU, so carrying the link on to
+     *  `discoverServices()`/`readCharacteristic()` is pointless: it spends two
+     *  round-trips on an outcome that is already known here. */
     DISCONNECT,
 }
 
 /**
- * `BLE-IDENTITY-CHAR-MTU`: исход уже известен в `onMtuChanged`, а не через
- * два колбэка на обрезанном `onCharacteristicRead` — считаем его здесь и
- * прямой функцией, а не только логом, чтобы поведение было проверяемо тестом.
+ * `BLE-IDENTITY-CHAR-MTU`: the outcome is already known in `onMtuChanged`, not via
+ * two callbacks on a truncated `onCharacteristicRead`. We compute it here, with a
+ * direct function rather than only a log line, so the behaviour is checkable by a test.
  */
 internal fun mtuFailureDisposition(mtu: Int, idLen: Int): MtuFailureDisposition =
     if (BleRadioManager.maxReadPayload(mtu) < idLen) {
@@ -164,20 +164,20 @@ internal fun mtuFailureDisposition(mtu: Int, idLen: Int): MtuFailureDisposition 
     }
 
 /**
- * Регистрация пира в карте маршрутизации исходящего ПОСЛЕ того, как FSM
- * признала соединение `Authed`. Вынесена отдельной функцией по тому же
- * поводу, что и остальные решения в этом файле: сам `put` непроверяем на
- * устройстве, а вопрос «должны ли мы вообще сюда попадать» — да
+ * Registering the peer in the outgoing routing map AFTER the FSM has recognised
+ * the connection as `Authed`. Extracted into its own function for the same reason as
+ * the other decisions in this file: the `put` itself cannot be checked on a device,
+ * while the question "should we even get here?" has the answer yes
  * (`BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`).
  *
- * Функция НЕ гейтит ничего сама — она делает то же, что раньше делала
- * inline-строка `serverDeviceById[peer.toHex()] = device` (безусловный
- * `put`, вытесняющий прежнюю запись под этим ключом). Гейт живёт у
- * ВЫЗЫВАЮЩЕГО: до фикса `SEC-BLE-SYMMETRIC-AUTH` вызывающий достигал этой
- * точки, доказав только СВОЮ личность (peripheral отвечал на challenge
- * central'а), а личность central'а — заявленный `peerIdHex` — не
- * проверялась вовсе. Возвращает вытесненную запись (или `null`), чтобы
- * вызывающий и тесты видели цену вызова числом, а не как «упало/не упало».
+ * The function gates nothing itself: it does what the inline statement
+ * `serverDeviceById[peer.toHex()] = device` used to do (an unconditional `put` that
+ * evicts the previous entry under this key). The gate lives in the CALLER: before the fix
+ * for `SEC-BLE-SYMMETRIC-AUTH`, the caller reached this point having proven only ITS OWN
+ * identity (the peripheral answered the central's challenge), while the central's identity,
+ * the claimed `peerIdHex`, was not checked at all. It returns the evicted entry (or `null`),
+ * so the caller and the tests see the price of the call as a number,
+ * not as "fell / did not fall".
  */
 internal fun <D : Any> registerAuthedServerPeer(
     peerIdHex: String,
@@ -186,22 +186,22 @@ internal fun <D : Any> registerAuthedServerPeer(
 ): D? = serverDeviceById.put(peerIdHex, device)
 
 /**
- * Разбор отключения на серверном (peripheral) плече. Возвращает id пира, о чьём
- * отключении надо сообщить ядру, либо `null`.
+ * Analysis of a disconnect on the server-side (peripheral) leg. Returns the id of the peer
+ * whose disconnect must be reported to the core, or `null`.
  *
- * Три строки бэклога сходятся здесь:
- * * `BLE-PEER-DISCONNECT-UNAUTHENTICATED` — уведомляем ядро только если пир был
- *   аутентифицирован. Прежнее условие проверяло `peer != null`, то есть то, что
- *   сосед сам записал первым `ID_LEN`-байтовым write'ом; неаутентифицированный
- *   сосед отключением сбрасывал живой линк жертвы. Ответ FSM снимается **до**
- *   `forgetPeripheral`, иначе он уже стёрт.
- * * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION` — из карты маршрутизации
- *   удаляется только **своя** пара (двухаргументный `remove`), иначе уходит
- *   запись пира, чей id этот сосед назвал своим.
- * * `BLE-MTU-MAPS-NEVER-EVICTED` — `serverMtu` теряет адрес здесь; раньше
- *   `remove` не было ни на одном пути, и карта росла по вращающемуся RPA.
+ * Three backlog lines converge here:
+ * * `BLE-PEER-DISCONNECT-UNAUTHENTICATED` — we notify the core only if the peer was
+ *   authenticated. The old condition checked `peer != null`, i.e. what the neighbour itself
+ *   wrote first with an `ID_LEN`-byte write. An unauthenticated neighbour's disconnect
+ *   dropped the victim's live link. The FSM response is read **before**
+ *   `forgetPeripheral`, otherwise it has already been erased.
+ * * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION` — only **its own** pair is removed from the
+ *   routing map (two-argument `remove`), otherwise the entry of a peer whose id this
+ *   neighbour claimed as its own would go too.
+ * * `BLE-MTU-MAPS-NEVER-EVICTED` — `serverMtu` loses the address here; previously there was
+ *   no `remove` on any path, and the map grew with a rotating RPA.
  *
- * Обобщена по типу устройства, чтобы тест подставлял строку вместо
+ * Generalised over the device type, so that the test can substitute a string for
  * `BluetoothDevice`.
  */
 internal fun <D : Any> serverDisconnectCleanup(
@@ -226,12 +226,12 @@ internal fun <D : Any> serverDisconnectCleanup(
 }
 
 /**
- * Разбор отключения на central-плече. Возвращает доказанный id пира (hex) или
- * `null`, если до `Authed` дело не дошло.
+ * Analysis of a disconnect on the central leg. Returns the proven peer id (hex), or
+ * `null` if the connection never reached `Authed`.
  *
- * `BLE-MTU-MAPS-NEVER-EVICTED` — у `pendingMtu` не было ни одного `remove`.
- * `BLE-CENTRAL-FSM-KEYED-BY-CLAIMED-ID` — личность берётся из состояния этого
- * соединения, а не обратным поиском по карте, ключуемой заявленным id.
+ * `BLE-MTU-MAPS-NEVER-EVICTED` — `pendingMtu` had no `remove` at all.
+ * `BLE-CENTRAL-FSM-KEYED-BY-CLAIMED-ID` — the identity is taken from the state of this
+ * connection, not from a reverse lookup in a map keyed by the claimed id.
  */
 internal fun <G : Any> centralDisconnectCleanup(
     deviceAddr: String,
@@ -254,49 +254,49 @@ internal fun <G : Any> centralDisconnectCleanup(
 }
 
 /**
- * Шаг 6 S4 — Kotlin BLE-радио. Clean-room по протоколу
- * `torlando-tech/ble-reticulum` (MIT). Каждый узел = **central**
- * (scan+GATT-клиент) И **peripheral** (advertise+GATT-сервер)
- * одновременно; при `!isMultipleAdvertisementSupported()` —
+ * Step 6 S4 — Kotlin BLE radio. Clean-room, following the protocol of
+ * `torlando-tech/ble-reticulum` (MIT). Every node = **central**
+ * (scan + GATT client) AND **peripheral** (advertise + GATT server)
+ * at the same time. When `!isMultipleAdvertisementSupported()` holds, the node uses a
  * central-only fallback (D3).
  *
- * Несущий шов (D1): Rust владеет фрагментацией.
- * Kotlin = «тупое радио»: сырые GATT-чанки → [NodeApi.ingestBleChunk];
- * исходящие тянет long-poll'ом [NodeApi.recvBleOutbound] и пишет по
- * GATT. Пир ключуется **identity-hash** шириной `AddressWidth.BYTES`
- * (= Rust `ADDRESS_LEN`, сегодня 24 байта; D2, НЕ MAC) —
- * MAC/RPA-ротация решается здесь, в Rust не протекает.
+ * Carrier seam (D1): Rust owns fragmentation.
+ * Kotlin is a "dumb radio": raw GATT chunks go to [NodeApi.ingestBleChunk];
+ * outgoing traffic is pulled by long-poll on [NodeApi.recvBleOutbound] and written over
+ * GATT. A peer is keyed by an **identity hash** of width `AddressWidth.BYTES`
+ * (= Rust `ADDRESS_LEN`, today 24 bytes; D2, NOT a MAC) —
+ * MAC/RPA rotation is handled here and does not leak into Rust.
  *
- * Честная граница: runtime BLE-поведение (реальное радио) = S6
- * (≥2 физ-устройства; эмулятор без BLE-радио). Этот слой
- * compile/lint-верифицируем; протокол транскрибирован из MIT-источника.
+ * Honest boundary: runtime BLE behaviour (the real radio) = S6
+ * (≥2 physical devices; the emulator has no BLE radio). This layer is
+ * compile/lint-verifiable; the protocol was transcribed from an MIT-licensed source.
  */
 class BleRadioManager(
     private val context: Context,
     private val nodeApi: NodeApi,
     private val scope: CoroutineScope,
-    /** S5/D7 battery-профиль: "aggressive"|"balanced"|"saver"
-     *  (из Rust `[ble] power_mode` через `nodeApi.blePowerMode()`). */
+    /** S5/D7 battery profile: "aggressive"|"balanced"|"saver"
+     *  (from Rust `[ble] power_mode` via `nodeApi.blePowerMode()`). */
     private val powerMode: String = "balanced",
 ) {
-    /** SEC-BLE: FSM challenge/response (вынесен для unit-тестируемости). */
+    /** SEC-BLE: challenge/response FSM (extracted for unit-testability). */
     private val auth: BleChallengeStateMachine = BleChallengeStateMachine(
-        // `BLE-IDENTITY-CHAR-WORLD-READABLE` плечо (б): одноразовая пара на
-        // соединение, генерируется и подписывает внутри ОДНОГО FFI-вызова —
-        // приватный ключ наружу не выходит и не переживает вызов.
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE` leg (b): a one-off pair per
+        // connection, generated and signed inside ONE FFI call —
+        // the private key never leaves and does not outlive the call.
         ephemeralSign = { nonce -> uniffi.min_ffi.bleEphemeralSign(nonce) },
         verifyCallback = { peerEd, peerX, nonce, sig ->
             uniffi.min_ffi.identityVerifyBleAuth(peerEd, peerX, nonce, sig)
         },
     )
-    /** Scan-режим по battery-профилю (D7-маппинг). */
+    /** Scan mode per battery profile (D7 mapping). */
     private fun scanMode(): Int = when (powerMode) {
         "aggressive" -> ScanSettings.SCAN_MODE_LOW_LATENCY
         "saver" -> ScanSettings.SCAN_MODE_LOW_POWER
         else -> ScanSettings.SCAN_MODE_BALANCED
     }
 
-    /** Advertise-режим по battery-профилю (D7-маппинг). */
+    /** Advertise mode per battery profile (D7 mapping). */
     private fun advertiseMode(): Int = when (powerMode) {
         "aggressive" -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
         "saver" -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
@@ -311,37 +311,37 @@ class BleRadioManager(
     private var gattServer: BluetoothGattServer? = null
     private var outboundJob: Job? = null
 
-    // identity-hash(hex) → активное соединение/контекст.
+    // identity hash (hex) → active connection / context.
     private val centralGatts = ConcurrentHashMap<String, BluetoothGatt>()
     private val centralTx = ConcurrentHashMap<String, BluetoothGattCharacteristic>()
     private val centralMtu = ConcurrentHashMap<String, Int>()
-    // peripheral-сторона: device-address → peer identity (после handshake).
+    // peripheral side: device address → peer identity (after handshake).
     private val serverPeerByAddr = ConcurrentHashMap<String, ByteArray>()
     private val serverDeviceById = ConcurrentHashMap<String, BluetoothDevice>()
     private val serverSubscribed = ConcurrentHashMap<String, Boolean>()
-    /** SEC-BLE: подписка на AUTH_RESPONSE NOTIFY (отдельно от TX). */
+    /** SEC-BLE: subscription to AUTH_RESPONSE NOTIFY (separate from TX). */
     private val serverAuthRespSubscribed = ConcurrentHashMap<String, Boolean>()
     /**
-     * `BLE-IDENTITY-CHAR-WORLD-READABLE`: одноразовая метка этого соединения
-     * (device-address, НЕ identity-hash) — см. [linkLabel]. Раздельно для
-     * peripheral- и central-роли: у одного и того же удалённого устройства
-     * это два независимых GATT-соединения (мы peripheral для его central'а и
-     * central для его peripheral'а), метка не должна совпасть.
+     * `BLE-IDENTITY-CHAR-WORLD-READABLE`: a one-off label for this connection
+     * (device address, NOT identity hash) — see [linkLabel]. Kept separate for the
+     * peripheral and central roles: for the same remote device these are two independent
+     * GATT connections (we are the peripheral for its central and the central for its peripheral),
+     * so the labels must not coincide.
      */
     private val serverLabelByAddr = ConcurrentHashMap<String, ByteArray>()
     private val centralLabelByAddr = ConcurrentHashMap<String, ByteArray>()
-    // К каким адресам мы уже инициировали connect (central). Дедуп + потолок
-    // одновременных линков; арбитража по MAC здесь больше нет — см.
-    // `BLE-MAC-ARBITRATION-DEAD` в `scanCallback`.
+    // Addresses we have already initiated a connect to (central). Dedup + a cap on
+    // simultaneous links; there is no MAC arbitration here any more — see
+    // `BLE-MAC-ARBITRATION-DEAD` in `scanCallback`.
     private val dialing = ConcurrentHashMap<String, Boolean>()
 
     @Volatile
     private var started = false
 
-    /** `true`, если есть рантайм-права на скан/реклам/коннект (API31+). */
+    /** `true` if the runtime permissions for scan/advertise/connect are held (API31+). */
     private fun hasBlePerms(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            // pre-12: BLE через ACCESS_FINE_LOCATION (legacy).
+            // pre-12: BLE goes through ACCESS_FINE_LOCATION (legacy).
             return ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.ACCESS_FINE_LOCATION,
@@ -358,13 +358,13 @@ class BleRadioManager(
     }
 
     /**
-     * Поднять радио. Идемпотентно. `BLE-IDENTITY-CHAR-WORLD-READABLE`: радио
-     * больше не принимает и не хранит настоящий identity-hash узла — по
-     * GATT ходят только одноразовые метки соединения ([linkLabel]).
-     * При отсутствии адаптера/прав/BT-выкл — лог + no-op (не крэш):
-     * UI-слой отвечает за запрос прав/включение BT.
+     * Bring up the radio. Idempotent. `BLE-IDENTITY-CHAR-WORLD-READABLE`: the radio
+     * no longer accepts or stores the node's real identity hash — over
+     * GATT only one-off connection labels travel ([linkLabel]).
+     * With no adapter, no permissions, or BT off: log + no-op (no crash);
+     * the UI layer is responsible for requesting permissions / enabling BT.
      */
-    @SuppressLint("MissingPermission") // hasBlePerms() гейтит каждый путь.
+    @SuppressLint("MissingPermission") // hasBlePerms() gates every path.
     fun start() {
         if (started) return
         val ad = adapter
@@ -384,7 +384,7 @@ class BleRadioManager(
         Timber.i("BLE radio started")
     }
 
-    /** Полный teardown. Идемпотентно. */
+    /** Full teardown. Idempotent. */
     @SuppressLint("MissingPermission")
     fun stop() {
         if (!started) return
@@ -413,7 +413,7 @@ class BleRadioManager(
         Timber.i("BLE radio stopped")
     }
 
-    // ---- outbound: ядро → радио ----
+    // ---- outbound: core → radio ----
 
     @SuppressLint("MissingPermission")
     private fun startOutboundPump() {
@@ -421,11 +421,11 @@ class BleRadioManager(
             while (started) {
                 val out = runCatching { nodeApi.recvBleOutbound() }.getOrNull() ?: break
                 val idHex = out.to.toHex()
-                // `BLE-EGRESS-NO-AUTH-GATE`: аутентификация гейтила ingress и не
-                // гейтила egress — трафик узла уходил стороне, не доказавшей
-                // владение ключом. Оба плеча спрашивают FSM тем же вопросом,
-                // что и приём.
-                // central-путь: пишем в RX удалённого peripheral'а.
+                // `BLE-EGRESS-NO-AUTH-GATE`: authentication gated ingress but not
+                // egress — the node's traffic went to a side that had not proven
+                // ownership of the key. Both legs ask the FSM the same question
+                // that receiving does.
+                // central path: write into the RX of the remote peripheral.
                 val gatt = centralGatts[idHex]
                 if (gatt != null && egressToLinkedPeripheralAllowed(auth, gatt.device.address)) {
                     val svc = gatt.getService(SERVICE_UUID)
@@ -435,9 +435,9 @@ class BleRadioManager(
                         continue
                     }
                 }
-                // peripheral-путь: notify в TX подписанному АУТЕНТИФИЦИРОВАННОМУ
-                // central'у. Подписка на CCCD ничего не доказывает — её ставит
-                // кто угодно, кто дотянулся до GATT-сервера.
+                // peripheral path: notify on TX to an AUTHENTICATED central that
+                // subscribed. A CCCD subscription proves nothing — anyone who can reach
+                // the GATT server can set it.
                 val dev = serverDeviceById[idHex]
                 val srv = gattServer
                 if (dev != null && srv != null &&
@@ -494,12 +494,12 @@ class BleRadioManager(
         }
     }
 
-    // ---- peripheral: GATT-сервер + advertise ----
+    // ---- peripheral: GATT server + advertise ----
 
     @SuppressLint("MissingPermission")
     private fun startGattServerAndAdvertise(ad: BluetoothAdapter) {
         if (!ad.isMultipleAdvertisementSupported) {
-            // D3: устройство не умеет advertise → central-only «лист».
+            // D3: the device cannot advertise → central-only "leaf".
             Timber.w("BLE: advertise не поддержан — central-only режим")
             return
         }
@@ -534,15 +534,15 @@ class BleRadioManager(
             BluetoothGattCharacteristic.PROPERTY_READ,
             BluetoothGattCharacteristic.PERMISSION_READ,
         )
-        // SEC-BLE: AUTH_CHALLENGE — central пишет 32B nonce.
+        // SEC-BLE: AUTH_CHALLENGE — the central writes a 32B nonce.
         val authChallenge = BluetoothGattCharacteristic(
             AUTH_CHALLENGE_CHAR_UUID,
             BluetoothGattCharacteristic.PROPERTY_WRITE,
             BluetoothGattCharacteristic.PERMISSION_WRITE,
         )
-        // SEC-BLE: AUTH_RESPONSE — peripheral notify'ит combined
-        // sig||ed||x25519||peer_nonce (SEC-BLE-SYMMETRIC-AUTH: хвостовые 32B —
-        // встречный challenge central'у).
+        // SEC-BLE: AUTH_RESPONSE — the peripheral notifies the combined
+        // sig||ed||x25519||peer_nonce (SEC-BLE-SYMMETRIC-AUTH: the trailing 32B are
+        // a counter-challenge to the central).
         val authResponse = BluetoothGattCharacteristic(
             AUTH_RESPONSE_CHAR_UUID,
             BluetoothGattCharacteristic.PROPERTY_NOTIFY,
@@ -555,9 +555,9 @@ class BleRadioManager(
                     BluetoothGattDescriptor.PERMISSION_WRITE,
             ),
         )
-        // SEC-BLE-SYMMETRIC-AUTH: AUTH_PEER_RESPONSE — central WRITE'ит
-        // встречный proof (128B sig||ed||x25519) до того, как peripheral
-        // поставит `Authed`.
+        // SEC-BLE-SYMMETRIC-AUTH: AUTH_PEER_RESPONSE — the central WRITEs its
+        // counter-proof (128B sig||ed||x25519) before the peripheral
+        // sets `Authed`.
         val authPeerResponse = BluetoothGattCharacteristic(
             AUTH_PEER_RESPONSE_CHAR_UUID,
             BluetoothGattCharacteristic.PROPERTY_WRITE,
@@ -600,11 +600,11 @@ class BleRadioManager(
             newState: Int,
         ) {
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                // `BLE-PEER-DISCONNECT-UNAUTHENTICATED`: страж сторожил не ту
-                // пару — комментарий обещал «только если peer был auth'нут», а
-                // условие проверяло лишь `peer != null`, то есть то, что сосед
-                // сам записал первым 24-байтовым write'ом. Спрашиваем FSM ДО
-                // `forgetPeripheral`, иначе ответ уже стёрт.
+                // `BLE-PEER-DISCONNECT-UNAUTHENTICATED`: the guard was watching the wrong
+                // pair — the comment promised "only if the peer was authenticated", while the
+                // condition checked only `peer != null`, i.e. what the neighbour itself
+                // wrote first with a 24-byte write. We ask the FSM BEFORE
+                // `forgetPeripheral`, otherwise the answer is already erased.
                 val peer = serverDisconnectCleanup(
                     device.address,
                     device,
@@ -631,19 +631,19 @@ class BleRadioManager(
             offset: Int,
             characteristic: BluetoothGattCharacteristic,
         ) {
-            // `BLE-IDENTITY-CHAR-WORLD-READABLE`: Identity-char READ отдаёт
-            // одноразовую метку соединения, НЕ настоящий identity-hash узла.
+            // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the Identity-char READ returns a
+            // one-off connection label, NOT the node's real identity hash.
             val full = if (characteristic.uuid == IDENTITY_CHAR_UUID) {
                 linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
             } else {
                 ByteArray(0)
             }
-            // `BLE-GATT-READ-IGNORES-OFFSET`: ATT-клиент дочитывает длинное
-            // значение серией READ_BLOB со сдвигом. Прежний обработчик слал
-            // весь буфер на любой offset ⇒ повтор первых байт вместо хвоста.
-            // Сегодня адрес (24 Б) влезает в один ответ при MTU ≥ 26, но
-            // «влезает всегда» уже один раз перестало быть верным
-            // (`BLE-IDENTITY-CHAR-MTU`), поэтому режем честно.
+            // `BLE-GATT-READ-IGNORES-OFFSET`: the ATT client reads a long value back in a
+            // series of READ_BLOB calls with an offset. The previous handler sent the
+            // whole buffer for any offset ⇒ the first bytes repeated instead of the tail.
+            // Today the address (24 B) fits one response at MTU ≥ 26, but "always fits"
+            // has already once stopped being true
+            // (`BLE-IDENTITY-CHAR-MTU`), so we slice honestly.
             val tail = attReadSlice(full, offset)
             gattServer?.sendResponse(
                 device,
@@ -664,12 +664,11 @@ class BleRadioManager(
             offset: Int,
             value: ByteArray,
         ) {
-            // `BLE-PREPARED-WRITE-UNHANDLED`: prepared write копится в очереди
-            // контроллера и применяется по EXECUTE. Прежний код исполнял такой
-            // фрагмент немедленно и как обычный write — то есть протокол
-            // выполнялся дважды и не в том порядке, а на EXECUTE никто не
-            // отвечал. Наш протокол длинных записей не использует: отказываем
-            // явно, чтобы стек не ждал.
+            // `BLE-PREPARED-WRITE-UNHANDLED`: a prepared write queues in the controller
+            // and is applied on EXECUTE. The previous code executed such a fragment at once,
+            // as a plain write — so the protocol ran twice and in the wrong order, and on
+            // EXECUTE nobody answered. Our protocol does not use long writes: we refuse
+            // explicitly so that the stack does not wait.
             if (preparedWriteDisposition(preparedWrite) == BleWriteDisposition.REJECT_UNSUPPORTED) {
                 Timber.w("BLE peripheral: prepared write отвергнут (addr=%s)", device.address)
                 if (responseNeeded) {
@@ -687,27 +686,27 @@ class BleRadioManager(
                 RX_CHAR_UUID -> {
                     val known = serverPeerByAddr[device.address]
                     if (known == null && value.size == ID_LEN) {
-                        // identity-handshake: первый 24B write. Длина ещё
-                        // гейтит распознавание шага (совместимость со старой
-                        // сборкой, которая шлёт настоящий `ownId` той же
-                        // длины) — но `BLE-IDENTITY-CHAR-WORLD-READABLE`:
-                        // СОДЕРЖИМОЕ `value` больше не читаем и не храним,
-                        // заявлять нечего. Ключ — СВОЯ метка этого же
-                        // соединения (та же, что отдана READ Identity-char).
+                        // identity handshake: the first 24B write. Its length still
+                        // gates recognition of the step (compatibility with an older
+                        // build that sends the real `ownId` of the same
+                        // length) — but `BLE-IDENTITY-CHAR-WORLD-READABLE`:
+                        // the CONTENT of `value` is no longer read or stored, nothing to claim.
+                        // The key is THIS connection's own label (the same one handed to the
+                        // Identity-char READ).
                         //
-                        // SEC-BLE: НЕ вызываем `blePeerConnected` сейчас —
-                        // только после успешного challenge/response. Иначе
-                        // ядро увидит peer'а ДО proof-of-possession.
+                        // SEC-BLE: we do NOT call `blePeerConnected` now —
+                        // only after a successful challenge/response. Otherwise
+                        // the core would see the peer BEFORE proof-of-possession.
                         //
-                        // `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION`: карта
-                        // `serverDeviceById` заполняется ПОСЛЕ auth (см. ветку
-                        // AUTH_PEER_RESPONSE — с `SEC-BLE-SYMMETRIC-AUTH` это
-                        // уже ВТОРОЙ раунд, не первый).
+                        // `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION`: the map
+                        // `serverDeviceById` is filled AFTER auth (see the branch
+                        // AUTH_PEER_RESPONSE — with `SEC-BLE-SYMMETRIC-AUTH` this is
+                        // now the SECOND round, not the first).
                         val label = linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
                         serverPeerByAddr[device.address] = label
                         auth.peripheralOnIdWrite(device.address, label)
                     } else if (known != null) {
-                        // SEC-BLE gate: пока FSM не Authed — drop data.
+                        // SEC-BLE gate: while the FSM is not Authed — drop the data.
                         when (val d = auth.peripheralOnDataChunk(device.address)) {
                             is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> {
                                 scope.launch {
@@ -724,11 +723,11 @@ class BleRadioManager(
                     }
                 }
                 AUTH_CHALLENGE_CHAR_UUID -> {
-                    // SEC-BLE: central прислал 32B nonce. Подписываем bound
-                    // payload, собираем combined response (+ встречный
-                    // nonce), notify'им. Это доказывает НАШУ личность — ещё
-                    // не central'ову: `Authed` и регистрация в
-                    // `serverDeviceById` ждут AUTH_PEER_RESPONSE ниже
+                    // SEC-BLE: the central sent a 32B nonce. We sign the bound
+                    // payload, assemble the combined response (+ the counter-
+                    // nonce) and notify. This proves OUR identity — not yet the
+                    // central's: `Authed` and registration in
+                    // `serverDeviceById` wait for AUTH_PEER_RESPONSE below
                     // (`SEC-BLE-SYMMETRIC-AUTH`).
                     when (val outcome = auth.peripheralOnChallenge(device.address, value)) {
                         is BleChallengeStateMachine.ChallengeOutcome.Respond -> {
@@ -759,14 +758,14 @@ class BleRadioManager(
                     }
                 }
                 AUTH_PEER_RESPONSE_CHAR_UUID -> {
-                    // `SEC-BLE-SYMMETRIC-AUTH`: central доказывает владение
-                    // ОДНОРАЗОВОЙ парой встречным подписанным nonce. Только на
-                    // успех — `Authed` и место в карте маршрутизации
-                    // исходящего (закрывает
+                    // `SEC-BLE-SYMMETRIC-AUTH`: the central proves ownership of its
+                    // ONE-OFF pair with a counter-signed nonce. Only on
+                    // success — `Authed` and a place in the outgoing routing map
+                    // (closes
                     // `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`
-                    // требованием второго раунда до регистрации — но не
-                    // привязкой к заявленному id: `BLE-IDENTITY-CHAR-WORLD-READABLE`
-                    // убрал саму привязку, `addressVerified` теперь всегда `false`).
+                    // a second round before registration — but not by binding to the
+                    // claimed id: `BLE-IDENTITY-CHAR-WORLD-READABLE`
+                    // removed the binding itself, `addressVerified` is now always `false`).
                     when (val outcome = auth.peripheralOnPeerProof(device.address, value)) {
                         is BleChallengeStateMachine.AuthResult.Ok -> {
                             val peer = serverPeerByAddr[device.address]
@@ -819,7 +818,7 @@ class BleRadioManager(
             offset: Int,
             value: ByteArray,
         ) {
-            // `BLE-PREPARED-WRITE-UNHANDLED`, дескрипторное плечо — см. выше.
+            // `BLE-PREPARED-WRITE-UNHANDLED`, descriptor leg — see above.
             if (preparedWriteDisposition(preparedWrite) == BleWriteDisposition.REJECT_UNSUPPORTED) {
                 if (responseNeeded) {
                     gattServer?.sendResponse(
@@ -854,9 +853,9 @@ class BleRadioManager(
 
         @SuppressLint("MissingPermission")
         override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
-            // `BLE-PREPARED-WRITE-UNHANDLED`: очередь мы не набираем (каждый
-            // prepared-фрагмент отвергнут выше), но на EXECUTE ответить обязаны
-            // — иначе клиент ждёт ATT-таймаут.
+            // `BLE-PREPARED-WRITE-UNHANDLED`: we do not build a queue (each
+            // prepared fragment is rejected above), but on EXECUTE we must answer
+            // — otherwise the client waits for the ATT timeout.
             gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
         }
 
@@ -870,7 +869,7 @@ class BleRadioManager(
     private fun negotiatedMtu(device: BluetoothDevice): Int =
         (serverMtu[device.address] ?: DEFAULT_MTU).coerceIn(MIN_MTU, MAX_MTU)
 
-    // ---- central: scan + GATT-клиент ----
+    // ---- central: scan + GATT client ----
 
     @SuppressLint("MissingPermission")
     private fun startScan(ad: BluetoothAdapter) {
@@ -893,20 +892,20 @@ class BleRadioManager(
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val device = result.device
             val addr = device.address ?: return
-            // `BLE-MAC-ARBITRATION-DEAD`: здесь стояла сортировка по MAC
-            // («меньший инициирует connect»), взятая из `_select_peers_to_connect`
-            // ble-reticulum. На Android она не арбитраж, а лотерея:
-            // `BluetoothAdapter.getAddress()` приложению отдаёт константу
-            // (`LOCAL_MAC_ADDRESS` — системное разрешение), тогда как у соседа
-            // адрес настоящий и вдобавок ротируемый (RPA). Сравнение константы
-            // с ротируемым значением давало разный исход для одной и той же
-            // пары в разное время — то есть ровно то отсутствие детерминизма,
-            // ради которого ветку и писали. Дедупликация линка держится на
+            // `BLE-MAC-ARBITRATION-DEAD`: here stood an ordering by MAC
+            // ("the smaller one initiates connect"), taken from `_select_peers_to_connect` in
+            // ble-reticulum. On Android it is not an arbitration but a lottery:
+            // `BluetoothAdapter.getAddress()` returns a constant to the app
+            // (`LOCAL_MAC_ADDRESS` — a system permission), while the neighbour's
+            // address is real and, moreover, rotates (RPA). Comparing a constant
+            // with a rotating value gave different outcomes for the same
+            // pair at different times — exactly the lack of determinism the branch was written to
+            // avoid. Link dedup relies on
             // `centralConnectedByAddr` + `dialing`.
-            // `BLE-UNBOUNDED-CONCURRENT-DIAL`: без потолка густой эфир открывал
-            // столько GATT-клиентов, сколько успел просканировать, — стек
-            // Android начинает отдавать 133/GATT_ERROR, и живые линки страдают
-            // вместе с новыми.
+            // `BLE-UNBOUNDED-CONCURRENT-DIAL`: without a cap, a dense air opened
+            // as many GATT clients as it managed to scan — the Android stack
+            // starts returning 133/GATT_ERROR, and live links suffer
+            // together with the new ones.
             if (!shouldDialPeer(
                     alreadyConnected = centralConnectedByAddr(addr),
                     activeLinks = dialing.size + centralGatts.size,
@@ -975,15 +974,15 @@ class BleRadioManager(
                 gatt.discoverServices()
                 return
             }
-            // MTU-негоциация провалилась — работаем на дефолтном MTU,
-            // bogus-значение не кэшируем.
+            // MTU negotiation failed — we work on the default MTU and
+            // do not cache the bogus value.
             Timber.w("BLE central: MTU negotiation failed status=%d", status)
-            // BLE-IDENTITY-CHAR-MTU: на дефолтных 23 Б в READ-ответ влезает
-            // MIN_MTU-1 = 22 Б, а адрес с 2026-08 занимает 24 ⇒ Identity-char
-            // приедет обрезанным и хендшейк всё равно умрёт проверкой длины —
-            // исход уже известен здесь, отключаемся сразу вместо того, чтобы
-            // тратить discoverServices()+readCharacteristic() на связь, у
-            // которой нет шанса дойти до Authed.
+            // BLE-IDENTITY-CHAR-MTU: at the default 23 B the READ response fits
+            // MIN_MTU-1 = 22 B, and since 2026-08 the address takes 24 ⇒ the Identity char
+            // arrives truncated and the handshake dies on the length check anyway —
+            // the outcome is already known here, so we disconnect at once instead of
+            // spending discoverServices()+readCharacteristic() on a link
+            // that has no chance of reaching Authed.
             if (mtuFailureDisposition(MIN_MTU, ID_LEN) == MtuFailureDisposition.DISCONNECT) {
                 Timber.w(
                     "BLE central: дефолтный MTU %d несёт %d Б в READ, а адрес занимает %d — " +
@@ -1010,8 +1009,8 @@ class BleRadioManager(
                 runCatching { gatt.disconnect() }
                 return
             }
-            // Android-central: явный read Identity-char (BlueZ-implicit
-            // аналога нет — без него identity peripheral'а при connect неизвестна).
+            // Android central: an explicit read of the Identity char (there is no
+            // analogue: without it the peripheral's identity is unknown at connect).
             gatt.readCharacteristic(idCh)
         }
 
@@ -1038,7 +1037,7 @@ class BleRadioManager(
             beginCentralAuth(gatt, peerId)
         }
 
-        // API33+ overload: value передаётся явно.
+        // API33+ overload: the value is passed explicitly.
         @SuppressLint("MissingPermission")
         override fun onCharacteristicRead(
             gatt: BluetoothGatt,
@@ -1066,16 +1065,16 @@ class BleRadioManager(
             descriptor: BluetoothGattDescriptor,
             status: Int,
         ) {
-            // SEC-BLE: после подписки на AUTH_RESPONSE NOTIFY (CCCD WRITE
-            // ACK) — пишем nonce в AUTH_CHALLENGE. Subscribe ДО write
-            // закрывает race: peripheral может ответить мгновенно, и до
-            // подписки notify был бы потерян.
+            // SEC-BLE: after subscribing to AUTH_RESPONSE NOTIFY (the CCCD WRITE
+            // ACK) we write the nonce to AUTH_CHALLENGE. Subscribing BEFORE the write
+            // closes a race: the peripheral may answer instantly, and without the
+            // subscription the notify would be lost.
             if (descriptor.uuid != CCCD_UUID) return
             val char = descriptor.characteristic ?: return
             if (char.uuid != AUTH_RESPONSE_CHAR_UUID) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                // Подписка на AUTH_RESPONSE не встала — handshake не дойдёт;
-                // честно рвём соединение вместо тихого зависания.
+                // The subscription to AUTH_RESPONSE did not take — the handshake will not
+                // get through; we honestly drop the connection rather than a silent hang.
                 Timber.w("BLE central: CCCD write failed status=%d — disconnect", status)
                 pendingChallengeNonce.remove(gatt.device.address)
                 runCatching { gatt.disconnect() }
@@ -1118,7 +1117,7 @@ class BleRadioManager(
         }
     }
 
-    /** Map device.address → ожидающий WRITE nonce (после CCCD-ACK на AUTH_RESPONSE). */
+    /** Map device.address → the pending WRITE nonce (after the CCCD-ACK on AUTH_RESPONSE). */
     private val pendingChallengeNonce = ConcurrentHashMap<String, ByteArray>()
     /** Map device.address → claimed peer identity-hash ([ID_LEN] bytes, the address width). */
     private val pendingPeerId = ConcurrentHashMap<String, ByteArray>()
@@ -1126,11 +1125,11 @@ class BleRadioManager(
     private val pendingMtu = ConcurrentHashMap<String, Int>()
 
     /**
-     * SEC-BLE central step 1 — после READ Identity-char: stash claimed
-     * peer id, сгенерить 32B nonce, subscribe AUTH_RESPONSE NOTIFY.
-     * WRITE nonce в AUTH_CHALLENGE отправится из `onDescriptorWrite`,
-     * когда CCCD-ACK прилетит — иначе peripheral может notify'нуть до
-     * того, как мы подписались.
+     * SEC-BLE central step 1 — after the READ of the Identity char: stash the claimed
+     * peer id, generate a 32B nonce, subscribe to AUTH_RESPONSE NOTIFY.
+     * The WRITE of the nonce to AUTH_CHALLENGE is sent from `onDescriptorWrite`,
+     * when the CCCD-ACK arrives — otherwise the peripheral could notify before
+     * we have subscribed.
      */
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
@@ -1151,7 +1150,7 @@ class BleRadioManager(
         val nonce = auth.centralOnIdentityClaimed(gatt.device.address, peerHex)
         pendingChallengeNonce[gatt.device.address] = nonce
 
-        // Subscribe AUTH_RESPONSE NOTIFY ПЕРЕД WRITE challenge.
+        // Subscribe to AUTH_RESPONSE NOTIFY BEFORE the WRITE of the challenge.
         gatt.setCharacteristicNotification(authResp, true)
         val cccd = authResp.getDescriptor(CCCD_UUID) ?: run {
             Timber.w("BLE central: AUTH_RESPONSE без CCCD — disconnect")
@@ -1164,16 +1163,16 @@ class BleRadioManager(
             cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             gatt.writeDescriptor(cccd)
         }
-        // → onDescriptorWrite(AUTH_RESPONSE) → write nonce в AUTH_CHALLENGE.
+        // → onDescriptorWrite(AUTH_RESPONSE) → write the nonce to AUTH_CHALLENGE.
     }
 
     /**
-     * SEC-BLE central step 2 — пришёл AUTH_RESPONSE NOTIFY (combined,
+     * SEC-BLE central step 2 — AUTH_RESPONSE NOTIFY arrived (combined,
      * [BleChallengeStateMachine.COMBINED_RESPONSE_LEN]B). Verify
-     * sig+identity-hash через FSM. На успех peripheral доказал СЕБЯ — но мы
-     * ещё не доказали себя ЕМУ (`SEC-BLE-SYMMETRIC-AUTH`): подписываем
-     * хвостовой peer_nonce и WRITE'им в AUTH_PEER_RESPONSE, прежде чем
-     * finishCentralHandshake. На fail — disconnect.
+     * sig + identity hash through the FSM. On success the peripheral proved ITSELF — but we
+     * have not yet proved ourselves TO IT (`SEC-BLE-SYMMETRIC-AUTH`): we sign
+     * the trailing peer_nonce and WRITE it to AUTH_PEER_RESPONSE before
+     * finishCentralHandshake. On failure — disconnect.
      */
     @SuppressLint("MissingPermission")
     private fun handleAuthResponse(gatt: BluetoothGatt, payload: ByteArray) {
@@ -1185,14 +1184,14 @@ class BleRadioManager(
         val peerHex = peerId.toHex()
         when (val r = auth.centralOnResponse(gatt.device.address, payload)) {
             is BleChallengeStateMachine.AuthResult.Ok -> {
-                // `BLE-IDENTITY-CHAR-WORLD-READABLE`: пара одноразовая,
-                // `r.addressVerified` всегда `false` — узнавание постоянного
-                // собеседника решает слой выше (визитка/бандл), не BLE.
+                // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the pair is one-off,
+                // `r.addressVerified` is always `false` — recognising the permanent
+                // counterpart is decided by the layer above (contact card / bundle), not by BLE.
                 pendingChallengeNonce.remove(gatt.device.address)
 
-                // `SEC-BLE-SYMMETRIC-AUTH`: peripheral вложил встречный nonce
-                // в хвост combined-ответа — теперь наш черёд доказать ему
-                // владение заявленным `peerId`.
+                // `SEC-BLE-SYMMETRIC-AUTH`: the peripheral put a counter-nonce
+                // into the tail of the combined response — now it is our turn to prove to it
+                // ownership of the claimed `peerId`.
                 val peerNonce = payload.copyOfRange(
                     BleChallengeStateMachine.RESPONSE_LEN,
                     BleChallengeStateMachine.COMBINED_RESPONSE_LEN,
@@ -1227,17 +1226,17 @@ class BleRadioManager(
     }
 
     /**
-     * `BLE-IDENTITY-CHAR-MTU`: объяснить дисконнект, а не просто сделать его.
-     * Обрезка по MTU и «пир прислал мусор» дают одинаковый симптом, но лечатся
-     * по-разному — различаем прямо в сообщении. Без этого на железе видно
-     * только молчаливое «BLE не работает».
+     * `BLE-IDENTITY-CHAR-MTU`: explain the disconnect, not just perform it.
+     * A truncation by MTU and "the peer sent garbage" give the same symptom, but are handled
+     * differently, so we tell them apart in the message. Without this, on hardware one sees
+     * only a silent "BLE does not work".
      */
     @SuppressLint("MissingPermission")
     private fun warnIdentityLength(gatt: BluetoothGatt, got: Int) {
-        // Дефолт здесь MIN_MTU, а не DEFAULT_MTU: пустой `pendingMtu` означает
-        // «негоциация не прошла», и тогда реально действует ATT-минимум 23.
-        // DEFAULT_MTU (185) — оптимистичный размер фрагментера, для диагностики
-        // обрезки он бы соврал в безопасную сторону.
+        // The default here is MIN_MTU, not DEFAULT_MTU: an empty `pendingMtu` means
+        // "the negotiation failed", and then the ATT minimum of 23 really applies.
+        // DEFAULT_MTU (185) is the optimistic fragmenter size; for diagnosing
+        // truncation it would lie in the safe direction.
         val mtu = pendingMtu[gatt.device.address] ?: MIN_MTU
         val fits = maxReadPayload(mtu)
         if (got == fits && fits < ID_LEN) {
@@ -1278,9 +1277,9 @@ class BleRadioManager(
                 gatt.writeDescriptor(cccd)
             }
         }
-        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: write в RX (handshake к
-        // peripheral'у) несёт одноразовую метку этого соединения, не
-        // настоящий `ownId`.
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the write to RX (handshake to the
+        // peripheral) carries a one-off label of this connection, not the
+        // real `ownId`.
         writeChar(gatt, rx, linkLabel(gatt.device.address, ::mintLinkLabel, centralLabelByAddr))
         scope.launch {
             runCatching { nodeApi.blePeerConnected(peerId, mtu.toUShort()) }
@@ -1288,9 +1287,9 @@ class BleRadioManager(
     }
 
     /**
-     * SEC-BLE: write с ACK — для AUTH_CHALLENGE нужно знать, что peripheral
-     * действительно получил nonce (write-no-response может потеряться без
-     * GATT-уведомления — здесь auth не должен бесшумно тонуть).
+     * SEC-BLE: a write with ACK. For AUTH_CHALLENGE we must know that the peripheral
+     * really received the nonce (a write-no-response can be lost without a
+     * GATT notification, so here auth must not sink silently).
      */
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
@@ -1313,8 +1312,8 @@ class BleRadioManager(
     }
 
     private fun dispatchInbound(gatt: BluetoothGatt, data: ByteArray) {
-        // SEC-BLE gate: личность берём из состояния ЭТОГО соединения. Прежний
-        // обратный поиск по `centralGatts` шёл через ключ «заявленный id»
+        // SEC-BLE gate: the identity is taken from the state of THIS connection. The former
+        // reverse lookup in `centralGatts` went through the key "claimed id"
         // (`BLE-CENTRAL-FSM-KEYED-BY-CLAIMED-ID`).
         val peerHex = auth.centralAuthedPeer(gatt.device.address) ?: run {
             Timber.d("BLE central: drop pre-auth chunk from %s", gatt.device.address)
@@ -1325,7 +1324,7 @@ class BleRadioManager(
         }
     }
 
-    // ---- утилиты ----
+    // ---- utilities ----
 
     private fun ByteArray.toHex(): String =
         joinToString("") { "%02x".format(it) }
@@ -1338,10 +1337,10 @@ class BleRadioManager(
         }.getOrNull()
 
     companion object {
-        // GATT-константы — сверены non-circular с исходником
+        // GATT constants — checked non-circularly against the source
         // `torlando-tech/ble-reticulum` `BLEInterface.py`/`BLEGATTServer.py`
-        // (MIT, порт констант разрешён; service-UUID в протокол-доке и в
-        // `config_example.toml` расходились — права оказалась дока).
+        // (MIT, porting the constants is permitted; the service UUID in the protocol doc and in
+        // `config_example.toml` diverged — the doc was right).
         val SERVICE_UUID: UUID =
             UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e3")
         val RX_CHAR_UUID: UUID =
@@ -1350,23 +1349,23 @@ class BleRadioManager(
             UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e4")
         val IDENTITY_CHAR_UUID: UUID =
             UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e6")
-        /** SEC-BLE: 32B nonce от central'а (WRITE на peripheral'е). */
+        /** SEC-BLE: 32B nonce from the central (WRITE to the peripheral). */
         val AUTH_CHALLENGE_CHAR_UUID: UUID =
             UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e7")
         /**
          * SEC-BLE: `COMBINED_RESPONSE_LEN`B response (NOTIFY) =
-         * sig(64)||ed_pub(32)||x25519_pub(32)||peer_nonce(32) = 160 Б.
-         * `SEC-BLE-SYMMETRIC-AUTH`: хвостовые 32 Б — встречный nonce
-         * central'у, см. [AUTH_PEER_RESPONSE_CHAR_UUID].
+         * sig(64)||ed_pub(32)||x25519_pub(32)||peer_nonce(32) = 160 B.
+         * `SEC-BLE-SYMMETRIC-AUTH`: the trailing 32 B are the counter-nonce to the
+         * central, see [AUTH_PEER_RESPONSE_CHAR_UUID].
          */
         val AUTH_RESPONSE_CHAR_UUID: UUID =
             UUID.fromString("37145b00-442d-4a94-917f-8f42c5da28e8")
         /**
-         * `SEC-BLE-SYMMETRIC-AUTH`: central WRITE'ит сюда 128B
-         * sig||ed_pub||x25519_pub — proof владения claimed id, доказанный
-         * встречным nonce из хвоста combined AUTH_RESPONSE. Без этого шага
-         * peripheral раньше ставил `Authed` и регистрировал пира в
-         * `serverDeviceById`, доказав только СВОЮ личность
+         * `SEC-BLE-SYMMETRIC-AUTH`: the central WRITEs here 128B
+         * sig||ed_pub||x25519_pub — a proof of ownership of the claimed id, backed by the
+         * counter-nonce from the tail of the combined AUTH_RESPONSE. Without this step the
+         * peripheral used to set `Authed` and register the peer in
+         * `serverDeviceById`, having proven only ITS OWN identity
          * (`BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`).
          */
         val AUTH_PEER_RESPONSE_CHAR_UUID: UUID =
@@ -1375,32 +1374,32 @@ class BleRadioManager(
             UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         /**
-         * Ширина identity-hash в GATT-обмене (D2: ключуем по identity-hash,
-         * НЕ по MAC/RPA). Производна от [AddressWidth] — WIDTH-DRIFT S1:
-         * литерал 16 расходился с `ble_peer_id()` на Rust-стороне, который
-         * принимает ровно `ADDRESS_LEN` байт и иначе даёт InvalidArgument.
+         * Width of the identity hash in the GATT exchange (D2: keyed by identity hash,
+         * NOT by MAC/RPA). Derived from [AddressWidth] — WIDTH-DRIFT S1:
+         * a literal 16 diverged from `ble_peer_id()` on the Rust side, which
+         * accepts exactly `ADDRESS_LEN` bytes and otherwise returns InvalidArgument.
          */
         val ID_LEN = AddressWidth.BYTES
         const val DEFAULT_MTU = 185 // ble-reticulum BLEFragmenter default
 
         /**
-         * `BLE-UNBOUNDED-CONCURRENT-DIAL`: потолок одновременных central-линков.
-         * Число — не эмпирика этого проекта, а известная граница стека Android
-         * (7 одновременных LE-соединений на контроллер у большинства чипсетов);
-         * держим ниже неё, чтобы место оставалось и входящим. Различитель для
-         * пересмотра — счёт `status=133` в логе на плотном стенде.
+         * `BLE-UNBOUNDED-CONCURRENT-DIAL`: the cap on simultaneous central links.
+         * The number is not this project's empiricism but a known limit of the Android stack
+         * (7 simultaneous LE connections per controller on most chipsets);
+         * we stay below it so that room is left for incoming ones. The criterion for
+         * revisiting it is the count of `status=133` in the log on a dense bench.
          */
         const val MAX_CENTRAL_LINKS = 4
         const val MIN_MTU = 23
         const val MAX_MTU = 517
 
         /**
-         * Сколько байт значения влезает в один ATT READ-ответ при данном MTU.
-         * `ATT_READ_RSP` = opcode(1) ‖ value, отсюда −1.
+         * How many value bytes fit into one ATT READ response at a given MTU.
+         * `ATT_READ_RSP` = opcode(1) ‖ value, hence −1.
          *
-         * Функцией, а не числом: `BLE-IDENTITY-CHAR-MTU` возник ровно потому,
-         * что «влезает всегда» было верно для 16 байт и молча перестало быть
-         * верным для 24.
+         * A function, not a number: `BLE-IDENTITY-CHAR-MTU` arose precisely because
+         * "always fits" was true for 16 bytes and silently stopped being
+         * true for 24.
          */
         fun maxReadPayload(mtu: Int): Int = mtu - 1
     }

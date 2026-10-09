@@ -8,29 +8,29 @@ import org.junit.Test
 import org.min.android.MainSourceTree
 
 /**
- * `RECOVERY-PASSWORD-KDF-ON-MAIN-THREAD` — memory-hard KDF не зовётся с
- * UI-потока.
+ * `RECOVERY-PASSWORD-KDF-ON-MAIN-THREAD` — the memory-hard KDF is not called from the
+ * UI thread.
  *
- * Экран настроек восстановления делал это синхронно прямо в `onClick`:
+ * The recovery settings screen did this synchronously right in `onClick`:
  * `TextButton(onClick = { onConfirm(pw) })` → `persist` → `IdentityDek.load`
  * (Keystore GCM) → `recoveryWrapDek` → Argon2id `m=19456 KiB, t=2, p=1`
- * (`crates/min-crypto/src/recovery.rs`), ни одной корутины. Различитель был
- * измерен и назван в самой строке: **зеркальный** путь проверки того же
- * пароля (`RecoveryGateScreen`) уже делал это в `Dispatchers.IO`, то есть
- * правильная форма проекту известна и не применена в одном сайте из двух.
+ * (`crates/min-crypto/src/recovery.rs`), not a single coroutine. The discriminator was
+ * measured and named in the line itself: the **mirror** path of checking the same
+ * password (`RecoveryGateScreen`) already did this on `Dispatchers.IO`, i.e.
+ * the right shape is known to the project and was not applied at one site out of two.
  *
- * Правило перечисляющее и покрывает весь класс «тяжёлый FFI на UI-потоке», а
- * не один починенный сайт: рядом с KDF в тот же список входят экспорт и
- * применение backup'а — они читают и пишут файлы аккаунта целиком.
+ * The rule is enumerating and covers the whole class "a heavy FFI call on the UI thread", and
+ * not one fixed site: next to the KDF the list also includes exporting and
+ * applying a backup — they read and write the account files as a whole.
  *
- * Чего тест НЕ утверждает: величину задержки на телефоне. Она `UNCONFIRMED` —
- * снимается только замером на устройстве. Здесь проверяется структурный факт
- * «вызов лексически внутри `withContext(Dispatchers.IO/Default)`», и его
- * достаточно, чтобы вызов не шёл в главном диспетчере.
+ * What the test does NOT assert: the amount of delay on a phone. It is `UNCONFIRMED` —
+ * it is only measured by a run on a device. Here the structural fact is checked:
+ * "the call is lexically inside `withContext(Dispatchers.IO/Default)`", and it is
+ * enough to keep the call off the main dispatcher.
  */
 class BlockingKdfPolicyTest {
 
-    /** Тяжёлые FFI-вызовы: Argon2id и полный проход по файлам аккаунта. */
+    /** Heavy FFI calls: Argon2id and a full pass over the account files. */
     private val heavyCalls = listOf(
         "recoveryWrapDek",
         "recoveryUnwrapDek",
@@ -48,7 +48,7 @@ class BlockingKdfPolicyTest {
 
     private val offMainThread = Regex("""withContext\s*\(\s*Dispatchers\.(?:IO|Default)\s*\)""")
 
-    /** Диапазоны тел `withContext(Dispatchers.IO/Default) { … }` в файле. */
+    /** Ranges of the `withContext(Dispatchers.IO/Default) { … }` bodies in the file. */
     private fun offMainBlocks(mask: String): List<IntRange> {
         val blocks = mutableListOf<IntRange>()
         for (m in offMainThread.findAll(mask)) {
@@ -64,13 +64,13 @@ class BlockingKdfPolicyTest {
     private data class Site(val where: String, val call: String, val offMain: Boolean)
 
     /**
-     * Совпадение — это `fun name(`, объявление, а не вызов: непосредственно
-     * перед именем (через пробелы/переносы) стоит ключевое слово `fun`.
-     * Различитель нужен, потому что facade-обёртки (`NodeRepository`) названы
-     * так же, как оборачиваемый FFI-вызов — без него собственное объявление
-     * обёртки неотличимо текстом от вызова и остаётся вне любого
-     * `withContext`-блока по построению, даже когда тело обёртки его честно
-     * содержит.
+     * A match is `fun name(`, a declaration rather than a call: immediately
+     * before the name (across spaces/newlines) stands the keyword `fun`.
+     * The discriminator is needed because facade wrappers (`NodeRepository`) are named
+     * the same as the FFI call they wrap — without it the wrapper's own declaration is
+     * textually indistinguishable from a call and stays outside any
+     * `withContext` block by construction, even when its body honestly
+     * contains one.
      */
     private fun isDeclaration(mask: String, matchStart: Int): Boolean {
         var i = matchStart - 1
@@ -88,7 +88,7 @@ class BlockingKdfPolicyTest {
             val mask = MainSourceTree.masked(text)
             val blocks = offMainBlocks(mask)
             for (call in heavyCalls) {
-                // `\(` отсекает строки импорта: там имя стоит без скобки.
+                // `\(` filters out import lines: there the name has no parenthesis.
                 for (m in Regex("""\b$call\s*\(""").findAll(mask)) {
                     val at = m.range.first
                     if (isDeclaration(mask, at)) continue
@@ -105,8 +105,8 @@ class BlockingKdfPolicyTest {
 
     @Test
     fun the_scanner_finds_both_the_calls_and_the_dispatcher_blocks() {
-        // Счётчик рассмотренного: ноль вызовов или ноль блоков значил бы
-        // «шаблон не знает формы», и тогда «нарушений нет» ничего не стоит.
+        // The counter of what was examined: zero calls or zero blocks would mean
+        // "the template does not know the shape", and then "no violations" is worth nothing.
         val found = sites()
         val blocks = MainSourceTree.files().sumOf { offMainBlocks(MainSourceTree.masked(it.readText())).size }
         assertTrue("не найдено ни одного тяжёлого вызова — шаблон устарел", found.isNotEmpty())
@@ -132,9 +132,9 @@ class BlockingKdfPolicyTest {
 
     @Test
     fun both_sides_of_the_recovery_password_are_off_the_main_dispatcher() {
-        // Именно асимметрия и была дефектом: проверка пароля уже уходила в IO,
-        // установка — нет. Проверяем пару поимённо, чтобы сообщение об отказе
-        // называло сторону, а не «где-то в дереве».
+        // It is exactly the asymmetry that was the defect: the password check already went to IO,
+        // the setup did not. We check the pair by name, so that the failure message
+        // names the side, not "somewhere in the tree".
         val pair = mapOf(
             "ui/recovery/RecoverySettingsScreen.kt" to "recoveryWrapDek",
             "ui/recovery/RecoveryGateScreen.kt" to "recoveryUnwrapDek",

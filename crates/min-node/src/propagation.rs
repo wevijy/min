@@ -31,7 +31,7 @@ use min_store::Store;
 ///
 /// Originally the channel was one-way — only refusal — and success was signalled by
 /// silence. While the client booked `Delivered` on the transport Resource-proof,
-/// this went unnoticed; as soon as the ledger stops lying, silence becomes
+/// this went unnoticed; as soon as the bookkeeping stops lying, silence becomes
 /// indistinguishable from `IngestOutcome::NodeFault`, and the upload cannot be closed:
 /// the row would
 /// hang `in_flight` until TTL, and then be read as "not delivered" on

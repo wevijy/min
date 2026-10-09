@@ -34,7 +34,7 @@ class ProfileStoreTest {
     @Test
     fun hue_out_of_range_is_ignored() {
         val s = ProfileStore(FakeProfilePrefs())
-        s.setAvatarHueOverride("id", 400) // вне 0..359
+        s.setAvatarHueOverride("id", 400) // outside 0..359
         assertNull(s.avatarHueOverride("id"))
     }
 
@@ -48,20 +48,20 @@ class ProfileStoreTest {
 
         s.migrate("old", "new")
 
-        // Новый ключ получил все поля...
+        // New key got all the fields...
         assertEquals("online", s.statusText("new"))
         assertEquals(200, s.avatarHueOverride("new"))
         assertArrayEquals(byteArrayOf(9, 9), s.avatarPhoto("new"))
-        // ...а старый очищен полностью (баг: rename терял профиль).
+        // ...and the old one was cleared completely (bug: rename lost the profile).
         assertNull(s.statusText("old"))
         assertNull(s.avatarHueOverride("old"))
         assertNull(s.avatarPhoto("old"))
     }
 
     /**
-     * Единица 16: старая запись `avatar_uri` больше не источник фото —
-     * она была неисполнимым обещанием (грант picker'а живёт до перезапуска).
-     * Осталась ровно в одном качестве: [ProfileStore.clear] её вычищает.
+     * Unit 16: the old `avatar_uri` record is no longer a source of the photo —
+     * it was an unenforceable promise (the picker grant lives until restart).
+     * It is kept in exactly one capacity: [ProfileStore.clear] wipes it.
      */
     @Test
     fun legacy_uri_entry_is_only_cleaned_never_read() {
@@ -78,13 +78,13 @@ class ProfileStoreTest {
         val s = ProfileStore(FakeProfilePrefs())
         s.setStatusText("id", "online")
         s.migrate("id", "id")
-        assertEquals("online", s.statusText("id")) // не стёрт
+        assertEquals("online", s.statusText("id")) // not erased
     }
 
     @Test
     fun migrate_partial_profile_only_moves_present_fields() {
         val s = ProfileStore(FakeProfilePrefs())
-        s.setStatusText("old", "hi") // только статус, без hue/фото
+        s.setStatusText("old", "hi") // status only, no hue/photo
         s.migrate("old", "new")
         assertEquals("hi", s.statusText("new"))
         assertNull(s.avatarHueOverride("new"))

@@ -8,9 +8,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * In-memory [ContactPrefs] для plain-JVM теста (в app — SharedPreferences).
- * Счётчики записей нужны `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`: там чинится
- * не значение, а ЧИСЛО обращений (каждое = GCM-seal + коммит prefs).
+ * In-memory [ContactPrefs] for the plain-JVM test (in the app: SharedPreferences).
+ * The record counters are needed for `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`: what is fixed there
+ * is not the value but the NUMBER of accesses (each one = GCM seal + prefs commit).
  */
 private class FakePrefs : ContactPrefs {
     val map = HashMap<String, String>()
@@ -28,8 +28,8 @@ private class FakePrefs : ContactPrefs {
 }
 
 /**
- * UX-B: персистентная адресная книга (alias по dest-hash). Имя контакта —
- * device-local UI-метка, переживает рестарт. Чистая логика (plain JVM).
+ * UX-B: persistent address book (alias by dest-hash). The contact name is a
+ * device-local UI label that survives a restart. Pure logic (plain JVM).
  */
 class ContactStoreTest {
 
@@ -58,18 +58,18 @@ class ContactStoreTest {
         val s = ContactStore(FakePrefs())
         s.setName("hash1", "Carol")
         s.setName("hash1", "   ")
-        assertNull(s.nameFor("hash1")) // blank → запись удалена
+        assertNull(s.nameFor("hash1")) // blank → record deleted
         s.setName("hash1", "Dave")
         s.setName("hash1", null)
-        assertNull(s.nameFor("hash1")) // null → запись удалена
+        assertNull(s.nameFor("hash1")) // null → record deleted
     }
 
     @Test
     fun persists_across_new_store_same_prefs() {
         val prefs = FakePrefs()
         ContactStore(prefs).setName("h", "Eve")
-        // Новый инстанс над теми же prefs — имитация рестарта приложения.
-        assertEquals("Eve", ContactStore(prefs).nameFor("h")) // переживает «рестарт»
+        // A new instance over the same prefs — simulating an app restart.
+        assertEquals("Eve", ContactStore(prefs).nameFor("h")) // survives the "restart"
     }
 
     @Test
@@ -80,7 +80,7 @@ class ContactStoreTest {
         assertEquals("Franklin", s.nameFor("h"))
     }
 
-    // --- MSGR-VERIFY slice 2a: verified-флаг (per-dest-hash) ---
+    // --- MSGR-VERIFY slice 2a: verified flag (per-dest-hash) ---
 
     @Test
     fun unverified_by_default() {
@@ -101,7 +101,7 @@ class ContactStoreTest {
         val s = ContactStore(FakePrefs())
         s.setVerified("hashA", true)
         assertTrue(s.isVerified("hashA"))
-        assertFalse(s.isVerified("hashB")) // ротация identity = новый hash = заново false
+        assertFalse(s.isVerified("hashB")) // identity rotation = new hash = false again
     }
 
     @Test
@@ -109,8 +109,8 @@ class ContactStoreTest {
         val s = ContactStore(FakePrefs())
         s.setVerified("h", true)
         s.setName("h", "Grace")
-        s.setName("h", null) // удаление UI-метки
-        assertTrue(s.isVerified("h")) // крипто-факт (dest-hash↔pubkey) не изменился
+        s.setName("h", null) // removing the UI label
+        assertTrue(s.isVerified("h")) // the crypto fact (dest-hash↔pubkey) did not change
         assertNull(s.nameFor("h"))
     }
 
@@ -118,10 +118,10 @@ class ContactStoreTest {
     fun verified_persists_across_new_store_same_prefs() {
         val prefs = FakePrefs()
         ContactStore(prefs).setVerified("h", true)
-        assertTrue(ContactStore(prefs).isVerified("h")) // переживает «рестарт»
+        assertTrue(ContactStore(prefs).isVerified("h")) // survives "restart"
     }
 
-    // --- MSGR-BLOCK (mute-only): per-dest-hash mute-флаг ---
+    // --- MSGR-BLOCK (mute-only): per-dest-hash mute flag ---
 
     @Test
     fun unmuted_by_default() {
@@ -159,10 +159,10 @@ class ContactStoreTest {
     fun muted_persists_across_new_store_same_prefs() {
         val prefs = FakePrefs()
         ContactStore(prefs).setMuted("h", true)
-        assertTrue(ContactStore(prefs).isMuted("h")) // переживает «рестарт»
+        assertTrue(ContactStore(prefs).isMuted("h")) // survives "restart"
     }
 
-    // --- MSGR-EPHEMERAL E1b-UI: per-chat TTL «исчезающих» (per-dest-hash) ---
+    // --- MSGR-EPHEMERAL E1b-UI: per-chat TTL of "disappearing" messages (per-dest-hash) ---
 
     @Test
     fun ttl_off_by_default() {
@@ -174,7 +174,7 @@ class ContactStoreTest {
         val s = ContactStore(FakePrefs())
         s.setTtlSeconds("h", 3600)
         assertEquals(3600, s.ttlSeconds("h"))
-        s.setTtlSeconds("h", null) // null → выключить (удалить ключ)
+        s.setTtlSeconds("h", null) // null → off (delete the key)
         assertNull(s.ttlSeconds("h"))
     }
 
@@ -182,7 +182,7 @@ class ContactStoreTest {
     fun ttl_non_positive_clears_entry() {
         val s = ContactStore(FakePrefs())
         s.setTtlSeconds("h", 86400)
-        s.setTtlSeconds("h", 0) // ≤0 трактуем как «выкл» (defensive)
+        s.setTtlSeconds("h", 0) // ≤0 is treated as "off" (defensive)
         assertNull(s.ttlSeconds("h"))
         s.setTtlSeconds("h", 86400)
         s.setTtlSeconds("h", -1)
@@ -192,8 +192,8 @@ class ContactStoreTest {
     @Test
     fun ttl_corrupt_stored_value_is_null() {
         val prefs = FakePrefs()
-        prefs.putString("contact.h.ttl_s", "not-a-number") // битое значение at-rest
-        assertNull(ContactStore(prefs).ttlSeconds("h")) // guard, без исключения
+        prefs.putString("contact.h.ttl_s", "not-a-number") // corrupted at-rest value
+        assertNull(ContactStore(prefs).ttlSeconds("h")) // guard, no exception
     }
 
     @Test
@@ -201,7 +201,7 @@ class ContactStoreTest {
         val s = ContactStore(FakePrefs())
         s.setTtlSeconds("hashA", 3600)
         assertEquals(3600, s.ttlSeconds("hashA"))
-        assertNull(s.ttlSeconds("hashB")) // ротация identity = новый hash = заново выкл
+        assertNull(s.ttlSeconds("hashB")) // identity rotation = new hash = off again
     }
 
     @Test
@@ -209,7 +209,7 @@ class ContactStoreTest {
         val s = ContactStore(FakePrefs())
         s.setTtlSeconds("h", 3600)
         s.setName("h", "Heidi")
-        s.setName("h", null) // удаление UI-метки не трогает ttl-ключ
+        s.setName("h", null) // removing the UI label does not touch the ttl key
         assertEquals(3600, s.ttlSeconds("h"))
         assertNull(s.nameFor("h"))
     }
@@ -218,10 +218,10 @@ class ContactStoreTest {
     fun ttl_persists_across_new_store_same_prefs() {
         val prefs = FakePrefs()
         ContactStore(prefs).setTtlSeconds("h", 86400)
-        assertEquals(86400, ContactStore(prefs).ttlSeconds("h")) // переживает «рестарт»
+        assertEquals(86400, ContactStore(prefs).ttlSeconds("h")) // survives "restart"
     }
 
-    // --- UX-D-slice3: forget() — атомарный снос всех device-local меток ---
+    // --- UX-D-slice3: forget() — atomic wipe of all device-local labels ---
 
     @Test
     fun forget_clears_all_per_hash_keys() {
@@ -248,7 +248,7 @@ class ContactStoreTest {
         assertFalse(s.peerNoScreenshot("h"))
         assertNull(s.cachedStatus("h"))
         assertFalse(s.unverifiedAck("h"))
-        assertTrue(prefs.map.isEmpty()) // ни одного остаточного ключа
+        assertTrue(prefs.map.isEmpty()) // not a single leftover key
     }
 
     @Test
@@ -268,7 +268,7 @@ class ContactStoreTest {
         s.setCachedStatus("h", "  online  ")
         assertEquals("online", s.cachedStatus("h")) // trimmed
         s.setCachedStatus("h", "   ")
-        assertNull(s.cachedStatus("h")) // blank → удалён
+        assertNull(s.cachedStatus("h")) // blank → deleted
     }
 
     @Test
@@ -278,13 +278,13 @@ class ContactStoreTest {
         s.setName("hashB", "Bob")
         s.forget("hashA")
         assertNull(s.nameFor("hashA"))
-        assertEquals("Bob", s.nameFor("hashB")) // другой контакт не задет
+        assertEquals("Bob", s.nameFor("hashB")) // another contact is not touched
     }
 
     @Test
     fun forget_is_idempotent_on_unknown_hash() {
         val s = ContactStore(FakePrefs())
-        s.forget("never-seen") // не должно бросать
+        s.forget("never-seen") // must not throw
         assertNull(s.nameFor("never-seen"))
     }
 
@@ -292,15 +292,15 @@ class ContactStoreTest {
 
     @Test
     fun repeated_announce_with_the_same_name_writes_once() {
-        // Темп задаёт сеть: announce от одного пира приходит снова и снова, а
-        // имя в нём то же. Раньше это давало запечатанную запись на каждый.
+        // The network sets the pace: the announce from one peer arrives again and again, and
+        // the name in it is the same. Previously this produced a sealed record each time.
         val prefs = FakePrefs()
         val s = ContactStore(prefs)
         repeat(10) { s.setCachedName("h", "Alice") }
         assertEquals("десять одинаковых announce — одна запись", 1, prefs.puts.size)
         assertEquals("Alice", s.cachedName("h"))
 
-        // Смена значения писаться обязана.
+        // A change of value must be written.
         s.setCachedName("h", "Alice-2")
         assertEquals(2, prefs.puts.size)
         assertEquals("Alice-2", s.cachedName("h"))
@@ -317,8 +317,8 @@ class ContactStoreTest {
 
     @Test
     fun blank_status_on_an_empty_slot_does_not_touch_prefs() {
-        // Legacy-announce без статуса приходит с пустой строкой; снимать
-        // нечего, а каждое `remove` — это коммит prefs.
+        // A legacy announce without status arrives with an empty string; there is nothing to
+        // remove, and each `remove` is a prefs commit.
         val prefs = FakePrefs()
         val s = ContactStore(prefs)
         repeat(5) { s.setCachedStatus("h", "") }

@@ -8,7 +8,7 @@ package org.min.android
  * propagation node is not a chat contact (different entity, different
  * lifecycle; no `forget()` here — TTL/eviction is explicitly out of MVP
  * scope of `PROP-ACK-MVP`). Reuses the [ContactPrefs] interface
- * (same sealing-шов via `SealingContactPrefs`), backed by a separate
+ * (the same sealing seam via `SealingContactPrefs`), backed by a separate
  * instance from [ContactStore].
  *
  * Persisted so the list is not empty right after an app restart: Rust-side

@@ -7,31 +7,31 @@ import android.nfc.Tag
 import android.nfc.tech.IsoDep
 import timber.log.Timber
 
-/** Чем кончилось касание на СЧИТЫВАЮЩЕЙ стороне. */
+/** How the touch ended on the READING side. */
 sealed interface NfcReadOutcome {
-    /** Визитка вычитана целиком — байты уезжают в Rust на проверку. */
+    /** The card was read in full — the bytes go to Rust for verification. */
     class Success(val card: ByteArray) : NfcReadOutcome
 
-    /** Сосед не в режиме «показать» (`6985`) — самая частая промашка жеста. */
+    /** The peer is not in "show" mode (`6985`) — the most common slip of the gesture. */
     data object NotArmed : NfcReadOutcome
 
-    /** Приложили не min-визитку: чужой AID, чужой протокол, не ISO-DEP. */
+    /** The phone was touched with a non-min card: foreign AID, protocol, or not ISO-DEP. */
     data object NotOurCard : NfcReadOutcome
 
-    /** Поле пропало на середине — телефоны развели. Норма, а не отказ. */
+    /** The field vanished in the middle — the phones drifted apart. Normal, not a refusal. */
     class Interrupted(val message: String) : NfcReadOutcome
 }
 
 /**
- * ONBOARD-1-NFC: сторона «считать» — reader mode поверх ISO-DEP.
+ * ONBOARD-1-NFC: the "read" side — reader mode on top of ISO-DEP.
  *
- * [NfcAdapter.enableReaderMode] вместо intent-фильтров намеренно: обмен идёт
- * ровно пока открыт экран обмена, а не «когда что-нибудь приложили».
- * `FLAG_READER_SKIP_NDEF_CHECK` — потому что мы не NDEF: NDEF-путь (Beam)
- * удалён в API 34, у нас поверх ISO-DEP свои APDU.
+ * [NfcAdapter.enableReaderMode] is used instead of intent filters on purpose: the exchange runs
+ * exactly while the exchange screen is open, not "whenever something was touched".
+ * `FLAG_READER_SKIP_NDEF_CHECK` — because we are not NDEF: the NDEF path (Beam) was
+ * removed in API 34, and we have our own APDUs on top of ISO-DEP.
  *
- * [onTagDiscovered] вызывается NFC-стеком на СВОЁМ потоке (не главном), и
- * блокирующий обмен идёт прямо там — это контракт reader mode.
+ * [onTagDiscovered] is called by the NFC stack on ITS OWN thread (not the main one), and
+ * the blocking exchange runs right there — that is the reader-mode contract.
  */
 class MinCardReader(
     private val onProgress: (received: Int, total: Int) -> Unit,
@@ -39,9 +39,9 @@ class MinCardReader(
 ) : NfcAdapter.ReaderCallback {
 
     /**
-     * Сколько раз добираем недостающие чанки. Обрыв поля на NFC — норма,
-     * поэтому один проход мало; но проход БЕЗ ПРОГРЕССА повторять
-     * бессмысленно, и это условие сильнее счётчика — оно и рвёт цикл.
+     * How many times we fetch the missing chunks. A field drop on NFC is normal,
+     * so one pass is not enough; but repeating a pass WITHOUT PROGRESS is
+     * pointless, and this condition is stronger than the counter — it is what breaks the loop.
      */
     private val maxPasses = 8
 
@@ -70,8 +70,8 @@ class MinCardReader(
         val outcome = try {
             iso.use { readCard(it) }
         } catch (e: Exception) {
-            // Поле пропало между transceive'ами — самый обычный исход, если
-            // телефоны развели. Не ошибка приложения.
+            // The field vanished between transceives — the most ordinary outcome if the
+            // phones drifted apart. Not an application error.
             Timber.d(e, "nfc: обмен прерван")
             NfcReadOutcome.Interrupted(e.message ?: "NFC")
         }
@@ -79,9 +79,9 @@ class MinCardReader(
     }
 
     private fun readCard(iso: IsoDep): NfcReadOutcome {
-        // Дефолтный таймаут у части контроллеров — сотни миллисекунд, а на
-        // отдающей стороне между SELECT и первым чанком успевает встрять
-        // планировщик. 2 с — с запасом и всё ещё «касание», а не ожидание.
+        // The default timeout on some controllers is hundreds of milliseconds, and on the
+        // giving side the scheduler manages to intrude between SELECT and the first chunk.
+        // 2 s — with a margin, and still a "touch", not a wait.
         iso.timeout = TRANSCEIVE_TIMEOUT_MS
         iso.connect()
 
@@ -108,8 +108,8 @@ class MinCardReader(
                 assembler.accept(index, chunk)
                 onProgress(assembler.receivedCount, assembler.chunkCount)
             }
-            // Проход без единого нового чанка означает, что дальше не станет
-            // лучше: отдающая сторона либо сменила визитку, либо отвалилась.
+            // A pass without a single new chunk means that it will not get
+            // better: the giving side has either changed its card or dropped out.
             if (assembler.receivedCount == before) {
                 return NfcReadOutcome.Interrupted("нет прогресса")
             }

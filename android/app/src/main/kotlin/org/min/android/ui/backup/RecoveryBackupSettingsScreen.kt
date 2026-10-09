@@ -25,9 +25,9 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * U6 FT-10: хаб «Восстановление и резервная копия». Объединяет два прежде
- * разрозненных пункта [SettingsScreen]: пароль восстановления и
- * зашифрованный бэкап — оба ведут в существующие экраны
+ * U6 FT-10: hub "Recovery and backup". Combines two previously
+ * separate items of [SettingsScreen]: the recovery password and
+ * the encrypted backup; both lead to the existing screens
  * ([RecoverySettingsScreen] / [BackupSettingsScreen]).
  */
 @Composable
@@ -49,7 +49,7 @@ fun RecoveryBackupSettingsScreen(
     }
 }
 
-/** Строка-переход (тот же стиль, что в [SettingsScreen]). */
+/** Navigation row (same style as in [SettingsScreen]). */
 @Composable
 private fun NavRow(icon: ImageVector, tint: Color, title: Int, sub: Int, onClick: () -> Unit) {
     MinRow(

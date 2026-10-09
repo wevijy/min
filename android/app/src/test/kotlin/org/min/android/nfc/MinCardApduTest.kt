@@ -10,18 +10,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * ONBOARD-1-NFC: APDU-слой и чанкинг. Это ровно та часть обмена, которая
- * проверяема БЕЗ второго аппарата — peer-to-peer NFC эмулятор не
- * воспроизводит, а разбор кадров от железа не зависит.
+ * ONBOARD-1-NFC: the APDU layer and chunking. This is exactly the part of the exchange which is
+ * checkable WITHOUT a second device — a peer-to-peer NFC emulator does not
+ * reproduce it, and parsing frames from the hardware does not depend on it.
  *
- * Размер реальной визитки взят не с потолка: 7058 Б фикс
- * (`INTRO_CARD_FIXED_LEN` = magic 1 + ver 1 + адрес 24 + core 64 + часть А
- * 1964 + часть Б 5003 + name_len 1) плюс хвост имени.
+ * The size of a real card is not taken from thin air: 7058 B fixed
+ * (`INTRO_CARD_FIXED_LEN` = magic 1 + ver 1 + address 24 + core 64 + part A
+ * 1964 + part B 5003 + name_len 1) plus the tail of the name.
  */
 class MinCardApduTest {
 
     private companion object {
-        /** Визитка без имени — минимальный реальный размер. */
+        /** A card without a name — the minimal real size. */
         const val CARD_FIXED_LEN = 7058
     }
 
@@ -37,8 +37,8 @@ class MinCardApduTest {
 
     @Test
     fun `select without trailing le is still recognised`() {
-        // Не все ридеры дописывают Le — отказ по нему означал бы «наш AID
-        // выбран, но мы не ответили», то есть тихий провал у чужого стека.
+        // Not all readers append Le — rejecting on it would mean "our AID
+        // was selected but we did not answer", i.e. a silent failure in the foreign stack.
         val full = MinCardApdu.selectApdu()
         val noLe = full.copyOfRange(0, full.size - 1)
         assertTrue(MinCardApdu.isSelectOurAid(noLe))
@@ -78,8 +78,8 @@ class MinCardApduTest {
 
     @Test
     fun `select is not a read`() {
-        // `null` тут значит «это не READ», а не «плохой индекс» — иначе
-        // отдающая сторона отвечала бы 6B00 на SELECT.
+        // `null` here means "this is not a READ", not "a bad index" — otherwise
+        // the answering side would reply 6B00 to a SELECT.
         assertNull(MinCardApdu.readIndex(MinCardApdu.selectApdu()))
     }
 
@@ -94,7 +94,7 @@ class MinCardApduTest {
         assertTrue("индекс > 0xFFFF обязан отвергаться, а не молча обрезаться", thrown)
     }
 
-    // -- Заголовок ----------------------------------------------------------
+    // -- Header ----------------------------------------------------------
 
     @Test
     fun `header roundtrips a real card size`() {
@@ -114,8 +114,8 @@ class MinCardApduTest {
 
     @Test
     fun `header with an absurd length is refused`() {
-        // Чужое число, по которому мы аллоцируем буфер: без потолка это
-        // заказ OOM одним ответом на SELECT.
+        // A foreign number by which we allocate a buffer: without a ceiling it is
+        // an order for an OOM with a single answer to a SELECT.
         assertNull(MinCardApdu.parseHeader(MinCardApdu.header(MinCardApdu.MAX_CARD_BYTES + 1)))
         assertNull(MinCardApdu.parseHeader(MinCardApdu.header(0)))
     }
@@ -147,8 +147,8 @@ class MinCardApduTest {
 
     @Test
     fun `a response cut short by field loss is not a status word`() {
-        // Обрыв поля даёт короткий/пустой ответ. Если бы мы читали SW из
-        // чего попало, оборванный обмен выглядел бы как чужой отказ.
+        // A cut-off field gives a short/empty answer. If we read SW from
+        // whatever came, a broken exchange would look like a foreign refusal.
         assertNull(MinCardApdu.statusOf(ByteArray(0)))
         assertNull(MinCardApdu.statusOf(byteArrayOf(0x90.toByte())))
         assertNull(MinCardApdu.bodyOf(byteArrayOf(0x90.toByte())))
@@ -161,7 +161,7 @@ class MinCardApduTest {
         assertEquals(0x6985, MinCardApdu.statusOf(MinCardApdu.statusOnly(0x6985)))
     }
 
-    // -- Чанкинг ------------------------------------------------------------
+    // -- Chunking ------------------------------------------------------------
 
     @Test
     fun `a real card splits into 30 chunks`() {
@@ -203,8 +203,8 @@ class MinCardApduTest {
 
     @Test
     fun `a huge index does not overflow into a valid offset`() {
-        // index * CHUNK_SIZE в Int переполнилось бы в отрицательное и дало
-        // бы copyOfRange по чужой памяти вместо честного null.
+        // index * CHUNK_SIZE in Int would overflow into a negative value and give
+        // a copyOfRange over foreign memory instead of an honest null.
         val card = payload(CARD_FIXED_LEN)
         assertNull(MinCardApdu.chunkOf(card, Int.MAX_VALUE))
         assertNull(MinCardApdu.chunkOf(card, 0xFFFF))

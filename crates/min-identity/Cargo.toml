@@ -17,7 +17,7 @@ thiserror = { workspace = true }
 hex = { workspace = true }
 bip39 = { workspace = true }
 hkdf = { workspace = true }
-zeroize = { workspace = true }  # SEC-4: zeroize локальных seed-копий + compile-time assert ZeroizeOnDrop на dalek-ключах
+zeroize = { workspace = true }  # SEC-4: zeroize of local seed copies + compile-time assert ZeroizeOnDrop on dalek keys
 ml-dsa = { version = "0.1.1", features = ["zeroize"] }
 
 [dev-dependencies]

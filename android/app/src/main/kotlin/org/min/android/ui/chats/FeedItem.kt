@@ -4,32 +4,32 @@ package org.min.android.ui.chats
 import androidx.compose.runtime.Immutable
 
 /**
- * UX-unified: единая Telegram-style лента главного экрана. Сводит
- * 1:1 чаты, MLS-группы и каналы/группы-rosters в один отсортированный
- * по `lastActivityMs` список. Source-of-truth — `NodeUiState`
- * (`chats` + `groups` + `rosters` + `channelPosts`), агрегатор —
+ * UX-unified: a single Telegram-style feed of the main screen. It brings
+ * 1:1 chats, MLS groups and channels/roster groups into one list sorted
+ * by `lastActivityMs`. Source of truth — `NodeUiState`
+ * (`chats` + `groups` + `rosters` + `channelPosts`), the aggregator —
  * `NodeViewModel.unifiedFeed`.
  *
- * Типизация sealed: каждый элемент несёт идентификатор, по которому
- * `MinNavGraph` маршрутизирует тап на нужный экран — `CHAT/{hash}/{name}`,
- * `GROUP_CHAT/{gid}/{name}` либо `ROSTER_VIEW/{id}/{name}`.
+ * The sealed typing: each item carries an identifier by which
+ * `MinNavGraph` routes a tap to the right screen — `CHAT/{hash}/{name}`,
+ * `GROUP_CHAT/{gid}/{name}` or `ROSTER_VIEW/{id}/{name}`.
  */
 @Immutable
 sealed class FeedItem {
-    /** Уникальный ключ для `LazyColumn.items(key=…)`. */
+    /** A unique key for `LazyColumn.items(key=…)`. */
     abstract val stableKey: String
-    /** Wallclock последней активности для общей сортировки (desc). */
+    /** Wallclock of the last activity for the common sort (desc). */
     abstract val lastActivityMs: Long
     abstract val title: String
-    /** Превью-строка под заголовком. Пустая допустима. */
+    /** The preview line under the title. Empty is allowed. */
     abstract val subtitle: String
-    /** Непрочитанные. Для group/channel честный 0 (не трекаем). */
+    /** Unread. For group/channel an honest 0 (not tracked). */
     abstract val unread: Int
 
     /**
-     * Единица 11: чат закреплён вверху ленты. Живёт в
-     * [org.min.android.ChatPinStore] (device-local, ничего не уходит в
-     * сеть), в ленту приезжает через `NodeUiState.pinnedChats`.
+     * Unit 11: the chat is pinned to the top of the feed. It lives in
+     * [org.min.android.ChatPinStore] (device-local, nothing goes out to the
+     * network), and reaches the feed via `NodeUiState.pinnedChats`.
      */
     abstract val pinned: Boolean
 
@@ -70,11 +70,11 @@ sealed class FeedItem {
     }
 
     /**
-     * Единица 11: сборка `stableKey` вынесена из `get()`-ов, потому что
-     * этот же ключ теперь строит не только лента — по нему `ChatPinStore`
-     * помнит закрепление, а `NodeViewModel.forgetContact` его снимает.
-     * Дублировать литерал `"d:"` по трём файлам = молча разъехаться на
-     * первом же переименовании.
+     * Unit 11: building `stableKey` was moved out of the `get()`s, because
+     * this same key now is built not only by the feed — `ChatPinStore`
+     * remembers the pin by it, and `NodeViewModel.forgetContact` removes it.
+     * Duplicating the literal `"d:"` across three files = a silent divergence at
+     * the first rename.
      */
     companion object {
         fun directKey(peerHashHex: String): String = "d:$peerHashHex"
@@ -84,13 +84,13 @@ sealed class FeedItem {
 }
 
 /**
- * Единица 11: порядок ленты. Закреплённые — блоком сверху, внутри блока
- * и под ним по-прежнему по времени последней активности (desc).
+ * Unit 11: the feed order. Pinned chats — as a block on top, inside the block
+ * and below it, still by the time of the last activity (desc).
  *
- * Без единого закрепления функция обязана давать РОВНО тот же список, что
- * прежняя строка `sortedByDescending { it.lastActivityMs }` — это
- * контрольная рука замера (`FeedOrderTest`), а не пожелание: закрепление
- * не должно молча перетасовать ленту тем, кто им не пользуется.
+ * With no pins at all the function must give EXACTLY the same list as the
+ * previous line `sortedByDescending { it.lastActivityMs }` — this is the control arm
+ * of the measurement (`FeedOrderTest`), not a wish: pinning
+ * must not silently shuffle the feed for those who do not use it.
  */
 fun List<FeedItem>.orderedForFeed(): List<FeedItem> =
     sortedWith(

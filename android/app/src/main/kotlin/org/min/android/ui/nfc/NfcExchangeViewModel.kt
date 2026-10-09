@@ -28,27 +28,27 @@ import org.min.android.nfc.NfcState
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 
-/** Какая роль включена сейчас. Роли асимметричны — как у QR. */
+/** Which role is enabled now. The roles are asymmetric — as with QR. */
 enum class NfcRole { IDLE, SHOWING, READING }
 
 /**
- * Чем кончилось последнее касание. Строки резолвит экран — VM не знает про
- * ресурсы, чтобы её можно было двигать вместе с UI (ветка `ui-redesign`).
+ * How the last tap ended. The screen resolves the strings — the VM does not know about
+ * resources, so that it can be moved together with the UI (branch `ui-redesign`).
  */
 sealed interface NfcNotice {
-    /** Контакт добавлен; [name] пустое, если визитка была без метки. */
+    /** The contact was added; [name] is empty if the card had no label. */
     class Added(val name: String, val hashHex: String) : NfcNotice
 
-    /** Сосед ещё не нажал «показать». */
+    /** The neighbour has not yet pressed "show". */
     data object NotArmed : NfcNotice
 
-    /** Приложили не min-визитку. */
+    /** A non-min card was touched. */
     data object NotOurCard : NfcNotice
 
-    /** Поле пропало — телефоны развели. */
+    /** The field disappeared — the phones were separated. */
     data object Interrupted : NfcNotice
 
-    /** Визитка приехала целиком, но не прошла проверку в Rust. */
+    /** The card arrived whole, but failed the check in Rust. */
     class Rejected(val message: String) : NfcNotice
 
     /**
@@ -63,14 +63,14 @@ sealed interface NfcNotice {
      */
     data object Expired : NfcNotice
 
-    /** Не собралась своя визитка (нет identity / ошибка FFI). */
+    /** Own card could not be assembled (no identity / FFI error). */
     class ExportFailed(val message: String) : NfcNotice
 
     /**
-     * ONBOARD-1: своя визитка собрана и завёрнута в ссылку — осталось
-     * скопировать. Отдельный исход, а не поле состояния: копирование это
-     * действие пользователя, и кнопка для него живёт там же, где остальные
-     * исходы.
+     * ONBOARD-1: our own card is assembled and wrapped in a link — what remains is to
+     * copy it. A separate outcome, not a state field: copying is a user
+     * action, and the button for it sits with the other
+     * outcomes.
      */
     class LinkReady(val link: String) : NfcNotice
 }
@@ -78,15 +78,15 @@ sealed interface NfcNotice {
 data class NfcExchangeUi(
     val nfc: NfcState = NfcState.NO_HARDWARE,
     val role: NfcRole = NfcRole.IDLE,
-    /** Прогресс чтения: принято чанков из скольких. `null` — не читаем. */
+    /** Read progress: chunks received out of how many. `null` — not reading. */
     val progress: Pair<Int, Int>? = null,
     val notice: NfcNotice? = null,
 )
 
 /**
- * ONBOARD-1-NFC: вся логика обмена визитками. Экран остаётся тонким
- * намеренно — UI мигрирует отдельной веткой, и размазывать по нему
- * NFC-состояние значило бы переписывать его заново после переезда.
+ * ONBOARD-1-NFC: the whole card-exchange logic. The screen stays thin
+ * on purpose — the UI migrates in a separate branch, and smearing the NFC state over it
+ * would mean rewriting it again after the move.
  */
 class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -109,15 +109,15 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     /**
-     * `NFC-CARD-ARMED-SURVIVES-BACKGROUNDING-AND-APPLOCK`: единственным
-     * снятием режима «показать» было разрушение композиции экрана
-     * (`DisposableEffect(Unit).onDispose`), а бэкграундинг её не разрушает.
-     * Телефон под PIN-гейтом продолжал отдавать визитку скрытому ридеру.
+     * `NFC-CARD-ARMED-SURVIVES-BACKGROUNDING-AND-APPLOCK`: the only way to clear
+     * the "show" mode was destroying the screen's composition
+     * (`DisposableEffect(Unit).onDispose`), and backgrounding does not destroy it.
+     * A phone behind the PIN gate kept handing the card to a hidden reader.
      *
-     * Наблюдаем тот же ON_STOP, что гасит DEK в [MinApp]: уход ВСЕГО процесса
-     * в фон (не transient-переход в picker/сканер, иначе обмен ломался бы на
-     * каждом системном диалоге). Держатель гасится и там — на случай, если
-     * VM уже нет; здесь дополнительно приводится в правду роль в UI.
+     * We observe the same ON_STOP that wipes the DEK in [MinApp]: the WHOLE process
+     * going to the background (not a transient transition to the picker/scanner, otherwise the
+     * exchange would break on every system dialog). The holder is wiped there too — in case
+     * the VM is already gone; here the role is additionally brought into line with the UI.
      */
     private val backgroundObserver = object : DefaultLifecycleObserver {
         override fun onStop(owner: LifecycleOwner) = stopShowing()
@@ -133,7 +133,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 
-    /** Пересчитать доступность NFC — она меняется из системных настроек. */
+    /** Recompute NFC availability — it changes from the system settings. */
     fun refreshAvailability() {
         _state.value = _state.value.copy(nfc = MinNfc.state(getApplication()))
     }
@@ -143,14 +143,14 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Собрать СВОЮ визитку. Общее у касания и у ссылки — носители разные,
-     * материал один и тот же.
+     * Assemble OUR card. Common to the tap and the link — the carriers differ,
+     * the material is the same.
      *
-     * Метка в визитке — ровно то имя, что уходит в announce (`identity_name`
-     * в `profile::encode`). Она непроверяема, и это честно: адрес
-     * доказывается ключами, имя — подсказка.
+     * The label in the card is exactly the name that goes into the announce (`identity_name`
+     * in `profile::encode`). It is unverifiable, and that is honest: the address
+     * is proven by the keys, the name is a hint.
      *
-     * `null` ⇒ исход уже выставлен в состояние, вызывающему делать нечего.
+     * `null` ⇒ the outcome is already set in the state, the caller has nothing to do.
      */
     private suspend fun ownCard(): ByteArray? {
         val app = getApplication<MinApp>()
@@ -172,8 +172,8 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Режим «показать»: собрать свою визитку и отдать её HCE-сервису.
-     * До этого момента сервис отвечает отказом — визитка не раздаётся молча.
+     * "Show" mode: assemble our card and hand it to the HCE service.
+     * Until this point the service answers with a refusal — the card is not handed out silently.
      */
     fun startShowing() {
         viewModelScope.launch {
@@ -191,15 +191,15 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * ONBOARD-1: та же визитка, но носителем — текстовая ссылка.
+     * ONBOARD-1: the same card, but the carrier is a text link.
      *
-     * Ссылка нужна там, где касание недоступно: у одного из двоих нет NFC,
-     * или знакомство идёт вообще не рядом. QR сюда не годится — визитка
-     * (7058 Б + до 64 Б имени) в него не влезает, потолок v40 в binary/L —
-     * 2953 Б.
+     * A link is needed where a tap is unavailable: one of the two has no NFC,
+     * or the introduction happens not nearby at all. A QR does not fit here — the card
+     * (7058 B + up to 64 B of name) does not fit into it: the v40 ceiling in binary/L is
+     * 2953 B.
      *
-     * Материал в ссылке публичный: то же, что уходит announce'ом. Поэтому
-     * буфер обмена здесь не то же, что фраза восстановления.
+     * The material in the link is public: the same as what goes out in the announce. So the
+     * clipboard here is not the same as the recovery phrase.
      */
     fun exportLink() {
         viewModelScope.launch {
@@ -209,12 +209,12 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * ONBOARD-1: принять визитку из вставленной ссылки.
+     * ONBOARD-1: accept a card from a pasted link.
      *
-     * Дальше — ровно тот же [importCard], что и у касания: разбор ссылки
-     * решает только «чьи это байты доехали», а годятся ли они, отвечает
-     * `intro_card_import` в Rust. Второй проверки здесь заводить нельзя,
-     * иначе у правила появится второй владелец.
+     * From here on it is exactly the same [importCard] as for the tap: parsing the link
+     * decides only "whose bytes arrived", and whether they are good is answered by
+     * `intro_card_import` in Rust. A second check must not be added here,
+     * or the rule would get a second owner.
      */
     fun importLink(raw: String) {
         val card = IntroUri.parse(raw)
@@ -244,7 +244,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Уход с экрана обязан снять ОБЕ роли — иначе телефон продолжит раздавать. */
+    /** Leaving the screen must clear BOTH roles — otherwise the phone keeps handing out. */
     fun releaseAll(activity: Activity) {
         MinCardHolder.disarm()
         reader.disable(activity)
@@ -278,8 +278,8 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         }
         peer.fold(
             onSuccess = { p ->
-                // Метка из визитки непроверяема ⇒ ложится в ту же полку, что
-                // имя из announce, а не в пользовательский alias.
+                // A label from the card is unverifiable ⇒ it goes on the same shelf as
+                // the name from the announce, not into the user's alias.
                 if (p.displayName.isNotBlank()) {
                     contacts.setCachedName(p.destHashHex, p.displayName)
                 }

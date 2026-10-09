@@ -2,17 +2,17 @@
 package org.min.android
 
 /**
- * WIDTH-DRIFT S2: адресные hex-строки для тестов **строятся** из
- * [AddressWidth.HEX_CHARS], а не пишутся литералом.
+ * WIDTH-DRIFT S2: address hex strings for tests are **built** from
+ * [AddressWidth.HEX_CHARS], not written as a literal.
  *
- * Литерал `"0123456789abcdef0123456789abcdef"` (32 символа = 16 байт) — это не
- * тест, а окаменевшее старое значение: после расширения адреса до 24 байт
- * ровно он держал гейт зелёным неделю, пока пять прод-сайтов были сломаны.
- * Тест, построенный из константы, при следующей смене ширины либо поедет
- * вместе с ней, либо упадёт — но врать зелёным не сможет.
+ * A literal `"0123456789abcdef0123456789abcdef"` (32 characters = 16 bytes) is not
+ * a test but a fossilized old value: after the widening of the address to 24 bytes,
+ * exactly that literal kept the gate green for a week while five prod sites were broken.
+ * A test built from the constant will either move with the next width change
+ * or fail — but it cannot lie green.
  *
- * @param pattern hex-заготовка, которая повторяется и режется до нужной длины.
- *   Регистр сохраняется — для проверок case-insensitivity.
+ * @param pattern hex seed, repeated and cut to the required length.
+ *   Case is preserved — for case-insensitivity checks.
  */
 internal fun addrHex(pattern: String = "0123456789abcdef"): String {
     require(pattern.isNotEmpty()) { "pattern пуст" }
@@ -24,6 +24,6 @@ internal fun addrHex(pattern: String = "0123456789abcdef"): String {
     return sb.substring(0, AddressWidth.HEX_CHARS)
 }
 
-/** Адрес в формате, который показывает `IdentityScreen`: группы по 4 сквозь пробел. */
+/** An address in the format `IdentityScreen` shows: groups of 4 separated by spaces. */
 internal fun addrHexGrouped(pattern: String = "0123456789abcdef"): String =
     addrHex(pattern).chunked(4).joinToString(" ")

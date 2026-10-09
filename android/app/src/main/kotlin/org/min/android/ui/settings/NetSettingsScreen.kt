@@ -79,8 +79,8 @@ import org.min.android.ui.theme.minColors
 private val ROW_MIN_HEIGHT = 64.dp
 
 /**
- * Сеть: транспорты (Wi-Fi/BLE) + список узлов подключения (TCP-клиент к
- * выбранному) + список ретрансляторов по приоритету (priority-1 → config.toml).
+ * Network: transports (Wi-Fi/BLE) + the list of connection nodes (TCP client to the
+ * selected one) + the list of relays by priority (priority-1 → config.toml).
  */
 @Composable
 fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
@@ -90,9 +90,9 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
 
     var nodes by remember { mutableStateOf(app.nodeAddresses) }
     var addNodeOpen by remember { mutableStateOf(false) }
-    // §3.8.2 п.4: removing a node is confirmed — others keep the link.
+    // §3.8.2 item 4: removing a node is confirmed — the others keep the link.
     var nodeToDelete by remember { mutableStateOf<String?>(null) }
-    // Единица 10: «передавать чужие сообщения» (relay). Default OFF.
+    // Unit 10: "relay other people's messages" (relay). Default OFF.
     var relay by remember { mutableStateOf(app.relayForwarding) }
     // TASK-190: the chosen mail node is snapshot state, unsealed once off the
     // main thread; it was unsealed per row on every recomposition, and a tap
@@ -104,7 +104,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     // Several nodes can be active at once. An active node shows
-    // «Подключён» only while its TCP link is up; the node reports the peer as
+    // "Connected" only while its TCP link is up; the node reports the peer as
     // a resolved `tcp://ip:port`, so the saved host is resolved off the main
     // thread and matched by address.
     var linked by remember { mutableStateOf(emptySet<String>()) }
@@ -121,7 +121,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     ) {
         ScreenHeader(title = stringResource(R.string.net_title), onBack = onBack)
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            // ── ТРАНСПОРТЫ ──────────────────────────────────────────────
+            // ── TRANSPORTS ──────────────────────────────────────────────
             SectionLabel(stringResource(R.string.net_transports))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 TransportRow(
@@ -138,14 +138,14 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 )
             }
 
-            // ── ПОМОЩЬ СЕТИ ─────────────────────────────────────────────
+            // ── NETWORK HELP ─────────────────────────────────────────────
             SectionLabel(stringResource(R.string.net_relay_label))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 RelayRow(on = relay) { want ->
-                    // Порядок важен: сеттер переписывает config.toml, и только
-                    // потом рестарт узла — `start_combined` перечитывает файл.
-                    // При выключенных транспортах узел стоит, рестарта нет, и
-                    // настройка сама поднимется при следующем старте.
+                    // Order matters: the setter rewrites config.toml, and only
+                    // after that the node restarts — `start_combined` rereads the file.
+                    // When the transports are off the node is stopped, there is no restart, and
+                    // the setting will apply itself at the next start.
                     // TASK-190: the file is written off the main thread, and
                     // the restart still waits for it.
                     relay = want
@@ -158,15 +158,15 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 }
             }
 
-            // ── УЗЛЫ ПОДКЛЮЧЕНИЯ ────────────────────────────────────────
+            // ── CONNECTION NODES ────────────────────────────────────────
             SectionLabel(stringResource(R.string.net_nodes_label), count = nodes.size)
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 nodes.forEach { addr ->
                     val active = addr in ui.activeNodes
                     NodeRow(
-                        // Сырую ссылку в списке не показываем — она
-                        // нечитаема; метка «от кого» важнее (§3.8.4 п.7:
-                        // именно как подпись давшего, не как имя узла).
+                        // We do not show the raw link in the list — it
+                        // is unreadable; the label "from whom" matters more (§3.8.4 item 7:
+                        // exactly as the signature of the giver, not as the node name).
                         addr = nodeDisplayName(addr),
                         verified = nodeIsVerified(addr),
                         active = active,
@@ -175,9 +175,9 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                             if (active) {
                                 nodeVm.disconnect(addr)
                             } else if (nodeEndpointOf(addr) != null) {
-                                // Сервис разворачивает ссылку в `host:port`
-                                // и берёт из неё `id` (NET-RENDEZVOUS item 3):
-                                // fail-closed проверка узла на TCP-плече.
+                                // The service expands the link into `host:port`
+                                // and takes `id` from it (NET-RENDEZVOUS item 3):
+                                // a fail-closed check of the node on the TCP leg.
                                 nodeVm.connect(addr)
                             }
                         },
@@ -187,10 +187,10 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 AddRow(stringResource(R.string.net_node_add)) { addNodeOpen = true }
             }
 
-            // ── УЗЛЫ ХРАНЕНИЯ ПОЧТЫ ─────────────────────────────────────
-            // `PROP-ACK-MVP`: discoverable list built from announce'ов
-            // (`NodeEvent.PropagationNodeAnnounced`), не ручной hex-ввод.
-            // Никакого авто-выбора первого элемента — выбор только тапом.
+            // ── MAIL STORAGE NODES ─────────────────────────────────────
+            // `PROP-ACK-MVP`: a discoverable list built from announces
+            // (`NodeEvent.PropagationNodeAnnounced`), not manual hex input.
+            // No automatic selection of the first element — selection only by a tap.
             SectionLabel(stringResource(R.string.net_propagation_label), count = ui.propagationNodes.size)
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 if (ui.propagationNodes.isEmpty()) {
@@ -207,8 +207,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                             active = propagationNode
                                 ?.equals(node.destinationHashHex, ignoreCase = true) == true,
                             onSelect = {
-                                // Применение выбора требует рестарта узла —
-                                // тот же путь, что у `RelayRow` выше.
+                                // Applying the choice requires a node restart —
+                                // the same path as `RelayRow` above.
                                 propagationNode = node.destinationHashHex
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
@@ -232,13 +232,13 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 )
             }
 
-            // MSGR-DELIVERY (решение 2026-07-25): секция «Ретрансляторы»
-            // убрана. Она обещала больше, чем делала: список с приоритетами и
-            // drag-reorder, из которого бэкенд использовал только первый адрес,
-            // а сменить его без перезапуска узла всё равно было нельзя. Роль
-            // хранилища офлайн-сообщений позже возьмут обычные min-node узлы.
-            // Rust/FFI/config.toml не тронуты — ПК-узлы настраиваются как
-            // прежде, а возврат UI будет чисто Kotlin-правкой.
+            // MSGR-DELIVERY (decision 2026-07-25): the "Relays" section
+            // is removed. It promised more than it did: a list with priorities and
+            // drag-reorder, of which the backend used only the first address,
+            // and changing it without restarting the node was impossible anyway. The role of
+            // the offline-message store will later be taken by ordinary min-node nodes.
+            // Rust/FFI/config.toml are untouched — PC nodes are configured as
+            // before, and bringing the UI back will be a pure Kotlin change.
             Spacer(Modifier.height(20.dp))
         }
     }
@@ -270,16 +270,16 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             title = stringResource(R.string.net_node_add),
             hint = stringResource(R.string.net_peer_hint),
             keyboard = KeyboardType.Uri,
-            // NET-RENDEZVOUS: принимаем и ссылку `min://node?…` (§3.8), и
-            // старый `host:port`. Битую ссылку отвергаем ЗДЕСЬ, а не при
-            // подключении: «добавилось, но не работает» человек прочитает как
-            // поломку приложения, а не как опечатку в ссылке.
+            // NET-RENDEZVOUS: we accept both the `min://node?…` link (§3.8) and
+            // the old `host:port`. A broken link is rejected HERE, not at
+            // connection time: "added, but does not work" a person would read as
+            // a bug in the app, not as a typo in the link.
             validate = {
                 val v = it.trim()
                 v.isNotBlank() && v !in nodes &&
                     (!v.startsWith("min://") || NodeUri.parse(v) != null)
             },
-            // §3.8.2 п.2: said before the node is saved, in words that do
+            // §3.8.2 item 2: said before the node is saved, in words that do
             // not claim the messages are exposed — they never are.
             note = { v ->
                 if (v.isNotBlank() && !nodeIsVerified(v.trim())) unverifiedNote else null
@@ -320,7 +320,7 @@ internal fun SectionLabel(text: String, count: Int? = null) {
     }
 }
 
-/** Точка-статус: зелёная = подключён, серая = сохранён. */
+/** Status dot: green = connected, grey = saved. */
 @Composable
 private fun StatusDot(active: Boolean) {
     Box(
@@ -533,22 +533,23 @@ private fun AddDialog(
 }
 
 /**
- * Единица 10: тоггл релея. Отдельная строка (а не третий [TransportRow]) —
- * это не транспорт, а роль узла в сети, и она требует подписи: включённый
- * релей тратит батарею и трафик на чужие сообщения.
+ * Unit 10: the relay toggle. A separate row (not a third [TransportRow]) —
+ * it is not a transport but the node's role in the network, and it needs a caption: an enabled
+ * relay spends battery and traffic on other people's messages.
  *
- * Разметка своя, а не [org.min.android.ui.components.MinRow]: тот режет
- * подпись в ОДНУ строку с многоточием. Смок это и поймал — дамп uiautomator
- * показывал текст целиком (он берёт семантику, а не отрисовку), а на экране
- * от предупреждения оставалось «Ваш телефон будет пересылать сообщения…»,
- * то есть ровно цена решения и пропадала. Сам `maxLines` у общего
- * компонента не трогаем: он стоит на всех экранах, и подписи там
- * однострочные нарочно.
+ * Its own markup, not [org.min.android.ui.components.MinRow]: that one cuts
+ * the caption into ONE line with an ellipsis. The smoke test caught this — the uiautomator dump
+ * showed the full text (it takes semantics, not rendering), while on screen
+ * only "Your phone will forward messages…" remained of the warning,
+ * i.e. exactly the price of the decision disappeared. We do not touch the `maxLines` of the shared
+ * component itself: it is used on all screens, and the captions there are
+ * single-line on purpose.
  *
- * Состояний ровно два, и теперь их два и в самом enum'е: вариант `Auto` убран
- * 2026-08-23 (обещанного условия «на зарядке» в коде не было никогда, замер
- * единицы 10). Строка `mode = "auto"` в конфиге остаётся псевдонимом `on` —
- * молчаливый отказ читать существующий конфиг хуже смены смысла.
+ * There are exactly two states, and now there are two in the enum itself: the `Auto` variant was
+ * removed
+ * on 2026-08-23 (the promised "on charge" condition was never in the code, measurement of
+ * unit 10). The string `mode = "auto"` in the config remains an alias of `on` —
+ * a silent refusal to read an existing config is worse than a change of meaning.
  */
 @Composable
 private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {

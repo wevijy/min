@@ -1,8 +1,8 @@
 # https://editorconfig.org
 #
-# Замер 2026-08-21: в дереве ноль файлов с ведущим табом, то есть файл ничего не
-# чинит — он консервирует уже достигнутое, чтобы редактор соавтора не разъехался
-# с деревом молча. Цена нулевая, польза появляется в момент первого контрибьютора.
+# Measured 2026-08-21: zero files in the tree with a leading tab, so the file fixes
+# nothing — it preserves what is already achieved, so that a co-author's editor does not drift
+# from the tree silently. The cost is zero; the benefit appears with the first contributor.
 
 root = true
 
@@ -21,7 +21,7 @@ indent_size = 4
 indent_size = 2
 
 [*.md]
-# Два пробела в конце строки — это перенос строки в Markdown, а не мусор.
+# Two trailing spaces are a line break in Markdown, not garbage.
 trim_trailing_whitespace = false
 
 [Makefile]

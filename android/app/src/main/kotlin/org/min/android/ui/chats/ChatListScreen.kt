@@ -77,13 +77,13 @@ import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 
 /**
- * UX-unified: Telegram-style главный экран. Один LazyColumn,
- * показывающий 1:1 чаты + MLS-группы + каналы/roster-группы,
- * отсортированные по последней активности. New-conversation FAB
- * открывает [NewConversationSheet] с тремя вариантами.
+ * UX-unified: a Telegram-style main screen. One LazyColumn
+ * showing 1:1 chats + MLS groups + channels / roster groups,
+ * sorted by last activity. The new-conversation FAB
+ * opens [NewConversationSheet] with three options.
  *
- * Routing: тап по элементу маршрутизируется наружу через
- * соответствующий callback ([onOpenChat] / [onOpenGroup] /
+ * Routing: a tap on an item is routed outwards through the
+ * matching callback ([onOpenChat] / [onOpenGroup] /
  * [onOpenChannel]).
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -100,26 +100,26 @@ fun ChatListScreen(
 ) {
     val ui by nodeVm.state.collectAsStateWithLifecycle()
     val feed by nodeVm.unifiedFeed.collectAsStateWithLifecycle()
-    // rememberSaveable: scan-QR уводит в внешнюю CaptureActivity → под
-    // «Don't keep activities»/memory-pressure MainActivity пересоздаётся;
-    // диалог обязан переоткрыться, чтобы re-registered launcher принял
-    // re-delivered scan-результат (ActivityResultRegistry переживает recreate).
+    // rememberSaveable: the scan-QR hands off to an external CaptureActivity → under
+    // "Don't keep activities" / memory pressure MainActivity is recreated;
+    // the dialog must reopen so that the re-registered launcher accepts the
+    // re-delivered scan result (ActivityResultRegistry survives the recreate).
     var showNewChat by rememberSaveable { mutableStateOf(false) }
-    // UX-unified: bottom-sheet для FAB. Не saveable — пересоздание ничего
-    // не теряет (внутри только три кнопки).
+    // UX-unified: bottom sheet for the FAB. Not saveable — recreation loses nothing
+    // (only three buttons inside).
     var showNewConv by remember { mutableStateOf(false) }
-    // F10 S4b: pending invite, requires user confirmation перед accept'ом.
+    // F10 S4b: pending invite, requires user confirmation before accept.
     var pendingInvite by remember { mutableStateOf<InviteUri?>(null) }
-    // MSGR-SEARCH: глобальный поиск по сообщениям. Пустой запрос ⇒ обычная
-    // лента; иначе результаты.
-    // `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: строка запроса — это
-    // пользовательский текст, и в `Bundle` ей нечего делать (разбор — у
-    // `draft` в `ChatScreen`). Соседние `showNewChat` / `searchOpen` /
-    // `folderIdx` остаются saveable сознательно: это флаги и индекс, а не
-    // содержимое, и `showNewChat` обязан пережить уход в стороннюю
+    // MSGR-SEARCH: global search over messages. An empty query ⇒ the normal
+    // feed; otherwise the results.
+    // `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: the query string is user text, and
+    // a `Bundle` has no business with it (the analysis is in
+    // `draft` in `ChatScreen`). The neighbouring `showNewChat` / `searchOpen` /
+    // `folderIdx` stay saveable on purpose: they are flags and an index, not
+    // content, and `showNewChat` must survive leaving for an external
     // CaptureActivity.
     var searchQuery by remember { mutableStateOf("") }
-    // UI-REDESIGN M1: search свёрнут под иконку (design-track); folder-tabs фильтр.
+    // UI-REDESIGN M1: search collapsed under an icon (design track); the folder-tabs filter.
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     // TASK-190: Back closes the search before it leaves the app.
     BackHandler(enabled = searchOpen) {
@@ -127,7 +127,7 @@ fun ChatListScreen(
         searchQuery = ""
     }
     var folderIdx by rememberSaveable { mutableStateOf(0) }
-    // Debounce: не дёргаем FFI на каждый символ (decode-on-query расшифровывает).
+    // Debounce: do not call the FFI on every character (decode-on-query decrypts).
     val search = rememberSearch(searchQuery) { nodeVm.searchMessages(it) }
     val searchResults = search.hits
     if (showNewChat) {
@@ -135,17 +135,17 @@ fun ChatListScreen(
             onDismiss = { showNewChat = false },
             onConfirm = { hash, name, verified ->
                 showNewChat = false
-                // Непустое имя — сохранить alias (пустое НЕ затирает уже
-                // сохранённое). Открыть с резолвом: имя > alias > hex.
+                // A non-empty name — keep the alias (an empty one does NOT overwrite an already
+                // saved one). Open with resolution: name > alias > hex.
                 if (name.isNotBlank()) nodeVm.setContactName(hash, name)
-                // MSGR-VERIFY: QR-скан при личной встрече = trusted →
-                // авто-подтверждение идентичности (advisor).
+                // MSGR-VERIFY: a QR scan at a personal meeting = trusted →
+                // automatic identity confirmation (advisor).
                 if (verified) nodeVm.setContactVerified(hash, true)
-                // FT-1: QR несёт только dest_hash (без pub-ключа). Bootstrap
-                // identity-обмена (self-announce + PathRequest), чтобы первое
-                // сообщение QR-контакту не парк'илось в MISS и получатель мог
-                // верифицировать наши входящие. Manual-hash тоже резолвим —
-                // тот же MISS-риск, что и QR.
+                // FT-1: the QR carries only dest_hash (no public key). Bootstrap of the
+                // identity exchange (self-announce + PathRequest), so that the first
+                // message to a QR contact is not parked in MISS and the recipient can
+                // verify our incoming messages. A manual hash is resolved too —
+                // the same MISS risk as with the QR.
                 nodeVm.resolveContact(hash)
                 onOpenChat(hash, name.ifBlank { nodeVm.contactName(hash) ?: hash.take(8) })
             },
@@ -206,7 +206,7 @@ fun ChatListScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        // UI-REDESIGN M1: app-bar = заголовок + статус-чип слева, search справа.
+        // UI-REDESIGN M1: app bar = the title + a status chip on the left, search on the right.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -223,8 +223,8 @@ fun ChatListScreen(
                     style = MaterialTheme.typography.displaySmall,
                 )
                 StatusChip(
-                    // Бейдж «N вблизи» = announce-личности (как экран Nearby),
-                    // НЕ transport-пиры: иначе «1 рядом» при пустом Nearby.
+                    // The "N nearby" badge = announce identities (as on the Nearby screen),
+                    // NOT transport peers: otherwise it would read "1 nearby" with an empty Nearby.
                     peerCount = ui.nearby.size,
                     onClick = { onTab("nearby") },
                 )
@@ -239,11 +239,11 @@ fun ChatListScreen(
                     tint = MaterialTheme.colorScheme.onBackground,
                 )
             }
-            // Единица 12: вход в «Избранное». Отдельная кнопка, а не строка
-            // ленты: пустое «Избранное» в ленту не попадает (чата без
-            // сообщений в истории нет), и завести его строкой ради
-            // обнаружимости значило бы держать в списке чат, который у
-            // большинства навсегда останется пустым.
+            // Unit 12: entry into "Favourites". A separate button, not a row
+            // in the feed: an empty "Favourites" does not get into the feed (a chat
+            // without messages does not exist in history), and giving it a row for
+            // discoverability would mean keeping in the list a chat that for
+            // most users would stay empty forever.
             val savedTitle = stringResource(R.string.saved_title)
             ui.savedChatHash?.let { savedHash ->
                 IconButton(onClick = { onOpenChat(savedHash, savedTitle) }) {
@@ -255,10 +255,10 @@ fun ChatListScreen(
                 }
             }
         }
-        // `FFI-CONFIG-ERRORS-SWALLOWED`: узел поднялся на дефолтах, потому что
-        // `config.toml` не разобрался. Место — сразу под шапкой главного
-        // экрана: это состояние всего узла, а не отдельного чата, и молчать о
-        // нём нельзя (решение автора 2026-09-01, вариант 3).
+        // `FFI-CONFIG-ERRORS-SWALLOWED`: the node came up on defaults, because
+        // `config.toml` did not parse. The place is right under the header of the main
+        // screen: this is the state of the whole node, not of a single chat, and it must not be
+        // silent about it (the decision 2026-09-01, option 3).
         ui.configFallback?.let { ConfigIgnoredBanner(it) }
         if (searchOpen) {
             OutlinedTextField(
@@ -284,7 +284,7 @@ fun ChatListScreen(
                 },
             )
         }
-        // Folder-tabs скрыты, когда активен режим результатов поиска.
+        // Folder tabs are hidden while the search-results mode is active.
         if (searchQuery.isBlank()) {
             ChatFolderTabs(
                 selected = ChatFolder.entries[folderIdx],
@@ -305,7 +305,7 @@ fun ChatListScreen(
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (searchQuery.isNotBlank()) {
-                // MSGR-SEARCH: режим результатов. Каждое совпадение → открыть чат.
+                // MSGR-SEARCH: results mode. Each match → open the chat.
                 if (searchResults.isEmpty()) {
                     NoSearchResults(search.pending, Modifier.fillMaxSize().padding(32.dp))
                 } else {
@@ -356,8 +356,8 @@ fun ChatListScreen(
                         when (item) {
                             is FeedItem.Direct -> DirectRow(
                                 item = item,
-                                // Единица 16: микро-аватар собеседника, если
-                                // он его прислал (`min:avatar`).
+                                // Unit 16: a micro avatar of the counterpart, if
+                                // it sent one (`min:avatar`).
                                 photo = ui.peerAvatars[item.peerHashHex],
                                 onOpen = { onOpenChat(item.peerHashHex, item.title) },
                                 onTogglePin = {
@@ -635,14 +635,14 @@ internal fun DirectRow(
 }
 
 /**
- * UX-unified: общий рендер для group/channel FeedItem. Type-иконка — слева,
- * квадратный bg с rounded corners, чтобы отличаться от круглого Avatar
- * у 1:1.
+ * UX-unified: the shared render for a group / channel FeedItem. The type icon is on the left,
+ * a square bg with rounded corners, to differ from the round Avatar
+ * of a 1:1 chat.
  *
- * Единица 11: long-press появился и здесь — ровно с одним пунктом,
- * закреплением. Rename/block по-прежнему живут внутри detail-экранов;
- * закрепление — свойство ЛЕНТЫ, а не собеседника, и группа с каналом
- * стоят в той же ленте, что 1:1.
+ * Unit 11: long press appeared here too — with exactly one item,
+ * pinning. Rename / block still live inside the detail screens;
+ * pinning is a property of the FEED, not of the counterpart, and a group and a channel
+ * sit in the same feed as 1:1 chats.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -653,9 +653,9 @@ private fun FeedRow(
     onTogglePin: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // UI-TELEGRAM-POLISH-V1: прототип тонирует тайл канала «покоем» (idle,
-    // teal) в отличие от группы (accent) — avatar(…, {tile:'megaphone',
-    // idle:true}) vs avatar(…, {tile:'users'}) в app.js.
+    // UI-TELEGRAM-POLISH-V1: the prototype tints the channel tile "idle" (calm,
+    // teal) unlike the group (accent) — avatar(…, {tile:'megaphone',
+    // idle:true}) vs avatar(…, {tile:'users'}) in app.js.
     val tone = if (item is FeedItem.Channel) MaterialTheme.minColors.idle else MaterialTheme.colorScheme.primary
     Box {
         Row(
@@ -734,9 +734,9 @@ private fun FeedRow(
 }
 
 /**
- * Единица 11: один пункт меню на все три вида чатов. Текст переключается
- * («Закрепить» ↔ «Открепить») — отдельного индикатора состояния в меню
- * нет, состояние читается по строке, которую пункт предлагает сделать.
+ * Unit 11: one menu item for all three kinds of chat. The text toggles
+ * ("Pin" ↔ "Unpin") — there is no separate state indicator in the menu;
+ * the state is read from the row, which the item offers to change.
  */
 @Composable
 private fun PinMenuItem(pinned: Boolean, onClick: () -> Unit) {
@@ -750,7 +750,7 @@ private fun PinMenuItem(pinned: Boolean, onClick: () -> Unit) {
     )
 }
 
-/** Единица 11: метка «закреплён» в правой колонке строки ленты. */
+/** Unit 11: the "pinned" label in the right column of a feed row. */
 @Composable
 private fun PinMark() {
     Icon(
@@ -762,9 +762,9 @@ private fun PinMark() {
 }
 
 /**
- * MSGR-SEARCH: строка результата поиска. Аватар чата + имя + дата, под ним —
- * текст совпавшего сообщения (с префиксом «Вы:» для исходящих). Тап открывает
- * соответствующий чат.
+ * MSGR-SEARCH: a search result row. The chat avatar + name + date, below it —
+ * the text of the matched message (with a "You:" prefix for outgoing ones). A tap opens the
+ * matching chat.
  */
 @Composable
 private fun SearchResultRow(
@@ -816,9 +816,9 @@ private fun SearchResultRow(
 }
 
 /**
- * UX-D: переименовать сохранённый alias контакта. Пустое имя (blank после
- * trim) удаляет запись (см. [org.min.android.ContactStore.setName]) —
- * чат вернётся к live-nearby имени либо hex-заглушке.
+ * UX-D: rename the saved alias of a contact. An empty name (blank after
+ * trim) deletes the entry (see [org.min.android.ContactStore.setName]) —
+ * the chat falls back to the live nearby name or to the hex placeholder.
  */
 @Composable
 private fun RenameContactDialog(
@@ -852,9 +852,9 @@ private fun RenameContactDialog(
 }
 
 /**
- * UI-REDESIGN M1: правый таймстамп строки чата (Telegram-style). Сегодня →
- * время, иначе → дата (TASK-190: по настройкам телефона, с годом, если он не
- * текущий). 0/неизвестно → пусто (group/channel без активности).
+ * UI-REDESIGN M1: the right-hand timestamp of a chat row (Telegram style). Today →
+ * the time, otherwise → the date (TASK-190: per the phone settings, with the year if it is not the
+ * current one). 0 / unknown → empty (group / channel without activity).
  */
 @Composable
 private fun formatChatTime(ms: Long): String {

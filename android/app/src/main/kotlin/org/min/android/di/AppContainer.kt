@@ -7,9 +7,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.min.android.service.MinBinder
 
 /**
- * Process-singleton держатель связки с MinService. MainActivity управляет
- * жизнью bindService (DisposableEffect) и публикует binder сюда; ViewModel'и
- * реактивно читают [binder] (null до подключения Service).
+ * A process-singleton holder of the link with MinService. MainActivity manages the
+ * lifetime of bindService (DisposableEffect) and publishes the binder here; the ViewModels
+ * read [binder] reactively (null until the Service is connected).
  */
 object AppContainer {
     private val _binder = MutableStateFlow<MinBinder?>(null)
@@ -20,12 +20,12 @@ object AppContainer {
     }
 
     /**
-     * MSGR-APPLOCK: разблокирован ли UI в текущем «foreground-сеансе».
-     * Default `false` = заблокирован при старте процесса (показывать
-     * gate решает [org.min.android.AppLockVault.isEnabled]). Успешный
-     * PIN/биометрия → `setUnlocked(true)`; уход ВСЕГО процесса в фон
-     * (A4 ProcessLifecycleOwner ON_STOP) → `lock()`. Сеансовый, НЕ
-     * persist — рестарт процесса = снова заблокирован.
+     * MSGR-APPLOCK: whether the UI is unlocked in the current "foreground session".
+     * Default `false` = locked at process start (whether to show the
+     * gate is decided by [org.min.android.AppLockVault.isEnabled]). A successful
+     * PIN/biometric → `setUnlocked(true)`; the whole process going to the background
+     * (A4 ProcessLifecycleOwner ON_STOP) → `lock()`. Session-scoped, NOT
+     * persisted — a process restart = locked again.
      */
     private val _unlocked = MutableStateFlow(false)
     val unlocked: StateFlow<Boolean> = _unlocked.asStateFlow()
@@ -34,7 +34,7 @@ object AppContainer {
         _unlocked.value = value
     }
 
-    /** Принудительно заблокировать (relock при уходе процесса в фон). */
+    /** Forcibly lock (relock when the process goes to the background). */
     fun lock() {
         _unlocked.value = false
     }

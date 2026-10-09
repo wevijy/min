@@ -13,12 +13,12 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 
 /**
- * A-S1-S4b: глобальный prompt о рассинхронизации MLS-сессии. Виден поверх
- * любого экрана (host'ится в `MinNavGraph` над `NavHost`), потому что
- * `SessionDesyncDetected` может прийти в любой момент. По Reset вызывается
- * [NodeViewModel.resetRatchet] (сброс persisted `mls_state`; новый handshake
- * поднимется при следующей отправке); по «Позже» — [NodeViewModel.dismissDesync].
- * Пока `desyncPrompt == null` — ничего не рисует.
+ * A-S1-S4b: the global prompt about a desync of the MLS session. Visible over
+ * any screen (hosted in `MinNavGraph` above the `NavHost`), because
+ * `SessionDesyncDetected` can arrive at any moment. On Reset [NodeViewModel.resetRatchet]
+ * is called (it resets the persisted `mls_state`; a new handshake
+ * starts at the next send); on "Later" — [NodeViewModel.dismissDesync].
+ * While `desyncPrompt == null` it draws nothing.
  */
 @Composable
 fun DesyncDialog(nodeVm: NodeViewModel) {

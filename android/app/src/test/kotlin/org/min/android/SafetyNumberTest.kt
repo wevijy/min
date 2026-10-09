@@ -10,22 +10,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * MSGR-VERIFY safety-number: крипто-ядро (pure JVM). Проверяем
- * детерминизм, симметрию (anti-confusion), формат, и что реализация
- * ТОЧНО следует задокументированной формуле (независимый пересчёт —
- * не циклический golden), включая реальность DOMAIN-сепарации.
+ * MSGR-VERIFY safety number: the crypto core (pure JVM). We check
+ * determinism, symmetry (anti-confusion), the format, and that the implementation
+ * follows the documented formula EXACTLY (an independent recomputation, not a
+ * circular golden), including that the DOMAIN separation is real.
  *
- * WIDTH-DRIFT S2: dest-hash'и строятся из [AddressWidth] через [addrHex].
- * С литералами старой ширины тест был зелёным, а `compute` бросал
- * `IllegalArgumentException` на каждом настоящем адресе — экран верификации
- * не работал вовсе.
+ * WIDTH-DRIFT S2: dest hashes are built from [AddressWidth] via [addrHex].
+ * With the literals of the old width the test was green, while `compute` threw
+ * `IllegalArgumentException` on every real address — the verification screen
+ * did not work at all.
  */
 class SafetyNumberTest {
 
     private val a = addrHex("00112233445566778899aabbccddeeff")
     private val b = addrHex("ffeeddccbbaa99887766554433221100")
 
-    /** Независимая реализация спеки из docstring — guard от impl-drift. */
+    /** An independent implementation of the spec from the docstring — guard against impl drift. */
     private fun specRecompute(h1: String, h2: String, domain: ByteArray): String {
         fun hex(s: String) = ByteArray(s.length / 2) {
             ((Character.digit(s[it * 2], 16) shl 4) or
@@ -57,8 +57,8 @@ class SafetyNumberTest {
 
     @Test
     fun symmetric_argument_order_irrelevant() {
-        // Критично: обе стороны (каждая считает себя «своей») получают
-        // ОДНО число — иначе сверка бессмысленна.
+        // Critical: both sides (each considers itself "own") get
+        // ONE number — otherwise the comparison is pointless.
         assertEquals(SafetyNumber.compute(a, b), SafetyNumber.compute(b, a))
     }
 
@@ -66,19 +66,19 @@ class SafetyNumberTest {
     fun format_is_8_groups_of_5_digits() {
         val n = SafetyNumber.compute(a, b)
         assertTrue("формат: $n", Regex("""\d{5}( \d{5}){7}""").matches(n))
-        assertEquals(47, n.length) // 40 цифр + 7 пробелов
+        assertEquals(47, n.length) // 40 digits + 7 spaces
     }
 
     @Test
     fun matches_documented_spec_exactly() {
-        // impl ≡ спека (независимый пересчёт с тем же доменом).
+        // impl ≡ spec (independent recomputation with the same domain).
         assertEquals(specRecompute(a, b, byteArrayOf(0x6d, 0x69, 0x6e, 0x2d, 0x73, 0x61, 0x66, 0x65, 0x74, 0x79, 0x2d, 0x76, 0x31, 0x20)), SafetyNumber.compute(a, b))
     }
 
     @Test
     fun domain_separation_is_real() {
-        // С другим доменом число обязано отличаться — доказывает, что
-        // DOMAIN реально подмешан (не декоративный комментарий).
+        // With another domain the number must differ — this proves that DOMAIN is really
+        // mixed in (not a decorative comment).
         assertNotEquals(
             specRecompute(a, b, byteArrayOf(0x57, 0x52, 0x4f, 0x4e, 0x47, 0x2d, 0x64, 0x6f, 0x6d, 0x61, 0x69, 0x6e, 0x20)),
             SafetyNumber.compute(a, b),
@@ -102,7 +102,7 @@ class SafetyNumberTest {
     @Test
     fun rejects_wrong_length() {
         assertThrows(IllegalArgumentException::class.java) {
-            SafetyNumber.compute("00112233", b) // 4 байта ≠ ширине адреса
+            SafetyNumber.compute("00112233", b) // 4 bytes ≠ the address width
         }
     }
 

@@ -50,13 +50,13 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * Онбординг (упрощён M6 — 2 шага вместо 4):
- *  0 — лого/тег/питч + имя + opt-in 24-слов security → создание identity;
- *  1 — backup-фраза (обязательно для новой identity) → «Сохранил» → onComplete.
+ * Onboarding (simplified in M6 — 2 steps instead of 4):
+ *  0 — logo/tag/pitch + name + opt-in of the 24-word security → creating the identity;
+ *  1 — the backup phrase (mandatory for a new identity) → "I saved it" → onComplete.
  *
- * Прежние декоративные шаги «identity ready» (NodesArt) и фейковый «scan QR»
- * (FakeQr; обе кнопки всё равно вели в onComplete) убраны как филлер — добавление
- * контактов делается в приложении (Поблизости/QR), не в онбординге.
+ * The former decorative steps "identity ready" (NodesArt) and the fake "scan QR"
+ * (FakeQr; both buttons led to onComplete anyway) were removed as filler — adding
+ * contacts is done in the app (Nearby/QR), not in onboarding.
  */
 @Composable
 fun OnboardingScreen(
@@ -66,11 +66,11 @@ fun OnboardingScreen(
     val ui by vm.state.collectAsState()
     var step by rememberSaveable { mutableIntStateOf(0) }
     var name by rememberSaveable { mutableStateOf("") }
-    // SEC-17 UI: opt-in toggle для 24-слов backup-фразы.
+    // SEC-17 UI: opt-in toggle for the 24-word backup phrase.
     var highSecurity by rememberSaveable { mutableStateOf(false) }
 
-    // Свежесозданная identity (есть мнемоника) → обязательный backup-step (1).
-    // Повторный вход без мнемоники → онбординг не нужен, сразу завершаем.
+    // A freshly created identity (a mnemonic exists) → the mandatory backup step (1).
+    // A repeated entry without a mnemonic → onboarding is not needed, we finish at once.
     LaunchedEffect(ui.done) {
         if (ui.done) {
             if (ui.mnemonic != null) step = 1 else onComplete()
@@ -249,7 +249,7 @@ private fun Step0(
     }
 }
 
-/** M4 / SEC-17 UI: показ backup-фразы (12 либо 24 слов) после создания. */
+/** M4 / SEC-17 UI: showing the backup phrase (12 or 24 words) after creation. */
 @Composable
 private fun StepBackup(phrase: String) {
     SecretOnScreen() // TASK-194
@@ -288,7 +288,8 @@ private fun StepBackup(phrase: String) {
                             text = "${col * half + i + 1}. $w",
                             color = MaterialTheme.colorScheme.onSurface,
                             fontFamily = FontFamily.Monospace,
-                            // SEC-17 UI: 24 слов = чуть меньший size чтобы влезло без скролла.
+                            // SEC-17 UI: 24 words = a slightly smaller size so that it fits without
+                            // scrolling.
                             style = if (words.size > 12) MaterialTheme.typography.bodyMedium
                                     else MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.padding(vertical = 3.dp),

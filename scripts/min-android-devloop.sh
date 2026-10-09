@@ -3,36 +3,36 @@
 # Min Android dev-loop helper (Phase 4e).
 #
 #   ./scripts/min-android-devloop.sh build            — debug APK
-#   ./scripts/min-android-devloop.sh install           — APK → подключённое устройство + adb reverse
-#   ./scripts/min-android-devloop.sh host <identity>   — поднять локальный узел (TCP :4242) как peer
-#   ./scripts/min-android-devloop.sh ip                — показать LAN-IP (для device↔device / phone↔laptop)
-#   ./scripts/min-android-devloop.sh emulator          — поднять x86_64-AVD min_test (Стенд А, без железа)
+#   ./scripts/min-android-devloop.sh install           — APK → connected device + adb reverse
+#   ./scripts/min-android-devloop.sh host <identity>   — bring up a local node (TCP :4242) as a peer
+#   ./scripts/min-android-devloop.sh ip                — LAN IP (for device↔device / phone↔laptop)
+#   ./scripts/min-android-devloop.sh emulator          — boot x86_64 AVD min_test (Stand A, no hardware)
 #
-# Стенд А (ПК + эмулятор, полностью автономно — без телефона): `emulator` поднимает
-# x86_64-AVD, затем `install` (debug APK мульти-ABI вкл. x86_64) + `host`. Эмулятор
-# НЕ покрывает радио/камеру/биометрию — для них вариант B (телефон по USB).
-# Gotcha: глобально ANDROID_HOME=/opt/android-sdk (без образа android-35); образ и
-# AVD — в ~/Android/Sdk, поэтому ниже ЯВНО переопределяем env + передаём -sysdir,
-# иначе FATAL "Broken AVD system path".
+# Stand A (PC + emulator, fully autonomous — no phone): `emulator` brings up
+# the x86_64 AVD, then `install` (debug APK, multi-ABI incl. x86_64) + `host`. The emulator
+# does NOT cover radio/camera/biometrics — for those use variant B (phone over USB).
+# Gotcha: globally ANDROID_HOME=/opt/android-sdk (without the android-35 image); the image and
+# the AVD are in ~/Android/Sdk, so below we EXPLICITLY override env + pass -sysdir,
+# otherwise FATAL "Broken AVD system path".
 #
-# КАНОНИЧЕСКИЙ dev-loop для 4e — вариант B (телефон + ноут-узел).
-# Чистый device↔device same-Wi-Fi (blueprint §4e) пока НЕ поддержан UI:
-# NetSettings умеет только client-connect, кнопки start_listen нет (отложено
-# в P5/4f). Для device↔device можно вручную поднять listen на одном устройстве:
+# The CANONICAL dev loop for 4e is variant B (phone + laptop node).
+# Pure device↔device on the same Wi-Fi (blueprint §4e) is NOT yet supported by the UI:
+# NetSettings can only client-connect, there is no start_listen button (deferred
+# to P5/4f). For device↔device you can bring up listen by hand on one device:
 #   adb shell am startservice -n org.min.android/.service.MinService \
 #       -a org.min.android.START_LISTEN
-# но штатный путь тестирования 4e — вариант B ниже.
+# but the standard 4e test path is variant B below.
 #
-#   B. Телефон + ноут (канонический dev-loop 4e):
-#      1) ноут:  ./scripts/min-android-devloop.sh host alice
-#      2) телефон по USB:  ./scripts/min-android-devloop.sh install
-#         (выставит adb reverse tcp:4242 → ноут:4242)
-#      3) в приложении: Настройки → Сеть → 127.0.0.1:4242 → Подключиться
-#      4) Поблизости → появится «alice» → Add → чат → отправить сообщение
-#      5) в логе ноута увидите входящее `[lxmf ...]`
-#      6) ответ с ноута:  ./target/debug/min send --identity alice \
-#             --to <phone_destination_hex> "привет обратно"
-#         (phone hex виден в приложении: Настройки→Аккаунт)
+#   B. Phone + laptop (the canonical 4e dev loop):
+#      1) laptop:  ./scripts/min-android-devloop.sh host alice
+#      2) phone over USB:  ./scripts/min-android-devloop.sh install
+#         (sets adb reverse tcp:4242 → laptop:4242)
+#      3) in the app: Settings → Network → 127.0.0.1:4242 → Connect
+#      4) Nearby → "alice" appears → Add → chat → send a message
+#      5) the laptop log shows the incoming `[lxmf ...]`
+#      6) reply from the laptop:  ./target/debug/min send --identity alice \
+#             --to <phone_destination_hex> "hello back"
+#         (the phone hex is shown in the app: Settings→Account)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APK="$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"

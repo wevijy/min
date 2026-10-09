@@ -14,12 +14,12 @@ path = "src/lib.rs"
 [dependencies]
 min-transport = { path = "../min-transport" }
 min-node = { path = "../min-node" }
-# SIM-COVERAGE-MATRIX: открытые context-байты заголовка — по ним трейс
-# различает механизмы внутри класса `Data` (см. `trace::PktCtx`).
+# SIM-COVERAGE-MATRIX: the open context bytes of the header — by them the trace
+# tells mechanisms apart inside the `Data` class (see `trace::PktCtx`).
 min-packet = { path = "../min-packet" }
 min-identity = { path = "../min-identity" }
-# PKT-F9b: статический ML-KEM пре-ключ узла для «прежнего знакомства» в сцене
-# propagation (тот же вывод, что кладёт в PQ-бандл сам узел).
+# PKT-F9b: a static ML-KEM prekey of the node for the "earlier acquaintance" in the
+# propagation scene (the same derivation the node itself puts into the PQ bundle).
 min-ratchet = { path = "../min-ratchet" }
 min-store = { path = "../min-store" }
 tokio = { workspace = true }
@@ -35,7 +35,7 @@ toml = "0.9.6"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-# Только для примера-раннера: опциональный RUST_LOG-вывод узловых слоёв.
+# Only for the example runner: optional RUST_LOG output of the node layers.
 tracing-subscriber = { workspace = true }
 
 [[example]]

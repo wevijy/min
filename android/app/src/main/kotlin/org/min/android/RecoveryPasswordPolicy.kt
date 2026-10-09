@@ -2,23 +2,23 @@
 package org.min.android
 
 /**
- * IDEXPORT #1 — политика recovery-пароля. Чистые функции, plain-JVM
- * unit-тестируемо (как [AppLockCrypto]).
+ * IDEXPORT #1 — recovery-password policy. Pure functions, plain JVM,
+ * unit-testable (like [AppLockCrypto]).
  *
- * Модель: recovery-пароль **криптографически** защищает 32-байтовый
- * device-DEK через Argon2id (Rust `min_crypto::recovery`). Это НЕ
- * 4–12-значный PIN app-lock'а (тот — UI-deterrent поверх SEC-1). Поэтому
- * порог выше: ≥8 символов И ≥2 класса символов (advisor: разумный
- * #1-минимум; форс-«сильный» зарезервирован за #3 PQ-backup).
+ * Model: the recovery password **cryptographically** protects the 32-byte
+ * device DEK via Argon2id (Rust `min_crypto::recovery`). This is NOT the
+ * 4–12-digit app-lock PIN (that one is a UI deterrent over SEC-1). Hence
+ * the bar is higher: ≥8 characters AND ≥2 character classes (advisor:
+ * a reasonable #1 minimum; a forced "strong" is reserved for #3 PQ-backup).
  *
- * **#1 ≠ BIP39 25-е-слово-passphrase** — разные звери (см.
- * `min_crypto::recovery` модуль-док).
+ * **#1 ≠ the BIP39 25th-word passphrase** — different animals (see the
+ * `min_crypto::recovery` module doc).
  */
 object RecoveryPasswordPolicy {
     const val MIN_LEN = 8
     private const val MIN_CLASSES = 2
 
-    /** Класс символа: нижний/верхний регистр, цифра, прочее (символ). */
+    /** Character class: lower/upper case, digit, other (symbol). */
     private fun classesOf(pw: String): Int {
         var lower = false
         var upper = false
@@ -33,7 +33,7 @@ object RecoveryPasswordPolicy {
         return listOf(lower, upper, digit, other).count { it }
     }
 
-    /** `true` = пароль удовлетворяет политике #1 (длина И разнообразие). */
+    /** `true` = the password satisfies policy #1 (length AND variety). */
     fun isValid(pw: String): Boolean =
         pw.length >= MIN_LEN && classesOf(pw) >= MIN_CLASSES
 }

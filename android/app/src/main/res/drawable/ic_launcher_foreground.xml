@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Логотип «фолд-м» (Min.html MinLogos.fold) — viewBox32 → 108, центр-safe-zone.
-     Первый штрих primaryFg, второй accent. -->
+<!-- The "fold-m" logo (Min.html MinLogos.fold) — viewBox32 → 108, centred in the safe zone.
+     The first stroke is primaryFg, the second accent. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"

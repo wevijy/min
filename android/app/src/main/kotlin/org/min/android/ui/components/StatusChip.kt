@@ -33,14 +33,14 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * UI-REDESIGN M1: компактный статус-чип под заголовком «Чаты» (design-track).
- * Заменяет полноширинный баннер сети на главном экране и ведёт тапом в
- * «Поблизости» — единственный дом связи.
+ * UI-REDESIGN M1: compact status chip under the "Chats" title (design track).
+ * Replaces the full-width network banner on the main screen; tapping it leads to
+ * "Nearby", the single home of connectivity.
  *
- * Три состояния. Зелёный «В сети» требует сигнала достижимости интернета,
- * которого в [org.min.android.service.NodeUiState] пока нет → выводится только
- * при явном `online = true` (forward-looking). Иначе: peers>0 → amber
- * «Локально» (пульс), peers==0 → спокойный «Нет сети».
+ * Three states. Green "Online" requires an internet reachability signal,
+ * which [org.min.android.service.NodeUiState] does not provide yet, so it is shown only
+ * on an explicit `online = true` (forward-looking). Otherwise: peers>0 → amber
+ * "Local" (pulsing), peers==0 → calm "No network".
  */
 enum class NetState { Online, Local, Offline }
 

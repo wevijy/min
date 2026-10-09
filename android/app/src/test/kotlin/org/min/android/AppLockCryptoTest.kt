@@ -9,10 +9,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * MSGR-APPLOCK A1 — крипто-ядро (pure JVM). Проверяем: PIN-политику,
- * детерминизм PBKDF2 при той же соли, расхождение при разной соли,
- * успех/провал verify, толерантность к битому credential'у,
- * пакетную инвариантность и кривую throttle (security↔UX tradeoff).
+ * MSGR-APPLOCK A1 — crypto core (pure JVM). We verify: PIN policy,
+ * PBKDF2 determinism for the same salt, divergence for a different salt,
+ * verify success/failure, tolerance to a corrupted credential,
+ * packing invariance and the throttle curve (security↔UX tradeoff).
  */
 class AppLockCryptoTest {
 
@@ -22,9 +22,9 @@ class AppLockCryptoTest {
         assertTrue(AppLockCrypto.isValidPin("000000000000")) // 12 = max
         assertFalse(AppLockCrypto.isValidPin("123")) // < 4
         assertFalse(AppLockCrypto.isValidPin("1234567890123")) // 13 > 12
-        assertFalse(AppLockCrypto.isValidPin("12a4")) // не цифра
-        assertFalse(AppLockCrypto.isValidPin("")) // пусто
-        assertFalse(AppLockCrypto.isValidPin(" 123")) // пробел
+        assertFalse(AppLockCrypto.isValidPin("12a4")) // not a digit
+        assertFalse(AppLockCrypto.isValidPin("")) // empty
+        assertFalse(AppLockCrypto.isValidPin(" 123")) // space
     }
 
     @Test
@@ -84,7 +84,7 @@ class AppLockCryptoTest {
     fun unpack_rejects_corrupt_length() {
         assertNull(AppLockCrypto.unpack(ByteArray(10)))
         assertNull(AppLockCrypto.unpack(ByteArray(0)))
-        assertNull(AppLockCrypto.unpack(ByteArray(49))) // на 1 больше
+        assertNull(AppLockCrypto.unpack(ByteArray(49))) // 1 byte too many
     }
 
     @Test
@@ -99,15 +99,15 @@ class AppLockCryptoTest {
         assertEquals(5_000L, AppLockCrypto.throttleDelayMs(2))
         assertEquals(30_000L, AppLockCrypto.throttleDelayMs(3))
         assertEquals(60_000L, AppLockCrypto.throttleDelayMs(4))
-        assertEquals(60_000L, AppLockCrypto.throttleDelayMs(99)) // потолок
-        // монотонность
+        assertEquals(60_000L, AppLockCrypto.throttleDelayMs(99)) // cap
+        // monotonicity
         var prev = -1L
         for (n in 0..20) {
             val cur = AppLockCrypto.throttleDelayMs(n)
             assertTrue("n=$n: $cur < $prev", cur >= prev)
             prev = cur
         }
-        // негативный (defensive) → 0
+        // negative (defensive) → 0
         assertEquals(0L, AppLockCrypto.throttleDelayMs(-3))
     }
 }

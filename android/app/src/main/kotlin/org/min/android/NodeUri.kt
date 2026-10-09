@@ -7,51 +7,53 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 
 /**
- * NET-RENDEZVOUS: парсер ссылки на узел (approved format):
+ * NET-RENDEZVOUS: parser for a node link (approved format):
  *
- *     min://node?h=<host>&p=<port>&w=<профиль>&k=<pin-hex64>&s=<sni>&id=<hex>&n=<метка>
+ *     min://node?h=<host>&p=<port>&w=<profile>&k=<pin-hex64>&s=<sni>&id=<hex>&n=<label>
  *
- * Третья схема того же семейства после [ContactUri] (`min://contact`) и
- * [InviteUri] (`min://invite`), поэтому написана зеркалом: `java.net.URI` +
- * `URLDecoder`, а НЕ `android.net.Uri` (в unit-тестах последний = "stub!").
+ * The third scheme of the same family after [ContactUri] (`min://contact`) and
+ * [InviteUri] (`min://invite`), so it is written as a mirror: `java.net.URI` +
+ * `URLDecoder`, NOT `android.net.Uri` (in unit tests the latter is a "stub!").
  *
- * **Одно отличие от двух соседей, и оно намеренное (§3.8.4 п.2).** При дубле
- * ключа `ContactUri.parse:39` и `InviteUri.parse:44` молча берут первый
- * (`if (key in params) continue`). Для контакта это косметика; для узла —
- * уязвимость: `?h=good&h=evil` разные парсеры разрешат по-разному, и человек
- * увидит один адрес, а соединение уйдёт на другой. Здесь **дубль любого
- * ключа отвергает ссылку целиком**, включая дубль ключа неизвестного.
- * Соседние два парсера не трогаем — правило заведено только для `node`.
+ * **One difference from the two neighbours, and it is deliberate (§3.8.4 item 2).** On a duplicate
+ * key, `ContactUri.parse:39` and `InviteUri.parse:44` silently take the first one
+ * (`if (key in params) continue`). For a contact this is cosmetic; for a node it is a
+ * vulnerability: `?h=good&h=evil` is resolved differently by different parsers, and the person
+ * sees one address while the connection goes to another. Here **a duplicate of any
+ * key rejects the whole link**, including a duplicate of an unknown key.
+ * The two neighbouring parsers are not touched — the rule is introduced only for `node`.
  *
- * **Порт обязателен, дефолта нет** (§3.8.2 п.1). Это не упущение: общий дефолт
- * сам стал бы сигнатурой — все узлы, чей оператор его не переопределил,
- * оказались бы на одном порту, и блокировать Min можно было бы по номеру.
+ * **The port is mandatory, there is no default** (§3.8.2 item 1). This is not an oversight: a
+ * common default
+ * would itself become a signature — all nodes whose operator did not override it
+ * would end up on one port, and Min could be blocked by its number.
  *
- * **Что означает отсутствие `k`.** Не «канал не защищён» — тела закрыты
- * PQ-гибридом всегда, независимо от пина. Пин отвечает за камуфляж и за
- * подтверждение узла: TLS без CA и без пина есть шифрование без
- * аутентификации, то есть любой на пути может терминировать соединение на
- * себе. Переписку он не прочитает, но получит полную картину метаданных
- * (кто, когда, сколько) — ту, которую иначе видел бы только оператор, кому
- * человек доверился сознательно. Формулировку «канал не защищён» в UI не
- * использовать: она ложная (§3.8.2 п.2).
+ * **What the absence of `k` means.** It does not mean "the channel is not protected" — the bodies
+ * are closed
+ * by the PQ hybrid always, regardless of the pin. The pin is responsible for camouflage and for
+ * confirming the node: TLS without a CA and without a pin is encryption without
+ * authentication, i.e. anyone on the path can terminate the connection on
+ * itself. They will not read the correspondence, but they will get the full picture of the metadata
+ * (who, when, how much) — the one that otherwise only the operator would see, the one
+ * the person trusted consciously. The wording "the channel is not protected" must not be
+ * used in the UI: it is false (§3.8.2 item 2).
  *
- * @return [NodeUri] либо `null` — по любому нарушению правил §3.8.4.
+ * @return [NodeUri] or `null` — for any violation of the §3.8.4 rules.
  */
 data class NodeUri(
-    /** `h` — IPv4-литерал, IPv6 (в ссылке в `%5B…%5D`) или DNS-имя. */
+    /** `h` — an IPv4 literal, IPv6 (in the link as `%5B…%5D`) or a DNS name. */
     val host: String,
-    /** `p` — 1..65535. Дефолта нет намеренно. */
+    /** `p` — 1..65535. There is deliberately no default. */
     val port: Int,
-    /** `w` — профиль обёртки с параметрами; `null` ⇒ открытый TCP. */
+    /** `w` — the wrapper profile with parameters; `null` ⇒ plain TCP. */
     val wrapper: String?,
-    /** `k` — SHA-256 SPKI, ровно 64 hex в нижнем регистре. */
+    /** `k` — SHA-256 SPKI, exactly 64 hex characters in lower case. */
     val pin: String?,
-    /** `s` — SNI; `null` ⇒ соединение без SNI. */
+    /** `s` — SNI; `null` ⇒ connection without SNI. */
     val sni: String?,
-    /** `id` — dest-hash узла ([AddressWidth.HEX_CHARS] hex). Только для почтового узла. */
+    /** `id` — dest hash of the node ([AddressWidth.HEX_CHARS] hex). Only for a propagation node. */
     val id: String?,
-    /** `n` — подпись давшего ссылку, **не** имя узла (§3.8.4 п.7). `""` если нет. */
+    /** `n` — signature of the giver, **not** the node name (§3.8.4 item 7). `""` if none. */
     val label: String,
 ) {
 
@@ -60,18 +62,18 @@ data class NodeUri(
         private const val AUTHORITY = "node"
 
         /**
-         * Длина пина в hex-символах. 64 = SHA-256 (32 Б) целиком, без усечения:
-         * ссылку копипастят, а не диктуют вслух, а усечение хэша — класс,
-         * который уже стоил трёх багов на ширине адреса (§3.8.4 п.5).
-         * Это константа алгоритма, а не ширина адреса, поэтому литерал здесь
-         * уместен — в отличие от [AddressWidth.HEX_CHARS] для `id`.
+         * The pin length in hex characters. 64 = SHA-256 (32 B) in full, without truncation:
+         * links are copy-pasted, not dictated aloud, and truncating a hash is a class of
+         * error that has already cost three bugs on the address width (§3.8.4 item 5).
+         * This is an algorithm constant, not an address width, so a literal is
+         * appropriate here — unlike [AddressWidth.HEX_CHARS] for `id`.
          */
         private const val PIN_HEX_CHARS = 64
 
-        /** Потолок метки. Длинная метка — материал для подмены UI, не удобство. */
+        /** Label ceiling. A long label is material for UI spoofing, not a convenience. */
         private const val LABEL_MAX_CHARS = 32
 
-        /** RFC 1035: полное DNS-имя не длиннее 253 байт. */
+        /** RFC 1035: a full DNS name is no longer than 253 bytes. */
         private const val HOST_MAX_LEN = 253
 
         private const val PORT_MIN = 1
@@ -83,9 +85,9 @@ data class NodeUri(
             if (uri.authority != AUTHORITY) return null
             val query = uri.rawQuery ?: return null
 
-            // §3.8.4 п.2-3: дубль ЛЮБОГО ключа (в том числе неизвестного)
-            // отвергает ссылку целиком. Неизвестный ключ без дубля —
-            // игнорируется, иначе формат нерасширяем.
+            // §3.8.4 item 2-3: a duplicate of ANY key (including an unknown one)
+            // rejects the whole link. An unknown key without a duplicate is
+            // ignored, otherwise the format cannot be extended.
             val params = HashMap<String, String>()
             for (token in query.split("&")) {
                 if (token.isEmpty()) continue
@@ -116,14 +118,14 @@ data class NodeUri(
                     v
                 }
 
-                // Пустой `w=`/`s=` — это «поля нет», а не «поле есть и пустое»:
-                // пустой профиль обёртки и пустой SNI не значат ничего, и
-                // хранить их как Some("") значило бы завести третье состояние.
+                // An empty `w=`/`s=` means "no field", not "a field that is empty":
+                // an empty wrapper profile and an empty SNI mean nothing, and
+                // storing them as Some("") would introduce a third state.
                 val wrapper = params["w"]?.let { decode(it) ?: return null }?.takeIf { it.isNotEmpty() }
                 val sni = params["s"]?.let { decode(it) ?: return null }
                     ?.takeIf { it.isNotEmpty() && isValidHost(it) }
 
-                // `s` задан, но невалиден — это ошибка ссылки, а не «SNI нет».
+                // `s` is set but invalid — this is an error in the link, not "no SNI".
                 if (params["s"]?.let { decode(it)?.isNotEmpty() } == true && sni == null) return null
 
                 val label = params["n"]?.let { decode(it) ?: return null }.orEmpty()
@@ -148,9 +150,9 @@ data class NodeUri(
             v.length == len && v.all { it in '0'..'9' || it in 'a'..'f' }
 
         /**
-         * §3.8.4 п.4: IPv4-литерал, IPv6-литерал в скобках, либо валидное
-         * DNS-имя. Длина по байтам, а не по символам — не-ASCII имя,
-         * уложившееся в 253 символа, может не уложиться в 253 байта.
+         * §3.8.4 item 4: an IPv4 literal, an IPv6 literal in brackets, or a valid
+         * DNS name. The length is in bytes, not characters — a non-ASCII name
+         * that fits in 253 characters may not fit in 253 bytes.
          */
         private fun isValidHost(h: String): Boolean {
             if (h.isEmpty() || h.toByteArray(Charsets.UTF_8).size > HOST_MAX_LEN) return false
@@ -163,9 +165,9 @@ data class NodeUri(
             if (!h.endsWith("]")) return false
             val inner = h.substring(1, h.length - 1)
             if (inner.isEmpty()) return false
-            // Разбор адреса целиком не делаем — довольно того, что это
-            // подмножество символов IPv6 и есть хотя бы одно двоеточие.
-            // Финальное слово всё равно за resolver'ом при соединении.
+            // We do not parse the address fully — it is enough that this is
+            // a subset of IPv6 characters and there is at least one colon.
+            // The final word still belongs to the resolver at connection time.
             if (!inner.contains(':')) return false
             return inner.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
         }
@@ -176,8 +178,8 @@ data class NodeUri(
             return parts.all { p ->
                 p.isNotEmpty() && p.length <= 3 && p.all { it in '0'..'9' } &&
                     (p.toIntOrNull() ?: return false) in 0..255 &&
-                    // Ведущий ноль — путь к неоднозначности (inet_aton читает
-                    // «010» как восьмеричное), поэтому запрещаем явно.
+                    // A leading zero is a path to ambiguity (inet_aton reads
+                    // "010" as octal), so we forbid it explicitly.
                     (p.length == 1 || p[0] != '0')
             }
         }
@@ -185,8 +187,9 @@ data class NodeUri(
         private fun isDnsName(h: String): Boolean {
             val name = h.removeSuffix(".")
             if (name.isEmpty()) return false
-            // Голое число без точек — это не имя, а обрубок IPv4 («203»):
-            // resolver его примет как адрес, и человек соединится не туда.
+            // A bare number without dots is not a name but a stub of IPv4 ("203"):
+            // the resolver would accept it as an address, and the person would connect to the wrong
+            // place.
             if (name.all { it in '0'..'9' || it == '.' }) return false
             return name.split(".").all { label ->
                 label.isNotEmpty() && label.length <= 63 &&
@@ -198,21 +201,22 @@ data class NodeUri(
 }
 
 /**
- * Точка подключения в форме `host:port`, которую ждёт транспорт.
- * IPv6 остаётся в скобках — это и есть стандартная форма записи с портом.
+ * The connection point in the form `host:port` that the transport expects.
+ * IPv6 stays in brackets — that is the standard notation with a port.
  */
 fun NodeUri.endpoint(): String = "$host:$port"
 
 /**
- * Как показать сохранённую строку узла человеку.
+ * How to show a saved node string to the person.
  *
- * В списке узлов хранится ровно то, что ввёл пользователь: либо ссылка
- * `min://node?…`, либо старый `host:port` (§3.8.7 — миграция не нужна,
- * запись без `min://` читается как legacy). Показывать сырую ссылку нельзя:
- * она нечитаема, а метка `n` — самое важное в ней для узнавания («от Коли»).
+ * The node list stores exactly what the user typed: either a link
+ * `min://node?…` or the old `host:port` (§3.8.7 — no migration is needed,
+ * an entry without `min://` is read as legacy). The raw link must not be shown:
+ * it is unreadable, and the label `n` is the most important thing in it for recognition ("from
+ * Kolya").
  *
- * Метка показывается как **подпись давшего ссылку**, а не как имя узла
- * (§3.8.4 п.7): иначе это готовый фишинг вида «Официальный узел Min».
+ * The label is shown as the **signature of the giver of the link**, not as the node name
+ * (§3.8.4 item 7): otherwise it is a ready-made phishing lure like "Official Min node".
  */
 fun nodeDisplayName(stored: String): String {
     val uri = NodeUri.parse(stored) ?: return stored
@@ -220,20 +224,20 @@ fun nodeDisplayName(stored: String): String {
 }
 
 /**
- * Адрес для подключения из сохранённой строки. `null` — строка похожа на
- * ссылку, но не разбирается; такую в список не пускаем на этапе добавления,
- * так что здесь это означает испорченные prefs.
+ * The address to connect to from a saved string. `null` — the string looks like
+ * a link but does not parse; such a string is not admitted to the list at the add stage,
+ * so here it means damaged prefs.
  */
 fun nodeEndpointOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.endpoint() else stored
 
 /**
- * NET-RENDEZVOUS item 3: `id` для fail-closed проверки узла из той же
- * сохранённой строки, что [nodeEndpointOf]. Отдельная функция, а не
- * расширение сигнатуры [nodeEndpointOf], — та уже покрыта тестами и её
- * caller'у (список узлов, где `id` не нужен) не за что платить лишним полем.
- * `null` — в ссылке не было `id`, либо строка — legacy `host:port` (там
- * `id` не бывает вовсе).
+ * NET-RENDEZVOUS item 3: `id` for the fail-closed check of the node from the same
+ * saved string as [nodeEndpointOf]. A separate function, not an
+ * extension of the signature of [nodeEndpointOf] — that one is already covered by tests, and its
+ * caller (the node list, where `id` is not needed) has no reason to pay for an extra field.
+ * `null` — the link had no `id`, or the string is the legacy `host:port` (there
+ * `id` never exists at all).
  */
 fun nodeExpectIdOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.id else null
@@ -247,7 +251,7 @@ fun nodeWrapperOf(stored: String): String? =
     if (stored.startsWith("min://")) NodeUri.parse(stored)?.wrapper else null
 
 /**
- * §3.8.2 п.2: whether the stored node is confirmed on the wire. Only the node
+ * §3.8.2 item 2: whether the stored node is confirmed on the wire. Only the node
  * key inside `w` (`n1`/`t1`) does that — without it anyone on the path can
  * stand in for the node. Message contents are end-to-end encrypted either way.
  */

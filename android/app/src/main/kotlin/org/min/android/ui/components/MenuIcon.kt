@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 import org.min.android.ui.theme.minColors
 
 /**
- * Leading glyph of a menu item (TASK-182 п. 5), prototype `.menu-item .ic`:
+ * Leading glyph of a menu item (TASK-182 item 5), prototype `.menu-item .ic`:
  * 18 dp, muted; a destructive item ([stop]) takes the stop colour with its text.
  * Decorative — the item's text is the accessible label.
  */

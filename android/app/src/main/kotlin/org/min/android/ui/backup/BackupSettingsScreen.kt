@@ -66,46 +66,46 @@ import java.io.File
 import timber.log.Timber
 
 /**
- * `BACKUP-IMPORT-CAP-EXCEEDS-DEVICE-MEMORY` — потолок на читаемый backup-файл
- * выводится из кучи процесса, а не из литерала.
+ * `BACKUP-IMPORT-CAP-EXCEEDS-DEVICE-MEMORY` — the ceiling on a readable backup file
+ * is derived from the process heap, not from a literal.
  *
- * Прежний потолок был плоские 256 МиБ. Куча приложения Android без
- * `largeHeap` — порядка 128–512 МиБ (и меньше на старых устройствах), а путь
- * чтения держит файл в памяти не в одном экземпляре: растущий буфер
- * [java.io.ByteArrayOutputStream] удваивается (до 2× на момент копирования)
- * и `toByteArray()` делает третий, после чего массив уходит в
- * `backupImportParse` рядом с разобранным `BackupContent`. То есть файл в
- * четверть гигабайта убивал процесс `OutOfMemoryError` задолго до того, как
- * потолок срабатывал, — «отказ по превышению» не наступал никогда.
+ * The former ceiling was a flat 256 MiB. The heap of an Android app without
+ * `largeHeap` is on the order of 128–512 MiB (and less on older devices), and the read path
+ * keeps the file in memory more than once: a growing buffer
+ * [java.io.ByteArrayOutputStream] doubles (up to 2× at the moment of copying)
+ * and `toByteArray()` makes a third copy, after which the array goes to
+ * `backupImportParse` next to the parsed `BackupContent`. So a file of
+ * a quarter of a gigabyte killed the process with `OutOfMemoryError` long before
+ * the ceiling triggered — the "refuse on excess" path never happened.
  *
- * [BACKUP_HEAP_DIVISOR] — не замер, а заложенный запас: множитель пиковых
- * копий на пути чтения не измерен (в plain-JVM его нечем снять), поэтому
- * делитель взят с запасом над видимыми в коде тремя. Закрывается замером
- * `Debug.getNativeHeapAllocatedSize()` / heap-dump'ом на устройстве, когда
- * такой прогон появится; до тех пор величина заявлена как оценка.
+ * [BACKUP_HEAP_DIVISOR] is not a measurement but a built-in margin: the multiplier of peak
+ * copies on the read path is not measured (plain JVM cannot take it), so the divisor
+ * is taken with a margin above the three copies visible in the code. It is closed by a
+ * measurement via `Debug.getNativeHeapAllocatedSize()` / a heap dump on a device, when
+ * such a run appears; until then the value is stated as an estimate.
  */
 internal const val BACKUP_HEAP_DIVISOR = 8L
 
-/** Верхняя граница: больше этого backup не бывает даже на «толстой» куче. */
+/** Upper bound: no backup is larger than this, even on a "fat" heap. */
 internal const val BACKUP_CAP_CEILING_BYTES = 64L * 1024 * 1024
 
-/** Нижняя граница: на самой тощей куче восстановление всё же должно идти. */
+/** Lower bound: even on the leanest heap, restore must still go through. */
 internal const val BACKUP_CAP_FLOOR_BYTES = 4L * 1024 * 1024
 
-/** Потолок для этой кучи. [maxHeapBytes] = `Runtime.getRuntime().maxMemory()`. */
+/** Ceiling for this heap. [maxHeapBytes] = `Runtime.getRuntime().maxMemory()`. */
 internal fun backupCapBytes(maxHeapBytes: Long): Long =
     (maxHeapBytes / BACKUP_HEAP_DIVISOR)
         .coerceIn(BACKUP_CAP_FLOOR_BYTES, BACKUP_CAP_CEILING_BYTES)
 
 /**
- * IDEXPORT #3-S3 — экран backup. **Экспорт:** обязательный
- * acknowledge (в т.ч. «пароль невосстановим») + (если задан
- * recovery-пароль #1) проверка его перед выдачей файла →
- * backup-пароль по политике → SAF-файл. **Импорт:** SAF-файл → пароль И
- * слова (оба обязательны) → M2 fingerprint-сверка →
- * Refuse если аккаунт уже есть (только явная «Стереть и восстановить»
- * с двойным подтверждением). Brick-критичная последовательность —
- * [BackupRestore] (advisor-чекпоинт).
+ * IDEXPORT #3-S3 — backup screen. **Export:** a mandatory
+ * acknowledgement (incl. "the password is unrecoverable") + (if a
+ * recovery password #1 is set) a check of it before the file is handed out →
+ * backup password per the policy → SAF file. **Import:** SAF file → password AND
+ * words (both mandatory) → M2 fingerprint check →
+ * refuse if an account already exists (only an explicit "Erase and restore"
+ * with double confirmation). The brick-critical sequence —
+ * [BackupRestore] (advisor checkpoint).
  */
 @Composable
 fun BackupSettingsScreen(onBack: () -> Unit) {
@@ -120,9 +120,9 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     var note by remember { mutableStateOf<BackupNote?>(null) }
 
     // ── Export pipeline state ──
-    // exportMode фиксируется при тапе по строке («сохранить» ИЛИ «поделиться»);
-    // диалоги ACK/RECOVERY/PASS не знают про режим — после PASS produce() сам
-    // ветвит. Surgical: один pipeline, две terminal-ветки.
+    // exportMode is fixed on tapping the row ("save" OR "share");
+    // the ACK/RECOVERY/PASS dialogs do not know about the mode — after PASS produce() itself
+    // branches. Surgical: one pipeline, two terminal branches.
     var exportStage by remember { mutableStateOf(ExportStage.IDLE) }
     var exportMode by remember { mutableStateOf(ExportMode.SAVE) }
     var exportBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -152,9 +152,9 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             }
     }
 
-    // MSGR-IDEXPORT share-file: best-effort cleanup на выходе с экрана.
-    // cache/backups/ — privacy boundary: chooser-приложение уже получило
-    // copy (необратимо), но локальная тень должна жить минимум.
+    // MSGR-IDEXPORT share-file: best-effort cleanup on leaving the screen.
+    // cache/backups/ — privacy boundary: the chooser app has already received a
+    // copy (irreversible), but the local shadow must live at a minimum.
     DisposableEffect(Unit) {
         onDispose {
             runCatching {
@@ -193,7 +193,7 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     val dek = IdentityDek.load(ctx)
                         ?: error("no device DEK")
                     // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: backupExport —
-                    // синхронный FFI-вызов, безопасно занулить сразу после.
+                    // synchronous FFI call, safe to zero immediately afterwards.
                     try {
                         app.nodeRepository.backupExport(
                             app.filesDir.absolutePath,
@@ -250,35 +250,35 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         busy = true
         parsed = null
         scope.launchRestore(
-            // A: teardown узла на main (владелец bind-lifecycle = Activity;
-            // unbind/stopService — как onRecoveryLogout, НЕ из IO-потока).
+            // A: teardown of the node on main (the owner of the bind lifecycle = Activity;
+            // unbind/stopService — like onRecoveryLogout, NOT from the IO thread).
             teardown = { (ctx as? MainActivity)?.onRestoreTeardown() },
             apply = { withContext(Dispatchers.IO) {
-                // B′+B: снять указатели (atomic) и УНЕСТИ identity-файлы в
-                // staging, а не удалить — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
+                // B′+B: clear the pointers (atomic) and MOVE the identity files into
+                // staging, rather than delete — `RESTORE-WIPES-BEFORE-APPLY-NO-ROLLBACK`.
                 val point = BackupRestore.stageForRestore(app.filesDir, store)
-                // Прежний DEK — часть точки отката: шаг C его перезаписывает,
-                // а без него возвращённые файлы прежнего аккаунта нечем
-                // расшифровать (SEC-1). `clearForRestore` ключи DEK не
-                // трогает, поэтому читается он здесь, уже после staging.
+                // The former DEK is part of the rollback point: step C overwrites it,
+                // and without it the returned files of the former account cannot be
+                // decrypted (SEC-1). `clearForRestore` does not touch the DEK keys,
+                // so it is read here, already after staging.
                 val previousDek = runCatching { IdentityDek.load(ctx) }.getOrNull()
-                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: previousDek и
-                // content.{dek,entropy,db} используются только внутри этого
-                // блока (последний читатель — rollback в onFailure) — занулить
-                // все четыре сразу после, а не полагаться на `parsed = null`
-                // (та лишь роняет ссылку на content, байты GC не трогает).
+                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: previousDek and
+                // content.{dek,entropy,db} are used only inside this
+                // block (the last reader is the rollback in onFailure) — zero
+                // all four at once afterwards, rather than relying on `parsed = null`
+                // (that only drops the reference to content; the GC does not touch the bytes).
                 try {
                     runCatching {
-                        // C: backup-DEK под живой Keystore-мастер (handoff).
+                        // C: backup DEK under the live Keystore master (handoff).
                         IdentityDek.store(ctx, content.dek)
-                        // D: записать identity (db→seed→identity-ПОСЛЕДНИМ).
+                        // D: write the identity (db→seed→identity LAST).
                         app.nodeRepository.backupImportApply(app.filesDir.absolutePath, content, true)
-                        // E: указать восстановленный аккаунт (atomic).
+                        // E: point to the restored account (atomic).
                         BackupRestore.finalizeRestore(store, content.name)
                     }.onSuccess {
                         BackupRestore.discardRestorePoint(point)
                     }.onFailure {
-                        // C или D упали ⇒ нового аккаунта нет. Вернуть прежний.
+                        // C or D failed ⇒ there is no new account. Return the former one.
                         previousDek?.let { dek -> runCatching { IdentityDek.store(ctx, dek) } }
                         BackupRestore.rollbackRestore(app.filesDir, store, point)
                     }.isSuccess
@@ -292,14 +292,14 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         ) { ok ->
             busy = false
             if (ok) {
-                // F: свежий Service+NodeApi (getOrCreate загрузит backup-DEK).
+                // F: fresh Service+NodeApi (getOrCreate will load the backup DEK).
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
                 note = BackupNote(resources.getString(R.string.backup_restored), failed = false)
             } else {
-                // Откат вернул прежний аккаунт и указатели, но узел уже снят
-                // шагом A — поднять заново, иначе «неудача» выглядит как
-                // потеря аккаунта, которой больше нет.
+                // The rollback returned the former account and pointers, but the node was already
+                // stopped by step A — start it again, otherwise the "failure" looks like
+                // a loss of an account that no longer exists.
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
                 note = BackupNote(resources.getString(R.string.backup_restore_fail), failed = true)
@@ -322,8 +322,8 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .background(MaterialTheme.colorScheme.surface),
         ) {
-            // Backup-фраза — перенесена из IdentityScreen (аккаунт). Это
-            // recovery-секрет, место рядом с экспортом/импортом бэкапа.
+            // The backup phrase — moved from IdentityScreen (the account). This is a
+            // recovery secret, a place next to the export/import of the backup.
             BackupPhraseCard()
             MinRow(
                 title = stringResource(R.string.backup_export),
@@ -461,15 +461,15 @@ private fun discardDocument(resolver: ContentResolver, uri: Uri) {
         .onFailure { Timber.w(it, "could not remove the unwritten backup file") }
 }
 
-/** SAVE = SAF CreateDocument (на диск); SHARE = FileProvider + ACTION_SEND. */
+/** SAVE = SAF CreateDocument (to disk); SHARE = FileProvider + ACTION_SEND. */
 private enum class ExportMode { SAVE, SHARE }
 
 /**
- * Читать поток с потолком [cap] (по умолчанию — [backupCapBytes] от кучи
- * процесса); превышение → `null`.
+ * Read a stream with the ceiling [cap] (by default — [backupCapBytes] from the heap of the
+ * process); exceeding → `null`.
  *
- * Потолок проверяется ДО записи в буфер: иначе последний прочитанный кусок
- * успел бы удвоить буфер ровно на границе.
+ * The ceiling is checked BEFORE writing into the buffer: otherwise the last chunk read
+ * would manage to double the buffer exactly at the boundary.
  */
 internal fun readCapped(
     input: java.io.InputStream,
@@ -497,9 +497,9 @@ private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {
         text = {
             Column {
                 Text(stringResource(R.string.backup_warn_body))
-                // AND-gate стоит невосстановимости пароля — сказать это
-                // ДО создания копии, а не после потери (решение автора
-                // 2026-08-12, цена названа явно).
+                // The AND gate costs the unrecoverability of the password — say so
+                // BEFORE creating the copy, not after the loss (decision
+                // 2026-08-12, the price is named explicitly).
                 Text(
                     stringResource(R.string.backup_warn_lost),
                     color = MaterialTheme.minColors.warn,
@@ -585,9 +585,9 @@ private fun BackupPassDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit)
         title = { Text(stringResource(R.string.backup_pw_title)) },
         text = {
             Column {
-                // Замер: счётчик классов пропускает «Пароль123!» (≈10 минут
-                // перебора на ферме), а длинную фразу из слов — не пропускает
-                // без цифры. Подсказка ведёт туда, где стойкость реальна.
+                // Measurement: the class count lets "Password123!" through (≈10 minutes of
+                // brute force on a farm), while a long phrase of words does not let it through
+                // without a digit. The hint leads there, where the strength is real.
                 Text(
                     stringResource(R.string.backup_pw_hint),
                     color = MaterialTheme.minColors.text3,
@@ -641,11 +641,11 @@ private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Un
                     label = { Text(stringResource(R.string.backup_mnem_label)) },
                     singleLine = false,
                     maxLines = 6,
-                    // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: BIP39-фраза —
-                    // мастер-секрет identity, а поле не имело ни маскировки, ни
-                    // keyboardOptions вовсе: слова уезжали в словарь клавиатуры.
-                    // Маскировку не ставим намеренно — 24 слова вслепую не
-                    // вводятся, — но обучение IME отключаем.
+                    // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: a BIP39 phrase is
+                    // the master secret of the identity, and the field had neither masking nor
+                    // keyboardOptions at all: the words went to the keyboard dictionary.
+                    // We deliberately do not set masking — 24 words cannot be entered blind —
+                    // but we disable IME learning.
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
             }
@@ -741,10 +741,10 @@ private fun PassField(value: String, onChange: (String) -> Unit, label: String) 
         label = { Text(label) },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
-        // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: маскировка — это только
-        // отрисовка; отключить обучение IME просит TYPE_TEXT_VARIATION_PASSWORD,
-        // который выставляет keyboardType. Через это поле проходят и
-        // backup-пароль, и recovery-пароль.
+        // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: masking is only
+        // rendering; disabling IME learning asks for TYPE_TEXT_VARIATION_PASSWORD,
+        // which is set by keyboardType. Both the backup password and
+        // the recovery password pass through this field.
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
     )
 }

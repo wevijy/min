@@ -99,77 +99,77 @@ fun ChatScreen(
     val ui by nodeVm.state.collectAsStateWithLifecycle()
     val verifyRev by nodeVm.verifyRev.collectAsStateWithLifecycle()
     val verified = remember(peerHashHex, verifyRev) { nodeVm.isContactVerified(peerHashHex) }
-    // MSGR-PROFILE: статус пира из announce; re-read при новом announce
-    // (ui.nearby пересобирается на приёме).
+    // MSGR-PROFILE: the peer's status from the announce; re-read on each new announce
+    // (ui.nearby is rebuilt on receipt).
     val peerStatus = remember(peerHashHex, ui.nearby) { nodeVm.peerStatus(peerHashHex) }
     val messages = ui.messages[peerHashHex].orEmpty()
-    // Единица 12: «Избранное» — тот же экран, но с собственным адресом.
-    // Отправки здесь нет: заметка кладётся в БД напрямую (store-direct),
-    // потому что она никому не адресована и обязана сохраняться даже когда
-    // транспорт выключен и узел не запущен.
+    // Unit 12: the Saved chat is the same screen, but with its own address.
+    // There is no send here: the note is written to the DB directly (store-direct),
+    // because it is addressed to nobody and must be kept even when
+    // the transport is off and the node is not running.
     val isSaved = peerHashHex.equals(ui.savedChatHash, ignoreCase = true)
-    // ONBOARD-PQ-BOUND-NOT-IN-UI: перечитываем на каждом новом announce —
-    // ключ пира подтягивается именно им, и без re-read подпись «ключ ещё
-    // подтягивается» висела бы после того, как он уже подтянулся.
+    // ONBOARD-PQ-BOUND-NOT-IN-UI: we re-read on every new announce —
+    // the peer's key is fetched exactly by it, and without a re-read the "key still is being
+    // fetched" label would linger after the key has already been fetched.
     // TASK-213: read off the main thread (it is a store read through FFI);
     // the previous value stays on screen until the new one arrives.
     var pqBinding by remember(peerHashHex) { mutableStateOf<uniffi.min_ffi.PqBinding?>(null) }
     LaunchedEffect(peerHashHex, ui.nearby, isSaved) {
         pqBinding = if (isSaved) null else nodeVm.pqBinding(peerHashHex)
     }
-    // UI-REDESIGN M2: подписи date-pill разделителей.
+    // UI-REDESIGN M2: labels of the date-pill separators.
     val todayStr = stringResource(R.string.chat_date_today)
     val yesterdayStr = stringResource(R.string.chat_date_yesterday)
-    // `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: `remember`, не
-    // `rememberSaveable`. Saveable-состояние уезжает в `Bundle` активности,
-    // то есть за границу процесса — в `system_server`, который держит его
-    // сам, переживая и смерть процесса приложения, и экран app-lock'а: после
-    // разблокировки набранный текст возвращается на место. Ни SEC-1c
-    // (`SealingContactPrefs`), ни SEC-1 (`IdentityDek`) туда не достают —
-    // черновик там лежит открытым. Цена — черновик теряется при повороте
-    // экрана; переписка того стоит. (Переживает ли Bundle перезагрузку —
-    // UNCONFIRMED: на диск гарантированно пишется только
-    // `PersistableBundle`, который здесь не используется. Лечение от ответа
-    // не зависит.)
+    // `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: `remember`, not
+    // `rememberSaveable`. Saveable state goes into the activity's `Bundle`,
+    // i.e. across the process boundary, into `system_server`, which holds it
+    // itself, surviving both an app process death and the app-lock screen: after
+    // unlocking, the typed text returns to its place. Neither SEC-1c
+    // (`SealingContactPrefs`) nor SEC-1 (`IdentityDek`) reach there —
+    // the draft lies there in the clear. The cost: the draft is lost on rotation
+    // of the screen; the conversation is worth it. (Whether the Bundle survives a reboot is
+    // UNCONFIRMED: only `PersistableBundle` is guaranteed to be written to disk,
+    // which is not used here. The fix
+    // does not depend on the answer.)
     var draft by remember { mutableStateOf("") }
-    // MSGR-EPHEMERAL E1b-UI: per-chat TTL «исчезающих». Сид из sealed-
-    // prefs; re-seed при смене чата (ключ peerHashHex). Этот экран —
-    // единственный мутатор → глобальный rev (как verifyRev) не нужен.
+    // MSGR-EPHEMERAL E1b-UI: per-chat TTL for disappearing messages. Seeded from sealed-
+    // prefs; re-seeded when the chat changes (key peerHashHex). This screen is
+    // the only mutator, so a global rev (like verifyRev) is not needed.
     var ttlMenuOpen by remember { mutableStateOf(false) }
     var ttlSel by remember(peerHashHex) {
         mutableStateOf(nodeVm.contactTtlSeconds(peerHashHex))
     }
-    // MSGR-BLOCK (mute-only): локальное состояние mute, как ttlSel
-    // (sealed-prefs, единственный мутатор — этот экран; reset по peerHashHex).
+    // MSGR-BLOCK (mute-only): local mute state, like ttlSel
+    // (sealed-prefs, the only mutator is this screen; reset by peerHashHex).
     var muted by remember(peerHashHex) {
         mutableStateOf(nodeVm.isContactMuted(peerHashHex))
     }
-    // MSGR-REPLY R3: цитируемое сообщение (transient, per-chat —
-    // как ttlSel; сброс при смене чата ключом peerHashHex).
+    // MSGR-REPLY R3: the quoted message (transient, per-chat —
+    // like ttlSel; reset when the chat changes, keyed by peerHashHex).
     var pendingReply by remember(peerHashHex) { mutableStateOf<String?>(null) }
-    // MSGR-EDITDEL B5: state для EditDialog (open при tap «Изменить»
-    // в Bubble menu; closed после save/cancel).
+    // MSGR-EDITDEL B5: state for EditDialog (opened by tapping Edit
+    // in the Bubble menu; closed after save/cancel).
     var editingMsg by remember(peerHashHex) { mutableStateOf<ChatMsg?>(null) }
-    // MSGR-ATTACH R4c (P1): системный photo-picker (без runtime-
-    // permission). Выбор → читаем байты + mime → отправляем как
-    // FIELD_IMAGE (малое opportunistic; большое → честный FAILED,
+    // MSGR-ATTACH R4c (P1): system photo picker (no runtime-
+    // permission). Selection → read bytes + mime → send as
+    // FIELD_IMAGE (small: opportunistic; large: honest FAILED,
     // Resource-over-Link = R4b-integ carry).
     val ctx = LocalContext.current
-    // IFACE-BACKING: персистентные UI-настройки (обои фона + read/delivery-
-    // детализация пузырей). Snapshot-state → live-перекомпозиция при смене.
+    // IFACE-BACKING: persistent UI settings (background wallpaper + read/delivery-
+    // detail of bubbles). Snapshot state → live recomposition on change.
     val iface = remember(ctx) { MinApp.from(ctx).interfaceStore }
-    // SEC-15 TOFU: если контакт неверифицирован и юзер ещё не подтверждал
-    // (needsUnverifiedConfirm), отправка откладывается — сохраняем действие
-    // и показываем диалог перед 1-й отправкой. После «Отправить» ставим ack и
-    // выполняем action; verified/ack делают флаг неактуальным (диалог исчезает).
+    // SEC-15 TOFU: if the contact is unverified and the user has not yet confirmed
+    // (needsUnverifiedConfirm), sending is deferred — we keep the action
+    // and show a dialog before the 1st send. After "Send" we set the ack and
+    // run the action; verified/ack make the flag stale (the dialog disappears).
     var pendingSend by remember(peerHashHex) { mutableStateOf<(() -> Unit)?>(null) }
     val guardedSend: (() -> Unit) -> Unit = { action ->
         if (nodeVm.needsUnverifiedConfirm(peerHashHex)) pendingSend = action else action()
     }
-    // MEDIA-IMAGE-RECOMPRESS: снимок больше не уходит байт-в-байт таким, каким
-    // его записала камера. Ужимаем до отправки (два порядка по числу пакетов),
-    // но выбор оставляем человеку — решение автора 2026-08-22: молчаливое
-    // ухудшение качества нечестно. Диалог показывает цену обоих вариантов.
+    // MEDIA-IMAGE-RECOMPRESS: a photo no longer goes out byte-for-byte as the
+    // camera wrote it. We shrink it before sending (two orders of magnitude in packet count),
+    // but the choice stays with the person — the decision of 2026-08-22: silent
+    // quality degradation is dishonest. The dialog shows the cost of both options.
     var pendingImage by remember { mutableStateOf<Pair<ByteArray, ImageAttachment.Encoded>?>(null) }
     // TASK-190: reading the picked file and re-encoding the image run off the
     // main thread — a camera photo is megabytes and a decode+encode pass.
@@ -185,9 +185,9 @@ fun ChatScreen(
             if (picked != null) {
                 val (bytes, encoded) = picked
                 when {
-                    // Не изображение — честнее не отправить ничего, чем мусор.
+                    // Not an image — it is more honest to send nothing than garbage.
                     encoded == null -> Unit
-                    // Оригинал уже меньше ужатого: спрашивать не о чем.
+                    // The original is already smaller than the compressed one: nothing to ask.
                     !encoded.recompressed -> guardedSend {
                         nodeVm.send(
                             peerHashHex, draft.trim(), pendingReply,
@@ -201,9 +201,9 @@ fun ChatScreen(
             }
         }
     }
-    // MSGR-FILE R4d (P2): произвольный файл (LXMF FIELD_0x05).
-    // GetContent("*/*") + DISPLAY_NAME для имени. Малое → opportunistic
-    // (R4b); большое → честный FAILED (Resource-over-Link carry).
+    // MSGR-FILE R4d (P2): arbitrary file (LXMF FIELD_0x05).
+    // GetContent("*/*") + DISPLAY_NAME for the name. Small → opportunistic
+    // (R4b); large → honest FAILED (Resource-over-Link carry).
     val pickFile = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
@@ -232,33 +232,33 @@ fun ChatScreen(
     var attachMenu by remember { mutableStateOf(false) }
     var showVoiceDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    // Единица 13: поиск ВНУТРИ этого чата. Состояние per-chat (ключ
-    // peerHashHex), как ttlSel — смена чата обязана его сбрасывать.
+    // Unit 13: search WITHIN this chat. State is per-chat (key
+    // peerHashHex), like ttlSel — changing the chat must reset it.
     var searchOpen by rememberSaveable(peerHashHex) { mutableStateOf(false) }
-    // Поисковый запрос — такой же пользовательский текст, как черновик
-    // (обычно имя или фраза из переписки); см. комментарий у `draft`.
+    // The search query is user text, just like the draft
+    // (usually a name or a phrase from the conversation); see the comment on `draft`.
     var searchQuery by remember(peerHashHex) { mutableStateOf("") }
     // TASK-190: Back closes the search before it leaves the chat.
     BackHandler(enabled = searchOpen) {
         searchOpen = false
         searchQuery = ""
     }
-    // Debounce как в списке чатов: decode-on-query расшифровывает тела, дёргать
-    // FFI на каждый символ дорого.
+    // Debounce as in the chat list: decode-on-query decrypts bodies, and calling
+    // FFI on every character is expensive.
     val search = rememberSearch(searchQuery, key = peerHashHex) { nodeVm.searchInChat(peerHashHex, it) }
 
     LaunchedEffect(peerHashHex) {
         nodeVm.markRead(peerHashHex)
-        // MSGR-READ: уведомить пира что мы прочитали его сообщения.
-        // FFI silent-дропает если NotRunning / no-path / пустой inbox.
+        // MSGR-READ: notify the peer that we have read its messages.
+        // FFI silently drops if NotRunning / no-path / empty inbox.
         nodeVm.markChatRead(peerHashHex)
     }
-    // SCRSEC-2 A: чат открыт/закрыт — VM шлёт пиру наш тоггл A (min:noss) и
-    // запоминает активного пира для announce-resend (robustness).
+    // SCRSEC-2 A: chat opened/closed — the VM sends the peer our toggle A (min:noss) and
+    // remembers the active peer for announce-resend (robustness).
     DisposableEffect(peerHashHex) {
         nodeVm.onChatOpened(peerHashHex)
-        // SCRSEC-2 M3: слушаем скриншоты пока чат открыт (API34+; срабатывает
-        // лишь если экран НЕ FLAG_SECURE) → уведомляем пира (min:ss_taken).
+        // SCRSEC-2 M3: we listen for screenshots while the chat is open (API34+; fires
+        // only if the screen is NOT FLAG_SECURE) → notify the peer (min:ss_taken).
         (ctx as? MainActivity)?.startScreenshotDetection {
             nodeVm.sendScreenshotTaken(peerHashHex)
         }
@@ -267,19 +267,19 @@ fun ChatScreen(
             (ctx as? MainActivity)?.stopScreenshotDetection()
         }
     }
-    // SCRSEC-2: FLAG_SECURE на экране чата = B (self-block pref, в setScreenSecure)
-    // ИЛИ собеседник попросил не скринить (его тоггл A, noScreenshotPeers). Re-key
-    // на изменение членства в set'е (ScreenPolicyReceived) ⇒ live пере-вычисление.
-    // onDispose возвращает окно к базе (B) при выходе из чата.
+    // SCRSEC-2: FLAG_SECURE on the chat screen = B (self-block pref, in setScreenSecure)
+    // OR the counterpart asked not to be screenshotted (their toggle A, noScreenshotPeers). Re-key
+    // on a change of membership in the set (ScreenPolicyReceived) ⇒ live recomputation.
+    // onDispose returns the window to the base (B) when leaving the chat.
     val peerNoScreenshot = peerHashHex in ui.noScreenshotPeers
     DisposableEffect(peerNoScreenshot) {
         (ctx as? MainActivity)?.setScreenSecure(peerNoScreenshot)
         onDispose { (ctx as? MainActivity)?.setScreenSecure(false) }
     }
-    // Ключ — id последнего сообщения (стабильно): `messages.size` нестабилен
-    // (новый List-instance с тем же размером ре-триггерил эффект).
-    // FT-net4-6: при открытии клавиатуры список доводится до низа. Padding НЕ
-    // трогаем (root уже инсетит safeDrawing вместе с ime — иначе пустая полоса).
+    // Key — id of the last message (stable): `messages.size` is unstable
+    // (a new List instance with the same size re-triggered the effect).
+    // FT-net4-6: when the keyboard opens, the list is scrolled to the bottom. Padding is NOT
+    // touched (root already insets safeDrawing together with ime — otherwise an empty strip).
     // TASK-190: new messages are followed only from the bottom or when mine.
     FollowNewest(
         listState = listState,
@@ -293,23 +293,23 @@ fun ChatScreen(
             .fillMaxSize()
             .background(chatWallpaperColor(iface.wallpaper, MaterialTheme.colorScheme.background)),
     ) {
-        // header — извлечён в ChatHeader (FT-QR-STARTCHAT-CRASH: монолитный
-        // ChatScreen вылезал за 256 регистров → ART VerifyError при загрузке
-        // класса; разбиение на под-composable снимает register-pressure).
+        // header — extracted into ChatHeader (FT-QR-STARTCHAT-CRASH: the monolithic
+        // ChatScreen exceeded 256 registers → ART VerifyError on class load;
+        // splitting into sub-composables relieves register pressure).
         val secureEstablished = ui.secureSessions.contains(peerHashHex)
         val securePending = ui.securePending.contains(peerHashHex)
         ChatHeader(
             peerName = peerName,
-            // Единица 16: фото собеседника, если он его прислал.
+            // Unit 16: the counterpart's photo, if they sent one.
             peerPhoto = ui.peerAvatars[peerHashHex],
             isSaved = isSaved,
             peerStatus = peerStatus,
             verified = verified,
             conn = connStatusOf(ui.peers.size, ui.nodeRunning),
-            // Единица 14: тумблер «неписалка» взаимный — выключив его,
-            // человек не видит и чужой индикатор. Читается на каждой
-            // перекомпозиции: настройка живёт на соседнем экране, и к
-            // возвращению в чат значение уже новое.
+            // Unit 14: the "no-typing" toggle is mutual — when it is switched off,
+            // the person does not see the other side's indicator either. It is read on every
+            // recomposition: the setting lives on a neighbouring screen, and by the time
+            // they return to the chat the value is already new.
             pqBinding = pqBinding,
             isPeerTyping = peerTypingVisible(
                 enabled = MinApp.from(ctx).sendTypingMarkers,
@@ -354,9 +354,9 @@ fun ChatScreen(
             )
         }
 
-        // SEC-15 TOFU: баннер доверия для неверифицированного контакта. При
-        // коллизии имени (другой контакт носит то же имя) эскалируем в
-        // предупреждение о подмене. Тап по баннеру ведёт на QR-сверку.
+        // SEC-15 TOFU: trust banner for an unverified contact. On
+        // a name collision (another contact has the same name) we escalate to
+        // a substitution warning. Tapping the banner leads to the QR check.
         if (!verified && !isSaved) {
             val collision = remember(peerHashHex, verifyRev, ui.nearby, ui.chats) {
                 nodeVm.nameCollision(peerHashHex)
@@ -365,10 +365,10 @@ fun ChatScreen(
         }
 
         if (searchOpen && searchQuery.isNotBlank()) {
-            // Режим результатов: лента чата заменяется совпадениями. Ни
-            // подсветки, ни перехода к сообщению в ленте в v1 нет — совпадение
-            // читается прямо в строке результата (честный остаток назван в
-            // отчёте единицы 13).
+            // Results mode: the chat feed is replaced by matches. Neither
+            // highlighting nor jumping to the message in the feed exists in v1 — the match
+            // is read directly in the result row (the honest remainder is named in the
+            // report of unit 13).
             ChatSearchResults(
                 hits = search.hits,
                 pending = search.pending,
@@ -399,34 +399,35 @@ fun ChatScreen(
                     if (prev == null || !sameDay(prev.timeMs, msg.timeMs)) {
                         DatePill(dateLabel(ctx, msg.timeMs, todayStr, yesterdayStr))
                     }
-                    // FT-net3 bug-1: цитата удалённого НЕ должна раскрывать
-                    // его содержимое. Bubble рендерит плейсхолдер по deletedAtMs,
-                    // но захват реплая брал сырой msg.text ⇒ утечка в quote (и
-                    // на wire — pendingReply кормит и persist, и отправку).
+                    // FT-net3 bug-1: a quote of a deleted message must NOT reveal
+                    // its content. Bubble renders a placeholder by deletedAtMs,
+                    // but the reply capture took the raw msg.text ⇒ a leak into the quote (and
+                    // on the wire — pendingReply feeds both persist and sending).
                     val deletedLabel = stringResource(R.string.chat_msg_deleted)
                     Bubble(
                         msg,
                         ephemeral = ttlSel != null,
-                        // IFACE-BACKING: read-receipt видимость + детализация
-                        // статуса доставки из персистентных настроек.
+                        // IFACE-BACKING: read-receipt visibility + detail
+                        // of the delivery status from the persistent settings.
                         //
-                        // READ-RECEIPTS-OFF-STILL-SHOWS-THEIRS: взаимность
-                        // обещана подписью тумблера приватности («если
-                        // выключить, вы тоже не будете видеть отметки на
-                        // своих»), но управлял ею только `iface.showRead` —
-                        // другой тумблер на другом экране. Обещание, которое
-                        // человек уже прочитал, дороже кода, поэтому код
-                        // приведён к подписи, а не наоборот. `sendReadReceipts`
-                        // = строго более сильное условие: не шлёшь — не
-                        // видишь; `showRead` остаётся способом скрыть отметки,
-                        // продолжая их отправлять.
+                        // READ-RECEIPTS-OFF-STILL-SHOWS-THEIRS: reciprocity
+                        // is promised by the privacy toggle's label ("if
+                        // you turn it off, you will not see the marks on
+                        // your own either"), but only `iface.showRead` controlled it —
+                        // a different toggle on a different screen. A promise that
+                        // the person has already read is worth more than code, so the code
+                        // is brought in line with the label, not the other way round.
+                        // `sendReadReceipts`
+                        // = a strictly stronger condition: not sending — not
+                        // seeing; `showRead` remains a way to hide the marks
+                        // while still sending them.
                         showRead = iface.showRead && MinApp.from(ctx).sendReadReceipts,
                         deliveryDetailed = iface.deliveryDetailed,
-                        // MSGR-ATTACH-progress: прогресс крупных вложений
+                        // MSGR-ATTACH-progress: progress of large attachments
                         // (Resource-over-Link). sender-side: `mine` ⇒
                         // sendProgress[sendId]. receiver-side: `!mine` ⇒
-                        // receiveProgress[rhashHex] (rhash = wire-метка из
-                        // ev.resourceRhashHex). Симметрия с двух сторон.
+                        // receiveProgress[rhashHex] (rhash = the wire tag from
+                        // ev.resourceRhashHex). Symmetric on both sides.
                         progress = if (msg.mine) {
                             msg.sendId?.let { ui.sendProgress[it] }
                         } else {
@@ -440,35 +441,35 @@ fun ChatScreen(
                             pendingReply =
                                 if (msg.deletedAtMs != null) deletedLabel else msg.text
                         },
-                        // MSGR-REACT (v9): React-меню доступно если у
-                        // строки есть wire-ts (legacy/pre-v8 ⇒ null ⇒
-                        // Bubble сам скроет item).
+                        // MSGR-REACT (v9): the React menu is available if the
+                        // row has a wire-ts (legacy/pre-v8 ⇒ null ⇒
+                        // Bubble hides the item itself).
                         onReact = msg.lxmfTimestampF64?.let { ts ->
                             { emoji -> nodeVm.react(peerHashHex, ts, emoji) }
                         },
-                        // MSGR-EDITDEL B5: Edit/Delete доступны только
-                        // для моих own messages с wire-ts (mirror REACT).
+                        // MSGR-EDITDEL B5: Edit/Delete are available only
+                        // for my own messages with a wire-ts (mirror REACT).
                         onEdit = if (msg.mine && msg.lxmfTimestampF64 != null) {
                             { editingMsg = msg }
                         } else null,
                         onDelete = when {
-                            // Единица 12: заметку удаляем локально по sendId —
-                            // wire-путь `sendDeleteMessage` здесь неприменим
-                            // (у заметки нет wire-ts и нет адресата).
+                            // Unit 12: a note is deleted locally by sendId —
+                            // the wire path `sendDeleteMessage` does not apply here
+                            // (a note has no wire-ts and no addressee).
                             isSaved -> msg.sendId?.let { sid -> { nodeVm.deleteNote(sid) } }
                             msg.mine && msg.lxmfTimestampF64 != null ->
                                 { { nodeVm.sendDeleteMessage(peerHashHex, msg.lxmfTimestampF64) } }
                             else -> null
                         },
-                        // Единица 12: «Сохранить в избранное» — в любом чате,
-                        // кроме самого «Избранного», и только у строки с
-                        // текстом (сохранять нечего у пустой с вложением).
-                        // Единица 15 (FWD-POLICY): «Сохранить в избранное» —
-                        // единственное действие в Min, копирующее ЧУЖОЕ
-                        // сообщение за пределы этого чата. Если собеседник
-                        // попросил не выносить (`min:nofwd`), пункт прячется
-                        // для ЕГО сообщений; свои собственные человек
-                        // сохраняет всегда — его просьба не про них.
+                        // Unit 12: "Save to Saved" — in any chat,
+                        // except the Saved chat itself, and only on a row with
+                        // text (there is nothing to save on an empty row with an attachment).
+                        // Unit 15 (FWD-POLICY): "Save to Saved" is
+                        // the only action in Min that copies a FOREIGN
+                        // message outside this chat. If the counterpart
+                        // asked not to take it out (`min:nofwd`), the item is hidden
+                        // for THEIR messages; the person always saves their own
+                        // messages — their request does not apply to them.
                         onSave = if (!isSaved && msg.text.isNotBlank() &&
                             saveOutOfChatAllowed(
                                 mine = msg.mine,
@@ -477,10 +478,11 @@ fun ChatScreen(
                         ) {
                             { nodeVm.saveNote(msg.text) }
                         } else null,
-                        // PROD-ANDROID-ATTACH-RAM: ленивый загрузчик байт
-                        // вложения (Bubble зовёт лишь когда есть вложение без
-                        // байт = history). Ключ строки = lxmfTimestampF64;
-                        // null ⇒ нет ленивого пути (Bubble падёт на live-байты).
+                        // PROD-ANDROID-ATTACH-RAM: lazy loader of bytes
+                        // of an attachment (Bubble calls it only when there is an attachment
+                        // without
+                        // bytes = history). Row key = lxmfTimestampF64;
+                        // null ⇒ no lazy path (Bubble falls back to live bytes).
                         loadAttachment = msg.lxmfTimestampF64?.let { ts ->
                             { nodeVm.loadAttachment(peerHashHex, msg.mine, ts) }
                         },
@@ -489,13 +491,13 @@ fun ChatScreen(
             }
         }
 
-        // Единица 13: в режиме поиска composer скрыт целиком. Оставить его
-        // значило бы дать отправить сообщение в чат, ленты которого сейчас
-        // не видно: пузырь ушёл бы в невидимую ленту, а на экране не
-        // изменилось бы ничего — «сообщение исчезло» на ровном месте.
+        // Unit 13: in search mode the composer is hidden entirely. Leaving it
+        // would allow sending a message to a chat whose feed is not currently
+        // visible: the bubble would go into an invisible feed, and nothing on screen would
+        // change — "the message vanished" for no reason.
         if (!searchOpen) {
-            // MSGR-REPLY R3: полоска цитаты над composer. pendingReply
-            // усекается в send() (single-cap) — здесь ellipsize в 1 строку.
+            // MSGR-REPLY R3: quote strip above the composer. pendingReply
+            // is truncated in send() (single-cap) — here it is ellipsized to 1 line.
             pendingReply?.let { quote ->
                 val cancelDesc = stringResource(R.string.chat_reply_cancel)
                 Row(
@@ -537,15 +539,15 @@ fun ChatScreen(
                     }
                 }
             }
-            // input — UI-REDESIGN M2: glass-pill (design-track). Извлечён в
-            // ChatInputBar (FT-QR-STARTCHAT-CRASH register-pressure, см. header).
+            // input — UI-REDESIGN M2: glass-pill (design-track). Extracted into
+            // ChatInputBar (FT-QR-STARTCHAT-CRASH register pressure, see header).
             ChatInputBar(
                 draft = draft,
                 onDraftChange = {
                     draft = it
-                    // MSGR-TYPING: пнуть marker (debounced в ViewModel).
-                    // Только при непустом draft — пустое = «стёр», не печатает.
-                    // Единица 12: в «Избранном» некому показывать «печатает».
+                    // MSGR-TYPING: poke the marker (debounced in the ViewModel).
+                    // Only with a non-empty draft — empty means "erased", not typing.
+                    // Unit 12: in the Saved chat there is no one to show "typing" to.
                     if (it.isNotEmpty() && !isSaved) nodeVm.sendTyping(peerHashHex)
                 },
                 attachMenu = attachMenu,
@@ -572,15 +574,15 @@ fun ChatScreen(
                         pendingReply = null
                         return@ChatInputBar
                     }
-                    // MSGR-DELIVERY: единый путь отправки. Развилка «есть сессия →
-                    // sendSecure, иначе send» осталась от A-S4d и после флипа
-                    // дефолта (PQ-BODY-1 P1b) стала вредной: `sendSecure` не
-                    // заводит строку в очереди, поэтому сообщения, отправленные по
-                    // живой сессии, не имели ни статуса доставки, ни повтора, ни
-                    // записи в истории. `send` шифрует ровно так же (core сам
-                    // роутит 1-1 в secure, fail-closed) и вдобавок умеет вложения.
-                    // SEC-15: обёрнуто в guardedSend (диалог перед 1-й отправкой
-                    // неверифицированному контакту).
+                    // MSGR-DELIVERY: a single send path. The branch "session exists →
+                    // sendSecure, otherwise send" was left over from A-S4d, and after the flip
+                    // of the default (PQ-BODY-1 P1b) it became harmful: `sendSecure` does not
+                    // create a queue row, so messages sent over
+                    // a live session had neither a delivery status, nor a retry, nor a
+                    // history entry. `send` encrypts exactly the same way (core itself
+                    // routes 1-1 into secure, fail-closed) and additionally handles attachments.
+                    // SEC-15: wrapped in guardedSend (dialog before the 1st send
+                    // to an unverified contact).
                     guardedSend {
                         nodeVm.send(peerHashHex, draft.trim(), pendingReply)
                         draft = ""
@@ -590,8 +592,8 @@ fun ChatScreen(
             )
         }
 
-        // MSGR-EDITDEL B5: Edit-диалог (открывается из Bubble long-press →
-        // «Изменить»). Pre-fill текущим editContent ?: text; save → sendEdit.
+        // MSGR-EDITDEL B5: Edit dialog (opened from Bubble long-press →
+        // "Edit"). Pre-filled with the current editContent ?: text; save → sendEdit.
         editingMsg?.let { m ->
             var text by remember(m.id) { mutableStateOf(m.editContent ?: m.text) }
             MinDialog(
@@ -623,8 +625,8 @@ fun ChatScreen(
             )
         }
 
-        // MSGR-VOICE: модальный recorder. На «Отправить» — sendLxmf с .m4a
-        // вложением через R4d attach-base (filename voice_<ts>.ogg, откат .m4a).
+        // MSGR-VOICE: modal recorder. On "Send" — sendLxmf with the .m4a
+        // attachment via R4d attach-base (filename voice_<ts>.ogg, fallback .m4a).
         if (showVoiceDialog) {
             VoiceRecordDialog(
                 onSend = { filename, bytes ->
@@ -638,8 +640,8 @@ fun ChatScreen(
             )
         }
 
-        // MEDIA-IMAGE-RECOMPRESS: выбор «ужатое или оригинал». Обе ветки идут
-        // через guardedSend — TOFU-подтверждение не обходится вложением.
+        // MEDIA-IMAGE-RECOMPRESS: choice "compressed or original". Both branches go
+        // through guardedSend — the TOFU confirmation is not bypassed by an attachment.
         pendingImage?.let { (original, encoded) ->
             ImageSendDialog(
                 original = original,
@@ -656,9 +658,9 @@ fun ChatScreen(
             )
         }
 
-        // SEC-15 TOFU: диалог подтверждения перед 1-й отправкой
-        // неверифицированному контакту. «Отправить» → ack + выполнить
-        // отложенное действие; «Проверить» → QR-сверка; scrim/back → отмена.
+        // SEC-15 TOFU: confirmation dialog before the 1st send
+        // to an unverified contact. "Send" → ack + run
+        // the deferred action; "Verify" → QR check; scrim/back → cancel.
         pendingSend?.let { action ->
             UnverifiedSendDialog(
                 peerName = peerName,
@@ -678,25 +680,25 @@ fun ChatScreen(
 }
 
 /**
- * FT-QR-STARTCHAT-CRASH: шапка чата, извлечённая из [ChatScreen]. State
- * остаётся hoisted в [ChatScreen] — сюда приходят значения + колбэки.
- * Извлечение снижает число регистров метода ChatScreen ниже ART-лимита 256.
+ * FT-QR-STARTCHAT-CRASH: chat header extracted from [ChatScreen]. State
+ * stays hoisted in [ChatScreen] — values and callbacks come in here.
+ * Extraction lowers the register count of the ChatScreen method below the ART limit of 256.
  */
 @Composable
 private fun ChatHeader(
     peerName: String,
     peerPhoto: ByteArray?,
-    // Единица 12: «Избранное». Собеседника нет ⇒ нет ни статуса связи, ни
-    // сверки, ни защищённой сессии, ни исчезающих сообщений. Показывать эти
-    // элементы значило бы обещать несуществующее — тот же класс, что снимала
-    // единица 10 с режимом `auto`.
+    // Unit 12: the Saved chat. No counterpart ⇒ no link status, neither
+    // verification, nor a secured session, nor disappearing messages. Showing these
+    // elements would promise something nonexistent — the same class that unit 10
+    // removed with the `auto` mode.
     isSaved: Boolean,
     peerStatus: String?,
     verified: Boolean,
     conn: ConnStatus,
     isPeerTyping: Boolean,
-    /// ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства с пиром.
-    /// `null` — ещё не читали (первый кадр) либо это «Избранное».
+    /// ONBOARD-PQ-BOUND-NOT-IN-UI: the peer acquaintance state.
+    /// `null` — not read yet (first frame), or this is the Saved chat.
     pqBinding: uniffi.min_ffi.PqBinding?,
     ttlSel: Int?,
     ttlMenuOpen: Boolean,
@@ -706,9 +708,9 @@ private fun ChatHeader(
     onMutedToggle: () -> Unit,
     secureEstablished: Boolean,
     securePending: Boolean,
-    // Единица 13: поиск по этому чату. Есть и в «Избранном» — заметки ищутся
-    // ровно тем же путём, что переписка (единица 12 положила их в outbox
-    // именно ради этого).
+    // Unit 13: search in this chat. Also present in the Saved chat — notes are searched
+    // by exactly the same path as conversations (unit 12 put them into the outbox
+    // for exactly this purpose).
     searchOpen: Boolean,
     onSearchToggle: () -> Unit,
     onBack: () -> Unit,
@@ -755,7 +757,7 @@ private fun ChatHeader(
                     )
                 }
             }
-            // MSGR-PROFILE: статус пира из announce (под именем, если задан).
+            // MSGR-PROFILE: the peer status from the announce (under the name, if set).
             if (!peerStatus.isNullOrBlank() && !isSaved) {
                 Text(
                     text = peerStatus,
@@ -765,13 +767,13 @@ private fun ChatHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            // MSGR-TYPING: индикатор "X печатает…" вместо conn-статуса
-            // когда peer активно набирает (8s visibility). Заменяет
-            // строку, чтобы не плодить три line в header'е.
+            // MSGR-TYPING: the "X is typing…" indicator instead of the conn status
+            // while the peer is actively typing (8s visibility). Replaces
+            // the row, so the header does not grow to three lines.
             if (isSaved) {
-                // Ни «онлайн», ни «офлайн» — связи здесь нет по построению.
-                // Текст НЕ повторяет подпись поля ввода: две одинаковые
-                // строки на экране — шум, а сказать тут есть что своё.
+                // Neither "online" nor "offline" — there is no link here by construction.
+                // The text does NOT repeat the input field label: two identical
+                // lines on screen are noise, and there is something of its own to say here.
                 Text(
                     text = stringResource(R.string.saved_subtitle),
                     color = MaterialTheme.minColors.text2,
@@ -784,18 +786,19 @@ private fun ChatHeader(
                     style = MaterialTheme.typography.labelMedium,
                 )
             } else if (pqBinding != null && pqBinding != uniffi.min_ffi.PqBinding.BOUND) {
-                // ONBOARD-PQ-BOUND-NOT-IN-UI: пока PQ-ключ пира не подтянут,
-                // «онлайн/офлайн» — не та правда, которая человеку нужна.
-                // Узел может быть на связи, а письмо всё равно не уедет,
-                // потому что адресата мы ещё не знаем целиком. Поэтому
-                // ЗАМЕНЯЕМ строку связи, а не добавляем четвёртую: шапка и
-                // так трёхстрочная, и это её же правило (см. MSGR-TYPING).
+                // ONBOARD-PQ-BOUND-NOT-IN-UI: while the peer's PQ key has not been fetched,
+                // "online/offline" is not the truth the person needs.
+                // The node may be reachable, yet the message still will not go out,
+                // because we do not yet know the addressee in full. So
+                // we REPLACE the link row instead of adding a fourth: the header is
+                // three lines anyway, and this is its own rule (see MSGR-TYPING).
                 //
-                // Два состояния разведены намеренно. CORE_ONLY — «само
-                // пройдёт, ждём бандл»; UNKNOWN — «ждать нечего, нужен его
-                // анонс». Свести их в одно значило бы соврать в одном из
-                // двух случаев, а именно на этой развилке человек решает,
-                // ждать ему или идти знакомиться заново.
+                // The two states are kept apart on purpose. CORE_ONLY — "it will
+                // pass by itself, we wait for the bundle"; UNKNOWN — "nothing to wait for, we need
+                // their
+                // announce". Merging them into one would lie in one of the
+                // two cases, namely at this fork the person decides
+                // whether to wait or to introduce themselves again.
                 Text(
                     text = stringResource(
                         if (pqBinding == uniffi.min_ffi.PqBinding.CORE_ONLY) {
@@ -915,8 +918,8 @@ private fun ChatHeader(
                 expanded = ttlMenuOpen,
                 onDismissRequest = { onTtlMenuOpen(false) },
             ) {
-                // Честная подсказка (think-фаза A2): не end-to-end
-                // enforced — копию получателя его клиент может не удалить.
+                // Honest hint (think-phase A2): not end-to-end
+                // enforced — the recipient's client may not delete its copy.
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -953,9 +956,9 @@ private fun ephemeralLabel(secs: Int?): Int = when (secs) {
 }
 
 /**
- * FT-QR-STARTCHAT-CRASH: нижняя input-панель чата, извлечённая из [ChatScreen]
- * (glass-pill, UI-REDESIGN M2). State hoisted в [ChatScreen]. Извлечение —
- * часть снижения register-pressure ChatScreen ниже ART-лимита 256.
+ * FT-QR-STARTCHAT-CRASH: the bottom input panel of the chat, extracted from [ChatScreen]
+ * (glass-pill, UI-REDESIGN M2). State hoisted into [ChatScreen]. Extraction is
+ * part of reducing ChatScreen register pressure below the ART limit of 256.
  */
 @Composable
 private fun ChatInputBar(
@@ -967,13 +970,13 @@ private fun ChatInputBar(
     onPickFile: () -> Unit,
     onVoice: () -> Unit,
     onSend: () -> Unit,
-    // Единица 12: вложения в «Избранном» не поддержаны — путь картинки и
-    // файла идёт через `send`, то есть через провод и через узел, а у заметки
-    // ни адресата, ни узла нет. Скрепку прячем, а не оставляем кнопку,
-    // которая молча ничего не сделает; поддержка вложений — честный остаток.
+    // Unit 12: attachments in the Saved chat are not supported — the image and
+    // file path goes through `send`, i.e. over the wire and through the node, but a note has
+    // neither an addressee nor a node. We hide the clip rather than leave a button
+    // that silently does nothing; attachment support is an honest remainder.
     attachAllowed: Boolean,
-    // Единица 12: подпись поля ввода. В «Избранном» это «Заметка себе…» —
-    // единственный видимый признак того, что текст никуда не уедет.
+    // Unit 12: input field label. In the Saved chat it is "Note to self…" —
+    // the only visible sign that the text will go nowhere.
     hint: String,
 ) {
     Row(
@@ -1039,9 +1042,9 @@ private fun ChatInputBar(
             ),
         )
         val canSend = draft.isNotBlank()
-        // TASK-182 п. 9: an empty field turns send into mic (prototype
+        // TASK-182 item 9: an empty field turns send into mic (prototype
         // `.input-bar` without `has-text`), which opens the same voice
-        // recorder as the attach menu. «Избранное» has no voice path, so there
+        // recorder as the attach menu. The Saved chat has no voice path, so there
         // the button stays a disabled send.
         val voice = !canSend && attachAllowed
         val active = canSend || voice
@@ -1072,13 +1075,13 @@ private fun ChatInputBar(
 }
 
 /**
- * SEC-15 TOFU: баннер доверия под шапкой чата для неверифицированного
- * контакта. Базовый вид — нейтральное «сверьте по QR»; при [collision]
- * (другой контакт носит то же имя, [NodeViewModel.nameCollision]) —
- * эскалация в красное предупреждение о возможной подмене. S8c: смена ключа
- * даёт новый dest-hash (= новый контакт), поэтому единственный реальный
- * TOFU-вектор здесь — подмена именем. Тап ведёт на QR-сверку ([onVerify]).
- * Извлечён отдельным composable ради register-pressure ChatScreen (ART 256).
+ * SEC-15 TOFU: trust banner under the chat header for an unverified
+ * contact. Base view — neutral "verify by QR"; on [collision]
+ * (another contact has the same name, [NodeViewModel.nameCollision]) —
+ * escalation to a red warning about possible substitution. S8c: a key change
+ * yields a new dest-hash (= a new contact), so the only real
+ * TOFU vector here is a name substitution. Tap leads to the QR check ([onVerify]).
+ * Extracted into a separate composable for ChatScreen register pressure (ART 256).
  */
 @Composable
 private fun ChatTrustBanner(collision: Boolean, onVerify: () -> Unit) {
@@ -1111,11 +1114,11 @@ private fun ChatTrustBanner(collision: Boolean, onVerify: () -> Unit) {
 }
 
 /**
- * SEC-15 TOFU: диалог подтверждения перед первой отправкой сообщения
- * неверифицированному контакту (enforcement «confirm before 1st send»).
- * «Отправить» ([onSendAnyway]) — пометить ack и выполнить отправку;
- * «Проверить» ([onVerify]) — уйти на QR-сверку; scrim/back ([onDismiss]) —
- * отмена. Извлечён ради register-pressure ChatScreen (ART 256).
+ * SEC-15 TOFU: confirmation dialog before the first message is sent
+ * to an unverified contact (enforcement "confirm before 1st send").
+ * "Send" ([onSendAnyway]) — mark ack and perform the send;
+ * "Verify" ([onVerify]) — go to the QR check; scrim/back ([onDismiss]) —
+ * cancel. Extracted for ChatScreen register pressure (ART 256).
  */
 @Composable
 private fun UnverifiedSendDialog(
@@ -1142,8 +1145,8 @@ private fun UnverifiedSendDialog(
 }
 
 /**
- * SCRSEC-2 M3: сервис-строка чата (напр. «N сделал скриншот») — центрированный
- * мелкий серый текст без bubble. Рендерится для [ChatMsg.system].
+ * SCRSEC-2 M3: a service row in the chat (e.g. "N took a screenshot") — centered
+ * small grey text without a bubble. Rendered for [ChatMsg.system].
  */
 @Composable
 private fun SystemLine(text: String) {
@@ -1163,7 +1166,7 @@ private fun SystemLine(text: String) {
 }
 
 /**
- * UI-REDESIGN M2: центрированная «пилюля»-разделитель дат (Telegram-style).
+ * UI-REDESIGN M2: centered "pill" date separator (Telegram-style).
  */
 @Composable
 private fun DatePill(label: String) {
@@ -1187,10 +1190,10 @@ private fun DatePill(label: String) {
 }
 
 /**
- * Единица 13: строка поиска под шапкой чата. Своё поле, а не переиспользование
- * composer'а: у них разная судьба текста (запрос никуда не отправляется) и
- * разное состояние. Крестик очищает запрос, но режим не закрывает — закрытие
- * живёт на той же иконке в шапке, что и открытие.
+ * Unit 13: search row under the chat header. Its own field, not a reuse
+ * of the composer: they have different text fates (the query is sent nowhere) and
+ * different state. The cross clears the query but does not close the mode — closing
+ * lives on the same icon in the header as opening does.
  */
 @Composable
 private fun ChatSearchBar(
@@ -1234,11 +1237,11 @@ private fun ChatSearchBar(
 }
 
 /**
- * Единица 13: совпадения поиска по одному чату. Выдача приходит из Store уже
- * суженной по чату (`searchInChat`) — фильтровать её здесь нельзя: лимит
- * отсекает выдачу ДО фильтра, и совпадение теряется, стоит соседнему чату
- * набрать лимит свежих (замер `arm_before_narrowing_outside_loses_the_chat`).
- * Отдельный composable — ради register-pressure ChatScreen (ART-лимит 256).
+ * Unit 13: search matches within one chat. Results come from Store already
+ * narrowed by chat (`searchInChat`) — filtering them here is not allowed: the limit
+ * cuts results BEFORE the filter, and a match is lost once a neighbouring chat
+ * fills the limit with fresh ones (measurement `arm_before_narrowing_outside_loses_the_chat`).
+ * A separate composable — for ChatScreen register pressure (ART limit 256).
  */
 @Composable
 private fun ChatSearchResults(
@@ -1282,7 +1285,7 @@ private fun ChatSearchResults(
     }
 }
 
-/** Подпись date-pill: «Сегодня»/«Вчера»/дата (с годом, если он не текущий). */
+/** Date-pill label: "Today"/"Yesterday"/date (with year if it is not the current one). */
 private fun dateLabel(context: Context, ms: Long, today: String, yesterday: String): String {
     val now = System.currentTimeMillis()
     if (sameDay(ms, now)) return today

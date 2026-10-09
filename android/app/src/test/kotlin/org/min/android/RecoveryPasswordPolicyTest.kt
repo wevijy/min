@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** IDEXPORT #1 — политика recovery-пароля (≥8 симв + ≥2 класса). */
+/** IDEXPORT #1 — recovery password policy (≥8 chars + ≥2 classes). */
 class RecoveryPasswordPolicyTest {
 
     @Test

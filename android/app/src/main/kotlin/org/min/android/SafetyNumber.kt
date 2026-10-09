@@ -5,72 +5,72 @@ import java.math.BigInteger
 import java.security.MessageDigest
 
 /**
- * MSGR-VERIFY: безопасностный номер (Signal-подобный) для out-of-band
- * сверки идентичностей — анти-MITM при добавлении контакта.
+ * MSGR-VERIFY: a safety number (Signal-like) for out-of-band
+ * comparison of identities — anti-MITM when adding a contact.
  *
- * **Почему из dest-hash, а НЕ из полных pubkey'ев (и почему это
- * криптографически здорово):** в RNS `dest_hash =
- * SHA-256(name_hash ‖ SHA-256(pubkey)[:16])[:16]`, и `AnnouncePacket::
- * verify()` (`min-packet/announce.rs:248-256`) отвергает любой announce,
- * где это равенство не держится, плюс Ed25519-подпись. Значит подмена
- * identity-ключа при фиксированной dest-hash = поиск 128-битного
- * second-preimage SHA-256 (инфизбл). Сравнение двух dest-hash
- * криптографически эквивалентно сравнению pubkey'ев в этой архитектуре —
- * нового FFI для peer-pubkey не нужно.
+ * **Why from the dest-hash, and NOT from the full pubkeys (and why this is
+ * cryptographically neat):** in RNS `dest_hash =
+ * SHA-256(name_hash ‖ SHA-256(pubkey)[:16])[:16]`, and `AnnouncePacket::
+ * verify()` (`min-packet/announce.rs:248-256`) rejects any announce
+ * where this equality does not hold, plus the Ed25519 signature. So a substitution of the
+ * identity key under a fixed dest-hash = a search for a 128-bit
+ * SHA-256 second preimage (infeasible). Comparing two dest-hashes is
+ * cryptographically equivalent to comparing pubkeys in this architecture —
+ * no new FFI for the peer pubkey is needed.
  *
- * Остаточный gap, который закрывает сверка номера, — НЕ криптография
- * (она здорова), а: (1) доверенность канала, по которому dest-hash
- * попала юзеру (QR-in-person = trusted; copy-paste/на слух = untrusted);
- * (2) человеческая сравниваемость — десятки hex-символов сверять на слух/
- * глазами ненадёжно, отсюда chunked-decimal как у Signal.
+ * The residual gap that the number comparison closes is NOT cryptography
+ * (that is sound) but: (1) the trustworthiness of the channel through which the dest-hash
+ * reached the user (QR in person = trusted; copy-paste / by ear = untrusted);
+ * (2) human comparability — comparing dozens of hex characters by ear or
+ * by eye is unreliable, hence chunked decimal as in Signal.
  *
- * **Scope v1 = LXMF-delivery destination.** Если у одной identity
- * появится второй destination-тип (propagation/file/group), номер станет
- * per-(identity, app-name); сейчас НЕ абстрагируем (YAGNI).
+ * **Scope v1 = the LXMF delivery destination.** If one identity
+ * gets a second destination type (propagation / file / group), the number becomes
+ * per-(identity, app-name); for now we do NOT abstract it (YAGNI).
  *
- * Деривация (детерминирована с обеих сторон — на вход симметрична):
+ * Derivation (deterministic from both sides — the input is symmetric):
  *  1. `(lo, hi) = lexicographic_sort(my_dest_hash, peer_dest_hash)` —
- *     сравнение байтов unsigned; симметрия = обе стороны получают одно
- *     число независимо от того, кто «свой».
- *  2. `digest = SHA-256(DOMAIN ‖ lo ‖ hi)` — DOMAIN-сепарация защищает
- *     от случайной коллизии с любым будущим протокол-хешем над теми же
- *     байтами.
- *  3. Первые 16 байт `digest` → big-endian unsigned `BigInteger` →
- *     десятичная строка, zero-pad слева до 40 цифр (~128 бит ≤ 10^40).
- *  4. 8 групп по 5 цифр через пробел (Signal-подобный формат).
+ *     byte comparison as unsigned; symmetry = both sides get one
+ *     number regardless of who is "mine".
+ *  2. `digest = SHA-256(DOMAIN ‖ lo ‖ hi)` — DOMAIN separation protects
+ *     against an accidental collision with any future protocol hash over the same
+ *     bytes.
+ *  3. The first 16 bytes of `digest` → big-endian unsigned `BigInteger` →
+ *     a decimal string, left zero-padded to 40 digits (~128 bits ≤ 10^40).
+ *  4. 8 groups of 5 digits separated by a space (the Signal-like format).
  */
 object SafetyNumber {
 
     /**
-     * Версионированный домен-сепаратор, заданный как `byteArrayOf`
-     * (integer-литералы — исходник без пробел/NUL-символов, не
-     * искажается инструментами). Значение = ASCII `min-safety-v1`
-     * + терминатор `0x20`. Менять = смена формата → bump `v1`.
+     * A versioned domain separator, given as `byteArrayOf`
+     * (integer literals — the source has no space / NUL characters, so it is not
+     * distorted by tools). The value is ASCII `min-safety-v1`
+     * + a `0x20` terminator. Changing it = a format change → bump `v1`.
      */
     private val DOMAIN = byteArrayOf(0x6d, 0x69, 0x6e, 0x2d, 0x73, 0x61, 0x66, 0x65, 0x74, 0x79, 0x2d, 0x76, 0x31, 0x20)
 
     /**
-     * Ширина dest-hash на входе — производна от [AddressWidth], НЕ литерал.
-     * WIDTH-DRIFT S1: здесь стояло 16, и `require` ниже бросал исключение на
-     * каждом настоящем адресе — экран верификации не работал вовсе.
+     * The dest-hash width on input is derived from [AddressWidth], NOT a literal.
+     * WIDTH-DRIFT S1: this used to say 16, and the `require` below threw on
+     * every real address — the verification screen did not work at all.
      */
     private val DEST_HASH_LEN = AddressWidth.BYTES
 
     /**
-     * Ширина усечения digest'а — 16 байт ≈ 128 бит энтропии номера.
-     * Это НЕ адрес: параметр формата самого номера (40 десятичных цифр),
-     * с ростом адреса не растёт. Менять = смена формата → bump `v1` DOMAIN.
+     * The truncation width of the digest is 16 bytes ≈ 128 bits of number entropy.
+     * This is NOT an address: it is a format parameter of the number itself (40 decimal digits),
+     * it does not grow with the address. Changing it = a format change → bump `v1` DOMAIN.
      */
     private const val TRUNCATE_LEN = 16
     private const val DECIMAL_DIGITS = 40
     private const val GROUP = 5
 
     /**
-     * Безопасностный номер для пары dest-hash (hex, [AddressWidth.HEX_CHARS]
-     * символов каждый). Симметричен: `compute(a, b) == compute(b, a)`.
+     * The safety number for a pair of dest-hashes (hex, [AddressWidth.HEX_CHARS]
+     * characters each). Symmetric: `compute(a, b) == compute(b, a)`.
      *
-     * @throws IllegalArgumentException если hex невалиден / не [DEST_HASH_LEN]
-     *   байт.
+     * @throws IllegalArgumentException if the hex is invalid / not [DEST_HASH_LEN]
+     *   bytes.
      */
     fun compute(myDestHashHex: String, peerDestHashHex: String): String {
         val a = hexToBytes(myDestHashHex)
@@ -87,14 +87,14 @@ object SafetyNumber {
         val digest = md.digest()
 
         val truncated = digest.copyOfRange(0, TRUNCATE_LEN)
-        // signum=1 → беззнаковая big-endian интерпретация (без знакового бита).
+        // signum=1 → unsigned big-endian interpretation (without the sign bit).
         val decimal = BigInteger(1, truncated).toString()
             .padStart(DECIMAL_DIGITS, '0')
 
         return decimal.chunked(GROUP).joinToString(" ")
     }
 
-    /** Лексикографическое сравнение байтов как unsigned. */
+    /** Lexicographic comparison of bytes as unsigned. */
     private fun unsignedCompare(x: ByteArray, y: ByteArray): Int {
         for (i in x.indices) {
             val xi = x[i].toInt() and 0xFF

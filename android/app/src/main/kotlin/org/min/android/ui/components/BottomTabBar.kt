@@ -28,7 +28,7 @@ import org.min.android.R
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
-/** Маршруты нижней навигации (Min.html TabBar): chats / nearby / settings. */
+/** Bottom navigation routes (Min.html TabBar): chats / nearby / settings. */
 enum class MinTab(val route: String, val icon: ImageVector, val labelRes: Int) {
     Chats("chats", MinIcons.Chat, R.string.tab_chats),
     Nearby("nearby", MinIcons.Nearby, R.string.tab_nearby),
@@ -36,11 +36,11 @@ enum class MinTab(val route: String, val icon: ImageVector, val labelRes: Int) {
 }
 
 /**
- * UI-REDESIGN M1: liquid-glass нижний бар (design-track) — плавающая
- * скруглённая панель с полупрозрачным фоном, тонкой рамкой и active-pill под
- * иконкой. True backdrop-blur в Compose дёшево не делается → приближаем
- * полупрозрачным surface поверх фона (визуально близко). Сигнатура не менялась
- * — компонент рендерится тремя таб-экранами без правок их вызовов.
+ * UI-REDESIGN M1: liquid-glass bottom bar (design track) — a floating
+ * rounded panel with a semi-transparent background, a thin border and an active pill under
+ * the icon. True backdrop blur is not cheap in Compose → we approximate it with a
+ * semi-transparent surface over the background (visually close). The signature is unchanged
+ * — the component is rendered by three tab screens without changing their calls.
  */
 @Composable
 fun BottomTabBar(current: String, onTab: (String) -> Unit, modifier: Modifier = Modifier) {

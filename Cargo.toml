@@ -18,18 +18,18 @@ members = [
 ]
 
 [workspace.package]
-# Единственный источник версии ПРОДУКТА — отсюда её выводит и Android
-# (`android/app/build.gradle.kts`, см. `cargoVersion`). До 2026-08-21 здесь
-# стояло 0.0.1 с рождения проекта, пока Android независимо дошёл до 0.0.14 и
-# однажды поехал НАЗАД (0.4.0 → 0.0.7). Значение 0.0.15 выбрано не произвольно:
-# versionCode считается как major*10000 + minor*100 + patch, то есть даёт 15 —
-# на единицу выше установленного на устройствах 14. Поставить сюда 0.0.1
-# означало бы versionCode = 1, и Android отверг бы установку как даунгрейд.
+# The single source of the PRODUCT version — Android derives it from here too
+# (`android/app/build.gradle.kts`, see `cargoVersion`). Until 2026-08-21 this
+# said 0.0.1 since the project's birth, while Android independently reached 0.0.14 and
+# once went BACKWARDS (0.4.0 → 0.0.7). The value 0.0.15 is not arbitrary:
+# versionCode is computed as major*10000 + minor*100 + patch, so it gives 15 —
+# one above the 14 installed on devices. Putting 0.0.1 here
+# would mean versionCode = 1, and Android would reject the install as a downgrade.
 #
-# Что считать ломающим изменением (контракт — в CHANGELOG.md): MINOR поднимается,
-# когда ломается формат на проводе или схема БД, то есть когда два устройства на
-# разных minor могут не договориться. Rust-API крейтов внутренний и стабильности
-# не обещает — его изменения идут в PATCH.
+# What counts as a breaking change (the contract is in CHANGELOG.md): MINOR goes up
+# when the wire format or the DB schema breaks, i.e. when two devices on
+# different minors may fail to agree. The crates' Rust API is internal and promises no
+# stability — its changes go into PATCH.
 version = "0.0.16"
 edition = "2021"
 rust-version = "1.85"
@@ -38,21 +38,21 @@ publish = false
 authors = ["Min project"]
 
 [workspace.lints.rust]
-# В боевом коде ровно ОДИН `unsafe` — FFI-вызов `libc::if_nametoindex`
-# (`min-transport/src/auto_iface/discovery.rs`), и он помечен точечным `allow`
-# с обоснованием. Смысл линта именно в этом: не «unsafe запрещён», а «каждый
-# его сайт назван вслух», и новый, добавленный не глядя, роняет гейт.
+# Production code has exactly ONE `unsafe` — the FFI call `libc::if_nametoindex`
+# (`min-transport/src/auto_iface/discovery.rs`), and it is marked with a targeted `allow`
+# with a justification. That is the point of the lint: not "unsafe is banned", but "each
+# of its sites is named out loud", and a new one added without looking fails the gate.
 unsafe_code = "warn"
 
 [workspace.lints.clippy]
-# Машинная версия правил дома из CONTRIBUTING.md. Раньше они жили только прозой
-# («No println! in library code», «never block the runtime»), а соблюдение
-# держалось вниманием автора. Замер 2026-08-21: все перечисленные дают НОЛЬ
-# нарушений в боевом библиотечном коде, поэтому включение не требует правок —
-# оно консервирует то, что и так верно.
+# The machine version of the house rules from CONTRIBUTING.md. They used to live only as prose
+# ("No println! in library code", "never block the runtime"), and compliance
+# rested on the author's attention. Measured 2026-08-21: all the listed lints give ZERO
+# violations in production library code, so enabling them requires no edits —
+# it preserves what is already true.
 #
-# Уровень "warn", а не "deny": жёсткость даёт гейт через `-D warnings`, и
-# держать её в одном месте лучше, чем в двух.
+# Level "warn", not "deny": strictness comes from the gate via `-D warnings`, and
+# keeping it in one place is better than in two.
 print_stdout = "warn"
 print_stderr = "warn"
 dbg_macro = "warn"
@@ -60,7 +60,7 @@ todo = "warn"
 unimplemented = "warn"
 exit = "warn"
 mem_forget = "warn"
-# Дешёвая гигиена: ноль сайтов на момент включения (замерено).
+# Cheap hygiene: zero sites when enabled (measured).
 empty_drop = "warn"
 rc_mutex = "warn"
 
@@ -78,9 +78,9 @@ hkdf = "0.13"
 subtle = "2.5"
 rmp = "0.8"
 bip39 = "3.0"
-# IDEXPORT #1: Argon2id KEK (pure-Rust); zeroize уже в дереве (transitive).
-# default-features=false → без password-hash/base64ct/rand-фасада; alloc =
-# hash_password_into; zeroize-feature зануляет внутренние memory-блоки.
+# IDEXPORT #1: Argon2id KEK (pure Rust); zeroize is already in the tree (transitive).
+# default-features=false → no password-hash/base64ct/rand facade; alloc =
+# hash_password_into; the zeroize feature zeroes the internal memory blocks.
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = "1.8"
 
@@ -103,12 +103,12 @@ dirs = "7.0"
 # system libcrypto; Android vendors OpenSSL (see crates/min-store/Cargo.toml).
 rusqlite = { version = "0.40", features = ["bundled-sqlcipher"] }
 
-# FFI (UniFFI) — пин на конкретный stable, ломает API между минорами
+# FFI (UniFFI) — pinned to a specific stable, it breaks the API between minors
 uniffi = { version = "=0.32.2" }
 uniffi_build = { version = "=0.32.2" }
 
 # A-S1 (RATCHET-1, baseline 1:1): MLS through openmls 0.9. Pure-Rust deps,
-# ноль C/NDK (cross-compile-safe).
+# zero C/NDK (cross-compile-safe).
 openmls = "0.9"
 openmls_rust_crypto = "0.6"
 openmls_traits = "0.6"
@@ -124,58 +124,58 @@ ml-kem = "0.3"
 [profile.dev]
 debug = "line-tables-only"
 
-# E2E-DEBUG-CPU-CLIFF: криптография собирается с оптимизацией даже в debug.
+# E2E-DEBUG-CPU-CLIFF: cryptography is built optimised even in debug.
 #
-# **Зачем.** В debug ML-DSA/MLS считаются на порядок дольше, и многоузловые e2e
-# на голодающем процессоре подходят к своему 60-секундному потолку ожидания.
-# Замер на `group_5node_scale` (1 ядро + 6 конкурентов, медианы 3 повторов,
-# одно окно, `docs/e2e-convergence.md` §8):
+# **Why.** In debug ML-DSA/MLS take an order of magnitude longer, and multi-node e2e
+# on a starved CPU approach their 60-second wait ceiling.
+# Measured on `group_5node_scale` (1 core + 6 competitors, medians of 3 repeats,
+# one window, `docs/e2e-convergence.md` §8):
 #
-#   без строфы            34.10 с
-#   только эта строфа      6.76 с   ← 97% выигрыша
-#   все зависимости        5.79 с
+#   without the stanza    34.10 s
+#   this stanza only       6.76 s   ← 97% of the gain
+#   all dependencies       5.79 s
 #
-# **Почему список, а не `"*"`.** `[profile.dev.package."*"]` даёт лишние 0.97 с
-# и стоит +28 с холодной сборки КАЖДОМУ (74.5 против 46.5 с) плюс +1 ГБ в
-# target — и это же прилетело бы в Android-debug `libmin_ffi.so`. Адресный
-# список стоит **+0.5 с** холодной сборки, то есть бесплатен в пределах шума.
-# Контрфакт, отделяющий причину: рука «только `rusqlite`/`libsqlite3-sys`»
-# (bundled SQLite, по которому эти тесты бьют не меньше) дала 34.49 с, то есть
-# **ноль** — цена именно криптографическая, а не в хранилище.
+# **Why a list and not `"*"`.** `[profile.dev.package."*"]` gives an extra 0.97 s
+# and costs EVERYONE +28 s of cold build (74.5 against 46.5 s) plus +1 GB in
+# target — and the same would land in the Android-debug `libmin_ffi.so`. The targeted
+# list costs **+0.5 s** of cold build, i.e. it is free within the noise.
+# The counterfactual that isolates the cause: the arm "only `rusqlite`/`libsqlite3-sys`"
+# (bundled SQLite, which these tests hit no less) gave 34.49 s, i.e.
+# **zero** — the cost is cryptographic, not in storage.
 #
-# **Что здесь не меняется.** `"*"`-строфы нет, поэтому members workspace'а
-# (`crates/min-*`) собираются как раньше; `debug_assertions` и
-# `overflow-checks` не трогаются нигде — `opt-level` их не переключает.
+# **What does not change here.** There is no `"*"` stanza, so the workspace members
+# (`crates/min-*`) build as before; `debug_assertions` and
+# `overflow-checks` are not touched anywhere — `opt-level` does not toggle them.
 #
-# **Как поддерживать — и чего список НЕ умеет.** Правило «пакеты, которые
-# считают криптографию» верно лишь наполовину, и вторая половина стоила
-# отдельного замера (2026-09-01, `crates/min-crypto/tests/profile_workload.rs`
-# плюс независимый пробник на отдельном крейте, медианы 6 повторов,
-# перемежающиеся руки). Строфа поднимает opt-level ТОЛЬКО у кода, который
-# компилируется в codegen-unit самого пакета. Дженерики мономорфизируются у
-# ВЫЗЫВАЮЩЕГО, а вызывающий здесь — member workspace'а на opt-level 0:
+# **How to maintain it — and what the list CANNOT do.** The rule "packages that
+# compute cryptography" is only half right, and the second half cost
+# a separate measurement (2026-09-01, `crates/min-crypto/tests/profile_workload.rs`
+# plus an independent probe on a separate crate, medians of 6 repeats,
+# interleaved arms). A stanza raises opt-level ONLY for code that
+# is compiled into the package's own codegen unit. Generics are monomorphised at
+# the CALLER, and the caller here is a workspace member at opt-level 0:
 #
-#   рука                                    seal+open 4 КБ
-#   без строф                                    921 мкс
-#   + `chacha20poly1305` (фасад над `aead`)      927 мкс   ← НОЛЬ
-#   + `chacha20`/`poly1305`/`cipher`/…           639 мкс   ← 1.44×
-#   `[profile.dev.package."*"]` (потолок)        574 мкс   ← 1.60×
-#   потолок + opt-level 2 у ВЫЗЫВАЮЩЕГО           12 мкс   ← 77×
+#   arm                                     seal+open 4 KB
+#   no stanzas                                   921 µs
+#   + `chacha20poly1305` (facade over `aead`)    927 µs   ← ZERO
+#   + `chacha20`/`poly1305`/`cipher`/…           639 µs   ← 1.44×
+#   `[profile.dev.package."*"]` (ceiling)        574 µs   ← 1.60×
+#   ceiling + opt-level 2 at the CALLER           12 µs   ← 77×
 #
-# Отсюда две вещи. Первая: пакет-фасад в списке бесполезен — добавлять надо
-# того, кто считает (`chacha20`, `poly1305`), а не того, чьё имя стоит в
-# `[dependencies]`. Вторая: **80-кратная debug-цена XChaCha20-Poly1305 этим
-# списком недостижима в принципе** — она сидит в `min-crypto`, и снимается
-# только строфой на сам member (`[profile.dev.package.min-crypto]`), чего
-# здесь сознательно нет. Не заводить на неё строку списка: это другая правка
-# с другой ценой холодной сборки.
+# Hence two things. First: a facade package in the list is useless — add
+# whoever computes (`chacha20`, `poly1305`), not whoever's name stands in
+# `[dependencies]`. Second: **the 80-fold debug cost of XChaCha20-Poly1305 is
+# unreachable by this list in principle** — it sits in `min-crypto`, and is removed
+# only by a stanza on the member itself (`[profile.dev.package.min-crypto]`), which
+# is deliberately absent here. Do not add a list line for it: that is a different edit
+# with a different cold-build cost.
 #
-# `argon2` — противоположный случай и потому в списке: его горячий цикл
-# не дженерик и лежит у него самого, 216.5 → 10.9 мс (20×). `blake2` (хеш
-# внутри Argon2) добавления не заслужил: поверх строфы `argon2` он дал
-# **0** — 10.4 против 11.3 мс, в пределах шума.
+# `argon2` is the opposite case and is therefore on the list: its hot loop
+# is not generic and lives in the crate itself, 216.5 → 10.9 ms (20×). `blake2` (the hash
+# inside Argon2) did not earn its place: on top of the `argon2` stanza it gave
+# **0** — 10.4 against 11.3 ms, within the noise.
 #
-# `opt-level = 1` против `2` не сравнивался.
+# `opt-level = 1` against `2` was not compared.
 [profile.dev.package.ml-dsa]
 opt-level = 2
 [profile.dev.package.ml-kem]
@@ -226,8 +226,8 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.libcrux-aes]
 opt-level = 2
-# Боевой AEAD провода (suite-tag 0x02) и его настоящие работяги. Фасад
-# `chacha20poly1305` в одиночку даёт ноль — см. таблицу выше.
+# The production wire AEAD (suite-tag 0x02) and its real workhorses. The facade
+# `chacha20poly1305` alone gives zero — see the table above.
 [profile.dev.package.chacha20poly1305]
 opt-level = 2
 [profile.dev.package.chacha20]
@@ -238,7 +238,7 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.universal-hash]
 opt-level = 2
-# IDEXPORT #1: Argon2id KEK. 20× — самая крупная одиночная строфа списка.
+# IDEXPORT #1: Argon2id KEK. 20× — the largest single stanza on the list.
 [profile.dev.package.argon2]
 opt-level = 2
 
@@ -246,29 +246,29 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-# PROD-FFI-PANIC: min-ffi = cdylib через UniFFI. Раскрутка паники ЧЕРЕЗ
-# FFI-границу на Android = UB. Посылка верна и не менялась — менялся способ
-# её не допустить.
+# PROD-FFI-PANIC: min-ffi = a cdylib via UniFFI. A panic unwinding ACROSS
+# the FFI boundary on Android = UB. The premise is right and has not changed — what changed is
+# the way it is prevented.
 #
-# Было `panic = "abort"`: раскрутки нет вовсе, значит и через границу она не
-# уйдёт. Цена этого способа — КАЖДЫЙ `catch_unwind` в дереве становится
-# мёртвым кодом: три щита в `min-ratchet` (`lib.rs:811`, `:944`, `:1089`),
-# один в `min-node` (`node.rs:5621`) и, главное, тот, что UniFFI генерирует
-# внутри каждой экспортированной функции. Любая паника — гибель процесса,
-# то есть пользователя выбрасывает из приложения.
+# It was `panic = "abort"`: there is no unwinding at all, so it cannot cross the boundary
+# either. The cost of this way — EVERY `catch_unwind` in the tree becomes
+# dead code: three shields in `min-ratchet` (`lib.rs:811`, `:944`, `:1089`),
+# one in `min-node` (`node.rs:5621`) and, above all, the one UniFFI generates
+# inside every exported function. Any panic kills the process,
+# i.e. the user gets thrown out of the app.
 #
-# Стало `panic = "unwind"` (решение автора 2026-09-01, цена в весе `.so`
-# принята осознанно): раскрутку через границу не пускает ТОЧНЫЙ барьер, а не
-# её отсутствие. Барьер — `::uniffi::rust_call` в scaffolding'е каждого
+# Now it is `panic = "unwind"` (decision 2026-09-01, the cost in `.so` size
+# accepted deliberately): unwinding across the boundary is stopped by a PRECISE barrier, not
+# by its absence. The barrier is `::uniffi::rust_call` in the scaffolding of every
 # `#[uniffi::export]` (`uniffi_macros-0.32.2/src/export/scaffolding.rs:250`;
-# у async — поллинг внутри того же вызова, `rustfuture/future.rs:96`), а
-# внутри него `panic::catch_unwind`
-# (`uniffi_core-0.32.2/src/ffi/rustcalls.rs:207`). Паника границу не
-# пересекает: она становится `RustCallStatus{code=2}`, на Kotlin-стороне —
+# for async — polling inside the same call, `rustfuture/future.rs:96`), and
+# inside it `panic::catch_unwind`
+# (`uniffi_core-0.32.2/src/ffi/rustcalls.rs:207`). The panic does not cross
+# the boundary: it becomes `RustCallStatus{code=2}`, on the Kotlin side —
 # `InternalException` (`min_ffi.kt:260-262`).
 #
-# Барьер ПЕРЕЧИСЛЯЮЩИЙ по построению — обёртку ставит макрос, поэтому
-# экспорта без неё написать нельзя. Обесточить всё разом можно ровно одним
-# способом: вернуть сюда `abort`. На этот случай стоит литерал-трипвайр
-# `min-ffi/src/lib.rs::ffi_panic_barrier_tests` (красная рука + трипвайр).
+# The barrier ENUMERATES by construction — the macro installs the wrapper, so
+# an export without it cannot be written. Everything can be disabled at once in exactly one
+# way: put `abort` back here. For that case there is a literal tripwire
+# `min-ffi/src/lib.rs::ffi_panic_barrier_tests` (red arm + tripwire).
 panic = "unwind"

@@ -7,25 +7,25 @@ import org.junit.Test
 import org.min.android.MainSourceTree
 
 /**
- * `BLE-PREPARED-WRITE-UNHANDLED`, остаток покрытия.
+ * `BLE-PREPARED-WRITE-UNHANDLED`, the remaining coverage.
  *
- * Решение «что делать с prepared-фрагментом» уже вынесено в чистую
- * [preparedWriteDisposition] и покрыто [BleRadioDecisionsTest]. Не покрыт был
- * ОТВЕТ: `sendResponse(GATT_REQUEST_NOT_SUPPORTED)` в обоих write-колбэках и
- * безусловный ответ в `onExecuteWrite`. Стоит он на `BluetoothGattServer` —
- * final-классе Android-фреймворка, в plain-JVM это заглушка, а mockk и
- * Robolectric в проекте нет; исполнить его значит поднять устройство.
+ * The decision on what to do with a prepared fragment is already made in the pure
+ * [preparedWriteDisposition] and covered by [BleRadioDecisionsTest]. Not covered was
+ * the REPLY: `sendResponse(GATT_REQUEST_NOT_SUPPORTED)` in both write callbacks and
+ * the unconditional reply in `onExecuteWrite`. It sits on `BluetoothGattServer` —
+ * an Android-framework final class; on plain JVM it is a stub, and neither mockk nor
+ * Robolectric is in the project, so exercising it means bringing up a device.
  *
- * Поэтому прибор — исходный текст ([MainSourceTree]), тот же и по той же
- * причине, что у [org.min.android.ui.PlaintextUiStatePolicyTest]. Граница
- * прибора названа честно: это парсер текста, а не GATT-стек. Он утверждает
- * «ответ в коде есть и стоит там, где надо», а не «контроллер его получил».
- * Поэтому рядом с каждым вердиктом идёт счётчик рассмотренного: ноль обязан
- * читаться как «шаблон не знает формы», а не как «нарушений нет».
+ * So the instrument is the source text ([MainSourceTree]), the same one and for the same
+ * reason as [org.min.android.ui.PlaintextUiStatePolicyTest]. The limit of
+ * the instrument is named honestly: it is a text parser, not a GATT stack. It asserts
+ * "the reply is in the code and sits where it must", not "the controller received it".
+ * So each verdict comes with a count of what was examined: zero must read as
+ * "the pattern does not know the shape", not as "no violations".
  *
- * Что ловится: молчание вместо ответа. Клиент, начавший длинную запись, ждёт
- * ATT-таймаут — симптом «BLE иногда залипает», диагностируемый только на
- * устройстве.
+ * What it catches: silence instead of a reply. A client that started a long write waits
+ * for the ATT timeout — the symptom "BLE sometimes hangs", diagnosable only on a
+ * device.
  */
 class BlePreparedWriteResponseTest {
 
@@ -33,12 +33,12 @@ class BlePreparedWriteResponseTest {
         MainSourceTree.masked(MainSourceTree.file("service/BleRadioManager.kt").readText())
     }
 
-    /** `override fun <имя>(<параметры>)` — параметров со скобками здесь нет. */
+    /** `override fun <name>(<params>)` — no parameters with parentheses here. */
     private val overrides = Regex("""override fun (\w+)\(([^)]*)\)""")
 
     private val guard = "preparedWriteDisposition(preparedWrite)"
 
-    /** Тело функции/ветки: от первой `{` после [at] до парной `}`. */
+    /** Body of a function/branch: from the first `{` after [at] to the matching `}`. */
     private fun bodyAt(at: Int): IntRange {
         val open = mask.indexOf('{', at)
         assertTrue("не найдено тело блока на смещении $at", open >= 0)
@@ -47,7 +47,7 @@ class BlePreparedWriteResponseTest {
         return open..close
     }
 
-    /** Имя и смещение сигнатуры каждого override'а, берущего `preparedWrite`. */
+    /** Name and offset of the signature of each override that takes `preparedWrite`. */
     private fun sitesTakingPreparedWrite(): List<Pair<String, Int>> =
         overrides.findAll(mask)
             .filter { it.groupValues[2].contains("preparedWrite") }
@@ -55,17 +55,17 @@ class BlePreparedWriteResponseTest {
             .toList()
 
     /**
-     * Оба колбэка, получающие `preparedWrite`, спрашивают
-     * [preparedWriteDisposition] и на отказе ОТВЕЧАЮТ
-     * `GATT_REQUEST_NOT_SUPPORTED`, а не выходят молча.
+     * Both callbacks that receive `preparedWrite` ask
+     * [preparedWriteDisposition] and on refusal REPLY
+     * `GATT_REQUEST_NOT_SUPPORTED`, rather than returning silently.
      */
     @Test
     fun both_write_callbacks_answer_a_prepared_write_with_request_not_supported() {
         val sites = sitesTakingPreparedWrite()
 
-        // Мощность против независимого счёта: обращений к диспозиции обязано
-        // быть ровно столько, сколько колбэков её получают. Расхождение читать
-        // как «шаблон не знает формы» либо «появился колбэк без гейта».
+        // Power against an independent count: calls to the disposition must
+        // be exactly as many as there are callbacks that receive it. Read a mismatch
+        // as "the pattern does not know the shape" or "a callback without a gate appeared".
         assertEquals(
             "колбэки с параметром preparedWrite",
             listOf("onCharacteristicWriteRequest", "onDescriptorWriteRequest"),
@@ -103,9 +103,9 @@ class BlePreparedWriteResponseTest {
     }
 
     /**
-     * `onExecuteWrite` отвечает ВСЕГДА. Очереди мы не набираем (каждый
-     * фрагмент отвергнут выше), но EXECUTE приходит всё равно, и ответ на него
-     * не имеет права стоять под условием.
+     * `onExecuteWrite` replies ALWAYS. We do not queue anything (each
+     * fragment is rejected above), but EXECUTE arrives anyway, and the reply to it
+     * must not be placed under a condition.
      */
     @Test
     fun on_execute_write_answers_unconditionally() {
