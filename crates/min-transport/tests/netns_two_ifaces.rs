@@ -1140,9 +1140,9 @@ fn on_a_shared_segment_a_dead_interface_hands_the_peer_to_the_live_one() {
             let heard = peer.heard_within(Duration::from_secs(1)).await;
             let heard_out = |from: Ipv6Addr| heard.contains(&format!("HEARD_DATA {from} {TAG_OUT_AFTER}"));
             let logged_over = down_at.elapsed();
-            let carrier_lost = warnings_since(logs_from, "потеряна");
+            let carrier_lost = warnings_since(logs_from, "lost");
             let carrier_lost_on_dead =
-                warnings_since(logs_from, &format!("на {} потеряна", dead.node_if)).len();
+                warnings_since(logs_from, &format!("on {} lost", dead.node_if)).len();
             let announce_failed = warnings_since(logs_from, "discovery announce send failed");
             let naming = |ifname: &str| {
                 announce_failed

@@ -41,7 +41,7 @@ async fn connected(peer: [u8; ADDRESS_LEN]) -> (BleTransportHandle, BleRadioPort
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(h.peer_count().await, 1, "peer не зарегистрировался");
+    assert_eq!(h.peer_count().await, 1, "peer did not register");
     (h, port)
 }
 
@@ -57,12 +57,12 @@ async fn packet_longer_than_the_whole_queue_is_permanent_refusal() {
     let err = h
         .send_to(TransportAddr::Ble(peer), too_big)
         .await
-        .expect_err("пакет длиннее всей очереди обязан отказать");
+        .expect_err("the packet longer than the whole queue must refuse");
 
     assert_eq!(
         err.kind(),
         ErrorKind::InvalidInput,
-        "постоянный отказ по свойству пакета обязан отличаться от заторов"
+        "a permanent refusal due to a property of the packet must differ from jams"
     );
 }
 
@@ -81,12 +81,12 @@ async fn dead_radio_is_broken_pipe() {
     let err = h
         .send_to(TransportAddr::Ble(peer), vec![0x02; PAYLOAD])
         .await
-        .expect_err("закрытый outbound обязан отказать");
+        .expect_err("the closed outbound must refuse");
 
     assert_eq!(
         err.kind(),
         ErrorKind::BrokenPipe,
-        "мёртвое радио — это BrokenPipe, а не временный затор"
+        "a dead radio is BrokenPipe, not a temporary jam"
     );
 }
 
@@ -100,18 +100,18 @@ async fn stalled_queue_is_timed_out_not_broken_pipe() {
     for _ in 0..BLE_OUTBOUND_QUEUE_DEPTH {
         h.send_to(TransportAddr::Ble(peer), vec![0x03; PAYLOAD])
             .await
-            .expect("набивка обязана влезать, пока есть места");
+            .expect("padding must fit while there is room");
     }
 
     let err = h
         .send_to(TransportAddr::Ble(peer), vec![0x04; PAYLOAD])
         .await
-        .expect_err("в полную несливающуюся очередь пакет не влезет");
+        .expect_err("the packet will not fit into a full, non-draining queue");
 
     assert_eq!(
         err.kind(),
         ErrorKind::TimedOut,
-        "временный затор обязан читаться как «повторяй», а не как «радио умерло»"
+        "a temporary jam must read as «retry», not as «radio dead»"
     );
 }
 
@@ -156,8 +156,8 @@ async fn the_three_reasons_are_pairwise_distinguishable() {
         for b in kinds.iter().skip(i + 1) {
             assert_ne!(
                 a, b,
-                "причины обязаны различаться попарно: {kinds:?} — иначе \
-                 вызывающий по-прежнему не может выбрать поведение"
+                "the causes must differ pairwise: {kinds:?} — otherwise \
+                 the caller still cannot choose a behaviour"
             );
         }
     }

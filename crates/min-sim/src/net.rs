@@ -262,7 +262,7 @@ impl SimNet {
     /// Drop the next `count` packets with this `ctx` addressed to `to`;
     /// packets to other nodes are neither touched nor counted by the hook.
     pub fn drop_pkts_to_with_ctx(&self, to: NodeId, ctx: PktCtx, count: usize) {
-        assert!(count > 0, "хук на ноль пакетов — это не хук");
+        assert!(count > 0, "a hook on zero packets is not a hook");
         self.inner.lock().expect("SimNet mutex poisoned").drop_hook = Some(DropHook {
             ctx,
             to: Some(to),
@@ -554,7 +554,7 @@ impl SimNet {
         if !connected {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "min-sim: peer не подключён (нет ребра в SimNet)",
+                "min-sim: peer not connected (no edge in SimNet)",
             ));
         }
         let meta = PktMeta::classify(&bytes);
@@ -992,7 +992,7 @@ impl SimNet {
         meta: PktMeta,
     ) {
         let Some(packet) = min_transport::tcp_client::try_parse_packet(&bytes) else {
-            tracing::warn!("min-sim: неразобранный пакет на доставке, drop");
+            tracing::warn!("min-sim: unparsed packet on delivery, drop");
             let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
             inner.report.lost += 1;
             inner.emit_trace(TraceEvent::Pkt {
@@ -1118,15 +1118,15 @@ mod medium_tests {
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
 
-        let report = net.medium_report().expect("среда включена");
+        let report = net.medium_report().expect("medium enabled");
         assert_eq!(report.offered_frames, 40);
-        assert_eq!(report.tx_frames, 4, "в эфир уходит ровно глубина очереди");
+        assert_eq!(report.tx_frames, 4, "exactly the queue depth goes to air");
         assert_eq!(report.queue_drops, 36);
         assert!(
             report.tx_frames < report.offered_frames,
-            "carried load обязан быть НИЖЕ offered при перегрузе"
+            "carried load must be BELOW offered under overload"
         );
-        let depth = report.queue_depth.expect("были замеры глубины");
+        let depth = report.queue_depth.expect("depth samples were taken");
         // `QUEUE-DEPTH-SAMPLE-SATURATES`, before/after measurement on THIS scene:
         // was `count = 40`, `max = 4` (the ceiling), became
         // `count = 4`, `p50 = 1`, `max = 3`. The difference is 36 samples,
@@ -1134,14 +1134,14 @@ mod medium_tests {
         // ceiling.
         assert_eq!(
             depth.count, 4,
-            "замер глубины берётся только у ВСТАВШИХ в очередь кадров \
-             (их 4 из 40 предложенных): {depth:?}"
+            "the depth sample is taken only from frames that ENTERED the queue \
+             (4 of 40 offered): {depth:?}"
         );
         assert_eq!(
             depth.max_ms,
             model.queue_depth as u64 - 1,
-            "потолок глубины недостижим по построению — кадр, нашедший \
-             очередь полной, отбрасывается и замера не пишет: {depth:?}"
+            "the depth ceiling is unreachable by construction — a frame that found \
+             the queue full is dropped and records no sample: {depth:?}"
         );
     }
 
@@ -1169,7 +1169,7 @@ mod medium_tests {
                 net.broadcast(hub, None, frame(512)).await;
             }
             tokio::time::sleep(Duration::from_secs(30)).await;
-            net.medium_report().expect("среда включена")
+            net.medium_report().expect("medium enabled")
         }
 
         let full = offer(40).await;
@@ -1177,15 +1177,15 @@ mod medium_tests {
 
         assert!(
             full.queue_drops > 0 && tenfold.queue_drops > 0,
-            "ни одна рука не дошла до переполнения — сравнивать нечего: \
-             {} против {}",
+            "no arm reached overflow — nothing to compare: \
+             {} vs {}",
             full.queue_drops,
             tenfold.queue_drops
         );
         assert_eq!(
             (full.offered_frames, tenfold.offered_frames),
             (40, 400),
-            "предложенная нагрузка руками не различается"
+            "the offered load is not distinguished by hand"
         );
         // The only number that must tell the arms apart is the refusals.
         assert_eq!((full.queue_drops, tenfold.queue_drops), (36, 396));
@@ -1193,18 +1193,18 @@ mod medium_tests {
         // The depth must stop depending on the refusal count: the same
         // queue at the same ceiling.
         let (d_full, d_ten) = (
-            full.queue_depth.expect("замеры глубины"),
-            tenfold.queue_depth.expect("замеры глубины"),
+            full.queue_depth.expect("depth samples"),
+            tenfold.queue_depth.expect("depth samples"),
         );
         assert_eq!(
             (d_full.count, d_ten.count),
             (4, 4),
-            "в выборку глубины просочились отвергнутые кадры: {d_full:?} / {d_ten:?}"
+            "rejected frames leaked into the depth sample: {d_full:?} / {d_ten:?}"
         );
         assert_eq!(
             d_full, d_ten,
-            "распределение глубины поехало от десятикратного перегруза, \
-             хотя очередь та же: {d_full:?} против {d_ten:?}"
+            "the depth distribution shifted with tenfold overload, \
+             although the queue is the same: {d_full:?} vs {d_ten:?}"
         );
     }
 
@@ -1218,7 +1218,7 @@ mod medium_tests {
             // 512 B at 700 kbit/s ≈ 6.9 ms of air — 50 ms is enough with margin.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let report = net.medium_report().expect("среда включена");
+        let report = net.medium_report().expect("medium enabled");
         assert_eq!(report.tx_frames, 5);
         assert_eq!(report.queue_drops, 0);
         assert_eq!(report.collisions, 0);
@@ -1296,22 +1296,25 @@ mod medium_tests {
 
             net.broadcast(hub, None, frame(1_024)).await;
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let report = net.medium_report().expect("среда включена");
-            assert_eq!(report.tx_frames, 1, "кадр не ушёл — мерить нечего");
-            assert!(report.airtime_ms > 0, "эфирное время нулевое: {report:?}");
+            let report = net.medium_report().expect("medium enabled");
+            assert_eq!(
+                report.tx_frames, 1,
+                "the frame did not go — nothing to measure"
+            );
+            assert!(report.airtime_ms > 0, "airtime is zero: {report:?}");
             airtimes.push(report.airtime_ms);
             narrowest.push(net.narrowest_bandwidth_bps(hub));
         }
         assert_eq!(
             airtimes[0], airtimes[1],
-            "эфирное время поехало от link.bandwidth_bps — значит источник \
-             serialization-времени под [medium] уже не MediumModel::bitrate_bps"
+            "airtime shifted with link.bandwidth_bps — so the source \
+             of serialization time under [medium] is no longer MediumModel::bitrate_bps"
         );
         assert_eq!(
             narrowest,
             vec![Some(700_000), Some(7_000_000)],
-            "вторая половина рычага умерла: announce-бюджет перестал видеть \
-             полосу ребра"
+            "the second half of the lever is dead: the announce budget no longer sees \
+             the edge bandwidth"
         );
     }
 
@@ -1337,22 +1340,22 @@ mod medium_tests {
         let net = SimNet::new(1);
         let (lonely, _lonely_iface) = net.add_node();
         let started = net.broadcast(lonely, None, frame(512)).await;
-        assert_eq!(started, 0, "у узла нет рёбер — слать некому");
+        assert_eq!(started, 0, "the node has no edges — nobody to send to");
         assert_eq!(
             net.report().tx_by_ctx.get(&PktCtx::Unparsed).copied(),
             Some(1),
-            "передача узла без соседей не попала в разбор по механизмам"
+            "a node's transmission without neighbours did not enter the breakdown by mechanism"
         );
 
         // Second half: with a neighbour the count is the same and is not doubled.
         let (peer, _peer_iface) = net.add_node();
         net.connect(lonely, peer, clean_link());
         let started = net.broadcast(lonely, None, frame(512)).await;
-        assert_eq!(started, 1, "сосед один — доставка запланирована одному");
+        assert_eq!(started, 1, "one neighbour — delivery scheduled to one");
         assert_eq!(
             net.report().tx_by_ctx.get(&PktCtx::Unparsed).copied(),
             Some(2),
-            "широковещание считается один раз на передачу, а не на адресата"
+            "broadcast is counted once per transmission, not per addressee"
         );
     }
 
@@ -1367,13 +1370,16 @@ mod medium_tests {
             let (net, hub, _leaves, _ifaces) = star_net(model, leaves);
             net.broadcast(hub, None, frame(1_024)).await;
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let report = net.medium_report().expect("среда включена");
-            assert_eq!(report.tx_frames, 1, "одна передача при {leaves} соседях");
+            let report = net.medium_report().expect("medium enabled");
+            assert_eq!(
+                report.tx_frames, 1,
+                "one transmission with {leaves} neighbours"
+            );
             airtimes.push(report.airtime_ms);
         }
         assert_eq!(
             airtimes[0], airtimes[1],
-            "эфирное время не должно зависеть от числа слушателей"
+            "airtime must not depend on the number of listeners"
         );
     }
 
@@ -1391,15 +1397,18 @@ mod medium_tests {
         net.broadcast(b, None, frame(2_048)).await;
         tokio::time::sleep(Duration::from_secs(5)).await;
 
-        let report = net.medium_report().expect("среда включена");
-        assert_eq!(report.tx_frames, 2, "оба кадра ушли в эфир");
-        assert_eq!(report.collisions, 0, "listen-before-talk снял столкновение");
+        let report = net.medium_report().expect("medium enabled");
+        assert_eq!(report.tx_frames, 2, "both frames went to air");
+        assert_eq!(
+            report.collisions, 0,
+            "listen-before-talk removed the collision"
+        );
         // 2048 B at 700 kbit/s ≈ 24 ms of air. A wait longer than 20 ms means
         // the second node sat out SOMEONE ELSE's transmission, not just the initial
         // spread over slots (that does not exceed cw_min × slot = 2.5 ms).
         assert!(
             report.deferral_ms >= 20,
-            "второй передатчик обязан был досидеть чужой кадр, ждал {} мс",
+            "the second transmitter had to wait out the foreign frame, waited {} ms",
             report.deferral_ms
         );
     }
@@ -1423,17 +1432,17 @@ mod medium_tests {
         net.broadcast(b, None, frame(2_048)).await;
         tokio::time::sleep(Duration::from_secs(5)).await;
 
-        let report = net.medium_report().expect("среда включена");
+        let report = net.medium_report().expect("medium enabled");
         assert_eq!(
             report.collisions, 2,
-            "оба кадра обязаны погибнуть у общего соседа"
+            "both frames must die at the common neighbour"
         );
         // The initial spread over slots (≤ 2.5 ms) is always there, but a foreign frame
         // (~24 ms) nobody sat out, and that is exactly how a hidden terminal
         // differs from fair contention in the neighbouring test.
         assert!(
             report.deferral_ms < 20,
-            "друг друга они не слышат, досиживать было нечего: {} мс",
+            "they do not hear each other, nothing to wait out: {} ms",
             report.deferral_ms
         );
     }
@@ -1463,13 +1472,13 @@ mod medium_tests {
         net.broadcast(b, None, frame(LEN)).await;
         tokio::time::sleep(Duration::from_secs(5)).await;
 
-        let report = net.medium_report().expect("среда включена");
+        let report = net.medium_report().expect("medium enabled");
         // Execution proof: the overlap really happened. Without it
         // the comparison below would also pass on a scene where the transmissions drifted
         // apart, i.e. it would guard an empty result.
         assert_eq!(
             report.collisions, 2,
-            "передачи обязаны были наложиться у общего соседа"
+            "the transmissions had to overlap at the common neighbour"
         );
 
         let airtime_us = model.airtime_us(LEN);
@@ -1479,17 +1488,17 @@ mod medium_tests {
         };
         assert!(
             heard < 2 * airtime_us,
-            "общий сосед насчитал {heard} мкс занятости при двух наложившихся \
-             передачах по {airtime_us} мкс — эфир сложен, а не объединён"
+            "the common neighbour counted {heard} us of busy time with two overlapping \
+             transmissions of {airtime_us} us each — the air is summed, not merged"
         );
         assert!(
             heard >= airtime_us,
-            "общий сосед насчитал {heard} мкс при передаче в {airtime_us} мкс — \
-             объединение потеряло интервал"
+            "the common neighbour counted {heard} us for a transmission of {airtime_us} us — \
+             the merge lost the interval"
         );
         assert!(
             report.busy_fraction_max <= 1.0,
-            "занятость {} > 1: объединение не может превысить прошедшее время",
+            "busy {} > 1: the merge cannot exceed the elapsed time",
             report.busy_fraction_max
         );
     }
@@ -1511,7 +1520,7 @@ mod medium_tests {
         for (id, radio) in &inner.radios {
             assert!(
                 radio.tx_airtime_us <= elapsed_us,
-                "узел {id:?} передавал {} мкс за {elapsed_us} мкс времени",
+                "node {id:?} transmitted {} us over {elapsed_us} us of time",
                 radio.tx_airtime_us
             );
         }
@@ -1556,20 +1565,20 @@ mod medium_tests {
         // `backoff_us`, guarding nothing.
         assert_ne!(
             backoff_idle, backoff_busy,
-            "{BACKOFF_DRAWS} заборов не сдвинули поток среды — забор мёртв, \
-             и сравнение потоков канала ниже ничего не доказывает"
+            "{BACKOFF_DRAWS} samples did not shift the medium stream — the sample is dead, \
+             and the channel stream comparison below proves nothing"
         );
         // Positive control on the channel stream itself: a degenerate one (all
         // true or all false) would coincide with itself under any phase shift.
         assert!(
             loss_idle.iter().any(|b| *b) && loss_idle.iter().any(|b| !*b),
-            "поток канала вырожден: {loss_idle:?}"
+            "the channel stream is degenerate: {loss_idle:?}"
         );
 
         assert_eq!(
             loss_idle, loss_busy,
-            "поток канала пере-фазирован розыгрышами CSMA-backoff: потоки не \
-             разведены солью, и парность выборки «до/после» потеряна"
+            "the channel stream is re-phased by CSMA-backoff draws: the streams are not \
+             separated by a salt, and the before/after sample pairing is lost"
         );
     }
 

@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(empty, m.overhead_us);
         assert!(
             (61_000..=64_000).contains(&(announce - m.overhead_us)),
-            "PQ-announce на BLE ≈ 62 мс эфира, получено {} мкс",
+            "PQ-announce on BLE ≈ 62 ms of airtime, got {} us",
             announce - m.overhead_us
         );
         // Linearity: doubling the length doubles the serialization part
@@ -475,7 +475,7 @@ mod tests {
         let msg = m.airtime_us(128);
         assert!(
             announce / msg > 20,
-            "announce/сообщение = {}, ожидалось > 20",
+            "announce/message = {}, expected > 20",
             announce / msg
         );
     }
@@ -498,7 +498,7 @@ mod tests {
         let first: Vec<u64> = (0..8).map(|i| m.backoff_us(i, &mut rng)).collect();
         for (attempt, us) in first.iter().enumerate() {
             let max = m.contention_window(attempt as u32) as u64 * m.slot_us;
-            assert!(*us < max.max(1), "отсрочка {us} >= окна {max}");
+            assert!(*us < max.max(1), "delay {us} >= window {max}");
         }
         // The same seed — the same sequence.
         let mut rng2 = StdRng::seed_from_u64(7);
@@ -511,16 +511,16 @@ mod tests {
         let mut radio = RadioState::default();
         // The first reception goes on until 1000 µs.
         let a = radio.begin_rx(0, 1_000);
-        assert!(!a.load(Ordering::Relaxed), "одиночный приём не коллизия");
+        assert!(
+            !a.load(Ordering::Relaxed),
+            "a single reception is not a collision"
+        );
         // The second starts in the middle of the first — both die.
         let b = radio.begin_rx(500, 1_500);
-        assert!(
-            b.load(Ordering::Relaxed),
-            "поздний кадр обязан быть помечен"
-        );
+        assert!(b.load(Ordering::Relaxed), "the late frame must be marked");
         assert!(
             a.load(Ordering::Relaxed),
-            "ранний кадр тоже гибнет — столкновение симметрично"
+            "the early frame also dies — the collision is symmetric"
         );
     }
 
@@ -533,10 +533,7 @@ mod tests {
         assert_eq!(radio.heard_union_us, 100);
         // Overlap: the sum would give 250, the union gives 200.
         radio.note_heard(50, 200);
-        assert_eq!(
-            radio.heard_union_us, 200,
-            "перекрытие сложилось, а не слилось"
-        );
+        assert_eq!(radio.heard_union_us, 200, "the overlap summed, not merged");
         // A gap is counted whole.
         radio.note_heard(300, 400);
         assert_eq!(radio.heard_union_us, 300);
@@ -567,7 +564,7 @@ mod tests {
         let rx = radio.begin_rx(1_000, 2_000);
         assert!(
             rx.load(Ordering::Relaxed),
-            "узел не может принимать, пока передаёт"
+            "a node cannot receive while it transmits"
         );
     }
 
@@ -591,7 +588,7 @@ mod tests {
             let link = crate::LinkModel::preset_by_name(name).expect(name);
             assert_eq!(
                 medium.bitrate_bps, link.bandwidth_bps,
-                "{name}: среда {} бит/с против канала {} бит/с",
+                "{name}: medium {} bit/s vs channel {} bit/s",
                 medium.bitrate_bps, link.bandwidth_bps
             );
         }
@@ -606,22 +603,22 @@ mod tests {
         let us = m.airtime_us(251);
         assert!(
             (2_000..=5_000).contains(&us),
-            "251 Б на BLE = {us} мкс, ожидалось 2-5 мс"
+            "251 B on BLE = {us} us, expected 2-5 ms"
         );
         // Double counting of overheads on a small frame — a known boundary of the model:
         // for a 128-byte message the fixed part is at least half.
         let small = m.airtime_us(128);
         assert!(
             m.overhead_us * 3 > small,
-            "накладные {} мкс против полного {} мкс: если их доля упала \
-             ниже трети — доки про «цену мелкого сообщения» устарели",
+            "overhead {} us vs full {} us: if their share has dropped \
+             below a third — the docs on «the price of a small message» are outdated",
             m.overhead_us,
             small
         );
         // And on an announce the fixed part is already negligible — that is why
         // "a third of the air on node cards" can be quoted, but "the cost of a message" cannot.
         let announce = m.airtime_us(5_428);
-        assert!(m.overhead_us * 20 < announce, "announce = {announce} мкс");
+        assert!(m.overhead_us * 20 < announce, "announce = {announce} us");
     }
 
     /// `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: the preset must ITSELF know
@@ -637,7 +634,7 @@ mod tests {
         assert_eq!(wifi.max_initial_backoff_us(), 135);
         assert!(
             wifi.contention_below_clock_tick(),
-            "всё окно wifi_adhoc ({} мкс) помещается в тик {VIRTUAL_CLOCK_TICK_US} мкс",
+            "the whole wifi_adhoc window ({} us) fits into the tick {VIRTUAL_CLOCK_TICK_US} us",
             wifi.max_initial_backoff_us()
         );
 
@@ -648,7 +645,7 @@ mod tests {
             let m = MediumModel::preset_by_name(name).expect(name);
             assert!(
                 !m.contention_below_clock_tick(),
-                "{name}: окно {} мкс обязано быть шире тика {VIRTUAL_CLOCK_TICK_US} мкс",
+                "{name}: window {} us must be wider than the tick {VIRTUAL_CLOCK_TICK_US} us",
                 m.max_initial_backoff_us()
             );
         }
@@ -707,6 +704,6 @@ mod tests {
         // Illustrating the boundary: 5428 B at 5 kbit/s — that is ~8.7 s of air.
         let m = MediumModel::preset_lora();
         let s = m.airtime_us(5_428) / 1_000_000;
-        assert!(s >= 8, "PQ-announce на LoRa = {s} с эфира");
+        assert!(s >= 8, "PQ-announce on LoRa = {s} s of airtime");
     }
 }

@@ -39,7 +39,7 @@ const PACKET_LEN: usize = 500;
 async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
     assert!(
         SLOW_DRAIN_PERIOD < SEND_ENQUEUE_TIMEOUT,
-        "сцена бессмысленна, если каждый отдельный reserve и так упирается в таймаут"
+        "the scene is pointless if every single reserve already hits the timeout"
     );
 
     let (handle, port) = start_ble_transport();
@@ -62,10 +62,13 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(handle.peer_count().await, 1, "peer не зарегистрировался");
+    assert_eq!(handle.peer_count().await, 1, "peer did not register");
 
     let chunks_per_packet = PACKET_LEN.div_ceil(MIN_BLE_MTU as usize - HEADER_SIZE);
-    assert_eq!(chunks_per_packet, 28, "арифметика сцены разошлась с файлом");
+    assert_eq!(
+        chunks_per_packet, 28,
+        "the scene arithmetic diverged from the file"
+    );
 
     // Fill the queue without draining anything: this many packets go out whole.
     let packet = vec![0xAB; PACKET_LEN];
@@ -73,13 +76,13 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
     let prefill = BLE_OUTBOUND_QUEUE_DEPTH / chunks_per_packet;
     assert_eq!(
         prefill, 32,
-        "очередь вмещает не столько пакетов — сцена сдвинулась"
+        "the queue holds not that many packets — the scene shifted"
     );
     for _ in 0..prefill {
         handle
             .send_to(addr, packet.clone())
             .await
-            .expect("пустая очередь обязана принять пакет");
+            .expect("the empty queue must accept the packet");
     }
 
     // The radio drains one slot every SLOW_DRAIN_PERIOD.
@@ -102,29 +105,29 @@ async fn one_send_to_is_bounded_by_one_timeout_not_by_the_fragment_count() {
     let err = handle
         .send_to(addr, packet.clone())
         .await
-        .expect_err("очередь не сливается — отправка обязана отказать, а не уехать");
+        .expect_err("the queue does not drain — the send must refuse, not go");
     let elapsed = started.elapsed();
     drain.abort();
 
     assert_eq!(
         err.kind(),
         ErrorKind::TimedOut,
-        "затор временный ⇒ различитель «повторяй позже»"
+        "a temporary jam ⇒ discriminator «retry later»"
     );
     // Execution evidence: the path DID wait (rather than refusing at once on
     // capacity), and the radio drained at least one slot in that time — so the individual
     // `reserve`s did fit within their timeout, and the old code would not have refused at all.
     assert!(
         elapsed >= SEND_ENQUEUE_TIMEOUT,
-        "ожидание не исполнялось: {elapsed:?}"
+        "the wait did not run: {elapsed:?}"
     );
     assert!(
         drained.load(Ordering::Relaxed) >= 1,
-        "сцена не слила ни одного слота — отдельный reserve упирался в таймаут"
+        "the scene drained no slot — the individual reserve hit the timeout"
     );
     // The actual bound: ONE timeout per call, not 28.
     assert!(
         elapsed < SEND_ENQUEUE_TIMEOUT * 2,
-        "верхняя граница send_to умножилась на число фрагментов: {elapsed:?}"
+        "the send_to upper bound multiplied by the fragment count: {elapsed:?}"
     );
 }

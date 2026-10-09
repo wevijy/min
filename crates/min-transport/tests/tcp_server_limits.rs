@@ -37,13 +37,13 @@ async fn the_listener_refuses_connections_above_the_cap() {
         held.push(
             TcpStream::connect(addr)
                 .await
-                .unwrap_or_else(|e| panic!("подключение №{i} не установилось: {e}")),
+                .unwrap_or_else(|e| panic!("connection #{i} failed to establish: {e}")),
         );
     }
     assert_eq!(
         held.len(),
         MAX_TCP_PEERS + extra,
-        "счётчик рассмотренного: столько соединений реально установлено"
+        "examined counter: this many connections were actually established"
     );
 
     // Wait for the refusal counter to CONVERGE, rather than sleeping at random.
@@ -51,8 +51,8 @@ async fn the_listener_refuses_connections_above_the_cap() {
     while sender.refused_connections() < extra as u64 {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "за {CONVERGENCE_DEADLINE:?} отказов {} из {extra}, в карте {} пиров — \
-             потолок не сработал",
+            "within {CONVERGENCE_DEADLINE:?} refusals {} of {extra}, {} peers in the map — \
+             the ceiling did not trigger",
             sender.refused_connections(),
             sender.peer_count()
         );
@@ -62,12 +62,12 @@ async fn the_listener_refuses_connections_above_the_cap() {
     assert_eq!(
         sender.peer_count(),
         MAX_TCP_PEERS,
-        "в карте обязано остаться ровно {MAX_TCP_PEERS} — не больше и не меньше"
+        "the map must hold exactly {MAX_TCP_PEERS} — no more and no less"
     );
     assert_eq!(
         sender.refused_connections(),
         extra as u64,
-        "отвергнуты ровно лишние, а не что попало"
+        "exactly the excess ones were refused, not arbitrary ones"
     );
 
     drop(held);
@@ -100,14 +100,14 @@ async fn a_silent_connection_is_closed_after_the_idle_timeout() {
                 Some(ServerEvent::PeerConnected { .. }) => saw_connected = true,
                 Some(ServerEvent::PeerDisconnected { .. }) => return saw_connected,
                 Some(_) => continue,
-                None => panic!("ПРИБОР СЛОМАН: канал событий закрылся до исхода"),
+                None => panic!("INSTRUMENT BROKEN: the event channel closed before an outcome"),
             }
         }
     })
     .await;
     let saw_connected = outcome.unwrap_or_else(|_| {
         panic!(
-            "молчащее соединение не закрылось за {:?} — таймаута простоя нет",
+            "a silent connection did not close within {:?} — there is no idle timeout",
             PEER_IDLE_TIMEOUT * 3
         )
     });
@@ -115,17 +115,17 @@ async fn a_silent_connection_is_closed_after_the_idle_timeout() {
 
     assert!(
         saw_connected,
-        "peer обязан был сперва подключиться — иначе рука мерит не тот путь"
+        "the peer must first connect — otherwise the arm measures the wrong path"
     );
     assert!(
         waited >= PEER_IDLE_TIMEOUT,
-        "соединение закрылось через {waited:?} при потолке простоя \
-         {PEER_IDLE_TIMEOUT:?} — это НЕ таймаут простоя, а другая причина"
+        "the connection closed after {waited:?} with an idle ceiling of \
+         {PEER_IDLE_TIMEOUT:?} — this is NOT the idle timeout, but another cause"
     );
     assert_eq!(
         sender.peer_count(),
         0,
-        "запись пира обязана уйти из карты вместе с задачей"
+        "the peer entry must leave the map together with the task"
     );
 }
 

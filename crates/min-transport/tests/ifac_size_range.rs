@@ -26,15 +26,19 @@ const RAW: &[u8] = &[0x00, 0x01, 0xde, 0xad, 0xbe, 0xef, 0x42];
 fn the_ifac_size_range_is_pinned_to_the_signature_length() {
     assert_eq!(IFAC_MIN_SIZE_BYTES, 1);
     assert_eq!(IFAC_MAX_SIZE_BYTES, 64);
-    assert_eq!(clamp_ifac_size(0), 1, "0 байт токена не бывает");
+    assert_eq!(clamp_ifac_size(0), 1, "a 0-byte token does not exist");
     assert_eq!(clamp_ifac_size(1), 1);
-    assert_eq!(clamp_ifac_size(16), 16, "в диапазоне значение не трогается");
+    assert_eq!(clamp_ifac_size(16), 16, "a value in range is not touched");
     assert_eq!(clamp_ifac_size(64), 64);
-    assert_eq!(clamp_ifac_size(65), 64, "первое значение за границей");
+    assert_eq!(
+        clamp_ifac_size(65),
+        64,
+        "the first value beyond the boundary"
+    );
     assert_eq!(
         clamp_ifac_size(125),
         64,
-        "ifac_size = 1000 бит из конфига = 125 байт"
+        "ifac_size = 1000 bits from config = 125 bytes"
     );
 }
 
@@ -55,12 +59,12 @@ fn an_out_of_range_config_size_wraps_and_unwraps_instead_of_panicking() {
     assert_eq!(
         wrapped.len(),
         RAW.len() + IFAC_MAX_SIZE_BYTES,
-        "кадр обёрнут токеном зажатой длины, а не запрошенной"
+        "the frame is wrapped with a token of the clamped length, not the requested one"
     );
-    assert_eq!(wrapped[0] & 0x80, 0x80, "бит обёртки стоит");
+    assert_eq!(wrapped[0] & 0x80, 0x80, "the wrapper bit is set");
 
-    let unwrapped = apply_inbound(Some(&ctx), wrapped).expect("обёртка обязана сниматься");
-    assert_eq!(unwrapped, RAW, "round-trip прошёл целиком");
+    let unwrapped = apply_inbound(Some(&ctx), wrapped).expect("the wrapper must be removed");
+    assert_eq!(unwrapped, RAW, "the round-trip passed in full");
 }
 
 /// The free functions take the size as a parameter, bypassing [`IfacContext`] —
@@ -72,12 +76,15 @@ fn the_free_functions_carry_the_same_bound() {
     // A clamped size gives byte-for-byte the same as an explicit 64.
     let via_oversize = min_transport::wrap_outbound(RAW, &key, 125);
     let via_max = min_transport::wrap_outbound(RAW, &key, IFAC_MAX_SIZE_BYTES);
-    assert_eq!(via_oversize, via_max, "зажатие эквивалентно потолку");
+    assert_eq!(
+        via_oversize, via_max,
+        "clamping is equivalent to the ceiling"
+    );
 
     assert_eq!(
         unwrap_inbound(&via_oversize, &key, 125).as_deref(),
         Some(RAW),
-        "RX с тем же out-of-range размером снимает обёртку"
+        "RX with the same out-of-range size removes the wrapper"
     );
 
     // And a zero size does not crash either: 0 → 1.
@@ -97,14 +104,14 @@ fn in_range_sizes_are_untouched() {
         assert_eq!(
             wrapped.len(),
             RAW.len() + size,
-            "размер {size} обязан остаться собой"
+            "size {size} must stay itself"
         );
         assert_eq!(
             unwrap_inbound(&wrapped, &key, size).as_deref(),
             Some(RAW),
-            "round-trip на размере {size}"
+            "round-trip at size {size}"
         );
         checked += 1;
     }
-    assert_eq!(checked, 7, "рассмотрено 7 размеров диапазона");
+    assert_eq!(checked, 7, "7 range sizes examined");
 }

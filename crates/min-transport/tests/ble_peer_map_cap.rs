@@ -59,19 +59,19 @@ async fn claimed_peer_ids_cannot_grow_the_map_past_the_cap() {
                 mtu: DEFAULT_BLE_MTU,
             })
             .await
-            .expect("inbound-канал обязан принять событие");
+            .expect("the inbound channel must accept the event");
     }
 
     // Execution evidence: we count the events that actually PASSED, not "did not crash".
     let connected = drain_connected(&mut handle).await;
     assert_eq!(
         connected, MAX_BLE_PEERS,
-        "наверх поднялось {connected} PeerConnected из {attempts} заявленных"
+        "{connected} PeerConnected reached the top of {attempts} claimed"
     );
     assert_eq!(
         handle.peer_count().await,
         MAX_BLE_PEERS,
-        "карта пиров выросла за потолок"
+        "the peer map grew past the ceiling"
     );
 
     // An already known peer is not cut off by the ceiling: it re-declares its MTU.
@@ -85,7 +85,7 @@ async fn claimed_peer_ids_cannot_grow_the_map_past_the_cap() {
     assert_eq!(
         drain_connected(&mut handle).await,
         1,
-        "переподключение известного пира обязано доходить наверх"
+        "reconnection of a known peer must reach the top"
     );
     assert_eq!(handle.peer_count().await, MAX_BLE_PEERS);
 
@@ -110,7 +110,7 @@ async fn claimed_peer_ids_cannot_grow_the_map_past_the_cap() {
     assert_eq!(
         drain_connected(&mut handle).await,
         1,
-        "после дисконнекта место обязано освободиться"
+        "after a disconnect the slot must be freed"
     );
     assert_eq!(handle.peer_count().await, MAX_BLE_PEERS);
 }

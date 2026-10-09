@@ -51,7 +51,7 @@ fn every_emitted_fragment_leaves_both_header_high_bytes_zero() {
         assert_eq!(
             fragments.len(),
             num_fragments,
-            "сцена собрана неверно: ждали {num_fragments} фрагментов"
+            "scene built incorrectly: expected {num_fragments} fragments"
         );
 
         for (seq, frag) in fragments.iter().enumerate() {
@@ -67,11 +67,11 @@ fn every_emitted_fragment_leaves_both_header_high_bytes_zero() {
     let expected = MAX_FRAGMENTS as usize * (MAX_FRAGMENTS as usize + 1) / 2;
     assert_eq!(
         examined, expected,
-        "рассмотрено {examined} фрагментов вместо {expected} — прибор не прошёл весь диапазон"
+        "examined {examined} fragments instead of {expected} — the instrument did not cover the whole range"
     );
     assert!(
         nonzero.is_empty(),
-        "старшие байты заголовка заняты у {} фрагментов из {examined}: {nonzero:?}",
+        "high header bytes occupied in {} fragments of {examined}: {nonzero:?}",
         nonzero.len()
     );
 }
@@ -110,11 +110,11 @@ fn receiver_rejects_every_fragment_that_uses_the_header_high_bytes() {
     assert_eq!(
         examined,
         255 * 2,
-        "рассмотрено {examined} входов вместо 510 — перебор неполон"
+        "examined {examined} inputs instead of 510 — the enumeration is incomplete"
     );
     assert!(
         accepted.is_empty(),
-        "приёмник пропустил {} входов из {examined} с занятым старшим байтом: {accepted:?}",
+        "the receiver accepted {} inputs of {examined} with an occupied high byte: {accepted:?}",
         accepted.len()
     );
 
@@ -126,6 +126,6 @@ fn receiver_rejects_every_fragment_that_uses_the_header_high_bytes() {
     ok[HS_ID_LEN + 3] = 1;
     assert!(
         matches!(control.receive_fragment(&ok), Ok(Some(_))),
-        "контроль не собрался — сцена неверна, отрицательный результат ничего не значит"
+        "control did not assemble — the scene is wrong, a negative result means nothing"
     );
 }

@@ -945,7 +945,7 @@ impl SimRun {
                 .cmd_tx
                 .send(cmd)
                 .await
-                .map_err(|_| anyhow::anyhow!("cmd-канал узла {sender:?} закрыт"))?;
+                .map_err(|_| anyhow::anyhow!("cmd channel of node {sender:?} closed"))?;
             let sent_at_ms = self.net.now_ms();
             if let Some(sink) = &trace {
                 let _ = sink.send(TraceRecord {
@@ -1248,7 +1248,7 @@ mod tests {
                 cards[i]
                     .propagation_dest
                     .as_ref()
-                    .unwrap_or_else(|| panic!("узел {i} — не нода"))
+                    .unwrap_or_else(|| panic!("node {i} is not a node"))
                     .hash,
             )
         };
@@ -1256,8 +1256,8 @@ mod tests {
             propagation_wired_config(scenario, NodeId(i), Config::default(), &cards).propagation
         };
 
-        assert_eq!(cfg(&mutual, 1).peers, vec![pn(2)], "A держит адрес B");
-        assert_eq!(cfg(&mutual, 2).peers, vec![pn(1)], "B держит адрес A");
+        assert_eq!(cfg(&mutual, 1).peers, vec![pn(2)], "A holds B's address");
+        assert_eq!(cfg(&mutual, 2).peers, vec![pn(1)], "B holds A's address");
         // The peer address is the store itself, not the delivery address of the same node.
         assert_ne!(pn(2), hex::encode(cards[2].lxmf_dest.hash));
         for (i, enabled, node_dest) in [
@@ -1267,10 +1267,10 @@ mod tests {
             (3, false, Some(pn(2))),
         ] {
             let c = cfg(&mutual, i);
-            assert_eq!(c.enabled, enabled, "узел {i}: enabled");
-            assert_eq!(c.node_dest_hex, node_dest, "узел {i}: node_dest_hex");
+            assert_eq!(c.enabled, enabled, "node {i}: enabled");
+            assert_eq!(c.node_dest_hex, node_dest, "node {i}: node_dest_hex");
             if !enabled {
-                assert!(c.peers.is_empty(), "узел {i} не нода, а пиры есть");
+                assert!(c.peers.is_empty(), "node {i} is not a node, but has peers");
             }
         }
 
@@ -1278,7 +1278,7 @@ mod tests {
         assert_eq!(cfg(&one_sided, 1).peers, vec![pn(2)]);
         assert!(
             cfg(&one_sided, 2).peers.is_empty(),
-            "one_sided: B не знает A"
+            "one_sided: B does not know A"
         );
         let off = load("off");
         assert!(cfg(&off, 1).peers.is_empty() && cfg(&off, 2).peers.is_empty());

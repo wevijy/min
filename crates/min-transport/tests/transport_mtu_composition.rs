@@ -28,7 +28,7 @@ async fn an_unknown_leg_makes_the_whole_answer_unknown() {
     assert_eq!(
         ble_a.mtu(),
         Some(BLE_CEILING_BY_HAND),
-        "BLE знает свой потолок: его задаёт наш же реассемблер, а не GATT-MTU"
+        "BLE knows its ceiling: our own reassembler sets it, not the GATT MTU"
     );
     let only_known = MultiTransport::new(vec![Iface::Ble(ble_a)]);
     assert_eq!(only_known.mtu(), Some(BLE_CEILING_BY_HAND));
@@ -45,13 +45,17 @@ async fn an_unknown_leg_makes_the_whole_answer_unknown() {
     // TCP answers `None` on purpose: at the other end there may be a foreign
     // RNS node with a 500 B cap, and this does not follow from the arm's type.
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
-    assert_eq!(server.mtu(), None, "TCP не вправе называть чужой потолок");
+    assert_eq!(
+        server.mtu(),
+        None,
+        "TCP has no right to name someone else's ceiling"
+    );
     let (ble_d, _port_d) = start_ble_transport();
     let mixed = MultiTransport::new(vec![Iface::Ble(ble_d), Iface::Server(server)]);
     assert_eq!(
         mixed.mtu(),
         None,
-        "известное плечо не вправе отвечать за неизвестное: fan-out уйдёт на оба"
+        "a known leg has no right to answer for an unknown one: the fan-out would go to both"
     );
 
     // Execution proof: the rule is checked on BOTH outcomes — with all

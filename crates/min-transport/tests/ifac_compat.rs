@@ -111,7 +111,7 @@ fn ifac_context_apply_wiring() {
     // Same-segment context: the round trip restores the original.
     let alpha = IfacContext::new(Some("alpha-net"), Some("pw"), 16);
     let wrapped = apply_outbound(Some(&alpha), &plain).into_owned();
-    assert_ne!(wrapped, plain, "IFAC должен изменить байты");
+    assert_ne!(wrapped, plain, "IFAC must change the bytes");
     assert_eq!(
         apply_inbound(Some(&alpha), wrapped.clone()),
         Some(plain.clone()),
@@ -123,14 +123,14 @@ fn ifac_context_apply_wiring() {
     assert_eq!(
         apply_inbound(Some(&beta), wrapped.clone()),
         None,
-        "чужой IFAC-сегмент должен быть отброшен"
+        "a foreign IFAC segment must be dropped"
     );
 
     // An IFAC node receives a non-IFAC frame (no 0x80) ⇒ discarded.
     assert_eq!(
         apply_inbound(Some(&alpha), plain.clone()),
         None,
-        "non-IFAC кадр на IFAC-ноде отбрасывается"
+        "a non-IFAC frame on an IFAC node is dropped"
     );
 
     // Honest passthrough: a non-IFAC node (None) on an IFAC frame — hands it over as is

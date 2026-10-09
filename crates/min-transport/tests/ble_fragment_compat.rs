@@ -41,7 +41,7 @@ fn ble_fragment_golden_byte_exact() {
     assert_eq!(root["type_end"].as_u64().unwrap() as u8, TYPE_END);
 
     let vectors = root["vectors"].as_array().expect("vectors array");
-    assert!(vectors.len() >= 14, "ожидалось ≥14 векторов покрытия");
+    assert!(vectors.len() >= 14, "expected ≥14 coverage vectors");
 
     for (idx, v) in vectors.iter().enumerate() {
         let mtu = v["mtu"].as_u64().expect("mtu") as u16;
@@ -57,7 +57,7 @@ fn ble_fragment_golden_byte_exact() {
         assert_eq!(
             got,
             expected,
-            "вектор #{idx} (mtu={mtu}, len={}) разошёлся с golden",
+            "vector #{idx} (mtu={mtu}, len={}) diverged from golden",
             payload.len()
         );
 
@@ -94,7 +94,7 @@ fn ble_fragment_golden_byte_exact() {
 fn reassemble_out_of_order_and_types() {
     let payload: Vec<u8> = (0..400u32).map(|i| (i & 0xFF) as u8).collect();
     let frags = BleFragmenter::new(23).fragment_packet(&payload); // payload_size=18
-    assert!(frags.len() >= 3, "ожидался START+CONTINUE+END");
+    assert!(frags.len() >= 3, "expected START+CONTINUE+END");
     assert_eq!(frags[0][0], TYPE_START);
     assert_eq!(*frags.last().unwrap().first().unwrap(), TYPE_END);
     assert!(frags[1..frags.len() - 1]

@@ -50,7 +50,7 @@ pub enum Layout {
 /// Error of the layout generator.
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {
-    #[error("{param} должен быть > 0 (задано {value})")]
+    #[error("{param} must be > 0 (set to {value})")]
     NonPositive { param: &'static str, value: f64 },
 }
 
@@ -201,8 +201,8 @@ mod tests {
     /// that the loader uses to build the scene, not through a re-implementation.
     fn mean_degree(seed: u64) -> f64 {
         const NODES: u32 = 30;
-        let positions = layout_positions(Layout::UniformDisc { radius_m: 60.0 }, NODES, seed)
-            .expect("раскладка");
+        let positions =
+            layout_positions(Layout::UniformDisc { radius_m: 60.0 }, NODES, seed).expect("layout");
         let edges = topology_from_positions(&positions, &sparse_profile()).len();
         2.0 * edges as f64 / f64::from(NODES)
     }
@@ -248,16 +248,16 @@ mod tests {
             - degrees.iter().cloned().fold(f64::INFINITY, f64::min);
         assert!(
             spread > 1.0,
-            "степень узла почти не гуляет по seed'ам (размах {spread:.3}) — \
-             раскладка перестала зависеть от seed'а, и корреляция ниже \
-             сторожит пустоту"
+            "node degree barely varies across seeds (spread {spread:.3}) — \
+             the layout stopped depending on the seed, and the correlation below \
+             guards nothing"
         );
         assert!(
             corr.abs() < CORR_CEIL,
-            "плотность раскладки следует за номером seed'а (r = {corr:.3}): \
-             появился механизм вроде `seed + index`. «Первые seed'ы \
-             разреженнее» — свойство ОДНОГО окна, а не популяции; лечить \
-             числом seed'ов, а не сдвигом начала"
+            "layout density follows the seed number (r = {corr:.3}): \
+             a mechanism like `seed + index` has appeared. «The first seeds \
+             are sparser» — a property of ONE window, not of the population; treat it \
+             by the number of seeds, not by shifting the start"
         );
     }
 
@@ -273,11 +273,11 @@ mod tests {
         // Recorded values: mean 5.295, max 6.13, min 4.13.
         assert!(
             (mean - 5.295).abs() < 0.01,
-            "seeds 1-19: средняя степень {mean:.4} против записанных 5.295 — \
-             прибор считает НЕ ту сцену, что записанный замер"
+            "seeds 1-19: mean degree {mean:.4} vs recorded 5.295 — \
+             the instrument computes NOT the scene that the recorded measurement did"
         );
-        assert!((max - 6.13).abs() < 0.01, "max {max:.4} против 6.13");
-        assert!((min - 4.13).abs() < 0.01, "min {min:.4} против 4.13");
+        assert!((max - 6.13).abs() < 0.01, "max {max:.4} vs 6.13");
+        assert!((min - 4.13).abs() < 0.01, "min {min:.4} vs 4.13");
     }
 
     #[test]
@@ -337,7 +337,7 @@ mod tests {
         .unwrap();
         match link.loss {
             LossModel::PerFragment { p_frag, .. } => assert!((p_frag - 0.5).abs() < 1e-9),
-            _ => panic!("BLE-база должна остаться PerFragment"),
+            _ => panic!("the BLE base must remain PerFragment"),
         }
     }
 
@@ -348,9 +348,9 @@ mod tests {
         let center = Position { x_m: 0.0, y_m: 0.0 };
         assert!(a.iter().all(|p| p.distance_m(&center) <= 50.0 + 1e-9));
         let b = layout_positions(Layout::UniformDisc { radius_m: 50.0 }, 200, 7).unwrap();
-        assert_eq!(a, b, "тот же seed — та же сцена");
+        assert_eq!(a, b, "same seed — same scene");
         let c = layout_positions(Layout::UniformDisc { radius_m: 50.0 }, 200, 8).unwrap();
-        assert_ne!(a, c, "другой seed — другая сцена");
+        assert_ne!(a, c, "different seed — different scene");
     }
 
     /// Uniformity over area, not over radius: the outer ring
@@ -366,14 +366,17 @@ mod tests {
             .filter(|p| p.distance_m(&center) > 100.0 / std::f64::consts::SQRT_2)
             .count();
         let share = outer as f64 / n as f64;
-        assert!((share - 0.5).abs() < 0.05, "внешнее кольцо: {share:.3}");
+        assert!((share - 0.5).abs() < 0.05, "outer ring: {share:.3}");
     }
 
     #[test]
     fn grid_is_deterministic_and_spaced() {
         let g = layout_positions(Layout::Grid { spacing_m: 10.0 }, 4, 1).unwrap();
         let g2 = layout_positions(Layout::Grid { spacing_m: 10.0 }, 4, 999).unwrap();
-        assert_eq!(g, g2, "решётка не зависит от seed'а — это контроль");
+        assert_eq!(
+            g, g2,
+            "the grid does not depend on the seed — this is the control"
+        );
         // 2×2 with step 10, centred: (-5,-5) (5,-5) (-5,5) (5,5).
         assert_eq!(
             g[0],
@@ -411,11 +414,11 @@ mod tests {
         let sparse = degree(120.0);
         assert!(
             dense > 30.0,
-            "радиус 10 м при дальности 30 м = все слышат всех, degree={dense}"
+            "radius 10 m at range 30 m = everyone hears everyone, degree={dense}"
         );
         assert!(
             sparse < dense / 2.0,
-            "разрежённая сцена: degree={sparse} против {dense}"
+            "sparse scene: degree={sparse} vs {dense}"
         );
     }
 
@@ -451,7 +454,7 @@ mod tests {
                     profile: &profile,
                     distance_m: mid,
                 })
-                .expect("в радиусе");
+                .expect("within the radius");
                 if link.loss.packet_loss_p(bytes) < 0.5 {
                     lo = mid;
                 } else {
@@ -464,15 +467,15 @@ mod tests {
         let pq = half_range_m(5_428); // PQ announce, 31 fragments
         assert!(
             slim > 25.0,
-            "однофрагментный пакет обязан жить почти на всей дальности, а не {slim:.1} м"
+            "a single-fragment packet must live over almost the whole range, not {slim:.1} m"
         );
         assert!(
             pq < 8.0,
-            "31-фрагментный announce должен схлопывать радиус до единиц метров, получено {pq:.1} м"
+            "a 31-fragment announce must collapse the radius to a few metres, got {pq:.1} m"
         );
         assert!(
             slim / pq > 4.0,
-            "во сколько раз слим-announce дальнобойнее: {:.1}×",
+            "how many times longer-range the slim announce is: {:.1}×",
             slim / pq
         );
     }
@@ -496,7 +499,7 @@ mod tests {
         assert_eq!(
             pairs,
             vec![(0, 1), (1, 2)],
-            "AC вне радиуса — только цепочка"
+            "AC outside the radius — only a chain"
         );
     }
 }

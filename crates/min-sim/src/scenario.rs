@@ -377,47 +377,47 @@ pub struct KnownPeer {
 /// Validation errors of [`Scenario`].
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioError {
-    #[error("Topology::Direct требует ровно 2 узла, задано {nodes}")]
+    #[error("Topology::Direct requires exactly 2 nodes, set {nodes}")]
     DirectNeedsTwoNodes { nodes: u32 },
-    #[error("топология {topology} требует минимум {min} узлов, задано {nodes}")]
+    #[error("topology {topology} requires at least {min} nodes, set {nodes}")]
     TooFewNodes {
         topology: &'static str,
         min: u32,
         nodes: u32,
     },
-    #[error("hub {hub:?} вне диапазона узлов 0..{nodes}")]
+    #[error("hub {hub:?} out of node range 0..{nodes}")]
     HubOutOfRange { hub: NodeId, nodes: u32 },
-    #[error("ребро {a:?}—{b:?} ссылается на узел вне диапазона 0..{nodes}")]
+    #[error("edge {a:?}—{b:?} refers to a node out of range 0..{nodes}")]
     EdgeOutOfRange { a: NodeId, b: NodeId, nodes: u32 },
-    #[error("self-loop {node:?} недопустим")]
+    #[error("self-loop {node:?} is not allowed")]
     SelfLoop { node: NodeId },
-    #[error("дубликат ребра {a:?}—{b:?}")]
+    #[error("duplicate edge {a:?}—{b:?}")]
     DuplicateEdge { a: NodeId, b: NodeId },
-    #[error("link_override для отсутствующего в топологии ребра {a:?}—{b:?}")]
+    #[error("link_override for an edge missing from the topology {a:?}—{b:?}")]
     OverrideUnknownEdge { a: NodeId, b: NodeId },
-    #[error("повторный link_override ребра {a:?}—{b:?}")]
+    #[error("repeated link_override for edge {a:?}—{b:?}")]
     DuplicateOverride { a: NodeId, b: NodeId },
-    #[error("workload невалиден: {reason}")]
+    #[error("invalid workload: {reason}")]
     InvalidWorkload { reason: String },
-    #[error("schedule ссылается на узел {node:?} вне диапазона 0..{nodes}")]
+    #[error("schedule refers to node {node:?} out of range 0..{nodes}")]
     ScheduleOutOfRange { node: NodeId, nodes: u32 },
-    #[error("propagation ссылается на узел {node:?} вне диапазона 0..{nodes}")]
+    #[error("propagation refers to node {node:?} out of range 0..{nodes}")]
     PropagationOutOfRange { node: NodeId, nodes: u32 },
-    #[error("propagation: узел {node:?} одновременно нода и её клиент")]
+    #[error("propagation: node {node:?} is both a node and its client")]
     PropagationNodeIsItsOwnClient { node: NodeId },
-    #[error("propagation: в сцене нет ни одной ноды")]
+    #[error("propagation: the scene has no node at all")]
     PropagationNoNodes,
-    #[error("propagation: узел {node:?} объявлен нодой дважды")]
+    #[error("propagation: node {node:?} declared as a node twice")]
     PropagationDuplicateNode { node: NodeId },
-    #[error("propagation: клиент {client:?} назначен двум нодам — node_dest_hex у узла один")]
+    #[error("propagation: client {client:?} assigned to two nodes — a node has one node_dest_hex")]
     PropagationClientOfTwoNodes { client: NodeId },
-    #[error("propagation: пир {peer:?} ноды {node:?} сам не нода")]
+    #[error("propagation: peer {peer:?} of node {node:?} is not a node itself")]
     PropagationPeerIsNotANode { node: NodeId, peer: NodeId },
-    #[error("propagation: нода {node:?} — свой собственный пир")]
+    #[error("propagation: node {node:?} is its own peer")]
     PropagationNodeIsItsOwnPeer { node: NodeId },
-    #[error("known_peers ссылается на узел {node:?} вне диапазона 0..{nodes}")]
+    #[error("known_peers refers to node {node:?} out of range 0..{nodes}")]
     KnownPeerOutOfRange { node: NodeId, nodes: u32 },
-    #[error("known_peers: узел {node:?} «знакомится» сам с собой")]
+    #[error("known_peers: node {node:?} «introduces» itself to itself")]
     KnownPeerSelf { node: NodeId },
 }
 
@@ -734,25 +734,25 @@ impl Scenario {
                     PairSelection::RandomPairs => {
                         if self.nodes < 2 {
                             return Err(ScenarioError::InvalidWorkload {
-                                reason: "RandomPairs требует >= 2 узлов".to_string(),
+                                reason: "RandomPairs requires >= 2 nodes".to_string(),
                             });
                         }
                     }
                     PairSelection::Fixed(list) => {
                         if list.is_empty() {
                             return Err(ScenarioError::InvalidWorkload {
-                                reason: "Fixed: пустой список пар".to_string(),
+                                reason: "Fixed: empty list of pairs".to_string(),
                             });
                         }
                         for &(a, b) in list {
                             if a.0 >= self.nodes || b.0 >= self.nodes {
                                 return Err(ScenarioError::InvalidWorkload {
-                                    reason: format!("Fixed: пара {a:?}→{b:?} вне диапазона"),
+                                    reason: format!("Fixed: pair {a:?}→{b:?} out of range"),
                                 });
                             }
                             if a == b {
                                 return Err(ScenarioError::InvalidWorkload {
-                                    reason: format!("Fixed: отправка себе {a:?}"),
+                                    reason: format!("Fixed: sending to self {a:?}"),
                                 });
                             }
                         }
@@ -760,12 +760,12 @@ impl Scenario {
                     PairSelection::AllToOne { sink } => {
                         if sink.0 >= self.nodes {
                             return Err(ScenarioError::InvalidWorkload {
-                                reason: format!("AllToOne: sink {sink:?} вне диапазона"),
+                                reason: format!("AllToOne: sink {sink:?} out of range"),
                             });
                         }
                         if self.nodes < 2 {
                             return Err(ScenarioError::InvalidWorkload {
-                                reason: "AllToOne требует >= 2 узлов".to_string(),
+                                reason: "AllToOne requires >= 2 nodes".to_string(),
                             });
                         }
                     }
@@ -884,8 +884,8 @@ mod tests {
         let (net, _ifaces) = s.build().unwrap();
         assert!(
             net.medium_report().is_some(),
-            "среда из сценария обязана доехать до SimNet — иначе прогон молча \
-             идёт по модели с бесконечной ёмкостью"
+            "the scene's medium must reach SimNet — otherwise the run silently \
+             runs on a model with infinite capacity"
         );
     }
 

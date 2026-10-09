@@ -460,10 +460,10 @@ mod tests {
         };
         let json = serde_json::to_string(&summary).unwrap();
         assert!(json.contains(r#""schema_version":6"#));
-        assert!(!json.contains("pos"), "pos скрыт когда None");
+        assert!(!json.contains("pos"), "pos hidden when None");
         assert!(
             !json.contains("medium"),
-            "без [medium] поле скрыто — прогон со старой моделью канала"
+            "without [medium] the field is hidden — a run with the old channel model"
         );
     }
 
@@ -549,14 +549,14 @@ mod tests {
         assert!(json.contains(r#""queue_drops":1"#), "{json}");
         assert!(
             json.contains(r#""airtime_share_pct":{"announce":61.5}"#),
-            "доля эфира по классам обязана доезжать до артефакта: {json}"
+            "the airtime share by class must reach the artifact: {json}"
         );
         // Schema 6: breakdown of the air by MECHANISM. Pinned as a literal, like the neighbour
         // above — renaming a `PktCtx` variant changes `summary.json` for an
         // external consumer, and the test must see this, not the web layer.
         assert!(
             json.contains(r#""airtime_share_by_ctx_pct":{"resource_part":61.5}"#),
-            "доля эфира по механизмам обязана доезжать до артефакта: {json}"
+            "the airtime share by mechanism must reach the artifact: {json}"
         );
     }
 }

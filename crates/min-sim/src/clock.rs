@@ -109,13 +109,13 @@ mod tests {
         assert_eq!(
             distinct,
             vec![0, VIRTUAL_CLOCK_TICK_US],
-            "окно конкуренции {window_us:?} мкс обязано схлопнуться ровно в два \
-             момента (нулевой розыгрыш и тик), получено {woke_at:?}"
+            "the contention window {window_us:?} us must collapse to exactly two \
+             moments (zero draw and tick), got {woke_at:?}"
         );
         assert_eq!(
             woke_at.iter().filter(|t| **t == 0).count(),
             1,
-            "не двигает часы только нулевая отсрочка: {woke_at:?}"
+            "only a zero delay fails to advance the clock: {woke_at:?}"
         );
 
         // Second half: beyond the tick the clock distinguishes delays normally —
@@ -126,7 +126,7 @@ mod tests {
         }
         assert!(
             over_tick.windows(2).all(|w| w[0] < w[1]),
-            "надтиковые отсрочки обязаны различаться: {over_tick:?}"
+            "above-tick delays must differ: {over_tick:?}"
         );
     }
 }

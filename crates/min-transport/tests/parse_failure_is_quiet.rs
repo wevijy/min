@@ -39,7 +39,7 @@ fn a_flood_speaks_once_and_every_cause_keeps_its_own_first_word() {
     assert_eq!(
         parse_failures(ParseFailure::Announce),
         0,
-        "контроль: до прогона по этой причине не стучал никто"
+        "control: before the run nobody had knocked for this reason"
     );
 
     let frame = unparseable_announce();
@@ -47,24 +47,21 @@ fn a_flood_speaks_once_and_every_cause_keeps_its_own_first_word() {
     for _ in 0..FRAMES {
         assert!(
             min_transport::try_parse_packet(&frame).is_none(),
-            "кадр обязан быть негодным — иначе рука мерит не тот путь"
+            "the frame must be unusable — otherwise the arm measures the wrong path"
         );
         examined += 1;
     }
 
-    assert_eq!(
-        examined, FRAMES,
-        "счётчик рассмотренного: прогнаны все кадры"
-    );
+    assert_eq!(examined, FRAMES, "counter examined: all frames run");
     assert_eq!(
         parse_failures(ParseFailure::Announce),
         FRAMES,
-        "погашены все {FRAMES} — счётчик обязан видеть каждый"
+        "all {FRAMES} dropped — the counter must see each one"
     );
     assert_eq!(
         parse_failures_spoken(ParseFailure::Announce),
         1,
-        "сказать обязано РОВНО один раз: это и есть вся строка"
+        "must be said EXACTLY once: this is the whole line"
     );
 
     // The examined counter here is the length of [`PARSE_FAILURE_KINDS`]: the iteration
@@ -76,21 +73,24 @@ fn a_flood_speaks_once_and_every_cause_keeps_its_own_first_word() {
         let second = min_transport::note_parse_failure(kind);
         if kind == ParseFailure::Announce {
             // This cause was already used up by the thread above — both stay silent here.
-            assert!(!first && !second, "{kind:?}: первое слово уже сказано");
+            assert!(
+                !first && !second,
+                "{kind:?}: the first word was already said"
+            );
         } else {
-            assert!(first, "{kind:?}: первый случай обязан быть сказан");
-            assert!(!second, "{kind:?}: второй случай обязан молчать");
+            assert!(first, "{kind:?}: the first case must be said");
+            assert!(!second, "{kind:?}: the second case must stay silent");
         }
         assert_eq!(
             parse_failures_spoken(kind),
             1,
-            "{kind:?}: вслух ровно один раз за процесс"
+            "{kind:?}: aloud exactly once per process"
         );
         kinds_examined += 1;
     }
     assert_eq!(
         kinds_examined,
         PARSE_FAILURE_KINDS.len(),
-        "перебраны все причины перечисления"
+        "all enumeration causes were examined"
     );
 }

@@ -184,8 +184,8 @@ mod tests {
         let p = ble.loss.packet_loss_p(SLIM_ANNOUNCE_WIRE_BYTES);
         let frag_payload = BLE_MTU - BLE_FRAG_HEADER;
         let frags = SLIM_ANNOUNCE_WIRE_BYTES.div_ceil(frag_payload);
-        assert_eq!(frags, 2, "слим-визитка обязана укладываться в 2 фрагмента");
-        assert!(p < 0.05, "2 фрагмента × 2% ⇒ p_pkt ≈ 0.04, got {p}");
+        assert_eq!(frags, 2, "the slim card must fit into 2 fragments");
+        assert!(p < 0.05, "2 fragments × 2% ⇒ p_pkt ≈ 0.04, got {p}");
     }
 
     /// `SIM-LORA-FIRST-CONTACT-INFEASIBLE`: why `lora` drops to zero, and what
@@ -239,18 +239,18 @@ mod tests {
         // // follow it. 475 is the measured width of the part in the trace above.
         assert_eq!(
             part_wire, 475,
-            "ширина Resource-part'а на проводе изменилась; замер в шапке              (475 Б, 101 запись) больше не описывает этот код"
+            "the Resource-part width on the wire changed; the measurement in the header              (475 B, 101 records) no longer describes this code"
         );
 
         let lora = LinkModel::preset_lora();
         assert_eq!(
             lora.mtu_policy,
             MtuPolicy::Drop,
-            "пресет перестал ронять крупные кадры — стена, описанная выше,              исчезла, и вместе с ней смысл этого теста"
+            "the preset no longer drops large frames — the wall described above,              is gone, and with it the point of this test"
         );
         assert!(
             part_wire > lora.mtu,
-            "part {part_wire} Б перестал превышать LoRa-кадр {} Б: если это              намеренная правка, вместе с ней перепишите шапку — нуль              `ctx.ratchet` на lora объяснялся именно этим",
+            "part {part_wire} B no longer exceeds the LoRa frame {} B: if this is a              deliberate edit, rewrite the header with it — zero              `ctx.ratchet` on lora was explained exactly by this",
             lora.mtu
         );
 
@@ -258,7 +258,7 @@ mod tests {
         // // is false, and the discriminator for the assertion above exists. In the trace: 30 `ok`.
         assert!(
             SLIM_ANNOUNCE_WIRE_BYTES <= lora.mtu,
-            "визитка {SLIM_ANNOUNCE_WIRE_BYTES} Б не влезает в LoRa-кадр {} Б:              тогда на lora не проходит ВООБЩЕ ничего, и запись бэклога              («первый контакт не складывается») означала бы другое",
+            "card {SLIM_ANNOUNCE_WIRE_BYTES} B does not fit into the LoRa frame {} B:              then on lora NOTHING passes at all, and the backlog entry              («first contact does not come together») would mean something else",
             lora.mtu
         );
     }

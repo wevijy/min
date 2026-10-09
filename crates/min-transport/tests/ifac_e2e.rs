@@ -92,14 +92,14 @@ async fn delivered(server_ifac: Option<IfacContext>, client_ifac: Option<IfacCon
     match outcome {
         Ok(Some(delivered)) => delivered,
         Ok(None) => panic!(
-            "ПРИБОР СЛОМАН: канал событий сервера закрылся раньше любого исхода. \
-             Это НЕ про membership-gate — ни доставка, ни дроп не наблюдались, \
-             и любые выводы ниже читать нельзя"
+            "INSTRUMENT BROKEN: the server's event channel closed before any outcome. \
+             This is NOT about the membership gate — neither delivery nor drop was observed, \
+             and no conclusions below may be read"
         ),
         Err(_) => panic!(
-            "ПРИБОР НЕ ДОЖДАЛСЯ: ни Announce, ни PeerDisconnected за {EVENT_DEADLINE:?}. \
-             Это НЕ про membership-gate — сервер не отдал ни одного исхода, \
-             и любые выводы ниже читать нельзя"
+            "INSTRUMENT DID NOT FINISH: neither Announce nor PeerDisconnected within {EVENT_DEADLINE:?}. \
+             This is NOT about the membership gate — the server gave no outcome at all, \
+             and no conclusions below may be read"
         ),
     }
 }
@@ -108,7 +108,7 @@ async fn delivered(server_ifac: Option<IfacContext>, client_ifac: Option<IfacCon
 async fn none_to_none_delivered_backward_compat() {
     assert!(
         delivered(None, None).await,
-        "none↔none обязан доставлять (wire backward-compat)"
+        "none↔none must deliver (wire backward-compat)"
     );
 }
 
@@ -116,7 +116,7 @@ async fn none_to_none_delivered_backward_compat() {
 async fn same_segment_delivered() {
     assert!(
         delivered(Some(seg("alpha")), Some(seg("alpha"))).await,
-        "одинаковый IFAC-сегмент должен доставлять"
+        "an identical IFAC segment must deliver"
     );
 }
 
@@ -124,7 +124,7 @@ async fn same_segment_delivered() {
 async fn mismatched_segment_dropped() {
     assert!(
         !delivered(Some(seg("alpha")), Some(seg("beta"))).await,
-        "разные IFAC-сегменты — membership-gate должен дропать"
+        "different IFAC segments — the membership gate must drop"
     );
 }
 
@@ -133,12 +133,12 @@ async fn asymmetric_mixed_network_dropped() {
     // non-IFAC client → IFAC server: no 0x80 flag ⇒ drop on unwrap.
     assert!(
         !delivered(Some(seg("alpha")), None).await,
-        "non-IFAC клиент на IFAC-сервере должен дропаться"
+        "a non-IFAC client on an IFAC server must be dropped"
     );
     // IFAC client → non-IFAC server: the server hands wrapped bytes to
     // try_parse_packet (panic-safe) — they do not parse, no Packet is emitted.
     assert!(
         !delivered(None, Some(seg("alpha"))).await,
-        "IFAC-клиент на non-IFAC сервере не должен парситься"
+        "an IFAC client on a non-IFAC server must not be parsed"
     );
 }

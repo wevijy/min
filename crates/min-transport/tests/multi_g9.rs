@@ -40,7 +40,7 @@ async fn handle_with_peer(peer: [u8; ADDRESS_LEN]) -> BleTransportHandle {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(h.peer_count().await, 1, "peer не зарегистрировался");
+    assert_eq!(h.peer_count().await, 1, "peer did not register");
     h
 }
 

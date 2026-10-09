@@ -80,12 +80,12 @@ async fn one_packet_at_the_worst_legal_mtu_claims_a_named_share_of_the_shared_qu
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(handle.peer_count().await, 1, "peer не зарегистрировался");
+    assert_eq!(handle.peer_count().await, 1, "peer did not register");
 
     handle
         .send_to(TransportAddr::Ble(PEER), vec![0xAB; PACKET_LEN])
         .await
-        .expect("пустая очередь обязана принять пакет");
+        .expect("the empty queue must accept the packet");
 
     // Execution evidence: we count the chunks that actually went out, not "did not crash".
     let mut queued = 0usize;
@@ -102,7 +102,7 @@ async fn one_packet_at_the_worst_legal_mtu_claims_a_named_share_of_the_shared_qu
     // a ban on sending rather than a guarantee of room.
     assert!(
         queued <= PER_PEER_RESERVE,
-        "худший пакет {queued} чанков не влезает в долю пира {PER_PEER_RESERVE}"
+        "worst packet of {queued} chunks does not fit in the peer share {PER_PEER_RESERVE}"
     );
 }
 
@@ -133,20 +133,20 @@ async fn every_connected_peer_keeps_its_reserved_share_of_the_queue() {
     let (sent_worst, queued_worst, dropped_worst) = broadcast_to_three(MIN_BLE_MTU).await;
     assert_eq!(
         sent_worst, 3,
-        "кадр обязан уехать ВСЕМ трём: у каждого свой резерв"
+        "the frame must go to ALL three: each has its own reserve"
     );
     assert_eq!(
         queued_worst,
         3 * WORST_CHUNKS_BY_HAND,
-        "справка об исполнении: столько чанков реально легло в очередь"
+        "execution reference: this many chunks actually landed in the queue"
     );
-    assert_eq!(dropped_worst, 0, "обделённых быть не должно");
+    assert_eq!(dropped_worst, 0, "there must be no short-changed ones");
 
     // Arm 2 (counterfactual): the same packet, the same three peers, default MTU.
     let (sent_default, queued_default, dropped_default) = broadcast_to_three(DEFAULT_BLE_MTU).await;
     assert_eq!(
         sent_default, 3,
-        "при дефолтном MTU обделённых быть не должно"
+        "with default MTU there must be no short-changed ones"
     );
     assert_eq!(queued_default, 3 * DEFAULT_CHUNKS_PER_PACKET);
     assert_eq!(dropped_default, 0);
@@ -184,7 +184,7 @@ async fn broadcast_to_three(mtu: u16) -> (usize, usize, u64) {
     assert_eq!(
         handle.peer_count().await,
         peers.len(),
-        "не все пиры зарегистрировались — мерить нечего"
+        "not all peers registered — nothing to measure"
     );
 
     let sent = handle.broadcast(vec![0xCD; PACKET_LEN]).await;
@@ -246,7 +246,7 @@ async fn the_reserve_costs_the_ceiling_and_the_number_is_named() {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(handle.peer_count().await, 2, "сцена не собралась");
+    assert_eq!(handle.peer_count().await, 2, "the scene did not assemble");
 
     // The radio is silent the whole cycle: the queue does not empty between frames, and this
     // is precisely what makes the reserve observable.
@@ -265,12 +265,12 @@ async fn the_reserve_costs_the_ceiling_and_the_number_is_named() {
     // happened NOT on the first one.
     assert_eq!(
         rounds_with_both, SLOW_CEILING_UNDER_RESERVE,
-        "оба пира получали кадр ровно пока хватало доли slow'а"
+        "both peers received frames exactly as long as slow's share allowed"
     );
     assert_eq!(
         first_partial_round,
         Some((SLOW_CEILING_UNDER_RESERVE + 1, 1)),
-        "на 17-м кадре обязан отказать ровно один пир — slow, выбравший долю"
+        "on the 17th frame exactly one peer must refuse — slow, which took the share"
     );
 
     // And here is the price: how many slots stood free at the moment of refusal.
@@ -282,26 +282,26 @@ async fn the_reserve_costs_the_ceiling_and_the_number_is_named() {
         match out.to {
             SLOW => queued_slow += 1,
             FAST => queued_fast += 1,
-            _ => panic!("чанк неизвестному пиру"),
+            _ => panic!("chunk to unknown peer"),
         }
     }
     assert_eq!(
         queued_slow,
         SLOW_CEILING_UNDER_RESERVE * WORST_CHUNKS_BY_HAND,
-        "slow занял ровно свою долю, не больше"
+        "slow took exactly its share, no more"
     );
     assert_eq!(
         queued_fast,
         SLOW_CEILING_UNDER_RESERVE + 1,
-        "fast не пострадал: его кадры уехали все, включая 17-й"
+        "fast was not harmed: all its frames went out, including the 17th"
     );
 
     let free_at_refusal = QUEUE_DEPTH_BY_HAND - queued_slow - queued_fast;
     assert!(
         free_at_refusal >= WORST_CHUNKS_BY_HAND,
-        "цена не воспроизведена: в момент отказа свободных мест {free_at_refusal}, \
-         кадру нужно {WORST_CHUNKS_BY_HAND} — если места не хватало, отказал бы и \
-         прежний код, и резерв тут ни при чём"
+        "the cost is not reproduced: at the moment of refusal there were {free_at_refusal} free slots, \
+         the frame needs {WORST_CHUNKS_BY_HAND} — if space was short, the old code would refuse as well, and \
+         the reserve would have nothing to do with it"
     );
     // slow's ceiling is halved — and that is what was paid.
     assert_eq!(SLOW_CEILING_WITHOUT_RESERVE / SLOW_CEILING_UNDER_RESERVE, 2);

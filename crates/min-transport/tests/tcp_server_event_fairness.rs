@@ -127,11 +127,13 @@ async fn a_flood_neither_starves_the_other_peer_nor_loses_its_own_packets() {
                     match *packet {
                         IncomingPacket::PreauthFragment(body) if body[0] == NOISY_TAG => noisy += 1,
                         IncomingPacket::PreauthFragment(body) if body[0] == QUIET_TAG => quiet += 1,
-                        other => panic!("ПРИБОР СЛОМАН: чужой пакет в сцене: {other:?}"),
+                        other => {
+                            panic!("INSTRUMENT BROKEN: a foreign packet in the scene: {other:?}")
+                        }
                     }
                 }
                 Some(_) => examined += 1,
-                None => panic!("ПРИБОР СЛОМАН: канал событий закрылся до исхода"),
+                None => panic!("INSTRUMENT BROKEN: the event channel closed before an outcome"),
             }
         }
     })
@@ -139,13 +141,16 @@ async fn a_flood_neither_starves_the_other_peer_nor_loses_its_own_packets() {
 
     assert!(
         outcome.is_ok(),
-        "за {CONVERGENCE_DEADLINE:?} наверх дошло {noisy} из {noisy_frames} пакетов \
-         шумного и {quiet} из {QUIET_FRAMES} тихого (разобрано {examined} событий). \
-         Общий канал на {SERVER_EVENTS_CAPACITY} слотов дропал всё, что в него \
-         не влезло"
+        "within {CONVERGENCE_DEADLINE:?} {noisy} of {noisy_frames} noisy packets reached the top \
+         and {quiet} of {QUIET_FRAMES} quiet ones (examined {examined} events). \
+         The shared channel with {SERVER_EVENTS_CAPACITY} slots dropped everything that did not \
+         fit into it"
     );
-    assert_eq!(noisy, noisy_frames, "шумный доставлен целиком");
-    assert_eq!(quiet, QUIET_FRAMES, "доля тихого не зависит от шумного");
+    assert_eq!(noisy, noisy_frames, "noisy delivered in full");
+    assert_eq!(
+        quiet, QUIET_FRAMES,
+        "the quiet share does not depend on the noisy one"
+    );
 
     noisy_task.abort();
     quiet_task.abort();

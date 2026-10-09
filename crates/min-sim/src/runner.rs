@@ -266,14 +266,14 @@ self_announce_interval_secs = 1
         assert_eq!(out.summary.nodes, 2);
         assert_eq!(out.summary.schema_version, SCHEMA_VERSION);
         assert_eq!(out.summary.edges.len(), 1);
-        let e2e = out.summary.e2e.expect("workload задан");
-        assert!(e2e.sent > 0, "workload обязан отправлять");
+        let e2e = out.summary.e2e.expect("workload set");
+        assert!(e2e.sent > 0, "workload must send");
         assert!(
             out.trace.iter().any(|r| matches!(
                 r.event,
                 TraceEvent::LxmfSent { .. } | TraceEvent::NodeUp { .. }
             )),
-            "события трейса обязаны собираться в память"
+            "trace events must be collected into memory"
         );
         // // Pkt events are filtered at the Events level.
         assert!(!out

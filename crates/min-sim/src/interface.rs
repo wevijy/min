@@ -44,7 +44,7 @@ impl Transport for SimInterface {
         let target = self.net.resolve_addr(addr).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "min-sim: TransportAddr не принадлежит этому SimNet",
+                "min-sim: TransportAddr does not belong to this SimNet",
             )
         })?;
         self.net.send_to(self.id, target, bytes).await

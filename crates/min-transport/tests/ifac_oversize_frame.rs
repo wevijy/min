@@ -87,8 +87,8 @@ async fn peer_task_survives(len: usize) -> bool {
 async fn oversize_frame_does_not_kill_the_peer_task() {
     assert!(
         peer_task_survives(IFAC_MAX_FRAME_LEN + 1).await,
-        "кадр {} Б обязан быть погашен потолком, а не паникой: peer-task \
-         должен дожить до снятия себя из карты и до PeerDisconnected",
+        "a frame of {} B must be dropped by the ceiling, not by a panic: peer-task \
+         must survive until it removes itself from the map and until PeerDisconnected",
         IFAC_MAX_FRAME_LEN + 1
     );
 }
@@ -99,8 +99,8 @@ async fn oversize_frame_does_not_kill_the_peer_task() {
 async fn control_frame_at_the_ceiling_is_handled_normally() {
     assert!(
         peer_task_survives(IFAC_MAX_FRAME_LEN).await,
-        "кадр ровно {IFAC_MAX_FRAME_LEN} Б — контрольная рука, обязана быть \
-         зелёной в обоих деревьях"
+        "a frame of exactly {IFAC_MAX_FRAME_LEN} B — the control arm, must be \
+         green in both trees"
     );
 }
 
@@ -125,9 +125,9 @@ fn apply_inbound_rejects_every_length_above_the_ceiling() {
         assert_eq!(
             apply_inbound(Some(&ctx), wrapped_bit_frame(len)),
             None,
-            "кадр {len} Б: токен не сходится ⇒ отказ без паники"
+            "frame {len} B: token mismatch ⇒ refusal without panic"
         );
         examined += 1;
     }
-    assert_eq!(examined, lengths.len(), "рассмотрены все длины сцены");
+    assert_eq!(examined, lengths.len(), "all scene lengths were examined");
 }

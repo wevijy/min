@@ -753,9 +753,9 @@ mod tests {
         };
         let m = metrics_of(&summary);
         assert_eq!(m["e2e.delivery_ratio"], 0.9);
-        assert_eq!(m["e2e.silent"], 6.0, "100 - 90 - 4 = 6 молчаливых");
+        assert_eq!(m["e2e.silent"], 6.0, "100 - 90 - 4 = 6 silent");
         assert_eq!(m["e2e.p95_ms"], 30.0);
-        assert!(!m.contains_key("medium.busy_mean"), "без среды — нет ключа");
+        assert!(!m.contains_key("medium.busy_mean"), "no medium — no key");
         assert_eq!(m["topology.mean_degree"], 0.0);
     }
 
@@ -773,7 +773,7 @@ mod tests {
         let m = metrics_of(&summary);
         assert!(
             !m.contains_key("e2e.delivery_ratio"),
-            "у зонда доставка 0.000 по постановке — числа быть не должно"
+            "the probe's delivery is 0.000 by construction — there must be no number"
         );
         assert_eq!(m["e2e.delivery_not_a_metric"], 1.0);
         // The other metrics of the probe are meaningful and must stay: the scene

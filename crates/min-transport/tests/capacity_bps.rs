@@ -35,7 +35,7 @@ async fn connected_ble(peer: [u8; ADDRESS_LEN]) -> (BleTransportHandle, BleRadio
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(h.peer_count().await, 1, "peer не зарегистрировался");
+    assert_eq!(h.peer_count().await, 1, "peer did not register");
     (h, port)
 }
 
@@ -48,7 +48,7 @@ async fn ble_answers_unknown_explicitly() {
     assert_eq!(
         h.capacity_bps(),
         None,
-        "BLE не знает своей полосы и обязан это сказать, а не назвать догадку"
+        "BLE does not know its bandwidth and must say so, not name a guess"
     );
 }
 
@@ -60,12 +60,16 @@ async fn ble_answers_unknown_explicitly() {
 async fn the_wrappers_pass_the_answer_through() {
     let (h, _port) = connected_ble([0xB2; ADDRESS_LEN]).await;
     let iface = Iface::Ble(h);
-    assert_eq!(iface.capacity_bps(), None, "Iface делегирует, а не решает");
+    assert_eq!(
+        iface.capacity_bps(),
+        None,
+        "Iface delegates, does not decide"
+    );
 
     let multi = MultiTransport::new(vec![iface]);
     assert_eq!(
         multi.capacity_bps(),
         None,
-        "плечо не знает полосы ⇒ и узел её не знает; выдумывать число здесь неоткуда"
+        "the leg does not know the bandwidth ⇒ the node does not know it either; there is no source for inventing a number here"
     );
 }

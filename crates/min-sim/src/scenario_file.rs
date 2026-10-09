@@ -90,13 +90,13 @@ pub const SCENARIO_SCHEMA_VERSION: u32 = 1;
 pub enum ScenarioFileError {
     #[error("TOML parse: {0}")]
     Toml(#[from] toml::de::Error),
-    #[error("schema_version {found} не поддерживается (ожидается {SCENARIO_SCHEMA_VERSION})")]
+    #[error("schema_version {found} is not supported (expected {SCENARIO_SCHEMA_VERSION})")]
     UnsupportedVersion { found: u32 },
-    #[error("неизвестный preset канала: {0}")]
+    #[error("unknown channel preset: {0}")]
     UnknownPreset(String),
-    #[error("неизвестный kind: {0}")]
+    #[error("unknown kind: {0}")]
     UnknownKind(String),
-    #[error("невалидный сценарий-файл: {0}")]
+    #[error("invalid scenario file: {0}")]
     Invalid(String),
     #[error(transparent)]
     Scenario(#[from] ScenarioError),
@@ -287,19 +287,19 @@ impl PropagationRepr {
             },
             (None, false) => {
                 return Err(ScenarioFileError::Invalid(
-                    "[propagation] clients рядом с [[propagation.nodes]]: клиенты \
-                     задаются внутри роли своей ноды"
+                    "[propagation] clients next to [[propagation.nodes]]: clients \
+                     are set inside their own node's role"
                         .into(),
                 ))
             }
             (Some(_), false) => {
                 return Err(ScenarioFileError::Invalid(
-                    "[propagation]: node и [[propagation.nodes]] взаимоисключающие".into(),
+                    "[propagation]: node and [[propagation.nodes]] are mutually exclusive".into(),
                 ))
             }
             (None, true) => {
                 return Err(ScenarioFileError::Invalid(
-                    "[propagation] требует node либо [[propagation.nodes]]".into(),
+                    "[propagation] requires node or [[propagation.nodes]]".into(),
                 ))
             }
         };
@@ -314,8 +314,8 @@ impl PropagationRepr {
                         };
                         if !back.peers.contains(&role.node) {
                             return Err(ScenarioFileError::Invalid(format!(
-                                "peering = \"mutual\", но нода {} не держит {} в peers — \
-                                 это рука one_sided, назовите её явно",
+                                "peering = \"mutual\", but node {} does not hold {} in peers — \
+                                 this is the one_sided arm, name it explicitly",
                                 p.0, role.node.0
                             )));
                         }
@@ -326,11 +326,11 @@ impl PropagationRepr {
                 let (first, rest) = roles
                     .nodes
                     .split_first_mut()
-                    .expect("форма выше даёт хотя бы одну ноду");
+                    .expect("the shape above gives at least one node");
                 if first.peers.is_empty() {
                     return Err(ScenarioFileError::Invalid(
-                        "peering = \"one_sided\" при пустых peers у первой ноды: рука \
-                         совпала бы с off"
+                        "peering = \"one_sided\" with empty peers on the first node: the arm \
+                         would coincide with off"
                             .into(),
                     ));
                 }
@@ -376,8 +376,8 @@ impl MediumRepr {
                 .ok_or_else(|| ScenarioFileError::UnknownPreset(format!("medium: {name}")))?,
             None => {
                 return Err(ScenarioFileError::Invalid(
-                    "[medium] требует preset (ble|wifi_adhoc|lora): у среды нет \
-                     осмысленного значения по умолчанию — битрейт и слот задают радио"
+                    "[medium] requires a preset (ble|wifi_adhoc|lora): the medium has no \
+                     meaningful default — bitrate and slot define the radio"
                         .into(),
                 ))
             }
@@ -405,7 +405,7 @@ impl MediumRepr {
         }
         if medium.queue_depth == 0 {
             return Err(ScenarioFileError::Invalid(
-                "[medium] queue_depth = 0: передатчик не смог бы отправить ни одного кадра".into(),
+                "[medium] queue_depth = 0: the transmitter could not send a single frame".into(),
             ));
         }
         if medium.cw_max < medium.cw_min {
@@ -458,9 +458,9 @@ fn finite(value: f64, field: &str) -> Result<f64, ScenarioFileError> {
         return Ok(value);
     }
     Err(ScenarioFileError::Invalid(format!(
-        "{field} = {value}: не конечное число. TOML знает `nan`/`inf`, \
-         а модель — нет: такое значение не отвергается ни одним сравнением \
-         и всплывает паникой розыгрыша далеко от места опечатки"
+        "{field} = {value}: not a finite number. TOML knows `nan`/`inf`, \
+         but the model does not: such a value is not rejected by any comparison \
+         and surfaces as a draw panic far from the place of the typo"
     )))
 }
 
@@ -490,13 +490,13 @@ impl LinkRepr {
         match (self.loss_p, self.p_frag) {
             (Some(_), Some(_)) => {
                 return Err(ScenarioFileError::Invalid(
-                    "loss_p и p_frag взаимоисключающие".into(),
+                    "loss_p and p_frag are mutually exclusive".into(),
                 ))
             }
             (Some(p), None) => link.loss = LossModel::Uniform { p },
             (None, Some(p_frag)) => {
                 let frag_payload = self.frag_payload.ok_or_else(|| {
-                    ScenarioFileError::Invalid("p_frag требует frag_payload".into())
+                    ScenarioFileError::Invalid("p_frag requires frag_payload".into())
                 })?;
                 link.loss = LossModel::PerFragment {
                     frag_payload,
@@ -512,7 +512,7 @@ impl LinkRepr {
                         };
                     } else {
                         return Err(ScenarioFileError::Invalid(
-                            "frag_payload без p_frag поверх плоской базы".into(),
+                            "frag_payload without p_frag over the flat base".into(),
                         ));
                     }
                 }
@@ -552,10 +552,10 @@ impl LinkRepr {
         // author would mean inventing a number.
         if self.mtu.is_some() && link.mtu_policy == MtuPolicy::Fragment {
             return Err(ScenarioFileError::Invalid(
-                "link.mtu задан при mtu_policy = fragment, где его не читает \
-                 ни одна точка модели. Рычаг фрагментной сцены — \
-                 link.frag_payload (+ link.p_frag); чтобы MTU стал живым, \
-                 задайте вместе с ним mtu_policy = \"drop\""
+                "link.mtu is set with mtu_policy = fragment, where it is not read by \
+                 any point of the model. The lever of the fragment scene is \
+                 link.frag_payload (+ link.p_frag); to make the MTU live, \
+                 set mtu_policy = \"drop\" along with it"
                     .into(),
             ));
         }
@@ -647,15 +647,15 @@ impl RadioRepr {
     fn resolve_positions(&self, nodes: u32, seed: u64) -> Result<Vec<Position>, ScenarioFileError> {
         match (&self.positions, &self.layout) {
             (Some(_), Some(_)) => Err(ScenarioFileError::Invalid(
-                "[radio]: positions и layout взаимоисключительны".into(),
+                "[radio]: positions and layout are mutually exclusive".into(),
             )),
             (None, None) => Err(ScenarioFileError::Invalid(
-                "[radio] требует positions или layout (uniform_disc|grid)".into(),
+                "[radio] requires positions or layout (uniform_disc|grid)".into(),
             )),
             (Some(list), None) => {
                 if list.len() != nodes as usize {
                     return Err(ScenarioFileError::Invalid(format!(
-                        "radio.positions: {} позиций для nodes={nodes}",
+                        "radio.positions: {} positions for nodes={nodes}",
                         list.len()
                     )));
                 }
@@ -672,7 +672,7 @@ impl RadioRepr {
             (None, Some(kind)) => {
                 let need = |v: Option<f64>, field: &str| {
                     v.ok_or_else(|| {
-                        ScenarioFileError::Invalid(format!("layout={kind} требует {field}"))
+                        ScenarioFileError::Invalid(format!("layout={kind} requires {field}"))
                     })
                 };
                 let layout = match kind.as_str() {
@@ -746,8 +746,8 @@ impl NodeConfigRepr {
     fn relays(&self, nodes: u32) -> Result<Vec<u32>, ScenarioFileError> {
         match (self.relay_all, self.relay.is_empty()) {
             (true, false) => Err(ScenarioFileError::Invalid(
-                "[node_config]: relay_all и relay заданы одновременно — \
-                 неоднозначно, оставьте одно"
+                "[node_config]: relay_all and relay are set at the same time — \
+                 ambiguous, keep only one"
                     .into(),
             )),
             (true, true) => Ok((0..nodes).collect()),
@@ -793,16 +793,16 @@ pub fn set_toml_path(
     let parts: Vec<&str> = dotted.split('.').collect();
     let (last, path) = parts
         .split_last()
-        .ok_or_else(|| ScenarioFileError::Invalid("--set: пустой путь".into()))?;
+        .ok_or_else(|| ScenarioFileError::Invalid("--set: empty path".into()))?;
     for part in path {
         cursor = cursor
             .as_table_mut()
             .and_then(|t| t.get_mut(*part))
-            .ok_or_else(|| ScenarioFileError::Invalid(format!("--set: нет пути {dotted}")))?;
+            .ok_or_else(|| ScenarioFileError::Invalid(format!("--set: no path {dotted}")))?;
     }
     cursor
         .as_table_mut()
-        .ok_or_else(|| ScenarioFileError::Invalid(format!("--set: {dotted} не таблица")))?
+        .ok_or_else(|| ScenarioFileError::Invalid(format!("--set: {dotted} is not a table")))?
         .insert((*last).to_string(), scalar);
     Ok(())
 }
@@ -835,7 +835,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         "full_mesh" => Topology::FullMesh,
         "star" => Topology::Star {
             hub: NodeId(repr.topology.hub.ok_or_else(|| {
-                ScenarioFileError::Invalid("topology.kind=star требует hub".into())
+                ScenarioFileError::Invalid("topology.kind=star requires hub".into())
             })?),
         },
         "graph" => Topology::Graph {
@@ -844,7 +844,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                 .edges
                 .as_ref()
                 .ok_or_else(|| {
-                    ScenarioFileError::Invalid("topology.kind=graph требует edges".into())
+                    ScenarioFileError::Invalid("topology.kind=graph requires edges".into())
                 })?
                 .iter()
                 .map(|[a, b]| edge(*a, *b))
@@ -852,7 +852,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         },
         "positions" => {
             let radio = repr.radio.as_ref().ok_or_else(|| {
-                ScenarioFileError::Invalid("topology.kind=positions требует [radio]".into())
+                ScenarioFileError::Invalid("topology.kind=positions requires [radio]".into())
             })?;
             let positions = radio.resolve_positions(repr.nodes, repr.seed)?;
             let profile = RadioProfile {
@@ -865,7 +865,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
             let derived = topology_from_positions(&positions, &profile);
             if !link_overrides.is_empty() {
                 return Err(ScenarioFileError::Invalid(
-                    "positions-топология несовместима с [[link_override]]".into(),
+                    "positions topology is incompatible with [[link_override]]".into(),
                 ));
             }
             let edges: Vec<(NodeId, NodeId)> = derived.iter().map(|(a, b, _)| (*a, *b)).collect();
@@ -891,7 +891,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                         w.fixed
                             .as_ref()
                             .ok_or_else(|| {
-                                ScenarioFileError::Invalid("pairs=fixed требует fixed".into())
+                                ScenarioFileError::Invalid("pairs=fixed requires fixed".into())
                             })?
                             .iter()
                             .map(|[a, b]| edge(*a, *b))
@@ -899,7 +899,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                     ),
                     "all_to_one" => PairSelection::AllToOne {
                         sink: NodeId(w.sink.ok_or_else(|| {
-                            ScenarioFileError::Invalid("pairs=all_to_one требует sink".into())
+                            ScenarioFileError::Invalid("pairs=all_to_one requires sink".into())
                         })?),
                     },
                     other => return Err(ScenarioFileError::UnknownKind(format!("pairs: {other}"))),
@@ -912,10 +912,10 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                 Workload::Uniform {
                     warmup_ms: w.warmup_ms,
                     period_ms: w.period_ms.ok_or_else(|| {
-                        ScenarioFileError::Invalid("workload.uniform требует period_ms".into())
+                        ScenarioFileError::Invalid("workload.uniform requires period_ms".into())
                     })?,
                     payload_bytes: w.payload_bytes.ok_or_else(|| {
-                        ScenarioFileError::Invalid("workload.uniform требует payload_bytes".into())
+                        ScenarioFileError::Invalid("workload.uniform requires payload_bytes".into())
                     })?,
                     pairs,
                     rate,
@@ -931,7 +931,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         .map(|s| {
             let need = |v: Option<u32>, field: &str| {
                 v.ok_or_else(|| {
-                    ScenarioFileError::Invalid(format!("schedule.{}: требует {field}", s.action))
+                    ScenarioFileError::Invalid(format!("schedule.{}: requires {field}", s.action))
                 })
             };
             let action = match s.action.as_str() {
@@ -968,7 +968,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                         .as_ref()
                         .ok_or_else(|| {
                             ScenarioFileError::Invalid(
-                                "schedule group_create: нужен members".into(),
+                                "schedule group_create: members needed".into(),
                             )
                         })?
                         .iter()
@@ -986,7 +986,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                     who: NodeId(need(s.node, "node")?),
                     target: NodeId(need(s.peer, "peer")?),
                     role: s.role.ok_or_else(|| {
-                        ScenarioFileError::Invalid(format!("schedule.{}: требует role", s.action))
+                        ScenarioFileError::Invalid(format!("schedule.{}: requires role", s.action))
                     })?,
                 },
                 // `SIM-OPPORTUNISTIC-SCENE`: `node` sends 1-1 to node `peer`.
@@ -1006,7 +1006,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                     let restore_prekeys = s.restore_prekeys.unwrap_or(false);
                     if forget_prekeys && restore_prekeys {
                         return Err(ScenarioFileError::Invalid(format!(
-                            "schedule.{}: forget_prekeys и restore_prekeys вместе",
+                            "schedule.{}: forget_prekeys and restore_prekeys together",
                             s.action
                         )));
                     }
@@ -1022,7 +1022,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                     id: NodeId(need(s.node, "node")?),
                     wall_shift_ms: s.wall_shift_ms.ok_or_else(|| {
                         ScenarioFileError::Invalid(format!(
-                            "schedule.{}: требует wall_shift_ms",
+                            "schedule.{}: requires wall_shift_ms",
                             s.action
                         ))
                     })?,
@@ -1251,8 +1251,8 @@ preset = "ble"
         let Topology::Graph { edges } = &loaded.scenario.topology else {
             panic!("positions → Graph");
         };
-        assert!(edges.len() < 30 * 29 / 2, "рёбер {}", edges.len());
-        assert!(!edges.is_empty(), "толпа не должна рассыпаться в пыль");
+        assert!(edges.len() < 30 * 29 / 2, "edges {}", edges.len());
+        assert!(!edges.is_empty(), "the crowd must not shatter into dust");
     }
 
     #[test]
@@ -1314,7 +1314,10 @@ preset = "ble"
         );
         // Execution proof: the base scene without non-numbers loads — otherwise
         // all refusals below would prove only that the scene is broken.
-        assert!(load_scenario_str(&with_layout).is_ok(), "база не грузится");
+        assert!(
+            load_scenario_str(&with_layout).is_ok(),
+            "base does not load"
+        );
 
         let poisons = [
             ("max_range_m = 30.0", "max_range_m = nan"),
@@ -1327,19 +1330,19 @@ preset = "ble"
         let mut refused = 0;
         for (from, to) in poisons {
             let bad = with_layout.replace(from, to);
-            assert_ne!(bad, with_layout, "подстановка {to} не сработала");
+            assert_ne!(bad, with_layout, "substitution {to} did not take effect");
             match load_scenario_str(&bad) {
                 Err(ScenarioFileError::Invalid(msg)) => {
                     assert!(
-                        msg.contains("не конечное число"),
-                        "отказ по другой причине: {msg}"
+                        msg.contains("not a finite number"),
+                        "refused for another reason: {msg}"
                     );
                     refused += 1;
                 }
-                other => panic!("{to} принято загрузчиком: {other:?}"),
+                other => panic!("{to} accepted by the loader: {other:?}"),
             }
         }
-        assert_eq!(refused, poisons.len(), "рассмотрено меньше, чем подано");
+        assert_eq!(refused, poisons.len(), "fewer examined than submitted");
 
         // Explicit positions — a separate door: there the non-number spoils the distance, not the
         // profile.
@@ -1364,20 +1367,20 @@ preset = "ble"
     #[test]
     fn mtu_on_a_fragment_preset_is_refused_as_a_dead_knob() {
         let fragment = LINE3.replace("preset = \"tcp_lan\"", "preset = \"ble\"\nmtu = 100");
-        assert_ne!(fragment, LINE3, "подстановка не сработала");
+        assert_ne!(fragment, LINE3, "substitution did not take effect");
         match load_scenario_str(&fragment) {
             Err(ScenarioFileError::Invalid(msg)) => assert!(
                 msg.contains("frag_payload"),
-                "отказ не называет живой рычаг: {msg}"
+                "the refusal does not name the live lever: {msg}"
             ),
-            other => panic!("мёртвый рычаг принят: {other:?}"),
+            other => panic!("dead lever accepted: {other:?}"),
         }
 
         let with_policy = LINE3.replace(
             "preset = \"tcp_lan\"",
             "preset = \"ble\"\nmtu = 100\nmtu_policy = \"drop\"",
         );
-        let loaded = load_scenario_str(&with_policy).expect("под drop MTU живой");
+        let loaded = load_scenario_str(&with_policy).expect("under drop MTU is live");
         assert_eq!(loaded.scenario.default_link.mtu, 100);
         assert_eq!(loaded.scenario.default_link.mtu_policy, MtuPolicy::Drop);
     }
@@ -1430,7 +1433,7 @@ known_peers = [[0, 2], [2, 0]]
     #[test]
     fn propagation_section_parses_roles_and_known_peers() {
         let loaded = load_scenario_str(PROP3).unwrap();
-        let roles = loaded.scenario.propagation.expect("секция задана");
+        let roles = loaded.scenario.propagation.expect("section set");
         assert_eq!(roles, PropagationRoles::single(NodeId(1), vec![NodeId(0)]));
         assert_eq!(
             loaded.scenario.known_peers,
@@ -1694,7 +1697,7 @@ known_peers = [[0, 2], [2, 0]]
             "[workload]",
             "[[schedule]]\nat_ms = 8000\naction = \"meet_over_air\"\nnode = 0\npeer = 2\n\n[workload]",
         );
-        let loaded = load_scenario_str(&ok).expect("meet_over_air разбирается");
+        let loaded = load_scenario_str(&ok).expect("meet_over_air parses");
         assert!(matches!(
             loaded.scenario.schedule.as_slice(),
             [ScheduledEvent {
@@ -1766,10 +1769,10 @@ peers = [1]
     /// A section with two nodes parses, and the lever's default is the lists as in the file.
     #[test]
     fn two_propagation_nodes_parse_with_their_peers() {
-        let roles = roles_with(None).unwrap().expect("секция задана");
+        let roles = roles_with(None).unwrap().expect("section set");
         assert_eq!(roles.nodes, vec![role(1, &[0], &[2]), role(2, &[3], &[1])]);
         assert_eq!(roles.node_serving(NodeId(3)), Some(NodeId(2)));
-        assert_eq!(roles.role_of(NodeId(0)), None, "клиент — не нода");
+        assert_eq!(roles.role_of(NodeId(0)), None, "client is not a node");
     }
 
     /// Three arms of one file: the lever changes ONLY the peer lists. Each arm is checked
@@ -1783,8 +1786,8 @@ peers = [1]
             ("off", vec![role(1, &[0], &[]), role(2, &[3], &[])]),
         ];
         for (arm, want) in arms {
-            let roles = roles_with(Some(arm)).unwrap().expect("секция задана");
-            assert_eq!(roles.nodes, want, "рука peering = {arm}");
+            let roles = roles_with(Some(arm)).unwrap().expect("section set");
+            assert_eq!(roles.nodes, want, "arm peering = {arm}");
         }
         // A typo in the lever is an error, not a silent default arm; it is caught
         // also on a disabled role.
@@ -1827,7 +1830,7 @@ peers = [1]
             "[propagation]\nnode = 1\nclients = [0]",
             "[propagation]\n[[propagation.nodes]]\nnode = 1\nclients = [0]",
         );
-        assert_ne!(rewritten, PROP3, "подстановка не сработала");
+        assert_ne!(rewritten, PROP3, "substitution did not take effect");
         let loaded = load_scenario_str(&rewritten).unwrap();
         assert_eq!(loaded.scenario.propagation, Some(single));
     }
@@ -1839,7 +1842,7 @@ peers = [1]
     fn propagation_peer_roles_are_validated() {
         let bad = |from: &str, to: &str| {
             let text = PEERS4.replacen(from, to, 1);
-            assert_ne!(text, PEERS4, "подстановка {to:?} не сработала");
+            assert_ne!(text, PEERS4, "substitution {to:?} did not take effect");
             load_scenario_str(&text)
         };
         // Peer-client: node 3 is B's client, not a node. The back-reference B→A is removed,
