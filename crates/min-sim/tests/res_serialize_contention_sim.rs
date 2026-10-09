@@ -1,50 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `RES-OUTGOING-NOT-SERIALIZED` измерение (не постоянный регресс-тест):
-//! проверка на реалистичной сцене min-sim, воспроизводит ли «первый контакт
-//! двух узлов» (тело LXMF 32 КБ + встречная подтяжка PQ-бандла) ту самую
-//! коллизию, которой боится бэклог-строка — большая tracked-передача и
-//! маленький untracked-ответ (`start_send_untracked`, ANNOUNCE-A3b) на ОДНОМ
+//! `RES-OUTGOING-NOT-SERIALIZED` measurement (not a permanent regression test):
+//! a check on a realistic min-sim scene: does the "first contact"
+//! of two nodes" (LXMF body 32 KB + counter pull of the PQ bundle) reproduce the very
+//! collision the backlog line fears: a large tracked transfer and
+//! a small untracked reply (`start_send_untracked`, ANNOUNCE-A3b) on ONE
 //! `ResourceLinkContext`.
 //!
-//! # Результат — ОТРИЦАТЕЛЬНЫЙ, и это само по себе измерение
+//! # Result: NEGATIVE, and that by itself is a measurement
 //!
-//! Нет: на первом контакте коллизия НЕ воспроизводится, потому что тело и
-//! бандл-ответ едут по РАЗНЫМ Link'ам. `dump_full_causal_order_diagnostic`
-//! печатает полную хронологию — по ней видно: узел 0 поднимает Link 0→1 для
-//! своего тела; узел 1, не зная узла 0, поднимает СВОЙ, отдельный Link 1→0
-//! под запрос бандла (`initiate_bundle_pull` → «поднять классический Link»,
-//! `crates/min-node/src/node.rs` doc у `ANNOUNCE-A3b`: «курицы-с-яйцом не
-//! создаёт» — ML-KEM/ratchet для тела ещё не готовы, а бандл именно их и
-//! везёт). Link ID — хэш эфемерных ключей хендшейка, у двух разных
-//! хендшейков он не совпадёт НИКОГДА. Ответ на PqBundleReq
-//! (`state.resource_links.get_mut(&link_id)`, node.rs ~7259) ищет rctx по
-//! link_id, на котором ПРИШЁЛ запрос, — то есть по Link'у узла 1, где тела
-//! нет и никогда не будет. Рычаг `set_serialize_outgoing_measurement` в
-//! `measure_serialize_outgoing_head_of_line_cost` ниже честно НЕ срабатывает
-//! ни разу (числа расходятся на единицы мс — джиттер выравнивания раундов,
-//! не эффект рычага): `outgoing` узла 0 на Link'е бандл-ответа пуст всегда,
-//! потому что там никогда не было тела.
+//! No: at first contact the collision is NOT reproduced, because the body and
+//! the bundle reply travel over DIFFERENT Links. `dump_full_causal_order_diagnostic`
+//! prints the full chronology: it shows node 0 raises Link 0→1 for
+//! its body; node 1, not knowing node 0, raises ITS OWN separate Link 1→0
+//! for the bundle request (`initiate_bundle_pull` → "raise a classic Link",
+//! `crates/min-node/src/node.rs` doc at `ANNOUNCE-A3b`: "chicken-and-egg does not
+//! create" — ML-KEM/ratchet for the body are not ready yet, and the bundle carries exactly them
+//! ). The Link ID is a hash of the ephemeral handshake keys; two different
+//! handshakes will NEVER match it. The reply to PqBundleReq
+//! (`state.resource_links.get_mut(&link_id)`, node.rs ~7259) looks up the rctx by
+//! link_id on which the request ARRIVED, i.e. by node 1's Link, where the body
+//! is absent and never will be. The lever `set_serialize_outgoing_measurement` in
+//! `measure_serialize_outgoing_head_of_line_cost` below honestly does NOT fire
+//! even once (the numbers differ by units of ms: round-alignment jitter,
+//! not an effect of the lever): node 0's `outgoing` on the bundle-reply Link is always empty,
+//! because the body was never there.
 //!
-//! Прямое измерение цены коллизии — не здесь: `.entry(link_id)
-//! .or_insert_with(...)` реюз ОДНОГО Link'а несколькими исходящими
-//! Resource'ами реально происходит на других сайтах (`PKT-F12-mtu-policy`,
-//! mail-sync `PKT-F10d G1`) — там несколько tracked/delivery передач делят
-//! один `outgoing`. Эта форма измерена напрямую на `ResourceLinkContext`,
-//! без гонки за тем, совпадут ли Link ID двух независимых хендшейков (не
-//! совпадут): `crates/min-node/tests/res_serialize_head_of_line_measure.rs`.
-//! Числа оттуда: под `serialize=true` малая передача, вставшая в очередь
-//! позади большой, дожидается своей очереди почти до конца большой (шаг 7 →
-//! 84 из 84 при `serialize=false`/`true` соответственно, синтетическая
-//! шкала обменов) — то есть цена head-of-line blocking, которой боится
-//! бэклог-строка, реальна на ПУТИ, где Link реально разделяется, просто НЕ
-//! на пути «первый контакт + бандл».
+//! The direct measurement of the collision's cost is not here: `.entry(link_id)
+//! `.or_insert_with(...)` reuse of ONE Link by several outgoing
+//! Resources really happens at other sites (`PKT-F12-mtu-policy`,
+//! mail-sync `PKT-F10d G1`): there several tracked/delivery transfers share
+//! one `outgoing`. This form is measured directly on `ResourceLinkContext`,
+//! with no race over whether the Link IDs of two independent handshakes match (they do not
+//! match): `crates/min-node/tests/res_serialize_head_of_line_measure.rs`.
+//! The numbers from there: under `serialize=true` a small transfer that joined the queue
+//! behind a large one waits almost until the end of the large one (step 7 →
+//! 84 of 84 at `serialize=false`/`true` respectively, a synthetic
+//! exchange scale): that is, the head-of-line blocking cost that the
+//! backlog line fears is real on a PATH where the Link is really shared, just NOT
+//! on the "first contact + bundle" path.
 //!
-//! Печать в stdout — назначение файла (замерный стенд, гоняется вручную:
+//! Printing to stdout is the purpose of the file (a measurement bench, run by hand:
 //! `cargo test -p min-sim --test res_serialize_contention_sim -- --nocapture
-//! --test-threads=1`). `--test-threads=1` обязателен: рычаг — process-wide
-//! `AtomicBool` (см. doc `set_serialize_outgoing_measurement` — глобальный
-//! умышленно, не поле на 12 конструкторов в `node.rs`), и параллельный тест
-//! в этом же бинаре читал бы чужой режим.
+//! --test-threads=1`). `--test-threads=1` is mandatory: the lever is a process-wide
+//! `AtomicBool` (see the doc of `set_serialize_outgoing_measurement`: global
+//! on purpose, not a field on 12 constructors in `node.rs`), and a parallel test
+//! in this same binary would read someone else's mode.
 #![allow(clippy::print_stdout)]
 
 use min_node::resource_session::set_serialize_outgoing_measurement;
@@ -55,14 +55,14 @@ use min_sim::{
 const SCENARIO: &str = include_str!("../scenarios/res_serialize_contention.toml");
 
 struct ModeResult {
-    /// `t` (виртуальные мс) всех ДОШЕДШИХ `ResourceAdv` 0→1, по возрастанию — один от
-    /// тела, один от бандл-ответа, но с РАЗНЫХ Link'ов (см. doc файла): по
-    /// самому факту "который по счёту" принадлежность не восстановить,
-    /// печатается как сырые числа.
+    /// `t` (virtual ms) of all ARRIVED `ResourceAdv` 0→1, ascending: one from
+    /// the body, one from the bundle reply, but on DIFFERENT Links (see the file doc):
+    /// from the fact itself, "which one in order", membership cannot be restored,
+    /// so it is printed as raw numbers.
     adv_0_to_1_ms: Vec<u64>,
-    /// Сколько раз узел 1 запросил чужой бандл — сцена обязана дать 1.
+    /// How many times node 1 requested someone else's bundle: the scene must give 1.
     bundle_pulls: u64,
-    /// Медиана e2e-задержки workload-сообщения (тела), виртуальные мс.
+    /// Median e2e latency of the workload message (body), virtual ms.
     p50_ms: Option<u64>,
     delivered: u64,
     sent: u64,
@@ -118,21 +118,22 @@ fn run_mode(serialize: bool) -> ModeResult {
     }
 }
 
-/// Сцена обязана воспроизводить ситуацию (не саму коллизию — см. doc файла):
-/// ровно одна подтяжка бандла (узел 1 → узел 0), пять `ResourceAdv` 0→1
-/// (тело + стадии PQ-хендшейка над Link'ом, на разных Link'ах). Если сцена
-/// перестанет это давать — числа ниже про другую ситуацию.
+/// The scene must reproduce the situation (not the collision itself: see the file doc):
+/// exactly one bundle pull (node 1 → node 0), five `ResourceAdv` 0→1
+/// (body + PQ-handshake stages over the Link, on different Links). If the scene
+/// stops giving this, the numbers below are about a different situation.
 ///
-/// **Число 0→1-объявлений выросло 2 → 5, решением автора 2026-09-15
-/// (`RELAY-DOES-NOT-CHECK-MTU`, дизайн R): PQ-хендшейк над Link'ом теперь
-/// сам едет через Resource** (был один ответ с бандлом монолитом, стало
-/// несколько Resource-передач на стадии хендшейка), а не только тело и
-/// финальный ответ с бандлом. Вывод шапки файла («тело и бандл-ответ едут
-/// по РАЗНЫМ Link'ам, коллизия НЕ воспроизводится») этим ростом не отменён:
-/// `measure_serialize_outgoing_head_of_line_cost` ниже, перепрогнанный на
-/// той же сцене, даёт те же 5 таймстемпов что при `serialize=false`, что при
-/// `serialize=true` — рычаг по-прежнему не срабатывает, все пять по-прежнему
-/// на РАЗНЫХ Link'ах.
+/// **The number of 0→1 announcements grew 2 → 5, by the decision of 2026-09-15
+/// (`RELAY-DOES-NOT-CHECK-MTU`, design R): the PQ handshake over the Link now
+/// itself travels via a Resource** (it was one monolithic reply with the bundle, it became
+/// several Resource transfers at the handshake stage), not just the body and
+/// the final reply with the bundle. The conclusion of the file header ("body and bundle reply
+/// travel"
+/// over DIFFERENT Links, the collision is NOT reproduced") is not overturned by this growth:
+/// `measure_serialize_outgoing_head_of_line_cost` below, re-run on
+/// the same scene, gives the same 5 timestamps as at `serialize=false`, and as at
+/// `serialize=true`: the lever still does not fire, all five still
+/// are on DIFFERENT Links.
 ///
 /// **5 → 7 (`LINK-PQ-DELIVERY-LEGS` step 3, §16.5 D5):** the chat Link now
 /// upgrades before its BUNDLE, and its upgrade adds two transfers 0→1 — M1
@@ -171,10 +172,10 @@ fn scene_reproduces_first_contact_traffic() {
     );
 }
 
-/// Хронология Resource*/PqBundleReq/Ratchet/LinkRequest событий — прямое
-/// доказательство находки файла: `ResourceAdv` тела и `ResourceAdv` бандла
-/// едут по разным Link'ам (видно по паре `LinkRequest`/`LinkProof` ДО
-/// каждого — два независимых хендшейка, 0→1 и 1→0).
+/// Chronology of Resource*/PqBundleReq/Ratchet/LinkRequest events: the direct
+/// proof of the file's finding: the body's `ResourceAdv` and the bundle's `ResourceAdv`
+/// travel over different Links (visible from the `LinkRequest`/`LinkProof` pair BEFORE
+/// each: two independent handshakes, 0→1 and 1→0).
 #[test]
 fn dump_full_causal_order_diagnostic() {
     set_serialize_outgoing_measurement(false);
@@ -201,9 +202,9 @@ fn dump_full_causal_order_diagnostic() {
             ..
         } = &rec.event
         {
-            // ResourcePart/ResourceHmu/Announce — объёмный шум (десятки
-            // штук на 76-частный body / 5с self-announce), причинную
-            // картину они не решают.
+            // ResourcePart/ResourceHmu/Announce: bulk noise (dozens
+            // pieces for a 76-part body / 5 s self-announce), they do not settle the causal
+            // picture.
             if matches!(
                 ctx,
                 PktCtx::ResourcePart | PktCtx::ResourceHmu | PktCtx::Announce
@@ -218,11 +219,11 @@ fn dump_full_causal_order_diagnostic() {
     }
 }
 
-/// `RES-OUTGOING-NOT-SERIALIZED` измерение само: прогнать ОБА режима на
-/// идентичной сцене. Ожидаемый (и найденный) результат — числа НЕ
-/// расходятся: см. doc файла, почему это правильный отрицательный результат,
-/// а не сломанный рычаг. Вердикт «какой режим лучше» здесь не выносится —
-/// решение за пользователем (`RES-OUTGOING-NOT-SERIALIZED`).
+/// `RES-OUTGOING-NOT-SERIALIZED` the measurement itself: run BOTH modes on
+/// an identical scene. The expected (and found) result: the numbers do NOT
+/// diverge: see the file doc for why this is a correct negative result,
+/// not a broken lever. The verdict "which mode is better" is not given here:
+/// the decision belongs to the user (`RES-OUTGOING-NOT-SERIALIZED`).
 #[test]
 fn measure_serialize_outgoing_head_of_line_cost() {
     let parallel = run_mode(false);
